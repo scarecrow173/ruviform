@@ -44,7 +44,7 @@ use proptest::prelude::*;
 use ruviform_audio_core::{
     AudioBuffer, AudioFormat, BufferSpec, ChannelLayout, SampleFormat, SampleRate, SpeakerMask,
 };
-use ruviform_io_wav::{WavOutputSpec, make_encoder, open_muxer};
+use ruviform_io_wav::{WavOutputSpec, make_encoder, open_muxer, wav_capabilities};
 use ruviform_media_core::{
     Fact, MediaTime, MediaTimestamp, Rounding, StreamId, StreamKind, TickTimestamp,
 };
@@ -53,20 +53,6 @@ use ruviform_media_io::{
     PacketFlags, StreamInfo,
 };
 use std::io::Cursor;
-
-/// Every `SampleFormat` variant — the membership oracle's domain.
-const ALL_FORMATS: &[SampleFormat] = &[
-    SampleFormat::F32,
-    SampleFormat::F64,
-    SampleFormat::U8,
-    SampleFormat::S8,
-    SampleFormat::U16,
-    SampleFormat::S16,
-    SampleFormat::U24,
-    SampleFormat::S24,
-    SampleFormat::U32,
-    SampleFormat::S32,
-];
 
 /// The advertised wire set — kept identical to `wav_capabilities()`
 /// on purpose: the suite asserts the product's declaration, so the
@@ -111,7 +97,7 @@ const FLOAT_GUID: [u8; 16] = [
 // --- generators -------------------------------------------------------------
 
 fn arb_sample_format() -> impl Strategy<Value = SampleFormat> {
-    prop::sample::select(ALL_FORMATS)
+    prop::sample::select(SampleFormat::ALL)
 }
 
 fn arb_wire_format() -> impl Strategy<Value = SampleFormat> {
@@ -481,6 +467,32 @@ fn decode_planes(bytes: &[u8]) -> (StreamInfo, usize, Vec<Vec<f32>>) {
         take(&frame);
     }
     (info, frames, planes)
+}
+
+/// The canonical inventory is the enumeration domain, while the WAV
+/// wire/non-wire lists stay an independent oracle. Every canonical
+/// variant must be classified on exactly one side, and the production
+/// capability declaration must match the wire side.
+#[test]
+fn canonical_inventory_partitions_the_wav_wire_oracle_exactly() {
+    let advertised = wav_capabilities().sample_formats;
+    assert_eq!(
+        SampleFormat::ALL.len(),
+        WIRE_FORMATS.len() + NONWIRE_FORMATS.len()
+    );
+    for format in SampleFormat::ALL {
+        let oracle_wire = WIRE_FORMATS.contains(format);
+        let oracle_non_wire = NONWIRE_FORMATS.contains(format);
+        assert_ne!(
+            oracle_wire, oracle_non_wire,
+            "{format:?} must be classified as exactly one of wire/non-wire"
+        );
+        assert_eq!(
+            advertised.contains(format),
+            oracle_wire,
+            "wav_capabilities must match the independent wire oracle for {format:?}"
+        );
+    }
 }
 
 /// The shell half of the rf#1015 slice-18 boundary: a non-wire

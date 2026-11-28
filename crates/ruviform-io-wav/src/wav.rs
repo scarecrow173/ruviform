@@ -257,11 +257,20 @@ mod proofs {
     use super::*;
     use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleRate, SpeakerMask};
 
-    /// The non-wire `SampleFormat` variants — `WIRE_FORMATS`'s
-    /// complement as of this proof. This manual inventory is the known
-    /// D-5 limitation of a `#[non_exhaustive]` enum, not a permanent
-    /// exhaustive proof over future variants.
-    const NON_WIRE_FORMATS: &[SampleFormat] = &[
+    /// The independent wire/non-wire oracle for this backend. It is
+    /// deliberately not derived from `WIRE_FORMATS` or
+    /// `wav_capabilities`: the proof checks the production declaration
+    /// against this partition. A variant added to `SampleFormat::ALL`
+    /// but left out of both sides makes the partition assertion fail
+    /// instead of passing silently.
+    const EXPECTED_WIRE_FORMATS: &[SampleFormat] = &[
+        SampleFormat::U8,
+        SampleFormat::S16,
+        SampleFormat::S24,
+        SampleFormat::S32,
+        SampleFormat::F32,
+    ];
+    const EXPECTED_NON_WIRE_FORMATS: &[SampleFormat] = &[
         SampleFormat::F64,
         SampleFormat::S8,
         SampleFormat::U16,
@@ -269,23 +278,13 @@ mod proofs {
         SampleFormat::U32,
     ];
 
-    /// The known `SampleFormat` inventory used by the membership proof.
-    /// Adding a variant without updating this map makes the proof
-    /// inventory stale; it is not absorbed into the verified domain.
-    fn any_known_sample_format() -> SampleFormat {
-        let sel: u8 = kani::any();
-        match sel % 10 {
-            0 => SampleFormat::F32,
-            1 => SampleFormat::F64,
-            2 => SampleFormat::U8,
-            3 => SampleFormat::S8,
-            4 => SampleFormat::U16,
-            5 => SampleFormat::S16,
-            6 => SampleFormat::U24,
-            7 => SampleFormat::S24,
-            8 => SampleFormat::U32,
-            _ => SampleFormat::S32,
-        }
+    /// A format drawn from the canonical inventory. The index assumption
+    /// restricts the proof input to the slice domain; every variant in
+    /// that domain remains symbolic.
+    fn any_canonical_sample_format() -> SampleFormat {
+        let index: usize = kani::any();
+        kani::assume(index < SampleFormat::ALL.len());
+        SampleFormat::ALL[index]
     }
 
     /// A known wire format for scalar-width proofs. The `% 5` selector is
@@ -303,26 +302,28 @@ mod proofs {
     }
 
     /// Membership exactness of the production decision core over the
-    /// known `SampleFormat` inventory: accepted exactly for
-    /// `WIRE_FORMATS`, rejected `Unsupported` exactly for its documented
-    /// complement. Fixed valid scalars keep the numeric gates accepted so
-    /// this proof isolates membership. It also preserves the old
-    /// `format_tag` oracle equality, because `format_tag` remains the
-    /// serialization helper the core consults.
+    /// canonical `SampleFormat::ALL` inventory: accepted exactly for the
+    /// independent wire oracle, rejected `Unsupported` exactly for its
+    /// documented non-wire complement. Fixed valid scalars keep the
+    /// numeric gates accepted so this proof isolates membership. The
+    /// partition oracle is independent of the production capability
+    /// slice, so an unclassified future variant cannot pass silently.
     #[kani::proof]
     #[kani::unwind(8)]
     fn wav_decl_gate_membership_exactness() {
-        let format = any_known_sample_format();
+        let format = any_canonical_sample_format();
         let decision = wire_declaration_decision(format, 2, 48_000);
-        let is_wire = WIRE_FORMATS.contains(&format);
-        let is_non_wire = NON_WIRE_FORMATS.contains(&format);
-        assert!(is_wire != is_non_wire);
-        assert!(format_tag(format).is_some() == is_wire);
-        assert!(format_tag(format).is_none() == is_non_wire);
+        let production_wire = WIRE_FORMATS.contains(&format);
+        let oracle_wire = EXPECTED_WIRE_FORMATS.contains(&format);
+        let oracle_non_wire = EXPECTED_NON_WIRE_FORMATS.contains(&format);
+        assert!(oracle_wire != oracle_non_wire);
+        assert!(production_wire == oracle_wire);
+        assert!(format_tag(format).is_some() == oracle_wire);
+        assert!(format_tag(format).is_none() == oracle_non_wire);
         assert!(!matches!(decision, Err(WireRejection::InvalidValue)));
         match decision {
             Ok(scalars) => {
-                assert!(is_wire);
+                assert!(oracle_wire);
                 assert!(scalars.channels == 2);
                 assert!(
                     u64::from(scalars.block_align) == 2 * u64::from(format.bits_per_sample()) / 8
@@ -330,7 +331,7 @@ mod proofs {
                 assert!(u64::from(scalars.byte_rate) == 48_000 * u64::from(scalars.block_align));
             }
             Err(WireRejection::Unsupported) => {
-                assert!(is_non_wire);
+                assert!(oracle_non_wire);
             }
             Err(WireRejection::InvalidValue) => {
                 unreachable!("membership proof excludes InvalidValue")

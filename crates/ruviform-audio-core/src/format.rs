@@ -53,6 +53,40 @@ pub enum SampleFormat {
     S32,
 }
 
+macro_rules! define_sample_format_inventory {
+    ($first:ident $(, $rest:ident)* $(,)?) => {
+        impl SampleFormat {
+            /// Canonical inventory of every currently defined sample encoding.
+            ///
+            /// This slice is the authoritative enumeration for boundary code
+            /// and proofs that must consider every format. It is additive
+            /// inventory metadata only: it does not make `SampleFormat`
+            /// exhaustive to downstream crates.
+            ///
+            /// Update rule: when adding a variant, add it once to the
+            /// `define_sample_format_inventory!` list below. The macro expands
+            /// this slice and the private exhaustive-match probe from the same
+            /// list, so a missing update leaves the probe non-exhaustive and
+            /// fails compilation.
+            pub const ALL: &'static [SampleFormat] = &[
+                SampleFormat::$first
+                $(, SampleFormat::$rest)*
+            ];
+        }
+
+        const fn sample_format_inventory_probe(format: SampleFormat) {
+            match format {
+                SampleFormat::$first => {}
+                $(, SampleFormat::$rest => {})*
+            }
+        }
+
+        const _: () = sample_format_inventory_probe(SampleFormat::$first);
+    };
+}
+
+define_sample_format_inventory!(F32, F64, U8, S8, U16, S16, U24, S24, U32, S32);
+
 impl SampleFormat {
     /// Storage width of one sample in bits.
     ///
@@ -144,6 +178,31 @@ mod tests {
     #[test]
     fn sample_format_default_is_f32() {
         assert_eq!(SampleFormat::default(), SampleFormat::F32);
+    }
+
+    #[test]
+    fn canonical_inventory_covers_known_formats_once() {
+        assert_eq!(SampleFormat::ALL.len(), 10);
+        for expected in [
+            SampleFormat::F32,
+            SampleFormat::F64,
+            SampleFormat::U8,
+            SampleFormat::S8,
+            SampleFormat::U16,
+            SampleFormat::S16,
+            SampleFormat::U24,
+            SampleFormat::S24,
+            SampleFormat::U32,
+            SampleFormat::S32,
+        ] {
+            assert!(SampleFormat::ALL.contains(&expected), "{expected:?}");
+        }
+        for (index, format) in SampleFormat::ALL.iter().enumerate() {
+            assert!(
+                !SampleFormat::ALL[..index].contains(format),
+                "duplicate inventory entry: {format:?}"
+            );
+        }
     }
 
     #[test]

@@ -149,9 +149,9 @@ read_frame・SampleFormat の方向は後続実装 slice の採用方針であ�
    部分 EOF は clean EOF ではなく `UnexpectedEof` とする契約差分を後続
    製品 slice へ分離する。この slice では実装・テスト oracle を変更しない。
 5. `SampleFormat` の手動 `%10` 列挙は、audio-core 側の public canonical
-   variant inventory（`SampleFormat::ALL` 相当）と exhaustive probe に
-   置き換え、variant 追加時に compile error で検出する方向を採用する。
-   公開 API 追加の承認と命名は後続 slice で確定する。
+   variant inventory `SampleFormat::ALL` と exhaustive probe に置き換える。
+   slice 19 は inventory と probe を同一の variant リストから生成し、
+   未更新の variant 追加を compile error にする。
 
 slice 2 では、代表 important Property のうち `W-IPC-OP` だけを実装した。
 `valid_op(&str)` は crate-private な `valid_op_bytes(&[u8])` へ処理を委ねる
@@ -324,16 +324,16 @@ rf#1015 slice 15 は、`ARC-IDX-LIMIT` のうち `TarArchiveReader::advance` に
 
 rf#1015 slice 18 の実装境界は、`WAV-DECL-GATE` を production scalar/pure decision core で証明することである。core は `SampleFormat`、layout 由来の正の channel count、normalized 済みの正の rate から accept 時の `channels`/`block_align`/`byte_rate` または rejection class を返し、`io::Error`、`Error` payload、`format!`、allocation、Vec、header serialization、`SampleRate::new` normalization、環境アクセスを持たない。`Wire::new` は scalar 抽出、core 呼び出し、rejection class の `ErrorKind` への写像、accept 値への speaker mask/extensible 付与だけを行う thin shell とする。unsupported rejection の production diagnostic は shell に残り、少なくとも source の `io::ErrorKind::InvalidInput` と「対象 sample format が wav_capabilities の wire set にない」という meaning を維持する。
 
-slice 18 の Kani 対象は、core の membership exactness、channel/block_align width exactness、distinct block_align representative × byte_rate boundary ±1、rejection class exactnessと、直接依存する fmt/header serialization non-regressionである。shell-core 接続、`ErrorKind` 写像、diagnostic payload meaning は deterministic regression/proptest に残し、Kani Pass に含めない。diagnostic text、`io::Error` 表現、Vec/header write、`SampleRate::new` normalization、SampleFormat canonical inventory、symbolic rate interior、任意 sink/任意 layout serialization は除外する。channel/rate が正であることは production invariant に由来する入力域であり、`%10` 列挙の限界は D-5 未解決の residual risk として残る。
+slice 18 の Kani 対象は、core の membership exactness、channel/block_align width exactness、distinct block_align representative × byte-rate boundary ±1、rejection class exactnessと、直接依存する fmt/header serialization non-regressionである。slice 19 では membership exactness と `write_sample_documented_policy` の format domainを canonical `SampleFormat::ALL` の symbolic indexへ移し、手動 `%10` 列挙を廃止した。`SampleFormat::ALL` は additive public associated constantであり、同じ variant listから生成される private exhaustive-match probeにより、variant追加時の未更新は compile errorになる。WAV oracleの wire/non-wire partitionは product capability sliceから独立して維持し、canonical variantが未分類なら deterministic partition regressionと membership proofが失敗する。shell-core 接続、`ErrorKind` 写像、diagnostic payload meaning は deterministic regression/proptest に残し、Kani Pass に含めない。diagnostic text、`io::Error` 表現、Vec/header write、`SampleRate::new` normalization、symbolic rate interior、任意 sink/任意 layout serialization は除外する。channel/rate が正であることは production invariant に由来する入力域である。
 
 選択再実行は `mise run test-formal-kani w-ipc-op` / `w-ipc-envelope` に加え、slice 3 の
 `sd-csv-limits` / `sd-byte-budget`、slice 4 の `arc-idx-limit`、slice 5 の
 `arc-payload-limit`、slice 6 の `arc-tar-struct`、slice 7 の `w-frm-codec`、slice 8 の `w-ipc-envelope`、
-slice 9 の `arc-zip-entry-size`、slice 10 の `arc-zip-output-cap`、slice 11 の `arc-zip-measured-total`、slice 12 の `arc-tar-measured-total`、slice 13 の `arc-tar-entry-progress`、slice 14 の `arc-tar-metadata-budget`、slice 15 の `arc-tar-block-budget`、slice 17 の `w-frm-readclass`、slice 18 の `wav-decl-gate` が最小入口である。
+slice 9 の `arc-zip-entry-size`、slice 10 の `arc-zip-output-cap`、slice 11 の `arc-zip-measured-total`、slice 12 の `arc-tar-measured-total`、slice 13 の `arc-tar-entry-progress`、slice 14 の `arc-tar-metadata-budget`、slice 15 の `arc-tar-block-budget`、slice 17 の `w-frm-readclass`、slice 18 の `wav-decl-gate`、slice 19 の `wav-sample-convert` が最小入口である。
 selector なしの `test-formal-kani` は従来の aggregate 挙動を維持し、未知 selector は
 Kani 実行前に exit 2 の usage error で止まる。Property group 全件を対象にした
 generic runner はまだない。`W-IPC-OP`, `W-IPC-ENVELOPE`, `W-FRM-CODEC`, `W-FRM-READCLASS`, `ARC-IDX-LIMIT`, `ARC-PAYLOAD-LIMIT`, `ARC-TAR-STRUCT`,
-`SD-CSV-LIMITS`, `SD-BYTE-BUDGET`, `WAV-DECL-GATE` の選択再実行は `synced`、他 group は引き続き `not_synced`
+`SD-CSV-LIMITS`, `SD-BYTE-BUDGET`, `WAV-DECL-GATE`, `WAV-SAMPLE-CONVERT` の選択再実行は `synced`、他 group は引き続き `not_synced`
 または `deferred` と記録する。実装済みの bound・実測コスト・mutation 証跡は
 ledger §6 と各 slice の evidence を正本とする。
 
@@ -407,6 +407,7 @@ ledger §6 と各 slice の evidence を正本とする。
 | `mise run test-formal-kani arc-tar-struct` | `cargo kani -j1 --output-format terse -p ruviform-io-archive --harness arc_tar_struct` の 1 invocation。`src/tar/read.rs` の `arc_tar_struct_typeflag_exactness` だけを選び、Unwinding Assertions を無効化しない | 同上 |
 | `mise run test-formal-kani sd-csv-limits` | `cargo kani -j1 --output-format terse --all-features -p ruviform-io-structured --harness csv_limit_decision` の 1 invocation。CSV limit decision core の 3 proofだけを選び、Unwinding Assertions を無効化しない | 同上 |
 | `mise run test-formal-kani sd-byte-budget` | `cargo kani -j1 --output-format terse --all-features -p ruviform-io-structured --harness bounded_read_budget_gate` の 1 invocation。Unwinding Assertions を無効化しない | 同上 |
+| `mise run test-formal-kani wav-sample-convert` | `cargo kani --tests -j1 --output-format terse -p ruviform-io-wav --harness write_sample_documented_policy` の 1 invocation。canonical `SampleFormat::ALL` を走査する conversion proof だけを選び、Unwinding Assertions を無効化しない | 同上 |
 
 `test-formal` は常時実行可能な pure Rust lane、`test-formal-kani` は
 環境検出つきの bounded model checking lane であり、どちらも既存 Property
@@ -597,8 +598,8 @@ rejection 時だけ `InvalidInput` の `io::Error` source を lazy に構築す�
 
 | Harness | Bound | 未証明領域 | 補完 |
 | --- | --- | --- | --- |
-| `write_sample_documented_policy`（in-src `src/convert.rs`） | symbolic `f32`（NaN・±Inf・±0・subnormal・±full-scale・任意内部値を全網羅）× symbolic wire format 選択。`#[kani::unwind(16)]` | 非 wire format・frame→packet batch 経路 | 非 wire format は proptest `sample_conversion_matches_documented_policy`、batch 経路は `encoder_packet_stream_is_the_frame_stream` |
-| `wav_decl_gate_membership_exactness`（in-src `src/wav.rs`） | 現行の手動 `%10` inventory の symbolic `SampleFormat` × fixed valid scalars。`#[kani::unwind(8)]` | 将来 variant を含む canonical inventory（D-5）、shell-core 接続、`ErrorKind` 写像、diagnostic payload | proptest `wire_gate_is_exact_membership_plus_byte_rate` と deterministic `unsupported_wire_format_rejection_carries_invalid_input_diagnostic` |
+| `write_sample_documented_policy`（in-src `src/convert.rs`） | symbolic `f32`（NaN・±Inf・±0・subnormal・±full-scale・任意内部値を全網羅）× canonical `SampleFormat::ALL` の symbolic index。`#[kani::unwind(16)]` | frame→packet batch 経路 | batch 経路は `encoder_packet_stream_is_the_frame_stream` |
+| `wav_decl_gate_membership_exactness`（in-src `src/wav.rs`） | canonical `SampleFormat::ALL` の symbolic index × fixed valid scalars。`#[kani::unwind(8)]` | shell-core 接続、`ErrorKind` 写像、diagnostic payload | proptest `wire_gate_is_exact_membership_plus_byte_rate`、deterministic `unsupported_wire_format_rejection_carries_invalid_input_diagnostic`、deterministic `canonical_inventory_partitions_the_wav_wire_oracle_exactly` |
 | `wav_decl_gate_width_exactness`（in-src `src/wav.rs`） | positive symbolic `u32` channel count × symbolic wire format、`rate = 1`。`#[kani::unwind(4)]` | production layout が現在到達する 1..=32 を超える scalar 領域は core の stronger domain であり production bug の主張ではない。byte-rate overflow は `rate = 1` で除外 | shell 経路の kind 安定性は proptest `declaration_mutations_keep_stable_error_kinds` |
 | `wav_decl_gate_byte_rate_boundary_{small,mid,large}_align`（in-src `src/wav.rs`） | concrete matrix: 全 13 種の distinct `block_align`（1..128 を 5+4+4 reps に 3 分割）× boundary rate `u32::MAX/align` の ±1。`#[kani::unwind(8)]` | `u32::MAX/align` から ±2 以上離れた interior rate・symbolic rate 全空間 | interior domain は proptest `wire_gate_is_exact_membership_plus_byte_rate`（boundary ±4 band + uniform rate） |
 | `wav_decl_gate_fmt_and_header_layout`（in-src `src/wav.rs`） | concrete matrix: 5 spec（16 byte `fmt ` 2 件 Mono S16/Stereo F32・extensible 40 byte 3 件 5.1 S24/7.1 F32/custom mask S32）。`#[kani::unwind(64)]` | symbolic byte 内容・header 以外の write 経路 | 任意 spec での header 構造は proptest `open_muxer_writes_complete_header`、wire byte 実経路は roundtrip property |
@@ -617,9 +618,11 @@ slice 4/residual slice で verdict を返せず退役したままである。byt
   由来し、overflow を除外するための assume ではない。width proof の
   `channels > 0` はこの入力域を表す充足可能な仮定であり、boundary overflow
   自体は core が判定する。
-- `SampleFormat` の `%10` inventory は `#[non_exhaustive]` enum に対する手動
-  列挙であり、将来 variant を恒久的に尽くす証明ではない。D-5 は未解決の
-  residual risk として残る。
+- `SampleFormat::ALL` は canonical inventoryであり、audio-core では同じ
+  variant リストから exhaustive-match probe を生成する。variant 追加時に
+  inventory/probe の更新がなければ compile errorになる。WAV proof/testは
+  wire/non-wire oracleを独立に持ち、canonical variantが未分類のまま
+  silent passしない。
 - unsupported diagnostic の exact text と `io::Error` 表現は wire contract で
   はなく未証明領域である。shell が `ErrorKind::Unsupported` と source の
   `io::ErrorKind::InvalidInput`、「wav_capabilities の wire set にない」という
@@ -846,6 +849,8 @@ independent oracleの exactness assertionの反例である。mutantは完全に
 `mise run test-formal` の再実行で緑へ戻した。実行記録は
 `evidence/rf1015/verification-slice17-w-frm-readclass.md` と `runs.jsonl` を参照する。
 
+rf#1015 slice 19 では、WAV declaration membership mutantとして F64 を wire formatへ誤分類し、`mise run test-formal-kani wav-decl-gate` が membership exactnessの `format_tag` assertionで exit 1 を返した。WAV sample conversion mutantとして non-wire F64 が 1 byteをemitするようにし、`mise run test-formal-kani wav-sample-convert` が `out.is_empty()` assertionで exit 1 を返した。さらに `SampleFormat::ALL` inventoryから S32 を省く compile-time probe mutationでは、`mise run check ruviform-audio-core` が `E0004 non-exhaustive patterns` で失敗した。いずれの mutantも byte-for-byteで完全 revertし、canonical laneまたは checkの post-revert再実行で緑へ戻した。
+
 slice 2 の `W-IPC-OP` では、verified Sync Commit を
 `5024268f56339c91ba0487fe8d87198a8d529cab` とする。これは製品実装・proof
 harness・mise laneを変更した最後の commitであり、selective Kani、mutation、
@@ -941,6 +946,8 @@ core、in-src proof、deterministic regression、selective laneを含む
 `40ff06c4fc7f6426dbf924393ecb35e57b8f38b5` を verified Sync Commit とする。後続の
 docs/skill/evidence-only commitは verified Sync Commitを動かさない。製品/proof/mise差分が加わった場合は
 再検証なしに進めない。
+
+slice 19 の `WAV-SAMPLE-CONVERT` / `WAV-DECL-GATE` canonical inventory migrationでは、canonical inventory/probe、WAV proof/test migration、selective laneを含む `2617f2d4122d17789e867492abdd138b2b3f9958` を verified Sync Commit とする。後続の docs/skill/evidence-only commitはこの SHAを更新しない。
 
 ## 判定語彙と fail-closed
 

@@ -347,6 +347,7 @@ mise run test-formal-kani arc-tar-struct  # selective TAR typeflag decision-core
 mise run test-formal-kani sd-csv-limits   # selective CSV limit decision-core proofs only
 mise run test-formal-kani sd-byte-budget  # selective BoundedRead byte-budget proof only
 mise run test-formal-kani wav-decl-gate  # selective WAV declaration-gate proofs plus fmt/header non-regression only
+mise run test-formal-kani wav-sample-convert  # selective canonical-inventory WAV sample conversion proof only
 ```
 
 Responsibilities are split rather than duplicated. `POLICIES.md` §6 is the
@@ -379,7 +380,7 @@ for the TAR measured total read-window/accumulation decision-core proof,
 `arc-tar-entry-progress` for the TAR entry progress/read-demand composition
 decision-core proof, `arc-tar-struct` for the TAR typeflag
 decision-core proof, `sd-csv-limits` for the CSV limit decision-core proofs,
-and `sd-byte-budget` for the `BoundedRead` proof, and `wav-decl-gate` for the WAV declaration-gate core plus directly dependent fmt/header serialization proofs.
+and `sd-byte-budget` for the `BoundedRead` proof, `wav-decl-gate` for the WAV declaration-gate core plus directly dependent fmt/header serialization proofs, and `wav-sample-convert` for the canonical `SampleFormat::ALL` conversion proof.
 There is still no generic Property-group runner; record unaffected or
 unimplemented selectors as `not_synced` instead of claiming synchronization.
 Unknown selectors are usage errors (exit 2) before environment detection or
@@ -484,8 +485,10 @@ wav_decl_gate` invocation; the substring selects the six migrated harnesses
 `wav_decl_gate_membership_exactness`, `wav_decl_gate_width_exactness`,
 `wav_decl_gate_byte_rate_boundary_{small,mid,large}_align`, and
 `wav_decl_gate_fmt_and_header_layout`, and does not select the separate
-`open_muxer_spec_contract_*` harnesses. None of these selective entries
-disables Unwinding Assertions.
+`open_muxer_spec_contract_*` harnesses. The `wav-sample-convert` selector
+runs one `--tests -j1 -p ruviform-io-wav --harness write_sample_documented_policy`
+invocation against the canonical `SampleFormat::ALL` conversion proof. None
+of these selective entries disables Unwinding Assertions.
 
 The former `--no-unwinding-checks` invocation for `ruviform-io-structured`
 was removed in rf#1015 slice 3. The historical invocation bounded `csv_core`'s
@@ -531,8 +534,9 @@ required mutation evidence is the selective Kani lane (`w-ipc-op`,
 `w-ipc-envelope`, `w-frm-codec`, `w-frm-readclass`, `arc-idx-limit`, `arc-tar-metadata-budget`,
 `arc-tar-block-budget`, `arc-payload-limit`,
 `arc-zip-entry-size`, `arc-zip-output-cap`, `arc-zip-measured-total`,
-`arc-tar-measured-total`, `arc-tar-entry-progress`, `arc-tar-struct`, or `sd-csv-limits`),
-not only proptest. The mutant /
+`arc-tar-measured-total`, `arc-tar-entry-progress`, `arc-tar-struct`,
+`sd-csv-limits`, `wav-decl-gate`, or `wav-sample-convert`), not only
+proptest. The mutant /
 observed failure / revert triple goes into `evidence/<issue>/` — a suite that
 cannot fail is not a gate.
 
