@@ -413,7 +413,8 @@ cargo test --locked -p ruviform-io-wav --test formal_wav
 # for the TAR entry progress/read-demand composition decision-core proof,
 # `arc-tar-struct` for the TAR typeflag decision-core
 # proof, `sd-csv-limits` for the structured CSV limit decision-core proofs,
-# and `sd-byte-budget` for the structured BoundedRead proof. Unknown selectors
+# and `sd-byte-budget` for the structured BoundedRead proof, and
+# `wav-sample-convert` for the canonical inventory sample-conversion proof. Unknown selectors
 # are usage errors and exit before
 # environment detection. In
 # WSL the repository is
@@ -443,14 +444,14 @@ cargo test --locked -p ruviform-io-wav --test formal_wav
 # (fail-closed). Provision runbook:
 # docs/specs/formal-verification.md.
 [tasks.test-formal-kani]
-description = "Issue #806/#1015 Kani bounded-proof lane (manual/opt-in — NOT a CI-required gate): no selector keeps the aggregate invocations; `w-ipc-op`, `w-ipc-envelope`, `w-frm-codec`, `w-frm-readclass`, `arc-idx-limit`, `arc-tar-metadata-budget`, `arc-tar-block-budget`, `arc-payload-limit`, `arc-zip-entry-size`, `arc-zip-output-cap`, `arc-zip-measured-total`, `arc-tar-measured-total`, `arc-tar-entry-progress`, `arc-tar-struct`, `sd-csv-limits`, `sd-byte-budget`, and `wav-decl-gate` run only their selective proofs; unknown selectors exit 2 before Kani. env-detect (native cargo kani → WSL2 distro); WSL target dir on the native FS, never /mnt; verdict aggregates invocations; honest `not_run` + reason + provision guidance and exit 0 when no environment exists; exit 1 only on a real verification failure"
+description = "Issue #806/#1015 Kani bounded-proof lane (manual/opt-in — NOT a CI-required gate): no selector keeps the aggregate invocations; `w-ipc-op`, `w-ipc-envelope`, `w-frm-codec`, `w-frm-readclass`, `arc-idx-limit`, `arc-tar-metadata-budget`, `arc-tar-block-budget`, `arc-payload-limit`, `arc-zip-entry-size`, `arc-zip-output-cap`, `arc-zip-measured-total`, `arc-tar-measured-total`, `arc-tar-entry-progress`, `arc-tar-struct`, `sd-csv-limits`, `sd-byte-budget`, `wav-decl-gate`, and `wav-sample-convert` run only their selective proofs; unknown selectors exit 2 before Kani. env-detect (native cargo kani → WSL2 distro); WSL target dir on the native FS, never /mnt; verdict aggregates invocations; honest `not_run` + reason + provision guidance and exit 0 when no environment exists; exit 1 only on a real verification failure"
 raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 
 usage() {
-  echo "usage: mise run test-formal-kani [w-ipc-op|w-ipc-envelope|w-frm-codec|w-frm-readclass|arc-idx-limit|arc-tar-metadata-budget|arc-tar-block-budget|arc-payload-limit|arc-zip-entry-size|arc-zip-output-cap|arc-zip-measured-total|arc-tar-measured-total|arc-tar-entry-progress|arc-tar-struct|sd-csv-limits|sd-byte-budget|wav-decl-gate]" >&2
+  echo "usage: mise run test-formal-kani [w-ipc-op|w-ipc-envelope|w-frm-codec|w-frm-readclass|arc-idx-limit|arc-tar-metadata-budget|arc-tar-block-budget|arc-payload-limit|arc-zip-entry-size|arc-zip-output-cap|arc-zip-measured-total|arc-tar-measured-total|arc-tar-entry-progress|arc-tar-struct|sd-csv-limits|sd-byte-budget|wav-decl-gate|wav-sample-convert]" >&2
 }
 
 if [ "$#" -gt 1 ]; then
@@ -459,7 +460,7 @@ if [ "$#" -gt 1 ]; then
 fi
 SELECTOR="${1:-}"
 case "$SELECTOR" in
-  ""|w-ipc-op|w-ipc-envelope|w-frm-codec|w-frm-readclass|arc-idx-limit|arc-tar-metadata-budget|arc-tar-block-budget|arc-payload-limit|arc-zip-entry-size|arc-zip-output-cap|arc-zip-measured-total|arc-tar-measured-total|arc-tar-entry-progress|arc-tar-struct|sd-csv-limits|sd-byte-budget|wav-decl-gate) ;;
+  ""|w-ipc-op|w-ipc-envelope|w-frm-codec|w-frm-readclass|arc-idx-limit|arc-tar-metadata-budget|arc-tar-block-budget|arc-payload-limit|arc-zip-entry-size|arc-zip-output-cap|arc-zip-measured-total|arc-tar-measured-total|arc-tar-entry-progress|arc-tar-struct|sd-csv-limits|sd-byte-budget|wav-decl-gate|wav-sample-convert) ;;
   *)
     usage
     exit 2
@@ -508,6 +509,8 @@ if cargo kani --version >/dev/null 2>&1; then
     cargo kani -j1 --output-format terse --all-features -p ruviform-io-structured --harness bounded_read_budget_gate || rc=1
   elif [ "$SELECTOR" = "wav-decl-gate" ]; then
     cargo kani --tests -j1 --output-format terse -p ruviform-io-wav --harness wav_decl_gate || rc=1
+  elif [ "$SELECTOR" = "wav-sample-convert" ]; then
+    cargo kani --tests -j1 --output-format terse -p ruviform-io-wav --harness write_sample_documented_policy || rc=1
   else
     cargo kani --tests -j4 --output-format terse -p ruviform-ui -p ruviform-ui-test -p ruviform-io-archive || rc=1
     cargo kani --tests -j4 --output-format terse --all-features -p ruviform-io-structured || rc=1
@@ -575,6 +578,8 @@ if command -v wsl.exe >/dev/null 2>&1; then
       wsl.exe -d "$DISTRO" -- bash -lc "cd '$REPO_WSL' && CARGO_TARGET_DIR=\"\$HOME/.cache/ruviform-kani/target\" cargo kani -j1 --output-format terse --all-features -p ruviform-io-structured --harness bounded_read_budget_gate" || rc=1
     elif [ "$SELECTOR" = "wav-decl-gate" ]; then
       wsl.exe -d "$DISTRO" -- bash -lc "cd '$REPO_WSL' && CARGO_TARGET_DIR=\"\$HOME/.cache/ruviform-kani/target\" cargo kani --tests -j1 --output-format terse -p ruviform-io-wav --harness wav_decl_gate" || rc=1
+    elif [ "$SELECTOR" = "wav-sample-convert" ]; then
+      wsl.exe -d "$DISTRO" -- bash -lc "cd '$REPO_WSL' && CARGO_TARGET_DIR=\"\$HOME/.cache/ruviform-kani/target\" cargo kani --tests -j1 --output-format terse -p ruviform-io-wav --harness write_sample_documented_policy" || rc=1
     else
       wsl.exe -d "$DISTRO" -- bash -lc "cd '$REPO_WSL' && CARGO_TARGET_DIR=\"\$HOME/.cache/ruviform-kani/target\" cargo kani --tests -j4 --output-format terse -p ruviform-ui -p ruviform-ui-test -p ruviform-io-archive" || rc=1
       wsl.exe -d "$DISTRO" -- bash -lc "cd '$REPO_WSL' && CARGO_TARGET_DIR=\"\$HOME/.cache/ruviform-kani/target\" cargo kani --tests -j4 --output-format terse --all-features -p ruviform-io-structured" || rc=1
