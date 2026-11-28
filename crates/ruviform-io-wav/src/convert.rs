@@ -130,28 +130,21 @@ mod tests {
 mod proofs {
     use super::*;
 
-    /// For a symbolic `f32` and every `SampleFormat`: wire formats
-    /// emit exactly `bits_per_sample / 8` little-endian bytes that
-    /// satisfy the documented policy (`NaN` → silence code point,
-    /// `>= 1.0` → positive full scale, `<= -1.0` → negative full
-    /// scale, `F32` bit-verbatim); formats outside the wire set emit
-    /// nothing.
+    /// For a symbolic `f32` and every variant in the canonical
+    /// `SampleFormat::ALL` inventory: wire formats emit exactly
+    /// `bits_per_sample / 8` little-endian bytes that satisfy the
+    /// documented policy (`NaN` → silence code point, `>= 1.0` →
+    /// positive full scale, `<= -1.0` → negative full scale, `F32`
+    /// bit-verbatim); formats outside the wire set emit nothing.
+    /// The index assumption is the input-domain restriction to the
+    /// canonical slice, not a restriction on the `f32` or format
+    /// values represented by that slice.
     #[kani::proof]
     #[kani::unwind(16)]
     fn write_sample_documented_policy() {
-        let sel: u8 = kani::any();
-        let format = match sel % 10 {
-            0 => SampleFormat::F32,
-            1 => SampleFormat::F64,
-            2 => SampleFormat::U8,
-            3 => SampleFormat::S8,
-            4 => SampleFormat::U16,
-            5 => SampleFormat::S16,
-            6 => SampleFormat::U24,
-            7 => SampleFormat::S24,
-            8 => SampleFormat::U32,
-            _ => SampleFormat::S32,
-        };
+        let format_index: usize = kani::any();
+        kani::assume(format_index < SampleFormat::ALL.len());
+        let format = SampleFormat::ALL[format_index];
         let value: f32 = kani::any();
         let mut out = Vec::with_capacity(4);
         write_sample(&mut out, format, value);
