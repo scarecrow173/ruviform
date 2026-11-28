@@ -90,7 +90,11 @@ mutation run の fail は検出成功であり、lane regression とは区別す
 
 ## branch CI
 
-初回 evidence commit 時点では NotRun。branch CI は最終 code head push 後に `workflow_dispatch` で実行し、run URL・target SHA・conclusion を本証跡へ追記する。branch CI green は Proof Pass や consumer compatibility evidence ではなく、merge 後 main 統合検証の代用でもない。
+`gh workflow run ci.yml --repo scarecrow173/ruviform --ref test/1015-sampleformat-inventory` で manual dispatchし、run <https://github.com/scarecrow173/ruviform/actions/runs/46173454015> を foreground `gh run watch --exit-status` で追跡した。target headは evidence commit `e7ed36915788fa0f29d6128d129c5788dbe9b3ec`、createdAt `2026-11-28T18:00:15Z`、最終 status `completed`、conclusion `success`、23/23 job success（`ci-summary` を含む）、updatedAt `2026-11-28T18:13:32Z` である。
+
+初回 attempt では `l1-real-verify (windows-latest)` が `ruviform-plugin-test-clap` の real-plugin attach integration 2件（`attach_midi_note_off_releases_to_silence`、`attach_transport_clicks_follow_production_plan_musical_handoff`）で failし、`ci-summary` も failだった。この laneは本 sliceの lease外 plugin/real-time attach経路であり、失敗は compile errorではなく runtime timing/evidence assertionだった。`gh run rerun --failed` で同じ runの failed jobだけを再実行したところ同 laneは passし、run全体は successへ収束した。初回 failureと rerun passを区別して記録し、flaky と断定はしない。
+
+branch CI は対象 branch headの検証であり、Proof Passや consumer互換 Passへ転用しない。merge後 main統合検証の代用でもない。
 
 ## Consumer impact assessment（repo 内 baseline）
 
