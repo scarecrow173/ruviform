@@ -1,9 +1,9 @@
 # rf#1072 production runner coordinated state capture — local verification evidence
 
-Date: 2026-11-29  
-OS: Microsoft Windows NT 10.0.26300.9974（Git Bash/MSYS shell）  
-Branch: `feat/1072-production-runner-capture`  
-Implementation verification baseline: `919cc389aca92ce7816a0cf2001230d73292718f`  
+Date: 2026-11-29
+OS: Microsoft Windows NT 10.0.26300.9974（Git Bash/MSYS shell）
+Branch: `feat/1072-production-runner-capture`
+Implementation verification baseline: `919cc389aca92ce7816a0cf2001230d73292718f`
 Scope: production reference-runner slice only。これは local validation であり、merge 後 CI を統合検証証拠として代替しない。最終 PR head は本 evidence 追加だけを行う descendant of `919cc389aca92ce7816a0cf2001230d73292718f` であり、baseline から implementation diff を追加しない。
 
 Baseline note: sweep 前に最新 `origin/main` `f1865381c7da2a254b146d601cdc8349087fea74`（docs-only PR #1078）を取り込んだ。`Cargo.lock` diff なし。`*-full`、Feature Matrix、MSRV、3OS 横断は日常ローカル検証では NotRun とし、branch CI / merge後 CI / Daily CI に委譲する。
