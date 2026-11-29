@@ -2,7 +2,7 @@
 id: "DESIGN-IU1lGo1bpX6HshjnfG5CFw"
 type: "design"
 status: "proposed"
-title: "rf#1071 OfflineRenderSupport Verified scoped attestation foundation"
+title: "rf#1071 OfflineRenderSupport scoped attestation and real-ABI offline verification harness"
 created: "2026-11-29"
 updated: "2026-11-29"
 owners: []
@@ -15,6 +15,8 @@ relations:
       - "crates/ruviform-audio-plugin-bridge/src/attach.rs"
       - "crates/ruviform-audio-plugin-bridge/src/node.rs"
       - "crates/ruviform-audio-plugin-bridge/src/cap.rs"
+      - "crates/ruviform-plugin-test-vst3/tests/l1_offline_render_test_plugin_e2e.rs"
+      - "crates/ruviform-plugin-test-clap/tests/l1_offline_render_test_plugin_e2e.rs"
     modified:
       - "crates/ruviform-audio/src/typed/runtime.rs"
       - "crates/ruviform-audio/src/render.rs"
@@ -46,9 +48,10 @@ relations:
     - "docs/test-specs/rf1071-offline-render-support.md"
   references: []
   defers:
-    - "real ABI VST3/CLAP offline verification harness"
-    - "positive Verified issuance and L1 evidence"
-    - "deterministic fixture oracle and block-split positive proof"
+    - "AC8 crash/timeout injection failure matrix"
+    - "render program digest runtime verification"
+    - "host provenance query"
+    - "rf#1072 capture provenance vocabulary integration"
   deferred-by: []
 ---
 
@@ -58,7 +61,7 @@ relations:
 
 `OfflineRenderSupport::Verified` を、plugin 実装や VST3/CLAP 標準一般の性質ではなく、**1 つの plugin instance に対する scoped verification の結果**として定義する。production bridge は attestation 入力がない限り `Unknown` のままとし、scope が一致しない入力や未検証入力を `Verified` へ昇格しない。
 
-本書は foundation slice の authoritative contract を定める。real ABI harness、positive Verified issuance、fixture oracle、L1 execution evidence は後続 slice であり、本 slice の設計上の前提にはするが実装済み・合格済みとして扱わない。
+本書は foundation slice の authoritative contract を定める。real ABI harness、positive Verified issuance、fixture oracle、L1 execution evidence は AC4-7 slice で実装した。AC8 injection matrix、render program digest runtime 照合、host provenance query、rf#1072 語彙統合は後続である。
 
 ## 用語と責務
 
@@ -118,7 +121,7 @@ plugin artifact、ABI、host mode、adapter revision、initial state digest、tr
 
 `AdapterCapability::offline_render` を独立次元として追加する。これは backend 一般の実測状況を表す matrix field であり、instance-scoped `Verified` と混同しない。`state_save_restore = Verified` は state verb の証拠であって、offline equivalence の block-split/state/transport/latency/tail oracle を満たさない。したがって state save/restore だけから offline `Verified` を導かない。
 
-本 foundation slice では real ABI offline harness が未実装であり、全 backend の `offline_render` は `Unknown` である。これは合格ではなく未実測の正直な記録である。
+AC4-7 slice では VST3/CLAP 両方の scoped fixture baseline evidence がそろったため、`Backend::L1.offline_render` だけを scope 限定付きで `Verified` とする。`Backend::Clap`/`Backend::Vst3` は ABI 全般の能力ではないため `Unknown` のままである。
 
 ## host mode の扱い
 
@@ -138,3 +141,18 @@ L0 と L1 は process isolation、lookahead/latency、ordering、crash/timeout �
 - verification failure、missing artifact、plugin crash/timeout、scope mismatch を機械可読 evidence で Fail/Unsupported/NotRun に分類する harness。
 - render program digest と `PluginNode` 保持 attestationの実行時照合。
 - host provenance query（descriptor/artifact/ABI/revision）の authoritative surface。
+
+
+## AC4-7 implementation update（2026-11-29）
+
+positive harness は VST3/CLAP `test_stateful` real ABI fixture を production scan/load/instantiate/activate/start/attach 経路で L1 out-of-process に起動し、Source → `PluginNode` → Sink の typed graph を `PreparedRender::compile` して production `render()` で駆動する。mock processor、test-only double、in-process bridge、manual `RtRuntime` loop を Pass 根拠にしない。
+
+測定 scope は 48 kHz stereo、activation `min_frames=1`/`max_frames=8192`、baseline callback chunk 8192、L1 `lookahead_blocks=64`、latency 524288 frames、range `0..4096`、tail `Known(4096)`、live input なしである。大きな lookahead は sleep や realtime 化を使わず async L1 ring の cold-start/order race を scoped margin へ変換するためである。emitted window では warmup 64 block だけが pass-through、drop/result failure 0 を oracle とは別に確認し、残る race は retry で吸収せず Failed とする。
+
+初期 state は `StartProcessing` 後・audio submit 前の production `SaveState` blob で確定し、documented default plain gain 1.0 を ABI 別 layout から検証する。canonical serialization は production blob bytes そのもの、transport/event program digest は input signal、range/tail/job geometry、callback chunk、initial gain、gain event frame/sequence/normalized bits を含む canonical text の SHA-256 である。
+
+oracle は fixture source を呼ばず、documented gain law `out=in*gain` を独立実装する。gain event は frame offset で plain gain へ denormalize して切り替え、同 frame では sequence 順に後段を有効値とし、block 末尾 gain を carry する。L1 endpoint は declared latency を実際に持つため、PDC emission position `p` は input position `p` に対応する。`job_end = range_end + tail + latency` による pipeline drain を含め、`to_bits` の bit-exact 比較だけを Pass とする。
+
+preflight が render 前に `Verified` を要求する循環は two-phase で扱う。最初の render は test-local provisional measurement input であり evidence に残さない。oracle 一致時だけ final scoped attestation を発行し、fresh instance で confirmation render を実行する。confirmation が bit-exact かつ L1 counter が clean な場合だけ positive outcome の `verified_issued=true` を記録する。
+
+non-default probe は同一 program を callback chunk 128 で実行する。現行 L1 sequence latency は物理 submit block 基準であり、sub-`max_frames` drive では declared frame latency と一致しないため、この probe は bit-exact 不変ではなく Failed として記録し、その scope の Verified は発行しない。capability matrix promotion は baseline exact-chunk scope に限定する。sub-max split を positive にするには render driver、`PluginNode`、または host latency model の scope 外変更が必要である。

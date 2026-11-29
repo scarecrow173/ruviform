@@ -2,7 +2,7 @@
 id: "IMPL-patDiERnKYL8uHjx5EKjvR"
 type: "impl"
 status: "completed"
-title: "rf#1071 OfflineRenderSupport scoped attestation foundation implementation record"
+title: "rf#1071 OfflineRenderSupport scoped attestation and offline verification implementation record"
 created: "2026-11-29"
 updated: "2026-11-29"
 owners: []
@@ -101,3 +101,25 @@ canonical lane matrix は `evidence/rf1071/verification.md` のとおり、指�
 - render program digest と `PluginNode` 保持 attestationの実行時照合。
 - host provenance query（descriptor/artifact/ABI/revision）の authoritative surface。
 - docs index は生成物であり、Coordinator が統合時に整備する。
+
+
+## AC4-7 implementation update（2026-11-29）
+
+### Changes
+
+- `crates/ruviform-plugin-test-vst3/tests/l1_offline_render_test_plugin_e2e.rs` / CLAP counterpartを追加。real ABI `test_stateful`を L1 production routeで起動し、production `PreparedRender`/`render()`、test-local CaptureEncoder/NullMuxer、独立 gain oracle、two-phase attestationを実装した。
+- 両 fixture crate `Cargo.toml`に、Coordinator承認済みの最小 lease拡張として既存 workspace path dev-dependencies `ruviform-exec`/`ruviform-io-file`/`ruviform-media-io`を追加した。外部依存は追加していない。
+- `mise.toml`の `test-l1-real-plugin`に offline target選択を追加した。
+- `cap.rs`の `Backend::L1.offline_render`を scoped evidenceに基づき `Verified`へ更新し、ABI-wide rowsは `Unknown`のままにした。
+
+### Measurement scope and result shape
+
+baseline scopeは 48 kHz stereo、activation/callback 8192 frames、lookahead 64、latency 524288 frames、range `0..4096`、tail `Known(4096)`、live inputなし。confirmation passでは emitted 8192 framesが independent oracleと bit-exact一致し、`passthrough_submits=64`（warmupのみ）、drop/result failure 0だった。callback chunk 128 probeは bit-exact不変ではなく、drop/pass-through anomalyを伴う Failedである。したがって split scopeは Verifiedに昇格しない。
+
+provisional measurementは attestation循環を解くための test-local inputであり、final evidenceではない。final attestationは measurement pass後にだけ発行し、fresh confirmation renderの passだけを positive evidenceとする。
+
+### Remaining residual
+
+- AC8 crash/timeout injection matrixは未実装。missing artifactは assert failure、自然発生失敗は JSON outcomeの Failed/NotRun detailに記録する。
+- sub-`max_frames` splitで latency/orderを positiveに保つには scope外の render driver/`PluginNode`/host latency model変更が必要である。
+- render program digest runtime照合、host provenance query、rf#1072語彙統合は後続。

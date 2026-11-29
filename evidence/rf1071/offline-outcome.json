@@ -1,0 +1,380 @@
+{
+  "schema": "rf1071-offline-run/1",
+  "generated_at_utc": "2026-11-29T11:40:57Z",
+  "base_sha": "f1865381c7da2a254b146d601cdc8349087fea74",
+  "head_sha_at_verification": "f1865381c7da2a254b146d601cdc8349087fea74",
+  "working_tree_uncommitted": true,
+  "content_identification": "verification ran before the PR commit; exact harness/matrix/lane source file SHA-256 values identify the measured content",
+  "source_file_sha256": {
+    "crates/ruviform-plugin-test-vst3/tests/l1_offline_render_test_plugin_e2e.rs": "7e45462c8ff5acd83ba385c06aef68118fe6bf1b72da0f0aa64e1d71913c921b",
+    "crates/ruviform-plugin-test-clap/tests/l1_offline_render_test_plugin_e2e.rs": "717e32819d6e806e9ddc7fe62af0b3427a239a4b79ee826973cb0c76818f8ac8",
+    "crates/ruviform-audio-plugin-bridge/src/cap.rs": "32eec8aecde16b9b11d3c5f3dd591686f8e01e1785ed0871fa08e50087e733b6",
+    "mise.toml": "be06556e37c262e07d2ded66792a6459d89407dd368e31cedaae030680b3faff"
+  },
+  "environment": {
+    "os": "MINGW64_NT-10.0-26300 DESKTOP-NH00KUI 3.6.7-fb42d713.x86_64 2026-03-29 11:44 UTC x86_64 Msys",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "mise": "2026.11.2 windows-x64 (2026-11-05)"
+  },
+  "lanes": [
+    {
+      "lane": "aux-build-plugin-export",
+      "exit": 0
+    },
+    {
+      "lane": "lane01-fmt-check",
+      "exit": 0
+    },
+    {
+      "lane": "lane02-check-audio",
+      "exit": 0
+    },
+    {
+      "lane": "lane03-lint-audio",
+      "exit": 0
+    },
+    {
+      "lane": "lane04-test-audio",
+      "exit": 0
+    },
+    {
+      "lane": "lane05-check-plugin-bridge",
+      "exit": 0
+    },
+    {
+      "lane": "lane06-lint-plugin-bridge",
+      "exit": 0
+    },
+    {
+      "lane": "lane07-test-plugin-bridge",
+      "exit": 0
+    },
+    {
+      "lane": "lane08-check-plugin-host",
+      "exit": 0
+    },
+    {
+      "lane": "lane09-lint-plugin-host",
+      "exit": 0
+    },
+    {
+      "lane": "lane10-test-plugin-host",
+      "exit": 0
+    },
+    {
+      "lane": "lane11-check-l1-real-plugin",
+      "exit": 0
+    },
+    {
+      "lane": "lane12-lint-l1-real-plugin",
+      "exit": 0
+    },
+    {
+      "lane": "lane13-test-l1-real-plugin",
+      "exit": 0
+    }
+  ],
+  "outcomes": [
+    {
+      "schema": "rf1071-offline-outcome/1",
+      "abi": "clap",
+      "host_mode": "L1",
+      "plugin_id": "org.ruviform-test.clap-test-stateful",
+      "plugin_version": "0.0.0",
+      "case": "baseline_max_frames_measurement",
+      "phase": "provisional_measurement",
+      "callback_chunk": 8192,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Pass",
+      "detail": "bit-exact oracle match with matched L1 blocks",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": true
+      },
+      "verified_issued": false,
+      "frames_emitted": 8192,
+      "latency_frames": 524288,
+      "tail_spec": "Known(4096)",
+      "initial_state": {
+        "method": "production SaveState immediately after StartProcessing before audio; documented default plain gain 1.0; canonical serialization is the byte-exact production blob",
+        "sha256": "5951a387e30e669a21ba5e8078ac8d79c14f22593513d7702fb68383fae1a022"
+      },
+      "transport_program_sha256": "fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e",
+      "artifact": {
+        "kind": "BinarySha256",
+        "sha256": "a9422c99c5841c16bad7296e6a43d1796fb56e57180229ed2606d1bc7474eae1",
+        "path": "G:\\orca\\workspaces\\ruviform\\rf1071-offline-harness\\target\\debug\\ruviform_plugin_test_clap.dll"
+      },
+      "adapter_revision": "f1865381c7da2a254b146d601cdc8349087fea74",
+      "counters": {
+        "passthrough_submits": 64,
+        "dropped_submits": 0,
+        "results_failed_observed": 0,
+        "results_dropped": 0
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/1",
+      "abi": "clap",
+      "host_mode": "L1",
+      "plugin_id": "org.ruviform-test.clap-test-stateful",
+      "plugin_version": "0.0.0",
+      "case": "baseline_max_frames_confirmation",
+      "phase": "final_confirmation",
+      "callback_chunk": 8192,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Pass",
+      "detail": "bit-exact oracle match with matched L1 blocks",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": true
+      },
+      "verified_issued": true,
+      "frames_emitted": 8192,
+      "latency_frames": 524288,
+      "tail_spec": "Known(4096)",
+      "initial_state": {
+        "method": "production SaveState immediately after StartProcessing before audio; documented default plain gain 1.0; canonical serialization is the byte-exact production blob",
+        "sha256": "5951a387e30e669a21ba5e8078ac8d79c14f22593513d7702fb68383fae1a022"
+      },
+      "transport_program_sha256": "fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e",
+      "artifact": {
+        "kind": "BinarySha256",
+        "sha256": "a9422c99c5841c16bad7296e6a43d1796fb56e57180229ed2606d1bc7474eae1",
+        "path": "G:\\orca\\workspaces\\ruviform\\rf1071-offline-harness\\target\\debug\\ruviform_plugin_test_clap.dll"
+      },
+      "adapter_revision": "f1865381c7da2a254b146d601cdc8349087fea74",
+      "counters": {
+        "passthrough_submits": 64,
+        "dropped_submits": 0,
+        "results_failed_observed": 0,
+        "results_dropped": 0
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/1",
+      "abi": "clap",
+      "host_mode": "L1",
+      "plugin_id": "org.ruviform-test.clap-test-stateful",
+      "plugin_version": "0.0.0",
+      "case": "callback_chunk_128_probe",
+      "phase": "split_probe",
+      "callback_chunk": 128,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Failed",
+      "detail": "oracle mismatch: Some((0, 0, -0.23969072, -0.75))",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": false
+      },
+      "verified_issued": false,
+      "frames_emitted": 8192,
+      "latency_frames": 524288,
+      "tail_spec": "Known(4096)",
+      "initial_state": {
+        "method": "production SaveState immediately after StartProcessing before audio; documented default plain gain 1.0; canonical serialization is the byte-exact production blob",
+        "sha256": "5951a387e30e669a21ba5e8078ac8d79c14f22593513d7702fb68383fae1a022"
+      },
+      "transport_program_sha256": "69ad7e0e68f59d60f590786543913a4270bc640827a948b4f2487de1649b1574",
+      "artifact": {
+        "kind": "BinarySha256",
+        "sha256": "a9422c99c5841c16bad7296e6a43d1796fb56e57180229ed2606d1bc7474eae1",
+        "path": "G:\\orca\\workspaces\\ruviform\\rf1071-offline-harness\\target\\debug\\ruviform_plugin_test_clap.dll"
+      },
+      "adapter_revision": "f1865381c7da2a254b146d601cdc8349087fea74",
+      "counters": {
+        "passthrough_submits": 4145,
+        "dropped_submits": 3374,
+        "results_failed_observed": 0,
+        "results_dropped": 0
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/1",
+      "abi": "vst3",
+      "host_mode": "L1",
+      "plugin_id": "946b2f8dc5a1073ef4b89d26c7e35a81",
+      "plugin_version": "0.0.0",
+      "case": "baseline_max_frames_measurement",
+      "phase": "provisional_measurement",
+      "callback_chunk": 8192,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Pass",
+      "detail": "bit-exact oracle match with matched L1 blocks",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": true
+      },
+      "verified_issued": false,
+      "frames_emitted": 8192,
+      "latency_frames": 524288,
+      "tail_spec": "Known(4096)",
+      "initial_state": {
+        "method": "production SaveState immediately after StartProcessing before audio; documented default plain gain 1.0; canonical serialization is the byte-exact production blob",
+        "sha256": "65a76e693fc229758977b539f355e9974b7bdaeda236aaf4e470f069fb91006e"
+      },
+      "transport_program_sha256": "fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e",
+      "artifact": {
+        "kind": "BinarySha256",
+        "sha256": "5d54f2efd3dbff4cc4a974fb76c5a1ec38f1f53adf13fef00280c3c627b6a794",
+        "path": "G:\\orca\\workspaces\\ruviform\\rf1071-offline-harness\\target\\debug\\ruviform_plugin_test_vst3.dll"
+      },
+      "adapter_revision": "f1865381c7da2a254b146d601cdc8349087fea74",
+      "counters": {
+        "passthrough_submits": 64,
+        "dropped_submits": 0,
+        "results_failed_observed": 0,
+        "results_dropped": 0
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/1",
+      "abi": "vst3",
+      "host_mode": "L1",
+      "plugin_id": "946b2f8dc5a1073ef4b89d26c7e35a81",
+      "plugin_version": "0.0.0",
+      "case": "baseline_max_frames_confirmation",
+      "phase": "final_confirmation",
+      "callback_chunk": 8192,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Pass",
+      "detail": "bit-exact oracle match with matched L1 blocks",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": true
+      },
+      "verified_issued": true,
+      "frames_emitted": 8192,
+      "latency_frames": 524288,
+      "tail_spec": "Known(4096)",
+      "initial_state": {
+        "method": "production SaveState immediately after StartProcessing before audio; documented default plain gain 1.0; canonical serialization is the byte-exact production blob",
+        "sha256": "65a76e693fc229758977b539f355e9974b7bdaeda236aaf4e470f069fb91006e"
+      },
+      "transport_program_sha256": "fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e",
+      "artifact": {
+        "kind": "BinarySha256",
+        "sha256": "5d54f2efd3dbff4cc4a974fb76c5a1ec38f1f53adf13fef00280c3c627b6a794",
+        "path": "G:\\orca\\workspaces\\ruviform\\rf1071-offline-harness\\target\\debug\\ruviform_plugin_test_vst3.dll"
+      },
+      "adapter_revision": "f1865381c7da2a254b146d601cdc8349087fea74",
+      "counters": {
+        "passthrough_submits": 64,
+        "dropped_submits": 0,
+        "results_failed_observed": 0,
+        "results_dropped": 0
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/1",
+      "abi": "vst3",
+      "host_mode": "L1",
+      "plugin_id": "946b2f8dc5a1073ef4b89d26c7e35a81",
+      "plugin_version": "0.0.0",
+      "case": "callback_chunk_128_probe",
+      "phase": "split_probe",
+      "callback_chunk": 128,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Failed",
+      "detail": "oracle mismatch: Some((0, 0, 0.564433, -0.75))",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": false
+      },
+      "verified_issued": false,
+      "frames_emitted": 8192,
+      "latency_frames": 524288,
+      "tail_spec": "Known(4096)",
+      "initial_state": {
+        "method": "production SaveState immediately after StartProcessing before audio; documented default plain gain 1.0; canonical serialization is the byte-exact production blob",
+        "sha256": "65a76e693fc229758977b539f355e9974b7bdaeda236aaf4e470f069fb91006e"
+      },
+      "transport_program_sha256": "69ad7e0e68f59d60f590786543913a4270bc640827a948b4f2487de1649b1574",
+      "artifact": {
+        "kind": "BinarySha256",
+        "sha256": "5d54f2efd3dbff4cc4a974fb76c5a1ec38f1f53adf13fef00280c3c627b6a794",
+        "path": "G:\\orca\\workspaces\\ruviform\\rf1071-offline-harness\\target\\debug\\ruviform_plugin_test_vst3.dll"
+      },
+      "adapter_revision": "f1865381c7da2a254b146d601cdc8349087fea74",
+      "counters": {
+        "passthrough_submits": 3940,
+        "dropped_submits": 2962,
+        "results_failed_observed": 0,
+        "results_dropped": 0
+      }
+    }
+  ],
+  "ac_mapping": {
+    "AC4": "Pass scoped: real ABI VST3/CLAP test_stateful through production L1 scan/load/instantiate/activate/start/attach/render",
+    "AC5": "Pass scoped: initial state, gain event timing, transport position, latency/PDC and tail bit-exact against rf1071-stateful-gain-oracle-v1",
+    "AC6": "Pass in negative form: callback_chunk_128 is not bit-exact invariant and no Verified is issued or promoted for that scope",
+    "AC7": "Pass scoped: both ABIs measured separately at L1; only Backend::L1.offline_render promoted, ABI rows remain Unknown",
+    "AC8": "Partial/residual: natural failure and NotRun/Failed vocabulary recorded; crash/timeout injection matrix remains later scope"
+  }
+}

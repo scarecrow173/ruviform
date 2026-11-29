@@ -1,45 +1,61 @@
-# rf#1071 foundation slice verification
+# rf#1071 AC4-7 offline render verification
 
-対象: `feat/1071-offline-attestation` の working tree。base/merge-input は `origin/main` = `d3565506eb0ff3bfbea7afefcc749497bda6e746`。初回コミット後の deslop follow-up（constructor validation の rustdoc/test pin と hex 判定の簡素化）を含む working tree。環境は Windows x86_64（MINGW64_NT-10.0-26300）、rustc 1.99.1、mise 2026.11.2。
+対象: `feat/1071-offline-verification-harness` の検証時 working tree。base/head at verification は `f1865381c7da2a254b146d601cdc8349087fea74`（最新 `origin/main` fast-forward 済み、当時 branch commit なし）。実測内容は未コミット working treeであり、正確な識別子は `offline-outcome.json` の source file SHA-256に記録する。環境は Windows x86_64 MINGW64、rustc 1.99.1、mise 2026.11.2。ローカル検証であり、merge後CI/統合検証ではない。
 
 ## 判定マトリクス（canonical = mise）
 
 | lane | verdict | exit | evidence |
 | --- | --- | ---: | --- |
-| `mise run fmt-check` | Pass | 0 | `local/fmt-check.txt` |
-| `mise run check ruviform-audio` | Pass | 0 | `local/check-ruviform-audio.txt` |
-| `mise run lint ruviform-audio` | Pass | 0 | `local/lint-ruviform-audio.txt` |
-| `mise run test ruviform-audio` | Pass | 0 | `local/test-ruviform-audio.txt` |
-| `mise run check ruviform-audio-plugin-bridge` | Pass | 0 | `local/check-ruviform-audio-plugin-bridge.txt` |
-| `mise run lint ruviform-audio-plugin-bridge` | Pass | 0 | `local/lint-ruviform-audio-plugin-bridge.txt` |
-| `mise run test ruviform-audio-plugin-bridge` | Pass | 0 | `local/test-ruviform-audio-plugin-bridge.txt` |
-| `mise run check ruviform-plugin-host` | Pass | 0 | `local/check-ruviform-plugin-host.txt` |
-| `mise run lint ruviform-plugin-host` | Pass | 0 | `local/lint-ruviform-plugin-host.txt` |
-| `mise run test ruviform-plugin-host` | Pass（retry） | 0 | `local/test-ruviform-plugin-host.retry.txt` |
-| `mise run check-l1-real-plugin` | Pass | 0 | `local/check-l1-real-plugin.txt` |
-| `mise run lint-l1-real-plugin` | Pass | 0 | `local/lint-l1-real-plugin.txt` |
-| `mise run test-l1-real-plugin` | Pass | 0 | `local/test-l1-real-plugin.txt` |
+| `mise run build ruviform-plugin-export` | Pass | 0 | `local/2026-11-29-ac4-ac7/aux-build-plugin-export.log` |
+| `mise run fmt-check` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane01-fmt-check.log` |
+| `mise run check ruviform-audio` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane02-check-audio.log` |
+| `mise run lint ruviform-audio` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane03-lint-audio.log` |
+| `mise run test ruviform-audio` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane04-test-audio.log` |
+| `mise run check ruviform-audio-plugin-bridge` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane05-check-plugin-bridge.log` |
+| `mise run lint ruviform-audio-plugin-bridge` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane06-lint-plugin-bridge.log` |
+| `mise run test ruviform-audio-plugin-bridge` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane07-test-plugin-bridge.log` |
+| `mise run check ruviform-plugin-host` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane08-check-plugin-host.log` |
+| `mise run lint ruviform-plugin-host` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane09-lint-plugin-host.log` |
+| `mise run test ruviform-plugin-host` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane10-test-plugin-host.log` |
+| `mise run check-l1-real-plugin` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane11-check-l1-real-plugin.log` |
+| `mise run lint-l1-real-plugin` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane12-lint-l1-real-plugin.log` |
+| `mise run test-l1-real-plugin` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane13-test-l1-real-plugin.log` |
 
-補助 lane: `mise run build ruviform-plugin-export` exit 0（`local/build-ruviform-plugin-export.txt`）。これは `ruviform-plugin-l1-runner.exe` を build し、host package test が要求する既存 runner artifact を用意するためだけに実行した。
+補助 lane `build ruviform-plugin-export` は host testが要求する runner artifactを先に用意するためだけに実行した。今回の canonical host testは retryなし exit 0である。
 
-## host test の初回失敗と再実行
+## real ABI offline outcome summary
 
-初回の `mise run test ruviform-plugin-host` は exit 101 で、`ruviform-plugin-l1-runner.exe` 未 build に起因する 5 件の `editor_session_l1` failure だった（`local/test-ruviform-plugin-host.initial.txt`）。これは本 slice のコード failure ではなく、package-scoped lane が別 crate `ruviform-plugin-export` の runner bin を前提にする既存の lane 構成問題である。`mise run build ruviform-plugin-export` 後に同一の canonical command を再実行し exit 0 を確認した。初回失敗を隠さず、retry evidence と分けて残す。
+counter列は `passthrough/dropped_submit/results_failed/results_dropped`。baseline confirmationは両ABIとも bit-exact oracle match、`passthrough=64`（warmupのみ）、drop/result failure 0、`verified_issued=true`。128-frame probeは両ABIとも oracle mismatchで Failed、`verified_issued=false`であり、そのscopeはVerifiedに昇格しない。
 
-## AC mapping（foundation slice）
+| ABI | case | status | transport digest | artifact SHA-256 | emitted | counters | verified issued |
+| --- | --- | --- | --- | --- | ---: | --- | --- |
+| vst3 | baseline_max_frames_measurement | Pass | `fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e` | `5d54f2efd3dbff4cc4a974fb76c5a1ec38f1f53adf13fef00280c3c627b6a794` | 8192 | 64/0/0/0 | false |
+| vst3 | baseline_max_frames_confirmation | Pass | `fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e` | `5d54f2efd3dbff4cc4a974fb76c5a1ec38f1f53adf13fef00280c3c627b6a794` | 8192 | 64/0/0/0 | true |
+| vst3 | callback_chunk_128_probe | Failed | `69ad7e0e68f59d60f590786543913a4270bc640827a948b4f2487de1649b1574` | `5d54f2efd3dbff4cc4a974fb76c5a1ec38f1f53adf13fef00280c3c627b6a794` | 8192 | 3940/2962/0/0 | false |
+| clap | baseline_max_frames_measurement | Pass | `fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e` | `a9422c99c5841c16bad7296e6a43d1796fb56e57180229ed2606d1bc7474eae1` | 8192 | 64/0/0/0 | false |
+| clap | baseline_max_frames_confirmation | Pass | `fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e` | `a9422c99c5841c16bad7296e6a43d1796fb56e57180229ed2606d1bc7474eae1` | 8192 | 64/0/0/0 | true |
+| clap | callback_chunk_128_probe | Failed | `69ad7e0e68f59d60f590786543913a4270bc640827a948b4f2487de1649b1574` | `a9422c99c5841c16bad7296e6a43d1796fb56e57180229ed2606d1bc7474eae1` | 8192 | 4145/3374/0/0 | false |
+
+完全な機械可読 recordは `offline-outcome.json`、raw stdout/stderrは lane13 logにある。digest計算は production `SaveState` blob bytes、canonical transport program text、fixture binary bytesそれぞれの SHA-256である。initial stateは `StartProcessing` 後・audio submit前に取得し、documented default plain gain 1.0を検証した。
+
+## latency/PDCと oracle alignment
+
+測定scopeは 48 kHz stereo、activation/callback 8192 frames、lookahead 64である。production host/node latencyは `64 * 8192 = 524288` framesで、`host.latency_frames`と`PreparedRender::total_latency()`の両方をassertした。`job_end = range_end + tail + latency = 532480` まで駆動してpipeline drainし、PDC emission position `p`がinput position `p`に対応することを independent oracleとの bit-exact一致で確認した。warmup 64 submitのみpass-throughで、emitted windowのdrop/substitutionは0だった。
+
+## AC mapping
 
 | AC | verdict | 根拠 |
 | --- | --- | --- |
-| AC1 scoped Verified contract | Pass（contractのみ） | rustdoc（`typed/runtime.rs`）+ `docs/designs/rf1071-offline-render-support.md` + `docs/specs/rf1071-offline-render-support.md` |
-| AC2 bridge scoped attestation + negative tests | Pass（foundation structural） | `attach_with_offline_attestation` + `offline_attestation.rs` 7 tests。positive `Verified` は synthetic projection plumbing であり real ABI execution evidence ではない |
-| AC3 capability matrix independent dimension | Pass | `cap.rs` の `offline_render` と unit test pin。全 backend `Unknown` |
-| AC4 real ABI positive harness | NotRun / residual | 本 slice では未実装。mock/native structural testを転用しない |
-| AC5 deterministic stateful oracle | NotRun / residual | fixture oracle 未実装 |
-| AC6 non-default block split proof | NotRun / residual | real ABI positive equivalence 未実装 |
-| AC7 L1 capability measurement | NotRun / residual（offline render としては未実測） | `test-l1-real-plugin` は API 非破壊の回帰証拠として Pass だが、offline render Verified evidence ではない |
-| AC8 failure matrix | NotRun / residual | verification harness 未実装。型上の status 分類のみ |
-| AC9 preflight regression | Pass（production PluginNode foundation regression） | `production_plugin_node_without_attestation_is_rejected_by_preflight` + 既存 render preflight test |
+| AC4 real ABI positive harness | Pass（scoped） | VST3/CLAP `test_stateful` cdylibを production scan/load/instantiate/activate/start/attach + `PreparedRender`/`render()`で測定。mock/doubleはPass根拠にしていない |
+| AC5 deterministic stateful oracle | Pass（scoped） | initial state、gain events at 137/2048/5000、transport position、latency/PDC、tailを含む independent `rf1071-stateful-gain-oracle-v1`と`to_bits` bit-exact一致 |
+| AC6 non-default split | Pass（negative non-promotion） | callback chunk 128は両ABIでbit-exact不変ではなく、Failed/no Verifiedを記録。baseline exact-chunk scope以外へ一般化しない |
+| AC7 L1 capability measurement | Pass（scoped） | 両ABIを個別測定し、`Backend::L1.offline_render`のみ scoped `Verified`。`Backend::Clap`/`Backend::Vst3`/L0はUnknown |
+| AC8 failure vocabulary | Partial / residual | missing artifactはassert failure、provisional failure時confirmationはNotRun、oracle/L1 anomalyはFailedとして記録。crash/timeout injection matrixは後続 |
+| AC9 preflight regression | Pass | canonical audio/plugin-bridge lanesと既存preflight testsがPass |
 
-## 統合検証との区別
+## residual / non-goals
 
-ここに記録したのはローカル変更範囲の検証である。merge 後 main SHA に対する必須 CI / 3OS / full lane は未実行であり、統合検証は Coordinator が merge 後 CI evidence で確認する。ローカル Pass を統合受入 Pass とみなさない。
+- AC8 crash/timeout injection matrix、render program digest runtime照合、host provenance query、rf#1072 capture provenance語彙統合は未実装。
+- sub-`max_frames` splitをpositiveにする render driver/`PluginNode`/host latency model変更はlease外であり実施していない。
+- capability matrixの`Verified`はfixture/geometry/host-mode scopeに限定され、arbitrary pluginやABI-wide capabilityではない。
+- ここに記録したのはローカル変更範囲の検証である。merge後main SHAに対する必須CI/3OS/full laneは未実行であり、統合受入はCoordinatorがmerge後CI evidenceで確認する。
