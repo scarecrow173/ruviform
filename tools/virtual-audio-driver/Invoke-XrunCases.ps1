@@ -24,6 +24,23 @@ $script:CaseDefinitions = @(
   [ordered]@{ name = 'capture-overflow-drop-input'; test = 'virtual_audio_xrun_capture_overflow_drop_input'; scenario = 1; scenario_name = 'capture-overflow-drop' },
   [ordered]@{ name = 'capture-content-gap-input-negative'; test = 'virtual_audio_xrun_capture_content_gap_input_negative'; scenario = 2; scenario_name = 'capture-content-gap' }
 )
+$script:XrunTraceProviderCandidates = @(
+  [ordered]@{
+    id = 'portcls-audioengine'; class = 'PortCls_AudioEngine'; guid = '{97BCD203-6286-4974-801D-A293B921F84B}'
+    capture = $true; role = 'primary-candidate'
+    adoption_reason = 'PortCls miniport engine WMI event class; IPortClsEtwHelper MiniportWriteEtwEvent is expected to use this surface'
+  },
+  [ordered]@{
+    id = 'portcls-position'; class = 'PortCls_Position'; guid = '{93BB152D-DF9E-4282-B709-1696392F2557}'
+    capture = $true; role = 'exploratory-candidate'
+    adoption_reason = 'PortCls position WMI event class captured as a bounded cross-check; it is not assumed to carry IHV payloads'
+  },
+  [ordered]@{
+    id = 'microsoft-windows-audio'; class = $null; guid = '{AE4BD3BE-F36F-45B6-8D21-BDD6FB832853}'
+    capture = $false; role = 'rejected-control'
+    adoption_reason = 'run 45932170760 showed this manifest is the user-mode audioses.dll provider; discovery-only control, not a kernel capture candidate'
+  }
+)
 
 New-Item -ItemType Directory -Force $OutputDir | Out-Null
 $script:OutputRoot = (Resolve-Path -LiteralPath $OutputDir).Path
@@ -53,6 +70,279 @@ function Get-MapValue($map, [string]$key) {
   $property = $map.PSObject.Properties[$key]
   if ($property) { return $property.Value }
   return $null
+}
+
+function ConvertTo-XrunArgumentLine([string[]]$arguments) {
+  $quote = [string][char]34
+  $parts = foreach ($argument in $arguments) {
+    if ($argument -match '\s') { $quote + $argument + $quote } else { $argument }
+  }
+  return ($parts -join ' ')
+}
+
+function Invoke-XrunCommand([string]$filePath, [string[]]$arguments, [int]$timeoutSeconds = 15) {
+  $result = [ordered]@{
+    exit_code = $null; timed_out = $false; stdout = ''; stderr = ''; start_error = ''
+    command = $filePath + ' ' + (ConvertTo-XrunArgumentLine $arguments)
+  }
+  $process = $null
+  try {
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $filePath
+    $startInfo.Arguments = ConvertTo-XrunArgumentLine $arguments
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.CreateNoWindow = $true
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    [void]$process.Start()
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $exited = $process.WaitForExit($timeoutSeconds * 1000)
+    if (-not $exited) {
+      $result.timed_out = $true
+      try { $process.Kill() } catch {}
+      $process.WaitForExit()
+    } else {
+      $result.exit_code = $process.ExitCode
+    }
+    try { if ($stdoutTask.Wait(5000)) { $result.stdout = $stdoutTask.Result } } catch {}
+    try { if ($stderrTask.Wait(5000)) { $result.stderr = $stderrTask.Result } } catch {}
+  } catch {
+    $result.start_error = $_.Exception.Message
+  } finally {
+    if ($process) { $process.Dispose() }
+  }
+  return $result
+}
+
+function Add-XrunCommandEvidence([string]$logPath, [string]$label, [object]$result) {
+  Add-Content -LiteralPath $logPath -Encoding utf8 -Value "`n$label"
+  Add-Content -LiteralPath $logPath -Encoding utf8 -Value "command: $($result.command)"
+  Add-Content -LiteralPath $logPath -Encoding utf8 -Value "exit_code: $($result.exit_code) timed_out: $($result.timed_out) start_error: $($result.start_error)"
+  if ($result.stdout) { Add-Content -LiteralPath $logPath -Encoding utf8 -Value "stdout:`n$($result.stdout)" }
+  if ($result.stderr) { Add-Content -LiteralPath $logPath -Encoding utf8 -Value "stderr:`n$($result.stderr)" }
+}
+
+function Test-XrunGuidBinaryEvidence([string]$filePath, [string]$guidText) {
+  try {
+    if (-not (Test-Path -LiteralPath $filePath)) { return [ordered]@{ present = $false; error = 'file-missing' } }
+    $bytes = [System.IO.File]::ReadAllBytes($filePath)
+    $needle = [guid]::Parse($guidText.Trim('{}')).ToByteArray()
+    for ($i = 0; $i -le $bytes.Length - $needle.Length; $i++) {
+      $matched = $true
+      for ($j = 0; $j -lt $needle.Length; $j++) {
+        if ($bytes[$i + $j] -ne $needle[$j]) { $matched = $false; break }
+      }
+      if ($matched) { return [ordered]@{ present = $true; error = '' } }
+    }
+    return [ordered]@{ present = $false; error = '' }
+  } catch {
+    return [ordered]@{ present = $false; error = $_.Exception.Message }
+  }
+}
+
+function Get-XrunWmiProviderDiscovery {
+  $errors = @()
+  $wmiRows = @()
+  $classes = @()
+  try {
+    $classes = @(Get-CimClass -Namespace root/wmi -ClassName 'PortCls*' -ErrorAction Stop)
+    foreach ($class in $classes) {
+      $wmiRows += [ordered]@{
+        class = $class.CimClassName
+        super_class = $class.CimSuperClassName
+        guid = "$(($class.CimClassQualifiers['Guid']).Value)"
+        display_name = "$(($class.CimClassQualifiers['DisplayName']).Value)"
+        property_count = @($class.CimClassProperties).Count
+      }
+    }
+  } catch {
+    $errors += "portcls-wmi-class-query:$($_.Exception.Message)"
+  }
+
+  $registeredRows = @()
+  try {
+    $registeredRows = @(Get-CimInstance -Namespace root/wmi -ClassName RegisteredGuids -ErrorAction Stop | ForEach-Object {
+      [ordered]@{
+        instance_name = "$($_.InstanceName)"; active = [bool]$_.Active; is_enabled = [bool]$_.IsEnabled
+        guid_type = [int]$_.GuidType; logger_id = [int]$_.LoggerId; enable_flags = [int]$_.EnableFlags; enable_level = [int]$_.EnableLevel
+      }
+    })
+  } catch {
+    $errors += "registered-guids-query:$($_.Exception.Message)"
+  }
+
+  $portclsPath = Join-Path $env:SystemRoot 'System32\drivers\portcls.sys'
+  $candidates = foreach ($candidate in $script:XrunTraceProviderCandidates) {
+    $copy = [ordered]@{}
+    foreach ($key in $candidate.Keys) { $copy[$key] = $candidate[$key] }
+    $classRow = @($wmiRows | Where-Object { $_.class -eq $candidate.class }) | Select-Object -First 1
+    $copy['wmi_discovered'] = ($null -ne $classRow)
+    $copy['wmi_display_name'] = if ($classRow) { $classRow.display_name } else { '' }
+    $copy['wmi_super_class'] = if ($classRow) { $classRow.super_class } else { '' }
+    if ($candidate.capture) {
+      $binary = Test-XrunGuidBinaryEvidence $portclsPath $candidate.guid
+      $copy['module'] = 'portcls.sys'
+      $copy['module_guid_evidence'] = [bool]$binary.present
+      $copy['module_guid_evidence_error'] = "$($binary.error)"
+    } else {
+      $copy['module'] = 'audioses.dll manifest (user-mode)'
+      $copy['module_guid_evidence'] = $false
+      $copy['module_guid_evidence_error'] = 'not-scanned-discovery-only-control'
+    }
+    $copy
+  }
+  return [ordered]@{ candidates = @($candidates); wmi_rows = $wmiRows; registered_guids = $registeredRows; errors = $errors }
+}
+
+function Write-XrunProviderDiscoveryLog([string]$logPath, [object]$discovery, [string]$caseName) {
+  $lines = @()
+  $lines += "case: $caseName"
+  $lines += "recorded_utc: $([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+  $lines += 'selection: PortCls/WMI kernel-provider candidate capture; Microsoft-Windows-Audio remains discovery-only rejected control after run 45932170760'
+  $lines += ''
+  $lines += 'candidates:'
+  foreach ($candidate in $discovery.candidates) {
+    $lines += "- id=$($candidate.id) guid=$($candidate.guid) capture=$($candidate.capture) role=$($candidate.role) wmi_discovered=$($candidate.wmi_discovered) display=$($candidate.wmi_display_name) module=$($candidate.module) module_guid_evidence=$($candidate.module_guid_evidence) reason=$($candidate.adoption_reason)"
+  }
+  $lines += ''
+  $lines += 'root\wmi PortCls classes:'
+  foreach ($row in $discovery.wmi_rows) {
+    $lines += "- class=$($row.class) super=$($row.super_class) guid=$($row.guid) display=$($row.display_name) property_count=$($row.property_count)"
+  }
+  $lines += ''
+  $lines += 'RegisteredGuids rows:'
+  if (@($discovery.registered_guids).Count) {
+    foreach ($row in $discovery.registered_guids) {
+      $lines += "- instance=$($row.instance_name) active=$($row.active) enabled=$($row.is_enabled) type=$($row.guid_type) logger=$($row.logger_id) flags=$($row.enable_flags) level=$($row.enable_level)"
+    }
+  } else {
+    $lines += '- none returned'
+  }
+  $lines += ''
+  $lines += "discovery errors: $($discovery.errors -join ';')"
+  Set-Content -LiteralPath $logPath -Encoding utf8 -Value $lines
+
+  foreach ($provider in @('Microsoft-Windows-Audio', 'Microsoft-Windows-KernelStreaming')) {
+    $result = Invoke-XrunCommand 'wevtutil.exe' @('gp', $provider) 10
+    Add-XrunCommandEvidence $logPath "wevtutil gp $provider" $result
+    $result = Invoke-XrunCommand 'logman.exe' @('query', 'providers', $provider) 15
+    Add-XrunCommandEvidence $logPath "logman query providers $provider" $result
+  }
+}
+
+function ConvertTo-XrunU64LEHex([uint64]$value) {
+  $bytes = [BitConverter]::GetBytes([uint64]$value)
+  return (($bytes | ForEach-Object { $_.ToString('x2') }) -join '')
+}
+
+function ConvertFrom-XrunU64LEHex([string]$hex) {
+  $bytes = New-Object byte[] 8
+  for ($i = 0; $i -lt 8; $i++) {
+    $bytes[$i] = [Convert]::ToByte($hex.Substring($i * 2, 2), 16)
+  }
+  return [BitConverter]::ToUInt64($bytes, 0)
+}
+
+function Format-XrunU64Hex([uint64]$value) {
+  return ('0x' + $value.ToString('x16'))
+}
+
+function Get-XrunTracePayloadHitsFromHex([string]$hex) {
+  $normalized = ($hex -replace '[^0-9A-Fa-f]', '').ToLowerInvariant()
+  $hits = @()
+  foreach ($eventId in @(0x1001, 0x1002, 0x1003, 0x1004, 0x1005)) {
+    $needle = (ConvertTo-XrunU64LEHex 0x60) + (ConvertTo-XrunU64LEHex ([uint64]$eventId))
+    $index = $normalized.IndexOf($needle)
+    while ($index -ge 0) {
+      $qwords = @()
+      for ($offset = $index; (($offset + 16) -le $normalized.Length) -and ($qwords.Count -lt 6); $offset += 16) {
+        $qwords += Format-XrunU64Hex (ConvertFrom-XrunU64LEHex $normalized.Substring($offset, 16))
+      }
+      $hits += [ordered]@{
+        event_id = ('0x' + ([uint64]$eventId).ToString('x4'))
+        byte_offset = [int]($index / 2)
+        qwords = $qwords
+      }
+      $index = $normalized.IndexOf($needle, $index + 2)
+    }
+  }
+  return $hits
+}
+
+function Get-XrunTraceDecodeDiagnostics([string]$xmlPath, [object[]]$providers) {
+  $result = [ordered]@{
+    status = 'xml-missing'; summary = 'xml-missing'; events_total = 0; events_lost = $null; buffers_lost = $null
+    provider_event_counts = @(); payload_container_count = 0; ihv_hits = @(); hit_ids = @(); xml_bytes = 0
+  }
+  if (-not (Test-Path -LiteralPath $xmlPath)) { return $result }
+  $xml = Get-Content -LiteralPath $xmlPath -Raw -Encoding UTF8
+  $result.xml_bytes = [Text.Encoding]::UTF8.GetByteCount($xml)
+  $result.events_total = [regex]::Matches($xml, '<Event[\s>]').Count
+  $eventsLostMatch = [regex]::Match($xml, '<Data Name="EventsLost">\s*(\d+)')
+  if ($eventsLostMatch.Success) { $result.events_lost = [int]$eventsLostMatch.Groups[1].Value }
+  $buffersLostMatch = [regex]::Match($xml, '<Data Name="BuffersLost">\s*(\d+)')
+  if ($buffersLostMatch.Success) { $result.buffers_lost = [int]$buffersLostMatch.Groups[1].Value }
+
+  $providerCounts = @()
+  foreach ($provider in $providers) {
+    if (-not $provider.capture) { continue }
+    $guidPattern = [regex]::Escape("$($provider.guid)")
+    $providerOccurrences = [regex]::Matches($xml, '(?i)<Provider\s+Guid="' + $guidPattern + '"').Count
+    $eventGuidOccurrences = [regex]::Matches($xml, '(?i)<EventGuid>' + $guidPattern + '</EventGuid>').Count
+    $providerCounts += [ordered]@{
+      id = $provider.id; guid = $provider.guid; provider_occurrences = $providerOccurrences; event_guid_occurrences = $eventGuidOccurrences
+    }
+  }
+  $result.provider_event_counts = $providerCounts
+
+  $payloadMatches = [regex]::Matches($xml, '(?s)<EventPayload>([0-9A-Fa-f]+)</EventPayload>')
+  $result.payload_container_count = $payloadMatches.Count
+  $hits = @()
+  foreach ($payloadMatch in $payloadMatches) {
+    $hits += @(Get-XrunTracePayloadHitsFromHex $payloadMatch.Groups[1].Value)
+  }
+  $result.ihv_hits = $hits
+  $result.hit_ids = @($hits | ForEach-Object { $_.event_id } | Sort-Object -Unique)
+
+  if ($hits.Count -gt 0) {
+    $result.status = 'decoded'
+    $result.summary = 'ihv-events-decoded'
+  } elseif ($result.payload_container_count -eq 0) {
+    $result.status = 'decoded-no-payload-containers'
+    $result.summary = 'xml-decoded-but-no-eventpayload-containers'
+  } elseif (@($providerCounts | Where-Object { $_.provider_occurrences -gt 0 }).Count -gt 0) {
+    $result.status = 'decoded-no-ihv-hits'
+    $result.summary = 'candidate-provider-events-present-no-ihv-events'
+  } else {
+    $result.status = 'decoded-no-candidate-events'
+    $result.summary = 'candidate-provider-events-absent-no-ihv-events'
+  }
+  if ($null -ne $result.events_lost -and $result.events_lost -gt 0) { $result.summary += ';events-lost' }
+  if ($null -ne $result.buffers_lost -and $result.buffers_lost -gt 0) { $result.summary += ';buffers-lost' }
+  return $result
+}
+
+function Write-XrunTraceDecodeArtifacts([object]$decode, [string]$txtPath, [string]$jsonPath) {
+  $lines = @()
+  $lines += "status: $($decode.status)"
+  $lines += "summary: $($decode.summary)"
+  $lines += "events_total: $($decode.events_total)"
+  $lines += "events_lost: $($decode.events_lost)"
+  $lines += "buffers_lost: $($decode.buffers_lost)"
+  $lines += "payload_container_count: $($decode.payload_container_count)"
+  $lines += 'provider_event_counts:'
+  foreach ($count in $decode.provider_event_counts) {
+    $lines += "- id=$($count.id) guid=$($count.guid) provider_occurrences=$($count.provider_occurrences) event_guid_occurrences=$($count.event_guid_occurrences)"
+  }
+  $lines += 'ihv_hits:'
+  foreach ($hit in $decode.ihv_hits) {
+    $lines += "- event_id=$($hit.event_id) byte_offset=$($hit.byte_offset) qwords=$($hit.qwords -join ',')"
+  }
+  Set-Content -LiteralPath $txtPath -Encoding utf8 -Value $lines
+  ConvertTo-Json -InputObject $decode -Depth 8 | Set-Content -LiteralPath $jsonPath -Encoding utf8
 }
 
 function Get-XrunRegistryValueState([string]$name) {
@@ -268,9 +558,19 @@ function New-XrunFinalCase([string]$caseName, [string]$scenarioName, [string]$re
     }
     diagnostics = [ordered]@{
       driver_trace = if ($trace) {
-        [ordered]@{ status = $trace.status; detail = $trace.detail; etl = $trace.etl_name; xml = $trace.xml_name; provider_log = $trace.provider_log_name; provider = 'Microsoft-Windows-Audio/ae4bd3be-f36f-45b6-8d21-bdd6fb832853' }
+        [ordered]@{
+          status = $trace.status; detail = $trace.detail; etl = $trace.etl_name; xml = $trace.xml_name; provider_log = $trace.provider_log_name
+          provider_file = $trace.provider_file_name; decode_log = $trace.decode_log_name; decode_json = $trace.decode_json_name
+          provider = "$(Get-MapValue $trace 'provider')"; providers = (Get-MapValue $trace 'providers')
+          decode_status = "$(Get-MapValue $trace 'decode_status')"; decode_summary = "$(Get-MapValue $trace 'decode_summary')"
+          ihv_event_hits = [int](Get-ObservationValue $trace 'ihv_event_hits' 0); hit_ids = (Get-MapValue $trace 'hit_ids')
+        }
       } else {
-        [ordered]@{ status = 'not_started'; detail = 'case-ended-before-trace-start'; etl = $null; xml = $null; provider_log = $null; provider = 'Microsoft-Windows-Audio/ae4bd3be-f36f-45b6-8d21-bdd6fb832853' }
+        [ordered]@{
+          status = 'not_started'; detail = 'case-ended-before-trace-start'; etl = $null; xml = $null; provider_log = $null
+          provider_file = $null; decode_log = $null; decode_json = $null; provider = 'PortCls_AudioEngine/{97BCD203-6286-4974-801D-A293B921F84B}'
+          providers = $null; decode_status = 'not_started'; decode_summary = 'case-ended-before-trace-start'; ihv_event_hits = 0; hit_ids = @()
+        }
       }
     }
   }
@@ -283,42 +583,65 @@ function Start-XrunDriverTrace([string]$caseName) {
   $etl = "$base.etl"
   $xml = "$base.xml"
   $providerLog = "$base-providers.txt"
-  Remove-Item $etl, $xml, $providerLog -Force -ErrorAction SilentlyContinue
+  $providerFile = "$base-provider-file.txt"
+  $decodeLog = "$base-decode.txt"
+  $decodeJson = "$base-decode.json"
+  Remove-Item $etl, $xml, $providerLog, $providerFile, $decodeLog, $decodeJson -Force -ErrorAction SilentlyContinue
   $state = [ordered]@{
     status = 'unsupported'; session = $session; etl = $null; xml = $null; detail = 'not-started'
-    etl_name = $null; xml_name = $null; provider_log_name = $null
+    etl_name = $null; xml_name = $null; provider_log_name = $null; provider_file_name = $null
+    decode_log_name = $null; decode_json_name = $null; decode_status = 'not_started'; decode_summary = 'not-started'
+    provider = 'PortCls_AudioEngine/{97BCD203-6286-4974-801D-A293B921F84B}'; providers = @(); ihv_event_hits = 0; hit_ids = @()
   }
   try {
-    "wevtutil gp Microsoft-Windows-Audio" | Set-Content -LiteralPath $providerLog -Encoding utf8
-    & wevtutil.exe gp Microsoft-Windows-Audio 2>&1 | Out-String | Add-Content -LiteralPath $providerLog -Encoding utf8
-    "`nwevtutil gp Microsoft-Windows-KernelStreaming" | Add-Content -LiteralPath $providerLog -Encoding utf8
-    & wevtutil.exe gp Microsoft-Windows-KernelStreaming 2>&1 | Out-String | Add-Content -LiteralPath $providerLog -Encoding utf8
+    $discovery = Get-XrunWmiProviderDiscovery
+    $state.providers = $discovery.candidates
+    Write-XrunProviderDiscoveryLog $providerLog $discovery $caseName
     if (Test-Path -LiteralPath $providerLog) { $state.provider_log_name = [IO.Path]::GetFileName($providerLog) }
+    $quote = [string][char]34
+    $providerLines = foreach ($candidate in $discovery.candidates) {
+      if ($candidate.capture) { $quote + $candidate.guid + $quote + ' 0xffffffff 5' }
+    }
+    if (-not @($providerLines).Count) {
+      $state.detail = 'no-capture-candidates-discovered'
+      Write-XrunLog "case $caseName driver trace unsupported: $($state.detail)"
+      return $state
+    }
+    Set-Content -LiteralPath $providerFile -Encoding ascii -Value $providerLines
+    $state.provider_file_name = [IO.Path]::GetFileName($providerFile)
+    Add-Content -LiteralPath $providerLog -Encoding utf8 -Value "`nprovider file:"
+    Add-Content -LiteralPath $providerLog -Encoding utf8 -Value ($providerLines -join "`n")
   } catch {
-    Write-XrunLog "case $caseName provider probe failed: $($_.Exception.Message)"
+    $state.detail = "provider-discovery-exception:$($_.Exception.Message)"
+    Write-XrunLog "case $caseName driver trace unsupported: $($state.detail)"
+    return $state
   }
-  $logman = Get-Command logman.exe -ErrorAction SilentlyContinue
-  if (-not $logman) {
+
+  if (-not (Get-Command logman.exe -ErrorAction SilentlyContinue)) {
     $state.detail = 'logman-unavailable'
     Write-XrunLog "case $caseName driver trace unsupported: logman unavailable"
     return $state
   }
   try {
-    & logman.exe delete $session -ets 2>$null | Out-Null
-    # AudioSes/PortCls miniport events are surfaced through the Audio provider
-    # on supported Windows versions. Capture is diagnostic only; absence of
-    # decoded IHV events must not fail a case.
-    & logman.exe create trace $session -o $etl -p '{ae4bd3be-f36f-45b6-8d21-bdd6fb832853}' 0xffffffff 5 -max 64 -ets 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-      & logman.exe stop $session -ets 2>$null | Out-Null
-      & logman.exe delete $session -ets 2>$null | Out-Null
-      $state.detail = "logman-create-exit-$LASTEXITCODE"
+    $delete = Invoke-XrunCommand 'logman.exe' @('delete', $session, '-ets') 10
+    Add-XrunCommandEvidence $providerLog 'logman delete preexisting session (best effort)' $delete
+    $createArgs = @('create', 'trace', $session, '-o', $etl, '-pf', $providerFile, '-max', '64', '-ets')
+    $create = Invoke-XrunCommand 'logman.exe' $createArgs 15
+    Add-XrunCommandEvidence $providerLog 'logman create PortCls/WMI candidate trace' $create
+    if ($create.exit_code -ne 0 -or $create.timed_out -or $create.start_error) {
+      $stop = Invoke-XrunCommand 'logman.exe' @('stop', $session, '-ets') 10
+      $delete = Invoke-XrunCommand 'logman.exe' @('delete', $session, '-ets') 10
+      Add-XrunCommandEvidence $providerLog 'logman stop after create failure (best effort)' $stop
+      Add-XrunCommandEvidence $providerLog 'logman delete after create failure (best effort)' $delete
+      $state.detail = "logman-create-exit-$($create.exit_code)-timeout-$($create.timed_out)-error-$($create.start_error)"
       Write-XrunLog "case $caseName driver trace unsupported: $($state.detail)"
       return $state
     }
+    $query = Invoke-XrunCommand 'logman.exe' @('query', $session, '-ets') 10
+    Add-XrunCommandEvidence $providerLog 'logman query session after start' $query
     $state.status = 'started'
     $state.detail = 'capture-started'
-    Write-XrunLog "case $caseName driver trace started session=$session etl=$etl"
+    Write-XrunLog "case $caseName driver trace started session=$session etl=$etl providers=PortCls_AudioEngine,PortCls_Position"
   } catch {
     $state.detail = "logman-create-exception:$($_.Exception.Message)"
     Write-XrunLog "case $caseName driver trace unsupported: $($state.detail)"
@@ -331,35 +654,56 @@ function Stop-XrunDriverTrace([object]$trace, [string]$caseName) {
   $base = Join-Path $script:OutputRoot "xrun-$caseName-$Os-driver-trace"
   $etl = "$base.etl"
   $xml = "$base.xml"
+  $providerLog = "$base-providers.txt"
+  $decodeLog = "$base-decode.txt"
+  $decodeJson = "$base-decode.json"
   try {
-    & logman.exe stop $trace.session -ets 2>$null | Out-Null
-    & logman.exe delete $trace.session -ets 2>$null | Out-Null
+    $stop = Invoke-XrunCommand 'logman.exe' @('stop', $trace.session, '-ets') 15
+    Add-XrunCommandEvidence $providerLog 'logman stop session' $stop
+    $delete = Invoke-XrunCommand 'logman.exe' @('delete', $trace.session, '-ets') 10
+    Add-XrunCommandEvidence $providerLog 'logman delete session (best effort)' $delete
     if (Test-Path -LiteralPath $etl) {
       $trace.etl = $etl
       $trace.etl_name = [IO.Path]::GetFileName($etl)
       if (Get-Command tracerpt.exe -ErrorAction SilentlyContinue) {
-        & tracerpt.exe $etl -o $xml -of XML 2>$null | Out-Null
+        $convert = Invoke-XrunCommand 'tracerpt.exe' @($etl, '-o', $xml, '-of', 'XML') 60
+        Add-XrunCommandEvidence $providerLog 'tracerpt decode to XML' $convert
       } else {
-        $LASTEXITCODE = 1
+        $convert = [ordered]@{ exit_code = $null; timed_out = $false; start_error = 'tracerpt-unavailable'; stdout = ''; stderr = ''; command = 'tracerpt.exe' }
+        Add-XrunCommandEvidence $providerLog 'tracerpt decode to XML' $convert
       }
-      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $xml)) {
+      if ($convert.exit_code -eq 0 -and (Test-Path -LiteralPath $xml)) {
         $trace.xml = $xml
         $trace.xml_name = [IO.Path]::GetFileName($xml)
+        $decode = Get-XrunTraceDecodeDiagnostics $xml @($trace.providers)
+        Write-XrunTraceDecodeArtifacts $decode $decodeLog $decodeJson
+        $trace.decode_log_name = [IO.Path]::GetFileName($decodeLog)
+        $trace.decode_json_name = [IO.Path]::GetFileName($decodeJson)
+        $trace.decode_status = $decode.status
+        $trace.decode_summary = $decode.summary
+        $trace.ihv_event_hits = @($decode.ihv_hits).Count
+        $trace.hit_ids = $decode.hit_ids
         $trace.status = 'captured'
-        $trace.detail = 'etl-and-xml-captured'
+        $trace.detail = "etl-and-xml-captured;decode=$($decode.summary)"
       } else {
         $trace.status = 'captured'
-        $trace.detail = 'etl-captured-xml-conversion-unavailable'
+        $trace.detail = "etl-captured-xml-conversion-unavailable-exit-$($convert.exit_code)-timeout-$($convert.timed_out)-error-$($convert.start_error)"
+        $trace.decode_status = 'xml-conversion-unavailable'
+        $trace.decode_summary = $trace.detail
       }
     } else {
       $trace.status = 'unsupported'
       $trace.detail = 'trace-started-but-etl-missing'
+      $trace.decode_status = 'etl-missing'
+      $trace.decode_summary = $trace.detail
     }
   } catch {
     $trace.status = 'unsupported'
     $trace.detail = "trace-stop-exception:$($_.Exception.Message)"
+    $trace.decode_status = 'stop-exception'
+    $trace.decode_summary = $trace.detail
   }
-  Write-XrunLog "case $caseName driver trace status=$($trace.status) detail=$($trace.detail) etl=$($trace.etl_name) xml=$($trace.xml_name)"
+  Write-XrunLog "case $caseName driver trace status=$($trace.status) detail=$($trace.detail) etl=$($trace.etl_name) xml=$($trace.xml_name) hits=$($trace.ihv_event_hits)"
   return $trace
 }
 
@@ -498,6 +842,14 @@ function Invoke-XrunValidateOnly {
     $ok = ($validation.valid -eq $item.expect)
     $checks += [ordered]@{ label = $item.label; valid = $validation.valid; expected = $item.expect; result = $ok; reason = $validation.reason }
   }
+  $primary = @($script:XrunTraceProviderCandidates | Where-Object { $_.id -eq 'portcls-audioengine' }) | Select-Object -First 1
+  $checks += [ordered]@{ label = 'portcls-audioengine-candidate'; valid = ($null -ne $primary -and $primary.capture -and $primary.guid -eq '{97BCD203-6286-4974-801D-A293B921F84B}'); expected = $true; result = ($null -ne $primary -and $primary.capture -and $primary.guid -eq '{97BCD203-6286-4974-801D-A293B921F84B}'); reason = 'provider-candidate-static-contract' }
+  $legacy = @($script:XrunTraceProviderCandidates | Where-Object { $_.id -eq 'microsoft-windows-audio' }) | Select-Object -First 1
+  $checks += [ordered]@{ label = 'microsoft-audio-rejected-control'; valid = ($null -ne $legacy -and -not $legacy.capture); expected = $true; result = ($null -ne $legacy -and -not $legacy.capture); reason = 'legacy-user-mode-provider-is-not-captured' }
+  $syntheticPayload = (ConvertTo-XrunU64LEHex 0x60) + (ConvertTo-XrunU64LEHex 0x1001) + (ConvertTo-XrunU64LEHex 0x201) + (ConvertTo-XrunU64LEHex 0x1403) + (ConvertTo-XrunU64LEHex 0) + (ConvertTo-XrunU64LEHex 0)
+  $syntheticHits = @(Get-XrunTracePayloadHitsFromHex $syntheticPayload)
+  $syntheticValid = ($syntheticHits.Count -eq 1 -and $syntheticHits[0].event_id -eq '0x1001' -and $syntheticHits[0].qwords[1] -eq '0x0000000000001001')
+  $checks += [ordered]@{ label = 'synthetic-ihv-payload-decode'; valid = $syntheticValid; expected = $true; result = $syntheticValid; reason = 'portcls-wmi-payload-layout-scan' }
   $sample = New-XrunFinalCase 'capture-overflow-drop-input' 'capture-overflow-drop' 'NotRun' 'validate-only-no-runtime-evidence' $false 'not_applicable' $null 'validate-only.stdout.txt' 'validate-only.stderr.txt' 'validate-only-controller.txt'
   $schemaProblems = Test-XrunFinalSchema $sample
   foreach ($state in 'cleared', 'clear_failed', 'not_applicable') {
