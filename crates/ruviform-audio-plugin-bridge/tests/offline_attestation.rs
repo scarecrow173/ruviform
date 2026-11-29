@@ -8,8 +8,10 @@ use ruviform_audio::render::{PreflightError, PreparedRender, RenderError, TailSp
 use ruviform_audio::typed::{CompilerConfig, DEFAULT_ALIGNMENT, OfflineRenderSupport};
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_audio_plugin_bridge::{
-    AttachConfig, Attached, OfflineHostMode, OfflinePluginAbi, OfflinePluginArtifact,
-    OfflineRenderAttestation, OfflineRenderAttestationError, OfflineRenderEvidenceRef,
+    AttachConfig, Attached, OfflineCaptureMode, OfflineCaptureProvenance,
+    OfflineCaptureTokenOutcome, OfflineHostMode, OfflineInitialStateSource, OfflinePluginAbi,
+    OfflinePluginArtifact, OfflineRenderAttestation, OfflineRenderAttestationError,
+    OfflineRenderCaptureEvidence, OfflineRenderCaptureScope, OfflineRenderEvidenceRef,
     OfflineRenderScope, PluginNodeFactory, attach, attach_with_offline_attestation,
 };
 use ruviform_graph::{
@@ -19,8 +21,9 @@ use ruviform_graph::{
 use ruviform_media_core::{DeliveryPolicy, ScheduleBudget, TimeBase};
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ErasedPlugin, EventList,
-    ParamInfo, Plugin, PluginDescriptor, PluginFactory, PluginProcessor, PrepareError,
-    ProcessConfig, ProcessContext, ProcessResult, TransportInfo, erase, erase_sendable,
+    LifecycleState, ParamInfo, Plugin, PluginDescriptor, PluginFactory, PluginProcessor,
+    PrepareError, ProcessConfig, ProcessContext, ProcessResult, StateCaptureAgreementCapability,
+    TransportInfo, erase, erase_sendable,
 };
 use ruviform_plugin_host::{EndpointBounds, HostCommand, HostReply, PluginHost};
 
@@ -195,9 +198,30 @@ fn scope_for(cfg: &AttachConfig) -> OfflineRenderScope {
         budget: cfg.budget,
         live_input: cfg.input.is_some(),
         latency_frames: 0,
+        capture: verified_capture_scope(),
         initial_state_sha256: sha('1'),
         transport_program_sha256: sha('2'),
         tail: TailSpec::None,
+    }
+}
+
+fn verified_capture_scope() -> OfflineRenderCaptureScope {
+    OfflineRenderCaptureScope {
+        capability: StateCaptureAgreementCapability::Declared,
+        mode: OfflineCaptureMode::Agreed,
+        provenance: OfflineCaptureProvenance::VerifiedAgreement,
+        lifecycle_boundary: LifecycleState::Activated,
+        initial_state_source: OfflineInitialStateSource::CoordinatedCapture,
+    }
+}
+
+fn capture_evidence(
+    token_outcome: OfflineCaptureTokenOutcome,
+    save_state_oracle_byte_identical: Option<bool>,
+) -> OfflineRenderCaptureEvidence {
+    OfflineRenderCaptureEvidence {
+        token_outcome,
+        save_state_oracle_byte_identical,
     }
 }
 
@@ -205,6 +229,7 @@ fn evidence() -> OfflineRenderEvidenceRef {
     OfflineRenderEvidenceRef {
         artifact: "evidence/rf1071/synthetic-plumbing-only".to_owned(),
         oracle: "structural-plumbing-not-execution-v1".to_owned(),
+        capture: capture_evidence(OfflineCaptureTokenOutcome::ExactEchoConsumed, Some(true)),
     }
 }
 
@@ -316,6 +341,118 @@ fn positive_attestation_requires_scope_and_evidence_fields() {
     let mut missing = evidence();
     missing.artifact.clear();
     assert!(OfflineRenderAttestation::verified(scope_for(&cfg), missing).is_err());
+}
+
+#[test]
+fn capture_unsupported_byte_only_and_provenance_mismatch_never_construct_verified() {
+    let cfg = attach_config();
+
+    let mut unsupported_scope = scope_for(&cfg);
+    unsupported_scope.capture = OfflineRenderCaptureScope {
+        capability: StateCaptureAgreementCapability::Unsupported,
+        mode: OfflineCaptureMode::NoCapture,
+        provenance: OfflineCaptureProvenance::NoCapture,
+        lifecycle_boundary: LifecycleState::Activated,
+        initial_state_source: OfflineInitialStateSource::ByteOnlySave,
+    };
+    let unsupported_evidence = OfflineRenderEvidenceRef {
+        capture: capture_evidence(OfflineCaptureTokenOutcome::Unsupported, None),
+        ..evidence()
+    };
+    assert!(matches!(
+        OfflineRenderAttestation::verified(unsupported_scope.clone(), unsupported_evidence),
+        Err(OfflineRenderAttestationError::InvalidCaptureScope(
+            "capability"
+        ))
+    ));
+
+    for (provenance, mode, source) in [
+        (
+            OfflineCaptureProvenance::HostStableBoundary,
+            OfflineCaptureMode::AdHoc,
+            OfflineInitialStateSource::AdHocCapture,
+        ),
+        (
+            OfflineCaptureProvenance::Unverified,
+            OfflineCaptureMode::AdHoc,
+            OfflineInitialStateSource::AdHocCapture,
+        ),
+        (
+            OfflineCaptureProvenance::NoCapture,
+            OfflineCaptureMode::NoCapture,
+            OfflineInitialStateSource::ByteOnlySave,
+        ),
+    ] {
+        let mut scope = scope_for(&cfg);
+        scope.capture.provenance = provenance;
+        scope.capture.mode = mode;
+        scope.capture.initial_state_source = source;
+        assert!(
+            matches!(
+                OfflineRenderAttestation::verified(scope, evidence()),
+                Err(OfflineRenderAttestationError::InvalidCaptureScope(_))
+            ),
+            "{provenance:?}/{mode:?}/{source:?} must not become positive offline evidence"
+        );
+    }
+
+    for token_outcome in [
+        OfflineCaptureTokenOutcome::EchoMismatch,
+        OfflineCaptureTokenOutcome::ReuseRejected,
+        OfflineCaptureTokenOutcome::StaleRejected,
+        OfflineCaptureTokenOutcome::MismatchedRejected,
+        OfflineCaptureTokenOutcome::ExpiredRejected,
+        OfflineCaptureTokenOutcome::Unsupported,
+        OfflineCaptureTokenOutcome::NotApplicable,
+        OfflineCaptureTokenOutcome::NotRun,
+    ] {
+        let bad_evidence = OfflineRenderEvidenceRef {
+            capture: capture_evidence(token_outcome, Some(true)),
+            ..evidence()
+        };
+        assert!(matches!(
+            OfflineRenderAttestation::verified(scope_for(&cfg), bad_evidence),
+            Err(OfflineRenderAttestationError::InvalidCaptureEvidence(
+                "token_outcome"
+            ))
+        ));
+    }
+
+    for oracle_match in [None, Some(false)] {
+        let bad_evidence = OfflineRenderEvidenceRef {
+            capture: capture_evidence(OfflineCaptureTokenOutcome::ExactEchoConsumed, oracle_match),
+            ..evidence()
+        };
+        assert!(matches!(
+            OfflineRenderAttestation::verified(scope_for(&cfg), bad_evidence),
+            Err(OfflineRenderAttestationError::InvalidCaptureEvidence(
+                "save_state_oracle_byte_identical"
+            ))
+        ));
+    }
+
+    let unsupported_attestation =
+        OfflineRenderAttestation::unsupported(unsupported_scope, "capture seam unsupported")
+            .unwrap();
+    let rig = attach_rig(Some(&unsupported_attestation));
+    assert_eq!(
+        rig.attached.node.offline_support(),
+        OfflineRenderSupport::Unknown,
+        "capture unsupported input must never project offline Verified"
+    );
+}
+
+#[test]
+fn unstable_or_processing_capture_boundary_never_constructs_verified() {
+    let cfg = attach_config();
+    let mut scope = scope_for(&cfg);
+    scope.capture.lifecycle_boundary = LifecycleState::Processing;
+    assert!(matches!(
+        OfflineRenderAttestation::verified(scope, evidence()),
+        Err(OfflineRenderAttestationError::InvalidCaptureScope(
+            "lifecycle_boundary"
+        ))
+    ));
 }
 
 fn port(direction: Direction, format: PortFormat) -> PortDef {

@@ -38,10 +38,11 @@ mod target;
 mod vault;
 
 pub use attach::{
-    AttachConfig, AttachError, Attached, OfflineAttestationStatus, OfflineHostMode,
-    OfflinePluginAbi, OfflinePluginArtifact, OfflineRenderAttestation,
-    OfflineRenderAttestationError, OfflineRenderEvidenceRef, OfflineRenderScope, attach,
-    attach_with_offline_attestation,
+    AttachConfig, AttachError, Attached, OfflineAttestationStatus, OfflineCaptureMode,
+    OfflineCaptureProvenance, OfflineCaptureTokenOutcome, OfflineHostMode,
+    OfflineInitialStateSource, OfflinePluginAbi, OfflinePluginArtifact, OfflineRenderAttestation,
+    OfflineRenderAttestationError, OfflineRenderCaptureEvidence, OfflineRenderCaptureScope,
+    OfflineRenderEvidenceRef, OfflineRenderScope, attach, attach_with_offline_attestation,
 };
 pub use bus::{BusError, bus_to_port_def, role_to_port_role, validate_buses};
 pub use cap::{AdapterCapability, Backend, CapabilityLevel, capability_for};

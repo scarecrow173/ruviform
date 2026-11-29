@@ -13,7 +13,10 @@ use ruviform_audio::render::TailSpec;
 use ruviform_audio::typed::OfflineRenderSupport;
 use ruviform_audio_core::midi_input::TimedMidiInput;
 use ruviform_media_core::{DeliveryPolicy, InBlockTransportSupport, ScheduleBudget, TimeBase};
-use ruviform_plugin_core::{BusDescriptor, ProcessConfig, contract_from_process_config};
+use ruviform_plugin_core::{
+    BusDescriptor, LifecycleState, ProcessConfig, StateCaptureAgreementCapability,
+    contract_from_process_config, stable_state_capture_boundary,
+};
 use ruviform_plugin_host::{BusReport, EndpointBounds, HostError, PluginHandle, PluginHost};
 use ruviform_rt::channel;
 
@@ -85,6 +88,182 @@ impl OfflinePluginArtifact {
     }
 }
 
+/// offline render の initial state 取得に使った capture mode。
+///
+/// rf#1072 の `StateCaptureMode` から ephemeral tokenを除いた stable
+/// classificationである。`NoCapture` は capability unsupported または
+/// capture未実行で、agreement/ad-hoc captureが成立しなかったことを表す。
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OfflineCaptureMode {
+    /// `BeginStateCapture` で発行された single-use tokenによる Agreed capture。
+    Agreed,
+    /// agreement tokenを使わない `AdHoc` capture。
+    AdHoc,
+    /// coordinated/ad-hoc captureを取得していない。
+    NoCapture,
+}
+
+impl OfflineCaptureMode {
+    /// machine-readable evidenceで使う安定な名前。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Agreed => "Agreed",
+            Self::AdHoc => "AdHoc",
+            Self::NoCapture => "NoCapture",
+        }
+    }
+}
+
+/// offline render scopeへ写した capture provenance class。
+///
+/// 名前は rf#1072 の `StateCaptureProvenance` に揃えるが、ephemeral tokenと
+/// lifecycle payloadは含まない。`HostStableBoundary` と `Unverified` は
+/// offline `Verified` の positive evidenceへ昇格しない。`NoCapture` は
+/// provenanceを構成できなかった入力を表す。
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OfflineCaptureProvenance {
+    /// agreement protocol が完了した capture。
+    VerifiedAgreement,
+    /// stable boundaryをhostが観測したが agreement はない。
+    HostStableBoundary,
+    /// stable boundaryまたは agreement を検証できない。
+    Unverified,
+    /// capture不能またはcapture未実行で provenance なし。
+    NoCapture,
+}
+
+impl OfflineCaptureProvenance {
+    /// machine-readable evidenceで使う安定な名前。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::VerifiedAgreement => "VerifiedAgreement",
+            Self::HostStableBoundary => "HostStableBoundary",
+            Self::Unverified => "Unverified",
+            Self::NoCapture => "NoCapture",
+        }
+    }
+}
+
+/// canonical initial state bytesの出所。
+///
+/// byte-only `SaveState` は state save/restore capabilityの backward
+/// compatibilityであり、coordinated capture provenanceではない。
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OfflineInitialStateSource {
+    /// `CaptureState` の bytesを canonical initial state serializationに使った。
+    CoordinatedCapture,
+    /// agreementなし `CaptureState` の bytesを使った。
+    AdHocCapture,
+    /// byte-only `SaveState` の bytesだけを使った。
+    ByteOnlySave,
+    /// initial state bytesを取得できなかった。
+    Unavailable,
+}
+
+impl OfflineInitialStateSource {
+    /// machine-readable evidenceで使う安定な名前。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CoordinatedCapture => "CoordinatedCapture",
+            Self::AdHocCapture => "AdHocCapture",
+            Self::ByteOnlySave => "ByteOnlySave",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+}
+
+/// offline render verification scopeへ接続する capture provenance。
+///
+/// ephemeralな agreement tokenそのものや nonce/expiry値は scope identityへ
+/// 入れない。ここには measurement/confirmationで同じ意味を保つ stableな
+/// capability/mode/provenance class/lifecycle/sourceだけを置く。
+#[derive(Clone, Debug, PartialEq)]
+pub struct OfflineRenderCaptureScope {
+    /// pluginが宣言した agreement hook capability。
+    pub capability: StateCaptureAgreementCapability,
+    /// initial state取得に使った capture mode。
+    pub mode: OfflineCaptureMode,
+    /// hostが構成した capture provenance class。
+    pub provenance: OfflineCaptureProvenance,
+    /// capture時にhostが観測した lifecycle boundary。
+    pub lifecycle_boundary: LifecycleState,
+    /// canonical initial state bytesの出所。
+    pub initial_state_source: OfflineInitialStateSource,
+}
+
+/// agreement token protocolの結果分類。
+///
+/// raw token、generation、nonce、expiry値は含まない。tokenは ephemeral であり、
+/// attestation scope identityや再現条件へ混入させない。exact echoと single-use
+/// consumeが成功した positive結果だけが `ExactEchoConsumed`。
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OfflineCaptureTokenOutcome {
+    /// tokenが存在し、exact echo完了後にsingle-use consumeされた。
+    ExactEchoConsumed,
+    /// pluginのtoken echoが一致しなかった。
+    EchoMismatch,
+    /// consumed tokenのreuseがrejectされた。
+    ReuseRejected,
+    /// generation invalidation済みの stale tokenがrejectされた。
+    StaleRejected,
+    /// nonce/generation/expiry等が一致しないtokenがrejectされた。
+    MismatchedRejected,
+    /// expired tokenがrejectされた。
+    ExpiredRejected,
+    /// pluginまたはlayerが agreement capabilityを持たない。
+    Unsupported,
+    /// tokenを使わない mode。
+    NotApplicable,
+    /// token protocolを実行していない。
+    NotRun,
+}
+
+impl OfflineCaptureTokenOutcome {
+    /// machine-readable evidenceで使う安定な名前。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ExactEchoConsumed => "ExactEchoConsumed",
+            Self::EchoMismatch => "EchoMismatch",
+            Self::ReuseRejected => "ReuseRejected",
+            Self::StaleRejected => "StaleRejected",
+            Self::MismatchedRejected => "MismatchedRejected",
+            Self::ExpiredRejected => "ExpiredRejected",
+            Self::Unsupported => "Unsupported",
+            Self::NotApplicable => "NotApplicable",
+            Self::NotRun => "NotRun",
+        }
+    }
+}
+
+/// positive evidenceへ添える capture protocol結果。
+///
+/// artifact/oracle参照だけでは token protocolと byte oracle equivalenceを
+/// 判別できないため、ephemeral token値を除いた結果分類を保持する。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfflineRenderCaptureEvidence {
+    /// agreement token protocolの結果。
+    pub token_outcome: OfflineCaptureTokenOutcome,
+    /// capture bytesが同一stateの `SaveState` byte oracleとbyte-identicalか。
+    /// 比較を実行していない、または比較対象を持たない入力は `None`。
+    pub save_state_oracle_byte_identical: Option<bool>,
+}
+
 /// offline render verification の scope。
 ///
 /// この構造体は「どのインスタンス条件を検証したか」を固定する。特に
@@ -131,6 +310,9 @@ pub struct OfflineRenderScope {
     pub live_input: bool,
     /// attach された endpoint の latency（frames）。
     pub latency_frames: u32,
+    /// canonical initial stateを取得した capture capability/mode/provenance。
+    /// ephemeral token値は含まない。
+    pub capture: OfflineRenderCaptureScope,
     /// canonical initial state serialization の SHA-256（小文字 hex）。
     /// stateless fixture でも「empty initial state」の canonical digestを使う。
     pub initial_state_sha256: String,
@@ -151,6 +333,8 @@ pub struct OfflineRenderEvidenceRef {
     pub artifact: String,
     /// 独立 reference oracle の名前と版。
     pub oracle: String,
+    /// capture protocolと `SaveState` byte oracle equivalenceの結果。
+    pub capture: OfflineRenderCaptureEvidence,
 }
 
 /// attestation の検証状態。
@@ -207,6 +391,10 @@ pub enum OfflineRenderAttestationError {
     MissingDetail,
     /// SHA-256 field が小文字 hex 64 文字ではない。
     InvalidSha256(&'static str),
+    /// positive Verified に必要な capture scope provenanceが一致しない。
+    InvalidCaptureScope(&'static str),
+    /// positive Verified に必要な capture evidence結果が一致しない。
+    InvalidCaptureEvidence(&'static str),
 }
 
 impl core::fmt::Display for OfflineRenderAttestationError {
@@ -221,6 +409,18 @@ impl core::fmt::Display for OfflineRenderAttestationError {
                 write!(
                     f,
                     "offline scope field {field} is not lowercase SHA-256 hex"
+                )
+            }
+            Self::InvalidCaptureScope(field) => {
+                write!(
+                    f,
+                    "offline capture scope field {field} is not verified provenance"
+                )
+            }
+            Self::InvalidCaptureEvidence(field) => {
+                write!(
+                    f,
+                    "offline capture evidence field {field} is not positive verification evidence"
                 )
             }
         }
@@ -245,16 +445,35 @@ impl OfflineRenderAttestation {
         evidence: OfflineRenderEvidenceRef,
     ) -> Result<Self, OfflineRenderAttestationError> {
         validate_scope(&scope)?;
-        if evidence.artifact.is_empty() {
-            return Err(OfflineRenderAttestationError::MissingEvidenceField(
-                "artifact",
-            ));
-        }
-        if evidence.oracle.is_empty() {
-            return Err(OfflineRenderAttestationError::MissingEvidenceField(
-                "oracle",
-            ));
-        }
+        validate_evidence_fields(&evidence)?;
+        validate_verified_capture(&scope, &evidence)?;
+        Ok(Self {
+            scope,
+            status: OfflineAttestationStatus::Verified,
+            evidence: Some(evidence),
+            detail: String::new(),
+        })
+    }
+
+    /// AC8 crash/timeout matrixのような negative render scaffoldを作る。
+    ///
+    /// これは positive issuance constructorではない。capture provenanceが
+    /// unsupported/byte-onlyな入力でも、production render経路へ到達させる
+    /// negative fault-injection scaffoldとして `Verified` statusを保持する。
+    /// outcome artifactは provenance不足と `verified_issued=false`を必ず
+    /// 記録しなければならず、このconstructorの結果を positive evidenceや
+    /// capability昇格の根拠にしてはならない。
+    ///
+    /// # Errors
+    ///
+    /// scope/evidenceの形式が不正なら [`OfflineRenderAttestationError`]。
+    #[doc(hidden)]
+    pub fn verified_negative_scaffold_unchecked(
+        scope: OfflineRenderScope,
+        evidence: OfflineRenderEvidenceRef,
+    ) -> Result<Self, OfflineRenderAttestationError> {
+        validate_scope(&scope)?;
+        validate_evidence_fields(&evidence)?;
         Ok(Self {
             scope,
             status: OfflineAttestationStatus::Verified,
@@ -369,6 +588,63 @@ impl OfflineRenderAttestation {
             _ => OfflineRenderSupport::Unknown,
         }
     }
+}
+
+fn validate_evidence_fields(
+    evidence: &OfflineRenderEvidenceRef,
+) -> Result<(), OfflineRenderAttestationError> {
+    if evidence.artifact.is_empty() {
+        return Err(OfflineRenderAttestationError::MissingEvidenceField(
+            "artifact",
+        ));
+    }
+    if evidence.oracle.is_empty() {
+        return Err(OfflineRenderAttestationError::MissingEvidenceField(
+            "oracle",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_verified_capture(
+    scope: &OfflineRenderScope,
+    evidence: &OfflineRenderEvidenceRef,
+) -> Result<(), OfflineRenderAttestationError> {
+    let capture = &scope.capture;
+    if capture.capability != StateCaptureAgreementCapability::Declared {
+        return Err(OfflineRenderAttestationError::InvalidCaptureScope(
+            "capability",
+        ));
+    }
+    if capture.mode != OfflineCaptureMode::Agreed {
+        return Err(OfflineRenderAttestationError::InvalidCaptureScope("mode"));
+    }
+    if capture.provenance != OfflineCaptureProvenance::VerifiedAgreement {
+        return Err(OfflineRenderAttestationError::InvalidCaptureScope(
+            "provenance",
+        ));
+    }
+    if !stable_state_capture_boundary(capture.lifecycle_boundary) {
+        return Err(OfflineRenderAttestationError::InvalidCaptureScope(
+            "lifecycle_boundary",
+        ));
+    }
+    if capture.initial_state_source != OfflineInitialStateSource::CoordinatedCapture {
+        return Err(OfflineRenderAttestationError::InvalidCaptureScope(
+            "initial_state_source",
+        ));
+    }
+    if evidence.capture.token_outcome != OfflineCaptureTokenOutcome::ExactEchoConsumed {
+        return Err(OfflineRenderAttestationError::InvalidCaptureEvidence(
+            "token_outcome",
+        ));
+    }
+    if evidence.capture.save_state_oracle_byte_identical != Some(true) {
+        return Err(OfflineRenderAttestationError::InvalidCaptureEvidence(
+            "save_state_oracle_byte_identical",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_scope(scope: &OfflineRenderScope) -> Result<(), OfflineRenderAttestationError> {

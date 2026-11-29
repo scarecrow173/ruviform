@@ -53,7 +53,7 @@ relations:
 
 ## 本 slice で残すもの
 
-rf#1071語彙統合とconsumer更新は実装しない。real ABI evidenceはruviform `test_stateful` fixtureのopt-in seamに限定され、標準state verbのみのpluginや市販plugin一般へ昇格しない。Created boundary、echo-mismatch専用fixture leg、expiry実時間待ちlegは未実施なら`NotRun`/後続として正直に記録する。
+consumer更新は実装しない。rf#1071語彙統合はcapture provenance integration sliceで実装したが、real ABI evidenceはruviform `test_stateful` fixtureのopt-in seamに限定され、標準state verbのみのpluginや市販plugin一般へ昇格しない。Created boundary、echo-mismatch専用fixture leg、expiry実時間待ちlegは未実施なら`NotRun`/後続として正直に記録する。
 
 ## fixture-private ABI要件
 
@@ -61,3 +61,10 @@ rf#1071語彙統合とconsumer更新は実装しない。real ABI evidenceはruv
 - scope/boundary/lifecycle discriminantとreserved fieldはdesign文書の固定値に従い、unknown valueはfail-closedとする。
 - adapterはhost-minted tokenを改変せずpass-throughし、exact echo確認後にstandard state verbでbytesを取得する。token/metadataをRFST byte列へ埋め込まない。
 - `Declared`はlive ABI object上のversion handshake成功だけを意味し、標準state verbやfixture/descriptor名を根拠にしない。
+
+## rf#1071 offline attestation integration要件（implemented in the follow-up slice）
+
+- offline positive evidenceへ使えるのは stable non-processing boundaryの Agreed captureと `VerifiedAgreement` provenanceだけである。
+- `HostStableBoundary`、`Unverified`、byte-only save、capability unsupported、processing中captureは offline `Verified`へ昇格しない。
+- agreement tokenはephemeralであり、offline scope identityへraw token/generation/nonce/expiryを混ぜない。token結果だけを outcome evidenceへ分類記録する。
+- capture bytesと同一state `SaveState` bytesの一致はequivalence checkであり、byte-only saveを coordinated capture provenanceへ昇格する根拠ではない。

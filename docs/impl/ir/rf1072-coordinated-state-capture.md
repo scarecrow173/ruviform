@@ -75,7 +75,6 @@ capture bytesとは独立したagreement token/capability/provenance契約を`ru
 
 ## Explicit non-goals left for later slices
 
-- rf#1071 offline attestationとの語彙統合。
 - consumer repository（Synvelis/AudioLens）のpin/code更新と`StateCaptureQuality`採用。
 - Created boundaryにおけるreal ABI capture対応。
 - real ABI echo-mismatch専用fixture legとexpiry実時間待ちleg（lower-layer evidenceでカバー済みのものは参照）。
@@ -84,3 +83,11 @@ capture bytesとは独立したagreement token/capability/provenance契約を`ru
 ## Verification record
 
 canonical verification and evidence are recorded under `evidence/rf1072/`. This file does not treat local validation as post-merge integration acceptance.
+
+## rf#1071 offline integration update（2026-11-30）
+
+follow-up sliceでは、本capture語彙をrf#1071 offline attestation/evidence/outcome schema v3へ接続した。offline positive `Verified`は `Declared` capability、`Agreed` mode、`VerifiedAgreement` provenance、stable non-processing boundary、exact echoのsingle-use consume、capture bytesと同一state `SaveState` byte oracleのbyte一致を要求する。ephemeral tokenはscope identityへ入れず、token結果分類だけをevidence/outcomeへ残す。
+
+`HostStableBoundary`、`Unverified`、byte-only save only、capability unsupported、token/provenance mismatchはoffline positive evidenceへ昇格しない。real ABIで安全に発生させられない mismatchはbridge validationのfail-closed regressionで示し、fake成功を作らない。AC8 crash/timeout scaffoldはcapture unsupportedを正直に記録し、`verified_issued=false`のままである。
+
+この updateはrf#1072残件の完了ではない。consumer更新、Created boundary real ABI capture、echo-mismatch専用fixture leg、expiry実時間legは未対応のまま残す。

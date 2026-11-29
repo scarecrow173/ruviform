@@ -117,9 +117,9 @@ provisional measurementは attestation循環を解くための test-local input�
 
 ### Remaining residual
 
-- AC8 crash/timeout injection matrixは実装済み。残るのは render program digest runtime照合、host provenance query、rf#1072 capture provenance語彙統合、sub-`max_frames` split positive化である。
+- AC8 crash/timeout injection matrixは実装済み。残るのは render program digest runtime照合、host provenance query、sub-`max_frames` split positive化である。rf#1072 capture provenance語彙統合は後続sliceで実装された。
 - sub-`max_frames` splitで latency/orderを positiveに保つには scope外の render driver/`PluginNode`/host latency model変更が必要である。
-- render program digest runtime照合、host provenance query、rf#1072語彙統合は後続。
+- render program digest runtime照合、host provenance queryは後続。
 
 
 ## AC8 implementation update（2026-11-30）
@@ -143,6 +143,24 @@ provisional measurementは attestation循環を解くための test-local input�
 
 ### Remaining residual
 
-- render program digest runtime照合、host provenance query、rf#1072 capture provenance語彙統合は未実装。
+- render program digest runtime照合、host provenance queryは未実装。
 - sub-`max_frames` splitを positiveにする render driver/`PluginNode`/host latency model変更はlease外。
 - consumer側 artifact eligibility利用は未実装。
+
+## capture provenance integration update（2026-11-30）
+
+### Changes
+
+- `OfflineRenderScope`に capture capability/mode/provenance/lifecycle boundary/initial-state sourceを additiveに追加し、`OfflineRenderEvidenceRef`に agreement token結果分類と `SaveState` byte oracle一致を追加した。raw tokenやnonce/expiryはscope identityへ入れない。
+- positive `OfflineRenderAttestation::verified`は `Declared + Agreed + VerifiedAgreement + stable boundary + CoordinatedCapture + ExactEchoConsumed + byte oracle一致`を要求する。capability unsupported、byte-only save only、`HostStableBoundary`/`Unverified`、processing boundary、token/provenance mismatchはconstructorでfail-closedとする。
+- negative crash/timeout scaffoldには `verified_negative_scaffold_unchecked`を hidden APIとして分け、positive issuance constructorの厳格性を保った。outcome artifactではcapture unsupported/byte-only sourceと `verified_issued=false`を記録する。
+- VST3/CLAP offline harnessは `Activated` boundaryで Agreed captureし、capture bytesが `SaveState` oracleとbyte-identicalであることを確認してから `StartProcessing`へ進む。measurement/confirmationではtokenを使い回さない。
+- schemaを `rf1071-offline-outcome/3`へ更新し、capture object、positive/negative judgment、token ephemeral/raw non-recorded metadataを追加した。v2 semanticsは変更していない。
+
+### Validation
+
+canonical lane `mise run test-l1-real-plugin` で VST3/CLAP positive confirmation、capture negative matrix、scope mismatch、missing artifact、crash/timeout matrix、callback chunk 128 probeを実行した。詳細なコマンド・exit code・raw outcome参照は `evidence/rf1071/` に記録する。callback chunk 128 probeは既存どおり `Fail`であり、sub-max positive化は未対応である。
+
+### Remaining residual
+
+render program digest runtime照合、host provenance query、sub-`max_frames` split positive化、consumer利用、Created boundary real ABI capture、echo-mismatch/expiry real ABI拡張は本 sliceでも未対応である。
