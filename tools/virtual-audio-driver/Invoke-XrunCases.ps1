@@ -26,9 +26,14 @@ $script:CaseDefinitions = @(
 )
 $script:XrunTraceProviderCandidates = @(
   [ordered]@{
+    id = 'portcls-event-control'; class = 'PortClsEvent'; guid = '{9502CBC6-AA74-4eff-BA91-D9329BCCE758}'
+    capture = $true; role = 'trace-control-primary'
+    adoption_reason = 'root\wmi RegisteredGuids marks this as Trace Control Guid; WMI trace events are enabled through the control GUID rather than child event-class GUIDs'
+  },
+  [ordered]@{
     id = 'portcls-audioengine'; class = 'PortCls_AudioEngine'; guid = '{97BCD203-6286-4974-801D-A293B921F84B}'
-    capture = $true; role = 'primary-candidate'
-    adoption_reason = 'PortCls miniport engine WMI event class; IPortClsEtwHelper MiniportWriteEtwEvent is expected to use this surface'
+    capture = $true; role = 'event-class-cross-check'
+    adoption_reason = 'PortCls miniport engine WMI event class; captured as an event-class cross-check while the parent trace-control GUID enables WMI tracing'
   },
   [ordered]@{
     id = 'portcls-position'; class = 'PortCls_Position'; guid = '{93BB152D-DF9E-4282-B709-1696392F2557}'
@@ -568,7 +573,7 @@ function New-XrunFinalCase([string]$caseName, [string]$scenarioName, [string]$re
       } else {
         [ordered]@{
           status = 'not_started'; detail = 'case-ended-before-trace-start'; etl = $null; xml = $null; provider_log = $null
-          provider_file = $null; decode_log = $null; decode_json = $null; provider = 'PortCls_AudioEngine/{97BCD203-6286-4974-801D-A293B921F84B}'
+          provider_file = $null; decode_log = $null; decode_json = $null; provider = 'PortClsEvent/{9502CBC6-AA74-4eff-BA91-D9329BCCE758}'
           providers = $null; decode_status = 'not_started'; decode_summary = 'case-ended-before-trace-start'; ihv_event_hits = 0; hit_ids = @()
         }
       }
@@ -591,7 +596,7 @@ function Start-XrunDriverTrace([string]$caseName) {
     status = 'unsupported'; session = $session; etl = $null; xml = $null; detail = 'not-started'
     etl_name = $null; xml_name = $null; provider_log_name = $null; provider_file_name = $null
     decode_log_name = $null; decode_json_name = $null; decode_status = 'not_started'; decode_summary = 'not-started'
-    provider = 'PortCls_AudioEngine/{97BCD203-6286-4974-801D-A293B921F84B}'; providers = @(); ihv_event_hits = 0; hit_ids = @()
+    provider = 'PortClsEvent/{9502CBC6-AA74-4eff-BA91-D9329BCCE758}'; providers = @(); ihv_event_hits = 0; hit_ids = @()
   }
   try {
     $discovery = Get-XrunWmiProviderDiscovery
@@ -600,7 +605,7 @@ function Start-XrunDriverTrace([string]$caseName) {
     if (Test-Path -LiteralPath $providerLog) { $state.provider_log_name = [IO.Path]::GetFileName($providerLog) }
     $quote = [string][char]34
     $providerLines = foreach ($candidate in $discovery.candidates) {
-      if ($candidate.capture) { $quote + $candidate.guid + $quote + ' 0xffffffff 5' }
+      if ($candidate.capture) { $quote + $candidate.guid + $quote + ' 0xffffffffffffffff 0xff' }
     }
     if (-not @($providerLines).Count) {
       $state.detail = 'no-capture-candidates-discovered'
@@ -639,9 +644,18 @@ function Start-XrunDriverTrace([string]$caseName) {
     }
     $query = Invoke-XrunCommand 'logman.exe' @('query', $session, '-ets') 10
     Add-XrunCommandEvidence $providerLog 'logman query session after start' $query
+    try {
+      $enabledRows = @(Get-CimInstance -Namespace root/wmi -ClassName RegisteredGuids -ErrorAction Stop | Where-Object { $_.InstanceName -in @('{9502cbc6-aa74-4eff-ba91-d9329bcce758}', '{97bcd203-6286-4974-801d-a293b921f84b}', '{93bb152d-df9e-4282-b709-1696392f2557}') })
+      Add-Content -LiteralPath $providerLog -Encoding utf8 -Value "`nRegisteredGuids after session start:"
+      foreach ($row in $enabledRows) {
+        Add-Content -LiteralPath $providerLog -Encoding utf8 -Value "- instance=$($row.InstanceName) active=$($row.Active) enabled=$($row.IsEnabled) type=$($row.GuidType) logger=$($row.LoggerId) flags=$($row.EnableFlags) level=$($row.EnableLevel)"
+      }
+    } catch {
+      Add-Content -LiteralPath $providerLog -Encoding utf8 -Value "RegisteredGuids after session start error: $($_.Exception.Message)"
+    }
     $state.status = 'started'
     $state.detail = 'capture-started'
-    Write-XrunLog "case $caseName driver trace started session=$session etl=$etl providers=PortCls_AudioEngine,PortCls_Position"
+    Write-XrunLog "case $caseName driver trace started session=$session etl=$etl providers=PortClsEvent-control,PortCls_AudioEngine,PortCls_Position"
   } catch {
     $state.detail = "logman-create-exception:$($_.Exception.Message)"
     Write-XrunLog "case $caseName driver trace unsupported: $($state.detail)"
@@ -666,7 +680,7 @@ function Stop-XrunDriverTrace([object]$trace, [string]$caseName) {
       $trace.etl = $etl
       $trace.etl_name = [IO.Path]::GetFileName($etl)
       if (Get-Command tracerpt.exe -ErrorAction SilentlyContinue) {
-        $convert = Invoke-XrunCommand 'tracerpt.exe' @($etl, '-o', $xml, '-of', 'XML') 60
+        $convert = Invoke-XrunCommand 'tracerpt.exe' @($etl, '-o', $xml, '-of', 'XML', '-lr') 60
         Add-XrunCommandEvidence $providerLog 'tracerpt decode to XML' $convert
       } else {
         $convert = [ordered]@{ exit_code = $null; timed_out = $false; start_error = 'tracerpt-unavailable'; stdout = ''; stderr = ''; command = 'tracerpt.exe' }
@@ -844,6 +858,8 @@ function Invoke-XrunValidateOnly {
   }
   $primary = @($script:XrunTraceProviderCandidates | Where-Object { $_.id -eq 'portcls-audioengine' }) | Select-Object -First 1
   $checks += [ordered]@{ label = 'portcls-audioengine-candidate'; valid = ($null -ne $primary -and $primary.capture -and $primary.guid -eq '{97BCD203-6286-4974-801D-A293B921F84B}'); expected = $true; result = ($null -ne $primary -and $primary.capture -and $primary.guid -eq '{97BCD203-6286-4974-801D-A293B921F84B}'); reason = 'provider-candidate-static-contract' }
+  $control = @($script:XrunTraceProviderCandidates | Where-Object { $_.id -eq 'portcls-event-control' }) | Select-Object -First 1
+  $checks += [ordered]@{ label = 'portcls-event-control-candidate'; valid = ($null -ne $control -and $control.capture -and $control.guid -eq '{9502CBC6-AA74-4eff-BA91-D9329BCCE758}'); expected = $true; result = ($null -ne $control -and $control.capture -and $control.guid -eq '{9502CBC6-AA74-4eff-BA91-D9329BCCE758}'); reason = 'wmi-trace-control-guid-static-contract' }
   $legacy = @($script:XrunTraceProviderCandidates | Where-Object { $_.id -eq 'microsoft-windows-audio' }) | Select-Object -First 1
   $checks += [ordered]@{ label = 'microsoft-audio-rejected-control'; valid = ($null -ne $legacy -and -not $legacy.capture); expected = $true; result = ($null -ne $legacy -and -not $legacy.capture); reason = 'legacy-user-mode-provider-is-not-captured' }
   $syntheticPayload = (ConvertTo-XrunU64LEHex 0x60) + (ConvertTo-XrunU64LEHex 0x1001) + (ConvertTo-XrunU64LEHex 0x201) + (ConvertTo-XrunU64LEHex 0x1403) + (ConvertTo-XrunU64LEHex 0) + (ConvertTo-XrunU64LEHex 0)
