@@ -291,6 +291,12 @@ case JSONの schema名は `rf1009-xrun-case/v1` とする。必須 fieldは次�
 
 必須 counterは `typed_xruns`、`clock_discontinuities`、`input_callbacks`、`backend_errors`、forward position gapである。timestamp discontinuity、sample gap、stall、ETW/driver trace、PCM captureは診断用の任意または補助 fieldであり、typed Xrunの代替にしない。`output_callbacks` は input caseでも loopback stimulusの健康確認に使うため、render streamを使う caseでは必須とする。artifactは case JSON、test stdout/stderr、controller log、provisioning log、endpoint probe outputを最低限含める。run id、attempt、merge対象 SHA、artifact URL/名前を capability matrixへ転記できる形にする。
 
+### driver diagnostic trace の capture 面
+
+driver が `eMINIPORT_IHV_DEFINED` で出す `0x1001`-`0x1005` diagnostic event は adapter oracleではなく cause-isolation diagnostics である。`IPortClsEtwHelper::MiniportWriteEtwEvent` は PortCls の WMI-backed event surface を使うため、controller は user-mode `audioses.dll` manifest provider `Microsoft-Windows-Audio` (`{AE4BD3BE-F36F-45B6-8D21-BDD6FB832853}`) を capture provider にしない。trace control GUID は parent `PortClsEvent` (`{9502CBC6-AA74-4eff-BA91-D9329BCCE758}`) とする。`PortCls_AudioEngine` (`{97BCD203-6286-4974-801D-A293B921F84B}`) と `PortCls_Position` (`{93BB152D-DF9E-4282-B709-1696392F2557}`) は event-class cross-check 候補であり、どちらも IHV payload を必ず運ぶとは仮定しない。root\wmi `RegisteredGuids` では parent が Trace Control Guid、子 class が Event Guid として登録されるため、event-class GUID だけを enable した session 不在を driver 非 emission の証拠にしない。controller は root\wmi class、registered GUID、provider/module evidence、logman session、tracerpt decode、EventsLost/BufferLost、raw payload scan を artifactへ残す。
+
+decode diagnostics は、candidate provider event が存在したか、XML に opaque `BinaryEventData`/`EventPayload` があったか、`0x1001`-`0x1005` の little-endian qword sequenceが見つかったかを分けて記録する。XML decode で event が見つからない場合に「driver が emitしなかった」と「provider/capture/decodeが成立しなかった」を区別しない設計は採用しない。trace capture unsupportedや event absenceは case verdictを変えず、typed xrun oracleの代替にもしない。
+
 ## 検証 lane の区分
 
 本 docs-only sliceの正規検証は `mise run fmt-check`、`mise run test-ci-daily`、`mise run test-ci-tracker`、`mise exec -- prek run --all-files` である。これらは設計文書の Markdown/frontmatter/構成と CI helper契約が壊れていないことを確認する軽量検査であり、driver注入や adapter観測の証拠ではない。

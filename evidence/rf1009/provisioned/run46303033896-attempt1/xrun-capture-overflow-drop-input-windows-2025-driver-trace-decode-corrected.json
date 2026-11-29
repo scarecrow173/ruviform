@@ -1,0 +1,24 @@
+{
+  "status": "derived-corrected-decode",
+  "source_xml": "xrun-capture-overflow-drop-input-windows-2025-driver-trace.xml",
+  "decoder_note": "post-run correction: tracerpt -lr writes opaque WMI payloads as BinaryEventData, not EventPayload",
+  "events_total": 940,
+  "events_lost": 0,
+  "ihv_hits": [
+    {
+      "event_id": "0x1001",
+      "byte_offset": 0,
+      "qwords": [
+        "0x60",
+        "0x1001",
+        "0x30101",
+        "0x100001403",
+        "0x0",
+        "0x0"
+      ]
+    }
+  ],
+  "hit_ids": [
+    "0x1001"
+  ]
+}
