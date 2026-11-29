@@ -15,7 +15,6 @@ relations:
   verified-by:
     - "docs/test-specs/rf1072-coordinated-state-capture.md"
   defers:
-    - "production runner positive pass-through"
     - "VST3/CLAP adapter/fixture capabilities"
     - "real ABI evidence"
 ---
@@ -24,7 +23,7 @@ relations:
 
 ## 要求
 
-本 slice は Issue rf#1072 の partial foundation sliceであり、Issueをcloseしない。次を満たす。
+本書は Issue rf#1072 の partial implementation contractであり、Issueをcloseしない。foundation sliceに加えて production reference runnerのpositive pass-throughを対象とし、real ABI adapter/fixtureは後続に残す。次を満たす。
 
 1. agreement token/capabilityの公開契約をdesign/rustdocに定義する。issuer、scope、generation、expiry、invalidation、processing/lifecycle ordering、L1 trust boundary、failure semanticsを含む。
 2. `ruviform-plugin-core`にcapture bytesとは独立したcapability/outcome/provenance APIをadditiveに追加する。
@@ -33,7 +32,8 @@ relations:
 5. `HostCommand`/`HostReply`/wireがagreement metadataをlosslessに運ぶか、未対応layerでdefined `Unsupported`を返す。
 6. wire v11としてadditive verb/replyを追加し、roundtripとfail-closed decodeを持つ。既存tagとrf#1070 `PermissionDenied` host-error tagを再割当てしない。
 7. composite hostと`l1-test-worker`でfoundation positive/negative propagationを示す。
-8. bridge capability matrixに`state_save_restore`と独立した`coordinated_state_capture`次元を追加し、実行evidenceのないbackendをVerifiedにしない。
+8. production `ruviform-plugin-l1-runner`がcapture family bitをadvertiseし、instanceごとのchild-side issuerでcapable mock `GainPlugin`へpositive pass-throughする。bit advertisementはmechanism capabilityであり、capability-less pluginをcoordinatedへ昇格しない。
+9. bridge capability matrixに`state_save_restore`と独立した`coordinated_state_capture`次元を追加し、実行evidenceのないbackendをVerifiedにしない。
 
 ## API要件
 
@@ -54,4 +54,4 @@ relations:
 
 ## 本 slice で残すもの
 
-production plugin-export positive pass-through、VST3/CLAP adapter/fixtureのcoordinated昇格、real ABI positive evidence、rf#1071語彙統合は実装しない。これらは`Unsupported`/`Unavailable`/`NotRun`または後続作業として正直に記録する。
+VST3/CLAP adapter/fixtureのcoordinated昇格、real ABI positive evidence、rf#1071語彙統合は実装しない。これらは`Unsupported`/`Unavailable`/`NotRun`または後続作業として正直に記録する。production reference runnerのmock positive evidenceはreal ABI production path evidenceへ転用しない。

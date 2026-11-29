@@ -20,7 +20,6 @@ relations:
     - "docs/designs/plugin-isolation.md"
     - "docs/designs/rf1071-offline-render-support.md"
   defers:
-    - "production plugin-export positive pass-through"
     - "VST3/CLAP adapter and fixture coordinated-capture negotiation"
     - "real ABI positive evidence"
     - "integration with rf#1071 offline attestation vocabulary"
@@ -37,13 +36,13 @@ state byte列の成功だけでは、hostとpluginが同じ capture point に合
 - no agreement / unverified（例: processing中）
 - no state/capability（defined `Unsupported`）
 
-本書は foundation slice の authoritative contract である。production plugin-export の positive pass-through、VST3/CLAP adapter/fixture の coordinated 昇格、real ABI positive evidence は後続であり、本 slice では `Unsupported`/`Unavailable`/未実測として扱う。
+本書は foundation contract と production `ruviform-plugin-l1-runner` mock positive pass-through を含む現在の authoritative contract である。VST3/CLAP adapter/fixture の coordinated 昇格と real ABI positive evidence は後続であり、本書はそれらを `Unsupported`/`Unavailable`/未実測として扱う。
 
 ## token の公開契約
 
 `StateCaptureToken` は opaque な host-minted single-use token である。
 
-- **issuer**: 1 instance に1つの host-side `StateCaptureIssuer`。L0では `InProcessHost` が直接 issuer を保持する。L1 foundation laneでは child process内の host-side runner control plane（本 slice では `l1-test-worker` の instance entry）が issuer/validatorであり、parent proxyは issuerではなく metadata transportである。pluginやconsumerは issuerではない。
+- **issuer**: 1 instance に1つの host-side `StateCaptureIssuer`。L0では `InProcessHost` が直接 issuer を保持する。L1では child process内の host-side runner control planeが issuer/validatorであり、parent proxyは issuerではなく metadata transportである。production `ruviform-plugin-l1-runner` は instance entryごとのissuerを持ち、`l1-test-worker` も fixtureとして同じ semanticsを再現する。pluginやconsumerは issuerではない。
 - **scope**: 現行は `StateCaptureScope::InstanceState` のみ。instanceの host-visible state byte列全体を指す。tokenは byte列の checksum・version・integrity proofではない。
 - **generation**: issuerの invalidation epoch。lifecycle transition、host-mediated restore/mutation boundary、instance destroy/rebind、またはfail-closed validation violationで進む。旧generationのtokenは staleとして rejectする。
 - **nonce**: generation内で単調な一意値。cryptographic secretではなく、exact echoとtable照合のための protocol nonceである。
@@ -77,7 +76,7 @@ wire v11は token/context/mode/outcome provenanceをlosslessに運ぶが、wire�
 - parent proxy/composite hostは command/reply metadataを転送し、reply kind pairingを検証する。
 - child側 host control planeがtoken issuer/validatorであり、lifecycle boundaryとsingle-use tableを所有する。
 - plugin acknowledgementとechoはplugin participation evidenceであり、parentが独立にplugin内部を検証した意味ではない。
-- production `ruviform-plugin-l1-runner` は本 slice ではcapture familyをadvertiseせず、parent側 negotiated gateがdefined `Err(HostError::Unsupported)`を返す。`l1-test-worker`はfixtureとしてfamilyをadvertiseし、host-side issuer semanticsを再現する。
+- production `ruviform-plugin-l1-runner` はcapture familyをadvertiseし、instance entryごとのchild-side issuerで `BeginStateCapture`/`CaptureState` を plugin hookへpass-throughする。`l1-test-worker`もfixtureとしてfamilyをadvertiseし、同じhost-side issuer semanticsを再現する。capture bitはmechanism advertisementであり、任意pluginがcaptureに対応することを意味しない。capability-less/default pluginではtokenをmintせずdefined `Unsupported`を返す。video runnerはこのfamilyをadvertiseしない。
 
 wire versionは exact negotiationを維持する。v10 peerとのversion mismatchは既存どおり handshake failure（host surfaceでは`HostError::Ipc`）であり、unknown verbを成功へ潰さない。同じv11でcapture bitをadvertiseしないchildにはdefined `Unsupported`を返す。
 
