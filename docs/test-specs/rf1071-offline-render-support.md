@@ -113,7 +113,7 @@ relations:
 以下は本 slice の Pass根拠にしない。
 
 1. render program digest と attestation scopeの実行時照合。
-2. host provenance queryとrf#1072 capture provenance語彙統合。
+2. host provenance query。
 3. sub-`max_frames` split positive equivalence。
 
 
@@ -123,7 +123,7 @@ relations:
 
 - Given: real ABI `test_stateful` cdylibと L1 runner、48 kHz stereo、activation/callback 8192 frames、lookahead 64、range `0..4096`、tail 4096、live inputなし。
 - When: provisional measurement renderを実行し、一致時だけ final attestationで fresh confirmation renderを実行する。
-- Then: 両 ABIとも initial state/plain gain 1.0、gain events、transport position、latency/PDC、tailを含む independent oracleと bit-exact一致し、`passthrough_submits == lookahead_blocks`、`dropped_submits/results_failed/results_dropped == 0`。confirmationのみ `verified_issued=true`。
+- Then: 両 ABIとも stable Activated boundaryの Agreed capture由来 initial state/plain gain 1.0、gain events、transport position、latency/PDC、tailを含む independent oracleと bit-exact一致し、`passthrough_submits == lookahead_blocks`、`dropped_submits/results_failed/results_dropped == 0`。confirmationのみ `verified_issued=true`。
 - Covers: AC4/AC5/AC7/FR-7/FR-8/FR-9。
 
 ### rf1071-t10_callback_chunk_128_probe_not_promoted
@@ -174,3 +174,16 @@ relations:
 - Given: synthetic classifier control。
 - Then: `Pass`/`Fail`/`NotRun`/`Unsupported`が互いに潰れず、特に `Unsupported`が `Fail`や `NotRun`へ写像されない。natural Unsupported caseがないmatrixに Unsupportedを捏造しない。
 - Covers: AC8 outcome schema negative/meta test。
+
+### rf1071-t17_capture_provenance_positive_initial_state_vst3_clap
+
+- Given: 両ABIの real ABI `test_stateful`を production L1 routeで activateし、processingへ入る前の `Activated` boundaryに置く。
+- When: phaseごとに新しい agreementで `BeginStateCapture`→`CaptureState { mode: Agreed }`を実行し、capture bytesをcanonical initial state digestへ使う。
+- Then: provenanceは `VerifiedAgreement`、token echo exactかつsingle-use consume、capture bytesは同一stateの `SaveState` byte oracleとbyte-identical、schema v3 outcomeに capability/mode/provenance/boundary/token結果/byte一致が記録される。measurement/confirmationでraw tokenを使い回さない。
+- Covers: capture provenance integration positive。
+
+### rf1071-t18_capture_provenance_negative_matrix_vst3_clap
+
+- Given: capture seamを持たない real ABI `test_fault`、または bridge validation上の byte-only/ad-hoc/token-negative入力。
+- Then: `BeginStateCapture`はtyped `Unsupported`、capability unsupported・byte-only save only・`HostStableBoundary`/ad-hoc・token reuse等の入力は positive `Verified` constructorまたはprojectionへ昇格しない。crash/timeout scaffoldは capability unsupportedと `verified_issued=false`を schema v3へ記録する。
+- Covers: capture provenance integration negative。

@@ -61,3 +61,14 @@ Passは実際に実行しexit 0だったlaneだけに付ける。artifact不在�
 - `mise run test-l1-real-plugin` が canonical laneであり、両形式の`l1_stateful_test_plugin_e2e`を実行する。
 - mutationを使うcaseはL1 data planeのordering contractに従い、delivered audioでgateする。
 - positive captureは`HostCommand::BeginStateCapture`→`HostReply::StateCaptureAgreement`、`CaptureState { mode: Agreed }`→`HostReply::CapturedState`、`StateCaptureProvenance::VerifiedAgreement`、token一致、capture bytesと同一stateの`SaveState` bytes一致をassertする。
+
+## rf#1071 offline integration matrix（follow-up slice）
+
+| case | expected | implementation |
+| --- | --- | --- |
+| offline positive initial state at Activated | Pass, Agreed + `VerifiedAgreement` + exact echo consumed + bytes equal `SaveState` | both `l1_offline_render_test_plugin_e2e.rs` |
+| offline byte-only/ad-hoc/host-stable input | Pass as negative, never offline `Verified` | bridge constructor regression plus both offline harnesses |
+| offline capture capability unsupported | Pass as negative, typed `Unsupported`, `verified_issued=false` | both offline harnesses using `test_fault` |
+| offline token reuse/mismatch class | Pass as negative at bridge validation boundary, no fake runtime success | bridge regression plus harness matrix |
+
+これらはrf#1072残件の完了宣言ではない。echo-mismatch専用fixture legとexpiry実時間legは従来どおり residualである。

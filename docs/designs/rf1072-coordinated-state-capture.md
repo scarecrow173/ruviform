@@ -118,4 +118,8 @@ VST3/CLAP adapterは現行lifecycle設計上、ABI objectが`init`まで存在�
 
 ## rf#1071 との関係
 
-rf#1071の offline render initial state digest/attestationはrender equivalence scopeの検証であり、本capture tokenとは別の概念である。両者の語彙統合、capture provenanceとoffline attestationの相互参照は後続 sliceに残す。本 slice は統合済みと主張しない。
+rf#1071の offline render initial state digest/attestationはrender equivalence scopeの検証であり、本capture tokenとは別の概念である。2026-11-30の capture provenance integration sliceでは、語彙だけをoffline attestation/outcomeへ接続した。positive offline `Verified`は stable non-processing boundary（現行 real ABI harnessでは `Activated`）での `Agreed` capture、`VerifiedAgreement` provenance、exact echoのsingle-use consume、capture bytesと同一state `SaveState` byte oracleのbyte一致を要求する。
+
+ephemeral tokenそのもの、generation、nonce、expiryは offline attestation scope identityへ混入しない。offline scopeへは capability/mode/provenance class/lifecycle boundary/initial-state sourceだけを写し、token結果は evidence/outcome artifactの分類として記録する。`HostStableBoundary`、`Unverified`、byte-only save、capability unsupportedは offline positive evidenceへ昇格しない。
+
+この統合は scoped fixture-private seamに限定される。consumer利用、Created boundary、echo-mismatch専用fixture leg、expiry実時間legはrf#1072残件であり、本 integrationで完了としない。

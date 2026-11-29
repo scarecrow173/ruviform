@@ -64,9 +64,9 @@ pub struct AdapterCapability {
     ///
     /// この行は backend 一般の能力であり、`Verified` はその backend/標準の
     /// 全 plugin を offline exact render に使える意味ではない。instance 毎の
-    /// `Verified` は scoped attestation が evidence・scope・host mode に
-    /// 一致した場合だけであり、`state_save_restore = Verified` からは
-    /// いかなる offline 能力も導かない。L1 の `Verified` は VST3/CLAP
+    /// `Verified` は scoped attestation が capture provenance付き evidence・
+    /// scope・host mode に一致した場合だけであり、`state_save_restore = Verified`
+    /// または byte-only save からはいかなる offline 能力も導かない。L1 の `Verified` は VST3/CLAP
     /// `test_stateful` fixture・8192-frame activation/callback・
     /// lookahead 64・48 kHz stereo・deterministic gain program に限定された
     /// 測定済み scope を表し、sub-`max_frames` split や arbitrary pluginを
@@ -158,7 +158,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Verified,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
-            notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility; coordinated capture is Verified only for the scoped real-ABI VST3/CLAP test_stateful fixture-private opt-in seam measured through the production L1 runner path — standard state-verb-only plugins, commercial plugins in general, rf#1071 offline attestation and consumer quality promotion are outside that scope; offline render is Verified only for the scoped real-ABI VST3/CLAP test_stateful L1 baseline measured in rf#1071 (48 kHz stereo, 8192-frame activation and callback, lookahead 64, no live input, deterministic RFST initial state and gain-event program); the 128-frame sub-max split did not remain bit-exact and is outside the Verified scope",
+            notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility; coordinated capture is Verified only for the scoped real-ABI VST3/CLAP test_stateful fixture-private opt-in seam measured through the production L1 runner path — standard state-verb-only plugins, commercial plugins in general, rf#1071 offline attestation and consumer quality promotion are outside that scope; offline render is Verified only for the scoped real-ABI VST3/CLAP test_stateful L1 baseline measured in rf#1071 (48 kHz stereo, 8192-frame activation and callback, lookahead 64, no live input, deterministic initial state captured through the rf#1072 fixture-private Agreed seam at the stable Activated boundary with capture provenance, and gain-event program); the 128-frame sub-max split did not remain bit-exact and is outside the Verified scope",
         },
         Backend::Clap => AdapterCapability {
             bus_enumeration: Unavailable,
@@ -300,6 +300,12 @@ mod tests {
                 .notes
                 .contains("128-frame sub-max split did not remain bit-exact"),
             "the L1 promotion note must retain the non-invariant split boundary"
+        );
+        assert!(
+            capability_for(Backend::L1)
+                .notes
+                .contains("capture provenance"),
+            "the L1 offline promotion note must require scoped capture provenance"
         );
         for backend in [Backend::L0, Backend::Clap, Backend::Vst3] {
             let row = capability_for(backend);

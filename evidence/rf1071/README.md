@@ -9,3 +9,10 @@ rf#1071 scoped offline render verificationの証跡。
 - `local/`直下の古い `*.txt`/`run-verification.log`は foundation sliceのstructural plumbing証跡であり、real ABI positive evidenceへ転用しない。
 
 重要: capability matrixの `Backend::L1.offline_render=Verified` は、両ABI fixture・48 kHz stereo・8192-frame activation/callback・lookahead 64・deterministic gain programという測定scopeだけを意味する。callback chunk 128 probeはbit-exact不変ではなかったため、そのscopeはVerifiedではない。
+
+
+## capture provenance integration（2026-11-30）
+
+- `verification.md`: capture provenance integration sliceの final-head lane判定、host runner artifact retry、schema v3 outcome matrix、residual分類。
+- `offline-outcome.json`: schema `rf1071-offline-run/4` の aggregate。case record schemaは `rf1071-offline-outcome/3` で、capture capability/mode/provenance/lifecycle boundary/initial-state source、agreement token結果、byte oracle一致、`verified_issued`を含む。
+- `local/capture-provenance-windows-x86_64/`: 13 canonical laneと host retry/auxiliary setupの raw log、`lane-status.tsv`。

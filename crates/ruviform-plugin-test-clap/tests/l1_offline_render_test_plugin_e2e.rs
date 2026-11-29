@@ -42,8 +42,10 @@ use ruviform_audio::typed::{
 };
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_audio_plugin_bridge::{
-    AttachConfig, OfflineHostMode, OfflinePluginAbi, OfflinePluginArtifact,
-    OfflineRenderAttestation, OfflineRenderEvidenceRef, OfflineRenderScope, PluginNodeFactory,
+    AttachConfig, OfflineCaptureMode, OfflineCaptureProvenance, OfflineCaptureTokenOutcome,
+    OfflineHostMode, OfflineInitialStateSource, OfflinePluginAbi, OfflinePluginArtifact,
+    OfflineRenderAttestation, OfflineRenderCaptureEvidence, OfflineRenderCaptureScope,
+    OfflineRenderEvidenceRef, OfflineRenderScope, PluginNodeFactory,
     attach_with_offline_attestation,
 };
 use ruviform_exec::{CancellationToken, Progress};
@@ -62,7 +64,8 @@ use ruviform_media_core::{
 use ruviform_media_io::{Encoder, Error as MediaError, Frame, Muxer, Packet, StreamInfo};
 use ruviform_plugin_core::{
     BusDescriptor, BusDirection, BusRole, EventKind, LifecycleState, ParamEvent, ParamId,
-    ParamValue, PluginDescriptor, ProcessConfig,
+    ParamValue, PluginDescriptor, ProcessConfig, StateCaptureAgreementCapability, StateCaptureMode,
+    StateCaptureProvenance,
 };
 use ruviform_plugin_host::{
     ChildExit, DiagnosticQuery, EndpointBounds, FailureCause, HostCommand, HostError,
@@ -81,7 +84,7 @@ const LOOKAHEAD_BLOCKS: u32 = 64;
 const L1_LATENCY: u32 = LOOKAHEAD_BLOCKS * FRAMES_U32;
 const JOB_END: u64 = RANGE_END + TAIL_FRAMES + L1_LATENCY as u64;
 const ORACLE_NAME: &str = "rf1071-stateful-gain-oracle-v1";
-const OUTCOME_SCHEMA: &str = "rf1071-offline-outcome/2";
+const OUTCOME_SCHEMA: &str = "rf1071-offline-outcome/3";
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
 const HANG_COMMAND_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -676,6 +679,7 @@ fn make_scope(
     initial_digest: &str,
     chunk: u32,
     program: CaseProgram,
+    capture: OfflineRenderCaptureScope,
 ) -> OfflineRenderScope {
     OfflineRenderScope {
         plugin_id: descriptor.id.to_owned(),
@@ -693,16 +697,131 @@ fn make_scope(
         budget: cfg.budget,
         live_input: false,
         latency_frames: L1_LATENCY,
+        capture,
         initial_state_sha256: initial_digest.to_owned(),
         transport_program_sha256: transport_digest(chunk, program),
         tail: TailSpec::Known(TAIL_FRAMES),
     }
 }
 
-fn evidence_ref(artifact: &str) -> OfflineRenderEvidenceRef {
+fn evidence_ref(artifact: &str, capture: OfflineRenderCaptureEvidence) -> OfflineRenderEvidenceRef {
     OfflineRenderEvidenceRef {
         artifact: artifact.to_owned(),
         oracle: ORACLE_NAME.to_owned(),
+        capture,
+    }
+}
+
+fn positive_capture_scope() -> OfflineRenderCaptureScope {
+    OfflineRenderCaptureScope {
+        capability: StateCaptureAgreementCapability::Declared,
+        mode: OfflineCaptureMode::Agreed,
+        provenance: OfflineCaptureProvenance::VerifiedAgreement,
+        lifecycle_boundary: LifecycleState::Activated,
+        initial_state_source: OfflineInitialStateSource::CoordinatedCapture,
+    }
+}
+
+fn unsupported_capture_scope() -> OfflineRenderCaptureScope {
+    OfflineRenderCaptureScope {
+        capability: StateCaptureAgreementCapability::Unsupported,
+        mode: OfflineCaptureMode::NoCapture,
+        provenance: OfflineCaptureProvenance::NoCapture,
+        lifecycle_boundary: LifecycleState::Activated,
+        initial_state_source: OfflineInitialStateSource::ByteOnlySave,
+    }
+}
+
+fn capture_evidence(
+    token_outcome: OfflineCaptureTokenOutcome,
+    save_state_oracle_byte_identical: Option<bool>,
+) -> OfflineRenderCaptureEvidence {
+    OfflineRenderCaptureEvidence {
+        token_outcome,
+        save_state_oracle_byte_identical,
+    }
+}
+
+fn positive_capture_evidence(byte_identical: bool) -> OfflineRenderCaptureEvidence {
+    capture_evidence(
+        OfflineCaptureTokenOutcome::ExactEchoConsumed,
+        Some(byte_identical),
+    )
+}
+
+fn unsupported_capture_evidence() -> OfflineRenderCaptureEvidence {
+    capture_evidence(OfflineCaptureTokenOutcome::Unsupported, None)
+}
+
+struct InitialStateObservation {
+    bytes: Vec<u8>,
+    capture_scope: OfflineRenderCaptureScope,
+    capture_evidence: OfflineRenderCaptureEvidence,
+}
+
+fn save_state_blob(host: &mut PluginHost, handle: PluginHandle) -> Vec<u8> {
+    match host.execute(HostCommand::SaveState { handle }).unwrap() {
+        HostReply::State { bytes } => bytes,
+        other => panic!("unexpected save-state reply: {other:?}"),
+    }
+}
+
+/// Captures canonical initial state at the stable Activated boundary before
+/// processing. Coordinated positive cases require the rf#1072 Agreed seam;
+/// fault-only negative scaffold cases honestly record capability Unsupported
+/// and keep byte-only `SaveState` out of positive evidence.
+fn capture_initial_state(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    coordinated: bool,
+) -> InitialStateObservation {
+    let save_oracle = save_state_blob(host, handle);
+    if coordinated {
+        let context = match host.execute(HostCommand::BeginStateCapture { handle }) {
+            Ok(HostReply::StateCaptureAgreement { context }) => context,
+            other => panic!("unexpected begin capture reply: {other:?}"),
+        };
+        assert_eq!(context.boundary(), LifecycleState::Activated);
+        let token = context.token();
+        let outcome = match host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed { token },
+        }) {
+            Ok(HostReply::CapturedState { outcome }) => outcome,
+            other => panic!("unexpected capture reply: {other:?}"),
+        };
+        assert!(
+            matches!(
+                outcome.provenance,
+                StateCaptureProvenance::VerifiedAgreement {
+                    token: echoed,
+                    lifecycle: LifecycleState::Activated,
+                } if echoed == token
+            ),
+            "initial state capture must be VerifiedAgreement at Activated: {:?}",
+            outcome.provenance
+        );
+        let byte_identical = outcome.bytes == save_oracle;
+        assert!(
+            byte_identical,
+            "coordinated capture bytes must equal the same-state SaveState byte oracle"
+        );
+        InitialStateObservation {
+            bytes: outcome.bytes,
+            capture_scope: positive_capture_scope(),
+            capture_evidence: positive_capture_evidence(byte_identical),
+        }
+    } else {
+        assert_eq!(
+            host.execute(HostCommand::BeginStateCapture { handle }),
+            Err(HostError::Unsupported),
+            "fault fixture has no coordinated capture seam; unsupported must stay explicit"
+        );
+        InitialStateObservation {
+            bytes: save_oracle,
+            capture_scope: unsupported_capture_scope(),
+            capture_evidence: unsupported_capture_evidence(),
+        }
     }
 }
 
@@ -920,6 +1039,10 @@ struct PhaseOutcome {
     results_failed_observed: Option<u64>,
     results_dropped: Option<u64>,
     latency_frames: Option<u32>,
+    capture_scope: Option<OfflineRenderCaptureScope>,
+    capture_evidence: Option<OfflineRenderCaptureEvidence>,
+    post_start_save_state_byte_identical: Option<bool>,
+    judgment: &'static str,
     initial_state_sha256: Option<String>,
     transport_program_sha256: Option<String>,
     fixture_artifact: ArtifactOutcome,
@@ -956,6 +1079,10 @@ fn outcome_shell(
         results_failed_observed: None,
         results_dropped: None,
         latency_frames: None,
+        capture_scope: None,
+        capture_evidence: None,
+        post_start_save_state_byte_identical: None,
+        judgment: "negative",
         initial_state_sha256: None,
         transport_program_sha256: None,
         fixture_artifact: validate_required_artifact(&fixture_path(), "input fixture cdylib"),
@@ -992,6 +1119,7 @@ struct RenderCase {
     chunk: u32,
     attestation_evidence: &'static str,
     final_verified_input: bool,
+    judgment: &'static str,
     descriptor: PluginDescriptor,
     program: CaseProgram,
 }
@@ -1116,6 +1244,7 @@ fn run_render_case(case: RenderCase) -> PhaseOutcome {
         case.descriptor,
         case.program.injection_label(),
     );
+    outcome.judgment = case.judgment;
     outcome.latency_frames = Some(L1_LATENCY);
     if !outcome.fixture_artifact.present || !outcome.runner_artifact.present {
         return artifact_failure_outcome(outcome);
@@ -1143,19 +1272,21 @@ fn run_render_case(case: RenderCase) -> PhaseOutcome {
         config: config(),
     })
     .unwrap();
+    let initial =
+        capture_initial_state(&mut host, handle, matches!(case.program, CaseProgram::Gain));
+    if matches!(case.program, CaseProgram::Gain) {
+        assert_eq!(blob_gain(&initial.bytes), 1.0);
+    }
     host.execute(HostCommand::StartProcessing { handle })
         .unwrap();
     assert_eq!(host.latency_frames(handle), Some(L1_LATENCY));
+    let post_start_blob = save_state_blob(&mut host, handle);
+    outcome.post_start_save_state_byte_identical = Some(post_start_blob == initial.bytes);
 
-    let initial_blob = match host.execute(HostCommand::SaveState { handle }).unwrap() {
-        HostReply::State { bytes } => bytes,
-        other => panic!("unexpected save-state reply: {other:?}"),
-    };
-    if matches!(case.program, CaseProgram::Gain) {
-        assert_eq!(blob_gain(&initial_blob), 1.0);
-    }
-    let initial_digest = initial_state_digest(&initial_blob);
+    let initial_digest = initial_state_digest(&initial.bytes);
     let cfg = attach_config();
+    outcome.capture_scope = Some(initial.capture_scope.clone());
+    outcome.capture_evidence = Some(initial.capture_evidence.clone());
     let scope = make_scope(
         &cfg,
         case.descriptor,
@@ -1163,11 +1294,16 @@ fn run_render_case(case: RenderCase) -> PhaseOutcome {
         &initial_digest,
         case.chunk,
         case.program,
+        initial.capture_scope.clone(),
     );
     let transport_digest_value = scope.transport_program_sha256.clone();
-    let attestation =
-        OfflineRenderAttestation::verified(scope, evidence_ref(case.attestation_evidence))
-            .expect("scope is well-formed");
+    let evidence = evidence_ref(case.attestation_evidence, initial.capture_evidence.clone());
+    let attestation = if matches!(case.program, CaseProgram::Gain) {
+        OfflineRenderAttestation::verified(scope, evidence).expect("scope is well-formed")
+    } else {
+        OfflineRenderAttestation::verified_negative_scaffold_unchecked(scope, evidence)
+            .expect("negative fault scaffold scope is well-formed")
+    };
     let attached = attach_with_offline_attestation(&mut host, handle, &cfg, &attestation)
         .expect("attach with scoped attestation");
     let mut control = attached.control;
@@ -1413,15 +1549,14 @@ fn run_scope_mismatch_case() -> PhaseOutcome {
         config: config(),
     })
     .unwrap();
+    let initial = capture_initial_state(&mut host, handle, true);
+    assert_eq!(blob_gain(&initial.bytes), 1.0);
     host.execute(HostCommand::StartProcessing { handle })
         .unwrap();
-    let initial_blob = match host.execute(HostCommand::SaveState { handle }).unwrap() {
-        HostReply::State { bytes } => bytes,
-        other => panic!("unexpected save-state reply: {other:?}"),
-    };
-    assert_eq!(blob_gain(&initial_blob), 1.0);
-    let initial_digest = initial_state_digest(&initial_blob);
+    let initial_digest = initial_state_digest(&initial.bytes);
     let cfg = attach_config();
+    outcome.capture_scope = Some(initial.capture_scope.clone());
+    outcome.capture_evidence = Some(initial.capture_evidence.clone());
     let mut scope = make_scope(
         &cfg,
         expected_descriptor(),
@@ -1429,12 +1564,16 @@ fn run_scope_mismatch_case() -> PhaseOutcome {
         &initial_digest,
         FRAMES_U32,
         CaseProgram::Gain,
+        initial.capture_scope.clone(),
     );
     scope.live_input = true;
     let transport_digest_value = scope.transport_program_sha256.clone();
     let attestation = OfflineRenderAttestation::verified(
         scope,
-        evidence_ref("evidence/rf1071/offline-outcome.json#clap-scope-mismatch"),
+        evidence_ref(
+            "evidence/rf1071/offline-outcome.json#clap-scope-mismatch",
+            initial.capture_evidence.clone(),
+        ),
     )
     .expect("scope is well-formed");
     let attached = attach_with_offline_attestation(&mut host, handle, &cfg, &attestation)
@@ -1504,6 +1643,149 @@ fn run_scope_mismatch_case() -> PhaseOutcome {
     outcome
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the capture provenance negative matrix is one linear production lifecycle plus constructor/projection assertions serialized in the deterministic lane"
+)]
+fn run_capture_provenance_negative_case() -> PhaseOutcome {
+    let mut outcome = outcome_shell(
+        "capture_provenance_negative_matrix",
+        "negative_capture_provenance",
+        FRAMES_U32,
+        expected_fault_descriptor(),
+        "capture_provenance_negative",
+    );
+    if !outcome.fixture_artifact.present || !outcome.runner_artifact.present {
+        return artifact_failure_outcome(outcome);
+    }
+    let artifact_sha256 = outcome
+        .fixture_artifact
+        .sha256
+        .clone()
+        .expect("present fixture artifact carries a hash");
+    let mut host = PluginHost::new();
+    let mut out_of_process = OutOfProcessSpec::new(expected_fault_descriptor(), runner_program());
+    out_of_process.lookahead_blocks = LOOKAHEAD_BLOCKS;
+    host.register_out_of_process(out_of_process).unwrap();
+    let handle = instantiate(&mut host, expected_fault_descriptor().id);
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    host.execute(HostCommand::Activate {
+        handle,
+        config: config(),
+    })
+    .unwrap();
+
+    let begin = host.execute(HostCommand::BeginStateCapture { handle });
+    let initial_blob = save_state_blob(&mut host, handle);
+    let initial_digest = initial_state_digest(&initial_blob);
+    let cfg = attach_config();
+    let mut unsupported_scope = make_scope(
+        &cfg,
+        expected_fault_descriptor(),
+        &artifact_sha256,
+        &initial_digest,
+        FRAMES_U32,
+        CaseProgram::Gain,
+        unsupported_capture_scope(),
+    );
+    let observed_capture_scope = unsupported_scope.capture.clone();
+    let unsupported_evidence = evidence_ref(
+        "evidence/rf1071/offline-outcome.json#capture-provenance-negative",
+        unsupported_capture_evidence(),
+    );
+    let constructor_rejects_unsupported = matches!(
+        OfflineRenderAttestation::verified(unsupported_scope.clone(), unsupported_evidence.clone(),),
+        Err(
+            ruviform_audio_plugin_bridge::OfflineRenderAttestationError::InvalidCaptureScope(
+                "capability"
+            )
+        )
+    );
+
+    let mut byte_only_scope = unsupported_scope.clone();
+    byte_only_scope.capture.initial_state_source = OfflineInitialStateSource::ByteOnlySave;
+    let constructor_rejects_byte_only = matches!(
+        OfflineRenderAttestation::verified(byte_only_scope, unsupported_evidence.clone()),
+        Err(ruviform_audio_plugin_bridge::OfflineRenderAttestationError::InvalidCaptureScope(_))
+    );
+
+    unsupported_scope.capture = OfflineRenderCaptureScope {
+        capability: StateCaptureAgreementCapability::Declared,
+        mode: OfflineCaptureMode::AdHoc,
+        provenance: OfflineCaptureProvenance::HostStableBoundary,
+        lifecycle_boundary: LifecycleState::Activated,
+        initial_state_source: OfflineInitialStateSource::AdHocCapture,
+    };
+    let constructor_rejects_host_stable = matches!(
+        OfflineRenderAttestation::verified(unsupported_scope.clone(), unsupported_evidence.clone(),),
+        Err(ruviform_audio_plugin_bridge::OfflineRenderAttestationError::InvalidCaptureScope(_))
+    );
+
+    let positive_scope = make_scope(
+        &cfg,
+        expected_fault_descriptor(),
+        &artifact_sha256,
+        &initial_digest,
+        FRAMES_U32,
+        CaseProgram::Gain,
+        positive_capture_scope(),
+    );
+    let mut token_bad = positive_capture_evidence(true);
+    token_bad.token_outcome = OfflineCaptureTokenOutcome::ReuseRejected;
+    let constructor_rejects_token_reuse = matches!(
+        OfflineRenderAttestation::verified(
+            positive_scope,
+            evidence_ref(
+                "evidence/rf1071/offline-outcome.json#capture-token-negative",
+                token_bad,
+            ),
+        ),
+        Err(
+            ruviform_audio_plugin_bridge::OfflineRenderAttestationError::InvalidCaptureEvidence(
+                "token_outcome"
+            )
+        )
+    );
+
+    let unsupported_attestation = OfflineRenderAttestation::unsupported(
+        unsupported_scope.clone(),
+        "coordinated capture seam unsupported; byte-only save is not provenance",
+    )
+    .expect("unsupported attestation");
+    let attached =
+        attach_with_offline_attestation(&mut host, handle, &cfg, &unsupported_attestation)
+            .expect("attach unsupported attestation");
+    let unsupported_projection_is_unknown =
+        attached.node.offline_support() == OfflineRenderSupport::Unknown;
+    drop(attached);
+    let cleanup = cleanup_instance(&mut host, handle);
+
+    let pass = matches!(begin, Err(HostError::Unsupported))
+        && constructor_rejects_unsupported
+        && constructor_rejects_byte_only
+        && constructor_rejects_host_stable
+        && constructor_rejects_token_reuse
+        && unsupported_projection_is_unknown;
+    outcome.status = if pass {
+        OutcomeStatus::Pass
+    } else {
+        OutcomeStatus::Fail
+    };
+    outcome.failure_kind = (!pass).then_some("capture_provenance_negative_matrix_failed");
+    outcome.detail = format!(
+        "begin={begin:?}; constructor unsupported/byte-only/host-stable/token-reuse rejections={constructor_rejects_unsupported}/{constructor_rejects_byte_only}/{constructor_rejects_host_stable}/{constructor_rejects_token_reuse}; unsupported projection Unknown={unsupported_projection_is_unknown}; byte-only SaveState remained oracle-only; cleanup: {cleanup}"
+    );
+    outcome.oracle_verdict = "not_applicable_capture_provenance_negative";
+    outcome.latency_frames = Some(L1_LATENCY);
+    outcome.capture_scope = Some(observed_capture_scope);
+    outcome.capture_evidence = Some(unsupported_capture_evidence());
+    outcome.initial_state_sha256 = Some(initial_digest.clone());
+    outcome.transport_program_sha256 = Some(transport_digest(FRAMES_U32, CaseProgram::Gain));
+    outcome.generated_output_artifact =
+        absent_artifact("render not executed for capture provenance negative validation");
+    outcome
+}
+
 fn run_missing_artifact_case() -> PhaseOutcome {
     let mut outcome = outcome_shell(
         "missing_required_fixture_validation",
@@ -1570,6 +1852,53 @@ fn artifact_json(artifact: &ArtifactOutcome) -> String {
     )
 }
 
+fn lifecycle_json_name(state: LifecycleState) -> &'static str {
+    match state {
+        LifecycleState::Created => "Created",
+        LifecycleState::Initialized => "Initialized",
+        LifecycleState::Activated => "Activated",
+        LifecycleState::Processing => "Processing",
+        LifecycleState::Failed => "Failed",
+        LifecycleState::Destroyed => "Destroyed",
+        _ => "Unknown",
+    }
+}
+
+fn capture_json(outcome: &PhaseOutcome) -> String {
+    let scope = outcome.capture_scope.as_ref();
+    let evidence = outcome.capture_evidence.as_ref();
+    let capability = scope.map_or("null", |scope| match scope.capability {
+        StateCaptureAgreementCapability::Declared => "\"Declared\"",
+        StateCaptureAgreementCapability::Unsupported => "\"Unsupported\"",
+        _ => "\"Unknown\"",
+    });
+    let mode = scope.map_or_else(
+        || "null".to_owned(),
+        |scope| format!("\"{}\"", scope.mode.as_str()),
+    );
+    let provenance = scope.map_or_else(
+        || "null".to_owned(),
+        |scope| format!("\"{}\"", scope.provenance.as_str()),
+    );
+    let lifecycle = scope.map_or_else(
+        || "null".to_owned(),
+        |scope| format!("\"{}\"", lifecycle_json_name(scope.lifecycle_boundary)),
+    );
+    let source = scope.map_or_else(
+        || "null".to_owned(),
+        |scope| format!("\"{}\"", scope.initial_state_source.as_str()),
+    );
+    let token_result = evidence.map_or_else(
+        || "null".to_owned(),
+        |evidence| format!("\"{}\"", evidence.token_outcome.as_str()),
+    );
+    let oracle_identical = opt_bool(evidence.and_then(|e| e.save_state_oracle_byte_identical));
+    let post_start = opt_bool(outcome.post_start_save_state_byte_identical);
+    format!(
+        "{{\"capability\":{capability},\"mode\":{mode},\"provenance\":{provenance},\"lifecycle_boundary\":{lifecycle},\"initial_state_source\":{source},\"agreement_token\":{{\"result\":{token_result},\"raw_token_recorded\":false,\"ephemeral\":true}},\"save_state_oracle_byte_identical\":{oracle_identical},\"post_start_save_state_byte_identical\":{post_start}}}"
+    )
+}
+
 fn outcome_json(outcome: &PhaseOutcome) -> String {
     let schema = OUTCOME_SCHEMA;
     let abi = abi_name();
@@ -1590,7 +1919,7 @@ fn outcome_json(outcome: &PhaseOutcome) -> String {
     let frames_emitted = opt_u64(outcome.frames_emitted);
     let latency_frames = opt_u64(outcome.latency_frames.map(u64::from));
     let initial_method = json_escape(
-        "production SaveState immediately after StartProcessing before audio; canonical serialization is the byte-exact production blob",
+        "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
     );
     let initial_state_sha256 = opt_str(outcome.initial_state_sha256.as_deref());
     let transport_program_sha256 = opt_str(outcome.transport_program_sha256.as_deref());
@@ -1609,10 +1938,12 @@ fn outcome_json(outcome: &PhaseOutcome) -> String {
     let exit_signal = opt_i32(outcome.crash_timeout.exit_signal);
     let command_timeout_ms = opt_u64(outcome.crash_timeout.command_timeout_ms);
     let control_probe = opt_str(outcome.crash_timeout.control_probe.as_deref());
+    let capture = capture_json(outcome);
+    let judgment = json_escape(outcome.judgment);
     let mut out = String::new();
     write!(
         out,
-        "{{\"schema\":\"{schema}\",\"abi\":\"{abi}\",\"host_mode\":\"L1\",\"plugin\":{{\"id\":\"{plugin_id}\",\"name\":\"{plugin_name}\",\"version\":\"0.0.0\"}},\"case\":\"{case}\",\"phase\":\"{phase}\",\"injection\":\"{injection}\",\"callback_chunk\":{chunk},\"process_config\":{{\"sample_rate\":{RATE},\"min_frames\":1,\"max_frames\":{FRAMES_U32},\"channels\":2}},\"lookahead_blocks\":{LOOKAHEAD_BLOCKS},\"range\":{{\"start\":{RANGE_START},\"end\":{RANGE_END}}},\"live_input\":false,\"status\":\"{status}\",\"failure_kind\":{failure_kind},\"detail\":\"{detail}\",\"oracle\":{{\"name\":\"{oracle_name}\",\"bit_exact\":{oracle_bit_exact},\"verdict\":\"{oracle_verdict}\"}},\"verified_issued\":{verified_issued},\"preflight_rejected\":{preflight_rejected},\"frames_emitted\":{frames_emitted},\"latency_frames\":{latency_frames},\"tail_spec\":\"Known({TAIL_FRAMES})\",\"initial_state\":{{\"method\":\"{initial_method}\",\"sha256\":{initial_state_sha256}}},\"transport_program_sha256\":{transport_program_sha256},\"artifacts\":{{\"required_input_fixture\":{fixture},\"runner\":{runner},\"generated_output\":{generated},\"evidence\":{evidence}}},\"adapter_revision\":\"{adapter_revision}\",\"counters\":{{\"passthrough_submits\":{passthrough},\"dropped_submits\":{dropped},\"results_failed_observed\":{results_failed},\"results_dropped\":{results_dropped}}},\"crash_timeout\":{{\"lifecycle_state\":{lifecycle_state},\"failure_cause\":{failure_cause},\"exit_code\":{exit_code},\"exit_signal\":{exit_signal},\"command_timeout_ms\":{command_timeout_ms},\"control_probe\":{control_probe}}}}}"
+        "{{\"schema\":\"{schema}\",\"abi\":\"{abi}\",\"host_mode\":\"L1\",\"plugin\":{{\"id\":\"{plugin_id}\",\"name\":\"{plugin_name}\",\"version\":\"0.0.0\"}},\"case\":\"{case}\",\"phase\":\"{phase}\",\"injection\":\"{injection}\",\"callback_chunk\":{chunk},\"process_config\":{{\"sample_rate\":{RATE},\"min_frames\":1,\"max_frames\":{FRAMES_U32},\"channels\":2}},\"lookahead_blocks\":{LOOKAHEAD_BLOCKS},\"range\":{{\"start\":{RANGE_START},\"end\":{RANGE_END}}},\"live_input\":false,\"status\":\"{status}\",\"failure_kind\":{failure_kind},\"detail\":\"{detail}\",\"oracle\":{{\"name\":\"{oracle_name}\",\"bit_exact\":{oracle_bit_exact},\"verdict\":\"{oracle_verdict}\"}},\"verified_issued\":{verified_issued},\"preflight_rejected\":{preflight_rejected},\"frames_emitted\":{frames_emitted},\"latency_frames\":{latency_frames},\"tail_spec\":\"Known({TAIL_FRAMES})\",\"capture\":{capture},\"judgment\":\"{judgment}\",\"initial_state\":{{\"method\":\"{initial_method}\",\"sha256\":{initial_state_sha256}}},\"transport_program_sha256\":{transport_program_sha256},\"artifacts\":{{\"required_input_fixture\":{fixture},\"runner\":{runner},\"generated_output\":{generated},\"evidence\":{evidence}}},\"adapter_revision\":\"{adapter_revision}\",\"counters\":{{\"passthrough_submits\":{passthrough},\"dropped_submits\":{dropped},\"results_failed_observed\":{results_failed},\"results_dropped\":{results_dropped}}},\"crash_timeout\":{{\"lifecycle_state\":{lifecycle_state},\"failure_cause\":{failure_cause},\"exit_code\":{exit_code},\"exit_signal\":{exit_signal},\"command_timeout_ms\":{command_timeout_ms},\"control_probe\":{control_probe}}}}}"
     )
     .unwrap();
     out
@@ -1676,6 +2007,11 @@ fn outcome_vocabulary_negative_controls() {
     assert!(json.contains("\"status\":\"Unsupported\""));
     assert!(json.contains("\"failure_kind\":\"technical_unsupported\""));
     assert!(json.contains("\"detail\":\"synthetic classifier control"));
+    assert!(json.contains("\"schema\":\"rf1071-offline-outcome/3\""));
+    assert!(json.contains("\"capture\":{"));
+    assert!(json.contains("\"agreement_token\":{"));
+    assert!(json.contains("\"raw_token_recorded\":false"));
+    assert!(json.contains("\"judgment\":\"negative\""));
 }
 
 #[test]
@@ -1695,6 +2031,7 @@ fn real_stateful_offline_render_verification_harness() {
         chunk: FRAMES_U32,
         attestation_evidence: "evidence/rf1071/offline-outcome.json#provisional-measurement-clap",
         final_verified_input: false,
+        judgment: "positive",
         descriptor: expected_descriptor(),
         program: CaseProgram::Gain,
     });
@@ -1708,6 +2045,7 @@ fn real_stateful_offline_render_verification_harness() {
             chunk: FRAMES_U32,
             attestation_evidence: "evidence/rf1071/offline-outcome.json#clap-baseline",
             final_verified_input: true,
+            judgment: "positive",
             descriptor: expected_descriptor(),
             program: CaseProgram::Gain,
         });
@@ -1726,6 +2064,10 @@ fn real_stateful_offline_render_verification_harness() {
         not_run.detail =
             "final attestation not issued because provisional measurement failed".to_owned();
         not_run.initial_state_sha256 = measurement.initial_state_sha256.clone();
+        not_run.capture_scope = measurement.capture_scope.clone();
+        not_run.capture_evidence = measurement.capture_evidence.clone();
+        not_run.post_start_save_state_byte_identical =
+            measurement.post_start_save_state_byte_identical;
         not_run.transport_program_sha256 = measurement.transport_program_sha256.clone();
         emit_outcome(&not_run);
     }
@@ -1736,6 +2078,7 @@ fn real_stateful_offline_render_verification_harness() {
         chunk: 128,
         attestation_evidence: "evidence/rf1071/offline-outcome.json#clap-split-probe",
         final_verified_input: false,
+        judgment: "negative",
         descriptor: expected_descriptor(),
         program: CaseProgram::Gain,
     });
@@ -1774,12 +2117,15 @@ fn real_stateful_offline_render_verification_harness() {
     emit_outcome(&missing);
     let scope_mismatch = run_scope_mismatch_case();
     emit_outcome(&scope_mismatch);
+    let capture_negative = run_capture_provenance_negative_case();
+    emit_outcome(&capture_negative);
     let abort = run_render_case(RenderCase {
         case: "plugin_crash_abort_in_render",
         phase: "fault_injection",
         chunk: FRAMES_U32,
         attestation_evidence: "evidence/rf1071/offline-outcome.json#clap-crash-abort",
         final_verified_input: false,
+        judgment: "negative",
         descriptor: expected_fault_descriptor(),
         program: CaseProgram::Fault(FaultInjection::Abort),
     });
@@ -1790,6 +2136,7 @@ fn real_stateful_offline_render_verification_harness() {
         chunk: FRAMES_U32,
         attestation_evidence: "evidence/rf1071/offline-outcome.json#clap-crash-exit42",
         final_verified_input: false,
+        judgment: "negative",
         descriptor: expected_fault_descriptor(),
         program: CaseProgram::Fault(FaultInjection::Exit { code: 42 }),
     });
@@ -1800,6 +2147,7 @@ fn real_stateful_offline_render_verification_harness() {
         chunk: FRAMES_U32,
         attestation_evidence: "evidence/rf1071/offline-outcome.json#clap-timeout-hang",
         final_verified_input: false,
+        judgment: "negative",
         descriptor: expected_fault_descriptor(),
         program: CaseProgram::Fault(FaultInjection::Hang),
     });
@@ -1820,6 +2168,14 @@ fn real_stateful_offline_render_verification_harness() {
 
     assert_negative_outcome(&scope_mismatch, "attestation_scope_mismatch");
     assert_eq!(scope_mismatch.preflight_rejected, Some(true));
+
+    assert_eq!(
+        capture_negative.status,
+        OutcomeStatus::Pass,
+        "capture provenance negative matrix must reject promotion explicitly: {}",
+        capture_negative.detail
+    );
+    assert!(!capture_negative.verified_issued);
 
     assert_negative_outcome(&abort, "plugin_crash_abort");
     assert!(

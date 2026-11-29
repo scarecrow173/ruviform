@@ -1,0 +1,10 @@
+[lint] $ if [ "$#" -lt 1 ]; then
+    Checking ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1071-capture-provenance\crates\ruviform-io-file)
+    Checking ruviform-io-wav v0.1.0 (G:\orca\workspaces\ruviform\rf1071-capture-provenance\crates\ruviform-io-wav)
+    Checking ruviform-observability v0.1.0 (G:\orca\workspaces\ruviform\rf1071-capture-provenance\crates\ruviform-observability)
+    Checking ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1071-capture-provenance\crates\ruviform-exec)
+    Checking ruviform-io-symphonia v0.1.0 (G:\orca\workspaces\ruviform\rf1071-capture-provenance\crates\ruviform-io-symphonia)
+    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1071-capture-provenance\crates\ruviform-audio)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.94s
+mbx[cache]: 0 hits, 17 misses; 0 B downloaded, 0 B uploaded, 2.9 MiB stored locally
+mbx[savings]: 328219 compilations retrieved with a straight face.

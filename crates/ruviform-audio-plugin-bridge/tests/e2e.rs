@@ -660,6 +660,12 @@ fn capability_matrix_is_honest() {
     assert_eq!(l0.state_save_restore, CapabilityLevel::Verified);
     assert_eq!(l0.coordinated_state_capture, CapabilityLevel::Verified);
     assert_eq!(l1.coordinated_state_capture, CapabilityLevel::Verified);
+    assert_eq!(l1.offline_render, CapabilityLevel::Verified);
+    assert_eq!(l0.offline_render, CapabilityLevel::Unknown);
+    assert!(
+        l1.notes.contains("capture provenance"),
+        "offline render Verified is scoped evidence with capture provenance"
+    );
     for backend in [Backend::Clap, Backend::Vst3] {
         let row = capability_for(backend);
         assert_eq!(row.state_save_restore, CapabilityLevel::Verified);
@@ -667,6 +673,11 @@ fn capability_matrix_is_honest() {
         assert!(
             row.notes.contains("test_stateful"),
             "the scoped Verified note must name the fixture-private opt-in limitation"
+        );
+        assert_eq!(
+            row.offline_render,
+            CapabilityLevel::Unknown,
+            "fixture-private coordinated capture evidence never generalizes to ABI-wide offline render"
         );
     }
 }
