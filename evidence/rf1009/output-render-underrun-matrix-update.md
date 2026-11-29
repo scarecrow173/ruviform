@@ -81,6 +81,8 @@ driver、harness、workflow、provisioning、provisioned runner は変更・実�
 | `mise run test-ci-daily` | NotRun | workflow/CI contract file を変更していないため |
 | `mise run test-ci-tracker` | NotRun | workflow/CI contract file を変更していないため |
 | `mise exec -- actionlint .github/workflows/virtual-audio-driver-probe.yml` | NotRun | workflow file を変更していないため |
+| pstack Runtime Verification | NotRun | production/runtime code と runtime behavior を変更しない docs-only slice のため |
+| pstack Formal Verification | NotRun | verified code、model、property を変更しない docs-only slice のため |
 | driver build / virtual endpoint runtime lane / xrun filtered provisioned/runtime lane / workflow_dispatch | NotRun | driver/harness/provisioning を変更せず、provisioned 実走もしない docs-only slice のため |
 
 ## 残件
