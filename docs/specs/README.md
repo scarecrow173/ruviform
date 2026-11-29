@@ -335,3 +335,4 @@ Directory: `docs/specs`
 | SPEC-Rf895DrpSbtCse3mQ8xKw2Y7 | Issue #895 dropped_submits の条件別分離 — 原因別 counter の永続的帰属 | approved | [issue-895-dropped-submits.md](./issue-895-dropped-submits.md) |
 | SPEC-Rf999InputWidget01 | Issue #999 — ComponentSpec 任意値 text/number 入力 widget の wire 契約 | approved | [rf999-input-widget.md](./rf999-input-widget.md) |
 | SPEC-Rf1040Musical01 | Issue #1040 production PluginNode musical transport handoff | approved | [issue-1040-musical-transport-handoff.md](./issue-1040-musical-transport-handoff.md) |
+| SPEC-281OBS002 | Issue #281 OBS consumer oracle lanes — spec | approved | [issue-281-obs-consumer-oracle-lanes.md](./issue-281-obs-consumer-oracle-lanes.md) |
