@@ -28,7 +28,7 @@ fixture-private interface `IRvfStatePermission`、TUID `RVFSTATEPERM0001`。vtab
 
 adapter は serialized state verb の前に diagnostic を snapshot し、verb 失敗後に再読する。generation が変化し code が 1 のときだけ `PermissionDenied`。seam absent、version mismatch、stale diagnostic、code 2、または generic ABI failure は `PluginFailed`。`kNotImplemented` / extension absent は従来どおり `Unsupported`。
 
-generation は各 rejection で increment するため、input blob marker や boolean failure と違い、plugin がその serialized verb 中に記録した rejection であることを区別できる。host 側特殊ケース、環境変数、argv、fixture 名判定、mock 置換は使わない。
+generation は各 rejection で increment するため、input blob marker や boolean failure と違い、plugin がその serialized verb 中に記録した rejection であることを区別できる。host/store 側の stream・filesystem・permission failure は plugin-owned generation を進められないため、常に `PluginFailed` などの従来分類に留まり、plugin-originated `PermissionDenied` へ再分類しない。host 側特殊ケース、環境変数、argv、fixture 名判定、mock 置換は使わない。
 
 ## unarmed state contract
 

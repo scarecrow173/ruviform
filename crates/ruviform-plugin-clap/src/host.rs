@@ -2698,6 +2698,37 @@ fn classify_state_failure(before: Option<u64>, after: Option<u64>) -> HostError 
     }
 }
 
+#[cfg(test)]
+mod state_permission_classification_tests {
+    use super::*;
+
+    /// A failure that the plugin did not freshly classify — including
+    /// a host/store-side stream or permission failure, which cannot
+    /// advance the plugin-owned diagnostic generation — is never
+    /// reclassified as plugin-originated `PermissionDenied`.
+    #[test]
+    fn failure_without_fresh_plugin_diagnostic_is_not_permission_denied() {
+        let permission = (1_u64 << 32) | 1;
+        let generic = (1_u64 << 32) | 2;
+        assert_eq!(
+            classify_state_failure(Some(0), Some(permission)),
+            HostError::PermissionDenied
+        );
+        for (before, after) in [
+            (None, None),
+            (Some(0), Some(0)),
+            (Some(0), Some(generic)),
+            (Some(permission), Some(permission)),
+            (Some(0), None),
+        ] {
+            assert_eq!(
+                classify_state_failure(before, after),
+                HostError::PluginFailed
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Fixture resolution helper (shared with the Task-3 runner / Task-4 E2E)
 // ---------------------------------------------------------------------------

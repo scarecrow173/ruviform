@@ -65,7 +65,7 @@
 //! [`PluginProcessor`] contract; the fault law is this fixture's own.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, EventKind, EventList, ParamFlags, ParamId, ParamInfo,
@@ -184,7 +184,7 @@ pub(crate) struct SharedFault {
     /// The armed plain fault value as `f64` bits.
     armed: AtomicU64,
     /// Packed rejection diagnostic; zero means no rejection yet.
-    rejection: AtomicU64,
+    rejection: AtomicU32,
 }
 
 impl SharedFault {
@@ -192,7 +192,7 @@ impl SharedFault {
     pub(crate) fn new() -> Self {
         Self {
             armed: AtomicU64::new(FAULT_PARAM.default_value.to_bits()),
-            rejection: AtomicU64::new(0),
+            rejection: AtomicU32::new(0),
         }
     }
 
@@ -215,8 +215,8 @@ impl SharedFault {
     fn record_rejection(&self, code: u32) {
         let mut current = self.rejection.load(Ordering::Acquire);
         loop {
-            let generation = ((current as u32) >> 16).wrapping_add(1);
-            let next = u64::from(pack_state_rejection(generation, code));
+            let generation = (current >> 16).wrapping_add(1);
+            let next = pack_state_rejection(generation, code);
             match self.rejection.compare_exchange_weak(
                 current,
                 next,
@@ -253,7 +253,7 @@ impl ComponentStateSurface for SharedFault {
     }
 
     fn state_rejection(&self) -> u32 {
-        self.rejection.load(Ordering::Acquire) as u32
+        self.rejection.load(Ordering::Acquire)
     }
 }
 

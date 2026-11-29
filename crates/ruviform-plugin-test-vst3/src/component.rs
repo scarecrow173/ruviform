@@ -520,11 +520,7 @@ impl<P: PluginProcessor> IRvfStatePermissionTrait for TestComponent<P> {
     /// reserved arguments must be zero. Stateless classes answer 0,
     /// which makes the adapter ignore the seam rather than infer.
     unsafe fn contract_version(&self, reserved0: u32, reserved1: u32) -> u32 {
-        if reserved0 == 0 && reserved1 == 0 && self.state_surface.is_some() {
-            1
-        } else {
-            0
-        }
+        u32::from(reserved0 == 0 && reserved1 == 0 && self.state_surface.is_some())
     }
 
     /// The state surface's packed diagnostic — zero when reserved

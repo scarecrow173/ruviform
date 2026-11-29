@@ -3259,6 +3259,22 @@ fn state_permission_snapshot(seam: &ComPtr<IRvfStatePermission>) -> Option<u32> 
         .then(|| unsafe { seam.state_rejection(0, 0) })
 }
 
+/// Maps one failed component state verb using only the explicit fresh
+/// diagnostic. Missing, stale, malformed-version and generic (`2`)
+/// diagnostics keep the ordinary `PluginFailed` mapping.
+fn classify_state_failure(result: tresult, before: Option<u32>, after: Option<u32>) -> HostError {
+    const STATE_REJECTION_PERMISSION_DENIED: u32 = 1;
+    if let (Some(before), Some(after)) = (before, after)
+        && after != before
+        && (after & 0xFFFF) == STATE_REJECTION_PERMISSION_DENIED
+    {
+        return HostError::PermissionDenied;
+    }
+    state_result(result)
+        .err()
+        .unwrap_or(HostError::PluginFailed)
+}
+
 /// Maps a component state failure through the explicit fresh diagnostic
 /// only. Missing/stale/generic diagnostics keep the ordinary mapping.
 fn state_result_with_permission(
@@ -3269,15 +3285,39 @@ fn state_result_with_permission(
     if result == kResultOk || result == kNotImplemented {
         return state_result(result);
     }
-    const STATE_REJECTION_PERMISSION_DENIED: u32 = 1;
     let after = seam.and_then(state_permission_snapshot);
-    if let (Some(before), Some(after)) = (before, after)
-        && after != before
-        && (after & 0xFFFF) == STATE_REJECTION_PERMISSION_DENIED
-    {
-        return Err(HostError::PermissionDenied);
+    Err(classify_state_failure(result, before, after))
+}
+
+#[cfg(test)]
+mod state_permission_classification_tests {
+    use super::*;
+
+    /// A failure that the plugin did not freshly classify — including
+    /// a host/store-side stream or permission failure, which cannot
+    /// advance the plugin-owned diagnostic generation — is never
+    /// reclassified as plugin-originated `PermissionDenied`.
+    #[test]
+    fn failure_without_fresh_plugin_diagnostic_is_not_permission_denied() {
+        let permission = (1_u32 << 16) | 1;
+        let generic = (1_u32 << 16) | 2;
+        assert_eq!(
+            classify_state_failure(kResultFalse, Some(0), Some(permission)),
+            HostError::PermissionDenied
+        );
+        for (before, after) in [
+            (None, None),
+            (Some(0), Some(0)),
+            (Some(0), Some(generic)),
+            (Some(permission), Some(permission)),
+            (Some(0), None),
+        ] {
+            assert_eq!(
+                classify_state_failure(kResultFalse, before, after),
+                HostError::PluginFailed
+            );
+        }
     }
-    state_result(result)
 }
 
 // ---------------------------------------------------------------------------

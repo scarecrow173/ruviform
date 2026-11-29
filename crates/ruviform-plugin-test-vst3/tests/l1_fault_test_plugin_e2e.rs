@@ -686,6 +686,22 @@ fn real_test_fault_l1_permission_denied_roundtrip() {
         Err(HostError::PluginFailed)
     );
 
+    // The unarmed surface also accepts valid state through the L1
+    // wire: restore the initial blob successfully and prove the next
+    // save is byte-identical.
+    host.execute(HostCommand::RestoreState {
+        handle,
+        bytes: initial.clone(),
+    })
+    .expect("unarmed restore_state");
+    let HostReply::State { bytes: restored } = host
+        .execute(HostCommand::SaveState { handle })
+        .expect("post-restore save_state")
+    else {
+        panic!("unexpected save reply");
+    };
+    assert_eq!(restored, initial, "save → restore → save is byte-exact");
+
     host.execute(HostCommand::StopProcessing { handle })
         .unwrap();
     host.execute(HostCommand::Deactivate { handle }).unwrap();

@@ -833,9 +833,7 @@ unsafe extern "C" fn state_permission_version<P: Plugin>(plugin: *const clap_plu
     // SAFETY: upheld by the caller contract; failure answers version 0
     // so the host refuses to use the seam.
     unsafe {
-        PluginWrapper::<P>::handle(plugin, |_p| Ok(()))
-            .map(|()| STATE_PERMISSION_VERSION)
-            .unwrap_or(0)
+        PluginWrapper::<P>::handle(plugin, |_p| Ok(())).map_or(0, |()| STATE_PERMISSION_VERSION)
     }
 }
 

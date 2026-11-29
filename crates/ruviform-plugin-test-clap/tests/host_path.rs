@@ -479,6 +479,20 @@ fn fault_permission_mode_is_typed_permission_denied() {
     let mut plugin = prepared_fault_plugin();
     let initial = plugin.save_state().expect("unarmed save_state");
 
+    // Unarmed full-state oracle before the permission trigger: arm
+    // the safe `error` mode (plain 4.0), prove the blob changes,
+    // restore the initial bytes, and prove the next save is
+    // byte-identical. This is the fault fixture's save → restore →
+    // save contract, independent of the permission path below.
+    let error = [fault_arm(4.0 / 9.0)];
+    let (_result, _out) = drive_block(&mut *plugin, &error);
+    let mutated = plugin.save_state().expect("mutated save_state");
+    assert_ne!(mutated, initial);
+    plugin
+        .restore_state(&initial)
+        .expect("unarmed restore_state");
+    assert_eq!(plugin.save_state(), Ok(initial.clone()));
+
     // Normalized 8.5/9 → plain 8.5: inside the documented
     // `(8.0, 9.0]` permission trigger while exact plain 8.0 remains
     // the pre-existing `invalid` mode.
