@@ -1,0 +1,10 @@
+[check-l1-real-plugin] $ cargo check -p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --all-targets --features ruviform-plugin-clap/host,ruviform-plugin-vst3/host,ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner
+    Checking ruviform-plugin-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1071-capture-provenance\crates\ruviform-plugin-clap)
+    Checking ruviform-plugin-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1071-capture-provenance\crates\ruviform-plugin-vst3)
+    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1071-capture-provenance\crates\ruviform-audio-plugin-bridge)
+    Checking ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1071-capture-provenance\crates\ruviform-plugin-test-vst3)
+    Checking ruviform-audio-test v0.1.0 (G:\orca\workspaces\ruviform\rf1071-capture-provenance\crates\ruviform-audio-test)
+    Checking ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1071-capture-provenance\crates\ruviform-plugin-test-clap)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.76s
+mbx[cache]: 0 hits, 12 misses, 16 not looked up, 17 incremental; 0 B downloaded, 0 B uploaded, 747.6 KiB stored locally
+mbx[savings]: 714.1 GiB shared among checkouts that each believe they are an only child.

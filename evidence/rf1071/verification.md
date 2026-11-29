@@ -15,21 +15,21 @@
 
 | lane | command | verdict | exit | started UTC | completed UTC | raw log |
 | --- | --- | --- | ---: | --- | --- | --- |
-| `fmt-check` | `mise run fmt-check` | Pass | 0 | 2026-11-29T20:29:21Z | 2026-11-29T20:29:33Z | `local/capture-provenance-windows-x86_64/fmt-check.log` |
-| `check-ruviform-audio` | `mise run check ruviform-audio` | Pass | 0 | 2026-11-29T20:29:33Z | 2026-11-29T20:29:40Z | `local/capture-provenance-windows-x86_64/check-ruviform-audio.log` |
-| `lint-ruviform-audio` | `mise run lint ruviform-audio` | Pass | 0 | 2026-11-29T20:29:40Z | 2026-11-29T20:29:44Z | `local/capture-provenance-windows-x86_64/lint-ruviform-audio.log` |
-| `test-ruviform-audio` | `mise run test ruviform-audio` | Pass | 0 | 2026-11-29T20:29:44Z | 2026-11-29T20:29:58Z | `local/capture-provenance-windows-x86_64/test-ruviform-audio.log` |
-| `check-ruviform-audio-plugin-bridge` | `mise run check ruviform-audio-plugin-bridge` | Pass | 0 | 2026-11-29T20:29:58Z | 2026-11-29T20:30:00Z | `local/capture-provenance-windows-x86_64/check-ruviform-audio-plugin-bridge.log` |
-| `lint-ruviform-audio-plugin-bridge` | `mise run lint ruviform-audio-plugin-bridge` | Pass | 0 | 2026-11-29T20:30:00Z | 2026-11-29T20:30:03Z | `local/capture-provenance-windows-x86_64/lint-ruviform-audio-plugin-bridge.log` |
-| `test-ruviform-audio-plugin-bridge` | `mise run test ruviform-audio-plugin-bridge` | Pass | 0 | 2026-11-29T20:30:03Z | 2026-11-29T20:30:05Z | `local/capture-provenance-windows-x86_64/test-ruviform-audio-plugin-bridge.log` |
-| `check-ruviform-plugin-host` | `mise run check ruviform-plugin-host` | Pass | 0 | 2026-11-29T20:30:05Z | 2026-11-29T20:30:08Z | `local/capture-provenance-windows-x86_64/check-ruviform-plugin-host.log` |
-| `lint-ruviform-plugin-host` | `mise run lint ruviform-plugin-host` | Pass | 0 | 2026-11-29T20:30:08Z | 2026-11-29T20:30:10Z | `local/capture-provenance-windows-x86_64/lint-ruviform-plugin-host.log` |
-| `test-ruviform-plugin-host` | `mise run test ruviform-plugin-host` | Fail | 101 | 2026-11-29T20:30:10Z | 2026-11-29T20:30:23Z | `local/capture-provenance-windows-x86_64/test-ruviform-plugin-host.log` |
-| `check-l1-real-plugin` | `mise run check-l1-real-plugin` | Pass | 0 | 2026-11-29T20:30:23Z | 2026-11-29T20:30:27Z | `local/capture-provenance-windows-x86_64/check-l1-real-plugin.log` |
-| `lint-l1-real-plugin` | `mise run lint-l1-real-plugin` | Pass | 0 | 2026-11-29T20:30:27Z | 2026-11-29T20:30:29Z | `local/capture-provenance-windows-x86_64/lint-l1-real-plugin.log` |
-| `test-l1-real-plugin` | `mise run test-l1-real-plugin` | Pass | 0 | 2026-11-29T20:30:29Z | 2026-11-29T20:31:17Z | `local/capture-provenance-windows-x86_64/test-l1-real-plugin.log` |
-| `auxiliary-test-ruviform-plugin-export` | `mise run test ruviform-plugin-export` | Pass | 0 | 2026-11-29T20:31:36Z | 2026-11-29T20:31:48Z | `local/capture-provenance-windows-x86_64/auxiliary-test-ruviform-plugin-export.log` |
-| `test-ruviform-plugin-host-retry` | `mise run test ruviform-plugin-host` | Pass | 0 | 2026-11-29T20:31:48Z | 2026-11-29T20:32:12Z | `local/capture-provenance-windows-x86_64/test-ruviform-plugin-host-retry.log` |
+| `fmt-check` | `mise run fmt-check` | Pass | 0 | 2026-11-29T20:29:21Z | 2026-11-29T20:29:33Z | `local/capture-provenance-windows-x86_64/fmt-check.txt` |
+| `check-ruviform-audio` | `mise run check ruviform-audio` | Pass | 0 | 2026-11-29T20:29:33Z | 2026-11-29T20:29:40Z | `local/capture-provenance-windows-x86_64/check-ruviform-audio.txt` |
+| `lint-ruviform-audio` | `mise run lint ruviform-audio` | Pass | 0 | 2026-11-29T20:29:40Z | 2026-11-29T20:29:44Z | `local/capture-provenance-windows-x86_64/lint-ruviform-audio.txt` |
+| `test-ruviform-audio` | `mise run test ruviform-audio` | Pass | 0 | 2026-11-29T20:29:44Z | 2026-11-29T20:29:58Z | `local/capture-provenance-windows-x86_64/test-ruviform-audio.txt` |
+| `check-ruviform-audio-plugin-bridge` | `mise run check ruviform-audio-plugin-bridge` | Pass | 0 | 2026-11-29T20:29:58Z | 2026-11-29T20:30:00Z | `local/capture-provenance-windows-x86_64/check-ruviform-audio-plugin-bridge.txt` |
+| `lint-ruviform-audio-plugin-bridge` | `mise run lint ruviform-audio-plugin-bridge` | Pass | 0 | 2026-11-29T20:30:00Z | 2026-11-29T20:30:03Z | `local/capture-provenance-windows-x86_64/lint-ruviform-audio-plugin-bridge.txt` |
+| `test-ruviform-audio-plugin-bridge` | `mise run test ruviform-audio-plugin-bridge` | Pass | 0 | 2026-11-29T20:30:03Z | 2026-11-29T20:30:05Z | `local/capture-provenance-windows-x86_64/test-ruviform-audio-plugin-bridge.txt` |
+| `check-ruviform-plugin-host` | `mise run check ruviform-plugin-host` | Pass | 0 | 2026-11-29T20:30:05Z | 2026-11-29T20:30:08Z | `local/capture-provenance-windows-x86_64/check-ruviform-plugin-host.txt` |
+| `lint-ruviform-plugin-host` | `mise run lint ruviform-plugin-host` | Pass | 0 | 2026-11-29T20:30:08Z | 2026-11-29T20:30:10Z | `local/capture-provenance-windows-x86_64/lint-ruviform-plugin-host.txt` |
+| `test-ruviform-plugin-host` | `mise run test ruviform-plugin-host` | Fail | 101 | 2026-11-29T20:30:10Z | 2026-11-29T20:30:23Z | `local/capture-provenance-windows-x86_64/test-ruviform-plugin-host.txt` |
+| `check-l1-real-plugin` | `mise run check-l1-real-plugin` | Pass | 0 | 2026-11-29T20:30:23Z | 2026-11-29T20:30:27Z | `local/capture-provenance-windows-x86_64/check-l1-real-plugin.txt` |
+| `lint-l1-real-plugin` | `mise run lint-l1-real-plugin` | Pass | 0 | 2026-11-29T20:30:27Z | 2026-11-29T20:30:29Z | `local/capture-provenance-windows-x86_64/lint-l1-real-plugin.txt` |
+| `test-l1-real-plugin` | `mise run test-l1-real-plugin` | Pass | 0 | 2026-11-29T20:30:29Z | 2026-11-29T20:31:17Z | `local/capture-provenance-windows-x86_64/test-l1-real-plugin.txt` |
+| `auxiliary-test-ruviform-plugin-export` | `mise run test ruviform-plugin-export` | Pass | 0 | 2026-11-29T20:31:36Z | 2026-11-29T20:31:48Z | `local/capture-provenance-windows-x86_64/auxiliary-test-ruviform-plugin-export.txt` |
+| `test-ruviform-plugin-host-retry` | `mise run test ruviform-plugin-host` | Pass | 0 | 2026-11-29T20:31:48Z | 2026-11-29T20:32:12Z | `local/capture-provenance-windows-x86_64/test-ruviform-plugin-host-retry.txt` |
 
 `test-ruviform-plugin-host` の初回 exit 101 は、lease外の既存インフラ前提である `ruviform-plugin-l1-runner` binary 未生成による `editor_session_l1` 5件の infrastructure failureであり、本 slice の実装不良ではない。補助 setup として `mise run test ruviform-plugin-export`（exit 0）で runner binaryを生成し、同一 canonical commandの retryが exit 0になった。初回失敗を隠さず表へ残す。
 

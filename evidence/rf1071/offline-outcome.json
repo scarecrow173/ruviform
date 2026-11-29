@@ -42,7 +42,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:29:21Z",
       "completed_utc": "2026-11-29T20:29:33Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/fmt-check.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/fmt-check.txt"
     },
     {
       "lane": "check-ruviform-audio",
@@ -50,7 +50,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:29:33Z",
       "completed_utc": "2026-11-29T20:29:40Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/check-ruviform-audio.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/check-ruviform-audio.txt"
     },
     {
       "lane": "lint-ruviform-audio",
@@ -58,7 +58,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:29:40Z",
       "completed_utc": "2026-11-29T20:29:44Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/lint-ruviform-audio.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/lint-ruviform-audio.txt"
     },
     {
       "lane": "test-ruviform-audio",
@@ -66,7 +66,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:29:44Z",
       "completed_utc": "2026-11-29T20:29:58Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-audio.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-audio.txt"
     },
     {
       "lane": "check-ruviform-audio-plugin-bridge",
@@ -74,7 +74,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:29:58Z",
       "completed_utc": "2026-11-29T20:30:00Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/check-ruviform-audio-plugin-bridge.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/check-ruviform-audio-plugin-bridge.txt"
     },
     {
       "lane": "lint-ruviform-audio-plugin-bridge",
@@ -82,7 +82,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:30:00Z",
       "completed_utc": "2026-11-29T20:30:03Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/lint-ruviform-audio-plugin-bridge.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/lint-ruviform-audio-plugin-bridge.txt"
     },
     {
       "lane": "test-ruviform-audio-plugin-bridge",
@@ -90,7 +90,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:30:03Z",
       "completed_utc": "2026-11-29T20:30:05Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-audio-plugin-bridge.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-audio-plugin-bridge.txt"
     },
     {
       "lane": "check-ruviform-plugin-host",
@@ -98,7 +98,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:30:05Z",
       "completed_utc": "2026-11-29T20:30:08Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/check-ruviform-plugin-host.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/check-ruviform-plugin-host.txt"
     },
     {
       "lane": "lint-ruviform-plugin-host",
@@ -106,7 +106,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:30:08Z",
       "completed_utc": "2026-11-29T20:30:10Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/lint-ruviform-plugin-host.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/lint-ruviform-plugin-host.txt"
     },
     {
       "lane": "test-ruviform-plugin-host",
@@ -114,7 +114,7 @@
       "exit": 101,
       "started_utc": "2026-11-29T20:30:10Z",
       "completed_utc": "2026-11-29T20:30:23Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-plugin-host.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-plugin-host.txt"
     },
     {
       "lane": "check-l1-real-plugin",
@@ -122,7 +122,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:30:23Z",
       "completed_utc": "2026-11-29T20:30:27Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/check-l1-real-plugin.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/check-l1-real-plugin.txt"
     },
     {
       "lane": "lint-l1-real-plugin",
@@ -130,7 +130,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:30:27Z",
       "completed_utc": "2026-11-29T20:30:29Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/lint-l1-real-plugin.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/lint-l1-real-plugin.txt"
     },
     {
       "lane": "test-l1-real-plugin",
@@ -138,7 +138,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:30:29Z",
       "completed_utc": "2026-11-29T20:31:17Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/test-l1-real-plugin.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/test-l1-real-plugin.txt"
     },
     {
       "lane": "auxiliary-test-ruviform-plugin-export",
@@ -146,7 +146,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:31:36Z",
       "completed_utc": "2026-11-29T20:31:48Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/auxiliary-test-ruviform-plugin-export.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/auxiliary-test-ruviform-plugin-export.txt"
     },
     {
       "lane": "test-ruviform-plugin-host-retry",
@@ -154,7 +154,7 @@
       "exit": 0,
       "started_utc": "2026-11-29T20:31:48Z",
       "completed_utc": "2026-11-29T20:32:12Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-plugin-host-retry.log"
+      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-plugin-host-retry.txt"
     }
   ],
   "auxiliary_setup_and_retry_evidence": [
