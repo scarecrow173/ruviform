@@ -1,0 +1,8 @@
+[check-l1-real-plugin] $ cargo check -p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --all-targets --features ruviform-plugin-clap/host,ruviform-plugin-vst3/host,ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner
+    Checking ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1070-permission-denied\crates\ruviform-plugin-test-vst3)
+    Checking ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1070-permission-denied\crates\ruviform-plugin-test-clap)
+mbx[progress]: 15s elapsed; 0 hits, 0 misses, 0 bypassed, 4 not looked up; ~0s compiler work saved
+mbx[progress]: 30s elapsed; 0 hits, 0 misses, 0 bypassed, 17 not looked up; ~0s compiler work saved
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 32.10s
+mbx[cache]: 0 hits, 0 misses, 17 not looked up, 17 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: linked 679.8 GiB into place. copying is for people with disk to spare.

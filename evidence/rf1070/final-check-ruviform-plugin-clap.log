@@ -1,0 +1,12 @@
+[check] $ cargo check --locked --all-targets -p ruviform-plugin-clap
+    Checking windows-sys v0.61.2
+    Checking clack-extensions v0.2.0
+mbx[progress]: 15s elapsed; 0 hits, 1 misses, 0 bypassed, 0 not looked up; ~0s compiler work saved
+    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1070-permission-denied\crates\ruviform-plugin-host)
+    Checking ruviform-plugin-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1070-permission-denied\crates\ruviform-plugin-clap)
+mbx[progress]: 30s elapsed; 0 hits, 2 misses, 0 bypassed, 4 not looked up; ~0s compiler work saved
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 38.13s
+mbx[cache]: 0 hits, 2 misses, 4 not looked up, 4 incremental; 0 B downloaded, 0 B uploaded, 4.6 MiB stored locally
+mbx[gc]: removed 3 target directories (123.6 GiB logical, 1 abandoned and 2 live, 4 kept for running commands or builds that started meanwhile); 206.3 GiB logical remain
+mbx[gc]: evicted 19034 objects and 2843 action results (376.3 GiB logical); 46.3 GiB logical remain
+mbx[savings]: every checkout believes it owns 679.8 GiB of outputs. the disk keeps one copy and says nothing.
