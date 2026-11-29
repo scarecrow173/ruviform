@@ -31,7 +31,7 @@ production bridge に scoped offline render attestation を受け取る additive
 
 ## Context
 
-Issue rf#1071 は `OfflineRenderSupport::Verified` を scoped attestation に基づく能力として定義し、production plugin bridge、capability matrix、real ABI verification harness、deterministic oracle、failure matrix、render preflight regression を要求する。active dispatch との lease 非重複のため、本 slice は AC1-3 と AC9 の foundation regression に限定し、AC4-8 を後続 slice へ残す。
+Issue rf#1071 は `OfflineRenderSupport::Verified` を scoped attestation に基づく能力として定義し、production plugin bridge、capability matrix、real ABI verification harness、deterministic oracle、failure matrix、render preflight regression を要求する。当初の foundation sliceでは active dispatch との lease非重複のため AC1-3と AC9 foundation regressionに限定し、AC4-8を後続 sliceへ残した。その後 AC4-7 positive harness sliceと AC8 residual sliceが同じ implementation recordへ追記されている。
 
 既存 `AttachConfig` は public-field struct であり、必須 field を追加すると plugin-test crate 側の struct literal 更新が必要になる。本 slice ではその lease を侵さないよう、破壊的変更ではなく `attach_with_offline_attestation` を追加した。
 
@@ -62,8 +62,8 @@ Issue rf#1071 は `OfflineRenderSupport::Verified` を scoped attestation に基
 2. **fail-closed projection** — attestation なし、scope mismatch、`NotRun`/`Unsupported`/`Failed` は `Unknown`。一致した `Declared` は `Declared`。いずれも `Verified` に昇格しない。
 3. **bridge が照合する範囲** — bus table、port format、bounds、process config、frame base、delivery policy、budget、live-input presence、endpoint latency を attach 時に照合する。
 4. **trust boundary** — plugin identity/artifact/ABI/host mode/adapter revision、initial state digest、transport/event program digest、tail は現行 host API から bridge が独立再証明できない provenance である。verification harness/issuer が対象 instance に結び付ける責務を持ち、in-process constructor は暗号学的真正性保証ではない。
-5. **L0/L1 non-transfer** — real ABI positive scope は L1 を前提に設計するが、本 slice は L1 execution evidence を取得しない。L0 native fixture test は plumbing 証拠であり real ABI evidence ではない。
-6. **matrix の正直な未実測** — backend 一般の `offline_render` は全て `Unknown`。これは Pass ではなく未実測の記録である。
+5. **L0/L1 non-transfer** — real ABI positive scope は L1 を前提に設計する。foundation slice当時は L1 execution evidenceを取得していなかったが、AC4-7で取得済みである。L0 native fixture testは plumbing証拠であり real ABI evidenceではない。
+6. **matrix の正直な scope** — foundation slice当時は backend一般の `offline_render`を全て `Unknown`とした。AC4-7の scoped evidence後は `Backend::L1.offline_render`だけが scope限定で `Verified`であり、ABI-wide rowsは `Unknown`のままである。
 
 ## Related Experiments
 
@@ -81,7 +81,7 @@ Issue rf#1071 は `OfflineRenderSupport::Verified` を scoped attestation に基
 
 canonical lane matrix は `evidence/rf1071/verification.md` のとおり、指定 13 lane が Windows x86_64 ローカルで exit 0 となった。`mise run test ruviform-plugin-host` は初回のみ `ruviform-plugin-l1-runner.exe` 未 build で exit 101 となったため、`mise run build ruviform-plugin-export` の後に同一 command を再実行して exit 0 を確認した。初回失敗と retry の両方を evidence に残す。
 
-`test-l1-real-plugin` は real plugin lane の非破壊回帰として Pass だが、offline render positive Verified issuance harness ではない。本 slice の bridge/native fixture test と合わせて、real ABI execution evidence へは転用しない。
+`test-l1-real-plugin` は AC4-7以降、real ABI offline positive Verified issuance harnessを含む canonical laneである。foundation slice当時の bridge/native fixture testは plumbing証拠として扱い、real ABI execution evidenceへ転用しない。AC8では同じlaneが crash/timeout injection matrixのraw evidenceも出力する。
 
 ## Risks
 
