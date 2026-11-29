@@ -1,0 +1,24 @@
+[check] $ cargo check --locked --all-targets -p ruviform-audio-plugin-bridge
+   Compiling zerocopy v0.8.63
+   Compiling windows_x86_64_msvc v0.34.0
+    Checking getrandom v0.2.17
+    Checking windows-sys v0.61.2
+    Checking ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-core)
+    Checking ruviform-observability v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-observability)
+    Checking rand_core v0.6.4
+    Checking audio_thread_priority v0.38.0
+    Checking ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-io-file)
+    Checking ruviform-midi-device v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-midi-device)
+    Checking ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-exec)
+    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio)
+    Checking windows v0.34.0
+    Checking ppv-lite86 v0.2.21
+    Checking win-sys v0.3.1
+    Checking rand_chacha v0.3.1
+    Checking rand v0.8.8
+    Checking shared_memory v0.12.4
+    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-host)
+    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio-plugin-bridge)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.83s
+mbx[cache]: 23 hits, 8 misses; 0 B downloaded, 0 B uploaded, 425.0 KiB stored locally
+mbx[savings]: swept up 21.6 TiB logical so far. the broom is content-addressed.

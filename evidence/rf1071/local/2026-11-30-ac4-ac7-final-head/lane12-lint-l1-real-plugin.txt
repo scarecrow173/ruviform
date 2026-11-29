@@ -1,0 +1,19 @@
+[lint-l1-real-plugin] $ cargo clippy -p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --all-targets --features ruviform-plugin-clap/host,ruviform-plugin-vst3/host,ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner -- -D warnings
+    Checking ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-io-file)
+    Checking ruviform-midi-device v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-midi-device)
+    Checking ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-exec)
+    Checking ruviform-plugin-export v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-export)
+    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-host)
+    Checking ruviform-math v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-math)
+    Checking ruviform-dsp v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-dsp)
+    Checking ruviform-plugin-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-vst3)
+    Checking ruviform-plugin-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-clap)
+    Checking ruviform-audio-analysis v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio-analysis)
+    Checking ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-test-clap)
+    Checking ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-test-vst3)
+    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio)
+    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio-plugin-bridge)
+    Checking ruviform-audio-test v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio-test)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.68s
+mbx[cache]: 23 hits, 17 misses; 0 B downloaded, 0 B uploaded, 1.0 MiB stored locally
+mbx[savings]: 21.6 TiB logical of old files removed while you were busy compiling other things.

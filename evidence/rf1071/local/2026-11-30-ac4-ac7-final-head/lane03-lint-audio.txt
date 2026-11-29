@@ -1,0 +1,19 @@
+[lint] $ if [ "$#" -lt 1 ]; then
+    Checking ruviform-media-core v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-media-core)
+    Checking ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-io-file)
+    Checking ruviform-rt v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-rt)
+    Checking ruviform-math v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-math)
+    Checking ruviform-audio-core v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio-core)
+    Checking ruviform-video-core v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-video-core)
+    Checking ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-exec)
+    Checking ruviform-observability v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-observability)
+    Checking ruviform-dsp v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-dsp)
+    Checking ruviform-graph v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-graph)
+    Checking ruviform-media-io v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-media-io)
+    Checking ruviform-audio-analysis v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio-analysis)
+    Checking ruviform-io-wav v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-io-wav)
+    Checking ruviform-io-symphonia v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-io-symphonia)
+    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.34s
+mbx[cache]: 26 hits, 0 misses; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: has quietly disposed of 21.6 TiB logical of build leftovers. nobody saw anything.

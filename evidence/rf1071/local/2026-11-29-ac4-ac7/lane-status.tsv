@@ -1,0 +1,14 @@
+aux-build-plugin-export	0
+lane01-fmt-check	0
+lane02-check-audio	0
+lane03-lint-audio	0
+lane04-test-audio	0
+lane05-check-plugin-bridge	0
+lane06-lint-plugin-bridge	0
+lane07-test-plugin-bridge	0
+lane08-check-plugin-host	0
+lane09-lint-plugin-host	0
+lane10-test-plugin-host	0
+lane11-check-l1-real-plugin	0
+lane12-lint-l1-real-plugin	0
+lane13-test-l1-real-plugin	0

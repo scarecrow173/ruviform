@@ -2,7 +2,7 @@
 id: "SPEC-OwR1rj9GBJ1Hbwm0XVIIQg"
 type: "spec"
 status: "proposed"
-title: "rf#1071 OfflineRenderSupport Verified scoped attestation foundation spec"
+title: "rf#1071 OfflineRenderSupport scoped attestation and offline verification spec"
 created: "2026-11-29"
 updated: "2026-11-29"
 owners: []
@@ -43,9 +43,9 @@ relations:
     - "docs/test-specs/rf1071-offline-render-support.md"
   references: []
   defers:
-    - "real ABI offline verification harness"
-    - "L1 positive execution evidence"
-    - "fixture oracle"
+    - "AC8 crash/timeout injection failure matrix"
+    - "render program digest runtime verification"
+    - "host provenance query"
   deferred-by: []
 ---
 
@@ -115,4 +115,13 @@ capability matrix に offline render support を独立次元で追加する。`s
 - AC3（capability matrix）: FR-5 を `cap.rs` と regression testで示す。
 - AC9 のうち foundation regression: FR-4 を production bridge integration testで示す。
 
-AC4-8 と failure matrix 相当の実行証拠は後続 slice。本 slice はそれらを `NotRun` または residual として記録し、Pass へ読み替えない。
+AC4-7 は positive harness slice で実行する。AC8 crash/timeout injection matrix、render program digest runtime 照合、host provenance query は後続であり、Pass へ読み替えない。
+
+
+## AC4-7 positive harness requirements（implemented in this slice）
+
+- FR-7: VST3/CLAP `test_stateful` real ABI fixture を production scan/load/instantiate/activate/start/attach 経路で L1 spawn し、`PreparedRender` + production `render()` で駆動する。
+- FR-8: deterministic input/gain event program、initial state provenance、latency/PDC、tail を含む独立 oracle と `to_bits` bit-exact 比較を行う。
+- FR-9: provisional measurement と final attestation confirmation を分け、oracle 一致前の provisional input を最終 Verified evidence にしない。
+- FR-10: non-default callback chunk が不変でない場合は、その scope の Verified を発行せず Failed/counter detail を記録する。
+- FR-11: VST3/CLAP 両方の scoped baseline evidence がある場合だけ `Backend::L1.offline_render` を scope 限定で更新し、ABI-wide row へ転用しない。

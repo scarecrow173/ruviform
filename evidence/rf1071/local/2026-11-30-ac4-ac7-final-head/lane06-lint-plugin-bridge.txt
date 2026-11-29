@@ -1,0 +1,12 @@
+[lint] $ if [ "$#" -lt 1 ]; then
+    Checking ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-core)
+    Checking ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-io-file)
+    Checking ruviform-midi-device v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-midi-device)
+    Checking ruviform-observability v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-observability)
+    Checking ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-exec)
+    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-host)
+    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio)
+    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio-plugin-bridge)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.75s
+mbx[cache]: 8 hits, 7 misses; 0 B downloaded, 0 B uploaded, 420.9 KiB stored locally
+mbx[savings]: 696.4 GiB on loan to every checkout simultaneously. the paperwork is an inode.

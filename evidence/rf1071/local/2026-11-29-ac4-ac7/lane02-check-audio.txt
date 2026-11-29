@@ -1,0 +1,3 @@
+[check] $ cargo check --locked --all-targets -p ruviform-audio
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.75s
+mbx[savings]: linked 687.8 GiB into place. copying is for people with disk to spare.
