@@ -2310,7 +2310,8 @@ mod composite_e2e {
     use ruviform_plugin_core::{
         ErasedPlugin, Event, EventKind, EventList, FailureCause, GuiSize, HostError, HostInput,
         HostOutput, LifecycleError, LifecycleEvent, LifecycleState, ParamEvent, ParamId, ParamInfo,
-        ParamValue, ParentLease, PluginDescriptor, ProcessConfig, ProcessResult, TransportInfo,
+        ParamValue, ParentLease, PluginDescriptor, ProcessConfig, ProcessResult, StateCaptureMode,
+        StateCaptureProvenance, TransportInfo,
     };
     use ruviform_plugin_host::{
         AudioCounterSnapshot, ChildExit, DiagnosticQuery, DiagnosticRecord, EndpointBounds,
@@ -3388,6 +3389,19 @@ mod composite_e2e {
         host.execute(HostCommand::StopProcessing { handle })
             .unwrap();
         host.execute(HostCommand::Deactivate { handle }).unwrap();
+        assert_eq!(
+            host.execute(HostCommand::BeginStateCapture { handle }),
+            Err(HostError::Unsupported),
+            "the production runner does not advertise wire-v11 capture in this slice"
+        );
+        assert_eq!(
+            host.execute(HostCommand::CaptureState {
+                handle,
+                mode: StateCaptureMode::AdHoc,
+            }),
+            Err(HostError::Unsupported),
+            "unadvertised production pass-through is the defined Unsupported layer"
+        );
         host.execute(HostCommand::Destroy { handle }).unwrap();
         assert_eq!(host.lifecycle_state(handle), None);
     }
@@ -4712,5 +4726,77 @@ mod composite_e2e {
             host.execute(HostCommand::Destroy { handle }).unwrap();
         }
         assert_no_notification(&mut host);
+    }
+
+    #[test]
+    fn composite_l1_state_capture_agreement_roundtrip_and_fail_closed() {
+        let mut host = mixed_host(&[]);
+        let handle = instantiate(&mut host, WORKER_DESCRIPTOR.id);
+        let context = match host.execute(HostCommand::BeginStateCapture { handle }) {
+            Ok(HostReply::StateCaptureAgreement { context }) => context,
+            other => panic!("unexpected begin reply: {other:?}"),
+        };
+        let outcome = match host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed {
+                token: context.token(),
+            },
+        }) {
+            Ok(HostReply::CapturedState { outcome }) => outcome,
+            other => panic!("unexpected capture reply: {other:?}"),
+        };
+        assert_eq!(outcome.bytes, [0x11, 0x22, 0x33, 0x44]);
+        assert_eq!(
+            outcome.provenance,
+            StateCaptureProvenance::VerifiedAgreement {
+                token: context.token(),
+                lifecycle: LifecycleState::Created,
+            }
+        );
+        assert_eq!(
+            host.execute(HostCommand::CaptureState {
+                handle,
+                mode: StateCaptureMode::Agreed {
+                    token: context.token(),
+                },
+            }),
+            Err(HostError::InvalidValue),
+            "the L1 path must propagate single-use failure instead of smoothing it over"
+        );
+
+        let context = match host.execute(HostCommand::BeginStateCapture { handle }) {
+            Ok(HostReply::StateCaptureAgreement { context }) => context,
+            other => panic!("unexpected second begin reply: {other:?}"),
+        };
+        host.execute(HostCommand::RestoreState {
+            handle,
+            bytes: vec![0xAA],
+        })
+        .unwrap();
+        assert_eq!(
+            host.execute(HostCommand::CaptureState {
+                handle,
+                mode: StateCaptureMode::Agreed {
+                    token: context.token(),
+                },
+            }),
+            Err(HostError::InvalidValue),
+            "restore invalidation must survive the L1 boundary"
+        );
+
+        let outcome = match host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::AdHoc,
+        }) {
+            Ok(HostReply::CapturedState { outcome }) => outcome,
+            other => panic!("unexpected ad-hoc reply: {other:?}"),
+        };
+        assert!(matches!(
+            outcome.provenance,
+            StateCaptureProvenance::HostStableBoundary {
+                lifecycle: LifecycleState::Created
+            }
+        ));
+        host.execute(HostCommand::Destroy { handle }).unwrap();
     }
 }

@@ -286,6 +286,7 @@ Directory: `docs/specs`
 | SPEC-034ZaaRasterfix000001 | Issue #532 raster-fix slice（private container class + paint drain + reparent/layered treatment arms + pixel-based fix oracle） | approved | [issue-532-rasterfix.md](./issue-532-rasterfix.md) |
 
 | SPEC-OwR1rj9GBJ1Hbwm0XVIIQg | rf#1071 OfflineRenderSupport Verified scoped attestation foundation spec | proposed | [rf1071-offline-render-support.md](./rf1071-offline-render-support.md) |
+| SPEC-rf1072coordinatedcapture | rf#1072 coordinated state capture agreement foundation spec | proposed | [rf1072-coordinated-state-capture.md](./rf1072-coordinated-state-capture.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 

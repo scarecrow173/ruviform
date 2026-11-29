@@ -17,12 +17,12 @@
 //!
 //! [`PluginProcessor`]: ruviform_plugin_core::PluginProcessor
 
-use ruviform_plugin_core::{PluginDescriptor, ProcessConfig};
+use ruviform_plugin_core::{PluginDescriptor, ProcessConfig, StateCaptureMode};
 
 pub use ruviform_plugin_core::{
     FailureCause, GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
     GuiPopupKind, GuiSize, HostError, ParentLease, ParentSlotLease, PluginEditorSessionId,
-    PluginHandle,
+    PluginHandle, StateCaptureContext, StateCaptureOutcome,
 };
 
 /// A non-RT host operation expressed as serializable plain data.
@@ -89,6 +89,18 @@ pub enum HostCommand {
         handle: PluginHandle,
         /// Bytes produced by an earlier `SaveState`.
         bytes: Vec<u8>,
+    },
+    /// Begin one host-mediated state-capture agreement.
+    BeginStateCapture {
+        /// Target instance.
+        handle: PluginHandle,
+    },
+    /// Capture state with host-constructed provenance.
+    CaptureState {
+        /// Target instance.
+        handle: PluginHandle,
+        /// Capture mode requested by the caller.
+        mode: StateCaptureMode,
     },
     /// Open the plugin GUI under an opaque parent-window lease.
     OpenGui {
@@ -207,6 +219,16 @@ pub enum HostReply {
     State {
         /// Serialized state.
         bytes: Vec<u8>,
+    },
+    /// `BeginStateCapture` result: host-minted agreement context.
+    StateCaptureAgreement {
+        /// Minted and plugin-acknowledged context.
+        context: StateCaptureContext,
+    },
+    /// `CaptureState` result: bytes plus host-constructed provenance.
+    CapturedState {
+        /// Capture outcome.
+        outcome: StateCaptureOutcome,
     },
     /// `OpenGui` result: token for the opened surface plus the
     /// surface's reported capability bits.

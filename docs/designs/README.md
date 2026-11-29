@@ -321,6 +321,7 @@ Directory: `docs/designs`
 | DESIGN-034QqV7xR1009ZkLmNu | 仮想 endpoint の決定的 xrun 注入と adapter 観測契約（Issue #1009） | draft | [issue-1009-virtual-xrun-injection.md](./issue-1009-virtual-xrun-injection.md) |
 
 | DESIGN-IU1lGo1bpX6HshjnfG5CFw | rf#1071 OfflineRenderSupport Verified scoped attestation foundation | proposed | [rf1071-offline-render-support.md](./rf1071-offline-render-support.md) |
+| DESIGN-rf1072coordinatedcapture | rf#1072 coordinated state capture agreement foundation | proposed | [rf1072-coordinated-state-capture.md](./rf1072-coordinated-state-capture.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 

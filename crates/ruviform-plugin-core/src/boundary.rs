@@ -12,10 +12,11 @@
 //! plugin-side contracts all reference.
 
 use std::collections::VecDeque;
+use std::time::Instant;
 
 use core::fmt;
 
-use crate::{LifecycleError, ParamId, ParamValue, PrepareError};
+use crate::{LifecycleError, LifecycleState, ParamId, ParamValue, PrepareError};
 
 /// Opaque reference to one hosted plugin instance.
 ///
@@ -1114,6 +1115,349 @@ pub enum FailureCause {
     Internal,
 }
 
+/// Scope covered by a state-capture agreement. The token never replaces
+/// versioning or integrity of the opaque state bytes.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum StateCaptureScope {
+    /// The complete host-visible instance state byte stream.
+    InstanceState,
+}
+
+/// Host-minted, single-use state-capture agreement token.
+///
+/// The issuer is the host-side capture issuer for one instance (L0
+/// directly; the host-side runner control plane in this slice's L1
+/// foundation lane), never the plugin or consumer. `generation` is the
+/// issuer invalidation epoch, `nonce` is unique within it, and
+/// `expires_at_ticks` is an opaque issuer-local monotonic millisecond
+/// deadline. Wire transport preserves the fields losslessly for exact
+/// echoing; it does not make the deadline meaningful to another issuer.
+/// See `docs/designs/rf1072-coordinated-state-capture.md` for expiry,
+/// invalidation, ordering, L1 trust, and failure semantics.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StateCaptureToken {
+    generation: u64,
+    nonce: u64,
+    scope: StateCaptureScope,
+    expires_at_ticks: u64,
+}
+
+impl StateCaptureToken {
+    /// Creates a token from issuer bookkeeping. Consumers must not mint
+    /// tokens; this is public only for host-side machinery and tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn new(
+        generation: u64,
+        nonce: u64,
+        scope: StateCaptureScope,
+        expires_at_ticks: u64,
+    ) -> Self {
+        Self {
+            generation,
+            nonce,
+            scope,
+            expires_at_ticks,
+        }
+    }
+
+    /// Issuer invalidation epoch.
+    #[must_use]
+    pub const fn generation(self) -> u64 {
+        self.generation
+    }
+
+    /// Issuer-unique nonce within [`Self::generation`].
+    #[must_use]
+    pub const fn nonce(self) -> u64 {
+        self.nonce
+    }
+
+    /// Scope the token was minted for.
+    #[must_use]
+    pub const fn scope(self) -> StateCaptureScope {
+        self.scope
+    }
+
+    /// Opaque issuer-local monotonic deadline in milliseconds.
+    #[must_use]
+    pub const fn expires_at_ticks(self) -> u64 {
+        self.expires_at_ticks
+    }
+}
+
+/// Agreement context the host presents to the plugin.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StateCaptureContext {
+    token: StateCaptureToken,
+    boundary: LifecycleState,
+}
+
+impl StateCaptureContext {
+    /// Creates a context from issuer bookkeeping.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn new(token: StateCaptureToken, boundary: LifecycleState) -> Self {
+        Self { token, boundary }
+    }
+
+    /// Single-use agreement token.
+    #[must_use]
+    pub const fn token(self) -> StateCaptureToken {
+        self.token
+    }
+
+    /// Host-observed lifecycle boundary when the token was minted.
+    #[must_use]
+    pub const fn boundary(self) -> LifecycleState {
+        self.boundary
+    }
+}
+
+/// How one capture is requested.
+///
+/// # Examples
+///
+/// ```
+/// use ruviform_plugin_core::StateCaptureMode;
+///
+/// assert!(matches!(StateCaptureMode::AdHoc, StateCaptureMode::AdHoc));
+/// ```
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum StateCaptureMode {
+    /// Capture without agreement. Provenance reports host observation
+    /// only and never verified agreement.
+    AdHoc,
+    /// Capture under a previously issued token.
+    Agreed {
+        /// Token returned by `BeginStateCapture`.
+        token: StateCaptureToken,
+    },
+}
+
+/// Plugin-declared agreement capability. `Declared` is not capture
+/// evidence; verification is per capture outcome.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum StateCaptureAgreementCapability {
+    /// No agreement hook surface.
+    Unsupported,
+    /// The plugin declares the agreement hooks.
+    Declared,
+}
+
+/// State-capture capability independent of capture bytes.
+///
+/// # Examples
+///
+/// ```
+/// use ruviform_plugin_core::{StateCaptureAgreementCapability, StateCaptureCapability};
+///
+/// assert_eq!(
+///     StateCaptureCapability::unsupported().agreement,
+///     StateCaptureAgreementCapability::Unsupported
+/// );
+/// ```
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StateCaptureCapability {
+    /// Agreement hook capability.
+    pub agreement: StateCaptureAgreementCapability,
+}
+
+impl StateCaptureCapability {
+    /// No agreement capability (the default).
+    #[must_use]
+    pub const fn unsupported() -> Self {
+        Self {
+            agreement: StateCaptureAgreementCapability::Unsupported,
+        }
+    }
+
+    /// Plugin-declared agreement hooks.
+    #[must_use]
+    pub const fn declared() -> Self {
+        Self {
+            agreement: StateCaptureAgreementCapability::Declared,
+        }
+    }
+}
+
+/// Plugin response to an agreed capture hook.
+///
+/// **RT contract:** non-RT only — owns byte storage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateCaptureResponse {
+    /// Opaque plugin-defined state bytes.
+    pub bytes: Vec<u8>,
+    /// Exact echo of the presented token.
+    pub token: StateCaptureToken,
+}
+
+/// Host-constructed provenance for one capture.
+///
+/// `VerifiedAgreement` means the host observed a stable non-processing
+/// boundary, minted a single-use token, received successful plugin
+/// acknowledgement, and received an exact token echo. It does not prove
+/// that a buggy or malicious plugin froze private mutation sources.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum StateCaptureProvenance {
+    /// The agreement protocol completed for this capture.
+    VerifiedAgreement {
+        /// Token whose acknowledgement and echo completed.
+        token: StateCaptureToken,
+        /// Host-observed lifecycle at capture time.
+        lifecycle: LifecycleState,
+    },
+    /// Stable host boundary without an agreement token.
+    HostStableBoundary {
+        /// Host-observed lifecycle at capture time.
+        lifecycle: LifecycleState,
+    },
+    /// No stable boundary or agreement was verified.
+    Unverified {
+        /// Host-observed lifecycle at capture time.
+        lifecycle: LifecycleState,
+    },
+}
+
+/// Capture bytes plus host-constructed provenance.
+///
+/// **RT contract:** non-RT only — owns byte storage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateCaptureOutcome {
+    /// Opaque plugin-defined state bytes.
+    pub bytes: Vec<u8>,
+    /// Host-constructed agreement/boundary provenance.
+    pub provenance: StateCaptureProvenance,
+}
+
+/// True exactly for `Created`, `Initialized`, and `Activated` — the
+/// stable non-processing capture boundaries.
+///
+/// **RT contract:** RT-suitable — `const`, pure.
+#[must_use]
+pub const fn stable_state_capture_boundary(state: LifecycleState) -> bool {
+    matches!(
+        state,
+        LifecycleState::Created | LifecycleState::Initialized | LifecycleState::Activated
+    )
+}
+
+/// Issuer-local token lifetime in milliseconds.
+pub const STATE_CAPTURE_TOKEN_TTL_MS: u64 = 30_000;
+
+/// Host-side state-capture token issuer/validator. One issuer belongs
+/// to one instance; all methods are non-RT control-plane operations.
+pub struct StateCaptureIssuer {
+    generation: u64,
+    next_nonce: u64,
+    pending: Option<StateCaptureToken>,
+    clock_origin: Instant,
+}
+
+impl Default for StateCaptureIssuer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StateCaptureIssuer {
+    /// Creates an issuer with no outstanding token.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            generation: 0,
+            next_nonce: 1,
+            pending: None,
+            clock_origin: Instant::now(),
+        }
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.clock_origin.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Invalidates outstanding tokens and advances the generation. Hosts
+    /// invoke this at lifecycle transitions, restore/mutation boundaries,
+    /// and instance teardown.
+    pub fn invalidate(&mut self) {
+        self.pending = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Mints a candidate token at a stable boundary. If the plugin
+    /// acknowledgement hook fails, the caller must invalidate it.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::InvalidValue`] outside a stable non-processing boundary.
+    pub fn begin(&mut self, boundary: LifecycleState) -> Result<StateCaptureContext, HostError> {
+        if !stable_state_capture_boundary(boundary) {
+            return Err(HostError::InvalidValue);
+        }
+        // A newer agreement supersedes any unconsumed older one.
+        self.invalidate();
+        let nonce = self.next_nonce;
+        self.next_nonce = self.next_nonce.wrapping_add(1).max(1);
+        let token = StateCaptureToken::new(
+            self.generation,
+            nonce,
+            StateCaptureScope::InstanceState,
+            self.elapsed_ms().saturating_add(STATE_CAPTURE_TOKEN_TTL_MS),
+        );
+        self.pending = Some(token);
+        Ok(StateCaptureContext::new(token, boundary))
+    }
+
+    /// Consumes a token for exactly one capture attempt, before the
+    /// capture hook runs. Unknown, stale, reused, expired, or mismatched
+    /// tokens fail closed with [`HostError::InvalidValue`].
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::InvalidValue`] for an unstable boundary or token
+    /// validation failure.
+    pub fn take_for_capture(
+        &mut self,
+        token: StateCaptureToken,
+        boundary: LifecycleState,
+    ) -> Result<StateCaptureContext, HostError> {
+        if !stable_state_capture_boundary(boundary) {
+            self.invalidate();
+            return Err(HostError::InvalidValue);
+        }
+        let Some(pending) = self.pending.take() else {
+            return Err(HostError::InvalidValue);
+        };
+        if pending != token
+            || pending.generation() != self.generation
+            || pending.scope() != StateCaptureScope::InstanceState
+            || self.elapsed_ms() >= pending.expires_at_ticks()
+        {
+            self.invalidate();
+            return Err(HostError::InvalidValue);
+        }
+        Ok(StateCaptureContext::new(token, boundary))
+    }
+}
+
 /// Why a host command or RT accessor failed.
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API
@@ -1271,6 +1615,58 @@ impl From<LifecycleError> for HostError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_capture_token_is_single_use_and_generation_bound() {
+        let mut issuer = StateCaptureIssuer::new();
+        let context = issuer.begin(LifecycleState::Activated).unwrap();
+        let token = context.token();
+        assert_eq!(
+            issuer.take_for_capture(token, LifecycleState::Activated),
+            Ok(context)
+        );
+        assert_eq!(
+            issuer.take_for_capture(token, LifecycleState::Activated),
+            Err(HostError::InvalidValue),
+            "a consumed token must not be reusable"
+        );
+
+        let context = issuer.begin(LifecycleState::Activated).unwrap();
+        issuer.invalidate();
+        assert_eq!(
+            issuer.take_for_capture(context.token(), LifecycleState::Activated),
+            Err(HostError::InvalidValue),
+            "invalidation makes the prior generation stale"
+        );
+    }
+
+    #[test]
+    fn state_capture_token_rejects_mismatch_and_processing_fail_closed() {
+        let mut issuer = StateCaptureIssuer::new();
+        let context = issuer.begin(LifecycleState::Activated).unwrap();
+        let foreign = StateCaptureToken::new(
+            context.token().generation(),
+            context.token().nonce() + 1,
+            StateCaptureScope::InstanceState,
+            context.token().expires_at_ticks(),
+        );
+        assert_eq!(
+            issuer.take_for_capture(foreign, LifecycleState::Activated),
+            Err(HostError::InvalidValue)
+        );
+        assert_eq!(
+            issuer.take_for_capture(context.token(), LifecycleState::Activated),
+            Err(HostError::InvalidValue),
+            "a mismatched attempt invalidates the pending token"
+        );
+
+        let context = issuer.begin(LifecycleState::Activated).unwrap();
+        assert_eq!(
+            issuer.take_for_capture(context.token(), LifecycleState::Processing),
+            Err(HostError::InvalidValue)
+        );
+        assert!(issuer.begin(LifecycleState::Processing).is_err());
+    }
 
     /// The flag is a latch: between drains only the final declared
     /// edge is delivered, never the toggle history.

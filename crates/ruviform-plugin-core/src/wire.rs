@@ -104,7 +104,8 @@ use crate::{
     LifecycleEvent, LifecycleState, ParamEvent, ParamFlags, ParamId, ParamNotice, ParamValue,
     ParentLease, PlainParamInfoOwned, PlainParamValue, PluginDescriptor, PluginHandle,
     PrepareError, PresetLocation, ProcessConfig, ProcessResult, ProcessStatus, RescanAspects,
-    TransportInfo, VideoProcessConfig,
+    StateCaptureContext, StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance,
+    StateCaptureScope, StateCaptureToken, TransportInfo, VideoProcessConfig,
 };
 
 /// The protocol version carried by [`Message::Hello`]. A proxy and a
@@ -146,7 +147,12 @@ use crate::{
 /// `10` is the Issue #1070 state-permission revision —
 /// [`HostError::PermissionDenied`] (host-error tag 11) is additive on
 /// top of the v9 tags, which are unchanged.
-pub const WIRE_VERSION: u16 = 10;
+/// `11` is the Issue #1072 state-capture-agreement revision —
+/// [`Command::BeginStateCapture`] (tag 32), [`Command::CaptureState`]
+/// (tag 33), [`Reply::StateCaptureAgreement`] (tag 11) and
+/// [`Reply::CapturedState`] (tag 12) are additive on top of the v10
+/// tags, which are unchanged.
+pub const WIRE_VERSION: u16 = 11;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
 /// the GUI floating verb family ([`Command::OpenGui`],
@@ -163,6 +169,17 @@ pub const WIRE_VERSION: u16 = 10;
 /// defines no parent→child path. An unassigned capabilities bit is
 /// [`WireError::Malformed`] on decode.
 pub const WIRE_CAPABILITY_GUI_FLOATING: u32 = 0x1;
+
+/// `Hello.capabilities` bit 1 — the child advertises the wire-v11
+/// state-capture agreement verb family ([`Command::BeginStateCapture`]
+/// and [`Command::CaptureState`]). The advertisement is mechanism
+/// capability only; per-instance support still surfaces through defined
+/// replies such as `Err(HostError::Unsupported)`.
+pub const WIRE_CAPABILITY_STATE_CAPTURE: u32 = 0x2;
+
+/// Every `Hello.capabilities` bit assigned at [`WIRE_VERSION`].
+pub(crate) const WIRE_CAPABILITIES_ASSIGNED: u32 =
+    WIRE_CAPABILITY_GUI_FLOATING | WIRE_CAPABILITY_STATE_CAPTURE;
 
 /// Maximum frames per processing block carried on the wire
 /// (`Activate` configs and shm block payloads share this bound).
@@ -994,6 +1011,21 @@ pub enum Command {
     /// [`WIRE_MAX_PARAM_NOTICES`] notices; a larger backlog is
     /// chunked child-side across successive drains.
     DrainParamNotices,
+    /// Begin one host-mediated state-capture agreement — wire tag 32,
+    /// wire v11 (Issue #1072) → [`Reply::StateCaptureAgreement`]. The
+    /// child-side host control plane mints the token, presents it to the
+    /// plugin acknowledgement hook, and returns it only after that hook
+    /// succeeds.
+    BeginStateCapture,
+    /// Capture state with host-constructed provenance — wire tag 33,
+    /// wire v11 (Issue #1072) → [`Reply::CapturedState`]. `AdHoc` keeps
+    /// byte-capture semantics but reports honest boundary provenance;
+    /// `Agreed` consumes exactly one previously issued token and fails
+    /// closed for an unknown, stale, reused, expired, or mismatched one.
+    CaptureState {
+        /// Capture mode requested by the parent.
+        mode: StateCaptureMode,
+    },
 }
 
 /// The reply payload of a successful wire [`Command`].
@@ -1090,6 +1122,18 @@ pub enum Reply {
     ParamNotices {
         /// Drained notices, in drain order.
         notices: Vec<ParamNotice>,
+    },
+    /// `BeginStateCapture` result — wire tag 11, wire v11. The context
+    /// is returned only after the plugin acknowledgement hook succeeds.
+    StateCaptureAgreement {
+        /// Host-minted agreement context.
+        context: StateCaptureContext,
+    },
+    /// `CaptureState` result — wire tag 12, wire v11. Bytes and
+    /// host-constructed provenance travel together, losslessly.
+    CapturedState {
+        /// Capture bytes plus provenance.
+        outcome: StateCaptureOutcome,
     },
 }
 
@@ -1647,11 +1691,10 @@ pub fn decode(frame: &[u8]) -> Result<Message, WireError> {
         KIND_HELLO => {
             let version = reader.read_u16()?;
             let capabilities = reader.read_u32()?;
-            // `!WIRE_CAPABILITY_GUI_FLOATING` is the mask of
-            // unassigned capability bits — v6 assigns bit 0 only, so
-            // any other bit set is the same defined rejection the v5
-            // "must be 0" rule applied to the whole field.
-            if capabilities & !WIRE_CAPABILITY_GUI_FLOATING != 0 {
+            // Bits outside the assigned mask are the same defined
+            // rejection the v5 "must be 0" rule applied to the whole
+            // field.
+            if capabilities & !WIRE_CAPABILITIES_ASSIGNED != 0 {
                 return Err(WireError::Malformed);
             }
             Message::Hello {
@@ -1881,12 +1924,11 @@ fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), WireError>
             push_u8(out, 29);
             encode_gui_focus_target(target, out);
         }
-        Command::SetGuiPopup { kind, open } => {
-            push_u8(out, 30);
-            push_u8(out, encode_gui_popup_kind(*kind));
-            push_u8(out, *open);
-        }
+        Command::SetGuiPopup { .. } => encode_gui_popup_command(command, out),
         Command::DrainParamNotices => push_u8(out, 31),
+        Command::BeginStateCapture | Command::CaptureState { .. } => {
+            encode_capture_cmd(command, out);
+        }
     }
     Ok(())
 }
@@ -1998,6 +2040,7 @@ fn decode_command(verb: u8, reader: &mut Reader<'_>) -> Result<Command, WireErro
             open: decode_u8_flag(reader)?,
         }),
         31 => Ok(Command::DrainParamNotices),
+        32 | 33 => decode_state_capture_command(verb, reader),
         _ => Err(WireError::Malformed),
     }
 }
@@ -2080,6 +2123,15 @@ fn encode_reply(reply: &Reply, out: &mut Vec<u8>) -> Result<(), WireError> {
                 encode_param_notice(notice, out);
             }
         }
+        Reply::StateCaptureAgreement { context } => {
+            push_u8(out, 11);
+            encode_state_capture_context(context, out);
+        }
+        Reply::CapturedState { outcome } => {
+            push_u8(out, 12);
+            push_bytes(out, &outcome.bytes);
+            encode_state_capture_provenance(&outcome.provenance, out);
+        }
     }
     Ok(())
 }
@@ -2159,6 +2211,142 @@ fn decode_reply(reader: &mut Reader<'_>) -> Result<Reply, WireError> {
             }
             Ok(Reply::ParamNotices { notices })
         }
+        11 => Ok(Reply::StateCaptureAgreement {
+            context: decode_state_capture_context(reader)?,
+        }),
+        12 => Ok(Reply::CapturedState {
+            outcome: StateCaptureOutcome {
+                bytes: reader.read_bytes(WIRE_MAX_STATE_BYTES)?,
+                provenance: decode_state_capture_provenance(reader)?,
+            },
+        }),
+        _ => Err(WireError::Malformed),
+    }
+}
+
+// --- State-capture agreement codecs (wire v11) -------------------------
+
+fn encode_state_capture_token(token: &StateCaptureToken, out: &mut Vec<u8>) {
+    push_u64(out, token.generation());
+    push_u64(out, token.nonce());
+    push_u8(
+        out,
+        match token.scope() {
+            StateCaptureScope::InstanceState => 0,
+        },
+    );
+    push_u64(out, token.expires_at_ticks());
+}
+
+fn decode_state_capture_token(reader: &mut Reader<'_>) -> Result<StateCaptureToken, WireError> {
+    let generation = reader.read_u64()?;
+    let nonce = reader.read_u64()?;
+    let scope = match reader.read_u8()? {
+        0 => StateCaptureScope::InstanceState,
+        _ => return Err(WireError::Malformed),
+    };
+    let expires_at_ticks = reader.read_u64()?;
+    Ok(StateCaptureToken::new(
+        generation,
+        nonce,
+        scope,
+        expires_at_ticks,
+    ))
+}
+
+fn encode_state_capture_context(context: &StateCaptureContext, out: &mut Vec<u8>) {
+    encode_state_capture_token(&context.token(), out);
+    push_u8(out, encode_lifecycle_state(context.boundary()));
+}
+
+fn decode_state_capture_context(reader: &mut Reader<'_>) -> Result<StateCaptureContext, WireError> {
+    let token = decode_state_capture_token(reader)?;
+    let boundary = decode_lifecycle_state(reader)?;
+    Ok(StateCaptureContext::new(token, boundary))
+}
+
+fn encode_gui_popup_command(command: &Command, out: &mut Vec<u8>) {
+    let Command::SetGuiPopup { kind, open } = command else {
+        unreachable!("GUI popup helper only handles tag 30")
+    };
+    push_u8(out, 30);
+    push_u8(out, encode_gui_popup_kind(*kind));
+    push_u8(out, *open);
+}
+
+fn encode_capture_cmd(command: &Command, out: &mut Vec<u8>) {
+    match command {
+        Command::BeginStateCapture => push_u8(out, 32),
+        Command::CaptureState { mode } => {
+            push_u8(out, 33);
+            encode_state_capture_mode(mode, out);
+        }
+        _ => unreachable!("capture command helper only handles capture verbs"),
+    }
+}
+
+fn decode_state_capture_command(verb: u8, reader: &mut Reader<'_>) -> Result<Command, WireError> {
+    match verb {
+        32 => Ok(Command::BeginStateCapture),
+        33 => Ok(Command::CaptureState {
+            mode: decode_state_capture_mode(reader)?,
+        }),
+        _ => unreachable!("capture command helper only handles capture tags"),
+    }
+}
+
+fn encode_state_capture_mode(mode: &StateCaptureMode, out: &mut Vec<u8>) {
+    match mode {
+        StateCaptureMode::AdHoc => push_u8(out, 0),
+        StateCaptureMode::Agreed { token } => {
+            push_u8(out, 1);
+            encode_state_capture_token(token, out);
+        }
+    }
+}
+
+fn decode_state_capture_mode(reader: &mut Reader<'_>) -> Result<StateCaptureMode, WireError> {
+    match reader.read_u8()? {
+        0 => Ok(StateCaptureMode::AdHoc),
+        1 => Ok(StateCaptureMode::Agreed {
+            token: decode_state_capture_token(reader)?,
+        }),
+        _ => Err(WireError::Malformed),
+    }
+}
+
+fn encode_state_capture_provenance(provenance: &StateCaptureProvenance, out: &mut Vec<u8>) {
+    match provenance {
+        StateCaptureProvenance::VerifiedAgreement { token, lifecycle } => {
+            push_u8(out, 0);
+            encode_state_capture_token(token, out);
+            push_u8(out, encode_lifecycle_state(*lifecycle));
+        }
+        StateCaptureProvenance::HostStableBoundary { lifecycle } => {
+            push_u8(out, 1);
+            push_u8(out, encode_lifecycle_state(*lifecycle));
+        }
+        StateCaptureProvenance::Unverified { lifecycle } => {
+            push_u8(out, 2);
+            push_u8(out, encode_lifecycle_state(*lifecycle));
+        }
+    }
+}
+
+fn decode_state_capture_provenance(
+    reader: &mut Reader<'_>,
+) -> Result<StateCaptureProvenance, WireError> {
+    match reader.read_u8()? {
+        0 => Ok(StateCaptureProvenance::VerifiedAgreement {
+            token: decode_state_capture_token(reader)?,
+            lifecycle: decode_lifecycle_state(reader)?,
+        }),
+        1 => Ok(StateCaptureProvenance::HostStableBoundary {
+            lifecycle: decode_lifecycle_state(reader)?,
+        }),
+        2 => Ok(StateCaptureProvenance::Unverified {
+            lifecycle: decode_lifecycle_state(reader)?,
+        }),
         _ => Err(WireError::Malformed),
     }
 }
@@ -4111,7 +4299,17 @@ mod tests {
                 capabilities: WIRE_CAPABILITY_GUI_FLOATING,
             }
         );
-        for capabilities in [0b1011_u32, 0b10, 0xFFFF_FFFE] {
+        assert_eq!(
+            roundtrip(&Message::Hello {
+                version: WIRE_VERSION,
+                capabilities: WIRE_CAPABILITY_STATE_CAPTURE,
+            }),
+            Message::Hello {
+                version: WIRE_VERSION,
+                capabilities: WIRE_CAPABILITY_STATE_CAPTURE,
+            }
+        );
+        for capabilities in [0b1011_u32, 0b100, 0xFFFF_FFFC] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {
@@ -4134,6 +4332,7 @@ mod tests {
         // `Scan` is the only child-scoped verb — its envelope is
         // `WIRE_INSTANCE_NONE`; every other verb rides a live
         // instance handle.
+        let capture_token = StateCaptureToken::new(7, 11, StateCaptureScope::InstanceState, 30_000);
         for (cmd, instance) in [
             (Command::Scan, WIRE_INSTANCE_NONE),
             (
@@ -4193,6 +4392,23 @@ mod tests {
             // Wire v9 (Issue #912) — the param-notification pull
             // verb, same scope contract.
             (Command::DrainParamNotices, 0),
+            // Wire v11 (Issue #1072) — agreement begin and both capture
+            // modes, instance-scoped like `SaveState`.
+            (Command::BeginStateCapture, 0),
+            (
+                Command::CaptureState {
+                    mode: StateCaptureMode::AdHoc,
+                },
+                0,
+            ),
+            (
+                Command::CaptureState {
+                    mode: StateCaptureMode::Agreed {
+                        token: capture_token,
+                    },
+                },
+                0,
+            ),
             // Wire v6 (Issue #872/#882) — the GUI floating verbs,
             // instance-scoped like every non-`Scan` verb.
             (
@@ -4261,9 +4477,43 @@ mod tests {
         }
     }
 
+    fn capture_replies() -> Vec<Reply> {
+        let token = StateCaptureToken::new(3, 5, StateCaptureScope::InstanceState, 30_000);
+        vec![
+            Reply::StateCaptureAgreement {
+                context: StateCaptureContext::new(token, LifecycleState::Activated),
+            },
+            Reply::CapturedState {
+                outcome: StateCaptureOutcome {
+                    bytes: vec![0xAA, 0xBB],
+                    provenance: StateCaptureProvenance::VerifiedAgreement {
+                        token,
+                        lifecycle: LifecycleState::Activated,
+                    },
+                },
+            },
+            Reply::CapturedState {
+                outcome: StateCaptureOutcome {
+                    bytes: Vec::new(),
+                    provenance: StateCaptureProvenance::HostStableBoundary {
+                        lifecycle: LifecycleState::Created,
+                    },
+                },
+            },
+            Reply::CapturedState {
+                outcome: StateCaptureOutcome {
+                    bytes: vec![0xCC],
+                    provenance: StateCaptureProvenance::Unverified {
+                        lifecycle: LifecycleState::Processing,
+                    },
+                },
+            },
+        ]
+    }
+
     #[test]
     fn reply_roundtrip_covers_every_payload() {
-        let replies = [
+        let mut replies = vec![
             Reply::Ok,
             Reply::Scanned(vec![
                 Descriptor::from(GAIN),
@@ -4355,6 +4605,7 @@ mod tests {
                 notices: Vec::new(),
             },
         ];
+        replies.extend(capture_replies());
         for reply in replies {
             let message = Message::Reply {
                 seq: 7,
@@ -4363,6 +4614,33 @@ mod tests {
             };
             assert_eq!(roundtrip(&message), message);
         }
+    }
+
+    #[test]
+    fn capture_codecs_reject_unassigned_discriminants_fail_closed() {
+        for byte in [3_u8, 0xFF] {
+            let bytes = [byte];
+            let mut reader = Reader::new(&bytes);
+            assert_eq!(
+                decode_state_capture_mode(&mut reader),
+                Err(WireError::Malformed)
+            );
+            let mut reader = Reader::new(&bytes);
+            assert_eq!(
+                decode_state_capture_provenance(&mut reader),
+                Err(WireError::Malformed)
+            );
+        }
+        let mut payload = Vec::new();
+        push_u64(&mut payload, 1);
+        push_u64(&mut payload, 1);
+        push_u8(&mut payload, 1); // unassigned StateCaptureScope
+        push_u64(&mut payload, 0);
+        let mut reader = Reader::new(&payload);
+        assert_eq!(
+            decode_state_capture_token(&mut reader),
+            Err(WireError::Malformed)
+        );
     }
 
     #[test]
@@ -5461,8 +5739,8 @@ mod tests {
     }
 
     #[test]
-    fn wire_version_is_v10() {
-        assert_eq!(WIRE_VERSION, 10);
+    fn wire_version_is_v11() {
+        assert_eq!(WIRE_VERSION, 11);
     }
 
     #[test]
@@ -5551,15 +5829,14 @@ mod tests {
                 "ParamInfo presence tag {tag} must be rejected",
             );
         }
-        // Reply tags > 10 are outside the vocabulary (tag 8 is the
-        // wire-v4 `Reports` payload, tag 9 the wire-v7
-        // `DirtyNotices` payload, tag 10 the wire-v9 `ParamNotices`
-        // payload — all covered above).
+        // Reply tags > 12 are outside the vocabulary (tags 8-10 are
+        // report/notice payloads; 11-12 are the wire-v11 capture
+        // agreement payloads — all covered above).
         let mut payload = Vec::new();
         push_u64(&mut payload, 1);
         push_u32(&mut payload, 0);
         push_u8(&mut payload, REPLY_OK);
-        push_u8(&mut payload, 11);
+        push_u8(&mut payload, 13);
         assert_eq!(
             decode(&raw_frame(KIND_REPLY, &payload)),
             Err(WireError::Malformed)
@@ -6306,10 +6583,9 @@ mod tests {
                 capabilities: 0
             }
         );
-        // Under v6 bit 0 (`WIRE_CAPABILITY_GUI_FLOATING`) is the one
-        // assigned bit — every unassigned bit stays the defined
-        // rejection the reserved rule applied before.
-        for capabilities in [0b10_u32, 0xFFFF_FFFE] {
+        // Bits 0/1 are assigned (GUI floating/state capture); every
+        // unassigned bit stays the defined reserved rejection.
+        for capabilities in [0b100_u32, 0xFFFF_FFFC] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {
