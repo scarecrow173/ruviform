@@ -18,14 +18,14 @@
 //! ## Arming law under test
 //!
 //! The fault arms **in-band**: a `ParamValue` event on the `Fault`
-//! parameter (id `0`, plain `[0.0, 8.0]`) inside a `process` block.
-//! Normalized encodings used below (plain = normalized × 8.0):
+//! parameter (id `0`, plain `[0.0, 9.0]`) inside a `process` block.
+//! Normalized encodings used below (plain = normalized × 9.0):
 //!
 //! | mode | plain | normalized |
 //! | ---- | ----- | ---------- |
 //! | `none` | `0.0` | `0.0` |
 //! | `abort` | `1.0` | `0.125` |
-//! | `exit(42)` | `2.42` | `0.3025` |
+//! | `exit(42)` | `2.42` | `2.42 / 9.0` |
 //! | `exit(0)` | `2.0` | `0.25` |
 //! | `hang` | `3.0` | `0.375` |
 //! | `error` | `4.0` | `0.5` |
@@ -290,7 +290,7 @@ fn host_block(
 
 /// One `Fault` `ParamValue` event at frame offset 0 — `normalized`
 /// is the wire value; the fixture's plain domain is `[0.0, 8.0]`
-/// (`plain = normalized × 8.0`).
+/// (`plain = normalized × 9.0`).
 fn fault_event(normalized: f64) -> Event {
     Event::new(
         0,
@@ -530,6 +530,109 @@ fn real_test_fault_l1_descriptor_and_clean_block() {
     assert!(host.try_recv_notification().is_none());
 }
 
+/// Permission mode out-of-process: the armed fault remains a live
+/// pass-through instance, while state save/restore cross the L1 wire as
+/// typed `PermissionDenied`. Disarming restores the ordinary state
+/// surface; malformed state remains ordinary `PluginFailed`.
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+fn real_test_fault_l1_permission_denied_roundtrip() {
+    assert_fixture_present();
+
+    let expected = EXPECTED_FAULT;
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(expected, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, expected.id);
+    drive_to_processing(&mut host, handle);
+
+    let HostReply::State { bytes: initial } = host
+        .execute(HostCommand::SaveState { handle })
+        .expect("unarmed save_state")
+    else {
+        panic!("unexpected save reply");
+    };
+
+    // normalized 8.5/9 → plain 8.5: the documented `(8.0, 9.0]`
+    // trigger. Process ordering is asynchronous, so poll the
+    // synchronous state verb until the armed block has been applied.
+    arm_fault(&mut host, handle, 8.5 / 9.0);
+    let deadline = Instant::now() + NOTIFY_TIMEOUT;
+    loop {
+        match host.execute(HostCommand::SaveState { handle }) {
+            Err(HostError::PermissionDenied) => break,
+            Ok(_) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "permission save denial never arrived"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            other => panic!("unexpected armed save result: {other:?}"),
+        }
+    }
+    assert_eq!(
+        host.execute(HostCommand::RestoreState {
+            handle,
+            bytes: initial.clone(),
+        }),
+        Err(HostError::PermissionDenied)
+    );
+    assert_eq!(
+        host.lifecycle_state(handle),
+        Some(LifecycleState::Processing),
+        "permission denial must not converge to Failed"
+    );
+
+    // Disarm; once the disarm block lands, the same instance offers
+    // the unarmed state contract again. Malformed input is a generic
+    // state rejection and must not be reclassified as permission.
+    arm_fault(&mut host, handle, 0.0);
+    let deadline = Instant::now() + NOTIFY_TIMEOUT;
+    loop {
+        match host.execute(HostCommand::SaveState { handle }) {
+            Ok(HostReply::State { bytes }) => {
+                assert_eq!(bytes, initial);
+                break;
+            }
+            Err(HostError::PermissionDenied) => {
+                assert!(Instant::now() < deadline, "state surface never disarmed");
+                thread::sleep(Duration::from_millis(5));
+            }
+            other => panic!("unexpected disarmed save result: {other:?}"),
+        }
+    }
+    assert_eq!(
+        host.execute(HostCommand::RestoreState {
+            handle,
+            bytes: vec![0xAA, 0xBB],
+        }),
+        Err(HostError::PluginFailed)
+    );
+
+    // The unarmed surface also accepts valid state through the L1
+    // wire: restore the initial blob successfully and prove the next
+    // save is byte-identical.
+    host.execute(HostCommand::RestoreState {
+        handle,
+        bytes: initial.clone(),
+    })
+    .expect("unarmed restore_state");
+    let HostReply::State { bytes: restored } = host
+        .execute(HostCommand::SaveState { handle })
+        .expect("post-restore save_state")
+    else {
+        panic!("unexpected save reply");
+    };
+    assert_eq!(restored, initial, "save → restore → save is byte-exact");
+
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+    assert_eq!(host.lifecycle_state(handle), None);
+}
+
 /// `abort` mode: the armed block's `process()` calls
 /// `std::process::abort()` inside the child — the parent observes
 /// `Failed` convergence, exactly one `InstanceFailed` notification
@@ -614,8 +717,8 @@ fn real_test_fault_l1_voluntary_exit_reports_code() {
     drive_to_processing(&mut host, handle);
     assert!(drive_clean_blocks(&mut host, handle, 16) >= 4);
 
-    // normalized 0.3025 → plain 2.42 → mode `exit`, code 42.
-    arm_fault(&mut host, handle, 0.3025);
+    // normalized 2.42/9.0 → plain 2.42 → mode `exit`, code 42.
+    arm_fault(&mut host, handle, 2.42 / 9.0);
 
     wait_host_failed(&host, handle);
     let (notified, exit, _cause) = wait_host_notification(&mut host);
@@ -633,7 +736,7 @@ fn real_test_fault_l1_voluntary_exit_reports_code() {
 /// `exit(0)` is still a failure: a voluntary clean exit while live
 /// converges to `Failed` exactly like a crash — the
 /// `voluntary_exit_zero_is_failure` precedent applied to a real
-/// plugin. normalized `0.25` → plain `2.0` → `exit(0)`.
+/// plugin. normalized `2.0 / 9.0` → plain `2.0` → `exit(0)`.
 #[test]
 #[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
 fn real_test_fault_l1_exit_zero_is_failure() {
@@ -647,8 +750,8 @@ fn real_test_fault_l1_exit_zero_is_failure() {
     drive_to_processing(&mut host, handle);
     assert!(drive_clean_blocks(&mut host, handle, 16) >= 4);
 
-    // normalized 0.25 → plain 2.0 → mode `exit`, code 0.
-    arm_fault(&mut host, handle, 0.25);
+    // normalized 2.0/9.0 → plain 2.0 → mode `exit`, code 0.
+    arm_fault(&mut host, handle, 2.0 / 9.0);
 
     wait_host_failed(&host, handle);
     let (notified, exit, _cause) = wait_host_notification(&mut host);

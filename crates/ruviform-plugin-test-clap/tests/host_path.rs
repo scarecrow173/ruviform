@@ -371,7 +371,7 @@ fn reports_gain_param_in_plain_domain() {
 
 /// The fault parameter surface through the production path: the
 /// `params` extension reports the stepped `Fault` parameter — plain
-/// range `[0.0, 8.0]`, default `0.0` (`none`).
+/// range `[0.0, 9.0]`, default `0.0` (`none`).
 #[test]
 fn reports_fault_param_in_plain_domain() {
     let library = load_library();
@@ -384,7 +384,7 @@ fn reports_fault_param_in_plain_domain() {
     assert_eq!(fault.id.0, 0);
     assert_eq!(fault.name, "Fault");
     assert_eq!(fault.min_value, 0.0);
-    assert_eq!(fault.max_value, 8.0);
+    assert_eq!(fault.max_value, 9.0);
     assert_eq!(fault.default_value, 0.0);
 }
 
@@ -467,6 +467,56 @@ fn fault_unarmed_and_none_mode_are_pass_through() {
     ));
     assert_eq!(left, vec![0.5_f32; FRAMES]);
     assert_eq!(right, vec![-0.25_f32; FRAMES]);
+}
+
+/// `test_fault` permission mode through the real ABI: plain trigger
+/// `(8.0, 9.0]` arms a non-RT state permission refusal. The host maps
+/// both save and restore to typed `PermissionDenied`; malformed state
+/// while unarmed stays ordinary `PluginFailed`, and disarming restores
+/// the normal state roundtrip.
+#[test]
+fn fault_permission_mode_is_typed_permission_denied() {
+    let mut plugin = prepared_fault_plugin();
+    let initial = plugin.save_state().expect("unarmed save_state");
+
+    // Unarmed full-state oracle before the permission trigger: arm
+    // the safe `error` mode (plain 4.0), prove the blob changes,
+    // restore the initial bytes, and prove the next save is
+    // byte-identical. This is the fault fixture's save → restore →
+    // save contract, independent of the permission path below.
+    let error = [fault_arm(4.0 / 9.0)];
+    let (_result, _out) = drive_block(&mut *plugin, &error);
+    let mutated = plugin.save_state().expect("mutated save_state");
+    assert_ne!(mutated, initial);
+    plugin
+        .restore_state(&initial)
+        .expect("unarmed restore_state");
+    assert_eq!(plugin.save_state(), Ok(initial.clone()));
+
+    // Normalized 8.5/9 → plain 8.5: inside the documented
+    // `(8.0, 9.0]` permission trigger while exact plain 8.0 remains
+    // the pre-existing `invalid` mode.
+    let permission = [fault_arm(8.5 / 9.0)];
+    let (result, _out) = drive_block(&mut *plugin, &permission);
+    assert!(matches!(
+        result.status,
+        ruviform_plugin_core::ProcessStatus::Continue
+    ));
+    assert_eq!(plugin.save_state(), Err(HostError::PermissionDenied));
+    assert_eq!(
+        plugin.restore_state(&initial),
+        Err(HostError::PermissionDenied)
+    );
+
+    // Disarm through the RT parameter path; the instance is not
+    // terminal-failed and the unarmed state contract works again.
+    let none = [fault_arm(0.0)];
+    let (_result, _out) = drive_block(&mut *plugin, &none);
+    assert_eq!(plugin.save_state(), Ok(initial.clone()));
+    assert_eq!(
+        plugin.restore_state(&[0xAA, 0xBB]),
+        Err(HostError::PluginFailed)
+    );
 }
 
 /// `test_fault` `error` mode through the real ABI: normalized `0.5`
@@ -854,10 +904,6 @@ fn stateless_classes_decline_state_verbs() {
     let mut gain = prepared_plugin();
     assert_eq!(gain.save_state(), Err(HostError::Unsupported));
     assert_eq!(gain.restore_state(&[1, 2, 3]), Err(HostError::Unsupported));
-
-    let mut fault = prepared_fault_plugin();
-    assert_eq!(fault.save_state(), Err(HostError::Unsupported));
-    assert_eq!(fault.restore_state(&[1, 2, 3]), Err(HostError::Unsupported));
 }
 
 fn midi(offset: u32, kind: MidiKind) -> Event {
@@ -929,7 +975,7 @@ fn instrument_note_lifecycle_releases_to_silence() {
 /// `test_editor`'s parameter surface through the production path
 /// (Issue #630, mirroring VST3 #885): the class declares the shared
 /// stepped `Fault` parameter through `clap.ext.params` — plain range
-/// `[0.0, 8.0]`, default `0.0` (`none`) — the same descriptor
+/// `[0.0, 9.0]`, default `0.0` (`none`) — the same descriptor
 /// `test_fault` reports.
 #[test]
 fn editor_reports_fault_param_in_plain_domain() {
@@ -943,7 +989,7 @@ fn editor_reports_fault_param_in_plain_domain() {
     assert_eq!(fault.id.0, 0);
     assert_eq!(fault.name, "Fault");
     assert_eq!(fault.min_value, 0.0);
-    assert_eq!(fault.max_value, 8.0);
+    assert_eq!(fault.max_value, 9.0);
     assert_eq!(fault.default_value, 0.0);
 }
 

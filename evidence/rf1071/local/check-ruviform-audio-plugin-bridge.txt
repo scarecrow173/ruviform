@@ -1,0 +1,5 @@
+[check] $ cargo check --locked --all-targets -p ruviform-audio-plugin-bridge
+    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio-plugin-bridge)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.40s
+mbx[cache]: 0 hits, 0 misses, 6 not looked up, 8 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 12.0 TiB logical of outputs had survived their checkouts. an unnatural state, now corrected.

@@ -102,6 +102,7 @@ mod gain;
 mod instrument;
 mod preset;
 mod single;
+mod state_permission;
 mod stateful;
 mod strings;
 
