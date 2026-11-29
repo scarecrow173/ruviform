@@ -1,0 +1,22 @@
+[build] $ cargo build --locked -p ruviform-plugin-export
+   Compiling zerocopy v0.8.63
+   Compiling cfg-if v1.0.5
+   Compiling windows_x86_64_msvc v0.34.0
+   Compiling ruviform-media-core v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-media-core)
+   Compiling windows-link v0.2.1
+   Compiling getrandom v0.2.17
+   Compiling windows-sys v0.61.2
+   Compiling ruviform-video-core v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-video-core)
+   Compiling ruviform-audio-core v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio-core)
+   Compiling rand_core v0.6.4
+   Compiling ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-core)
+   Compiling windows v0.34.0
+   Compiling win-sys v0.3.1
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_chacha v0.3.1
+   Compiling rand v0.8.8
+   Compiling shared_memory v0.12.4
+   Compiling ruviform-plugin-export v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-export)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.60s
+mbx[cache]: 21 hits, 1 misses, 2 not looked up, 3 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: the running total stands at 5d 13h across 9488 builds. nobody is counting except the box.
