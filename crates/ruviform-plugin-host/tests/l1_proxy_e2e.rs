@@ -3308,6 +3308,88 @@ mod composite_e2e {
         host.execute(HostCommand::Destroy { handle: l0b }).unwrap();
     }
 
+    /// Asserts the production runner's composite capture pass-through:
+    /// positive exact echo, single-use rejection, restore invalidation,
+    /// and non-promoting `AdHoc` provenance. `handle` must be deactivated
+    /// into the stable `Initialized` boundary and `expected_state` must
+    /// be the current `RFG1` byte blob.
+    fn assert_production_runner_capture_pass_through(
+        host: &mut PluginHost,
+        handle: PluginHandle,
+        expected_state: &[u8],
+    ) {
+        let context = match host.execute(HostCommand::BeginStateCapture { handle }) {
+            Ok(HostReply::StateCaptureAgreement { context }) => context,
+            other => panic!("unexpected production runner begin reply: {other:?}"),
+        };
+        let outcome = match host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed {
+                token: context.token(),
+            },
+        }) {
+            Ok(HostReply::CapturedState { outcome }) => outcome,
+            other => panic!("unexpected production runner capture reply: {other:?}"),
+        };
+        assert_eq!(outcome.bytes, expected_state);
+        assert_eq!(
+            outcome.provenance,
+            StateCaptureProvenance::VerifiedAgreement {
+                token: context.token(),
+                lifecycle: LifecycleState::Initialized,
+            }
+        );
+        assert_eq!(
+            host.execute(HostCommand::CaptureState {
+                handle,
+                mode: StateCaptureMode::Agreed {
+                    token: context.token(),
+                },
+            }),
+            Err(HostError::InvalidValue),
+            "the production runner must propagate single-use consumption"
+        );
+
+        // Restore invalidates the child-side issuer across the composite
+        // boundary; a pre-restore token cannot capture afterwards.
+        let restore_context = match host.execute(HostCommand::BeginStateCapture { handle }) {
+            Ok(HostReply::StateCaptureAgreement { context }) => context,
+            other => panic!("unexpected production runner second begin reply: {other:?}"),
+        };
+        host.execute(HostCommand::RestoreState {
+            handle,
+            bytes: expected_state.to_vec(),
+        })
+        .unwrap();
+        assert_eq!(
+            host.execute(HostCommand::CaptureState {
+                handle,
+                mode: StateCaptureMode::Agreed {
+                    token: restore_context.token(),
+                },
+            }),
+            Err(HostError::InvalidValue),
+            "restore invalidation must survive the production runner boundary"
+        );
+
+        // AdHoc capture returns the same bytes but does not promote
+        // them to verified agreement.
+        let outcome = match host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::AdHoc,
+        }) {
+            Ok(HostReply::CapturedState { outcome }) => outcome,
+            other => panic!("unexpected production runner ad-hoc reply: {other:?}"),
+        };
+        assert_eq!(outcome.bytes, expected_state);
+        assert_eq!(
+            outcome.provenance,
+            StateCaptureProvenance::HostStableBoundary {
+                lifecycle: LifecycleState::Initialized,
+            }
+        );
+    }
+
     /// The real `ruviform-plugin-l1-runner` bin behind
     /// `OutOfProcessSpec.program` — the export-side conjunction:
     /// spawn → handshake (descriptor match against the runner's
@@ -3389,19 +3471,13 @@ mod composite_e2e {
         host.execute(HostCommand::StopProcessing { handle })
             .unwrap();
         host.execute(HostCommand::Deactivate { handle }).unwrap();
-        assert_eq!(
-            host.execute(HostCommand::BeginStateCapture { handle }),
-            Err(HostError::Unsupported),
-            "the production runner does not advertise wire-v11 capture in this slice"
-        );
-        assert_eq!(
-            host.execute(HostCommand::CaptureState {
-                handle,
-                mode: StateCaptureMode::AdHoc,
-            }),
-            Err(HostError::Unsupported),
-            "unadvertised production pass-through is the defined Unsupported layer"
-        );
+
+        // The production runner now advertises the wire-v11 capture
+        // mechanism and passes the agreement verbs through to the
+        // capable mock GainPlugin. The byte payload stays the restored
+        // `RFG1` gain blob; only the provenance is coordinated.
+        let expected_state = [b"RFG1".as_slice(), &0.75_f32.to_le_bytes()].concat();
+        assert_production_runner_capture_pass_through(&mut host, handle, &expected_state);
         host.execute(HostCommand::Destroy { handle }).unwrap();
         assert_eq!(host.lifecycle_state(handle), None);
     }

@@ -13,8 +13,12 @@
 //!   `Midi` marker, so `drain_output_reports` (wire v4) returns both
 //!   `EventKind`s oldest-first. Implements the full `Plugin` surface
 //!   — `init`/`start_processing`/`stop_processing`/`save_state`/
-//!   `restore_state` — so the E2E can drive the lifecycle and the
-//!   state round-trip.
+//!   `restore_state` plus the wire-v11 state-capture agreement hooks —
+//!   so the E2E can drive the lifecycle, the state round-trip and the
+//!   positive coordinated-capture path. Its capture echo is exact by
+//!   default; the test-only `RUVIFORM_GAIN_CAPTURE_WRONG_ECHO` opt-in
+//!   makes the capture hook echo a mismatched token so the runner's
+//!   fail-closed echo check has a deterministic negative fixture.
 //! - `PanicPlugin` (`dev.ruviform.mock.panic`) — panics inside `init`;
 //!   the deterministic fixture for the panic →
 //!   `Err(HostError::PluginFailed)` contract (the child must survive
@@ -50,7 +54,8 @@ use ruviform_plugin_core::{
     BufferView, BufferViewMut, Event, EventKind, EventList, GuiFocusTarget, GuiHandle, GuiKeyEvent,
     GuiPopupKind, GuiSize, HostError, ParamFlags, ParamId, ParamInfo, ParentLease, Plugin,
     PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
-    ProcessResult, TransportInfo, erase,
+    ProcessResult, StateCaptureCapability, StateCaptureContext, StateCaptureResponse,
+    StateCaptureToken, TransportInfo, erase,
 };
 
 fn main() -> ExitCode {
@@ -86,11 +91,19 @@ const GAIN_PARAMS: &[ParamInfo] = &[ParamInfo {
 /// The `save_state` blob: `"RFG1"` magic + `f32` LE gain.
 const STATE_MAGIC: &[u8; 4] = b"RFG1";
 
+/// Test-only negative fixture switch: when present in the child
+/// environment, `capture_state_with_agreement` deliberately echoes a
+/// mismatched token. Default fixture behavior is unchanged because the
+/// mode is opt-in and the default remains an exact echo.
+const GAIN_CAPTURE_WRONG_ECHO_ENV: &str = "RUVIFORM_GAIN_CAPTURE_WRONG_ECHO";
+
 /// The mock gain plugin — multiplies every input channel by the
 /// current gain.
 struct GainPlugin {
     /// Plain-domain gain multiplier.
     gain: f32,
+    /// Whether the test-only wrong-echo fixture mode is enabled.
+    wrong_capture_echo: bool,
     /// Reports queued for the next `drain_output_reports` pull:
     /// every input event echoed in arrival order, plus one
     /// deterministic `Midi` marker per processed block.
@@ -104,6 +117,7 @@ impl GainPlugin {
     fn new() -> Self {
         Self {
             gain: 1.0,
+            wrong_capture_echo: std::env::var_os(GAIN_CAPTURE_WRONG_ECHO_ENV).is_some(),
             pending_reports: Vec::new(),
             blocks: 0,
         }
@@ -222,6 +236,35 @@ impl Plugin for GainPlugin {
         }
         self.gain = gain;
         Ok(())
+    }
+
+    fn state_capture_capability(&self) -> StateCaptureCapability {
+        StateCaptureCapability::declared()
+    }
+
+    fn begin_state_capture(&mut self, _context: StateCaptureContext) -> Result<(), HostError> {
+        Ok(())
+    }
+
+    fn capture_state_with_agreement(
+        &mut self,
+        context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError> {
+        let presented = context.token();
+        let echoed = if self.wrong_capture_echo {
+            StateCaptureToken::new(
+                presented.generation(),
+                presented.nonce().wrapping_add(1),
+                presented.scope(),
+                presented.expires_at_ticks(),
+            )
+        } else {
+            presented
+        };
+        Ok(StateCaptureResponse {
+            bytes: self.save_state()?,
+            token: echoed,
+        })
     }
 }
 
