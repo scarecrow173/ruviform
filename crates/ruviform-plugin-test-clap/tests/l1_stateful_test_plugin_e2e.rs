@@ -908,9 +908,12 @@ fn begin_capture(host: &mut PluginHost, handle: PluginHandle) -> StateCaptureCon
 ///
 /// Matrix order: positive exact-echo capture at `Activated` → token
 /// reuse → stable ad-hoc (no promotion) → stale-after-restore →
-/// mismatched nonce → stale-after-`StartProcessing` → begin while
-/// processing → ad-hoc while processing (`Unverified`, never
-/// promoted).
+/// mismatched nonce/generation/expiry → stale-after-`StartProcessing`
+/// → begin while processing → ad-hoc while processing (`Unverified`,
+/// never promoted). A scope-mismatched token leg is structurally
+/// unconstructible: `StateCaptureScope` is a single-variant enum, so
+/// no distinct typed scope value exists to mutate into; unknown wire
+/// discriminants fail closed at the adapter discriminant mapping.
 #[test]
 #[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
 #[expect(clippy::too_many_lines)]
@@ -1013,6 +1016,40 @@ fn real_stateful_test_plugin_l1_coordinated_capture_matrix() {
         }),
         Err(HostError::InvalidValue),
         "a nonce-mismatched token must fail closed"
+    );
+
+    // --- negative: mismatched generation is an unknown token ---
+    let pending = begin_capture(&mut host, handle).token();
+    let mismatched = StateCaptureToken::new(
+        pending.generation() + 1,
+        pending.nonce(),
+        pending.scope(),
+        pending.expires_at_ticks(),
+    );
+    assert_eq!(
+        host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed { token: mismatched },
+        }),
+        Err(HostError::InvalidValue),
+        "a generation-mismatched token must fail closed"
+    );
+
+    // --- negative: mismatched expiry deadline is an unknown token ---
+    let pending = begin_capture(&mut host, handle).token();
+    let mismatched = StateCaptureToken::new(
+        pending.generation(),
+        pending.nonce(),
+        pending.scope(),
+        pending.expires_at_ticks() + 1,
+    );
+    assert_eq!(
+        host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed { token: mismatched },
+        }),
+        Err(HostError::InvalidValue),
+        "an expiry-mismatched token must fail closed"
     );
 
     // --- negative: lifecycle transition invalidates; processing fails closed ---

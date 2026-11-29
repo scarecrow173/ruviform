@@ -45,6 +45,9 @@ Scope: real ABI adapter/fixture slice only。これは local validation であ�
 | stable non-processing ad-hoc | Pass | `HostStableBoundary` provenance で `VerifiedAgreement` ではない。bytes は oracle と一致するが昇格しない。 |
 | restore 後の stale token | Pass | host-mediated restore 後の pre-restore token は `InvalidValue`。 |
 | nonce mismatch / unknown token | Pass | generation/scope/expiry 同一で nonce だけを変えた token は `InvalidValue`。 |
+| generation mismatch | Pass | nonce/scope/expiry 同一で generation だけを +1 した token は `InvalidValue`。両 ABI の matrix test で実測。 |
+| expiry mismatch（field mutation） | Pass | generation/nonce/scope 同一で expires_at_ticks だけを変えた token は `InvalidValue`。両 ABI の matrix test で実測。実時間経過による expiry 失効 leg とは別（後述 NotRun）。 |
+| scope mismatch | NotRun（構造的に構成不可能） | `StateCaptureScope` は `InstanceState` 単一 variant の typed enum であり、型付き token API では mutation 先となる異なる scope 値が存在しない。wire 上の未知 scope discriminant は両 adapter の discriminant mapping（`ruviform-plugin-vst3/src/host.rs`・`ruviform-plugin-clap/src/host.rs` の `None` fail-closed 変換）で decode 時に fail closed する契約。typed token の field mutation leg としては構成不可能なため NotRun とし、wire decode の fail-closed は adapter 実装契約で担保。 |
 | lifecycle invalidation（processing 開始） | Pass | `StartProcessing` で pre-processing token は stale → `InvalidValue`。 |
 | processing 中 begin | Pass | `BeginStateCapture` は `InvalidValue` で fail-closed、token は発行されない。 |
 | processing 中 ad-hoc | Pass | bytes 成功時でも provenance は `Unverified` で verified へ昇格しない。 |
