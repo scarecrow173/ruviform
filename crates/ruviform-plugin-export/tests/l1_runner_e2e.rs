@@ -30,8 +30,10 @@ use ruviform_media_core::{
 use ruviform_plugin_core::wire::{self, Command as WireCommand, Message, Reply as WireReply, shm};
 use ruviform_plugin_core::{
     Event, EventKind, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind,
-    GuiSize, HostError, ParamEvent, ParamId, ParamValue, ParentLease, PluginDescriptor,
-    ProcessConfig, ProcessStatus, TransportInfo,
+    GuiSize, HostError, LifecycleState, ParamEvent, ParamId, ParamValue, ParentLease,
+    PluginDescriptor, ProcessConfig, ProcessStatus, StateCaptureContext, StateCaptureMode,
+    StateCaptureOutcome, StateCaptureProvenance, StateCaptureScope, StateCaptureToken,
+    TransportInfo,
 };
 use shared_memory::{Shmem, ShmemConf};
 
@@ -40,6 +42,7 @@ const GAIN_ID: &str = "dev.ruviform.mock.gain";
 const PANIC_ID: &str = "dev.ruviform.mock.panic";
 const UNDERWRITE_ID: &str = "dev.ruviform.mock.underwrite";
 const GUI_ID: &str = "dev.ruviform.mock.gui";
+const GAIN_WRONG_ECHO_ENV: &str = "RUVIFORM_GAIN_CAPTURE_WRONG_ECHO";
 
 const GAIN_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
     id: "dev.ruviform.mock.gain",
@@ -222,10 +225,10 @@ impl MiniHost {
         }
     }
 
-    /// `Hello` must be the first frame, at `WIRE_VERSION` — on
-    /// Windows the audio runner also advertises the GUI-floating
-    /// mechanism bit (wire v6); elsewhere `capabilities` stays `0`
-    /// (the honest non-support answer).
+    /// `Hello` must be the first frame, at `WIRE_VERSION`. Every audio
+    /// runner advertises the wire-v11 state-capture mechanism bit; on
+    /// Windows it also advertises the GUI-floating mechanism bit (wire
+    /// v6). Neither bit claims per-instance plugin support.
     fn expect_hello(&self) {
         match self.recv() {
             Message::Hello {
@@ -236,11 +239,11 @@ impl MiniHost {
                 #[cfg(windows)]
                 assert_eq!(
                     capabilities,
-                    wire::WIRE_CAPABILITY_GUI_FLOATING,
-                    "the audio runner must advertise the GUI floating bit on Windows"
+                    wire::WIRE_CAPABILITY_GUI_FLOATING | wire::WIRE_CAPABILITY_STATE_CAPTURE,
+                    "the audio runner must advertise the GUI and capture mechanism bits on Windows"
                 );
                 #[cfg(not(windows))]
-                assert_eq!(capabilities, 0);
+                assert_eq!(capabilities, wire::WIRE_CAPABILITY_STATE_CAPTURE);
             }
             other => panic!("expected Hello, got {other:?}"),
         }
@@ -625,6 +628,291 @@ fn e2e_happy_path() {
         Ok(WireReply::Ok)
     );
 
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
+}
+
+/// Issues `BeginStateCapture` and returns the agreement context —
+/// any other reply is a test failure.
+fn begin_state_capture(host: &mut MiniHost, instance: u32) -> StateCaptureContext {
+    match host.command(instance, WireCommand::BeginStateCapture) {
+        Ok(WireReply::StateCaptureAgreement { context }) => context,
+        other => panic!("expected StateCaptureAgreement, got {other:?}"),
+    }
+}
+
+/// Issues `CaptureState` and returns the outcome — any error or other
+/// reply kind is a test failure.
+fn capture_state(
+    host: &mut MiniHost,
+    instance: u32,
+    mode: StateCaptureMode,
+) -> StateCaptureOutcome {
+    match host.command(instance, WireCommand::CaptureState { mode }) {
+        Ok(WireReply::CapturedState { outcome }) => outcome,
+        other => panic!("expected CapturedState, got {other:?}"),
+    }
+}
+
+/// Spawns one child with two gain instances and one capability-less
+/// underwrite instance. The returned segments must stay alive for the
+/// child's lifetime.
+fn spawn_capture_matrix() -> (MiniHost, Shmem, Shmem, Shmem) {
+    let key0 = unique_key("capture-a");
+    let key1 = unique_key("capture-b");
+    let key2 = unique_key("capture-c");
+    let segment0 = create_segment(&key0);
+    let segment1 = create_segment(&key1);
+    let segment2 = create_segment(&key2);
+    let mut host = MiniHost::spawn_runner();
+    host.expect_hello();
+    assert_eq!(host.create_instance(0, GAIN_ID, &key0), Ok(WireReply::Ok));
+    assert_eq!(host.create_instance(1, GAIN_ID, &key1), Ok(WireReply::Ok));
+    assert_eq!(
+        host.create_instance(2, UNDERWRITE_ID, &key2),
+        Ok(WireReply::Ok)
+    );
+    (host, segment0, segment1, segment2)
+}
+
+fn capture_agreed(
+    host: &mut MiniHost,
+    instance: u32,
+    token: StateCaptureToken,
+) -> Result<WireReply, HostError> {
+    host.command(
+        instance,
+        WireCommand::CaptureState {
+            mode: StateCaptureMode::Agreed { token },
+        },
+    )
+}
+
+/// Positive exact echo at the Created stable boundary, plus the
+/// single-use rejection of the same token. Returns the `RFG1` state
+/// bytes for later provenance and invalidation comparisons.
+fn assert_positive_exact_echo_and_single_use(host: &mut MiniHost, instance: u32) -> Vec<u8> {
+    let context = begin_state_capture(host, instance);
+    assert_eq!(context.boundary(), LifecycleState::Created);
+    let outcome = capture_state(
+        host,
+        instance,
+        StateCaptureMode::Agreed {
+            token: context.token(),
+        },
+    );
+    let saved = match host.command(instance, WireCommand::SaveState) {
+        Ok(WireReply::State { bytes }) => bytes,
+        other => panic!("expected State, got {other:?}"),
+    };
+    assert_eq!(outcome.bytes, saved);
+    assert_eq!(&outcome.bytes[..4], b"RFG1");
+    assert_eq!(outcome.bytes.len(), 8);
+    assert_eq!(
+        outcome.provenance,
+        StateCaptureProvenance::VerifiedAgreement {
+            token: context.token(),
+            lifecycle: LifecycleState::Created,
+        }
+    );
+    assert_eq!(
+        capture_agreed(host, instance, context.token()),
+        Err(HostError::InvalidValue),
+        "a successful agreed capture must consume its token"
+    );
+    saved
+}
+
+/// An unknown token fails closed and invalidates the valid pending
+/// candidate, so that candidate is stale on the next attempt.
+fn assert_unknown_token_fail_closed(host: &mut MiniHost, instance: u32) {
+    let pending = begin_state_capture(host, instance);
+    let unknown = StateCaptureToken::new(
+        pending.token().generation(),
+        pending.token().nonce().wrapping_add(1),
+        StateCaptureScope::InstanceState,
+        pending.token().expires_at_ticks(),
+    );
+    assert_eq!(
+        capture_agreed(host, instance, unknown),
+        Err(HostError::InvalidValue)
+    );
+    assert_eq!(
+        capture_agreed(host, instance, pending.token()),
+        Err(HostError::InvalidValue),
+        "fail-closed unknown-token validation must invalidate the pending candidate"
+    );
+}
+
+/// Tokens do not cross instances: the foreign issuer rejects the
+/// owner's token while the owner's issuer still accepts it once.
+fn assert_tokens_are_instance_scoped(host: &mut MiniHost, owner: u32, foreign: u32) {
+    let context = begin_state_capture(host, owner);
+    assert_eq!(
+        capture_agreed(host, foreign, context.token()),
+        Err(HostError::InvalidValue)
+    );
+    let outcome = capture_state(
+        host,
+        owner,
+        StateCaptureMode::Agreed {
+            token: context.token(),
+        },
+    );
+    assert!(matches!(
+        outcome.provenance,
+        StateCaptureProvenance::VerifiedAgreement { .. }
+    ));
+}
+
+/// A host-mediated restore invalidates the outstanding agreement
+/// before the restore hook runs.
+fn assert_restore_invalidates_agreement(host: &mut MiniHost, instance: u32, saved: &[u8]) {
+    let context = begin_state_capture(host, instance);
+    assert_eq!(
+        host.command(
+            instance,
+            WireCommand::RestoreState {
+                bytes: saved.to_vec(),
+            },
+        ),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        capture_agreed(host, instance, context.token()),
+        Err(HostError::InvalidValue),
+        "restore must make the pre-restore token stale"
+    );
+}
+
+fn assert_adhoc_stable_boundary(host: &mut MiniHost, instance: u32, saved: &[u8]) {
+    let outcome = capture_state(host, instance, StateCaptureMode::AdHoc);
+    assert_eq!(outcome.bytes, saved);
+    assert_eq!(
+        outcome.provenance,
+        StateCaptureProvenance::HostStableBoundary {
+            lifecycle: LifecycleState::Created,
+        }
+    );
+}
+
+/// Processing is not an agreement boundary. `StartProcessing` also
+/// invalidates the agreement minted while Activated, and ad-hoc byte
+/// capture during Processing remains honestly Unverified.
+fn assert_processing_boundary_and_provenance(host: &mut MiniHost, instance: u32, saved: &[u8]) {
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    assert_eq!(
+        host.command(instance, WireCommand::Activate { config }),
+        Ok(WireReply::Ok)
+    );
+    let context = begin_state_capture(host, instance);
+    assert_eq!(context.boundary(), LifecycleState::Activated);
+    assert_eq!(
+        host.command(instance, WireCommand::StartProcessing),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        capture_agreed(host, instance, context.token()),
+        Err(HostError::InvalidValue)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::BeginStateCapture),
+        Err(HostError::InvalidValue),
+        "begin during Processing must fail closed"
+    );
+    let outcome = capture_state(host, instance, StateCaptureMode::AdHoc);
+    assert_eq!(outcome.bytes, saved);
+    assert_eq!(
+        outcome.provenance,
+        StateCaptureProvenance::Unverified {
+            lifecycle: LifecycleState::Processing,
+        }
+    );
+}
+
+fn shutdown_capture_matrix(host: &mut MiniHost) {
+    for instance in [0, 1, 2] {
+        assert_eq!(
+            host.command(instance, WireCommand::DestroyInstance),
+            Ok(WireReply::Ok)
+        );
+    }
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
+}
+
+/// Wire-v11 production-runner pass-through at the runner boundary:
+/// the mock `GainPlugin` completes an exact-echo agreement, ad-hoc
+/// capture reports honest boundary provenance, tokens are per-instance
+/// and single-use, unknown/stale tokens fail closed, restore and
+/// processing boundaries invalidate, and a capability-less plugin is
+/// never promoted into coordination.
+#[test]
+fn e2e_state_capture_positive_adhoc_and_negative_matrix() {
+    let (mut host, _segment0, _segment1, _segment2) = spawn_capture_matrix();
+    let saved = assert_positive_exact_echo_and_single_use(&mut host, 0);
+    assert_unknown_token_fail_closed(&mut host, 0);
+    assert_tokens_are_instance_scoped(&mut host, 0, 1);
+    assert_restore_invalidates_agreement(&mut host, 0, &saved);
+    assert_adhoc_stable_boundary(&mut host, 0, &saved);
+    assert_eq!(
+        host.command(2, WireCommand::BeginStateCapture),
+        Err(HostError::Unsupported),
+        "mechanism advertisement must not promote a capability-less plugin"
+    );
+    assert_processing_boundary_and_provenance(&mut host, 0, &saved);
+    shutdown_capture_matrix(&mut host);
+}
+
+/// The opt-in wrong-echo fixture proves the runner drops capture bytes
+/// when the plugin does not echo the presented token exactly. The
+/// failed attempt consumes the token, so reuse is still fail-closed.
+#[test]
+fn e2e_state_capture_wrong_echo_is_plugin_failed_without_bytes() {
+    let key = unique_key("wrong-echo");
+    let _segment = create_segment(&key);
+    let mut host = MiniHost::spawn_with_env(&[], &[(GAIN_WRONG_ECHO_ENV, "1")]);
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, GAIN_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    let context = begin_state_capture(&mut host, instance);
+    assert_eq!(
+        host.command(
+            instance,
+            WireCommand::CaptureState {
+                mode: StateCaptureMode::Agreed {
+                    token: context.token(),
+                },
+            },
+        ),
+        Err(HostError::PluginFailed),
+        "a mismatched echo must never deliver capture bytes"
+    );
+    assert_eq!(
+        host.command(
+            instance,
+            WireCommand::CaptureState {
+                mode: StateCaptureMode::Agreed {
+                    token: context.token(),
+                },
+            },
+        ),
+        Err(HostError::InvalidValue),
+        "the failed capture attempt must still consume the token"
+    );
+
+    assert_eq!(
+        host.command(instance, WireCommand::DestroyInstance),
+        Ok(WireReply::Ok)
+    );
     host.send(&Message::Shutdown);
     assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
 }

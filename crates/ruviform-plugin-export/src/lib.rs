@@ -82,6 +82,18 @@
 //! mismatch) or [`HostError::PluginFailed`] (factory panic) — and
 //! leaves no half-registered entry.
 //!
+//! ## State-capture agreement pass-through
+//!
+//! The audio runner advertises [`wire::WIRE_CAPABILITY_STATE_CAPTURE`]
+//! as a mechanism capability. The bit does not mean every instance or
+//! plugin supports coordinated capture: each instance carries its own
+//! child-side `StateCaptureIssuer`, and `BeginStateCapture` mints a
+//! token only when the plugin declares the agreement hooks. The parent
+//! proxy remains metadata transport; token validation, single-use
+//! consumption, lifecycle invalidation, exact-echo verification and
+//! provenance construction stay inside this child-side control plane.
+//! The video runner does not advertise the state-capture family.
+//!
 //! Instance commands then map onto the `ErasedPlugin` surface with the
 //! same lifecycle semantics as the L0 `InProcessHost` (`Initialize` /
 //! `Activate` report `InitFailed`/`ActivateFailed`, `StartProcessing`
@@ -127,7 +139,9 @@ use ruviform_plugin_core::{
     BufferView, BufferViewMut, DirtyNotice, ErasedPlugin, ErasedVideoPlugin, Event, EventList,
     HostError, HostInput, HostOutput, Lifecycle, LifecycleEvent, LifecycleState, ParamId,
     ParamNotice, PlainParamValue, PluginFactory, PrepareError, ProcessConfig, ProcessContext,
-    ProcessResult, VideoPluginFactory, VideoProcessConfig,
+    ProcessResult, StateCaptureAgreementCapability, StateCaptureIssuer, StateCaptureMode,
+    StateCaptureOutcome, StateCaptureProvenance, VideoPluginFactory, VideoProcessConfig,
+    stable_state_capture_boundary,
 };
 use ruviform_video_core::VideoFrame;
 
@@ -140,17 +154,20 @@ mod vshm;
 const USAGE: &str = "usage: <runner>";
 const EXIT_USAGE: u8 = 2;
 
-/// The `Hello.capabilities` the audio runner advertises —
-/// [`wire::WIRE_CAPABILITY_GUI_FLOATING`] only where the child-owned
-/// UI-thread mechanism exists (Windows, this slice), `0` elsewhere:
-/// the honest non-support answer (design D-os — no bit is claimed
-/// for a mechanism the build does not carry). The video runner
-/// always passes `0`: its dispatch owns no GUI leg at all.
+/// The `Hello.capabilities` the audio runner advertises. Wire v11's
+/// [`wire::WIRE_CAPABILITY_STATE_CAPTURE`] bit is present on every OS
+/// because the runner implements the capture verb transport and the
+/// child-side issuer mechanism; it is not a claim that any individual
+/// plugin or instance supports agreement. [`wire::WIRE_CAPABILITY_GUI_FLOATING`]
+/// joins it only where the child-owned UI-thread mechanism exists
+/// (Windows, this slice). The video runner always passes `0`: its
+/// dispatch owns neither the GUI leg nor the audio state-capture leg.
 #[cfg(windows)]
-const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_GUI_FLOATING;
+const AUDIO_HELLO_CAPABILITIES: u32 =
+    wire::WIRE_CAPABILITY_GUI_FLOATING | wire::WIRE_CAPABILITY_STATE_CAPTURE;
 /// The non-Windows counterpart — see the Windows arm above.
 #[cfg(not(windows))]
-const AUDIO_HELLO_CAPABILITIES: u32 = 0;
+const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_STATE_CAPTURE;
 
 /// The child-process entry point — a plugin binary calls this from
 /// `main` and returns the result as the process exit code.
@@ -243,9 +260,10 @@ pub fn run_video(factories: Vec<Box<dyn VideoPluginFactory>>) -> ExitCode {
 /// rejection), then the `Hello` write — the first frame a child
 /// emits, before any create lands, so a peer sees a live handshake
 /// even while the registry is still empty. `capabilities` is the
-/// `Hello` bitfield the caller advertises — wire v6's
+/// `Hello` bitfield the caller advertises — the audio runner's
+/// state-capture mechanism bit plus wire v6's
 /// `WIRE_CAPABILITY_GUI_FLOATING` where the GUI mechanism exists
-/// (`run` on Windows), `0` elsewhere and always for `run_video`. On
+/// (`run` on Windows), and `0` always for `run_video`. On
 /// success this returns the shared encode scratch [`serve`] reuses;
 /// on failure the early process exit code.
 fn boot(output: &mut impl Write, capabilities: u32) -> Result<Vec<u8>, ExitCode> {
@@ -436,6 +454,10 @@ struct InstanceEntry {
     /// (wire v9, Issue #912) — same chunked-backlog contract as
     /// `report_backlog` over the occurrence-ordered vocabulary.
     param_backlog: Vec<ParamNotice>,
+    /// Child-side state-capture issuer/validator for this instance.
+    /// Tokens never cross instances; dropping the entry drops the
+    /// issuer with the handle.
+    capture_issuer: StateCaptureIssuer,
     /// Surface bookkeeping (wire v6) — `Some` while an `Opened` reply
     /// minted a live GUI surface for this instance, `None` before and
     /// after the surface's fold. `#[cfg(windows)]`: off Windows the
@@ -608,6 +630,7 @@ impl Runner {
                 report_backlog: Vec::new(),
                 dirty_backlog: Vec::new(),
                 param_backlog: Vec::new(),
+                capture_issuer: StateCaptureIssuer::new(),
                 #[cfg(windows)]
                 gui_handle: None,
             },
@@ -634,6 +657,7 @@ impl Runner {
             ui.close_surface(instance, &mut *entry.instance);
             entry.gui_handle = None;
         }
+        entry.capture_issuer.invalidate();
         entry.normalize();
         Ok(WireReply::Ok)
     }
@@ -716,6 +740,17 @@ impl RunnerCore for Runner {
     }
 }
 
+/// Host-constructed provenance for an ad-hoc capture at the current
+/// lifecycle boundary. Byte-capture success never upgrades this to
+/// verified agreement.
+fn capture_provenance(lifecycle: LifecycleState) -> StateCaptureProvenance {
+    if stable_state_capture_boundary(lifecycle) {
+        StateCaptureProvenance::HostStableBoundary { lifecycle }
+    } else {
+        StateCaptureProvenance::Unverified { lifecycle }
+    }
+}
+
 /// Runs a plugin hook catching unwinds; a panic maps to
 /// `Err(HostError::PluginFailed)` — the child process survives. The
 /// instance is an explicit parameter so callers can hold disjoint
@@ -733,6 +768,18 @@ impl InstanceEntry {
     /// `catch_unwind`: a panic becomes `Err(HostError::PluginFailed)`
     /// and never kills the child.
     fn dispatch(&mut self, command: WireCommand) -> Result<WireReply, HostError> {
+        let invalidates_capture = matches!(
+            &command,
+            WireCommand::Initialize
+                | WireCommand::Activate { .. }
+                | WireCommand::StartProcessing
+                | WireCommand::StopProcessing
+                | WireCommand::Deactivate
+                | WireCommand::RestoreState { .. }
+        );
+        if invalidates_capture {
+            self.capture_issuer.invalidate();
+        }
         match command {
             WireCommand::Initialize => self.initialize(),
             WireCommand::Activate { config } => self.activate(&config),
@@ -748,6 +795,8 @@ impl InstanceEntry {
             WireCommand::SaveState => guarded(&mut *self.instance, ErasedPlugin::save_state)
                 .and_then(|inner| inner)
                 .map(|bytes| WireReply::State { bytes }),
+            WireCommand::BeginStateCapture => self.begin_state_capture(),
+            WireCommand::CaptureState { mode } => self.capture_state(mode),
             WireCommand::RestoreState { bytes } => {
                 guarded(&mut *self.instance, |plugin| plugin.restore_state(&bytes))
                     .and_then(|inner| inner)
@@ -763,6 +812,67 @@ impl InstanceEntry {
             // intercepts it for the marshal leg first.
             _ => Err(HostError::Unsupported),
         }
+    }
+
+    /// `BeginStateCapture`: only a plugin that declares the agreement
+    /// hooks can receive a candidate token. The issuer enforces the
+    /// stable non-processing boundary; hook failure or panic invalidates
+    /// the candidate before the error returns.
+    fn begin_state_capture(&mut self) -> Result<WireReply, HostError> {
+        let capability = guarded(&mut *self.instance, |plugin| {
+            plugin.state_capture_capability()
+        })?;
+        if capability.agreement != StateCaptureAgreementCapability::Declared {
+            return Err(HostError::Unsupported);
+        }
+        let context = self.capture_issuer.begin(self.lifecycle.state())?;
+        let acknowledged = guarded(&mut *self.instance, |plugin| {
+            plugin.begin_state_capture(context)
+        })
+        .and_then(|inner| inner);
+        if let Err(error) = acknowledged {
+            self.capture_issuer.invalidate();
+            return Err(error);
+        }
+        Ok(WireReply::StateCaptureAgreement { context })
+    }
+
+    /// `CaptureState`: `AdHoc` uses the byte capture hook without
+    /// promoting its provenance, while `Agreed` consumes the token
+    /// before plugin code runs and accepts only an exact token echo.
+    fn capture_state(&mut self, mode: StateCaptureMode) -> Result<WireReply, HostError> {
+        let lifecycle = self.lifecycle.state();
+        let (bytes, provenance) = match mode {
+            StateCaptureMode::AdHoc => {
+                let bytes = guarded(&mut *self.instance, ErasedPlugin::save_state)
+                    .and_then(|inner| inner)?;
+                (bytes, capture_provenance(lifecycle))
+            }
+            StateCaptureMode::Agreed { token } => {
+                let context = self.capture_issuer.take_for_capture(token, lifecycle)?;
+                let capability = guarded(&mut *self.instance, |plugin| {
+                    plugin.state_capture_capability()
+                })?;
+                if capability.agreement != StateCaptureAgreementCapability::Declared {
+                    return Err(HostError::Unsupported);
+                }
+                let response = guarded(&mut *self.instance, |plugin| {
+                    plugin.capture_state_with_agreement(context)
+                })
+                .and_then(|inner| inner)?;
+                if response.token != token {
+                    return Err(HostError::PluginFailed);
+                }
+                (
+                    response.bytes,
+                    StateCaptureProvenance::VerifiedAgreement { token, lifecycle },
+                )
+            }
+            _ => return Err(HostError::Unsupported),
+        };
+        Ok(WireReply::CapturedState {
+            outcome: StateCaptureOutcome { bytes, provenance },
+        })
     }
 
     /// `DrainOutputReports` (wire v4, Issue #253): pull the plugin's
@@ -1743,16 +1853,22 @@ mod tests {
         assert_eq!(desc.color, color);
     }
 
-    /// The `Hello.capabilities` seam (wire v6): the audio runner
-    /// advertises the GUI-floating mechanism bit exactly where the
-    /// mechanism exists — Windows — and nothing elsewhere (D-os's
-    /// honest non-support answer). `run_video` always passes `0`;
-    /// its dispatch owns no GUI leg.
+    /// The `Hello.capabilities` seam: the audio runner advertises the
+    /// wire-v11 state-capture mechanism bit on every OS, plus the
+    /// GUI-floating mechanism bit exactly where that mechanism exists —
+    /// Windows. `run_video` always passes `0`; its dispatch owns neither
+    /// mechanism.
     #[test]
-    fn audio_hello_capabilities_is_gui_floating_only_on_windows() {
+    fn audio_hello_capabilities_advertise_capture_and_platform_gui() {
         #[cfg(windows)]
-        assert_eq!(AUDIO_HELLO_CAPABILITIES, wire::WIRE_CAPABILITY_GUI_FLOATING);
+        assert_eq!(
+            AUDIO_HELLO_CAPABILITIES,
+            wire::WIRE_CAPABILITY_GUI_FLOATING | wire::WIRE_CAPABILITY_STATE_CAPTURE
+        );
         #[cfg(not(windows))]
-        assert_eq!(AUDIO_HELLO_CAPABILITIES, 0);
+        assert_eq!(
+            AUDIO_HELLO_CAPABILITIES,
+            wire::WIRE_CAPABILITY_STATE_CAPTURE
+        );
     }
 }

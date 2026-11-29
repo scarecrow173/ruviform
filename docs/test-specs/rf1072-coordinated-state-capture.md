@@ -15,7 +15,6 @@ relations:
     - "docs/designs/rf1072-coordinated-state-capture.md"
   defers:
     - "real ABI fixture negative matrix"
-    - "production runner positive pass-through tests"
 ---
 
 # rf#1072 — coordinated state capture agreement foundation test spec
@@ -42,10 +41,10 @@ relations:
 | wire v11 command/reply roundtrip | Pass | wire tests |
 | unknown capture scope/mode/provenance discriminant | Pass, decode `Malformed` | wire tests |
 | L1 test-worker propagation | Pass, metadata lossless | `l1_proxy_e2e` composite test |
-| production runner without capture bit | Pass, defined `Unsupported` | composite runner test when runner artifact exists |
+| production runner mechanism bit and positive pass-through | Pass, exact echo/bytes/provenance | `l1_runner_e2e` direct wire tests and composite runner test |
 | bridge matrix separation | Pass, independent dimension | cap unit and bridge e2e tests |
 | real ABI VST3/CLAP fixture positive | NotRun/out of scope | evidence must say so |
-| production positive pass-through | Unsupported/out of scope | evidence must say so |
+| real ABI production positive capture | Unsupported/out of scope | evidence must say so |
 
 ## evidence rule
 
