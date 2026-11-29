@@ -4,7 +4,7 @@ type: "test-spec"
 status: "proposed"
 title: "rf#1071 OfflineRenderSupport scoped attestation and offline verification test spec"
 created: "2026-11-29"
-updated: "2026-11-29"
+updated: "2026-11-30"
 owners: []
 relations:
   source:
@@ -41,9 +41,10 @@ relations:
   verified-by: []
   references: []
   defers:
-    - "real ABI harness tests"
-    - "positive oracle tests"
-    - "L1 execution evidence"
+    - "render program digest runtime verification"
+    - "host provenance query"
+    - "rf#1072 capture provenance vocabulary integration"
+    - "sub-max_frames split positive equivalence"
   deferred-by: []
 ---
 
@@ -111,9 +112,9 @@ relations:
 
 以下は本 slice の Pass根拠にしない。
 
-1. verification failure、missing artifact、plugin crash/timeout injection、scope mismatch の Fail/Unsupported/NotRun 機械可読 evidence matrix（AC8）。
-2. render program digest と attestation scopeの実行時照合。
-3. host provenance queryとrf#1072 capture provenance語彙統合。
+1. render program digest と attestation scopeの実行時照合。
+2. host provenance queryとrf#1072 capture provenance語彙統合。
+3. sub-`max_frames` split positive equivalence。
 
 
 ## AC4-7 execution cases（implemented）
@@ -129,7 +130,7 @@ relations:
 
 - Given: baselineと同一 input/event/state scope、callback chunk 128。
 - When: production renderを実行する。
-- Then: bit-exact不変でなければ outcome は Failed、`verified_issued=false`。本測定では oracle mismatchと L1 drop/pass-through anomalyがあり、sub-max split scopeは Verifiedにしない。
+- Then: bit-exact不変でなければ outcome は `Fail`、`verified_issued=false`。本測定では oracle mismatchと L1 drop/pass-through anomalyがあり、sub-max split scopeは Verifiedにしない。
 - Covers: AC6/FR-10。
 
 ### rf1071-t11_l1_capability_matrix_scoped_update
@@ -137,3 +138,39 @@ relations:
 - Given: 両 ABIの baseline confirmation pass。
 - Then: `Backend::L1.offline_render=Verified` の notesに scopeと non-invariant split境界を記録し、`Backend::Clap`/`Backend::Vst3`/`Backend::L0` は Unknownのまま。
 - Covers: AC7/FR-11。
+
+
+## AC8 execution cases（implemented）
+
+### rf1071-t12_missing_artifact_validation_is_fail_not_skip
+
+- Given: canonical fixture/runnerを削除しない non-destructive probeとして、実 laneと同じ required-artifact validation境界へ存在しない temp pathを入力する。
+- Then: 両ABIの `missing_required_fixture_validation` outcomeが `Fail`、`failure_kind=missing_required_input_artifact`、非空detail、artifact `present=false`で記録される。`NotRun`/`Unsupported`/silent skipにしない。
+- Covers: AC8 missing artifact classification。
+
+### rf1071-t13_real_scope_mismatch_preflight_rejects_verified_projection
+
+- Given: real ABI `test_stateful`を L1 production routeで起動し、live-input presenceだけが attach configと一致しない scoped `Verified` attestationを用意する。
+- When: production attachと `PreparedRender::validate_offline_capabilities`を通す。
+- Then: projectionは `Unknown`、preflightはreject、outcomeは `Fail + attestation_scope_mismatch`、`verified_issued=false`、`preflight_rejected=true`。
+- Covers: AC8 scope mismatch negative。
+
+### rf1071-t14_fault_abort_and_exit42_in_render_vst3_clap
+
+- Given: 両ABIの real ABI `test_fault`を Dedicated L1 instanceで起動し、transport/event planで frame 1に `Fault` abortまたは exit(42)を配置する。
+- When: production graph/renderを実行する。
+- Then: 各caseが `Fail`かつ `plugin_crash_abort`/`plugin_crash_exit`、lifecycle `Failed`、notification由来のfailure cause、exit code/signal（exit caseは42）を記録する。`verified_issued=false`。generated output欠損の有無を missing fixture artifactへ転用しない。
+- Covers: AC8 crash injection matrix。
+
+### rf1071-t15_fault_hang_timeout_in_render_vst3_clap
+
+- Given: 両ABIの real ABI `test_fault`を Dedicated L1 instance、`command_timeout=500 ms`で起動し、transport/event planで frame 1に `Fault` hangを配置する。
+- When: production graph/render後に bounded `SaveState` control probeを実行する。
+- Then: probeは `Err(Ipc)`、notification causeは `Timeout`、outcomeは `Fail + plugin_timeout_hang`。timeout値、control probe、event program digest、L1 countersを記録し、substitute/passthroughを成功や `Unsupported`にしない。
+- Covers: AC8 timeout injection matrix。
+
+### rf1071-t16_outcome_vocabulary_negative_control
+
+- Given: synthetic classifier control。
+- Then: `Pass`/`Fail`/`NotRun`/`Unsupported`が互いに潰れず、特に `Unsupported`が `Fail`や `NotRun`へ写像されない。natural Unsupported caseがないmatrixに Unsupportedを捏造しない。
+- Covers: AC8 outcome schema negative/meta test。
