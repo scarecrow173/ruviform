@@ -3,6 +3,7 @@
 ## 対象 SHA と変更範囲
 
 - 作業開始時 `origin/main` / base SHA: `d3565506eb0ff3bfbea7afefcc749497bda6e746`
+- 最終検証前に取り込んだ `origin/main`: `485aed8e1c4ae8938032f169713d26982db01d0a`（merge commit `d6bd3255b0433765d6dc84962048532064cf773c`。`Cargo.lock` に差分は出なかった）
 - 作業 branch: `docs/1017-formal-verification-spec`
 - 編集範囲: `docs/specs/formal-verification.md`、`.agents/skills/verify-ruviform/SKILL.md`、`evidence/rf1017/`
 - 編集しなかったもの: `docs/specs/README.md` を含む docs index、`POLICIES.md`、`AGENTS.md`、`mise.toml`、Cargo ファイル、CI、製品コード、proof/test/model、`evidence/rf806/`、`evidence/rf1015/`
@@ -59,17 +60,14 @@ rf#1017 では次の責務へ分けた。
 
 ## 実行した検証
 
-対象は docs-only の working tree であり、base / HEAD は `d3565506eb0ff3bfbea7afefcc749497bda6e746` だった。どちらも正規コマンドであり、直接コマンドによる代替ではない。
+最終検証は、最新 main `485aed8e1c4ae8938032f169713d26982db01d0a` を取り込んだ merge commit `d6bd3255b0433765d6dc84962048532064cf773c` 上の docs-only working treeで実行した。merge で `Cargo.lock` に差分は出なかった。どちらも正規コマンドであり、直接コマンドによる代替ではない。main 取り込み前の実行記録も `runs.jsonl` に残しているが、受入に使う最終結果は次の post-merge 実行である。
 
 | コマンド | 実行時刻（UTC） | exit code | 結果 |
 | --- | --- | ---: | --- |
-| `mise run fmt-check` | 2026-11-29T07:25:39Z–07:25:52Z | 0 | Pass。`cargo fmt --all -- --check` は差分なし。Windows の `os error 206` は発生しなかった |
-| `mise exec -- prek run --all-files` | 2026-11-29T07:26:03Z–07:26:09Z | 0 | Pass。trailing whitespace、EOF、YAML、TOML、line ending、BOM、private key、actionlint hookが Pass。Windows names hookは対象なしで Skipped |
-| `mise exec -- prek run --all-files`（`runs.jsonl` 追加後） | 2026-11-29T07:27:12Z–07:27:15Z | 0 | Pass。追加した rf1017 evidence を含めて同じ hook が Pass。結果の自己参照行だけは実行後に追記した |
-| `mise run fmt-check`（最終文書更新後） | 2026-11-29T07:29:38Z–07:29:50Z | 0 | Pass。最終 spec 更新後も rustfmt 差分なし |
-| `mise exec -- prek run --all-files`（最終文書更新後） | 2026-11-29T07:29:58Z–07:30:00Z | 0 | Pass。最終 spec 更新後も全 configured hook が Pass。結果の自己参照行だけは実行後に追記した |
+| `mise run fmt-check` | 2026-11-29T07:34:36Z–07:34:47Z | 0 | Pass。`cargo fmt --all -- --check` は差分なし。Windows の `os error 206` は発生しなかった |
+| `mise exec -- prek run --all-files` | 2026-11-29T07:35:38Z–07:35:40Z | 0 | Pass。trailing whitespace、EOF、YAML、TOML、line ending、BOM、private key、actionlint hookが Pass。Windows names hookは対象なしで Skipped |
 
-機械可読記録は `evidence/rf1017/runs.jsonl` に記録する。`runs.jsonl` 追加後の最終 prek 実行は、evidence が自分自身を固定点として記録できないため、実行後に結果だけを本表と `runs.jsonl` へ追記する。その追記以外に製品・設定・文書本文の差分はない。
+機械可読記録は `evidence/rf1017/runs.jsonl` に記録する。`runs.jsonl` への結果追記は evidence が自分自身を固定点として記録できないため実行後に行う。その追記以外に製品・設定・文書本文の差分はない。
 
 ## 実行しなかった lane
 
