@@ -322,224 +322,191 @@ mise run bench-frozen-e2e --write-baseline <path>  # emit an un-promoted baselin
 
 ## Formal
 
-Existing property-test and bounded-model-check lanes for the individual
-Properties introduced in Issue #806 (wire codecs `rvf.ipc.v1` /
-`rvf.uitest.v1`, archive parsers `ruviform-io-archive`, structured document
-readers `ruviform-io-structured`, and PCM WAV backend `ruviform-io-wav`):
+This section is the target-specific operating procedure for the existing
+formal/property lanes. It does not define Properties, required assurance,
+verification boundaries, or acceptance. Those belong to
+`docs/specs/formal-verification.md` and `evidence/rf1015/property-ledger.md`;
+methodology belongs to `POLICIES.md` §6. Use the spec to decide what must be
+verified; use this section to run, provision, maintain, and record the lanes.
+
+### Lane entry points
 
 ```sh
-mise run test-formal                      # proptest: formal_ipc + formal_transport + formal_archive + formal_structured + formal_wav
-mise run test-formal-kani                 # legacy aggregate Kani proofs (native, else WSL2)
-mise run test-formal-kani w-ipc-op        # selective W-IPC-OP byte-core proofs only
-mise run test-formal-kani w-ipc-envelope  # selective W-IPC-ENVELOPE size/field decision-core proofs only
-mise run test-formal-kani w-frm-codec     # selective frame length decision-core proofs only
-mise run test-formal-kani w-frm-readclass  # selective frame read-classification decision-core proofs only
-mise run test-formal-kani arc-idx-limit   # selective ZIP index decision-core proof only
-mise run test-formal-kani arc-tar-metadata-budget # selective TAR extension metadata pre-buffer proof only
-mise run test-formal-kani arc-tar-block-budget # selective TAR fixed metadata block proof only
-mise run test-formal-kani arc-payload-limit # selective TAR declared-size decision-core proof only
-mise run test-formal-kani arc-zip-entry-size # selective ZIP declared entry-size decision-core proof only
-mise run test-formal-kani arc-zip-output-cap # selective ZIP entry output-cap decision-core proof only
-mise run test-formal-kani arc-zip-measured-total # selective ZIP measured-total decision-core proof only
-mise run test-formal-kani arc-tar-measured-total # selective TAR measured-total decision-core proof only
-mise run test-formal-kani arc-tar-entry-progress # selective TAR entry-progress decision-core proof only
-mise run test-formal-kani arc-tar-struct  # selective TAR typeflag decision-core proof only
-mise run test-formal-kani sd-csv-limits   # selective CSV limit decision-core proofs only
-mise run test-formal-kani sd-byte-budget  # selective BoundedRead byte-budget proof only
-mise run test-formal-kani wav-decl-gate  # selective WAV declaration-gate proofs plus fmt/header non-regression only
-mise run test-formal-kani wav-sample-convert  # selective canonical-inventory WAV sample conversion proof only
+mise run test-formal                          # always-runnable pure-Rust property/regression lane
+mise run test-formal-kani                     # aggregate manual/opt-in Kani lane
+mise run test-formal-kani <selector>          # selective re-run for one affected proof group
 ```
 
-Responsibilities are split rather than duplicated. `POLICIES.md` §6 is the
-canonical policy for method selection, verification boundaries, required
-assurance, soundness, cost, evidence, and synchronization.
-`docs/specs/formal-verification.md` is the inventory and contract of record
-for the existing individual Properties, bounds, unproven areas, and evidence
-requirements. This skill records target-specific execution and maintenance
-steps only. These lanes are complementary lanes selected for existing
-individual Properties; they are not a universal ladder or a required order
-for new verification work.
+Implemented selectors:
 
-`evidence/rf1015/property-ledger.md` is the Property-group ledger of record
-for the rf#1015 redesign. When selecting, re-running, or accounting for these
-lanes, identify the affected Property groups and ledger synchronization state
-rather than treating harness count, process exit 0, or CI green as proof. The
-implemented selective re-run entries are `mise run test-formal-kani w-ipc-op`
-for the rf#1015 `W-IPC-OP` byte-core proofs, `w-ipc-envelope` for the intent
-envelope size/field decision-core proofs, `w-frm-codec` for the frame
-length-prefix/write-cap decision-core proofs, `w-frm-readclass` for the frame
-read EOF/UTF-8/length classification decision-core proofs, `arc-idx-limit` for the ZIP
-index decision-core proof, `arc-tar-metadata-budget` for the TAR extension
-metadata pre-buffer decision-core proof, `arc-tar-block-budget` for the TAR
-fixed metadata block decision-core proof, `arc-payload-limit` for the TAR declared-size
-decision-core proof, `arc-zip-entry-size` for the ZIP declared entry-size
-decision-core proof, `arc-zip-output-cap` for the ZIP entry output
-hard-cap/overflow decision-core proof, `arc-zip-measured-total` for the ZIP
-measured total budget accumulation decision-core proof, `arc-tar-measured-total`
-for the TAR measured total read-window/accumulation decision-core proof,
-`arc-tar-entry-progress` for the TAR entry progress/read-demand composition
-decision-core proof, `arc-tar-struct` for the TAR typeflag
-decision-core proof, `sd-csv-limits` for the CSV limit decision-core proofs,
-and `sd-byte-budget` for the `BoundedRead` proof, `wav-decl-gate` for the WAV declaration-gate core plus directly dependent fmt/header serialization proofs, and `wav-sample-convert` for the canonical `SampleFormat::ALL` conversion proof.
-There is still no generic Property-group runner; record unaffected or
-unimplemented selectors as `not_synced` instead of claiming synchronization.
+```text
+w-ipc-op                    w-ipc-envelope
+w-frm-codec                 w-frm-readclass
+arc-idx-limit               arc-tar-metadata-budget
+arc-tar-block-budget        arc-payload-limit
+arc-zip-entry-size          arc-zip-output-cap
+arc-zip-measured-total      arc-tar-measured-total
+arc-tar-entry-progress      arc-tar-struct
+sd-csv-limits               sd-byte-budget
+wav-decl-gate               wav-sample-convert
+```
+
 Unknown selectors are usage errors (exit 2) before environment detection or
-Kani execution.
+Kani execution. There is no generic Property-group runner. If a Property has
+no implemented selector, record that state explicitly instead of claiming a
+selective synchronization.
 
-Test files live next to the crates: `crates/ruviform-ui/tests/formal_ipc.rs`
-(`parse_intent`, `valid_op`, `Event::to_json`),
-`crates/ruviform-ui-test/tests/formal_transport.rs` (`read_frame` /
-`write_frame`), `crates/ruviform-io-archive/tests/formal_archive.rs`
-(TAR/ZIP reader `ArchiveReadLimits` gates, `ArchiveErrorKind` stable
-classification, receipt invariants, and `Pending`/`discard_pending`
-recovery), `crates/ruviform-io-structured/tests/formal_structured.rs`
-(JSON/YAML/TOML `from_reader`/`to_writer` round-trips, pull-based CSV
-`CsvReader` and XML `XmlEventReader`, the shared `InputLimits`/`BoundedRead`
-inclusive byte budget, stable `DocumentErrorKind` sets per format, named
-`DocumentLimit` gates: CSV `max_record_bytes`/`max_field_bytes`/`max_fields`/
-`max_records`, YAML `max_depth`/`max_aliases`, XML `max_depth`/`max_attributes`/
-`max_event_bytes`/`max_events`, strict-EOF `TrailingData`, BOM and
-invalid-encoding handling, poisoned-reader semantics), and
-`crates/ruviform-io-wav/tests/formal_wav.rs` (RIFF/WAVE header
-serialization, canonical f32→wire sample conversion, muxer
-finalize/`WavReceipt` contracts, stable `WavError` kinds). The structured
-suite is feature-gated per format (`#[cfg(feature = "...")]`) and the lane
-runs it with `--all-features` because the crate's `default = []`.
+Selector implementation details are owned by `mise.toml`; do not copy the
+shell implementation into evidence. The important operational coupling is the
+harness substring/package pair:
 
-Kani proofs sit in a `#[cfg(kani)] mod proofs` at the bottom of the same
-test file, plus deliberate exceptions where the type under proof is
-`pub(crate)` or private: the `BoundedRead` proof lives in a
-`#[cfg(kani)] mod proofs` inside `src/input.rs`, the slice-4
-`write_sample` proof and the slice-18 WAV declaration-gate/`fmt` proofs live in
-`ruviform-io-wav/src/convert.rs`/`wav.rs`, and the rf#1015 `W-IPC-OP`
-exactness/boundary proofs live beside the private `valid_op_bytes` in
-`ruviform-ui/src/ipc.rs`, and the rf#1015 `W-IPC-ENVELOPE` size/field
-decision-core proofs live beside the same private decision core in that file. The rf#1015 `ARC-IDX-LIMIT` exactness proof
-lives beside the private ZIP index decision core in
-`ruviform-io-archive/src/zip/read.rs`. The other `ARC-IDX-LIMIT` proof,
-`arc_tar_metadata_budget_decision_exactness`, lives in
-`ruviform-io-archive/src/tar/read.rs` and checks the extension pre-buffer
-decision over three unrestricted `u64` inputs, including exact,
-non-overflowing accepted spends. `tar_metadata_extension_gate_connection_regression`
-checks the reader connection at equality, one byte over, and zero demand at
-zero remaining. Neither the header-block gate in `advance` nor TAR streaming
-composition or shell-core/parser-core connections are Kani-proven by this proof.
-The rf#1015 `ARC-PAYLOAD-LIMIT`
-TAR exactness proof lives beside the private TAR declared-size decision core in
-`ruviform-io-archive/src/tar/read.rs`, the ZIP declared entry-size exactness
-proof, ZIP entry output hard-cap/overflow exactness proof, and ZIP measured
-total budget accumulation exactness proof live beside the
-private ZIP decision cores in `ruviform-io-archive/src/zip/read.rs`, the TAR measured
-total read-window/accumulation exactness proof lives beside the private TAR measured-total
-decision core in `ruviform-io-archive/src/tar/read.rs`, the TAR entry progress/read-demand
-composition exactness proof lives beside the private TAR entry-progress decision core in the same file, and the
-rf#1015 `W-FRM-CODEC` length-prefix/write-cap proofs and `W-FRM-READCLASS`
-read-classification proofs live beside the private frame decision cores in
-`ruviform-ui-test/src/transport.rs`. These proofs live in product sources
-because `cargo kani --tests` covers lib-target proofs. All other proofs stay out of
-product sources. The proofs use a concrete skeleton plus a symbolic gate
-field (record/field limits, the byte budget); arbitrary byte streams stay
-concrete-only in proptest. Proof placement `#[cfg(kani)]` modules are not the
-same thing as using `cfg(kani)` to replace product behavior.
+| selector | package / harness substring |
+| --- | --- |
+| `w-ipc-op` | `ruviform-ui` / `w_ipc_op` |
+| `w-ipc-envelope` | `ruviform-ui` / `w_ipc_envelope` |
+| `w-frm-codec` | `ruviform-ui-test` / `w_frm_codec` |
+| `w-frm-readclass` | `ruviform-ui-test` / `w_frm_readclass` |
+| `arc-idx-limit` | `ruviform-io-archive` / `arc_idx_limit` |
+| `arc-tar-metadata-budget` | `ruviform-io-archive` / `arc_tar_metadata_budget` |
+| `arc-tar-block-budget` | `ruviform-io-archive` / `arc_tar_block_budget` |
+| `arc-payload-limit` | `ruviform-io-archive` / `arc_payload_limit` |
+| `arc-zip-entry-size` | `ruviform-io-archive` / `arc_zip_entry_size` |
+| `arc-zip-output-cap` | `ruviform-io-archive` / `arc_zip_output_cap` |
+| `arc-zip-measured-total` | `ruviform-io-archive` / `arc_zip_measured_total` |
+| `arc-tar-measured-total` | `ruviform-io-archive` / `arc_tar_measured_total` |
+| `arc-tar-entry-progress` | `ruviform-io-archive` / `arc_tar_entry_progress` |
+| `arc-tar-struct` | `ruviform-io-archive` / `arc_tar_struct` |
+| `sd-csv-limits` | `ruviform-io-structured --all-features` / `csv_limit_decision` |
+| `sd-byte-budget` | `ruviform-io-structured --all-features` / `bounded_read_budget_gate` |
+| `wav-decl-gate` | `ruviform-io-wav --tests` / `wav_decl_gate` |
+| `wav-sample-convert` | `ruviform-io-wav --tests` / `write_sample_documented_policy` |
 
-`test-formal` is the always-runnable pure-Rust lane (MSRV, same entry as
-CI). `test-formal-kani` resolves an environment in order: native
-`cargo kani` → a WSL2 distro with `cargo` + `cargo kani` (Windows path
-mapped to `/mnt/<drive>/`, builds in a WSL-native target dir, never through
-`/mnt`) → `not_run` + `environment_blocked` + exit 0. A real CBMC
-counterexample is `fail` + exit 1; environment absence is never reported as
-`pass`. With no selector, the Kani lane runs three `cargo kani`
-invocations — one for the wire/archive crates, a separate `--all-features` one
-for `ruviform-io-structured` with unwinding checks enabled, and a separate `-j1` one for
-`ruviform-io-wav` (concurrent WAV CBMC harnesses exhaust the reference WSL2
-envelope) — and aggregates: `pass` only when all invocations verify. The
-`w-ipc-op` selector instead runs one `-j1 -p ruviform-ui --harness w_ipc_op`
-invocation against the four in-src byte-core proofs, without
-`--no-unwinding-checks`; the substring filter matches only harness names
-containing `w_ipc_op` and must be re-checked if related harnesses are renamed.
-The `w-ipc-envelope` selector runs one `-j1 -p ruviform-ui --harness
-w_ipc_envelope` invocation against the ten in-src envelope decision-core
-proofs. Its filter selects only harness names containing `w_ipc_envelope`;
-the retired `parse_intent_error_contract` shell harness is not selected. The
-`w-frm-codec` selector runs one `-j1 -p ruviform-ui-test --harness
-w_frm_codec` invocation against the three in-src frame length decision-core
-proofs. Its filter selects only harness names containing `w_frm_codec`. The
-`w-frm-readclass` selector runs one `-j1 -p ruviform-ui-test --harness
-w_frm_readclass` invocation against the two in-src read-classification
-proofs. Its filter selects only harness names containing `w_frm_readclass`;
-the retired `read_frame_contract` shell harness is not selected. The archive selectors use exact substring filters: `arc_idx_limit` selects
-only `zip::read::proofs::arc_idx_limit_decision_exactness`,
-`arc_payload_limit` selects only
-`tar::read::proofs::arc_payload_limit_declared_exactness`,
-`arc_zip_entry_size` selects only
-`zip::read::proofs::arc_zip_entry_size_declared_gate_exactness`,
-`arc_zip_output_cap` selects only
-`zip::read::proofs::arc_zip_output_cap_decision_exactness`, and
-`arc_tar_struct` selects only
-`tar::read::proofs::arc_tar_struct_typeflag_exactness`. The
-structured selectors likewise use exact substring filters:
-`csv_limit_decision` selects the three CSV decision-core exactness proofs and
-`bounded_read_budget_gate` selects the byte-budget proof. The
-`wav-decl-gate` selector runs one `--tests -j1 -p ruviform-io-wav --harness
-wav_decl_gate` invocation; the substring selects the six migrated harnesses
-`wav_decl_gate_membership_exactness`, `wav_decl_gate_width_exactness`,
-`wav_decl_gate_byte_rate_boundary_{small,mid,large}_align`, and
-`wav_decl_gate_fmt_and_header_layout`, and does not select the separate
-`open_muxer_spec_contract_*` harnesses. The `wav-sample-convert` selector
-runs one `--tests -j1 -p ruviform-io-wav --harness write_sample_documented_policy`
-invocation against the canonical `SampleFormat::ALL` conversion proof. None
-of these selective entries disables Unwinding Assertions.
+None of these selective entries disables Unwinding Assertions. When a harness
+is renamed or moved, update `mise.toml`, this table, the formal spec's
+execution section, and the ledger/evidence in the same change.
 
-The former `--no-unwinding-checks` invocation for `ruviform-io-structured`
-was removed in rf#1015 slice 3. The historical invocation bounded `csv_core`'s
-`build_dfa` byte-table loop at 128 and treated truncated rows as unreachable;
-that explanation remains inventory history, not approval, and old results are
-legacy-exception results rather than ordinary Proof Pass. The replacement CSV
-proofs verify a pure decision core that does not include `build_dfa`; the
-parser-to-core connection remains outside Kani and is covered by proptest and
-integration tests. The WAV backend's former `cfg(kani)` diagnostic-payload substitution was
-removed in rf#1015 slice 18. `wire_declaration_decision` is the production
-scalar/pure decision core; `Wire::new` is the lazy diagnostic shell that maps
-its rejection classes to the existing error kinds and preserves the
-unsupported-format `InvalidInput` source meaning. Do not confuse the
-proof-placement-only `#[cfg(kani)] mod proofs` with the removed behavior
-substitution, and do not copy the historical substitution pattern into new
-proofs. Shell-core connection, error-kind mapping, and diagnostic meaning are
-proptest/deterministic regression responsibilities, not Kani Pass contents.
+With no selector, the Kani lane is the legacy aggregate: one invocation for
+wire/archive crates, one `--all-features` invocation for structured, and one
+`-j1` invocation for WAV. Aggregate pass means all three invocations verify;
+it is not a substitute for Property-level selective re-verification, and the
+aggregate is manual/opt-in rather than a required CI gate.
 
-When product code, a model, a harness, or a dependency changes:
+### Where the executable assets live
+
+Use these locations to find the harness or test that a selector owns; do not
+infer assurance from file location alone.
+
+- `crates/ruviform-ui/tests/formal_ipc.rs` and in-src proof modules in
+  `crates/ruviform-ui/src/ipc.rs`
+- `crates/ruviform-ui-test/tests/formal_transport.rs` and in-src proof modules
+  in `crates/ruviform-ui-test/src/transport.rs`
+- `crates/ruviform-io-archive/tests/formal_archive.rs` and in-src proof
+  modules in `crates/ruviform-io-archive/src/tar/read.rs` and
+  `crates/ruviform-io-archive/src/zip/read.rs`
+- `crates/ruviform-io-structured/tests/formal_structured.rs` and the in-src
+  `BoundedRead` proof module in `crates/ruviform-io-structured/src/input.rs`
+- `crates/ruviform-io-wav/tests/formal_wav.rs` and in-src proof modules in
+  `crates/ruviform-io-wav/src/convert.rs` and
+  `crates/ruviform-io-wav/src/wav.rs`
+
+Proof placement in `#[cfg(kani)] mod proofs` is a compile-time placement
+mechanism. It is not permission to replace product behavior under
+`cfg(kani)`. Product behavior substitution is a legacy exception pattern and
+must not be copied into new proofs.
+
+### Environment detection and Kani provisioning
+
+`test-formal-kani` resolves an environment in this order: native
+`cargo kani`, then the first WSL2 distribution that has both `cargo` and
+`cargo kani`, then `not_run` + `environment_blocked` + exit 0. A real CBMC
+counterexample is `fail` + exit 1. Environment absence is never `pass`.
+
+When the lane reports `environment_blocked`, provision Kani as follows:
+
+- Linux/macOS: install rustup, then run
+  `cargo install --locked kani-verifier` and `cargo kani setup`. The setup
+  command downloads CBMC and the other solver assets.
+- Windows: install WSL2, then perform the same rustup/Kani installation inside
+  the WSL distribution. The lane enumerates distributions with `wsl.exe -l -q`,
+  maps the current Windows path to `/mnt/<drive>/`, and sets
+  `CARGO_TARGET_DIR=$HOME/.cache/ruviform-kani/target` inside WSL so builds do
+  not use slow `/mnt` I/O or contaminate the Windows target directory.
+
+Solver download depends on the network. If CI ever requires Kani, use a
+pre-provisioned image or cache rather than downloading in the gate. That CI
+design is outside this skill.
+
+Record the Kani verifier version, CBMC version, OS/arch, repo SHA, selector,
+exit code, and output classification in `verification.md` or `runs.jsonl`.
+Treat direct `cargo kani` output as auxiliary evidence unless the canonical
+entry point was `mise run test-formal-kani`.
+
+### Change-triggered maintenance
+
+When product code, a model, a harness, an oracle, a dependency, or a selector
+changes:
 
 1. Identify every Property whose target, boundary, assumption, or oracle is
-   affected.
+   affected, using the formal spec and the rf1015 property ledger.
 2. Re-run the smallest lane or test set that re-verifies those Properties.
-3. Record the result, assurance kind, target, synchronization state, and
-   failure cause in the issue evidence. Timeout, OOM, environment absence,
-   process exit 0, and CI green are not Proof Pass by themselves.
-4. Keep the verified sync commit unchanged until the affected Properties
-   have been re-verified and the evidence has been synchronized.
+   Prefer `mise run test-formal` plus the narrowest implemented selective
+   Kani selector.
+3. Record result, assurance kind, target, synchronization state, failure
+   cause, execution environment, and target SHA in issue evidence. Timeout,
+   OOM, environment absence, process exit 0, and CI green are not Proof Pass
+   by themselves.
+4. Keep the verified sync commit unchanged until the affected Properties have
+   been re-verified and the evidence has been synchronized.
+5. If a proof is retired, replaced, or re-bounded, record the retired proof,
+   replacement assurance, guarantee gap, and reason in the ledger/evidence.
+   Do not erase history.
 
-Bounds and assumptions (what is proven vs unproven, float 1-ulp semantics,
-cap-path complementarity between proptest and Kani) are the contract of
-record: `docs/specs/formal-verification.md`. Keep it in sync when harness
-bounds change. Proptest regression files (`*.proptest-regressions` next to
-a test) are committed — they pin historically failing seeds so every run
-replays them first.
+Proptest regression files (`*.proptest-regressions` next to a test) are
+committed. They pin historically failing seeds so every run replays them
+first; do not delete or regenerate them merely because the current code is
+green.
 
-Mutation-fail proof is required evidence: temporarily break one codec
-invariant, run the property suite or the selective proof lane that owns the
-mutated invariant, record the failure, revert completely, and re-run green.
-For `W-IPC-OP`, `W-IPC-ENVELOPE`, `W-FRM-CODEC`, `W-FRM-READCLASS`, `ARC-IDX-LIMIT`,
-`ARC-PAYLOAD-LIMIT`, `ARC-TAR-STRUCT`, and the structured slice-3 proofs, the
-required mutation evidence is the selective Kani lane (`w-ipc-op`,
-`w-ipc-envelope`, `w-frm-codec`, `w-frm-readclass`, `arc-idx-limit`, `arc-tar-metadata-budget`,
-`arc-tar-block-budget`, `arc-payload-limit`,
-`arc-zip-entry-size`, `arc-zip-output-cap`, `arc-zip-measured-total`,
-`arc-tar-measured-total`, `arc-tar-entry-progress`, `arc-tar-struct`,
-`sd-csv-limits`, `wav-decl-gate`, or `wav-sample-convert`), not only
-proptest. The mutant /
-observed failure / revert triple goes into `evidence/<issue>/` — a suite that
-cannot fail is not a gate.
+### Mutation-fail evidence procedure
+
+Mutation-fail evidence proves that a gate can fail. Use this procedure:
+
+1. Choose the Property and exact invariant to audit.
+2. Break one implementation condition temporarily. Keep the mutant minimal
+   and local; never commit it.
+3. Run the owning lane. For a Property with a selective Kani proof, run the
+   selective selector, not only proptest. Record the expected failure class
+   and the observed counterexample or assertion failure.
+4. Revert the mutant completely.
+5. Re-run the same lane and record the post-revert pass.
+6. Store the mutant / observed failure / revert / post-revert quadruple in
+   `evidence/<issue>/`, together with SHA before mutation, SHA after revert,
+   command, selector, exit code, and environment.
+
+A mutation observed only before revert is incomplete evidence. A green suite
+without a demonstrated failing mutant is not Able-to-Fail evidence. For
+properties whose assurance is intentionally proptest-only, the owning lane is
+`mise run test-formal`; do not invent a Kani mutation requirement for them.
+
+### Legacy exceptions and historical results
+
+The former structured `--no-unwinding-checks` invocation and the former WAV
+`cfg(kani)` diagnostic-payload substitution were removed in rf#1015. Their
+old results remain historical evidence, not ordinary Proof Pass and not a
+copyable pattern. Current selective proofs do not disable Unwinding
+Assertions. Shell-core connection, error-kind mapping, parser connection, and
+diagnostic meaning remain proptest/deterministic regression responsibilities
+unless the formal spec and ledger say otherwise.
+
+### Evidence synchronization
+
+`evidence/rf1015/property-ledger.md` is the Property-group ledger of record.
+`docs/specs/formal-verification.md` is the repository-local verification
+specification. This skill is the runbook. Keep those roles distinct when
+editing: operational changes go here, Property and assurance changes go to
+the spec/ledger, and raw or historical execution results go under
+`evidence/<issue>/`.
 
 Verdict vocabulary and the local-vs-integration distinction follow the
-`## Evidence` rules above; `verification.md` records the Kani toolchain
-(verifier + CBMC versions) alongside OS/arch/repo SHA.
+`## Evidence` rules above. Local lane success is scoped verification, not
+integrated acceptance; integrated acceptance is the coordinator's post-merge
+CI evidence on the target main SHA.
