@@ -1,0 +1,3 @@
+[check] $ cargo check --locked --all-targets -p ruviform-plugin-host
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.49s
+mbx[savings]: 325612 compilations. rustc did each once; mbx did the rest of the showing up.
