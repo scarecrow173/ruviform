@@ -4,7 +4,7 @@ type: "design"
 status: "draft"
 title: "仮想 endpoint の決定的 xrun 注入と adapter 観測契約（Issue #1009）"
 created: "2026-11-26"
-updated: "2026-11-26"
+updated: "2026-11-29"
 owners:
   - "scarecrow173"
 relations:
@@ -32,6 +32,7 @@ relations:
     - "docs/designs/issue-565-wasapi-input-frame-position-design.md"
     - "docs/designs/issue-629-provisioning-runbook.md"
     - "docs/designs/issue-952-virtual-endpoint-driver.md"
+    - "docs/designs/issue-1009-output-render-underrun.md"
   refines:
     - "docs/designs/issue-565-wasapi-input-frame-position-design.md"
   refined-by: []
@@ -60,7 +61,7 @@ Issue #1009 は、RvfVirtualAudio virtual endpoint に xrun/drop/gap を決定�
 | --- | --- | --- |
 | D1 | 必須 Pass oracle | input capture overflow では typed `DeviceError::Xrun` を必須 Pass oracle にする。`ClockDiscontinuity`・timestamp/sample discontinuity・stall は補助 oracle であり、typed Xrun の代替にしない |
 | D2 | oracle 合成 | capture overflow case の Pass は、`Xrun >= 1`、前方 `frame_position` discontinuity に伴う `ClockDiscontinuity >= 1`、注入後も callback が継続すること、unexpected error がないことを同時に要求する |
-| D3 | 方向別契約 | `DeviceError::Xrun` の型は方向共通だが、観測・推論契約は方向別にする。input capture overflow を第一実装範囲とし、output render underrun は adapter 観測経路がないため Unsupported/後続 slice に分ける |
+| D3 | 方向別契約 | `DeviceError::Xrun` の型は方向共通だが、観測・推論契約は方向別にする。input capture overflow を第一実装範囲とし、output render underrun は現行 cpal/shared-mode WASAPI output contract では adapter 観測経路がないため、調査済みの正式な Unsupported とする。output 側の正本は `docs/designs/issue-1009-output-render-underrun.md` |
 | D4 | 注入制御面 | 第一実装は static registry scenario を stream 作成時に snapshot する方式にする。private KS property set と device-interface control は不採用とし、動的制御が必要になった場合だけ後続 slice で再評価する |
 | D5 | 注入方法 | capture overflow は notification completion のうち指定区間だけ client notification を抑止し、position/packet counter は通常どおり進める。capture content gap は negative control として PCM だけを無音化し、notification/position を変えない |
 | D6 | adapter mapping | WASAPI native input は、連続した capture epoch での前方 `frame_position` gap を capture overrun/loss として `DeviceError::Xrun` に写像し、同じ境界を `ClockDiscontinuity` としても通知する。後方 jump・stop/start reset・flag だけの不連続は `ClockDiscontinuity` に留める |
@@ -121,9 +122,9 @@ Fail は、stimulus が適用され harness が健康であるのに必須 oracl
 
 input capture overflow では、backendが配送する capture sequenceの前方欠損を overrun/lossと解釈できる。frame positionが `previous + frames` を超えて前方へ進み、stream が同じ epochで継続する場合、途中の capture frameは consumerへ配送されなかった。この観測は、注入が packet notificationを抑止して作る missing packet windowと一致する。したがって input では typed `DeviceError::Xrun` を必須 oracleにできる。
 
-output render underrun では事情が異なる。driver内部には render write positionが更新されない場合の simple underrun detectionと ETW glitch reportがある（`minwavertstream.cpp:1898-1911`）。しかし cpal 0.18.2 WASAPI outputには underrunを adapter error callbackへ届ける発火経路がなく、ruviform outputは cpal output pathを使っている。loopback capture上の無音や callback timingの乱れは output underrunの同義語ではない。driver内部 ETW traceも adapter observationではない。このため output render underrun を inputと同じ推論規則で扱う設計は採用しない。
+output render underrun では事情が異なる。driver内部には render write positionが更新されない場合の simple underrun detectionと ETW glitch reportがある（`minwavertstream.cpp:2141-2154`）。しかし cpal 0.18.2 WASAPI outputには underrunを adapter error callbackへ届ける発火経路がなく、ruviform outputは cpal output pathを使っている。loopback capture上の無音や callback timingの乱れは output underrunの同義語ではない。driver内部 ETW traceも adapter observationではない。このため output render underrun を inputと同じ推論規則で扱う設計は採用しない。
 
-結論として、`DeviceError::Xrun` の variantは方向共通のままにするが、観測契約は方向別に定義する。input では adapterが frame positionと packet flagから判定する。output では、backendか adapter output pathが underrunの観測事実を受け取る契約を実装するまで Unsupportedとする。対称性を欠く理由は実装の難易度ではなく、cpal/WASAPI output経路に観測可能な入力が存在しないことである。
+結論として、`DeviceError::Xrun` の variantは方向共通のままにするが、観測契約は方向別に定義する。input では adapterが frame positionと packet flagから判定する。output では、backendか adapter output pathが underrunの観測事実を受け取る契約を実装するまで Unsupportedとする。対称性を欠く理由は実装の難易度ではなく、cpal/WASAPI output経路に観測可能な入力が存在しないことである。本 slice の調査で、この Unsupported は暫定扱いではなく現行 output contract に対する正式判断へ確定した。詳細な根拠と再評価条件の正本は `docs/designs/issue-1009-output-render-underrun.md` とする。
 
 ## adapter mapping の差分
 
@@ -187,7 +188,9 @@ negative controlでは notification・position・packet counterを変えず、�
 
 ### render underrun
 
-render underrunを driver内部で疑似的に起こす方法として、write position更新を staleとみなす、notification timingを遅らせる、loopback sourceを止める、といった候補がある。しかし第一実装でこれらを採用しない。driver内部で glitchを起こしても cpal output経路に観測 eventが届かず、loopback PCMや callback timingだけでは output xrunを型付きで主張できないためである。後続 sliceでは、cpal outputの replacement/native output、cpal upstream契約、WASAPI低水準観測、driverが render glitchを OS/adapterへ表現できるかを分けて調査する。
+render underrunを driver内部で疑似的に起こす方法として、write position更新を staleとみなす、notification timingを遅らせる、loopback sourceを止める、といった候補がある。しかし第一実装でこれらを採用しない。driver内部で glitchを起こしても cpal output経路に観測 eventが届かず、loopback PCMや callback timingだけでは output xrunを型付きで主張できないためである。
+
+後続調査の結果、現行 cpal/shared-mode WASAPI output contract ではこの制約は解消されなかった。output render underrun は driver glitch report や loopback PCM ではなく、adapter が受け取れる backend fact を持たない限り typed Xrun にしない。したがって現行経路では正式に Unsupported とする。判断の正本は `docs/designs/issue-1009-output-render-underrun.md` であり、本書は input capture overflow/content-gap の設計を弱めない。
 
 ## realtime path の invariant
 
@@ -226,7 +229,7 @@ render underrunを driver内部で疑似的に起こす方法として、write p
 | provisioning/tool implementation | `tools/virtual-audio-driver/Invoke-FaultCases.ps1` または新規 helper | scenario write/cleanup、case JSON集約、controller stimulusログを実装する |
 | workflow implementation | `.github/workflows/virtual-audio-driver-probe.yml` | xrun stageで positive/negative caseを実行し、artifactとして case JSON/raw log/provisioning logを uploadする |
 | provisioned gate/evidence | `evidence/rf1009/`、capability matrix/runbookの該当行 | provisioned Windows実走で run id/artifact/case resultを取得し、matrixを Pass/Fail/NotRun/Unsupportedで更新する |
-| output investigation/implementation | adapter output契約、必要なら native output path、driver render glitch表現 | output render underrunを Unsupportedのまま閉じるか、観測経路付きで別 Issue/sliceへ移すかを決める |
+| output contract investigation | adapter output契約、cpal upstream、WASAPI render observability、driver render glitch表現 | output render underrun を Unsupportedのまま正式に扱えるかを `docs/designs/issue-1009-output-render-underrun.md` で確定する。typed implementation は再評価条件が成立した場合だけ別 sliceへ分ける |
 
 ## provisioned evidence schema/artifact 要件
 
@@ -311,4 +314,4 @@ implementation sliceでは、少なくとも対象 crateに対する `mise run c
 
 第二に、static registry scenarioは同時に開かれた複数の該当 capture streamを個別制御できない。provisioned laneでは対象 streamを1本に制限する。複数同時制御や長時間 campaignが必要になれば、private KS property setの再評価を後続 sliceの exit conditionとする。
 
-第三に、output render underrunは現行 adapter経路で観測できない。loopback PCMの変化や driver ETWだけを根拠に typed output xrunを主張してはいけない。outputを対象に入れる場合は、adapterが受け取れる backend observability契約を先に設計する。
+第三に、output render underrunは現行 adapter経路で観測できない。loopback PCMの変化や driver ETWだけを根拠に typed output xrunを主張してはいけない。この制約は `docs/designs/issue-1009-output-render-underrun.md` で調査済みの正式な Unsupported 判断として確定した。再評価条件が成立しない限り、output implementation slice は起こさない。
