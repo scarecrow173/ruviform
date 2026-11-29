@@ -3,7 +3,7 @@
 Date: 2026-11-30
 OS: Microsoft Windows NT 10.0.26300（Git Bash/MSYS shell、x86_64）
 Branch: `feat/1072-real-abi-coordinated-capture`
-Implementation verification baseline: `5a080c3c`（`feat(plugin): real ABI coordinated state capture for VST3/CLAP test_stateful`、base `2d5a99f3fcf8780469595d095eb0822fa48598a6` = dispatch 時点の最新 `origin/main`）
+Implementation verification baseline: `0440a31b`（PR head。negative matrix 拡張 commit を含む。実装本体は `5a080c3c`、base `2d5a99f3fcf8780469595d095eb0822fa48598a6` = dispatch 時点の最新 `origin/main`）。`fmt-check`/`lint-l1-real-plugin`/`test-l1-real-plugin` は negative matrix 拡張後の tree で再実行し exit 0 を確認済み
 Scope: real ABI adapter/fixture slice only。これは local validation であり、merge 後 CI を統合検証証拠として代替しない。`*-full`、Feature Matrix、MSRV、3OS 横断は日常ローカル検証では NotRun とし、branch CI / merge後 CI / Daily CI に委譲する。
 
 ## Canonical verification lanes（canonical = mise）
