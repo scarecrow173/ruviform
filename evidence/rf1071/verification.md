@@ -50,6 +50,22 @@
 
 `RF1071_OUTCOME_JSON` case schemaは `rf1071-offline-outcome/3`。各caseは capture capability/mode/provenance/lifecycle boundary/initial-state source、agreement token結果、raw token非記録・ephemeral明示、`SaveState` oracle byte一致、post-start byte一致、positive/negative judgment、非空detail、`verified_issued`を持つ。raw token・nonce・expiryはscope identityにもoutcomeにも記録しない。
 
+## pstack Verification 分類
+
+### Runtime Verification — Pass（初回 infrastructure failure と retry を含む）
+
+canonical laneは `mise run fmt-check`、`check/lint/test ruviform-audio`、`check/lint/test ruviform-audio-plugin-bridge`、`check/lint/test ruviform-plugin-host`、`check/lint/test-l1-real-plugin`、および `mise run test-l1-real-plugin` である。`test-ruviform-plugin-host` 初回は lease外の既存インフラ前提 `ruviform-plugin-l1-runner` binary 未生成で exit 101（`editor_session_l1` 5件の infrastructure failure）だった。これを Pass に読み替えず、補助 setup `mise run test ruviform-plugin-export`（exit 0）で runner artifactを生成した後の同一 canonical command retry exit 0と併記する。
+
+real ABI runtime結果は次のとおり。VST3/CLAP baseline confirmationは `Pass` かつ `verified_issued=true`、capture provenanceは `Declared/Agreed/VerifiedAgreement/Activated/CoordinatedCapture`、token結果は `ExactEchoConsumed`、capture bytesと `SaveState` byte oracleは一致した。capture provenance negative matrixは両ABIとも negative validationとして `Pass` であり、capability unsupported、byte-only save only、host-stable/ad-hoc、token reuse入力は positive `Verified` へ昇格しない。callback chunk 128 probeは既存の verification failureとして両ABIとも `Fail`、`verified_issued=false` であり、crash/timeout/missing artifact/scope mismatch matrixも AC8 classificationを後退させていない。
+
+### Formal Verification — NotRun
+
+production verification/attestation contractを変更したが、このリポジトリの当該 sliceには実行すべき formal verification laneや機械証明 artifactは定義されていない。したがって formal verification は実施していない。代わりに constructor/projectionの fail-closed regressionと real ABI runtime evidenceを記録するが、それらを Formal Verification の Passとはみなさない。
+
+### pstack session subagent review — NotRun
+
+Coordinatorのタスク契約が session subagents/swarm/poteto-agent への escalateを禁止し、親セッションでの直接作業を指定していたため、pstack session subagent reviewは起動していない。レビュー相当の調査・自己点検は親セッションで直接実施したが、subagent reviewの Passとは記録しない。
+
 ## NotRun / residual
 
 - `*-full`、Feature Matrix、MSRV、3OS横断はローカル必須検証では NotRun。branch CI / merge後 CI / Daily CI へ委譲する。
