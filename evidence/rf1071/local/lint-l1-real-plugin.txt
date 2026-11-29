@@ -1,22 +1,8 @@
 [lint-l1-real-plugin] $ cargo clippy -p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --all-targets --features ruviform-plugin-clap/host,ruviform-plugin-vst3/host,ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner -- -D warnings
-    Checking ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-io-file)
-    Checking ruviform-midi-device v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-midi-device)
-    Checking ruviform-plugin-export v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-export)
-    Checking ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-exec)
-    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-host)
-    Checking ruviform-math v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-math)
-    Checking ruviform-dsp v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-dsp)
-    Checking ruviform-audio-analysis v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio-analysis)
-    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio)
-    Checking ruviform-plugin-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-vst3)
-    Checking ruviform-plugin-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-clap)
-mbx[progress]: 15s elapsed; 6 hits, 1 misses, 0 bypassed, 0 not looked up; ~3.02s compiler work saved
     Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio-plugin-bridge)
+    Checking ruviform-audio-test v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio-test)
     Checking ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-test-clap)
     Checking ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-test-vst3)
-mbx[progress]: 30s elapsed; 6 hits, 5 misses, 0 bypassed, 0 not looked up; ~3.02s compiler work saved
-    Checking ruviform-audio-test v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio-test)
-mbx[progress]: 45s elapsed; 6 hits, 16 misses, 0 bypassed, 0 not looked up; ~3.02s compiler work saved
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 56.58s
-mbx[cache]: 6 hits, 30 misses; 0 B downloaded, 0 B uploaded, 3.9 MiB stored locally
-mbx[savings]: 11.9 TiB logical of outputs had survived their checkouts. an unnatural state, now corrected.
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.60s
+mbx[cache]: 0 hits, 1 misses, 14 not looked up, 15 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: the running total stands at 5d 10h across 9141 builds. nobody is counting except the box.

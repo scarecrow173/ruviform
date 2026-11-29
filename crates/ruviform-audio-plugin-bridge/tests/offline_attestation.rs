@@ -9,8 +9,8 @@ use ruviform_audio::typed::{CompilerConfig, DEFAULT_ALIGNMENT, OfflineRenderSupp
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_audio_plugin_bridge::{
     AttachConfig, Attached, OfflineHostMode, OfflinePluginAbi, OfflinePluginArtifact,
-    OfflineRenderAttestation, OfflineRenderEvidenceRef, OfflineRenderScope, PluginNodeFactory,
-    attach, attach_with_offline_attestation,
+    OfflineRenderAttestation, OfflineRenderAttestationError, OfflineRenderEvidenceRef,
+    OfflineRenderScope, PluginNodeFactory, attach, attach_with_offline_attestation,
 };
 use ruviform_graph::{
     Activation, Availability, ConnDef, Direction, EdgeDelay, GraphBuilder, Multiplicity, NodeDef,
@@ -279,6 +279,31 @@ fn unverified_attestation_never_projects_verified() {
             "case {index}: unverified input must keep its fail-closed level"
         );
     }
+}
+
+#[test]
+fn constructors_reject_invalid_digests_and_missing_detail() {
+    let cfg = attach_config();
+    let mut uppercase = scope_for(&cfg);
+    uppercase.initial_state_sha256 = sha('A');
+    assert!(matches!(
+        OfflineRenderAttestation::verified(uppercase, evidence()),
+        Err(OfflineRenderAttestationError::InvalidSha256(
+            "initial_state_sha256"
+        ))
+    ));
+
+    let mut bad_artifact = scope_for(&cfg);
+    bad_artifact.artifact = OfflinePluginArtifact::BinarySha256("not-a-sha256".to_owned());
+    assert!(matches!(
+        OfflineRenderAttestation::verified(bad_artifact, evidence()),
+        Err(OfflineRenderAttestationError::InvalidSha256("artifact"))
+    ));
+
+    assert!(matches!(
+        OfflineRenderAttestation::not_run(scope_for(&cfg), ""),
+        Err(OfflineRenderAttestationError::MissingDetail)
+    ));
 }
 
 #[test]

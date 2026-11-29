@@ -238,8 +238,8 @@ impl OfflineRenderAttestation {
     ///
     /// # Errors
     ///
-    /// scope/evidence の必須文字列が空なら
-    /// [`OfflineRenderAttestationError`]。
+    /// scope の必須文字列が空または SHA-256 field が小文字 hex 64 文字でないか、
+    /// evidence の必須文字列が空なら [`OfflineRenderAttestationError`]。
     pub fn verified(
         scope: OfflineRenderScope,
         evidence: OfflineRenderEvidenceRef,
@@ -267,7 +267,8 @@ impl OfflineRenderAttestation {
     ///
     /// # Errors
     ///
-    /// scope の必須文字列が空なら [`OfflineRenderAttestationError`]。
+    /// scope の必須文字列が空または SHA-256 field が小文字 hex 64 文字でないなら
+    /// [`OfflineRenderAttestationError`]。
     pub fn declared(scope: OfflineRenderScope) -> Result<Self, OfflineRenderAttestationError> {
         Self::unverified(scope, OfflineAttestationStatus::Declared, String::new())
     }
@@ -276,7 +277,8 @@ impl OfflineRenderAttestation {
     ///
     /// # Errors
     ///
-    /// scope の必須文字列が空なら [`OfflineRenderAttestationError`]。
+    /// scope の必須文字列が空または SHA-256 field が小文字 hex 64 文字でないか、
+    /// detail が空なら [`OfflineRenderAttestationError`]。
     pub fn not_run(
         scope: OfflineRenderScope,
         detail: impl Into<String>,
@@ -288,7 +290,8 @@ impl OfflineRenderAttestation {
     ///
     /// # Errors
     ///
-    /// scope の必須文字列が空なら [`OfflineRenderAttestationError`]。
+    /// scope の必須文字列が空または SHA-256 field が小文字 hex 64 文字でないか、
+    /// detail が空なら [`OfflineRenderAttestationError`]。
     pub fn unsupported(
         scope: OfflineRenderScope,
         detail: impl Into<String>,
@@ -300,7 +303,8 @@ impl OfflineRenderAttestation {
     ///
     /// # Errors
     ///
-    /// scope の必須文字列が空なら [`OfflineRenderAttestationError`]。
+    /// scope の必須文字列が空または SHA-256 field が小文字 hex 64 文字でないか、
+    /// detail が空なら [`OfflineRenderAttestationError`]。
     pub fn failed(
         scope: OfflineRenderScope,
         detail: impl Into<String>,
@@ -408,7 +412,7 @@ fn is_lower_hex_sha256(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Everything `attach` needs to mint a [`PluginNode`].

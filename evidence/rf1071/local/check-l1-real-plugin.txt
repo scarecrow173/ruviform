@@ -1,41 +1,8 @@
 [check-l1-real-plugin] $ cargo check -p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --all-targets --features ruviform-plugin-clap/host,ruviform-plugin-vst3/host,ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner
-    Checking windows-sys v0.61.2
-    Checking libloading v0.8.9
-   Compiling serde_core v1.0.229
-   Compiling zmij v1.0.23
-    Checking clap-sys v0.5.0
-   Compiling serde v1.0.229
-   Compiling serde_json v1.0.154
-    Checking memchr v2.8.3
-    Checking itoa v1.0.19
-    Checking com-scrape-types v0.1.1
-   Compiling syn v3.0.10
-    Checking clack-common v0.2.0
-    Checking ruviform-plugin-export v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-export)
-    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-host)
-    Checking audio_thread_priority v0.38.0
-    Checking ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-io-file)
-    Checking ruviform-midi-device v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-midi-device)
-    Checking vst3 v0.3.0
-   Compiling fearless_simd_macros v0.1.0
-   Compiling serde_derive v1.0.229
-    Checking clack-plugin v0.2.0
-    Checking ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-exec)
-    Checking clack-host v0.2.0
-    Checking ruviform-math v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-math)
-    Checking clack-extensions v0.2.0
-    Checking ruviform-plugin-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-vst3)
-mbx[progress]: 15s elapsed; 24 hits, 1 misses, 0 bypassed, 0 not looked up; ~17.21s compiler work saved
-    Checking ruviform-dsp v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-dsp)
-    Checking ruviform-plugin-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-clap)
-    Checking ruviform-audio-analysis v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio-analysis)
-    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio)
-    Checking ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-test-vst3)
-    Checking ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-test-clap)
     Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio-plugin-bridge)
     Checking ruviform-audio-test v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio-test)
-mbx[progress]: 30s elapsed; 33 hits, 16 misses, 0 bypassed, 0 not looked up; ~23.10s compiler work saved
-mbx[progress]: 45s elapsed; 33 hits, 27 misses, 0 bypassed, 0 not looked up; ~23.10s compiler work saved
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 46.07s
-mbx[cache]: 33 hits, 32 misses; 0 B downloaded, 0 B uploaded, 3.9 MiB stored locally
-mbx[savings]: 315575 compilations on file. the box remembers.
+    Checking ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-test-clap)
+    Checking ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-test-vst3)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.62s
+mbx[cache]: 0 hits, 1 misses, 14 not looked up, 15 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 5d 10h not spent compiling, over 9140 builds. what you did instead is between you and the terminal.

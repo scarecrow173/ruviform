@@ -1,6 +1,6 @@
 # rf#1071 foundation slice verification
 
-対象: `feat/1071-offline-attestation` の working tree。base/merge-input は `origin/main` = `d3565506eb0ff3bfbea7afefcc749497bda6e746`。環境は Windows x86_64（MINGW64_NT-10.0-26300）、rustc 1.99.1、mise 2026.11.2。
+対象: `feat/1071-offline-attestation` の working tree。base/merge-input は `origin/main` = `d3565506eb0ff3bfbea7afefcc749497bda6e746`。初回コミット後の deslop follow-up（constructor validation の rustdoc/test pin と hex 判定の簡素化）を含む working tree。環境は Windows x86_64（MINGW64_NT-10.0-26300）、rustc 1.99.1、mise 2026.11.2。
 
 ## 判定マトリクス（canonical = mise）
 
@@ -31,7 +31,7 @@
 | AC | verdict | 根拠 |
 | --- | --- | --- |
 | AC1 scoped Verified contract | Pass（contractのみ） | rustdoc（`typed/runtime.rs`）+ `docs/designs/rf1071-offline-render-support.md` + `docs/specs/rf1071-offline-render-support.md` |
-| AC2 bridge scoped attestation + negative tests | Pass（foundation structural） | `attach_with_offline_attestation` + `offline_attestation.rs` 6 tests。positive `Verified` は synthetic projection plumbing であり real ABI execution evidence ではない |
+| AC2 bridge scoped attestation + negative tests | Pass（foundation structural） | `attach_with_offline_attestation` + `offline_attestation.rs` 7 tests。positive `Verified` は synthetic projection plumbing であり real ABI execution evidence ではない |
 | AC3 capability matrix independent dimension | Pass | `cap.rs` の `offline_render` と unit test pin。全 backend `Unknown` |
 | AC4 real ABI positive harness | NotRun / residual | 本 slice では未実装。mock/native structural testを転用しない |
 | AC5 deterministic stateful oracle | NotRun / residual | fixture oracle 未実装 |
