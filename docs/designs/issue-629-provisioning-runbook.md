@@ -630,8 +630,8 @@ NotRun として fail-closed に報告」に対応する記録の
 である。測定 lane は GitHub-hosted `windows-2025` x64（probe 観測 OS
 `10.0.26100.33828`）に限定し、他 OS/build へ一般化しない。凡例:
 ✅=採用 lane で実測済み / ⚠️=一部は実測済みだが明確な限界がある /
-`NotRun`=本 slice で実測していない / `Unsupported`=bounded な実験では
-現行構成で再現・観測できないと確定。✅ は必ず evidence 列の run id または
+`NotRun`=本 slice で実測していない / `Unsupported`=bounded な実験または
+文書化された backend/adapter contract により、現行構成で再現・観測できないと確定。✅ は必ず evidence 列の run id または
 repo 内 evidence/文書へ結び付く。COTS 候補の比較は後掲の歴史資料であり、
 採用経路の判定と混ぜない。
 
@@ -652,7 +652,7 @@ repo 内 evidence/文書へ結び付く。COTS 候補の比較は後掲の歴史
 | microphone permission denial + restore | ✅ | run `45575005948` `permission_denial_audio=Pass`: microphone consent Deny + service restart 後の capture open が exact `DeviceError::Backend("permission_denied")`。Allow restore 後に `Ruviform Cable Output` が再列挙され、clean open/start/stop・callbacks=39 を確認。どの consent layer が効いたかは単一層へ断定せず、runbook の OS 制御面として記録する。 |
 | input capture overflow deterministic injection → typed xrun observation | Fail | run `45837299116` attempt 1 `capture-overflow-drop-input`（`evidence/rf1009/xrun-provisioned-evidence.md`）: exact endpoint pair と registry write/readback は成立し、cleanup は `cleared`、harness は input/output callback を継続したが、typed `DeviceError::Xrun`=0・`ClockDiscontinuity`=0・forward frame-position gap=0・max gap=0 で positive oracle は Fail。endpoint missing preflight の NotRun ではなく、provisioned runtime での oracle 不成立である。driver/adapter 本体は本 slice の lease 外なので修正せず実測どおり記録する。 |
 | input capture content gap negative control | Fail | run `45837299116` attempt 1 `capture-content-gap-input-negative`: registry write/readback と cleanup は成立し、typed xrun/discontinuity/forward gap の false positive は 0 だったが、zero-filled capture PCM の独立 oracle である interior sample gap も観測されず negative control は Fail。negative を省略せず、positive の欠落だけを Pass 相当へ読み替えない。 |
-| output render underrun injection/observation | Unsupported | output render underrun の観測経路・typed oracle は現行契約になく、調査/実装は `scarecrow173/ruviform#1009` の後続 slice。input capture evidence を output underrun evidence へ転用しない。 |
+| output render underrun injection/observation | Unsupported | 調査済みの正式 Unsupported（[output render underrun の観測契約](issue-1009-output-render-underrun.md)、[調査 evidence](../../evidence/rf1009/output-render-underrun-investigation.md)）。現行 cpal/shared-mode WASAPI output contract では render-side xrun signal が adapter error callback へ届かず、typed output xrun oracle を構成できない。driver ETW/write-position staleness/loopback capture PCM/callback stall は diagnostic evidence または auxiliary oracle に留まり、typed output xrun evidence へ昇格しない。input capture positive/negative の Fail とは分離した output 側の contract-level 判断であり、Issue #1009 全体の close ではない。input capture evidence を output underrun evidence へ転用しない。 |
 | bounded user-mode starvation xrun probe（歴史的 negative evidence） | Unsupported | run `45575005948` `xrun_probe`: active stream（callbacks=423）に bounded user-mode starvation（2 spinner・900ms）を与えても `DeviceError::Xrun`・`ClockDiscontinuity`・`StreamInvalidated`・その他 error が 0。これは deterministic driver injection 以前の歴史的 negative evidence であり、run `45837299116` の deterministic injection 実測と混同しない。 |
 | format switch（streaming 中の動的切替） | NotRun | 本 slice では OS/driver 制御による streaming 中 format switch harness を実装せず、実測していない。採用経路で未実測のまま ✅ にしない。 |
 | loopback latency の数値測定 | ⚠️ | render→capture round-trip 自体は ✅。ただし `GetStreamLatency` は endpoint refusal（`0x88890001`）、canonical lane の passing output は capture され、本 slice は bounded な数値 latency oracle を追加していない。したがって遅延値・制御性は未確定であり、signal viability の証拠と混同しない。 |
