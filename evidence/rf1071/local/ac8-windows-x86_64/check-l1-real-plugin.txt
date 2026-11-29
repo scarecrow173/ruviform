@@ -1,0 +1,3 @@
+[check-l1-real-plugin] $ cargo check -p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --all-targets --features ruviform-plugin-clap/host,ruviform-plugin-vst3/host,ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.46s
+mbx[savings]: 708.5 GiB in every checkout, 708.5 GiB on disk. arithmetic declined to comment.

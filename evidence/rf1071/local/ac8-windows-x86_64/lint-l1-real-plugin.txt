@@ -1,0 +1,3 @@
+[lint-l1-real-plugin] $ cargo clippy -p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --all-targets --features ruviform-plugin-clap/host,ruviform-plugin-vst3/host,ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.46s
+mbx[savings]: 325612 compilations, and the box has forgotten none of them.

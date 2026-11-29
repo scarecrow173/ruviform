@@ -1,0 +1,6 @@
+[build] $ cargo build --locked -p ruviform-plugin-export
+   Compiling windows-sys v0.61.2
+   Compiling ruviform-plugin-export v0.1.0 (G:\orca\workspaces\ruviform\rf1071-crash-matrix\crates\ruviform-plugin-export)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.47s
+mbx[cache]: 0 hits, 4 misses; 0 B downloaded, 0 B uploaded, 44.9 MiB stored locally
+mbx[savings]: 21.9 TiB logical tidied away. you may continue not thinking about it.

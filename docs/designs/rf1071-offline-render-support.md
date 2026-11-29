@@ -4,7 +4,7 @@ type: "design"
 status: "proposed"
 title: "rf#1071 OfflineRenderSupport scoped attestation and real-ABI offline verification harness"
 created: "2026-11-29"
-updated: "2026-11-29"
+updated: "2026-11-30"
 owners: []
 relations:
   source:
@@ -48,7 +48,6 @@ relations:
     - "docs/test-specs/rf1071-offline-render-support.md"
   references: []
   defers:
-    - "AC8 crash/timeout injection failure matrix"
     - "render program digest runtime verification"
     - "host provenance query"
     - "rf#1072 capture provenance vocabulary integration"
@@ -61,7 +60,7 @@ relations:
 
 `OfflineRenderSupport::Verified` を、plugin 実装や VST3/CLAP 標準一般の性質ではなく、**1 つの plugin instance に対する scoped verification の結果**として定義する。production bridge は attestation 入力がない限り `Unknown` のままとし、scope が一致しない入力や未検証入力を `Verified` へ昇格しない。
 
-本書は foundation slice の authoritative contract を定める。real ABI harness、positive Verified issuance、fixture oracle、L1 execution evidence は AC4-7 slice で実装した。AC8 injection matrix、render program digest runtime 照合、host provenance query、rf#1072 語彙統合は後続である。
+本書は scoped attestation と real ABI offline verification harness の authoritative contract を定める。real ABI harness、positive Verified issuance、fixture oracle、L1 execution evidence は AC4-7 slice で、crash/timeout injection・missing artifact・scope mismatch を含む AC8 outcome matrix は AC8 residual sliceで実装した。render program digest runtime 照合、host provenance query、rf#1072 語彙統合、sub-`max_frames` split positive 化は後続である。
 
 ## 用語と責務
 
@@ -96,7 +95,7 @@ positive `Verified` の証拠は、独立 reference 実行との bit-exact 一�
 
 ## attestation の状態と fail-closed projection
 
-状態は `Verified` / `Declared` / `NotRun` / `Unsupported` / `Failed` に分類する。`NotRun`/`Unsupported`/`Failed` には分類理由の detail を必須とし、空の失敗理由で silent skip に潰さない。
+attestation の状態は `Verified` / `Declared` / `NotRun` / `Unsupported` / `Failed` に分類する。機械可読 outcome matrix の実行結果語彙は POLICIES §3 に合わせて `Pass` / `Fail` / `NotRun` / `Unsupported` とし、attestation enum の `Failed` と混同しない。`NotRun`/`Unsupported`/`Failed` には分類理由の detail を必須とし、空の失敗理由で silent skip に潰さない。
 
 - `Verified` かつ attach 時に観測可能な scope が一致 → `OfflineRenderSupport::Verified`。
 - `Declared` かつ同条件一致 → `OfflineRenderSupport::Declared`。
@@ -135,13 +134,10 @@ L0 と L1 は process isolation、lookahead/latency、ordering、crash/timeout �
 
 ## 設計上の残課題
 
-- real ABI VST3/CLAP test plugin を production scan/load/instantiate/activate/start/attach 経路で組み込む offline verification harness。
-- deterministic stateful fixture、initial state、parameter/event timing、transport position、latency/PDC、tail を含む independent reference oracle。
-- non-default block split/callback chunk の positive equivalence または non-Verified 判定。
-- verification failure、missing artifact、plugin crash/timeout、scope mismatch を機械可読 evidence で Fail/Unsupported/NotRun に分類する harness。
+- sub-`max_frames` split/callback chunk の positive equivalence。現行 callback chunk 128 probe は non-invariant な verification failure として記録し、Verified に昇格しない。
 - render program digest と `PluginNode` 保持 attestationの実行時照合。
 - host provenance query（descriptor/artifact/ABI/revision）の authoritative surface。
-
+- rf#1072 capture provenance 語彙統合。
 
 ## AC4-7 implementation update（2026-11-29）
 
@@ -156,3 +152,14 @@ oracle は fixture source を呼ばず、documented gain law `out=in*gain` を�
 preflight が render 前に `Verified` を要求する循環は two-phase で扱う。最初の render は test-local provisional measurement input であり evidence に残さない。oracle 一致時だけ final scoped attestation を発行し、fresh instance で confirmation render を実行する。confirmation が bit-exact かつ L1 counter が clean な場合だけ positive outcome の `verified_issued=true` を記録する。
 
 non-default probe は同一 program を callback chunk 128 で実行する。現行 L1 sequence latency は物理 submit block 基準であり、sub-`max_frames` drive では declared frame latency と一致しないため、この probe は bit-exact 不変ではなく Failed として記録し、その scope の Verified は発行しない。capability matrix promotion は baseline exact-chunk scope に限定する。sub-max split を positive にするには render driver、`PluginNode`、または host latency model の scope 外変更が必要である。
+
+
+## AC8 implementation update（2026-11-30）
+
+AC8 residual slice では、同じ real ABI L1 production route上で `test_fault` の in-band `Fault` parameter を transport/event plan 経由で arm し、offline render中の最初の process blockで crash/timeout を発生させる。VST3/CLAPそれぞれについて `abort`、nonzero `exit(42)`、`hang` を別 instance・別 child（Dedicated isolation）で観測する。外部 kill、env var、argv、child signal を使わない。
+
+crash は `HostNotification::InstanceFailed`、lifecycle `Failed`、exit code/signal、first-observed `FailureCause` で記録する。`hang` は render中に armed event が process blockへ届いたことを fault event program digestと host observationで結び付け、render後の bounded `SaveState` control probeが case-local `command_timeout=500 ms`で `Err(Ipc)`となり、通知causeが `FailureCause::Timeout`であることを確認する。audio leg が substitute/passthrough を返しても成功や Unsupportedへ潰さない。
+
+machine-readable outcome schemaは `rf1071-offline-outcome/2`。各行は ABI、host mode、plugin identity、case/phase、injection種別、`Pass`/`Fail`/`NotRun`/`Unsupported`、failure種別、非空 detail、`verified_issued`、fixture/runner/generated/evidence artifact、oracle verdict、L1 counters、crash/timeout observationを持つ。required input fixture artifact、generated output artifact、evidence artifactを区別し、crash/timeout後に generated outputが欠ける事象を独立な missing artifactへ潰さない。missing artifactは canonical artifactを削除せず、実 laneと同じ required-artifact validation境界に存在しない temp pathを入力して `Fail` classificationを検証する。
+
+scope mismatchは real ABI attach/preflight経路で、live-input presenceが一致しない attestationが `Verified`へ投影されず `preflight_rejected=true`となることを記録する。callback chunk 128 probeは引き続き verification failure evidenceであり、sub-max split positive化には転用しない。自然な `Unsupported` caseはこの matrixにないため捏造せず、schema/classifier controlで `Unsupported` が `Fail`/`NotRun`へ潰れないことを固定する。

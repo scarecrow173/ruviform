@@ -1,24 +1,27 @@
-//! rf#1071 AC4-7 offline-render verification harness for the real ABI
-//! VST3 `test_stateful` fixture, served out-of-process by
+//! rf#1071 AC4-8 offline-render verification harness for the real ABI
+//! VST3 `test_stateful`/`test_fault` fixtures, served out-of-process by
 //! `ruviform-plugin-test-vst3-l1-runner`.
 //!
 //! The test is `#[ignore]`-gated and feature-gated like the other L1
 //! suites: `mise run test-l1-real-plugin` builds the fixture cdylib and
 //! runner deterministically, then selects this target with `--ignored`.
-//! Missing artifacts are assertion failures, never silent skips.
+//! Missing artifacts are explicit machine-readable `Fail` outcomes,
+//! never silent skips.
 //!
-//! ## Attestation phasing
+//! ## Attestation phasing and failure matrix
 //!
 //! `PreparedRender` correctly refuses a node whose offline support is
-//! not `Verified`, while evidence exists only after a render. The
-//! harness therefore separates a test-local *provisional measurement*
-//! input from the final attestation record. The provisional input is
-//! never recorded as evidence. Only when the measurement render matches
-//! the independent oracle bit-for-bit does the harness mint the final
-//! scoped attestation and run a fresh confirmation render through the
-//! production scan/load/instantiate/activate/start/attach/graph/render
-//! path. A mismatch or L1 submit anomaly leaves the case `Failed` and no
-//! final `Verified` outcome is emitted.
+//! not `Verified`, while positive evidence exists only after a render.
+//! The harness therefore separates a test-local *provisional measurement*
+//! input from the final attestation record. Only when the measurement
+//! render matches the independent oracle bit-for-bit does the harness
+//! mint the final scoped attestation and run a fresh confirmation render
+//! through the production scan/load/instantiate/activate/start/attach/
+//! graph/render path. The same lane then records the AC8 outcome matrix:
+//! split verification failure, missing-input validation, scope mismatch,
+//! and in-band fault-injected crash/timeout cases. Negative outcomes are
+//! `Fail`/`NotRun`/`Unsupported` as applicable and never collapse into a
+//! positive `Verified` result.
 
 #![cfg(feature = "l1-runner")]
 
@@ -27,6 +30,8 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use ruviform_audio::render::{
     FeedContext, InputFeeder, OutputFacts, PreparedRender, RenderOutput, RenderSpec,
@@ -56,12 +61,12 @@ use ruviform_media_core::{
 };
 use ruviform_media_io::{Encoder, Error as MediaError, Frame, Muxer, Packet, StreamInfo};
 use ruviform_plugin_core::{
-    BusDescriptor, BusDirection, BusRole, EventKind, ParamEvent, ParamId, ParamValue,
-    PluginDescriptor, ProcessConfig,
+    BusDescriptor, BusDirection, BusRole, EventKind, LifecycleState, ParamEvent, ParamId,
+    ParamValue, PluginDescriptor, ProcessConfig,
 };
 use ruviform_plugin_host::{
-    DiagnosticQuery, EndpointBounds, HostCommand, HostError, HostReply, OutOfProcessSpec,
-    PluginHandle, PluginHost,
+    ChildExit, DiagnosticQuery, EndpointBounds, FailureCause, HostCommand, HostError,
+    HostNotification, HostReply, OutOfProcessIsolation, OutOfProcessSpec, PluginHandle, PluginHost,
 };
 
 const RATE: u32 = 48_000;
@@ -76,7 +81,17 @@ const LOOKAHEAD_BLOCKS: u32 = 64;
 const L1_LATENCY: u32 = LOOKAHEAD_BLOCKS * FRAMES_U32;
 const JOB_END: u64 = RANGE_END + TAIL_FRAMES + L1_LATENCY as u64;
 const ORACLE_NAME: &str = "rf1071-stateful-gain-oracle-v1";
-const OUTCOME_SCHEMA: &str = "rf1071-offline-outcome/1";
+const OUTCOME_SCHEMA: &str = "rf1071-offline-outcome/2";
+const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
+const HANG_COMMAND_TIMEOUT: Duration = Duration::from_millis(500);
+
+fn abi_name() -> &'static str {
+    "vst3"
+}
+
+fn offline_abi() -> OfflinePluginAbi {
+    OfflinePluginAbi::Vst3
+}
 
 const BUSES: [BusDescriptor; 2] = [
     BusDescriptor {
@@ -103,16 +118,33 @@ fn fixture_lib_name() -> String {
     )
 }
 
-fn expected_id() -> &'static str {
+fn cid_hex(uid: vst3::Steinberg::TUID) -> &'static str {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let cid = vst3::uid(0x8D2F_6B94, 0xA1C5_3E07, 0xF4B8_9D26, 0xC7E3_5A81);
     let mut out = String::with_capacity(32);
-    for &byte in &cid {
+    for &byte in &uid {
         let byte = byte.cast_unsigned();
         out.push(char::from(HEX[(byte >> 4) as usize]));
         out.push(char::from(HEX[(byte & 0x0f) as usize]));
     }
     String::leak(out)
+}
+
+fn expected_id() -> &'static str {
+    cid_hex(vst3::uid(
+        0x8D2F_6B94,
+        0xA1C5_3E07,
+        0xF4B8_9D26,
+        0xC7E3_5A81,
+    ))
+}
+
+fn expected_fault_id() -> &'static str {
+    cid_hex(vst3::uid(
+        0x7C3A_91E4,
+        0x5F2B_8D61,
+        0xA4E7_0C93,
+        0xD8B5_6F2A,
+    ))
 }
 
 fn expected_descriptor() -> PluginDescriptor {
@@ -125,8 +157,22 @@ fn expected_descriptor() -> PluginDescriptor {
     }
 }
 
+fn expected_fault_descriptor() -> PluginDescriptor {
+    PluginDescriptor {
+        id: expected_fault_id(),
+        name: "test_fault",
+        vendor: "Ruviform Test",
+        version: "0.0.0",
+        features: &["Fx"],
+    }
+}
+
+fn runner_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_ruviform-plugin-test-vst3-l1-runner"))
+}
+
 fn runner_program() -> OsString {
-    let path = PathBuf::from(env!("CARGO_BIN_EXE_ruviform-plugin-test-vst3-l1-runner"));
+    let path = runner_path();
     assert!(
         path.is_file(),
         "L1 runner missing at {} — `mise run test-l1-real-plugin` builds it",
@@ -136,20 +182,10 @@ fn runner_program() -> OsString {
 }
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ruviform-plugin-test-vst3-l1-runner"))
+    runner_path()
         .parent()
         .expect("the runner lives under target/<profile>/")
         .join(fixture_lib_name())
-}
-
-fn assert_fixture_present() -> PathBuf {
-    let path = fixture_path();
-    assert!(
-        path.is_file(),
-        "fixture cdylib missing: {} — `mise run test-l1-real-plugin` builds it",
-        path.display()
-    );
-    path
 }
 
 fn rate() -> SampleRate {
@@ -553,30 +589,101 @@ fn gain_events() -> Vec<GainEvent> {
         .collect()
 }
 
-fn canonical_transport_program(chunk: u32) -> String {
-    let mut out = format!(
-        "rf1071-transport-program-v1\nsample_rate={RATE}\nrange={RANGE_START}..{RANGE_END}\ntail=Known({TAIL_FRAMES})\njob=0..{JOB_END}\ncallback_chunk={chunk}\ninput=((p*7+ch*31)%97)/97*1.5-0.75\ninitial_gain_plain=1.0\nevents="
-    );
-    for ev in gain_events() {
-        write!(
-            out,
-            "({},{},0x{:016x})",
-            ev.frame,
-            ev.sequence,
-            ev.normalized.to_bits()
-        )
-        .unwrap();
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FaultInjection {
+    Abort,
+    Exit { code: u32 },
+    Hang,
+}
+
+impl FaultInjection {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Abort => "crash_abort",
+            Self::Exit { .. } => "crash_exit",
+            Self::Hang => "timeout_hang",
+        }
     }
-    out.push('\n');
-    out
+
+    fn failure_kind(self) -> &'static str {
+        match self {
+            Self::Abort => "plugin_crash_abort",
+            Self::Exit { .. } => "plugin_crash_exit",
+            Self::Hang => "plugin_timeout_hang",
+        }
+    }
+
+    fn plain_value(self) -> f64 {
+        match self {
+            // Centered inside each unit band so normalized conversion
+            // never depends on a band-edge rounding decision.
+            Self::Abort => 1.5,
+            Self::Exit { code } => 2.0 + f64::from(code) / 100.0,
+            Self::Hang => 3.5,
+        }
+    }
+
+    fn normalized(self) -> f64 {
+        self.plain_value() / 9.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CaseProgram {
+    Gain,
+    Fault(FaultInjection),
+}
+
+impl CaseProgram {
+    fn injection_label(self) -> &'static str {
+        match self {
+            Self::Gain => "none",
+            Self::Fault(fault) => fault.label(),
+        }
+    }
+
+    fn fault(self) -> Option<FaultInjection> {
+        match self {
+            Self::Gain => None,
+            Self::Fault(fault) => Some(fault),
+        }
+    }
+}
+
+fn canonical_transport_program(chunk: u32, program: CaseProgram) -> String {
+    match program {
+        CaseProgram::Gain => {
+            let mut out = format!(
+                "rf1071-transport-program-v1\nsample_rate={RATE}\nrange={RANGE_START}..{RANGE_END}\ntail=Known({TAIL_FRAMES})\njob=0..{JOB_END}\ncallback_chunk={chunk}\ninput=((p*7+ch*31)%97)/97*1.5-0.75\ninitial_gain_plain=1.0\nevents="
+            );
+            for ev in gain_events() {
+                write!(
+                    out,
+                    "({},{},0x{:016x})",
+                    ev.frame,
+                    ev.sequence,
+                    ev.normalized.to_bits()
+                )
+                .unwrap();
+            }
+            out.push('\n');
+            out
+        }
+        CaseProgram::Fault(fault) => format!(
+            "rf1071-fault-injection-program-v1\nsample_rate={RATE}\nrange={RANGE_START}..{RANGE_END}\ntail=Known({TAIL_FRAMES})\njob=0..{JOB_END}\ncallback_chunk={chunk}\ninput=((p*7+ch*31)%97)/97*1.5-0.75\nfault_event=(frame=1,sequence=0,plain_bits=0x{:016x},normalized_bits=0x{:016x},mode={})\n",
+            fault.plain_value().to_bits(),
+            fault.normalized().to_bits(),
+            fault.label()
+        ),
+    }
 }
 
 fn initial_state_digest(blob: &[u8]) -> String {
     sha256_hex(blob)
 }
 
-fn transport_digest(chunk: u32) -> String {
-    sha256_hex(canonical_transport_program(chunk).as_bytes())
+fn transport_digest(chunk: u32, program: CaseProgram) -> String {
+    sha256_hex(canonical_transport_program(chunk, program).as_bytes())
 }
 
 fn git_revision() -> String {
@@ -591,15 +698,17 @@ fn git_revision() -> String {
 
 fn make_scope(
     cfg: &AttachConfig,
+    descriptor: PluginDescriptor,
     artifact_sha256: &str,
     initial_digest: &str,
     chunk: u32,
+    program: CaseProgram,
 ) -> OfflineRenderScope {
     OfflineRenderScope {
-        plugin_id: expected_descriptor().id.to_owned(),
-        plugin_version: expected_descriptor().version.to_owned(),
+        plugin_id: descriptor.id.to_owned(),
+        plugin_version: descriptor.version.to_owned(),
         artifact: OfflinePluginArtifact::BinarySha256(artifact_sha256.to_owned()),
-        abi: OfflinePluginAbi::Vst3,
+        abi: offline_abi(),
         host_mode: OfflineHostMode::L1,
         adapter_revision: git_revision(),
         buses: cfg.buses.clone(),
@@ -612,7 +721,7 @@ fn make_scope(
         live_input: false,
         latency_frames: L1_LATENCY,
         initial_state_sha256: initial_digest.to_owned(),
-        transport_program_sha256: transport_digest(chunk),
+        transport_program_sha256: transport_digest(chunk, program),
         tail: TailSpec::Known(TAIL_FRAMES),
     }
 }
@@ -624,23 +733,46 @@ fn evidence_ref(artifact: &str) -> OfflineRenderEvidenceRef {
     }
 }
 
-fn install_gain_program(control: &mut ruviform_audio_plugin_bridge::PluginNodeControl) {
+fn install_event_program(
+    control: &mut ruviform_audio_plugin_bridge::PluginNodeControl,
+    program: CaseProgram,
+) {
     let mut builder = TransportPlanBuilder::<EventKind>::new(frame_base(), PlanGeneration::new(1));
-    for ev in gain_events() {
-        builder
-            .event(
-                MediaTime::new(i64::try_from(ev.frame).unwrap(), frame_base()),
-                ev.sequence,
-                EventKind::ParamValue(ParamEvent {
-                    param_id: ParamId(0),
-                    value: ParamValue::new(ev.normalized).unwrap(),
-                }),
-            )
-            .unwrap();
+    match program {
+        CaseProgram::Gain => {
+            for ev in gain_events() {
+                builder
+                    .event(
+                        MediaTime::new(i64::try_from(ev.frame).unwrap(), frame_base()),
+                        ev.sequence,
+                        EventKind::ParamValue(ParamEvent {
+                            param_id: ParamId(0),
+                            value: ParamValue::new(ev.normalized).unwrap(),
+                        }),
+                    )
+                    .unwrap();
+            }
+        }
+        CaseProgram::Fault(fault) => {
+            // Frame 1 is inside the first rendered physical block. The
+            // fixture executes the armed fault at the end of whichever
+            // block carries this event, so the crash/hang is a render-time
+            // process-block event rather than a post-render external kill.
+            builder
+                .event(
+                    MediaTime::new(1, frame_base()),
+                    0,
+                    EventKind::ParamValue(ParamEvent {
+                        param_id: ParamId(0),
+                        value: ParamValue::new(fault.normalized()).unwrap(),
+                    }),
+                )
+                .unwrap();
+        }
     }
     control
         .install_plan(Arc::new(builder.build()), 0)
-        .expect("install gain plan");
+        .expect("install event plan");
     control
         .request(TransportCommand::Play, 0)
         .expect("play command");
@@ -672,50 +804,366 @@ fn oracle_planes() -> Vec<Vec<f32>> {
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutcomeStatus {
+    Pass,
+    Fail,
+    NotRun,
+    Unsupported,
+}
+
+impl OutcomeStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "Pass",
+            Self::Fail => "Fail",
+            Self::NotRun => "NotRun",
+            Self::Unsupported => "Unsupported",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ArtifactOutcome {
+    present: bool,
+    sha256: Option<String>,
+    path: String,
+    detail: String,
+}
+
+fn validate_required_artifact(path: &Path, role: &str) -> ArtifactOutcome {
+    let rendered_path = path.display().to_string();
+    if !path.is_file() {
+        return ArtifactOutcome {
+            present: false,
+            sha256: None,
+            path: rendered_path,
+            detail: format!("required {role} artifact missing at {}", path.display()),
+        };
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => ArtifactOutcome {
+            present: true,
+            sha256: Some(sha256_hex(&bytes)),
+            path: rendered_path,
+            detail: format!("required {role} artifact present and readable"),
+        },
+        Err(error) => ArtifactOutcome {
+            present: false,
+            sha256: None,
+            path: rendered_path,
+            detail: format!(
+                "required {role} artifact unreadable at {}: {error}",
+                path.display()
+            ),
+        },
+    }
+}
+
+fn generated_output_artifact(path: &Path) -> ArtifactOutcome {
+    let rendered_path = path.display().to_string();
+    if !path.is_file() {
+        return ArtifactOutcome {
+            present: false,
+            sha256: None,
+            path: rendered_path,
+            detail: "generated output artifact absent after render".to_owned(),
+        };
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => ArtifactOutcome {
+            present: true,
+            sha256: Some(sha256_hex(&bytes)),
+            path: rendered_path,
+            detail: "generated output artifact present after render".to_owned(),
+        },
+        Err(error) => ArtifactOutcome {
+            present: false,
+            sha256: None,
+            path: rendered_path,
+            detail: format!("generated output artifact unreadable after render: {error}"),
+        },
+    }
+}
+
+fn absent_artifact(detail: &str) -> ArtifactOutcome {
+    ArtifactOutcome {
+        present: false,
+        sha256: None,
+        path: String::new(),
+        detail: detail.to_owned(),
+    }
+}
+
+fn evidence_artifact() -> ArtifactOutcome {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("evidence")
+        .join("rf1071")
+        .join("offline-outcome.json");
+    let present = path.is_file();
+    let sha256 = if present {
+        std::fs::read(&path).ok().map(|bytes| sha256_hex(&bytes))
+    } else {
+        None
+    };
+    ArtifactOutcome {
+        present,
+        sha256,
+        path: path.display().to_string(),
+        detail: "aggregate machine-readable evidence artifact maintained outside the test process"
+            .to_owned(),
+    }
+}
+
+#[derive(Default)]
+struct CrashTimeoutObservation {
+    lifecycle_state: Option<String>,
+    failure_cause: Option<String>,
+    exit_code: Option<i32>,
+    exit_signal: Option<i32>,
+    command_timeout_ms: Option<u64>,
+    control_probe: Option<String>,
+}
+
 struct PhaseOutcome {
     case: &'static str,
     phase: &'static str,
     chunk: u32,
-    status: &'static str,
+    plugin_id: String,
+    plugin_name: &'static str,
+    injection: &'static str,
+    status: OutcomeStatus,
+    failure_kind: Option<&'static str>,
     detail: String,
+    oracle_name: String,
     oracle_bit_exact: Option<bool>,
+    oracle_verdict: &'static str,
     verified_issued: bool,
+    preflight_rejected: Option<bool>,
     frames_emitted: Option<u64>,
     passthrough_submits: Option<u64>,
     dropped_submits: Option<u64>,
     results_failed_observed: Option<u64>,
     results_dropped: Option<u64>,
-    latency_frames: u32,
-    initial_state_sha256: String,
-    transport_program_sha256: String,
-    artifact_sha256: String,
+    latency_frames: Option<u32>,
+    initial_state_sha256: Option<String>,
+    transport_program_sha256: Option<String>,
+    fixture_artifact: ArtifactOutcome,
+    runner_artifact: ArtifactOutcome,
+    generated_output_artifact: ArtifactOutcome,
+    crash_timeout: CrashTimeoutObservation,
+}
+
+fn outcome_shell(
+    case: &'static str,
+    phase: &'static str,
+    chunk: u32,
+    descriptor: PluginDescriptor,
+    injection: &'static str,
+) -> PhaseOutcome {
+    PhaseOutcome {
+        case,
+        phase,
+        chunk,
+        plugin_id: descriptor.id.to_owned(),
+        plugin_name: descriptor.name,
+        injection,
+        status: OutcomeStatus::NotRun,
+        failure_kind: None,
+        detail: "case not run".to_owned(),
+        oracle_name: ORACLE_NAME.to_owned(),
+        oracle_bit_exact: None,
+        oracle_verdict: "not_run",
+        verified_issued: false,
+        preflight_rejected: None,
+        frames_emitted: None,
+        passthrough_submits: None,
+        dropped_submits: None,
+        results_failed_observed: None,
+        results_dropped: None,
+        latency_frames: None,
+        initial_state_sha256: None,
+        transport_program_sha256: None,
+        fixture_artifact: validate_required_artifact(&fixture_path(), "input fixture cdylib"),
+        runner_artifact: validate_required_artifact(&runner_path(), "L1 runner executable"),
+        generated_output_artifact: absent_artifact("render not executed"),
+        crash_timeout: CrashTimeoutObservation::default(),
+    }
+}
+
+fn artifact_failure_outcome(mut outcome: PhaseOutcome) -> PhaseOutcome {
+    let mut details = Vec::new();
+    if !outcome.fixture_artifact.present {
+        details.push(outcome.fixture_artifact.detail.clone());
+    }
+    if !outcome.runner_artifact.present {
+        details.push(outcome.runner_artifact.detail.clone());
+    }
+    outcome.status = OutcomeStatus::Fail;
+    outcome.failure_kind = Some("missing_required_input_artifact");
+    outcome.detail = format!(
+        "required artifact validation failed before spawn: {}",
+        details.join("; ")
+    );
+    outcome.oracle_verdict = "not_run";
+    outcome.generated_output_artifact =
+        absent_artifact("render not executed because an input artifact was missing");
+    outcome
+}
+
+#[derive(Clone, Copy)]
+struct RenderCase {
+    case: &'static str,
+    phase: &'static str,
+    chunk: u32,
+    attestation_evidence: &'static str,
+    final_verified_input: bool,
+    descriptor: PluginDescriptor,
+    program: CaseProgram,
+}
+
+fn wait_instance_failure(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+) -> Option<(ChildExit, FailureCause)> {
+    let deadline = Instant::now() + NOTIFY_TIMEOUT;
+    while Instant::now() < deadline {
+        if let Some(notification) = host.try_recv_notification() {
+            match notification {
+                HostNotification::InstanceFailed {
+                    handle: notified,
+                    exit,
+                    cause,
+                    ..
+                } if notified == handle => return Some((exit, cause)),
+                _ => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
+fn observe_fault_injection(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    fault: FaultInjection,
+) -> CrashTimeoutObservation {
+    let mut observation = CrashTimeoutObservation::default();
+    if matches!(fault, FaultInjection::Hang) {
+        observation.command_timeout_ms =
+            Some(u64::try_from(HANG_COMMAND_TIMEOUT.as_millis()).expect("timeout fits in u64"));
+        let probe = host.execute(HostCommand::SaveState { handle });
+        observation.control_probe =
+            Some(format!("SaveState control probe after render: {probe:?}"));
+    }
+    if let Some((exit, cause)) = wait_instance_failure(host, handle) {
+        observation.exit_code = exit.code;
+        observation.exit_signal = exit.signal;
+        observation.failure_cause = Some(format!("{cause:?}"));
+    }
+    observation.lifecycle_state = host
+        .lifecycle_state(handle)
+        .map(|state| format!("{state:?}"));
+    observation
+}
+
+fn observation_matches(fault: FaultInjection, observation: &CrashTimeoutObservation) -> bool {
+    match fault {
+        FaultInjection::Abort => {
+            observation.failure_cause.is_some()
+                && (observation.exit_code.is_some() || observation.exit_signal.is_some())
+        }
+        FaultInjection::Exit { code } => {
+            observation.failure_cause.is_some()
+                && observation.exit_code == Some(i32::try_from(code).unwrap_or(i32::MAX))
+        }
+        FaultInjection::Hang => {
+            observation.failure_cause.as_deref() == Some("Timeout")
+                && observation
+                    .control_probe
+                    .as_deref()
+                    .is_some_and(|probe| probe.contains("Err(Ipc)"))
+        }
+    }
+}
+
+fn observation_summary(observation: &CrashTimeoutObservation) -> String {
+    format!(
+        "lifecycle={:?}, failure_cause={:?}, exit_code={:?}, exit_signal={:?}, control_probe={:?}",
+        observation.lifecycle_state,
+        observation.failure_cause,
+        observation.exit_code,
+        observation.exit_signal,
+        observation.control_probe
+    )
+}
+
+fn cleanup_instance(host: &mut PluginHost, handle: PluginHandle) -> String {
+    let initial = host.lifecycle_state(handle);
+    let mut steps = Vec::new();
+    if initial == Some(LifecycleState::Processing) {
+        steps.push(format!(
+            "StopProcessing={:?}",
+            host.execute(HostCommand::StopProcessing { handle })
+        ));
+    }
+    if matches!(
+        initial,
+        Some(LifecycleState::Processing | LifecycleState::Activated)
+    ) {
+        steps.push(format!(
+            "Deactivate={:?}",
+            host.execute(HostCommand::Deactivate { handle })
+        ));
+    }
+    if initial.is_some() {
+        steps.push(format!(
+            "Destroy={:?}",
+            host.execute(HostCommand::Destroy { handle })
+        ));
+    }
+    if steps.is_empty() {
+        "no live instance to destroy".to_owned()
+    } else {
+        steps.join("; ")
+    }
 }
 
 #[expect(
     clippy::too_many_lines,
-    reason = "the phase is one linear production lifecycle: host setup, attach, graph compile, render, then oracle evaluation"
+    reason = "one linear production lifecycle: artifact validation, host setup, attach, graph compile, render, oracle/fault observation, cleanup"
 )]
-fn run_phase(
-    case: &'static str,
-    phase: &'static str,
-    chunk: u32,
-    attestation_evidence: &str,
-    final_verified_input: bool,
-) -> PhaseOutcome {
-    assert_fixture_present();
-    let artifact_path = fixture_path();
-    let artifact_bytes = std::fs::read(&artifact_path).expect("read fixture artifact");
-    let artifact_sha256 = sha256_hex(&artifact_bytes);
+fn run_render_case(case: RenderCase) -> PhaseOutcome {
+    let mut outcome = outcome_shell(
+        case.case,
+        case.phase,
+        case.chunk,
+        case.descriptor,
+        case.program.injection_label(),
+    );
+    outcome.latency_frames = Some(L1_LATENCY);
+    if !outcome.fixture_artifact.present || !outcome.runner_artifact.present {
+        return artifact_failure_outcome(outcome);
+    }
+    let artifact_sha256 = outcome
+        .fixture_artifact
+        .sha256
+        .clone()
+        .expect("present fixture artifact carries a hash");
 
     let mut host = PluginHost::new();
-    let mut out_of_process = OutOfProcessSpec::new(expected_descriptor(), runner_program());
-    // The L1 data plane is asynchronous. The larger scoped lookahead keeps
-    // the strict-alternation ring deep enough for an offline sequential
-    // drive without sleeping or weakening the RT path; any remaining drop
-    // is a failure of this scope, not evidence to absorb.
+    let mut out_of_process = OutOfProcessSpec::new(case.descriptor, runner_program());
     out_of_process.lookahead_blocks = LOOKAHEAD_BLOCKS;
+    if let Some(fault) = case.program.fault() {
+        out_of_process.isolation = OutOfProcessIsolation::Dedicated;
+        if matches!(fault, FaultInjection::Hang) {
+            out_of_process.command_timeout = HANG_COMMAND_TIMEOUT;
+        }
+    }
     host.register_out_of_process(out_of_process).unwrap();
-    let handle = instantiate(&mut host, expected_descriptor().id);
+    let handle = instantiate(&mut host, case.descriptor.id);
     host.execute(HostCommand::Initialize { handle }).unwrap();
     host.execute(HostCommand::Activate {
         handle,
@@ -730,17 +1178,27 @@ fn run_phase(
         HostReply::State { bytes } => bytes,
         other => panic!("unexpected save-state reply: {other:?}"),
     };
-    assert_eq!(component_gain(&initial_blob), 1.0);
+    if matches!(case.program, CaseProgram::Gain) {
+        assert_eq!(component_gain(&initial_blob), 1.0);
+    }
     let initial_digest = initial_state_digest(&initial_blob);
     let cfg = attach_config();
-    let scope = make_scope(&cfg, &artifact_sha256, &initial_digest, chunk);
+    let scope = make_scope(
+        &cfg,
+        case.descriptor,
+        &artifact_sha256,
+        &initial_digest,
+        case.chunk,
+        case.program,
+    );
+    let transport_digest_value = scope.transport_program_sha256.clone();
     let attestation =
-        OfflineRenderAttestation::verified(scope.clone(), evidence_ref(attestation_evidence))
+        OfflineRenderAttestation::verified(scope, evidence_ref(case.attestation_evidence))
             .expect("scope is well-formed");
     let attached = attach_with_offline_attestation(&mut host, handle, &cfg, &attestation)
         .expect("attach with scoped attestation");
     let mut control = attached.control;
-    install_gain_program(&mut control);
+    install_event_program(&mut control, case.program);
 
     let mut builder = GraphBuilder::new();
     let (source, source_ports) = builder.add_node(&NodeDef {
@@ -815,9 +1273,9 @@ fn run_phase(
         tail: TailSpec::Known(TAIL_FRAMES),
         job_start: 0,
         job_end: JOB_END,
-        callback_chunk: chunk,
+        callback_chunk: case.chunk,
     };
-    let (_scratch, dest) = Scratch::new(case);
+    let (_scratch, dest) = Scratch::new(case.case);
     let captured = Arc::new(Mutex::new(Captured::default()));
     let render_result = render(
         &mut prepared,
@@ -829,84 +1287,295 @@ fn run_phase(
         &CancellationToken::new(),
         &mut no_events,
     );
+    drop(prepared);
 
+    let generated_output = generated_output_artifact(&dest);
     let counters = host.audio_counters(handle);
-    let mut status = "Failed";
-    let detail;
-    let mut oracle_bit_exact = None;
+    let mut positive_status = OutcomeStatus::Fail;
+    let mut positive_failure_kind = Some("render_error");
+    let render_detail: String;
     let mut frames_emitted = None;
+    let mut oracle_bit_exact = None;
+    let mut oracle_verdict = "not_run";
     match render_result {
         Err(error) => {
-            detail = format!("render error: {error}");
+            render_detail = format!("render error: {error}");
         }
         Ok(receipt) => {
             frames_emitted = Some(receipt.frames_emitted);
-            let got = captured.lock().unwrap();
-            let expected = oracle_planes();
-            let exact = got.planes.len() == 2
-                && got.planes.iter().zip(expected.iter()).all(|(a, e)| {
-                    a.len() == e.len() && a.iter().zip(e).all(|(x, y)| x.to_bits() == y.to_bits())
-                });
-            oracle_bit_exact = Some(exact);
-            if !exact {
-                let mut first_mismatch = None;
-                'outer: for (ch, expected_plane) in expected.iter().enumerate() {
-                    for (i, (a, e)) in got.planes[ch].iter().zip(expected_plane).enumerate() {
-                        if a.to_bits() != e.to_bits() {
-                            first_mismatch = Some((ch, i, *a, *e));
-                            break 'outer;
+            match case.program {
+                CaseProgram::Gain => {
+                    let got = captured.lock().unwrap();
+                    let expected = oracle_planes();
+                    let exact = got.planes.len() == 2
+                        && got.planes.iter().zip(expected.iter()).all(|(a, e)| {
+                            a.len() == e.len()
+                                && a.iter().zip(e).all(|(x, y)| x.to_bits() == y.to_bits())
+                        });
+                    oracle_bit_exact = Some(exact);
+                    oracle_verdict = if exact {
+                        "bit_exact_match"
+                    } else {
+                        "bit_exact_mismatch"
+                    };
+                    if !exact {
+                        let mut first_mismatch = None;
+                        if got.planes.len() == 2 {
+                            'outer: for (ch, expected_plane) in expected.iter().enumerate() {
+                                for (i, (a, e)) in
+                                    got.planes[ch].iter().zip(expected_plane).enumerate()
+                                {
+                                    if a.to_bits() != e.to_bits() {
+                                        first_mismatch = Some((ch, i, *a, *e));
+                                        break 'outer;
+                                    }
+                                }
+                            }
                         }
+                        render_detail = format!("oracle mismatch: {first_mismatch:?}");
+                        positive_failure_kind = Some("oracle_mismatch");
+                    } else if receipt.frames_emitted != TOTAL_EMITTED {
+                        render_detail = format!(
+                            "emitted frame count {} != {TOTAL_EMITTED}",
+                            receipt.frames_emitted
+                        );
+                        positive_failure_kind = Some("emitted_frame_count_mismatch");
+                    } else if counters.is_some_and(|c| {
+                        c.dropped_submits != 0
+                            || c.results_failed_observed != 0
+                            || c.results_dropped != 0
+                            || c.passthrough_submits != u64::from(LOOKAHEAD_BLOCKS)
+                    }) {
+                        render_detail = format!("L1 counter anomaly: {counters:?}");
+                        positive_failure_kind = Some("l1_counter_anomaly");
+                    } else {
+                        positive_status = OutcomeStatus::Pass;
+                        positive_failure_kind = None;
+                        render_detail = "bit-exact oracle match with matched L1 blocks".to_owned();
                     }
                 }
-                detail = format!("oracle mismatch: {first_mismatch:?}");
-            } else if receipt.frames_emitted != TOTAL_EMITTED {
-                detail = format!(
-                    "emitted frame count {} != {TOTAL_EMITTED}",
-                    receipt.frames_emitted
-                );
-            } else if counters.is_some_and(|c| {
-                c.dropped_submits != 0
-                    || c.results_failed_observed != 0
-                    || c.results_dropped != 0
-                    || c.passthrough_submits != u64::from(LOOKAHEAD_BLOCKS)
-            }) {
-                detail = format!("L1 counter anomaly: {counters:?}");
-            } else {
-                status = "Pass";
-                detail = "bit-exact oracle match with matched L1 blocks".to_owned();
+                CaseProgram::Fault(_) => {
+                    oracle_verdict = "not_applicable_crash_timeout";
+                    render_detail = format!(
+                        "render completed with {} emitted frames; independent PCM oracle comparison is not applicable because the injected crash/timeout prevents a complete independent plugin output",
+                        receipt.frames_emitted
+                    );
+                }
             }
         }
     }
 
-    PhaseOutcome {
-        case,
-        phase,
-        chunk,
-        status,
-        detail,
-        oracle_bit_exact,
-        verified_issued: final_verified_input && status == "Pass",
-        frames_emitted,
-        passthrough_submits: counters.map(|c| c.passthrough_submits),
-        dropped_submits: counters.map(|c| c.dropped_submits),
-        results_failed_observed: counters.map(|c| c.results_failed_observed),
-        results_dropped: counters.map(|c| c.results_dropped),
-        latency_frames: L1_LATENCY,
-        initial_state_sha256: initial_digest,
-        transport_program_sha256: scope.transport_program_sha256,
-        artifact_sha256,
+    outcome.generated_output_artifact = generated_output;
+    outcome.frames_emitted = frames_emitted;
+    outcome.passthrough_submits = counters.map(|c| c.passthrough_submits);
+    outcome.dropped_submits = counters.map(|c| c.dropped_submits);
+    outcome.results_failed_observed = counters.map(|c| c.results_failed_observed);
+    outcome.results_dropped = counters.map(|c| c.results_dropped);
+    outcome.latency_frames = Some(L1_LATENCY);
+    outcome.initial_state_sha256 = Some(initial_digest);
+    outcome.transport_program_sha256 = Some(transport_digest_value);
+    outcome.oracle_bit_exact = oracle_bit_exact;
+    outcome.oracle_verdict = oracle_verdict;
+
+    if let Some(fault) = case.program.fault() {
+        "not-applicable-crash-timeout-oracle".clone_into(&mut outcome.oracle_name);
+        let observation = observe_fault_injection(&mut host, handle, fault);
+        let matched = observation_matches(fault, &observation);
+        let summary = observation_summary(&observation);
+        outcome.crash_timeout = observation;
+        outcome.status = OutcomeStatus::Fail;
+        if matched {
+            outcome.failure_kind = Some(fault.failure_kind());
+            outcome.detail = format!(
+                "injected {} fired from the fault event at frame 1 of the first rendered process block; authoritative host observation: {summary}; render detail: {render_detail}",
+                fault.label()
+            );
+        } else {
+            outcome.failure_kind = Some("injection_delivery_failure");
+            outcome.detail = format!(
+                "injected {} was programmed at frame 1 of the first rendered process block, but the expected authoritative host observation was absent: {summary}; render detail: {render_detail}",
+                fault.label()
+            );
+        }
+    } else {
+        outcome.status = positive_status;
+        outcome.failure_kind = positive_failure_kind;
+        outcome.detail = render_detail;
     }
+    outcome.verified_issued = case.final_verified_input && outcome.status == OutcomeStatus::Pass;
+    let cleanup = cleanup_instance(&mut host, handle);
+    outcome.detail.push_str("; cleanup: ");
+    outcome.detail.push_str(&cleanup);
+    outcome
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the negative preflight case is one linear production lifecycle: host setup, mismatched attach, graph compile, validation, cleanup"
+)]
+fn run_scope_mismatch_case() -> PhaseOutcome {
+    let mut outcome = outcome_shell(
+        "attestation_live_input_scope_mismatch",
+        "negative_preflight",
+        FRAMES_U32,
+        expected_descriptor(),
+        "attestation_scope_mismatch",
+    );
+    if !outcome.fixture_artifact.present || !outcome.runner_artifact.present {
+        return artifact_failure_outcome(outcome);
+    }
+    let artifact_sha256 = outcome
+        .fixture_artifact
+        .sha256
+        .clone()
+        .expect("present fixture artifact carries a hash");
+    let mut host = PluginHost::new();
+    let mut out_of_process = OutOfProcessSpec::new(expected_descriptor(), runner_program());
+    out_of_process.lookahead_blocks = LOOKAHEAD_BLOCKS;
+    host.register_out_of_process(out_of_process).unwrap();
+    let handle = instantiate(&mut host, expected_descriptor().id);
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    host.execute(HostCommand::Activate {
+        handle,
+        config: config(),
+    })
+    .unwrap();
+    host.execute(HostCommand::StartProcessing { handle })
+        .unwrap();
+    let initial_blob = match host.execute(HostCommand::SaveState { handle }).unwrap() {
+        HostReply::State { bytes } => bytes,
+        other => panic!("unexpected save-state reply: {other:?}"),
+    };
+    assert_eq!(component_gain(&initial_blob), 1.0);
+    let initial_digest = initial_state_digest(&initial_blob);
+    let cfg = attach_config();
+    let mut scope = make_scope(
+        &cfg,
+        expected_descriptor(),
+        &artifact_sha256,
+        &initial_digest,
+        FRAMES_U32,
+        CaseProgram::Gain,
+    );
+    scope.live_input = true;
+    let transport_digest_value = scope.transport_program_sha256.clone();
+    let attestation = OfflineRenderAttestation::verified(
+        scope,
+        evidence_ref("evidence/rf1071/offline-outcome.json#vst3-scope-mismatch"),
+    )
+    .expect("scope is well-formed");
+    let attached = attach_with_offline_attestation(&mut host, handle, &cfg, &attestation)
+        .expect("attach with mismatched scope still exercises the production seam");
+
+    let mut builder = GraphBuilder::new();
+    let (source, source_ports) = builder.add_node(&NodeDef {
+        kind: NodeKind::Source,
+        ports: vec![port(Direction::Output, PortFormat::Audio(fmt()))],
+    });
+    let (processor, processor_ports) = builder.add_node(&NodeDef {
+        kind: NodeKind::Processor,
+        ports: attached.ports.clone(),
+    });
+    let (sink, sink_ports) = builder.add_node(&NodeDef {
+        kind: NodeKind::Sink,
+        ports: vec![port(Direction::Input, PortFormat::Audio(fmt()))],
+    });
+    let connect = |from: PortRef, to: PortRef| ConnDef {
+        from,
+        to,
+        delay: EdgeDelay::Zero,
+        channel_map: None,
+    };
+    let port_ref = |node, port| PortRef { node, port };
+    builder.connect(&connect(
+        port_ref(source, source_ports[0]),
+        port_ref(processor, processor_ports[0]),
+    ));
+    builder.connect(&connect(
+        port_ref(processor, processor_ports[1]),
+        port_ref(sink, sink_ports[0]),
+    ));
+    let graph = Validator::validate(&builder.build()).unwrap();
+    let compiler_config = CompilerConfig {
+        max_frames: FRAMES,
+        alignment: DEFAULT_ALIGNMENT,
+        max_slots: 16,
+        max_channels: 4,
+        max_delay_lines: 4,
+        max_delay_frames: L1_LATENCY,
+        max_processors: 4,
+    };
+    let mut factory = PluginNodeFactory::new();
+    factory.insert(processor, attached.node);
+    let prepared = PreparedRender::compile(&graph, &mut factory, compiler_config, 8, 64)
+        .expect("compile prepared render");
+    let support = prepared.capabilities().get(&processor).copied();
+    let validation = prepared.validate_offline_capabilities();
+    let rejected = validation.is_err();
+    drop(prepared);
+    let cleanup = cleanup_instance(&mut host, handle);
+
+    outcome.status = OutcomeStatus::Fail;
+    outcome.failure_kind = Some("attestation_scope_mismatch");
+    outcome.detail = format!(
+        "attestation live_input=true mismatches attach live_input=false; projected support={support:?}; validation={validation:?}; preflight_rejected={rejected}; cleanup: {cleanup}"
+    );
+    outcome.oracle_verdict = "not_applicable_scope_mismatch";
+    outcome.preflight_rejected = Some(rejected);
+    outcome.latency_frames = Some(L1_LATENCY);
+    outcome.initial_state_sha256 = Some(initial_digest);
+    outcome.transport_program_sha256 = Some(transport_digest_value);
+    outcome.generated_output_artifact = absent_artifact(
+        "render not executed because offline preflight rejects the mismatched attestation",
+    );
+    outcome
+}
+
+fn run_missing_artifact_case() -> PhaseOutcome {
+    let mut outcome = outcome_shell(
+        "missing_required_fixture_validation",
+        "validation_probe",
+        FRAMES_U32,
+        expected_descriptor(),
+        "missing_artifact",
+    );
+    let (scratch, _dest) = Scratch::new("missing-artifact-probe");
+    let missing_path = scratch.0.join("definitely-missing-fixture.bin");
+    let probe = validate_required_artifact(&missing_path, "input fixture cdylib");
+    outcome.fixture_artifact = probe;
+    outcome.status = OutcomeStatus::Fail;
+    outcome.failure_kind = Some("missing_required_input_artifact");
+    outcome.detail = format!(
+        "non-destructive validation probe through the same required-artifact boundary: {}",
+        outcome.fixture_artifact.detail
+    );
+    outcome.oracle_verdict = "not_run";
+    outcome.generated_output_artifact =
+        absent_artifact("render not executed because the required input artifact is absent");
+    outcome
 }
 
 fn json_escape(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch < ' ' => write!(out, "\\u{:04x}", ch as u32).unwrap(),
+            ch => out.push(ch),
+        }
+    }
+    out
 }
 
 fn opt_u64(value: Option<u64>) -> String {
+    value.map_or_else(|| "null".to_owned(), |v| v.to_string())
+}
+
+fn opt_i32(value: Option<i32>) -> String {
     value.map_or_else(|| "null".to_owned(), |v| v.to_string())
 }
 
@@ -914,29 +1583,66 @@ fn opt_bool(value: Option<bool>) -> String {
     value.map_or_else(|| "null".to_owned(), |v| v.to_string())
 }
 
-fn outcome_json(outcome: &PhaseOutcome) -> String {
+fn opt_str(value: Option<&str>) -> String {
+    value.map_or_else(|| "null".to_owned(), |v| format!("\"{}\"", json_escape(v)))
+}
+
+fn artifact_json(artifact: &ArtifactOutcome) -> String {
     format!(
-        "{{\"schema\":\"{OUTCOME_SCHEMA}\",\"abi\":\"vst3\",\"host_mode\":\"L1\",\"plugin_id\":\"{}\",\"plugin_version\":\"0.0.0\",\"case\":\"{}\",\"phase\":\"{}\",\"callback_chunk\":{},\"process_config\":{{\"sample_rate\":48000,\"min_frames\":1,\"max_frames\":8192,\"channels\":2}},\"lookahead_blocks\":64,\"range\":{{\"start\":0,\"end\":4096}},\"live_input\":false,\"status\":\"{}\",\"detail\":\"{}\",\"oracle\":{{\"name\":\"{ORACLE_NAME}\",\"bit_exact\":{}}},\"verified_issued\":{},\"frames_emitted\":{},\"latency_frames\":{},\"tail_spec\":\"Known({TAIL_FRAMES})\",\"initial_state\":{{\"method\":\"production SaveState immediately after StartProcessing before audio; documented default plain gain 1.0; canonical serialization is the byte-exact production blob\",\"sha256\":\"{}\"}},\"transport_program_sha256\":\"{}\",\"artifact\":{{\"kind\":\"BinarySha256\",\"sha256\":\"{}\",\"path\":\"{}\"}},\"adapter_revision\":\"{}\",\"counters\":{{\"passthrough_submits\":{},\"dropped_submits\":{},\"results_failed_observed\":{},\"results_dropped\":{}}}}}",
-        json_escape(expected_descriptor().id),
-        outcome.case,
-        outcome.phase,
-        outcome.chunk,
-        outcome.status,
-        json_escape(&outcome.detail),
-        opt_bool(outcome.oracle_bit_exact),
-        outcome.verified_issued,
-        opt_u64(outcome.frames_emitted),
-        outcome.latency_frames,
-        outcome.initial_state_sha256,
-        outcome.transport_program_sha256,
-        outcome.artifact_sha256,
-        json_escape(&fixture_path().display().to_string()),
-        git_revision(),
-        opt_u64(outcome.passthrough_submits),
-        opt_u64(outcome.dropped_submits),
-        opt_u64(outcome.results_failed_observed),
-        opt_u64(outcome.results_dropped),
+        "{{\"present\":{},\"sha256\":{},\"path\":\"{}\",\"detail\":\"{}\"}}",
+        artifact.present,
+        opt_str(artifact.sha256.as_deref()),
+        json_escape(&artifact.path),
+        json_escape(&artifact.detail)
     )
+}
+
+fn outcome_json(outcome: &PhaseOutcome) -> String {
+    let schema = OUTCOME_SCHEMA;
+    let abi = abi_name();
+    let plugin_id = json_escape(&outcome.plugin_id);
+    let plugin_name = json_escape(outcome.plugin_name);
+    let case = json_escape(outcome.case);
+    let phase = json_escape(outcome.phase);
+    let injection = json_escape(outcome.injection);
+    let chunk = outcome.chunk;
+    let status = outcome.status.as_str();
+    let failure_kind = opt_str(outcome.failure_kind);
+    let detail = json_escape(&outcome.detail);
+    let oracle_name = json_escape(&outcome.oracle_name);
+    let oracle_bit_exact = opt_bool(outcome.oracle_bit_exact);
+    let oracle_verdict = json_escape(outcome.oracle_verdict);
+    let verified_issued = outcome.verified_issued;
+    let preflight_rejected = opt_bool(outcome.preflight_rejected);
+    let frames_emitted = opt_u64(outcome.frames_emitted);
+    let latency_frames = opt_u64(outcome.latency_frames.map(u64::from));
+    let initial_method = json_escape(
+        "production SaveState immediately after StartProcessing before audio; canonical serialization is the byte-exact production blob",
+    );
+    let initial_state_sha256 = opt_str(outcome.initial_state_sha256.as_deref());
+    let transport_program_sha256 = opt_str(outcome.transport_program_sha256.as_deref());
+    let fixture = artifact_json(&outcome.fixture_artifact);
+    let runner = artifact_json(&outcome.runner_artifact);
+    let generated = artifact_json(&outcome.generated_output_artifact);
+    let evidence = artifact_json(&evidence_artifact());
+    let adapter_revision = json_escape(&git_revision());
+    let passthrough = opt_u64(outcome.passthrough_submits);
+    let dropped = opt_u64(outcome.dropped_submits);
+    let results_failed = opt_u64(outcome.results_failed_observed);
+    let results_dropped = opt_u64(outcome.results_dropped);
+    let lifecycle_state = opt_str(outcome.crash_timeout.lifecycle_state.as_deref());
+    let failure_cause = opt_str(outcome.crash_timeout.failure_cause.as_deref());
+    let exit_code = opt_i32(outcome.crash_timeout.exit_code);
+    let exit_signal = opt_i32(outcome.crash_timeout.exit_signal);
+    let command_timeout_ms = opt_u64(outcome.crash_timeout.command_timeout_ms);
+    let control_probe = opt_str(outcome.crash_timeout.control_probe.as_deref());
+    let mut out = String::new();
+    write!(
+        out,
+        "{{\"schema\":\"{schema}\",\"abi\":\"{abi}\",\"host_mode\":\"L1\",\"plugin\":{{\"id\":\"{plugin_id}\",\"name\":\"{plugin_name}\",\"version\":\"0.0.0\"}},\"case\":\"{case}\",\"phase\":\"{phase}\",\"injection\":\"{injection}\",\"callback_chunk\":{chunk},\"process_config\":{{\"sample_rate\":{RATE},\"min_frames\":1,\"max_frames\":{FRAMES_U32},\"channels\":2}},\"lookahead_blocks\":{LOOKAHEAD_BLOCKS},\"range\":{{\"start\":{RANGE_START},\"end\":{RANGE_END}}},\"live_input\":false,\"status\":\"{status}\",\"failure_kind\":{failure_kind},\"detail\":\"{detail}\",\"oracle\":{{\"name\":\"{oracle_name}\",\"bit_exact\":{oracle_bit_exact},\"verdict\":\"{oracle_verdict}\"}},\"verified_issued\":{verified_issued},\"preflight_rejected\":{preflight_rejected},\"frames_emitted\":{frames_emitted},\"latency_frames\":{latency_frames},\"tail_spec\":\"Known({TAIL_FRAMES})\",\"initial_state\":{{\"method\":\"{initial_method}\",\"sha256\":{initial_state_sha256}}},\"transport_program_sha256\":{transport_program_sha256},\"artifacts\":{{\"required_input_fixture\":{fixture},\"runner\":{runner},\"generated_output\":{generated},\"evidence\":{evidence}}},\"adapter_revision\":\"{adapter_revision}\",\"counters\":{{\"passthrough_submits\":{passthrough},\"dropped_submits\":{dropped},\"results_failed_observed\":{results_failed},\"results_dropped\":{results_dropped}}},\"crash_timeout\":{{\"lifecycle_state\":{lifecycle_state},\"failure_cause\":{failure_cause},\"exit_code\":{exit_code},\"exit_signal\":{exit_signal},\"command_timeout_ms\":{command_timeout_ms},\"control_probe\":{control_probe}}}}}"
+    )
+    .unwrap();
+    out
 }
 
 fn emit_outcome(outcome: &PhaseOutcome) {
@@ -947,79 +1653,232 @@ fn emit_outcome(outcome: &PhaseOutcome) {
     );
 }
 
+fn assert_negative_outcome(outcome: &PhaseOutcome, failure_kind: &'static str) {
+    assert_eq!(
+        outcome.status,
+        OutcomeStatus::Fail,
+        "{} must be recorded as Fail, not skipped or collapsed: {}",
+        outcome.case,
+        outcome.detail
+    );
+    assert_eq!(outcome.failure_kind, Some(failure_kind));
+    assert!(
+        !outcome.detail.is_empty(),
+        "failure detail must be non-empty"
+    );
+    assert!(
+        !outcome.verified_issued,
+        "negative outcomes must never issue Verified"
+    );
+}
+
+#[test]
+#[ignore = "schema/classifier control for the rf1071 outcome vocabulary; runs in the canonical ignored L1 lane but spawns no plugin"]
+fn outcome_vocabulary_negative_controls() {
+    assert_eq!(OutcomeStatus::Pass.as_str(), "Pass");
+    assert_eq!(OutcomeStatus::Fail.as_str(), "Fail");
+    assert_eq!(OutcomeStatus::NotRun.as_str(), "NotRun");
+    assert_eq!(OutcomeStatus::Unsupported.as_str(), "Unsupported");
+    assert_ne!(
+        OutcomeStatus::Unsupported.as_str(),
+        OutcomeStatus::Fail.as_str()
+    );
+    assert_ne!(
+        OutcomeStatus::Unsupported.as_str(),
+        OutcomeStatus::NotRun.as_str()
+    );
+
+    let mut unsupported = outcome_shell(
+        "schema_negative_control",
+        "classifier_control",
+        0,
+        expected_descriptor(),
+        "none",
+    );
+    unsupported.status = OutcomeStatus::Unsupported;
+    unsupported.failure_kind = Some("technical_unsupported");
+    unsupported.detail =
+        "synthetic classifier control: Unsupported remains a distinct outcome".to_owned();
+    let json = outcome_json(&unsupported);
+    assert!(json.contains("\"status\":\"Unsupported\""));
+    assert!(json.contains("\"failure_kind\":\"technical_unsupported\""));
+    assert!(json.contains("\"detail\":\"synthetic classifier control"));
+}
+
 #[test]
 #[ignore = "requires the workspace-built test-fixture cdylib and l1-runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the harness intentionally serializes positive controls and the AC8 negative matrix in one deterministic lane"
+)]
 fn real_stateful_offline_render_verification_harness() {
     assert_eq!(
         sha256_hex(b"abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
-    let measurement = run_phase(
-        "baseline_max_frames_measurement",
-        "provisional_measurement",
-        FRAMES_U32,
-        "evidence/rf1071/offline-outcome.json#provisional-measurement-vst3",
-        false,
-    );
+    let measurement = run_render_case(RenderCase {
+        case: "baseline_max_frames_measurement",
+        phase: "provisional_measurement",
+        chunk: FRAMES_U32,
+        attestation_evidence: "evidence/rf1071/offline-outcome.json#provisional-measurement-vst3",
+        final_verified_input: false,
+        descriptor: expected_descriptor(),
+        program: CaseProgram::Gain,
+    });
     emit_outcome(&measurement);
 
     let mut confirmation = None;
-    if measurement.status == "Pass" {
-        let final_outcome = run_phase(
-            "baseline_max_frames_confirmation",
-            "final_confirmation",
-            FRAMES_U32,
-            "evidence/rf1071/offline-outcome.json#vst3-baseline",
-            true,
-        );
-        emit_outcome(&final_outcome);
-        confirmation = Some(final_outcome);
-    } else {
-        emit_outcome(&PhaseOutcome {
+    if measurement.status == OutcomeStatus::Pass {
+        let final_outcome = run_render_case(RenderCase {
             case: "baseline_max_frames_confirmation",
             phase: "final_confirmation",
             chunk: FRAMES_U32,
-            status: "NotRun",
-            detail: "final attestation not issued because provisional measurement failed"
-                .to_owned(),
-            oracle_bit_exact: None,
-            verified_issued: false,
-            frames_emitted: None,
-            passthrough_submits: None,
-            dropped_submits: None,
-            results_failed_observed: None,
-            results_dropped: None,
-            latency_frames: L1_LATENCY,
-            initial_state_sha256: measurement.initial_state_sha256.clone(),
-            transport_program_sha256: measurement.transport_program_sha256.clone(),
-            artifact_sha256: measurement.artifact_sha256.clone(),
+            attestation_evidence: "evidence/rf1071/offline-outcome.json#vst3-baseline",
+            final_verified_input: true,
+            descriptor: expected_descriptor(),
+            program: CaseProgram::Gain,
         });
+        emit_outcome(&final_outcome);
+        confirmation = Some(final_outcome);
+    } else {
+        let mut not_run = outcome_shell(
+            "baseline_max_frames_confirmation",
+            "final_confirmation",
+            FRAMES_U32,
+            expected_descriptor(),
+            "none",
+        );
+        not_run.status = OutcomeStatus::NotRun;
+        not_run.failure_kind = Some("confirmation_prerequisite_failed");
+        not_run.detail =
+            "final attestation not issued because provisional measurement failed".to_owned();
+        not_run.initial_state_sha256 = measurement.initial_state_sha256.clone();
+        not_run.transport_program_sha256 = measurement.transport_program_sha256.clone();
+        emit_outcome(&not_run);
     }
 
-    let split = run_phase(
-        "callback_chunk_128_probe",
-        "split_probe",
-        128,
-        "evidence/rf1071/offline-outcome.json#vst3-split-probe",
-        false,
-    );
+    let split = run_render_case(RenderCase {
+        case: "callback_chunk_128_probe",
+        phase: "split_probe",
+        chunk: 128,
+        attestation_evidence: "evidence/rf1071/offline-outcome.json#vst3-split-probe",
+        final_verified_input: false,
+        descriptor: expected_descriptor(),
+        program: CaseProgram::Gain,
+    });
     emit_outcome(&split);
 
     assert_eq!(
-        measurement.status, "Pass",
-        "baseline provisional measurement must match the independent oracle"
+        measurement.status,
+        OutcomeStatus::Pass,
+        "baseline provisional measurement must match the independent oracle: {}",
+        measurement.detail
+    );
+    let confirmation = confirmation.expect("confirmation runs after a passing measurement");
+    assert_eq!(
+        confirmation.status,
+        OutcomeStatus::Pass,
+        "final Verified confirmation render must match the independent oracle: {}",
+        confirmation.detail
+    );
+    assert!(
+        confirmation.verified_issued,
+        "the passing fresh confirmation render is the only positive Verified issuance"
     );
     assert_eq!(
-        confirmation
-            .expect("confirmation runs after a passing measurement")
-            .status,
-        "Pass",
-        "final Verified confirmation render must match the independent oracle"
+        split.status,
+        OutcomeStatus::Fail,
+        "the known callback chunk 128 non-invariance must remain an explicit verification failure: {}",
+        split.detail
     );
-    if split.oracle_bit_exact == Some(false) {
+    assert_eq!(split.oracle_bit_exact, Some(false));
+    assert!(
+        !split.verified_issued,
+        "a non-invariant split scope must never keep or issue Verified"
+    );
+
+    let missing = run_missing_artifact_case();
+    emit_outcome(&missing);
+    let scope_mismatch = run_scope_mismatch_case();
+    emit_outcome(&scope_mismatch);
+    let abort = run_render_case(RenderCase {
+        case: "plugin_crash_abort_in_render",
+        phase: "fault_injection",
+        chunk: FRAMES_U32,
+        attestation_evidence: "evidence/rf1071/offline-outcome.json#vst3-crash-abort",
+        final_verified_input: false,
+        descriptor: expected_fault_descriptor(),
+        program: CaseProgram::Fault(FaultInjection::Abort),
+    });
+    emit_outcome(&abort);
+    let exit_case = run_render_case(RenderCase {
+        case: "plugin_crash_exit42_in_render",
+        phase: "fault_injection",
+        chunk: FRAMES_U32,
+        attestation_evidence: "evidence/rf1071/offline-outcome.json#vst3-crash-exit42",
+        final_verified_input: false,
+        descriptor: expected_fault_descriptor(),
+        program: CaseProgram::Fault(FaultInjection::Exit { code: 42 }),
+    });
+    emit_outcome(&exit_case);
+    let hang = run_render_case(RenderCase {
+        case: "plugin_timeout_hang_in_render",
+        phase: "fault_injection",
+        chunk: FRAMES_U32,
+        attestation_evidence: "evidence/rf1071/offline-outcome.json#vst3-timeout-hang",
+        final_verified_input: false,
+        descriptor: expected_fault_descriptor(),
+        program: CaseProgram::Fault(FaultInjection::Hang),
+    });
+    emit_outcome(&hang);
+
+    assert_negative_outcome(&missing, "missing_required_input_artifact");
+    assert!(
+        !missing.fixture_artifact.present,
+        "the missing-artifact probe must record the absent input artifact"
+    );
+    assert!(
+        missing
+            .generated_output_artifact
+            .detail
+            .contains("render not executed"),
+        "missing input must not be conflated with a generated-output absence caused by a crash"
+    );
+
+    assert_negative_outcome(&scope_mismatch, "attestation_scope_mismatch");
+    assert_eq!(scope_mismatch.preflight_rejected, Some(true));
+
+    assert_negative_outcome(&abort, "plugin_crash_abort");
+    assert!(
+        abort.crash_timeout.exit_code.is_some() || abort.crash_timeout.exit_signal.is_some(),
+        "abort must carry an exit code or signal observation"
+    );
+    assert!(abort.crash_timeout.failure_cause.is_some());
+
+    assert_negative_outcome(&exit_case, "plugin_crash_exit");
+    assert_eq!(exit_case.crash_timeout.exit_code, Some(42));
+    assert!(exit_case.crash_timeout.failure_cause.is_some());
+
+    assert_negative_outcome(&hang, "plugin_timeout_hang");
+    assert_eq!(hang.crash_timeout.failure_cause.as_deref(), Some("Timeout"));
+    assert_eq!(hang.crash_timeout.command_timeout_ms, Some(500));
+    assert!(
+        hang.crash_timeout
+            .control_probe
+            .as_deref()
+            .is_some_and(|probe| probe.contains("Err(Ipc)")),
+        "the bounded post-render control probe must be the timeout observation seam"
+    );
+
+    for outcome in [&abort, &exit_case, &hang] {
+        assert_ne!(
+            outcome.failure_kind,
+            Some("missing_required_input_artifact"),
+            "crash/timeout outcomes must not be collapsed into missing-artifact outcomes"
+        );
         assert!(
-            !split.verified_issued,
-            "a non-invariant split scope must never keep or issue Verified"
+            outcome.transport_program_sha256.is_some(),
+            "the fault event program digest ties the injection to the render-time process block"
         );
     }
 }

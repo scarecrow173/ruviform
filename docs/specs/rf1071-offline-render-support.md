@@ -4,7 +4,7 @@ type: "spec"
 status: "proposed"
 title: "rf#1071 OfflineRenderSupport scoped attestation and offline verification spec"
 created: "2026-11-29"
-updated: "2026-11-29"
+updated: "2026-11-30"
 owners: []
 relations:
   source:
@@ -43,7 +43,6 @@ relations:
     - "docs/test-specs/rf1071-offline-render-support.md"
   references: []
   defers:
-    - "AC8 crash/timeout injection failure matrix"
     - "render program digest runtime verification"
     - "host provenance query"
   deferred-by: []
@@ -106,7 +105,7 @@ capability matrix に offline render support を独立次元で追加する。`s
 - `Declared`: 実装または adapter が対応を宣言するが未検証。supported ではない。
 - `NotRun`: 必要な検証を実行していない。Pass ではなく、理由 detail を持つ。
 - `Unsupported`: 対象 ABI/host mode/adapter で利用できない。Pass ではなく、理由 detail を持つ。
-- `Failed`: 検証を実行し失敗した。silent skip ではなく、失敗分類の detail を持つ。
+- `Failed`: attestation状態としては検証を実行し失敗したことを表す。silent skip ではなく、失敗分類の detail を持つ。machine-readable outcome matrixの実行結果語彙は POLICIES §3に合わせた `Fail` であり、attestation enumの `Failed` と同一文字列ではない。
 
 ## acceptance mapping（foundation slice）
 
@@ -115,7 +114,7 @@ capability matrix に offline render support を独立次元で追加する。`s
 - AC3（capability matrix）: FR-5 を `cap.rs` と regression testで示す。
 - AC9 のうち foundation regression: FR-4 を production bridge integration testで示す。
 
-AC4-7 は positive harness slice で実行する。AC8 crash/timeout injection matrix、render program digest runtime 照合、host provenance query は後続であり、Pass へ読み替えない。
+AC4-7 は positive harness sliceで、AC8 crash/timeout injection matrixは AC8 residual sliceで実行する。render program digest runtime 照合、host provenance query、rf#1072 capture provenance語彙統合、sub-`max_frames` split positive化は後続であり、Passへ読み替えない。
 
 
 ## AC4-7 positive harness requirements（implemented in this slice）
@@ -123,5 +122,14 @@ AC4-7 は positive harness slice で実行する。AC8 crash/timeout injection m
 - FR-7: VST3/CLAP `test_stateful` real ABI fixture を production scan/load/instantiate/activate/start/attach 経路で L1 spawn し、`PreparedRender` + production `render()` で駆動する。
 - FR-8: deterministic input/gain event program、initial state provenance、latency/PDC、tail を含む独立 oracle と `to_bits` bit-exact 比較を行う。
 - FR-9: provisional measurement と final attestation confirmation を分け、oracle 一致前の provisional input を最終 Verified evidence にしない。
-- FR-10: non-default callback chunk が不変でない場合は、その scope の Verified を発行せず Failed/counter detail を記録する。
+- FR-10: non-default callback chunk が不変でない場合は、その scope の Verified を発行せず outcome matrix上の `Fail` と counter detail を記録する。
 - FR-11: VST3/CLAP 両方の scoped baseline evidence がある場合だけ `Backend::L1.offline_render` を scope 限定で更新し、ABI-wide row へ転用しない。
+
+
+## AC8 failure-matrix requirements（implemented in this residual slice）
+
+- FR-12: VST3/CLAPそれぞれについて、real ABI `test_fault` fixtureの in-band `Fault` parameterで offline render中の `abort`・nonzero `exit`・`hang`を注入する。注入は production scan/load/instantiate/activate/start/attach/graph/render経路内で行い、外部kill・env var・argv・直接signalで代用しない。
+- FR-13: `hang`は bounded control probeと host notificationに結び付け、`FailureCause::Timeout`または同等のauthoritative observation、使用timeout、lifecycle、exit statusを記録する。substitute/passthrough outputを成功や `Unsupported`にしない。
+- FR-14: verification failure、missing artifact、crash abort/exit、timeout hang、attestation scope mismatchを同一 machine-readable outcome系列へ統合し、両ABIのcase idと artifact metadataを個別に記録する。
+- FR-15: outcome schema `rf1071-offline-outcome/2`の実行結果語彙は `Pass`/`Fail`/`NotRun`/`Unsupported`とする。provisional失敗で confirmationを実行しない場合だけ `NotRun`、技術的に利用できない場合だけ `Unsupported`とし、missing artifact・crash/timeout・scope mismatchをそれらへ潰さない。
+- FR-16: crash/timeoutに起因する generated output欠損を independent missing fixture artifactと混同しない。required input fixture、runner、generated output、evidence artifactを別fieldで記録する。
