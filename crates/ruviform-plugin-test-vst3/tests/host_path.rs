@@ -397,7 +397,7 @@ fn reports_gain_param_in_plain_domain() {
 
 /// The fault parameter surface through the production path:
 /// `test_fault`'s distributed controller declares the stepped `Fault`
-/// parameter — plain range `[0.0, 8.0]`, default `0.0` (`none`).
+/// parameter — plain range `[0.0, 9.0]`, default `0.0` (`none`).
 #[test]
 fn reports_fault_param_in_plain_domain() {
     let library = load_library();
@@ -410,7 +410,7 @@ fn reports_fault_param_in_plain_domain() {
     assert_eq!(fault.id.0, 0);
     assert_eq!(fault.name, "Fault");
     assert_eq!(fault.min_value, 0.0);
-    assert_eq!(fault.max_value, 8.0);
+    assert_eq!(fault.max_value, 9.0);
     assert_eq!(fault.default_value, 0.0);
 }
 
@@ -491,6 +491,42 @@ fn fault_unarmed_and_none_mode_are_pass_through() {
     ));
     assert_eq!(left, vec![0.5_f32; FRAMES]);
     assert_eq!(right, vec![-0.25_f32; FRAMES]);
+}
+
+/// `test_fault` permission mode through the real ABI: plain trigger
+/// `(8.0, 9.0]` arms a non-RT state permission refusal. The host maps
+/// both save and restore to typed `PermissionDenied`; malformed state
+/// while unarmed stays ordinary `PluginFailed`, and disarming restores
+/// the normal state roundtrip.
+#[test]
+fn fault_permission_mode_is_typed_permission_denied() {
+    let mut plugin = prepared_fault_plugin();
+    let initial = plugin.save_state().expect("unarmed save_state");
+
+    // Normalized 8.5/9 → plain 8.5: inside the documented
+    // `(8.0, 9.0]` permission trigger while exact plain 8.0 remains
+    // the pre-existing `invalid` mode.
+    let permission = [fault_arm(8.5 / 9.0)];
+    let (result, _out) = drive_block(&mut *plugin, &permission);
+    assert!(matches!(
+        result.status,
+        ruviform_plugin_core::ProcessStatus::Continue
+    ));
+    assert_eq!(plugin.save_state(), Err(HostError::PermissionDenied));
+    assert_eq!(
+        plugin.restore_state(&initial),
+        Err(HostError::PermissionDenied)
+    );
+
+    // Disarm through the RT parameter path; the instance is not
+    // terminal-failed and the unarmed state contract works again.
+    let none = [fault_arm(0.0)];
+    let (_result, _out) = drive_block(&mut *plugin, &none);
+    assert_eq!(plugin.save_state(), Ok(initial.clone()));
+    assert_eq!(
+        plugin.restore_state(&[0xAA, 0xBB]),
+        Err(HostError::PluginFailed)
+    );
 }
 
 /// `test_fault` `error` mode through the real ABI: normalized `0.5`
@@ -626,7 +662,7 @@ fn fault_invalid_mode_fills_nan_outputs() {
 
 /// `test_editor`'s parameter surface through the production path
 /// (Issue #885): its distributed controller declares the shared
-/// stepped `Fault` parameter — plain range `[0.0, 8.0]`, default
+/// stepped `Fault` parameter — plain range `[0.0, 9.0]`, default
 /// `0.0` (`none`) — the same descriptor `test_fault` reports.
 #[test]
 fn editor_reports_fault_param_in_plain_domain() {
@@ -640,7 +676,7 @@ fn editor_reports_fault_param_in_plain_domain() {
     assert_eq!(fault.id.0, 0);
     assert_eq!(fault.name, "Fault");
     assert_eq!(fault.min_value, 0.0);
-    assert_eq!(fault.max_value, 8.0);
+    assert_eq!(fault.max_value, 9.0);
     assert_eq!(fault.default_value, 0.0);
 }
 
@@ -1352,13 +1388,12 @@ fn single_component_restore_rejects_malformed_blob() {
 }
 
 /// The stateless classes keep the honest `Unsupported` on both state
-/// verbs — `test_stateful`/`test_stateful_single` are the suite's
-/// only state surfaces.
+/// verbs — `test_fault` now carries its own state surface, leaving
+/// `test_stateful`/`test_stateful_single` as the gain-state fixtures.
 #[test]
 fn stateless_classes_decline_state_verbs() {
     for mut plugin in [
         prepared_plugin(),
-        prepared_fault_plugin(),
         prepared_editor_plugin(),
         prepared_instrument_plugin(),
     ] {

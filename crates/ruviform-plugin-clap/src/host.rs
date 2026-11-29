@@ -2130,10 +2130,13 @@ impl Plugin for ClapPlugin {
         let Some(state) = handle.get_extension::<PluginState>() else {
             return Err(HostError::Unsupported);
         };
+        let permission = handle.get_extension::<RuviformStatePermission>();
+        let before = permission.and_then(|ops| state_permission_snapshot(handle, ops));
         let mut bytes = Vec::new();
-        state
-            .save(&handle, &mut bytes)
-            .map_err(|_| HostError::PluginFailed)?;
+        if let Err(_error) = state.save(&handle, &mut bytes) {
+            let after = permission.and_then(|ops| state_permission_snapshot(handle, ops));
+            return Err(classify_state_failure(before, after));
+        }
         Ok(bytes)
     }
 
@@ -2156,10 +2159,14 @@ impl Plugin for ClapPlugin {
         let Some(state) = handle.get_extension::<PluginState>() else {
             return Err(HostError::Unsupported);
         };
+        let permission = handle.get_extension::<RuviformStatePermission>();
+        let before = permission.and_then(|ops| state_permission_snapshot(handle, ops));
         let mut reader = std::io::Cursor::new(state_bytes);
-        state
-            .load(&handle, &mut reader)
-            .map_err(|_| HostError::PluginFailed)
+        if let Err(_error) = state.load(&handle, &mut reader) {
+            let after = permission.and_then(|ops| state_permission_snapshot(handle, ops));
+            return Err(classify_state_failure(before, after));
+        }
+        Ok(())
     }
 
     /// `open_gui` → `clap.ext.gui` negotiation → `create` →
@@ -2602,6 +2609,92 @@ unsafe impl Extension for RuviformEditorOps {
         // `ruviform.editor-ops`, whose pointee is
         // `ClapPluginRuviformEditorOps` by the documented contract.
         Self(unsafe { raw.cast() })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Private state-permission diagnostic extension (`ruviform.state-permission`)
+// ---------------------------------------------------------------------------
+
+/// The `#[repr(C)]` vtable of the private
+/// `ruviform.state-permission` extension — the explicit fixture/adapter
+/// contract that lets the plugin classify a state-verb rejection
+/// without overloading CLAP's boolean failure.
+///
+/// **ABI contract — mirrored verbatim by the fixture**
+/// (`ruviform-plugin-test-clap` `fault.rs`):
+///
+/// - extension id: `ruviform.state-permission`
+/// - field order: `contract_version`, `state_rejection`
+/// - `contract_version(plugin) -> u32` returns `1`.
+/// - `state_rejection(plugin) -> u64` returns a packed diagnostic:
+///   high 32 bits a generation incremented by every rejected state
+///   verb, low 32 bits `1` for plugin-originated permission denial or
+///   `2` for ordinary state rejection. `0` means no rejection yet.
+/// - The adapter snapshots the packed value before one serialized
+///   state verb and consults it after a failure. Only a changed
+///   generation may classify that failure; a bare CLAP `false` is
+///   never evidence of permission denial by itself.
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct ClapPluginRuviformStatePermission {
+    contract_version: Option<unsafe extern "C" fn(plugin: *const clap_plugin) -> u32>,
+    state_rejection: Option<unsafe extern "C" fn(plugin: *const clap_plugin) -> u64>,
+}
+
+/// Host-side handle to `ruviform.state-permission`.
+#[derive(Copy, Clone)]
+struct RuviformStatePermission(
+    RawExtension<PluginExtensionSide, ClapPluginRuviformStatePermission>,
+);
+
+// SAFETY: `IDENTIFIERS` names the private seam whose vtable layout
+// `ClapPluginRuviformStatePermission` pins down; `from_raw` only
+// re-wraps the raw pointer fetched under that id.
+#[expect(unsafe_code)]
+unsafe impl Extension for RuviformStatePermission {
+    const IDENTIFIERS: &[&CStr] = &[c"ruviform.state-permission"];
+    type ExtensionSide = PluginExtensionSide;
+
+    unsafe fn from_raw(raw: RawExtension<Self::ExtensionSide>) -> Self {
+        // SAFETY: the caller guarantees the raw extension answers to
+        // `ruviform.state-permission`, whose pointee is
+        // `ClapPluginRuviformStatePermission` by the documented contract.
+        Self(unsafe { raw.cast() })
+    }
+}
+
+/// Reads the seam's packed diagnostic when the vtable is complete and
+/// speaks contract version 1. `None` means the seam is unusable, never
+/// evidence by itself.
+#[expect(unsafe_code)]
+fn state_permission_snapshot(
+    handle: PluginMainThreadHandle<'_>,
+    ops: RuviformStatePermission,
+) -> Option<u64> {
+    let raw = handle.use_extension(&ops.0);
+    let contract_version = raw.contract_version?;
+    let state_rejection = raw.state_rejection?;
+    // SAFETY: `handle` is the live plugin instance the extension
+    // pointer came from; both signatures are the documented ABI.
+    (unsafe { contract_version(handle.as_raw()) } == 1)
+        // SAFETY: same object and ABI contract as above.
+        .then(|| unsafe { state_rejection(handle.as_raw()) })
+}
+
+/// Maps one failed CLAP state verb using only the explicit fresh
+/// diagnostic. Generic rejection (`2`), a stale diagnostic, an absent
+/// seam and every other outcome stay `PluginFailed`.
+fn classify_state_failure(before: Option<u64>, after: Option<u64>) -> HostError {
+    const STATE_REJECTION_PERMISSION_DENIED: u64 = 1;
+    match (before, after) {
+        (Some(before), Some(after))
+            if after != before
+                && (after & u64::from(u32::MAX)) == STATE_REJECTION_PERMISSION_DENIED =>
+        {
+            HostError::PermissionDenied
+        }
+        _ => HostError::PluginFailed,
     }
 }
 

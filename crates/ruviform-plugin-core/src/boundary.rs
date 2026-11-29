@@ -1137,6 +1137,21 @@ pub enum HostError {
     /// A plugin hook (`init`/processing hooks/state/gui) declined the
     /// operation.
     PluginFailed,
+    /// The plugin explicitly refused a non-RT state operation for
+    /// permission or capability-policy reasons.
+    ///
+    /// This is a plugin-originated state refusal, distinct from
+    /// [`HostError::Unsupported`] (the plugin has no state surface),
+    /// [`HostError::PluginFailed`] (an ordinary or malformed-state
+    /// failure), and every host/OS/filesystem/store permission failure.
+    /// Host-side storage denials must never be reclassified into this
+    /// variant. It is not an RT process-path fault: only non-RT state
+    /// hooks may produce it. ABI adapters may map a generic ABI failure
+    /// to this variant only when an explicit, versioned fixture/adapter
+    /// signal contract says the plugin itself classified that exact
+    /// state operation as permission-denied; a bare VST3
+    /// `kResultFalse` or CLAP boolean failure is never sufficient.
+    PermissionDenied,
     /// The instance does not implement the requested operation
     /// (default state/GUI hooks land here).
     Unsupported,
@@ -1219,6 +1234,9 @@ impl fmt::Display for HostError {
             Self::Lifecycle(error) => write!(f, "lifecycle rejected command: {error}"),
             Self::Prepare(error) => write!(f, "activation rejected: {error}"),
             Self::PluginFailed => f.write_str("plugin hook declined the operation"),
+            Self::PermissionDenied => {
+                f.write_str("plugin denied the state operation for permission reasons")
+            }
             Self::Unsupported => f.write_str("operation not supported by this plugin"),
             Self::Failed => f.write_str("instance is in the terminal failed state"),
             Self::Ipc => f.write_str("inter-process transport failed"),

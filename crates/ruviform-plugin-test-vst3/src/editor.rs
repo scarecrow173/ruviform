@@ -43,7 +43,7 @@ impl TestEditorProcessor {
     ///
     /// **RT contract:** RT-suitable — pure.
     #[must_use]
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(TestFaultProcessor::new())
     }
 }

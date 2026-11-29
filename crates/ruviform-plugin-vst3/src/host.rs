@@ -250,12 +250,13 @@ use vst3::Steinberg::Vst::{
     kSpeakerSr,
 };
 use vst3::Steinberg::{
-    FUnknown, FUnknown_iid, IBStream, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView,
-    IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2, IPluginFactory2Trait,
-    IPluginFactory3, IPluginFactory3Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2,
-    PClassInfoW, TBool, TUID, ViewRect, char8, kInvalidArgument, kNotImplemented, kResultFalse,
-    kResultOk, kResultTrue, tresult,
+    FUnknown, FUnknown_iid, FUnknownVtbl, IBStream, IBStreamTrait, IPlugFrame, IPlugFrameTrait,
+    IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
+    IPluginFactory2Trait, IPluginFactory3, IPluginFactory3Trait, IPluginFactoryTrait, PClassInfo,
+    PClassInfo2, PClassInfoW, TBool, TUID, ViewRect, char8, kInvalidArgument, kNotImplemented,
+    kResultFalse, kResultOk, kResultTrue, tresult,
 };
+use vst3::com_scrape_types::{Guid, Inherits, SmartPtr};
 use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 
 use crate::block;
@@ -3146,6 +3147,140 @@ fn push_report(reports: &mut Vec<Event>, stats: &mut MidiBridgeStats, event: Eve
 }
 
 // ---------------------------------------------------------------------------
+// Fixture-private state-permission diagnostic seam (non-RT)
+// ---------------------------------------------------------------------------
+
+/// `IRvfStatePermission` — the host half of the fixture-private VST3
+/// contract mirrored by `ruviform-plugin-test-vst3/src/state_permission.rs`.
+/// IID `RVFSTATEPERM0001`; vtable is `FUnknown` then `contract_version`,
+/// then `state_rejection`. Version 1 packs the diagnostic in one `u32`:
+/// bits 16-31 generation, bits 0-15 code (`1` permission denial,
+/// `2` generic state rejection). The adapter snapshots the value before
+/// one serialized state verb and uses it only when the generation changed
+/// during that verb. A bare `kResultFalse` is never classified as
+/// permission denial without this explicit fresh signal.
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct IRvfStatePermission {
+    vtbl: *const IRvfStatePermissionVtbl,
+}
+
+#[expect(unsafe_code)]
+unsafe impl Send for IRvfStatePermission {}
+#[expect(unsafe_code)]
+unsafe impl Sync for IRvfStatePermission {}
+
+#[expect(unsafe_code)]
+impl vst3::com_scrape_types::Unknown for IRvfStatePermission {
+    unsafe fn query_interface(this: *mut Self, iid: &Guid) -> Option<*mut c_void> {
+        let ptr = this.cast::<FUnknown>();
+        let mut obj = ptr::null_mut();
+        // SAFETY: `ptr` is a live interface pointer whose vtbl prefix is
+        // `FUnknownVtbl`; arguments are valid for the call.
+        let result = unsafe {
+            ((*(*ptr).vtbl).queryInterface)(ptr, iid.as_ptr().cast::<TUID>(), &raw mut obj)
+        };
+        if result == kResultOk { Some(obj) } else { None }
+    }
+    unsafe fn add_ref(this: *mut Self) -> usize {
+        let ptr = this.cast::<FUnknown>();
+        // SAFETY: `ptr` is a live interface pointer.
+        unsafe { ((*(*ptr).vtbl).addRef)(ptr) as usize }
+    }
+    unsafe fn release(this: *mut Self) -> usize {
+        let ptr = this.cast::<FUnknown>();
+        // SAFETY: `ptr` is a live interface pointer.
+        unsafe { ((*(*ptr).vtbl).release)(ptr) as usize }
+    }
+}
+
+#[expect(unsafe_code)]
+unsafe impl Interface for IRvfStatePermission {
+    type Vtbl = IRvfStatePermissionVtbl;
+    const IID: Guid = *b"RVFSTATEPERM0001";
+    #[inline]
+    fn inherits(iid: &Guid) -> bool {
+        iid == &Self::IID || FUnknown::inherits(iid)
+    }
+}
+
+#[expect(unsafe_code)]
+unsafe impl Inherits<FUnknown> for IRvfStatePermission {}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct IRvfStatePermissionVtbl {
+    base: FUnknownVtbl,
+    contract_version: unsafe extern "system" fn(
+        this: *mut IRvfStatePermission,
+        reserved0: u32,
+        reserved1: u32,
+    ) -> u32,
+    state_rejection: unsafe extern "system" fn(
+        this: *mut IRvfStatePermission,
+        reserved0: u32,
+        reserved1: u32,
+    ) -> u32,
+}
+
+#[expect(unsafe_code)]
+trait IRvfStatePermissionTrait {
+    unsafe fn contract_version(&self, reserved0: u32, reserved1: u32) -> u32;
+    unsafe fn state_rejection(&self, reserved0: u32, reserved1: u32) -> u32;
+}
+
+#[expect(unsafe_code)]
+impl<P> IRvfStatePermissionTrait for P
+where
+    P: SmartPtr,
+    P::Target: Inherits<IRvfStatePermission>,
+{
+    #[inline]
+    unsafe fn contract_version(&self, reserved0: u32, reserved1: u32) -> u32 {
+        let ptr = self.ptr().cast::<IRvfStatePermission>();
+        // SAFETY: `ptr` is live and the slot is the contract vtable.
+        unsafe { ((*(*ptr).vtbl).contract_version)(ptr, reserved0, reserved1) }
+    }
+    #[inline]
+    unsafe fn state_rejection(&self, reserved0: u32, reserved1: u32) -> u32 {
+        let ptr = self.ptr().cast::<IRvfStatePermission>();
+        // SAFETY: `ptr` is live and the slot is the contract vtable.
+        unsafe { ((*(*ptr).vtbl).state_rejection)(ptr, reserved0, reserved1) }
+    }
+}
+
+/// Reads the packed diagnostic from a version-1 seam.
+#[expect(unsafe_code)]
+fn state_permission_snapshot(seam: &ComPtr<IRvfStatePermission>) -> Option<u32> {
+    // SAFETY: `seam` is a live COM interface acquired by QI; reserved
+    // arguments are the contract's required zero pair.
+    (unsafe { seam.contract_version(0, 0) } == 1)
+        // SAFETY: same live interface and zero-reserved contract.
+        .then(|| unsafe { seam.state_rejection(0, 0) })
+}
+
+/// Maps a component state failure through the explicit fresh diagnostic
+/// only. Missing/stale/generic diagnostics keep the ordinary mapping.
+fn state_result_with_permission(
+    result: tresult,
+    before: Option<u32>,
+    seam: Option<&ComPtr<IRvfStatePermission>>,
+) -> Result<(), HostError> {
+    if result == kResultOk || result == kNotImplemented {
+        return state_result(result);
+    }
+    const STATE_REJECTION_PERMISSION_DENIED: u32 = 1;
+    let after = seam.and_then(state_permission_snapshot);
+    if let (Some(before), Some(after)) = (before, after)
+        && after != before
+        && (after & 0xFFFF) == STATE_REJECTION_PERMISSION_DENIED
+    {
+        return Err(HostError::PermissionDenied);
+    }
+    state_result(result)
+}
+
+// ---------------------------------------------------------------------------
 // Standard state verbs (non-RT)
 // ---------------------------------------------------------------------------
 
@@ -3213,10 +3348,16 @@ fn save_component_state(
     let Some(comp_ptr) = comp_stream.to_com_ptr::<IBStream>() else {
         return Err(HostError::PluginFailed);
     };
+    let permission = component.cast::<IRvfStatePermission>();
+    let before = permission.as_ref().and_then(state_permission_snapshot);
     // SAFETY: `component` is a live `IComponent` owned by the caller;
     // `comp_ptr` is a valid `IBStream` whose `ComWrapper` outlives
     // the call.
-    state_result(unsafe { component.getState(comp_ptr.as_ptr()) })?;
+    state_result_with_permission(
+        unsafe { component.getState(comp_ptr.as_ptr()) },
+        before,
+        permission.as_ref(),
+    )?;
     let comp_bytes = comp_stream.take_bytes();
 
     if single_component {
@@ -3269,16 +3410,27 @@ fn restore_component_state(
     let Some(comp_in_ptr) = comp_in.to_com_ptr::<IBStream>() else {
         return Err(HostError::PluginFailed);
     };
+    let permission = component.cast::<IRvfStatePermission>();
+    let before = permission.as_ref().and_then(state_permission_snapshot);
     // SAFETY: `component` is a live `IComponent`; `comp_in_ptr` is a
     // valid `IBStream` positioned at 0 holding `comp_bytes`.
-    state_result(unsafe { component.setState(comp_in_ptr.as_ptr()) })?;
+    state_result_with_permission(
+        unsafe { component.setState(comp_in_ptr.as_ptr()) },
+        before,
+        permission.as_ref(),
+    )?;
 
     let norm = ComWrapper::new(BridgeStream::new());
     let Some(norm_ptr) = norm.to_com_ptr::<IBStream>() else {
         return Err(HostError::PluginFailed);
     };
+    let before = permission.as_ref().and_then(state_permission_snapshot);
     // SAFETY: same contract — `norm_ptr` is the `getState` target.
-    state_result(unsafe { component.getState(norm_ptr.as_ptr()) })?;
+    state_result_with_permission(
+        unsafe { component.getState(norm_ptr.as_ptr()) },
+        before,
+        permission.as_ref(),
+    )?;
     if single_component {
         return Ok(());
     }
