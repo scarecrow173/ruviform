@@ -1,0 +1,292 @@
+{
+  "schemaVersion": 1,
+  "kind": "exact-cross-consumer-tuple-oracle-evidence",
+  "issue": "scarecrow173/ruviform#281",
+  "generatedAt": "2026-11-29T19:53:43Z",
+  "branchIntegration": {
+    "startBaseSha": "6dff97d7e67239375905de06a7bd6c2d134be411",
+    "integratedOriginMainSha": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+    "method": "fast-forward before first branch commit; no merge commit"
+  },
+  "fixedTuple": {
+    "ruviform": "ef848f5c12a7b31a86c4c8a7196c22a1517a1f11",
+    "audioLens": "6b5c2e662c1ec450861fb9109d49ffce2dcf4209",
+    "synvelis": "20088f32c0e319776e4b3ccb98ec2b6b3be9394c"
+  },
+  "localVerification": {
+    "command": "mise run test-ci-consumer-verify",
+    "os": "Windows 11 Pro 25H2 (26200.7462); MINGW64; GNU bash 5.2.37",
+    "exitCode": 0,
+    "result": "pass",
+    "summary": "98 passed / 0 failed / 0 skipped; rerun after integrating origin/main 2cd67b18a44c77ea692f6290d6827bda68aaead4 with exit 0",
+    "acceptanceMeaning": "contract/wiring verification only; not real lane acceptance"
+  },
+  "consumerVerify": {
+    "runId": 46298936199,
+    "url": "https://github.com/scarecrow173/ruviform/actions/runs/46298936199",
+    "event": "workflow_dispatch",
+    "conclusion": "success",
+    "dispatchRef": "main",
+    "dispatchHeadSha": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+    "candidateRuviformRev": "ef848f5c12a7b31a86c4c8a7196c22a1517a1f11",
+    "inputs": {
+      "ruviform_rev": "ef848f5c12a7b31a86c4c8a7196c22a1517a1f11",
+      "audiolens_ref": "6b5c2e662c1ec450861fb9109d49ffce2dcf4209",
+      "audiolens_expected_sha": "6b5c2e662c1ec450861fb9109d49ffce2dcf4209",
+      "synvelis_ref": "20088f32c0e319776e4b3ccb98ec2b6b3be9394c",
+      "synvelis_expected_sha": "20088f32c0e319776e4b3ccb98ec2b6b3be9394c"
+    },
+    "accessMode": "anonymous",
+    "jobs": {
+      "audiolens": {
+        "jobId": 141459414957,
+        "url": "https://github.com/scarecrow173/ruviform/actions/runs/46298936199/job/141459414957",
+        "conclusion": "success"
+      },
+      "synvelis": {
+        "jobId": 141459414976,
+        "url": "https://github.com/scarecrow173/ruviform/actions/runs/46298936199/job/141459414976",
+        "conclusion": "success"
+      }
+    },
+    "artifacts": {
+      "audiolens": "evidence/rf281/consumer-evidence-audiolens-run-46298936199.json",
+      "synvelis": "evidence/rf281/consumer-evidence-synvelis-run-46298936199.json"
+    },
+    "tupleIdentity": {
+      "audiolens": {
+        "expectedSha": "6b5c2e662c1ec450861fb9109d49ffce2dcf4209",
+        "resolvedSha": "6b5c2e662c1ec450861fb9109d49ffce2dcf4209",
+        "shaMatch": true,
+        "artifactStatus": "pass"
+      },
+      "synvelis": {
+        "expectedSha": "20088f32c0e319776e4b3ccb98ec2b6b3be9394c",
+        "resolvedSha": "20088f32c0e319776e4b3ccb98ec2b6b3be9394c",
+        "shaMatch": true,
+        "artifactStatus": "pass"
+      }
+    },
+    "observedOracleTests": {
+      "audiolensObservability": {
+        "command": "mise run test al-cli --test observability",
+        "result": "13 passed; 0 failed; finished in 0.63s",
+        "verdict": "pass"
+      },
+      "audiolensObsNoninterference": {
+        "command": "mise run test al-cli --test obs_noninterference",
+        "result": "2 passed; 0 failed; finished in 11.82s",
+        "verdict": "pass"
+      },
+      "synvelisLogging": {
+        "command": "mise run test synvelis-app --test logging",
+        "result": "11 passed; 0 failed; finished in 0.01s",
+        "verdict": "pass"
+      },
+      "synvelisObsNoninterference": {
+        "canonicalCommand": null,
+        "verdict": "not_run",
+        "owner": "scarecrow173/synvelis#28",
+        "reason": "canonical PCM/RT/Project logging/privacy non-interference oracle test file/command undefined"
+      }
+    },
+    "nonPassLanes": {
+      "audiolens": [
+        {
+          "caseId": "audiolens-gui-consumer-side",
+          "status": "not_run",
+          "requirement": "Required",
+          "owner": "scarecrow173/audio-lens#127"
+        },
+        {
+          "caseId": "audiolens-gui-real-window",
+          "status": "unsupported"
+        },
+        {
+          "caseId": "audiolens-macos-os",
+          "status": "unsupported"
+        }
+      ],
+      "synvelis": [
+        {
+          "caseId": "synvelis-obs-noninterference-oracle",
+          "status": "not_run",
+          "requirement": "Required",
+          "owner": "scarecrow173/synvelis#28"
+        },
+        {
+          "caseId": "synvelis-gui-consumer-side",
+          "status": "not_run",
+          "requirement": "Required",
+          "owner": "scarecrow173/synvelis#176 + scarecrow173/synvelis#177"
+        },
+        {
+          "caseId": "synvelis-gui-real-window",
+          "status": "unsupported"
+        },
+        {
+          "caseId": "synvelis-plugin-native-dock",
+          "status": "unsupported"
+        },
+        {
+          "caseId": "synvelis-macos-os",
+          "status": "unsupported"
+        }
+      ]
+    }
+  },
+  "ruviformCi": {
+    "shaDispatchAttempt": {
+      "command": "gh workflow run ci.yml -R scarecrow173/ruviform --ref ef848f5c12a7b31a86c4c8a7196c22a1517a1f11 -f expected_sha=ef848f5c12a7b31a86c4c8a7196c22a1517a1f11",
+      "exitCode": 1,
+      "error": "GitHub API HTTP 422: workflow_dispatch ref does not accept raw commit SHA",
+      "noSubstitution": true
+    },
+    "temporaryBranch": {
+      "name": "tmp/rf281-ci-evidence-ef848f5c",
+      "pointedAt": "ef848f5c12a7b31a86c4c8a7196c22a1517a1f11",
+      "createdForDispatchOnly": true,
+      "commitsAdded": 0,
+      "fileChanges": 0,
+      "deletedAfterRun": true,
+      "deleteVerification": "remote ref absent after deletion"
+    },
+    "runId": 46302101064,
+    "url": "https://github.com/scarecrow173/ruviform/actions/runs/46302101064",
+    "event": "workflow_dispatch",
+    "conclusion": "success",
+    "dispatchRef": "tmp/rf281-ci-evidence-ef848f5c",
+    "headSha": "ef848f5c12a7b31a86c4c8a7196c22a1517a1f11",
+    "expectedSha": "ef848f5c12a7b31a86c4c8a7196c22a1517a1f11",
+    "expectedShaMatches": true,
+    "summaryArtifact": "evidence/rf281/ci-summary-report-run-46302101064.json",
+    "summaryVerdict": "pass",
+    "declaredJobs": 17,
+    "successfulJobs": 17,
+    "observabilityJobs": [
+      {
+        "job": "observability-verify (ubuntu-latest)",
+        "jobId": 141469794026,
+        "url": "https://github.com/scarecrow173/ruviform/actions/runs/46302101064/job/141469794026",
+        "runnerImage": "ubuntu-26.04 20261122.9.1",
+        "osVersion": "Ubuntu 26.04.1 LTS",
+        "conclusion": "success",
+        "checkoutSha": "ef848f5c12a7b31a86c4c8a7196c22a1517a1f11",
+        "aggregatedTestResultLines": 20,
+        "passed": 1576,
+        "failed": 0
+      },
+      {
+        "job": "observability-verify (windows-latest)",
+        "jobId": 141469794029,
+        "url": "https://github.com/scarecrow173/ruviform/actions/runs/46302101064/job/141469794029",
+        "runnerImage": "windows-2025-vs2026 20261123.321.1",
+        "osVersion": "Windows Server 2025 10.0.26100 Datacenter",
+        "conclusion": "success",
+        "checkoutSha": "ef848f5c12a7b31a86c4c8a7196c22a1517a1f11",
+        "aggregatedTestResultLines": 20,
+        "passed": 1576,
+        "failed": 0
+      },
+      {
+        "job": "observability-verify-macos",
+        "jobId": 141469794022,
+        "url": "https://github.com/scarecrow173/ruviform/actions/runs/46302101064/job/141469794022",
+        "runnerImage": "macos-26-arm64 20261123.0526.1",
+        "osVersion": "macOS 26.7.2 arm64",
+        "conclusion": "success",
+        "checkoutSha": "ef848f5c12a7b31a86c4c8a7196c22a1517a1f11",
+        "aggregatedTestResultLines": 20,
+        "passed": 1576,
+        "failed": 0
+      }
+    ]
+  },
+  "consumerExactShaFullCi": {
+    "audioLens": {
+      "sha": "6b5c2e662c1ec450861fb9109d49ffce2dcf4209",
+      "matchingRuns": [],
+      "verdict": "not_run",
+      "reason": "no existing exact-SHA run found; new consumer CI dispatch outside slice scope"
+    },
+    "synvelis": {
+      "sha": "20088f32c0e319776e4b3ccb98ec2b6b3be9394c",
+      "matchingRuns": [],
+      "verdict": "not_run",
+      "reason": "no existing exact-SHA run found; new consumer CI dispatch outside slice scope"
+    }
+  },
+  "acceptanceAssessment": [
+    {
+      "gate": "ruviform observability 3OS OS-L1 native build/test/feature matrix",
+      "verdict": "pass",
+      "evidence": "run 46302101064; exact SHA; 3OS each passed=1576 failed=0"
+    },
+    {
+      "gate": "exact tuple identity and headless cross-consumer oracle execution",
+      "verdict": "pass",
+      "evidence": "run 46298936199; expected=resolved; shaMatch=true"
+    },
+    {
+      "gate": "audio-lens logging/privacy/CLI stdout and f64 non-interference headless oracle",
+      "verdict": "pass",
+      "evidence": "observability 13/13 pass; obs_noninterference 2/2 pass",
+      "limitations": "headless only; not GUI-L2 or EXT-L3"
+    },
+    {
+      "gate": "synvelis app logging oracle",
+      "verdict": "pass",
+      "evidence": "logging 11/11 pass",
+      "limitations": "headless only"
+    },
+    {
+      "gate": "synvelis PCM/RT/Project logging/privacy non-interference oracle",
+      "verdict": "not_run",
+      "owner": "scarecrow173/synvelis#28",
+      "reason": "canonical test file/command undefined; rf628/test-rt broad lanes not substituted"
+    },
+    {
+      "gate": "consumer exact SHA local Full CI evidence",
+      "verdict": "not_run",
+      "owner": "consumer repos / coordinator",
+      "reason": "no existing exact-SHA runs; consumer dispatch outside scope"
+    },
+    {
+      "gate": "Windows GUI-L2 consumer-side GUI integration",
+      "verdict": "not_run_or_unsupported",
+      "owners": [
+        "scarecrow173/audio-lens#127",
+        "scarecrow173/synvelis#176",
+        "scarecrow173/synvelis#177"
+      ],
+      "reason": "consumer-side lanes not_run; real-window unsupported in Linux headless consumer-verify; no substitution"
+    },
+    {
+      "gate": "Windows EXT-L3 real plugin host/audio endpoint/native dock",
+      "verdict": "not_run_or_unsupported",
+      "owners": [
+        "scarecrow173/synvelis#176",
+        "scarecrow173/ruviform#629",
+        "scarecrow173/ruviform#630",
+        "scarecrow173/ruviform#631"
+      ],
+      "reason": "plugin-native-dock unsupported; real endpoint/test plugin/GUI runner dependencies unresolved"
+    },
+    {
+      "gate": "macOS consumer OS lanes",
+      "verdict": "unsupported_in_this_evidence",
+      "reason": "consumer artifacts mark macos-os unsupported; exact consumer full CI not present"
+    },
+    {
+      "gate": "per-case machine-readable expected/observed and versioned OBS fixture",
+      "verdict": "not_run_not_recorded",
+      "reason": "consumer tests do not emit machine-readable values and OBS versioned fixture is not confirmed; no fabricated values"
+    },
+    {
+      "gate": "rf#219/rf#294 owner-routing handoff",
+      "verdict": "recorded_input_not_issue_handoff",
+      "reason": "issues are CLOSED and were not reopened/commented; artifacts and ledger are routing input"
+    }
+  ],
+  "conclusion": "Headless exact-tuple oracle and ruviform observability OS-L1 evidence were collected. GUI-L2, EXT-L3, consumer-local exact-SHA Full CI, and Synvelis PCM/RT/Project non-interference oracle remain not accepted or missing; rf#281 acceptance is not granted by this evidence."
+}
