@@ -61,6 +61,11 @@ pub trait GraphProcessor: Send {
     /// supported: an Exact Render preflight rejects every processor
     /// that does not report [`OfflineRenderSupport::Verified`].
     /// Non-RT only (consulted at prepare time).
+    ///
+    /// `Verified` は plugin 実装や ABI 一般の性質ではなく、この instance に
+    /// 結び付けられた scoped attestation の有効範囲でのみ意味を持つ。
+    /// 呼び出し側は scope 外の render program・初期 state・host mode・
+    /// process config へこの値を一般化してはならない。
     fn offline_support(&self) -> OfflineRenderSupport {
         OfflineRenderSupport::Unknown
     }
@@ -71,6 +76,16 @@ pub trait GraphProcessor: Send {
 /// [`ruviform_media_core::transport_schedule::InBlockTransportSupport`]:
 /// only end-to-end *verified* support authorizes an Exact Render —
 /// declared-but-unverified and unknown both reject at preflight.
+///
+/// `Verified` の有効範囲は常に scoped である。少なくとも plugin identity/
+/// artifact、ABI、host mode、adapter revision、sample rate・process config・
+/// block contract、transport/event program、初期 state、latency/tail、live
+/// input の有無を含む verification scope に結び付き、VST3/CLAP という
+/// plugin 標準一般や、同じ plugin の別条件へ自動適用されない。証拠は
+/// 独立 reference 実行との bit-exact 一致、または block 分割と浮動小数点
+/// 順序を明示した byte/PCM oracle による一致でなければならない。
+/// `Declared` は未検証の宣言、`Unknown` は未確立であり、どちらも
+/// supported ではない。
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
 ///
@@ -83,7 +98,8 @@ pub enum OfflineRenderSupport {
     /// Declared by the implementation but not verified — never treated
     /// as supported.
     Declared,
-    /// Verified stateful-offline equivalence for this instance.
+    /// Verified stateful-offline equivalence for this instance within
+    /// the attested scope only — never a VST3/CLAP-wide claim.
     Verified,
 }
 

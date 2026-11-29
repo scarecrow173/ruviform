@@ -9,6 +9,8 @@
 
 use std::sync::Arc;
 
+use ruviform_audio::render::TailSpec;
+use ruviform_audio::typed::OfflineRenderSupport;
 use ruviform_audio_core::midi_input::TimedMidiInput;
 use ruviform_media_core::{DeliveryPolicy, InBlockTransportSupport, ScheduleBudget, TimeBase};
 use ruviform_plugin_core::{BusDescriptor, ProcessConfig, contract_from_process_config};
@@ -21,6 +23,397 @@ use crate::input::{INPUT_STAGE_CAPACITY, InputConfig, InputStage, InputTx};
 use crate::node::{CONTROL_CHANNEL_CAPACITY, PluginNode, REPORT_CHANNEL_CAPACITY};
 use crate::status::NodeStatus;
 use ruviform_graph::PortDef;
+
+/// 検証対象だった plugin binary/ABI の識別子。
+///
+/// `Vst3`/`Clap` はその ABI の実バイナリだけを意味し、adapter が形式を
+/// 認識できるというだけでは offline render equivalence を意味しない。
+/// `RuviformNative` は in-process の Ruviform native fixture/host 経路を
+/// 表す。いずれの variant も scope 内の 1 実測系列を識別するのであって、
+/// plugin 標準一般へ適用できる宣言ではない。
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OfflinePluginAbi {
+    /// VST3 ABI の実バイナリ。
+    Vst3,
+    /// CLAP ABI の実バイナリ。
+    Clap,
+    /// Ruviform native `Plugin` fixture（real ABI ではない）。
+    RuviformNative,
+}
+
+/// offline render attestation が属する host mode。
+///
+/// L0 と L1 は process isolation・lookahead/latency・ordering が異なるため、
+/// 一方の実行証拠を他方へ転用しない。現行の real ABI VST3/CLAP adapter は
+/// in-process `create_sendable` endpoint を提供しないため、real ABI の
+/// positive Verified scope は L1 を前提に設計する。L0 の記述があっても
+/// それだけで real ABI L0 endpoint が利用可能とは限らない。
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OfflineHostMode {
+    /// in-process host mode。
+    L0,
+    /// out-of-process host mode。
+    L1,
+}
+
+/// attestation が結び付く plugin artifact の識別方法。
+///
+/// binary hash と fixture version のどちらかを明示し、曖昧な「最新版」や
+/// ビルド済み artifact への裸のパスだけを identity に使わない。
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OfflinePluginArtifact {
+    /// plugin binary 本体の SHA-256（小文字 hex）。
+    BinarySha256(String),
+    /// test fixture の version/revision（source pin または fixture release id）。
+    FixtureVersion(String),
+}
+
+impl OfflinePluginArtifact {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::BinarySha256(value) | Self::FixtureVersion(value) => value.is_empty(),
+        }
+    }
+}
+
+/// offline render verification の scope。
+///
+/// この構造体は「どのインスタンス条件を検証したか」を固定する。特に
+/// `process_config` は block contract (`min_frames`/`max_frames`) を含み、
+/// `live_input` は live MIDI input leg の有無、`latency_frames` は attach
+/// された endpoint が報告した latency を表す。`transport_program_sha256` と
+/// `initial_state_sha256` は verification harness が canonical serialization
+/// から計算した digest であり、event/parameter timing・transport position・
+/// 初期 state の出所を固定する。`tail` は検証時の tail 分類である。
+///
+/// bridge は ABI・host mode・plugin artifact の provenance をホストから
+/// 独立に再証明できない。それらは verification harness が実測対象を
+/// scan/load/instantiate した証拠として発行する scope 情報であり、bridge は
+/// attach 時に観測可能な幾何条件だけを fail-closed に照合する。
+#[derive(Clone, Debug, PartialEq)]
+pub struct OfflineRenderScope {
+    /// `PluginDescriptor::id`。
+    pub plugin_id: String,
+    /// `PluginDescriptor::version` または fixture が定める plugin version。
+    pub plugin_version: String,
+    /// binary hash または fixture version。
+    pub artifact: OfflinePluginArtifact,
+    /// 検証した plugin ABI。VST3/CLAP 一般へは適用しない。
+    pub abi: OfflinePluginAbi,
+    /// 検証した host mode。L0/L1 の証拠は互いに転用しない。
+    pub host_mode: OfflineHostMode,
+    /// adapter/host implementation の revision（commit SHA または同等の pin）。
+    pub adapter_revision: String,
+    /// consumer-declared bus table（順序を含む）。
+    pub buses: Vec<BusDescriptor>,
+    /// graph が bind した audio format。
+    pub port_format: ruviform_audio_core::AudioFormat,
+    /// endpoint attach bounds。
+    pub bounds: EndpointBounds,
+    /// activated process config（sample rate と block contract）。
+    pub process_config: ProcessConfig,
+    /// engine frame base（1 tick = 1 frame）。
+    pub frame_base: TimeBase,
+    /// transport delivery policy。Exact render は通常 `Exact` を要求する。
+    pub policy: DeliveryPolicy,
+    /// bounded scheduling budget。
+    pub budget: ScheduleBudget,
+    /// live MIDI input leg の有無。
+    pub live_input: bool,
+    /// attach された endpoint の latency（frames）。
+    pub latency_frames: u32,
+    /// canonical initial state serialization の SHA-256（小文字 hex）。
+    /// stateless fixture でも「empty initial state」の canonical digestを使う。
+    pub initial_state_sha256: String,
+    /// canonical transport/event program serialization の SHA-256（小文字 hex）。
+    pub transport_program_sha256: String,
+    /// 検証時の tail 分類と長さ。
+    pub tail: TailSpec,
+}
+
+/// positive verification を裏付ける証跡への参照。
+///
+/// `artifact` は再実行可能な evidence path/run id、`oracle` は bit-exact
+/// oracle または byte/PCM oracle の名前と版を識別する。曖昧な「エラーが
+/// なかった」記録を oracle に使わない。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfflineRenderEvidenceRef {
+    /// evidence artifact path、run id、または immutable URL。
+    pub artifact: String,
+    /// 独立 reference oracle の名前と版。
+    pub oracle: String,
+}
+
+/// attestation の検証状態。
+///
+/// `Verified` だけが scoped offline equivalence を主張する。
+/// `Declared`/`NotRun`/`Unsupported`/`Failed` はいずれも `Verified` へ
+/// 昇格しない。失敗分類は evidence 側でも Fail/Unsupported/NotRun を区別し、
+/// silent skip に潰さない。
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OfflineAttestationStatus {
+    /// scope 内で実行検証に合格した。
+    Verified,
+    /// 実装または adapter が対応を宣言するが未検証。
+    Declared,
+    /// 必要な verification が実行されていない。
+    NotRun,
+    /// 対象の ABI/host mode/adapter では利用できない。
+    Unsupported,
+    /// verification は実行されたが失敗した。
+    Failed,
+}
+
+/// scoped offline render attestation。
+///
+/// この値は verification harness が測定した scope と状態を運ぶ入力であり、
+/// bridge が独自に能力を推測する材料ではない。`Verified` の生成には scope と
+/// evidence reference の両方が必須である。bridge は attach 幾何条件が一致する
+/// `Verified` だけを [`OfflineRenderSupport::Verified`] へ投影し、scope
+/// mismatch または未検証入力を昇格させない。
+///
+/// ただし in-process API は暗号学的な真正性保証ではない。呼び出し側は
+/// positive attestation を実際の verification evidence から作らなければ
+/// ならず、この型を手組みして実行証拠の代用にしてはならない。
+#[derive(Clone, Debug, PartialEq)]
+pub struct OfflineRenderAttestation {
+    scope: OfflineRenderScope,
+    status: OfflineAttestationStatus,
+    evidence: Option<OfflineRenderEvidenceRef>,
+    detail: String,
+}
+
+/// attestation construction failure。
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OfflineRenderAttestationError {
+    /// scope の必須文字列 field が空。
+    MissingScopeField(&'static str),
+    /// positive evidence の必須 field が空。
+    MissingEvidenceField(&'static str),
+    /// non-Verified の分類理由が空。
+    MissingDetail,
+    /// SHA-256 field が小文字 hex 64 文字ではない。
+    InvalidSha256(&'static str),
+}
+
+impl core::fmt::Display for OfflineRenderAttestationError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::MissingScopeField(field) => write!(f, "offline scope field {field} is empty"),
+            Self::MissingEvidenceField(field) => {
+                write!(f, "offline evidence field {field} is empty")
+            }
+            Self::MissingDetail => f.write_str("non-Verified offline attestation detail is empty"),
+            Self::InvalidSha256(field) => {
+                write!(
+                    f,
+                    "offline scope field {field} is not lowercase SHA-256 hex"
+                )
+            }
+        }
+    }
+}
+
+impl core::error::Error for OfflineRenderAttestationError {}
+
+impl OfflineRenderAttestation {
+    /// positive verification の attestationを作る。
+    ///
+    /// この constructor は形式検査だけを行い、evidence の実在や内容を検証
+    /// しない。実際の `Verified` 発行は real ABI harness（後続 slice）の
+    /// 責務である。
+    ///
+    /// # Errors
+    ///
+    /// scope の必須文字列が空または SHA-256 field が小文字 hex 64 文字でないか、
+    /// evidence の必須文字列が空なら [`OfflineRenderAttestationError`]。
+    pub fn verified(
+        scope: OfflineRenderScope,
+        evidence: OfflineRenderEvidenceRef,
+    ) -> Result<Self, OfflineRenderAttestationError> {
+        validate_scope(&scope)?;
+        if evidence.artifact.is_empty() {
+            return Err(OfflineRenderAttestationError::MissingEvidenceField(
+                "artifact",
+            ));
+        }
+        if evidence.oracle.is_empty() {
+            return Err(OfflineRenderAttestationError::MissingEvidenceField(
+                "oracle",
+            ));
+        }
+        Ok(Self {
+            scope,
+            status: OfflineAttestationStatus::Verified,
+            evidence: Some(evidence),
+            detail: String::new(),
+        })
+    }
+
+    /// declared-but-unverified の attestationを作る。
+    ///
+    /// # Errors
+    ///
+    /// scope の必須文字列が空または SHA-256 field が小文字 hex 64 文字でないなら
+    /// [`OfflineRenderAttestationError`]。
+    pub fn declared(scope: OfflineRenderScope) -> Result<Self, OfflineRenderAttestationError> {
+        Self::unverified(scope, OfflineAttestationStatus::Declared, String::new())
+    }
+
+    /// verification 未実行の attestationを作る。
+    ///
+    /// # Errors
+    ///
+    /// scope の必須文字列が空または SHA-256 field が小文字 hex 64 文字でないか、
+    /// detail が空なら [`OfflineRenderAttestationError`]。
+    pub fn not_run(
+        scope: OfflineRenderScope,
+        detail: impl Into<String>,
+    ) -> Result<Self, OfflineRenderAttestationError> {
+        Self::unverified(scope, OfflineAttestationStatus::NotRun, detail.into())
+    }
+
+    /// scope が利用不能であることを記録する attestationを作る。
+    ///
+    /// # Errors
+    ///
+    /// scope の必須文字列が空または SHA-256 field が小文字 hex 64 文字でないか、
+    /// detail が空なら [`OfflineRenderAttestationError`]。
+    pub fn unsupported(
+        scope: OfflineRenderScope,
+        detail: impl Into<String>,
+    ) -> Result<Self, OfflineRenderAttestationError> {
+        Self::unverified(scope, OfflineAttestationStatus::Unsupported, detail.into())
+    }
+
+    /// 実行済み verification の失敗を記録する attestationを作る。
+    ///
+    /// # Errors
+    ///
+    /// scope の必須文字列が空または SHA-256 field が小文字 hex 64 文字でないか、
+    /// detail が空なら [`OfflineRenderAttestationError`]。
+    pub fn failed(
+        scope: OfflineRenderScope,
+        detail: impl Into<String>,
+    ) -> Result<Self, OfflineRenderAttestationError> {
+        Self::unverified(scope, OfflineAttestationStatus::Failed, detail.into())
+    }
+
+    fn unverified(
+        scope: OfflineRenderScope,
+        status: OfflineAttestationStatus,
+        detail: String,
+    ) -> Result<Self, OfflineRenderAttestationError> {
+        validate_scope(&scope)?;
+        if !matches!(status, OfflineAttestationStatus::Declared) && detail.is_empty() {
+            return Err(OfflineRenderAttestationError::MissingDetail);
+        }
+        Ok(Self {
+            scope,
+            status,
+            evidence: None,
+            detail,
+        })
+    }
+
+    /// 検証 scope。
+    #[must_use]
+    pub fn scope(&self) -> &OfflineRenderScope {
+        &self.scope
+    }
+
+    /// 検証状態。
+    #[must_use]
+    pub const fn status(&self) -> OfflineAttestationStatus {
+        self.status
+    }
+
+    /// positive evidence reference（`Verified` のときだけ存在する）。
+    #[must_use]
+    pub fn evidence(&self) -> Option<&OfflineRenderEvidenceRef> {
+        self.evidence.as_ref()
+    }
+
+    /// non-Verified の理由または失敗分類の補足。
+    #[must_use]
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    fn support_for(&self, cfg: &AttachConfig, endpoint_latency: u32) -> OfflineRenderSupport {
+        let matches = self.scope.buses == cfg.buses
+            && self.scope.port_format == cfg.port_format
+            && self.scope.bounds == cfg.bounds
+            && self.scope.process_config == cfg.process_config
+            && self.scope.frame_base == cfg.frame_base
+            && self.scope.policy == cfg.policy
+            && self.scope.budget == cfg.budget
+            && self.scope.live_input == cfg.input.is_some()
+            && self.scope.latency_frames == endpoint_latency;
+        match self.status {
+            OfflineAttestationStatus::Verified if matches => OfflineRenderSupport::Verified,
+            OfflineAttestationStatus::Declared if matches => OfflineRenderSupport::Declared,
+            _ => OfflineRenderSupport::Unknown,
+        }
+    }
+}
+
+fn validate_scope(scope: &OfflineRenderScope) -> Result<(), OfflineRenderAttestationError> {
+    for (field, value) in [
+        ("plugin_id", scope.plugin_id.as_str()),
+        ("plugin_version", scope.plugin_version.as_str()),
+        ("adapter_revision", scope.adapter_revision.as_str()),
+        ("initial_state_sha256", scope.initial_state_sha256.as_str()),
+        (
+            "transport_program_sha256",
+            scope.transport_program_sha256.as_str(),
+        ),
+    ] {
+        if value.is_empty() {
+            return Err(OfflineRenderAttestationError::MissingScopeField(field));
+        }
+    }
+    if scope.artifact.is_empty() {
+        return Err(OfflineRenderAttestationError::MissingScopeField("artifact"));
+    }
+    for (field, value) in [
+        ("initial_state_sha256", scope.initial_state_sha256.as_str()),
+        (
+            "transport_program_sha256",
+            scope.transport_program_sha256.as_str(),
+        ),
+    ] {
+        if !is_lower_hex_sha256(value) {
+            return Err(OfflineRenderAttestationError::InvalidSha256(field));
+        }
+    }
+    if let OfflinePluginArtifact::BinarySha256(value) = &scope.artifact
+        && !is_lower_hex_sha256(value)
+    {
+        return Err(OfflineRenderAttestationError::InvalidSha256("artifact"));
+    }
+    Ok(())
+}
+
+fn is_lower_hex_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 /// Everything `attach` needs to mint a [`PluginNode`].
 #[derive(Clone, Debug)]
@@ -115,6 +508,37 @@ pub fn attach(
     handle: PluginHandle,
     cfg: &AttachConfig,
 ) -> Result<Attached, AttachError> {
+    attach_inner(host, handle, cfg, None)
+}
+
+/// `attach` に scoped offline render attestation を明示入力する additive seam。
+///
+/// attestation がない既存の [`attach`] は常に `Unknown` のままである。
+/// この seam は、attach 幾何条件が一致する positive attestationだけを
+/// [`OfflineRenderSupport::Verified`] へ投影する。scope mismatch、
+/// `NotRun`、`Unsupported`、`Failed` は `Unknown`、scope が一致する
+/// `Declared` は `Declared` に留まり、いずれも `Verified` に昇格しない。
+///
+/// **RT contract:** non-RT only.
+///
+/// # Errors
+///
+/// [`attach`] と同じ [`AttachError`]。
+pub fn attach_with_offline_attestation(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    cfg: &AttachConfig,
+    attestation: &OfflineRenderAttestation,
+) -> Result<Attached, AttachError> {
+    attach_inner(host, handle, cfg, Some(attestation.clone()))
+}
+
+fn attach_inner(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    cfg: &AttachConfig,
+    attestation: Option<OfflineRenderAttestation>,
+) -> Result<Attached, AttachError> {
     validate_buses(&cfg.buses, None).map_err(AttachError::Bus)?;
     // L1 reports `Unavailable` (no wire verb) — unverified, not
     // failed; the capability matrix records it and validation
@@ -139,6 +563,12 @@ pub fn attach(
     let endpoint = host
         .prepare_endpoint(handle, cfg.bounds)
         .map_err(AttachError::Host)?;
+    let endpoint_latency = endpoint.latency_frames();
+    let offline_support = attestation
+        .as_ref()
+        .map_or(OfflineRenderSupport::Unknown, |a| {
+            a.support_for(cfg, endpoint_latency)
+        });
     let contract =
         contract_from_process_config(&cfg.process_config, InBlockTransportSupport::Unknown);
     let (ctrl_tx, ctrl_rx) = channel::<NodeControl>(CONTROL_CHANNEL_CAPACITY);
@@ -173,6 +603,8 @@ pub fn attach(
         cfg.bounds.max_frames as usize,
         input_stage,
         input_rx,
+        attestation,
+        offline_support,
     );
     // Single origin: `cfg.frame_base` feeds both halves, so
     // `control.frame_base()` and `node.frame_base()` can never diverge.

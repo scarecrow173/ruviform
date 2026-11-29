@@ -1,0 +1,249 @@
+[test] $ cargo test --locked -p ruviform-audio
+   Compiling autocfg v1.5.1
+   Compiling strength_reduce v0.2.4
+   Compiling bitflags v2.13.2
+   Compiling bytemuck v1.25.2
+   Compiling smallvec v1.16.5
+   Compiling lazy_static v1.5.1
+   Compiling regex-lite v0.1.9
+   Compiling extended v0.1.0
+   Compiling num-traits v0.2.19
+   Compiling windows-sys v0.61.2
+   Compiling static_assertions v1.1.0
+   Compiling rustversion v1.0.23
+   Compiling ruviform-io-wav v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-io-wav)
+   Compiling arc-swap v1.9.5
+   Compiling ruviform-rt v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-rt)
+   Compiling ruviform-observability v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-observability)
+   Compiling num-integer v0.1.47
+   Compiling num-complex v0.4.6
+   Compiling primal-check v0.3.4
+   Compiling transpose v0.2.3
+   Compiling rustfft v6.4.1
+   Compiling symphonia-core v0.6.1
+   Compiling symphonia-metadata v0.6.1
+   Compiling symphonia-codec-adpcm v0.6.1
+   Compiling symphonia-codec-pcm v0.6.1
+   Compiling symphonia-common v0.6.1
+   Compiling symphonia-format-riff v0.6.1
+   Compiling symphonia-format-ogg v0.6.1
+   Compiling symphonia-codec-vorbis v0.6.1
+   Compiling symphonia-format-mkv v0.6.1
+   Compiling symphonia-bundle-flac v0.6.1
+   Compiling symphonia v0.6.1
+   Compiling ruviform-io-symphonia v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-io-symphonia)
+mbx[progress]: 15s elapsed; 31 hits, 1 misses, 0 bypassed, 0 not looked up; ~47.08s compiler work saved
+   Compiling ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-io-file)
+   Compiling audio_thread_priority v0.38.0
+mbx[progress]: 30s elapsed; 31 hits, 2 misses, 1 bypassed, 0 not looked up; ~47.08s compiler work saved
+   Compiling ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-exec)
+mbx[progress]: 45s elapsed; 31 hits, 5 misses, 1 bypassed, 0 not looked up; ~47.08s compiler work saved
+   Compiling ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio)
+mbx[progress]: 1m elapsed; 31 hits, 6 misses, 1 bypassed, 0 not looked up; ~47.08s compiler work saved
+mbx[progress]: 1m 15s elapsed; 31 hits, 8 misses, 1 bypassed, 0 not looked up; ~47.08s compiler work saved
+mbx[progress]: 1m 30s elapsed; 31 hits, 17 misses, 1 bypassed, 0 not looked up; ~47.08s compiler work saved
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 32s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio-78dc5334601dd043.exe)
+
+running 16 tests
+test tests::denormal_flush_zeroes_denormals ... ok
+test tests::denormal_flush_in_graph_order ... ok
+test tests::plan_swap_applies_next_block ... ok
+test tests::plan_teardown_recovers_retired_without_swap ... ok
+test tests::fn_mut_closure_node_pushes_and_pulls ... ok
+test tests::graph_pull_drives_nodes_in_order ... ok
+test tests::rt_callback_path_no_alloc ... ok
+test tests::rt_denormal_flush_no_alloc ... ok
+test tests::session_drives_plan_through_callback ... ok
+test tests::rt_fn_node_pull_no_alloc ... ok
+test tests::rt_plan_active_no_alloc ... ok
+test tests::session_retire_passthrough_and_teardown ... ok
+test tests::mixer_sums_planar_channels ... ok
+test tests::plan_retirement_drops_via_collector_drain ... ok
+test tests::rt_plan_drop_retire_no_alloc ... ok
+test tests::rt_plan_swap_retire_no_alloc ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests\alternate_evaluation.rs (target\debug\deps\alternate_evaluation-e01fe391f0472614.exe)
+
+running 7 tests
+test cb03_sidechain_bus_and_generation_scoped_events ... ok
+test cb05_probe_cross_candidate_alignment ... ok
+test cb01_state_isolation_and_deterministic_compare ... ok
+test cb02_preview_switch_no_main_or_recording_side_effects ... ok
+test cb04c_seek_loop_determinism ... ok
+test cb04b_preflight_failure_isolated ... ok
+test cb04a_offline_render_two_candidates_pdc_tail ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests\legacy_golden.rs (target\debug\deps\legacy_golden-dc432ff469964f81.exe)
+
+running 5 tests
+test legacy_mixer_golden ... ok
+test legacy_plan_swap_golden ... ok
+test legacy_closure_node_golden ... ok
+test legacy_graph_plan_drive_golden ... ok
+test legacy_single_bus_chain_golden ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests\render.rs (target\debug\deps\render-d29452308a127e44.exe)
+
+running 8 tests
+test of03_events_loop_transport_order ... ok
+test of06_publish_lifecycle ... ok
+test of02_midstream_preroll_pdc_tail ... ok
+test of06_failure_injection ... ok
+test of01_block_size_invariance ... ok
+test of06_staging_policy ... ok
+test of05_wav_reopen_verify ... ok
+test of04_live_independence_and_capability_gate ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+     Running tests\typed_activation.rs (target\debug\deps\typed_activation-be59369f79f0b942.exe)
+mbx[progress]: 1m 45s elapsed; 31 hits, 18 misses, 1 bypassed, 0 not looked up; ~47.08s compiler work saved
+
+running 12 tests
+test g2_04_rt_runtime_is_send_not_sync ... ok
+test g2_05_plan_retire_saturation_flagged ... ok
+test g2_05_publish_failure_retains_last_good ... ok
+test g2_05_shutdown_retires_processors ... ok
+test g2_05_retire_queue_saturation_flagged_leak_safe ... ok
+test g2_05_stale_commands_discarded_on_next_activation ... ok
+test g2_05_retirement_deferred_and_collector_drain_observed ... ok
+test g2_04_plan_owned_replaces_state ... ok
+test g2_04_install_remove_order_and_deferred_destruction ... ok
+test g2_04_stable_slot_preserves_state ... ok
+test g2_05_event_channel_full_rejected ... ok
+test g2_05_stale_generation_events_rejected ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests\typed_compiler.rs (target\debug\deps\typed_compiler-a9766227e1ecebad.exe)
+
+running 11 tests
+test g2_02_processor_kind_without_instance_rejected ... ok
+test g2_02_slot_and_processor_overflows_rejected ... ok
+test g2_02_channel_mapped_edge_binds_map ... ok
+test g2_02_reuse_keeps_slot_and_skips_install ... ok
+test g2_02_factory_failure_propagates_and_consumes_nothing ... ok
+test g2_01_fan_in_gets_scratch_slot ... ok
+test g2_01_chain_compiles_to_deterministic_schedule_and_slots ... ok
+test g2_02_removed_node_is_scheduled_for_removal ... ok
+test g2_01_repeated_compile_is_byte_identical ... ok
+test g2_02_delay_overflow_rejected ... ok
+test g2_02_declared_edge_delay_rejected ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\typed_probe.rs (target\debug\deps\typed_probe-39d2f16530054c77.exe)
+
+running 18 tests
+test bounded_capture_metadata_and_stops ... ok
+test stalled_and_dropped_collector_never_blocks ... ok
+test free_pool_exhaustion_records_loss ... ok
+test republish_rebind_guard ... ok
+test rt_probe_process_allocates_nothing ... ok
+test effective_latency_reports_path_delay ... ok
+test mode_transitions_and_output_invariance ... ok
+test pre_post_metrics_share_span_and_match_channel_level ... ok
+test capability_report_classifies_and_is_deterministic ... ok
+test rapid_republishes_commit_only_latest_generation ... ok
+test capture_restarts_with_fresh_budget_under_restart_policy ... ok
+test rebind_preserves_output_golden ... ok
+test capture_stops_at_generation_boundary_by_default ... ok
+test control_plane_errors_are_defined ... ok
+test rebind_reports_and_drops_unresolved_points ... ok
+test telemetry_overflow_drops_records_not_chunks ... ok
+test unwritten_slot_is_unobserved_not_data ... ok
+test rebind_queue_saturation_never_partially_applies ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests\typed_probe_source.rs (target\debug\deps\typed_probe_source-6f1a192be2374502.exe)
+
+running 8 tests
+test decks_never_consumes_capture_chunks ... ok
+test decks_preserves_inferred_availability ... ok
+test availability_classes_map_one_to_one ... ok
+test decks_maps_installed_monitor_probe ... ok
+test inspector_registration_produces_probes_section ... ok
+test rebind_updates_generation_and_preserves_failure_class ... ok
+test decks_tracks_mode_and_capture_statuses ... ok
+test runner_debug_mut_registers_adapter ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\typed_probe_time.rs (target\debug\deps\typed_probe_time-aa8958af6665f1d6.exe)
+
+running 23 tests
+test anchor_evidence_enables_engine_frame_basis ... ok
+test coverage_reconstructs_valid_and_measured_silence ... ok
+test coverage_reconstruction_tracks_off_state ... ok
+test discontinuity_inside_window_is_incomparable ... ok
+test coverage_reconstruction_classifies_status_kinds ... ok
+test mixed_clock_marks_in_window_are_incomparable ... ok
+test clock_mark_wiring_stamps_records ... ok
+test set_clock_mark_is_alloc_free_on_rt_path ... ok
+test rate_mismatch_requires_explicit_conversion ... ok
+test partial_coverage_is_conditional_with_exclusions ... ok
+test format_mismatch_is_incomparable ... ok
+test reconstructed_coverage_drives_conditional_alignment ... ok
+test divergent_engine_epochs_are_series_mismatch ... ok
+test domain_and_epoch_mismatch_are_incomparable ... ok
+test empty_joint_coverage_is_incomparable ... ok
+test clock_mark_does_not_change_output_pcm ... ok
+test estimated_provenance_demotes_to_conditional ... ok
+test generation_span_is_not_coordinate_continuity ... ok
+test unknown_latency_is_not_treated_as_zero ... ok
+test same_series_probes_align_with_latency_offset ... ok
+test unknown_clock_never_aligns ... ok
+test shared_cursor_aligns_with_latency_offset ... ok
+test telemetry_loss_downgrades_coverage_to_unknown ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests\typed_probe_time_align.rs (target\debug\deps\typed_probe_time_align-bb52200e7176348a.exe)
+
+running 11 tests
+test rt_capture_process_allocates_nothing ... ok
+test telemetry_loss_marks_coverage_unknown ... ok
+test capture_pcm_aligns_bit_exact_with_offsets ... ok
+test real_record_spans_drive_explicit_boundaries ... ok
+test lost_blocks_are_masked_from_pcm_comparison ... ok
+test epoch_bump_splits_incomparable_and_discontinuity ... ok
+test probe_off_window_is_conditional_and_masked ... ok
+test real_record_spans_reject_identity_mismatches ... ok
+test monitor_metric_levels_match_independent_fixture ... ok
+test generation_rebind_is_explicit_boundary ... ok
+test monitor_align_reports_latency_offsets ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\typed_runtime.rs (target\debug\deps\typed_runtime-20f64b9a6a8f923c.exe)
+
+running 7 tests
+test g2_06_channels_gated_feed_before_first_process_lands ... ok
+test g2_06_variable_and_odd_frame_counts ... ok
+test rt_typed_process_no_alloc ... ok
+test g2_03_pdc_compensates_latency_difference_at_merge ... ok
+test g2_06_unwritten_input_triggers_uninitialized_read_fault ... ok
+test g2_06_frames_above_max_rejected_and_zero_is_noop ... ok
+test g2_06_end_to_end_chain_at_64_128_256 ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests ruviform_audio
+
+running 2 tests
+test crates\ruviform-audio\src\typed\probe\source.rs - typed::probe::source::ProbeSourceAdapter (line 206) - compile ... ok
+test crates\ruviform-audio\src\plan.rs - plan::PlanSwap::drain_retired (line 196) ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+all doctests ran in 1.31s; merged doctests compilation took 1.15s
+mbx[cache]: 31 hits, 18 misses, 2 bypassed; 0 B downloaded, 0 B uploaded, 429.1 MiB stored locally
+mbx[savings]: 31 compilations arrived precompiled. somewhere a fan is not spinning. (47s saved)

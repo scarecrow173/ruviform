@@ -31,7 +31,7 @@
 
 use core::array;
 
-use ruviform_audio::typed::{GraphProcessor, InputView, NodeIo, OutputView};
+use ruviform_audio::typed::{GraphProcessor, InputView, NodeIo, OfflineRenderSupport, OutputView};
 use ruviform_audio_core::midi_input::TimedMidiInput;
 use ruviform_graph::{Direction, NodeSpec, PortFormat, PortRole};
 use ruviform_media_core::{
@@ -52,6 +52,7 @@ use ruviform_plugin_host::{HostError, PluginEndpoint};
 use ruviform_rt::RtContext;
 use ruviform_rt::{Consumer, Producer};
 
+use crate::attach::OfflineRenderAttestation;
 use crate::control::{NodeControl, NodeReport};
 use crate::input::InputStage;
 use crate::status::{Counter, NodeStatus};
@@ -740,6 +741,10 @@ pub struct PluginNode {
     last_ctx: Option<(SpanCtxKey, i64)>,
     silent: Vec<Vec<f32>>,
     vault: PlanVault,
+    /// attach で受け取った scoped attestation（監査用に保持）。
+    offline_attestation: Option<OfflineRenderAttestation>,
+    /// attach 時に投影した offline render capability。RT path では再評価しない。
+    offline_support: OfflineRenderSupport,
 }
 
 impl PluginNode {
@@ -765,6 +770,8 @@ impl PluginNode {
         scratch_frames: usize,
         input_stage: Option<InputStage>,
         input_rx: Option<Consumer<TimedMidiInput>>,
+        offline_attestation: Option<OfflineRenderAttestation>,
+        offline_support: OfflineRenderSupport,
     ) -> Self {
         let (bus_in, bus_out) = split_buses(buses);
         let silent_channels = bus_in
@@ -823,7 +830,29 @@ impl PluginNode {
                 .map(|_| vec![0.0; scratch_frames])
                 .collect(),
             vault: PlanVault::new(PLAN_VAULT_CAPACITY),
+            offline_attestation,
+            offline_support,
         }
+    }
+
+    /// attach に渡された scoped attestation。`None` は attestation 未入力で、
+    /// capability Unknown の意味論を越える証拠ではない。
+    ///
+    /// **RT contract:** non-RT only — 監査・検証用メタデータ参照。
+    #[must_use]
+    pub fn offline_attestation(&self) -> Option<&OfflineRenderAttestation> {
+        self.offline_attestation.as_ref()
+    }
+
+    /// attach 時に投影された offline render capability。
+    ///
+    /// positive attestationでも scope mismatch なら `Verified` にはならない。
+    /// この値は [`GraphProcessor::offline_support`] が返す同一の値である。
+    ///
+    /// **RT contract:** RT-suitable — `Copy` value read。
+    #[must_use]
+    pub const fn offline_support(&self) -> OfflineRenderSupport {
+        self.offline_support
     }
 
     /// The attach-time frame base — the same `AttachConfig::frame_base`
@@ -922,6 +951,10 @@ impl PluginNode {
 impl GraphProcessor for PluginNode {
     fn latency(&self) -> u32 {
         self.endpoint.latency_frames()
+    }
+
+    fn offline_support(&self) -> OfflineRenderSupport {
+        self.offline_support
     }
 
     fn process(&mut self, io: &mut NodeIo<'_>, _ctx: &RtContext) {

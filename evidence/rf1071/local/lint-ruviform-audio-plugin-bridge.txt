@@ -1,0 +1,5 @@
+[lint] $ if [ "$#" -lt 1 ]; then
+    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio-plugin-bridge)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.40s
+mbx[cache]: 0 hits, 0 misses, 6 not looked up, 8 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: swept up 20.8 TiB logical so far. the broom is content-addressed.

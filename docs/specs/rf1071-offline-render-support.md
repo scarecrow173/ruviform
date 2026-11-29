@@ -1,0 +1,118 @@
+---
+id: "SPEC-OwR1rj9GBJ1Hbwm0XVIIQg"
+type: "spec"
+status: "proposed"
+title: "rf#1071 OfflineRenderSupport Verified scoped attestation foundation spec"
+created: "2026-11-29"
+updated: "2026-11-29"
+owners: []
+relations:
+  source:
+    - "https://github.com/scarecrow173/ruviform/issues/1071"
+  changes:
+    added:
+      - "docs/designs/rf1071-offline-render-support.md"
+      - "docs/test-specs/rf1071-offline-render-support.md"
+      - "docs/impl/ir/rf1071-offline-render-support.md"
+      - "evidence/rf1071/"
+    modified: []
+    deleted: []
+    renamed: []
+    moved: []
+    generated: []
+  implements: []
+  implemented-by:
+    - "docs/designs/rf1071-offline-render-support.md"
+  depends-on:
+    - "docs/specs/issue-198-sequential-offline-render.md"
+  blocks: []
+  supersedes: []
+  superseded-by: []
+  related:
+    - "docs/specs/issue-198-sequential-offline-render.md"
+  refines:
+    - "docs/specs/issue-198-sequential-offline-render.md"
+  refined-by: []
+  derives-from:
+    - "https://github.com/scarecrow173/ruviform/issues/1071"
+  derived-by:
+    - "docs/designs/rf1071-offline-render-support.md"
+    - "docs/test-specs/rf1071-offline-render-support.md"
+  verifies: []
+  verified-by:
+    - "docs/test-specs/rf1071-offline-render-support.md"
+  references: []
+  defers:
+    - "real ABI offline verification harness"
+    - "L1 positive execution evidence"
+    - "fixture oracle"
+  deferred-by: []
+---
+
+# rf#1071 — OfflineRenderSupport scoped attestation foundation spec
+
+## 目的
+
+Issue rf#1071 のうち foundation slice として、`OfflineRenderSupport::Verified` の scope、必要証拠、attestation 有効範囲、`Unknown`/`Declared` との区別、VST3/CLAP 一般への非適用を authoritative に定義し、production bridge へ fail-closed projection の additive seam を実装する。
+
+## slice scope
+
+本 slice に含める。
+
+1. scoped attestation の public contract と rustdoc。
+2. production bridge が `OfflineRenderAttestation` を受け取り `PluginNode::offline_support` へ反映する additive API。
+3. attestation なし、scope mismatch、未検証入力が `Verified` にならない negative test。
+4. capability matrix の `offline_render` 次元と `state_save_restore` との非同一性 pin。
+5. attestation なしの production `PluginNode` が render preflight で reject される回帰 test。
+
+本 slice に含めない。
+
+- real ABI VST3/CLAP test plugin による positive verification harness。
+- positive `Verified` issuance とその実行 evidence。
+- deterministic stateful fixture oracle。
+- non-default block split/callback chunk の real ABI equivalence。
+- L1 execution evidence。
+- host provenance query や wire/adapter surface の変更。
+
+## 要求
+
+### FR-1 scoped Verified contract
+
+`Verified` は instance-scoped であり、plugin identity/artifact、ABI、host mode、adapter revision、sample rate/process config/block contract、transport/event program、初期 state、latency/tail、live-input presence を含む scope に限定されなければならない。VST3/CLAP 標準一般や同 plugin の別条件へ一般化しない。
+
+### FR-2 evidence contract
+
+positive verification は independent reference との bit-exact 一致、または block 分割と浮動小数点順序を考慮した明示的 byte/PCM oracle を必要とする。「エラーがない」だけの判定を oracle にしない。
+
+### FR-3 fail-closed bridge projection
+
+`attach` は attestation なしで従来どおり `Unknown` を維持する。`attach_with_offline_attestation` は positive attestationを受け取っても、attach 時に観測可能な scope が一致しなければ `Verified` に投影しない。`NotRun`/`Unsupported`/`Failed` は `Unknown`、一致した `Declared` は `Declared` に留める。
+
+### FR-4 render preflight の非後退
+
+`PreparedRender`/render preflight は、attestation なしの production `PluginNode` を含め、`Verified` 以外の processor を reject し続ける。
+
+### FR-5 capability matrix
+
+capability matrix に offline render support を独立次元で追加する。`state_save_restore = Verified` は offline `Verified` を意味しない。real ABI harness 未実測の間は backend 行を `Unknown` とし、`Unknown` を Pass へ読み替えない。
+
+### FR-6 additive API
+
+既存の `AttachConfig` struct literal 利用者を破壊しない additive seam とする。本 slice のために plugin-test crate、wire command、adapter host surface を変更しない。
+
+## 状態分類
+
+- `Verified`: scope 内で必要な oracle による検証に合格した。
+- `Declared`: 実装または adapter が対応を宣言するが未検証。supported ではない。
+- `NotRun`: 必要な検証を実行していない。Pass ではなく、理由 detail を持つ。
+- `Unsupported`: 対象 ABI/host mode/adapter で利用できない。Pass ではなく、理由 detail を持つ。
+- `Failed`: 検証を実行し失敗した。silent skip ではなく、失敗分類の detail を持つ。
+
+## acceptance mapping（foundation slice）
+
+- AC1（contract）: FR-1/FR-2 を rustdoc と design/spec に定義する。
+- AC2（bridge projection）: FR-3 を additive API と negative testで示す。
+- AC3（capability matrix）: FR-5 を `cap.rs` と regression testで示す。
+- AC9 のうち foundation regression: FR-4 を production bridge integration testで示す。
+
+AC4-8 と failure matrix 相当の実行証拠は後続 slice。本 slice はそれらを `NotRun` または residual として記録し、Pass へ読み替えない。

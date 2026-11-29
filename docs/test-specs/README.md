@@ -322,6 +322,8 @@ Directory: `docs/test-specs`
 | TSPEC-034ZaaChildInventory01 | Issue #532 child-inventory probe — test spec | approved | [issue-532-child-inventory.md](./issue-532-child-inventory.md) |
 | TSPEC-034ZaaRasterfix00001 | Issue #532 raster-fix oracle — test spec | approved | [issue-532-rasterfix.md](./issue-532-rasterfix.md) |
 
+| TSPEC-QDyOClFY1wwiWZy0cw946w | rf#1071 OfflineRenderSupport scoped attestation foundation test spec | proposed | [rf1071-offline-render-support.md](./rf1071-offline-render-support.md) |
+
 ## Settled <!-- doc-suite:settled-index -->
 
 | ID | Title | Status | File |
