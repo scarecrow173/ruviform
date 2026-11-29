@@ -1,0 +1,10 @@
+[check] $ cargo check --locked --all-targets -p ruviform-plugin-host
+    Checking windows-sys v0.61.2
+    Checking audio_thread_priority v0.38.0
+    Checking ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-io-file)
+    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-host)
+    Checking ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-exec)
+    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.34s
+mbx[cache]: 19 hits, 1 misses; 0 B downloaded, 0 B uploaded, 6.2 KiB stored locally
+mbx[savings]: 12.3 TiB logical of target/ had outlived its checkouts. it has been dealt with.

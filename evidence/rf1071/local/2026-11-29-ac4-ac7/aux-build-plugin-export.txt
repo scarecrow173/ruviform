@@ -1,0 +1,2 @@
+[build] $ cargo build --locked -p ruviform-plugin-export
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.46s

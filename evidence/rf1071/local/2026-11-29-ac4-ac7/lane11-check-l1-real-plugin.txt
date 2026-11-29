@@ -1,0 +1,10 @@
+[check-l1-real-plugin] $ cargo check -p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --all-targets --features ruviform-plugin-clap/host,ruviform-plugin-vst3/host,ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner
+    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio-plugin-bridge)
+    Checking ruviform-plugin-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-vst3)
+    Checking ruviform-plugin-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-clap)
+    Checking ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-test-vst3)
+    Checking ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-plugin-test-clap)
+    Checking ruviform-audio-test v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-harness\crates\ruviform-audio-test)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.72s
+mbx[cache]: 12 hits, 1 misses, 16 not looked up, 17 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: found 12.3 TiB logical of target/ whose checkouts left long ago. the estate has been settled.

@@ -6,20 +6,20 @@
 
 | lane | verdict | exit | evidence |
 | --- | --- | ---: | --- |
-| `mise run build ruviform-plugin-export` | Pass | 0 | `local/2026-11-29-ac4-ac7/aux-build-plugin-export.log` |
-| `mise run fmt-check` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane01-fmt-check.log` |
-| `mise run check ruviform-audio` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane02-check-audio.log` |
-| `mise run lint ruviform-audio` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane03-lint-audio.log` |
-| `mise run test ruviform-audio` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane04-test-audio.log` |
-| `mise run check ruviform-audio-plugin-bridge` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane05-check-plugin-bridge.log` |
-| `mise run lint ruviform-audio-plugin-bridge` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane06-lint-plugin-bridge.log` |
-| `mise run test ruviform-audio-plugin-bridge` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane07-test-plugin-bridge.log` |
-| `mise run check ruviform-plugin-host` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane08-check-plugin-host.log` |
-| `mise run lint ruviform-plugin-host` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane09-lint-plugin-host.log` |
-| `mise run test ruviform-plugin-host` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane10-test-plugin-host.log` |
-| `mise run check-l1-real-plugin` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane11-check-l1-real-plugin.log` |
-| `mise run lint-l1-real-plugin` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane12-lint-l1-real-plugin.log` |
-| `mise run test-l1-real-plugin` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane13-test-l1-real-plugin.log` |
+| `mise run build ruviform-plugin-export` | Pass | 0 | `local/2026-11-29-ac4-ac7/aux-build-plugin-export.txt` |
+| `mise run fmt-check` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane01-fmt-check.txt` |
+| `mise run check ruviform-audio` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane02-check-audio.txt` |
+| `mise run lint ruviform-audio` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane03-lint-audio.txt` |
+| `mise run test ruviform-audio` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane04-test-audio.txt` |
+| `mise run check ruviform-audio-plugin-bridge` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane05-check-plugin-bridge.txt` |
+| `mise run lint ruviform-audio-plugin-bridge` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane06-lint-plugin-bridge.txt` |
+| `mise run test ruviform-audio-plugin-bridge` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane07-test-plugin-bridge.txt` |
+| `mise run check ruviform-plugin-host` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane08-check-plugin-host.txt` |
+| `mise run lint ruviform-plugin-host` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane09-lint-plugin-host.txt` |
+| `mise run test ruviform-plugin-host` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane10-test-plugin-host.txt` |
+| `mise run check-l1-real-plugin` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane11-check-l1-real-plugin.txt` |
+| `mise run lint-l1-real-plugin` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane12-lint-l1-real-plugin.txt` |
+| `mise run test-l1-real-plugin` | Pass | 0 | `local/2026-11-29-ac4-ac7/lane13-test-l1-real-plugin.txt` |
 
 補助 lane `build ruviform-plugin-export` は host testが要求する runner artifactを先に用意するためだけに実行した。今回の canonical host testは retryなし exit 0である。
 
