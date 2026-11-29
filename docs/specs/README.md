@@ -285,6 +285,8 @@ Directory: `docs/specs`
 | SPEC-034ZaaChildInventory001 | Issue #532 child-inventory slice（child HWND inventory + capture-plane 分離 + env arm 検証 + child-level layered retry） | approved | [issue-532-child-inventory.md](./issue-532-child-inventory.md) |
 | SPEC-034ZaaRasterfix000001 | Issue #532 raster-fix slice（private container class + paint drain + reparent/layered treatment arms + pixel-based fix oracle） | approved | [issue-532-rasterfix.md](./issue-532-rasterfix.md) |
 
+| SPEC-OwR1rj9GBJ1Hbwm0XVIIQg | rf#1071 OfflineRenderSupport Verified scoped attestation foundation spec | proposed | [rf1071-offline-render-support.md](./rf1071-offline-render-support.md) |
+
 ## Settled <!-- doc-suite:settled-index -->
 
 | ID | Title | Status | File |
