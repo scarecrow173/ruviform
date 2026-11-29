@@ -66,8 +66,11 @@ pub struct AdapterCapability {
     /// 全 plugin を offline exact render に使える意味ではない。instance 毎の
     /// `Verified` は scoped attestation が evidence・scope・host mode に
     /// 一致した場合だけであり、`state_save_restore = Verified` からは
-    /// いかなる offline 能力も導かない。real ABI harness未実測の現在は
-    /// 全 backend で `Unknown` が正直な値である。
+    /// いかなる offline 能力も導かない。L1 の `Verified` は VST3/CLAP
+    /// `test_stateful` fixture・8192-frame activation/callback・
+    /// lookahead 64・48 kHz stereo・deterministic gain program に限定された
+    /// 測定済み scope を表し、sub-`max_frames` split や arbitrary pluginを
+    /// 含まない。
     pub offline_render: CapabilityLevel,
     /// Crash isolation (panic/failure converges to `Failed`, host and
     /// other instances continue).
@@ -146,7 +149,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             min_frames_enforced: Declared,
             state_save_restore: Verified,
             coordinated_state_capture: Declared,
-            offline_render: Unknown,
+            offline_render: Verified,
             crash_isolation: Verified,
             param_event_precision: Verified,
             per_note_param: Unsupported,
@@ -155,7 +158,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Verified,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
-            notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility; coordinated capture propagation is fixture-proven through l1-test-worker but remains Declared because the production runner/real ABI path has no positive evidence; offline render is unmeasured on the L1 route",
+            notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility; coordinated capture propagation is fixture-proven through l1-test-worker but remains Declared because the production runner/real ABI path has no positive evidence; offline render is Verified only for the scoped real-ABI VST3/CLAP test_stateful L1 baseline measured in rf#1071 (48 kHz stereo, 8192-frame activation and callback, lookahead 64, no live input, deterministic RFST initial state and gain-event program); the 128-frame sub-max split did not remain bit-exact and is outside the Verified scope",
         },
         Backend::Clap => AdapterCapability {
             bus_enumeration: Unavailable,
@@ -283,12 +286,27 @@ mod tests {
                 "coordinated capture is a distinct capability from byte save/restore"
             );
         }
-        for backend in [Backend::L0, Backend::L1, Backend::Clap, Backend::Vst3] {
+        assert_offline_render_rows_are_scoped();
+    }
+
+    fn assert_offline_render_rows_are_scoped() {
+        assert_eq!(
+            capability_for(Backend::L1).offline_render,
+            CapabilityLevel::Verified,
+            "rf#1071 scoped VST3/CLAP real-ABI baseline evidence promotes only the L1 row"
+        );
+        assert!(
+            capability_for(Backend::L1)
+                .notes
+                .contains("128-frame sub-max split did not remain bit-exact"),
+            "the L1 promotion note must retain the non-invariant split boundary"
+        );
+        for backend in [Backend::L0, Backend::Clap, Backend::Vst3] {
             let row = capability_for(backend);
             assert_eq!(
                 row.offline_render,
                 CapabilityLevel::Unknown,
-                "no backend has executed offline-render evidence in this foundation slice"
+                "fixture-scoped L1 evidence never promotes L0 or an ABI-wide adapter row"
             );
             if row.state_save_restore == CapabilityLevel::Verified {
                 assert_ne!(

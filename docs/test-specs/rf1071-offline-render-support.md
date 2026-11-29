@@ -2,7 +2,7 @@
 id: "TSPEC-QDyOClFY1wwiWZy0cw946w"
 type: "test-spec"
 status: "proposed"
-title: "rf#1071 OfflineRenderSupport scoped attestation foundation test spec"
+title: "rf#1071 OfflineRenderSupport scoped attestation and offline verification test spec"
 created: "2026-11-29"
 updated: "2026-11-29"
 owners: []
@@ -13,6 +13,8 @@ relations:
   changes:
     added:
       - "crates/ruviform-audio-plugin-bridge/tests/offline_attestation.rs"
+      - "crates/ruviform-plugin-test-vst3/tests/l1_offline_render_test_plugin_e2e.rs"
+      - "crates/ruviform-plugin-test-clap/tests/l1_offline_render_test_plugin_e2e.rs"
     modified:
       - "crates/ruviform-audio-plugin-bridge/src/cap.rs"
     deleted: []
@@ -109,9 +111,29 @@ relations:
 
 以下は本 slice の Pass根拠にしない。
 
-1. real ABI VST3/CLAP test plugin を production scan/load/instantiate/activate/start/attach 経路で使う positive harness。
-2. deterministic stateful case の initial state、parameter/event timing、transport position、latency/PDC、tail を含む independent reference oracle。
-3. non-default block split/callback chunk equivalence または non-Verified 判定。
-4. L1 out-of-process real ABI evidence。
-5. verification failure、missing artifact、plugin crash/timeout、scope mismatch の Fail/Unsupported/NotRun 機械可読 evidence matrix。
-6. render program digest と attestation scopeの実行時照合。
+1. verification failure、missing artifact、plugin crash/timeout injection、scope mismatch の Fail/Unsupported/NotRun 機械可読 evidence matrix（AC8）。
+2. render program digest と attestation scopeの実行時照合。
+3. host provenance queryとrf#1072 capture provenance語彙統合。
+
+
+## AC4-7 execution cases（implemented）
+
+### rf1071-t09_real_abi_l1_offline_baseline_vst3_clap
+
+- Given: real ABI `test_stateful` cdylibと L1 runner、48 kHz stereo、activation/callback 8192 frames、lookahead 64、range `0..4096`、tail 4096、live inputなし。
+- When: provisional measurement renderを実行し、一致時だけ final attestationで fresh confirmation renderを実行する。
+- Then: 両 ABIとも initial state/plain gain 1.0、gain events、transport position、latency/PDC、tailを含む independent oracleと bit-exact一致し、`passthrough_submits == lookahead_blocks`、`dropped_submits/results_failed/results_dropped == 0`。confirmationのみ `verified_issued=true`。
+- Covers: AC4/AC5/AC7/FR-7/FR-8/FR-9。
+
+### rf1071-t10_callback_chunk_128_probe_not_promoted
+
+- Given: baselineと同一 input/event/state scope、callback chunk 128。
+- When: production renderを実行する。
+- Then: bit-exact不変でなければ outcome は Failed、`verified_issued=false`。本測定では oracle mismatchと L1 drop/pass-through anomalyがあり、sub-max split scopeは Verifiedにしない。
+- Covers: AC6/FR-10。
+
+### rf1071-t11_l1_capability_matrix_scoped_update
+
+- Given: 両 ABIの baseline confirmation pass。
+- Then: `Backend::L1.offline_render=Verified` の notesに scopeと non-invariant split境界を記録し、`Backend::Clap`/`Backend::Vst3`/`Backend::L0` は Unknownのまま。
+- Covers: AC7/FR-11。

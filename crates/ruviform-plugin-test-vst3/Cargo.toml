@@ -98,6 +98,12 @@ ruviform-plugin-host = { path = "../ruviform-plugin-host" }
 ruviform-audio = { path = "../ruviform-audio" }
 ruviform-audio-plugin-bridge = { path = "../ruviform-audio-plugin-bridge" }
 ruviform-audio-test = { path = "../ruviform-audio-test" }
+# rf#1071 offline-render harness: the test target constructs the production
+# render driver output surface directly. These are existing workspace path
+# dev-dependencies only; no external dependency is added.
+ruviform-exec = { path = "../ruviform-exec" }
+ruviform-io-file = { path = "../ruviform-io-file" }
+ruviform-media-io = { path = "../ruviform-media-io" }
 # Issue #253 OS-endpoint e2e (`tests/os_endpoint_midi_e2e.rs`): the
 # verifier enumerates/opens the production `SystemBackend` MIDI ports
 # (WinMM on Windows, `Unsupported` elsewhere) as the real OS endpoint
