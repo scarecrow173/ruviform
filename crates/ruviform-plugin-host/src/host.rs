@@ -1675,6 +1675,7 @@ mod tests {
         fail_start: bool,
         panic_in_process: bool,
         panic_in_save: bool,
+        wrong_capture_echo: bool,
     }
 
     impl PluginProcessor for SendGain {
@@ -1749,9 +1750,19 @@ mod tests {
             &mut self,
             context: StateCaptureContext,
         ) -> Result<StateCaptureResponse, HostError> {
+            let token = if self.wrong_capture_echo {
+                StateCaptureToken::new(
+                    context.token().generation(),
+                    context.token().nonce() + 1,
+                    context.token().scope(),
+                    context.token().expires_at_ticks(),
+                )
+            } else {
+                context.token()
+            };
             Ok(StateCaptureResponse {
                 bytes: self.gain.to_le_bytes().to_vec(),
-                token: context.token(),
+                token,
             })
         }
         fn open_gui(&mut self, _parent: ParentLease) -> Result<GuiHandle, HostError> {
@@ -1771,6 +1782,7 @@ mod tests {
         fail_start: bool,
         panic_in_process: bool,
         panic_in_save: bool,
+        wrong_capture_echo: bool,
     }
 
     impl SendGainFactory {
@@ -1780,6 +1792,7 @@ mod tests {
                 fail_start: false,
                 panic_in_process: false,
                 panic_in_save: false,
+                wrong_capture_echo: false,
             }
         }
         fn make(&self) -> SendGain {
@@ -1789,6 +1802,7 @@ mod tests {
                 fail_start: self.fail_start,
                 panic_in_process: self.panic_in_process,
                 panic_in_save: self.panic_in_save,
+                wrong_capture_echo: self.wrong_capture_echo,
             }
         }
     }
@@ -2188,6 +2202,41 @@ mod tests {
     }
 
     #[test]
+    fn l0_capture_wrong_echo_is_plugin_failed_without_delivering_bytes() {
+        let mut host = InProcessHost::new();
+        host.register_factory(Box::new(SendGainFactory {
+            wrong_capture_echo: true,
+            ..SendGainFactory::new()
+        }));
+        let handle = instantiate(&mut host, SEND_DESCRIPTOR.id);
+        let context = match host.execute(HostCommand::BeginStateCapture { handle }) {
+            Ok(HostReply::StateCaptureAgreement { context }) => context,
+            other => panic!("unexpected begin reply: {other:?}"),
+        };
+        let result = host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed {
+                token: context.token(),
+            },
+        });
+        assert_eq!(result, Err(HostError::PluginFailed));
+        assert!(
+            !matches!(result, Ok(HostReply::CapturedState { .. })),
+            "a mismatched echo must never deliver captured bytes"
+        );
+        assert_eq!(
+            host.execute(HostCommand::CaptureState {
+                handle,
+                mode: StateCaptureMode::Agreed {
+                    token: context.token(),
+                },
+            }),
+            Err(HostError::InvalidValue),
+            "the failed echo check still consumes the single-use token"
+        );
+    }
+
+    #[test]
     fn l0_capture_agreement_rejects_mismatch_restore_invalidation_and_processing() {
         let mut host = send_host();
         let handle = instantiate(&mut host, SEND_DESCRIPTOR.id);
@@ -2255,6 +2304,23 @@ mod tests {
                 lifecycle: LifecycleState::Created
             }
         ));
+
+        drive_to_processing(&mut host, shared);
+        let processing = match host.execute(HostCommand::CaptureState {
+            handle: shared,
+            mode: StateCaptureMode::AdHoc,
+        }) {
+            Ok(HostReply::CapturedState { outcome }) => outcome,
+            other => panic!("unexpected processing ad-hoc reply: {other:?}"),
+        };
+        assert_eq!(processing.bytes, 2.0_f32.to_le_bytes());
+        assert_eq!(
+            processing.provenance,
+            StateCaptureProvenance::Unverified {
+                lifecycle: LifecycleState::Processing,
+            },
+            "processing ad-hoc capture must stay unverified rather than coordinated"
+        );
 
         let plain = instantiate(&mut host, PLAIN_DESCRIPTOR.id);
         assert_eq!(
