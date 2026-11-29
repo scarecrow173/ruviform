@@ -323,6 +323,7 @@ Directory: `docs/test-specs`
 | TSPEC-034ZaaRasterfix00001 | Issue #532 raster-fix oracle — test spec | approved | [issue-532-rasterfix.md](./issue-532-rasterfix.md) |
 
 | TSPEC-QDyOClFY1wwiWZy0cw946w | rf#1071 OfflineRenderSupport scoped attestation foundation test spec | proposed | [rf1071-offline-render-support.md](./rf1071-offline-render-support.md) |
+| TSPEC-rf1072coordinatedcapture | rf#1072 coordinated state capture agreement foundation test spec | proposed | [rf1072-coordinated-state-capture.md](./rf1072-coordinated-state-capture.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 
