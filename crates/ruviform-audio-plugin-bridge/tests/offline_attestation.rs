@@ -1,0 +1,363 @@
+//! rf#1071 foundation slice — scoped offline attestation projection.
+//!
+//! ここでの positive `Verified` 入力は投影 plumbing を検査する合成値であり、
+//! real ABI plugin の実行証拠ではない。real ABI harness・fixture oracle・
+//! L1 evidence は後続 slice の責務である。
+
+use ruviform_audio::render::{PreflightError, PreparedRender, RenderError, TailSpec};
+use ruviform_audio::typed::{CompilerConfig, DEFAULT_ALIGNMENT, OfflineRenderSupport};
+use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
+use ruviform_audio_plugin_bridge::{
+    AttachConfig, Attached, OfflineHostMode, OfflinePluginAbi, OfflinePluginArtifact,
+    OfflineRenderAttestation, OfflineRenderEvidenceRef, OfflineRenderScope, PluginNodeFactory,
+    attach, attach_with_offline_attestation,
+};
+use ruviform_graph::{
+    Activation, Availability, ConnDef, Direction, EdgeDelay, GraphBuilder, Multiplicity, NodeDef,
+    NodeId, NodeKind, PortDef, PortFormat, PortRef, Validator,
+};
+use ruviform_media_core::{DeliveryPolicy, ScheduleBudget, TimeBase};
+use ruviform_plugin_core::{
+    BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ErasedPlugin, EventList,
+    ParamInfo, Plugin, PluginDescriptor, PluginFactory, PluginProcessor, PrepareError,
+    ProcessConfig, ProcessContext, ProcessResult, TransportInfo, erase, erase_sendable,
+};
+use ruviform_plugin_host::{EndpointBounds, HostCommand, HostReply, PluginHost};
+
+const DESCRIPTOR: PluginDescriptor = PluginDescriptor {
+    id: "org.ruviform.test.offline-attestation",
+    name: "Offline Attestation Fixture",
+    vendor: "Ruviform",
+    version: "0.1.0",
+    features: &[],
+};
+
+const BUSES: [BusDescriptor; 2] = [
+    BusDescriptor {
+        direction: BusDirection::Input,
+        layout: ChannelLayout::Stereo,
+        name: "Main In",
+        role: BusRole::Main,
+        enabled: true,
+    },
+    BusDescriptor {
+        direction: BusDirection::Output,
+        layout: ChannelLayout::Stereo,
+        name: "Main Out",
+        role: BusRole::Main,
+        enabled: true,
+    },
+];
+
+struct PassthroughPlugin;
+
+impl PluginProcessor for PassthroughPlugin {
+    fn prepare(
+        &mut self,
+        _config: &ProcessConfig,
+        _context: &mut ProcessContext,
+    ) -> Result<(), PrepareError> {
+        Ok(())
+    }
+
+    fn process<I, O>(
+        &mut self,
+        inputs: &[I],
+        outputs: &mut [O],
+        _events: EventList<'_>,
+        _transport: Option<TransportInfo>,
+        _context: &mut ProcessContext,
+    ) -> ProcessResult
+    where
+        I: BufferView,
+        O: BufferViewMut,
+    {
+        for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
+            for ch in 0..output.channels() {
+                if let (Some(src), Some(dst)) = (input.channel(ch), output.channel_mut(ch)) {
+                    dst.copy_from_slice(src);
+                }
+            }
+        }
+        ProcessResult::CONTINUE
+    }
+}
+
+impl Plugin for PassthroughPlugin {
+    fn descriptor(&self) -> PluginDescriptor {
+        DESCRIPTOR
+    }
+
+    fn params(&self) -> &[ParamInfo] {
+        &[]
+    }
+
+    fn buses(&self) -> Option<&[BusDescriptor]> {
+        Some(&BUSES)
+    }
+}
+
+struct PassthroughFactory;
+
+impl PluginFactory for PassthroughFactory {
+    fn descriptor(&self) -> PluginDescriptor {
+        DESCRIPTOR
+    }
+
+    fn create(&self) -> Box<dyn ErasedPlugin> {
+        erase(PassthroughPlugin)
+    }
+
+    fn create_sendable(&self) -> Option<Box<dyn ErasedPlugin + Send>> {
+        Some(erase_sendable(PassthroughPlugin))
+    }
+}
+
+struct AttachRig {
+    _host: PluginHost,
+    attached: Attached,
+}
+
+fn audio_format() -> AudioFormat {
+    AudioFormat {
+        sample_rate: SampleRate::new(48_000).unwrap(),
+        layout: ChannelLayout::Stereo,
+        sample_format: SampleFormat::F32,
+    }
+}
+
+fn attach_config() -> AttachConfig {
+    let process_config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 256).unwrap();
+    AttachConfig {
+        buses: BUSES.to_vec(),
+        port_format: audio_format(),
+        bounds: EndpointBounds {
+            max_frames: 256,
+            channels: 2,
+        },
+        process_config,
+        frame_base: TimeBase::sample_rate(48_000).unwrap(),
+        policy: DeliveryPolicy::Exact,
+        budget: ScheduleBudget::default(),
+        input: None,
+    }
+}
+
+fn attach_rig(attestation: Option<&OfflineRenderAttestation>) -> AttachRig {
+    let mut host = PluginHost::new();
+    host.register_factory(Box::new(PassthroughFactory));
+    let HostReply::Instantiated { handle } = host
+        .execute(HostCommand::Instantiate {
+            plugin_id: DESCRIPTOR.id.to_owned(),
+        })
+        .unwrap()
+    else {
+        panic!("Instantiate")
+    };
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    let cfg = attach_config();
+    host.execute(HostCommand::Activate {
+        handle,
+        config: cfg.process_config,
+    })
+    .unwrap();
+    host.execute(HostCommand::StartProcessing { handle })
+        .unwrap();
+    let attached = match attestation {
+        Some(attestation) => attach_with_offline_attestation(&mut host, handle, &cfg, attestation),
+        None => attach(&mut host, handle, &cfg),
+    }
+    .expect("attach");
+    AttachRig {
+        _host: host,
+        attached,
+    }
+}
+
+fn sha(seed: char) -> String {
+    seed.to_string().repeat(64)
+}
+
+fn scope_for(cfg: &AttachConfig) -> OfflineRenderScope {
+    OfflineRenderScope {
+        plugin_id: DESCRIPTOR.id.to_owned(),
+        plugin_version: DESCRIPTOR.version.to_owned(),
+        artifact: OfflinePluginArtifact::FixtureVersion("fixture-v1".to_owned()),
+        abi: OfflinePluginAbi::RuviformNative,
+        host_mode: OfflineHostMode::L0,
+        adapter_revision: sha('a'),
+        buses: cfg.buses.clone(),
+        port_format: cfg.port_format,
+        bounds: cfg.bounds,
+        process_config: cfg.process_config,
+        frame_base: cfg.frame_base,
+        policy: cfg.policy,
+        budget: cfg.budget,
+        live_input: cfg.input.is_some(),
+        latency_frames: 0,
+        initial_state_sha256: sha('1'),
+        transport_program_sha256: sha('2'),
+        tail: TailSpec::None,
+    }
+}
+
+fn evidence() -> OfflineRenderEvidenceRef {
+    OfflineRenderEvidenceRef {
+        artifact: "evidence/rf1071/synthetic-plumbing-only".to_owned(),
+        oracle: "structural-plumbing-not-execution-v1".to_owned(),
+    }
+}
+
+fn verified_for(cfg: &AttachConfig) -> OfflineRenderAttestation {
+    OfflineRenderAttestation::verified(scope_for(cfg), evidence()).unwrap()
+}
+
+#[test]
+fn no_attestation_never_projects_verified() {
+    let rig = attach_rig(None);
+    assert_eq!(
+        rig.attached.node.offline_support(),
+        OfflineRenderSupport::Unknown
+    );
+    assert!(rig.attached.node.offline_attestation().is_none());
+}
+
+#[test]
+fn matching_verified_attestation_projects_verified_as_plumbing() {
+    let cfg = attach_config();
+    let attestation = verified_for(&cfg);
+    let rig = attach_rig(Some(&attestation));
+    assert_eq!(
+        rig.attached.node.offline_support(),
+        OfflineRenderSupport::Verified,
+        "structural projection only — not real-ABI execution evidence"
+    );
+    assert_eq!(rig.attached.node.offline_attestation(), Some(&attestation));
+}
+
+#[test]
+fn scope_mismatch_never_projects_verified() {
+    let cfg = attach_config();
+    let mut scope = scope_for(&cfg);
+    scope.live_input = true;
+    let attestation = OfflineRenderAttestation::verified(scope, evidence()).unwrap();
+    let rig = attach_rig(Some(&attestation));
+    assert_eq!(
+        rig.attached.node.offline_support(),
+        OfflineRenderSupport::Unknown
+    );
+}
+
+#[test]
+fn unverified_attestation_never_projects_verified() {
+    let cfg = attach_config();
+    let cases = [
+        (
+            OfflineRenderAttestation::declared(scope_for(&cfg)).unwrap(),
+            OfflineRenderSupport::Declared,
+        ),
+        (
+            OfflineRenderAttestation::not_run(scope_for(&cfg), "verification not executed")
+                .unwrap(),
+            OfflineRenderSupport::Unknown,
+        ),
+        (
+            OfflineRenderAttestation::unsupported(scope_for(&cfg), "unsupported host mode")
+                .unwrap(),
+            OfflineRenderSupport::Unknown,
+        ),
+        (
+            OfflineRenderAttestation::failed(scope_for(&cfg), "oracle mismatch").unwrap(),
+            OfflineRenderSupport::Unknown,
+        ),
+    ];
+    for (index, (attestation, expected)) in cases.into_iter().enumerate() {
+        let rig = attach_rig(Some(&attestation));
+        assert_eq!(
+            rig.attached.node.offline_support(),
+            expected,
+            "case {index}: unverified input must keep its fail-closed level"
+        );
+    }
+}
+
+#[test]
+fn positive_attestation_requires_scope_and_evidence_fields() {
+    let cfg = attach_config();
+    let mut scope = scope_for(&cfg);
+    scope.plugin_id.clear();
+    assert!(OfflineRenderAttestation::verified(scope, evidence()).is_err());
+
+    let mut missing = evidence();
+    missing.artifact.clear();
+    assert!(OfflineRenderAttestation::verified(scope_for(&cfg), missing).is_err());
+}
+
+fn port(direction: Direction, format: PortFormat) -> PortDef {
+    PortDef {
+        direction,
+        role: ruviform_graph::PortRole::Main,
+        format,
+        multiplicity: Multiplicity::unbounded(0),
+        capabilities: Vec::new(),
+        availability: Availability::Always,
+        activation: Activation::Enabled,
+    }
+}
+
+fn compile_prepared(attached: Attached) -> (PreparedRender, NodeId) {
+    let mut builder = GraphBuilder::new();
+    let (source, source_ports) = builder.add_node(&NodeDef {
+        kind: NodeKind::Source,
+        ports: vec![port(Direction::Output, PortFormat::Audio(audio_format()))],
+    });
+    let (processor, processor_ports) = builder.add_node(&NodeDef {
+        kind: NodeKind::Processor,
+        ports: attached.ports.clone(),
+    });
+    let (sink, sink_ports) = builder.add_node(&NodeDef {
+        kind: NodeKind::Sink,
+        ports: vec![port(Direction::Input, PortFormat::Audio(audio_format()))],
+    });
+    let connect = |from: PortRef, to: PortRef| ConnDef {
+        from,
+        to,
+        delay: EdgeDelay::Zero,
+        channel_map: None,
+    };
+    let port_ref = |node, port| PortRef { node, port };
+    builder.connect(&connect(
+        port_ref(source, source_ports[0]),
+        port_ref(processor, processor_ports[0]),
+    ));
+    builder.connect(&connect(
+        port_ref(processor, processor_ports[1]),
+        port_ref(sink, sink_ports[0]),
+    ));
+    let graph = Validator::validate(&builder.build()).unwrap();
+    let config = CompilerConfig {
+        max_frames: 256,
+        alignment: DEFAULT_ALIGNMENT,
+        max_slots: 16,
+        max_channels: 4,
+        max_delay_lines: 4,
+        max_delay_frames: 1_024,
+        max_processors: 4,
+    };
+    let mut factory = PluginNodeFactory::new();
+    factory.insert(processor, attached.node);
+    let prepared = PreparedRender::compile(&graph, &mut factory, config, 8, 64).unwrap();
+    (prepared, processor)
+}
+
+#[test]
+fn production_plugin_node_without_attestation_is_rejected_by_preflight() {
+    let rig = attach_rig(None);
+    let (prepared, processor) = compile_prepared(rig.attached);
+    let err = prepared.validate_offline_capabilities().unwrap_err();
+    assert!(matches!(
+        err,
+        RenderError::Preflight(PreflightError::OfflineUnsupported { node, support })
+            if node == processor && support == OfflineRenderSupport::Unknown
+    ));
+}

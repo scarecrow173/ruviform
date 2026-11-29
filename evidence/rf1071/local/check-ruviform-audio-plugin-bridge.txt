@@ -1,0 +1,5 @@
+[check] $ cargo check --locked --all-targets -p ruviform-audio-plugin-bridge
+    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio-plugin-bridge)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.91s
+mbx[cache]: 0 hits, 2 misses, 6 not looked up, 8 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: the running total stands at 5d 10h across 9089 builds. nobody is counting except the box.

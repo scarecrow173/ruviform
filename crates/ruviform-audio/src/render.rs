@@ -640,6 +640,29 @@ impl PreparedRender {
     pub fn capabilities(&self) -> &BTreeMap<NodeId, OfflineRenderSupport> {
         &self.capabilities
     }
+
+    /// offline capability gate だけを検査する authoritative preflight 部分。
+    ///
+    /// [`render`] はこの同じ検査を process・output staging の前に実行する。
+    /// production bridge 側の回帰検査が render pipeline を再実装せずに済む
+    /// よう公開するが、成功しても transport geometry・media output・実際の
+    /// render 実行まで保証した意味にはならない。
+    ///
+    /// # Errors
+    ///
+    /// いずれかの node が [`OfflineRenderSupport::Verified`] 以外なら
+    /// [`RenderError::Preflight`]（[`PreflightError::OfflineUnsupported`]）。
+    pub fn validate_offline_capabilities(&self) -> Result<(), RenderError> {
+        for (&node, &support) in self.capabilities() {
+            if support != OfflineRenderSupport::Verified {
+                return Err(RenderError::Preflight(PreflightError::OfflineUnsupported {
+                    node,
+                    support,
+                }));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The `SpanSink` the drive loop pushes spans through — owns the
@@ -1201,14 +1224,7 @@ fn preflight<P>(
     transport: &RenderTransport<P>,
     spec: &RenderSpec,
 ) -> Result<(), RenderError> {
-    for (&node, &support) in prepared.capabilities() {
-        if support != OfflineRenderSupport::Verified {
-            return Err(RenderError::Preflight(PreflightError::OfflineUnsupported {
-                node,
-                support,
-            }));
-        }
-    }
+    prepared.validate_offline_capabilities()?;
     if spec.range_start >= spec.range_end {
         return Err(RenderError::Preflight(PreflightError::Range {
             detail: "range_start must precede range_end",

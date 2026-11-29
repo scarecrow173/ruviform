@@ -55,6 +55,15 @@ pub struct AdapterCapability {
     pub min_frames_enforced: CapabilityLevel,
     /// Save/restore state verbs.
     pub state_save_restore: CapabilityLevel,
+    /// scoped attestation に基づく offline render equivalence。
+    ///
+    /// この行は backend 一般の能力であり、`Verified` はその backend/標準の
+    /// 全 plugin を offline exact render に使える意味ではない。instance 毎の
+    /// `Verified` は scoped attestation が evidence・scope・host mode に
+    /// 一致した場合だけであり、`state_save_restore = Verified` からは
+    /// いかなる offline 能力も導かない。real ABI harness未実測の現在は
+    /// 全 backend で `Unknown` が正直な値である。
+    pub offline_render: CapabilityLevel,
     /// Crash isolation (panic/failure converges to `Failed`, host and
     /// other instances continue).
     pub crash_isolation: CapabilityLevel,
@@ -101,7 +110,7 @@ pub struct AdapterCapability {
 /// **RT contract:** non-RT only — declarative metadata.
 #[must_use]
 pub const fn capability_for(backend: Backend) -> AdapterCapability {
-    use CapabilityLevel::{Declared, Unavailable, Unsupported, Verified};
+    use CapabilityLevel::{Declared, Unavailable, Unknown, Unsupported, Verified};
     match backend {
         Backend::L0 => AdapterCapability {
             bus_enumeration: Verified,
@@ -111,6 +120,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             in_block_transport: Declared,
             min_frames_enforced: Verified,
             state_save_restore: Verified,
+            offline_render: Unknown,
             crash_isolation: Verified,
             param_event_precision: Verified,
             per_note_param: Unsupported,
@@ -119,7 +129,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Verified,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
-            notes: "in-block transport gated on adapter evidence; none exists",
+            notes: "in-block transport gated on adapter evidence; none exists; offline render has no executed real-ABI evidence",
         },
         Backend::L1 => AdapterCapability {
             bus_enumeration: Unavailable,
@@ -129,6 +139,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             in_block_transport: Declared,
             min_frames_enforced: Declared,
             state_save_restore: Verified,
+            offline_render: Unknown,
             crash_isolation: Verified,
             param_event_precision: Verified,
             per_note_param: Unsupported,
@@ -137,7 +148,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Verified,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
-            notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility",
+            notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility; offline render is unmeasured on the L1 route",
         },
         Backend::Clap => AdapterCapability {
             bus_enumeration: Unavailable,
@@ -147,6 +158,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             in_block_transport: Declared,
             min_frames_enforced: Declared,
             state_save_restore: Verified,
+            offline_render: Unknown,
             crash_isolation: Verified,
             param_event_precision: Declared,
             per_note_param: Unsupported,
@@ -155,7 +167,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Declared,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
-            notes: "adapter exposes a single stereo main bus; audio-ports scanning is generalized but not exposed via Plugin::buses; CLAP_EVENT_TRANSPORT is discarded; param events capped at 256/block; pckn collapses to global; output events discarded; NoteOn/NoteOff/NoteExpression/NoteChoke/NoteEnd and MidiSysEx are defined-skipped (no neutral payload) — CLAP Midi/Midi2 channel-voice bytes narrow into EventKind::Midi",
+            notes: "adapter exposes a single stereo main bus; audio-ports scanning is generalized but not exposed via Plugin::buses; CLAP_EVENT_TRANSPORT is discarded; param events capped at 256/block; pckn collapses to global; output events discarded; NoteOn/NoteOff/NoteExpression/NoteChoke/NoteEnd and MidiSysEx are defined-skipped (no neutral payload) — CLAP Midi/Midi2 channel-voice bytes narrow into EventKind::Midi; offline render is not a CLAP-wide capability",
         },
         Backend::Vst3 => AdapterCapability {
             bus_enumeration: Unavailable,
@@ -165,6 +177,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             in_block_transport: Unsupported,
             min_frames_enforced: Declared,
             state_save_restore: Verified,
+            offline_render: Unknown,
             crash_isolation: Verified,
             param_event_precision: Declared,
             per_note_param: Unsupported,
@@ -173,7 +186,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Unsupported,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
-            notes: "single stereo main bus; no in-block transport event vocabulary adopted — CLAP behavior is not generalized; param queues capped at 1024 points with a scan bound; outputParameterChanges/outputEvents are collected into canonical drain_output_reports (fixture-proven in-process; no graph consumer wired yet); EventKind::Midi translates both directions — note on/off/poly-pressure → Vst note events, CC/channel-pressure/pitch-bend/program-change → kLegacyMIDICCOutEvent (SDK output-reserved, used on input per de-facto host practice) — with counted defined skips (group!=0, tuning!=0, out-of-range fields, unsupported types); IMidiMapping CC→param routing is snapshot-routed at prepare; real-plugin verification remains a gate",
+            notes: "single stereo main bus; no in-block transport event vocabulary adopted — CLAP behavior is not generalized; param queues capped at 1024 points with a scan bound; outputParameterChanges/outputEvents are collected into canonical drain_output_reports (fixture-proven in-process; no graph consumer wired yet); EventKind::Midi translates both directions — note on/off/poly-pressure → Vst note events, CC/channel-pressure/pitch-bend/program-change → kLegacyMIDICCOutEvent (SDK output-reserved, used on input per de-facto host practice) — with counted defined skips (group!=0, tuning!=0, out-of-range fields, unsupported types); IMidiMapping CC→param routing is snapshot-routed at prepare; real-plugin verification remains a gate; offline render is not a VST3-wide capability",
         },
     }
 }
@@ -239,5 +252,20 @@ mod tests {
             CapabilityLevel::Declared,
             "Issue #253: VST3 MIDI translation is headless-proven, not real-plugin verified"
         );
+        for backend in [Backend::L0, Backend::L1, Backend::Clap, Backend::Vst3] {
+            let row = capability_for(backend);
+            assert_eq!(
+                row.offline_render,
+                CapabilityLevel::Unknown,
+                "no backend has executed offline-render evidence in this foundation slice"
+            );
+            if row.state_save_restore == CapabilityLevel::Verified {
+                assert_ne!(
+                    row.offline_render,
+                    CapabilityLevel::Verified,
+                    "state save/restore verification never implies offline-render verification"
+                );
+            }
+        }
     }
 }

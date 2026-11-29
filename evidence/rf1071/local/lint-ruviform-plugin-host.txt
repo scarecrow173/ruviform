@@ -1,0 +1,8 @@
+[lint] $ if [ "$#" -lt 1 ]; then
+    Checking ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-io-file)
+    Checking ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-exec)
+    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-plugin-host)
+    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1071-offline-attestation\crates\ruviform-audio)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.56s
+mbx[cache]: 2 hits, 16 misses; 0 B downloaded, 0 B uploaded, 1.6 MiB stored locally
+mbx[savings]: 20.3 TiB logical of old files removed to date. the broom sends its regards.
