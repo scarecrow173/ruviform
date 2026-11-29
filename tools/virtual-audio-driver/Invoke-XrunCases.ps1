@@ -303,7 +303,7 @@ function Get-XrunTraceDecodeDiagnostics([string]$xmlPath, [object[]]$providers) 
   }
   $result.provider_event_counts = $providerCounts
 
-  $payloadMatches = [regex]::Matches($xml, '(?s)<EventPayload>([0-9A-Fa-f]+)</EventPayload>')
+  $payloadMatches = [regex]::Matches($xml, '(?s)<(?:BinaryEventData|EventPayload)>([0-9A-Fa-f]+)</(?:BinaryEventData|EventPayload)>')
   $result.payload_container_count = $payloadMatches.Count
   $hits = @()
   foreach ($payloadMatch in $payloadMatches) {
@@ -317,7 +317,7 @@ function Get-XrunTraceDecodeDiagnostics([string]$xmlPath, [object[]]$providers) 
     $result.summary = 'ihv-events-decoded'
   } elseif ($result.payload_container_count -eq 0) {
     $result.status = 'decoded-no-payload-containers'
-    $result.summary = 'xml-decoded-but-no-eventpayload-containers'
+    $result.summary = 'xml-decoded-but-no-binary-payload-containers'
   } elseif (@($providerCounts | Where-Object { $_.provider_occurrences -gt 0 }).Count -gt 0) {
     $result.status = 'decoded-no-ihv-hits'
     $result.summary = 'candidate-provider-events-present-no-ihv-events'

@@ -1,0 +1,1260 @@
+case: capture-overflow-drop-input
+recorded_utc: 2026-11-29T19:55:21Z
+selection: PortCls/WMI kernel-provider candidate capture; Microsoft-Windows-Audio remains discovery-only rejected control after run 45932170760
+
+candidates:
+- id=portcls-event-control guid={9502CBC6-AA74-4eff-BA91-D9329BCCE758} capture=True role=trace-control-primary wmi_discovered=True display= module=portcls.sys module_guid_evidence=True reason=root\wmi RegisteredGuids marks this as Trace Control Guid; WMI trace events are enabled through the control GUID rather than child event-class GUIDs
+- id=portcls-audioengine guid={97BCD203-6286-4974-801D-A293B921F84B} capture=True role=event-class-cross-check wmi_discovered=True display=Miniport_AudioEngine_Event module=portcls.sys module_guid_evidence=True reason=PortCls miniport engine WMI event class; captured as an event-class cross-check while the parent trace-control GUID enables WMI tracing
+- id=portcls-position guid={93BB152D-DF9E-4282-B709-1696392F2557} capture=True role=exploratory-candidate wmi_discovered=True display=PC_Position module=portcls.sys module_guid_evidence=True reason=PortCls position WMI event class captured as a bounded cross-check; it is not assumed to carry IHV payloads
+- id=microsoft-windows-audio guid={AE4BD3BE-F36F-45B6-8D21-BDD6FB832853} capture=False role=rejected-control wmi_discovered=False display= module=audioses.dll manifest (user-mode) module_guid_evidence=False reason=run 45932170760 showed this manifest is the user-mode audioses.dll provider; discovery-only control, not a kernel capture candidate
+
+root\wmi PortCls classes:
+- class=PortClsEvent super=WMIEvent guid={9502CBC6-AA74-4eff-BA91-D9329BCCE758} display= property_count=2
+- class=PortCls_AudioEngine super=PortClsEvent guid={97BCD203-6286-4974-801D-A293B921F84B} display=Miniport_AudioEngine_Event property_count=2
+- class=PortCls_PowerState super=PortClsEvent guid={2914c71d-777c-4b42-847a-891b21893def} display=PC_PowerState property_count=2
+- class=PortCls_SubDevice super=PortClsEvent guid={a366e409-7bdc-4991-886d-d2cfdd99e2bc} display=PC_SubDevice property_count=2
+- class=PortCls_Position super=PortClsEvent guid={93bb152d-df9e-4282-b709-1696392f2557} display=PC_Position property_count=2
+- class=PortCls_PinState super=PortClsEvent guid={ad04e508-145c-40af-8f6a-e6a270c74838} display=PC_PinState property_count=2
+- class=PortCls_IrpProcessing super=PortClsEvent guid={54aecb26-b9c2-42d7-95d1-cc3710e2aecf} display=PC_IrpProcessing property_count=2
+- class=PortCls_PowerPolicy super=PortClsEvent guid={47C74B10-D1C0-4E50-ACD1-116E1BD44D3B} display=PC_Power_Policy property_count=2
+- class=PortCls_ServiceGroup super=PortClsEvent guid={e1e2f5e7-d23f-4fca-a0ae-071a4e03f5a5} display=PC_ServiceGroup property_count=2
+
+RegisteredGuids rows:
+- instance={b48d49a2-e777-11d0-a50c-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={9502cbc6-aa74-4eff-ba91-d9329bcce758} active=True enabled=False type=0 logger=0 flags=0 level=0
+- instance={ad04e508-145c-40af-8f6a-e6a270c74838} active=True enabled=False type=3 logger=0 flags=0 level=0
+- instance={54aecb26-b9c2-42d7-95d1-cc3710e2aecf} active=True enabled=False type=3 logger=0 flags=0 level=0
+- instance={2914c71d-777c-4b42-847a-891b21893def} active=True enabled=False type=3 logger=0 flags=0 level=0
+- instance={97bcd203-6286-4974-801d-a293b921f84b} active=True enabled=False type=3 logger=0 flags=0 level=0
+- instance={47c74b10-d1c0-4e50-acd1-116e1bd44d3b} active=True enabled=False type=3 logger=0 flags=0 level=0
+- instance={4e623b20-cb14-11d1-b331-00a0c959bbd2} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={da76a254-ce61-11d1-7c8a-00c04fc9b57c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5413531c-b1f3-11d0-8dd7-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={0b6d3c89-5917-43ca-b578-d01a7967c41c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={0ca13af0-46c4-11d1-78ac-00805f68351e} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={f917b663-845e-4d3d-b6d4-15eb27af81c5} active=True enabled=True type=2 logger=0 flags=0 level=0
+- instance={64c6f797-878c-4311-9246-65dba89c3a61} active=True enabled=True type=2 logger=0 flags=0 level=0
+- instance={981f2d81-b1f3-11d0-8dd7-00c04fc3358c} active=True enabled=True type=2 logger=0 flags=0 level=0
+- instance={d9c8eea5-f16e-467c-84d5-6345a22ce213} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={d789adfa-9c56-433b-ad01-7574f3cedbe9} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={1f177cd9-5955-4721-9f6a-78ebdfaef889} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={af5315e4-ce61-11d1-7c8a-00c04fc9b57c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={6e3ce1ec-b1f3-11d0-8dd7-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={981f2d80-b1f3-11d0-8dd7-00c04fc3358c} active=True enabled=True type=2 logger=0 flags=0 level=0
+- instance={4159353c-5cd7-42ce-8fe4-a45a2380cc4f} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={2b440188-92ac-4f60-9b2d-20a30cbb6bbe} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={6d013707-52ac-4fb5-828d-539aa8302ce2} active=True enabled=False type=0 logger=0 flags=0 level=0
+- instance={765dc702-c5e8-4b67-843b-3f5a4ff2648b} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={f4a8027a-23b7-11d1-9ed9-00a0c9010057} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={b48d49a3-e777-11d0-a50c-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={671a8285-4edb-4cae-99fe-69a15c48c0bc} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={9831b7e6-09ac-491f-8d07-3c3d649d8240} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={2e2d2463-b537-4da7-8eee-51306f1f482f} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={51565945-498a-4a77-acc6-151becc805ca} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={ea324793-51bb-486a-aa9d-0f5552353413} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={6dc76655-063c-4524-a862-b8410c26281b} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5341576e-75c4-4aeb-a82b-873cd3c6b384} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={ceb93324-0dc4-4d12-a466-9926716f2b2a} active=True enabled=False type=0 logger=0 flags=0 level=0
+- instance={4731f89b-71cb-11d1-a52c-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={4731f89c-71cb-11d1-a52c-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={ee751f9d-cec5-4686-9816-ff6d1ca2261c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={313e88de-a4fd-11d8-b301-505054503030} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={e5639666-c4fc-11da-82c4-000d5692a4bc} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={900abe69-c4fc-11da-82c4-000d5692a4bc} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={66a9b302-f9db-4864-b0f1-843905e8080f} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={1c9d482e-93ce-4b9e-bdec-23653ce0ce28} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={b3c848a7-b870-4c47-ad52-685cc8facac9} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={a0ec11a8-b16c-11d1-bd98-00a0c906be2d} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={edb16a62-b16c-11d1-bd98-00a0c906be2d} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={270b9b86-b16d-11d1-bd98-00a0c906be2d} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={56415acc-b16d-11d1-bd98-00a0c906be2d} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={8209ec2a-2d6b-11d2-ba49-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={4731f899-71cb-11d1-a52c-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={981f2d7f-b1f3-11d0-8dd7-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={827c0a6f-feb0-11d0-bd26-00aa00b7b32a} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={a9546a82-feb0-11d0-bd26-00aa00b7b32a} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={981f2d82-b1f3-11d0-8dd7-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={a14f1c97-8839-4f8a-9996-a28996ebbf1d} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={1528d111-708a-4ca4-9215-c05771161cda} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={b2cf76e3-b3ae-4394-a01f-338c9870e939} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={9565cd55-3402-4e32-a5b6-2f143f2f2c30} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={16716917-4306-4be4-9b5a-3809ae44b125} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10354-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10355-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10356-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10357-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10358-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10359-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec1035a-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec1035b-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec1035c-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec1035d-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec1035e-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec1035f-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10360-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10361-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10362-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10363-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10365-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10366-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5ec10367-a61a-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={447956f9-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={418ca16d-3937-4208-940a-ec6196278085} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={68542fed-5c74-461e-8934-91c6f9c60960} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={8ead9a22-7f69-4bc6-949a-c8187b074e61} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={cd5f1102-590f-4ada-ab65-5b31b1dc0172} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={2ee6aef1-0851-458b-bf0d-792343d1cde1} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={8ce71f2c-d63a-4390-a487-18fa47262ceb} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={ba1f4c14-a945-4762-b916-0b5515b6f43a} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={8c7d3579-252b-4614-82c5-a650daa15049} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={368c45b5-c129-43c1-939e-7edc2d7fe621} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={6fbf2a5f-8b8f-4920-8143-e6c460f52524} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={f1d6abe8-15e4-4407-81b7-6b830c777cd9} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={aab6ac31-86fb-48fb-8b48-63db235ace16} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={aa39f5ab-e260-4d01-82b0-b737c880ea05} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={899e7782-035b-43f9-8bb6-2b58971612e5} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={81d1303c-ab00-4e49-80b1-5e6e0bf9be53} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={ece5360d-3291-4a6e-8044-00511fed27ee} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={3abdbd14-d44a-4a3f-9a63-a0a42a51b131} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={560245d2-e251-409c-a280-311935be3b28} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={4022be37-7ee2-47be-a5a5-050fc79afc75} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={736ec5ab-ca8f-4043-bb58-da402a48d9cc} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={26c28774-4252-48fe-a610-a58a398c0eb1} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={447956fa-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={447956fb-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={447956fc-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={447956fd-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={447956fe-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={83104445-9b5d-4ee6-a2a5-2bd3fb3c36af} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={3f2c1419-83bc-11dd-94b8-001d09162bc3} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={3f2c141a-83bc-11dd-94b8-001d09162bc3} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={3f2c141b-83bc-11dd-94b8-001d09162bc3} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={3f2c141c-83bc-11dd-94b8-001d09162bc3} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={3f2c141d-83bc-11dd-94b8-001d09162bc3} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={3f2c141e-83bc-11dd-94b8-001d09162bc3} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={4054e80f-2bc1-4ccc-b033-4abc0c4a1e8c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={37cab40c-d1e8-4301-8c1d-58465e0c4c0f} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={e76fdaf3-0be7-4d95-87e9-5aead4b590e9} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={791ad192-e35c-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={791ad193-e35c-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={791ad194-e35c-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={791ad195-e35c-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={791ad196-e35c-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={791ad197-e35c-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={791ad198-e35c-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={791ad19a-e35c-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={791ad19b-e35c-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={791ad19c-e35c-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={0a214805-e35f-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={0a214806-e35f-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={0a214807-e35f-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={0a214808-e35f-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={0a214809-e35f-11d0-9692-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={447956ff-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={44795700-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={44795701-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={44795702-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={44795704-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={44795705-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={44795706-a61b-11d0-8dd4-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={981f2d76-b1f3-11d0-8dd7-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={981f2d77-b1f3-11d0-8dd7-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={981f2d7d-b1f3-11d0-8dd7-00c04fc3358c} active=True enabled=True type=2 logger=0 flags=0 level=0
+- instance={981f2d7e-b1f3-11d0-8dd7-00c04fc3358c} active=True enabled=True type=2 logger=0 flags=0 level=0
+- instance={981f2d84-b1f3-11d0-8dd7-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={981f2d85-b1f3-11d0-8dd7-00c04fc3358c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={d47c5407-2e75-46dd-8146-1d7ed2d6ab1d} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={ca8a56f9-ce81-40e6-a70f-a067a476e9e9} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={45049fc6-54d8-40c8-9c3d-b011c4e715bc} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={b6b8158b-217c-4b2a-be86-6a04beea65b8} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={f8edaeff-24e4-4ae6-a413-0b27f76b243d} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={391969b6-402c-43bf-8922-39eae0da1bb5} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={1dac0dfe-43e5-44b7-b759-7bf46de32e81} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={fd306974-c420-4433-b0fe-4cf6a613f59f} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={6c744b0e-ee9c-4205-90a2-015f6d65f403} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={aaacfca7-954a-4632-a16e-a8a63793a9e5} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={8500591e-a0c7-4efb-9342-b674b002cbe6} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={1d6560ec-8e48-4a3e-9fd5-a01b698db6c5} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={3927843b-6980-4b48-b15b-4de50977ac40} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={458bbea7-45a4-4ae2-b176-e51f96fc0568} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={7b74299d-998f-4454-ad08-c5af28576d1b} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={96efd9c9-7f1b-4a89-bc04-3e9e271765f1} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={b2412d0d-26c8-4f4e-93df-f7b705a0b433} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={dd9d47d1-282b-41e4-b924-66368817fcd3} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={3fbeb6fc-0fe2-43fd-b2ad-bd99b5f93e13} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={442c2ae4-9bc5-4b90-a889-455ef220f4ee} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={26d8b8f6-db82-49eb-8bf3-4c130ef06950} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={deb45316-71b5-4736-bdef-0a9e9f4e62dc} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={a3285184-ea99-48ed-825e-a426b11c2754} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5f81cfd0-f046-4342-af61-895acedaefd9} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={81bc8189-b026-46ab-b964-f182e342934e} active=True enabled=True type=2 logger=0 flags=0 level=0
+- instance={f72cf68e-18d4-4d63-9a19-e69b13916b1a} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={add1d481-711e-4d1a-92ca-a62db9329712} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={0933fd58-ca62-438f-83da-dfc1cccb8145} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={98a2b9d7-94dd-496a-847e-67a5557a59f2} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={a5b32ddd-7f39-4abc-b892-900e43b59ebb} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={995e6b7f-d653-497a-b978-36a30c29bf01} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={4838fe4f-f71c-4e51-9ecc-8430a7ac4c6c} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={d67abd39-81f8-4a5e-8152-72e31ec912ee} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5708cc20-7d40-4bf4-b4aa-2b01338d0126} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={ba138e10-e250-4ad7-8616-cf1a7ad410e7} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={a852c2c8-1a4c-423b-8c2c-f30d82931a88} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={7fd18652-0cfe-40d2-b0a1-0b066a87759e} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={e40056dc-40c8-11d1-2c91-00aa00575915} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={c4c51720-40ec-11d1-2c91-00aa00574915} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={ed885290-40ec-11d1-2c91-00aa00574915} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={f2cc20c0-70c7-11d1-ab5c-00a0c9248837} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={fc408ef0-40ec-11d1-2c91-00aa00574915} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={1147f880-40ed-11d1-2c91-00aa00574915} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={185c44e0-40ed-11d1-2c91-00aa00574915} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={1ff890f0-40ed-11d1-2c91-00aa00574915} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={2966ed30-40ed-11d1-2c91-00aa00574915} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={161ffa86-6120-11d1-2c91-00aa00574915} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={1fa6dc7a-6120-11d1-2c91-00aa00574915} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={bb2c0980-e900-11d1-b07e-0080c71382bf} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={5c82290a-515a-11d2-8e58-00c04fc9bfcb} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={abf273a4-ee07-11d2-be1b-00a0c99ee63b} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={ba10cc88-f13e-11d2-be1b-00a0c99ee63b} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={07f99a8b-fcd2-11d2-be1e-00a0c99ee63b} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={087a5987-fcd2-11d2-be1e-00a0c99ee63b} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={08c1e013-fcd2-11d2-be1e-00a0c99ee63b} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={09023f91-fcd2-11d2-be1e-00a0c99ee63b} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={bafb6d11-27c4-4801-a46f-ef8080c188c8} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={aa966725-d3e9-4c55-b335-2a00279a1e64} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={91c3c007-185d-4d78-a751-bfcb31c2c64d} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={e808ff73-2093-472a-a5cc-df24f031b035} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={794569ee-137c-4a06-8add-d225b53dfc4b} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={ed16c828-bdec-41a4-8fef-3bfc15adecbd} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={8a13d6df-a461-4882-b459-5e68b7146c3d} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={bdd865d1-d7c1-11d0-a501-00a0c9062910} active=True enabled=True type=2 logger=0 flags=0 level=0
+- instance={c7bf35d2-aadb-11d1-bf4a-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={c7bf35d3-aadb-11d1-bf4a-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={25007f51-57c2-11d1-a528-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={d5a9a51e-03f9-404d-9722-15f90eb07038} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={064f02d0-a6c4-4924-841a-f3badc2675f6} active=True enabled=False type=0 logger=0 flags=0 level=0
+- instance={dab01d4d-2d48-477d-b1c3-daad0ce6f06b} active=True enabled=False type=0 logger=0 flags=0 level=0
+- instance={5daf38ae-f6f8-4d90-8199-ebde6800ec3b} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={8f680850-a584-11d1-bf38-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={8f680853-a584-11d1-bf38-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={8f680855-a584-11d1-bf38-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={8f680851-a584-11d1-bf38-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={6507d288-5213-4aa2-98e6-f5be55716fd7} active=True enabled=False type=0 logger=0 flags=0 level=0
+- instance={a00a695b-d9e9-4667-a53b-43ae1aa806c2} active=True enabled=False type=0 logger=0 flags=0 level=0
+- instance={91560a04-30e2-4bb9-beef-d3a5b05cc8fb} active=True enabled=False type=0 logger=0 flags=0 level=0
+- instance={5e155a83-b97b-4c06-9901-702f9ae21254} active=True enabled=False type=0 logger=0 flags=0 level=0
+- instance={544d4c9d-942c-46d5-bf50-df5cd9524a50} active=True enabled=False type=0 logger=0 flags=0 level=0
+- instance={c7bf35d0-aadb-11d1-bf4a-00a0c9062910} active=True enabled=False type=2 logger=0 flags=0 level=0
+- instance={e3dff7bd-3915-11d2-9103-00c04fb998a2} active=True enabled=False type=2 logger=0 flags=0 level=0
+
+discovery errors:
+
+wevtutil gp Microsoft-Windows-Audio
+command: wevtutil.exe gp Microsoft-Windows-Audio
+exit_code: 0 timed_out: False start_error:
+stdout:
+name: Microsoft-Windows-Audio
+guid: ae4bd3be-f36f-45b6-8d21-bdd6fb832853
+helpLink:
+resourceFileName: %SystemRoot%\System32\audioses.dll
+messageFileName: %SystemRoot%\System32\audioses.dll
+message: 2415919105
+channels:
+  channel:
+    name: Application
+    id: 9
+    flags: 1
+    message: 2415919106
+  channel:
+    name: Microsoft-Windows-Audio/Operational
+    id: 16
+    flags: 0
+    message:
+  channel:
+    name: Microsoft-Windows-Audio/CaptureMonitor
+    id: 17
+    flags: 0
+    message:
+  channel:
+    name: Microsoft-Windows-Audio/Performance
+    id: 18
+    flags: 0
+    message: 2415919107
+  channel:
+    name: Microsoft-Windows-Audio/PlaybackManager
+    id: 19
+    flags: 0
+    message:
+  channel:
+    name: Microsoft-Windows-Audio/GlitchDetection
+    id: 20
+    flags: 0
+    message:
+  channel:
+    name: Microsoft-Windows-Audio/Informational
+    id: 21
+    flags: 0
+    message:
+levels:
+  level:
+    name: win:Error
+    value: 2
+    message: 1342177282
+  level:
+    name: win:Warning
+    value: 3
+    message: 1342177283
+  level:
+    name: win:Informational
+    value: 4
+    message: 1342177284
+  level:
+    name: win:Verbose
+    value: 5
+    message: 1342177285
+opcodes:
+  opcode:
+    name: win:Info
+    value: 0
+      task: 0
+      opcode: 0
+    message: 805306368
+  opcode:
+    name: win:Start
+    value: 65536
+      task: 0
+      opcode: 1
+    message: 805306369
+  opcode:
+    name: win:Stop
+    value: 131072
+      task: 0
+      opcode: 2
+    message: 805306370
+  opcode:
+    name: op_EVT_GLITCH_CM_RENDER
+    value: 983040
+      task: 0
+      opcode: 15
+    message: 805306383
+  opcode:
+    name: op_EVT_GLITCH_CM_CAPTURE
+    value: 1048576
+      task: 0
+      opcode: 16
+    message: 805306384
+  opcode:
+    name: op_EVT_GLITCH_APO_FORMAT_CONVERT
+    value: 1114112
+      task: 0
+      opcode: 17
+    message: 805306385
+  opcode:
+    name: op_EVT_GLITCH_CP_CLIENT_INPUT_NO_MESSAGES
+    value: 1179648
+      task: 0
+      opcode: 18
+    message: 805306386
+  opcode:
+    name: op_EVT_GLITCH_CP_CLIENT_INPUT_SIZE_MISMATCH
+    value: 1245184
+      task: 0
+      opcode: 19
+    message: 805306387
+  opcode:
+    name: op_EVT_GLITCH_CP_CLIENT_OUTPUT_SERVER_OVERREAD
+    value: 1310720
+      task: 0
+      opcode: 20
+    message: 805306388
+  opcode:
+    name: op_EVT_GLITCH_CP_CLIENT_OUTPUT_READ_POINTER_OVERWRITE
+    value: 1376256
+      task: 0
+      opcode: 21
+    message: 805306389
+  opcode:
+    name: op_EVT_GLITCH_CP_SERVER_INPUT_STARVATION
+    value: 1441792
+      task: 0
+      opcode: 22
+    message: 805306390
+  opcode:
+    name: op_EVT_GLITCH_CP_SERVER_OUTPUT_QUEUE_FULL_PACKET_DROP
+    value: 1507328
+      task: 0
+      opcode: 23
+    message: 805306391
+  opcode:
+    name: op_EVT_GLITCH_CP_SERVER_OUTPUT_READ_POINTER_OVERWRITE
+    value: 1572864
+      task: 0
+      opcode: 24
+    message: 805306392
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_IOMGR_NO_OUTSTANDING_PACKETS
+    value: 1638400
+      task: 0
+      opcode: 25
+    message: 805306393
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_IOMGR_MAX_IOCTL_TIME
+    value: 1703936
+      task: 0
+      opcode: 26
+    message: 805306394
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_BASE_OUTPUT_UNEXPECTED_BUFFER_COMPLETED
+    value: 1769472
+      task: 0
+      opcode: 27
+    message: 805306395
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_BASE_INPUT_LAST_BUFFER_NULL_BAD_LOCKED_DATA
+    value: 1835008
+      task: 0
+      opcode: 28
+    message: 805306396
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_BASE_INPUT_BUFFER_INDEX
+    value: 1900544
+      task: 0
+      opcode: 29
+    message: 805306397
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_BASE_END_GLITCH
+    value: 1966080
+      task: 0
+      opcode: 30
+    message: 805306398
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_RTCAP_STREAM_POS_AHEAD_OF_HW_POS
+    value: 2031616
+      task: 0
+      opcode: 31
+    message: 805306399
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_RTCAP_STREAM_POS_TOO_FAR_BEHIND
+    value: 2097152
+      task: 0
+      opcode: 32
+    message: 805306400
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_RTREN_WRITE_POS_EXCEEDS_TOTAL_POS
+    value: 2162688
+      task: 0
+      opcode: 33
+    message: 805306401
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_STCAP_CAPTURE_AHEAD
+    value: 2228224
+      task: 0
+      opcode: 34
+    message: 805306402
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_STCAP_CAPTURE_BEHIND
+    value: 2293760
+      task: 0
+      opcode: 35
+    message: 805306403
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_STCAP_DEVICE_STARVED
+    value: 2359296
+      task: 0
+      opcode: 36
+    message: 805306404
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_STREN_DEVICE_STARVED
+    value: 2424832
+      task: 0
+      opcode: 37
+    message: 805306405
+  opcode:
+    name: op_EVT_GLITCH_KSENDPOINT_STREN_EXCL_PULL_INVALID_BUFFER_COUNT
+    value: 2490368
+      task: 0
+      opcode: 38
+    message: 805306406
+  opcode:
+    name: op_EVT_MMDEVAPI_TRIGGER_DEFAULT_DEVICE_CHANGED
+    value: 2555904
+      task: 0
+      opcode: 39
+    message: 805306407
+  opcode:
+    name: op_EVT_MMDEVAPI_ON_MEDIA_NOTIFICATION_DeviceStateChanged
+    value: 2621440
+      task: 0
+      opcode: 40
+    message: 805306408
+  opcode:
+    name: op_EVT_MMDEVAPI_ON_MEDIA_NOTIFICATION_DeviceAdded
+    value: 2686976
+      task: 0
+      opcode: 41
+    message: 805306409
+  opcode:
+    name: op_EVT_MMDEVAPI_ON_MEDIA_NOTIFICATION_DeviceRemoved
+    value: 2752512
+      task: 0
+      opcode: 42
+    message: 805306410
+  opcode:
+    name: op_EVT_MMDEVAPI_ON_MEDIA_NOTIFICATION_DefaultDeviceChanged
+    value: 2818048
+      task: 0
+      opcode: 43
+    message: 805306411
+  opcode:
+    name: op_EVT_MIDIRT_ON_SUSPEND
+    value: 2883584
+      task: 0
+      opcode: 44
+    message: 805306412
+  opcode:
+    name: op_EVT_MIDIRT_ON_RESUME
+    value: 2949120
+      task: 0
+      opcode: 45
+    message: 805306413
+  opcode:
+    name: op_EVT_MIDIRT_ON_ENTER_CS
+    value: 3014656
+      task: 0
+      opcode: 46
+    message: 805306414
+  opcode:
+    name: op_EVT_MIDIRT_ON_EXIT_CS
+    value: 3080192
+      task: 0
+      opcode: 47
+    message: 805306415
+  opcode:
+    name: op_EVT_MIDIRT_ON_DEVICE_REMOVE
+    value: 3145728
+      task: 0
+      opcode: 48
+    message: 805306416
+  opcode:
+    name: op_EVT_MIDIRT_DEL_MidiDeviceIoControl
+    value: 3211264
+      task: 0
+      opcode: 49
+    message: 805306417
+  opcode:
+    name: op_EVT_MIDIRT_DeviceHandleClosed
+    value: 3276800
+      task: 0
+      opcode: 50
+    message: 805306418
+  opcode:
+    name: op_EVT_MIDIRT_CreateMidiPortDeviceAccessInstance
+    value: 3342336
+      task: 0
+      opcode: 51
+    message: 805306419
+  opcode:
+    name: op_AudioResourceManager_StreamSettings_Derived
+    value: 3407872
+      task: 0
+      opcode: 52
+    message: 805306420
+  opcode:
+    name: op_AudioResourceManager_Stream_Created
+    value: 3473408
+      task: 0
+      opcode: 53
+    message: 805306421
+  opcode:
+    name: op_AudioResourceManager_SaDevice_Created
+    value: 3538944
+      task: 0
+      opcode: 54
+    message: 805306422
+  opcode:
+    name: op_AudioResourceManager_SaDevice_Connected
+    value: 3604480
+      task: 0
+      opcode: 55
+    message: 805306423
+  opcode:
+    name: op_EVT_MMDEVAPI_DEVICE_STATE_CHANGED
+    value: 3670016
+      task: 0
+      opcode: 56
+    message: 805306424
+tasks:
+  task:
+    name: AudioPerf_Task_LaunchAudioDG
+    value: 100
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioPerf_Task_EndpointVolume
+    value: 101
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioPerf_Task_SessionAPI
+    value: 102
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioPerf_Task_GlitchCounter
+    value: 107
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioServer_Fail_Service_Device
+    value: 108
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioServer_Fail_Device_Event_Worker
+    value: 109
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioServer_Fail_Set_Service_Status
+    value: 110
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioServer_Fail_Subsystem_Startup
+    value: 111
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioServer_Fail_AudioDG_Crashed
+    value: 112
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioServer_Fail_AudioDG_Failed_Startup
+    value: 113
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: CaptureMonitor_Monitor_Restart_Limit_Hit
+    value: 114
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioServer_Stream_Flags
+    value: 115
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioSession_Stream_Resource_Type
+    value: 116
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioServer_Sound_Level_Changed
+    value: 117
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioSession_Client_Suspended
+    value: 118
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioSession_Release_Client_Resource
+    value: 119
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: PBM_StreamStarted
+    value: 120
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioDG_Glitch_Threshold_Exceeded
+    value: 121
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: PBM_StreamStopped
+    value: 122
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: Audio_Glitch_Detection
+    value: 123
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: System_Effect_APO_Initialized
+    value: 124
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioSrv_EVT_VOLUME_LIMIT_CHANGED_ENTER
+    value: 125
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioSrv_EVT_VOLUME_LIMIT_CHANGED_EXIT
+    value: 126
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioSrv_EVT_VOLUME_LIMIT_PUBLISH_WNF_AVLC_STATE
+    value: 127
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioCore_EVT_MMDevAPI
+    value: 129
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioCore_EVT_MidiRT
+    value: 130
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: AudioCore_EVT_MIDIRT_BindToDeviceInterfacePath_Task
+    value: 131
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048323
+  task:
+    name: AudioCore_EVT_MIDIRT_DeviceIoControlSync_Task
+    value: 132
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048324
+  task:
+    name: AudioCore_EVT_MIDIRT_DeviceIoControlAsync_Task
+    value: 133
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048325
+  task:
+    name: AudioCore_CPCapture_Add_Packet_Task
+    value: 134
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048326
+  task:
+    name: AudioCore_Pump_SetDeadline_Task
+    value: 135
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048327
+  task:
+    name: AudioCore_Pump_CancelDeadline_Task
+    value: 136
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048328
+  task:
+    name: AudioCore_Pump_MissedDeadline_Task
+    value: 137
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048329
+  task:
+    name: AudioCore_Pump_MMBuffering_Task
+    value: 138
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048330
+  task:
+    name: EndpointCharacteristics_CreateInstance_Task
+    value: 139
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048331
+  task:
+    name: AudioSrv_GetMixFormat_Task
+    value: 140
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048332
+  task:
+    name: AudioSrv_IsFormatSupported_Task
+    value: 141
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048333
+  task:
+    name: VadServer_CreateStream_Task
+    value: 142
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048334
+  task:
+    name: CreateDeviceEndpointInstance_Task
+    value: 143
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048335
+  task:
+    name: AudioCore_Pump_CorrectPosition_Task
+    value: 144
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048336
+  task:
+    name: AudioCore_Pump_Yield_Task
+    value: 145
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048337
+  task:
+    name: AudioCore_Pump_Process_Task
+    value: 146
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048338
+  task:
+    name: AudioCore_Pump_ProcPassDuration_Task
+    value: 147
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048339
+  task:
+    name: AudioCore_AEObject_Task
+    value: 148
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048340
+  task:
+    name: AudioCore_AEGlitch_Task
+    value: 149
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048341
+  task:
+    name: AudioCore_AEDrop_Task
+    value: 150
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048342
+  task:
+    name: AudioCore_Pump_MMBufferingSkipped_Task
+    value: 151
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048343
+  task:
+    name: AudioCore_AEControl_Task
+    value: 152
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048344
+  task:
+    name: AudioCore_AEPosition_Task
+    value: 153
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048345
+  task:
+    name: AudioCore_AESecurity_Task
+    value: 154
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048346
+  task:
+    name: AudioCore_AEData_Task
+    value: 155
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048347
+  task:
+    name: AudioCore_AEIRP_Task
+    value: 156
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048348
+  task:
+    name: AudioCore_AEEndpoint_Task
+    value: 157
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048349
+  task:
+    name: AudioCore_AEInterpolator_Task
+    value: 158
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048350
+  task:
+    name: AudioCore_AETimestamp_Task
+    value: 159
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048351
+  task:
+    name: AudioCore_AEPerformance_Task
+    value: 160
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048352
+  task:
+    name: AudioCore_AEGeneric_Task
+    value: 161
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048353
+  task:
+    name: AudioCore_AEMemory_Task
+    value: 162
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048354
+  task:
+    name: AudioCore_AEWaveRT_Task
+    value: 163
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048355
+  task:
+    name: AudioCore_AESyncIO_Task
+    value: 164
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048356
+  task:
+    name: AudioCore_CrossProcess_SetCurrentTimeStamp_Task
+    value: 165
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048357
+  task:
+    name: AudioCore_CrossProcessHistoryBuffer_WriteHistoryPacket_Task
+    value: 166
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048358
+  task:
+    name: AudioCore_CrossProcess_SignalPumpPassCompletion_Task
+    value: 167
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048359
+  task:
+    name: AudioCore_Pump_ProcPassSkip_Task
+    value: 168
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048360
+  task:
+    name: AudioCore_Pump_GetCurrentPadding_Task
+    value: 169
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048361
+  task:
+    name: AudioCore_APO_Process_Task
+    value: 170
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048362
+  task:
+    name: AudioCore_APO_CalcInputFrames_Task
+    value: 171
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048363
+  task:
+    name: AudioCore_Pump_TimedSpin_Task
+    value: 172
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048364
+  task:
+    name: AudioCore_Pump_AttachToMMCSS_Task
+    value: 173
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048365
+  task:
+    name: AudioCore_Pump_InitRTMode_Task
+    value: 174
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048366
+  task:
+    name: AudioCore_Pump_CreateLocalWorkQueue_Task
+    value: 175
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048367
+  task:
+    name: AudioCore_Pump_GetAPOWorkqueue_Task
+    value: 176
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048368
+  task:
+    name: EVT_Console_Locked_task
+    value: 177
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: EVT_GlobalUser_Presence_task
+    value: 178
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: EVT_Session_Display_State_task
+    value: 179
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+  task:
+    name: EVT_Po_AudioStandby_Request_task
+    value: 180
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message:
+keywords:
+  keyword:
+    name: win:ResponseTime
+    mask: 1000000000000
+    message: 268435505
+
+
+logman query providers Microsoft-Windows-Audio
+command: logman.exe query providers Microsoft-Windows-Audio
+exit_code: 0 timed_out: False start_error:
+stdout:
+
+Provider                                 GUID
+-------------------------------------------------------------------------------
+Microsoft-Windows-Audio                  {AE4BD3BE-F36F-45B6-8D21-BDD6FB832853}
+
+Value               Keyword              Description
+-------------------------------------------------------------------------------
+0x0001000000000000  win:ResponseTime     Response Time
+0x8000000000000000  Application          Application
+0x4000000000000000  Microsoft-Windows-Audio/Operational
+0x2000000000000000  Microsoft-Windows-Audio/CaptureMonitor
+0x1000000000000000  Microsoft-Windows-Audio/Performance Performance
+0x0800000000000000  Microsoft-Windows-Audio/PlaybackManager
+0x0400000000000000  Microsoft-Windows-Audio/GlitchDetection
+0x0200000000000000  Microsoft-Windows-Audio/Informational
+
+Value               Level                Description
+-------------------------------------------------------------------------------
+0x02                win:Error            Error
+0x03                win:Warning          Warning
+0x04                win:Informational    Information
+0x05                win:Verbose          Verbose
+
+PID                 Image
+-------------------------------------------------------------------------------
+0x00000f94          C:\Windows\System32\audiodg.exe
+0x00000f40          C:\Windows\System32\svchost.exe
+0x00000f94          C:\Windows\System32\audiodg.exe
+0x00002178          C:\Windows\System32\svchost.exe
+0x00000f94          C:\Windows\System32\audiodg.exe
+0x00000f94          C:\Windows\System32\audiodg.exe
+0x00000f94          C:\Windows\System32\audiodg.exe
+0x00002178          C:\Windows\System32\svchost.exe
+0x00002178          C:\Windows\System32\svchost.exe
+0x00002178          C:\Windows\System32\svchost.exe
+0x00002178          C:\Windows\System32\svchost.exe
+0x0000211c          C:\Windows\System32\svchost.exe
+0x0000211c          C:\Windows\System32\svchost.exe
+0x0000097c          C:\Windows\explorer.exe
+0x0000097c          C:\Windows\explorer.exe
+0x00000ccc          C:\Windows\System32\sihost.exe
+
+
+The command completed successfully.
+
+
+wevtutil gp Microsoft-Windows-KernelStreaming
+command: wevtutil.exe gp Microsoft-Windows-KernelStreaming
+exit_code: 0 timed_out: False start_error:
+stdout:
+name: Microsoft-Windows-KernelStreaming
+guid: 548c4417-ce45-41ff-99dd-528f01ce0fe1
+helpLink:
+resourceFileName: %SystemRoot%\system32\drivers\ks.sys
+messageFileName: %SystemRoot%\system32\drivers\ks.sys
+message: 2415919105
+channels:
+  channel:
+    name: Microsoft-Windows-KernelStreaming/Operational
+    id: 16
+    flags: 0
+    message:
+  channel:
+    name: Microsoft-Windows-KernelStreaming/Analytic
+    id: 17
+    flags: 0
+    message:
+levels:
+  level:
+    name: win:Informational
+    value: 4
+    message: 1342177284
+  level:
+    name: win:Verbose
+    value: 5
+    message: 1342177285
+opcodes:
+  opcode:
+    name: win:Info
+    value: 0
+      task: 0
+      opcode: 0
+    message: 805306368
+  opcode:
+    name: win:Start
+    value: 65536
+      task: 0
+      opcode: 1
+    message: 805306369
+  opcode:
+    name: win:Stop
+    value: 131072
+      task: 0
+      opcode: 2
+    message: 805306370
+tasks:
+  task:
+    name: KS_PnpAddDevice
+    value: 101
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048293
+  task:
+    name: KS_StreamingRequest
+    value: 102
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048294
+  task:
+    name: KS_CameraGrab
+    value: 103
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048295
+  task:
+    name: KS_WNF
+    value: 104
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048296
+  task:
+    name: KS_WNFNotification
+    value: 105
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048297
+  task:
+    name: KS_DisplayOff
+    value: 106
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048298
+  task:
+    name: KS_WNFPinState
+    value: 107
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048299
+  task:
+    name: KS_IoProbeandLock
+    value: 108
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048300
+  task:
+    name: KS_QueryInterface
+    value: 109
+    eventGUID: 00000000-0000-0000-0000-000000000000
+    message: 1879048301
+keywords:
+
+
+logman query providers Microsoft-Windows-KernelStreaming
+command: logman.exe query providers Microsoft-Windows-KernelStreaming
+exit_code: 0 timed_out: False start_error:
+stdout:
+
+Provider                                 GUID
+-------------------------------------------------------------------------------
+Microsoft-Windows-KernelStreaming        {548C4417-CE45-41FF-99DD-528F01CE0FE1}
+
+Value               Keyword              Description
+-------------------------------------------------------------------------------
+0x8000000000000000  Microsoft-Windows-KernelStreaming/Operational
+0x4000000000000000  Microsoft-Windows-KernelStreaming/Analytic
+
+Value               Level                Description
+-------------------------------------------------------------------------------
+0x04                win:Informational    Information
+0x05                win:Verbose          Verbose
+
+PID                 Image
+-------------------------------------------------------------------------------
+0x00000000
+
+
+The command completed successfully.
+
+
+provider file:
+"{9502CBC6-AA74-4eff-BA91-D9329BCCE758}" 0xffffffffffffffff 0xff
+"{97BCD203-6286-4974-801D-A293B921F84B}" 0xffffffffffffffff 0xff
+"{93BB152D-DF9E-4282-B709-1696392F2557}" 0xffffffffffffffff 0xff
+
+logman delete preexisting session (best effort)
+command: logman.exe delete RvfXrun-capture-overflow-drop-input-3024 -ets
+exit_code: -2144337918 timed_out: False start_error:
+stdout:
+
+Error:
+Data Collector Set was not found.
+
+
+logman create PortCls/WMI candidate trace
+command: logman.exe create trace RvfXrun-capture-overflow-drop-input-3024 -o D:\a\ruviform\ruviform\xrun-cases-windows-2025\xrun-capture-overflow-drop-input-windows-2025-driver-trace.etl -pf D:\a\ruviform\ruviform\xrun-cases-windows-2025\xrun-capture-overflow-drop-input-windows-2025-driver-trace-provider-file.txt -max 64 -ets
+exit_code: 0 timed_out: False start_error:
+stdout:
+The command completed successfully.
+
+
+logman query session after start
+command: logman.exe query RvfXrun-capture-overflow-drop-input-3024 -ets
+exit_code: 0 timed_out: False start_error:
+stdout:
+
+Name:                 RvfXrun-capture-overflow-drop-input-3024
+Status:               Running
+Root Path:            D:\a\ruviform\ruviform\xrun-cases-windows-2025
+Segment:              Off
+Schedules:            On
+Segment Max Size:     64 MB
+
+Name:                 RvfXrun-capture-overflow-drop-input-3024\RvfXrun-capture-overflow-drop-input-3024
+Type:                 Trace
+Output Location:      D:\a\ruviform\ruviform\xrun-cases-windows-2025\xrun-capture-overflow-drop-input-windows-2025-driver-trace.etl
+Append:               Off
+Circular:             Off
+Overwrite:            Off
+Buffer Size:          8
+Buffers Lost:         0
+Buffers Written:      1
+Buffer Flush Timer:   0
+Clock Type:           Performance
+File Mode:            File
+
+Provider:
+Name:                 {9502CBC6-AA74-4EFF-BA91-D9329BCCE758}
+Provider Guid:        {9502CBC6-AA74-4EFF-BA91-D9329BCCE758}
+Level:                255
+KeywordsAll:          0x0
+KeywordsAny:          0xffffffffffffffff
+Properties:           0
+Filter Type:          0
+
+Provider:
+Name:                 {97BCD203-6286-4974-801D-A293B921F84B}
+Provider Guid:        {97BCD203-6286-4974-801D-A293B921F84B}
+Level:                255
+KeywordsAll:          0x0
+KeywordsAny:          0xffffffffffffffff
+Properties:           64
+Filter Type:          0
+
+Provider:
+Name:                 {93BB152D-DF9E-4282-B709-1696392F2557}
+Provider Guid:        {93BB152D-DF9E-4282-B709-1696392F2557}
+Level:                255
+KeywordsAll:          0x0
+KeywordsAny:          0xffffffffffffffff
+Properties:           64
+Filter Type:          0
+
+The command completed successfully.
+
+
+RegisteredGuids after session start:
+- instance={9502cbc6-aa74-4eff-ba91-d9329bcce758} active=True enabled=True type=0 logger=22 flags=4294967295 level=255
+- instance={97bcd203-6286-4974-801d-a293b921f84b} active=True enabled=False type=3 logger=0 flags=0 level=0
+
+logman stop session
+command: logman.exe stop RvfXrun-capture-overflow-drop-input-3024 -ets
+exit_code: 0 timed_out: False start_error:
+stdout:
+The command completed successfully.
+
+
+logman delete session (best effort)
+command: logman.exe delete RvfXrun-capture-overflow-drop-input-3024 -ets
+exit_code: -2144337918 timed_out: False start_error:
+stdout:
+
+Error:
+Data Collector Set was not found.
+
+
+tracerpt decode to XML
+command: tracerpt.exe D:\a\ruviform\ruviform\xrun-cases-windows-2025\xrun-capture-overflow-drop-input-windows-2025-driver-trace.etl -o D:\a\ruviform\ruviform\xrun-cases-windows-2025\xrun-capture-overflow-drop-input-windows-2025-driver-trace.xml -of XML -lr
+exit_code: 0 timed_out: False start_error:
+stdout:
+
+Input
+----------------
+File(s):
+     D:\a\ruviform\ruviform\xrun-cases-windows-2025\xrun-capture-overflow-drop-input-windows-2025-driver-trace.etl
+
+0.00%100.00%
+
+Output
+----------------
+DumpFile:           D:\a\ruviform\ruviform\xrun-cases-windows-2025\xrun-capture-overflow-drop-input-windows-2025-driver-trace.xml
+
+The command completed successfully.

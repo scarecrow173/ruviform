@@ -1,0 +1,25 @@
+{
+  "status": "decoded-no-candidate-events",
+  "summary": "candidate-provider-events-absent-no-ihv-events",
+  "events_total": 2,
+  "events_lost": 0,
+  "buffers_lost": 0,
+  "provider_event_counts": [
+    {
+      "id": "portcls-audioengine",
+      "guid": "{97BCD203-6286-4974-801D-A293B921F84B}",
+      "provider_occurrences": 0,
+      "event_guid_occurrences": 0
+    },
+    {
+      "id": "portcls-position",
+      "guid": "{93BB152D-DF9E-4282-B709-1696392F2557}",
+      "provider_occurrences": 0,
+      "event_guid_occurrences": 0
+    }
+  ],
+  "payload_container_count": 1,
+  "ihv_hits": [],
+  "hit_ids": [],
+  "xml_bytes": 3361
+}
