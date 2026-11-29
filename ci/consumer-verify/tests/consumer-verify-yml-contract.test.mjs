@@ -27,6 +27,9 @@ const YML = fileURLToPath(
 const src = readFileSync(YML, "utf8");
 const MISE_TOML = fileURLToPath(new URL("../../../mise.toml", import.meta.url));
 const miseSrc = readFileSync(MISE_TOML, "utf8");
+const OBS_SPEC_MD = fileURLToPath(
+  new URL("../../../docs/specs/issue-281-obs-consumer-oracle-lanes.md", import.meta.url),
+);
 
 // Slice the text of one job block (from `  <name>:` at jobs-level indent to
 // the next same-indent key or EOF) so per-job assertions can't drift.
@@ -365,7 +368,106 @@ for (const [name, job] of [
     assert.ok(/of=\(--oracle "\$oracle"\)/.test(job) && /ff=\(--fixture-version "\$fixture_ver"\)/.test(job),
       "rec() must map oracle/fixture spec fields to lane flags");
   });
+
+  test(`contract: ${name} OBS oracle lanes use canonical probe/run/record wiring`, () => {
+    // Issue #281 / OBS-06: OBS consumer oracle lanes are independent from the
+    // rf628 oracle. Canonical files/commands are pinned; absent files stay
+    // owner-attributed not_run and broad lanes are never a substitute pass.
+    const lanes = name === "verify-audiolens"
+      ? [
+          {
+            slug: "obs-logging-oracle",
+            path: "crates/al-cli/tests/observability.rs",
+            command: "mise run test al-cli --test observability",
+            oracle: "observability",
+            probe: "obs_logging",
+            runId: "obs_al_logging",
+            owner: "scarecrow173/audio-lens#127",
+          },
+          {
+            slug: "obs-noninterference-oracle",
+            path: "crates/al-cli/tests/obs_noninterference.rs",
+            command: "mise run test al-cli --test obs_noninterference",
+            oracle: "obs_noninterference",
+            probe: "obs_noninterference",
+            runId: "obs_al_noninterference",
+            owner: "scarecrow173/audio-lens#127",
+          },
+        ]
+      : [
+          {
+            slug: "obs-logging-oracle",
+            path: "crates/synvelis-app/tests/logging.rs",
+            command: "mise run test synvelis-app --test logging",
+            oracle: "logging",
+            probe: "obs_logging",
+            runId: "obs_sv_logging",
+            owner: "scarecrow173/synvelis#28",
+          },
+        ];
+    const record = job.slice(job.indexOf("Record evidence"));
+    const presence = name === "verify-synvelis" ? " && steps.presence.outputs.presence == 'present'" : "";
+    assert.ok(job.includes("id: obs_oracle_probe"), "OBS probe step missing");
+    assert.ok(record.includes("steps.obs_oracle_probe.outcome"),
+      "OBS probe outcome must map to lane rows");
+    for (const lane of lanes) {
+      assert.ok(job.includes(`[ -f "$CONSUMER_DIR/${lane.path}" ] && ${lane.probe}=1`),
+        `OBS probe must check canonical path ${lane.path}`);
+      assert.ok(job.includes(`id: ${lane.runId}`), `OBS run step ${lane.runId} missing`);
+      assert.ok(job.includes(lane.command), `OBS canonical command missing: ${lane.command}`);
+      const expectedIf = `if: steps.gate.outputs.gate == 'run' && steps.resolution.outputs.tuple_ok == 'true'${presence} && steps.fetch.outcome == 'success' && steps.obs_oracle_probe.outputs.${lane.probe} == '1'`;
+      assert.ok(job.includes(expectedIf), `OBS run gate for ${lane.runId} must be fetch+probe only`);
+      assert.ok(!expectedIf.includes("steps.check.outcome") && !expectedIf.includes("steps.test.outcome"),
+        "OBS oracle run must not depend on check/test lane outcomes");
+      assert.ok(record.includes(`steps.${lane.runId}.outcome`),
+        `${lane.runId} outcome must map to a lane row`);
+      const specTail = `-${lane.slug}|$DEF|$RUVIFORM_REV|${lane.oracle}`;
+      assert.equal(record.split(specTail).length - 1, 3,
+        `${lane.slug} must have probe-run-record 3 branches with resolved sha + oracle and no fixture_version`);
+      assert.ok(record.includes(`（${lane.owner} Owner`),
+        `${lane.slug} target-absent row must keep owner ${lane.owner}`);
+      assert.ok(record.includes("OBS oracle probe 未完了（consumer checkout/tuple 未確立）"),
+        `${lane.slug} probe-incomplete branch missing`);
+    }
+    if (name === "verify-synvelis") {
+      const staticRow = 'rec "${CONSUMER_NAME}-obs-noninterference-oracle|$DEF|$RUVIFORM_REV|obs_noninterference" "OBS PCM/RT/Project non-interference oracle" "-" "consumer obs oracle" "not_run"';
+      assert.ok(record.includes(staticRow),
+        "SV full non-interference oracle must be a static owner not_run row");
+      assert.ok(record.includes("canonical test file/command 未定義"),
+        "SV full non-interference row must state that the canonical test is undefined");
+      assert.ok(record.includes("scarecrow173/synvelis#28 Owner"),
+        "SV full non-interference row must keep scarecrow173/synvelis#28 as owner");
+      assert.ok(record.includes("rf628_oracle/rf628_oracle_rt_alloc/test-rt/test-full 代用の偽 pass 禁止"),
+        "SV full non-interference row must forbid substitute lanes");
+    }
+  });
 }
+
+test("contract: OBS canonical map matches doc chain and honest evidence boundary", () => {
+  const spec = readFileSync(OBS_SPEC_MD, "utf8");
+  for (const text of [
+    "crates/al-cli/tests/observability.rs",
+    "mise run test al-cli --test observability",
+    "crates/al-cli/tests/obs_noninterference.rs",
+    "mise run test al-cli --test obs_noninterference",
+    "crates/synvelis-app/tests/logging.rs",
+    "mise run test synvelis-app --test logging",
+    "obs-logging-oracle",
+    "obs-noninterference-oracle",
+    "scarecrow173/audio-lens#127",
+    "scarecrow173/synvelis#28",
+  ]) {
+    assert.ok(spec.includes(text), `OBS spec canonical map missing: ${text}`);
+  }
+  for (const text of [
+    "`expected` / `observed` は記録しない",
+    "`fixture_version` は記録しない",
+    "local contract test green は実 lane Pass ではない",
+    "workflow_dispatch 実走と exact tuple 採取は merge 後の Coordinator gate",
+  ]) {
+    assert.ok(spec.includes(text), `OBS spec honest-evidence boundary missing: ${text}`);
+  }
+});
 
 test("contract: boundary guard task stays --offline (fetch, not online relaxation)", () => {
   // run42348131128 の修復は guard の offline 契約を緩めない — 欠落依存の取得は
@@ -466,6 +568,21 @@ test("contract: evidence.mjs checkout is the dispatch ref (no candidate ref)", (
 const CASE_SPEC_RE =
   /^"\$\{CONSUMER_NAME\}-[a-z0-9-]+\|(?:\$DEF|OS-L1\|deterministic-backend\|Required|GUI-L2\|real-window\|Required|EXT-L3\|test-plugin\|Required|OS-L1\|physical-device\|Required)(?:\|\$RUVIFORM_REV(?:\|[a-z0-9_]+\|\$FIXTURE_VER)?)?"$/;
 
+// OBS oracle rows (Issue #281) intentionally omit fixture_version: unlike the
+// rf628 oracle rows, their canonical tests do not consume the versioned
+// ruviform-audio-test fixture. The schema tail is therefore
+// |resolved_sha|oracle (no trailing fixture field) and is pinned exactly here
+// instead of widening the rf628 oracle+fixture contract above.
+function isCaseSpec(spec) {
+  if (CASE_SPEC_RE.test(spec)) return true;
+  for (const slug of ["obs-logging-oracle", "obs-noninterference-oracle"]) {
+    for (const oracle of ["observability", "obs_noninterference", "logging"]) {
+      if (spec === '"${CONSUMER_NAME}-' + slug + '|$DEF|$RUVIFORM_REV|' + oracle + '"') return true;
+    }
+  }
+  return false;
+}
+
 for (const [name, job] of [
   ["verify-audiolens", audiolens],
   ["verify-synvelis", synvelis],
@@ -474,19 +591,20 @@ for (const [name, job] of [
     const specs = [...job.matchAll(/rec "([^"]+)"/g)].map((m) => `"${m[1]}"`);
     assert.ok(specs.length >= 15, `expected >=15 lane rows, got ${specs.length}`);
     for (const spec of specs) {
-      assert.ok(CASE_SPEC_RE.test(spec), `rec spec must be a Case declaration: ${spec}`);
+      assert.ok(isCaseSpec(spec), `rec spec must be a Case declaration: ${spec}`);
     }
     // default classification constant exists and is the headless/infra default
     assert.ok(/DEF="OS-L1\|deterministic-backend\|Required"/.test(job), "DEF default classification missing");
     // resolved_ruviform_sha is bound only on candidate-bound rows: GUI
-    // contract rows (boundary+semantic x3) plus consumer oracle rows
-    // (AL: rf628-oracle x3 branches; SV: + rf628-oracle-rt-alloc x3)
+    // contract rows (boundary+semantic x3), rf628 consumer oracle rows, and
+    // OBS consumer oracle rows. OBS rows omit fixture_version honestly.
     const rshaRows = specs.filter((s) => s.includes("$RUVIFORM_REV"));
-    const expectedRsha = name === "verify-audiolens" ? 9 : 12;
+    const expectedRsha = name === "verify-audiolens" ? 15 : 16;
     assert.ok(rshaRows.length === expectedRsha,
       `expected ${expectedRsha} candidate-bound rows (gui x3 + oracle file rows), got ${rshaRows.length}`);
     for (const s of rshaRows) {
-      assert.ok(/-(gui-(boundary|semantic)|rf628-oracle(-rt-alloc)?)\|/.test(s),
+      assert.ok(/-(gui-(boundary|semantic)|rf628-oracle(-rt-alloc)?)\|/.test(s)
+        || s.includes("-obs-logging-oracle|") || s.includes("-obs-noninterference-oracle|"),
         `resolved sha only on gui/oracle rows: ${s}`);
     }
     // oracle rows carry oracle id + fixture_version as a required pair —

@@ -341,3 +341,4 @@ Directory: `docs/designs`
 | DESIGN-Rf999InputWidget01 | Issue #999 — Input widget の shape・submit 境界・拒否契約の設計判断 | approved | [rf999-input-widget.md](./rf999-input-widget.md) |
 | DESIGN-Rf1040Musical01 | Issue #1040 musical transport handoff design | approved | [issue-1040-musical-transport-handoff.md](./issue-1040-musical-transport-handoff.md) |
 | DSN-rf1070permissiondenied01 | Issue #1070 plugin-originated state permission denial — HostError::PermissionDenied・wire v10・fixture fault trigger 設計 | approved | [rf1070-permission-denied.md](./rf1070-permission-denied.md) |
+| DESIGN-281OBS003 | Issue #281 OBS consumer oracle lanes — 設計 | approved | [issue-281-obs-consumer-oracle-lanes.md](./issue-281-obs-consumer-oracle-lanes.md) |
