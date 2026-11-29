@@ -228,10 +228,11 @@ use ruviform_plugin_core::{
     BufferView, BufferViewMut, BusDescriptor, BusDirection as NeutralBusDirection, BusRole,
     DirtyNotice, DirtyNoticeQueue, ErasedPlugin, Event, EventKind, EventList, GuiFocusTarget,
     GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind, GuiRequest,
-    GuiRequestSink, GuiRequestVerdict, GuiSize, HostError, ParamEvent, ParamFlags, ParamId,
-    ParamInfo, ParamNotice, ParamNoticeQueue, ParentLease, Plugin, PluginDescriptor, PluginFactory,
-    PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProcessStatus,
-    RescanAspects, TransportInfo, erase,
+    GuiRequestSink, GuiRequestVerdict, GuiSize, HostError, LifecycleState, ParamEvent, ParamFlags,
+    ParamId, ParamInfo, ParamNotice, ParamNoticeQueue, ParentLease, Plugin, PluginDescriptor,
+    PluginFactory, PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult,
+    ProcessStatus, RescanAspects, StateCaptureCapability, StateCaptureContext,
+    StateCaptureResponse, StateCaptureScope, TransportInfo, erase,
 };
 use vst3::Steinberg::IBStream_::IStreamSeekMode_::{kIBSeekCur, kIBSeekEnd, kIBSeekSet};
 use vst3::Steinberg::KeyModifier_::{kAlternateKey, kCommandKey, kControlKey, kShiftKey};
@@ -3338,6 +3339,263 @@ fn state_result(result: tresult) -> Result<(), HostError> {
         Err(HostError::PluginFailed)
     }
 }
+// ---------------------------------------------------------------------------
+// `IRvfStateCapture` host mirror — fixture-private coordinated capture seam
+// ---------------------------------------------------------------------------
+
+/// `IRvfStateCapture` — the host half of the fixture-private VST3
+/// coordinated-capture contract implemented by
+/// `ruviform-plugin-test-vst3/src/stateful.rs` (rf#1072). IID
+/// `RVFSTATECAPT0001`; vtable is `FUnknown` then `contract_version`,
+/// `begin_state_capture`, `capture_state_echo`.
+///
+/// Version 1 encoding: `generation`/`nonce`/`expires_at_ticks` are
+/// `u64`, `scope`/`boundary`/`reserved` are `u32`. Scope discriminant
+/// `0` is `InstanceState`; boundary discriminants are `Created = 0`,
+/// `Initialized = 1`, `Activated = 2`, `Processing = 3`, `Failed = 4`,
+/// `Destroyed = 5` — fixed ABI values, never Rust enum layout.
+/// `expires_at_ticks` is an opaque issuer-local value the plugin echoes
+/// but never interprets. The seam carries no state bytes: after a
+/// successful exact echo the adapter reads bytes through the standard
+/// state verbs, so capture bytes are byte-identical to `save_state`.
+///
+/// The adapter is a protocol pass-through only: it never mints,
+/// reuses, or validates tokens — the host-side `StateCaptureIssuer`
+/// owns that bookkeeping.
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct IRvfStateCapture {
+    vtbl: *const IRvfStateCaptureVtbl,
+}
+
+#[expect(unsafe_code)]
+unsafe impl Send for IRvfStateCapture {}
+#[expect(unsafe_code)]
+unsafe impl Sync for IRvfStateCapture {}
+
+#[expect(unsafe_code)]
+impl vst3::com_scrape_types::Unknown for IRvfStateCapture {
+    unsafe fn query_interface(this: *mut Self, iid: &Guid) -> Option<*mut c_void> {
+        let ptr = this.cast::<FUnknown>();
+        let mut obj = ptr::null_mut();
+        // SAFETY: `ptr` is a live interface pointer whose vtbl prefix is
+        // `FUnknownVtbl`; arguments are valid for the call.
+        let result = unsafe {
+            ((*(*ptr).vtbl).queryInterface)(ptr, iid.as_ptr().cast::<TUID>(), &raw mut obj)
+        };
+        if result == kResultOk { Some(obj) } else { None }
+    }
+    unsafe fn add_ref(this: *mut Self) -> usize {
+        let ptr = this.cast::<FUnknown>();
+        // SAFETY: `ptr` is a live interface pointer.
+        unsafe { ((*(*ptr).vtbl).addRef)(ptr) as usize }
+    }
+    unsafe fn release(this: *mut Self) -> usize {
+        let ptr = this.cast::<FUnknown>();
+        // SAFETY: `ptr` is a live interface pointer.
+        unsafe { ((*(*ptr).vtbl).release)(ptr) as usize }
+    }
+}
+
+#[expect(unsafe_code)]
+unsafe impl Interface for IRvfStateCapture {
+    type Vtbl = IRvfStateCaptureVtbl;
+    const IID: Guid = *b"RVFSTATECAPT0001";
+    #[inline]
+    fn inherits(iid: &Guid) -> bool {
+        iid == &Self::IID || FUnknown::inherits(iid)
+    }
+}
+
+#[expect(unsafe_code)]
+unsafe impl Inherits<FUnknown> for IRvfStateCapture {}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct IRvfStateCaptureVtbl {
+    base: FUnknownVtbl,
+    contract_version: unsafe extern "system" fn(
+        this: *mut IRvfStateCapture,
+        reserved0: u32,
+        reserved1: u32,
+    ) -> u32,
+    begin_state_capture: unsafe extern "system" fn(
+        this: *mut IRvfStateCapture,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+    ) -> tresult,
+    capture_state_echo: unsafe extern "system" fn(
+        this: *mut IRvfStateCapture,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+        out_generation: *mut u64,
+        out_nonce: *mut u64,
+        out_scope: *mut u32,
+        out_expires_at_ticks: *mut u64,
+    ) -> tresult,
+}
+
+#[expect(unsafe_code)]
+trait IRvfStateCaptureTrait {
+    unsafe fn contract_version(&self, reserved0: u32, reserved1: u32) -> u32;
+    unsafe fn begin_state_capture(
+        &self,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+    ) -> tresult;
+    #[expect(clippy::too_many_arguments)]
+    unsafe fn capture_state_echo(
+        &self,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+        out_generation: *mut u64,
+        out_nonce: *mut u64,
+        out_scope: *mut u32,
+        out_expires_at_ticks: *mut u64,
+    ) -> tresult;
+}
+
+#[expect(unsafe_code)]
+impl<P> IRvfStateCaptureTrait for P
+where
+    P: SmartPtr,
+    P::Target: Inherits<IRvfStateCapture>,
+{
+    #[inline]
+    unsafe fn contract_version(&self, reserved0: u32, reserved1: u32) -> u32 {
+        let ptr = self.ptr().cast::<IRvfStateCapture>();
+        // SAFETY: `ptr` is live and the slot is the contract vtable.
+        unsafe { ((*(*ptr).vtbl).contract_version)(ptr, reserved0, reserved1) }
+    }
+    #[inline]
+    unsafe fn begin_state_capture(
+        &self,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+    ) -> tresult {
+        let ptr = self.ptr().cast::<IRvfStateCapture>();
+        // SAFETY: `ptr` is live and the slot is the contract vtable.
+        unsafe {
+            ((*(*ptr).vtbl).begin_state_capture)(
+                ptr,
+                generation,
+                nonce,
+                scope,
+                boundary,
+                expires_at_ticks,
+                reserved,
+            )
+        }
+    }
+    #[inline]
+    unsafe fn capture_state_echo(
+        &self,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+        out_generation: *mut u64,
+        out_nonce: *mut u64,
+        out_scope: *mut u32,
+        out_expires_at_ticks: *mut u64,
+    ) -> tresult {
+        let ptr = self.ptr().cast::<IRvfStateCapture>();
+        // SAFETY: `ptr` is live and the slot is the contract vtable;
+        // the out pointers are valid for the call per the private ABI.
+        unsafe {
+            ((*(*ptr).vtbl).capture_state_echo)(
+                ptr,
+                generation,
+                nonce,
+                scope,
+                boundary,
+                expires_at_ticks,
+                reserved,
+                out_generation,
+                out_nonce,
+                out_scope,
+                out_expires_at_ticks,
+            )
+        }
+    }
+}
+
+/// v1 private-contract constants shared by both ABI mirrors.
+const RVF_CAPTURE_CONTRACT_VERSION: u32 = 1;
+const RVF_CAPTURE_SCOPE_INSTANCE_STATE_ABI: u32 = 0;
+
+/// Maps the neutral scope to its fixed v1 ABI discriminant — `None`
+/// for any scope this contract version does not know (fail-closed).
+fn capture_scope_abi(scope: StateCaptureScope) -> Option<u32> {
+    match scope {
+        StateCaptureScope::InstanceState => Some(RVF_CAPTURE_SCOPE_INSTANCE_STATE_ABI),
+        _ => None,
+    }
+}
+
+/// Maps the host-observed lifecycle boundary to its fixed v1 ABI
+/// discriminant — `None` for any future variant (fail-closed).
+fn capture_boundary_abi(boundary: LifecycleState) -> Option<u32> {
+    match boundary {
+        LifecycleState::Created => Some(0),
+        LifecycleState::Initialized => Some(1),
+        LifecycleState::Activated => Some(2),
+        LifecycleState::Processing => Some(3),
+        LifecycleState::Failed => Some(4),
+        LifecycleState::Destroyed => Some(5),
+        _ => None,
+    }
+}
+
+/// Acquires the capture seam of a live component — `Some` only when
+/// the object exposes `IRvfStateCapture` and its version handshake
+/// answers the contract version this adapter implements. Missing
+/// interfaces, incomplete vtables and unsupported versions all answer
+/// `None`: no promotion path exists.
+#[expect(unsafe_code)]
+fn capture_seam(component: &ComPtr<IComponent>) -> Option<ComPtr<IRvfStateCapture>> {
+    let seam = component.cast::<IRvfStateCapture>()?;
+    // SAFETY: `seam` is a live COM interface acquired by QI; reserved
+    // arguments are the contract's required zero pair.
+    (unsafe { seam.contract_version(0, 0) } == RVF_CAPTURE_CONTRACT_VERSION).then_some(seam)
+}
+
+/// Maps a capture-seam `tresult` to the honest error vocabulary.
+/// `kInvalidArgument` means the fixture rejected the encoding itself —
+/// `InvalidValue`, never a silent success.
+fn capture_result(result: tresult) -> Result<(), HostError> {
+    if result == kResultOk {
+        Ok(())
+    } else if result == kInvalidArgument {
+        Err(HostError::InvalidValue)
+    } else if result == kNotImplemented {
+        Err(HostError::Unsupported)
+    } else {
+        Err(HostError::PluginFailed)
+    }
+}
 
 /// Smallest blob [`frame_state`] can emit — the two `u32 LE`
 /// length headers with both payloads empty. Anything shorter cannot
@@ -3742,6 +4000,136 @@ impl Plugin for Vst3Plugin {
             self.single_component,
             state,
         )
+    }
+
+    /// `state_capture_capability` — `Declared` only when the live
+    /// component object exposes the fixture-private `IRvfStateCapture`
+    /// seam and its version handshake succeeds. Standard state verbs,
+    /// other ruviform-private seams and uninitialized instances never
+    /// promote to `Declared`.
+    fn state_capture_capability(&self) -> StateCaptureCapability {
+        if self.phase < Phase::Initialized {
+            return StateCaptureCapability::unsupported();
+        }
+        let Some(component) = self.component.as_ref() else {
+            return StateCaptureCapability::unsupported();
+        };
+        if capture_seam(component).is_some() {
+            StateCaptureCapability::declared()
+        } else {
+            StateCaptureCapability::unsupported()
+        }
+    }
+
+    /// `begin_state_capture` — passes the host-minted context through
+    /// to the fixture-private seam unchanged. The adapter never mints,
+    /// reuses or validates tokens; acknowledgement failure surfaces as
+    /// the seam's defined error mapping.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Unsupported`] when the seam is absent or its
+    /// version is unsupported; [`HostError::PluginFailed`] before
+    /// `init` or on a seam failure; [`HostError::InvalidValue`] when
+    /// the encoding itself cannot be represented.
+    #[expect(unsafe_code)]
+    fn begin_state_capture(&mut self, context: StateCaptureContext) -> Result<(), HostError> {
+        if self.phase < Phase::Initialized {
+            return Err(HostError::PluginFailed);
+        }
+        let Some(component) = self.component.as_ref() else {
+            return Err(HostError::PluginFailed);
+        };
+        let Some(seam) = capture_seam(component) else {
+            return Err(HostError::Unsupported);
+        };
+        let token = context.token();
+        let (Some(scope), Some(boundary)) = (
+            capture_scope_abi(token.scope()),
+            capture_boundary_abi(context.boundary()),
+        ) else {
+            return Err(HostError::InvalidValue);
+        };
+        // SAFETY: `seam` is a live interface acquired by QI; reserved
+        // is the contract's required zero.
+        let result = unsafe {
+            seam.begin_state_capture(
+                token.generation(),
+                token.nonce(),
+                scope,
+                boundary,
+                token.expires_at_ticks(),
+                0,
+            )
+        };
+        capture_result(result)
+    }
+
+    /// `capture_state_with_agreement` — requests the exact echo through
+    /// the seam, verifies it field-by-field, then reads the state bytes
+    /// through the standard state verbs so capture bytes are
+    /// byte-identical to `save_state`. An echo mismatch, seam failure
+    /// or byte failure is never collapsed into success.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Unsupported`] when the seam is absent;
+    /// [`HostError::PluginFailed`] on echo mismatch, seam failure or
+    /// byte-capture failure; [`HostError::InvalidValue`] when the
+    /// encoding cannot be represented.
+    #[expect(unsafe_code)]
+    fn capture_state_with_agreement(
+        &mut self,
+        context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError> {
+        if self.phase < Phase::Initialized {
+            return Err(HostError::PluginFailed);
+        }
+        let token = context.token();
+        let (Some(scope), Some(boundary)) = (
+            capture_scope_abi(token.scope()),
+            capture_boundary_abi(context.boundary()),
+        ) else {
+            return Err(HostError::InvalidValue);
+        };
+        {
+            let Some(component) = self.component.as_ref() else {
+                return Err(HostError::PluginFailed);
+            };
+            let Some(seam) = capture_seam(component) else {
+                return Err(HostError::Unsupported);
+            };
+            let mut echo_generation = 0_u64;
+            let mut echo_nonce = 0_u64;
+            let mut echo_scope = 0_u32;
+            let mut echo_expires = 0_u64;
+            // SAFETY: `seam` is a live interface acquired by QI; the out
+            // pointers are live stack slots for the call's duration.
+            let result = unsafe {
+                seam.capture_state_echo(
+                    token.generation(),
+                    token.nonce(),
+                    scope,
+                    boundary,
+                    token.expires_at_ticks(),
+                    0,
+                    &raw mut echo_generation,
+                    &raw mut echo_nonce,
+                    &raw mut echo_scope,
+                    &raw mut echo_expires,
+                )
+            };
+            capture_result(result)?;
+            if echo_generation != token.generation()
+                || echo_nonce != token.nonce()
+                || echo_scope != scope
+                || echo_expires != token.expires_at_ticks()
+            {
+                return Err(HostError::PluginFailed);
+            }
+        }
+        let bytes = self.save_state()?;
+        Ok(StateCaptureResponse { bytes, token })
     }
 
     /// `open_gui` → `createView("editor")` →

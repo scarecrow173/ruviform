@@ -45,6 +45,7 @@
 use core::fmt::Write as _;
 use std::ffi::{CStr, CString};
 use std::io::{Read, Write};
+use std::sync::Mutex;
 
 use clack_common::events::io::{InputEvents, OutputEvents};
 use clack_common::plugin::features;
@@ -63,6 +64,10 @@ use clack_extensions::preset_discovery::prelude::{
 };
 use clack_extensions::state::{HostState, PluginState, PluginStateImpl};
 use clack_plugin::extensions::PluginExtensions;
+use clack_plugin::extensions::prelude::{
+    Extension, ExtensionImplementation, PluginExtensionSide, PluginWrapper, RawExtension,
+    RawExtensionImplementation, clap_plugin,
+};
 use clack_plugin::host::{HostAudioProcessorHandle, HostMainThreadHandle, HostSharedHandle};
 use clack_plugin::plugin::{
     Plugin, PluginAudioProcessor, PluginDescriptor, PluginError, PluginMainThread, PluginShared,
@@ -281,6 +286,10 @@ pub(crate) struct TestStatefulShared {
     /// main-thread `params`/`state` extensions and synced through
     /// each `process` block.
     gain_mirror: ParamMirror,
+    /// The capture seam's last acknowledgement — main-thread only by
+    /// the CLAP extension contract, so the lock never contends and
+    /// never blocks the RT path.
+    capture_ack: Mutex<Option<RvfCaptureAck>>,
 }
 
 impl PluginShared<'_> for TestStatefulShared {}
@@ -299,6 +308,7 @@ impl TestStatefulShared {
         let shared = Self {
             lifecycle: AtomicLifecycle::new(),
             gain_mirror: ParamMirror::new(GAIN_PARAM.default_value),
+            capture_ack: Mutex::new(None),
         };
         shared
             .lifecycle
@@ -368,7 +378,8 @@ impl Plugin for TestStatefulClapPlugin {
             .register::<PluginAudioPorts>()
             .register::<PluginParams>()
             .register::<PluginState>()
-            .register::<PluginPresetLoad>();
+            .register::<PluginPresetLoad>()
+            .register::<RuviformStateCapture>();
     }
 }
 
@@ -673,6 +684,306 @@ impl TestStatefulMainThread<'_> {
             .ok_or(PluginError::Message("preset load: unknown preset"))?;
         self.apply_restored_gain(preset.gain);
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Private coordinated state-capture extension `ruviform.state-capture` (v1)
+// ---------------------------------------------------------------------------
+
+/// ABI discriminants of the v1 private capture contract, mirrored by
+/// `ruviform-plugin-clap` `host.rs`: scope `InstanceState = 0` and the
+/// lifecycle boundary values `Created = 0` … `Destroyed = 5`.
+const RVF_CAPTURE_SCOPE_INSTANCE_STATE: u32 = 0;
+const RVF_CAPTURE_MAX_BOUNDARY: u32 = 5;
+const RVF_CAPTURE_CONTRACT_VERSION: u32 = 1;
+
+/// The acknowledgement tuple the fixture records for exact echo
+/// participation. `expires_at_ticks` is an opaque issuer-local value —
+/// the plugin never interprets it as a deadline.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct RvfCaptureAck {
+    generation: u64,
+    nonce: u64,
+    scope: u32,
+    boundary: u32,
+    expires_at_ticks: u64,
+}
+
+/// The `begin_state_capture` ABI signature (v1).
+type RvfCaptureBeginFn = unsafe extern "C" fn(
+    plugin: *const clap_plugin,
+    generation: u64,
+    nonce: u64,
+    scope: u32,
+    boundary: u32,
+    expires_at_ticks: u64,
+    reserved: u32,
+) -> bool;
+
+/// The `capture_state_echo` ABI signature (v1).
+type RvfCaptureEchoFn = unsafe extern "C" fn(
+    plugin: *const clap_plugin,
+    generation: u64,
+    nonce: u64,
+    scope: u32,
+    boundary: u32,
+    expires_at_ticks: u64,
+    reserved: u32,
+    out_generation: *mut u64,
+    out_nonce: *mut u64,
+    out_scope: *mut u32,
+    out_expires_at_ticks: *mut u64,
+) -> bool;
+
+/// The `#[repr(C)]` vtable of `ruviform.state-capture`.
+///
+/// **ABI contract — mirrored verbatim by the adapter**
+/// (`ruviform-plugin-clap` `host.rs`):
+///
+/// - extension id: `ruviform.state-capture`
+/// - field order: `contract_version`, `begin_state_capture`,
+///   `capture_state_echo`
+/// - `contract_version(plugin) -> u32` returns `1`.
+/// - `begin_state_capture(plugin, generation, nonce, scope, boundary,
+///   expires_at_ticks, reserved) -> bool` records the host-minted
+///   context as the fixture's last acknowledgement. `false` for
+///   unknown scope/boundary discriminants or non-zero `reserved`.
+/// - `capture_state_echo(plugin, …same token inputs…, out_generation,
+///   out_nonce, out_scope, out_expires_at_ticks) -> bool` succeeds
+///   only when the presented token fields exactly match the last
+///   acknowledgement; on success the exact token values are written
+///   through the out pointers. Null out pointers or a mismatch are
+///   `false`.
+///
+/// The seam carries no state bytes: capture bytes flow through the
+/// standard `clap.ext.state` `save` verb after the echo succeeds, so
+/// the byte stream is byte-identical to ordinary save.
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct ClapPluginRuviformStateCapture {
+    contract_version: Option<unsafe extern "C" fn(plugin: *const clap_plugin) -> u32>,
+    begin_state_capture: Option<RvfCaptureBeginFn>,
+    capture_state_echo: Option<RvfCaptureEchoFn>,
+}
+
+/// The extension type `declare_extensions` registers — the plugin
+/// side only produces this pointer, so `from_raw` is never reached.
+#[derive(Copy, Clone)]
+struct RuviformStateCapture;
+
+// SAFETY: `IDENTIFIERS` names the private seam whose vtable layout
+// `ClapPluginRuviformStateCapture` pins down; the plugin side only
+// produces the implementation and never consumes an incoming pointer.
+#[expect(unsafe_code)]
+unsafe impl Extension for RuviformStateCapture {
+    const IDENTIFIERS: &[&CStr] = &[c"ruviform.state-capture"];
+    type ExtensionSide = PluginExtensionSide;
+
+    unsafe fn from_raw(_raw: RawExtension<Self::ExtensionSide>) -> Self {
+        Self
+    }
+}
+
+/// The main-thread implementer surface of the capture seam.
+trait RuviformStateCaptureImpl {
+    fn begin_state_capture(
+        &self,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+    ) -> bool;
+    fn capture_state_echo(
+        &self,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+    ) -> bool;
+}
+
+fn capture_fields_valid(scope: u32, boundary: u32, reserved: u32) -> bool {
+    scope == RVF_CAPTURE_SCOPE_INSTANCE_STATE
+        && boundary <= RVF_CAPTURE_MAX_BOUNDARY
+        && reserved == 0
+}
+
+/// Routes the ABI `contract_version` call. The version is constant;
+/// routing through the wrapper still validates the plugin object.
+///
+/// # Safety
+/// `plugin` must be a live `clap_plugin` of this plugin type — the
+/// `get_extension` → vtable contract guarantees it.
+#[expect(unsafe_code)]
+unsafe extern "C" fn state_capture_version<P: Plugin>(plugin: *const clap_plugin) -> u32 {
+    // SAFETY: upheld by the caller contract; failure answers version 0
+    // so the host refuses to use the seam.
+    unsafe {
+        PluginWrapper::<P>::handle(plugin, |_p| Ok(())).map_or(0, |()| RVF_CAPTURE_CONTRACT_VERSION)
+    }
+}
+
+/// Routes the ABI acknowledgement to the main-thread object.
+///
+/// # Safety
+/// Same contract as [`state_capture_version`].
+#[expect(unsafe_code)]
+unsafe extern "C" fn state_capture_begin<P: Plugin>(
+    plugin: *const clap_plugin,
+    generation: u64,
+    nonce: u64,
+    scope: u32,
+    boundary: u32,
+    expires_at_ticks: u64,
+    reserved: u32,
+) -> bool
+where
+    for<'a> P::MainThread<'a>: RuviformStateCaptureImpl,
+{
+    // SAFETY: same contract as `state_capture_version`.
+    unsafe {
+        PluginWrapper::<P>::handle(plugin, |p| {
+            Ok(p.main_thread().begin_state_capture(
+                generation,
+                nonce,
+                scope,
+                boundary,
+                expires_at_ticks,
+                reserved,
+            ))
+        })
+        .unwrap_or(false)
+    }
+}
+
+/// Routes the ABI echo request. On acceptance the exact input token
+/// values are written through the out pointers — the exact echo the
+/// host requires.
+///
+/// # Safety
+/// Same contract as [`state_capture_version`]; the out pointers must
+/// be valid for writes for the call's duration per the private ABI.
+#[expect(unsafe_code)]
+unsafe extern "C" fn state_capture_echo<P: Plugin>(
+    plugin: *const clap_plugin,
+    generation: u64,
+    nonce: u64,
+    scope: u32,
+    boundary: u32,
+    expires_at_ticks: u64,
+    reserved: u32,
+    out_generation: *mut u64,
+    out_nonce: *mut u64,
+    out_scope: *mut u32,
+    out_expires_at_ticks: *mut u64,
+) -> bool
+where
+    for<'a> P::MainThread<'a>: RuviformStateCaptureImpl,
+{
+    if out_generation.is_null()
+        || out_nonce.is_null()
+        || out_scope.is_null()
+        || out_expires_at_ticks.is_null()
+    {
+        return false;
+    }
+    // SAFETY: same contract as `state_capture_version`.
+    let accepted = unsafe {
+        PluginWrapper::<P>::handle(plugin, |p| {
+            Ok(p.main_thread().capture_state_echo(
+                generation,
+                nonce,
+                scope,
+                boundary,
+                expires_at_ticks,
+                reserved,
+            ))
+        })
+        .unwrap_or(false)
+    };
+    if !accepted {
+        return false;
+    }
+    // SAFETY: all out pointers were checked non-null and are valid
+    // for the call under the private ABI contract.
+    unsafe {
+        *out_generation = generation;
+        *out_nonce = nonce;
+        *out_scope = scope;
+        *out_expires_at_ticks = expires_at_ticks;
+    }
+    true
+}
+
+// SAFETY: `IMPLEMENTATION` points at the `#[repr(C)]` static vtable
+// whose layout is the documented `ruviform.state-capture` ABI.
+#[expect(unsafe_code)]
+unsafe impl<P: Plugin> ExtensionImplementation<P> for RuviformStateCapture
+where
+    for<'a> P::MainThread<'a>: RuviformStateCaptureImpl,
+{
+    const IMPLEMENTATION: RawExtensionImplementation =
+        RawExtensionImplementation::new(&ClapPluginRuviformStateCapture {
+            contract_version: Some(state_capture_version::<P>),
+            begin_state_capture: Some(state_capture_begin::<P>),
+            capture_state_echo: Some(state_capture_echo::<P>),
+        });
+}
+
+impl RuviformStateCaptureImpl for TestStatefulMainThread<'_> {
+    fn begin_state_capture(
+        &self,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+    ) -> bool {
+        if !capture_fields_valid(scope, boundary, reserved) {
+            return false;
+        }
+        let Ok(mut ack) = self.shared.capture_ack.lock() else {
+            return false;
+        };
+        *ack = Some(RvfCaptureAck {
+            generation,
+            nonce,
+            scope,
+            boundary,
+            expires_at_ticks,
+        });
+        true
+    }
+
+    fn capture_state_echo(
+        &self,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+    ) -> bool {
+        if !capture_fields_valid(scope, boundary, reserved) {
+            return false;
+        }
+        let presented = RvfCaptureAck {
+            generation,
+            nonce,
+            scope,
+            boundary,
+            expires_at_ticks,
+        };
+        self.shared
+            .capture_ack
+            .lock()
+            .is_ok_and(|ack| *ack == Some(presented))
     }
 }
 

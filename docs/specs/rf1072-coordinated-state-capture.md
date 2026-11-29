@@ -4,7 +4,7 @@ type: "spec"
 status: "proposed"
 title: "rf#1072 coordinated state capture agreement foundation spec"
 created: "2026-11-29"
-updated: "2026-11-29"
+updated: "2026-11-30"
 owners: []
 relations:
   source:
@@ -15,15 +15,14 @@ relations:
   verified-by:
     - "docs/test-specs/rf1072-coordinated-state-capture.md"
   defers:
-    - "VST3/CLAP adapter/fixture capabilities"
-    - "real ABI evidence"
+    - "integration with rf#1071 offline attestation vocabulary"
 ---
 
 # rf#1072 — coordinated state capture agreement foundation spec
 
 ## 要求
 
-本書は Issue rf#1072 の partial implementation contractであり、Issueをcloseしない。foundation sliceに加えて production reference runnerのpositive pass-throughを対象とし、real ABI adapter/fixtureは後続に残す。次を満たす。
+本書は Issue rf#1072 の partial implementation contractであり、Issueをcloseしない。foundation sliceとproduction reference runner pass-throughに加えて、VST3/CLAP adapterのfixture-private negotiationと両`test_stateful` fixtureのreal ABI evidenceを対象とする。次を満たす。
 
 1. agreement token/capabilityの公開契約をdesign/rustdocに定義する。issuer、scope、generation、expiry、invalidation、processing/lifecycle ordering、L1 trust boundary、failure semanticsを含む。
 2. `ruviform-plugin-core`にcapture bytesとは独立したcapability/outcome/provenance APIをadditiveに追加する。
@@ -54,4 +53,11 @@ relations:
 
 ## 本 slice で残すもの
 
-VST3/CLAP adapter/fixtureのcoordinated昇格、real ABI positive evidence、rf#1071語彙統合は実装しない。これらは`Unsupported`/`Unavailable`/`NotRun`または後続作業として正直に記録する。production reference runnerのmock positive evidenceはreal ABI production path evidenceへ転用しない。
+rf#1071語彙統合とconsumer更新は実装しない。real ABI evidenceはruviform `test_stateful` fixtureのopt-in seamに限定され、標準state verbのみのpluginや市販plugin一般へ昇格しない。Created boundary、echo-mismatch専用fixture leg、expiry実時間待ちlegは未実施なら`NotRun`/後続として正直に記録する。
+
+## fixture-private ABI要件
+
+- VST3は`RVFSTATECAPT0001`のversioned `FUnknown` custom interface、CLAPは`ruviform.state-capture` versioned extensionを使う。contract versionは両方とも`1`。
+- scope/boundary/lifecycle discriminantとreserved fieldはdesign文書の固定値に従い、unknown valueはfail-closedとする。
+- adapterはhost-minted tokenを改変せずpass-throughし、exact echo確認後にstandard state verbでbytesを取得する。token/metadataをRFST byte列へ埋め込まない。
+- `Declared`はlive ABI object上のversion handshake成功だけを意味し、標準state verbやfixture/descriptor名を根拠にしない。

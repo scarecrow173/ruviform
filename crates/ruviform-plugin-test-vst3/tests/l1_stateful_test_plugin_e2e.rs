@@ -38,7 +38,9 @@ use std::time::Duration;
 use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
 use ruviform_plugin_core::{
     DirtyNotice, Event, EventKind, EventList, FailureCause, HostError, HostInput, HostOutput,
-    ParamEvent, ParamId, ParamNotice, ParamValue, PluginDescriptor, ProcessConfig, ProcessResult,
+    LifecycleState, ParamEvent, ParamId, ParamNotice, ParamValue, PluginDescriptor, ProcessConfig,
+    ProcessResult, StateCaptureContext, StateCaptureMode, StateCaptureProvenance,
+    StateCaptureToken,
 };
 use ruviform_plugin_host::{
     DiagnosticQuery, HostCommand, HostReply, OutOfProcessSpec, PluginHandle, PluginHost,
@@ -486,7 +488,7 @@ fn real_stateful_test_plugin_l1_save_mutate_restore_save() {
     drive_to_processing(&mut host, handle);
     assert_eq!(
         host.lifecycle_state(handle),
-        Some(ruviform_plugin_core::LifecycleState::Processing)
+        Some(LifecycleState::Processing)
     );
 
     // --- save(initial): default plain gain 1.0, normalized 0.5 ---
@@ -753,7 +755,7 @@ fn real_stateful_single_test_plugin_l1_save_mutate_restore_save() {
     drive_to_processing(&mut host, handle);
     assert_eq!(
         host.lifecycle_state(handle),
-        Some(ruviform_plugin_core::LifecycleState::Processing)
+        Some(LifecycleState::Processing)
     );
 
     // --- save(initial): default plain gain 1.0 — the 24-byte
@@ -1098,4 +1100,333 @@ fn real_stateful_test_plugin_l1_state_restore_announces_dirty() {
     host.execute(HostCommand::Deactivate { handle }).unwrap();
     host.execute(HostCommand::Destroy { handle }).unwrap();
     assert_eq!(host.lifecycle_state(handle), None);
+}
+
+// ---------------------------------------------------------------------------
+// rf#1072 — real ABI coordinated state capture (fixture-private seam)
+// ---------------------------------------------------------------------------
+
+/// A TUID as lowercase hex — the descriptor-id derivation the child
+/// applies to every class (`cid_hex` precedent from the fault suite).
+fn capture_cid_hex(uid: vst3::Steinberg::TUID) -> &'static str {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(32);
+    for &byte in &uid {
+        let byte = byte.cast_unsigned();
+        out.push(char::from(HEX[(byte >> 4) as usize]));
+        out.push(char::from(HEX[(byte & 0x0f) as usize]));
+    }
+    String::leak(out)
+}
+
+/// `test_fault`'s descriptor — standard state verbs but no capture
+/// seam (the no-promotion oracle).
+fn fault_descriptor() -> PluginDescriptor {
+    PluginDescriptor {
+        id: capture_cid_hex(vst3::uid(
+            0x7C3A_91E4,
+            0x5F2B_8D61,
+            0xA4E7_0C93,
+            0xD8B5_6F2A,
+        )),
+        name: "test_fault",
+        vendor: "Ruviform Test",
+        version: "0.0.0",
+        features: &["Fx"],
+    }
+}
+
+/// `test_gain`'s descriptor — no state extension at all (the
+/// stateless no-promotion oracle).
+fn gain_descriptor() -> PluginDescriptor {
+    PluginDescriptor {
+        id: capture_cid_hex(vst3::uid(
+            0x6D4F_8A21,
+            0x3B7C_9E05,
+            0xF1A2_4C68,
+            0xB9D3_7E51,
+        )),
+        name: "test_gain",
+        vendor: "Ruviform Test",
+        version: "0.0.0",
+        features: &["Fx"],
+    }
+}
+
+/// Drives one instance to the stable non-processing `Activated`
+/// boundary — the positive evidence boundary of this slice (the ABI
+/// object exists only post-init, so `Created` is out of scope).
+fn drive_to_activated(host: &mut PluginHost, handle: PluginHandle) {
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    host.execute(HostCommand::Activate {
+        handle,
+        config: config(),
+    })
+    .unwrap();
+}
+
+/// `BeginStateCapture` → the agreement context.
+fn begin_capture(host: &mut PluginHost, handle: PluginHandle) -> StateCaptureContext {
+    match host.execute(HostCommand::BeginStateCapture { handle }) {
+        Ok(HostReply::StateCaptureAgreement { context }) => context,
+        other => panic!("unexpected begin reply: {other:?}"),
+    }
+}
+
+/// Positive coordinated capture plus the negative matrix that must
+/// stay distinguishable from it — all inside one child so the token
+/// bookkeeping order dependencies are explicit (rf#1072).
+///
+/// Matrix order: positive exact-echo capture at `Activated` → token
+/// reuse → stable ad-hoc (no promotion) → stale-after-restore →
+/// mismatched nonce → stale-after-`StartProcessing` → begin while
+/// processing → ad-hoc while processing (`Unverified`, never
+/// promoted).
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+#[expect(clippy::too_many_lines)]
+fn real_stateful_test_plugin_l1_coordinated_capture_matrix() {
+    assert_fixture_present();
+
+    let expected = expected_descriptor();
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(expected, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, expected.id);
+    drive_to_activated(&mut host, handle);
+
+    let oracle = save_state(&mut host, handle);
+
+    // --- positive: agreement capture byte-identical to `SaveState` ---
+    let context = begin_capture(&mut host, handle);
+    let token = context.token();
+    let outcome = match host.execute(HostCommand::CaptureState {
+        handle,
+        mode: StateCaptureMode::Agreed { token },
+    }) {
+        Ok(HostReply::CapturedState { outcome }) => outcome,
+        other => panic!("unexpected capture reply: {other:?}"),
+    };
+    assert!(
+        matches!(
+            outcome.provenance,
+            StateCaptureProvenance::VerifiedAgreement {
+                token: echoed,
+                lifecycle: LifecycleState::Activated,
+            } if echoed == token
+        ),
+        "positive capture must carry VerifiedAgreement at Activated: {:?}",
+        outcome.provenance
+    );
+    assert_eq!(
+        outcome.bytes, oracle,
+        "coordinated capture bytes are byte-identical to SaveState for the same state"
+    );
+
+    // --- negative: consumed token reuse is InvalidValue ---
+    assert_eq!(
+        host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed { token },
+        }),
+        Err(HostError::InvalidValue),
+        "a consumed token must not be reusable"
+    );
+
+    // --- negative: stable ad-hoc capture is HostStableBoundary, never verified ---
+    let outcome = match host.execute(HostCommand::CaptureState {
+        handle,
+        mode: StateCaptureMode::AdHoc,
+    }) {
+        Ok(HostReply::CapturedState { outcome }) => outcome,
+        other => panic!("unexpected ad-hoc reply: {other:?}"),
+    };
+    assert!(
+        matches!(
+            outcome.provenance,
+            StateCaptureProvenance::HostStableBoundary {
+                lifecycle: LifecycleState::Activated,
+            }
+        ),
+        "ad-hoc stable capture must not promote to verified agreement: {:?}",
+        outcome.provenance
+    );
+    assert_eq!(outcome.bytes, oracle);
+
+    // --- negative: restore invalidates the pending token (stale) ---
+    let stale = begin_capture(&mut host, handle).token();
+    host.execute(HostCommand::RestoreState {
+        handle,
+        bytes: oracle.clone(),
+    })
+    .unwrap();
+    assert_eq!(
+        host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed { token: stale },
+        }),
+        Err(HostError::InvalidValue),
+        "a pre-restore token must be stale after restore"
+    );
+
+    // --- negative: mismatched nonce is an unknown token ---
+    let pending = begin_capture(&mut host, handle).token();
+    let mismatched = StateCaptureToken::new(
+        pending.generation(),
+        pending.nonce() + 1,
+        pending.scope(),
+        pending.expires_at_ticks(),
+    );
+    assert_eq!(
+        host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed { token: mismatched },
+        }),
+        Err(HostError::InvalidValue),
+        "a nonce-mismatched token must fail closed"
+    );
+
+    // --- negative: lifecycle transition invalidates; processing fails closed ---
+    let pre_processing = begin_capture(&mut host, handle).token();
+    host.execute(HostCommand::StartProcessing { handle })
+        .unwrap();
+    assert_eq!(
+        host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed {
+                token: pre_processing,
+            },
+        }),
+        Err(HostError::InvalidValue),
+        "a pre-processing token must be stale once processing starts"
+    );
+    assert_eq!(
+        host.execute(HostCommand::BeginStateCapture { handle }),
+        Err(HostError::InvalidValue),
+        "begin while processing must fail closed"
+    );
+
+    // --- negative: ad-hoc capture while processing is Unverified even when bytes succeed ---
+    match host.execute(HostCommand::CaptureState {
+        handle,
+        mode: StateCaptureMode::AdHoc,
+    }) {
+        Ok(HostReply::CapturedState { outcome }) => {
+            assert!(
+                matches!(
+                    outcome.provenance,
+                    StateCaptureProvenance::Unverified {
+                        lifecycle: LifecycleState::Processing,
+                    } | StateCaptureProvenance::Unverified { .. }
+                ),
+                "processing ad-hoc capture must be Unverified: {:?}",
+                outcome.provenance
+            );
+        }
+        other => panic!("unexpected processing ad-hoc reply: {other:?}"),
+    }
+
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
+/// Non-promotion: `test_fault` (standard state verbs, no capture
+/// seam) and `test_gain` (no state extension at all) both answer
+/// `BeginStateCapture` with defined `Unsupported` — no token is
+/// minted, and neither is ever treated as coordinated.
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+fn real_stateful_test_plugin_l1_capture_unsupported_without_seam() {
+    assert_fixture_present();
+
+    for descriptor in [fault_descriptor(), gain_descriptor()] {
+        let mut host = PluginHost::new();
+        host.register_out_of_process(OutOfProcessSpec::new(descriptor, runner_program()))
+            .unwrap();
+        let handle = instantiate(&mut host, descriptor.id);
+        drive_to_activated(&mut host, handle);
+        assert_eq!(
+            host.execute(HostCommand::BeginStateCapture { handle }),
+            Err(HostError::Unsupported),
+            "{} must not declare coordinated capture",
+            descriptor.name
+        );
+        host.execute(HostCommand::Deactivate { handle }).unwrap();
+        host.execute(HostCommand::Destroy { handle }).unwrap();
+    }
+}
+
+/// Save failure is not positive evidence: with `test_fault`'s
+/// permission denial armed, even an ad-hoc `CaptureState` returns the
+/// typed error and never produces bytes or provenance.
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+fn real_stateful_test_plugin_l1_capture_save_failure_not_promoted() {
+    assert_fixture_present();
+
+    let expected = fault_descriptor();
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(expected, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, expected.id);
+    drive_to_processing(&mut host, handle);
+
+    // Arm the permission-denied trigger (normalized 8.5/9 → plain 8.5)
+    // and poll the synchronous state verb until the armed block has
+    // been applied — the fault suite's ordering contract.
+    let events = [Event::new(
+        0,
+        EventKind::ParamValue(ParamEvent {
+            param_id: ParamId(0),
+            value: ParamValue::new(8.5 / 9.0).unwrap(),
+        }),
+    )];
+    let mut landed = false;
+    for _ in 0..MUTATION_RESEND_CALLS {
+        let (_l, _r, deltas) = submit_block(
+            &mut host,
+            handle,
+            EventList::new(&events, FRAMES_U32).unwrap(),
+        );
+        if deltas.dropped == 0 {
+            landed = true;
+            break;
+        }
+    }
+    assert!(landed, "the permission arming event never landed");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match host.execute(HostCommand::SaveState { handle }) {
+            Err(HostError::PermissionDenied) => break,
+            Ok(_) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "permission save denial never arrived"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            other => panic!("unexpected armed save result: {other:?}"),
+        }
+    }
+
+    // CaptureState under the failure surfaces the error — never a
+    // CapturedState reply with positive provenance.
+    let result = host.execute(HostCommand::CaptureState {
+        handle,
+        mode: StateCaptureMode::AdHoc,
+    });
+    assert!(
+        matches!(
+            result,
+            Err(HostError::PermissionDenied | HostError::PluginFailed)
+        ),
+        "capture under save failure must error, got {result:?}"
+    );
+
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
 }

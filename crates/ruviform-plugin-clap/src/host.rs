@@ -216,6 +216,7 @@ use clack_host::host::{
 };
 use clack_host::plugin::{
     PluginDescriptor as ClapPluginDescriptor, PluginInstance, PluginMainThreadHandle,
+    PluginSharedHandle,
 };
 use clack_host::process::audio_buffers::{
     AudioPortBuffer, AudioPortBufferType, AudioPorts, InputChannel,
@@ -229,10 +230,11 @@ use ruviform_plugin_core::wire::{WIRE_MAX_FRAMES, WIRE_MAX_STRING_BYTES};
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ClearAspects, DirtyNotice,
     DirtyNoticeQueue, ErasedPlugin, Event, EventKind, EventList, GuiFocusTarget, GuiHandle,
-    GuiKeyDirection, GuiKeyEvent, GuiPopupKind, GuiRequest, GuiSize, HostError, ParamFlags,
-    ParamId, ParamInfo, ParamNotice, ParamNoticeQueue, ParentLease, Plugin, PluginDescriptor,
-    PluginFactory, PluginProcessor, PrepareError, PresetLocation, ProcessConfig, ProcessContext,
-    ProcessResult, ProcessStatus, RescanAspects, TransportInfo, erase,
+    GuiKeyDirection, GuiKeyEvent, GuiPopupKind, GuiRequest, GuiSize, HostError, LifecycleState,
+    ParamFlags, ParamId, ParamInfo, ParamNotice, ParamNoticeQueue, ParentLease, Plugin,
+    PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, PresetLocation, ProcessConfig,
+    ProcessContext, ProcessResult, ProcessStatus, RescanAspects, StateCaptureCapability,
+    StateCaptureContext, StateCaptureResponse, StateCaptureScope, TransportInfo, erase,
 };
 
 use crate::adapt::{translate_output_event, translate_output_notice};
@@ -2169,6 +2171,137 @@ impl Plugin for ClapPlugin {
         Ok(())
     }
 
+    /// `state_capture_capability` — `Declared` only when the live
+    /// instance exposes the fixture-private `ruviform.state-capture`
+    /// extension with a complete vtable and a successful version
+    /// handshake. Standard `clap.ext.state`, other ruviform-private
+    /// seams and uninitialized instances never promote to `Declared`.
+    fn state_capture_capability(&self) -> StateCaptureCapability {
+        let Some(instance) = self.instance.as_ref() else {
+            return StateCaptureCapability::unsupported();
+        };
+        if capture_seam(instance.plugin_shared_handle()).is_some() {
+            StateCaptureCapability::declared()
+        } else {
+            StateCaptureCapability::unsupported()
+        }
+    }
+
+    /// `begin_state_capture` — passes the host-minted context through
+    /// to the private seam unchanged. The adapter never mints, reuses
+    /// or validates tokens; a seam rejection surfaces as
+    /// [`HostError::PluginFailed`], never as success.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Unsupported`] when the seam is absent, incomplete
+    /// or version-incompatible; [`HostError::PluginFailed`] before
+    /// `init` or on a seam rejection; [`HostError::InvalidValue`] when
+    /// the encoding itself cannot be represented.
+    #[expect(unsafe_code)]
+    fn begin_state_capture(&mut self, context: StateCaptureContext) -> Result<(), HostError> {
+        let Some(instance) = self.instance.as_mut() else {
+            return Err(HostError::PluginFailed);
+        };
+        let handle = instance.plugin_shared_handle();
+        let Some(seam) = capture_seam(handle) else {
+            return Err(HostError::Unsupported);
+        };
+        let token = context.token();
+        let (Some(scope), Some(boundary)) = (
+            capture_scope_abi(token.scope()),
+            capture_boundary_abi(context.boundary()),
+        ) else {
+            return Err(HostError::InvalidValue);
+        };
+        // SAFETY: `handle` is the live plugin instance the extension
+        // pointer came from; the signature is the documented ABI and
+        // the call runs on this host's serialized control thread.
+        let acknowledged = unsafe {
+            (seam.begin_state_capture)(
+                handle.as_raw(),
+                token.generation(),
+                token.nonce(),
+                scope,
+                boundary,
+                token.expires_at_ticks(),
+                0,
+            )
+        };
+        if acknowledged {
+            Ok(())
+        } else {
+            Err(HostError::PluginFailed)
+        }
+    }
+
+    /// `capture_state_with_agreement` — requests the exact echo through
+    /// the seam, verifies it field-by-field, then reads the state bytes
+    /// through `clap.ext.state` so capture bytes are byte-identical to
+    /// `save_state`. An echo mismatch, seam rejection or byte failure
+    /// is never collapsed into success.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Unsupported`] when the seam is absent;
+    /// [`HostError::PluginFailed`] on echo mismatch, seam rejection or
+    /// byte-capture failure; [`HostError::InvalidValue`] when the
+    /// encoding cannot be represented.
+    #[expect(unsafe_code)]
+    fn capture_state_with_agreement(
+        &mut self,
+        context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError> {
+        let token = context.token();
+        let (Some(scope), Some(boundary)) = (
+            capture_scope_abi(token.scope()),
+            capture_boundary_abi(context.boundary()),
+        ) else {
+            return Err(HostError::InvalidValue);
+        };
+        {
+            let Some(instance) = self.instance.as_mut() else {
+                return Err(HostError::PluginFailed);
+            };
+            let handle = instance.plugin_shared_handle();
+            let Some(seam) = capture_seam(handle) else {
+                return Err(HostError::Unsupported);
+            };
+            let mut echo_generation = 0_u64;
+            let mut echo_nonce = 0_u64;
+            let mut echo_scope = 0_u32;
+            let mut echo_expires = 0_u64;
+            // SAFETY: `handle` is the live plugin instance the extension
+            // pointer came from; the out pointers are live stack slots
+            // for the call's duration.
+            let echoed = unsafe {
+                (seam.capture_state_echo)(
+                    handle.as_raw(),
+                    token.generation(),
+                    token.nonce(),
+                    scope,
+                    boundary,
+                    token.expires_at_ticks(),
+                    0,
+                    &raw mut echo_generation,
+                    &raw mut echo_nonce,
+                    &raw mut echo_scope,
+                    &raw mut echo_expires,
+                )
+            };
+            if !echoed
+                || echo_generation != token.generation()
+                || echo_nonce != token.nonce()
+                || echo_scope != scope
+                || echo_expires != token.expires_at_ticks()
+            {
+                return Err(HostError::PluginFailed);
+            }
+        }
+        let bytes = self.save_state()?;
+        Ok(StateCaptureResponse { bytes, token })
+    }
+
     /// `open_gui` → `clap.ext.gui` negotiation → `create` →
     /// `set_parent` → `show` — Windows `win32` embedded attach only
     /// (design `docs/designs/issue-389-clap-l0-editor-attach.md`
@@ -2726,6 +2859,149 @@ mod state_permission_classification_tests {
                 HostError::PluginFailed
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Private coordinated state-capture extension (`ruviform.state-capture`)
+// ---------------------------------------------------------------------------
+
+/// The `#[repr(C)]` vtable of the private `ruviform.state-capture`
+/// extension — the explicit fixture/adapter contract through which a
+/// plugin participates in coordinated state capture acknowledgement
+/// and exact token echo (rf#1072).
+///
+/// **ABI contract — mirrored verbatim by the fixture**
+/// (`ruviform-plugin-test-clap` `stateful.rs`):
+///
+/// - extension id: `ruviform.state-capture`
+/// - field order: `contract_version`, `begin_state_capture`,
+///   `capture_state_echo`
+/// - `contract_version(plugin) -> u32` returns `1`.
+/// - `begin_state_capture(plugin, generation, nonce, scope, boundary,
+///   expires_at_ticks, reserved) -> bool` records the host-minted
+///   context; `false` for unknown discriminants or non-zero reserved.
+/// - `capture_state_echo(plugin, …same inputs…, out_generation,
+///   out_nonce, out_scope, out_expires_at_ticks) -> bool` succeeds
+///   only when the presented token exactly matches the acknowledgement
+///   and writes the exact token values through the out pointers.
+///
+/// v1 encoding: `generation`/`nonce`/`expires_at_ticks` are `u64`,
+/// `scope`/`boundary`/`reserved` are `u32`. Scope `0` is
+/// `InstanceState`; boundaries are `Created = 0` … `Destroyed = 5` —
+/// fixed ABI values, never Rust enum layout. `expires_at_ticks` is an
+/// opaque issuer-local value the plugin echoes but never interprets.
+/// The seam carries no state bytes: after a successful exact echo the
+/// adapter reads bytes through `clap.ext.state`, so capture bytes are
+/// byte-identical to `save_state`. The adapter never mints, reuses or
+/// validates tokens — the host-side issuer owns that bookkeeping.
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct ClapPluginRuviformStateCapture {
+    contract_version: Option<unsafe extern "C" fn(plugin: *const clap_plugin) -> u32>,
+    begin_state_capture: Option<RvfCaptureBeginFn>,
+    capture_state_echo: Option<RvfCaptureEchoFn>,
+}
+
+/// Host-side handle to `ruviform.state-capture`.
+#[derive(Copy, Clone)]
+struct RuviformStateCapture(RawExtension<PluginExtensionSide, ClapPluginRuviformStateCapture>);
+
+// SAFETY: `IDENTIFIERS` names the private seam whose vtable layout
+// `ClapPluginRuviformStateCapture` pins down; `from_raw` only
+// re-wraps the raw pointer fetched under that id.
+#[expect(unsafe_code)]
+unsafe impl Extension for RuviformStateCapture {
+    const IDENTIFIERS: &[&CStr] = &[c"ruviform.state-capture"];
+    type ExtensionSide = PluginExtensionSide;
+
+    unsafe fn from_raw(raw: RawExtension<Self::ExtensionSide>) -> Self {
+        // SAFETY: the caller guarantees the raw extension answers to
+        // `ruviform.state-capture`, whose pointee is
+        // `ClapPluginRuviformStateCapture` by the documented contract.
+        Self(unsafe { raw.cast() })
+    }
+}
+
+/// The capture seam's resolved vtable entries — `Some` only when the
+/// extension exists, every vtable slot is populated and the version
+/// handshake answers the contract version this adapter implements.
+/// Missing extensions, incomplete vtables and unsupported versions all
+/// answer `None`: no promotion path exists.
+struct CaptureSeam {
+    begin_state_capture: RvfCaptureBeginFn,
+    capture_state_echo: RvfCaptureEchoFn,
+}
+
+/// v1 private-contract constants shared by both ABI mirrors.
+const RVF_CAPTURE_CONTRACT_VERSION: u32 = 1;
+const RVF_CAPTURE_SCOPE_INSTANCE_STATE_ABI: u32 = 0;
+
+/// The `begin_state_capture` ABI signature (v1).
+type RvfCaptureBeginFn = unsafe extern "C" fn(
+    plugin: *const clap_plugin,
+    generation: u64,
+    nonce: u64,
+    scope: u32,
+    boundary: u32,
+    expires_at_ticks: u64,
+    reserved: u32,
+) -> bool;
+
+/// The `capture_state_echo` ABI signature (v1).
+type RvfCaptureEchoFn = unsafe extern "C" fn(
+    plugin: *const clap_plugin,
+    generation: u64,
+    nonce: u64,
+    scope: u32,
+    boundary: u32,
+    expires_at_ticks: u64,
+    reserved: u32,
+    out_generation: *mut u64,
+    out_nonce: *mut u64,
+    out_scope: *mut u32,
+    out_expires_at_ticks: *mut u64,
+) -> bool;
+
+/// Resolves the capture seam of a live plugin instance.
+#[expect(unsafe_code)]
+fn capture_seam(handle: PluginSharedHandle<'_>) -> Option<CaptureSeam> {
+    let ops = handle.get_extension::<RuviformStateCapture>()?;
+    let raw = handle.use_extension(&ops.0);
+    let contract_version = raw.contract_version?;
+    let begin_state_capture = raw.begin_state_capture?;
+    let capture_state_echo = raw.capture_state_echo?;
+    // SAFETY: `handle` is the live plugin instance the extension
+    // pointer came from; the signature is the documented ABI.
+    if unsafe { contract_version(handle.as_raw()) } != RVF_CAPTURE_CONTRACT_VERSION {
+        return None;
+    }
+    Some(CaptureSeam {
+        begin_state_capture,
+        capture_state_echo,
+    })
+}
+
+/// Maps the neutral scope to its fixed v1 ABI discriminant — `None`
+/// for any scope this contract version does not know (fail-closed).
+fn capture_scope_abi(scope: StateCaptureScope) -> Option<u32> {
+    match scope {
+        StateCaptureScope::InstanceState => Some(RVF_CAPTURE_SCOPE_INSTANCE_STATE_ABI),
+        _ => None,
+    }
+}
+
+/// Maps the host-observed lifecycle boundary to its fixed v1 ABI
+/// discriminant — `None` for any future variant (fail-closed).
+fn capture_boundary_abi(boundary: LifecycleState) -> Option<u32> {
+    match boundary {
+        LifecycleState::Created => Some(0),
+        LifecycleState::Initialized => Some(1),
+        LifecycleState::Activated => Some(2),
+        LifecycleState::Processing => Some(3),
+        LifecycleState::Failed => Some(4),
+        LifecycleState::Destroyed => Some(5),
+        _ => None,
     }
 }
 

@@ -653,17 +653,20 @@ fn capability_matrix_is_honest() {
     assert_eq!(l1.bus_enumeration, CapabilityLevel::Unavailable);
 
     // rf#1072 — byte save/restore and coordinated capture are distinct
-    // dimensions. L0 is Verified by the fake-plugin host lane; L1 stays
-    // Declared because only fixture propagation is proven and the production
-    // runner/real ABI path is not; adapters without a negotiation surface
-    // remain unavailable and unverified.
+    // dimensions. L0 is Verified by the fake-plugin host lane; L1 and both
+    // real-ABI adapters are Verified only for the scoped ruviform
+    // `test_stateful` fixture-private opt-in seam measured through the real
+    // ABI — never a claim for standard state-verb-only or commercial plugins.
     assert_eq!(l0.state_save_restore, CapabilityLevel::Verified);
     assert_eq!(l0.coordinated_state_capture, CapabilityLevel::Verified);
-    assert_eq!(l1.coordinated_state_capture, CapabilityLevel::Declared);
+    assert_eq!(l1.coordinated_state_capture, CapabilityLevel::Verified);
     for backend in [Backend::Clap, Backend::Vst3] {
         let row = capability_for(backend);
         assert_eq!(row.state_save_restore, CapabilityLevel::Verified);
-        assert_eq!(row.coordinated_state_capture, CapabilityLevel::Unavailable);
-        assert_ne!(row.coordinated_state_capture, row.state_save_restore);
+        assert_eq!(row.coordinated_state_capture, CapabilityLevel::Verified);
+        assert!(
+            row.notes.contains("test_stateful"),
+            "the scoped Verified note must name the fixture-private opt-in limitation"
+        );
     }
 }

@@ -148,7 +148,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             in_block_transport: Declared,
             min_frames_enforced: Declared,
             state_save_restore: Verified,
-            coordinated_state_capture: Declared,
+            coordinated_state_capture: Verified,
             offline_render: Verified,
             crash_isolation: Verified,
             param_event_precision: Verified,
@@ -158,7 +158,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Verified,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
-            notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility; coordinated capture propagation is fixture-proven through l1-test-worker but remains Declared because the production runner/real ABI path has no positive evidence; offline render is Verified only for the scoped real-ABI VST3/CLAP test_stateful L1 baseline measured in rf#1071 (48 kHz stereo, 8192-frame activation and callback, lookahead 64, no live input, deterministic RFST initial state and gain-event program); the 128-frame sub-max split did not remain bit-exact and is outside the Verified scope",
+            notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility; coordinated capture is Verified only for the scoped real-ABI VST3/CLAP test_stateful fixture-private opt-in seam measured through the production L1 runner path — standard state-verb-only plugins, commercial plugins in general, rf#1071 offline attestation and consumer quality promotion are outside that scope; offline render is Verified only for the scoped real-ABI VST3/CLAP test_stateful L1 baseline measured in rf#1071 (48 kHz stereo, 8192-frame activation and callback, lookahead 64, no live input, deterministic RFST initial state and gain-event program); the 128-frame sub-max split did not remain bit-exact and is outside the Verified scope",
         },
         Backend::Clap => AdapterCapability {
             bus_enumeration: Unavailable,
@@ -168,7 +168,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             in_block_transport: Declared,
             min_frames_enforced: Declared,
             state_save_restore: Verified,
-            coordinated_state_capture: Unavailable,
+            coordinated_state_capture: Verified,
             offline_render: Unknown,
             crash_isolation: Verified,
             param_event_precision: Declared,
@@ -178,7 +178,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Declared,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
-            notes: "adapter exposes a single stereo main bus; audio-ports scanning is generalized but not exposed via Plugin::buses; CLAP_EVENT_TRANSPORT is discarded; param events capped at 256/block; pckn collapses to global; output events discarded; NoteOn/NoteOff/NoteExpression/NoteChoke/NoteEnd and MidiSysEx are defined-skipped (no neutral payload) — CLAP Midi/Midi2 channel-voice bytes narrow into EventKind::Midi; coordinated capture has no adapter negotiation surface in this slice; offline render is not a CLAP-wide capability",
+            notes: "adapter exposes a single stereo main bus; audio-ports scanning is generalized but not exposed via Plugin::buses; CLAP_EVENT_TRANSPORT is discarded; param events capped at 256/block; pckn collapses to global; output events discarded; NoteOn/NoteOff/NoteExpression/NoteChoke/NoteEnd and MidiSysEx are defined-skipped (no neutral payload) — CLAP Midi/Midi2 channel-voice bytes narrow into EventKind::Midi; coordinated capture is Verified only for the scoped ruviform test_stateful fixture-private opt-in `ruviform.state-capture` seam measured over the real ABI — never a claim for standard state-verb-only or commercial plugins; offline render is not a CLAP-wide capability",
         },
         Backend::Vst3 => AdapterCapability {
             bus_enumeration: Unavailable,
@@ -188,7 +188,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             in_block_transport: Unsupported,
             min_frames_enforced: Declared,
             state_save_restore: Verified,
-            coordinated_state_capture: Unavailable,
+            coordinated_state_capture: Verified,
             offline_render: Unknown,
             crash_isolation: Verified,
             param_event_precision: Declared,
@@ -198,7 +198,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Unsupported,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
-            notes: "single stereo main bus; no in-block transport event vocabulary adopted — CLAP behavior is not generalized; param queues capped at 1024 points with a scan bound; outputParameterChanges/outputEvents are collected into canonical drain_output_reports (fixture-proven in-process; no graph consumer wired yet); EventKind::Midi translates both directions — note on/off/poly-pressure → Vst note events, CC/channel-pressure/pitch-bend/program-change → kLegacyMIDICCOutEvent (SDK output-reserved, used on input per de-facto host practice) — with counted defined skips (group!=0, tuning!=0, out-of-range fields, unsupported types); IMidiMapping CC→param routing is snapshot-routed at prepare; real-plugin verification remains a gate; coordinated capture has no adapter negotiation surface in this slice; offline render is not a VST3-wide capability",
+            notes: "single stereo main bus; no in-block transport event vocabulary adopted — CLAP behavior is not generalized; param queues capped at 1024 points with a scan bound; outputParameterChanges/outputEvents are collected into canonical drain_output_reports (fixture-proven in-process; no graph consumer wired yet); EventKind::Midi translates both directions — note on/off/poly-pressure → Vst note events, CC/channel-pressure/pitch-bend/program-change → kLegacyMIDICCOutEvent (SDK output-reserved, used on input per de-facto host practice) — with counted defined skips (group!=0, tuning!=0, out-of-range fields, unsupported types); IMidiMapping CC→param routing is snapshot-routed at prepare; real-plugin verification remains a gate; coordinated capture is Verified only for the scoped ruviform test_stateful fixture-private opt-in `IRvfStateCapture` seam measured over the real ABI — never a claim for standard state-verb-only or commercial plugins; offline render is not a VST3-wide capability",
         },
     }
 }
@@ -271,19 +271,19 @@ mod tests {
         );
         assert_eq!(
             capability_for(Backend::L1).coordinated_state_capture,
-            CapabilityLevel::Declared,
-            "fixture propagation is implemented, but production-runner/real-ABI positive evidence is absent"
+            CapabilityLevel::Verified,
+            "the scoped real-ABI test_stateful fixture-private seam lane is executed evidence"
         );
         for backend in [Backend::Clap, Backend::Vst3] {
             let row = capability_for(backend);
             assert_eq!(
                 row.coordinated_state_capture,
-                CapabilityLevel::Unavailable,
-                "adapters have no negotiation surface yet and byte state must not promote them"
+                CapabilityLevel::Verified,
+                "the scoped real-ABI fixture-private opt-in seam is executed evidence on this adapter"
             );
-            assert_ne!(
-                row.coordinated_state_capture, row.state_save_restore,
-                "coordinated capture is a distinct capability from byte save/restore"
+            assert!(
+                row.notes.contains("test_stateful"),
+                "the scoped Verified note must name the fixture-private opt-in limitation"
             );
         }
         assert_offline_render_rows_are_scoped();

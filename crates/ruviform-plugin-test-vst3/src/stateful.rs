@@ -77,6 +77,7 @@
 //! processor's only state-surface contact is the atomic cell
 //! load/store inside `process`, which stays allocation-free.
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -85,10 +86,18 @@ use ruviform_plugin_core::{
     BufferView, BufferViewMut, EventKind, EventList, PluginProcessor, PrepareError, ProcessConfig,
     ProcessContext, ProcessResult, TransportInfo,
 };
-use vst3::Steinberg::{
-    IBStream, IBStreamTrait, TUID, kInvalidArgument, kResultFalse, kResultOk, tresult,
+use vst3::Steinberg::Vst::{
+    BusDirection, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait,
+    IProcessContextRequirements, IProcessContextRequirementsTrait, IProgramListData,
+    IProgramListDataTrait, IUnitData, IUnitDataTrait, IoMode, MediaType, ProcessData, ProcessSetup,
+    ProgramListID, RoutingInfo, SpeakerArrangement, UnitID,
 };
-use vst3::{ComRef, uid};
+use vst3::Steinberg::{
+    FUnknown, FUnknownVtbl, IBStream, IBStreamTrait, IPluginBaseTrait, TBool, TUID, int32,
+    kInvalidArgument, kResultFalse, kResultOk, tresult,
+};
+use vst3::com_scrape_types::{Guid, Inherits};
+use vst3::{Class, ComRef, Interface, uid};
 
 use crate::component::ComponentStateSurface;
 use crate::gain::{GAIN_PARAM, apply_gain};
@@ -682,6 +691,549 @@ pub(crate) mod test_stream {
         stream
             .to_com_ptr::<IBStream>()
             .expect("TestStream must expose IBStream")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fixture-private coordinated state-capture seam (`IRvfStateCapture`)
+// ---------------------------------------------------------------------------
+
+/// ABI discriminants for `StateCaptureScope::InstanceState` and the
+/// lifecycle boundary vocabulary. These values are the v1 private
+/// contract mirrored by `ruviform-plugin-vst3/src/host.rs`; they are
+/// not Rust enum layout assumptions.
+const RVF_CAPTURE_SCOPE_INSTANCE_STATE: u32 = 0;
+const RVF_CAPTURE_MAX_BOUNDARY: u32 = 5;
+const RVF_CAPTURE_CONTRACT_VERSION: u32 = 1;
+
+/// The acknowledgement tuple the fixture records. `expires_at_ticks`
+/// is stored only for exact echo participation and is never interpreted
+/// as a plugin-side deadline.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct RvfCaptureAck {
+    generation: u64,
+    nonce: u64,
+    scope: u32,
+    boundary: u32,
+    expires_at_ticks: u64,
+}
+
+/// `IRvfStateCapture` — the test-only ruviform-private VST3 interface
+/// through which `test_stateful` participates in coordinated capture.
+/// IID `RVFSTATECAPT0001`; vtable is `FUnknown` then
+/// `contract_version`, `begin_state_capture`, `capture_state_echo`.
+/// The implementer half lives here because the fixture cdylib must not
+/// depend on the host adapter crate; the host mirror must stay
+/// byte-identical.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub(crate) struct IRvfStateCapture {
+    vtbl: *const IRvfStateCaptureVtbl,
+}
+
+#[expect(unsafe_code)]
+unsafe impl Send for IRvfStateCapture {}
+#[expect(unsafe_code)]
+unsafe impl Sync for IRvfStateCapture {}
+
+#[expect(unsafe_code)]
+impl vst3::com_scrape_types::Unknown for IRvfStateCapture {
+    unsafe fn query_interface(this: *mut Self, iid: &Guid) -> Option<*mut c_void> {
+        let ptr = this.cast::<FUnknown>();
+        let mut obj = std::ptr::null_mut();
+        // SAFETY: `ptr` is a live interface pointer whose vtbl prefix is
+        // `FUnknownVtbl`; arguments are valid for the call.
+        let result = unsafe {
+            ((*(*ptr).vtbl).queryInterface)(ptr, iid.as_ptr().cast::<TUID>(), &raw mut obj)
+        };
+        if result == kResultOk { Some(obj) } else { None }
+    }
+    unsafe fn add_ref(this: *mut Self) -> usize {
+        let ptr = this.cast::<FUnknown>();
+        // SAFETY: `ptr` is a live interface pointer.
+        unsafe { ((*(*ptr).vtbl).addRef)(ptr) as usize }
+    }
+    unsafe fn release(this: *mut Self) -> usize {
+        let ptr = this.cast::<FUnknown>();
+        // SAFETY: `ptr` is a live interface pointer.
+        unsafe { ((*(*ptr).vtbl).release)(ptr) as usize }
+    }
+}
+
+#[expect(unsafe_code)]
+unsafe impl Interface for IRvfStateCapture {
+    type Vtbl = IRvfStateCaptureVtbl;
+    const IID: Guid = *b"RVFSTATECAPT0001";
+    #[inline]
+    fn inherits(iid: &Guid) -> bool {
+        iid == &Self::IID || FUnknown::inherits(iid)
+    }
+}
+
+#[expect(unsafe_code)]
+unsafe impl Inherits<FUnknown> for IRvfStateCapture {}
+
+/// The capture seam vtable. Layout is the contract: fields may only
+/// ever be appended in a later version.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub(crate) struct IRvfStateCaptureVtbl {
+    pub base: FUnknownVtbl,
+    pub contract_version: unsafe extern "system" fn(
+        this: *mut IRvfStateCapture,
+        reserved0: u32,
+        reserved1: u32,
+    ) -> u32,
+    pub begin_state_capture: unsafe extern "system" fn(
+        this: *mut IRvfStateCapture,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+    ) -> tresult,
+    pub capture_state_echo: unsafe extern "system" fn(
+        this: *mut IRvfStateCapture,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+        out_generation: *mut u64,
+        out_nonce: *mut u64,
+        out_scope: *mut u32,
+        out_expires_at_ticks: *mut u64,
+    ) -> tresult,
+}
+
+/// The implementer surface for the capture seam. Methods are non-RT
+/// control-plane calls made while the host observes a stable
+/// non-processing boundary.
+#[expect(unsafe_code)]
+pub(crate) trait IRvfStateCaptureTrait {
+    unsafe fn contract_version(&self, reserved0: u32, reserved1: u32) -> u32;
+    unsafe fn begin_state_capture(
+        &self,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+    ) -> tresult;
+    #[expect(clippy::too_many_arguments)]
+    unsafe fn capture_state_echo(
+        &self,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+        out_generation: *mut u64,
+        out_nonce: *mut u64,
+        out_scope: *mut u32,
+        out_expires_at_ticks: *mut u64,
+    ) -> tresult;
+}
+
+#[expect(unsafe_code)]
+impl IRvfStateCapture {
+    /// The per-class vtable — the same OFFSET trampoline pattern the
+    /// generated binding vtables use.
+    const fn make_vtbl<C, W, const OFFSET: isize>() -> IRvfStateCaptureVtbl
+    where
+        C: IRvfStateCaptureTrait + Class,
+        W: vst3::com_scrape_types::Wrapper<C>,
+    {
+        unsafe extern "system" fn contract_version<C, W, const OFFSET: isize>(
+            this: *mut IRvfStateCapture,
+            reserved0: u32,
+            reserved1: u32,
+        ) -> u32
+        where
+            C: IRvfStateCaptureTrait + Class,
+            W: vst3::com_scrape_types::Wrapper<C>,
+        {
+            // SAFETY: OFFSET is this interface slot's byte offset in the
+            // live object header, per the com-scrape-types dispatch contract.
+            unsafe {
+                let header_ptr = this
+                    .cast::<u8>()
+                    .offset(-OFFSET)
+                    .cast::<vst3::com_scrape_types::Header<C>>();
+                let ptr = <W as vst3::com_scrape_types::Wrapper<C>>::data_from_header(header_ptr);
+                (*ptr).contract_version(reserved0, reserved1)
+            }
+        }
+        unsafe extern "system" fn begin_state_capture<C, W, const OFFSET: isize>(
+            this: *mut IRvfStateCapture,
+            generation: u64,
+            nonce: u64,
+            scope: u32,
+            boundary: u32,
+            expires_at_ticks: u64,
+            reserved: u32,
+        ) -> tresult
+        where
+            C: IRvfStateCaptureTrait + Class,
+            W: vst3::com_scrape_types::Wrapper<C>,
+        {
+            // SAFETY: same dispatch contract as `contract_version`.
+            unsafe {
+                let header_ptr = this
+                    .cast::<u8>()
+                    .offset(-OFFSET)
+                    .cast::<vst3::com_scrape_types::Header<C>>();
+                let ptr = <W as vst3::com_scrape_types::Wrapper<C>>::data_from_header(header_ptr);
+                (*ptr).begin_state_capture(
+                    generation,
+                    nonce,
+                    scope,
+                    boundary,
+                    expires_at_ticks,
+                    reserved,
+                )
+            }
+        }
+        unsafe extern "system" fn capture_state_echo<C, W, const OFFSET: isize>(
+            this: *mut IRvfStateCapture,
+            generation: u64,
+            nonce: u64,
+            scope: u32,
+            boundary: u32,
+            expires_at_ticks: u64,
+            reserved: u32,
+            out_generation: *mut u64,
+            out_nonce: *mut u64,
+            out_scope: *mut u32,
+            out_expires_at_ticks: *mut u64,
+        ) -> tresult
+        where
+            C: IRvfStateCaptureTrait + Class,
+            W: vst3::com_scrape_types::Wrapper<C>,
+        {
+            // SAFETY: same dispatch contract as `contract_version`.
+            unsafe {
+                let header_ptr = this
+                    .cast::<u8>()
+                    .offset(-OFFSET)
+                    .cast::<vst3::com_scrape_types::Header<C>>();
+                let ptr = <W as vst3::com_scrape_types::Wrapper<C>>::data_from_header(header_ptr);
+                (*ptr).capture_state_echo(
+                    generation,
+                    nonce,
+                    scope,
+                    boundary,
+                    expires_at_ticks,
+                    reserved,
+                    out_generation,
+                    out_nonce,
+                    out_scope,
+                    out_expires_at_ticks,
+                )
+            }
+        }
+        IRvfStateCaptureVtbl {
+            base: FUnknown::make_vtbl::<C, W, OFFSET>(),
+            contract_version: contract_version::<C, W, OFFSET>,
+            begin_state_capture: begin_state_capture::<C, W, OFFSET>,
+            capture_state_echo: capture_state_echo::<C, W, OFFSET>,
+        }
+    }
+}
+
+#[expect(unsafe_code)]
+unsafe impl<C, W, const OFFSET: isize> vst3::com_scrape_types::Construct<C, W, OFFSET>
+    for IRvfStateCapture
+where
+    C: IRvfStateCaptureTrait + Class,
+    W: vst3::com_scrape_types::Wrapper<C>,
+{
+    const OBJ: Self = IRvfStateCapture {
+        vtbl: &Self::make_vtbl::<C, W, OFFSET>(),
+    };
+}
+
+fn capture_fields_valid(scope: u32, boundary: u32, reserved: u32) -> bool {
+    scope == RVF_CAPTURE_SCOPE_INSTANCE_STATE
+        && boundary <= RVF_CAPTURE_MAX_BOUNDARY
+        && reserved == 0
+}
+
+/// `test_stateful`'s real component plus the opt-in capture seam.
+///
+/// This wrapper exists so the lease-stable fixture type in `preset.rs`
+/// remains the authoritative implementation of the standard component
+/// and preset interfaces. The wrapper delegates those interfaces
+/// verbatim and adds only the test-only `IRvfStateCapture` surface;
+/// the factory instantiates it under the unchanged `test_stateful` CID.
+pub(crate) struct TestStatefulCaptureComponent {
+    inner: crate::preset::TestStatefulComponent,
+    capture_ack: RefCell<Option<RvfCaptureAck>>,
+}
+
+impl TestStatefulCaptureComponent {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: crate::preset::TestStatefulComponent::new(),
+            capture_ack: RefCell::new(None),
+        }
+    }
+}
+
+impl Class for TestStatefulCaptureComponent {
+    type Interfaces = (
+        IComponent,
+        IAudioProcessor,
+        IProcessContextRequirements,
+        IProgramListData,
+        IUnitData,
+        IRvfStateCapture,
+    );
+}
+
+#[expect(unsafe_code)]
+impl IRvfStateCaptureTrait for TestStatefulCaptureComponent {
+    unsafe fn contract_version(&self, reserved0: u32, reserved1: u32) -> u32 {
+        u32::from(reserved0 == 0 && reserved1 == 0) * RVF_CAPTURE_CONTRACT_VERSION
+    }
+
+    unsafe fn begin_state_capture(
+        &self,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+    ) -> tresult {
+        if !capture_fields_valid(scope, boundary, reserved) {
+            return kInvalidArgument;
+        }
+        let Ok(mut ack) = self.capture_ack.try_borrow_mut() else {
+            return kResultFalse;
+        };
+        *ack = Some(RvfCaptureAck {
+            generation,
+            nonce,
+            scope,
+            boundary,
+            expires_at_ticks,
+        });
+        kResultOk
+    }
+
+    unsafe fn capture_state_echo(
+        &self,
+        generation: u64,
+        nonce: u64,
+        scope: u32,
+        boundary: u32,
+        expires_at_ticks: u64,
+        reserved: u32,
+        out_generation: *mut u64,
+        out_nonce: *mut u64,
+        out_scope: *mut u32,
+        out_expires_at_ticks: *mut u64,
+    ) -> tresult {
+        if !capture_fields_valid(scope, boundary, reserved)
+            || out_generation.is_null()
+            || out_nonce.is_null()
+            || out_scope.is_null()
+            || out_expires_at_ticks.is_null()
+        {
+            return kInvalidArgument;
+        }
+        let presented = RvfCaptureAck {
+            generation,
+            nonce,
+            scope,
+            boundary,
+            expires_at_ticks,
+        };
+        let matches = self
+            .capture_ack
+            .try_borrow()
+            .is_ok_and(|ack| *ack == Some(presented));
+        if !matches {
+            return kResultFalse;
+        }
+        // SAFETY: all out pointers were checked non-null and are valid
+        // for the call under the private ABI contract.
+        unsafe {
+            *out_generation = generation;
+            *out_nonce = nonce;
+            *out_scope = scope;
+            *out_expires_at_ticks = expires_at_ticks;
+        }
+        kResultOk
+    }
+}
+
+// -- Delegation: the standard component and preset interfaces, verbatim --
+
+impl IPluginBaseTrait for TestStatefulCaptureComponent {
+    #[expect(unsafe_code)]
+    unsafe fn initialize(&self, context: *mut FUnknown) -> tresult {
+        unsafe { self.inner.initialize(context) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn terminate(&self) -> tresult {
+        unsafe { self.inner.terminate() }
+    }
+}
+
+impl IComponentTrait for TestStatefulCaptureComponent {
+    #[expect(unsafe_code)]
+    unsafe fn getControllerClassId(&self, class_id: *mut TUID) -> tresult {
+        unsafe { self.inner.getControllerClassId(class_id) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn setIoMode(&self, mode: IoMode) -> tresult {
+        unsafe { self.inner.setIoMode(mode) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn getBusCount(&self, media_type: MediaType, dir: BusDirection) -> i32 {
+        unsafe { self.inner.getBusCount(media_type, dir) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn getBusInfo(
+        &self,
+        media_type: MediaType,
+        dir: BusDirection,
+        index: i32,
+        bus: *mut BusInfo,
+    ) -> tresult {
+        unsafe { self.inner.getBusInfo(media_type, dir, index, bus) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn getRoutingInfo(
+        &self,
+        in_info: *mut RoutingInfo,
+        out_info: *mut RoutingInfo,
+    ) -> tresult {
+        unsafe { self.inner.getRoutingInfo(in_info, out_info) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn activateBus(
+        &self,
+        media_type: MediaType,
+        dir: BusDirection,
+        index: i32,
+        state: TBool,
+    ) -> tresult {
+        unsafe { self.inner.activateBus(media_type, dir, index, state) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn setActive(&self, state: TBool) -> tresult {
+        unsafe { self.inner.setActive(state) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn setState(&self, state: *mut IBStream) -> tresult {
+        unsafe { self.inner.setState(state) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+        unsafe { self.inner.getState(state) }
+    }
+}
+
+impl IAudioProcessorTrait for TestStatefulCaptureComponent {
+    #[expect(unsafe_code)]
+    unsafe fn setBusArrangements(
+        &self,
+        inputs: *mut SpeakerArrangement,
+        num_ins: i32,
+        outputs: *mut SpeakerArrangement,
+        num_outs: i32,
+    ) -> tresult {
+        unsafe {
+            self.inner
+                .setBusArrangements(inputs, num_ins, outputs, num_outs)
+        }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn getBusArrangement(
+        &self,
+        dir: BusDirection,
+        index: i32,
+        arr: *mut SpeakerArrangement,
+    ) -> tresult {
+        unsafe { self.inner.getBusArrangement(dir, index, arr) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn canProcessSampleSize(&self, symbolic_sample_size: i32) -> tresult {
+        unsafe { self.inner.canProcessSampleSize(symbolic_sample_size) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn getLatencySamples(&self) -> u32 {
+        unsafe { self.inner.getLatencySamples() }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
+        unsafe { self.inner.setupProcessing(setup) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn setProcessing(&self, state: TBool) -> tresult {
+        unsafe { self.inner.setProcessing(state) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn process(&self, data: *mut ProcessData) -> tresult {
+        unsafe { self.inner.process(data) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn getTailSamples(&self) -> u32 {
+        unsafe { self.inner.getTailSamples() }
+    }
+}
+
+impl IProcessContextRequirementsTrait for TestStatefulCaptureComponent {
+    #[expect(unsafe_code)]
+    unsafe fn getProcessContextRequirements(&self) -> u32 {
+        unsafe { self.inner.getProcessContextRequirements() }
+    }
+}
+
+impl IProgramListDataTrait for TestStatefulCaptureComponent {
+    #[expect(unsafe_code)]
+    unsafe fn programDataSupported(&self, list_id: ProgramListID) -> tresult {
+        unsafe { self.inner.programDataSupported(list_id) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn getProgramData(
+        &self,
+        list_id: ProgramListID,
+        program_index: int32,
+        data: *mut IBStream,
+    ) -> tresult {
+        unsafe { self.inner.getProgramData(list_id, program_index, data) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn setProgramData(
+        &self,
+        list_id: ProgramListID,
+        program_index: int32,
+        data: *mut IBStream,
+    ) -> tresult {
+        unsafe { self.inner.setProgramData(list_id, program_index, data) }
+    }
+}
+
+impl IUnitDataTrait for TestStatefulCaptureComponent {
+    #[expect(unsafe_code)]
+    unsafe fn unitDataSupported(&self, unit_id: UnitID) -> tresult {
+        unsafe { self.inner.unitDataSupported(unit_id) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn getUnitData(&self, unit_id: UnitID, data: *mut IBStream) -> tresult {
+        unsafe { self.inner.getUnitData(unit_id, data) }
+    }
+    #[expect(unsafe_code)]
+    unsafe fn setUnitData(&self, unit_id: UnitID, data: *mut IBStream) -> tresult {
+        unsafe { self.inner.setUnitData(unit_id, data) }
     }
 }
 
