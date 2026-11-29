@@ -26,7 +26,7 @@ use crate::instrument::TestInstrumentComponent;
 use crate::preset::{TestStatefulComponent, TestStatefulController};
 use crate::sdk_enum_i32;
 use crate::single::TestStatefulSingle;
-use crate::stateful::STATEFUL_CONTROLLER_CID;
+use crate::stateful::{STATEFUL_CONTROLLER_CID, TestStatefulCaptureComponent};
 use crate::strings::{copy_cstring, copy_wstring};
 
 /// The VST3 plugin factory for the test-suite module.
@@ -226,7 +226,7 @@ impl IPluginFactoryTrait for TestGainFactory {
                 ComWrapper::new(TestEditorController::new()).to_com_ptr::<FUnknown>()
             }
             TestStatefulComponent::CID => {
-                ComWrapper::new(TestStatefulComponent::new()).to_com_ptr::<FUnknown>()
+                ComWrapper::new(TestStatefulCaptureComponent::new()).to_com_ptr::<FUnknown>()
             }
             STATEFUL_CONTROLLER_CID => {
                 ComWrapper::new(TestStatefulController::new()).to_com_ptr::<FUnknown>()

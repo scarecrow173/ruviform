@@ -4,7 +4,7 @@ type: "test-spec"
 status: "proposed"
 title: "rf#1072 coordinated state capture agreement foundation test spec"
 created: "2026-11-29"
-updated: "2026-11-29"
+updated: "2026-11-30"
 owners: []
 relations:
   source:
@@ -14,7 +14,7 @@ relations:
     - "docs/specs/rf1072-coordinated-state-capture.md"
     - "docs/designs/rf1072-coordinated-state-capture.md"
   defers:
-    - "real ABI fixture negative matrix"
+    - "real ABI echo-mismatch fixture leg and expiry realtime leg"
 ---
 
 # rf#1072 — coordinated state capture agreement foundation test spec
@@ -43,9 +43,21 @@ relations:
 | L1 test-worker propagation | Pass, metadata lossless | `l1_proxy_e2e` composite test |
 | production runner mechanism bit and positive pass-through | Pass, exact echo/bytes/provenance | `l1_runner_e2e` direct wire tests and composite runner test |
 | bridge matrix separation | Pass, independent dimension | cap unit and bridge e2e tests |
-| real ABI VST3/CLAP fixture positive | NotRun/out of scope | evidence must say so |
-| real ABI production positive capture | Unsupported/out of scope | evidence must say so |
+| real ABI VST3/CLAP fixture positive | Pass, exact echo + `VerifiedAgreement` + bytes equal `SaveState` | both `l1_stateful_test_plugin_e2e.rs` |
+| real ABI ad-hoc stable capture | Pass, `HostStableBoundary`, not verified | both stateful L1 tests |
+| real ABI processing capture | Pass, agreement fail-closed; AdHoc success is `Unverified` | both stateful L1 tests |
+| real ABI reused/stale/mismatched token | Pass, `InvalidValue` | both stateful L1 tests |
+| real ABI no capture seam | Pass, `BeginStateCapture = Unsupported`, no token | `test_fault`/stateless fixture legs |
+| real ABI save failure | Pass, capture error and no positive provenance | permission-denied fault surface where runnable |
+| real ABI echo-mismatch fixture leg | NotRun/residual | lower-layer evidence only unless implemented |
+| expiry realtime wait leg | NotRun/residual | lower-layer evidence only unless implemented |
 
 ## evidence rule
 
 Passは実際に実行しexit 0だったlaneだけに付ける。artifact不在・時間・環境で実行できないlaneはNotRun/Failとし、補助的な直接cargo実行は「補助証拠（canonical = mise）」と明記する。merge後CIが統合検証であり、local passをintegration acceptanceへ転用しない。
+
+## canonical real ABI lane
+
+- `mise run test-l1-real-plugin` が canonical laneであり、両形式の`l1_stateful_test_plugin_e2e`を実行する。
+- mutationを使うcaseはL1 data planeのordering contractに従い、delivered audioでgateする。
+- positive captureは`HostCommand::BeginStateCapture`→`HostReply::StateCaptureAgreement`、`CaptureState { mode: Agreed }`→`HostReply::CapturedState`、`StateCaptureProvenance::VerifiedAgreement`、token一致、capture bytesと同一stateの`SaveState` bytes一致をassertする。

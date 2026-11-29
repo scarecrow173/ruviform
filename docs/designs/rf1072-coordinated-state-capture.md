@@ -4,7 +4,7 @@ type: "design"
 status: "proposed"
 title: "rf#1072 coordinated state capture agreement foundation"
 created: "2026-11-29"
-updated: "2026-11-29"
+updated: "2026-11-30"
 owners: []
 relations:
   source:
@@ -20,8 +20,6 @@ relations:
     - "docs/designs/plugin-isolation.md"
     - "docs/designs/rf1071-offline-render-support.md"
   defers:
-    - "VST3/CLAP adapter and fixture coordinated-capture negotiation"
-    - "real ABI positive evidence"
     - "integration with rf#1071 offline attestation vocabulary"
 ---
 
@@ -36,7 +34,7 @@ state byte列の成功だけでは、hostとpluginが同じ capture point に合
 - no agreement / unverified（例: processing中）
 - no state/capability（defined `Unsupported`）
 
-本書は foundation contract と production `ruviform-plugin-l1-runner` mock positive pass-through を含む現在の authoritative contract である。VST3/CLAP adapter/fixture の coordinated 昇格と real ABI positive evidence は後続であり、本書はそれらを `Unsupported`/`Unavailable`/未実測として扱う。
+本書は foundation contract、production `ruviform-plugin-l1-runner` pass-through、および VST3/CLAP adapter と両 `test_stateful` fixture の fixture-private negotiation を含む現在の authoritative contract である。real ABI positive evidence は ruviform `test_stateful` fixture の明示的 opt-in seamに限定され、標準state verbのみのpluginや市販plugin一般の能力を意味しない。
 
 ## token の公開契約
 
@@ -89,6 +87,34 @@ wire versionは exact negotiationを維持する。v10 peerとのversion mismatc
 - layer未対応: `Unsupported`。unknown wire discriminantは`WireError::Malformed`でprotocol violationとしてfail-closedする。
 
 RT process pathにはallocation・blocking・lock・OS I/Oを追加しない。agreement確立と検証はnon-RT command planeだけで行う。
+
+## fixture-private negotiation ABI（test_stateful opt-in）
+
+real ABI adapterは capability推断を行わない。`Declared` は、live plugin objectが次の ruviform-private versioned seamを公開し、version handshakeに成功した場合だけである。標準state verb、fixture名、descriptor名、他のruviform-private seamの存在は根拠にしない。seam不在、incomplete vtable、unsupported version、初期化前でABI objectが存在しない場合は coordinated capabilityを宣言しない。
+
+### 共通token encoding
+
+両ABIで token fieldは固定幅 integerとしてlosslessに渡す。`generation`/`nonce`/`expires_at_ticks`は`u64`、`scope`/`boundary`は`u32`である。`expires_at_ticks`はissuer-local opaque valueであり、plugin側wall-clock/deadlineとして解釈しない。scope discriminantは `InstanceState = 0`、boundary discriminantは `Created = 0`、`Initialized = 1`、`Activated = 2`、`Processing = 3`、`Failed = 4`、`Destroyed = 5` で固定する。unknown value、非零reserved field、null out pointerはfail-closedである。pluginは acknowledgement/echo participationだけを行い、issuer・validator・expiry evaluatorではない。
+
+### VST3 `IRvfStateCapture` v1
+
+VST3では ruviform-private TUID `RVFSTATECAPT0001`（16 bytes）を持つ `FUnknown` custom interfaceを component objectが公開する。vtableは `FUnknownVtbl` の後に `contract_version`、`begin_state_capture`、`capture_state_echo` をこの順で持つ。`contract_version(this, 0, 0)`は`1`を返す。
+
+`begin_state_capture(this, generation, nonce, scope, boundary, expires_at_ticks, reserved)`は acknowledgementだけを行い、入力contextをfixture instanceのlast-acknowledged contextとして記録する。`capture_state_echo`は同じtoken fieldsと、exact echo用の `out_generation`/`out_nonce`/`out_scope`/`out_expires_at_ticks` out pointerを受ける。last acknowledgementと一致しない、未知discriminant、reserved非零、out pointer不正は defined rejectionである。成功時は入力tokenをbyte-for-byte equivalentな固定幅値としてechoする。byte列はこのseamに乗せず、echo成功後にadapterが既存の standard state verbsで取得する。
+
+### CLAP `ruviform.state-capture` v1
+
+CLAPでは `ruviform.state-capture` extensionを `test_stateful`だけが登録する。vtable field orderは `contract_version`、`begin_state_capture`、`capture_state_echo`。関数signatureとencodingはVST3版と同じ論理layoutを持ち、返り値はCLAP private seamの先例に従う`bool`である。`false`はdefined rejectionであり、capability handshake以外で成功へ潰さない。`ruviform.state-permission`や`ruviform.editor-ops`はcapture capabilityと無関係である。
+
+### adapter pass-throughとbyte責務
+
+adapterはissuerではない。host-minted `StateCaptureContext`を改変せずprivate seamへ渡し、plugin responseのexact echoを確認した後、既存state verbでhost-visible complete state byte列を取得して `StateCaptureResponse`へ載せる。echoを取得できない、seam呼び出しが失敗する、bytes取得が失敗する場合は成功に潰さずdefined errorを返す。adapter独自にtokenを発行・再利用・検証済み扱いしない。`save_state`成功だけでは agreement capabilityにも `VerifiedAgreement`にもならない。
+
+RFST v2 blobにはagreement metadataを埋め込まない。coordinated capture bytesは同一stateに対するstandard `SaveState` bytesとbyte-identicalでなければならない。VST3 distributed pairのcomponent/controller framing、CLAP single-stream layout、RFST v2 magic/version/checksum、v1 migration/degrade/rejection semanticsは変更しない。
+
+### lifecycle boundaryのadapter現実
+
+VST3/CLAP adapterは現行lifecycle設計上、ABI objectが`init`まで存在しない。したがって`Created`ではcompatible seamへ到達できず、positive real ABI evidenceは`Initialized`または`Activated`のstable non-processing boundaryに限定する。`Created`でのadapter behaviorは既存state verbと同じbad-state/capability mappingであり、Created対応のためだけにinstantiation timingを変えない。
 
 ## rf#1071 との関係
 

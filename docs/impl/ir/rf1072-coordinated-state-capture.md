@@ -4,7 +4,7 @@ type: "impl"
 status: "completed"
 title: "rf#1072 coordinated state capture agreement foundation implementation record"
 created: "2026-11-29"
-updated: "2026-11-29"
+updated: "2026-11-30"
 owners: []
 relations:
   source:
@@ -24,7 +24,7 @@ metadata:
 
 ## Summary
 
-capture bytesとは独立したagreement token/capability/provenance契約を`ruviform-plugin-core`へadditiveに追加し、wire v11、L0 host、composite host、`l1-test-worker`、bridge capability matrixへfoundation propagationを実装した。後続のproduction-runner sliceでは、`ruviform-plugin-l1-runner`がcapture family bitをadvertiseし、instance entryごとのissuerでcapable mock `GainPlugin`へpositive pass-throughする。VST3/CLAP adapter/fixtureは変更せず、real ABI coordinated evidenceは作らなかった。
+capture bytesとは独立したagreement token/capability/provenance契約を`ruviform-plugin-core`へadditiveに追加し、wire v11、L0 host、composite host、`l1-test-worker`、bridge capability matrixへfoundation propagationを実装した。production-runner sliceでは、`ruviform-plugin-l1-runner`がcapture family bitをadvertiseし、instance entryごとのissuerでcapable mock `GainPlugin`へpositive pass-throughする。本real-ABI sliceでは、VST3/CLAP両adapterへfixture-private negotiation pass-throughを、両`test_stateful` fixtureへopt-in capture seamを実装し、real ABI経路のL1 positive evidenceとnegative matrixを追加した。
 
 ## Implementation
 
@@ -58,16 +58,27 @@ capture bytesとは独立したagreement token/capability/provenance契約を`ru
 - `AdHoc` captureは`save_state` byte oracleを共有するがprovenanceをverifiedへ昇格しない。stable boundaryでは`HostStableBoundary`、processing中では`Unverified`とする。
 - reference mock `GainPlugin`だけがcoordinated capture hooksを実装する。capture bytesは既存`RFG1` save/restore oracleと同一であり、`PanicPlugin`/`UnderwritePlugin`/`GuiPlugin`はcapability-lessのままである。wrong-echo negative legはopt-in test fixture seamに限定される。
 
+### real ABI adapter/fixture slice（本 slice）
+
+- VST3 fixture-private seam: `test_stateful` の component objectは`IRvfStateCapture`（IID `RVFSTATECAPT0001`、versioned `FUnknown` custom interface、vtableは`contract_version`/`begin_state_capture`/`capture_state_echo`）を公開する。lease外の`preset.rs`を変更しない判断として、`stateful.rs`内の`TestStatefulCaptureComponent`が`TestStatefulComponent`をwrapし、標準`IComponent`/`IAudioProcessor`/`IProcessContextRequirements`/`IProgramListData`/`IUnitData`をverbatim delegationしつつcapture seamだけを追加する。factoryは同じ`test_stateful` CIDでこのwrapperをinstantiateし、`test_stateful_single`や他fixtureの既定挙動は変えない。採用理由: `preset.rs`・`component.rs`・`controller.rs`・`single.rs`はlease外であり、wrapper方式ならlease内だけでinterface exposureを完結できる。不採用: `preset.rs`のlease拡張ask — wrapperで十分でありCoordinator確認の往復を不要にできた。
+- CLAP fixture-private seam: `test_stateful`だけが`ruviform.state-capture` v1 extensionを登録する。acknowledgement tupleはshared objectの`Mutex`に保持し、main-thread/state ownership契約に従う。`clap.ext.state`のsave/load契約、params rescan、DSP law、RT process pathは不変。`test_fault`の`ruviform.state-permission`とは独立のseamであり混同しない。
+- token encoding: `generation`/`nonce`/`expires_at_ticks`は`u64`、`scope`/`boundary`/`reserved`は`u32`の固定幅。scope `InstanceState = 0`、boundary `Created = 0`…`Destroyed = 5`の固定discriminant。`expires_at_ticks`はopaqueでありplugin側でdeadline解釈しない。unknown discriminant・非零reserved・null out pointerはfail-closed。pluginはacknowledgement/echo participationだけを行い、issuer/validatorではない。
+- adapter pass-through: `crates/ruviform-plugin-vst3/src/host.rs`と`crates/ruviform-plugin-clap/src/host.rs`にseam mirrorと`state_capture_capability`/`begin_state_capture`/`capture_state_with_agreement`を実装。`Declared`はlive ABI object上のversion handshake成功だけを意味し、標準state verbやfixture/descriptor名を根拠にしない。bytesはseamに乗せず、exact echo検証後に既存standard state verbで取得するため、coordinated capture bytesは同一stateの`SaveState` bytesとbyte-identicalである。echo不一致・seam失敗・bytes失敗は成功へ潰さずdefined errorを返す。adapterはtokenを発行・再利用・検証済み扱いしない。
+- lifecycle現実: VST3/CLAP adapterはABI objectが`init`まで存在しないため、`Created`でのcapture seam到達はなくpositive evidenceは`Initialized`/`Activated` boundaryに限定した。instantiation timingは変えない。
+- RFST v2 blob oracleとの分離: agreement metadataをblobへ埋め込まず、VST3 framing（component/controller payload）・CLAP single-stream layout・magic/version/checksum・v1 migration/degrade/rejection semanticsは不変。fixture version/formatは変更しなかった。
+- real ABI L1 tests: 両形式の`l1_stateful_test_plugin_e2e.rs`にpositive matrix（exact echo・`VerifiedAgreement`・bytes==`SaveState` oracle・host-observed lifecycle stable）とnegative matrix（reuse、stable ad-hoc非昇格、restore後stale、nonce mismatch、processing中begin/agreed fail-closed、processing中ad-hoc`Unverified`、seam無し`Unsupported`、permission-denied save failure非昇格）を追加した。token順序依存を隠さないよう1 child内のsequential構成とした。
+
 ### bridge
 
 - capability matrixへ`coordinated_state_capture`を追加。
-- L0はfake-plugin host laneの実行証拠に対応して`Verified`。L1はfixture propagationとproduction reference runner mock positive pass-throughを検証したが、real ABI adapter/fixture positive evidenceがないため保守的に`Declared`のままである。CLAP/VST3はadapter negotiation surfaceがないため`Unavailable`。`state_save_restore`から昇格しないことをunit/e2e testで固定し、本sliceはmatrixを変更しない。
+- L0はfake-plugin host laneの実行証拠に対応して`Verified`。L1・CLAP・VST3は本sliceのreal ABI fixture-scoped evidenceに対応してscoped `Verified`へ更新した。この`Verified`はruviform `test_stateful` fixtureの明示的opt-in seamに限定され、標準state verbのみのplugin・市販plugin一般・rf#1071 offline attestation・consumer quality昇格を意味しない。`state_save_restore`から昇格しないことをunit/e2e testで固定する。
 
 ## Explicit non-goals left for later slices
 
-- VST3/CLAP adapterと`test_stateful` fixtureのcoordinated capability。
-- real ABI positive evidenceとreal ABI negative matrix。
 - rf#1071 offline attestationとの語彙統合。
+- consumer repository（Synvelis/AudioLens）のpin/code更新と`StateCaptureQuality`採用。
+- Created boundaryにおけるreal ABI capture対応。
+- real ABI echo-mismatch専用fixture legとexpiry実時間待ちleg（lower-layer evidenceでカバー済みのものは参照）。
 - docs index更新（Coordinatorが統合時に整備）。
 
 ## Verification record
