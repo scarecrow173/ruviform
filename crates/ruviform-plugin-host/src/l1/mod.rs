@@ -3100,6 +3100,17 @@ impl L1Instance {
         {
             return Err(HostError::Unsupported);
         }
+        // Wire v11: the capture-agreement family has its own negotiated
+        // bit. An unadvertised child (including the production runner in
+        // this foundation slice) is the defined `Unsupported` layer, never
+        // an implicit coordinated capture.
+        if state_capture_family(&cmd)
+            && self.shared.negotiated_capabilities.load(Ordering::Acquire)
+                & wire::WIRE_CAPABILITY_STATE_CAPTURE
+                == 0
+        {
+            return Err(HostError::Unsupported);
+        }
         match &cmd {
             wire::Command::Activate { config } if config.max_frames() > wire::WIRE_MAX_FRAMES => {
                 return Err(HostError::Prepare(PrepareError::UnsupportedConfig));
@@ -3947,6 +3958,13 @@ fn gui_family(cmd: &wire::Command) -> bool {
             | wire::Command::SendGuiKey { .. }
             | wire::Command::SetGuiFocusTarget { .. }
             | wire::Command::SetGuiPopup { .. }
+    )
+}
+
+fn state_capture_family(cmd: &wire::Command) -> bool {
+    matches!(
+        cmd,
+        wire::Command::BeginStateCapture | wire::Command::CaptureState { .. }
     )
 }
 

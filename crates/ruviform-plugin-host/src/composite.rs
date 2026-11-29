@@ -1910,6 +1910,8 @@ fn command_handle(command: &HostCommand) -> PluginHandle {
         | HostCommand::Destroy { handle }
         | HostCommand::SaveState { handle }
         | HostCommand::RestoreState { handle, .. }
+        | HostCommand::BeginStateCapture { handle }
+        | HostCommand::CaptureState { handle, .. }
         | HostCommand::OpenGui { handle, .. }
         | HostCommand::CloseGui { handle }
         | HostCommand::SetGuiSize { handle, .. }
@@ -1938,6 +1940,8 @@ fn retarget(command: HostCommand, handle: PluginHandle) -> HostCommand {
         HostCommand::Destroy { .. } => HostCommand::Destroy { handle },
         HostCommand::SaveState { .. } => HostCommand::SaveState { handle },
         HostCommand::RestoreState { bytes, .. } => HostCommand::RestoreState { handle, bytes },
+        HostCommand::BeginStateCapture { .. } => HostCommand::BeginStateCapture { handle },
+        HostCommand::CaptureState { mode, .. } => HostCommand::CaptureState { handle, mode },
         HostCommand::OpenGui { parent, size, .. } => HostCommand::OpenGui {
             handle,
             parent,
@@ -1989,6 +1993,8 @@ fn to_wire(command: HostCommand) -> wire::Command {
         HostCommand::Deactivate { .. } => wire::Command::Deactivate,
         HostCommand::SaveState { .. } => wire::Command::SaveState,
         HostCommand::RestoreState { bytes, .. } => wire::Command::RestoreState { bytes },
+        HostCommand::BeginStateCapture { .. } => wire::Command::BeginStateCapture,
+        HostCommand::CaptureState { mode, .. } => wire::Command::CaptureState { mode },
         HostCommand::OpenGui { parent, size, .. } => wire::Command::OpenGui {
             // Floating is the only v6 mode — `Docked` is refused
             // upstream (the ops layer / runner gate, Issue #115).
@@ -2035,6 +2041,10 @@ enum ReplyKind {
     State,
     /// `OpenGui`'s surface token.
     Opened,
+    /// `BeginStateCapture`'s agreement context.
+    StateCaptureAgreement,
+    /// `CaptureState`'s bytes plus provenance.
+    CapturedState,
 }
 
 /// The one legal reply kind for each wire verb — the reply side of
@@ -2052,6 +2062,8 @@ fn expected_reply_kind(cmd: &wire::Command) -> ReplyKind {
     match cmd {
         wire::Command::SaveState => ReplyKind::State,
         wire::Command::OpenGui { .. } => ReplyKind::Opened,
+        wire::Command::BeginStateCapture => ReplyKind::StateCaptureAgreement,
+        wire::Command::CaptureState { .. } => ReplyKind::CapturedState,
         wire::Command::CreateInstance { .. } | wire::Command::DestroyInstance => ReplyKind::Ok,
         _ => ReplyKind::Ok,
     }
@@ -2071,6 +2083,12 @@ fn host_reply(expected: ReplyKind, reply: wire::Reply) -> Result<HostReply, Host
         (ReplyKind::State, wire::Reply::State { bytes }) => Ok(HostReply::State { bytes }),
         (ReplyKind::Opened, wire::Reply::Opened { gui, capabilities }) => {
             Ok(HostReply::Opened { gui, capabilities })
+        }
+        (ReplyKind::StateCaptureAgreement, wire::Reply::StateCaptureAgreement { context }) => {
+            Ok(HostReply::StateCaptureAgreement { context })
+        }
+        (ReplyKind::CapturedState, wire::Reply::CapturedState { outcome }) => {
+            Ok(HostReply::CapturedState { outcome })
         }
         // Every other pairing — a kind mismatch, `Scanned`, or a
         // future reply kind — is a protocol anomaly.

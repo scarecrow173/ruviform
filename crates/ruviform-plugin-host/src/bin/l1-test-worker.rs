@@ -56,7 +56,8 @@ use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
 use ruviform_plugin_core::wire::{self, shm};
 use ruviform_plugin_core::{
     Event, EventKind, HostError, Lifecycle, LifecycleEvent, ParamEvent, ParamId, ParamValue,
-    PluginDescriptor, PrepareError, ProcessResult, ProcessStatus,
+    PluginDescriptor, PrepareError, ProcessResult, ProcessStatus, StateCaptureIssuer,
+    StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance, stable_state_capture_boundary,
 };
 use shared_memory::{Shmem, ShmemConf};
 
@@ -272,6 +273,8 @@ struct WorkerEntry {
     /// Running index feeding [`report_events`] — keeps the
     /// deterministic stream unique across blocks.
     next_report_index: u64,
+    /// Host-side capture-token issuer for this child-side instance.
+    capture_issuer: StateCaptureIssuer,
 }
 
 /// The deterministic report run one processed `BlockIn` queues:
@@ -323,6 +326,7 @@ impl WorkerEntry {
     fn dispatch(&mut self, cmd: &wire::Command, flags: &Flags) -> Result<wire::Reply, HostError> {
         match cmd {
             wire::Command::Initialize => {
+                self.capture_issuer.invalidate();
                 if flags.fail_initialize {
                     // Legality before the injected hook failure — the
                     // real runner (`Runner::initialize`) validates the
@@ -341,6 +345,7 @@ impl WorkerEntry {
                     .map(|()| wire::Reply::Ok)
             }
             wire::Command::Activate { config } => {
+                self.capture_issuer.invalidate();
                 // Lifecycle legality before the config bound — the real
                 // runner (`Runner::activate`) and L0 validate the
                 // transition first, so the proxy tests observe production
@@ -362,6 +367,7 @@ impl WorkerEntry {
                 })
             }
             wire::Command::StartProcessing => {
+                self.capture_issuer.invalidate();
                 if flags.fail_start_processing {
                     // Same non-commit shape as `--fail-initialize`:
                     // legality first, then the injected hook failure —
@@ -378,6 +384,7 @@ impl WorkerEntry {
                     .map(|()| wire::Reply::Ok)
             }
             wire::Command::StopProcessing => {
+                self.capture_issuer.invalidate();
                 // Commit first, like the real runner
                 // (`Runner::stop_processing` applies the transition
                 // before the hook runs): `--fail-stop-processing` then
@@ -390,6 +397,7 @@ impl WorkerEntry {
                 }
             }
             wire::Command::Deactivate => {
+                self.capture_issuer.invalidate();
                 transition(&mut self.lifecycle, LifecycleEvent::Deactivate).map(|()| {
                     self.activated_max_frames = None;
                     wire::Reply::Ok
@@ -398,6 +406,8 @@ impl WorkerEntry {
             wire::Command::SaveState => Ok(wire::Reply::State {
                 bytes: self.state.clone(),
             }),
+            wire::Command::BeginStateCapture => self.begin_state_capture(flags),
+            wire::Command::CaptureState { mode } => self.capture_state(*mode, flags),
             wire::Command::DrainOutputReports => {
                 // Wire v4: answer at most `WIRE_MAX_EVENTS` oldest-
                 // first — the remainder stays queued for the next
@@ -412,6 +422,7 @@ impl WorkerEntry {
                 Ok(wire::Reply::Reports { events })
             }
             wire::Command::RestoreState { bytes } => {
+                self.capture_issuer.invalidate();
                 // `--state-unsupported` is evaluated before
                 // `--fail-restore` — both set answers
                 // `Err(Unsupported)` deterministically (a stateless
@@ -432,6 +443,49 @@ impl WorkerEntry {
             // reply still matches the documented rejection.
             _ => Err(HostError::Unsupported),
         }
+    }
+
+    fn begin_state_capture(&mut self, flags: &Flags) -> Result<wire::Reply, HostError> {
+        if flags.state_unsupported {
+            return Err(HostError::Unsupported);
+        }
+        let context = self.capture_issuer.begin(self.lifecycle.state())?;
+        Ok(wire::Reply::StateCaptureAgreement { context })
+    }
+
+    fn capture_state(
+        &mut self,
+        mode: StateCaptureMode,
+        flags: &Flags,
+    ) -> Result<wire::Reply, HostError> {
+        if flags.state_unsupported {
+            return Err(HostError::Unsupported);
+        }
+        let lifecycle = self.lifecycle.state();
+        let (bytes, provenance) = match mode {
+            StateCaptureMode::AdHoc => {
+                let provenance = if stable_state_capture_boundary(lifecycle) {
+                    StateCaptureProvenance::HostStableBoundary { lifecycle }
+                } else {
+                    StateCaptureProvenance::Unverified { lifecycle }
+                };
+                (self.state.clone(), provenance)
+            }
+            StateCaptureMode::Agreed { token } => {
+                let context = self.capture_issuer.take_for_capture(token, lifecycle)?;
+                (
+                    self.state.clone(),
+                    StateCaptureProvenance::VerifiedAgreement {
+                        token: context.token(),
+                        lifecycle,
+                    },
+                )
+            }
+            _ => return Err(HostError::Unsupported),
+        };
+        Ok(wire::Reply::CapturedState {
+            outcome: StateCaptureOutcome { bytes, provenance },
+        })
     }
 }
 
@@ -481,6 +535,7 @@ fn dispatch(
                     pending_reports: Vec::new(),
                     reports_per_block: flags.reports_per_block,
                     next_report_index: 0,
+                    capture_issuer: StateCaptureIssuer::new(),
                 },
             );
             Ok(wire::Reply::Ok)
@@ -849,7 +904,7 @@ fn main() -> ExitCode {
         &mut stdout,
         &wire::Message::Hello {
             version: flags.hello_version,
-            capabilities: 0,
+            capabilities: wire::WIRE_CAPABILITY_STATE_CAPTURE,
         },
         &mut Vec::new(),
     )

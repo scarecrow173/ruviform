@@ -12,7 +12,8 @@
 
 use crate::boundary::{
     DirtyNotice, GuiFocusTarget, GuiHandle, GuiKeyEvent, GuiPopupKind, GuiRequest,
-    GuiRequestVerdict, GuiSize, HostError, ParamNotice, ParentLease,
+    GuiRequestVerdict, GuiSize, HostError, ParamNotice, ParentLease, StateCaptureCapability,
+    StateCaptureContext, StateCaptureResponse,
 };
 use crate::{
     BufferView, BufferViewMut, BusDescriptor, Event, EventList, ParamInfo, PluginDescriptor,
@@ -210,6 +211,46 @@ pub trait Plugin: PluginProcessor {
     /// the distinct plugin-originated permission/capability-policy
     /// refusal; generic byte rejection remains `PluginFailed`.
     fn restore_state(&mut self, _state: &[u8]) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Declares the agreement capability of the coordinated capture
+    /// hooks. Byte-only `save_state` support never implies agreement.
+    ///
+    /// **RT contract:** non-RT only.
+    fn state_capture_capability(&self) -> StateCaptureCapability {
+        StateCaptureCapability::unsupported()
+    }
+
+    /// Acknowledges one host-minted capture agreement context. The
+    /// default declines with [`HostError::Unsupported`], so plugins do
+    /// not become coordinated implicitly.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Unsupported`] when unimplemented;
+    /// [`HostError::PermissionDenied`] for the distinct plugin-originated
+    /// permission/capability-policy refusal.
+    fn begin_state_capture(&mut self, _context: StateCaptureContext) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Captures state under a previously acknowledged token.
+    /// Implementations must echo `context.token()` exactly.
+    ///
+    /// **RT contract:** non-RT only — may allocate.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Unsupported`] by default; [`HostError::PluginFailed`]
+    /// when capture fails. [`HostError::PermissionDenied`] remains the
+    /// distinct plugin-originated permission/capability-policy refusal.
+    fn capture_state_with_agreement(
+        &mut self,
+        _context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError> {
         Err(HostError::Unsupported)
     }
 
@@ -488,6 +529,15 @@ pub trait ErasedPlugin {
     fn save_state(&mut self) -> Result<Vec<u8>, HostError>;
     /// [`Plugin::restore_state`].
     fn restore_state(&mut self, state: &[u8]) -> Result<(), HostError>;
+    /// [`Plugin::state_capture_capability`].
+    fn state_capture_capability(&self) -> StateCaptureCapability;
+    /// [`Plugin::begin_state_capture`].
+    fn begin_state_capture(&mut self, context: StateCaptureContext) -> Result<(), HostError>;
+    /// [`Plugin::capture_state_with_agreement`].
+    fn capture_state_with_agreement(
+        &mut self,
+        context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError>;
     /// [`Plugin::open_gui`].
     fn open_gui(&mut self, parent: ParentLease) -> Result<GuiHandle, HostError>;
     /// [`Plugin::close_gui`].
@@ -593,6 +643,18 @@ impl<P: Plugin> ErasedPlugin for Erased<P> {
     }
     fn restore_state(&mut self, state: &[u8]) -> Result<(), HostError> {
         self.0.restore_state(state)
+    }
+    fn state_capture_capability(&self) -> StateCaptureCapability {
+        self.0.state_capture_capability()
+    }
+    fn begin_state_capture(&mut self, context: StateCaptureContext) -> Result<(), HostError> {
+        self.0.begin_state_capture(context)
+    }
+    fn capture_state_with_agreement(
+        &mut self,
+        context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError> {
+        self.0.capture_state_with_agreement(context)
     }
     fn open_gui(&mut self, parent: ParentLease) -> Result<GuiHandle, HostError> {
         self.0.open_gui(parent)

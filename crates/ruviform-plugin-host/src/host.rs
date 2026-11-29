@@ -18,7 +18,9 @@ use ruviform_plugin_core::wire::{WIRE_MAX_CHANNELS, WIRE_MAX_FRAMES};
 use ruviform_plugin_core::{
     BusDescriptor, DirtyNotice, Event, EventList, GuiFocusTarget, GuiKeyEvent, GuiPopupKind,
     GuiRequest, GuiRequestSink, GuiSize, Lifecycle, LifecycleError, LifecycleEvent, LifecycleState,
-    ParamNotice, PrepareError, ProcessConfig, ProcessContext, ProcessResult, TransportInfo,
+    ParamNotice, PrepareError, ProcessConfig, ProcessContext, ProcessResult,
+    StateCaptureAgreementCapability, StateCaptureContext, StateCaptureIssuer, StateCaptureMode,
+    StateCaptureOutcome, StateCaptureProvenance, TransportInfo, stable_state_capture_boundary,
 };
 
 use crate::endpoint::{EndpointBounds, EndpointInner, L0Endpoint, PluginEndpoint};
@@ -112,6 +114,8 @@ struct Instance {
     /// Stamped into [`PluginHandle`]s; bumped on reuse so a stale
     /// handle is rejected instead of aliasing a new instance.
     generation: u16,
+    /// Host-side capture-agreement issuer for this instance.
+    capture_issuer: StateCaptureIssuer,
 }
 
 impl Instance {
@@ -120,6 +124,7 @@ impl Instance {
             slot,
             lifecycle: Lifecycle::new(),
             generation,
+            capture_issuer: StateCaptureIssuer::new(),
         }
     }
 }
@@ -210,6 +215,64 @@ pub enum ReportDrain {
     Unavailable,
 }
 
+fn capture_provenance(lifecycle: LifecycleState) -> StateCaptureProvenance {
+    if stable_state_capture_boundary(lifecycle) {
+        StateCaptureProvenance::HostStableBoundary { lifecycle }
+    } else {
+        StateCaptureProvenance::Unverified { lifecycle }
+    }
+}
+
+fn begin_capture_plain(
+    plugin: &mut dyn ErasedPlugin,
+    lifecycle: LifecycleState,
+    issuer: &mut StateCaptureIssuer,
+) -> Result<HostReply, HostError> {
+    if plugin.state_capture_capability().agreement != StateCaptureAgreementCapability::Declared {
+        return Err(HostError::Unsupported);
+    }
+    let context = issuer.begin(lifecycle)?;
+    if let Err(error) = plugin.begin_state_capture(context) {
+        issuer.invalidate();
+        return Err(error);
+    }
+    Ok(HostReply::StateCaptureAgreement { context })
+}
+
+fn capture_state_plain(
+    plugin: &mut dyn ErasedPlugin,
+    lifecycle: LifecycleState,
+    issuer: &mut StateCaptureIssuer,
+    mode: StateCaptureMode,
+) -> Result<HostReply, HostError> {
+    let (bytes, provenance) = match mode {
+        StateCaptureMode::AdHoc => {
+            let bytes = plugin.save_state()?;
+            (bytes, capture_provenance(lifecycle))
+        }
+        StateCaptureMode::Agreed { token } => {
+            let context: StateCaptureContext = issuer.take_for_capture(token, lifecycle)?;
+            if plugin.state_capture_capability().agreement
+                != StateCaptureAgreementCapability::Declared
+            {
+                return Err(HostError::Unsupported);
+            }
+            let response = plugin.capture_state_with_agreement(context)?;
+            if response.token != token {
+                return Err(HostError::PluginFailed);
+            }
+            (
+                response.bytes,
+                StateCaptureProvenance::VerifiedAgreement { token, lifecycle },
+            )
+        }
+        _ => return Err(HostError::Unsupported),
+    };
+    Ok(HostReply::CapturedState {
+        outcome: StateCaptureOutcome { bytes, provenance },
+    })
+}
+
 /// The L0 host: executes [`HostCommand`]s in-process against
 /// registered factories and exposes the direct-call RT processing
 /// path.
@@ -272,6 +335,19 @@ impl InProcessHost {
     ///
     /// [`HostError`] — see each variant for the failure condition.
     pub fn execute(&mut self, command: HostCommand) -> Result<HostReply, HostError> {
+        let invalidates_capture = match &command {
+            HostCommand::Initialize { handle }
+            | HostCommand::Activate { handle, .. }
+            | HostCommand::StartProcessing { handle }
+            | HostCommand::StopProcessing { handle }
+            | HostCommand::Deactivate { handle }
+            | HostCommand::Destroy { handle }
+            | HostCommand::RestoreState { handle, .. } => Some(*handle),
+            _ => None,
+        };
+        if let Some(handle) = invalidates_capture {
+            self.invalidate_capture_agreement(handle);
+        }
         match command {
             HostCommand::Scan => Ok(HostReply::Scanned(
                 self.factories
@@ -288,6 +364,8 @@ impl InProcessHost {
             HostCommand::Destroy { handle } => self.destroy(handle),
             HostCommand::SaveState { handle } => self.save_state(handle),
             HostCommand::RestoreState { handle, bytes } => self.restore_state(handle, &bytes),
+            HostCommand::BeginStateCapture { handle } => self.begin_state_capture(handle),
+            HostCommand::CaptureState { handle, mode } => self.capture_state(handle, mode),
             // `size` is advisory on the in-process surface — the
             // plugin's `open_gui` has no size vocabulary, so L0
             // opens at the plugin's preferred size.
@@ -306,6 +384,17 @@ impl InProcessHost {
             HostCommand::SetGuiPopup { handle, kind, open } => {
                 self.set_gui_popup(handle, kind, open)
             }
+        }
+    }
+
+    fn invalidate_capture_agreement(&mut self, handle: PluginHandle) {
+        if let Some(instance) = self
+            .instances
+            .get_mut(handle.slot() as usize)
+            .and_then(Option::as_mut)
+            .filter(|instance| instance.generation == handle.generation())
+        {
+            instance.capture_issuer.invalidate();
         }
     }
 
@@ -983,6 +1072,55 @@ impl InProcessHost {
         Ok(HostReply::Ok)
     }
 
+    fn begin_state_capture(&mut self, handle: PluginHandle) -> Result<HostReply, HostError> {
+        let instance = self.instance_mut(handle)?;
+        let Instance {
+            slot,
+            lifecycle,
+            capture_issuer,
+            ..
+        } = instance;
+        match slot {
+            InstanceSlot::Plain { plugin, .. } => {
+                begin_capture_plain(plugin.as_mut(), lifecycle.state(), capture_issuer)
+            }
+            InstanceSlot::Shared(slot) => {
+                Self::shared_verb(slot, lifecycle, |lifecycle, _slot, core| {
+                    begin_capture_plain(core.plugin.as_mut(), lifecycle.state(), capture_issuer)
+                })
+            }
+        }
+    }
+
+    fn capture_state(
+        &mut self,
+        handle: PluginHandle,
+        mode: StateCaptureMode,
+    ) -> Result<HostReply, HostError> {
+        let instance = self.instance_mut(handle)?;
+        let Instance {
+            slot,
+            lifecycle,
+            capture_issuer,
+            ..
+        } = instance;
+        match slot {
+            InstanceSlot::Plain { plugin, .. } => {
+                capture_state_plain(plugin.as_mut(), lifecycle.state(), capture_issuer, mode)
+            }
+            InstanceSlot::Shared(slot) => {
+                Self::shared_verb(slot, lifecycle, |lifecycle, _slot, core| {
+                    capture_state_plain(
+                        core.plugin.as_mut(),
+                        lifecycle.state(),
+                        capture_issuer,
+                        mode,
+                    )
+                })
+            }
+        }
+    }
+
     fn save_state(&mut self, handle: PluginHandle) -> Result<HostReply, HostError> {
         let instance = self.instance_mut(handle)?;
         match &mut instance.slot {
@@ -1458,7 +1596,8 @@ mod tests {
     use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
     use ruviform_plugin_core::{
         BufferView, BufferViewMut, EventKind, ParamEvent, ParamId, ParamInfo, ParamValue,
-        PluginDescriptor, PluginProcessor, ProcessStatus,
+        PluginDescriptor, PluginProcessor, ProcessStatus, StateCaptureCapability,
+        StateCaptureResponse, StateCaptureScope, StateCaptureToken,
     };
     use ruviform_rt::RtContext;
 
@@ -1599,6 +1738,21 @@ mod tests {
             let bytes: [u8; 4] = state.try_into().map_err(|_| HostError::PluginFailed)?;
             self.gain = f32::from_le_bytes(bytes);
             Ok(())
+        }
+        fn state_capture_capability(&self) -> StateCaptureCapability {
+            StateCaptureCapability::declared()
+        }
+        fn begin_state_capture(&mut self, _context: StateCaptureContext) -> Result<(), HostError> {
+            Ok(())
+        }
+        fn capture_state_with_agreement(
+            &mut self,
+            context: StateCaptureContext,
+        ) -> Result<StateCaptureResponse, HostError> {
+            Ok(StateCaptureResponse {
+                bytes: self.gain.to_le_bytes().to_vec(),
+                token: context.token(),
+            })
         }
         fn open_gui(&mut self, _parent: ParentLease) -> Result<GuiHandle, HostError> {
             Ok(GuiHandle::new(7))
@@ -1994,6 +2148,120 @@ mod tests {
     fn shared_cell_types_are_send() {
         expect_send::<SendCore>();
         expect_send::<SharedSlot>();
+    }
+
+    #[test]
+    fn l0_capture_agreement_positive_and_single_use_negative() {
+        let mut host = send_host();
+        let handle = instantiate(&mut host, SEND_DESCRIPTOR.id);
+        let context = match host.execute(HostCommand::BeginStateCapture { handle }) {
+            Ok(HostReply::StateCaptureAgreement { context }) => context,
+            other => panic!("unexpected begin reply: {other:?}"),
+        };
+        let outcome = match host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed {
+                token: context.token(),
+            },
+        }) {
+            Ok(HostReply::CapturedState { outcome }) => outcome,
+            other => panic!("unexpected capture reply: {other:?}"),
+        };
+        assert_eq!(outcome.bytes, 2.0_f32.to_le_bytes());
+        assert_eq!(
+            outcome.provenance,
+            StateCaptureProvenance::VerifiedAgreement {
+                token: context.token(),
+                lifecycle: LifecycleState::Created,
+            }
+        );
+        assert_eq!(
+            host.execute(HostCommand::CaptureState {
+                handle,
+                mode: StateCaptureMode::Agreed {
+                    token: context.token(),
+                },
+            }),
+            Err(HostError::InvalidValue),
+            "reusing the consumed token must fail closed"
+        );
+    }
+
+    #[test]
+    fn l0_capture_agreement_rejects_mismatch_restore_invalidation_and_processing() {
+        let mut host = send_host();
+        let handle = instantiate(&mut host, SEND_DESCRIPTOR.id);
+        let context = match host.execute(HostCommand::BeginStateCapture { handle }) {
+            Ok(HostReply::StateCaptureAgreement { context }) => context,
+            other => panic!("unexpected begin reply: {other:?}"),
+        };
+        let foreign = StateCaptureToken::new(
+            context.token().generation(),
+            context.token().nonce() + 1,
+            StateCaptureScope::InstanceState,
+            context.token().expires_at_ticks(),
+        );
+        assert_eq!(
+            host.execute(HostCommand::CaptureState {
+                handle,
+                mode: StateCaptureMode::Agreed { token: foreign },
+            }),
+            Err(HostError::InvalidValue)
+        );
+
+        let context = match host.execute(HostCommand::BeginStateCapture { handle }) {
+            Ok(HostReply::StateCaptureAgreement { context }) => context,
+            other => panic!("unexpected begin reply: {other:?}"),
+        };
+        host.execute(HostCommand::RestoreState {
+            handle,
+            bytes: 3.0_f32.to_le_bytes().to_vec(),
+        })
+        .unwrap();
+        assert_eq!(
+            host.execute(HostCommand::CaptureState {
+                handle,
+                mode: StateCaptureMode::Agreed {
+                    token: context.token(),
+                },
+            }),
+            Err(HostError::InvalidValue),
+            "restore must invalidate the minted generation"
+        );
+
+        drive_to_processing(&mut host, handle);
+        assert_eq!(
+            host.execute(HostCommand::BeginStateCapture { handle }),
+            Err(HostError::InvalidValue),
+            "processing is not a stable capture boundary"
+        );
+    }
+
+    #[test]
+    fn l0_capture_adhoc_reports_boundary_without_promoting_and_default_plugin_is_unsupported() {
+        let mut host = send_host();
+        host.register_factory(Box::new(PlainGainFactory));
+        let shared = instantiate(&mut host, SEND_DESCRIPTOR.id);
+        let outcome = match host.execute(HostCommand::CaptureState {
+            handle: shared,
+            mode: StateCaptureMode::AdHoc,
+        }) {
+            Ok(HostReply::CapturedState { outcome }) => outcome,
+            other => panic!("unexpected ad-hoc reply: {other:?}"),
+        };
+        assert!(matches!(
+            outcome.provenance,
+            StateCaptureProvenance::HostStableBoundary {
+                lifecycle: LifecycleState::Created
+            }
+        ));
+
+        let plain = instantiate(&mut host, PLAIN_DESCRIPTOR.id);
+        assert_eq!(
+            host.execute(HostCommand::BeginStateCapture { handle: plain }),
+            Err(HostError::Unsupported),
+            "byte-only/default plugins must not become coordinated implicitly"
+        );
     }
 
     #[test]
