@@ -50,7 +50,7 @@ use vst3::Steinberg::{
 use vst3::{Class, ComRef, ComWrapper, uid};
 
 use crate::editor_view::TestEditorView;
-use crate::stateful::{decode_state_blob, encode_state_blob, stream_read_all, stream_write_all};
+use crate::stateful::{stream_read_all, stream_write_all};
 use crate::strings::{copy_wstring, cstring_eq};
 use ruviform_plugin_core::{ParamInfo as NeutralParamInfo, ParamValue};
 
@@ -69,6 +69,16 @@ pub(crate) const EDITOR_CONTROLLER_CID: TUID =
 pub(crate) const INSTRUMENT_CONTROLLER_CID: TUID =
     uid(0x9C4D_2F81, 0x7E3A_5B96, 0xD8F1_4A62, 0x3B7E_9C05);
 
+/// One controller-state codec — the payload is always one `f64` in
+/// the codec owner's domain (plain for component hand-off, normalized
+/// for controller state), while magic/version/validation stay
+/// fixture-specific.
+#[derive(Clone, Copy)]
+struct StateCodec {
+    encode: fn(f64) -> [u8; 20],
+    decode: fn(&[u8]) -> Option<f64>,
+}
+
 /// A VST3 edit controller bound to one declared parameter.
 ///
 /// `step_count` is the VST3 `ParameterInfo::stepCount` — `0` for a
@@ -81,10 +91,9 @@ pub(crate) struct ParamController {
     step_count: i32,
     /// The parameter's normalized value (`f64` bits).
     value: AtomicU64,
-    /// Whether the state verbs are live — `true` only for
-    /// `test_stateful`; `test_gain`/`test_fault` keep the honest
-    /// `kNotImplemented`.
-    stateful: bool,
+    /// The state codec when the state verbs are live; `None` keeps
+    /// the honest `kNotImplemented`.
+    state_codec: Option<StateCodec>,
     /// The host's `IComponentHandler` — a *borrowed* pointer the VST3
     /// contract keeps valid for the object's lifetime (the host owns
     /// the reference), retained so the state verbs can announce a
@@ -111,7 +120,7 @@ impl ParamController {
                     .map_or(0.5, ParamValue::get)
                     .to_bits(),
             ),
-            stateful: false,
+            state_codec: None,
             handler: AtomicPtr::new(ptr::null_mut()),
         }
     }
@@ -122,7 +131,21 @@ impl ParamController {
     /// codec (`test_stateful` only).
     pub(crate) fn new_stateful(param: &'static NeutralParamInfo, step_count: i32) -> Self {
         let mut controller = Self::new(param, step_count);
-        controller.stateful = true;
+        controller.state_codec = Some(StateCodec {
+            encode: crate::stateful::encode_state_blob,
+            decode: crate::stateful::decode_state_blob,
+        });
+        controller
+    }
+
+    /// A stateful `test_fault` controller — the same shape as
+    /// `new_stateful`, over the fault fixture's `RFFD` codec.
+    pub(crate) fn new_fault_stateful(param: &'static NeutralParamInfo, step_count: i32) -> Self {
+        let mut controller = Self::new(param, step_count);
+        controller.state_codec = Some(StateCodec {
+            encode: crate::fault::encode_state_blob,
+            decode: crate::fault::decode_state_blob,
+        });
         controller
     }
 }
@@ -170,16 +193,16 @@ impl IEditControllerTrait for ParamController {
     /// `kResultFalse` rejection.
     #[expect(unsafe_code)]
     unsafe fn setComponentState(&self, state: *mut IBStream) -> tresult {
-        if !self.stateful {
+        let Some(codec) = self.state_codec else {
             return kNotImplemented;
-        }
+        };
         // SAFETY: `state` is a valid `IBStream` for the call's
         // duration per the VST3 state-verb contract.
         let bytes = match unsafe { stream_read_all(state) } {
             Ok(bytes) => bytes,
             Err(result) => return result,
         };
-        let Some(plain) = decode_state_blob(&bytes) else {
+        let Some(plain) = (codec.decode)(&bytes) else {
             return kResultFalse;
         };
         // `normalize` clamps finite out-of-range plain values into
@@ -194,16 +217,16 @@ impl IEditControllerTrait for ParamController {
 
     #[expect(unsafe_code)]
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
-        if !self.stateful {
+        let Some(codec) = self.state_codec else {
             return kNotImplemented;
-        }
+        };
         // SAFETY: `state` is a valid `IBStream` for the call's
         // duration per the VST3 state-verb contract.
         let bytes = match unsafe { stream_read_all(state) } {
             Ok(bytes) => bytes,
             Err(result) => return result,
         };
-        let Some(normalized) = decode_state_blob(&bytes) else {
+        let Some(normalized) = (codec.decode)(&bytes) else {
             return kResultFalse;
         };
         // `ParamValue::new` clamps finite out-of-range normalized
@@ -218,11 +241,11 @@ impl IEditControllerTrait for ParamController {
 
     #[expect(unsafe_code)]
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
-        if !self.stateful {
+        let Some(codec) = self.state_codec else {
             return kNotImplemented;
-        }
+        };
         let normalized = f64::from_bits(self.value.load(Ordering::Acquire));
-        let bytes = encode_state_blob(normalized);
+        let bytes = (codec.encode)(normalized);
         // SAFETY: `state` is a valid `IBStream` for the call's
         // duration per the VST3 state-verb contract.
         unsafe { stream_write_all(state, &bytes) }
@@ -769,9 +792,9 @@ mod tests {
     /// `test_editor`'s controller declares the shared `Fault`
     /// parameter — the same surface `test_fault`'s `ParamController`
     /// reports: `getParameterCount == 1`, the stepped descriptor
-    /// (id `0`, `stepCount == 7`, `kCanAutomate`, default normalized
-    /// `0.0`), the `ParamInfo` domain mapping (`[0.0, 8.0]` plain —
-    /// normalized `0.5` ↔ plain `4.0`), and `setParamNormalized`
+    /// (id `0`, `stepCount == 8`, `kCanAutomate`, default normalized
+    /// `0.0`), the `ParamInfo` domain mapping (`[0.0, 9.0]` plain —
+    /// normalized `0.5` ↔ plain `4.5`), and `setParamNormalized`
     /// enforcing the normalized domain.
     #[expect(unsafe_code)]
     #[test]
@@ -789,16 +812,16 @@ mod tests {
             );
             assert_eq!(info.id, 0);
             assert_eq!(info.defaultNormalizedValue, 0.0);
-            assert_eq!(info.stepCount, 7);
+            assert_eq!(info.stepCount, 8);
             assert_eq!(info.flags, ParameterFlags_::kCanAutomate);
 
-            // The `Fault` plain domain is `[0.0, 8.0]` — the same
+            // The `Fault` plain domain is `[0.0, 9.0]` — the same
             // non-identity `ParamInfo` law `test_fault` binds.
-            assert_eq!(controller.normalizedParamToPlain(0, 0.5), 4.0);
+            assert_eq!(controller.normalizedParamToPlain(0, 0.5), 4.5);
             assert_eq!(controller.normalizedParamToPlain(0, 0.0), 0.0);
-            assert_eq!(controller.normalizedParamToPlain(0, 1.0), 8.0);
-            assert_eq!(controller.plainParamToNormalized(0, 4.0), 0.5);
-            assert_eq!(controller.plainParamToNormalized(0, 8.0), 1.0);
+            assert_eq!(controller.normalizedParamToPlain(0, 1.0), 9.0);
+            assert_eq!(controller.plainParamToNormalized(0, 4.5), 0.5);
+            assert_eq!(controller.plainParamToNormalized(0, 9.0), 1.0);
             // Foreign ids map to the defined fallback.
             assert_eq!(controller.normalizedParamToPlain(9, 0.5), 0.0);
             assert_eq!(controller.plainParamToNormalized(9, 1.0), 0.0);

@@ -7,7 +7,7 @@
 //!
 //! ## Fault parameter law
 //!
-//! `Fault` is parameter id `0` with a plain range of `[0.0, 8.0]`,
+//! `Fault` is parameter id `0` with a plain range of `[0.0, 9.0]`,
 //! default `0.0`, stepped (eight modes). The armed modes are reached
 //! through ordinary CLAP `ParamValue` events translated by
 //! [`block::translate_events`] — no argv, no env vars:
@@ -56,11 +56,14 @@
 
 use core::fmt::Write as _;
 use std::ffi::CStr;
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use clack_common::events::Pckn;
 use clack_common::events::event_types::ParamValueEvent;
 use clack_common::events::io::{InputEvents, OutputEvents};
 use clack_common::plugin::features;
+use clack_common::stream::{InputStream, OutputStream};
 use clack_common::utils::{ClapId, Cookie};
 use clack_extensions::audio_ports::{
     AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, AudioPortType, PluginAudioPorts,
@@ -70,7 +73,12 @@ use clack_extensions::params::{
     ParamDisplayWriter, ParamInfoFlags, ParamInfoWriter, PluginAudioProcessorParams,
     PluginMainThreadParams, PluginParams,
 };
+use clack_extensions::state::{PluginState, PluginStateImpl};
 use clack_plugin::extensions::PluginExtensions;
+use clack_plugin::extensions::prelude::{
+    Extension, ExtensionImplementation, PluginExtensionSide, PluginWrapper, RawExtension,
+    RawExtensionImplementation, clap_plugin,
+};
 use clack_plugin::host::{HostAudioProcessorHandle, HostMainThreadHandle, HostSharedHandle};
 use clack_plugin::plugin::{
     Plugin, PluginAudioProcessor, PluginDescriptor, PluginError, PluginMainThread, PluginShared,
@@ -95,14 +103,14 @@ use crate::block::{self, AtomicLifecycle, BlockScratch, BlockViews, ParamMirror}
 /// CLAP parameter id of the fault parameter.
 pub(crate) const FAULT_PARAM_ID: u32 = 0;
 
-/// The `Fault` parameter descriptor — plain range `[0.0, 8.0]`,
-/// default `0.0` (`none`), automatable and stepped (eight modes).
+/// The `Fault` parameter descriptor — plain range `[0.0, 9.0]`,
+/// default `0.0` (`none`), automatable and stepped (nine modes).
 pub(crate) const FAULT_PARAM: ParamInfo = ParamInfo {
     id: ParamId(FAULT_PARAM_ID),
     name: "Fault",
     unit: "",
     min_value: 0.0,
-    max_value: 8.0,
+    max_value: 9.0,
     default_value: 0.0,
     flags: ParamFlags::AUTOMATABLE.union(ParamFlags::STEPPED),
 };
@@ -140,6 +148,10 @@ pub(crate) enum FaultMode {
     /// `[7.0, 8.0]` — fills outputs with NaN and emits a NaN-valued
     /// output event — the invalid-state fault.
     Invalid,
+    /// `(8.0, 9.0]` — the non-RT state-permission trigger. Processing
+    /// stays pass-through; armed state save/restore refuses with the
+    /// fixture's explicit permission-denial diagnostic.
+    PermissionDenied,
 }
 
 /// The `bad_time` mode's CLAP leg — a `ParamValue` output event
@@ -173,18 +185,24 @@ pub(crate) fn decode_fault(plain: f64) -> (FaultMode, u32) {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "clamped to [0.0, 8.0] before the cast — values are small non-negative integers"
+        reason = "clamped to [0.0, 9.0] before the cast — values are small non-negative integers"
     )]
-    let index = plain.floor().clamp(0.0, 8.0) as u32;
-    let mode = match index {
-        0 => FaultMode::None,
-        1 => FaultMode::Abort,
-        2 => FaultMode::Exit,
-        3 => FaultMode::Hang,
-        4 => FaultMode::Error,
-        5 => FaultMode::RtAlloc,
-        6 => FaultMode::BadTime,
-        _ => FaultMode::Invalid,
+    let mode = if plain > 8.0 && plain <= 9.0 {
+        // The extension band starts *after* exact 8.0 so the existing
+        // `invalid` endpoint keeps its numeric meaning unchanged.
+        FaultMode::PermissionDenied
+    } else {
+        let index = plain.floor().clamp(0.0, 8.0) as u32;
+        match index {
+            0 => FaultMode::None,
+            1 => FaultMode::Abort,
+            2 => FaultMode::Exit,
+            3 => FaultMode::Hang,
+            4 => FaultMode::Error,
+            5 => FaultMode::RtAlloc,
+            6 => FaultMode::BadTime,
+            _ => FaultMode::Invalid,
+        }
     };
     #[expect(
         clippy::cast_possible_truncation,
@@ -224,7 +242,7 @@ pub(crate) fn pass_through<I: BufferView, O: BufferViewMut>(
 /// dispatch. The armed plain value persists across blocks (the last
 /// `Fault` event wins); the mode decodes at the end of every block.
 pub(crate) struct TestFaultProcessor {
-    /// The armed plain `Fault` value (`[0.0, 8.0]`), held as `f64`.
+    /// The armed plain `Fault` value (`[0.0, 9.0]`), held as `f64`.
     armed: f64,
 }
 
@@ -312,7 +330,7 @@ impl PluginProcessor for TestFaultProcessor {
         };
         let (mode, exit_code) = decode_fault(self.armed);
         match mode {
-            FaultMode::None => result,
+            FaultMode::None | FaultMode::PermissionDenied => result,
             FaultMode::Error => ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE),
             FaultMode::RtAlloc => {
                 // The RT violation under test: a bounded heap
@@ -359,6 +377,73 @@ impl PluginProcessor for TestFaultProcessor {
 }
 
 // ---------------------------------------------------------------------------
+// State blob codec + permission diagnostic contract
+// ---------------------------------------------------------------------------
+
+/// The fault-state blob magic — `"RFFD"` (Ruviform Fault Fixture
+/// state), distinct from `test_stateful`'s `"RFST"` format.
+const STATE_MAGIC: u32 = u32::from_le_bytes(*b"RFFD");
+/// The current fault-state format version.
+const STATE_VERSION: u32 = 1;
+/// Exact v1 length: magic + version + one `f64` + checksum.
+const STATE_BLOB_LEN: usize = 20;
+
+/// FNV-1a-32 over the blob's first 16 bytes — the integrity tag that
+/// distinguishes corruption from a well-formed payload.
+fn state_checksum(core: &[u8]) -> u32 {
+    const FNV_OFFSET: u32 = 0x811C_9DC5;
+    const FNV_PRIME: u32 = 0x0100_0193;
+    let mut hash = FNV_OFFSET;
+    for &byte in core {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+/// Serializes the armed plain fault value into the deterministic
+/// 20-byte v1 blob.
+fn encode_state_blob(plain: f64) -> [u8; STATE_BLOB_LEN] {
+    let mut blob = [0_u8; STATE_BLOB_LEN];
+    blob[0..4].copy_from_slice(&STATE_MAGIC.to_le_bytes());
+    blob[4..8].copy_from_slice(&STATE_VERSION.to_le_bytes());
+    blob[8..16].copy_from_slice(&plain.to_bits().to_le_bytes());
+    let checksum = state_checksum(&blob[0..16]);
+    blob[16..20].copy_from_slice(&checksum.to_le_bytes());
+    blob
+}
+
+/// Decodes one exact v1 fault-state blob — `None` on bad length,
+/// magic, version, checksum or a non-finite payload.
+fn decode_state_blob(blob: &[u8]) -> Option<f64> {
+    if blob.len() != STATE_BLOB_LEN {
+        return None;
+    }
+    if u32::from_le_bytes(blob[0..4].try_into().ok()?) != STATE_MAGIC {
+        return None;
+    }
+    if u32::from_le_bytes(blob[4..8].try_into().ok()?) != STATE_VERSION {
+        return None;
+    }
+    if u32::from_le_bytes(blob[16..20].try_into().ok()?) != state_checksum(&blob[0..16]) {
+        return None;
+    }
+    let plain = f64::from_bits(u64::from_le_bytes(blob[8..16].try_into().ok()?));
+    plain.is_finite().then_some(plain)
+}
+
+/// `ruviform.state-permission` contract version implemented here.
+const STATE_PERMISSION_VERSION: u32 = 1;
+/// Rejection code: the plugin refused for permission/capability policy.
+const STATE_REJECTION_PERMISSION_DENIED: u32 = 1;
+/// Rejection code: ordinary state rejection (malformed bytes, stream
+/// failure) — explicit so the adapter never has to infer it.
+const STATE_REJECTION_GENERIC: u32 = 2;
+/// Packs a rejection generation and code into the seam's `u64`.
+const fn pack_state_rejection(generation: u32, code: u32) -> u64 {
+    ((generation as u64) << 32) | code as u64
+}
+
+// ---------------------------------------------------------------------------
 // Instance state
 // ---------------------------------------------------------------------------
 
@@ -370,6 +455,11 @@ pub(crate) struct TestFaultShared {
     /// The fault parameter's current plain (armed) value, mirrored
     /// for the main-thread `params` extension.
     fault_mirror: ParamMirror,
+    /// Packed state-rejection diagnostic — high 32 bits generation,
+    /// low 32 bits the rejection code. The generation increments on
+    /// every rejected state verb so the host can tell a fresh
+    /// diagnostic from a stale one without inferring the ABI error.
+    state_rejection: AtomicU64,
 }
 
 impl PluginShared<'_> for TestFaultShared {}
@@ -388,6 +478,7 @@ impl TestFaultShared {
         let shared = Self {
             lifecycle: AtomicLifecycle::new(),
             fault_mirror: ParamMirror::new(FAULT_PARAM.default_value),
+            state_rejection: AtomicU64::new(0),
         };
         shared
             .lifecycle
@@ -399,6 +490,40 @@ impl TestFaultShared {
     /// The `plugin.destroy` transition — invoked from [`Drop`].
     fn destroy(&self) {
         let _ = self.lifecycle.transition(LifecycleEvent::Destroy);
+    }
+}
+
+impl TestFaultShared {
+    /// Whether the armed fault value selects the non-RT
+    /// state-permission trigger.
+    fn state_permission_armed(&self) -> bool {
+        decode_fault(self.fault_mirror.load()).0 == FaultMode::PermissionDenied
+    }
+
+    /// Records one state-verb rejection as a fresh generation of the
+    /// packed diagnostic. Concurrent state verbs are outside the
+    /// fixture contract; the atomic CAS keeps the value well-formed
+    /// even if a host violates that serialization rule.
+    fn record_state_rejection(&self, code: u32) {
+        let mut current = self.state_rejection.load(Ordering::Acquire);
+        loop {
+            let generation = ((current >> 32) as u32).wrapping_add(1);
+            let next = pack_state_rejection(generation, code);
+            match self.state_rejection.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    /// The packed diagnostic the private extension reports.
+    fn state_rejection(&self) -> u64 {
+        self.state_rejection.load(Ordering::Acquire)
     }
 }
 
@@ -446,7 +571,9 @@ impl Plugin for TestFaultClapPlugin {
     fn declare_extensions(builder: &mut PluginExtensions<Self>, _shared: Option<&TestFaultShared>) {
         builder
             .register::<PluginAudioPorts>()
-            .register::<PluginParams>();
+            .register::<PluginParams>()
+            .register::<PluginState>()
+            .register::<RuviformStatePermission>();
     }
 }
 
@@ -592,6 +719,156 @@ impl PluginAudioProcessorParams for TestFaultAudioProcessor<'_> {
         }
         self.processor
             .set_armed_plain(self.shared.fault_mirror.load());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State extension (main thread)
+// ---------------------------------------------------------------------------
+
+impl PluginStateImpl for TestFaultMainThread<'_> {
+    /// Saves the armed plain fault value. When the documented
+    /// permission trigger `(8.0, 9.0]` is armed, the plugin itself
+    /// refuses and records a fresh permission diagnostic before
+    /// returning the ordinary CLAP failure — the boolean alone is
+    /// never the signal.
+    fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
+        if self.shared.state_permission_armed() {
+            self.shared
+                .record_state_rejection(STATE_REJECTION_PERMISSION_DENIED);
+            return Err(PluginError::Message("state save denied by fixture policy"));
+        }
+        let blob = encode_state_blob(self.shared.fault_mirror.load());
+        output.write_all(&blob).map_err(|_| {
+            self.shared.record_state_rejection(STATE_REJECTION_GENERIC);
+            PluginError::Message("state save stream failed")
+        })
+    }
+
+    /// Restores the armed plain fault value. A permission-armed
+    /// instance refuses before consuming bytes; otherwise malformed
+    /// input is an ordinary generic rejection and leaves state
+    /// untouched.
+    fn load(&self, input: &mut InputStream) -> Result<(), PluginError> {
+        if self.shared.state_permission_armed() {
+            self.shared
+                .record_state_rejection(STATE_REJECTION_PERMISSION_DENIED);
+            return Err(PluginError::Message(
+                "state restore denied by fixture policy",
+            ));
+        }
+        let mut blob = Vec::new();
+        input.read_to_end(&mut blob).map_err(|_| {
+            self.shared.record_state_rejection(STATE_REJECTION_GENERIC);
+            PluginError::Message("state stream failed")
+        })?;
+        let Some(plain) = decode_state_blob(&blob) else {
+            self.shared.record_state_rejection(STATE_REJECTION_GENERIC);
+            return Err(PluginError::Message("malformed state blob"));
+        };
+        self.shared
+            .fault_mirror
+            .store(plain.clamp(FAULT_PARAM.min_value, FAULT_PARAM.max_value));
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Private state-permission diagnostic extension (plugin side)
+// ---------------------------------------------------------------------------
+
+/// The `#[repr(C)]` vtable of `ruviform.state-permission`.
+///
+/// **ABI contract — mirrored verbatim by the adapter**
+/// (`ruviform-plugin-clap` `host.rs`):
+///
+/// - extension id: `ruviform.state-permission`
+/// - field order: `contract_version`, `state_rejection`
+/// - `contract_version(plugin) -> u32` returns `1`.
+/// - `state_rejection(plugin) -> u64` returns the packed diagnostic:
+///   high 32 bits a generation incremented by every rejected state
+///   verb, low 32 bits `1` for plugin-originated permission denial or
+///   `2` for ordinary state rejection. `0` means no rejection yet.
+///   The host snapshots the value before one serialized state verb and
+///   consults it after a failure; only a changed generation may
+///   classify that failure. A bare CLAP `false` is never evidence by
+///   itself.
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct ClapPluginRuviformStatePermission {
+    contract_version: Option<unsafe extern "C" fn(plugin: *const clap_plugin) -> u32>,
+    state_rejection: Option<unsafe extern "C" fn(plugin: *const clap_plugin) -> u64>,
+}
+
+/// The extension type `declare_extensions` registers — the plugin
+/// side only produces this pointer, so `from_raw` is never reached.
+#[derive(Copy, Clone)]
+struct RuviformStatePermission;
+
+// SAFETY: `IDENTIFIERS` names the private seam whose vtable layout
+// `ClapPluginRuviformStatePermission` pins down; the plugin side only
+// produces the implementation and never consumes an incoming pointer.
+#[expect(unsafe_code)]
+unsafe impl Extension for RuviformStatePermission {
+    const IDENTIFIERS: &[&CStr] = &[c"ruviform.state-permission"];
+    type ExtensionSide = PluginExtensionSide;
+
+    unsafe fn from_raw(_raw: RawExtension<Self::ExtensionSide>) -> Self {
+        Self
+    }
+}
+
+trait RuviformStatePermissionImpl {
+    fn state_rejection(&self) -> u64;
+}
+
+/// Routes the ABI `contract_version` call. The version is constant;
+/// routing through the wrapper still validates the plugin object.
+///
+/// # Safety
+/// `plugin` must be a live `clap_plugin` of this plugin type — the
+/// `get_extension` → vtable contract guarantees it.
+#[expect(unsafe_code)]
+unsafe extern "C" fn state_permission_version<P: Plugin>(plugin: *const clap_plugin) -> u32 {
+    // SAFETY: upheld by the caller contract; failure answers version 0
+    // so the host refuses to use the seam.
+    unsafe {
+        PluginWrapper::<P>::handle(plugin, |_p| Ok(())).map_or(0, |()| STATE_PERMISSION_VERSION)
+    }
+}
+
+/// Routes the ABI diagnostic read to the main-thread object.
+///
+/// # Safety
+/// Same contract as [`state_permission_version`].
+#[expect(unsafe_code)]
+unsafe extern "C" fn state_permission_rejection<P: Plugin>(plugin: *const clap_plugin) -> u64
+where
+    for<'a> P::MainThread<'a>: RuviformStatePermissionImpl,
+{
+    // SAFETY: same contract as `state_permission_version`.
+    unsafe {
+        PluginWrapper::<P>::handle(plugin, |p| Ok(p.main_thread().state_rejection())).unwrap_or(0)
+    }
+}
+
+// SAFETY: `IMPLEMENTATION` points at the `#[repr(C)]` static vtable
+// whose layout is the documented `ruviform.state-permission` ABI.
+#[expect(unsafe_code)]
+unsafe impl<P: Plugin> ExtensionImplementation<P> for RuviformStatePermission
+where
+    for<'a> P::MainThread<'a>: RuviformStatePermissionImpl,
+{
+    const IMPLEMENTATION: RawExtensionImplementation =
+        RawExtensionImplementation::new(&ClapPluginRuviformStatePermission {
+            contract_version: Some(state_permission_version::<P>),
+            state_rejection: Some(state_permission_rejection::<P>),
+        });
+}
+
+impl RuviformStatePermissionImpl for TestFaultMainThread<'_> {
+    fn state_rejection(&self) -> u64 {
+        self.shared.state_rejection()
     }
 }
 
@@ -808,7 +1085,9 @@ mod tests {
         assert_eq!(decode_fault(7.99), (FaultMode::Invalid, 0));
         assert_eq!(decode_fault(8.0), (FaultMode::Invalid, 0));
         assert_eq!(decode_fault(-1.0).0, FaultMode::None);
-        assert_eq!(decode_fault(9.0).0, FaultMode::Invalid);
+        assert_eq!(decode_fault(9.0).0, FaultMode::PermissionDenied);
+        assert_eq!(decode_fault(8.5).0, FaultMode::PermissionDenied);
+        assert_eq!(decode_fault(9.5).0, FaultMode::Invalid);
     }
 
     /// The unarmed default is pure pass-through — `out == in`

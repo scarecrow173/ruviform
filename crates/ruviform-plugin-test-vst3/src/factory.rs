@@ -214,10 +214,11 @@ impl IPluginFactoryTrait for TestGainFactory {
             TestFaultComponent::CID => {
                 ComWrapper::new(TestFaultComponent::new()).to_com_ptr::<FUnknown>()
             }
-            FAULT_CONTROLLER_CID => {
-                ComWrapper::new(ParamController::new(&FAULT_PARAM, FAULT_STEP_COUNT))
-                    .to_com_ptr::<FUnknown>()
-            }
+            FAULT_CONTROLLER_CID => ComWrapper::new(ParamController::new_fault_stateful(
+                &FAULT_PARAM,
+                FAULT_STEP_COUNT,
+            ))
+            .to_com_ptr::<FUnknown>(),
             TestEditorComponent::CID => {
                 ComWrapper::new(TestEditorComponent::new()).to_com_ptr::<FUnknown>()
             }

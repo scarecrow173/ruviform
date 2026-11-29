@@ -153,8 +153,8 @@ impl ComponentStateSurface for SharedGain {
         true
     }
 
-    fn component_state_blob(&self) -> Vec<u8> {
-        encode_state_blob(self.load()).to_vec()
+    fn component_state_blob(&self) -> Option<Vec<u8>> {
+        Some(encode_state_blob(self.load()).to_vec())
     }
 }
 

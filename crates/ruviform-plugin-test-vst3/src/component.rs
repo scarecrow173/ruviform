@@ -92,6 +92,7 @@ use vst3::{Class, ComRef, uid};
 use crate::block::{self, ChannelScratch, EventScratch, MAX_BLOCK_EVENTS, PreparedBlock};
 use crate::gain::{GAIN_PARAM, TestGainProcessor};
 use crate::sdk_enum_i32;
+use crate::state_permission::{IRvfStatePermission, IRvfStatePermissionTrait};
 use crate::stateful::{stream_read_all, stream_write_all};
 use crate::strings::copy_wstring;
 
@@ -162,8 +163,15 @@ pub(crate) trait ComponentStateSurface: Send + Sync {
     /// `false` is the defined rejection (→ `kResultFalse`).
     fn set_component_state(&self, bytes: &[u8]) -> bool;
     /// Serializes live state — deterministic component-payload
-    /// bytes for `getState`.
-    fn component_state_blob(&self) -> Vec<u8>;
+    /// bytes for `getState`, or `None` when the plugin refuses the
+    /// save (the ABI verb then answers `kResultFalse`).
+    fn component_state_blob(&self) -> Option<Vec<u8>>;
+    /// Packed state-rejection diagnostic for the fixture-private
+    /// `IRvfStatePermission` seam — high 16 bits generation, low 16
+    /// bits code. Stateless surfaces have no diagnostic.
+    fn state_rejection(&self) -> u32 {
+        0
+    }
 }
 
 /// What a class consumes beyond parameter events.
@@ -216,7 +224,12 @@ pub(crate) struct TestComponent<P: PluginProcessor> {
 pub(crate) type TestGainComponent = TestComponent<TestGainProcessor>;
 
 impl<P: PluginProcessor> Class for TestComponent<P> {
-    type Interfaces = (IComponent, IAudioProcessor, IProcessContextRequirements);
+    type Interfaces = (
+        IComponent,
+        IAudioProcessor,
+        IProcessContextRequirements,
+        IRvfStatePermission,
+    );
 }
 
 impl TestComponent<TestGainProcessor> {
@@ -501,6 +514,27 @@ impl<P: PluginProcessor> IPluginBaseTrait for TestComponent<P> {
     }
 }
 
+#[expect(unsafe_code)]
+impl<P: PluginProcessor> IRvfStatePermissionTrait for TestComponent<P> {
+    /// Contract version 1 when this instance has a state surface;
+    /// reserved arguments must be zero. Stateless classes answer 0,
+    /// which makes the adapter ignore the seam rather than infer.
+    unsafe fn contract_version(&self, reserved0: u32, reserved1: u32) -> u32 {
+        u32::from(reserved0 == 0 && reserved1 == 0 && self.state_surface.is_some())
+    }
+
+    /// The state surface's packed diagnostic — zero when reserved
+    /// arguments are nonzero or no diagnostic exists.
+    unsafe fn state_rejection(&self, reserved0: u32, reserved1: u32) -> u32 {
+        if reserved0 != 0 || reserved1 != 0 {
+            return 0;
+        }
+        self.state_surface
+            .as_ref()
+            .map_or(0, |surface| surface.state_rejection())
+    }
+}
+
 impl<P: PluginProcessor> IComponentTrait for TestComponent<P> {
     /// Reports the distributed controller class — the host
     /// instantiates `TestGainController` by this CID.
@@ -644,7 +678,9 @@ impl<P: PluginProcessor> IComponentTrait for TestComponent<P> {
         let Some(surface) = &self.state_surface else {
             return kNotImplemented;
         };
-        let bytes = surface.component_state_blob();
+        let Some(bytes) = surface.component_state_blob() else {
+            return kResultFalse;
+        };
         // SAFETY: `state` is a valid `IBStream` for the call's
         // duration per the VST3 state-verb contract.
         unsafe { stream_write_all(state, &bytes) }

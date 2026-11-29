@@ -191,7 +191,10 @@ pub trait Plugin: PluginProcessor {
     /// # Errors
     ///
     /// [`HostError::Unsupported`] by default — a plugin without state
-    /// support declines the command.
+    /// support declines the command. [`HostError::PermissionDenied`]
+    /// is reserved for a plugin-originated permission/capability-policy
+    /// refusal and must not be used for host-side storage or OS
+    /// permission failures.
     fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
         Err(HostError::Unsupported)
     }
@@ -203,7 +206,9 @@ pub trait Plugin: PluginProcessor {
     /// # Errors
     ///
     /// [`HostError::Unsupported`] by default; [`HostError::PluginFailed`]
-    /// when the bytes are rejected.
+    /// when the bytes are rejected. [`HostError::PermissionDenied`] is
+    /// the distinct plugin-originated permission/capability-policy
+    /// refusal; generic byte rejection remains `PluginFailed`.
     fn restore_state(&mut self, _state: &[u8]) -> Result<(), HostError> {
         Err(HostError::Unsupported)
     }

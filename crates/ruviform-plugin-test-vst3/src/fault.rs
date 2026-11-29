@@ -5,7 +5,7 @@
 //! ## Fault parameter law
 //!
 //! `Fault` is parameter id `0` with a plain (host-visible) range of
-//! `[0.0, 8.0]`, default `0.0`, stepped (`stepCount = 7` → eight
+//! `[0.0, 9.0]`, default `0.0`, stepped (`stepCount = 7` → eight
 //! discrete modes). The normalized domain is the [`ParamInfo`] linear
 //! law (`plain = normalized * 8.0`), so the armed modes are reached
 //! through ordinary `ParamValue` events — no argv, no env vars, no
@@ -64,6 +64,9 @@
 //! [`TestFaultProcessor`] implements the shared neutral
 //! [`PluginProcessor`] contract; the fault law is this fixture's own.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, EventKind, EventList, ParamFlags, ParamId, ParamInfo,
     PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProcessStatus,
@@ -72,27 +75,27 @@ use ruviform_plugin_core::{
 use vst3::Steinberg::TUID;
 use vst3::uid;
 
-use crate::component::TestComponent;
+use crate::component::{ComponentStateSurface, TestComponent};
 
 /// VST3 parameter id of the fault parameter.
 pub(crate) const FAULT_PARAM_ID: u32 = 0;
 
-/// The `Fault` parameter descriptor — plain range `[0.0, 8.0]`,
-/// default `0.0` (`none`), automatable and stepped (eight modes).
+/// The `Fault` parameter descriptor — plain range `[0.0, 9.0]`,
+/// default `0.0` (`none`), automatable and stepped (nine modes).
 pub(crate) const FAULT_PARAM: ParamInfo = ParamInfo {
     id: ParamId(FAULT_PARAM_ID),
     name: "Fault",
     unit: "",
     min_value: 0.0,
-    max_value: 8.0,
+    max_value: 9.0,
     default_value: 0.0,
     flags: ParamFlags::AUTOMATABLE.union(ParamFlags::STEPPED),
 };
 
-/// VST3 `ParameterInfo::stepCount` for the fault parameter — seven
-/// steps means eight discrete modes (`none`/`abort`/`exit`/`hang`/
-/// `error`/`rt_alloc`/`bad_time`/`invalid`).
-pub(crate) const FAULT_STEP_COUNT: i32 = 7;
+/// VST3 `ParameterInfo::stepCount` for the fault parameter — eight
+/// steps means nine discrete modes (`none`/`abort`/`exit`/`hang`/
+/// `error`/`rt_alloc`/`bad_time`/`invalid`/`permission_denied`).
+pub(crate) const FAULT_STEP_COUNT: i32 = 8;
 
 /// The `rt_alloc` mode's heap allocation size — a bounded 4 KiB
 /// `Vec` created inside `process()`. The size is fixed so every
@@ -110,6 +113,163 @@ const RT_ALLOC_FILL: u8 = 0xC8;
 /// fixture's controller CIDs.
 pub(crate) const FAULT_CONTROLLER_CID: TUID =
     uid(0x4B9D_2F73, 0x8E1C_6A05, 0xB3F8_4D97, 0xE5A1_0C46);
+
+// ---------------------------------------------------------------------------
+// Fault state codec + shared state
+// ---------------------------------------------------------------------------
+
+/// Fault-state blob magic — `"RFFD"` (Ruviform Fault Fixture state),
+/// distinct from `test_stateful`'s `"RFST"` format.
+const STATE_MAGIC: u32 = u32::from_le_bytes(*b"RFFD");
+/// Current fault-state format version.
+const STATE_VERSION: u32 = 1;
+/// Exact v1 length: magic + version + one `f64` + checksum.
+pub(crate) const STATE_BLOB_LEN: usize = 20;
+
+/// FNV-1a-32 over the blob's first 16 bytes.
+fn state_checksum(core: &[u8]) -> u32 {
+    const FNV_OFFSET: u32 = 0x811C_9DC5;
+    const FNV_PRIME: u32 = 0x0100_0193;
+    let mut hash = FNV_OFFSET;
+    for &byte in core {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+/// Serializes one plain fault value into the deterministic v1 blob.
+pub(crate) fn encode_state_blob(plain: f64) -> [u8; STATE_BLOB_LEN] {
+    let mut blob = [0_u8; STATE_BLOB_LEN];
+    blob[0..4].copy_from_slice(&STATE_MAGIC.to_le_bytes());
+    blob[4..8].copy_from_slice(&STATE_VERSION.to_le_bytes());
+    blob[8..16].copy_from_slice(&plain.to_bits().to_le_bytes());
+    let checksum = state_checksum(&blob[0..16]);
+    blob[16..20].copy_from_slice(&checksum.to_le_bytes());
+    blob
+}
+
+/// Decodes one exact v1 fault-state blob — `None` on bad shape,
+/// version, checksum, or a non-finite payload.
+pub(crate) fn decode_state_blob(blob: &[u8]) -> Option<f64> {
+    if blob.len() != STATE_BLOB_LEN {
+        return None;
+    }
+    if u32::from_le_bytes(blob[0..4].try_into().ok()?) != STATE_MAGIC {
+        return None;
+    }
+    if u32::from_le_bytes(blob[4..8].try_into().ok()?) != STATE_VERSION {
+        return None;
+    }
+    if u32::from_le_bytes(blob[16..20].try_into().ok()?) != state_checksum(&blob[0..16]) {
+        return None;
+    }
+    let plain = f64::from_bits(u64::from_le_bytes(blob[8..16].try_into().ok()?));
+    plain.is_finite().then_some(plain)
+}
+
+/// Rejection code: plugin-originated permission/capability refusal.
+const STATE_REJECTION_PERMISSION_DENIED: u32 = 1;
+/// Rejection code: ordinary malformed/stream state failure.
+const STATE_REJECTION_GENERIC: u32 = 2;
+/// Packs the seam diagnostic: bits 16-31 generation, bits 0-15 code.
+const fn pack_state_rejection(generation: u32, code: u32) -> u32 {
+    (generation << 16) | code
+}
+
+/// The fault parameter's shared state — the processor's armed value
+/// plus the explicit state-rejection diagnostic surfaced through
+/// `IRvfStatePermission`. Atomics keep the non-RT state verbs and the
+/// RT processor from sharing a lock.
+pub(crate) struct SharedFault {
+    /// The armed plain fault value as `f64` bits.
+    armed: AtomicU64,
+    /// Packed rejection diagnostic; zero means no rejection yet.
+    rejection: AtomicU32,
+}
+
+impl SharedFault {
+    /// A fresh cell at the parameter default.
+    pub(crate) fn new() -> Self {
+        Self {
+            armed: AtomicU64::new(FAULT_PARAM.default_value.to_bits()),
+            rejection: AtomicU32::new(0),
+        }
+    }
+
+    /// Current armed plain value.
+    pub(crate) fn armed(&self) -> f64 {
+        f64::from_bits(self.armed.load(Ordering::Acquire))
+    }
+
+    /// Stores the armed plain value.
+    pub(crate) fn store_armed(&self, plain: f64) {
+        self.armed.store(plain.to_bits(), Ordering::Release);
+    }
+
+    /// Whether the state-permission trigger `(8.0, 9.0]` is armed.
+    fn permission_armed(&self) -> bool {
+        decode_fault(self.armed()).0 == FaultMode::PermissionDenied
+    }
+
+    /// Records one state rejection as a fresh packed generation.
+    fn record_rejection(&self, code: u32) {
+        let mut current = self.rejection.load(Ordering::Acquire);
+        loop {
+            let generation = (current >> 16).wrapping_add(1);
+            let next = pack_state_rejection(generation, code);
+            match self.rejection.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl ComponentStateSurface for SharedFault {
+    fn set_component_state(&self, bytes: &[u8]) -> bool {
+        if self.permission_armed() {
+            self.record_rejection(STATE_REJECTION_PERMISSION_DENIED);
+            return false;
+        }
+        let Some(plain) = decode_state_blob(bytes) else {
+            self.record_rejection(STATE_REJECTION_GENERIC);
+            return false;
+        };
+        self.store_armed(plain.clamp(FAULT_PARAM.min_value, FAULT_PARAM.max_value));
+        true
+    }
+
+    fn component_state_blob(&self) -> Option<Vec<u8>> {
+        if self.permission_armed() {
+            self.record_rejection(STATE_REJECTION_PERMISSION_DENIED);
+            return None;
+        }
+        Some(encode_state_blob(self.armed()).to_vec())
+    }
+
+    fn state_rejection(&self) -> u32 {
+        self.rejection.load(Ordering::Acquire)
+    }
+}
+
+impl ComponentStateSurface for Arc<SharedFault> {
+    fn set_component_state(&self, bytes: &[u8]) -> bool {
+        self.as_ref().set_component_state(bytes)
+    }
+
+    fn component_state_blob(&self) -> Option<Vec<u8>> {
+        self.as_ref().component_state_blob()
+    }
+
+    fn state_rejection(&self) -> u32 {
+        self.as_ref().state_rejection()
+    }
+}
 
 /// The armed fault mode — the unit band of the plain `Fault` value.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -133,6 +293,10 @@ pub(crate) enum FaultMode {
     /// `[7.0, 8.0]` — fills outputs with NaN — the invalid-state
     /// fault.
     Invalid,
+    /// `(8.0, 9.0]` — the non-RT state-permission trigger. Processing
+    /// stays pass-through; armed state save/restore refuses with the
+    /// fixture's explicit permission-denial diagnostic.
+    PermissionDenied,
 }
 
 /// Decodes a plain `Fault` value into `(mode, exit_code)`.
@@ -148,16 +312,22 @@ pub(crate) fn decode_fault(plain: f64) -> (FaultMode, u32) {
         clippy::cast_sign_loss,
         reason = "clamped to [0.0, 8.0] before the cast — values are small non-negative integers"
     )]
-    let index = plain.floor().clamp(0.0, 8.0) as u32;
-    let mode = match index {
-        0 => FaultMode::None,
-        1 => FaultMode::Abort,
-        2 => FaultMode::Exit,
-        3 => FaultMode::Hang,
-        4 => FaultMode::Error,
-        5 => FaultMode::RtAlloc,
-        6 => FaultMode::BadTime,
-        _ => FaultMode::Invalid,
+    let mode = if plain > 8.0 && plain <= 9.0 {
+        // The extension band starts *after* exact 8.0 so the existing
+        // `invalid` endpoint keeps its numeric meaning unchanged.
+        FaultMode::PermissionDenied
+    } else {
+        let index = plain.floor().clamp(0.0, 8.0) as u32;
+        match index {
+            0 => FaultMode::None,
+            1 => FaultMode::Abort,
+            2 => FaultMode::Exit,
+            3 => FaultMode::Hang,
+            4 => FaultMode::Error,
+            5 => FaultMode::RtAlloc,
+            6 => FaultMode::BadTime,
+            _ => FaultMode::Invalid,
+        }
     };
     #[expect(
         clippy::cast_possible_truncation,
@@ -199,9 +369,9 @@ pub(crate) fn pass_through<I: BufferView, O: BufferViewMut>(
 /// dispatch. The armed plain value persists across blocks (the last
 /// `Fault` event wins); the mode decodes at the end of every block.
 pub(crate) struct TestFaultProcessor {
-    /// The armed plain `Fault` value (`[0.0, 8.0]`), held as `f64`.
-    /// `0.0` (`none`) is the unarmed default.
-    armed: f64,
+    /// Shared armed state — the RT processor and the non-RT state
+    /// surface read/write the same cell without a lock.
+    shared: Arc<SharedFault>,
 }
 
 impl TestFaultProcessor {
@@ -210,10 +380,15 @@ impl TestFaultProcessor {
     ///
     /// **RT contract:** RT-suitable — pure.
     #[must_use]
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            armed: FAULT_PARAM.default_value,
+            shared: Arc::new(SharedFault::new()),
         }
+    }
+
+    /// The shared cell the component state surface uses.
+    pub(crate) fn shared(&self) -> Arc<SharedFault> {
+        Arc::clone(&self.shared)
     }
 }
 
@@ -226,7 +401,7 @@ impl PluginProcessor for TestFaultProcessor {
         _config: &ProcessConfig,
         _context: &mut ProcessContext,
     ) -> Result<(), PrepareError> {
-        self.armed = FAULT_PARAM.default_value;
+        self.shared.store_armed(FAULT_PARAM.default_value);
         Ok(())
     }
 
@@ -269,7 +444,8 @@ impl PluginProcessor for TestFaultProcessor {
             }
             // Last event wins — the armed value is the final `Fault`
             // point of the block regardless of frame offset.
-            self.armed = FAULT_PARAM.denormalize(param.value);
+            self.shared
+                .store_armed(FAULT_PARAM.denormalize(param.value));
         }
 
         let result = if inputs.is_empty() || outputs.is_empty() {
@@ -277,9 +453,9 @@ impl PluginProcessor for TestFaultProcessor {
         } else {
             ProcessResult::CONTINUE
         };
-        let (mode, exit_code) = decode_fault(self.armed);
+        let (mode, exit_code) = decode_fault(self.shared.armed());
         match mode {
-            FaultMode::None => result,
+            FaultMode::None | FaultMode::PermissionDenied => result,
             FaultMode::Error => ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE),
             FaultMode::RtAlloc => {
                 // The RT violation under test: a bounded heap
@@ -333,11 +509,9 @@ impl TestComponent<TestFaultProcessor> {
     pub(crate) const CID: TUID = uid(0x7C3A_91E4, 0x5F2B_8D61, 0xA4E7_0C93, 0xD8B5_6F2A);
 
     pub(crate) fn new() -> Self {
-        Self::with(
-            FAULT_CONTROLLER_CID,
-            FAULT_PARAM.id,
-            TestFaultProcessor::new(),
-        )
+        let processor = TestFaultProcessor::new();
+        let shared = processor.shared();
+        Self::with_state(FAULT_CONTROLLER_CID, FAULT_PARAM.id, processor, shared)
     }
 }
 
@@ -401,7 +575,9 @@ mod tests {
         assert_eq!(decode_fault(8.0), (FaultMode::Invalid, 0));
         // Out-of-domain plain values clamp deterministically.
         assert_eq!(decode_fault(-1.0).0, FaultMode::None);
-        assert_eq!(decode_fault(9.0).0, FaultMode::Invalid);
+        assert_eq!(decode_fault(9.0).0, FaultMode::PermissionDenied);
+        assert_eq!(decode_fault(8.5).0, FaultMode::PermissionDenied);
+        assert_eq!(decode_fault(9.5).0, FaultMode::Invalid);
     }
 
     /// The unarmed default is pure pass-through — `out == in`

@@ -143,7 +143,10 @@ use crate::{
 /// tags, which are unchanged; the v9 [`DirtyNotice`] codec also
 /// assigns tag 3 to `DroppedEdits` — additive inside a payload that
 /// is itself versioned by this bump.
-pub const WIRE_VERSION: u16 = 9;
+/// `10` is the Issue #1070 state-permission revision —
+/// [`HostError::PermissionDenied`] (host-error tag 11) is additive on
+/// top of the v9 tags, which are unchanged.
+pub const WIRE_VERSION: u16 = 10;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
 /// the GUI floating verb family ([`Command::OpenGui`],
@@ -2485,6 +2488,10 @@ pub fn encode_host_error(error: &HostError, out: &mut Vec<u8>) -> Result<(), Wir
             push_u8(out, 10);
             Ok(())
         }
+        HostError::PermissionDenied => {
+            push_u8(out, 11);
+            Ok(())
+        }
         _ => Err(WireError::UnsupportedVariant),
     };
     if let Err(e) = result {
@@ -2522,6 +2529,7 @@ pub fn decode_host_error(reader: &mut Reader<'_>) -> Result<HostError, WireError
         8 => Ok(HostError::DuplicatePluginId),
         9 => Ok(HostError::InstanceLimit),
         10 => Ok(HostError::InvalidValue),
+        11 => Ok(HostError::PermissionDenied),
         _ => Err(WireError::Malformed),
     }
 }
@@ -4382,6 +4390,7 @@ mod tests {
             HostError::DuplicatePluginId,
             HostError::InstanceLimit,
             HostError::InvalidValue,
+            HostError::PermissionDenied,
         ];
         for error in errors {
             let message = Message::Reply {
@@ -5050,6 +5059,7 @@ mod tests {
             HostError::DuplicatePluginId,
             HostError::InstanceLimit,
             HostError::InvalidValue,
+            HostError::PermissionDenied,
         ] {
             // `encode_host_error` is fallible like `encode_transport`
             // — exercised directly rather than through the infallible
@@ -5451,8 +5461,8 @@ mod tests {
     }
 
     #[test]
-    fn wire_version_is_v9() {
-        assert_eq!(WIRE_VERSION, 9);
+    fn wire_version_is_v10() {
+        assert_eq!(WIRE_VERSION, 10);
     }
 
     #[test]
@@ -6106,6 +6116,29 @@ mod tests {
             seq: 7,
             instance: 3,
             result: Err(HostError::InvalidValue),
+        };
+        assert_eq!(roundtrip(&message), message);
+    }
+
+    // --- wire v10: HostError::PermissionDenied -------------------------------
+
+    #[test]
+    fn permission_denied_roundtrips_as_wire_tag_11() {
+        // Field-level byte pin: tag 11 is `PermissionDenied`, distinct
+        // from every existing tag and from the wildcard failure arms.
+        let mut payload = Vec::new();
+        encode_host_error(&HostError::PermissionDenied, &mut payload).unwrap();
+        assert_eq!(payload, [11]);
+        assert_eq!(
+            decode_host_error(&mut Reader::new(&payload)),
+            Ok(HostError::PermissionDenied)
+        );
+        // Frame-level: a reply carrying the typed error round-trips
+        // unchanged.
+        let message = Message::Reply {
+            seq: 8,
+            instance: 4,
+            result: Err(HostError::PermissionDenied),
         };
         assert_eq!(roundtrip(&message), message);
     }

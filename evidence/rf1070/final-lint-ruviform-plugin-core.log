@@ -1,0 +1,3 @@
+[lint] $ if [ "$#" -lt 1 ]; then
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.87s
+mbx[savings]: 5d 10h saved across 9094 builds. put it toward something with a progress bar.
