@@ -96,6 +96,8 @@ pub enum DropReason {
     PlanReplaced,
     /// The plan never installed — the [`crate::PlanVault`] was full.
     VaultExceeded,
+    /// install前またはcallback中に stale/invalidated capability generationと判定された。
+    StaleCapabilityGeneration,
 }
 
 /// One observable update: which target, which stage, which value.
@@ -344,6 +346,23 @@ impl ParamDispatchLedger {
                     if matches!(entry.stage, DispatchStage::Scheduled) {
                         entry.stage = DispatchStage::Dropped {
                             reason: DropReason::VaultExceeded,
+                        };
+                        dropped += 1;
+                    }
+                }
+                dropped
+            }
+            NodeReport::StaleParamEvents { .. }
+            | NodeReport::ParamStampConflict
+            | NodeReport::ParamStampOverflow => {
+                let mut dropped = 0usize;
+                for entry in &mut self.entries {
+                    if matches!(
+                        entry.stage,
+                        DispatchStage::Scheduled | DispatchStage::Dispatched { .. }
+                    ) {
+                        entry.stage = DispatchStage::Dropped {
+                            reason: DropReason::StaleCapabilityGeneration,
                         };
                         dropped += 1;
                     }

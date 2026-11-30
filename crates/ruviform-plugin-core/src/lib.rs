@@ -133,7 +133,7 @@ pub use param_snapshot::{
 };
 pub use param_write::{
     ParamWriteMeans, ParamWriteRejection, TimedParamEvent, check_param_write,
-    check_param_write_for, coalesce_param_events_latest,
+    check_param_write_capability, check_param_write_for, coalesce_param_events_latest,
 };
 pub use plain_param::{PlainParamInfo, PlainParamInfoOwned, PlainParamValue};
 pub use plugin::{

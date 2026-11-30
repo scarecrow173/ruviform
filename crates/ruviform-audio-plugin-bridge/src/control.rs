@@ -12,7 +12,7 @@ use ruviform_media_core::{
     AppliedReceipt, ClockAnchor, ClockEpochId, PlanGeneration, ScheduleFault, TimeBase,
     TransportCommand, TransportPlan, TransportPlanBuilder,
 };
-use ruviform_plugin_core::EventKind;
+use ruviform_plugin_core::{CapabilityGeneration, EventKind};
 use ruviform_rt::{Consumer, Producer};
 
 use crate::status::{Counter, NodeStatus};
@@ -42,6 +42,16 @@ pub enum NodeControl {
         plan: Arc<TransportPlan<EventKind>>,
         /// Frames ahead of the next callback start.
         due_frames: u64,
+    },
+    /// capability validation済み plan install。`EventKind::ParamValue` payloadは
+    /// raw id/valueのままにし、stampだけを control-plane metadataとして保持する。
+    InstallPlanStamped {
+        /// The compiled plan.
+        plan: Arc<TransportPlan<EventKind>>,
+        /// Frames ahead of the next callback start.
+        due_frames: u64,
+        /// install前 validationで確認した capability generation。
+        capability_generation: CapabilityGeneration,
     },
     /// Rebase the node's frame cursor (e.g. after a stream re-anchor).
     SetClock {
@@ -105,6 +115,21 @@ pub enum NodeReport {
         /// Sounding-or-unknown keys not re-fired.
         dropped: u64,
     },
+    /// invalidation済み capability generationに stampされた parameter eventを
+    /// RT pathで適用せず落とした。`start`/`end`は発生した span、`dropped`は
+    /// その callで抑止した event数である。
+    StaleParamEvents {
+        /// Span start frame.
+        start: u64,
+        /// Span end frame (exclusive).
+        end: u64,
+        /// Dropした parameter event数。
+        dropped: u64,
+    },
+    /// stamped plan generationが既存 stampと競合したため installしなかった。
+    ParamStampConflict,
+    /// bounded stamp tableが満杯で installしなかった。
+    ParamStampOverflow,
     /// A `SetClock` control named a different clock epoch than the
     /// scheduler's — the move was ignored. Moving the frame cursor to
     /// a foreign epoch makes every callback boundary unrepresentable
@@ -282,6 +307,13 @@ impl PluginNodeControl {
     /// Stages a plan install `due_frames` ahead of the next callback.
     /// The node vault-clones the `Arc` before staging.
     ///
+    /// **legacy/unstamped API:** capability generationを持たない。dynamic parameter
+    /// writeを含む production planは [`ParamTargetTable::install_validated_plan`] /
+    /// [`Self::install_plan_stamped`] を使う。このAPIの semanticは変えず、
+    /// 既存 callerの MIDI/static plan互換のために残す。
+    ///
+    /// [`ParamTargetTable::install_validated_plan`]: crate::ParamTargetTable::install_validated_plan
+    ///
     /// `plan.frame_base` is verified against the attach-time frame base
     /// *before* any queue interaction — a mismatched plan is rejected
     /// with [`InstallPlanError::FrameBaseMismatch`] and nothing is
@@ -302,6 +334,43 @@ impl PluginNodeControl {
             .map_err(InstallPlanError::FrameBaseMismatch)?;
         self.tx
             .try_push(NodeControl::InstallPlan { plan, due_frames })
+            .map_err(|_| InstallPlanError::QueueFull(self.queue_full()))
+    }
+
+    /// structural invalidationを RT側の atomic epochへpublishする。
+    ///
+    /// この操作は bounded queueへ入らず、`generation`以下に stampされた planの
+    /// parameter eventを直ちに失格扱いする。観測した host generationのraw値を
+    /// monotonic epochとして伝えるだけで、bridge/consumerは generationを mintしない。
+    /// queue fullが発生しないため、invalidation自体を silent dropしない。
+    pub fn invalidate_parameter_capability(&self, generation: CapabilityGeneration) {
+        self.status
+            .invalidate_param_capability_through(generation.get());
+    }
+
+    /// validation済み capability generationに紐付けて plan installをstageする。
+    ///
+    /// `plan.frame_base`検査と queue overflow semanticsは [`Self::install_plan`] と同じ。
+    /// production parameter write pathではこの stamped APIを使い、無印 installは
+    /// legacy/unstampedとして扱う。
+    ///
+    /// # Errors
+    ///
+    /// [`InstallPlanError::FrameBaseMismatch`] または [`InstallPlanError::QueueFull`]。
+    pub fn install_plan_stamped(
+        &mut self,
+        plan: Arc<TransportPlan<EventKind>>,
+        due_frames: u64,
+        capability_generation: CapabilityGeneration,
+    ) -> Result<(), InstallPlanError> {
+        self.check_frame_base(plan.frame_base)
+            .map_err(InstallPlanError::FrameBaseMismatch)?;
+        self.tx
+            .try_push(NodeControl::InstallPlanStamped {
+                plan,
+                due_frames,
+                capability_generation,
+            })
             .map_err(|_| InstallPlanError::QueueFull(self.queue_full()))
     }
 

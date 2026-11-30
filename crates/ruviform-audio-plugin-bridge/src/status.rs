@@ -42,6 +42,14 @@ pub struct NodeStatus {
     input_unsupported_backend: AtomicU64,
     input_dropped_capacity: AtomicU64,
     stale_epoch_controls: AtomicU64,
+    /// structural invalidationが及ぶ最大 capability generation（0 = なし）。
+    param_capability_invalidated_through: AtomicU64,
+    /// invalidation済み stampのためRT適用を抑止した parameter event数。
+    stale_param_events: AtomicU64,
+    /// stamped planの generation競合で installを拒否した回数。
+    param_stamp_conflicts: AtomicU64,
+    /// stamp table capacity不足で installを拒否した回数。
+    param_stamp_overflows: AtomicU64,
 }
 
 /// A point-in-time copy of [`NodeStatus`].
@@ -75,6 +83,14 @@ pub struct NodeStatusSnapshot {
     /// Events `merge_call_events` truncated to fit the per-call
     /// scratch — cumulative, observable loss.
     pub event_merge_truncated: u64,
+    /// structural invalidationが及ぶ最大 capability generation（0 = なし）。
+    pub param_capability_invalidated_through: u64,
+    /// invalidation済み stampのためRT適用を抑止した parameter event数。
+    pub stale_param_events: u64,
+    /// stamped planの generation競合で installを拒否した回数。
+    pub param_stamp_conflicts: u64,
+    /// stamp table capacity不足で installを拒否した回数。
+    pub param_stamp_overflows: u64,
     /// Live-input stage counters mirrored at the last callback —
     /// zeros when the node has no input leg.
     pub input: InputStageCounters,
@@ -91,6 +107,23 @@ impl NodeStatus {
         if n > 0 {
             self.field(c).fetch_add(n, Ordering::Relaxed);
         }
+    }
+
+    /// capability invalidation epochを monotonicに進める。観測値のraw比較であり、
+    /// bridgeが新しい generationを mintするものではない。
+    ///
+    /// **RT-suitable** — `Relaxed` `fetch_max`。
+    pub(crate) fn invalidate_param_capability_through(&self, generation: u64) {
+        self.param_capability_invalidated_through
+            .fetch_max(generation, Ordering::Relaxed);
+    }
+
+    /// 現在の invalidation epochのraw値（0 = なし）。
+    ///
+    /// **RT-suitable** — `Relaxed` load。
+    pub(crate) fn param_capability_invalidated_through(&self) -> u64 {
+        self.param_capability_invalidated_through
+            .load(Ordering::Relaxed)
     }
 
     /// Mirrors the stage's counters into the node status surface —
@@ -127,6 +160,9 @@ impl NodeStatus {
             Counter::LedgerOverflow => &self.ledger_overflows,
             Counter::EventMergeTruncated => &self.event_merge_truncated,
             Counter::StaleEpochControl => &self.stale_epoch_controls,
+            Counter::StaleParamEvent => &self.stale_param_events,
+            Counter::ParamStampConflict => &self.param_stamp_conflicts,
+            Counter::ParamStampOverflow => &self.param_stamp_overflows,
         }
     }
 
@@ -148,6 +184,10 @@ impl NodeStatus {
             ledger_overflows: load(&self.ledger_overflows),
             stale_epoch_controls: load(&self.stale_epoch_controls),
             event_merge_truncated: load(&self.event_merge_truncated),
+            param_capability_invalidated_through: load(&self.param_capability_invalidated_through),
+            stale_param_events: load(&self.stale_param_events),
+            param_stamp_conflicts: load(&self.param_stamp_conflicts),
+            param_stamp_overflows: load(&self.param_stamp_overflows),
             input: InputStageCounters {
                 mapped: load(&self.input_mapped),
                 delivered: load(&self.input_delivered),
@@ -177,6 +217,9 @@ pub(crate) enum Counter {
     LedgerOverflow,
     EventMergeTruncated,
     StaleEpochControl,
+    StaleParamEvent,
+    ParamStampConflict,
+    ParamStampOverflow,
 }
 
 #[cfg(test)]

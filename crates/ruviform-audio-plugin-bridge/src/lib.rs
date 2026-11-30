@@ -57,5 +57,9 @@ pub use input::{
 };
 pub use node::{MAX_BUSES, MAX_CHANNELS, PluginNode, WindowedIn, WindowedOut, buses_from_specs};
 pub use status::{NodeStatus, NodeStatusSnapshot};
-pub use target::{BindingGeneration, ParamBinding, ParamTargetTable, TargetId, TargetResolution};
+pub use target::{
+    BindingGeneration, InstallValidatedPlanError, ParamBinding, ParamPlanValidationError,
+    ParamRouteRejection, ParamTargetTable, ParamWriteToken, ParamWriteValidationError,
+    ParameterObservationError, TargetId, TargetResolution,
+};
 pub use vault::PlanVault;
