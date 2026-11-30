@@ -71,10 +71,12 @@ implementation boundary 1 として、`ruviform-plugin-core` に post-attach par
 
 | command | OS | exit code | verdict |
 | --- | --- | ---: | --- |
-| `mise run fmt-check` | Windows | 未実施 | NotRun |
-| `mise run check ruviform-plugin-core` | Windows | 未実施 | NotRun |
-| `mise run lint ruviform-plugin-core` | Windows | 未実施 | NotRun |
-| `mise run test ruviform-plugin-core` | Windows | 未実施 | NotRun |
+| `mise run fmt-check` | Windows | 0 | Pass |
+| `mise run check ruviform-plugin-core` | Windows | 0 | Pass |
+| `mise run lint ruviform-plugin-core` | Windows | 0 | Pass |
+| `mise run test ruviform-plugin-core` | Windows | 0 | Pass（164 unit tests、11 `param_snapshot` integration tests、14 `transport_scheduler` tests、8 `video_contract` tests、37 doctests、2 compile-fail doctests） |
+
+最終検証前に `origin/main`（`85a53977`）を fetchし、HEAD の ancestor であることを確認した。merge commit は不要であり、`Cargo.lock` に差分はない。
 
 ## 残件
 
