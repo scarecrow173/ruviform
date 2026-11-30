@@ -103,6 +103,12 @@ RT側でundo、再scan、blocking再列挙は行わない。
 
 canonical 12 laneの最終結果はPR本文に記録する。
 
+## pstack Verification
+
+- Runtime Verification: Pass（instrumented/regression）。canonical 12 laneの結果はPR本文どおり全てexit 0。`rt_stale_capability_plan_is_filtered_and_reported` と既存 `rt_param_dispatch_no_alloc` が実行されたことを確認した。ただし direct runtime proof/evidence laneではない。
+- Formal Verification: NotRun。本sliceはwire codec/archive/structured document/PCM WAV等の既存formal verification対象を変更せず、bridge dynamic binding向けの形式仕様・model checking targetも未整備である。型システムと実行testによる検証をformal proofと混同しない。
+- pstack session subagent review: NotRun。タスクの direct-worker prohibition が session subagent/swarm/poteto-agent/cheaper worker/`run_subagent` を禁止していたためである。代替として親sessionで差分レビューを実施し、generation ownership、routing/reject順、RT payload非変更、atomic invalidation、bounded memory/reporting、legacy API互換を確認した。blocking findingはなかったが、独立subagentレビューではない。
+
 ## 残件
 
 - dynamic VST3/CLAP fixture、adapter scan/fail-closed handling、production ABI negative matrix、RT direct runtime proof/evidence lane、`evidence/rf1090/` は後続slice。
