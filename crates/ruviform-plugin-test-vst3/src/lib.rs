@@ -48,7 +48,11 @@
 //!   `IComponent::setState`/`getState` and the controller's
 //!   `setComponentState`/`setState`/`getState` round-trip through a
 //!   deterministic 16-byte blob — the L1 save → mutate → restore →
-//!   save oracle.
+//!   save oracle. The fixture additionally exposes the private
+//!   coordinated state-capture seam; the default path is exact echo,
+//!   while restoring the explicit fixture-private sentinel gain
+//!   `f64::MIN_POSITIVE` arms one instance-scoped success-echo nonce
+//!   mismatch for negative host validation.
 //! - `test_instrument` — a generative deterministic instrument: up to
 //!   8 triangle-wave voices driven by `IEventList` note/CC events at
 //!   frame offsets, plus a transport-clock click oracle (single-frame

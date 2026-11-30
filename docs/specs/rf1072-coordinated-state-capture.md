@@ -53,7 +53,7 @@ relations:
 
 ## 本 slice で残すもの
 
-consumer更新は実装しない。rf#1071語彙統合はcapture provenance integration sliceで実装したが、real ABI evidenceはruviform `test_stateful` fixtureのopt-in seamに限定され、標準state verbのみのpluginや市販plugin一般へ昇格しない。Created boundaryとecho-mismatch専用fixture legは後続として正直に記録する。expiry実時間待ちlegは両ABIのreal ABI stateful L1 testで実施済みだが、これはAC8全項目やIssue closeを意味しない。
+consumer更新は実装しない。rf#1071語彙統合はcapture provenance integration sliceで実装したが、real ABI evidenceはruviform `test_stateful` fixtureのopt-in seamに限定され、標準state verbのみのpluginや市販plugin一般へ昇格しない。Created boundaryは後続として正直に記録する。echo-mismatch専用fixture legとexpiry実時間待ちlegは両ABIのreal ABI stateful L1 testで実施済みだが、これらはAC8全項目やIssue closeを意味しない。
 
 ## fixture-private ABI要件
 
@@ -61,6 +61,7 @@ consumer更新は実装しない。rf#1071語彙統合はcapture provenance inte
 - scope/boundary/lifecycle discriminantとreserved fieldはdesign文書の固定値に従い、unknown valueはfail-closedとする。
 - adapterはhost-minted tokenを改変せずpass-throughし、exact echo確認後にstandard state verbでbytesを取得する。token/metadataをRFST byte列へ埋め込まない。
 - `Declared`はlive ABI object上のversion handshake成功だけを意味し、標準state verbやfixture/descriptor名を根拠にしない。
+- echo-mismatch negative evidence専用の制御はfixture-privateかつinstance-scopedでなければならない。本実装ではfixture-private sentinel gain `f64::MIN_POSITIVE`のrestoreだけがwrong echoをarmし、default経路はexact echoを維持する。armed instanceは正しいtoken acknowledgement後の成功echoで`nonce`だけを`wrapping_add(1)`ずらし、hostは`PluginFailed`でfail-closedする。unknown/stale token、expiry、seam failure、save failureとは区別する。
 
 ## rf#1071 offline attestation integration要件（implemented in the follow-up slice）
 
