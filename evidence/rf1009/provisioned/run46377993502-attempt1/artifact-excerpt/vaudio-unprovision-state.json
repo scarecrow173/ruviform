@@ -1,0 +1,352 @@
+{
+  "schema": "rvf-virtual-audio-provisioning/v1",
+  "operation": "unprovision",
+  "status": "ok",
+  "detail": "OK",
+  "exit_code": 0,
+  "recorded_utc": "2026-11-30T08:06:18Z",
+  "started_utc": "2026-11-30T08:06:10Z",
+  "finished_utc": "2026-11-30T08:06:18Z",
+  "source": {
+    "repo_url": "https://github.com/scarecrow173/ruviform",
+    "checkout_rev": "9ea7dd98b916dcdc46fac60eeb94c4ead4ffc7d7",
+    "expected_rev": "9ea7dd98b916dcdc46fac60eeb94c4ead4ffc7d7",
+    "dirty": false
+  },
+  "runner": {
+    "os_caption": "Microsoft Windows Server 2025 Datacenter",
+    "os_version": "10.0.26100",
+    "os_build": "26100",
+    "arch": "AMD64",
+    "github_actions": true,
+    "runner_environment": "github-hosted",
+    "admin": true,
+    "testsigning": true,
+    "secure_boot": false,
+    "msbuild": null,
+    "vs_install": null,
+    "km_headers": 0,
+    "km_libs": 0,
+    "initial_toolset_count": 0,
+    "initial_km_headers": 0,
+    "wdk_install_attempted": false,
+    "wdm_header_count": 0,
+    "initial_km_libs": 0,
+    "initial_signtool_hits": 0,
+    "initial_inf2cat_hits": 0,
+    "initial_makecat_hits": 0,
+    "winget_present": null
+  },
+  "inputs": {
+    "state_path": "D:\\a\\ruviform\\ruviform\\vaudio-primitive-state.json",
+    "workspace_root": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\workspace",
+    "evidence_dir": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\unprovision-evidence",
+    "cleanup_mode": "Full",
+    "timeout_seconds": 900
+  },
+  "stages": [
+    {
+      "stage": "environment",
+      "status": "ok",
+      "detail": "ephemeral github-hosted windows-2025 x64 admin surface confirmed",
+      "exit_code": null,
+      "recorded_utc": "2026-11-30T08:06:11Z"
+    },
+    {
+      "stage": "state",
+      "status": "ok",
+      "detail": "input_status=ok; instance_id=ROOT\\MEDIA\\0000; inf=oem12.inf",
+      "exit_code": null,
+      "recorded_utc": "2026-11-30T08:06:11Z"
+    },
+    {
+      "stage": "devnode",
+      "status": "ok",
+      "detail": "",
+      "exit_code": null,
+      "recorded_utc": "2026-11-30T08:06:15Z"
+    },
+    {
+      "stage": "driver-store",
+      "status": "ok",
+      "detail": "",
+      "exit_code": null,
+      "recorded_utc": "2026-11-30T08:06:15Z"
+    },
+    {
+      "stage": "cert",
+      "status": "ok",
+      "detail": "",
+      "exit_code": null,
+      "recorded_utc": "2026-11-30T08:06:15Z"
+    },
+    {
+      "stage": "consent",
+      "status": "ok",
+      "detail": "",
+      "exit_code": null,
+      "recorded_utc": "2026-11-30T08:06:15Z"
+    },
+    {
+      "stage": "service",
+      "status": "ok",
+      "detail": "",
+      "exit_code": null,
+      "recorded_utc": "2026-11-30T08:06:17Z"
+    },
+    {
+      "stage": "residue-check",
+      "status": "ok",
+      "detail": "leftovers=0",
+      "exit_code": null,
+      "recorded_utc": "2026-11-30T08:06:18Z"
+    }
+  ],
+  "endpoint": {
+    "candidate": true,
+    "pair_count": 1,
+    "render": [
+      {
+        "name": "Ruviform Cable Input (Ruviform Virtual Audio Device)",
+        "id": "{0.0.0.00000000}.{c21b3d09-0d9b-4734-9634-dc36730d5c27}",
+        "state": 1
+      }
+    ],
+    "capture": [
+      {
+        "name": "Ruviform Cable Output (Ruviform Virtual Audio Device)",
+        "id": "{0.0.1.00000000}.{10fe4695-0f2d-4dd5-8b37-c1a5742ad74b}",
+        "state": 1
+      }
+    ],
+    "pairs": [
+      {
+        "render": "Ruviform Cable Input (Ruviform Virtual Audio Device)",
+        "capture": "Ruviform Cable Output (Ruviform Virtual Audio Device)",
+        "stem": "ruviform cable ruviform virtual audio device",
+        "render_id": "{0.0.0.00000000}.{c21b3d09-0d9b-4734-9634-dc36730d5c27}",
+        "capture_id": "{0.0.1.00000000}.{10fe4695-0f2d-4dd5-8b37-c1a5742ad74b}"
+      }
+    ],
+    "probe_result": "CANDIDATES_OBSERVED"
+  },
+  "package": {
+    "inf_path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\workspace\\vaudio-pkg\\RvfVirtualAudio.inf",
+    "cat_path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\workspace\\vaudio-pkg\\rvfvirtualaudio.cat",
+    "sys_path": "D:\\a\\ruviform\\ruviform\\drivers\\rvf-virtual-audio\\x64\\Release\\RvfVirtualAudio.sys",
+    "package_dir": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\workspace\\vaudio-pkg",
+    "inf_sha256": "5da93e51d9c7d772286df3287efe2f8e79b0385cbe558382597a1699f85c31b3",
+    "cat_sha256": "94bacb4f5ec057355054bffcc1b0b02c877e2b12d1272eb4a4a29d185e21b80c",
+    "sys_sha256": "8105c6c93d4209fbb18127aebd8439c8efab4eb920255a5d36c14fdda7f0cb9e",
+    "publisher": "RvfVirtualAudio Probe (rf977)",
+    "cert_thumbprint": "DE4E9E6B8ECB3CE66327CB071A6EE6ADB3D44CA1",
+    "cert_not_after": "2026-12-02T08:02:30Z",
+    "signed": true
+  },
+  "os_state": {
+    "instance_id": "ROOT\\MEDIA\\0000",
+    "inf_published": "oem12.inf",
+    "cert_thumbprint": "DE4E9E6B8ECB3CE66327CB071A6EE6ADB3D44CA1",
+    "consent_before": [
+      {
+        "tag": "hklm-devacc",
+        "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\DeviceAccess\\Global\\{E5323777-F976-4f5b-9B55-B94699C46E44}",
+        "name": "Value",
+        "key_exists": false,
+        "value_exists": false,
+        "value": null
+      },
+      {
+        "tag": "hkcu-devacc",
+        "path": "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\DeviceAccess\\Global\\{E5323777-F976-4f5b-9B55-B94699C46E44}",
+        "name": "Value",
+        "key_exists": false,
+        "value_exists": false,
+        "value": null
+      },
+      {
+        "tag": "hklm-cam",
+        "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone",
+        "name": "Value",
+        "key_exists": true,
+        "value_exists": true,
+        "value": "Allow"
+      },
+      {
+        "tag": "hkcu-cam",
+        "path": "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone",
+        "name": "Value",
+        "key_exists": false,
+        "value_exists": false,
+        "value": null
+      },
+      {
+        "tag": "policy",
+        "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy",
+        "name": "LetAppsAccessMicrophone",
+        "key_exists": false,
+        "value_exists": false,
+        "value": null
+      }
+    ],
+    "consent_after": [
+      {
+        "tag": "hklm-devacc",
+        "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\DeviceAccess\\Global\\{E5323777-F976-4f5b-9B55-B94699C46E44}",
+        "name": "Value",
+        "key_exists": true,
+        "value_exists": true,
+        "value": "Allow"
+      },
+      {
+        "tag": "hkcu-devacc",
+        "path": "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\DeviceAccess\\Global\\{E5323777-F976-4f5b-9B55-B94699C46E44}",
+        "name": "Value",
+        "key_exists": true,
+        "value_exists": true,
+        "value": "Allow"
+      },
+      {
+        "tag": "hklm-cam",
+        "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone",
+        "name": "Value",
+        "key_exists": true,
+        "value_exists": true,
+        "value": "Allow"
+      },
+      {
+        "tag": "hkcu-cam",
+        "path": "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone",
+        "name": "Value",
+        "key_exists": true,
+        "value_exists": true,
+        "value": "Allow"
+      },
+      {
+        "tag": "policy",
+        "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy",
+        "name": "LetAppsAccessMicrophone",
+        "key_exists": true,
+        "value_exists": true,
+        "value": 1
+      }
+    ],
+    "service_restart": [
+      {
+        "service": "AudioEndpointBuilder",
+        "before": "Running",
+        "after": "Running",
+        "error": ""
+      },
+      {
+        "service": "Audiosrv",
+        "before": "Running",
+        "after": "Running",
+        "error": ""
+      }
+    ],
+    "pre_devnode": {
+      "inf_in_store": true,
+      "published_name": "oem12.inf",
+      "matching_devnodes": 0,
+      "devices": [],
+      "recorded_utc": "2026-11-30T08:02:32Z"
+    }
+  },
+  "artifacts": [
+    {
+      "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\unprovision-evidence\\stage-cert-cleanup.log",
+      "kind": "log",
+      "sha256": "1d6e772b4682a94c8f4ce80764b96bbc9df25e8de8f7fe247c76e8fe2fbdc67d"
+    },
+    {
+      "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\unprovision-evidence\\stage-consent-cleanup.log",
+      "kind": "log",
+      "sha256": "f6d8c1eb90ff578385d1a61705808d66ef11c251a9163b5f31cbd735d1297f82"
+    },
+    {
+      "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\unprovision-evidence\\stage-devnode-cleanup.log",
+      "kind": "log",
+      "sha256": "7c2aeac8dc964e3876faa2ed83de42b7af43dfd9a8a303af8b7437d92fcd6d2f"
+    },
+    {
+      "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\unprovision-evidence\\stage-driver-store-cleanup.log",
+      "kind": "log",
+      "sha256": "4c49caecae3839c7f2381f1249e2deed556b9483f355cc579a05250f96aa9d06"
+    },
+    {
+      "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\unprovision-evidence\\stage-environment.log",
+      "kind": "log",
+      "sha256": "d88f2df05197dfc353303c1d1591276e70cd10144718326cf20e7b71beecc9e6"
+    },
+    {
+      "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\unprovision-evidence\\stage-residue-check.log",
+      "kind": "log",
+      "sha256": "f26c2b0fe5242601365cfc459c9fb6a6bf53d9fc256c63d74eb3d4bd38d1d025"
+    },
+    {
+      "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\unprovision-evidence\\stage-service-cleanup.log",
+      "kind": "log",
+      "sha256": "24b429abbeb151cae7c0a7af22a8a03f92e58d23f4c5026f8270d2a8b7857f6b"
+    },
+    {
+      "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\unprovision-evidence\\stage-state.log",
+      "kind": "log",
+      "sha256": "d2a7e40d62af937619a66dc594a82118634b416b1154e9883b1df51cb77d4b37"
+    },
+    {
+      "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\unprovision-evidence\\unprovision.log",
+      "kind": "log",
+      "sha256": "41c59d286f4274978fa0e1b60b342c2749d2ad3d153d013780d703b004cad64c"
+    }
+  ],
+  "cleanup": {
+    "mode": "Full",
+    "stages": [
+      {
+        "stage": "devnode",
+        "status": "ok",
+        "detail": "",
+        "exit_code": null,
+        "recorded_utc": "2026-11-30T08:06:15Z"
+      },
+      {
+        "stage": "driver-store",
+        "status": "ok",
+        "detail": "",
+        "exit_code": null,
+        "recorded_utc": "2026-11-30T08:06:15Z"
+      },
+      {
+        "stage": "cert",
+        "status": "ok",
+        "detail": "",
+        "exit_code": null,
+        "recorded_utc": "2026-11-30T08:06:15Z"
+      },
+      {
+        "stage": "consent",
+        "status": "ok",
+        "detail": "",
+        "exit_code": null,
+        "recorded_utc": "2026-11-30T08:06:15Z"
+      },
+      {
+        "stage": "service",
+        "status": "ok",
+        "detail": "",
+        "exit_code": null,
+        "recorded_utc": "2026-11-30T08:06:17Z"
+      },
+      {
+        "stage": "residue-check",
+        "status": "ok",
+        "detail": "leftovers=0",
+        "exit_code": null,
+        "recorded_utc": "2026-11-30T08:06:18Z"
+      }
+    ],
+    "leftovers": [],
+    "errors": []
+  }
+}

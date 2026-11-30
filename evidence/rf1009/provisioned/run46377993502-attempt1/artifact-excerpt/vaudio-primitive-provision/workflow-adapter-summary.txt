@@ -1,0 +1,1 @@
+primitive terminal status=ok detail=OK exit=0 state=D:\a\ruviform\ruviform\vaudio-primitive-state.json
