@@ -1223,6 +1223,63 @@ fn real_stateful_test_plugin_l1_created_capture_begin_unsupported() {
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }
 
+/// Initialized boundary の positive capture leg。1つの child 内で
+/// instantiate → `Initialize` → lifecycle確認 → `SaveState` oracle →
+/// `BeginStateCapture` boundary確認 → Agreed `CaptureState` positive確認 → `Destroy`
+/// の順に実行する。Activate/StartProcessingへ進めず、Activated positive matrixの
+/// 複写ではないことを固定する。byte equalityはequivalence checkであり、
+/// coordinated provenanceの根拠はtoken一致の`VerifiedAgreement`である。
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+fn real_stateful_test_plugin_l1_initialized_coordinated_capture_positive() {
+    assert_fixture_present();
+
+    let expected = expected_descriptor();
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(expected, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, expected.id);
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    assert_eq!(
+        host.lifecycle_state(handle),
+        Some(LifecycleState::Initialized),
+        "このlegはActivate前のInitialized stable boundaryで実行する"
+    );
+
+    let oracle = save_state(&mut host, handle);
+    let context = begin_capture(&mut host, handle);
+    assert_eq!(
+        context.boundary(),
+        LifecycleState::Initialized,
+        "BeginStateCaptureはInitialized boundaryのagreement contextを返す必要がある"
+    );
+    let token = context.token();
+    let outcome = match host.execute(HostCommand::CaptureState {
+        handle,
+        mode: StateCaptureMode::Agreed { token },
+    }) {
+        Ok(HostReply::CapturedState { outcome }) => outcome,
+        other => panic!("unexpected initialized capture reply: {other:?}"),
+    };
+    assert!(
+        matches!(
+            outcome.provenance,
+            StateCaptureProvenance::VerifiedAgreement {
+                token: echoed,
+                lifecycle: LifecycleState::Initialized,
+            } if echoed == token
+        ),
+        "Initialized positive captureはtoken一致のVerifiedAgreementを返す必要がある: {:?}",
+        outcome.provenance
+    );
+    assert_eq!(
+        outcome.bytes, oracle,
+        "coordinated capture bytesは同一stateのSaveState oracleとbyte-identicalである必要がある"
+    );
+
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
 /// The explicit fixture-private wrong-echo control value. Restoring
 /// this exact finite plain gain arms the instance-scoped wrong-echo
 /// path in `test_stateful`; it is an ordinary RFST f64 payload value,
