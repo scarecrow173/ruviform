@@ -343,3 +343,4 @@ Directory: `docs/designs`
 | DSN-rf1070permissiondenied01 | Issue #1070 plugin-originated state permission denial — HostError::PermissionDenied・wire v10・fixture fault trigger 設計 | approved | [rf1070-permission-denied.md](./rf1070-permission-denied.md) |
 | DESIGN-281OBS003 | Issue #281 OBS consumer oracle lanes — 設計 | approved | [issue-281-obs-consumer-oracle-lanes.md](./issue-281-obs-consumer-oracle-lanes.md) |
 | DESIGN-rf1090postattachparam | rf#1090 post-attach parameter re-enumeration/removal host contract design | proposed | [rf1090-postattach-param-contract.md](./rf1090-postattach-param-contract.md) |
+| DESIGN-rf1089readonlyparam | rf#1089 read-only parameter fixture design | proposed | [rf1089-readonly-param-fixture.md](./rf1089-readonly-param-fixture.md) |

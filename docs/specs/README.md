@@ -337,3 +337,4 @@ Directory: `docs/specs`
 | SPEC-Rf1040Musical01 | Issue #1040 production PluginNode musical transport handoff | approved | [issue-1040-musical-transport-handoff.md](./issue-1040-musical-transport-handoff.md) |
 | SPEC-281OBS002 | Issue #281 OBS consumer oracle lanes — spec | approved | [issue-281-obs-consumer-oracle-lanes.md](./issue-281-obs-consumer-oracle-lanes.md) |
 | SPEC-rf1090postattachparam | rf#1090 post-attach parameter re-enumeration/removal host contract spec | proposed | [rf1090-postattach-param-contract.md](./rf1090-postattach-param-contract.md) |
+| SPEC-rf1089readonlyparam | rf#1089 read-only parameter fixture spec | proposed | [rf1089-readonly-param-fixture.md](./rf1089-readonly-param-fixture.md) |
