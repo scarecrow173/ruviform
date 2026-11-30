@@ -63,7 +63,7 @@ use ruviform_plugin_core::{
 };
 
 use crate::block::{self, AtomicLifecycle, BlockScratch, BlockViews, ParamMirror};
-use crate::gain::{GAIN_PARAM, TestGainProcessor};
+use crate::gain::{GAIN_PARAM, READONLY_PARAM, TestGainProcessor};
 
 // ---------------------------------------------------------------------------
 // Instance state
@@ -231,27 +231,38 @@ impl PluginAudioPortsImpl for TestGainMainThread<'_> {
 
 impl PluginMainThreadParams for TestGainMainThread<'_> {
     fn count(&self) -> u32 {
-        1
+        2
     }
 
     fn get_info(&self, param_index: u32, info: &mut ParamInfoWriter) {
-        if param_index != 0 {
-            return;
-        }
+        let (param, flags) = match param_index {
+            0 => (
+                &GAIN_PARAM,
+                ParamInfoFlags::IS_AUTOMATABLE | ParamInfoFlags::REQUIRES_PROCESS,
+            ),
+            1 => (&READONLY_PARAM, ParamInfoFlags::IS_READONLY),
+            _ => return,
+        };
         info.set(&clack_extensions::params::ParamInfo {
-            id: ClapId::new(GAIN_PARAM.id.0),
-            flags: ParamInfoFlags::IS_AUTOMATABLE | ParamInfoFlags::REQUIRES_PROCESS,
+            id: ClapId::new(param.id.0),
+            flags,
             cookie: Cookie::empty(),
-            name: GAIN_PARAM.name.as_bytes(),
+            name: param.name.as_bytes(),
             module: b"",
-            min_value: GAIN_PARAM.min_value,
-            max_value: GAIN_PARAM.max_value,
-            default_value: GAIN_PARAM.default_value,
+            min_value: param.min_value,
+            max_value: param.max_value,
+            default_value: param.default_value,
         });
     }
 
     fn get_value(&self, param_id: ClapId) -> Option<f64> {
-        (param_id.get() == GAIN_PARAM.id.0).then(|| self.shared.gain_mirror.load())
+        if param_id.get() == GAIN_PARAM.id.0 {
+            Some(self.shared.gain_mirror.load())
+        } else if param_id.get() == READONLY_PARAM.id.0 {
+            Some(READONLY_PARAM.default_value)
+        } else {
+            None
+        }
     }
 
     fn value_to_text(

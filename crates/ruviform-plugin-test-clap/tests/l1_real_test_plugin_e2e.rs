@@ -2152,3 +2152,259 @@ mod attach_integration {
         assert_liveness(&rig);
     }
 }
+
+/// rf#1089 — the read-only contract over the real out-of-process L1
+/// path. The typed reject is decided on `ParamInfo` enumerated from
+/// the real fixture binary through the production ABI; the rejected
+/// write never enters plan/dispatch/ledger; the writable positive
+/// control is the only write that reaches PCM through the spawned
+/// child; and even a rogue direct event for the read-only id rides
+/// the wire without ever perturbing the gain law — the fixture does
+/// not consume it, so the read-only value is invariant at its
+/// default.
+///
+/// Production ABI enumeration of the real binary (in-process probe):
+/// the L1 wire carries no parameter-metadata query verb — the audio
+/// L1 metadata/current-value query API is an explicit rf#1089
+/// non-goal — so the typed-reject decision is taken on the same
+/// binary's production enumeration here, while the write path under
+/// test is the real out-of-process host route.
+fn enumerate_test_gain_params() -> Vec<ruviform_plugin_core::ParamInfo> {
+    use ruviform_plugin_clap::host::ClapLibrary;
+    use ruviform_plugin_core::PluginFactory;
+
+    let library = ClapLibrary::load(fixture_path()).expect("fixture dlopen succeeds");
+    let probe = library.factories()[0].create();
+    let params: Vec<_> = probe.params().to_vec();
+    assert_eq!(
+        params.len(),
+        2,
+        "test_gain exposes writable gain plus the read-only capability"
+    );
+    let readonly = params[1];
+    assert_eq!(readonly.id, ParamId(1));
+    assert_eq!(readonly.name, "ReadOnlyMeter");
+    assert!(
+        readonly
+            .flags
+            .contains(ruviform_plugin_core::ParamFlags::READONLY)
+    );
+    params
+}
+
+/// rf#1089 — binding/plan/ledger oracle over the real enumeration:
+/// the rejected read-only write never enters the transport plan, the
+/// accepted writable write is the only ledgered dispatch. Returns the
+/// pinned bindings for the post-session invariance check.
+fn build_l1_write_oracle(
+    params: &[ruviform_plugin_core::ParamInfo],
+) -> (
+    ruviform_audio_plugin_bridge::ParamTargetTable,
+    ruviform_audio_plugin_bridge::TargetId,
+    ruviform_audio_plugin_bridge::TargetId,
+    ruviform_audio_plugin_bridge::ParamBinding,
+    ruviform_audio_plugin_bridge::ParamBinding,
+) {
+    use std::sync::Arc;
+
+    use ruviform_audio_plugin_bridge::{
+        DispatchStage, ParamDispatchLedger, ParamTargetTable, TargetId, TargetResolution,
+    };
+    use ruviform_graph::{GraphBuilder, NodeDef, NodeKind};
+    use ruviform_media_core::{MediaTime, PlanGeneration, TransportPlanBuilder};
+    use ruviform_plugin_core::{ParamWriteMeans, ParamWriteRejection, check_param_write_for};
+
+    let mut graph = GraphBuilder::new();
+    let (node, _) = graph.add_node(&NodeDef {
+        kind: NodeKind::Processor,
+        ports: Vec::new(),
+    });
+    let mut table = ParamTargetTable::new();
+    let gain_target = TargetId(1);
+    let readonly_target = TargetId(2);
+    let gain_binding = table.bind(gain_target, node, ParamId(0), params).unwrap();
+    let readonly_binding = table
+        .bind(readonly_target, node, ParamId(1), params)
+        .unwrap();
+
+    let base = TimeBase::sample_rate(48_000).unwrap();
+    let mut plan_builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1));
+    let TargetResolution::Resolved(readonly_now) = table.resolve(readonly_target) else {
+        panic!("readonly target is bound");
+    };
+    assert_eq!(
+        check_param_write_for(params, readonly_now.param, ParamWriteMeans::TimedEvent),
+        Err(ParamWriteRejection::ReadOnly),
+    );
+    let TargetResolution::Resolved(gain_now) = table.resolve(gain_target) else {
+        panic!("gain target is bound");
+    };
+    plan_builder
+        .event(
+            MediaTime::new(0, base),
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: gain_now.param,
+                value: ParamValue::new(0.75).unwrap(),
+            }),
+        )
+        .unwrap();
+    let plan = Arc::new(plan_builder.build());
+    let mut ledger = ParamDispatchLedger::new();
+    assert_eq!(ledger.record_plan(&plan, &table, node), 1);
+    assert!(ledger.query(readonly_target).is_none());
+    assert!(matches!(
+        ledger.query(gain_target).expect("gain ledgered").stage,
+        DispatchStage::Scheduled
+    ));
+    (
+        table,
+        gain_target,
+        readonly_target,
+        gain_binding,
+        readonly_binding,
+    )
+}
+
+/// rf#1089 — the out-of-process write path oracle: constant input
+/// `0.5/-0.25`, every call carries the accepted gain write
+/// (normalized 0.75 → plain 1.5 — resent structurally like the
+/// full-series oracle, so a dropped submit re-lands it) plus a rogue
+/// direct event for the read-only id. Matched blocks must be
+/// bit-exact either unity pass-through (pre-delivery) or ×1.5
+/// (post-delivery); once a ×1.5 block is observed no later matched
+/// block may regress — the rogue read-only event never perturbs the
+/// gain law, and were it misdelivered to the gain target (normalized
+/// 0.0 → plain 0.0) the output would collapse to silence.
+fn drive_l1_readonly_session(host: &mut PluginHost, handle: PluginHandle) {
+    let events = [
+        Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.75).unwrap(),
+            }),
+        ),
+        Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(1),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ),
+    ];
+    let event_list = EventList::new(&events, FRAMES_U32).unwrap();
+    let left_in = vec![0.5_f32; FRAMES];
+    let right_in = vec![-0.25_f32; FRAMES];
+    let input = [&left_in[..], &right_in[..]];
+    let mut delivered = 0_u32;
+    let mut seen_scaled = false;
+    for call in 0..32_u32 {
+        let mut out_left = vec![0.0_f32; FRAMES];
+        let mut out_right = vec![0.0_f32; FRAMES];
+        thread::sleep(Duration::from_millis(5));
+        let (result, deltas) = host_block(
+            &mut *host,
+            handle,
+            &input,
+            &mut out_left,
+            &mut out_right,
+            event_list,
+        );
+        assert_eq!(result, Ok(ProcessResult::CONTINUE));
+        if call < 2 || deltas.passthrough > 0 {
+            continue;
+        }
+        delivered += 1;
+        let unity = out_left.iter().all(|&s| sample_eq(s, 0.5))
+            && out_right.iter().all(|&s| sample_eq(s, -0.25));
+        let scaled = out_left.iter().all(|&s| sample_eq(s, 0.75))
+            && out_right.iter().all(|&s| sample_eq(s, -0.375));
+        assert!(
+            unity || scaled,
+            "call {call}: matched block must follow the gain law exactly              (unity pre-delivery or ×1.5 post-delivery): {}",
+            out_left[0]
+        );
+        if scaled {
+            seen_scaled = true;
+        } else {
+            assert!(
+                !seen_scaled,
+                "call {call}: a matched block regressed to unity after ×1.5 delivery —                  the rogue read-only write must never perturb the gain law"
+            );
+        }
+    }
+    assert!(
+        delivered >= 8,
+        "the L1 pipeline barely delivered — {delivered} matched calls"
+    );
+    assert!(
+        seen_scaled,
+        "the writable positive control never reached PCM through the L1 path"
+    );
+}
+
+/// rf#1089 — the read-only contract over the real out-of-process L1
+/// path: typed reject on the real enumeration, plan/ledger negative
+/// matrix, writable positive control through the spawned child,
+/// rogue-event invariance, and post-session generation/enumeration
+/// stability.
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+fn real_test_plugin_l1_readonly_typed_reject_and_positive_control() {
+    use ruviform_plugin_core::{ParamWriteMeans, ParamWriteRejection, check_param_write_for};
+
+    assert_fixture_present();
+
+    let params = enumerate_test_gain_params();
+
+    // Typed-reject matrix on the real enumeration.
+    for means in [ParamWriteMeans::TimedEvent, ParamWriteMeans::BlockBoundary] {
+        assert_eq!(
+            check_param_write_for(&params, ParamId(1), means),
+            Err(ParamWriteRejection::ReadOnly),
+            "{means:?} on the read-only parameter must typed-reject"
+        );
+    }
+    assert_eq!(
+        check_param_write_for(&params, ParamId(0), ParamWriteMeans::TimedEvent),
+        Ok(()),
+    );
+
+    let (table, gain_target, readonly_target, gain_binding, readonly_binding) =
+        build_l1_write_oracle(&params);
+
+    // The real out-of-process host path: spawn, drive to Processing,
+    // run the write-path oracle.
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(EXPECTED, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, EXPECTED.id);
+
+    drive_to_processing(&mut host, handle);
+    drive_l1_readonly_session(&mut host, handle);
+
+    // Post-session invariance: pinned generations still resolve and a
+    // fresh production enumeration of the same binary is identical —
+    // write rejection advanced neither the binding generation nor the
+    // parameter/descriptor identity.
+    assert_eq!(
+        table.resolve_pin(gain_target, gain_binding.generation),
+        Some(gain_binding),
+    );
+    assert_eq!(
+        table.resolve_pin(readonly_target, readonly_binding.generation),
+        Some(readonly_binding),
+    );
+    let after = enumerate_test_gain_params();
+    for (before, after) in params.iter().zip(after.iter()) {
+        assert_eq!(before.id, after.id);
+        assert_eq!(before.flags, after.flags);
+        assert_eq!(before.name, after.name);
+    }
+
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
