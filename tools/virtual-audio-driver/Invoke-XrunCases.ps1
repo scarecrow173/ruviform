@@ -653,8 +653,8 @@ function Write-XrunScenarioRegistry([int]$scenario, [int]$startPacket, [int]$pac
     try {
       $key.SetValue('RvfXrunScenario', $scenario, [Microsoft.Win32.RegistryValueKind]::DWord)
       if ($scenario -eq 1) {
-        $key.SetValue('RvfXrunStartPacket', $startPacket, [Microsoft.Win32.RegistryValueKind]::DWord)
-        $key.SetValue('RvfXrunPacketCount', $packetCount, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $key.DeleteValue('RvfXrunStartPacket', $false)
+        $key.DeleteValue('RvfXrunPacketCount', $false)
         $key.DeleteValue('RvfXrunStartFrame', $false)
         $key.DeleteValue('RvfXrunFrameCount', $false)
       } elseif ($scenario -eq 2) {

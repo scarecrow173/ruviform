@@ -200,11 +200,6 @@ NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
         { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"LoopbackCaptureToneDCOffset",     &m_dwLoopbackCaptureToneDCOffset,       (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_dwLoopbackCaptureToneDCOffset,           sizeof(DWORD) },
         { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"HostCaptureToneInitialPhase",     &m_dwHostCaptureToneInitialPhase,       (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_dwHostCaptureToneInitialPhase,           sizeof(DWORD) },
         { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"LoopbackCaptureToneInitialPhase", &m_dwLoopbackCaptureToneInitialPhase,   (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_dwLoopbackCaptureToneInitialPhase,       sizeof(DWORD) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunScenario",                 &m_ulXrunScenario,                       (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunScenario,                           sizeof(DWORD) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunStartPacket",              &m_ulXrunStartPacket,                    (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunStartPacket,                        sizeof(DWORD) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunPacketCount",              &m_ulXrunPacketCount,                    (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunPacketCount,                        sizeof(DWORD) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunStartFrame",               &m_ullXrunStartFrame,                    (REG_QWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_QWORD, &m_ullXrunStartFrame,                       sizeof(ULONGLONG) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunFrameCount",               &m_ullXrunFrameCount,                    (REG_QWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_QWORD, &m_ullXrunFrameCount,                       sizeof(ULONGLONG) },
         { NULL,   0,                                                        NULL,                               NULL,                                   0,                                                              NULL,                                       0 }
     };
 
@@ -248,6 +243,47 @@ NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
         //
         // Don't return error because we will operate with default values.
         //
+    }
+
+    RTL_QUERY_REGISTRY_TABLE xrunScenarioTable[] = {
+        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunScenario",   &m_ulXrunScenario,   (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunScenario,   sizeof(DWORD) },
+        { NULL,   0,                                                        NULL,                 NULL,                0,                                                              NULL,                 0 }
+    };
+    RTL_QUERY_REGISTRY_TABLE xrunPacketTable[] = {
+        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunStartPacket", &m_ulXrunStartPacket, (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunStartPacket, sizeof(DWORD) },
+        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunPacketCount", &m_ulXrunPacketCount, (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunPacketCount, sizeof(DWORD) },
+        { NULL,   0,                                                        NULL,                  NULL,                 0,                                                              NULL,                 0 }
+    };
+    RTL_QUERY_REGISTRY_TABLE xrunFrameTable[] = {
+        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunStartFrame", &m_ullXrunStartFrame, (REG_QWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_QWORD, &m_ullXrunStartFrame, sizeof(ULONGLONG) },
+        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunFrameCount", &m_ullXrunFrameCount, (REG_QWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_QWORD, &m_ullXrunFrameCount, sizeof(ULONGLONG) },
+        { NULL,   0,                                                        NULL,                 NULL,                 0,                                                              NULL,                 0 }
+    };
+
+    ntStatus = RtlQueryRegistryValues(RTL_REGISTRY_HANDLE,
+                                  (PCWSTR) DriverKey,
+                                  &xrunScenarioTable[0],
+                                  NULL,
+                                  NULL);
+    if (NT_SUCCESS(ntStatus) && m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_OVERFLOW_DROP)
+    {
+        ntStatus = RtlQueryRegistryValues(RTL_REGISTRY_HANDLE,
+                                      (PCWSTR) DriverKey,
+                                      &xrunPacketTable[0],
+                                      NULL,
+                                      NULL);
+    }
+    else if (NT_SUCCESS(ntStatus) && m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_CONTENT_GAP)
+    {
+        ntStatus = RtlQueryRegistryValues(RTL_REGISTRY_HANDLE,
+                                      (PCWSTR) DriverKey,
+                                      &xrunFrameTable[0],
+                                      NULL,
+                                      NULL);
+    }
+    if (!NT_SUCCESS(ntStatus))
+    {
+        DPF(D_VERBOSE, ("RtlQueryRegistryValues xrun scenario failed, using default values, 0x%x", ntStatus));
     }
 
     //
