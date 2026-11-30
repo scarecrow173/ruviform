@@ -1173,6 +1173,56 @@ fn begin_capture(host: &mut PluginHost, handle: PluginHandle) -> StateCaptureCon
     }
 }
 
+/// Created boundary の negative contract leg。1つの child 内で、
+/// instantiate直後の `Created` に対する begin/capture が positive capture
+/// evidenceへ昇格しないことと、init後の同じ fixture が agreement beginへ
+/// 進めることを分けて確認する。black-box観測では `Err` 応答によって
+/// `StateCaptureAgreement` context/tokenが返らないことを確認し、host/runner側の
+/// capability-first contract（capabilityが `Declared` でなければissuerへ進まず
+/// tokenをmintしない）と照合する。tokenのgeneration/nonce初期値には依存しない。
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+fn real_stateful_test_plugin_l1_created_capture_begin_unsupported() {
+    assert_fixture_present();
+
+    let expected = expected_descriptor();
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(expected, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, expected.id);
+    assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Created));
+
+    assert_eq!(
+        host.execute(HostCommand::BeginStateCapture { handle }),
+        Err(HostError::Unsupported),
+        "Created begin は defined Unsupported で、agreement context/tokenを返さない"
+    );
+    assert_eq!(
+        host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::AdHoc,
+        }),
+        Err(HostError::PluginFailed),
+        "Created ad-hoc capture は PluginFailed で、bytes/provenanceを返さない"
+    );
+
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    assert_eq!(
+        host.lifecycle_state(handle),
+        Some(LifecycleState::Initialized)
+    );
+    let context = begin_capture(&mut host, handle);
+    assert_eq!(
+        context.boundary(),
+        LifecycleState::Initialized,
+        "post-init begin対照は Initialized boundaryの agreement contextを返す必要がある"
+    );
+
+    // beginだけの対照なのでtokenはcaptureへ使わない。Destroyがlifecycle invalidation
+    // とchild終了を行い、後続testへinstanceを残さない。
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
 /// The explicit fixture-private wrong-echo control value. Restoring
 /// this exact finite plain gain arms the instance-scoped wrong-echo
 /// path in `test_stateful`; it is an ordinary RFST f64 payload value,
