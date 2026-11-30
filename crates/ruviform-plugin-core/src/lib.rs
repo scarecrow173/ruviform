@@ -111,7 +111,11 @@ pub use boundary::{
     StateCaptureToken, stable_state_capture_boundary,
 };
 pub use bus::{BusDescriptor, BusDirection, BusRole};
-pub use descriptor::{PluginDescriptor, PluginDescriptorView};
+pub use descriptor::{
+    AdapterLoadProvenance, OwnedPluginDescriptor, PluginArtifactIdentity, PluginDescriptor,
+    PluginDescriptorView, PluginHostMode, PluginInstanceIdentity, PluginProvenance,
+    ProvenanceAuthority, ProvenanceField, sha256_hex,
+};
 pub use event::{
     Event, EventKind, EventList, MAX_MERGE_SOURCES, MergeError, MergeOutcome, ParamEvent,
     merge_call_events, sort_events_by_frame_offset,

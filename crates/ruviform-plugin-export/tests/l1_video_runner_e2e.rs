@@ -207,7 +207,8 @@ impl MiniHost {
     /// `Hello` must be the first frame, at `WIRE_VERSION` with
     /// `capabilities == expected` — the cross-kind test spawns the
     /// *audio* runner too, which always carries wire v11's
-    /// `WIRE_CAPABILITY_STATE_CAPTURE` and adds wire v6's
+    /// `WIRE_CAPABILITY_STATE_CAPTURE` and wire v12's
+    /// `WIRE_CAPABILITY_PROVENANCE`, and adds wire v6's
     /// `WIRE_CAPABILITY_GUI_FLOATING` on Windows.
     fn expect_hello_caps(&self, expected: u32) {
         match self.recv() {
@@ -770,12 +771,15 @@ fn cross_kind_create_is_a_defined_rejection() {
     // runner → `Err(InvalidHandle)` — the same registry-dispatch
     // shape needs no new arms there either.
     let mut audio = MiniHost::spawn(AUDIO_RUNNER, &[]);
-    // The audio runner's Hello carries the wire-v11 capture mechanism
-    // bit everywhere and adds wire-v6 GUI floating on Windows.
+    // The audio runner's Hello carries the wire-v11 capture and
+    // wire-v12 provenance mechanism bits everywhere and adds wire-v6
+    // GUI floating on Windows.
     audio.expect_hello_caps(if cfg!(windows) {
-        wire::WIRE_CAPABILITY_GUI_FLOATING | wire::WIRE_CAPABILITY_STATE_CAPTURE
+        wire::WIRE_CAPABILITY_GUI_FLOATING
+            | wire::WIRE_CAPABILITY_STATE_CAPTURE
+            | wire::WIRE_CAPABILITY_PROVENANCE
     } else {
-        wire::WIRE_CAPABILITY_STATE_CAPTURE
+        wire::WIRE_CAPABILITY_STATE_CAPTURE | wire::WIRE_CAPABILITY_PROVENANCE
     });
     assert_eq!(
         audio.command(

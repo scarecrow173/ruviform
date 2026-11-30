@@ -1,0 +1,4 @@
+command=mise run check ruviform-plugin-core
+start_utc=2026-11-30T10:02:35Z
+end_utc=2026-11-30T10:02:37Z
+exit_code=0

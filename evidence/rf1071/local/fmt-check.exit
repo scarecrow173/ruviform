@@ -1,1 +1,4 @@
-0
+command=mise run fmt-check
+start_utc=2026-11-30T10:02:20Z
+end_utc=2026-11-30T10:02:34Z
+exit_code=0

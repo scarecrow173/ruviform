@@ -461,6 +461,18 @@ pub trait PluginFactory {
     /// **RT contract:** non-RT only.
     fn descriptor(&self) -> PluginDescriptor;
 
+    /// Adapter/loader provenance for the artifact this factory was built
+    /// from, when the factory is an adapter implementation that measured it.
+    ///
+    /// The default is `None`: plugin self-description must not masquerade
+    /// as adapter/host observation. Standard adapters override this hook
+    /// only with facts they themselves established at load time.
+    ///
+    /// **RT contract:** non-RT only.
+    fn adapter_load_provenance(&self) -> Option<crate::AdapterLoadProvenance> {
+        None
+    }
+
     /// Creates one fresh instance in `Created` state.
     ///
     /// **RT contract:** non-RT only — may allocate and block.

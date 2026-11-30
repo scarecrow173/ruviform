@@ -1,1 +1,4 @@
-101
+command=mise run test ruviform-plugin-host
+start_utc=2026-11-30T10:04:17Z
+end_utc=2026-11-30T10:04:52Z
+exit_code=0

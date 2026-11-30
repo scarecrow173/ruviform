@@ -1,0 +1,5 @@
+[check] $ cargo check --locked --all-targets -p ruviform-plugin-core
+    Checking ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1071-host-provenance-query\crates\ruviform-plugin-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.67s
+mbx[cache]: 0 hits, 0 misses, 2 not looked up, 3 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 335370 compilations retrieved with a straight face.

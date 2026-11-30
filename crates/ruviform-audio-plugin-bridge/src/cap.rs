@@ -70,7 +70,9 @@ pub struct AdapterCapability {
     /// `test_stateful` fixture・8192-frame activation/callback・
     /// lookahead 64・48 kHz stereo・deterministic gain program に限定された
     /// 測定済み scope を表し、sub-`max_frames` split や arbitrary pluginを
-    /// 含まない。
+    /// 含まない。rf#1071 以降、attach 時に host provenance query の
+    /// descriptor/artifact/ABI/host mode/adapter revision/instance binding が
+    /// 1 次元でも照合できなければ `Verified` へ投影しない。
     pub offline_render: CapabilityLevel,
     /// Crash isolation (panic/failure converges to `Failed`, host and
     /// other instances continue).
@@ -158,7 +160,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Verified,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
-            notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility; coordinated capture is Verified only for the scoped real-ABI VST3/CLAP test_stateful fixture-private opt-in seam measured through the production L1 runner path — standard state-verb-only plugins, commercial plugins in general, rf#1071 offline attestation and consumer quality promotion are outside that scope; offline render is Verified only for the scoped real-ABI VST3/CLAP test_stateful L1 baseline measured in rf#1071 (48 kHz stereo, 8192-frame activation and callback, lookahead 64, no live input, deterministic initial state captured through the rf#1072 fixture-private Agreed seam at the stable Activated boundary with capture provenance, and gain-event program whose attestation digest is re-computed from the runtime transport/event program and render input parameters before use; digest mismatch is rejected and the 128-frame sub-max split did not remain bit-exact, so both are outside the Verified scope",
+            notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility; coordinated capture is Verified only for the scoped real-ABI VST3/CLAP test_stateful fixture-private opt-in seam measured through the production L1 runner path — standard state-verb-only plugins, commercial plugins in general, rf#1071 offline attestation and consumer quality promotion are outside that scope; offline render is Verified only for the scoped real-ABI VST3/CLAP test_stateful L1 baseline measured in rf#1071 (48 kHz stereo, 8192-frame activation and callback, lookahead 64, no live input, deterministic initial state captured through the rf#1072 fixture-private Agreed seam at the stable Activated boundary with capture provenance, and gain-event program whose attestation digest is re-computed from the runtime transport/event program and render input parameters before use; digest mismatch is rejected and the 128-frame sub-max split did not remain bit-exact, so both are outside the Verified scope; projection additionally requires host provenance query agreement for descriptor, loaded artifact, ABI, host mode, adapter revision, and the exact instance binding — this L1 fixture evidence must not be copied onto L0, an ABI-wide row, or commercial plugins in general",
         },
         Backend::Clap => AdapterCapability {
             bus_enumeration: Unavailable,

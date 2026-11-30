@@ -84,7 +84,7 @@ const LOOKAHEAD_BLOCKS: u32 = 64;
 const L1_LATENCY: u32 = LOOKAHEAD_BLOCKS * FRAMES_U32;
 const JOB_END: u64 = RANGE_END + TAIL_FRAMES + L1_LATENCY as u64;
 const ORACLE_NAME: &str = "rf1071-stateful-gain-oracle-v1";
-const OUTCOME_SCHEMA: &str = "rf1071-offline-outcome/4";
+const OUTCOME_SCHEMA: &str = "rf1071-offline-outcome/5";
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
 const HANG_COMMAND_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -94,6 +94,10 @@ fn abi_name() -> &'static str {
 
 fn offline_abi() -> OfflinePluginAbi {
     OfflinePluginAbi::Clap
+}
+
+fn adapter_revision() -> &'static str {
+    ruviform_plugin_clap::host::ADAPTER_REVISION
 }
 
 const BUSES: [BusDescriptor; 2] = [
@@ -946,14 +950,78 @@ fn mismatched_transport_digest(chunk: u32, program: CaseProgram) -> String {
     reference_transport_digest_with_mismatch(chunk, program, true)
 }
 
-fn git_revision() -> String {
-    std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map_or_else(|| "unknown-revision".to_owned(), |s| s.trim().to_owned())
+fn assess_provenance(
+    scope: &OfflineRenderScope,
+    expected_instance_token: Option<&str>,
+    provenance: &ruviform_plugin_core::PluginProvenance,
+) -> ProvenanceOutcome {
+    let descriptor_match = provenance.descriptor.value().map(|descriptor| {
+        descriptor.id == scope.plugin_id && descriptor.version == scope.plugin_version
+    });
+    let expected_artifact = match &scope.artifact {
+        OfflinePluginArtifact::BinarySha256(value)
+        | OfflinePluginArtifact::FixtureVersion(value) => value.as_str(),
+        // Future artifact kinds have no current harness oracle — compare as
+        // unavailable rather than accidentally matching.
+        _ => "",
+    };
+    let artifact_match = provenance
+        .artifact
+        .value()
+        .map(|artifact| artifact.value() == expected_artifact);
+    let abi_match = provenance.abi.value().map(|abi| abi == abi_name());
+    let host_mode_match = provenance
+        .host_mode
+        .value()
+        .map(|mode| matches!(mode, ruviform_plugin_core::PluginHostMode::OutOfProcess));
+    let adapter_revision_match = provenance
+        .adapter_revision
+        .value()
+        .map(|revision| revision == adapter_revision());
+    let instance_binding_match = expected_instance_token.map(|expected| {
+        provenance
+            .instance
+            .value()
+            .is_some_and(|identity| identity.token == expected)
+    });
+    let mut missing = Vec::new();
+    for (name, value) in [
+        ("descriptor", descriptor_match),
+        ("artifact", artifact_match),
+        ("abi", abi_match),
+        ("host_mode", host_mode_match),
+        ("adapter_revision", adapter_revision_match),
+        ("instance_binding", instance_binding_match),
+    ] {
+        if value != Some(true) {
+            missing.push(name);
+        }
+    }
+    let detail = if missing.is_empty() {
+        "all provenance dimensions match".to_owned()
+    } else {
+        format!("provenance mismatch/unavailable: {}", missing.join(","))
+    };
+    ProvenanceOutcome {
+        query_status: "answered",
+        descriptor_match,
+        artifact_match,
+        abi_match,
+        host_mode_match,
+        adapter_revision_match,
+        instance_binding_match,
+        detail,
+    }
+}
+
+fn query_instance_provenance(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+) -> ruviform_plugin_core::PluginProvenance {
+    match host.execute(HostCommand::QueryProvenance { handle }) {
+        Ok(HostReply::Provenance { provenance }) => *provenance,
+        other => panic!("production provenance query failed: {other:?}"),
+    }
 }
 
 fn make_scope(
@@ -971,7 +1039,7 @@ fn make_scope(
         artifact: OfflinePluginArtifact::BinarySha256(artifact_sha256.to_owned()),
         abi: offline_abi(),
         host_mode: OfflineHostMode::L1,
-        adapter_revision: git_revision(),
+        adapter_revision: adapter_revision().to_owned(),
         buses: cfg.buses.clone(),
         port_format: cfg.port_format,
         bounds: cfg.bounds,
@@ -1267,6 +1335,17 @@ struct CrashTimeoutObservation {
     control_probe: Option<String>,
 }
 
+struct ProvenanceOutcome {
+    query_status: &'static str,
+    descriptor_match: Option<bool>,
+    artifact_match: Option<bool>,
+    abi_match: Option<bool>,
+    host_mode_match: Option<bool>,
+    adapter_revision_match: Option<bool>,
+    instance_binding_match: Option<bool>,
+    detail: String,
+}
+
 struct PhaseOutcome {
     case: &'static str,
     phase: &'static str,
@@ -1290,6 +1369,7 @@ struct PhaseOutcome {
     latency_frames: Option<u32>,
     capture_scope: Option<OfflineRenderCaptureScope>,
     capture_evidence: Option<OfflineRenderCaptureEvidence>,
+    provenance: Option<ProvenanceOutcome>,
     post_start_save_state_byte_identical: Option<bool>,
     judgment: &'static str,
     initial_state_sha256: Option<String>,
@@ -1332,6 +1412,7 @@ fn outcome_shell(
         latency_frames: None,
         capture_scope: None,
         capture_evidence: None,
+        provenance: None,
         post_start_save_state_byte_identical: None,
         judgment: "negative",
         initial_state_sha256: None,
@@ -1538,6 +1619,13 @@ fn run_render_case(case: RenderCase) -> PhaseOutcome {
     outcome.post_start_save_state_byte_identical = Some(post_start_blob == initial.bytes);
 
     let initial_digest = initial_state_digest(&initial.bytes);
+    let instance_provenance = query_instance_provenance(&mut host, handle);
+    let instance_token = instance_provenance
+        .instance
+        .value()
+        .expect("production provenance query binds the instance")
+        .token
+        .clone();
     let cfg = attach_config();
     outcome.capture_scope = Some(initial.capture_scope.clone());
     outcome.capture_evidence = Some(initial.capture_evidence.clone());
@@ -1550,16 +1638,24 @@ fn run_render_case(case: RenderCase) -> PhaseOutcome {
         case.program,
         initial.capture_scope.clone(),
     );
+    outcome.provenance = Some(assess_provenance(
+        &scope,
+        Some(&instance_token),
+        &instance_provenance,
+    ));
     if case.mismatched_attestation_digest {
         scope.transport_program_sha256 = mismatched_transport_digest(case.chunk, case.program);
     }
     let transport_digest_value = scope.transport_program_sha256.clone();
     let evidence = evidence_ref(case.attestation_evidence, initial.capture_evidence.clone());
     let attestation = if matches!(case.program, CaseProgram::Gain) {
-        OfflineRenderAttestation::verified(scope, evidence).expect("scope is well-formed")
+        OfflineRenderAttestation::verified(scope, evidence)
+            .expect("scope is well-formed")
+            .bind_instance(instance_token)
     } else {
         OfflineRenderAttestation::verified_negative_scaffold_unchecked(scope, evidence)
             .expect("negative fault scaffold scope is well-formed")
+            .bind_instance(instance_token)
     };
     let attached = attach_with_offline_attestation(&mut host, handle, &cfg, &attestation)
         .expect("attach with scoped attestation");
@@ -1821,6 +1917,12 @@ fn run_scope_mismatch_case() -> PhaseOutcome {
     assert_eq!(blob_gain(&initial.bytes), 1.0);
     host.execute(HostCommand::StartProcessing { handle })
         .unwrap();
+    let instance_token = query_instance_provenance(&mut host, handle)
+        .instance
+        .value()
+        .expect("scope mismatch instance has a host binding")
+        .token
+        .clone();
     let initial_digest = initial_state_digest(&initial.bytes);
     let cfg = attach_config();
     outcome.capture_scope = Some(initial.capture_scope.clone());
@@ -1843,7 +1945,8 @@ fn run_scope_mismatch_case() -> PhaseOutcome {
             initial.capture_evidence.clone(),
         ),
     )
-    .expect("scope is well-formed");
+    .expect("scope is well-formed")
+    .bind_instance(instance_token);
     let attached = attach_with_offline_attestation(&mut host, handle, &cfg, &attestation)
         .expect("attach with mismatched scope still exercises the production seam");
 
@@ -2054,6 +2157,144 @@ fn run_capture_provenance_negative_case() -> PhaseOutcome {
     outcome
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear production lifecycle for the provenance mismatch negative regression"
+)]
+fn run_provenance_mismatch_case(instance_mismatch: bool) -> PhaseOutcome {
+    let (case, failure_kind, evidence_tag) = if instance_mismatch {
+        (
+            "provenance_instance_mismatch",
+            "provenance_instance_mismatch",
+            "instance-mismatch",
+        )
+    } else {
+        (
+            "provenance_binary_mismatch",
+            "provenance_binary_mismatch",
+            "binary-mismatch",
+        )
+    };
+    let mut outcome = outcome_shell(
+        case,
+        "negative_provenance",
+        FRAMES_U32,
+        expected_descriptor(),
+        failure_kind,
+    );
+    if !outcome.fixture_artifact.present || !outcome.runner_artifact.present {
+        return artifact_failure_outcome(outcome);
+    }
+    let artifact_sha256 = outcome
+        .fixture_artifact
+        .sha256
+        .clone()
+        .expect("present fixture artifact carries a hash");
+    let mut host = PluginHost::new();
+    let mut out_of_process = OutOfProcessSpec::new(expected_descriptor(), runner_program());
+    out_of_process.lookahead_blocks = LOOKAHEAD_BLOCKS;
+    host.register_out_of_process(out_of_process).unwrap();
+    let measurement = instantiate(&mut host, expected_descriptor().id);
+    let other = instantiate(&mut host, expected_descriptor().id);
+    for handle in [measurement, other] {
+        host.execute(HostCommand::Initialize { handle }).unwrap();
+        host.execute(HostCommand::Activate {
+            handle,
+            config: config(),
+        })
+        .unwrap();
+    }
+    // The coordinated capture boundary is stable Activated. Capture before
+    // either instance enters Processing; otherwise BeginStateCapture is the
+    // defined InvalidValue rejection rather than provenance evidence.
+    let initial = capture_initial_state(&mut host, measurement, true);
+    for handle in [measurement, other] {
+        host.execute(HostCommand::StartProcessing { handle })
+            .unwrap();
+    }
+    let initial_digest = initial_state_digest(&initial.bytes);
+    let measurement_provenance = query_instance_provenance(&mut host, measurement);
+    let measurement_token = measurement_provenance
+        .instance
+        .value()
+        .expect("measurement instance has a host binding")
+        .token
+        .clone();
+    let target = if instance_mismatch {
+        other
+    } else {
+        measurement
+    };
+    let target_provenance = query_instance_provenance(&mut host, target);
+    let cfg = attach_config();
+    let mut scope = make_scope(
+        &cfg,
+        expected_descriptor(),
+        &artifact_sha256,
+        &initial_digest,
+        FRAMES_U32,
+        CaseProgram::Gain,
+        initial.capture_scope.clone(),
+    );
+    if !instance_mismatch {
+        let mutated = artifact_sha256.replacen(
+            artifact_sha256.chars().next().expect("sha256 is non-empty"),
+            if artifact_sha256.starts_with('0') {
+                "1"
+            } else {
+                "0"
+            },
+            1,
+        );
+        scope.artifact = OfflinePluginArtifact::BinarySha256(mutated);
+    }
+    outcome.provenance = Some(assess_provenance(
+        &scope,
+        Some(&measurement_token),
+        &target_provenance,
+    ));
+    let evidence_path = format!("evidence/rf1071/offline-outcome.json#{evidence_tag}");
+    let attestation = OfflineRenderAttestation::verified(
+        scope,
+        evidence_ref(&evidence_path, initial.capture_evidence.clone()),
+    )
+    .expect("mismatch negative scope is well-formed")
+    .bind_instance(measurement_token);
+    let attached = attach_with_offline_attestation(&mut host, target, &cfg, &attestation)
+        .expect("production attach path accepts the mismatched attestation input");
+    let projected = attached.node.offline_support();
+    drop(attached);
+    let pass = projected == OfflineRenderSupport::Unknown;
+    let cleanup_target = cleanup_instance(&mut host, target);
+    let cleanup_measurement = if target == measurement {
+        "same instance".to_owned()
+    } else {
+        cleanup_instance(&mut host, measurement)
+    };
+    outcome.status = OutcomeStatus::Fail;
+    outcome.failure_kind = Some(if pass {
+        failure_kind
+    } else {
+        "provenance_negative_regression_failed"
+    });
+    outcome.detail = format!(
+        "intentional {failure_kind}: projected support={projected:?}, expected Unknown; provenance={}; cleanup target={cleanup_target}; measurement={cleanup_measurement}",
+        outcome
+            .provenance
+            .as_ref()
+            .map_or("missing".to_owned(), |p| p.detail.clone())
+    );
+    outcome.oracle_verdict = "not_applicable_provenance_mismatch";
+    outcome.latency_frames = Some(L1_LATENCY);
+    outcome.capture_scope = Some(initial.capture_scope.clone());
+    outcome.capture_evidence = Some(initial.capture_evidence.clone());
+    outcome.initial_state_sha256 = Some(initial_digest);
+    outcome.transport_program_sha256 = Some(transport_digest(FRAMES_U32, CaseProgram::Gain));
+    outcome.generated_output_artifact =
+        absent_artifact("render not executed for provenance mismatch negative validation");
+    outcome
+}
+
 fn run_missing_artifact_case() -> PhaseOutcome {
     let mut outcome = outcome_shell(
         "missing_required_fixture_validation",
@@ -2108,6 +2349,23 @@ fn opt_bool(value: Option<bool>) -> String {
 
 fn opt_str(value: Option<&str>) -> String {
     value.map_or_else(|| "null".to_owned(), |v| format!("\"{}\"", json_escape(v)))
+}
+
+fn provenance_json(provenance: Option<&ProvenanceOutcome>) -> String {
+    let Some(provenance) = provenance else {
+        return "null".to_owned();
+    };
+    format!(
+        "{{\"query_status\":\"{}\",\"descriptor_match\":{},\"artifact_match\":{},\"abi_match\":{},\"host_mode_match\":{},\"adapter_revision_match\":{},\"instance_binding_match\":{},\"detail\":\"{}\"}}",
+        provenance.query_status,
+        opt_bool(provenance.descriptor_match),
+        opt_bool(provenance.artifact_match),
+        opt_bool(provenance.abi_match),
+        opt_bool(provenance.host_mode_match),
+        opt_bool(provenance.adapter_revision_match),
+        opt_bool(provenance.instance_binding_match),
+        json_escape(&provenance.detail)
+    )
 }
 
 fn artifact_json(artifact: &ArtifactOutcome) -> String {
@@ -2198,7 +2456,7 @@ fn outcome_json(outcome: &PhaseOutcome) -> String {
     let runner = artifact_json(&outcome.runner_artifact);
     let generated = artifact_json(&outcome.generated_output_artifact);
     let evidence = artifact_json(&evidence_artifact());
-    let adapter_revision = json_escape(&git_revision());
+    let adapter_revision = json_escape(adapter_revision());
     let passthrough = opt_u64(outcome.passthrough_submits);
     let dropped = opt_u64(outcome.dropped_submits);
     let results_failed = opt_u64(outcome.results_failed_observed);
@@ -2210,11 +2468,12 @@ fn outcome_json(outcome: &PhaseOutcome) -> String {
     let command_timeout_ms = opt_u64(outcome.crash_timeout.command_timeout_ms);
     let control_probe = opt_str(outcome.crash_timeout.control_probe.as_deref());
     let capture = capture_json(outcome);
+    let provenance = provenance_json(outcome.provenance.as_ref());
     let judgment = json_escape(outcome.judgment);
     let mut out = String::new();
     write!(
         out,
-        "{{\"schema\":\"{schema}\",\"abi\":\"{abi}\",\"host_mode\":\"L1\",\"plugin\":{{\"id\":\"{plugin_id}\",\"name\":\"{plugin_name}\",\"version\":\"0.0.0\"}},\"case\":\"{case}\",\"phase\":\"{phase}\",\"injection\":\"{injection}\",\"callback_chunk\":{chunk},\"process_config\":{{\"sample_rate\":{RATE},\"min_frames\":1,\"max_frames\":{FRAMES_U32},\"channels\":2}},\"lookahead_blocks\":{LOOKAHEAD_BLOCKS},\"range\":{{\"start\":{RANGE_START},\"end\":{RANGE_END}}},\"live_input\":false,\"status\":\"{status}\",\"failure_kind\":{failure_kind},\"detail\":\"{detail}\",\"oracle\":{{\"name\":\"{oracle_name}\",\"bit_exact\":{oracle_bit_exact},\"verdict\":\"{oracle_verdict}\"}},\"verified_issued\":{verified_issued},\"preflight_rejected\":{preflight_rejected},\"frames_emitted\":{frames_emitted},\"latency_frames\":{latency_frames},\"tail_spec\":\"Known({TAIL_FRAMES})\",\"capture\":{capture},\"judgment\":\"{judgment}\",\"initial_state\":{{\"method\":\"{initial_method}\",\"sha256\":{initial_state_sha256}}},\"transport_program_sha256\":{transport_program_sha256},\"runtime_transport_program_sha256\":{runtime_transport_program_sha256},\"transport_program_digest_match\":{transport_program_digest_match},\"artifacts\":{{\"required_input_fixture\":{fixture},\"runner\":{runner},\"generated_output\":{generated},\"evidence\":{evidence}}},\"adapter_revision\":\"{adapter_revision}\",\"counters\":{{\"passthrough_submits\":{passthrough},\"dropped_submits\":{dropped},\"results_failed_observed\":{results_failed},\"results_dropped\":{results_dropped}}},\"crash_timeout\":{{\"lifecycle_state\":{lifecycle_state},\"failure_cause\":{failure_cause},\"exit_code\":{exit_code},\"exit_signal\":{exit_signal},\"command_timeout_ms\":{command_timeout_ms},\"control_probe\":{control_probe}}}}}"
+        "{{\"schema\":\"{schema}\",\"abi\":\"{abi}\",\"host_mode\":\"L1\",\"plugin\":{{\"id\":\"{plugin_id}\",\"name\":\"{plugin_name}\",\"version\":\"0.0.0\"}},\"case\":\"{case}\",\"phase\":\"{phase}\",\"injection\":\"{injection}\",\"callback_chunk\":{chunk},\"process_config\":{{\"sample_rate\":{RATE},\"min_frames\":1,\"max_frames\":{FRAMES_U32},\"channels\":2}},\"lookahead_blocks\":{LOOKAHEAD_BLOCKS},\"range\":{{\"start\":{RANGE_START},\"end\":{RANGE_END}}},\"live_input\":false,\"status\":\"{status}\",\"failure_kind\":{failure_kind},\"detail\":\"{detail}\",\"oracle\":{{\"name\":\"{oracle_name}\",\"bit_exact\":{oracle_bit_exact},\"verdict\":\"{oracle_verdict}\"}},\"verified_issued\":{verified_issued},\"preflight_rejected\":{preflight_rejected},\"frames_emitted\":{frames_emitted},\"latency_frames\":{latency_frames},\"tail_spec\":\"Known({TAIL_FRAMES})\",\"capture\":{capture},\"provenance\":{provenance},\"judgment\":\"{judgment}\",\"initial_state\":{{\"method\":\"{initial_method}\",\"sha256\":{initial_state_sha256}}},\"transport_program_sha256\":{transport_program_sha256},\"runtime_transport_program_sha256\":{runtime_transport_program_sha256},\"transport_program_digest_match\":{transport_program_digest_match},\"artifacts\":{{\"required_input_fixture\":{fixture},\"runner\":{runner},\"generated_output\":{generated},\"evidence\":{evidence}}},\"adapter_revision\":\"{adapter_revision}\",\"counters\":{{\"passthrough_submits\":{passthrough},\"dropped_submits\":{dropped},\"results_failed_observed\":{results_failed},\"results_dropped\":{results_dropped}}},\"crash_timeout\":{{\"lifecycle_state\":{lifecycle_state},\"failure_cause\":{failure_cause},\"exit_code\":{exit_code},\"exit_signal\":{exit_signal},\"command_timeout_ms\":{command_timeout_ms},\"control_probe\":{control_probe}}}}}"
     )
     .unwrap();
     out
@@ -2278,8 +2537,9 @@ fn outcome_vocabulary_negative_controls() {
     assert!(json.contains("\"status\":\"Unsupported\""));
     assert!(json.contains("\"failure_kind\":\"technical_unsupported\""));
     assert!(json.contains("\"detail\":\"synthetic classifier control"));
-    assert!(json.contains("\"schema\":\"rf1071-offline-outcome/4\""));
+    assert!(json.contains("\"schema\":\"rf1071-offline-outcome/5\""));
     assert!(json.contains("\"capture\":{"));
+    assert!(json.contains("\"provenance\":null"));
     assert!(json.contains("\"agreement_token\":{"));
     assert!(json.contains("\"raw_token_recorded\":false"));
     assert!(json.contains("\"judgment\":\"negative\""));
@@ -2455,6 +2715,10 @@ fn real_stateful_offline_render_verification_harness() {
     emit_outcome(&digest_mismatch);
     let capture_negative = run_capture_provenance_negative_case();
     emit_outcome(&capture_negative);
+    let instance_mismatch = run_provenance_mismatch_case(true);
+    emit_outcome(&instance_mismatch);
+    let binary_mismatch = run_provenance_mismatch_case(false);
+    emit_outcome(&binary_mismatch);
     let abort = run_render_case(RenderCase {
         case: "plugin_crash_abort_in_render",
         phase: "fault_injection",
@@ -2529,6 +2793,25 @@ fn real_stateful_offline_render_verification_harness() {
         capture_negative.detail
     );
     assert!(!capture_negative.verified_issued);
+
+    assert_negative_outcome(&instance_mismatch, "provenance_instance_mismatch");
+    assert_eq!(
+        instance_mismatch
+            .provenance
+            .as_ref()
+            .and_then(|p| p.instance_binding_match),
+        Some(false),
+        "the same binary's second instance must not satisfy the measurement instance binding"
+    );
+    assert_negative_outcome(&binary_mismatch, "provenance_binary_mismatch");
+    assert_eq!(
+        binary_mismatch
+            .provenance
+            .as_ref()
+            .and_then(|p| p.artifact_match),
+        Some(false),
+        "a different binary digest must not satisfy the measured artifact identity"
+    );
 
     assert_negative_outcome(&abort, "plugin_crash_abort");
     assert!(

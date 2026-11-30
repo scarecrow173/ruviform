@@ -41,9 +41,6 @@ relations:
   verified-by: []
   references: []
   defers:
-    - "render program digest runtime verification"
-    - "host provenance query"
-    - "rf#1072 capture provenance vocabulary integration"
     - "sub-max_frames split positive equivalence"
   deferred-by: []
 ---
@@ -112,8 +109,7 @@ relations:
 
 以下は本 slice の Pass根拠にしない。
 
-1. host provenance query。
-2. sub-`max_frames` split positive equivalence。
+1. sub-`max_frames` split positive equivalence。
 
 
 ## AC4-7 execution cases（implemented）
@@ -178,13 +174,13 @@ relations:
 
 - Given: 両ABIの real ABI `test_stateful`を production L1 routeで activateし、processingへ入る前の `Activated` boundaryに置く。
 - When: phaseごとに新しい agreementで `BeginStateCapture`→`CaptureState { mode: Agreed }`を実行し、capture bytesをcanonical initial state digestへ使う。
-- Then: provenanceは `VerifiedAgreement`、token echo exactかつsingle-use consume、capture bytesは同一stateの `SaveState` byte oracleとbyte-identical、schema v4 outcomeに capability/mode/provenance/boundary/token結果/byte一致が記録される。measurement/confirmationでraw tokenを使い回さない。
+- Then: provenanceは `VerifiedAgreement`、token echo exactかつsingle-use consume、capture bytesは同一stateの `SaveState` byte oracleとbyte-identical、schema v5 outcomeに capability/mode/provenance/boundary/token結果/byte一致が記録される。measurement/confirmationでraw tokenを使い回さない。
 - Covers: capture provenance integration positive。
 
 ### rf1071-t18_capture_provenance_negative_matrix_vst3_clap
 
 - Given: capture seamを持たない real ABI `test_fault`、または bridge validation上の byte-only/ad-hoc/token-negative入力。
-- Then: `BeginStateCapture`はtyped `Unsupported`、capability unsupported・byte-only save only・`HostStableBoundary`/ad-hoc・token reuse等の入力は positive `Verified` constructorまたはprojectionへ昇格しない。crash/timeout scaffoldは capability unsupportedと `verified_issued=false`を schema v4へ記録する。
+- Then: `BeginStateCapture`はtyped `Unsupported`、capability unsupported・byte-only save only・`HostStableBoundary`/ad-hoc・token reuse等の入力は positive `Verified` constructorまたはprojectionへ昇格しない。crash/timeout scaffoldは capability unsupportedと `verified_issued=false`を schema v5へ記録する。
 - Covers: capture provenance integration negative。
 
 ### rf1071-t19_runtime_transport_program_digest_matches_positive_vst3_clap
@@ -200,3 +196,33 @@ relations:
 - When: production attach/compile/preflight後の runtime digest gateを通す。
 - Then: preflightは digest非観測のため rejectしないが、runtime gateが render前に停止し、outcomeは `Fail + render_program_digest_mismatch`、`transport_program_digest_match=false`、`verified_issued=false`、generated outputなしとなる。
 - Covers: render program digest runtime verification negative / FR-23。
+
+
+## host provenance query execution cases（implemented）
+
+### rf1071-t21_l1_provenance_matches_loaded_fixture_vst3_clap
+
+- Given: 両ABIの real ABI `test_stateful`を production scan/load/instantiate/activate/start/attach経路で起動する。
+- When: `HostCommand::QueryProvenance` を L1 production routeで実行し、fixture binary SHA-256と attestation scopeを照合する。
+- Then: `query_status=answered`、descriptor/artifact/ABI/host mode/adapter revision/instance bindingがすべて trueであり、schema v5 outcomeへ機械可読に記録される。adapter revisionは adapter crate versionである。
+- Covers: FR-24/FR-25/FR-26/FR-29、slice条件9/10。
+
+### rf1071-t22_instance_mismatch_never_projects_verified_vst3_clap
+
+- Given: measurement instanceへ結び付けた positive attestationと、同一binaryの別instance。
+- When: 別instanceへ production attachする。
+- Then: bridge projectionは `Unknown`（したがって offline preflightの Verified 条件を満たさない）、outcomeは `Fail + provenance_instance_mismatch`、`instance_binding_match=false`、`verified_issued=false`、非空detailを持つ。
+- Covers: FR-27/FR-28、slice条件7/8。
+
+### rf1071-t23_binary_mismatch_never_projects_verified_vst3_clap
+
+- Given: measurement instanceへ結び付けたが artifact digestだけが実測fixtureと異なる attestation。
+- When: measurement instanceへ production attachする。
+- Then: bridge projectionは `Unknown`、outcomeは `Fail + provenance_binary_mismatch`、`artifact_match=false`、`verified_issued=false`、非空detailを持つ。
+- Covers: FR-27/FR-28、slice条件8。
+
+### rf1071-t24_provenance_wire_and_authority_fail_closed
+
+- Given: wire v12 codec、unknown verb/malformed/reply-kind mismatch、bridge synthetic provenance authority。
+- Then: wire roundtripは lossless、不正入力は error、registration/plugin申告や `Unknown`/`Unsupported` provenanceは bridge `Verified` projectionへ使われない。
+- Covers: FR-24/FR-26/FR-27、slice条件5/6。
