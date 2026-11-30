@@ -28,8 +28,9 @@ use ruviform_media_core::{
 };
 use ruviform_plugin_core::{
     Event, EventKind, EventList, FailureCause, GuiSize, HostError, HostInput, HostOutput,
-    LifecycleState, ParamEvent, ParamId, ParamValue, ParentLease, PluginDescriptor, ProcessConfig,
-    ProcessResult, TransportInfo, wire,
+    LifecycleState, ParamEvent, ParamFlags, ParamId, ParamInfoOwned, ParamValue,
+    ParameterEnumerationStatus, ParentLease, PluginDescriptor, ProcessConfig, ProcessResult,
+    TransportInfo, wire,
 };
 use ruviform_plugin_host::{
     ChildExit, DiagnosticQuery, HostCommand, HostNotification, HostReply, OutOfProcessSpec,
@@ -450,6 +451,68 @@ fn instrument_host() -> (PluginHost, PluginHandle) {
     let handle = instantiate(&mut host, INSTRUMENT_EXPECTED.id);
     drive_to_processing(&mut host, handle);
     (host, handle)
+}
+
+#[test]
+#[ignore = "requires test_gain and the L1 runner built by mise run test-l1-real-plugin"]
+fn test_gain_static_snapshot() {
+    assert_fixture_present();
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(EXPECTED, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, EXPECTED.id);
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    let query = || HostCommand::GetParameterSnapshot { handle };
+    let refresh = || HostCommand::ReenumerateParameters { handle };
+    let expected = [
+        ParamInfoOwned {
+            id: ParamId(0),
+            name: "Gain".into(),
+            unit: String::new(),
+            min_value: 0.0,
+            max_value: 2.0,
+            default_value: 1.0,
+            flags: ParamFlags::AUTOMATABLE,
+        },
+        ParamInfoOwned {
+            id: ParamId(1),
+            name: "ReadOnlyMeter".into(),
+            unit: String::new(),
+            min_value: 0.0,
+            max_value: 1.0,
+            default_value: 1.0,
+            flags: ParamFlags::READONLY,
+        },
+    ];
+    let discovery: Vec<_> = enumerate_test_gain_params()
+        .iter()
+        .map(ParamInfoOwned::from)
+        .collect();
+    assert_eq!(discovery, expected);
+    for (command, revision) in [(query(), 1), (query(), 1), (refresh(), 2)] {
+        let HostReply::ParameterSnapshot {
+            status: ParameterEnumerationStatus::Current(snapshot),
+        } = host.execute(command).unwrap()
+        else {
+            panic!("expected current test_gain snapshot");
+        };
+        assert_eq!(snapshot.generation().get(), 1);
+        assert_eq!(snapshot.enumeration_revision(), revision);
+        assert_eq!(snapshot.params(), expected);
+    }
+    let published = host.execute(query()).unwrap();
+    host.execute(HostCommand::Activate {
+        handle,
+        config: config(),
+    })
+    .unwrap();
+    assert_eq!(host.execute(refresh()), Err(HostError::PluginFailed));
+    assert_eq!(host.execute(query()).unwrap(), published);
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    // Audio Deactivate currently changes host state, not the CLAP instance.
+    assert_eq!(host.execute(refresh()), Err(HostError::PluginFailed));
+    assert_eq!(host.execute(query()).unwrap(), published);
+    host.execute(HostCommand::Destroy { handle }).unwrap();
 }
 
 /// Drive one instance through `Processing`.
@@ -2184,11 +2247,7 @@ fn enumerate_test_gain_params() -> Vec<ruviform_plugin_core::ParamInfo> {
     let readonly = params[1];
     assert_eq!(readonly.id, ParamId(1));
     assert_eq!(readonly.name, "ReadOnlyMeter");
-    assert!(
-        readonly
-            .flags
-            .contains(ruviform_plugin_core::ParamFlags::READONLY)
-    );
+    assert!(readonly.flags.contains(ParamFlags::READONLY));
     params
 }
 

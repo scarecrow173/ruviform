@@ -231,11 +231,11 @@ use ruviform_plugin_core::{
     AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole,
     ClearAspects, DirtyNotice, DirtyNoticeQueue, ErasedPlugin, Event, EventKind, EventList,
     GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiPopupKind, GuiRequest, GuiSize,
-    HostError, LifecycleState, ParamFlags, ParamId, ParamInfo, ParamNotice, ParamNoticeQueue,
-    ParentLease, Plugin, PluginArtifactIdentity, PluginDescriptor, PluginFactory, PluginProcessor,
-    PrepareError, PresetLocation, ProcessConfig, ProcessContext, ProcessResult, ProcessStatus,
-    RescanAspects, StateCaptureCapability, StateCaptureContext, StateCaptureResponse,
-    StateCaptureScope, TransportInfo, erase, sha256_hex,
+    HostError, LifecycleState, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice,
+    ParamNoticeQueue, ParentLease, Plugin, PluginArtifactIdentity, PluginDescriptor, PluginFactory,
+    PluginProcessor, PrepareError, PresetLocation, ProcessConfig, ProcessContext, ProcessResult,
+    ProcessStatus, RescanAspects, StateCaptureCapability, StateCaptureContext,
+    StateCaptureResponse, StateCaptureScope, TransportInfo, erase, sha256_hex,
 };
 
 use crate::adapt::{translate_output_event, translate_output_notice};
@@ -945,6 +945,27 @@ fn enumerate_params(
         });
     }
     infos.leak()
+}
+
+/// Clack maps a missing `count` callback to zero. A complete scan must
+/// distinguish that malformed extension from an actual empty table.
+#[derive(Clone, Copy)]
+struct ScanParams(Option<PluginParams>);
+
+// SAFETY: this is the same clap.params vtable as PluginParams.
+#[expect(unsafe_code)]
+unsafe impl Extension for ScanParams {
+    const IDENTIFIERS: &[&CStr] = PluginParams::IDENTIFIERS;
+    type ExtensionSide = PluginExtensionSide;
+
+    unsafe fn from_raw(raw: RawExtension<Self::ExtensionSide>) -> Self {
+        type Count = unsafe extern "C" fn(*const clap_plugin) -> u32;
+        // SAFETY: count is the first field of the repr(C) clap_plugin_params
+        // returned by this live instance under the standard extension id.
+        let count = unsafe { raw.as_ptr().cast::<Option<Count>>().read() };
+        // SAFETY: raw is the same standard extension, not a different table.
+        Self(count.map(|_| unsafe { PluginParams::from_raw(raw) }))
+    }
 }
 
 /// `clap_param_info.flags` → neutral [`ParamFlags`]. CLAP-only
@@ -2064,6 +2085,49 @@ impl Plugin for ClapPlugin {
 
     fn params(&self) -> &[ParamInfo] {
         self.params
+    }
+
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        let instance = self.instance.as_mut().ok_or(HostError::PluginFailed)?;
+        // stop_processing alone does not deactivate a CLAP instance.
+        if instance.is_active() {
+            return Err(HostError::PluginFailed);
+        }
+        let handle = instance.plugin_handle();
+        if handle.as_raw().get_extension.is_none() {
+            return Err(HostError::PluginFailed);
+        }
+        let Some(ScanParams(params)) = handle.get_extension::<ScanParams>() else {
+            // No parameter extension on this instance: its live table is empty.
+            return Ok(Vec::new());
+        };
+        let params = params.ok_or(HostError::PluginFailed)?;
+        let count = params.count(&handle);
+        if count > MAX_SCAN_PARAMS {
+            return Err(HostError::PluginFailed);
+        }
+        let mut rows = Vec::new();
+        for index in 0..count {
+            let mut buffer = ParamInfoBuffer::new();
+            let info = params
+                .get_info(&handle, index, &mut buffer)
+                .ok_or(HostError::PluginFailed)?;
+            if !(info.min_value..=info.max_value).contains(&info.default_value) {
+                return Err(HostError::PluginFailed);
+            }
+            rows.push(ParamInfoOwned {
+                id: ParamId(info.id.get()),
+                name: String::from_utf8_lossy(info.name).into_owned(),
+                unit: String::new(),
+                min_value: info.min_value,
+                max_value: info.max_value,
+                default_value: info.default_value,
+                flags: map_param_flags(info.flags),
+            });
+        }
+        ruviform_plugin_core::validate_parameter_table(&rows)
+            .map_err(|_| HostError::PluginFailed)?;
+        Ok(rows)
     }
 
     /// The cached faithful audio-port projection captured at successful
