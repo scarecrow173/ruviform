@@ -45,8 +45,8 @@ use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
 use ruviform_plugin_core::{
     DirtyNotice, Event, EventKind, EventList, FailureCause, HostError, HostInput, HostOutput,
     LifecycleState, ParamEvent, ParamId, ParamNotice, ParamValue, PluginDescriptor, ProcessConfig,
-    ProcessResult, RescanAspects, StateCaptureContext, StateCaptureMode, StateCaptureProvenance,
-    StateCaptureToken,
+    ProcessResult, RescanAspects, STATE_CAPTURE_TOKEN_TTL_MS, StateCaptureContext,
+    StateCaptureMode, StateCaptureProvenance, StateCaptureToken,
 };
 use ruviform_plugin_host::{
     DiagnosticQuery, HostCommand, HostReply, OutOfProcessSpec, PluginHandle, PluginHost,
@@ -1094,6 +1094,89 @@ fn real_stateful_test_plugin_l1_coordinated_capture_matrix() {
 
     host.execute(HostCommand::StopProcessing { handle })
         .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
+/// Real-time expiry is distinct from expiry-field mismatch: the token is
+/// presented unchanged, and only the issuer-local monotonic clock is allowed
+/// to pass its deadline. The immediate positive control uses and consumes
+/// its own token; the expiry leg then mints a fresh token, performs no
+/// lifecycle/restore/processing/superseding operation while real time
+/// passes, and must fail closed with `InvalidValue`. The 500 ms margin is
+/// explicit headroom over the 30,000 ms TTL; it neither shortens nor
+/// replaces the TTL.
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+fn real_stateful_test_plugin_l1_capture_expires_after_real_ttl() {
+    const REAL_TTL_EXPIRY_MARGIN_MS: u64 = 500;
+
+    assert_fixture_present();
+
+    let expected = EXPECTED;
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(expected, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, expected.id);
+    drive_to_activated(&mut host, handle);
+
+    let oracle = save_state(&mut host, handle);
+
+    // Immediate positive control: this instance and seam can complete one
+    // coordinated capture before the expiry leg starts. This token is
+    // consumed here and is never reused for the expiry wait.
+    let control_token = begin_capture(&mut host, handle).token();
+    let control = match host.execute(HostCommand::CaptureState {
+        handle,
+        mode: StateCaptureMode::Agreed {
+            token: control_token,
+        },
+    }) {
+        Ok(HostReply::CapturedState { outcome }) => outcome,
+        other => panic!("unexpected immediate control capture reply: {other:?}"),
+    };
+    assert!(
+        matches!(
+            control.provenance,
+            StateCaptureProvenance::VerifiedAgreement {
+                token: echoed,
+                lifecycle: LifecycleState::Activated,
+            } if echoed == control_token
+        ),
+        "immediate control capture must carry VerifiedAgreement at Activated: {:?}",
+        control.provenance
+    );
+    assert_eq!(
+        control.bytes, oracle,
+        "immediate control capture bytes are the same-state SaveState oracle"
+    );
+
+    // Expiry leg: no lifecycle transition, processing change, restore,
+    // mutation, destroy/rebind, superseding begin, or token mutation occurs
+    // during this real-time wait. `thread::sleep` waits on the real OS clock;
+    // the issuer remains the only expiry evaluator.
+    let expiry_token = begin_capture(&mut host, handle).token();
+    let wait = Duration::from_millis(STATE_CAPTURE_TOKEN_TTL_MS + REAL_TTL_EXPIRY_MARGIN_MS);
+    let wait_started = std::time::Instant::now();
+    thread::sleep(wait);
+    let elapsed = wait_started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(STATE_CAPTURE_TOKEN_TTL_MS),
+        "real-time wait must cover the issuer TTL: elapsed={elapsed:?}"
+    );
+
+    let result = host.execute(HostCommand::CaptureState {
+        handle,
+        mode: StateCaptureMode::Agreed {
+            token: expiry_token,
+        },
+    });
+    assert_eq!(
+        result,
+        Err(HostError::InvalidValue),
+        "an expired token must fail closed without CapturedState bytes or provenance"
+    );
+
     host.execute(HostCommand::Deactivate { handle }).unwrap();
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }

@@ -122,4 +122,4 @@ rf#1071の offline render initial state digest/attestationはrender equivalence 
 
 ephemeral tokenそのもの、generation、nonce、expiryは offline attestation scope identityへ混入しない。offline scopeへは capability/mode/provenance class/lifecycle boundary/initial-state sourceだけを写し、token結果は evidence/outcome artifactの分類として記録する。`HostStableBoundary`、`Unverified`、byte-only save、capability unsupportedは offline positive evidenceへ昇格しない。
 
-この統合は scoped fixture-private seamに限定される。consumer利用、Created boundary、echo-mismatch専用fixture leg、expiry実時間legはrf#1072残件であり、本 integrationで完了としない。
+この統合は scoped fixture-private seamに限定される。consumer利用、Created boundary、echo-mismatch専用fixture legはrf#1072残件であり、本 integrationで完了としない。expiry実時間legは両ABIのreal ABI stateful L1 testで実施済みだが、これはAC8全項目やIssue closeを意味しない。
