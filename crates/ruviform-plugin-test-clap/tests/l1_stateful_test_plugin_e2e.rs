@@ -902,6 +902,111 @@ fn begin_capture(host: &mut PluginHost, handle: PluginHandle) -> StateCaptureCon
     }
 }
 
+/// The explicit fixture-private wrong-echo control value. Restoring
+/// this exact finite plain gain arms the instance-scoped wrong-echo
+/// path in `test_stateful`; it is an ordinary RFST f64 payload value,
+/// not a blob-format or agreement-metadata extension.
+const WRONG_ECHO_ARMING_GAIN: f64 = f64::MIN_POSITIVE;
+
+/// Encodes one RFST v2 payload for the wrong-echo arming restore —
+/// the same fixture layout the surrounding state tests inspect.
+fn rfst_v2_payload(value: f64) -> Vec<u8> {
+    const FNV_OFFSET: u32 = 0x811C_9DC5;
+    const FNV_PRIME: u32 = 0x0100_0193;
+    let mut blob = vec![0_u8; 20];
+    blob[0..4].copy_from_slice(b"RFST");
+    blob[4..8].copy_from_slice(&2_u32.to_le_bytes());
+    blob[8..16].copy_from_slice(&value.to_le_bytes());
+    let mut hash = FNV_OFFSET;
+    for &byte in &blob[0..16] {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(FNV_PRIME);
+    }
+    blob[16..20].copy_from_slice(&hash.to_le_bytes());
+    blob
+}
+
+/// Real ABI wrong-echo fail-closed leg. The positive control first
+/// proves this instance's default exact-echo path. The wrong-echo leg
+/// then uses a fresh token after the explicit fixture-private restore
+/// control: the plugin acknowledges the correct token, returns success
+/// from its echo seam, but deliberately shifts the echoed nonce by one.
+/// The host must reject that mismatch as `PluginFailed`, return no
+/// capture bytes/provenance, and keep the token consumed.
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+fn real_stateful_test_plugin_l1_capture_echo_mismatch_fail_closed() {
+    assert_fixture_present();
+
+    let expected = EXPECTED;
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(expected, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, expected.id);
+    drive_to_activated(&mut host, handle);
+
+    let oracle = save_state(&mut host, handle);
+    let control_token = begin_capture(&mut host, handle).token();
+    let control = match host.execute(HostCommand::CaptureState {
+        handle,
+        mode: StateCaptureMode::Agreed {
+            token: control_token,
+        },
+    }) {
+        Ok(HostReply::CapturedState { outcome }) => outcome,
+        other => panic!("unexpected exact-echo control reply: {other:?}"),
+    };
+    assert!(
+        matches!(
+            control.provenance,
+            StateCaptureProvenance::VerifiedAgreement {
+                token: echoed,
+                lifecycle: LifecycleState::Activated,
+            } if echoed == control_token
+        ),
+        "exact-echo control must be verified: {:?}",
+        control.provenance
+    );
+    assert_eq!(control.bytes, oracle);
+
+    host.execute(HostCommand::RestoreState {
+        handle,
+        bytes: rfst_v2_payload(WRONG_ECHO_ARMING_GAIN),
+    })
+    .unwrap();
+    let armed = save_state(&mut host, handle);
+    assert_eq!(
+        blob_gain(&armed).to_bits(),
+        WRONG_ECHO_ARMING_GAIN.to_bits(),
+        "the explicit wrong-echo arming restore must reach the state mirror"
+    );
+
+    let wrong_echo_token = begin_capture(&mut host, handle).token();
+    let result = host.execute(HostCommand::CaptureState {
+        handle,
+        mode: StateCaptureMode::Agreed {
+            token: wrong_echo_token,
+        },
+    });
+    assert_eq!(
+        result,
+        Err(HostError::PluginFailed),
+        "a successful but nonce-shifted echo must fail closed without CapturedState"
+    );
+    assert_eq!(
+        host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed {
+                token: wrong_echo_token,
+            },
+        }),
+        Err(HostError::InvalidValue),
+        "the wrong-echo capture attempt must consume its token"
+    );
+
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
 /// Positive coordinated capture plus the negative matrix that must
 /// stay distinguishable from it — all inside one child so the token
 /// bookkeeping order dependencies are explicit (rf#1072).

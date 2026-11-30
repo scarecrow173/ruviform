@@ -80,12 +80,13 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, EventKind, EventList, PluginProcessor, PrepareError, ProcessConfig,
     ProcessContext, ProcessResult, TransportInfo,
 };
+use vst3::Steinberg::IBStream_::IStreamSeekMode_::kIBSeekSet;
 use vst3::Steinberg::Vst::{
     BusDirection, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait,
     IProcessContextRequirements, IProcessContextRequirementsTrait, IProgramListData,
@@ -101,6 +102,7 @@ use vst3::{Class, ComRef, Interface, uid};
 
 use crate::component::ComponentStateSurface;
 use crate::gain::{GAIN_PARAM, apply_gain};
+use crate::sdk_enum_i32;
 
 /// `test_stateful`'s controller class ID — a fresh `uid` for the
 /// test suite, distinct from `test_gain`/`test_fault`/`test_editor`
@@ -706,6 +708,14 @@ const RVF_CAPTURE_SCOPE_INSTANCE_STATE: u32 = 0;
 const RVF_CAPTURE_MAX_BOUNDARY: u32 = 5;
 const RVF_CAPTURE_CONTRACT_VERSION: u32 = 1;
 
+/// Fixture-private wrong-echo arming value. Restoring this exact
+/// finite plain gain is the explicit, instance-scoped control that
+/// arms the next capture echo mismatch; the default fixture path and
+/// every other gain keep exact echo. The value uses the existing
+/// RFST f64 payload only — no blob format or agreement metadata
+/// extension.
+const WRONG_ECHO_ARMING_GAIN: f64 = f64::MIN_POSITIVE;
+
 /// The acknowledgement tuple the fixture records. `expires_at_ticks`
 /// is stored only for exact echo participation and is never interpreted
 /// as a plugin-side deadline.
@@ -973,6 +983,7 @@ fn capture_fields_valid(scope: u32, boundary: u32, reserved: u32) -> bool {
 pub(crate) struct TestStatefulCaptureComponent {
     inner: crate::preset::TestStatefulComponent,
     capture_ack: RefCell<Option<RvfCaptureAck>>,
+    wrong_echo_armed: AtomicBool,
 }
 
 impl TestStatefulCaptureComponent {
@@ -980,6 +991,36 @@ impl TestStatefulCaptureComponent {
         Self {
             inner: crate::preset::TestStatefulComponent::new(),
             capture_ack: RefCell::new(None),
+            wrong_echo_armed: AtomicBool::new(false),
+        }
+    }
+
+    /// Inspects the incoming component-state stream for the explicit
+    /// wrong-echo control, then rewinds it so the delegated standard
+    /// `setState` observes the same bytes it would have seen without
+    /// the wrapper. `None` means the stream could not be inspected and
+    /// rewound honestly; the restore then follows the ordinary state
+    /// verb outcome and the previous control state is left untouched.
+    #[expect(unsafe_code)]
+    fn inspect_wrong_echo_control(state: *mut IBStream) -> Option<bool> {
+        // SAFETY: `state` is the valid state-verb stream supplied by
+        // the host for this call; all FFI calls stay within that
+        // duration and rewind before delegation.
+        unsafe {
+            let stream = ComRef::from_raw(state)?;
+            let mut position = 0_i64;
+            if stream.tell(&raw mut position) != kResultOk {
+                return None;
+            }
+            let bytes = stream_read_all(state);
+            if stream.seek(position, sdk_enum_i32(kIBSeekSet), std::ptr::null_mut()) != kResultOk {
+                return None;
+            }
+            let bytes = bytes.ok()?;
+            Some(
+                decode_state_blob(&bytes)
+                    .is_some_and(|plain| plain.to_bits() == WRONG_ECHO_ARMING_GAIN.to_bits()),
+            )
         }
     }
 }
@@ -1061,11 +1102,16 @@ impl IRvfStateCaptureTrait for TestStatefulCaptureComponent {
         if !matches {
             return kResultFalse;
         }
+        let echo_nonce = if self.wrong_echo_armed.load(Ordering::Acquire) {
+            nonce.wrapping_add(1)
+        } else {
+            nonce
+        };
         // SAFETY: all out pointers were checked non-null and are valid
         // for the call under the private ABI contract.
         unsafe {
             *out_generation = generation;
-            *out_nonce = nonce;
+            *out_nonce = echo_nonce;
             *out_scope = scope;
             *out_expires_at_ticks = expires_at_ticks;
         }
@@ -1133,7 +1179,14 @@ impl IComponentTrait for TestStatefulCaptureComponent {
     }
     #[expect(unsafe_code)]
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
-        unsafe { self.inner.setState(state) }
+        let armed = Self::inspect_wrong_echo_control(state);
+        let result = unsafe { self.inner.setState(state) };
+        if result == kResultOk
+            && let Some(armed) = armed
+        {
+            self.wrong_echo_armed.store(armed, Ordering::Release);
+        }
+        result
     }
     #[expect(unsafe_code)]
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {

@@ -41,7 +41,12 @@
 //!   stream (`["RFST"][ver=1][f64 plain gain]`) whose `save`/`load`
 //!   verbs the production host bridge's `save_state`/`restore_state`
 //!   drive — activation preserves the persisted gain (unlike
-//!   `test_gain`'s per-activation default reset).
+//!   `test_gain`'s per-activation default reset). The fixture
+//!   additionally exposes the private coordinated state-capture
+//!   extension; the default path is exact echo, while restoring the
+//!   explicit fixture-private sentinel gain `f64::MIN_POSITIVE` arms
+//!   one instance-scoped success-echo nonce mismatch for negative
+//!   host validation.
 //! - `test_instrument` — a generative polyphonic instrument (8
 //!   triangle voices, velocity/CC7 volume/CC1 tremolo, gain
 //!   parameter) plus a transport-clock click oracle: note on/off,
