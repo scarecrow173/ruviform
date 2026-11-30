@@ -48,7 +48,7 @@ relations:
 - L0 in-process hostではplugin objectが `Created` から存在し得るため、controlled fake-plugin fixtureの `Created` positive evidenceはそのscopeだけで有効である。VST3/CLAP adapterは `init` までABI objectをinstantiateしないため、この結果をreal ABIへ転用しない。
 - `HostCommand::BeginStateCapture` 経由の現行 VST3/CLAP adapterでは、`Created` のagreement beginはcapability query時点でdefined `Unsupported`となり、tokenをmintしない。ここでの `Unsupported` は、そのlayer/lifecycleでagreement hook surfaceへ到達できないことを示すphase-dependentな結果であり、init後のcapability不存在を証明した意味ではない。
 - `Created` positive cellは `NotApplicable` とする。`NotRun` は検証laneを実行していない場合、`Unknown` はcellの能力が未確立な場合に限って使い、`Created` positiveを failureや未実施測定と混同しない。
-- 後続のreal ABI evidenceで追加できるのは `Created` negative contract legである。少なくとも `BeginStateCapture` のdefined `Unsupported`、token非発行、init後の同fixture capabilityとの区別を検証し、positive evidenceと混同しない。
+- real ABI evidenceとして追加したのは `Created` negative contract legである。両stateful L1 testの `real_stateful_test_plugin_l1_created_capture_begin_unsupported` は、`BeginStateCapture` のdefined `Unsupported`、agreement context/tokenが返らないこと、init前ad-hoc byte captureが `PluginFailed` でbytes/provenanceを返さないこと、init後の同fixture capabilityとの区別を検証済みであり、positive evidenceと混同しない。
 
 ## consumerが区別できる公開情報
 

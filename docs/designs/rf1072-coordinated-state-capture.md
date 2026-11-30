@@ -54,7 +54,7 @@ consumerが必要とするcapture qualityは、state byte列を伴うcapture evi
 
 - `HostCommand::BeginStateCapture` 経由で現行 VST3/CLAP adapter instanceへ `Created` のagreement beginを送った場合、capability queryでagreement hookがそのlifecycleへ到達不能と判定され、hostはtokenをmintする前に defined `Unsupported` を返す。tokenはmintされない。ここでの `Unsupported` は「問い合わせたlayer/lifecycleでagreement hook surfaceへ到達できない」ことを意味し、測定失敗ではない。init後に同じpluginがseamを公開する可能性まで否定しない。
 - `Created` の `CaptureState { mode: AdHoc }` は、現行adapterのstate verbがinit前を `PluginFailed` とするため成功しない。成功応答がない以上、`HostStableBoundary` provenanceも返らない。将来別のlayerがpre-init byte captureを許しても、そのprovenanceはhost-only observationに留まり、verified agreementへ昇格しない。
-- `Created` positive evidenceは `NotApplicable` である。将来追加できるのは、`Created` で `BeginStateCapture` が `Unsupported` となりtokenを発行しないことを示すnegative contract legであり、positive legではない。
+- `Created` positive evidenceは `NotApplicable` である。追加したのは、`Created` で `BeginStateCapture` が `Unsupported` となりagreement context/tokenが返らないことを示すnegative contract legであり、positive legではない。このlegは両stateful L1 testの `real_stateful_test_plugin_l1_created_capture_begin_unsupported` で実測済みである。
 - `Unsupported` は問い合わせ時点のlayer/lifecycleでcapabilityまたはseamへ到達できないdefined outcome、`Unknown` はそのcellの能力が未確立であること、`NotRun` は必要な検証laneを実行していないこと、`NotApplicable` は設計上positive scopeに入らないことを意味する。これらを混同しない。
 
 ## token の公開契約
@@ -143,7 +143,7 @@ RFST v2 blobにはagreement metadataを埋め込まない。coordinated capture 
 
 VST3 adapterは `create()` ではCOM objectを作らず、`init` で `createInstance` と `initialize` を実行する。CLAP adapterも `create()` ではCLAP instanceを作らず、`init` で instantiate+`plugin.init` を実行する。この責務境界は両ABIで同じであり、`Created` ではfixture-private seamだけでなく標準state verbへも到達できない。VST3/CLAPのinstantiation mechanismは違うが、neutral lifecycleへ与える結果は同じである。
 
-このため、positive real ABI capture scopeは `Initialized` または `Activated` のstable non-processing boundaryに限定する。現行の測定済みpositive evidenceは`Activated`であり、`Initialized`のreal ABI legは後続evidenceである。`Created` positiveは設計上の対象外であり、adapter object不存在を隠したまま `NotRun` と書かない。現行adapterでは `Created` のcapture capabilityはphase-dependentに `Unsupported` であり、hostはtokenをmintしない。`Created` のnegative contract legを後続で実測する場合は、少なくとも `BeginStateCapture` がdefined `Unsupported`、tokenが発行されない、init後に同じfixtureが `Declared` へ進み得ることを分けて確認する。positive scope外の `Created` をfailure扱いしてconsumer品質を下げる必要はないが、`Created` で成功したかのように扱ってもいけない。
+このため、positive real ABI capture scopeは `Initialized` または `Activated` のstable non-processing boundaryに限定する。現行の測定済みpositive evidenceは`Activated`であり、`Initialized`のreal ABI legは後続evidenceである。`Created` positiveは設計上の対象外であり、adapter object不存在を隠したまま `NotRun` と書かない。現行adapterでは `Created` のcapture capabilityはphase-dependentに `Unsupported` であり、hostはtokenをmintしない。両stateful L1 testの `real_stateful_test_plugin_l1_created_capture_begin_unsupported` は、このnegative contract legとして `BeginStateCapture` がdefined `Unsupported`、agreement context/tokenが返らない、init前ad-hoc byte captureが `PluginFailed` でbytes/provenanceを返さない、init後に同じfixtureが `Initialized` boundaryのagreement beginへ進み得ることを分けて確認する。positive scope外の `Created` をfailure扱いしてconsumer品質を下げる必要はないが、`Created` で成功したかのように扱ってもいけない。
 
 ## rf#1071 との関係
 

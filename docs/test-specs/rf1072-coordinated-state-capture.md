@@ -50,13 +50,14 @@ relations:
 | real ABI echo-mismatch fixture leg | Pass, `PluginFailed`, no bytes/provenance, same-token retry `InvalidValue` | `real_stateful_test_plugin_l1_capture_echo_mismatch_fail_closed` in both stateful L1 tests |
 | expiry realtime wait leg | Pass, unchanged token fails closed with `InvalidValue` after real 30,000 ms + 500 ms margin | `real_stateful_test_plugin_l1_capture_expires_after_real_ttl` in both stateful L1 tests |
 | real ABI Created positive capture | NotApplicable by design, never claimed from Initialized/Activated evidence | contract matrix only; no positive test is required or permitted to claim this cell |
-| real ABI Created agreement begin | Pass as negative when implemented: defined `Unsupported`, no token minted, distinct from post-init `Declared` | future both stateful L1 tests; NotRun in this contract-design slice |
+| real ABI Created agreement begin | Pass as negative: defined `Unsupported`, no agreement context/token returned, distinct from post-init `Declared` | `real_stateful_test_plugin_l1_created_capture_begin_unsupported` in both stateful L1 tests |
+| real ABI Created ad-hoc byte capture | Pass as negative: pre-init byte capture is `PluginFailed`, with no `CapturedState` bytes/provenance | `real_stateful_test_plugin_l1_created_capture_begin_unsupported` in both stateful L1 tests |
 
 ## Created boundary matrix rule
 
 `Created` は中立lifecycle上の stable non-processing boundaryだが、現行 VST3/CLAP real ABI positive scopeは `Initialized`/`Activated` に限定する。L0 in-process fake pluginでは `Created` positive verified agreementを構成できるが、object lifetimeの違うreal ABIへ転用しない。現行 VST3/CLAP adapterは `init` までABI objectを作らず、`Created` ではstate verbとcapture seamへ到達できない。
 
-このため、positive matrixでは `Created` を `NotApplicable` とし、negative matrixでは `BeginStateCapture` のdefined `Unsupported` とtoken非発行をpositive evidenceと分ける。`NotRun` はlane未実行、`Unknown` は能力未確立、`Unsupported` は問い合わせたlayer/lifecycleでのdefined非対応、`NotApplicable` は設計上positive scope外を意味する。`Created` positiveを `NotRun` と書いて後続実施対象のように扱わない。
+このため、positive matrixでは `Created` を `NotApplicable` とし、negative matrixでは `BeginStateCapture` のdefined `Unsupported` とtoken非発行をpositive evidenceと分ける。両stateful L1 testの `real_stateful_test_plugin_l1_created_capture_begin_unsupported` は、instantiate直後の `Created` で `BeginStateCapture` が `Err(HostError::Unsupported)`、`CaptureState { mode: AdHoc }` が `Err(HostError::PluginFailed)` となり、いずれも agreement context/token、capture bytes、provenanceを返さないことを確認する。同じinstanceのinit後beginが `LifecycleState::Initialized` boundaryのcontextを返す対照はphase-dependent capabilityの区別を示すだけであり、Initialized positive capture evidenceではない。`NotRun` はlane未実行、`Unknown` は能力未確立、`Unsupported` は問い合わせたlayer/lifecycleでのdefined非対応、`NotApplicable` は設計上positive scope外を意味する。`Created` positiveを `NotRun` と書いて後続実施対象のように扱わない。
 
 bridge capability matrixはbackend/layer単位の`CapabilityLevel`を持ち、lifecycleごとのcellを持たない。ここで使う`NotApplicable`はevidence matrix上の状態語であり、bridge matrixへ新しいcapability levelを追加する意味ではない。bridge matrixのscoped `Verified` noteは、positive evidenceが観測されたlifecycle/layer/fixture scopeへ限定して読む。`Created` positiveを`Unknown`へ落とす必要はないが、`Initialized`/`Activated`のscoped evidenceから`Created`へ昇格してもいけない。
 
