@@ -1,0 +1,4 @@
+command=mise run lint ruviform-plugin-export
+start_utc=2026-11-30T10:02:57Z
+end_utc=2026-11-30T10:03:01Z
+exit_code=0

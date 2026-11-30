@@ -1,1 +1,4 @@
-0
+command=mise run check ruviform-audio
+start_utc=2026-11-30T10:05:08Z
+end_utc=2026-11-30T10:05:10Z
+exit_code=0

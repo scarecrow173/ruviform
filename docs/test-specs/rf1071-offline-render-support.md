@@ -211,7 +211,7 @@ relations:
 
 - Given: measurement instanceへ結び付けた positive attestationと、同一binaryの別instance。
 - When: 別instanceへ production attachする。
-- Then: bridge projectionは `Unknown`、preflightは reject、outcomeは `Fail + provenance_instance_mismatch`、`instance_binding_match=false`、`verified_issued=false`、非空detailを持つ。
+- Then: bridge projectionは `Unknown`（したがって offline preflightの Verified 条件を満たさない）、outcomeは `Fail + provenance_instance_mismatch`、`instance_binding_match=false`、`verified_issued=false`、非空detailを持つ。
 - Covers: FR-27/FR-28、slice条件7/8。
 
 ### rf1071-t23_binary_mismatch_never_projects_verified_vst3_clap

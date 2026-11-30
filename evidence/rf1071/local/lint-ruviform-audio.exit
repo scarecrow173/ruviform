@@ -1,1 +1,4 @@
-0
+command=mise run lint ruviform-audio
+start_utc=2026-11-30T10:05:10Z
+end_utc=2026-11-30T10:05:12Z
+exit_code=0
