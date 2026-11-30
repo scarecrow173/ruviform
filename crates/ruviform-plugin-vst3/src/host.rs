@@ -229,11 +229,11 @@ use ruviform_plugin_core::{
     BusDirection as NeutralBusDirection, BusRole, DirtyNotice, DirtyNoticeQueue, ErasedPlugin,
     Event, EventKind, EventList, GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent,
     GuiModifiers, GuiPopupKind, GuiRequest, GuiRequestSink, GuiRequestVerdict, GuiSize, HostError,
-    LifecycleState, ParamEvent, ParamFlags, ParamId, ParamInfo, ParamNotice, ParamNoticeQueue,
-    ParentLease, Plugin, PluginArtifactIdentity, PluginDescriptor, PluginFactory, PluginProcessor,
-    PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProcessStatus, RescanAspects,
-    StateCaptureCapability, StateCaptureContext, StateCaptureResponse, StateCaptureScope,
-    TransportInfo, erase, sha256_hex,
+    LifecycleState, ParamEvent, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice,
+    ParamNoticeQueue, ParentLease, Plugin, PluginArtifactIdentity, PluginDescriptor, PluginFactory,
+    PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProcessStatus,
+    RescanAspects, StateCaptureCapability, StateCaptureContext, StateCaptureResponse,
+    StateCaptureScope, TransportInfo, erase, sha256_hex,
 };
 use vst3::Steinberg::IBStream_::IStreamSeekMode_::{kIBSeekCur, kIBSeekEnd, kIBSeekSet};
 use vst3::Steinberg::KeyModifier_::{kAlternateKey, kCommandKey, kControlKey, kShiftKey};
@@ -997,7 +997,10 @@ impl IComponentHandlerTrait for BridgeComponentHandler {
 /// [`RescanAspects::OTHER`].
 const RESTART_ASPECTS: [(i32, RescanAspects); 7] = [
     (RestartFlags_::kParamValuesChanged, RescanAspects::VALUES),
-    (RestartFlags_::kParamTitlesChanged, RescanAspects::INFO),
+    (
+        RestartFlags_::kParamTitlesChanged,
+        RescanAspects::from_bits_retain(RescanAspects::INFO.bits() | RescanAspects::ALL.bits()),
+    ),
     (RestartFlags_::kReloadComponent, RescanAspects::RELOAD),
     (RestartFlags_::kIoChanged, RescanAspects::IO),
     (RestartFlags_::kLatencyChanged, RescanAspects::LATENCY),
@@ -1908,23 +1911,13 @@ fn enumerate_params(
         let count = controller.getParameterCount().clamp(0, MAX_SCAN_PARAMS);
         let mut infos = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
         for index in 0..count {
-            let mut info = ParameterInfo {
-                id: 0,
-                title: [0; 128],
-                shortTitle: [0; 128],
-                units: [0; 128],
-                stepCount: 0,
-                defaultNormalizedValue: 0.0,
-                unitId: 0,
-                flags: 0,
-            };
-            if controller.getParameterInfo(index, &raw mut info) != kResultOk {
+            let Some(info) = parameter_info(&controller, index) else {
                 // Deliberate skip: a param the controller cannot
                 // describe is unrepresentable — the honest answer is
                 // the describable subset, not a fabricated entry or
                 // a failed table.
                 continue;
-            }
+            };
             infos.push(ParamInfo {
                 id: ParamId(info.id),
                 name: intern_str(&wstring_to_string(&info.title)),
@@ -1939,6 +1932,57 @@ fn enumerate_params(
         let _ = controller.terminate();
         infos.leak()
     }
+}
+
+#[expect(unsafe_code)]
+fn parameter_info(controller: &ComPtr<IEditController>, index: i32) -> Option<ParameterInfo> {
+    let mut info = ParameterInfo {
+        id: 0,
+        title: [0; 128],
+        shortTitle: [0; 128],
+        units: [0; 128],
+        stepCount: 0,
+        defaultNormalizedValue: 0.0,
+        unitId: 0,
+        flags: 0,
+    };
+    // SAFETY: the initialized controller is live and info is a writable out-param.
+    (unsafe { controller.getParameterInfo(index, &raw mut info) } == kResultOk).then_some(info)
+}
+
+#[expect(unsafe_code)]
+fn scan_parameter_rows(
+    controller: &ComPtr<IEditController>,
+) -> Result<Vec<ParamInfoOwned>, HostError> {
+    // SAFETY: the initialized controller is live throughout this non-RT call.
+    let count = unsafe { controller.getParameterCount() };
+    if !(0..=MAX_SCAN_PARAMS).contains(&count) {
+        return Err(HostError::PluginFailed);
+    }
+    let mut rows = Vec::new();
+    for index in 0..count {
+        let info = parameter_info(controller, index).ok_or(HostError::PluginFailed)?;
+        if info.stepCount < 0 || !(0.0..=1.0).contains(&info.defaultNormalizedValue) {
+            return Err(HostError::PluginFailed);
+        }
+        // SAFETY: the id comes from this controller and the input is normalized.
+        let plain = |value| unsafe { controller.normalizedParamToPlain(info.id, value) };
+        let row = ParamInfoOwned {
+            id: ParamId(info.id),
+            name: wstring_to_string(&info.title),
+            unit: wstring_to_string(&info.units),
+            min_value: plain(0.0),
+            max_value: plain(1.0),
+            default_value: plain(info.defaultNormalizedValue),
+            flags: map_param_flags(info.flags, info.stepCount),
+        };
+        if !(row.min_value..=row.max_value).contains(&row.default_value) {
+            return Err(HostError::PluginFailed);
+        }
+        rows.push(row);
+    }
+    ruviform_plugin_core::validate_parameter_table(&rows).map_err(|_| HostError::PluginFailed)?;
+    Ok(rows)
 }
 
 /// `ParameterInfo.flags` + `stepCount` → neutral [`ParamFlags`].
@@ -3791,6 +3835,11 @@ impl Plugin for Vst3Plugin {
 
     fn params(&self) -> &[ParamInfo] {
         self.params
+    }
+
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        let controller = self.controller.as_ref().ok_or(HostError::PluginFailed)?;
+        scan_parameter_rows(controller)
     }
 
     /// The cached faithful ABI bus projection captured at successful
@@ -5762,11 +5811,27 @@ mod tests {
         }
 
         unsafe fn getParameterCount(&self) -> i32 {
-            0
+            2
         }
 
-        unsafe fn getParameterInfo(&self, _param_index: i32, _info: *mut ParameterInfo) -> tresult {
-            kResultFalse
+        unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
+            if index != 0 || info.is_null() {
+                return kResultFalse;
+            }
+            // SAFETY: the caller supplied writable parameter storage.
+            unsafe {
+                *info = ParameterInfo {
+                    id: 7,
+                    title: [0; 128],
+                    shortTitle: [0; 128],
+                    units: [0; 128],
+                    stepCount: 0,
+                    defaultNormalizedValue: 0.5,
+                    unitId: 0,
+                    flags: 0,
+                }
+            };
+            kResultOk
         }
 
         unsafe fn getParamStringByValue(
@@ -5810,6 +5875,16 @@ mod tests {
         unsafe fn createView(&self, _name: *const char8) -> *mut IPlugView {
             ptr::null_mut()
         }
+    }
+
+    #[test]
+    fn incomplete_controller_scan_rejects_the_describable_prefix() {
+        let (_, _, _, controller, _) = stateful_pair();
+        assert_eq!(parameter_info(&controller, 0).unwrap().id, 7);
+        assert_eq!(
+            scan_parameter_rows(&controller),
+            Err(HostError::PluginFailed)
+        );
     }
 
     /// Builds the distributed-plugin pair: a stateful component and
@@ -6570,6 +6645,10 @@ mod tests {
         let refused = [
             (kReloadComponent, rescan(&[RescanAspects::RELOAD])),
             (
+                kParamTitlesChanged,
+                rescan(&[RescanAspects::INFO, RescanAspects::ALL]),
+            ),
+            (
                 kParamValuesChanged | kLatencyChanged,
                 rescan(&[RescanAspects::VALUES, RescanAspects::LATENCY]),
             ),
@@ -6577,6 +6656,7 @@ mod tests {
                 kParamTitlesChanged | kIoChanged | kMidiCCAssignmentChanged | kKeyswitchChanged,
                 rescan(&[
                     RescanAspects::INFO,
+                    RescanAspects::ALL,
                     RescanAspects::IO,
                     RescanAspects::MIDI_CC,
                     RescanAspects::KEYSWITCH,

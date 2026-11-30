@@ -725,13 +725,14 @@ impl RescanAspects {
     /// VST3 `kParamValuesChanged`.
     pub const VALUES: Self = Self(1 << 0);
     /// Parameter metadata changed (name, module, titles) — CLAP
-    /// `CLAP_PARAM_RESCAN_INFO`, VST3 `kParamTitlesChanged`.
+    /// `CLAP_PARAM_RESCAN_INFO`. VST3 `kParamTitlesChanged` can also
+    /// invalidate flags, default and step count, so it carries `ALL`.
     pub const INFO: Self = Self(1 << 1);
     /// The value↔text conversion changed — CLAP
     /// `CLAP_PARAM_RESCAN_TEXT`.
     pub const TEXT: Self = Self(1 << 2);
     /// Everything the host knows is invalidated — CLAP
-    /// `CLAP_PARAM_RESCAN_ALL`.
+    /// `CLAP_PARAM_RESCAN_ALL` or a conservative full parameter rescan.
     pub const ALL: Self = Self(1 << 3);
     /// The plugin asks for a component reload — VST3
     /// `kReloadComponent`.
