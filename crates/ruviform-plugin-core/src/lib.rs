@@ -88,6 +88,7 @@ mod descriptor;
 mod event;
 mod lifecycle;
 mod param;
+mod param_snapshot;
 mod param_write;
 mod plugin;
 mod processor;
@@ -122,6 +123,14 @@ pub use event::{
 };
 pub use lifecycle::{Lifecycle, LifecycleError, LifecycleEvent, LifecycleState};
 pub use param::{ParamFlags, ParamId, ParamInfo, ParamValue};
+pub use param_snapshot::{
+    CapabilityFingerprint, CapabilityGeneration, MAX_PARAMETER_LINEAGE_IDS,
+    MAX_PARAMETER_SNAPSHOT_ROWS, ParamInfoOwned, ParameterEnumerationStatus,
+    ParameterGenerationTracker, ParameterIdLineage, ParameterInvalidationReason, ParameterLineage,
+    ParameterPublication, ParameterPublicationError, ParameterScanResult, ParameterSnapshot,
+    ParameterTableValidationError, RESERVED_PARAM_ID, capability_relevant_fingerprint,
+    validate_parameter_table,
+};
 pub use param_write::{
     ParamWriteMeans, ParamWriteRejection, TimedParamEvent, check_param_write,
     check_param_write_for, coalesce_param_events_latest,

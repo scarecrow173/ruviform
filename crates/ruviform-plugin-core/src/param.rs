@@ -244,6 +244,34 @@ pub struct ParamInfo {
     pub flags: ParamFlags,
 }
 
+pub(crate) fn normalize_plain_range_value(
+    min_value: f64,
+    max_value: f64,
+    plain: f64,
+) -> Result<ParamValue> {
+    if !plain.is_finite() {
+        return Err(Error::InvalidValue("param_value"));
+    }
+    let range = max_value - min_value;
+    let normalized = if range > 0.0 {
+        (plain - min_value) / range
+    } else {
+        0.0
+    };
+    // `normalized` is finite: `plain` is finite and a finite range
+    // only yields infinities for degenerate ranges, which are
+    // handled by the `range > 0.0` guard. `new` still clamps.
+    ParamValue::new(normalized)
+}
+
+pub(crate) fn denormalize_plain_range_value(
+    min_value: f64,
+    max_value: f64,
+    normalized: ParamValue,
+) -> f64 {
+    min_value + normalized.get() * (max_value - min_value)
+}
+
 impl ParamInfo {
     /// Maps a plain-domain value to the normalized domain
     /// `[0.0, 1.0]` (linear, clamped; a degenerate `min == max` range
@@ -256,19 +284,7 @@ impl ParamInfo {
     /// [`Error::InvalidValue`] when `plain` is `NaN` or `±inf` — the
     /// same NaN policy as [`ParamValue::new`].
     pub fn normalize(&self, plain: f64) -> Result<ParamValue> {
-        if !plain.is_finite() {
-            return Err(Error::InvalidValue("param_value"));
-        }
-        let range = self.max_value - self.min_value;
-        let normalized = if range > 0.0 {
-            (plain - self.min_value) / range
-        } else {
-            0.0
-        };
-        // `normalized` is finite: `plain` is finite and a finite range
-        // only yields infinities for degenerate ranges, which are
-        // handled by the `range > 0.0` guard. `new` still clamps.
-        ParamValue::new(normalized)
+        normalize_plain_range_value(self.min_value, self.max_value, plain)
     }
 
     /// Maps a normalized value back to the plain domain
@@ -278,7 +294,7 @@ impl ParamInfo {
     #[must_use]
     #[inline]
     pub fn denormalize(&self, normalized: ParamValue) -> f64 {
-        self.min_value + normalized.get() * (self.max_value - self.min_value)
+        denormalize_plain_range_value(self.min_value, self.max_value, normalized)
     }
 
     /// The default value in the normalized domain.

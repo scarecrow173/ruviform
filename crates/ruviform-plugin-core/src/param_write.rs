@@ -105,6 +105,14 @@ pub enum ParamWriteRejection {
     /// No [`ParamInfo`] with the requested [`ParamId`] exists — the
     /// binding targets a parameter the plugin does not enumerate.
     UnknownParam,
+    /// この instance の過去の capability generationでは enumerate されたが、
+    /// 現在 snapshotには存在しない [`ParamId`] への write。instance が一度も
+    /// enumerateしていない id を示す [`ParamWriteRejection::UnknownParam`] とは
+    /// 区別する。
+    ParamRemoved,
+    /// write token が stale capability generationを保持している。id が現在
+    /// snapshotに残っていても、旧 tokenを自動的に再 bindしない。
+    CapabilityGenerationMismatch,
     /// The supplied value was `NaN`/`±inf`. Normally unreachable
     /// because [`ParamValue::new`](crate::ParamValue::new) is the
     /// single authority rejecting non-finite input; retained for
@@ -120,6 +128,8 @@ impl core::fmt::Display for ParamWriteRejection {
             Self::UnsupportedMeans => "param_unsupported_means",
             Self::UnsupportedPrecision => "param_unsupported_precision",
             Self::UnknownParam => "param_unknown",
+            Self::ParamRemoved => "param_removed",
+            Self::CapabilityGenerationMismatch => "param_capability_generation_mismatch",
             Self::NonFiniteValue => "param_non_finite",
         };
         f.write_str(text)
@@ -362,6 +372,30 @@ mod tests {
         assert_eq!(
             check_param_write_for(&params, ParamId(0), ParamWriteMeans::TimedEvent),
             Ok(()),
+        );
+    }
+
+    #[test]
+    fn removal_and_generation_mismatch_are_distinct_display_tokens() {
+        assert_ne!(
+            ParamWriteRejection::ParamRemoved,
+            ParamWriteRejection::CapabilityGenerationMismatch,
+        );
+        assert_ne!(
+            ParamWriteRejection::ParamRemoved,
+            ParamWriteRejection::UnknownParam,
+        );
+        assert_eq!(
+            ParamWriteRejection::ParamRemoved.to_string(),
+            "param_removed"
+        );
+        assert_eq!(
+            ParamWriteRejection::CapabilityGenerationMismatch.to_string(),
+            "param_capability_generation_mismatch",
+        );
+        assert_eq!(
+            ParamWriteRejection::UnknownParam.to_string(),
+            "param_unknown"
         );
     }
 
