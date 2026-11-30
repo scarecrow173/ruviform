@@ -63,8 +63,8 @@ run `46377993502` attempt 1 で、target capture stream が non-notification の
 | NN3 | positive overflow の結論 | non-notification shared-mode capture では、公開契約上矛盾なく missing frame/drop を表す position-accounting semantics を定義できない。deterministic な positive capture-overflow-drop 注入は contract 上成立しない。position stall/jump/duplicate/regression のいずれも、position・ring buffer・timestamp correlation の少なくとも 1 つを破るか、driver が制御できない consumer 側の読取停滞を前提とする |
 | NN4 | content gap の結論 | content gap zero-fill は notification count/interval から分離できる。schema 上の単位は明示 frame quantum（`start_frame`/`frame_count`）とし、driver 内部では allocation 時に byte range へ整数変換する。現行 `rf1009-xrun-case/v1` の `start_packet`/`packet_count` は notification completion 単位のまま変えず、frame quantum への移行は後続 implementation slice の schema/単位移行作業とする |
 | NN5 | oracle 非緩和 | typed Xrun、forward frame-position gap、`ClockDiscontinuity`、negative sample gap の役割を維持する。position/diagnostic/zero-fill observability、driver trace、workflow success、registry write/readback、cleanup success を Pass oracle に昇格しない |
-| NN6 | realtime invariant | 後続 implementation は、zero range 等の派生値を allocation 時（PASSIVE_LEVEL）にだけ計算し、RT path では整数比較のみ・allocation-free・bounded・DISPATCH_LEVEL で floating point を使わない contract を満たすこと。frame→byte 変換や端数検証を RT path に入れない。本書は実装証拠を主張しない |
-| NN7 | 最小 bounded fix 境界 | content gap negative case については、rf#1034 protected paths を避けた最小 bounded fix が contract 上存在する（候補ファイルは後述）。positive overflow case については contract 上成立する bounded fix が存在しないため、Coordinator escalation / SERIAL-AFTER 条件とする |
+| NN6 | realtime invariant | frame quantum implementation でも、zero range 等の派生値を allocation 時（PASSIVE_LEVEL）にだけ計算し、RT path では整数比較のみ・allocation-free・bounded・DISPATCH_LEVEL で floating point を使わない。frame→byte 変換や端数検証を RT path に入れない。RT invariant の実装証拠は implementation slice の review/provisioned evidence で記録する |
+| NN7 | 最小 bounded fix 境界 | content gap negative case については、rf#1034 protected paths を避けた最小 bounded fix が contract 上存在し、implementation slice で frame quantum として実装された。positive overflow case については contract 上成立する bounded fix が存在しないため、Coordinator escalation / SERIAL-AFTER 条件のままとする |
 | NN8 | escalation 条件 | positive overflow の remediation に stream contract 変更（exclusive mode 等）、adapter/cpal/harness 契約変更、または undocumented な OS 挙動への依存が必要になる場合は実装せず Coordinator escalation。contract 上 `drivers/rvf-virtual-audio/adapter.cpp`、`common.cpp`、`common.h`、`RvfVirtualAudio.vcxproj`、`WmiControlProbe.*`、`crates/ruviform-audio-test/tests/os_endpoint.rs`、`evidence/rf1034/**` の変更が必要になった場合も同様に escalation / SERIAL-AFTER とする |
 
 ## NN2: notification mode 利用可否の根拠
@@ -125,15 +125,15 @@ content gap zero-fill は notification-independent な contract へ分離でき�
 
 設計判断:
 
-1. schema 上の注入区間は stream 開始からの capture frame index の半開区間 `[start_frame, start_frame + frame_count)` で表す。quantum を notification completion 数や byte から推測しない。
-2. driver は allocation 時（PASSIVE_LEVEL）に `start_frame * nBlockAlign`、`frame_count * nBlockAlign` を整数で計算し、内部の byte range へ変換する。RT path では既存どおり byte 位置の整数比較だけを行う。
+1. schema 上の注入区間は stream 開始からの capture frame index の半開区間 `[start_frame, start_frame + frame_count)` で表す。quantum を notification completion 数や byte から推測しない。この方針は implementation slice で確定し、negative case の authoritative unit は `capture-frame` である。
+2. driver は allocation 時（PASSIVE_LEVEL）に `start_frame * nBlockAlign`、`frame_count * nBlockAlign` を整数で計算し、内部の byte range へ変換する。overflow・`nBlockAlign == 0`・範囲外入力は fail-closed に zero-fill を無効化し、RT path では既存どおり byte 位置の整数比較だけを行う。
 3. zero-fill の内容・target pin（`eMicInDevice` + `KSPIN_WAVEIN_HOST` loopback capture pin）・negative control としての意味は変えない。position/notification/timestamp を content gap が変えてはいけない。
 
 ### schema/単位の移行方針
 
 - 現行 `rf1009-xrun-case/v1` の `injection.start_packet`/`packet_count` は notification completion 単位としての意味を維持し、本書では変更しない。
-- frame quantum への移行は後続 implementation slice で行う。候補は `rf1009-xrun-case/v2`（`start_frame`/`frame_count` を持ち `start_packet`/`packet_count` を持たない）か、v1 への additive 拡張（両単位を併記し allocation mode に応じて authoritative を明示）である。どちらを採るかは harness/controller/schema を同時に更新できる implementation slice で決める。本書では v1 の意味を緩めず、併記期間中に packet 単位と frame 単位を暗黙に換算しないことをだけ確定する。
-- registry surface（`RvfXrunStartPacket`/`RvfXrunPacketCount` 相当）も frame 単位の値を別名または新版で受ける必要がある。幅は stream 先頭からの frame index を格納できるよう設計し、DWORD では不足し得ることを implementation slice の入力として明示する。具体的なキー名・幅は implementation slice で確定する。
+- frame quantum への移行は implementation slice で `rf1009-xrun-case/v1` additive 拡張として確定した。positive case では `authoritative_unit="notification-completion"` と `start_packet`/`packet_count`、negative case では `authoritative_unit="capture-frame"` と `start_frame`/`frame_count` を持ち、反対側 unit の field は null とする。packet 単位と frame 単位を暗黙に換算しない。
+- registry surface は `REG_QWORD` の `RvfXrunStartFrame`/`RvfXrunFrameCount` で確定した。`start_frame <= 2^40-1`、`1 <= frame_count <= 2^20` とし、型不一致・0 count・範囲外・frame end overflow は partial injection を行わず disabled に正規化する。controller は scenario 1/2 で必要な単位だけを書き込み、反対側値を消去する。readback/cleanup は legacy packet values と frame values の両方を対象にする。
 - cleanup vocabulary（`cleared`/`clear_failed`/`not_applicable`）、case result 語彙、`injection.control_surface`、reload boundary は変えない。
 
 ## NN5: oracle 非緩和の境界

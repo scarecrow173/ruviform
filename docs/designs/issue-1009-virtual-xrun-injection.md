@@ -165,10 +165,12 @@ registry値は driver service `Parameters` keyに置き、対象 capture stream 
 | 値 | 型 | 意味 |
 | --- | --- | --- |
 | `RvfXrunScenario` | `REG_DWORD` | `0` disabled、`1` capture-overflow-drop、`2` capture-content-gap。それ以外は無効 |
-| `RvfXrunStartPacket` | `REG_DWORD` | `KSSTATE_RUN` 後の notification completion indexを0起点で数え、注入開始位置とする。上限は `4096` |
-| `RvfXrunPacketCount` | `REG_DWORD` | 注入対象の連続 packet数。`1..16` |
+| `RvfXrunStartPacket` | `REG_DWORD` | positive overflow 用。`KSSTATE_RUN` 後の notification completion indexを0起点で数え、注入開始位置とする。上限は `4096` |
+| `RvfXrunPacketCount` | `REG_DWORD` | positive overflow 用。注入対象の連続 packet数。`1..16` |
+| `RvfXrunStartFrame` | `REG_QWORD` | negative content gap 用。stream 開始からの capture frame index を0起点で数え、注入開始位置とする。上限は `2^40-1` |
+| `RvfXrunFrameCount` | `REG_QWORD` | negative content gap 用。注入対象の連続 frame数。`1..2^20` |
 
-無効値、範囲外、未知の scenarioは partial injectionを行わず、その streamでは disabledに正規化する。controller側も同じ範囲を事前検証し、範囲外なら書き込まず caseを NotRunにする。registryを直接編集された場合に driverが stream作成を失敗させる必要はない。注入しないことが fail-closedであり、観測側が誤って Passになることを防ぐ。
+無効値、型不一致、範囲外、未知の scenarioは partial injectionを行わず、その streamでは disabledに正規化する。positive overflow は packet fields、negative content gap は frame fieldsだけを authoritative とし、反対側 unit から暗黙換算しない。controller側も同じ範囲を事前検証し、範囲外なら書き込まず caseを NotRunにする。registryを直接編集された場合に driverが stream作成を失敗させる必要はない。注入しないことが fail-closedであり、観測側が誤って Passになることを防ぐ。
 
 第一実装の適用対象は Ruviform Cable Output側の loopback capture pinに限定する。host capture pinや render pinへ無差別に適用しない。ここでいう stream単位とは、stream objectが生成時に独立した immutable snapshotを持つ意味である。provisioned laneが同時に開く対象 capture streamを1本に限定するため、endpoint instanceの一意な識別までは第一実装の要件にしない。この制限は evidence schemaの `endpoint.target_pin` に明記する。
 
@@ -186,7 +188,7 @@ capture streamの DPCは注入区間でも `UpdatePosition`、loopback capture f
 
 ### capture-content-gap
 
-negative controlでは notification・position・packet counterを変えず、指定 packet区間だけ capture DMAへ書く PCMを無音化する。loopback copyを通さずに零 fillしてもよいが、copy回数や処理時間を増やしてはいけない。sample gapは作れるが、packet protocol上の欠損はないため、adapterは `Xrun` も `ClockDiscontinuity` も出してはいけない。
+negative controlでは notification・position・packet counterを変えず、stream開始からの明示 frame quantum `[start_frame, start_frame + frame_count)` に対応する capture DMA区間だけ PCMを無音化する。frame→byte 変換は allocation/初期化時（PASSIVE_LEVEL）に `nBlockAlign` の整数乗算でだけ行い、notification interval や packet byte数から推測しない。non-notification `AllocateAudioBuffer` でも同じ frame quantum から zero range を導出する。loopback copyを通さずに零 fillしてもよいが、copy回数や処理時間を増やしてはいけない。sample gapは作れるが、packet protocol上の欠損はないため、adapterは `Xrun` も `ClockDiscontinuity` も出してはいけない。
 
 ### render underrun
 
@@ -303,7 +305,7 @@ decode diagnostics は、candidate provider event が存在したか、XML に o
 
 run `46307782111` attempt 1 の確定済み事実は、trace capture/decode が成立し、`EventsLost=0`、`BuffersLost=0`、両 case で `0x1001` scenario snapshot が取れた一方、`0x1002`-`0x1005` がなく、positive/negative とも Fail だったことである。H1/H2 は reject、H3 は confirm、H4/H6 は unresolvedのままである。この出発点に対する静的分析では、`AllocateAudioBuffer`（non-notification）が使われた場合、`m_ulNotificationIntervalMs` が `AllocateBufferWithNotification` でだけ設定され、timer arm が `m_ulNotificationIntervalMs > 0` に依存し、completion index と packet counter が `TimerNotifyRT` でだけ進むため、現行 capture-overflow-drop notification suppression は構造的に発火しない。また `m_ullXrunZeroStartByte` / `m_ullXrunZeroEndByte` の zero range derivation も `AllocateBufferWithNotification` 内にだけあるため、non-notification allocation では content gap zero-fill boundary へ到達しない。ただし run `46307782111` の artifact には allocation path を直接示す event がない。したがってこれは strong suspect/static analysis であり、新 diagnostic event の実測で confirm/reject するまで remediation design を確定しない。
 
-この判断のために、driver は `0x1006`-`0x100A` の additive diagnostic event を emit する。これらは oracle ではなく、positive/negative verdict、cleanup vocabulary、`rf1009-xrun-case/v1` schema、typed Xrun/forward frame-position gap/ClockDiscontinuity/negative sample gapの意味を変えない。既存 `0x1001`-`0x1005` の意味も変えない。event payload は `WriteEtwEvent` の data2-data4 に対応する 3 qwordであり、controller は raw pointer を出力しない。
+この判断のために、driver は `0x1006`-`0x100A` の additive diagnostic event を emit する。これらは oracle ではなく、positive/negative verdict、cleanup vocabulary、`rf1009-xrun-case/v1` schema、typed Xrun/forward frame-position gap/ClockDiscontinuity/negative sample gapの意味を変えない。既存 `0x1001`-`0x1005` の oracle 非依存性も変えない。frame quantum implementation では additive diagnostic `0x100B` を frame provenance（scenario/unit/reason/block align/start_frame/frame_count）に使い、frame 値を packet field へ切り詰めない。event payload は `WriteEtwEvent` の data2-data4 に対応する 3 qwordであり、controller は raw pointer を出力しない。
 
 | event id | 名前 | emit条件と上限 | data2 | data3 | data4 |
 | --- | --- | --- | --- | --- | --- |
@@ -311,7 +313,8 @@ run `46307782111` attempt 1 の確定済み事実は、trace capture/decode が�
 | `0x1007` | `notification-registration` | `RegisterNotificationEvent` / `UnregisterNotificationEvent` ごと。client registration回数で bounded | bits 0-7 operation（1=register, 2=unregister）、high32 NTSTATUS | high32 count before、low32 count after | high32 notifications-per-buffer、low32 notification interval ms |
 | `0x1008` | `timer-state` | `SetState` ごと。state transition回数で bounded | bits 0-7 new state、bits 8-15 old state、bits 16-23 action（0 none, 1 arm, 2 cancel, 3 skipped-zero-interval）、bit 24 timer API result、bit 25 capture、bit 26 injection target | high32 notifications-per-buffer、low32 notification interval ms | high32 `SetState` NTSTATUS |
 | `0x1009` | `progression-snapshot` | RUN/STOP遷移、初回 completion、suppression entry/exit、16 completionごと、non-notification polling positionの閾値 crossing。stream runあたり最大24件 | bits 0-7 reason、bits 8-15 sequence、bits 16-39 completion index low24、bits 40-55 packet counter low16、bit 62 capture、bit 63 injection target | high32 linear position low32、low32 presentation position low32 | high32 write position low32、low32 last OS read packet low32 |
-| `0x100A` | `zero-range-derivation` | allocation path評価ごと。stream allocation回数で bounded | bits 0-15 reason（0 derived, 1 non-notification, 2 scenario-not-content-gap-or-disabled, 3 non-target-pin, 4 invalid-notification-input, 5 allocation-failed）、bits 16-31 notification count、bits 32-39 scenario、bits 40-55 start packet、bits 56-63 packet count | zero start byte | zero end byte |
+| `0x100A` | `zero-range-derivation` | allocation path評価ごと。stream allocation回数で bounded | bits 0-15 reason（0 derived, 1 legacy non-notification, 2 scenario-not-content-gap-or-disabled, 3 non-target-pin, 4 invalid-notification-input, 5 allocation-failed, 6 invalid-frame-input-or-byte-overflow, 7 invalid-allocation-input）、bits 16-31 notification count、bits 32-39 scenario、bits 40-47 authoritative unit（1 notification-completion, 2 capture-frame） | zero start byte | zero end byte |
+| `0x100B` | `frame-quantum-provenance` | allocation path評価ごと。stream allocation回数で bounded | bits 0-7 scenario、bits 8-15 unit、bits 16-31 reason、bits 32-47 block align、bit 62 capture、bit 63 injection target | start frame | frame count |
 
 `0x1009` の periodic completion は cap付き診断であり、per-packet無制限 eventではない。non-notification allocationでは completion/packet counterが進まない可能性自体を判定材料にするため、polling position snapshotは position progressionだけを低32bitで観測する。position low32のtruncationは短い provisioned caseの診断用であり、adapter oracleやlong-run position contractではない。
 
@@ -325,7 +328,7 @@ run `46377993502` attempt 1（head `9ea7dd98b916dcdc46fac60eeb94c4ead4ffc7d7`）
 
 この実測に対する判断は次のとおりである。(a) notification modeはdriver lease内で正しく有効化できると断定しない。allocation methodはOS/PortCls/audio engine側が選択し、non-notification allocationを失敗させることはshared-mode captureを壊すだけで remediationではない。event-driven/exclusive系の経路変更はadapter/cpal/harness/OS契約へ波及する。(b) positive capture-overflow-dropをshared-mode/non-notification captureで観測可能にするには、notification suppressionではなくposition accountingとmissing frame contractを正面から設計する必要がある。positionを人為的に進める注入はaudio engineのcapture position、ring buffer内容、timestamp相関へ影響し、現行scenarioのnotification completion単位とも整合しないため、本sliceのlease内で確実な最小fixとは判断しない。(c) content gap zero-rangeはnotification-independentなbyte/time contractへ分離できる可能性があるが、現行schemaの`start_packet`/`packet_count`はnotification completion単位であり、non-notification allocationからquantumを得られない。quantumを推測で決めない制約に従い、本sliceでは実装しない。必要な後続は、notification enablementの契約調査、position-accounting redesign、notification-independent content gap contractの明示である。
 
-これら 3 残件は 2026-11-30 の non-notification capture xrun contract slice で確定した。判断の正本は `docs/designs/issue-1009-non-notification-capture-xrun.md` であり、調査の一次根拠は `evidence/rf1009/non-notification-capture-xrun-investigation.md` にある。確定内容の要旨は次のとおりである。(a) shared-mode capture では kernel WaveRT notification mode を adapter/cpal/harness/OS contract を変えずに利用できない。阻止層は Windows audio engine/PortCls の allocation-mode 選択である。(b) non-notification shared-mode capture では、公開契約上矛盾なく missing frame/drop を表す position-accounting semantics を定義できず、deterministic な positive capture-overflow-drop 注入は contract 上成立しない。positive remediation の方向は Coordinator escalation / SERIAL-AFTER 条件である。(c) content gap zero-fill は notification-independent な明示 frame quantum contract へ分離できる。zero-fill の実行系はもともと position/byte-range 駆動であり notification-dependent なのは range の導出だけであった。したがって notification suppression（positive、notification 専用）と content gap zero-fill（negative、frame quantum へ分離可能）は別責務として扱い、現行 `rf1009-xrun-case/v1` の `start_packet`/`packet_count` の意味は変えず、frame quantum への移行は後続 implementation slice の schema/単位移行作業とする。D1-D8 の typed Xrun/forward frame-position gap/`ClockDiscontinuity`/negative sample gap oracle はこの確定によって弱めない。
+これら 3 残件は 2026-11-30 の non-notification capture xrun contract slice で確定した。判断の正本は `docs/designs/issue-1009-non-notification-capture-xrun.md` であり、調査の一次根拠は `evidence/rf1009/non-notification-capture-xrun-investigation.md` にある。確定内容の要旨は次のとおりである。(a) shared-mode capture では kernel WaveRT notification mode を adapter/cpal/harness/OS contract を変えずに利用できない。阻止層は Windows audio engine/PortCls の allocation-mode 選択である。(b) non-notification shared-mode capture では、公開契約上矛盾なく missing frame/drop を表す position-accounting semantics を定義できず、deterministic な positive capture-overflow-drop 注入は contract 上成立しない。positive remediation の方向は Coordinator escalation / SERIAL-AFTER 条件のままである。(c) content gap zero-fill は notification-independent な明示 frame quantum contract へ分離できる。implementation slice では `rf1009-xrun-case/v1` additive 拡張を採用し、positive case は `start_packet`/`packet_count`（notification completion unit）、negative case は `start_frame`/`frame_count`（capture frame unit）を authoritative とする。packet↔frame の暗黙換算は行わない。D1-D8 の typed Xrun/forward frame-position gap/`ClockDiscontinuity`/negative sample gap oracle はこの確定によって弱めない。
 
 ## 検証 lane の区分
 

@@ -1144,11 +1144,15 @@ const XRUN_ENV_RESULT_FILE: &str = "RUVIFORM_RF1009_XRUN_RESULT_FILE";
 const XRUN_ENV_SCENARIO: &str = "RUVIFORM_RF1009_INJECTION_SCENARIO";
 const XRUN_ENV_START_PACKET: &str = "RUVIFORM_RF1009_INJECTION_START_PACKET";
 const XRUN_ENV_PACKET_COUNT: &str = "RUVIFORM_RF1009_INJECTION_PACKET_COUNT";
+const XRUN_ENV_START_FRAME: &str = "RUVIFORM_RF1009_INJECTION_START_FRAME";
+const XRUN_ENV_FRAME_COUNT: &str = "RUVIFORM_RF1009_INJECTION_FRAME_COUNT";
 const XRUN_POSITIVE_CASE: &str = "capture-overflow-drop-input";
 const XRUN_NEGATIVE_CASE: &str = "capture-content-gap-input-negative";
 const XRUN_OBSERVATION_SCHEMA: &str = "rf1009-xrun-observation/v1";
 const XRUN_CONTROL_SURFACE: &str = "static-registry-stream-snapshot";
 const XRUN_NOTIFICATION_MS: u64 = 10;
+const XRUN_START_FRAME_MAX: u64 = (1 << 40) - 1;
+const XRUN_FRAME_COUNT_MAX: u64 = 1 << 20;
 const XRUN_MIN_MEASUREMENT_MS: u64 = 3_000;
 const XRUN_POST_INJECTION_MS: u64 = 1_500;
 const XRUN_ZERO_RUN_MIN_FRAMES: usize = 64;
@@ -1200,11 +1204,22 @@ impl XrunSetupError {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum XrunInjectionQuantum {
+    NotificationCompletion {
+        start_packet: u32,
+        packet_count: u32,
+    },
+    CaptureFrame {
+        start_frame: u64,
+        frame_count: u64,
+    },
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct XrunInjectionConfig {
     scenario_name: &'static str,
-    start_packet: u32,
-    packet_count: u32,
+    quantum: XrunInjectionQuantum,
 }
 
 fn xrun_scenario_metadata(case: &str) -> Option<(u32, &'static str)> {
@@ -1222,38 +1237,92 @@ fn xrun_armed_case() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn xrun_parse_injection(case: &str) -> Result<XrunInjectionConfig, String> {
+fn xrun_parse_injection_values(
+    case: &str,
+    scenario_value: Option<&str>,
+    start_packet_value: Option<&str>,
+    packet_count_value: Option<&str>,
+    start_frame_value: Option<&str>,
+    frame_count_value: Option<&str>,
+) -> Result<XrunInjectionConfig, String> {
     let Some((expected_scenario, scenario_name)) = xrun_scenario_metadata(case) else {
         return Err(format!("unknown-case:{case}"));
     };
-    let scenario = std::env::var(XRUN_ENV_SCENARIO)
-        .map_err(|_| format!("missing-env:{XRUN_ENV_SCENARIO}"))?
+    let scenario = scenario_value
+        .ok_or_else(|| format!("missing-env:{XRUN_ENV_SCENARIO}"))?
         .parse::<u32>()
         .map_err(|_| "invalid-scenario-value".to_owned())?;
-    let start_packet = std::env::var(XRUN_ENV_START_PACKET)
-        .map_err(|_| format!("missing-env:{XRUN_ENV_START_PACKET}"))?
-        .parse::<u32>()
-        .map_err(|_| "invalid-start-packet-value".to_owned())?;
-    let packet_count = std::env::var(XRUN_ENV_PACKET_COUNT)
-        .map_err(|_| format!("missing-env:{XRUN_ENV_PACKET_COUNT}"))?
-        .parse::<u32>()
-        .map_err(|_| "invalid-packet-count-value".to_owned())?;
     if scenario != expected_scenario {
         return Err(format!(
             "scenario-mismatch:case={case} expected={expected_scenario} actual={scenario}"
         ));
     }
-    if start_packet > 4_096 {
-        return Err(format!("start-packet-out-of-range:{start_packet}"));
-    }
-    if !(1..=16).contains(&packet_count) {
-        return Err(format!("packet-count-out-of-range:{packet_count}"));
-    }
+
+    let quantum = match case {
+        XRUN_POSITIVE_CASE => {
+            let start_packet = start_packet_value
+                .ok_or_else(|| format!("missing-env:{XRUN_ENV_START_PACKET}"))?
+                .parse::<u32>()
+                .map_err(|_| "invalid-start-packet-value".to_owned())?;
+            let packet_count = packet_count_value
+                .ok_or_else(|| format!("missing-env:{XRUN_ENV_PACKET_COUNT}"))?
+                .parse::<u32>()
+                .map_err(|_| "invalid-packet-count-value".to_owned())?;
+            if start_packet > 4_096 {
+                return Err(format!("start-packet-out-of-range:{start_packet}"));
+            }
+            if !(1..=16).contains(&packet_count) {
+                return Err(format!("packet-count-out-of-range:{packet_count}"));
+            }
+            XrunInjectionQuantum::NotificationCompletion {
+                start_packet,
+                packet_count,
+            }
+        }
+        XRUN_NEGATIVE_CASE => {
+            let start_frame = start_frame_value
+                .ok_or_else(|| format!("missing-env:{XRUN_ENV_START_FRAME}"))?
+                .parse::<u64>()
+                .map_err(|_| "invalid-start-frame-value".to_owned())?;
+            let frame_count = frame_count_value
+                .ok_or_else(|| format!("missing-env:{XRUN_ENV_FRAME_COUNT}"))?
+                .parse::<u64>()
+                .map_err(|_| "invalid-frame-count-value".to_owned())?;
+            if start_frame > XRUN_START_FRAME_MAX {
+                return Err(format!("start-frame-out-of-range:{start_frame}"));
+            }
+            if !(1..=XRUN_FRAME_COUNT_MAX).contains(&frame_count) {
+                return Err(format!("frame-count-out-of-range:{frame_count}"));
+            }
+            if start_frame.checked_add(frame_count).is_none() {
+                return Err("frame-range-overflow".to_owned());
+            }
+            XrunInjectionQuantum::CaptureFrame {
+                start_frame,
+                frame_count,
+            }
+        }
+        _ => return Err(format!("unknown-case:{case}")),
+    };
     Ok(XrunInjectionConfig {
         scenario_name,
-        start_packet,
-        packet_count,
+        quantum,
     })
+}
+
+fn xrun_env_value(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn xrun_parse_injection(case: &str) -> Result<XrunInjectionConfig, String> {
+    xrun_parse_injection_values(
+        case,
+        xrun_env_value(XRUN_ENV_SCENARIO).as_deref(),
+        xrun_env_value(XRUN_ENV_START_PACKET).as_deref(),
+        xrun_env_value(XRUN_ENV_PACKET_COUNT).as_deref(),
+        xrun_env_value(XRUN_ENV_START_FRAME).as_deref(),
+        xrun_env_value(XRUN_ENV_FRAME_COUNT).as_deref(),
+    )
 }
 
 /// Oracle counters plus the control-thread continuity facts needed by the
@@ -1445,9 +1514,24 @@ fn detect_interior_zero_run(samples: &[f32], minimum_run: usize) -> bool {
     false
 }
 
-fn xrun_measurement_duration_ms(config: XrunInjectionConfig) -> u64 {
-    let injection_end_ms =
-        (u64::from(config.start_packet) + u64::from(config.packet_count)) * XRUN_NOTIFICATION_MS;
+fn xrun_measurement_duration_ms(config: XrunInjectionConfig, capture_sample_rate: u32) -> u64 {
+    let injection_end_ms = match config.quantum {
+        XrunInjectionQuantum::NotificationCompletion {
+            start_packet,
+            packet_count,
+        } => (u64::from(start_packet) + u64::from(packet_count)) * XRUN_NOTIFICATION_MS,
+        XrunInjectionQuantum::CaptureFrame {
+            start_frame,
+            frame_count,
+        } => {
+            // Frame times are rounded up deterministically so a non-divisible
+            // frame position never truncates the measurement before the end
+            // of the injected half-open frame range.
+            let end_frame = start_frame.saturating_add(frame_count);
+            let rate = u64::from(capture_sample_rate.max(1));
+            end_frame.saturating_mul(1_000).saturating_add(rate - 1) / rate
+        }
+    };
     injection_end_ms
         .saturating_add(XRUN_POST_INJECTION_MS)
         .max(XRUN_MIN_MEASUREMENT_MS)
@@ -1497,6 +1581,13 @@ fn json_field_number<T: std::fmt::Display>(key: &str, value: T) -> String {
     format!("{}:{}", json_string(key), value)
 }
 
+fn json_field_optional_number<T: std::fmt::Display>(key: &str, value: Option<T>) -> String {
+    value.map_or_else(
+        || format!("{}:null", json_string(key)),
+        |number| json_field_number(key, number),
+    )
+}
+
 fn json_object(fields: &[String]) -> String {
     format!("{{{}}}", fields.join(","))
 }
@@ -1509,26 +1600,67 @@ struct XrunHarnessOutput {
     capture_name: String,
     capture_instance_id: String,
     injection_scenario: String,
-    injection_start_packet: u32,
-    injection_packet_count: u32,
+    injection_authoritative_unit: String,
+    injection_start_packet: Option<u32>,
+    injection_packet_count: Option<u32>,
+    injection_start_frame: Option<u64>,
+    injection_frame_count: Option<u64>,
     injection_armed: bool,
     oracle: XrunOracleObservation,
     diagnostics: XrunDiagnostics,
 }
 
-fn xrun_injection_output_values(case: &str) -> (String, u32, u32) {
+fn xrun_env_u32(name: &str) -> Option<u32> {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+}
+
+fn xrun_env_u64(name: &str) -> Option<u64> {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+}
+
+struct XrunInjectionOutputValues {
+    scenario_name: String,
+    authoritative_unit: &'static str,
+    start_packet: Option<u32>,
+    packet_count: Option<u32>,
+    start_frame: Option<u64>,
+    frame_count: Option<u64>,
+}
+
+fn xrun_injection_output_values(case: &str) -> XrunInjectionOutputValues {
     let scenario_name = xrun_scenario_metadata(case)
         .map_or("unknown", |(_, scenario_name)| scenario_name)
         .to_owned();
-    let start_packet = std::env::var(XRUN_ENV_START_PACKET)
-        .ok()
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(0);
-    let packet_count = std::env::var(XRUN_ENV_PACKET_COUNT)
-        .ok()
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(0);
-    (scenario_name, start_packet, packet_count)
+    match case {
+        XRUN_POSITIVE_CASE => XrunInjectionOutputValues {
+            scenario_name,
+            authoritative_unit: "notification-completion",
+            start_packet: xrun_env_u32(XRUN_ENV_START_PACKET),
+            packet_count: xrun_env_u32(XRUN_ENV_PACKET_COUNT),
+            start_frame: None,
+            frame_count: None,
+        },
+        XRUN_NEGATIVE_CASE => XrunInjectionOutputValues {
+            scenario_name,
+            authoritative_unit: "capture-frame",
+            start_packet: None,
+            packet_count: None,
+            start_frame: xrun_env_u64(XRUN_ENV_START_FRAME),
+            frame_count: xrun_env_u64(XRUN_ENV_FRAME_COUNT),
+        },
+        _ => XrunInjectionOutputValues {
+            scenario_name,
+            authoritative_unit: "unknown",
+            start_packet: None,
+            packet_count: None,
+            start_frame: None,
+            frame_count: None,
+        },
+    }
 }
 
 fn xrun_output_shell(
@@ -1536,7 +1668,7 @@ fn xrun_output_shell(
     verdict: XrunCaseVerdict,
     detail: impl Into<String>,
 ) -> XrunHarnessOutput {
-    let (scenario, start_packet, packet_count) = xrun_injection_output_values(case);
+    let injection_values = xrun_injection_output_values(case);
     XrunHarnessOutput {
         case: case.to_owned(),
         verdict,
@@ -1544,9 +1676,12 @@ fn xrun_output_shell(
         render_name: String::new(),
         capture_name: String::new(),
         capture_instance_id: String::new(),
-        injection_scenario: scenario,
-        injection_start_packet: start_packet,
-        injection_packet_count: packet_count,
+        injection_scenario: injection_values.scenario_name,
+        injection_authoritative_unit: injection_values.authoritative_unit.to_owned(),
+        injection_start_packet: injection_values.start_packet,
+        injection_packet_count: injection_values.packet_count,
+        injection_start_frame: injection_values.start_frame,
+        injection_frame_count: injection_values.frame_count,
         injection_armed: xrun_armed_case().is_some(),
         oracle: XrunOracleObservation::default(),
         diagnostics: XrunDiagnostics::default(),
@@ -2227,8 +2362,11 @@ fn xrun_observation_json(output: &XrunHarnessOutput) -> String {
     let injection = json_object(&[
         json_field_string("control_surface", XRUN_CONTROL_SURFACE),
         json_field_string("scenario", &output.injection_scenario),
-        json_field_number("start_packet", output.injection_start_packet),
-        json_field_number("packet_count", output.injection_packet_count),
+        json_field_string("authoritative_unit", &output.injection_authoritative_unit),
+        json_field_optional_number("start_packet", output.injection_start_packet),
+        json_field_optional_number("packet_count", output.injection_packet_count),
+        json_field_optional_number("start_frame", output.injection_start_frame),
+        json_field_optional_number("frame_count", output.injection_frame_count),
         json_field_bool("armed", output.injection_armed),
     ]);
     let oracle = json_object(&[
@@ -3048,8 +3186,22 @@ fn run_rf1009_xrun_case(case: &str) {
     config
         .scenario_name
         .clone_into(&mut output.injection_scenario);
-    output.injection_start_packet = config.start_packet;
-    output.injection_packet_count = config.packet_count;
+    match config.quantum {
+        XrunInjectionQuantum::NotificationCompletion {
+            start_packet,
+            packet_count,
+        } => {
+            output.injection_start_packet = Some(start_packet);
+            output.injection_packet_count = Some(packet_count);
+        }
+        XrunInjectionQuantum::CaptureFrame {
+            start_frame,
+            frame_count,
+        } => {
+            output.injection_start_frame = Some(start_frame);
+            output.injection_frame_count = Some(frame_count);
+        }
+    }
     output.render_name.clone_from(&pair.render.name);
     output.capture_name.clone_from(&pair.capture.name);
     output.capture_instance_id.clone_from(&pair.capture.id);
@@ -3124,7 +3276,7 @@ fn run_rf1009_xrun_case(case: &str) {
         return;
     }
 
-    let measurement_ms = xrun_measurement_duration_ms(config);
+    let measurement_ms = xrun_measurement_duration_ms(config, in_format.sample_rate.get());
     let first_half_ms = measurement_ms / 2;
     thread::sleep(Duration::from_millis(first_half_ms));
     let midpoint_input_callbacks = probe.in_callbacks.load(Ordering::Relaxed);
@@ -3324,14 +3476,173 @@ fn xrun_endpoint_selection_matches_suffix_contract_and_rejects_lookalikes() {
 }
 
 #[test]
+fn xrun_injection_parse_uses_frame_quantum_for_negative_and_packets_for_positive() {
+    let positive = xrun_parse_injection_values(
+        XRUN_POSITIVE_CASE,
+        Some("1"),
+        Some("20"),
+        Some("3"),
+        None,
+        None,
+    )
+    .expect("positive packet injection should parse");
+    assert_eq!(
+        positive.quantum,
+        XrunInjectionQuantum::NotificationCompletion {
+            start_packet: 20,
+            packet_count: 3,
+        }
+    );
+
+    let negative = xrun_parse_injection_values(
+        XRUN_NEGATIVE_CASE,
+        Some("2"),
+        None,
+        None,
+        Some("4294967297"),
+        Some("1440"),
+    )
+    .expect("negative frame injection should retain u64 width");
+    assert_eq!(
+        negative.quantum,
+        XrunInjectionQuantum::CaptureFrame {
+            start_frame: 4_294_967_297,
+            frame_count: 1_440,
+        }
+    );
+}
+
+#[test]
+fn xrun_negative_frame_parse_is_fail_closed_without_implicit_packet_conversion() {
+    let packet_only = xrun_parse_injection_values(
+        XRUN_NEGATIVE_CASE,
+        Some("2"),
+        Some("20"),
+        Some("3"),
+        None,
+        None,
+    )
+    .expect_err("packet values must not enable the negative case");
+    assert!(packet_only.contains("missing-env:RUVIFORM_RF1009_INJECTION_START_FRAME"));
+
+    for (start, count, expected) in [
+        (
+            None,
+            Some("1440"),
+            "missing-env:RUVIFORM_RF1009_INJECTION_START_FRAME",
+        ),
+        (
+            Some("960"),
+            None,
+            "missing-env:RUVIFORM_RF1009_INJECTION_FRAME_COUNT",
+        ),
+        (
+            Some("not-a-number"),
+            Some("1440"),
+            "invalid-start-frame-value",
+        ),
+        (
+            Some("960"),
+            Some("not-a-number"),
+            "invalid-frame-count-value",
+        ),
+        (Some("1099511627776"), Some("1"), "start-frame-out-of-range"),
+        (Some("960"), Some("0"), "frame-count-out-of-range"),
+        (Some("960"), Some("1048577"), "frame-count-out-of-range"),
+        (
+            Some("18446744073709551616"),
+            Some("1"),
+            "invalid-start-frame-value",
+        ),
+    ] {
+        let error =
+            xrun_parse_injection_values(XRUN_NEGATIVE_CASE, Some("2"), None, None, start, count)
+                .expect_err("invalid negative frame input must be rejected");
+        assert!(error.contains(expected), "expected {expected}, got {error}");
+    }
+
+    let mismatch = xrun_parse_injection_values(
+        XRUN_NEGATIVE_CASE,
+        Some("1"),
+        None,
+        None,
+        Some("960"),
+        Some("1440"),
+    )
+    .expect_err("positive scenario must not enable the negative case");
+    assert!(mismatch.contains("scenario-mismatch"));
+
+    let upper = xrun_parse_injection_values(
+        XRUN_NEGATIVE_CASE,
+        Some("2"),
+        None,
+        None,
+        Some("1099511627775"),
+        Some("1"),
+    )
+    .expect("upper frame boundary should parse");
+    assert!(matches!(
+        upper.quantum,
+        XrunInjectionQuantum::CaptureFrame {
+            start_frame: 1_099_511_627_775,
+            frame_count: 1,
+        }
+    ));
+}
+
+#[test]
+fn xrun_measurement_duration_uses_capture_sample_rate_frame_ceiling() {
+    let frame_config = XrunInjectionConfig {
+        scenario_name: "capture-content-gap",
+        quantum: XrunInjectionQuantum::CaptureFrame {
+            start_frame: 441_000,
+            frame_count: 88_201,
+        },
+    };
+    // end=529201 frames at 44100 Hz: ceil(12000.022...) = 12001 ms,
+    // then add the 1500 ms post-injection tail.
+    assert_eq!(xrun_measurement_duration_ms(frame_config, 44_100), 13_501);
+
+    let packet_config = XrunInjectionConfig {
+        scenario_name: "capture-overflow-drop",
+        quantum: XrunInjectionQuantum::NotificationCompletion {
+            start_packet: 4_096,
+            packet_count: 16,
+        },
+    };
+    assert_eq!(xrun_measurement_duration_ms(packet_config, 48_000), 42_620);
+}
+
+#[test]
+fn xrun_negative_json_preserves_u64_frame_fields_and_nulls_packet_fields() {
+    let mut output = xrun_output_shell(XRUN_NEGATIVE_CASE, XrunCaseVerdict::Pass, "detail");
+    output.injection_start_frame = Some(4_294_967_297);
+    output.injection_frame_count = Some(1_440);
+    let json = xrun_observation_json(&output);
+    for required in [
+        "\"authoritative_unit\":\"capture-frame\"",
+        "\"start_frame\":4294967297",
+        "\"frame_count\":1440",
+        "\"start_packet\":null",
+        "\"packet_count\":null",
+    ] {
+        assert!(json.contains(required), "missing {required}: {json}");
+    }
+    assert!(
+        !json.contains("\"start_frame\":\"4294967297\""),
+        "u64 frame was stringified: {json}"
+    );
+}
+
+#[test]
 fn xrun_json_writer_preserves_schema_types_and_escapes_strings() {
     let mut output = xrun_output_shell(XRUN_POSITIVE_CASE, XrunCaseVerdict::Pass, "detail");
     output.detail = "detail with \"quote\" \\ and\nnewline".to_owned();
     output.render_name = XRUN_RENDER_ENDPOINT_NAME.to_owned();
     output.capture_name = XRUN_CAPTURE_ENDPOINT_NAME.to_owned();
     output.capture_instance_id = "instance with spaces\\and\"quotes\"".to_owned();
-    output.injection_start_packet = 20;
-    output.injection_packet_count = 3;
+    output.injection_start_packet = Some(20);
+    output.injection_packet_count = Some(3);
     output.oracle = xrun_positive_observation();
     let json = xrun_observation_json(&output);
     for required in [

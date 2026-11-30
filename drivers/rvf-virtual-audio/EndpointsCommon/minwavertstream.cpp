@@ -13,6 +13,8 @@
 #define RVF_XRUN_SCENARIO_CAPTURE_CONTENT_GAP   2
 #define RVF_XRUN_START_PACKET_MAX               4096
 #define RVF_XRUN_PACKET_COUNT_MAX               16
+#define RVF_XRUN_START_FRAME_MAX                0xFFFFFFFFFFULL  // 2^40 - 1
+#define RVF_XRUN_FRAME_COUNT_MAX                0x100000ULL      // 2^20
 
 // IHV-defined ETW diagnostic ids. These events are diagnostics only; they
 // are bounded per stream/run and are not part of the xrun oracle.
@@ -26,6 +28,7 @@
 #define RVF_XRUN_ETW_TIMER_STATE                0x1008
 #define RVF_XRUN_ETW_PROGRESSION_SNAPSHOT       0x1009
 #define RVF_XRUN_ETW_ZERO_RANGE_DERIVATION      0x100A
+#define RVF_XRUN_ETW_FRAME_QUANTUM_PROVENANCE   0x100B
 
 #define RVF_XRUN_ALLOCATION_PATH_NOTIFICATION       1
 #define RVF_XRUN_ALLOCATION_PATH_NON_NOTIFICATION   2
@@ -36,6 +39,8 @@
 #define RVF_XRUN_ZERO_DERIVATION_NON_TARGET_PIN             3
 #define RVF_XRUN_ZERO_DERIVATION_INVALID_NOTIFICATION_INPUT 4
 #define RVF_XRUN_ZERO_DERIVATION_ALLOCATION_FAILED          5
+#define RVF_XRUN_ZERO_DERIVATION_INVALID_FRAME_INPUT          6
+#define RVF_XRUN_ZERO_DERIVATION_INVALID_ALLOCATION_INPUT     7
 
 #define RVF_XRUN_NOTIFICATION_OP_REGISTER           1
 #define RVF_XRUN_NOTIFICATION_OP_UNREGISTER         2
@@ -53,6 +58,10 @@
 #define RVF_XRUN_PROGRESS_REASON_STOP_TRANSITION      6
 #define RVF_XRUN_PROGRESS_REASON_POLLING_POSITION     7
 #define RVF_XRUN_PROGRESS_EVENT_LIMIT                 24
+
+#define RVF_XRUN_QUANTUM_UNIT_NONE                    0
+#define RVF_XRUN_QUANTUM_UNIT_NOTIFICATION_COMPLETION 1
+#define RVF_XRUN_QUANTUM_UNIT_CAPTURE_FRAME           2
 
 #pragma warning (disable : 4127)
 
@@ -173,6 +182,22 @@ Return Value:
 //=============================================================================
 #pragma code_seg("PAGE")
 
+static NTSTATUS RvfQueryRegistryQword(_In_ HANDLE Key, _In_ PCWSTR Name, _Out_ PULONGLONG Value)
+{
+    PAGED_CODE();
+    UNICODE_STRING valueName;
+    RtlInitUnicodeString(&valueName, Name);
+    UCHAR storage[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONGLONG)] = {0};
+    ULONG length = 0;
+    NTSTATUS status = ZwQueryValueKey(Key, &valueName, KeyValuePartialInformation,
+        storage, sizeof(storage), &length);
+    if (!NT_SUCCESS(status)) return status;
+    PKEY_VALUE_PARTIAL_INFORMATION info = (PKEY_VALUE_PARTIAL_INFORMATION)storage;
+    if (info->Type != REG_QWORD || info->DataLength != sizeof(ULONGLONG)) return STATUS_OBJECT_TYPE_MISMATCH;
+    RtlCopyMemory(Value, info->Data, sizeof(ULONGLONG));
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
 {
     PAGED_CODE();
@@ -191,9 +216,6 @@ NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
         { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"LoopbackCaptureToneDCOffset",     &m_dwLoopbackCaptureToneDCOffset,       (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_dwLoopbackCaptureToneDCOffset,           sizeof(DWORD) },
         { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"HostCaptureToneInitialPhase",     &m_dwHostCaptureToneInitialPhase,       (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_dwHostCaptureToneInitialPhase,           sizeof(DWORD) },
         { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"LoopbackCaptureToneInitialPhase", &m_dwLoopbackCaptureToneInitialPhase,   (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_dwLoopbackCaptureToneInitialPhase,       sizeof(DWORD) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunScenario",                 &m_ulXrunScenario,                       (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunScenario,                           sizeof(DWORD) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunStartPacket",              &m_ulXrunStartPacket,                    (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunStartPacket,                        sizeof(DWORD) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunPacketCount",              &m_ulXrunPacketCount,                    (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunPacketCount,                        sizeof(DWORD) },
         { NULL,   0,                                                        NULL,                               NULL,                                   0,                                                              NULL,                                       0 }
     };
 
@@ -239,6 +261,47 @@ NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
         //
     }
 
+    RTL_QUERY_REGISTRY_TABLE xrunScenarioTable[] = {
+        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunScenario",   &m_ulXrunScenario,   (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunScenario,   sizeof(DWORD) },
+        { NULL,   0,                                                        NULL,                 NULL,                0,                                                              NULL,                 0 }
+    };
+    RTL_QUERY_REGISTRY_TABLE xrunPacketTable[] = {
+        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunStartPacket", &m_ulXrunStartPacket, (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunStartPacket, sizeof(DWORD) },
+        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunPacketCount", &m_ulXrunPacketCount, (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunPacketCount, sizeof(DWORD) },
+        { NULL,   0,                                                        NULL,                  NULL,                 0,                                                              NULL,                 0 }
+    };
+    ntStatus = RtlQueryRegistryValues(RTL_REGISTRY_HANDLE,
+                                  (PCWSTR) DriverKey,
+                                  &xrunScenarioTable[0],
+                                  NULL,
+                                  NULL);
+    if (NT_SUCCESS(ntStatus) && m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_OVERFLOW_DROP)
+    {
+        ntStatus = RtlQueryRegistryValues(RTL_REGISTRY_HANDLE,
+                                      (PCWSTR) DriverKey,
+                                      &xrunPacketTable[0],
+                                      NULL,
+                                      NULL);
+    }
+    else if (NT_SUCCESS(ntStatus) && m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_CONTENT_GAP)
+    {
+        ntStatus = RvfQueryRegistryQword(DriverKey, L"RvfXrunStartFrame", &m_ullXrunStartFrame);
+        if (NT_SUCCESS(ntStatus))
+        {
+            ntStatus = RvfQueryRegistryQword(DriverKey, L"RvfXrunFrameCount", &m_ullXrunFrameCount);
+        }
+    }
+    if (!NT_SUCCESS(ntStatus))
+    {
+        DPF(D_VERBOSE, ("RtlQueryRegistryValues xrun scenario failed, using default values, 0x%x", ntStatus));
+    }
+
+    // Cause-isolation diagnostic before validation normalizes malformed input
+    // to disabled. Allocation-time events intentionally show the effective
+    // post-validation snapshot, so stream creation needs this separate raw
+    // snapshot to distinguish registry decoding from range validation.
+    WriteXrunFrameQuantumDiagnostic(0);
+
     //
     // The injection target is the virtual-cable capture streaming pin:
     // in this driver that is the WaveMicIn system capture pin exposed as
@@ -251,17 +314,45 @@ NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
          m_ulPin == KSPIN_WAVEIN_HOST &&
          m_pMiniport->IsSystemCapturePin(m_ulPin)) ? TRUE : FALSE;
 
+    BOOLEAN invalidScenario = FALSE;
     if (m_ulXrunScenario == RVF_XRUN_SCENARIO_DISABLED)
     {
         m_ulXrunStartPacket = 0;
         m_ulXrunPacketCount = 0;
+        m_ullXrunStartFrame = 0;
+        m_ullXrunFrameCount = 0;
     }
     else if (!m_bXrunInjectionTarget ||
              (m_ulXrunScenario != RVF_XRUN_SCENARIO_CAPTURE_OVERFLOW_DROP &&
-              m_ulXrunScenario != RVF_XRUN_SCENARIO_CAPTURE_CONTENT_GAP) ||
-             m_ulXrunStartPacket > RVF_XRUN_START_PACKET_MAX ||
-             m_ulXrunPacketCount == 0 ||
-             m_ulXrunPacketCount > RVF_XRUN_PACKET_COUNT_MAX)
+              m_ulXrunScenario != RVF_XRUN_SCENARIO_CAPTURE_CONTENT_GAP))
+    {
+        invalidScenario = TRUE;
+    }
+    else if (m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_OVERFLOW_DROP)
+    {
+        if (m_ulXrunStartPacket > RVF_XRUN_START_PACKET_MAX ||
+            m_ulXrunPacketCount == 0 ||
+            m_ulXrunPacketCount > RVF_XRUN_PACKET_COUNT_MAX)
+        {
+            invalidScenario = TRUE;
+        }
+        m_ullXrunStartFrame = 0;
+        m_ullXrunFrameCount = 0;
+    }
+    else
+    {
+        if (m_ullXrunStartFrame > RVF_XRUN_START_FRAME_MAX ||
+            m_ullXrunFrameCount == 0 ||
+            m_ullXrunFrameCount > RVF_XRUN_FRAME_COUNT_MAX ||
+            m_ullXrunStartFrame > MAXULONGLONG - m_ullXrunFrameCount)
+        {
+            invalidScenario = TRUE;
+        }
+        m_ulXrunStartPacket = 0;
+        m_ulXrunPacketCount = 0;
+    }
+
+    if (invalidScenario)
     {
         //
         // Fail closed: malformed, unreadable, out-of-range, or non-target
@@ -271,6 +362,8 @@ NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
         m_ulXrunScenario = RVF_XRUN_SCENARIO_DISABLED;
         m_ulXrunStartPacket = 0;
         m_ulXrunPacketCount = 0;
+        m_ullXrunStartFrame = 0;
+        m_ullXrunFrameCount = 0;
     }
 
     if (DriverKey)
@@ -284,7 +377,14 @@ NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
             ((ULONGLONG)m_pMiniport->m_DeviceType << 16) |
             ((ULONGLONG)m_ulPin << 8) |
             (m_bXrunInjectionTarget ? 1ULL : 0ULL);
+        ULONGLONG authoritativeUnit =
+            (m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_CONTENT_GAP) ?
+                RVF_XRUN_QUANTUM_UNIT_CAPTURE_FRAME :
+                (m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_OVERFLOW_DROP ?
+                    RVF_XRUN_QUANTUM_UNIT_NOTIFICATION_COMPLETION :
+                    RVF_XRUN_QUANTUM_UNIT_NONE);
         ULONGLONG scenarioFacts =
+            ((ULONGLONG)authoritativeUnit << 40) |
             ((ULONGLONG)m_ulXrunScenario << 32) |
             ((ULONGLONG)m_ulXrunStartPacket << 8) |
             (ULONGLONG)m_ulXrunPacketCount;
@@ -390,6 +490,8 @@ Return Value:
     m_ulXrunScenario = RVF_XRUN_SCENARIO_DISABLED;
     m_ulXrunStartPacket = ULONG_MAX;
     m_ulXrunPacketCount = 0;
+    m_ullXrunStartFrame = MAXULONGLONG;
+    m_ullXrunFrameCount = 0;
     m_bXrunInjectionTarget = FALSE;
     m_ullXrunCompletionIndex = 0;
     m_ullXrunWriteBytePosition = 0;
@@ -731,17 +833,22 @@ VOID CMiniportWaveRTStream::WriteXrunZeroRangeDiagnostic
 {
     PAGED_CODE();
 
-    if (m_pMiniport == NULL)
+    if (m_pMiniport == NULL || m_pWfExt == NULL)
     {
         return;
     }
 
+    ULONGLONG authoritativeUnit =
+        (m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_CONTENT_GAP) ?
+            RVF_XRUN_QUANTUM_UNIT_CAPTURE_FRAME :
+            (m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_OVERFLOW_DROP ?
+                RVF_XRUN_QUANTUM_UNIT_NOTIFICATION_COMPLETION :
+                RVF_XRUN_QUANTUM_UNIT_NONE);
     ULONGLONG derivationFacts =
         (ULONGLONG)(Reason & 0xffff) |
         (((ULONGLONG)NotificationCount & 0xffff) << 16) |
         (((ULONGLONG)m_ulXrunScenario & 0xff) << 32) |
-        (((ULONGLONG)m_ulXrunStartPacket & 0xffff) << 40) |
-        (((ULONGLONG)m_ulXrunPacketCount & 0xff) << 56);
+        ((authoritativeUnit & 0xff) << 40);
 
     m_pMiniport->GetAdapterCommObj()->WriteEtwEvent(
         eMINIPORT_IHV_DEFINED,
@@ -749,6 +856,80 @@ VOID CMiniportWaveRTStream::WriteXrunZeroRangeDiagnostic
         derivationFacts,
         m_ullXrunZeroStartByte,
         m_ullXrunZeroEndByte);
+}
+
+//=============================================================================
+#pragma code_seg("PAGE")
+VOID CMiniportWaveRTStream::WriteXrunFrameQuantumDiagnostic
+(
+    _In_ ULONG Reason
+)
+{
+    PAGED_CODE();
+
+    if (m_pMiniport == NULL)
+    {
+        return;
+    }
+
+    ULONGLONG authoritativeUnit =
+        (m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_CONTENT_GAP) ?
+            RVF_XRUN_QUANTUM_UNIT_CAPTURE_FRAME :
+            (m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_OVERFLOW_DROP ?
+                RVF_XRUN_QUANTUM_UNIT_NOTIFICATION_COMPLETION :
+                RVF_XRUN_QUANTUM_UNIT_NONE);
+    ULONGLONG provenanceFacts =
+        ((ULONGLONG)m_ulXrunScenario & 0xff) |
+        ((authoritativeUnit & 0xff) << 8) |
+        (((ULONGLONG)Reason & 0xffff) << 16) |
+        (((ULONGLONG)m_pWfExt->Format.nBlockAlign & 0xffff) << 32) |
+        (m_bCapture ? (1ULL << 62) : 0ULL) |
+        (m_bXrunInjectionTarget ? (1ULL << 63) : 0ULL);
+
+    m_pMiniport->GetAdapterCommObj()->WriteEtwEvent(
+        eMINIPORT_IHV_DEFINED,
+        RVF_XRUN_ETW_FRAME_QUANTUM_PROVENANCE,
+        provenanceFacts,
+        m_ullXrunStartFrame,
+        m_ullXrunFrameCount);
+}
+
+//=============================================================================
+#pragma code_seg("PAGE")
+BOOLEAN CMiniportWaveRTStream::DeriveXrunFrameZeroRange
+(
+    _Out_ ULONGLONG *ZeroStartByte,
+    _Out_ ULONGLONG *ZeroEndByte
+)
+{
+    PAGED_CODE();
+
+    *ZeroStartByte = 0;
+    *ZeroEndByte = 0;
+
+    if (m_pWfExt == NULL ||
+        m_pWfExt->Format.nBlockAlign == 0 ||
+        m_ulXrunScenario != RVF_XRUN_SCENARIO_CAPTURE_CONTENT_GAP ||
+        !m_bXrunInjectionTarget ||
+        m_ullXrunStartFrame > RVF_XRUN_START_FRAME_MAX ||
+        m_ullXrunFrameCount == 0 ||
+        m_ullXrunFrameCount > RVF_XRUN_FRAME_COUNT_MAX ||
+        m_ullXrunStartFrame > MAXULONGLONG - m_ullXrunFrameCount)
+    {
+        return FALSE;
+    }
+
+    ULONGLONG blockAlign = m_pWfExt->Format.nBlockAlign;
+    ULONGLONG endFrame = m_ullXrunStartFrame + m_ullXrunFrameCount;
+    if (m_ullXrunStartFrame > MAXULONGLONG / blockAlign ||
+        endFrame > MAXULONGLONG / blockAlign)
+    {
+        return FALSE;
+    }
+
+    *ZeroStartByte = m_ullXrunStartFrame * blockAlign;
+    *ZeroEndByte = endFrame * blockAlign;
+    return (*ZeroEndByte > *ZeroStartByte) ? TRUE : FALSE;
 }
 
 //=============================================================================
@@ -936,6 +1117,8 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
     m_ulDmaBufferSize = RequestedSize_;
 
     ULONG zeroRangeReason = RVF_XRUN_ZERO_DERIVATION_DERIVED;
+    ULONGLONG zeroStartByte = 0;
+    ULONGLONG zeroEndByte = 0;
     if (!m_bXrunInjectionTarget)
     {
         zeroRangeReason = RVF_XRUN_ZERO_DERIVATION_NON_TARGET_PIN;
@@ -944,17 +1127,22 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
     {
         zeroRangeReason = RVF_XRUN_ZERO_DERIVATION_SCENARIO_NOT_CONTENT_GAP;
     }
+    else if (!DeriveXrunFrameZeroRange(&zeroStartByte, &zeroEndByte))
+    {
+        zeroRangeReason = RVF_XRUN_ZERO_DERIVATION_INVALID_FRAME_INPUT;
+    }
 
     if (zeroRangeReason == RVF_XRUN_ZERO_DERIVATION_DERIVED)
     {
-        ULONG packetBytes = RequestedSize_ / NotificationCount_;
-        m_ullXrunZeroStartByte = (ULONGLONG)m_ulXrunStartPacket * packetBytes;
-        m_ullXrunZeroEndByte =
-            (ULONGLONG)(m_ulXrunStartPacket + m_ulXrunPacketCount) * packetBytes;
+        ULONGLONG bytesPerFrame = m_pWfExt->Format.nBlockAlign;
+        m_ullXrunZeroStartByte = zeroStartByte;
+        m_ullXrunZeroEndByte = zeroEndByte;
         m_pMiniport->GetAdapterCommObj()->WriteEtwEvent(
             eMINIPORT_IHV_DEFINED,
             RVF_XRUN_ETW_ZERO_RANGE,
-            ((ULONGLONG)packetBytes << 8) | NotificationCount_,
+            ((ULONGLONG)RVF_XRUN_QUANTUM_UNIT_CAPTURE_FRAME << 40) |
+                ((bytesPerFrame & 0xffffffff) << 8) |
+                NotificationCount_,
             m_ullXrunZeroStartByte,
             m_ullXrunZeroEndByte);
     }
@@ -976,6 +1164,7 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
         RequestedSize_,
         STATUS_SUCCESS);
     WriteXrunZeroRangeDiagnostic(zeroRangeReason, NotificationCount_);
+    WriteXrunFrameQuantumDiagnostic(zeroRangeReason);
 
     *AudioBufferMdl_ = pBufferMdl;
     *ActualSize_ = RequestedSize_;
@@ -1234,8 +1423,10 @@ _Out_   MEMORY_CACHING_TYPE    *CacheType_
             0,
             ntStatus);
         WriteXrunZeroRangeDiagnostic(
-            RVF_XRUN_ZERO_DERIVATION_NON_NOTIFICATION,
+            RVF_XRUN_ZERO_DERIVATION_INVALID_ALLOCATION_INPUT,
             0);
+        WriteXrunFrameQuantumDiagnostic(
+            RVF_XRUN_ZERO_DERIVATION_INVALID_ALLOCATION_INPUT);
         return ntStatus;
     }
 
@@ -1257,8 +1448,10 @@ _Out_   MEMORY_CACHING_TYPE    *CacheType_
             0,
             ntStatus);
         WriteXrunZeroRangeDiagnostic(
-            RVF_XRUN_ZERO_DERIVATION_NON_NOTIFICATION,
+            RVF_XRUN_ZERO_DERIVATION_ALLOCATION_FAILED,
             0);
+        WriteXrunFrameQuantumDiagnostic(
+            RVF_XRUN_ZERO_DERIVATION_ALLOCATION_FAILED);
         return ntStatus;
     }
 
@@ -1295,15 +1488,49 @@ _Out_   MEMORY_CACHING_TYPE    *CacheType_
         m_bLoopbackRegistered = TRUE;
     }
 
+    ULONG zeroRangeReason = RVF_XRUN_ZERO_DERIVATION_DERIVED;
+    ULONGLONG zeroStartByte = 0;
+    ULONGLONG zeroEndByte = 0;
+    if (!m_bXrunInjectionTarget)
+    {
+        zeroRangeReason = RVF_XRUN_ZERO_DERIVATION_NON_TARGET_PIN;
+    }
+    else if (m_ulXrunScenario != RVF_XRUN_SCENARIO_CAPTURE_CONTENT_GAP)
+    {
+        zeroRangeReason = RVF_XRUN_ZERO_DERIVATION_SCENARIO_NOT_CONTENT_GAP;
+    }
+    else if (!DeriveXrunFrameZeroRange(&zeroStartByte, &zeroEndByte))
+    {
+        zeroRangeReason = RVF_XRUN_ZERO_DERIVATION_INVALID_FRAME_INPUT;
+    }
+
+    if (zeroRangeReason == RVF_XRUN_ZERO_DERIVATION_DERIVED)
+    {
+        ULONGLONG bytesPerFrame = m_pWfExt->Format.nBlockAlign;
+        m_ullXrunZeroStartByte = zeroStartByte;
+        m_ullXrunZeroEndByte = zeroEndByte;
+        m_pMiniport->GetAdapterCommObj()->WriteEtwEvent(
+            eMINIPORT_IHV_DEFINED,
+            RVF_XRUN_ETW_ZERO_RANGE,
+            ((ULONGLONG)RVF_XRUN_QUANTUM_UNIT_CAPTURE_FRAME << 40) |
+                ((bytesPerFrame & 0xffffffff) << 8),
+            m_ullXrunZeroStartByte,
+            m_ullXrunZeroEndByte);
+    }
+    else
+    {
+        m_ullXrunZeroStartByte = 0;
+        m_ullXrunZeroEndByte = 0;
+    }
+
     WriteXrunAllocationDiagnostic(
         RVF_XRUN_ALLOCATION_PATH_NON_NOTIFICATION,
         0,
         requestedSizeOriginal,
         RequestedSize_,
         STATUS_SUCCESS);
-    WriteXrunZeroRangeDiagnostic(
-        RVF_XRUN_ZERO_DERIVATION_NON_NOTIFICATION,
-        0);
+    WriteXrunZeroRangeDiagnostic(zeroRangeReason, 0);
+    WriteXrunFrameQuantumDiagnostic(zeroRangeReason);
 
     *AudioBufferMdl_ = pBufferMdl;
     *ActualSize_ = RequestedSize_;
