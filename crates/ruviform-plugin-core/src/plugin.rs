@@ -214,8 +214,12 @@ pub trait Plugin: PluginProcessor {
         Err(HostError::Unsupported)
     }
 
-    /// Declares the agreement capability of the coordinated capture
-    /// hooks. Byte-only `save_state` support never implies agreement.
+    /// Declares whether the coordinated capture agreement hooks are
+    /// reachable at the queried layer and lifecycle. Byte-only
+    /// `save_state` support never implies agreement. `Unsupported` is
+    /// phase-dependent for adapters whose ABI object is created during
+    /// `init`; it is not proof that the plugin will remain incapable
+    /// after initialization.
     ///
     /// **RT contract:** non-RT only.
     fn state_capture_capability(&self) -> StateCaptureCapability {
@@ -224,7 +228,10 @@ pub trait Plugin: PluginProcessor {
 
     /// Acknowledges one host-minted capture agreement context. The
     /// default declines with [`HostError::Unsupported`], so plugins do
-    /// not become coordinated implicitly.
+    /// not become coordinated implicitly. A successful acknowledgement
+    /// is meaningful only for a lifecycle where the implementation can
+    /// also capture the host-visible state bytes; pre-init participation
+    /// without a state byte surface is not positive capture evidence.
     ///
     /// **RT contract:** non-RT only.
     ///

@@ -24,7 +24,7 @@ relations:
 
 本書は Issue rf#1072 の partial implementation contractであり、Issueをcloseしない。foundation sliceとproduction reference runner pass-throughに加えて、VST3/CLAP adapterのfixture-private negotiationと両`test_stateful` fixtureのreal ABI evidenceを対象とする。次を満たす。
 
-1. agreement token/capabilityの公開契約をdesign/rustdocに定義する。issuer、scope、generation、expiry、invalidation、processing/lifecycle ordering、L1 trust boundary、failure semanticsを含む。
+1. agreement token/capabilityの公開契約をdesign/rustdocに定義する。issuer、scope、generation、expiry、invalidation、processing/lifecycle ordering、L1 trust boundary、failure semantics、Created boundaryのpositive scopeを含む。
 2. `ruviform-plugin-core`にcapture bytesとは独立したcapability/outcome/provenance APIをadditiveに追加する。
 3. 既存 `Plugin::save_state`/`restore_state`、byte-only `HostCommand::SaveState`、`HostReply::State`、default `HostError::Unsupported`契約を壊さない。
 4. agreement未対応pluginを暗黙にcoordinated扱いしない。
@@ -42,9 +42,24 @@ relations:
 - provenanceは少なくとも`VerifiedAgreement`、`HostStableBoundary`、`Unverified`を区別する。
 - tokenはstate byte列のchecksum/version/integrity mechanismを置き換えない。
 
+## Created boundary契約
+
+- `Created` は中立lifecycle上の stable non-processing boundaryであるが、現行 VST3/CLAP real ABI coordinated captureのpositive capture scopeには含めない。real ABI positive scopeは `Initialized`/`Activated` である。
+- L0 in-process hostではplugin objectが `Created` から存在し得るため、controlled fake-plugin fixtureの `Created` positive evidenceはそのscopeだけで有効である。VST3/CLAP adapterは `init` までABI objectをinstantiateしないため、この結果をreal ABIへ転用しない。
+- `HostCommand::BeginStateCapture` 経由の現行 VST3/CLAP adapterでは、`Created` のagreement beginはcapability query時点でdefined `Unsupported`となり、tokenをmintしない。ここでの `Unsupported` は、そのlayer/lifecycleでagreement hook surfaceへ到達できないことを示すphase-dependentな結果であり、init後のcapability不存在を証明した意味ではない。
+- `Created` positive cellは `NotApplicable` とする。`NotRun` は検証laneを実行していない場合、`Unknown` はcellの能力が未確立な場合に限って使い、`Created` positiveを failureや未実施測定と混同しない。
+- 後続のreal ABI evidenceで追加できるのは `Created` negative contract legである。少なくとも `BeginStateCapture` のdefined `Unsupported`、token非発行、init後の同fixture capabilityとの区別を検証し、positive evidenceと混同しない。
+
+## consumerが区別できる公開情報
+
+- `VerifiedAgreement` はconsumer側の `Coordinated` 相当へ使える唯一のcapture provenanceである。
+- `HostStableBoundary` はhost-only stable boundary（`Quiescent` 相当の上限）であり、plugin agreementを意味しない。
+- `Unverified` はno agreement/unverified（`BestEffort` 相当の上限）であり、processing中のbyte取得成功もcoordinatedへ昇格しない。
+- `HostError::Unsupported` は問い合わせた操作がそのlayer/lifecycle/pluginでsupportedではないことを示す。agreement unsupportedだけではbyte-only state saveの有無を意味しないため、consumerはstate surfaceとagreement capabilityを別の事実として扱う。
+
 ## wire要件
 
-- `WIRE_VERSION = 11`。
+- capture familyはwire v11で追加され、現行 `WIRE_VERSION` はrf#1071 `QueryProvenance` 追加後の12である。capture familyのtag/意味はv11のまま維持する。
 - command tags: `BeginStateCapture = 32`、`CaptureState = 33`。
 - reply tags: `StateCaptureAgreement = 11`、`CapturedState = 12`。
 - `Hello.capabilities` bit 1をstate-capture familyとし、unadvertised childへの同family送信前にdefined `Unsupported`を返す。
@@ -53,19 +68,19 @@ relations:
 
 ## 本 slice で残すもの
 
-consumer更新は実装しない。rf#1071語彙統合はcapture provenance integration sliceで実装したが、real ABI evidenceはruviform `test_stateful` fixtureのopt-in seamに限定され、標準state verbのみのpluginや市販plugin一般へ昇格しない。Created boundaryは後続として正直に記録する。echo-mismatch専用fixture legとexpiry実時間待ちlegは両ABIのreal ABI stateful L1 testで実施済みだが、これらはAC8全項目やIssue closeを意味しない。
+consumer更新は実装しない。rf#1071語彙統合はcapture provenance integration sliceで実装したが、real ABI evidenceはruviform `test_stateful` fixtureのopt-in seamに限定され、標準state verbのみのpluginや市販plugin一般へ昇格しない。Created positiveは現行real ABI coordinated captureのpositive scope外として確定し、残るのはnegative contract legの実装・実測とconsumer採用である。echo-mismatch専用fixture legとexpiry実時間待ちlegは両ABIのreal ABI stateful L1 testで実施済みだが、これらはAC8全項目やIssue closeを意味しない。
 
 ## fixture-private ABI要件
 
 - VST3は`RVFSTATECAPT0001`のversioned `FUnknown` custom interface、CLAPは`ruviform.state-capture` versioned extensionを使う。contract versionは両方とも`1`。
 - scope/boundary/lifecycle discriminantとreserved fieldはdesign文書の固定値に従い、unknown valueはfail-closedとする。
 - adapterはhost-minted tokenを改変せずpass-throughし、exact echo確認後にstandard state verbでbytesを取得する。token/metadataをRFST byte列へ埋め込まない。
-- `Declared`はlive ABI object上のversion handshake成功だけを意味し、標準state verbやfixture/descriptor名を根拠にしない。
+- `Declared`はlive ABI object上のversion handshake成功だけを意味し、標準state verbやfixture/descriptor名を根拠にしない。init前にABI objectが存在しない現行adapterでは、`Created` のseam不在を `Declared` へ潰さない。
 - echo-mismatch negative evidence専用の制御はfixture-privateかつinstance-scopedでなければならない。本実装ではfixture-private sentinel gain `f64::MIN_POSITIVE`のrestoreだけがwrong echoをarmし、default経路はexact echoを維持する。armed instanceは正しいtoken acknowledgement後の成功echoで`nonce`だけを`wrapping_add(1)`ずらし、hostは`PluginFailed`でfail-closedする。unknown/stale token、expiry、seam failure、save failureとは区別する。
 
 ## rf#1071 offline attestation integration要件（implemented in the follow-up slice）
 
-- offline positive evidenceへ使えるのは stable non-processing boundaryの Agreed captureと `VerifiedAgreement` provenanceだけである。
+- offline positive evidenceへ使えるのは stable non-processing boundaryの Agreed captureと `VerifiedAgreement` provenanceだけである。現行real ABI offline positive scopeは `Activated` であり、`Created` positiveを必要としない。
 - `HostStableBoundary`、`Unverified`、byte-only save、capability unsupported、processing中captureは offline `Verified`へ昇格しない。
 - agreement tokenはephemeralであり、offline scope identityへraw token/generation/nonce/expiryを混ぜない。token結果だけを outcome evidenceへ分類記録する。
 - capture bytesと同一state `SaveState` bytesの一致はequivalence checkであり、byte-only saveを coordinated capture provenanceへ昇格する根拠ではない。

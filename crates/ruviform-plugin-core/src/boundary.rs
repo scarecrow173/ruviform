@@ -1252,7 +1252,9 @@ pub enum StateCaptureMode {
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StateCaptureAgreementCapability {
-    /// No agreement hook surface.
+    /// No agreement hook surface is reachable at the queried layer or
+    /// lifecycle. For phase-dependent adapters this is not proof that
+    /// the plugin will remain incapable after initialization.
     Unsupported,
     /// The plugin declares the agreement hooks.
     Declared,
@@ -1313,6 +1315,10 @@ pub struct StateCaptureResponse {
 /// boundary, minted a single-use token, received successful plugin
 /// acknowledgement, and received an exact token echo. It does not prove
 /// that a buggy or malicious plugin froze private mutation sources.
+/// The lifecycle in the value is part of the evidence scope: an
+/// in-process `Created` fixture result must not be copied onto real
+/// ABI adapters whose ABI object and state surface exist only after
+/// initialization.
 ///
 /// **RT contract:** RT-suitable — `Copy` value type.
 #[non_exhaustive]
@@ -1350,6 +1356,13 @@ pub struct StateCaptureOutcome {
 
 /// True exactly for `Created`, `Initialized`, and `Activated` — the
 /// stable non-processing capture boundaries.
+///
+/// Stability is a necessary lifecycle condition, not proof that the
+/// state byte surface or agreement seam is reachable there. In
+/// particular, the current VST3/CLAP real ABI adapters instantiate
+/// their ABI objects during `init`, so their positive coordinated
+/// capture evidence is scoped to `Initialized`/`Activated` even though
+/// `Created` remains stable in the neutral lifecycle model.
 ///
 /// **RT contract:** RT-suitable — `const`, pure.
 #[must_use]
@@ -1402,8 +1415,11 @@ impl StateCaptureIssuer {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    /// Mints a candidate token at a stable boundary. If the plugin
-    /// acknowledgement hook fails, the caller must invalidate it.
+    /// Mints a candidate token at a stable boundary. Boundary stability
+    /// is only the lifecycle precondition; callers must already have
+    /// established that the plugin declares a reachable agreement hook.
+    /// If the plugin acknowledgement hook fails, the caller must
+    /// invalidate the candidate.
     ///
     /// # Errors
     ///
