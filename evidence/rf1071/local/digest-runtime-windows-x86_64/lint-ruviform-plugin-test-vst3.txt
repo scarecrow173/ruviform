@@ -1,0 +1,5 @@
+[lint] $ if [ "$#" -lt 1 ]; then
+    Checking ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1071-digest-runtime\crates\ruviform-plugin-test-vst3)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.55s
+mbx[cache]: 0 hits, 1 misses, 1 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 331765 compilations, each compiled once and served warm ever since

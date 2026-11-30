@@ -114,7 +114,7 @@ capability matrix に offline render support を独立次元で追加する。`s
 - AC3（capability matrix）: FR-5 を `cap.rs` と regression testで示す。
 - AC9 のうち foundation regression: FR-4 を production bridge integration testで示す。
 
-AC4-7 は positive harness sliceで、AC8 crash/timeout injection matrixは AC8 residual sliceで実行する。render program digest runtime 照合、host provenance query、sub-`max_frames` split positive化は後続であり、Passへ読み替えない。rf#1072 capture provenance語彙統合は本 sliceの要件である。
+AC4-7 は positive harness sliceで、AC8 crash/timeout injection matrixは AC8 residual sliceで実行する。render program digest runtime 照合は本 sliceの要件である。host provenance query、sub-`max_frames` split positive化は後続であり、Passへ読み替えない。rf#1072 capture provenance語彙統合は本 sliceの要件である。
 
 
 ## AC4-7 positive harness requirements（implemented in this slice）
@@ -131,13 +131,16 @@ AC4-7 は positive harness sliceで、AC8 crash/timeout injection matrixは AC8 
 - FR-12: VST3/CLAPそれぞれについて、real ABI `test_fault` fixtureの in-band `Fault` parameterで offline render中の `abort`・nonzero `exit`・`hang`を注入する。注入は production scan/load/instantiate/activate/start/attach/graph/render経路内で行い、外部kill・env var・argv・直接signalで代用しない。
 - FR-13: `hang`は bounded control probeと host notificationに結び付け、`FailureCause::Timeout`または同等のauthoritative observation、使用timeout、lifecycle、exit statusを記録する。substitute/passthrough outputを成功や `Unsupported`にしない。
 - FR-14: verification failure、missing artifact、crash abort/exit、timeout hang、attestation scope mismatchを同一 machine-readable outcome系列へ統合し、両ABIのcase idと artifact metadataを個別に記録する。
-- FR-15: outcome schema `rf1071-offline-outcome/3`の実行結果語彙は `Pass`/`Fail`/`NotRun`/`Unsupported`とする。provisional失敗で confirmationを実行しない場合だけ `NotRun`、技術的に利用できない場合だけ `Unsupported`とし、missing artifact・crash/timeout・scope mismatchをそれらへ潰さない。
+- FR-15: outcome schema `rf1071-offline-outcome/4`の実行結果語彙は `Pass`/`Fail`/`NotRun`/`Unsupported`とする。provisional失敗で confirmationを実行しない場合だけ `NotRun`、技術的に利用できない場合だけ `Unsupported`とし、missing artifact・crash/timeout・scope mismatchをそれらへ潰さない。
 - FR-16: crash/timeoutに起因する generated output欠損を independent missing fixture artifactと混同しない。required input fixture、runner、generated output、evidence artifactを別fieldで記録する。
 
 ## capture provenance integration requirements（implemented in this slice）
 
 - FR-17: positive harnessの canonical initial stateは、activate後かつprocessing前の stable non-processing boundaryで `BeginStateCapture`/`CaptureState` の Agreed captureから取得する。measurementとconfirmationで tokenを再利用しない。
 - FR-18: capture bytesは canonical initial state serializationとして digestへ使い、同一stateの `SaveState` byte oracleと byte-identicalであることを確認する。byte一致は equivalence checkであり、byte-only saveを coordinated captureへ昇格する根拠ではない。
-- FR-19: `OfflineRenderScope`/evidence/outcome schema v3は capture capability、mode、provenance、lifecycle boundary、initial-state source、agreement token結果、byte oracle一致を機械可読に保持する。raw token・nonce・expiryは stable scope identityへ混ぜない。
+- FR-19: `OfflineRenderScope`/evidence/outcome schema v4は capture capability、mode、provenance、lifecycle boundary、initial-state source、agreement token結果、byte oracle一致を機械可読に保持する。raw token・nonce・expiryは stable scope identityへ混ぜない。
 - FR-20: capability unsupported、byte-only save only、`HostStableBoundary`/`Unverified`、processing中capture、token reuse/stale/mismatch/echo failureは offline `Verified`へ昇格しない。real ABIで安全に発生させられない mismatchは bridge validationで fail-closedを示し、成功を偽装しない。
-- FR-21: AC8 crash/timeout scaffoldは弱化しない。capture unsupportedを schema v3へ記録し、`verified_issued=false`を維持する。
+- FR-21: AC8 crash/timeout scaffoldは弱化しない。capture unsupportedを schema v4へ記録し、`verified_issued=false`を維持する。
+
+- FR-22: positive harnessは render直前に actual `RenderSpec`、driver transport commands、install済み event plan、input parameterから canonical serialization v2の runtime digestを再計算し、attestation scope digestとの完全一致を確認する。digest不能・形式不正・不一致は renderを実行せず `Fail + render_program_digest_mismatch`、`verified_issued=false` とする。
+- FR-23: 両ABIの real ABI L1 negative regressionで、attested programと runtime programが異なる入力が offline preflightを通過しても runtime gateでrejectされ、`transport_program_digest_match=false`、attestation/runtime両digest、render未実行を schema v4へ記録する。

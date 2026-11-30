@@ -307,6 +307,28 @@ fn unverified_attestation_never_projects_verified() {
 }
 
 #[test]
+fn runtime_transport_program_digest_match_is_exact_and_fail_closed() {
+    let cfg = attach_config();
+    let mut scope = scope_for(&cfg);
+    scope.transport_program_sha256 = sha('f');
+    let attestation = OfflineRenderAttestation::verified(scope, evidence()).unwrap();
+    let matching = sha('f');
+    assert!(attestation.runtime_transport_program_matches(&matching));
+    assert!(
+        !attestation.runtime_transport_program_matches(&sha('3')),
+        "a one-digest difference must fail closed"
+    );
+    assert!(
+        !attestation.runtime_transport_program_matches("2"),
+        "short input is not a SHA-256 digest"
+    );
+    assert!(
+        !attestation.runtime_transport_program_matches(&sha('f').to_uppercase()),
+        "uppercase hex is outside the canonical digest format"
+    );
+}
+
+#[test]
 fn constructors_reject_invalid_digests_and_missing_detail() {
     let cfg = attach_config();
     let mut uppercase = scope_for(&cfg);

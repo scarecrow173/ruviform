@@ -1,0 +1,17 @@
+[check] $ cargo check --locked --all-targets -p ruviform-audio-plugin-bridge
+    Checking windows-sys v0.61.2
+   Compiling syn v3.0.10
+   Compiling fearless_simd_macros v0.1.0
+    Checking audio_thread_priority v0.38.0
+    Checking ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1071-digest-runtime\crates\ruviform-io-file)
+    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1071-digest-runtime\crates\ruviform-plugin-host)
+    Checking ruviform-midi-device v0.1.0 (G:\orca\workspaces\ruviform\rf1071-digest-runtime\crates\ruviform-midi-device)
+    Checking ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1071-digest-runtime\crates\ruviform-exec)
+    Checking ruviform-math v0.1.0 (G:\orca\workspaces\ruviform\rf1071-digest-runtime\crates\ruviform-math)
+    Checking ruviform-dsp v0.1.0 (G:\orca\workspaces\ruviform\rf1071-digest-runtime\crates\ruviform-dsp)
+    Checking ruviform-audio-analysis v0.1.0 (G:\orca\workspaces\ruviform\rf1071-digest-runtime\crates\ruviform-audio-analysis)
+    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1071-digest-runtime\crates\ruviform-audio)
+    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1071-digest-runtime\crates\ruviform-audio-plugin-bridge)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.75s
+mbx[cache]: 12 hits, 8 misses; 0 B downloaded, 0 B uploaded, 496.1 KiB stored locally
+mbx[savings]: the running total stands at 5d 16h across 9827 builds. nobody is counting except the box.

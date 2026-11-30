@@ -60,7 +60,7 @@ relations:
 
 `OfflineRenderSupport::Verified` を、plugin 実装や VST3/CLAP 標準一般の性質ではなく、**1 つの plugin instance に対する scoped verification の結果**として定義する。production bridge は attestation 入力がない限り `Unknown` のままとし、scope が一致しない入力や未検証入力を `Verified` へ昇格しない。
 
-本書は scoped attestation と real ABI offline verification harness の authoritative contract を定める。real ABI harness、positive Verified issuance、fixture oracle、L1 execution evidence は AC4-7 slice で、crash/timeout injection・missing artifact・scope mismatch を含む AC8 outcome matrix は AC8 residual sliceで実装した。render program digest runtime 照合、host provenance query、sub-`max_frames` split positive 化は後続である。rf#1072 capture provenance語彙統合は本 sliceで実装した。
+本書は scoped attestation と real ABI offline verification harness の authoritative contract を定める。real ABI harness、positive Verified issuance、fixture oracle、L1 execution evidence は AC4-7 slice で、crash/timeout injection・missing artifact・scope mismatch を含む AC8 outcome matrix は AC8 residual sliceで実装した。render program digest runtime 照合は本書の runtime digest gate sliceで実装した。host provenance query、sub-`max_frames` split positive 化は後続である。rf#1072 capture provenance語彙統合は本 sliceで実装した。
 
 ## 用語と責務
 
@@ -173,3 +173,11 @@ crash は `HostNotification::InstanceFailed`、lifecycle `Failed`、exit code/si
 machine-readable outcome schemaは当初 `rf1071-offline-outcome/2`だったが、capture provenance integrationで `rf1071-offline-outcome/3`へ更新した。各行は ABI、host mode、plugin identity、case/phase、injection種別、`Pass`/`Fail`/`NotRun`/`Unsupported`、failure種別、非空 detail、`verified_issued`、fixture/runner/generated/evidence artifact、oracle verdict、L1 counters、crash/timeout observationを持つ。required input fixture artifact、generated output artifact、evidence artifactを区別し、crash/timeout後に generated outputが欠ける事象を独立な missing artifactへ潰さない。missing artifactは canonical artifactを削除せず、実 laneと同じ required-artifact validation境界に存在しない temp pathを入力して `Fail` classificationを検証する。
 
 scope mismatchは real ABI attach/preflight経路で、live-input presenceが一致しない attestationが `Verified`へ投影されず `preflight_rejected=true`となることを記録する。callback chunk 128 probeは引き続き verification failure evidenceであり、sub-max split positive化には転用しない。自然な `Unsupported` caseはこの matrixにないため捏造せず、schema/classifier controlで `Unsupported` が `Fail`/`NotRun`へ潰れないことを固定する。
+
+## render program digest runtime照合 update（2026-11-30）
+
+attestation/evidence に記録する transport/event program digest は、render geometry（sample rate、layout、range、tail、job window、callback chunk）、deterministic input coefficient、driver transport command、node control の Play 入力、実際に install する event plan の position/sequence/parameter bitsから作る canonical serialization v2 の SHA-256とする。event payloadはこの harnessが実際に使う parameter eventだけを canonicalizeし、未対応 payloadを別名へ潰さず digest計算不能として fail-closed にする。
+
+positive harnessは render 実行直前に、`render()` へ渡す `RenderSpec`、driver transport commands、install した同一 event plan、input parameterから runtime digestを再計算する。`OfflineRenderAttestation::runtime_transport_program_matches` による一致確認ができない場合は renderを実行せず、outcomeを `Fail + render_program_digest_mismatch`、`verified_issued=false` とする。digestは attach時に hostから観測できないため offline preflightは通過し得るが、これを Verified evidenceへ使わない authoritative な harness gateを別に置く。
+
+negative regression では、attestation scopeへ first gain eventを1 frameずらした programの digestを残し、runtimeでは baseline programを使う。両ABIの real ABI L1 production routeで `transport_program_digest_match=false`、preflight非reject、render未実行、`verified_issued=false` を記録する。schema v4は attestation digest、runtime digest、match結果を別fieldに保持し、digest mismatchを oracle mismatchや scope mismatchへ潰さない。

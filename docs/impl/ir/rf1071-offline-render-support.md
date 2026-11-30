@@ -163,4 +163,21 @@ canonical lane `mise run test-l1-real-plugin` で VST3/CLAP positive confirmatio
 
 ### Remaining residual
 
-render program digest runtime照合、host provenance query、sub-`max_frames` split positive化、consumer利用、Created boundary real ABI capture、echo-mismatch/expiry real ABI拡張は本 sliceでも未対応である。
+host provenance query、sub-`max_frames` split positive化、consumer利用、Created boundary real ABI capture、echo-mismatch/expiry real ABI拡張は未対応である。render program digest runtime照合は次節の updateで実装した。
+
+## render program digest runtime verification update（2026-11-30）
+
+### Changes
+
+- `OfflineRenderAttestation::runtime_transport_program_matches` を追加し、runtime再計算digestの形式とscope digest完全一致を fail-closed に判定するbridge APIにした。canonical serialization自体の正しさや artifact provenanceはこのAPIの保証外である。
+- VST3/CLAP real ABI harnessの canonical serializationを v2へ更新し、render geometry、callback chunk、input coefficient/bit pattern、driver transport command、node control Play、installする event planの position/sequence/parameter bitsを含めた。入力とoracleは同じ `InputProgram` を使う。
+- render直前に actual `RenderSpec`・commands・event plan・inputから runtime digestを再計算し、mismatchまたは digest計算不能なら renderを実行しない gateを追加した。positive measurement/confirmation/split/crash-timeout legsは `transport_program_digest_match=true` を記録する。
+- 両ABIに `render_program_digest_mismatch` negative regressionを追加した。attested digestだけを1 frameずらした programへ変え、preflight非reject・render未実行・`Fail`・`verified_issued=false` を確認する。outcome schemaは `rf1071-offline-outcome/4` で runtime digestとmatch結果を保持する。
+
+### Validation
+
+canonical lane `mise run test-l1-real-plugin` の実走で、両ABI baseline confirmationが `Pass` かつ digest一致、digest mismatch caseが `Fail + render_program_digest_mismatch` かつ `verified_issued=false` となった。最終 lane matrixと raw evidenceは `evidence/rf1071/verification.md` に記録する。
+
+### Remaining residual
+
+host provenance query、sub-`max_frames` split positive化、consumer利用、Created boundary real ABI capture、echo-mismatch/expiry real ABI拡張は本 sliceでも未対応である。docs indexは Coordinatorが統合時に整備する。

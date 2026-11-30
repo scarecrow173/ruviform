@@ -58,8 +58,8 @@ use ruviform_io_file::{
 };
 use ruviform_media_core::{
     BlockContract, DeliveryPolicy, EngineFrame, InBlockTransportSupport, MediaTime, PlanGeneration,
-    ScheduleBudget, ScheduledEvent, TimeBase, TransportCommand, TransportPlanBuilder,
-    TransportScheduler,
+    ScheduleBudget, ScheduledEvent, TimeBase, TransportCommand, TransportPlan,
+    TransportPlanBuilder, TransportScheduler,
 };
 use ruviform_media_io::{Encoder, Error as MediaError, Frame, Muxer, Packet, StreamInfo};
 use ruviform_plugin_core::{
@@ -84,7 +84,7 @@ const LOOKAHEAD_BLOCKS: u32 = 64;
 const L1_LATENCY: u32 = LOOKAHEAD_BLOCKS * FRAMES_U32;
 const JOB_END: u64 = RANGE_END + TAIL_FRAMES + L1_LATENCY as u64;
 const ORACLE_NAME: &str = "rf1071-stateful-gain-oracle-v1";
-const OUTCOME_SCHEMA: &str = "rf1071-offline-outcome/3";
+const OUTCOME_SCHEMA: &str = "rf1071-offline-outcome/4";
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
 const HANG_COMMAND_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -384,12 +384,49 @@ fn sha256_hex(bytes: &[u8]) -> String {
 // CaptureEncoder/NullMuxer. Production output surfaces are not changed.
 // ---------------------------------------------------------------------------
 
-fn input_sample(channel: usize, position: usize) -> f32 {
-    let bucket = u8::try_from((position * 7 + channel * 31) % 97).unwrap();
-    (f32::from(bucket) / 97.0) * 1.5 - 0.75
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct InputProgram {
+    position_coefficient: usize,
+    channel_coefficient: usize,
+    modulus: usize,
+    scale: f32,
+    offset: f32,
 }
 
-struct SignalFeeder;
+impl InputProgram {
+    fn sample(self, channel: usize, position: usize) -> f32 {
+        let bucket = u8::try_from(
+            (position * self.position_coefficient + channel * self.channel_coefficient)
+                % self.modulus,
+        )
+        .unwrap();
+        #[expect(clippy::cast_precision_loss)]
+        let modulus = self.modulus as f32;
+        (f32::from(bucket) / modulus) * self.scale + self.offset
+    }
+}
+
+const INPUT_PROGRAM: InputProgram = InputProgram {
+    position_coefficient: 7,
+    channel_coefficient: 31,
+    modulus: 97,
+    scale: 1.5,
+    offset: -0.75,
+};
+
+fn input_sample(channel: usize, position: usize) -> f32 {
+    INPUT_PROGRAM.sample(channel, position)
+}
+
+struct SignalFeeder {
+    program: InputProgram,
+}
+
+impl SignalFeeder {
+    const fn new(program: InputProgram) -> Self {
+        Self { program }
+    }
+}
 
 impl InputFeeder for SignalFeeder {
     fn feed(&mut self, _port: PortId, ctx: &FeedContext, slot: &mut Slot) {
@@ -399,7 +436,7 @@ impl InputFeeder for SignalFeeder {
                 continue;
             };
             for (j, dst) in plane[..ctx.frames].iter_mut().enumerate() {
-                *dst = input_sample(ch, pos + j);
+                *dst = self.program.sample(ch, pos + j);
             }
         }
     }
@@ -626,32 +663,275 @@ impl CaseProgram {
     }
 }
 
-fn canonical_transport_program(chunk: u32, program: CaseProgram) -> String {
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct RenderProgramSpec {
+    sample_rate: SampleRate,
+    layout: ChannelLayout,
+    range_start: u64,
+    range_end: u64,
+    tail: TailSpec,
+    job_start: u64,
+    job_end: u64,
+    callback_chunk: u32,
+}
+
+impl RenderProgramSpec {
+    fn new(callback_chunk: u32) -> Self {
+        Self {
+            sample_rate: rate(),
+            layout: ChannelLayout::Stereo,
+            range_start: RANGE_START,
+            range_end: RANGE_END,
+            tail: TailSpec::Known(TAIL_FRAMES),
+            job_start: 0,
+            job_end: JOB_END,
+            callback_chunk,
+        }
+    }
+
+    fn from_render_spec(spec: &RenderSpec) -> Self {
+        Self {
+            sample_rate: spec.sample_rate,
+            layout: spec.layout,
+            range_start: spec.range_start,
+            range_end: spec.range_end,
+            tail: spec.tail,
+            job_start: spec.job_start,
+            job_end: spec.job_end,
+            callback_chunk: spec.callback_chunk,
+        }
+    }
+
+    fn render_spec(self, output_port: PortId) -> RenderSpec {
+        RenderSpec {
+            sample_rate: self.sample_rate,
+            layout: self.layout,
+            output_port,
+            range_start: self.range_start,
+            range_end: self.range_end,
+            tail: self.tail,
+            job_start: self.job_start,
+            job_end: self.job_end,
+            callback_chunk: self.callback_chunk,
+        }
+    }
+}
+
+fn build_render_transport() -> RenderTransport<u8> {
+    let mut transport = RenderTransport::<u8> {
+        scheduler: TransportScheduler::new(
+            frame_base(),
+            BlockContract::new(1, FRAMES_U32, InBlockTransportSupport::Unknown),
+            DeliveryPolicy::Exact,
+            ScheduleBudget::default(),
+        ),
+        commands: Vec::new(),
+        plans: Vec::new(),
+    };
+    let epoch = transport.scheduler.epoch();
+    transport.commands.push(StagedCommand {
+        command: TransportCommand::Play,
+        due: EngineFrame::new(epoch, 0),
+    });
+    transport
+}
+
+const NODE_CONTROL_PLAY_FRAME: u64 = 0;
+
+fn build_event_plan(
+    program: CaseProgram,
+    mismatch_first_event: bool,
+) -> Arc<TransportPlan<EventKind>> {
+    let mut builder = TransportPlanBuilder::<EventKind>::new(frame_base(), PlanGeneration::new(1));
     match program {
         CaseProgram::Gain => {
-            let mut out = format!(
-                "rf1071-transport-program-v1\nsample_rate={RATE}\nrange={RANGE_START}..{RANGE_END}\ntail=Known({TAIL_FRAMES})\njob=0..{JOB_END}\ncallback_chunk={chunk}\ninput=((p*7+ch*31)%97)/97*1.5-0.75\ninitial_gain_plain=1.0\nevents="
-            );
             for ev in gain_events() {
-                write!(
-                    out,
-                    "({},{},0x{:016x})",
-                    ev.frame,
-                    ev.sequence,
-                    ev.normalized.to_bits()
+                let frame = ev.frame + u64::from(mismatch_first_event && ev.sequence == 0);
+                builder
+                    .event(
+                        MediaTime::new(i64::try_from(frame).unwrap(), frame_base()),
+                        ev.sequence,
+                        EventKind::ParamValue(ParamEvent {
+                            param_id: ParamId(0),
+                            value: ParamValue::new(ev.normalized).unwrap(),
+                        }),
+                    )
+                    .unwrap();
+            }
+        }
+        CaseProgram::Fault(fault) => {
+            // Frame 1 is inside the first rendered physical block. The
+            // fixture executes the armed fault at the end of whichever
+            // block carries this event, so the crash/hang is a render-time
+            // process-block event rather than a post-render external kill.
+            let frame = if mismatch_first_event { 2 } else { 1 };
+            builder
+                .event(
+                    MediaTime::new(frame, frame_base()),
+                    0,
+                    EventKind::ParamValue(ParamEvent {
+                        param_id: ParamId(0),
+                        value: ParamValue::new(fault.normalized()).unwrap(),
+                    }),
                 )
                 .unwrap();
-            }
-            out.push('\n');
-            out
         }
-        CaseProgram::Fault(fault) => format!(
-            "rf1071-fault-injection-program-v1\nsample_rate={RATE}\nrange={RANGE_START}..{RANGE_END}\ntail=Known({TAIL_FRAMES})\njob=0..{JOB_END}\ncallback_chunk={chunk}\ninput=((p*7+ch*31)%97)/97*1.5-0.75\nfault_event=(frame=1,sequence=0,plain_bits=0x{:016x},normalized_bits=0x{:016x},mode={})\n",
-            fault.plain_value().to_bits(),
-            fault.normalized().to_bits(),
-            fault.label()
-        ),
     }
+    Arc::new(builder.build())
+}
+
+fn event_plan(program: CaseProgram) -> Arc<TransportPlan<EventKind>> {
+    build_event_plan(program, false)
+}
+
+fn mismatched_event_plan(program: CaseProgram) -> Arc<TransportPlan<EventKind>> {
+    build_event_plan(program, true)
+}
+
+fn canonical_time_base(base: TimeBase) -> String {
+    format!("{}:{}", base.numerator(), base.denominator())
+}
+
+fn canonical_media_time(time: MediaTime) -> String {
+    format!("{}@{}", time.value(), canonical_time_base(time.base()))
+}
+
+fn canonical_tail(tail: TailSpec) -> Option<String> {
+    match tail {
+        TailSpec::None => Some("None".to_owned()),
+        TailSpec::Known(frames) => Some(format!("Known({frames})")),
+        TailSpec::Estimated(frames) => Some(format!("Estimated({frames})")),
+        _ => None,
+    }
+}
+
+fn canonical_input_program(program: InputProgram) -> String {
+    format!(
+        "input=(position_coefficient={},channel_coefficient={},modulus={},scale_bits=0x{:08x},offset_bits=0x{:08x})",
+        program.position_coefficient,
+        program.channel_coefficient,
+        program.modulus,
+        program.scale.to_bits(),
+        program.offset.to_bits()
+    )
+}
+
+fn canonical_transport_command(staged: &StagedCommand) -> Option<String> {
+    let command = match staged.command {
+        TransportCommand::Play => "play".to_owned(),
+        TransportCommand::Pause => "pause".to_owned(),
+        TransportCommand::Stop => "stop".to_owned(),
+        TransportCommand::Seek(position) => {
+            format!("seek({})", canonical_media_time(position))
+        }
+        TransportCommand::SetLoop(range) => {
+            let duration = range.duration();
+            format!(
+                "set_loop(start={},duration={}@{})",
+                canonical_media_time(range.start()),
+                duration.value(),
+                canonical_time_base(duration.base())
+            )
+        }
+        TransportCommand::ClearLoop => "clear_loop".to_owned(),
+        _ => return None,
+    };
+    Some(format!(
+        "(command={command},due_epoch={},due_frame={})",
+        staged.due.epoch().get(),
+        staged.due.frame()
+    ))
+}
+
+fn canonical_event_payload(payload: EventKind) -> Option<String> {
+    match payload {
+        EventKind::ParamValue(event) => Some(format!(
+            "param(id={},normalized_bits=0x{:016x})",
+            event.param_id.0,
+            event.value.get().to_bits()
+        )),
+        // この harness の canonical program は parameter event専用である。
+        // 未知または未対応のpayloadを別名へ潰さず、digest計算不能として
+        // runtime gateをfail-closedにする。
+        _ => None,
+    }
+}
+
+fn canonical_transport_program(
+    spec: RenderProgramSpec,
+    commands: &[StagedCommand],
+    event_plan: &TransportPlan<EventKind>,
+    input: InputProgram,
+) -> Option<String> {
+    let tail = canonical_tail(spec.tail)?;
+    let mut out = format!(
+        "rf1071-transport-program-v2\nsample_rate={}\nlayout=(speaker_mask=0x{:08x},channels={})\nrange={}..{}\ntail={tail}\njob={}..{}\ncallback_chunk={}\n{}\nnode_control=(play_at_frame={NODE_CONTROL_PLAY_FRAME})\ninitial_gain_plain=1.0\ncommands=",
+        spec.sample_rate.get(),
+        spec.layout.speaker_mask().bits(),
+        spec.layout.channels(),
+        spec.range_start,
+        spec.range_end,
+        spec.job_start,
+        spec.job_end,
+        spec.callback_chunk,
+        canonical_input_program(input),
+    );
+    for staged in commands {
+        write!(out, "{}", canonical_transport_command(staged)?).unwrap();
+    }
+    write!(
+        out,
+        "\nevent_plan=(generation={},frame_base={},events=",
+        event_plan.generation.get(),
+        canonical_time_base(event_plan.frame_base)
+    )
+    .unwrap();
+    for event in &event_plan.events {
+        let payload = canonical_event_payload(event.payload)?;
+        let transport_generation = event.transport_generation.map_or_else(
+            || "none".to_owned(),
+            |generation| generation.get().to_string(),
+        );
+        write!(
+            out,
+            "(ticks={},position={},sequence={},plan_generation={},transport_generation={},payload={})",
+            event.position_ticks(),
+            canonical_media_time(event.position),
+            event.source_sequence,
+            event.plan_generation.get(),
+            transport_generation,
+            payload
+        )
+        .unwrap();
+    }
+    out.push_str(")\n");
+    Some(out)
+}
+
+fn transport_program_digest(
+    spec: RenderProgramSpec,
+    commands: &[StagedCommand],
+    event_plan: &TransportPlan<EventKind>,
+    input: InputProgram,
+) -> Option<String> {
+    canonical_transport_program(spec, commands, event_plan, input)
+        .map(|program| sha256_hex(program.as_bytes()))
+}
+
+fn reference_transport_digest_with_mismatch(
+    chunk: u32,
+    program: CaseProgram,
+    mismatch_first_event: bool,
+) -> String {
+    let transport = build_render_transport();
+    let plan = build_event_plan(program, mismatch_first_event);
+    transport_program_digest(
+        RenderProgramSpec::new(chunk),
+        &transport.commands,
+        &plan,
+        INPUT_PROGRAM,
+    )
+    .expect("the rf1071 canonical render program uses supported parameter events")
 }
 
 fn initial_state_digest(blob: &[u8]) -> String {
@@ -659,7 +939,11 @@ fn initial_state_digest(blob: &[u8]) -> String {
 }
 
 fn transport_digest(chunk: u32, program: CaseProgram) -> String {
-    sha256_hex(canonical_transport_program(chunk, program).as_bytes())
+    reference_transport_digest_with_mismatch(chunk, program, false)
+}
+
+fn mismatched_transport_digest(chunk: u32, program: CaseProgram) -> String {
+    reference_transport_digest_with_mismatch(chunk, program, true)
 }
 
 fn git_revision() -> String {
@@ -827,46 +1111,11 @@ fn capture_initial_state(
 
 fn install_event_program(
     control: &mut ruviform_audio_plugin_bridge::PluginNodeControl,
-    program: CaseProgram,
+    plan: Arc<TransportPlan<EventKind>>,
 ) {
-    let mut builder = TransportPlanBuilder::<EventKind>::new(frame_base(), PlanGeneration::new(1));
-    match program {
-        CaseProgram::Gain => {
-            for ev in gain_events() {
-                builder
-                    .event(
-                        MediaTime::new(i64::try_from(ev.frame).unwrap(), frame_base()),
-                        ev.sequence,
-                        EventKind::ParamValue(ParamEvent {
-                            param_id: ParamId(0),
-                            value: ParamValue::new(ev.normalized).unwrap(),
-                        }),
-                    )
-                    .unwrap();
-            }
-        }
-        CaseProgram::Fault(fault) => {
-            // Frame 1 is inside the first rendered physical block. The
-            // fixture executes the armed fault at the end of whichever
-            // block carries this event, so the crash/hang is a render-time
-            // process-block event rather than a post-render external kill.
-            builder
-                .event(
-                    MediaTime::new(1, frame_base()),
-                    0,
-                    EventKind::ParamValue(ParamEvent {
-                        param_id: ParamId(0),
-                        value: ParamValue::new(fault.normalized()).unwrap(),
-                    }),
-                )
-                .unwrap();
-        }
-    }
+    control.install_plan(plan, 0).expect("install event plan");
     control
-        .install_plan(Arc::new(builder.build()), 0)
-        .expect("install event plan");
-    control
-        .request(TransportCommand::Play, 0)
+        .request(TransportCommand::Play, NODE_CONTROL_PLAY_FRAME)
         .expect("play command");
 }
 
@@ -1045,6 +1294,8 @@ struct PhaseOutcome {
     judgment: &'static str,
     initial_state_sha256: Option<String>,
     transport_program_sha256: Option<String>,
+    runtime_transport_program_sha256: Option<String>,
+    transport_program_digest_match: Option<bool>,
     fixture_artifact: ArtifactOutcome,
     runner_artifact: ArtifactOutcome,
     generated_output_artifact: ArtifactOutcome,
@@ -1085,6 +1336,8 @@ fn outcome_shell(
         judgment: "negative",
         initial_state_sha256: None,
         transport_program_sha256: None,
+        runtime_transport_program_sha256: None,
+        transport_program_digest_match: None,
         fixture_artifact: validate_required_artifact(&fixture_path(), "input fixture cdylib"),
         runner_artifact: validate_required_artifact(&runner_path(), "L1 runner executable"),
         generated_output_artifact: absent_artifact("render not executed"),
@@ -1122,6 +1375,7 @@ struct RenderCase {
     judgment: &'static str,
     descriptor: PluginDescriptor,
     program: CaseProgram,
+    mismatched_attestation_digest: bool,
 }
 
 fn wait_instance_failure(
@@ -1287,7 +1541,7 @@ fn run_render_case(case: RenderCase) -> PhaseOutcome {
     let cfg = attach_config();
     outcome.capture_scope = Some(initial.capture_scope.clone());
     outcome.capture_evidence = Some(initial.capture_evidence.clone());
-    let scope = make_scope(
+    let mut scope = make_scope(
         &cfg,
         case.descriptor,
         &artifact_sha256,
@@ -1296,6 +1550,9 @@ fn run_render_case(case: RenderCase) -> PhaseOutcome {
         case.program,
         initial.capture_scope.clone(),
     );
+    if case.mismatched_attestation_digest {
+        scope.transport_program_sha256 = mismatched_transport_digest(case.chunk, case.program);
+    }
     let transport_digest_value = scope.transport_program_sha256.clone();
     let evidence = evidence_ref(case.attestation_evidence, initial.capture_evidence.clone());
     let attestation = if matches!(case.program, CaseProgram::Gain) {
@@ -1307,7 +1564,8 @@ fn run_render_case(case: RenderCase) -> PhaseOutcome {
     let attached = attach_with_offline_attestation(&mut host, handle, &cfg, &attestation)
         .expect("attach with scoped attestation");
     let mut control = attached.control;
-    install_event_program(&mut control, case.program);
+    let runtime_event_plan = event_plan(case.program);
+    install_event_program(&mut control, Arc::clone(&runtime_event_plan));
 
     let mut builder = GraphBuilder::new();
     let (source, source_ports) = builder.add_node(&NodeDef {
@@ -1356,41 +1614,51 @@ fn run_render_case(case: RenderCase) -> PhaseOutcome {
         prepared.capabilities().get(&processor),
         Some(&OfflineRenderSupport::Verified)
     );
-    prepared.validate_offline_capabilities().unwrap();
+    let preflight_validation = prepared.validate_offline_capabilities();
 
-    let mut transport = RenderTransport::<u8> {
-        scheduler: TransportScheduler::new(
-            frame_base(),
-            BlockContract::new(1, FRAMES_U32, InBlockTransportSupport::Unknown),
-            DeliveryPolicy::Exact,
-            ScheduleBudget::default(),
-        ),
-        commands: Vec::new(),
-        plans: Vec::new(),
-    };
-    let epoch = transport.scheduler.epoch();
-    transport.commands.push(StagedCommand {
-        command: TransportCommand::Play,
-        due: EngineFrame::new(epoch, 0),
-    });
-    let spec = RenderSpec {
-        sample_rate: rate(),
-        layout: ChannelLayout::Stereo,
-        output_port: sink_ports[0],
-        range_start: RANGE_START,
-        range_end: RANGE_END,
-        tail: TailSpec::Known(TAIL_FRAMES),
-        job_start: 0,
-        job_end: JOB_END,
-        callback_chunk: case.chunk,
-    };
+    let mut transport = build_render_transport();
+    let render_program_spec = RenderProgramSpec::new(case.chunk);
+    let spec = render_program_spec.render_spec(sink_ports[0]);
+    let mut feeder = SignalFeeder::new(INPUT_PROGRAM);
+    let runtime_transport_digest = transport_program_digest(
+        RenderProgramSpec::from_render_spec(&spec),
+        &transport.commands,
+        &runtime_event_plan,
+        feeder.program,
+    );
+    outcome
+        .runtime_transport_program_sha256
+        .clone_from(&runtime_transport_digest);
+    let digest_matches = runtime_transport_digest
+        .as_deref()
+        .is_some_and(|digest| attestation.runtime_transport_program_matches(digest));
+    outcome.transport_program_digest_match = Some(digest_matches);
+    if !digest_matches {
+        outcome.status = OutcomeStatus::Fail;
+        outcome.failure_kind = Some("render_program_digest_mismatch");
+        outcome.preflight_rejected = Some(preflight_validation.is_err());
+        outcome.oracle_verdict = "not_run_digest_mismatch";
+        outcome.generated_output_artifact = absent_artifact(
+            "render not executed because the runtime render program digest mismatches the attestation scope",
+        );
+        let cleanup = cleanup_instance(&mut host, handle);
+        outcome.detail = format!(
+            "attestation transport_program_sha256={} does not match runtime digest {:?}; offline preflight_rejected={} because the digest is not attach-observable, so the runtime gate stopped before render; cleanup: {cleanup}",
+            attestation.scope().transport_program_sha256,
+            outcome.runtime_transport_program_sha256,
+            preflight_validation.is_err()
+        );
+        return outcome;
+    }
+    preflight_validation.unwrap();
+
     let (_scratch, dest) = Scratch::new(case.case);
     let captured = Arc::new(Mutex::new(Captured::default()));
     let render_result = render(
         &mut prepared,
         &mut transport,
         &spec,
-        &mut SignalFeeder,
+        &mut feeder,
         capture_output(&dest, Arc::clone(&captured)),
         &Progress::new(),
         &CancellationToken::new(),
@@ -1923,6 +2191,9 @@ fn outcome_json(outcome: &PhaseOutcome) -> String {
     );
     let initial_state_sha256 = opt_str(outcome.initial_state_sha256.as_deref());
     let transport_program_sha256 = opt_str(outcome.transport_program_sha256.as_deref());
+    let runtime_transport_program_sha256 =
+        opt_str(outcome.runtime_transport_program_sha256.as_deref());
+    let transport_program_digest_match = opt_bool(outcome.transport_program_digest_match);
     let fixture = artifact_json(&outcome.fixture_artifact);
     let runner = artifact_json(&outcome.runner_artifact);
     let generated = artifact_json(&outcome.generated_output_artifact);
@@ -1943,7 +2214,7 @@ fn outcome_json(outcome: &PhaseOutcome) -> String {
     let mut out = String::new();
     write!(
         out,
-        "{{\"schema\":\"{schema}\",\"abi\":\"{abi}\",\"host_mode\":\"L1\",\"plugin\":{{\"id\":\"{plugin_id}\",\"name\":\"{plugin_name}\",\"version\":\"0.0.0\"}},\"case\":\"{case}\",\"phase\":\"{phase}\",\"injection\":\"{injection}\",\"callback_chunk\":{chunk},\"process_config\":{{\"sample_rate\":{RATE},\"min_frames\":1,\"max_frames\":{FRAMES_U32},\"channels\":2}},\"lookahead_blocks\":{LOOKAHEAD_BLOCKS},\"range\":{{\"start\":{RANGE_START},\"end\":{RANGE_END}}},\"live_input\":false,\"status\":\"{status}\",\"failure_kind\":{failure_kind},\"detail\":\"{detail}\",\"oracle\":{{\"name\":\"{oracle_name}\",\"bit_exact\":{oracle_bit_exact},\"verdict\":\"{oracle_verdict}\"}},\"verified_issued\":{verified_issued},\"preflight_rejected\":{preflight_rejected},\"frames_emitted\":{frames_emitted},\"latency_frames\":{latency_frames},\"tail_spec\":\"Known({TAIL_FRAMES})\",\"capture\":{capture},\"judgment\":\"{judgment}\",\"initial_state\":{{\"method\":\"{initial_method}\",\"sha256\":{initial_state_sha256}}},\"transport_program_sha256\":{transport_program_sha256},\"artifacts\":{{\"required_input_fixture\":{fixture},\"runner\":{runner},\"generated_output\":{generated},\"evidence\":{evidence}}},\"adapter_revision\":\"{adapter_revision}\",\"counters\":{{\"passthrough_submits\":{passthrough},\"dropped_submits\":{dropped},\"results_failed_observed\":{results_failed},\"results_dropped\":{results_dropped}}},\"crash_timeout\":{{\"lifecycle_state\":{lifecycle_state},\"failure_cause\":{failure_cause},\"exit_code\":{exit_code},\"exit_signal\":{exit_signal},\"command_timeout_ms\":{command_timeout_ms},\"control_probe\":{control_probe}}}}}"
+        "{{\"schema\":\"{schema}\",\"abi\":\"{abi}\",\"host_mode\":\"L1\",\"plugin\":{{\"id\":\"{plugin_id}\",\"name\":\"{plugin_name}\",\"version\":\"0.0.0\"}},\"case\":\"{case}\",\"phase\":\"{phase}\",\"injection\":\"{injection}\",\"callback_chunk\":{chunk},\"process_config\":{{\"sample_rate\":{RATE},\"min_frames\":1,\"max_frames\":{FRAMES_U32},\"channels\":2}},\"lookahead_blocks\":{LOOKAHEAD_BLOCKS},\"range\":{{\"start\":{RANGE_START},\"end\":{RANGE_END}}},\"live_input\":false,\"status\":\"{status}\",\"failure_kind\":{failure_kind},\"detail\":\"{detail}\",\"oracle\":{{\"name\":\"{oracle_name}\",\"bit_exact\":{oracle_bit_exact},\"verdict\":\"{oracle_verdict}\"}},\"verified_issued\":{verified_issued},\"preflight_rejected\":{preflight_rejected},\"frames_emitted\":{frames_emitted},\"latency_frames\":{latency_frames},\"tail_spec\":\"Known({TAIL_FRAMES})\",\"capture\":{capture},\"judgment\":\"{judgment}\",\"initial_state\":{{\"method\":\"{initial_method}\",\"sha256\":{initial_state_sha256}}},\"transport_program_sha256\":{transport_program_sha256},\"runtime_transport_program_sha256\":{runtime_transport_program_sha256},\"transport_program_digest_match\":{transport_program_digest_match},\"artifacts\":{{\"required_input_fixture\":{fixture},\"runner\":{runner},\"generated_output\":{generated},\"evidence\":{evidence}}},\"adapter_revision\":\"{adapter_revision}\",\"counters\":{{\"passthrough_submits\":{passthrough},\"dropped_submits\":{dropped},\"results_failed_observed\":{results_failed},\"results_dropped\":{results_dropped}}},\"crash_timeout\":{{\"lifecycle_state\":{lifecycle_state},\"failure_cause\":{failure_cause},\"exit_code\":{exit_code},\"exit_signal\":{exit_signal},\"command_timeout_ms\":{command_timeout_ms},\"control_probe\":{control_probe}}}}}"
     )
     .unwrap();
     out
@@ -2007,11 +2278,13 @@ fn outcome_vocabulary_negative_controls() {
     assert!(json.contains("\"status\":\"Unsupported\""));
     assert!(json.contains("\"failure_kind\":\"technical_unsupported\""));
     assert!(json.contains("\"detail\":\"synthetic classifier control"));
-    assert!(json.contains("\"schema\":\"rf1071-offline-outcome/3\""));
+    assert!(json.contains("\"schema\":\"rf1071-offline-outcome/4\""));
     assert!(json.contains("\"capture\":{"));
     assert!(json.contains("\"agreement_token\":{"));
     assert!(json.contains("\"raw_token_recorded\":false"));
     assert!(json.contains("\"judgment\":\"negative\""));
+    assert!(json.contains("\"runtime_transport_program_sha256\":null"));
+    assert!(json.contains("\"transport_program_digest_match\":null"));
 }
 
 #[test]
@@ -2025,6 +2298,41 @@ fn real_stateful_offline_render_verification_harness() {
         sha256_hex(b"abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
+    let canonical_transport = build_render_transport();
+    let canonical_plan = event_plan(CaseProgram::Gain);
+    let canonical_digest = transport_program_digest(
+        RenderProgramSpec::new(FRAMES_U32),
+        &canonical_transport.commands,
+        &canonical_plan,
+        INPUT_PROGRAM,
+    );
+    assert_eq!(
+        canonical_digest,
+        Some(transport_digest(FRAMES_U32, CaseProgram::Gain)),
+        "the reference digest must be the same canonical serialization as the runtime gate"
+    );
+    let mut altered_input = INPUT_PROGRAM;
+    altered_input.position_coefficient += 1;
+    assert_ne!(
+        canonical_digest,
+        transport_program_digest(
+            RenderProgramSpec::new(FRAMES_U32),
+            &canonical_transport.commands,
+            &canonical_plan,
+            altered_input,
+        ),
+        "input coefficient mutation must change the render program digest"
+    );
+    assert_ne!(
+        canonical_digest,
+        transport_program_digest(
+            RenderProgramSpec::new(FRAMES_U32),
+            &canonical_transport.commands,
+            &mismatched_event_plan(CaseProgram::Gain),
+            INPUT_PROGRAM,
+        ),
+        "event timing mutation must change the render program digest"
+    );
     let measurement = run_render_case(RenderCase {
         case: "baseline_max_frames_measurement",
         phase: "provisional_measurement",
@@ -2034,6 +2342,7 @@ fn real_stateful_offline_render_verification_harness() {
         judgment: "positive",
         descriptor: expected_descriptor(),
         program: CaseProgram::Gain,
+        mismatched_attestation_digest: false,
     });
     emit_outcome(&measurement);
 
@@ -2048,6 +2357,7 @@ fn real_stateful_offline_render_verification_harness() {
             judgment: "positive",
             descriptor: expected_descriptor(),
             program: CaseProgram::Gain,
+            mismatched_attestation_digest: false,
         });
         emit_outcome(&final_outcome);
         confirmation = Some(final_outcome);
@@ -2081,6 +2391,7 @@ fn real_stateful_offline_render_verification_harness() {
         judgment: "negative",
         descriptor: expected_descriptor(),
         program: CaseProgram::Gain,
+        mismatched_attestation_digest: false,
     });
     emit_outcome(&split);
 
@@ -2101,6 +2412,19 @@ fn real_stateful_offline_render_verification_harness() {
         confirmation.verified_issued,
         "the passing fresh confirmation render is the only positive Verified issuance"
     );
+    for outcome in [&measurement, &confirmation, &split] {
+        assert_eq!(
+            outcome.transport_program_digest_match,
+            Some(true),
+            "{} must recompute the same render program digest at runtime",
+            outcome.case
+        );
+        assert_eq!(
+            outcome.runtime_transport_program_sha256, outcome.transport_program_sha256,
+            "{} runtime digest must equal the attestation/evidence digest",
+            outcome.case
+        );
+    }
     assert_eq!(
         split.status,
         OutcomeStatus::Fail,
@@ -2117,6 +2441,18 @@ fn real_stateful_offline_render_verification_harness() {
     emit_outcome(&missing);
     let scope_mismatch = run_scope_mismatch_case();
     emit_outcome(&scope_mismatch);
+    let digest_mismatch = run_render_case(RenderCase {
+        case: "render_program_digest_mismatch",
+        phase: "negative_runtime_digest",
+        chunk: FRAMES_U32,
+        attestation_evidence: "evidence/rf1071/offline-outcome.json#clap-digest-mismatch",
+        final_verified_input: false,
+        judgment: "negative",
+        descriptor: expected_descriptor(),
+        program: CaseProgram::Gain,
+        mismatched_attestation_digest: true,
+    });
+    emit_outcome(&digest_mismatch);
     let capture_negative = run_capture_provenance_negative_case();
     emit_outcome(&capture_negative);
     let abort = run_render_case(RenderCase {
@@ -2128,6 +2464,7 @@ fn real_stateful_offline_render_verification_harness() {
         judgment: "negative",
         descriptor: expected_fault_descriptor(),
         program: CaseProgram::Fault(FaultInjection::Abort),
+        mismatched_attestation_digest: false,
     });
     emit_outcome(&abort);
     let exit_case = run_render_case(RenderCase {
@@ -2139,6 +2476,7 @@ fn real_stateful_offline_render_verification_harness() {
         judgment: "negative",
         descriptor: expected_fault_descriptor(),
         program: CaseProgram::Fault(FaultInjection::Exit { code: 42 }),
+        mismatched_attestation_digest: false,
     });
     emit_outcome(&exit_case);
     let hang = run_render_case(RenderCase {
@@ -2150,6 +2488,7 @@ fn real_stateful_offline_render_verification_harness() {
         judgment: "negative",
         descriptor: expected_fault_descriptor(),
         program: CaseProgram::Fault(FaultInjection::Hang),
+        mismatched_attestation_digest: false,
     });
     emit_outcome(&hang);
 
@@ -2168,6 +2507,20 @@ fn real_stateful_offline_render_verification_harness() {
 
     assert_negative_outcome(&scope_mismatch, "attestation_scope_mismatch");
     assert_eq!(scope_mismatch.preflight_rejected, Some(true));
+
+    assert_negative_outcome(&digest_mismatch, "render_program_digest_mismatch");
+    assert_eq!(digest_mismatch.transport_program_digest_match, Some(false));
+    assert_ne!(
+        digest_mismatch.transport_program_sha256, digest_mismatch.runtime_transport_program_sha256,
+        "the negative fixture must actually diverge from the attested program digest"
+    );
+    assert_eq!(digest_mismatch.preflight_rejected, Some(false));
+    assert!(
+        digest_mismatch
+            .detail
+            .contains("runtime gate stopped before render"),
+        "digest mismatch must fail closed before the render uses the stale attestation"
+    );
 
     assert_eq!(
         capture_negative.status,
