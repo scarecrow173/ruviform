@@ -103,11 +103,15 @@ black-box観測では、`BeginStateCapture`が`Ok(HostReply::StateCaptureAgreeme
 
 このsliceでもproduction adapter/host/core/wire/runner/fixture source、capability matrix、rf#1071 offline harness、consumer repositoryは変更していない。Initialized positive evidenceのscopeはruviform `test_stateful` fixture-private opt-in seamとreal ABI L1 laneに限定され、Created positive、標準state verbのみのplugin、市販plugin一般、consumer quality昇格へ転用しない。
 
-## Explicit non-goals left for later slices
+## Provider側の評価と残件
 
-- consumer repository（Synvelis/AudioLens）のpin/code更新と`StateCaptureQuality`採用。
-- fixture/adapter/host実装を伴うcapability/evidence拡張、consumerが利用するL1 evidenceの拡張。
+[受入条件と既存証拠の照合](../../../evidence/rf1072/closeout-scope-evaluation.md)により、現行Issueのprovider側受入範囲には追加のfixture・adapter・host実装や実測範囲の拡張は不要と判断した。real ABIの`Created` positiveは`NotApplicable`とし、既存negativeは保持する。`Initialized`/`Activated` positive実測とbridge matrixのL1・VST3・CLAPのscoped `Verified`は`test_stateful`のfixture-private explicit opt-in seamに限り、`state_save_restore`や一般的なproduction capabilityとは区別する。
+
+現行 `WIRE_VERSION` は13であり、追加順はcapture familyがv11、`QueryProvenance`がv12、parameter snapshotがv13である。この文書更新ではwireやproduction codeを変更していない。
+
+- Synvelis/AudioLensのpin・コード更新と`StateCaptureQuality`、Recipe、Project、compatへの採用。
 - rf#1071 offline render側の独立残件。
+- merge後の対象SHAに対するOS-L1／3OS統合CI。ローカル文書検証は統合受入へ転用しない。
 - docs index更新（Coordinatorが統合時に整備）。
 
 ## Verification record
@@ -120,4 +124,4 @@ follow-up sliceでは、本capture語彙をrf#1071 offline attestation/evidence/
 
 `HostStableBoundary`、`Unverified`、byte-only save only、capability unsupported、token/provenance mismatchはoffline positive evidenceへ昇格しない。real ABIで安全に発生させられない mismatchはbridge validationのfail-closed regressionで示し、fake成功を作らない。AC8 crash/timeout scaffoldはcapture unsupportedを正直に記録し、`verified_issued=false`のままである。
 
-この updateはrf#1072残件の完了ではない。consumer更新は未対応のまま残す。`Created` negative contract legは両ABIのreal ABI stateful L1 testで実施済みだが、`Created` positiveは設計上の対象外であり、未実施のpositive evidenceとして扱わない。Initialized positive、echo-mismatch専用fixture leg、expiry実時間legも両ABIのreal ABI stateful L1 testで実施済みだが、AC8全項目やIssue closeを意味しない。
+このupdateはoffline attestationへの語彙接続の記録であり、offline renderの独立残件やconsumer採用の実績ではない。

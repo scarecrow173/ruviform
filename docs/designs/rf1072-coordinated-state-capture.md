@@ -90,7 +90,7 @@ verified agreementが意味するのは、hostが stable boundaryを観測し、
 
 ## L1 trust model
 
-capture familyはwire v11で token/context/mode/outcome provenanceをlosslessに運ぶverbとして追加された。現行 `WIRE_VERSION` はrf#1071 `QueryProvenance` 追加後のv12だが、capture familyのtagと意味はv11のまま維持されている。wire自体はagreementを成立させない。trust boundaryは次のとおりである。
+capture familyはwire v11でtoken/context/mode/outcome provenanceを欠落なく伝えるverbとして追加された。v12でrf#1071の`QueryProvenance`、v13でrf#1090のparameter snapshotが加わり、現行 `WIRE_VERSION` は13である。capture familyのtagと意味はv11のまま維持されている。wire自体はagreementを成立させない。trust boundaryは次のとおりである。
 
 - parent proxy/composite hostは command/reply metadataを転送し、reply kind pairingを検証する。
 - child側 host control planeがtoken issuer/validatorであり、lifecycle boundaryとsingle-use tableを所有する。
@@ -153,4 +153,10 @@ ephemeral tokenそのもの、generation、nonce、expiryは offline attestation
 
 この統合は scoped fixture-private seamに限定される。Created positiveをreal ABI scopeから外す判断は、現行offline `Verified` attestationへ影響しない。canonical initial stateはactivate済みでprocessingへ入る前の `Activated` captureであり、`Created` evidenceを前提にしていないためである。pre-init initial state exactnessという仮想的な拡張は現行scope外であり、必要になった場合は別途object lifetimeとstate byte surfaceを評価する。
 
-consumer利用はrf#1072残件である。Initialized positive、echo-mismatch専用fixture leg、expiry実時間legは両ABIのreal ABI stateful L1 testで実施済みだが、これらはAC8全項目やIssue closeを意味しない。既存のInitialized/Activated positive evidence、byte==`SaveState` oracle、capability matrixのscoped `Verified` は、それぞれ観測されたlifecycle/layer/fixture scopeだけを示し、Createdを証明しない。
+## Provider側の評価範囲
+
+[受入条件と既存証拠の照合](../../evidence/rf1072/closeout-scope-evaluation.md)の結果、現行Issueのprovider側受入範囲に追加のfixture・adapter・host実装や実測範囲の拡張は不要と判断した。両`test_stateful` fixtureの明示的opt-in、L0/L1を区別した実測、negative matrix、bridge matrixがそろっており、市販plugin一般への拡張は対象外である。
+
+real ABIの`Created` positiveは`NotApplicable`であり、`Initialized`/`Activated`のpositive実測とbridge matrixのL1・VST3・CLAPの`coordinated_state_capture = Verified`は、観測した`test_stateful`のfixture-private seamに限る。`state_save_restore`とは別の能力であり、標準state verbのみのpluginやconsumerのquality昇格の根拠にはしない。
+
+Synvelis/AudioLensのpin・コード更新と`StateCaptureQuality`、Recipe、Project、compatへの採用、rf#1071 offline renderの独立残件、merge後の対象SHAに対するOS-L1／3OS統合CIはこの評価の外に残る。ローカル文書検証は統合受入を証明しない。

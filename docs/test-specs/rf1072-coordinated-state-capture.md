@@ -46,7 +46,8 @@ relations:
 | real ABI ad-hoc stable capture | Pass, `HostStableBoundary`, not verified | both stateful L1 tests |
 | real ABI processing capture | Pass, agreement fail-closed; AdHoc success is `Unverified` | both stateful L1 tests |
 | real ABI reused/stale/mismatched token | Pass, `InvalidValue` | both stateful L1 tests |
-| real ABI no capture seam | Pass, `BeginStateCapture = Unsupported`, no token | `test_fault`/stateless fixture legs |
+| real ABI standard state verbs, no capture seam | Pass, `BeginStateCapture = Unsupported`, no token | `test_fault` fixture legs |
+| real ABI no usable state extension, no capture seam | Pass, `BeginStateCapture = Unsupported`, no token | `test_gain` fixture legs |
 | real ABI save failure | Pass, capture error and no positive provenance | permission-denied fault surface where runnable |
 | real ABI echo-mismatch fixture leg | Pass, `PluginFailed`, no bytes/provenance, same-token retry `InvalidValue` | `real_stateful_test_plugin_l1_capture_echo_mismatch_fail_closed` in both stateful L1 tests |
 | expiry realtime wait leg | Pass, unchanged token fails closed with `InvalidValue` after real 30,000 ms + 500 ms margin | `real_stateful_test_plugin_l1_capture_expires_after_real_ttl` in both stateful L1 tests |
@@ -83,4 +84,10 @@ Passは実際に実行しexit 0だったlaneだけに付ける。artifact不在�
 | offline capture capability unsupported | Pass as negative, typed `Unsupported`, `verified_issued=false` | both offline harnesses using `test_fault` |
 | offline token reuse/mismatch class | Pass as negative at bridge validation boundary, no fake runtime success | bridge regression plus harness matrix |
 
-これらはrf#1072残件の完了宣言ではない。Initialized positive、echo-mismatch専用fixture leg、expiry実時間legは両ABIのreal ABI stateful L1 testで実施済みだが、この完了はAC8全項目やIssue closeを意味しない。
+## 既存証拠の適用範囲
+
+[受入条件と既存証拠の照合](../../evidence/rf1072/closeout-scope-evaluation.md)により、現行Issueのprovider側受入範囲に追加のfixture・adapter・host実装や実測範囲の拡張は不要と判断した。wire roundtripの対象であるcapture familyはv11で追加した。v12は`QueryProvenance`、現行v13はparameter snapshotの追加であり、capture familyを再定義していない。
+
+real ABIの`Created` positiveは`NotApplicable`である。`Initialized`/`Activated`のpositive実測とbridge matrixのL1・VST3・CLAPの`coordinated_state_capture = Verified`は、明示的にopt-inした両`test_stateful`のfixture-private seamに限る。`state_save_restore`の検証、標準state verbのみのplugin、市販plugin一般、consumerのquality昇格には読み替えない。
+
+Synvelis/AudioLensのpin・コード更新と`StateCaptureQuality`、Recipe、Project、compatへの採用、rf#1071 offline renderの独立残件、merge後の対象SHAに対するOS-L1／3OS統合CIは別gateである。文書検証によってruntime laneをPassに更新しない。
