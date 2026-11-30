@@ -53,7 +53,7 @@ relations:
 
 ## 本 slice で残すもの
 
-consumer更新は実装しない。rf#1071語彙統合はcapture provenance integration sliceで実装したが、real ABI evidenceはruviform `test_stateful` fixtureのopt-in seamに限定され、標準state verbのみのpluginや市販plugin一般へ昇格しない。Created boundary、echo-mismatch専用fixture leg、expiry実時間待ちlegは未実施なら`NotRun`/後続として正直に記録する。
+consumer更新は実装しない。rf#1071語彙統合はcapture provenance integration sliceで実装したが、real ABI evidenceはruviform `test_stateful` fixtureのopt-in seamに限定され、標準state verbのみのpluginや市販plugin一般へ昇格しない。Created boundaryとecho-mismatch専用fixture legは後続として正直に記録する。expiry実時間待ちlegは両ABIのreal ABI stateful L1 testで実施済みだが、これはAC8全項目やIssue closeを意味しない。
 
 ## fixture-private ABI要件
 

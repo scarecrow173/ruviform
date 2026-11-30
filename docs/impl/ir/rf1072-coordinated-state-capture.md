@@ -24,7 +24,7 @@ metadata:
 
 ## Summary
 
-capture bytesとは独立したagreement token/capability/provenance契約を`ruviform-plugin-core`へadditiveに追加し、wire v11、L0 host、composite host、`l1-test-worker`、bridge capability matrixへfoundation propagationを実装した。production-runner sliceでは、`ruviform-plugin-l1-runner`がcapture family bitをadvertiseし、instance entryごとのissuerでcapable mock `GainPlugin`へpositive pass-throughする。本real-ABI sliceでは、VST3/CLAP両adapterへfixture-private negotiation pass-throughを、両`test_stateful` fixtureへopt-in capture seamを実装し、real ABI経路のL1 positive evidenceとnegative matrixを追加した。
+capture bytesとは独立したagreement token/capability/provenance契約を`ruviform-plugin-core`へadditiveに追加し、wire v11、L0 host、composite host、`l1-test-worker`、bridge capability matrixへfoundation propagationを実装した。production-runner sliceでは、`ruviform-plugin-l1-runner`がcapture family bitをadvertiseし、instance entryごとのissuerでcapable mock `GainPlugin`へpositive pass-throughする。本real-ABI sliceでは、VST3/CLAP両adapterへfixture-private negotiation pass-throughを、両`test_stateful` fixtureへopt-in capture seamを実装し、real ABI経路のL1 positive evidenceとnegative matrixを追加した。expiry-realtime sliceでは、両ABIのreal ABI stateful L1 testにissuer-local TTL 30,000 msの実時間経過によるfail-closed evidenceを追加した。
 
 ## Implementation
 
@@ -66,7 +66,8 @@ capture bytesとは独立したagreement token/capability/provenance契約を`ru
 - adapter pass-through: `crates/ruviform-plugin-vst3/src/host.rs`と`crates/ruviform-plugin-clap/src/host.rs`にseam mirrorと`state_capture_capability`/`begin_state_capture`/`capture_state_with_agreement`を実装。`Declared`はlive ABI object上のversion handshake成功だけを意味し、標準state verbやfixture/descriptor名を根拠にしない。bytesはseamに乗せず、exact echo検証後に既存standard state verbで取得するため、coordinated capture bytesは同一stateの`SaveState` bytesとbyte-identicalである。echo不一致・seam失敗・bytes失敗は成功へ潰さずdefined errorを返す。adapterはtokenを発行・再利用・検証済み扱いしない。
 - lifecycle現実: VST3/CLAP adapterはABI objectが`init`まで存在しないため、`Created`でのcapture seam到達はなくpositive evidenceは`Initialized`/`Activated` boundaryに限定した。instantiation timingは変えない。
 - RFST v2 blob oracleとの分離: agreement metadataをblobへ埋め込まず、VST3 framing（component/controller payload）・CLAP single-stream layout・magic/version/checksum・v1 migration/degrade/rejection semanticsは不変。fixture version/formatは変更しなかった。
-- real ABI L1 tests: 両形式の`l1_stateful_test_plugin_e2e.rs`にpositive matrix（exact echo・`VerifiedAgreement`・bytes==`SaveState` oracle・host-observed lifecycle stable）とnegative matrix（reuse、stable ad-hoc非昇格、restore後stale、nonce mismatch、processing中begin/agreed fail-closed、processing中ad-hoc`Unverified`、seam無し`Unsupported`、permission-denied save failure非昇格）を追加した。token順序依存を隠さないよう1 child内のsequential構成とした。
+- real ABI L1 tests: 両形式の`l1_stateful_test_plugin_e2e.rs`にpositive matrix（exact echo・`VerifiedAgreement`・bytes==`SaveState` oracle・host-observed lifecycle stable）とnegative matrix（reuse、stable ad-hoc非昇格、restore後stale、nonce/generation/expiry-field mismatch、processing中begin/agreed fail-closed、processing中ad-hoc`Unverified`、seam無し`Unsupported`、permission-denied save failure非昇格）を追加した。token順序依存を隠さないよう1 child内のsequential構成とした。
+- expiry realtime leg: 両形式に`real_stateful_test_plugin_l1_capture_expires_after_real_ttl`を追加した。即時controlでは専用tokenで`VerifiedAgreement` positive captureを確認し、expiry legでは別tokenをbeginして30,000 ms + 500 ms marginを`thread::sleep`/`Instant`による実時間経過で待つ。待機中のlifecycle/restore/processing/supersede/token mutationを排除し、同一tokenの`CaptureState`が`Err(HostError::InvalidValue)`でfail-closedすることをassertする。fake clock/mock time/test-only time injectionは使わない。
 
 ### bridge
 
@@ -77,7 +78,7 @@ capture bytesとは独立したagreement token/capability/provenance契約を`ru
 
 - consumer repository（Synvelis/AudioLens）のpin/code更新と`StateCaptureQuality`採用。
 - Created boundaryにおけるreal ABI capture対応。
-- real ABI echo-mismatch専用fixture legとexpiry実時間待ちleg（lower-layer evidenceでカバー済みのものは参照）。
+- real ABI echo-mismatch専用fixture leg（lower-layer evidenceでカバー済みのものは参照）。
 - docs index更新（Coordinatorが統合時に整備）。
 
 ## Verification record
@@ -90,4 +91,4 @@ follow-up sliceでは、本capture語彙をrf#1071 offline attestation/evidence/
 
 `HostStableBoundary`、`Unverified`、byte-only save only、capability unsupported、token/provenance mismatchはoffline positive evidenceへ昇格しない。real ABIで安全に発生させられない mismatchはbridge validationのfail-closed regressionで示し、fake成功を作らない。AC8 crash/timeout scaffoldはcapture unsupportedを正直に記録し、`verified_issued=false`のままである。
 
-この updateはrf#1072残件の完了ではない。consumer更新、Created boundary real ABI capture、echo-mismatch専用fixture leg、expiry実時間legは未対応のまま残す。
+この updateはrf#1072残件の完了ではない。consumer更新、Created boundary real ABI capture、echo-mismatch専用fixture legは未対応のまま残す。expiry実時間legは両ABIのreal ABI stateful L1 testで実施済みだが、AC8全項目やIssue closeを意味しない。

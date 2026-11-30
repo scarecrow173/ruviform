@@ -14,7 +14,7 @@ relations:
     - "docs/specs/rf1072-coordinated-state-capture.md"
     - "docs/designs/rf1072-coordinated-state-capture.md"
   defers:
-    - "real ABI echo-mismatch fixture leg and expiry realtime leg"
+    - "real ABI echo-mismatch fixture leg"
 ---
 
 # rf#1072 — coordinated state capture agreement foundation test spec
@@ -50,7 +50,7 @@ relations:
 | real ABI no capture seam | Pass, `BeginStateCapture = Unsupported`, no token | `test_fault`/stateless fixture legs |
 | real ABI save failure | Pass, capture error and no positive provenance | permission-denied fault surface where runnable |
 | real ABI echo-mismatch fixture leg | NotRun/residual | lower-layer evidence only unless implemented |
-| expiry realtime wait leg | NotRun/residual | lower-layer evidence only unless implemented |
+| expiry realtime wait leg | Pass, unchanged token fails closed with `InvalidValue` after real 30,000 ms + 500 ms margin | `real_stateful_test_plugin_l1_capture_expires_after_real_ttl` in both stateful L1 tests |
 
 ## evidence rule
 
@@ -61,6 +61,7 @@ Passは実際に実行しexit 0だったlaneだけに付ける。artifact不在�
 - `mise run test-l1-real-plugin` が canonical laneであり、両形式の`l1_stateful_test_plugin_e2e`を実行する。
 - mutationを使うcaseはL1 data planeのordering contractに従い、delivered audioでgateする。
 - positive captureは`HostCommand::BeginStateCapture`→`HostReply::StateCaptureAgreement`、`CaptureState { mode: Agreed }`→`HostReply::CapturedState`、`StateCaptureProvenance::VerifiedAgreement`、token一致、capture bytesと同一stateの`SaveState` bytes一致をassertする。
+- expiry realtime legは即時controlでpositive captureを確認した後、別tokenをbeginし、fake clock/mock time/test-only time injectionなしに30,000 ms + 500 ms marginを実時間で経過させる。待機中はlifecycle/restore/processing/supersede/token mutationを行わず、同一tokenの`CaptureState`が`Err(HostError::InvalidValue)`でfail-closedすることをassertする。
 
 ## rf#1071 offline integration matrix（follow-up slice）
 
@@ -71,4 +72,4 @@ Passは実際に実行しexit 0だったlaneだけに付ける。artifact不在�
 | offline capture capability unsupported | Pass as negative, typed `Unsupported`, `verified_issued=false` | both offline harnesses using `test_fault` |
 | offline token reuse/mismatch class | Pass as negative at bridge validation boundary, no fake runtime success | bridge regression plus harness matrix |
 
-これらはrf#1072残件の完了宣言ではない。echo-mismatch専用fixture legとexpiry実時間legは従来どおり residualである。
+これらはrf#1072残件の完了宣言ではない。echo-mismatch専用fixture legは従来どおり residualである。expiry実時間legは両ABIのreal ABI stateful L1 testで実施済みだが、この完了はAC8全項目やIssue closeを意味しない。
