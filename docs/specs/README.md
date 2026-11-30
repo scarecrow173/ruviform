@@ -336,3 +336,4 @@ Directory: `docs/specs`
 | SPEC-Rf999InputWidget01 | Issue #999 — ComponentSpec 任意値 text/number 入力 widget の wire 契約 | approved | [rf999-input-widget.md](./rf999-input-widget.md) |
 | SPEC-Rf1040Musical01 | Issue #1040 production PluginNode musical transport handoff | approved | [issue-1040-musical-transport-handoff.md](./issue-1040-musical-transport-handoff.md) |
 | SPEC-281OBS002 | Issue #281 OBS consumer oracle lanes — spec | approved | [issue-281-obs-consumer-oracle-lanes.md](./issue-281-obs-consumer-oracle-lanes.md) |
+| SPEC-rf1090postattachparam | rf#1090 post-attach parameter re-enumeration/removal host contract spec | proposed | [rf1090-postattach-param-contract.md](./rf1090-postattach-param-contract.md) |

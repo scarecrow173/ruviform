@@ -342,3 +342,4 @@ Directory: `docs/designs`
 | DESIGN-Rf1040Musical01 | Issue #1040 musical transport handoff design | approved | [issue-1040-musical-transport-handoff.md](./issue-1040-musical-transport-handoff.md) |
 | DSN-rf1070permissiondenied01 | Issue #1070 plugin-originated state permission denial — HostError::PermissionDenied・wire v10・fixture fault trigger 設計 | approved | [rf1070-permission-denied.md](./rf1070-permission-denied.md) |
 | DESIGN-281OBS003 | Issue #281 OBS consumer oracle lanes — 設計 | approved | [issue-281-obs-consumer-oracle-lanes.md](./issue-281-obs-consumer-oracle-lanes.md) |
+| DESIGN-rf1090postattachparam | rf#1090 post-attach parameter re-enumeration/removal host contract design | proposed | [rf1090-postattach-param-contract.md](./rf1090-postattach-param-contract.md) |
