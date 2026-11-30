@@ -106,6 +106,10 @@ VST3では ruviform-private TUID `RVFSTATECAPT0001`（16 bytes）を持つ `FUnk
 
 CLAPでは `ruviform.state-capture` extensionを `test_stateful`だけが登録する。vtable field orderは `contract_version`、`begin_state_capture`、`capture_state_echo`。関数signatureとencodingはVST3版と同じ論理layoutを持ち、返り値はCLAP private seamの先例に従う`bool`である。`false`はdefined rejectionであり、capability handshake以外で成功へ潰さない。`ruviform.state-permission`や`ruviform.editor-ops`はcapture capabilityと無関係である。
 
+### fixture-private wrong-echo negative control
+
+positive protocolの既定はexact echoである。negative validation用にだけ、両`test_stateful` fixtureはinstance-scopedのexplicit controlを持つ。通常のstate restoreでfixture-private sentinel gain `f64::MIN_POSITIVE`をrestoreしたinstanceだけが、正しいpresented tokenをacknowledgeし、token一致検証を通したうえで、成功応答のecho `nonce`をdeterministicに`wrapping_add(1)`ずらす。それ以外のrestore済みgain、parameter mutation、default fixture経路はexact echoを維持し、process-wide/global stateやdescriptor名によるcapability推断は使わない。この制御はagreement metadataをRFST blobへ埋め込むものではなく、既存RFST f64 payloadのtest-onlyな値を制御信号として使う。hostはこの成功echo mismatchを`PluginFailed`でfail-closedし、bytes/provenanceを返さず、consume済みtokenのretryは`InvalidValue`である。
+
 ### adapter pass-throughとbyte責務
 
 adapterはissuerではない。host-minted `StateCaptureContext`を改変せずprivate seamへ渡し、plugin responseのexact echoを確認した後、既存state verbでhost-visible complete state byte列を取得して `StateCaptureResponse`へ載せる。echoを取得できない、seam呼び出しが失敗する、bytes取得が失敗する場合は成功に潰さずdefined errorを返す。adapter独自にtokenを発行・再利用・検証済み扱いしない。`save_state`成功だけでは agreement capabilityにも `VerifiedAgreement`にもならない。
@@ -122,4 +126,4 @@ rf#1071の offline render initial state digest/attestationはrender equivalence 
 
 ephemeral tokenそのもの、generation、nonce、expiryは offline attestation scope identityへ混入しない。offline scopeへは capability/mode/provenance class/lifecycle boundary/initial-state sourceだけを写し、token結果は evidence/outcome artifactの分類として記録する。`HostStableBoundary`、`Unverified`、byte-only save、capability unsupportedは offline positive evidenceへ昇格しない。
 
-この統合は scoped fixture-private seamに限定される。consumer利用、Created boundary、echo-mismatch専用fixture legはrf#1072残件であり、本 integrationで完了としない。expiry実時間legは両ABIのreal ABI stateful L1 testで実施済みだが、これはAC8全項目やIssue closeを意味しない。
+この統合は scoped fixture-private seamに限定される。consumer利用、Created boundaryはrf#1072残件であり、本 integrationで完了としない。echo-mismatch専用fixture legとexpiry実時間legは両ABIのreal ABI stateful L1 testで実施済みだが、これらはAC8全項目やIssue closeを意味しない。

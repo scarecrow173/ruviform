@@ -47,6 +47,8 @@ $script:XrunTraceProviderCandidates = @(
   }
 )
 
+$script:XrunIhvEventIds = @(0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1006, 0x1007, 0x1008, 0x1009, 0x100A)
+
 New-Item -ItemType Directory -Force $OutputDir | Out-Null
 $script:OutputRoot = (Resolve-Path -LiteralPath $OutputDir).Path
 $script:ControllerLog = Join-Path $script:OutputRoot "xrun-controller-$Os.txt"
@@ -255,10 +257,178 @@ function Format-XrunU64Hex([uint64]$value) {
   return ('0x' + $value.ToString('x16'))
 }
 
+function Get-XrunU64Bits([uint64]$value, [int]$shift, [int]$bits) {
+  $mask = [uint64](([uint64]1 -shl $bits) - 1)
+  return [uint64](($value -shr $shift) -band $mask)
+}
+
+function ConvertFrom-XrunU64HexText([string]$text) {
+  $trimmed = $text.Trim()
+  if ($trimmed.StartsWith('0x')) { $trimmed = $trimmed.Substring(2) }
+  return [Convert]::ToUInt64($trimmed, 16)
+}
+
+function Format-XrunU32Hex([uint64]$value) { return ('0x' + $value.ToString('x8')) }
+
+function Get-XrunName([int]$value, [object]$names) {
+  $text = $names[$value]
+  if ($null -ne $text) { return $text }
+  return "unknown-$value"
+}
+
+$script:XrunAllocationPathNames = @{ 1 = 'allocate-buffer-with-notification'; 2 = 'allocate-audio-buffer-non-notification' }
+$script:XrunZeroDerivationReasonNames = @{ 0 = 'derived'; 1 = 'non-notification-allocation'; 2 = 'scenario-not-content-gap-or-disabled'; 3 = 'non-target-pin'; 4 = 'invalid-notification-count-or-size'; 5 = 'allocation-failed' }
+$script:XrunTimerActionNames = @{ 0 = 'none'; 1 = 'arm'; 2 = 'cancel'; 3 = 'skipped-zero-interval' }
+$script:XrunProgressReasonNames = @{ 1 = 'run-transition'; 2 = 'first-completion'; 3 = 'suppression-entry'; 4 = 'suppression-exit'; 5 = 'periodic-completion'; 6 = 'stop-transition'; 7 = 'polling-position' }
+
+function Decode-XrunIhvHit([object]$hit) {
+  if (@($hit.qwords).Count -lt 5) {
+    return [ordered]@{ decode_status = 'insufficient-qwords'; event_name = 'unknown' }
+  }
+  $data2 = ConvertFrom-XrunU64HexText $hit.qwords[2]
+  $data3 = ConvertFrom-XrunU64HexText $hit.qwords[3]
+  $data4 = ConvertFrom-XrunU64HexText $hit.qwords[4]
+
+  switch ($hit.event_id) {
+    '0x1001' {
+      return [ordered]@{
+        decode_status = 'decoded'; event_name = 'scenario-snapshot'
+        target = [bool](Get-XrunU64Bits $data2 0 1)
+        pin = [int](Get-XrunU64Bits $data2 8 8)
+        device_type = [int](Get-XrunU64Bits $data2 16 16)
+        scenario = [int](Get-XrunU64Bits $data3 32 8)
+        start_packet = [int](Get-XrunU64Bits $data3 8 24)
+        packet_count = [int](Get-XrunU64Bits $data3 0 8)
+        status = Format-XrunU32Hex (Get-XrunU64Bits $data4 0 32)
+      }
+    }
+    '0x1002' {
+      return [ordered]@{
+        decode_status = 'decoded'; event_name = 'zero-range'
+        notification_count = [int](Get-XrunU64Bits $data2 0 8)
+        packet_bytes = [uint64](Get-XrunU64Bits $data2 8 32)
+        zero_start_byte = $data3
+        zero_end_byte = $data4
+      }
+    }
+    '0x1006' {
+      $path = [int](Get-XrunU64Bits $data2 0 8)
+      return [ordered]@{
+        decode_status = 'decoded'; event_name = 'allocation-mode'
+        allocation_path = $path
+        allocation_path_name = Get-XrunName $path $script:XrunAllocationPathNames
+        capture = [bool](Get-XrunU64Bits $data2 8 1)
+        injection_target = [bool](Get-XrunU64Bits $data2 9 1)
+        notification_count = [int](Get-XrunU64Bits $data2 16 16)
+        requested_size = [int](Get-XrunU64Bits $data3 32 32)
+        actual_size = [int](Get-XrunU64Bits $data3 0 32)
+        status = Format-XrunU32Hex (Get-XrunU64Bits $data4 32 32)
+        notification_interval_ms = [int](Get-XrunU64Bits $data4 0 32)
+      }
+    }
+    '0x1007' {
+      $operation = [int](Get-XrunU64Bits $data2 0 8)
+      return [ordered]@{
+        decode_status = 'decoded'; event_name = 'notification-registration'
+        operation = $operation
+        operation_name = if ($operation -eq 1) { 'register' } elseif ($operation -eq 2) { 'unregister' } else { "unknown-$operation" }
+        status = Format-XrunU32Hex (Get-XrunU64Bits $data2 32 32)
+        count_before = [int](Get-XrunU64Bits $data3 32 32)
+        count_after = [int](Get-XrunU64Bits $data3 0 32)
+        notifications_per_buffer = [int](Get-XrunU64Bits $data4 32 32)
+        notification_interval_ms = [int](Get-XrunU64Bits $data4 0 32)
+      }
+    }
+    '0x1008' {
+      $action = [int](Get-XrunU64Bits $data2 16 8)
+      return [ordered]@{
+        decode_status = 'decoded'; event_name = 'timer-state'
+        new_state = [int](Get-XrunU64Bits $data2 0 8)
+        old_state = [int](Get-XrunU64Bits $data2 8 8)
+        action = $action
+        action_name = Get-XrunName $action $script:XrunTimerActionNames
+        timer_api_result = [bool](Get-XrunU64Bits $data2 24 1)
+        capture = [bool](Get-XrunU64Bits $data2 25 1)
+        injection_target = [bool](Get-XrunU64Bits $data2 26 1)
+        notifications_per_buffer = [int](Get-XrunU64Bits $data3 32 32)
+        notification_interval_ms = [int](Get-XrunU64Bits $data3 0 32)
+        status = Format-XrunU32Hex (Get-XrunU64Bits $data4 32 32)
+      }
+    }
+    '0x1009' {
+      $reason = [int](Get-XrunU64Bits $data2 0 8)
+      return [ordered]@{
+        decode_status = 'decoded'; event_name = 'progression-snapshot'
+        reason = $reason
+        reason_name = Get-XrunName $reason $script:XrunProgressReasonNames
+        sequence = [int](Get-XrunU64Bits $data2 8 8)
+        completion_index = [int](Get-XrunU64Bits $data2 16 24)
+        packet_counter_low16 = [int](Get-XrunU64Bits $data2 40 16)
+        capture = [bool](Get-XrunU64Bits $data2 62 1)
+        injection_target = [bool](Get-XrunU64Bits $data2 63 1)
+        linear_position_low32 = [uint64](Get-XrunU64Bits $data3 32 32)
+        presentation_position_low32 = [uint64](Get-XrunU64Bits $data3 0 32)
+        write_position_low32 = [uint64](Get-XrunU64Bits $data4 32 32)
+        last_os_read_packet_low32 = [uint64](Get-XrunU64Bits $data4 0 32)
+      }
+    }
+    '0x100A' {
+      $reason = [int](Get-XrunU64Bits $data2 0 16)
+      return [ordered]@{
+        decode_status = 'decoded'; event_name = 'zero-range-derivation'
+        reason = $reason
+        reason_name = Get-XrunName $reason $script:XrunZeroDerivationReasonNames
+        notification_count = [int](Get-XrunU64Bits $data2 16 16)
+        scenario = [int](Get-XrunU64Bits $data2 32 8)
+        start_packet = [int](Get-XrunU64Bits $data2 40 16)
+        packet_count = [int](Get-XrunU64Bits $data2 56 8)
+        zero_start_byte = $data3
+        zero_end_byte = $data4
+      }
+    }
+    default {
+      return [ordered]@{ decode_status = 'no-decoder'; event_name = 'existing-diagnostic' }
+    }
+  }
+}
+
+function Get-XrunDiagnosticSummary([object[]]$hits) {
+  foreach ($hit in $hits) { $hit['decoded'] = Decode-XrunIhvHit $hit }
+  $allocationEvents = @($hits | Where-Object { $_.event_id -eq '0x1006' } | ForEach-Object { $_.decoded })
+  $targetAllocationEvents = @($allocationEvents | Where-Object { $_.capture -and $_.injection_target })
+  $targetAllocation = if ($targetAllocationEvents.Count) { $targetAllocationEvents[-1] } else { $null }
+  $notificationEvents = @($hits | Where-Object { $_.event_id -eq '0x1007' } | ForEach-Object { $_.decoded })
+  $timerEvents = @($hits | Where-Object { $_.event_id -eq '0x1008' } | ForEach-Object { $_.decoded })
+  $targetTimerEvents = @($timerEvents | Where-Object { $_.capture -and $_.injection_target })
+  $progressionEvents = @($hits | Where-Object { $_.event_id -eq '0x1009' } | ForEach-Object { $_.decoded })
+  $targetProgressionEvents = @($progressionEvents | Where-Object { $_.capture -and $_.injection_target })
+  $zeroRangeEvents = @($hits | Where-Object { $_.event_id -eq '0x1002' } | ForEach-Object { $_.decoded })
+  $zeroDerivationEvents = @($hits | Where-Object { $_.event_id -eq '0x100A' } | ForEach-Object { $_.decoded })
+  $effectiveZeroDerivationEvents = @($zeroDerivationEvents | Where-Object { $_.reason -ne 3 })
+  $notes = @()
+  if (-not $targetAllocation) { $notes += 'target-allocation-event-absent' }
+  if (-not $targetTimerEvents.Count) { $notes += 'target-timer-event-absent' }
+  if (-not $targetProgressionEvents.Count) { $notes += 'target-progression-event-absent' }
+  if (-not $effectiveZeroDerivationEvents.Count) { $notes += 'zero-range-derivation-event-absent' }
+  return [ordered]@{
+    allocation_events = $allocationEvents
+    target_allocation = $targetAllocation
+    notification_registration_events = $notificationEvents
+    timer_state_events = $timerEvents
+    target_timer_state_events = $targetTimerEvents
+    progression_events = $progressionEvents
+    target_progression_events = $targetProgressionEvents
+    zero_range_events = $zeroRangeEvents
+    zero_range_derivation_events = $zeroDerivationEvents
+    effective_zero_range_derivation_events = $effectiveZeroDerivationEvents
+    notes = $notes
+  }
+}
+
 function Get-XrunTracePayloadHitsFromHex([string]$hex) {
   $normalized = ($hex -replace '[^0-9A-Fa-f]', '').ToLowerInvariant()
   $hits = @()
-  foreach ($eventId in @(0x1001, 0x1002, 0x1003, 0x1004, 0x1005)) {
+  foreach ($eventId in $script:XrunIhvEventIds) {
     $needle = (ConvertTo-XrunU64LEHex 0x60) + (ConvertTo-XrunU64LEHex ([uint64]$eventId))
     $index = $normalized.IndexOf($needle)
     while ($index -ge 0) {
@@ -281,6 +451,7 @@ function Get-XrunTraceDecodeDiagnostics([string]$xmlPath, [object[]]$providers) 
   $result = [ordered]@{
     status = 'xml-missing'; summary = 'xml-missing'; events_total = 0; events_lost = $null; buffers_lost = $null
     provider_event_counts = @(); payload_container_count = 0; ihv_hits = @(); hit_ids = @(); xml_bytes = 0
+    diagnostic_summary = $null
   }
   if (-not (Test-Path -LiteralPath $xmlPath)) { return $result }
   $xml = Get-Content -LiteralPath $xmlPath -Raw -Encoding UTF8
@@ -311,6 +482,7 @@ function Get-XrunTraceDecodeDiagnostics([string]$xmlPath, [object[]]$providers) 
   }
   $result.ihv_hits = $hits
   $result.hit_ids = @($hits | ForEach-Object { $_.event_id } | Sort-Object -Unique)
+  $result.diagnostic_summary = Get-XrunDiagnosticSummary $hits
 
   if ($hits.Count -gt 0) {
     $result.status = 'decoded'
@@ -345,6 +517,50 @@ function Write-XrunTraceDecodeArtifacts([object]$decode, [string]$txtPath, [stri
   $lines += 'ihv_hits:'
   foreach ($hit in $decode.ihv_hits) {
     $lines += "- event_id=$($hit.event_id) byte_offset=$($hit.byte_offset) qwords=$($hit.qwords -join ',')"
+  }
+  $lines += 'diagnostic_summary:'
+  $summary = $decode.diagnostic_summary
+  if ($null -eq $summary) {
+    $lines += '- unavailable: no diagnostic summary decoded'
+  } else {
+    $allocation = $summary.target_allocation
+    if ($allocation) {
+      $lines += "- target_allocation: path=$($allocation.allocation_path_name) requested_size=$($allocation.requested_size) actual_size=$($allocation.actual_size) notification_count=$($allocation.notification_count) interval_ms=$($allocation.notification_interval_ms) status=$($allocation.status)"
+    } else {
+      $lines += '- target_allocation: absent-in-decoded-payload'
+    }
+    $registrations = @($summary.notification_registration_events)
+    if ($registrations.Count) {
+      $lines += "- notification_registrations: count=$($registrations.Count) " + (($registrations | ForEach-Object { "$($_.operation_name):$($_.status):$($_.count_before)->$($_.count_after)" }) -join ';')
+    } else {
+      $lines += '- notification_registrations: absent-in-decoded-payload'
+    }
+    $timers = @($summary.target_timer_state_events)
+    if ($timers.Count) {
+      $lines += "- target_timer_states: count=$($timers.Count) " + (($timers | ForEach-Object { "$($_.old_state)->$($_.new_state):$($_.action_name):interval-ms=$($_.notification_interval_ms):api=$($_.timer_api_result)" }) -join ';')
+    } else {
+      $lines += '- target_timer_states: absent-in-decoded-payload'
+    }
+    $progression = @($summary.target_progression_events)
+    if ($progression.Count) {
+      $lastProgress = $progression[-1]
+      $lines += "- target_progression: count=$($progression.Count) reasons=$(@($progression | ForEach-Object { $_.reason_name }) -join ',') last_completion=$($lastProgress.completion_index) last_packet_low16=$($lastProgress.packet_counter_low16) linear_low32=$($lastProgress.linear_position_low32) presentation_low32=$($lastProgress.presentation_position_low32) write_low32=$($lastProgress.write_position_low32) last_os_read_low32=$($lastProgress.last_os_read_packet_low32)"
+    } else {
+      $lines += '- target_progression: absent-in-decoded-payload'
+    }
+    $zeroRanges = @($summary.zero_range_events)
+    if ($zeroRanges.Count) {
+      $lines += "- zero_ranges: count=$($zeroRanges.Count) " + (($zeroRanges | ForEach-Object { "packet-bytes=$($_.packet_bytes):start=$($_.zero_start_byte):end=$($_.zero_end_byte)" }) -join ';')
+    } else {
+      $lines += '- zero_ranges: absent-in-decoded-payload'
+    }
+    $zeroReasons = @($summary.zero_range_derivation_events)
+    if ($zeroReasons.Count) {
+      $lines += "- zero_range_derivations: count=$($zeroReasons.Count) " + (($zeroReasons | ForEach-Object { "$($_.reason_name):notifications=$($_.notification_count):scenario=$($_.scenario):start=$($_.zero_start_byte):end=$($_.zero_end_byte)" }) -join ';')
+    } else {
+      $lines += '- zero_range_derivations: absent-in-decoded-payload'
+    }
+    if (@($summary.notes).Count) { $lines += "- notes: $($summary.notes -join ',')" }
   }
   Set-Content -LiteralPath $txtPath -Encoding utf8 -Value $lines
   ConvertTo-Json -InputObject $decode -Depth 8 | Set-Content -LiteralPath $jsonPath -Encoding utf8
@@ -569,12 +785,14 @@ function New-XrunFinalCase([string]$caseName, [string]$scenarioName, [string]$re
           provider = "$(Get-MapValue $trace 'provider')"; providers = (Get-MapValue $trace 'providers')
           decode_status = "$(Get-MapValue $trace 'decode_status')"; decode_summary = "$(Get-MapValue $trace 'decode_summary')"
           ihv_event_hits = [int](Get-ObservationValue $trace 'ihv_event_hits' 0); hit_ids = (Get-MapValue $trace 'hit_ids')
+          diagnostic_summary = (Get-MapValue $trace 'diagnostic_summary')
         }
       } else {
         [ordered]@{
           status = 'not_started'; detail = 'case-ended-before-trace-start'; etl = $null; xml = $null; provider_log = $null
           provider_file = $null; decode_log = $null; decode_json = $null; provider = 'PortClsEvent/{9502CBC6-AA74-4eff-BA91-D9329BCCE758}'
           providers = $null; decode_status = 'not_started'; decode_summary = 'case-ended-before-trace-start'; ihv_event_hits = 0; hit_ids = @()
+          diagnostic_summary = $null
         }
       }
     }
@@ -597,6 +815,7 @@ function Start-XrunDriverTrace([string]$caseName) {
     etl_name = $null; xml_name = $null; provider_log_name = $null; provider_file_name = $null
     decode_log_name = $null; decode_json_name = $null; decode_status = 'not_started'; decode_summary = 'not-started'
     provider = 'PortClsEvent/{9502CBC6-AA74-4eff-BA91-D9329BCCE758}'; providers = @(); ihv_event_hits = 0; hit_ids = @()
+    diagnostic_summary = $null
   }
   try {
     $discovery = Get-XrunWmiProviderDiscovery
@@ -697,6 +916,7 @@ function Stop-XrunDriverTrace([object]$trace, [string]$caseName) {
         $trace.decode_summary = $decode.summary
         $trace.ihv_event_hits = @($decode.ihv_hits).Count
         $trace.hit_ids = $decode.hit_ids
+        $trace.diagnostic_summary = $decode.diagnostic_summary
         $trace.status = 'captured'
         $trace.detail = "etl-and-xml-captured;decode=$($decode.summary)"
       } else {
@@ -866,6 +1086,42 @@ function Invoke-XrunValidateOnly {
   $syntheticHits = @(Get-XrunTracePayloadHitsFromHex $syntheticPayload)
   $syntheticValid = ($syntheticHits.Count -eq 1 -and $syntheticHits[0].event_id -eq '0x1001' -and $syntheticHits[0].qwords[1] -eq '0x0000000000001001')
   $checks += [ordered]@{ label = 'synthetic-ihv-payload-decode'; valid = $syntheticValid; expected = $true; result = $syntheticValid; reason = 'portcls-wmi-payload-layout-scan' }
+
+  $allocationData2 = [uint64]2 + ([uint64]1 -shl 8) + ([uint64]1 -shl 9)
+  $allocationData3 = ([uint64]48000 -shl 32) + [uint64]48000
+  $allocationPayload = (ConvertTo-XrunU64LEHex 0x60) + (ConvertTo-XrunU64LEHex 0x1006) + (ConvertTo-XrunU64LEHex $allocationData2) + (ConvertTo-XrunU64LEHex $allocationData3) + (ConvertTo-XrunU64LEHex 0) + (ConvertTo-XrunU64LEHex 0)
+  $allocationHits = @(Get-XrunTracePayloadHitsFromHex $allocationPayload)
+  $allocationDecoded = if ($allocationHits.Count) { Decode-XrunIhvHit $allocationHits[0] } else { $null }
+  $allocationValid = ($null -ne $allocationDecoded -and $allocationDecoded.allocation_path_name -eq 'allocate-audio-buffer-non-notification' -and $allocationDecoded.capture -and $allocationDecoded.injection_target -and $allocationDecoded.actual_size -eq 48000 -and $allocationDecoded.notification_interval_ms -eq 0)
+  $checks += [ordered]@{ label = 'synthetic-allocation-mode-decode'; valid = $allocationValid; expected = $true; result = $allocationValid; reason = 'allocation-path-requested-actual-count-interval-scan' }
+
+  $timerData2 = [uint64]3 + ([uint64]2 -shl 8) + ([uint64]3 -shl 16) + ([uint64]1 -shl 25) + ([uint64]1 -shl 26)
+  $timerPayload = (ConvertTo-XrunU64LEHex 0x60) + (ConvertTo-XrunU64LEHex 0x1008) + (ConvertTo-XrunU64LEHex $timerData2) + (ConvertTo-XrunU64LEHex 0) + (ConvertTo-XrunU64LEHex 0) + (ConvertTo-XrunU64LEHex 0)
+  $timerHits = @(Get-XrunTracePayloadHitsFromHex $timerPayload)
+  $timerDecoded = if ($timerHits.Count) { Decode-XrunIhvHit $timerHits[0] } else { $null }
+  $timerValid = ($null -ne $timerDecoded -and $timerDecoded.action_name -eq 'skipped-zero-interval' -and $timerDecoded.capture -and $timerDecoded.injection_target -and $timerDecoded.notification_interval_ms -eq 0)
+  $checks += [ordered]@{ label = 'synthetic-timer-state-decode'; valid = $timerValid; expected = $true; result = $timerValid; reason = 'timer-arm-cancel-interval-scan' }
+
+  $progressData2 = [Convert]::ToUInt64('c000000000000000', 16) + [uint64]7 + ([uint64]1 -shl 8) + ([uint64]5 -shl 16) + ([uint64]9 -shl 40)
+  $progressData3 = ([uint64]123456 -shl 32) + [uint64]123000
+  $progressData4 = ([uint64]4096 -shl 32) + [uint64]8
+  $progressPayload = (ConvertTo-XrunU64LEHex 0x60) + (ConvertTo-XrunU64LEHex 0x1009) + (ConvertTo-XrunU64LEHex $progressData2) + (ConvertTo-XrunU64LEHex $progressData3) + (ConvertTo-XrunU64LEHex $progressData4) + (ConvertTo-XrunU64LEHex 0)
+  $progressHits = @(Get-XrunTracePayloadHitsFromHex $progressPayload)
+  $progressDecoded = if ($progressHits.Count) { Decode-XrunIhvHit $progressHits[0] } else { $null }
+  $progressValid = ($null -ne $progressDecoded -and $progressDecoded.reason_name -eq 'polling-position' -and $progressDecoded.completion_index -eq 5 -and $progressDecoded.packet_counter_low16 -eq 9 -and $progressDecoded.linear_position_low32 -eq 123456 -and $progressDecoded.last_os_read_packet_low32 -eq 8)
+  $checks += [ordered]@{ label = 'synthetic-progression-decode'; valid = $progressValid; expected = $true; result = $progressValid; reason = 'completion-packet-position-progression-scan' }
+
+  $zeroData2 = [uint64]1 + ([uint64]2 -shl 32) + ([uint64]20 -shl 40) + ([uint64]3 -shl 56)
+  $zeroPayload = (ConvertTo-XrunU64LEHex 0x60) + (ConvertTo-XrunU64LEHex 0x100A) + (ConvertTo-XrunU64LEHex $zeroData2) + (ConvertTo-XrunU64LEHex 0) + (ConvertTo-XrunU64LEHex 0) + (ConvertTo-XrunU64LEHex 0)
+  $zeroHits = @(Get-XrunTracePayloadHitsFromHex $zeroPayload)
+  $zeroDecoded = if ($zeroHits.Count) { Decode-XrunIhvHit $zeroHits[0] } else { $null }
+  $zeroValid = ($null -ne $zeroDecoded -and $zeroDecoded.reason_name -eq 'non-notification-allocation' -and $zeroDecoded.scenario -eq 2 -and $zeroDecoded.start_packet -eq 20 -and $zeroDecoded.packet_count -eq 3)
+  $checks += [ordered]@{ label = 'synthetic-zero-range-skip-decode'; valid = $zeroValid; expected = $true; result = $zeroValid; reason = 'zero-range-derivation-skip-reason-scan' }
+
+  $summaryProbe = Get-XrunDiagnosticSummary @($allocationHits[0], $timerHits[0], $progressHits[0], $zeroHits[0])
+  $summaryValid = ($null -ne $summaryProbe.target_allocation -and $summaryProbe.target_allocation.allocation_path_name -eq 'allocate-audio-buffer-non-notification' -and @($summaryProbe.target_timer_state_events).Count -eq 1 -and @($summaryProbe.target_progression_events).Count -eq 1)
+  $checks += [ordered]@{ label = 'synthetic-diagnostic-summary'; valid = $summaryValid; expected = $true; result = $summaryValid; reason = 'artifact-summary-target-allocation-timer-progression' }
+
   $sample = New-XrunFinalCase 'capture-overflow-drop-input' 'capture-overflow-drop' 'NotRun' 'validate-only-no-runtime-evidence' $false 'not_applicable' $null 'validate-only.stdout.txt' 'validate-only.stderr.txt' 'validate-only-controller.txt'
   $schemaProblems = Test-XrunFinalSchema $sample
   foreach ($state in 'cleared', 'clear_failed', 'not_applicable') {

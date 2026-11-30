@@ -46,6 +46,7 @@ use core::fmt::Write as _;
 use std::ffi::{CStr, CString};
 use std::io::{Read, Write};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clack_common::events::io::{InputEvents, OutputEvents};
 use clack_common::plugin::features;
@@ -290,6 +291,10 @@ pub(crate) struct TestStatefulShared {
     /// the CLAP extension contract, so the lock never contends and
     /// never blocks the RT path.
     capture_ack: Mutex<Option<RvfCaptureAck>>,
+    /// Instance-scoped wrong-echo control, armed only by a successful
+    /// state restore of [`WRONG_ECHO_ARMING_GAIN`]. It is independent
+    /// of the acknowledgement table and never blocks the RT path.
+    wrong_echo_armed: AtomicBool,
 }
 
 impl PluginShared<'_> for TestStatefulShared {}
@@ -309,6 +314,7 @@ impl TestStatefulShared {
             lifecycle: AtomicLifecycle::new(),
             gain_mirror: ParamMirror::new(GAIN_PARAM.default_value),
             capture_ack: Mutex::new(None),
+            wrong_echo_armed: AtomicBool::new(false),
         };
         shared
             .lifecycle
@@ -586,6 +592,10 @@ impl PluginStateImpl for TestStatefulMainThread<'_> {
             .value
             .clamp(GAIN_PARAM.min_value, GAIN_PARAM.max_value);
         self.apply_restored_gain(gain);
+        self.shared.wrong_echo_armed.store(
+            gain.to_bits() == WRONG_ECHO_ARMING_GAIN.to_bits(),
+            Ordering::Release,
+        );
         Ok(())
     }
 }
@@ -698,6 +708,14 @@ const RVF_CAPTURE_SCOPE_INSTANCE_STATE: u32 = 0;
 const RVF_CAPTURE_MAX_BOUNDARY: u32 = 5;
 const RVF_CAPTURE_CONTRACT_VERSION: u32 = 1;
 
+/// Fixture-private wrong-echo arming value. Restoring this exact
+/// finite plain gain is the explicit, instance-scoped control that
+/// arms the next capture echo mismatch; the default fixture path and
+/// every other gain keep exact echo. The value uses the existing
+/// RFST f64 payload only — no blob format or agreement metadata
+/// extension.
+const WRONG_ECHO_ARMING_GAIN: f64 = f64::MIN_POSITIVE;
+
 /// The acknowledgement tuple the fixture records for exact echo
 /// participation. `expires_at_ticks` is an opaque issuer-local value —
 /// the plugin never interprets it as a deadline.
@@ -753,7 +771,9 @@ type RvfCaptureEchoFn = unsafe extern "C" fn(
 ///   out_nonce, out_scope, out_expires_at_ticks) -> bool` succeeds
 ///   only when the presented token fields exactly match the last
 ///   acknowledgement; on success the exact token values are written
-///   through the out pointers. Null out pointers or a mismatch are
+///   through the out pointers, except that an instance explicitly
+///   armed by restoring [`WRONG_ECHO_ARMING_GAIN`] deliberately echoes
+///   `nonce.wrapping_add(1)`. Null out pointers or a mismatch are
 ///   `false`.
 ///
 /// The seam carries no state bytes: capture bytes flow through the
@@ -796,6 +816,11 @@ trait RuviformStateCaptureImpl {
         expires_at_ticks: u64,
         reserved: u32,
     ) -> bool;
+    /// Returns the nonce the ABI should write on acceptance. Returning
+    /// `None` is the validation rejection; `Some(nonce)` is exact echo,
+    /// while the explicitly armed wrong-echo instance returns
+    /// `Some(nonce.wrapping_add(1))` so the successful ABI response is
+    /// observably mismatched.
     fn capture_state_echo(
         &self,
         generation: u64,
@@ -804,7 +829,7 @@ trait RuviformStateCaptureImpl {
         boundary: u32,
         expires_at_ticks: u64,
         reserved: u32,
-    ) -> bool;
+    ) -> Option<u64>;
 }
 
 fn capture_fields_valid(scope: u32, boundary: u32, reserved: u32) -> bool {
@@ -893,7 +918,7 @@ where
         return false;
     }
     // SAFETY: same contract as `state_capture_version`.
-    let accepted = unsafe {
+    let echo_nonce = unsafe {
         PluginWrapper::<P>::handle(plugin, |p| {
             Ok(p.main_thread().capture_state_echo(
                 generation,
@@ -904,16 +929,16 @@ where
                 reserved,
             ))
         })
-        .unwrap_or(false)
+        .unwrap_or(None)
     };
-    if !accepted {
+    let Some(echo_nonce) = echo_nonce else {
         return false;
-    }
+    };
     // SAFETY: all out pointers were checked non-null and are valid
     // for the call under the private ABI contract.
     unsafe {
         *out_generation = generation;
-        *out_nonce = nonce;
+        *out_nonce = echo_nonce;
         *out_scope = scope;
         *out_expires_at_ticks = expires_at_ticks;
     }
@@ -969,9 +994,9 @@ impl RuviformStateCaptureImpl for TestStatefulMainThread<'_> {
         boundary: u32,
         expires_at_ticks: u64,
         reserved: u32,
-    ) -> bool {
+    ) -> Option<u64> {
         if !capture_fields_valid(scope, boundary, reserved) {
-            return false;
+            return None;
         }
         let presented = RvfCaptureAck {
             generation,
@@ -980,10 +1005,18 @@ impl RuviformStateCaptureImpl for TestStatefulMainThread<'_> {
             boundary,
             expires_at_ticks,
         };
-        self.shared
+        let accepted = self
+            .shared
             .capture_ack
             .lock()
-            .is_ok_and(|ack| *ack == Some(presented))
+            .is_ok_and(|ack| *ack == Some(presented));
+        accepted.then(|| {
+            if self.shared.wrong_echo_armed.load(Ordering::Acquire) {
+                nonce.wrapping_add(1)
+            } else {
+                nonce
+            }
+        })
     }
 }
 

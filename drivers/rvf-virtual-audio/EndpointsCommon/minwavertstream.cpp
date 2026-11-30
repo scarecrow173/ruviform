@@ -21,6 +21,38 @@
 #define RVF_XRUN_ETW_SUPPRESSION_TRANSITION     0x1003
 #define RVF_XRUN_ETW_ZERO_FILL_BOUNDARY         0x1004
 #define RVF_XRUN_ETW_OS_PACKET_GAP              0x1005
+#define RVF_XRUN_ETW_ALLOCATION_MODE            0x1006
+#define RVF_XRUN_ETW_NOTIFICATION_REGISTRATION  0x1007
+#define RVF_XRUN_ETW_TIMER_STATE                0x1008
+#define RVF_XRUN_ETW_PROGRESSION_SNAPSHOT       0x1009
+#define RVF_XRUN_ETW_ZERO_RANGE_DERIVATION      0x100A
+
+#define RVF_XRUN_ALLOCATION_PATH_NOTIFICATION       1
+#define RVF_XRUN_ALLOCATION_PATH_NON_NOTIFICATION   2
+
+#define RVF_XRUN_ZERO_DERIVATION_DERIVED                    0
+#define RVF_XRUN_ZERO_DERIVATION_NON_NOTIFICATION           1
+#define RVF_XRUN_ZERO_DERIVATION_SCENARIO_NOT_CONTENT_GAP   2
+#define RVF_XRUN_ZERO_DERIVATION_NON_TARGET_PIN             3
+#define RVF_XRUN_ZERO_DERIVATION_INVALID_NOTIFICATION_INPUT 4
+#define RVF_XRUN_ZERO_DERIVATION_ALLOCATION_FAILED          5
+
+#define RVF_XRUN_NOTIFICATION_OP_REGISTER           1
+#define RVF_XRUN_NOTIFICATION_OP_UNREGISTER         2
+
+#define RVF_XRUN_TIMER_ACTION_NONE                  0
+#define RVF_XRUN_TIMER_ACTION_ARM                   1
+#define RVF_XRUN_TIMER_ACTION_CANCEL                2
+#define RVF_XRUN_TIMER_ACTION_SKIPPED_ZERO_INTERVAL 3
+
+#define RVF_XRUN_PROGRESS_REASON_RUN_TRANSITION       1
+#define RVF_XRUN_PROGRESS_REASON_FIRST_COMPLETION     2
+#define RVF_XRUN_PROGRESS_REASON_SUPPRESSION_ENTRY    3
+#define RVF_XRUN_PROGRESS_REASON_SUPPRESSION_EXIT     4
+#define RVF_XRUN_PROGRESS_REASON_PERIODIC_COMPLETION  5
+#define RVF_XRUN_PROGRESS_REASON_STOP_TRANSITION      6
+#define RVF_XRUN_PROGRESS_REASON_POLLING_POSITION     7
+#define RVF_XRUN_PROGRESS_EVENT_LIMIT                 24
 
 #pragma warning (disable : 4127)
 
@@ -366,6 +398,8 @@ Return Value:
     m_bXrunNotificationSuppressed = FALSE;
     m_ulXrunZeroFillState = 0;
     m_ulXrunDroppedPacketEvents = 0;
+    m_ulXrunProgressEvents = 0;
+    m_ullXrunLastProgressLinearPosition = 0;
 
 #if defined(SYSVAD_BTH_BYPASS) || defined(SYSVAD_USB_SIDEBAND)
     m_SidebandOpen = FALSE;
@@ -632,6 +666,166 @@ Return Value:
 
 //=============================================================================
 #pragma code_seg("PAGE")
+ULONG CMiniportWaveRTStream::CountNotificationEvents()
+{
+    PAGED_CODE();
+
+    ULONG count = 0;
+    if (!IsListEmpty(&m_NotificationList))
+    {
+        PLIST_ENTRY leCurrent = m_NotificationList.Flink;
+        while (leCurrent != &m_NotificationList)
+        {
+            count++;
+            leCurrent = leCurrent->Flink;
+        }
+    }
+    return count;
+}
+
+//=============================================================================
+#pragma code_seg("PAGE")
+VOID CMiniportWaveRTStream::WriteXrunAllocationDiagnostic
+(
+    _In_ ULONG AllocationPath,
+    _In_ ULONG NotificationCount,
+    _In_ ULONG RequestedSize,
+    _In_ ULONG ActualSize,
+    _In_ NTSTATUS Status
+)
+{
+    PAGED_CODE();
+
+    if (m_pMiniport == NULL)
+    {
+        return;
+    }
+
+    ULONGLONG allocationFacts =
+        (ULONGLONG)(AllocationPath & 0xff) |
+        (m_bCapture ? (1ULL << 8) : 0ULL) |
+        (m_bXrunInjectionTarget ? (1ULL << 9) : 0ULL) |
+        (((ULONGLONG)NotificationCount & 0xffff) << 16);
+    ULONGLONG sizes =
+        ((ULONGLONG)RequestedSize << 32) |
+        (ULONGLONG)ActualSize;
+    ULONGLONG statusAndInterval =
+        ((ULONGLONG)(ULONG)Status << 32) |
+        (ULONGLONG)m_ulNotificationIntervalMs;
+
+    m_pMiniport->GetAdapterCommObj()->WriteEtwEvent(
+        eMINIPORT_IHV_DEFINED,
+        RVF_XRUN_ETW_ALLOCATION_MODE,
+        allocationFacts,
+        sizes,
+        statusAndInterval);
+}
+
+//=============================================================================
+#pragma code_seg("PAGE")
+VOID CMiniportWaveRTStream::WriteXrunZeroRangeDiagnostic
+(
+    _In_ ULONG Reason,
+    _In_ ULONG NotificationCount
+)
+{
+    PAGED_CODE();
+
+    if (m_pMiniport == NULL)
+    {
+        return;
+    }
+
+    ULONGLONG derivationFacts =
+        (ULONGLONG)(Reason & 0xffff) |
+        (((ULONGLONG)NotificationCount & 0xffff) << 16) |
+        (((ULONGLONG)m_ulXrunScenario & 0xff) << 32) |
+        (((ULONGLONG)m_ulXrunStartPacket & 0xffff) << 40) |
+        (((ULONGLONG)m_ulXrunPacketCount & 0xff) << 56);
+
+    m_pMiniport->GetAdapterCommObj()->WriteEtwEvent(
+        eMINIPORT_IHV_DEFINED,
+        RVF_XRUN_ETW_ZERO_RANGE_DERIVATION,
+        derivationFacts,
+        m_ullXrunZeroStartByte,
+        m_ullXrunZeroEndByte);
+}
+
+//=============================================================================
+#pragma code_seg("PAGE")
+VOID CMiniportWaveRTStream::WriteXrunNotificationRegistrationDiagnostic
+(
+    _In_ ULONG Operation,
+    _In_ NTSTATUS Status,
+    _In_ ULONG CountBefore,
+    _In_ ULONG CountAfter
+)
+{
+    PAGED_CODE();
+
+    if (m_pMiniport == NULL)
+    {
+        return;
+    }
+
+    ULONGLONG operationAndStatus =
+        (ULONGLONG)(Operation & 0xff) |
+        ((ULONGLONG)(ULONG)Status << 32);
+    ULONGLONG counts =
+        ((ULONGLONG)CountBefore << 32) |
+        (ULONGLONG)CountAfter;
+    ULONGLONG timing =
+        ((ULONGLONG)m_ulNotificationsPerBuffer << 32) |
+        (ULONGLONG)m_ulNotificationIntervalMs;
+
+    m_pMiniport->GetAdapterCommObj()->WriteEtwEvent(
+        eMINIPORT_IHV_DEFINED,
+        RVF_XRUN_ETW_NOTIFICATION_REGISTRATION,
+        operationAndStatus,
+        counts,
+        timing);
+}
+
+//=============================================================================
+#pragma code_seg()
+VOID CMiniportWaveRTStream::WriteXrunProgressionDiagnostic
+(
+    _In_ ULONG Reason
+)
+{
+    if (m_pMiniport == NULL ||
+        m_ulXrunProgressEvents >= RVF_XRUN_PROGRESS_EVENT_LIMIT)
+    {
+        return;
+    }
+
+    m_ulXrunProgressEvents++;
+    m_ullXrunLastProgressLinearPosition = m_ullLinearPosition;
+
+    ULONGLONG progressionFacts =
+        (ULONGLONG)(Reason & 0xff) |
+        (((ULONGLONG)m_ulXrunProgressEvents & 0xff) << 8) |
+        ((m_ullXrunCompletionIndex & 0xffffff) << 16) |
+        ((((ULONGLONG)m_llPacketCounter) & 0xffff) << 40) |
+        (m_bCapture ? (1ULL << 62) : 0ULL) |
+        (m_bXrunInjectionTarget ? (1ULL << 63) : 0ULL);
+    ULONGLONG positions =
+        ((m_ullLinearPosition & 0xffffffff) << 32) |
+        (m_ullPresentationPosition & 0xffffffff);
+    ULONGLONG writeAndReadPacket =
+        ((m_ullWritePosition & 0xffffffff) << 32) |
+        (ULONGLONG)m_ulLastOsReadPacket;
+
+    m_pMiniport->GetAdapterCommObj()->WriteEtwEvent(
+        eMINIPORT_IHV_DEFINED,
+        RVF_XRUN_ETW_PROGRESSION_SNAPSHOT,
+        progressionFacts,
+        positions,
+        writeAndReadPacket);
+}
+
+//=============================================================================
+#pragma code_seg("PAGE")
 NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
 (
     _In_    ULONG               NotificationCount_,
@@ -645,15 +839,36 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
     PAGED_CODE();
 
     ULONG ulBufferDurationMs = 0;
+    ULONG requestedSizeOriginal = RequestedSize_;
 
     if ( (0 == RequestedSize_) || (RequestedSize_ < m_pWfExt->Format.nBlockAlign) )
     {
-        return STATUS_UNSUCCESSFUL;
+        NTSTATUS ntStatus = STATUS_UNSUCCESSFUL;
+        WriteXrunAllocationDiagnostic(
+            RVF_XRUN_ALLOCATION_PATH_NOTIFICATION,
+            NotificationCount_,
+            requestedSizeOriginal,
+            0,
+            ntStatus);
+        WriteXrunZeroRangeDiagnostic(
+            RVF_XRUN_ZERO_DERIVATION_INVALID_NOTIFICATION_INPUT,
+            NotificationCount_);
+        return ntStatus;
     }
 
     if ((NotificationCount_ == 0) || (RequestedSize_ % NotificationCount_ != 0))
     {
-        return STATUS_INVALID_PARAMETER;
+        NTSTATUS ntStatus = STATUS_INVALID_PARAMETER;
+        WriteXrunAllocationDiagnostic(
+            RVF_XRUN_ALLOCATION_PATH_NOTIFICATION,
+            NotificationCount_,
+            requestedSizeOriginal,
+            0,
+            ntStatus);
+        WriteXrunZeroRangeDiagnostic(
+            RVF_XRUN_ZERO_DERIVATION_INVALID_NOTIFICATION_INPUT,
+            NotificationCount_);
+        return ntStatus;
     }
 
     RequestedSize_ -= RequestedSize_ % (m_pWfExt->Format.nBlockAlign);
@@ -667,6 +882,15 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
         ntStatus = m_SaveData.SetMaxWriteSize(RequestedSize_ * 4);
         if (!NT_SUCCESS(ntStatus))
         {
+            WriteXrunAllocationDiagnostic(
+                RVF_XRUN_ALLOCATION_PATH_NOTIFICATION,
+                NotificationCount_,
+                requestedSizeOriginal,
+                0,
+                ntStatus);
+            WriteXrunZeroRangeDiagnostic(
+                RVF_XRUN_ZERO_DERIVATION_ALLOCATION_FAILED,
+                NotificationCount_);
             return ntStatus;
         }
     }
@@ -679,7 +903,17 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
 
     if (NULL == pBufferMdl)
     {
-        return STATUS_UNSUCCESSFUL;
+        NTSTATUS ntStatus = STATUS_UNSUCCESSFUL;
+        WriteXrunAllocationDiagnostic(
+            RVF_XRUN_ALLOCATION_PATH_NOTIFICATION,
+            NotificationCount_,
+            requestedSizeOriginal,
+            0,
+            ntStatus);
+        WriteXrunZeroRangeDiagnostic(
+            RVF_XRUN_ZERO_DERIVATION_ALLOCATION_FAILED,
+            NotificationCount_);
+        return ntStatus;
     }
 
     // From MSDN:
@@ -701,6 +935,17 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
     m_ulNotificationsPerBuffer = NotificationCount_;
     m_ulDmaBufferSize = RequestedSize_;
 
+    ULONG zeroRangeReason = RVF_XRUN_ZERO_DERIVATION_DERIVED;
+    if (!m_bXrunInjectionTarget)
+    {
+        zeroRangeReason = RVF_XRUN_ZERO_DERIVATION_NON_TARGET_PIN;
+    }
+    else if (m_ulXrunScenario != RVF_XRUN_SCENARIO_CAPTURE_CONTENT_GAP)
+    {
+        zeroRangeReason = RVF_XRUN_ZERO_DERIVATION_SCENARIO_NOT_CONTENT_GAP;
+    }
+
+    if (zeroRangeReason == RVF_XRUN_ZERO_DERIVATION_DERIVED)
     {
         ULONG packetBytes = RequestedSize_ / NotificationCount_;
         m_ullXrunZeroStartByte = (ULONGLONG)m_ulXrunStartPacket * packetBytes;
@@ -713,11 +958,24 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
             m_ullXrunZeroStartByte,
             m_ullXrunZeroEndByte);
     }
+    else
+    {
+        m_ullXrunZeroStartByte = 0;
+        m_ullXrunZeroEndByte = 0;
+    }
     m_ullXrunCompletionIndex = 0;
     m_ullXrunWriteBytePosition = 0;
 
     ulBufferDurationMs = (RequestedSize_ * 1000) / m_ulDmaMovementRate;
     m_ulNotificationIntervalMs = ulBufferDurationMs / NotificationCount_;
+
+    WriteXrunAllocationDiagnostic(
+        RVF_XRUN_ALLOCATION_PATH_NOTIFICATION,
+        NotificationCount_,
+        requestedSizeOriginal,
+        RequestedSize_,
+        STATUS_SUCCESS);
+    WriteXrunZeroRangeDiagnostic(zeroRangeReason, NotificationCount_);
 
     *AudioBufferMdl_ = pBufferMdl;
     *ActualSize_ = RequestedSize_;
@@ -770,13 +1028,20 @@ NTSTATUS CMiniportWaveRTStream::RegisterNotificationEvent
 
     PAGED_CODE();
 
+    ULONG countBefore = CountNotificationEvents();
     NotificationListEntry *nleNew = (NotificationListEntry*)ExAllocatePool2(
         POOL_FLAG_NON_PAGED,
         sizeof(NotificationListEntry),
         MINWAVERTSTREAM_POOLTAG);
     if (NULL == nleNew)
     {
-        return STATUS_INSUFFICIENT_RESOURCES;
+        NTSTATUS ntStatus = STATUS_INSUFFICIENT_RESOURCES;
+        WriteXrunNotificationRegistrationDiagnostic(
+            RVF_XRUN_NOTIFICATION_OP_REGISTER,
+            ntStatus,
+            countBefore,
+            CountNotificationEvents());
+        return ntStatus;
     }
 
     nleNew->NotificationEvent = NotificationEvent_;
@@ -791,7 +1056,13 @@ NTSTATUS CMiniportWaveRTStream::RegisterNotificationEvent
             if (nleCurrent->NotificationEvent == NotificationEvent_)
             {
                 ExFreePoolWithTag( nleNew, MINWAVERTSTREAM_POOLTAG );
-                return STATUS_UNSUCCESSFUL;
+                NTSTATUS ntStatus = STATUS_UNSUCCESSFUL;
+                WriteXrunNotificationRegistrationDiagnostic(
+                    RVF_XRUN_NOTIFICATION_OP_REGISTER,
+                    ntStatus,
+                    countBefore,
+                    CountNotificationEvents());
+                return ntStatus;
             }
 
             leCurrent = leCurrent->Flink;
@@ -799,6 +1070,12 @@ NTSTATUS CMiniportWaveRTStream::RegisterNotificationEvent
     }
 
     InsertTailList(&m_NotificationList, &(nleNew->ListEntry));
+
+    WriteXrunNotificationRegistrationDiagnostic(
+        RVF_XRUN_NOTIFICATION_OP_REGISTER,
+        STATUS_SUCCESS,
+        countBefore,
+        CountNotificationEvents());
 
     return STATUS_SUCCESS;
 }
@@ -814,6 +1091,8 @@ NTSTATUS CMiniportWaveRTStream::UnregisterNotificationEvent
 
     PAGED_CODE();
 
+    ULONG countBefore = CountNotificationEvents();
+
     if (!IsListEmpty(&m_NotificationList))
     {
         PLIST_ENTRY leCurrent = m_NotificationList.Flink;
@@ -824,6 +1103,11 @@ NTSTATUS CMiniportWaveRTStream::UnregisterNotificationEvent
             {
                 RemoveEntryList( leCurrent );
                 ExFreePoolWithTag( nleCurrent, MINWAVERTSTREAM_POOLTAG );
+                WriteXrunNotificationRegistrationDiagnostic(
+                    RVF_XRUN_NOTIFICATION_OP_UNREGISTER,
+                    STATUS_SUCCESS,
+                    countBefore,
+                    CountNotificationEvents());
                 return STATUS_SUCCESS;
             }
 
@@ -831,7 +1115,13 @@ NTSTATUS CMiniportWaveRTStream::UnregisterNotificationEvent
         }
     }
 
-    return STATUS_NOT_FOUND;
+    NTSTATUS ntStatus = STATUS_NOT_FOUND;
+    WriteXrunNotificationRegistrationDiagnostic(
+        RVF_XRUN_NOTIFICATION_OP_UNREGISTER,
+        ntStatus,
+        countBefore,
+        CountNotificationEvents());
+    return ntStatus;
 }
 
 
@@ -932,9 +1222,21 @@ _Out_   MEMORY_CACHING_TYPE    *CacheType_
 {
     PAGED_CODE();
 
+    ULONG requestedSizeOriginal = RequestedSize_;
+
     if ((0 == RequestedSize_) || (RequestedSize_ < m_pWfExt->Format.nBlockAlign))
     {
-        return STATUS_UNSUCCESSFUL;
+        NTSTATUS ntStatus = STATUS_UNSUCCESSFUL;
+        WriteXrunAllocationDiagnostic(
+            RVF_XRUN_ALLOCATION_PATH_NON_NOTIFICATION,
+            0,
+            requestedSizeOriginal,
+            0,
+            ntStatus);
+        WriteXrunZeroRangeDiagnostic(
+            RVF_XRUN_ZERO_DERIVATION_NON_NOTIFICATION,
+            0);
+        return ntStatus;
     }
 
     RequestedSize_ -= RequestedSize_ % (m_pWfExt->Format.nBlockAlign);
@@ -947,7 +1249,17 @@ _Out_   MEMORY_CACHING_TYPE    *CacheType_
 
     if (NULL == pBufferMdl)
     {
-        return STATUS_UNSUCCESSFUL;
+        NTSTATUS ntStatus = STATUS_UNSUCCESSFUL;
+        WriteXrunAllocationDiagnostic(
+            RVF_XRUN_ALLOCATION_PATH_NON_NOTIFICATION,
+            0,
+            requestedSizeOriginal,
+            0,
+            ntStatus);
+        WriteXrunZeroRangeDiagnostic(
+            RVF_XRUN_ZERO_DERIVATION_NON_NOTIFICATION,
+            0);
+        return ntStatus;
     }
 
     // From MSDN:
@@ -982,6 +1294,16 @@ _Out_   MEMORY_CACHING_TYPE    *CacheType_
             this, &m_pWfExt->Format, m_pDmaBuffer, m_ulDmaBufferSize);
         m_bLoopbackRegistered = TRUE;
     }
+
+    WriteXrunAllocationDiagnostic(
+        RVF_XRUN_ALLOCATION_PATH_NON_NOTIFICATION,
+        0,
+        requestedSizeOriginal,
+        RequestedSize_,
+        STATUS_SUCCESS);
+    WriteXrunZeroRangeDiagnostic(
+        RVF_XRUN_ZERO_DERIVATION_NON_NOTIFICATION,
+        0);
 
     *AudioBufferMdl_ = pBufferMdl;
     *ActualSize_ = RequestedSize_;
@@ -1024,6 +1346,24 @@ NTSTATUS CMiniportWaveRTStream::GetPosition
         //
         LARGE_INTEGER ilQPC = KeQueryPerformanceCounter(NULL);
         UpdatePosition(ilQPC);
+
+        if (m_bCapture &&
+            m_bXrunInjectionTarget &&
+            m_ulNotificationsPerBuffer == 0 &&
+            m_ulDmaMovementRate > 0)
+        {
+            ULONGLONG pollingThresholdBytes = m_ulDmaMovementRate / 100;
+            if (pollingThresholdBytes == 0)
+            {
+                pollingThresholdBytes = 1;
+            }
+            if (m_ullLinearPosition - m_ullXrunLastProgressLinearPosition >=
+                pollingThresholdBytes)
+            {
+                WriteXrunProgressionDiagnostic(
+                    RVF_XRUN_PROGRESS_REASON_POLLING_POSITION);
+            }
+        }
     }
 
     Position_->PlayOffset = m_ullPlayPosition;
@@ -1312,6 +1652,9 @@ NTSTATUS CMiniportWaveRTStream::SetState
     NTSTATUS        ntStatus        = STATUS_SUCCESS;
     PADAPTERCOMMON  pAdapterComm    = m_pMiniport->GetAdapterCommObj();
     KIRQL oldIrql;
+    KSSTATE         oldKsState      = m_KsState;
+    ULONG           timerAction     = RVF_XRUN_TIMER_ACTION_NONE;
+    ULONG           timerApiResult  = 0;
 
     // Spew an event for a pin state change request from portcls
     //Event type: eMINIPORT_PIN_STATE
@@ -1356,6 +1699,10 @@ NTSTATUS CMiniportWaveRTStream::SetState
             // Reset DMA
             if (m_bCapture)
             {
+                if (m_bXrunInjectionTarget)
+                {
+                    WriteXrunProgressionDiagnostic(RVF_XRUN_PROGRESS_REASON_STOP_TRANSITION);
+                }
                 m_llPacketCounter = 0;
                 m_ullPlayPosition = 0;
                 m_ullWritePosition = 0;
@@ -1366,6 +1713,8 @@ NTSTATUS CMiniportWaveRTStream::SetState
                 m_bXrunNotificationSuppressed = FALSE;
                 m_ulXrunZeroFillState = 0;
                 m_ulXrunDroppedPacketEvents = 0;
+                m_ulXrunProgressEvents = 0;
+                m_ullXrunLastProgressLinearPosition = 0;
             }
             else
             {
@@ -1456,7 +1805,8 @@ NTSTATUS CMiniportWaveRTStream::SetState
                 // Pause DMA
                 if (m_ulNotificationIntervalMs > 0)
                 {
-                    ExCancelTimer(m_pNotificationTimer, NULL);
+                    timerAction = RVF_XRUN_TIMER_ACTION_CANCEL;
+                    timerApiResult = ExCancelTimer(m_pNotificationTimer, NULL) ? 1 : 0;
                     KeFlushQueuedDpcs();
 
                     // If pin is transitioning from RUN, save the time since last buffer completion event was sent
@@ -1546,22 +1896,49 @@ NTSTATUS CMiniportWaveRTStream::SetState
 
             if (m_ulNotificationIntervalMs > 0)
             {
+                timerAction = RVF_XRUN_TIMER_ACTION_ARM;
                 // Set timer for 1 ms. This will cause DPC to run every 1 ms but driver will send out
                 // notification events only after notification interval. This timer is used by Sysvad to
                 // emulate hardware and send out notification event. Real hardware should not use this
                 // timer to fire notification event as it will drain power if the timer is running at 1 msec.
-                ExSetTimer
+                timerApiResult = ExSetTimer
                 (
                     m_pNotificationTimer,
                     (-1) * HNSTIME_PER_MILLISECOND,
                     HNSTIME_PER_MILLISECOND, // 1 ms
                     NULL
-                 );
+                 ) ? 1 : 0;
 
+            }
+            else
+            {
+                timerAction = RVF_XRUN_TIMER_ACTION_SKIPPED_ZERO_INTERVAL;
+            }
+
+            if (m_bCapture && m_bXrunInjectionTarget)
+            {
+                WriteXrunProgressionDiagnostic(RVF_XRUN_PROGRESS_REASON_RUN_TRANSITION);
             }
 
             break;
     }
+
+    ULONGLONG timerFacts =
+        (ULONGLONG)(State_ & 0xff) |
+        (((ULONGLONG)oldKsState & 0xff) << 8) |
+        (((ULONGLONG)timerAction & 0xff) << 16) |
+        ((timerApiResult != 0) ? (1ULL << 24) : 0ULL) |
+        (m_bCapture ? (1ULL << 25) : 0ULL) |
+        (m_bXrunInjectionTarget ? (1ULL << 26) : 0ULL);
+    ULONGLONG timerIntervalFacts =
+        ((ULONGLONG)m_ulNotificationsPerBuffer << 32) |
+        (ULONGLONG)m_ulNotificationIntervalMs;
+    pAdapterComm->WriteEtwEvent(
+        eMINIPORT_IHV_DEFINED,
+        RVF_XRUN_ETW_TIMER_STATE,
+        timerFacts,
+        timerIntervalFacts,
+        ((ULONGLONG)(ULONG)ntStatus) << 32);
 
     m_KsState = State_;
 
@@ -2109,6 +2486,30 @@ TimerNotifyRT
                 completionIndex,
                 suppressNotification ? 1ULL : 0ULL,
                 suppressionEndPacket);
+        }
+
+        ULONG progressReason = 0;
+        if (completionIndex == 0)
+        {
+            progressReason = RVF_XRUN_PROGRESS_REASON_FIRST_COMPLETION;
+        }
+        else if (_this->m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_OVERFLOW_DROP &&
+                 completionIndex == _this->m_ulXrunStartPacket)
+        {
+            progressReason = RVF_XRUN_PROGRESS_REASON_SUPPRESSION_ENTRY;
+        }
+        else if (_this->m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_OVERFLOW_DROP &&
+                 completionIndex == suppressionEndPacket)
+        {
+            progressReason = RVF_XRUN_PROGRESS_REASON_SUPPRESSION_EXIT;
+        }
+        else if ((completionIndex % 16) == 0)
+        {
+            progressReason = RVF_XRUN_PROGRESS_REASON_PERIODIC_COMPLETION;
+        }
+        if (progressReason != 0)
+        {
+            _this->WriteXrunProgressionDiagnostic(progressReason);
         }
 
         _this->m_ullXrunCompletionIndex++;

@@ -1,0 +1,87 @@
+[
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\provision.log",
+    "kind": "log",
+    "sha256": "e134c7448676b6f21c0f9c93a8f8d35cca994c2d4a99b0a1fb369ca5f245cedd"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-catalog.log",
+    "kind": "log",
+    "sha256": "07823fa94ffa8ad8c1abb97a0134d3a186599884b7ce1f9d435e2dcba2e8f452"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-cert-create.log",
+    "kind": "log",
+    "sha256": "ff27f96d476ef0eb2a4b38033f2a8e65e9d38a9aada5f36e96c23dccf95e6470"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-cert-install.log",
+    "kind": "log",
+    "sha256": "b4b8e798b2aa671725e49339d557d8dc70b7baaa19e70baad7bc849990f34c73"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-devnode.log",
+    "kind": "log",
+    "sha256": "813002e34fe330e0ea165e89a18f8aa1320779eba1548f9d1294b4a2e3ad2f92"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-driver-build.log",
+    "kind": "log",
+    "sha256": "5360556ea72fe862d1d5afd816fadbb559c298cecfd79fa606266cf1103d6cf3"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-driver-store.log",
+    "kind": "log",
+    "sha256": "dc9fc0a47e62ed593d4f3d94c1b67437b0883d48061917206fc169a4968df7a8"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-endpoint-probe.log",
+    "kind": "log",
+    "sha256": "056f906fd684efadb46858f74a7c6c173ac6e15b4326b0dcb934e84e21d1e688"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-enum-verify-pre-devnode.log",
+    "kind": "log",
+    "sha256": "a31aa648ef72862b7e22020ec460666cb9039b91dd22ba225e1b08993a8351c3"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-environment.log",
+    "kind": "log",
+    "sha256": "39a7f3c363ab29a786f9da7685883b64c6ef692e0ebe7e873eb6a986fbf3ad9b"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-mic-consent.log",
+    "kind": "log",
+    "sha256": "d7949725d263aa015af83589b27b0c946a2d222046061ec8342a9d40e0f2faf4"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-readiness.log",
+    "kind": "log",
+    "sha256": "dd458c66359e93a3f85422271c18b88d35396b2f331ddebca4e396a8514a2a55"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-sign-verify.log",
+    "kind": "log",
+    "sha256": "5b12c6983052d167a3a6adb531dc3cceb7d270dbd23920e1adf6f206dfa45cd6"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-sign.log",
+    "kind": "log",
+    "sha256": "5d5d1ddcb29647f046c1075efcbf6d802dfe9edad8bbc1bc095260d3c1805ff0"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-source.log",
+    "kind": "log",
+    "sha256": "146faa26f3b1343e5756dba0c598a8f2a4889463351516f9eda03031d8381f6a"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\stage-wdk.log",
+    "kind": "log",
+    "sha256": "7da0dd9d53e77cbb341796d5108171b16f922fd7f2a01370bbd060f1fdbb1a40"
+  },
+  {
+    "path": "D:\\a\\_temp\\rvf-virtual-audio-primitive\\provision-evidence\\vaudio-cert.cer",
+    "kind": "cer",
+    "sha256": "bb682999af4fabf85c8814fc1cabac2d6fc4fb98733241651324eaad9a7618dd"
+  }
+]
