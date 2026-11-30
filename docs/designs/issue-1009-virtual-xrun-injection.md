@@ -4,7 +4,7 @@ type: "design"
 status: "draft"
 title: "仮想 endpoint の決定的 xrun 注入と adapter 観測契約（Issue #1009）"
 created: "2026-11-26"
-updated: "2026-11-29"
+updated: "2026-11-30"
 owners:
   - "scarecrow173"
 relations:
@@ -33,9 +33,11 @@ relations:
     - "docs/designs/issue-629-provisioning-runbook.md"
     - "docs/designs/issue-952-virtual-endpoint-driver.md"
     - "docs/designs/issue-1009-output-render-underrun.md"
+    - "docs/designs/issue-1009-non-notification-capture-xrun.md"
   refines:
     - "docs/designs/issue-565-wasapi-input-frame-position-design.md"
-  refined-by: []
+  refined-by:
+    - "docs/designs/issue-1009-non-notification-capture-xrun.md"
   derives-from:
     - "docs/designs/issue-952-virtual-endpoint-driver.md"
   derived-by: []
@@ -322,6 +324,8 @@ remediation designは branch-ref provisioned runの実測後に固定する。�
 run `46377993502` attempt 1（head `9ea7dd98b916dcdc46fac60eeb94c4ead4ffc7d7`）では、target capture streamが `AllocateAudioBuffer`（non-notification path、requested/actual 12288 bytes、notification count 0、notification interval 0 ms、STATUS_SUCCESS）を使ったことを `0x1006` で直接確認した。`0x1007` notification registration はなく、`0x1008` は RUN遷移で `skipped-zero-interval` を示し、`0x1009` では completion indexとpacket counterが0のまま linear/presentation positionだけが進んだ。`last_os_read_packet` は `ULONG_MAX` のまま、`0x1002`-`0x1005` はなく、`0x100A` は non-notification allocationによるzero-range non-derivationを示した。したがって static analysis の strong suspectは実測でconfirmされた。positive/negative caseはFailのままである。
 
 この実測に対する判断は次のとおりである。(a) notification modeはdriver lease内で正しく有効化できると断定しない。allocation methodはOS/PortCls/audio engine側が選択し、non-notification allocationを失敗させることはshared-mode captureを壊すだけで remediationではない。event-driven/exclusive系の経路変更はadapter/cpal/harness/OS契約へ波及する。(b) positive capture-overflow-dropをshared-mode/non-notification captureで観測可能にするには、notification suppressionではなくposition accountingとmissing frame contractを正面から設計する必要がある。positionを人為的に進める注入はaudio engineのcapture position、ring buffer内容、timestamp相関へ影響し、現行scenarioのnotification completion単位とも整合しないため、本sliceのlease内で確実な最小fixとは判断しない。(c) content gap zero-rangeはnotification-independentなbyte/time contractへ分離できる可能性があるが、現行schemaの`start_packet`/`packet_count`はnotification completion単位であり、non-notification allocationからquantumを得られない。quantumを推測で決めない制約に従い、本sliceでは実装しない。必要な後続は、notification enablementの契約調査、position-accounting redesign、notification-independent content gap contractの明示である。
+
+これら 3 残件は 2026-11-30 の non-notification capture xrun contract slice で確定した。判断の正本は `docs/designs/issue-1009-non-notification-capture-xrun.md` であり、調査の一次根拠は `evidence/rf1009/non-notification-capture-xrun-investigation.md` にある。確定内容の要旨は次のとおりである。(a) shared-mode capture では kernel WaveRT notification mode を adapter/cpal/harness/OS contract を変えずに利用できない。阻止層は Windows audio engine/PortCls の allocation-mode 選択である。(b) non-notification shared-mode capture では、公開契約上矛盾なく missing frame/drop を表す position-accounting semantics を定義できず、deterministic な positive capture-overflow-drop 注入は contract 上成立しない。positive remediation の方向は Coordinator escalation / SERIAL-AFTER 条件である。(c) content gap zero-fill は notification-independent な明示 frame quantum contract へ分離できる。zero-fill の実行系はもともと position/byte-range 駆動であり notification-dependent なのは range の導出だけであった。したがって notification suppression（positive、notification 専用）と content gap zero-fill（negative、frame quantum へ分離可能）は別責務として扱い、現行 `rf1009-xrun-case/v1` の `start_packet`/`packet_count` の意味は変えず、frame quantum への移行は後続 implementation slice の schema/単位移行作業とする。D1-D8 の typed Xrun/forward frame-position gap/`ClockDiscontinuity`/negative sample gap oracle はこの確定によって弱めない。
 
 ## 検証 lane の区分
 
