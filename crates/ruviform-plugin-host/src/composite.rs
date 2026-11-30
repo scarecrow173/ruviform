@@ -1968,6 +1968,8 @@ fn command_handle(command: &HostCommand) -> PluginHandle {
         | HostCommand::BeginStateCapture { handle }
         | HostCommand::CaptureState { handle, .. }
         | HostCommand::QueryProvenance { handle }
+        | HostCommand::GetParameterSnapshot { handle }
+        | HostCommand::ReenumerateParameters { handle }
         | HostCommand::OpenGui { handle, .. }
         | HostCommand::CloseGui { handle }
         | HostCommand::SetGuiSize { handle, .. }
@@ -1999,6 +2001,8 @@ fn retarget(command: HostCommand, handle: PluginHandle) -> HostCommand {
         HostCommand::BeginStateCapture { .. } => HostCommand::BeginStateCapture { handle },
         HostCommand::CaptureState { mode, .. } => HostCommand::CaptureState { handle, mode },
         HostCommand::QueryProvenance { .. } => HostCommand::QueryProvenance { handle },
+        HostCommand::GetParameterSnapshot { .. } => HostCommand::GetParameterSnapshot { handle },
+        HostCommand::ReenumerateParameters { .. } => HostCommand::ReenumerateParameters { handle },
         HostCommand::OpenGui { parent, size, .. } => HostCommand::OpenGui {
             handle,
             parent,
@@ -2053,6 +2057,8 @@ fn to_wire(command: HostCommand) -> wire::Command {
         HostCommand::BeginStateCapture { .. } => wire::Command::BeginStateCapture,
         HostCommand::CaptureState { mode, .. } => wire::Command::CaptureState { mode },
         HostCommand::QueryProvenance { .. } => wire::Command::QueryProvenance,
+        HostCommand::GetParameterSnapshot { .. } => wire::Command::GetParameterSnapshot,
+        HostCommand::ReenumerateParameters { .. } => wire::Command::ReenumerateParameters,
         HostCommand::OpenGui { parent, size, .. } => wire::Command::OpenGui {
             // Floating is the only v6 mode — `Docked` is refused
             // upstream (the ops layer / runner gate, Issue #115).
@@ -2105,6 +2111,8 @@ enum ReplyKind {
     CapturedState,
     /// `QueryProvenance`'s instance provenance.
     Provenance,
+    /// `GetParameterSnapshot`/`ReenumerateParameters`' registry status.
+    ParameterSnapshot,
 }
 
 /// The one legal reply kind for each wire verb — the reply side of
@@ -2125,6 +2133,9 @@ fn expected_reply_kind(cmd: &wire::Command) -> ReplyKind {
         wire::Command::BeginStateCapture => ReplyKind::StateCaptureAgreement,
         wire::Command::CaptureState { .. } => ReplyKind::CapturedState,
         wire::Command::QueryProvenance => ReplyKind::Provenance,
+        wire::Command::GetParameterSnapshot | wire::Command::ReenumerateParameters => {
+            ReplyKind::ParameterSnapshot
+        }
         wire::Command::CreateInstance { .. } | wire::Command::DestroyInstance => ReplyKind::Ok,
         _ => ReplyKind::Ok,
     }
@@ -2153,6 +2164,9 @@ fn host_reply(expected: ReplyKind, reply: wire::Reply) -> Result<HostReply, Host
         }
         (ReplyKind::Provenance, wire::Reply::Provenance { provenance }) => {
             Ok(HostReply::Provenance { provenance })
+        }
+        (ReplyKind::ParameterSnapshot, wire::Reply::ParameterSnapshot { status }) => {
+            Ok(HostReply::ParameterSnapshot { status })
         }
         // Every other pairing — a kind mismatch, `Scanned`, or a
         // future reply kind — is a protocol anomaly.
@@ -4248,6 +4262,53 @@ mod tests {
                 kind: ruviform_plugin_core::GuiPopupKind::ChildWindow,
                 open: 0
             }
+        );
+    }
+
+    /// Snapshot verbs retarget to the same instance handle, map to
+    /// their v13 wire verbs, accept only the snapshot reply kind, and
+    /// preserve the registry status without interpreting it at the
+    /// composite boundary.
+    #[test]
+    fn parameter_snapshot_mapping_and_reply_kind_are_strict() {
+        let handle = PluginHandle::new(3, 1);
+        assert_eq!(
+            to_wire(HostCommand::GetParameterSnapshot { handle }),
+            wire::Command::GetParameterSnapshot
+        );
+        assert_eq!(
+            to_wire(HostCommand::ReenumerateParameters { handle }),
+            wire::Command::ReenumerateParameters
+        );
+        match retarget(
+            HostCommand::GetParameterSnapshot {
+                handle: PluginHandle::new(9, 1),
+            },
+            handle,
+        ) {
+            HostCommand::GetParameterSnapshot { handle: got } => assert_eq!(got, handle),
+            other => panic!("snapshot retarget changed the verb: {other:?}"),
+        }
+
+        let expected = expected_reply_kind(&wire::Command::GetParameterSnapshot);
+        assert_eq!(
+            host_reply(
+                expected,
+                wire::Reply::ParameterSnapshot {
+                    status: ruviform_plugin_core::ParameterEnumerationStatus::Unsupported,
+                },
+            ),
+            Ok(HostReply::ParameterSnapshot {
+                status: ruviform_plugin_core::ParameterEnumerationStatus::Unsupported,
+            })
+        );
+        assert_eq!(
+            host_reply(
+                expected_reply_kind(&wire::Command::ReenumerateParameters),
+                wire::Reply::State { bytes: vec![1] },
+            ),
+            Err(HostError::Ipc),
+            "a reply-kind mismatch must stay a protocol failure"
         );
     }
 

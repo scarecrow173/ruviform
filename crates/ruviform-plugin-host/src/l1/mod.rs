@@ -3111,6 +3111,18 @@ impl L1Instance {
         {
             return Err(HostError::Unsupported);
         }
+        // Wire v13: parameter snapshot query/refresh is likewise a
+        // negotiated mechanism family. The bit says the child implements
+        // the verbs, not that a particular plugin supports dynamic scans;
+        // static-only instances still answer refresh `Unsupported` from
+        // their own registry semantics.
+        if parameter_snapshot_family(&cmd)
+            && self.shared.negotiated_capabilities.load(Ordering::Acquire)
+                & wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
+                == 0
+        {
+            return Err(HostError::Unsupported);
+        }
         match &cmd {
             wire::Command::Activate { config } if config.max_frames() > wire::WIRE_MAX_FRAMES => {
                 return Err(HostError::Prepare(PrepareError::UnsupportedConfig));
@@ -3965,6 +3977,13 @@ fn state_capture_family(cmd: &wire::Command) -> bool {
     matches!(
         cmd,
         wire::Command::BeginStateCapture | wire::Command::CaptureState { .. }
+    )
+}
+
+fn parameter_snapshot_family(cmd: &wire::Command) -> bool {
+    matches!(
+        cmd,
+        wire::Command::GetParameterSnapshot | wire::Command::ReenumerateParameters
     )
 }
 
@@ -7272,6 +7291,37 @@ mod tests {
             instance.execute(wire::Command::SaveState),
             Err(HostError::Ipc)
         );
+    }
+
+    /// Wire v13's parameter-snapshot family is negotiated atomically:
+    /// without the child mechanism bit both verbs are refused before
+    /// any wire write. The bit is mechanism support only; per-instance
+    /// static/dynamic support remains the child registry's answer.
+    #[test]
+    fn parameter_snapshot_gate_uses_the_advertised_capability_bit() {
+        let mut unadvertised = L1Instance::test_fixture(LifecycleState::Initialized, None);
+        for command in [
+            wire::Command::GetParameterSnapshot,
+            wire::Command::ReenumerateParameters,
+        ] {
+            assert_eq!(unadvertised.execute(command), Err(HostError::Unsupported));
+        }
+        assert_eq!(
+            unadvertised.execute(wire::Command::SaveState),
+            Err(HostError::Ipc),
+            "the snapshot gate must not poison unrelated verbs"
+        );
+
+        let mut advertised = L1Instance::test_fixture(LifecycleState::Initialized, None);
+        advertised
+            .child()
+            .test_set_hello_capabilities(wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT);
+        for command in [
+            wire::Command::GetParameterSnapshot,
+            wire::Command::ReenumerateParameters,
+        ] {
+            assert_eq!(advertised.execute(command), Err(HostError::Ipc));
+        }
     }
 
     /// The gate's pass arm: with the `GUI_FLOATING` bit stamped the

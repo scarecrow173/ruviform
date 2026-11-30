@@ -52,10 +52,10 @@ use std::process::ExitCode;
 use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, Event, EventKind, EventList, GuiFocusTarget, GuiHandle, GuiKeyEvent,
-    GuiPopupKind, GuiSize, HostError, ParamFlags, ParamId, ParamInfo, ParentLease, Plugin,
-    PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
-    ProcessResult, StateCaptureCapability, StateCaptureContext, StateCaptureResponse,
-    StateCaptureToken, TransportInfo, erase,
+    GuiPopupKind, GuiSize, HostError, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParentLease,
+    Plugin, PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, ProcessConfig,
+    ProcessContext, ProcessResult, StateCaptureCapability, StateCaptureContext,
+    StateCaptureResponse, StateCaptureToken, TransportInfo, erase,
 };
 
 fn main() -> ExitCode {
@@ -214,6 +214,10 @@ impl Plugin for GainPlugin {
 
     fn params(&self) -> &[ParamInfo] {
         GAIN_PARAMS
+    }
+
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        Ok(GAIN_PARAMS.iter().map(ParamInfoOwned::from).collect())
     }
 
     fn save_state(&mut self) -> Result<Vec<u8>, HostError> {

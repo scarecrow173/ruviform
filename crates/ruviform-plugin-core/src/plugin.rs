@@ -16,8 +16,9 @@ use crate::boundary::{
     StateCaptureContext, StateCaptureResponse,
 };
 use crate::{
-    BufferView, BufferViewMut, BusDescriptor, Event, EventList, ParamInfo, PluginDescriptor,
-    PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult, TransportInfo,
+    BufferView, BufferViewMut, BusDescriptor, Event, EventList, ParamInfo, ParamInfoOwned,
+    PluginDescriptor, PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult,
+    TransportInfo,
 };
 
 /// An erased input-bus view: one `&dyn BufferView` per bus, passed to
@@ -104,10 +105,41 @@ pub trait Plugin: PluginProcessor {
     /// **RT contract:** non-RT only.
     fn descriptor(&self) -> PluginDescriptor;
 
-    /// The plugin's parameter table, in stable index order.
+    /// The plugin's legacy static parameter table, in stable index order.
+    ///
+    /// This is the pre-attach/static discovery view. It carries no
+    /// capability generation and is not the authoritative post-attach
+    /// re-enumeration contract; hosts use [`Plugin::enumerate_parameters`]
+    /// for a live instance scan and may use this table only as the
+    /// documented static-only fallback. Changing this method's meaning or
+    /// return type would break existing static plugins, so the post-attach
+    /// contract is additive.
     ///
     /// **RT contract:** non-RT only.
     fn params(&self) -> &[ParamInfo];
+
+    /// Enumerates the instance's complete current post-attach parameter
+    /// table.
+    ///
+    /// This is a non-RT control-plane hook. The host may call it once
+    /// after a successful `Initialize` transition to construct the
+    /// instance-bound initial snapshot, and again when an explicit
+    /// re-enumeration command arrives. It must never be called from an RT
+    /// callback. A successful return must be the complete table — partial
+    /// scan rows must not be reported as success.
+    ///
+    /// The default `Err(HostError::Unsupported)` means the plugin is
+    /// static-only: it has no live post-attach scan mechanism, and the host
+    /// may construct generation 1 from [`Plugin::params`] as the legacy
+    /// static fallback. `Unsupported` is therefore not evidence of dynamic
+    /// re-enumeration support. Other errors mean the scan failed and no
+    /// snapshot may be published.
+    ///
+    /// **RT contract:** non-RT only — may allocate and perform main-thread
+    /// plugin/ABI enumeration, but must not be invoked from `process`.
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        Err(HostError::Unsupported)
+    }
 
     /// The plugin's declared buses, in the order the plugin presents
     /// them to processing (input buses first, in the standard's port
@@ -521,6 +553,12 @@ pub trait ErasedPlugin {
     fn descriptor(&self) -> PluginDescriptor;
     /// [`Plugin::params`].
     fn params(&self) -> &[ParamInfo];
+    /// [`Plugin::enumerate_parameters`].
+    ///
+    /// **RT contract:** non-RT only.
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        Err(HostError::Unsupported)
+    }
     /// [`Plugin::buses`].
     fn buses(&self) -> Option<&[BusDescriptor]>;
     /// [`PluginProcessor::prepare`] — the activation hook.
@@ -633,6 +671,9 @@ impl<P: Plugin> ErasedPlugin for Erased<P> {
     }
     fn params(&self) -> &[ParamInfo] {
         self.0.params()
+    }
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        self.0.enumerate_parameters()
     }
     fn buses(&self) -> Option<&[BusDescriptor]> {
         self.0.buses()

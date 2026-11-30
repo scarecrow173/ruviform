@@ -30,10 +30,10 @@ use ruviform_media_core::{
 use ruviform_plugin_core::wire::{self, Command as WireCommand, Message, Reply as WireReply, shm};
 use ruviform_plugin_core::{
     Event, EventKind, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind,
-    GuiSize, HostError, LifecycleState, ParamEvent, ParamId, ParamValue, ParentLease,
-    PluginDescriptor, ProcessConfig, ProcessStatus, StateCaptureContext, StateCaptureMode,
-    StateCaptureOutcome, StateCaptureProvenance, StateCaptureScope, StateCaptureToken,
-    TransportInfo,
+    GuiSize, HostError, LifecycleState, ParamEvent, ParamId, ParamValue,
+    ParameterEnumerationStatus, ParentLease, PluginDescriptor, ProcessConfig, ProcessStatus,
+    StateCaptureContext, StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance,
+    StateCaptureScope, StateCaptureToken, TransportInfo,
 };
 use shared_memory::{Shmem, ShmemConf};
 
@@ -242,13 +242,16 @@ impl MiniHost {
                     capabilities,
                     wire::WIRE_CAPABILITY_GUI_FLOATING
                         | wire::WIRE_CAPABILITY_STATE_CAPTURE
-                        | wire::WIRE_CAPABILITY_PROVENANCE,
-                    "the audio runner must advertise the GUI, capture, and provenance mechanism bits on Windows"
+                        | wire::WIRE_CAPABILITY_PROVENANCE
+                        | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT,
+                    "the audio runner must advertise the GUI, capture, provenance, and parameter-snapshot mechanism bits on Windows"
                 );
                 #[cfg(not(windows))]
                 assert_eq!(
                     capabilities,
-                    wire::WIRE_CAPABILITY_STATE_CAPTURE | wire::WIRE_CAPABILITY_PROVENANCE
+                    wire::WIRE_CAPABILITY_STATE_CAPTURE
+                        | wire::WIRE_CAPABILITY_PROVENANCE
+                        | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
                 );
             }
             other => panic!("expected Hello, got {other:?}"),
@@ -634,6 +637,77 @@ fn e2e_happy_path() {
         Ok(WireReply::Ok)
     );
 
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
+}
+
+/// Wire v13 snapshot query/refresh E2E: the runner publishes the
+/// instance's initial post-attach table, query repeats the immutable
+/// status without scanning, and an explicit refresh advances only the
+/// enumeration revision when the capability-relevant fingerprint is
+/// unchanged.
+#[test]
+fn e2e_parameter_snapshot_roundtrip_and_refresh() {
+    let key = unique_key("params");
+    let _segment = create_segment(&key);
+    let mut host = MiniHost::spawn_runner();
+    host.expect_hello();
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, GAIN_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+
+    let initial = match host.command(instance, WireCommand::GetParameterSnapshot) {
+        Ok(WireReply::ParameterSnapshot {
+            status: ParameterEnumerationStatus::Current(snapshot),
+        }) => snapshot,
+        other => panic!("expected current ParameterSnapshot, got {other:?}"),
+    };
+    assert_eq!(initial.generation().get(), 1);
+    assert_eq!(initial.enumeration_revision(), 1);
+    assert_eq!(initial.params().len(), 1);
+    let row = &initial.params()[0];
+    assert_eq!(row.id, ParamId(0));
+    assert_eq!(row.name, "Gain");
+    assert_eq!(row.unit, "");
+    assert_eq!(row.min_value, 0.0);
+    assert_eq!(row.max_value, 2.0);
+    assert_eq!(row.default_value, 1.0);
+    assert_eq!(row.flags, ruviform_plugin_core::ParamFlags::AUTOMATABLE);
+
+    assert_eq!(
+        host.command(instance, WireCommand::GetParameterSnapshot),
+        Ok(WireReply::ParameterSnapshot {
+            status: ParameterEnumerationStatus::Current(initial.clone()),
+        }),
+        "a repeated query must return the same immutable registry state"
+    );
+
+    let refreshed = match host.command(instance, WireCommand::ReenumerateParameters) {
+        Ok(WireReply::ParameterSnapshot {
+            status: ParameterEnumerationStatus::Current(snapshot),
+        }) => snapshot,
+        other => panic!("expected refreshed ParameterSnapshot, got {other:?}"),
+    };
+    assert_eq!(refreshed.generation(), initial.generation());
+    assert_eq!(refreshed.enumeration_revision(), 2);
+    assert_eq!(refreshed.params(), initial.params());
+    assert_eq!(
+        host.command(instance, WireCommand::GetParameterSnapshot),
+        Ok(WireReply::ParameterSnapshot {
+            status: ParameterEnumerationStatus::Current(refreshed),
+        })
+    );
+
+    assert_eq!(
+        host.command(instance, WireCommand::DestroyInstance),
+        Ok(WireReply::Ok)
+    );
     host.send(&Message::Shutdown);
     assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
 }

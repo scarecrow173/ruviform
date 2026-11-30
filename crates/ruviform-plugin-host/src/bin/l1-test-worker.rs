@@ -55,9 +55,10 @@ use std::sync::atomic::{Ordering, fence};
 use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
 use ruviform_plugin_core::wire::{self, shm};
 use ruviform_plugin_core::{
-    Event, EventKind, HostError, Lifecycle, LifecycleEvent, ParamEvent, ParamId, ParamValue,
-    PluginDescriptor, PrepareError, ProcessResult, ProcessStatus, StateCaptureIssuer,
-    StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance, stable_state_capture_boundary,
+    Event, EventKind, HostError, Lifecycle, LifecycleEvent, ParamEvent, ParamFlags, ParamId,
+    ParamInfoOwned, ParamValue, ParameterGenerationTracker, ParameterScanResult, PluginDescriptor,
+    PrepareError, ProcessResult, ProcessStatus, StateCaptureIssuer, StateCaptureMode,
+    StateCaptureOutcome, StateCaptureProvenance, stable_state_capture_boundary,
 };
 use shared_memory::{Shmem, ShmemConf};
 
@@ -275,6 +276,22 @@ struct WorkerEntry {
     next_report_index: u64,
     /// Host-side capture-token issuer for this child-side instance.
     capture_issuer: StateCaptureIssuer,
+    /// Child-side registry for the wire-v13 parameter snapshot verbs.
+    /// This fixture is static-only: initialize publishes its fixed table
+    /// as generation 1 and explicit refresh answers `Unsupported`.
+    parameter_tracker: ParameterGenerationTracker,
+}
+
+fn worker_parameter_rows() -> Vec<ParamInfoOwned> {
+    vec![ParamInfoOwned {
+        id: ParamId(0),
+        name: "Gain".to_owned(),
+        unit: String::new(),
+        min_value: 0.0,
+        max_value: 1.0,
+        default_value: 0.5,
+        flags: ParamFlags::AUTOMATABLE,
+    }]
 }
 
 /// The deterministic report run one processed `BlockIn` queues:
@@ -341,8 +358,12 @@ impl WorkerEntry {
                         .map_err(HostError::Lifecycle)?;
                     return Err(HostError::PluginFailed);
                 }
-                transition(&mut self.lifecycle, LifecycleEvent::Initialize)
-                    .map(|()| wire::Reply::Ok)
+                transition(&mut self.lifecycle, LifecycleEvent::Initialize).map(|()| {
+                    let _ = self
+                        .parameter_tracker
+                        .apply_scan(ParameterScanResult::Complete(worker_parameter_rows()));
+                    wire::Reply::Ok
+                })
             }
             wire::Command::Activate { config } => {
                 self.capture_issuer.invalidate();
@@ -408,6 +429,9 @@ impl WorkerEntry {
             }),
             wire::Command::BeginStateCapture => self.begin_state_capture(flags),
             wire::Command::CaptureState { mode } => self.capture_state(*mode, flags),
+            wire::Command::GetParameterSnapshot => Ok(wire::Reply::ParameterSnapshot {
+                status: self.parameter_tracker.status().clone(),
+            }),
             wire::Command::DrainOutputReports => {
                 // Wire v4: answer at most `WIRE_MAX_EVENTS` oldest-
                 // first — the remainder stays queued for the next
@@ -437,10 +461,12 @@ impl WorkerEntry {
                 self.state.clone_from(bytes);
                 Ok(wire::Reply::Ok)
             }
-            // GUI and the video verbs are `Unsupported` — the proxy
-            // never forwards these to an audio entry, so reaching
-            // them here means the proxy violated the contract; the
-            // reply still matches the documented rejection.
+            // `ReenumerateParameters` joins the wildcard deliberately:
+            // this fixture is static-only, so explicit refresh is
+            // `Unsupported`. GUI and the video verbs are unsupported for
+            // the same rejection shape — the proxy never forwards those
+            // to an audio entry, so reaching them here means the proxy
+            // violated the contract.
             _ => Err(HostError::Unsupported),
         }
     }
@@ -536,6 +562,7 @@ fn dispatch(
                     reports_per_block: flags.reports_per_block,
                     next_report_index: 0,
                     capture_issuer: StateCaptureIssuer::new(),
+                    parameter_tracker: ParameterGenerationTracker::new(),
                 },
             );
             Ok(wire::Reply::Ok)
@@ -904,7 +931,8 @@ fn main() -> ExitCode {
         &mut stdout,
         &wire::Message::Hello {
             version: flags.hello_version,
-            capabilities: wire::WIRE_CAPABILITY_STATE_CAPTURE,
+            capabilities: wire::WIRE_CAPABILITY_STATE_CAPTURE
+                | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT,
         },
         &mut Vec::new(),
     )

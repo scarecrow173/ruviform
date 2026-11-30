@@ -21,8 +21,9 @@ use ruviform_plugin_core::{PluginDescriptor, ProcessConfig, StateCaptureMode};
 
 pub use ruviform_plugin_core::{
     FailureCause, GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
-    GuiPopupKind, GuiSize, HostError, ParentLease, ParentSlotLease, PluginEditorSessionId,
-    PluginHandle, PluginProvenance, StateCaptureContext, StateCaptureOutcome,
+    GuiPopupKind, GuiSize, HostError, ParameterEnumerationStatus, ParentLease, ParentSlotLease,
+    PluginEditorSessionId, PluginHandle, PluginProvenance, StateCaptureContext,
+    StateCaptureOutcome,
 };
 
 /// A non-RT host operation expressed as serializable plain data.
@@ -203,6 +204,22 @@ pub enum HostCommand {
         /// Target instance.
         handle: PluginHandle,
     },
+    /// Query the instance registry's last published parameter
+    /// snapshot/status (rf#1090). This command never calls the plugin's
+    /// enumeration hook; it returns immutable host-owned registry state.
+    GetParameterSnapshot {
+        /// Target instance.
+        handle: PluginHandle,
+    },
+    /// Explicitly re-enumerate the instance's complete post-attach
+    /// parameter table (rf#1090). The host-side control plane calls the
+    /// plugin's non-RT enumeration hook, validates the complete table,
+    /// publishes it atomically on success, and returns the resulting status.
+    /// Failed, partial, or invalid scans publish nothing.
+    ReenumerateParameters {
+        /// Target instance.
+        handle: PluginHandle,
+    },
 }
 
 /// The reply payload of a successful [`HostCommand`].
@@ -234,6 +251,12 @@ pub enum HostReply {
     CapturedState {
         /// Capture outcome.
         outcome: StateCaptureOutcome,
+    },
+    /// `GetParameterSnapshot`/`ReenumerateParameters` result: last
+    /// published immutable snapshot/status.
+    ParameterSnapshot {
+        /// Registry-held parameter enumeration status.
+        status: ParameterEnumerationStatus,
     },
     /// `OpenGui` result: token for the opened surface plus the
     /// surface's reported capability bits.

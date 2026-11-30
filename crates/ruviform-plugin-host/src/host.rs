@@ -18,10 +18,12 @@ use ruviform_plugin_core::wire::{WIRE_MAX_CHANNELS, WIRE_MAX_FRAMES};
 use ruviform_plugin_core::{
     BusDescriptor, DirtyNotice, Event, EventList, GuiFocusTarget, GuiKeyEvent, GuiPopupKind,
     GuiRequest, GuiRequestSink, GuiSize, Lifecycle, LifecycleError, LifecycleEvent, LifecycleState,
-    OwnedPluginDescriptor, ParamNotice, PluginHostMode, PluginInstanceIdentity, PluginProvenance,
-    PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProvenanceField,
-    StateCaptureAgreementCapability, StateCaptureContext, StateCaptureIssuer, StateCaptureMode,
-    StateCaptureOutcome, StateCaptureProvenance, TransportInfo, stable_state_capture_boundary,
+    OwnedPluginDescriptor, ParamInfoOwned, ParamNotice, ParameterGenerationTracker,
+    ParameterInvalidationReason, ParameterScanResult, PluginHostMode, PluginInstanceIdentity,
+    PluginProvenance, PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProvenanceField,
+    RescanAspects, StateCaptureAgreementCapability, StateCaptureContext, StateCaptureIssuer,
+    StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance, TransportInfo,
+    stable_state_capture_boundary,
 };
 
 use crate::endpoint::{EndpointBounds, EndpointInner, L0Endpoint, PluginEndpoint};
@@ -123,6 +125,11 @@ struct Instance {
     /// provenance query observes the creating factory rather than a
     /// registration-order lookup.
     factory_index: usize,
+    /// Host-owned post-attach parameter snapshot registry for this
+    /// instance. Generation, revision, display-only separation, lineage
+    /// and publication failure atomicity all live in the core tracker;
+    /// the host only orchestrates scans and handle lifetime.
+    parameter_tracker: ParameterGenerationTracker,
 }
 
 impl Instance {
@@ -133,7 +140,74 @@ impl Instance {
             generation,
             capture_issuer: StateCaptureIssuer::new(),
             factory_index,
+            parameter_tracker: ParameterGenerationTracker::new(),
         }
+    }
+}
+
+/// Converts the legacy static/pre-attach table into owned rows without
+/// interning or leaking strings. This is only the documented static-only
+/// fallback; it is never presented as evidence of a live ABI scan.
+fn static_parameter_rows(plugin: &dyn ErasedPlugin) -> Vec<ParamInfoOwned> {
+    plugin.params().iter().map(ParamInfoOwned::from).collect()
+}
+
+/// Runs one initial post-attach scan attempt. Failure deliberately only
+/// leaves the tracker `Unknown`: `Initialize` owns the lifecycle hook,
+/// while snapshot query/refresh owns scan success and retry. No scan
+/// error or invalid table is ever partially published.
+fn scan_initial_parameters(
+    plugin: &mut dyn ErasedPlugin,
+    tracker: &mut ParameterGenerationTracker,
+) {
+    let scan = match plugin.enumerate_parameters() {
+        Ok(rows) => ParameterScanResult::Complete(rows),
+        Err(HostError::Unsupported) => ParameterScanResult::Complete(static_parameter_rows(plugin)),
+        Err(_) => ParameterScanResult::Failed,
+    };
+    let _ = tracker.apply_scan(scan);
+}
+
+/// Publishes one explicit complete scan, preserving `Unsupported` as a
+/// static-only plugin answer and every other hook failure as the hook's
+/// defined error. Publication rejection is fail-closed host/plugin data
+/// failure; the tracker is the single owner of validation and atomicity.
+fn scan_explicit_parameters(
+    plugin: &mut dyn ErasedPlugin,
+    tracker: &mut ParameterGenerationTracker,
+) -> Result<(), HostError> {
+    let rows = plugin.enumerate_parameters()?;
+    tracker
+        .apply_scan(ParameterScanResult::Complete(rows))
+        .map_err(|_| HostError::PluginFailed)?;
+    Ok(())
+}
+
+/// A rescan notice is structural only when its neutral aspect bits can
+/// invalidate write-routing/capability metadata. `VALUES`, `INFO`, `TEXT`
+/// and other display/value/latency-like notices stay display/refetch
+/// signals; `ALL`, `RELOAD`, `IO`, `OTHER` and unknown retained bits are
+/// conservative invalidators.
+fn is_structural_rescan(notice: &ParamNotice) -> bool {
+    let ParamNotice::RescanRequested { aspects } = notice else {
+        return false;
+    };
+    let non_structural = RescanAspects::VALUES.bits()
+        | RescanAspects::INFO.bits()
+        | RescanAspects::TEXT.bits()
+        | RescanAspects::LATENCY.bits()
+        | RescanAspects::MIDI_CC.bits()
+        | RescanAspects::KEYSWITCH.bits();
+    aspects.bits() & !non_structural != 0
+}
+
+/// Applies newly drained notices to the instance-local tracker. Draining
+/// itself does not scan; it only records conservative invalidation so a
+/// later explicit refresh must publish before writes can trust a new
+/// generation.
+fn invalidate_for_param_notices(tracker: &mut ParameterGenerationTracker, drained: &[ParamNotice]) {
+    if drained.iter().any(is_structural_rescan) {
+        tracker.invalidate_structural(ParameterInvalidationReason::StructuralChange);
     }
 }
 
@@ -379,6 +453,8 @@ impl InProcessHost {
             HostCommand::BeginStateCapture { handle } => self.begin_state_capture(handle),
             HostCommand::CaptureState { handle, mode } => self.capture_state(handle, mode),
             HostCommand::QueryProvenance { handle } => self.query_provenance(handle),
+            HostCommand::GetParameterSnapshot { handle } => self.get_parameter_snapshot(handle),
+            HostCommand::ReenumerateParameters { handle } => self.reenumerate_parameters(handle),
             // `size` is advisory on the in-process surface — the
             // plugin's `open_gui` has no size vocabulary, so L0
             // opens at the plugin's preferred size.
@@ -886,6 +962,37 @@ impl InProcessHost {
         })
     }
 
+    /// Returns the registry-held immutable parameter snapshot/status. The
+    /// plugin is deliberately not touched: query is an observation of the
+    /// last successful publication, never a scan.
+    fn get_parameter_snapshot(&mut self, handle: PluginHandle) -> Result<HostReply, HostError> {
+        let instance = self.instance_mut(handle)?;
+        Ok(HostReply::ParameterSnapshot {
+            status: instance.parameter_tracker.status().clone(),
+        })
+    }
+
+    /// Runs explicit non-RT re-enumeration. Only a complete hook result is
+    /// offered to the core tracker; an invalid table or tracker exhaustion
+    /// rejects without mutating the prior publication.
+    fn reenumerate_parameters(&mut self, handle: PluginHandle) -> Result<HostReply, HostError> {
+        let instance = self.instance_mut(handle)?;
+        match &mut instance.slot {
+            InstanceSlot::Plain { plugin, .. } => {
+                scan_explicit_parameters(plugin.as_mut(), &mut instance.parameter_tracker)?;
+            }
+            InstanceSlot::Shared(slot) => {
+                let tracker = &mut instance.parameter_tracker;
+                Self::shared_verb(slot, &mut instance.lifecycle, |_lifecycle, _slot, core| {
+                    scan_explicit_parameters(core.plugin.as_mut(), tracker)
+                })?;
+            }
+        }
+        Ok(HostReply::ParameterSnapshot {
+            status: instance.parameter_tracker.status().clone(),
+        })
+    }
+
     fn initialize(&mut self, handle: PluginHandle) -> Result<HostReply, HostError> {
         let instance = self.instance_mut(handle)?;
         match &mut instance.slot {
@@ -908,9 +1015,11 @@ impl InProcessHost {
                     .lifecycle
                     .transition(LifecycleEvent::Initialize)
                     .map_err(HostError::Lifecycle)?;
+                scan_initial_parameters(plugin.as_mut(), &mut instance.parameter_tracker);
                 Ok(HostReply::Ok)
             }
             InstanceSlot::Shared(slot) => {
+                let tracker = &mut instance.parameter_tracker;
                 Self::shared_verb(slot, &mut instance.lifecycle, |lifecycle, slot, core| {
                     // Same semantics as `Plain` — legality → hook →
                     // commit → store — all inside the one critical
@@ -928,6 +1037,7 @@ impl InProcessHost {
                         .transition(LifecycleEvent::Initialize)
                         .map_err(HostError::Lifecycle)?;
                     set_state(slot, lifecycle.state());
+                    scan_initial_parameters(core.plugin.as_mut(), tracker);
                     Ok(HostReply::Ok)
                 })
             }
@@ -1421,7 +1531,8 @@ impl InProcessHost {
         out: &mut Vec<ParamNotice>,
     ) -> Result<ReportDrain, HostError> {
         let instance = self.instance_mut(handle)?;
-        match &mut instance.slot {
+        let before = out.len();
+        let result = match &mut instance.slot {
             InstanceSlot::Plain { plugin, .. } => {
                 plugin.drain_param_notices(out);
                 Ok(ReportDrain::Drained)
@@ -1432,7 +1543,11 @@ impl InProcessHost {
                     Ok(ReportDrain::Drained)
                 })
             }
+        };
+        if result.is_ok() {
+            invalidate_for_param_notices(&mut instance.parameter_tracker, &out[before..]);
         }
+        result
     }
 
     fn restore_state(
@@ -1651,13 +1766,15 @@ mod tests {
 
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     use ruviform_audio_core::{AudioBufferViewMut, SampleRate};
     use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
     use ruviform_plugin_core::{
         BufferView, BufferViewMut, EventKind, ParamEvent, ParamId, ParamInfo, ParamValue,
-        PluginDescriptor, PluginProcessor, ProcessStatus, ProvenanceAuthority,
-        StateCaptureCapability, StateCaptureResponse, StateCaptureScope, StateCaptureToken,
+        ParameterEnumerationStatus, ParameterSnapshot, PluginDescriptor, PluginProcessor,
+        ProcessStatus, ProvenanceAuthority, StateCaptureCapability, StateCaptureResponse,
+        StateCaptureScope, StateCaptureToken,
     };
     use ruviform_rt::RtContext;
 
@@ -1945,6 +2062,178 @@ mod tests {
         }
     }
 
+    const SNAPSHOT_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
+        id: "org.ruviform.test.snapshot-gain",
+        name: "Test Snapshot Gain",
+        vendor: "Ruviform",
+        version: "0.1.0",
+        features: &[],
+    };
+
+    const SNAPSHOT_STATIC_PARAMS: &[ParamInfo] = &[ParamInfo {
+        id: ParamId(0),
+        name: "Gain",
+        unit: "",
+        min_value: 0.0,
+        max_value: 1.0,
+        default_value: 0.5,
+        flags: ruviform_plugin_core::ParamFlags::AUTOMATABLE,
+    }];
+
+    fn snapshot_row(id: u32, name: &str, max_value: f64) -> ParamInfoOwned {
+        ParamInfoOwned {
+            id: ParamId(id),
+            name: name.to_owned(),
+            unit: String::new(),
+            min_value: 0.0,
+            max_value,
+            default_value: 0.0,
+            flags: ruviform_plugin_core::ParamFlags::AUTOMATABLE,
+        }
+    }
+
+    /// Scriptable post-attach enumeration fixture. `dynamic = false`
+    /// models the static-only `Unsupported` hook answer; `dynamic = true`
+    /// returns complete rows shared with the test so display-only and
+    /// capability-relevant changes are deterministic.
+    struct SnapshotGain {
+        rows: Arc<Mutex<Vec<ParamInfoOwned>>>,
+        notices: Arc<Mutex<Vec<ParamNotice>>>,
+        scan_calls: Arc<AtomicUsize>,
+        fail_scan: Arc<AtomicBool>,
+        dynamic: bool,
+    }
+
+    impl PluginProcessor for SnapshotGain {
+        fn prepare(
+            &mut self,
+            _config: &ProcessConfig,
+            _context: &mut ProcessContext,
+        ) -> Result<(), PrepareError> {
+            Ok(())
+        }
+
+        fn process<I, O>(
+            &mut self,
+            _inputs: &[I],
+            _outputs: &mut [O],
+            _events: EventList<'_>,
+            _transport: Option<TransportInfo>,
+            _context: &mut ProcessContext,
+        ) -> ProcessResult
+        where
+            I: BufferView,
+            O: BufferViewMut,
+        {
+            ProcessResult::CONTINUE
+        }
+    }
+
+    impl Plugin for SnapshotGain {
+        fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
+            out.append(&mut self.notices.lock().expect("snapshot notices"));
+        }
+
+        fn descriptor(&self) -> PluginDescriptor {
+            SNAPSHOT_DESCRIPTOR
+        }
+
+        fn params(&self) -> &[ParamInfo] {
+            SNAPSHOT_STATIC_PARAMS
+        }
+
+        fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+            self.scan_calls.fetch_add(1, Ordering::Relaxed);
+            if !self.dynamic {
+                return Err(HostError::Unsupported);
+            }
+            if self.fail_scan.load(Ordering::Relaxed) {
+                return Err(HostError::PluginFailed);
+            }
+            Ok(self.rows.lock().expect("snapshot rows").clone())
+        }
+    }
+
+    struct SnapshotGainFactory {
+        rows: Arc<Mutex<Vec<ParamInfoOwned>>>,
+        notices: Arc<Mutex<Vec<ParamNotice>>>,
+        scan_calls: Arc<AtomicUsize>,
+        fail_scan: Arc<AtomicBool>,
+        dynamic: bool,
+    }
+
+    impl PluginFactory for SnapshotGainFactory {
+        fn descriptor(&self) -> PluginDescriptor {
+            SNAPSHOT_DESCRIPTOR
+        }
+
+        fn create(&self) -> Box<dyn ErasedPlugin> {
+            erase(SnapshotGain {
+                rows: Arc::clone(&self.rows),
+                notices: Arc::clone(&self.notices),
+                scan_calls: Arc::clone(&self.scan_calls),
+                fail_scan: Arc::clone(&self.fail_scan),
+                dynamic: self.dynamic,
+            })
+        }
+    }
+
+    struct SnapshotControls {
+        rows: Arc<Mutex<Vec<ParamInfoOwned>>>,
+        notices: Arc<Mutex<Vec<ParamNotice>>>,
+        scan_calls: Arc<AtomicUsize>,
+        fail_scan: Arc<AtomicBool>,
+    }
+
+    fn snapshot_host(dynamic: bool) -> (InProcessHost, PluginHandle, SnapshotControls) {
+        let rows = Arc::new(Mutex::new(vec![snapshot_row(0, "Gain", 1.0)]));
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let scan_calls = Arc::new(AtomicUsize::new(0));
+        let fail_scan = Arc::new(AtomicBool::new(false));
+        let mut host = InProcessHost::new();
+        host.register_factory(Box::new(SnapshotGainFactory {
+            rows: Arc::clone(&rows),
+            notices: Arc::clone(&notices),
+            scan_calls: Arc::clone(&scan_calls),
+            fail_scan: Arc::clone(&fail_scan),
+            dynamic,
+        }));
+        let HostReply::Instantiated { handle } = host
+            .execute(HostCommand::Instantiate {
+                plugin_id: SNAPSHOT_DESCRIPTOR.id.to_owned(),
+            })
+            .expect("instantiate snapshot fixture")
+        else {
+            panic!("Instantiate must answer Instantiated");
+        };
+        host.execute(HostCommand::Initialize { handle })
+            .expect("initialize snapshot fixture");
+        let controls = SnapshotControls {
+            rows,
+            notices,
+            scan_calls,
+            fail_scan,
+        };
+        (host, handle, controls)
+    }
+
+    fn query_status(host: &mut InProcessHost, handle: PluginHandle) -> ParameterEnumerationStatus {
+        let HostReply::ParameterSnapshot { status } = host
+            .execute(HostCommand::GetParameterSnapshot { handle })
+            .expect("snapshot query")
+        else {
+            panic!("snapshot query must answer ParameterSnapshot");
+        };
+        status
+    }
+
+    fn current_snapshot(status: &ParameterEnumerationStatus) -> ParameterSnapshot {
+        match status {
+            ParameterEnumerationStatus::Current(snapshot) => snapshot.clone(),
+            other => panic!("expected current snapshot, got {other:?}"),
+        }
+    }
+
     /// The pending-report bound the fixture declares — a real
     /// adapter's producer-side capacity. `process` drops (does not
     /// count) past it; the fixture stays silent on overflow
@@ -2211,6 +2500,162 @@ mod tests {
             EventList::empty(u32::try_from(frames).unwrap()),
             None,
         )
+    }
+
+    #[test]
+    fn static_only_plugin_gets_generation_one_and_refresh_is_unsupported() {
+        let (mut host, handle, controls) = snapshot_host(false);
+        let status = query_status(&mut host, handle);
+        let snapshot = current_snapshot(&status);
+        assert_eq!(snapshot.generation().get(), 1);
+        assert_eq!(snapshot.enumeration_revision(), 1);
+        assert_eq!(snapshot.params().len(), 1);
+        assert_eq!(snapshot.params()[0].name, "Gain");
+        assert_eq!(controls.scan_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            host.execute(HostCommand::ReenumerateParameters { handle }),
+            Err(HostError::Unsupported)
+        );
+        let after = current_snapshot(&query_status(&mut host, handle));
+        assert_eq!(after.generation().get(), 1);
+        assert_eq!(after.enumeration_revision(), 1);
+    }
+
+    #[test]
+    fn query_does_not_scan_and_display_only_refresh_keeps_generation() {
+        let (mut host, handle, controls) = snapshot_host(true);
+        assert_eq!(controls.scan_calls.load(Ordering::Relaxed), 1);
+        let initial = current_snapshot(&query_status(&mut host, handle));
+        assert_eq!(initial.generation().get(), 1);
+        assert_eq!(initial.enumeration_revision(), 1);
+        let _ = query_status(&mut host, handle);
+        let _ = query_status(&mut host, handle);
+        assert_eq!(
+            controls.scan_calls.load(Ordering::Relaxed),
+            1,
+            "snapshot query must not call the enumeration hook"
+        );
+
+        controls.rows.lock().expect("rows")[0].name = "Display name".to_owned();
+        let reply = host
+            .execute(HostCommand::ReenumerateParameters { handle })
+            .expect("display-only refresh publishes");
+        let HostReply::ParameterSnapshot { status } = reply else {
+            panic!("refresh must answer ParameterSnapshot");
+        };
+        let snapshot = current_snapshot(&status);
+        assert_eq!(snapshot.generation().get(), 1);
+        assert_eq!(snapshot.enumeration_revision(), 2);
+        assert_eq!(snapshot.params()[0].name, "Display name");
+    }
+
+    #[test]
+    fn capability_relevant_refresh_advances_generation_and_failure_does_not_publish() {
+        let (mut host, handle, controls) = snapshot_host(true);
+        controls.rows.lock().expect("rows")[0].max_value = 2.0;
+        let reply = host
+            .execute(HostCommand::ReenumerateParameters { handle })
+            .expect("capability refresh publishes");
+        let HostReply::ParameterSnapshot { status } = reply else {
+            panic!("refresh must answer ParameterSnapshot");
+        };
+        let changed = current_snapshot(&status);
+        assert_eq!(changed.generation().get(), 2);
+        assert_eq!(changed.enumeration_revision(), 2);
+
+        controls.fail_scan.store(true, Ordering::Relaxed);
+        assert_eq!(
+            host.execute(HostCommand::ReenumerateParameters { handle }),
+            Err(HostError::PluginFailed)
+        );
+        let after_failure = current_snapshot(&query_status(&mut host, handle));
+        assert_eq!(after_failure.generation().get(), 2);
+        assert_eq!(after_failure.enumeration_revision(), 2);
+
+        controls.fail_scan.store(false, Ordering::Relaxed);
+        *controls.rows.lock().expect("rows") =
+            vec![snapshot_row(0, "A", 1.0), snapshot_row(0, "B", 1.0)];
+        assert_eq!(
+            host.execute(HostCommand::ReenumerateParameters { handle }),
+            Err(HostError::PluginFailed),
+            "an invalid duplicate-id scan must be a defined publication failure"
+        );
+        let after_invalid = current_snapshot(&query_status(&mut host, handle));
+        assert_eq!(after_invalid.generation().get(), 2);
+        assert_eq!(after_invalid.enumeration_revision(), 2);
+    }
+
+    #[test]
+    fn structural_notice_invalidates_and_identical_republishing_advances_generation() {
+        let (mut host, handle, controls) = snapshot_host(true);
+        controls
+            .notices
+            .lock()
+            .expect("notices")
+            .push(ParamNotice::RescanRequested {
+                aspects: RescanAspects::ALL,
+            });
+        let mut drained = Vec::new();
+        host.drain_param_notices(handle, &mut drained)
+            .expect("drain notices");
+        match query_status(&mut host, handle) {
+            ParameterEnumerationStatus::Invalidated {
+                last_generation,
+                reason,
+            } => {
+                assert_eq!(last_generation.get(), 1);
+                assert_eq!(reason, ParameterInvalidationReason::StructuralChange);
+            }
+            other => panic!("expected invalidated status, got {other:?}"),
+        }
+
+        let reply = host
+            .execute(HostCommand::ReenumerateParameters { handle })
+            .expect("structural refresh publishes");
+        let HostReply::ParameterSnapshot { status } = reply else {
+            panic!("refresh must answer ParameterSnapshot");
+        };
+        let republished = current_snapshot(&status);
+        assert_eq!(republished.generation().get(), 2);
+        assert_eq!(republished.enumeration_revision(), 2);
+    }
+
+    #[test]
+    fn snapshot_registries_are_instance_local_and_destroyed_handles_fail() {
+        let (mut host, first, first_controls) = snapshot_host(true);
+        let HostReply::Instantiated { handle: second } = host
+            .execute(HostCommand::Instantiate {
+                plugin_id: SNAPSHOT_DESCRIPTOR.id.to_owned(),
+            })
+            .expect("instantiate second")
+        else {
+            panic!("Instantiate must answer Instantiated");
+        };
+        host.execute(HostCommand::Initialize { handle: second })
+            .expect("initialize second");
+        first_controls.rows.lock().expect("rows")[0].max_value = 2.0;
+        host.execute(HostCommand::ReenumerateParameters { handle: first })
+            .expect("first refresh");
+        assert_eq!(
+            current_snapshot(&query_status(&mut host, first))
+                .generation()
+                .get(),
+            2
+        );
+        let second_snapshot = current_snapshot(&query_status(&mut host, second));
+        assert_eq!(second_snapshot.generation().get(), 1);
+        assert_eq!(second_snapshot.params()[0].max_value, 1.0);
+
+        host.execute(HostCommand::Destroy { handle: first })
+            .expect("destroy first");
+        assert_eq!(
+            host.execute(HostCommand::GetParameterSnapshot { handle: first }),
+            Err(HostError::InvalidHandle)
+        );
+        assert_eq!(
+            host.execute(HostCommand::ReenumerateParameters { handle: first }),
+            Err(HostError::InvalidHandle)
+        );
     }
 
     fn expect_send<T: Send>() {}
