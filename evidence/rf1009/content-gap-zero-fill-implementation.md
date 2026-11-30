@@ -49,7 +49,20 @@ issue: 1009
 
 ## provisioned evidence
 
-後述。workflow success と case verdict は混同しない。positive case が Fail のままなら contract 上成立しない既知結果として正直に記録し、Unsupported への再定義や oracle 緩和はしない。
+### run 46434932913 attempt 1（head `77655a181eaeeb7362a8714028f0fc834bca82fd`）
+
+- workflow job: success（8m10s）。driver build: Pass（`RvfVirtualAudio.sys` / catalog生成、errors none）。cleanup: Pass（driver store/cert/consent/service/residue すべて ok）。
+- positive case: Fail（typed Xrun/ClockDiscontinuity/forward gap すべて 0）。contract 上成立しない既知結果であり、oracleは緩めない。
+- negative case: Fail（`sample-gap-missing`）。registry write/readback/cleanup は `applied=true`/`cleared`、trace decode成立、hits=43。しかし target stream の frame provenance は `scenario=0`/unit none であり、frame quantum が snapshot されていなかった。
+- 原因: xrun registry 値を1つの `RtlQueryRegistryValues` tableで読み、negative で authoritative でない packet 値を省いた場合に後続 frame 値まで snapshot されなかった。positive で packet semantics が読めたのは table 順序の偶然に依存していた。
+- 対応: head `105f0dfe385ff44f9c00248095dbd27b2925657c` で scenario を先に読み、scenario別に authoritative unit の packet/frame tableだけを direct typecheck で読む構成へ分離した。controller は反対側 unit を書かないままとする。
+
+### run 46441303988 attempt 1（head `cf434a9168a7f0c1f8a75c5f99f14980be2a19a7`）
+
+- workflow job: success。driver build: Pass（msbuild exit 0、`RvfVirtualAudio.sys`、errors none）。cleanup: Pass（service/cert/store/consent/residue すべて ok）。artifact: `virtual-audio-driver-probe-windows-2025-attempt-1`。
+- negative case: **Pass**。`sample_gap_detected=true`、typed Xrun=0、ClockDiscontinuity=0、forward frame-position gap=0、stream invalidation/backend error=0、input callback 298/output callback 303 で stream 継続。frame provenance は `scenario=2`、`unit=capture-frame`、`start_frame=9600`、`frame_count=1440`、zero range `[38400,44160)` byte、reason derived。registry write/readback `applied=true`、cleanup `cleared`。
+- positive case: **Fail**（typed Xrun/ClockDiscontinuity/forward gap すべて 0）。non-notification shared-mode capture では contract 上成立しない既知結果であり、Unsupported 再定義や oracle 緩和はしていない。
+- 中間 run `46434932913`/`46437395476` は registry snapshot不具合を示す Fail 証拠、run `46441130187` は Unicode 初期化修正前のため cancel。最終 exit evidence は run `46441303988` とし、workflow success と case verdict を混同しない。
 
 ## 設計との差異・残件
 
