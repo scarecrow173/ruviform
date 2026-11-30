@@ -69,11 +69,11 @@ fn load_library() -> Vst3Library {
 /// `index` selects the suite plugin (`0` = `test_gain`,
 /// `1` = `test_fault`, `2` = `test_editor`, `3` = `test_stateful`,
 /// `4` = `test_instrument`, `5` = `test_spawn_fail`,
-/// `6` = `test_stateful_single`).
+/// `6` = `test_stateful_single`, `7` = `test_dynamic_params`).
 fn prepared_plugin_at(index: usize) -> Box<dyn ErasedPlugin> {
     let library = load_library();
     let factories = library.factories();
-    assert_eq!(factories.len(), 7, "the module ships seven plugins");
+    assert_eq!(factories.len(), 8, "the module ships eight plugins");
     let mut plugin = factories[index].create();
     plugin.init().expect("init");
     let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, FRAMES_U32).unwrap();
@@ -323,7 +323,7 @@ fn attach_gain_bus_validation_reaches_endpoint_preparation() {
 /// Discovery through the production path: `Vst3Library::load` scans
 /// the real binary's factory, finds the `test_gain`, `test_fault`,
 /// `test_editor`, `test_stateful`, `test_instrument`,
-/// `test_spawn_fail`, and `test_stateful_single` component classes
+/// `test_spawn_fail`, `test_stateful_single`, and `test_dynamic_params` component classes
 /// (the distributed controller classes are filtered out, as
 /// with every VST3 module), and reports each fixture's
 /// vendor/name/features.
@@ -333,7 +333,7 @@ fn discovers_suite_plugins_through_production_host() {
     let descriptors = library.descriptors();
     assert_eq!(
         descriptors.len(),
-        7,
+        8,
         "only the audio component classes are plugin descriptors"
     );
     let gain = descriptors[0];
@@ -372,6 +372,11 @@ fn discovers_suite_plugins_through_production_host() {
     assert_eq!(single.vendor, "Ruviform Test");
     assert_eq!(single.version, "0.0.0");
     assert!(single.features.contains(&"Fx"));
+    let dynamic = descriptors[7];
+    assert_eq!(dynamic.name, "test_dynamic_params");
+    assert_eq!(dynamic.vendor, "Ruviform Test");
+    assert_eq!(dynamic.version, "0.0.0");
+    assert!(dynamic.features.contains(&"Fx"));
 }
 
 /// Parameter surface through the production path: the host instantiates
@@ -383,7 +388,7 @@ fn discovers_suite_plugins_through_production_host() {
 fn reports_gain_param_in_plain_domain() {
     let library = load_library();
     let factories = library.factories();
-    assert_eq!(factories.len(), 7);
+    assert_eq!(factories.len(), 8);
     let plugin = factories[0].create();
     let params = plugin.params();
     assert_eq!(
@@ -412,7 +417,7 @@ fn reports_gain_param_in_plain_domain() {
 fn reports_fault_param_in_plain_domain() {
     let library = load_library();
     let factories = library.factories();
-    assert_eq!(factories.len(), 7);
+    assert_eq!(factories.len(), 8);
     let plugin = factories[1].create();
     let params = plugin.params();
     assert_eq!(params.len(), 1, "test_fault exposes exactly one parameter");
@@ -692,7 +697,7 @@ fn fault_invalid_mode_fills_nan_outputs() {
 fn editor_reports_fault_param_in_plain_domain() {
     let library = load_library();
     let factories = library.factories();
-    assert_eq!(factories.len(), 7);
+    assert_eq!(factories.len(), 8);
     let plugin = factories[2].create();
     let params = plugin.params();
     assert_eq!(params.len(), 1, "test_editor exposes exactly one parameter");
@@ -1051,7 +1056,7 @@ fn editor_verbs_drive_real_windows_through_bridge() {
 fn stateful_reports_gain_param_in_plain_domain() {
     let library = load_library();
     let factories = library.factories();
-    assert_eq!(factories.len(), 7);
+    assert_eq!(factories.len(), 8);
     let plugin = factories[3].create();
     let params = plugin.params();
     assert_eq!(
@@ -1278,7 +1283,7 @@ fn stateful_restore_migrates_v1_and_degrades_extension() {
 fn single_component_reports_gain_param_in_plain_domain() {
     let library = load_library();
     let factories = library.factories();
-    assert_eq!(factories.len(), 7);
+    assert_eq!(factories.len(), 8);
     let plugin = factories[6].create();
     let params = plugin.params();
     assert_eq!(

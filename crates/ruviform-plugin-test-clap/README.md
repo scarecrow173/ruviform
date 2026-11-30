@@ -9,8 +9,8 @@ ships to consumers (Issue #630, CLAP slice).
 ## What it provides
 
 A single CLAP plugin binary exporting `clap_entry` — a custom
-`Entry` + `PluginFactoryImpl` exposing six plugin descriptors
-through one factory (`plugin_count() == 6`), plus a second
+`Entry` + `PluginFactoryImpl` exposing seven plugin descriptors
+through one factory (`plugin_count() == 7`), plus a second
 entry-level factory (`clap.factory.preset-discovery`) that
 advertises the `test_stateful` preset catalog:
 
@@ -22,6 +22,7 @@ advertises the `test_stateful` preset catalog:
 | `test_instrument` | `org.ruviform-test.clap-test-instrument` | `clap_plugin` + `clap.ext.audio-ports` + `clap.ext.note-ports` + `clap.ext.params` |
 | `test_editor` | `org.ruviform-test.clap-test-editor` | `clap_plugin` + `clap.ext.audio-ports` + `clap.ext.gui` |
 | `test_spawn_fail` | `org.ruviform-test.clap-test-spawn-fail` | descriptor only — `create_plugin` always returns `None` (spawn-rejection oracle) |
+| `test_dynamic_params` | `org.ruviform-test.clap-test-dynamic-params` | `clap_plugin` + `clap.ext.audio-ports` + `clap.ext.params` + `clap.ext.state` |
 
 Vendor is `"Ruviform Test"`, version `0.0.0`; features are
 `audio-effect` + `stereo` for every class except
@@ -210,6 +211,14 @@ descriptor, so both modules coexist in one host scan.
   exercised without breaking discovery (through the Ruviform host
   bridge the deferred ABI create surfaces as `Initialize` →
   `PluginFailed`).
+
+## `test_dynamic_params` のレイアウト変更
+
+非 active のインスタンスに RFDP v1 の状態を復元すると、パラメータの構成が変わる。
+fixture は削除・再利用した ID の参照を `clear` で破棄するよう要求し、続いて `CLAP_PARAM_RESCAN_ALL` を通知する。
+active 中の変更要求は状態を変えずに拒否し、`request_restart` を呼ぶ。
+正規 L1 テストは一度も activate せず、`Initialized` で復元と再列挙を行う。
+バイト形式とレイアウトは [RFDP fixture の実装記録](../../docs/impl/ir/rf1090-dynamic-fixture.md) を参照。
 
 ## Independence boundary
 

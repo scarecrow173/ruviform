@@ -1384,6 +1384,7 @@ run = [
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_fault_test_plugin_e2e -- --ignored",
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_stateful_test_plugin_e2e -- --ignored",
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_offline_render_test_plugin_e2e -- --ignored --nocapture",
+  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_dynamic_params_e2e -- --ignored",
 ]
 
 [tasks.check-l1-real-plugin]
