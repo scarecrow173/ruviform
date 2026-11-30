@@ -101,6 +101,7 @@
 mod block;
 mod component;
 mod controller;
+mod dynamic;
 mod editor;
 mod editor_ops;
 mod editor_view;

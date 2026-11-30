@@ -70,11 +70,11 @@ fn load_library() -> ClapLibrary {
 /// drives (`prepared_plugin()` precedent in the adapter's host tests).
 /// `index` selects the suite plugin (`0` = `test_gain`,
 /// `1` = `test_fault`, `2` = `test_stateful`, `3` = `test_instrument`,
-/// `4` = `test_editor`).
+/// `4` = `test_editor`, `6` = `test_dynamic_params`).
 fn prepared_plugin_at(index: usize) -> Box<dyn ErasedPlugin> {
     let library = load_library();
     let factories = library.factories();
-    assert_eq!(factories.len(), 6, "the entry exposes six plugins");
+    assert_eq!(factories.len(), 7, "the entry exposes seven plugins");
     let mut plugin = factories[index].create();
     plugin.init().expect("init");
     let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, FRAMES_U32).unwrap();
@@ -318,8 +318,8 @@ fn discovers_suite_plugins_through_production_host() {
     let descriptors = library.descriptors();
     assert_eq!(
         descriptors.len(),
-        6,
-        "the entry exposes exactly six plugin descriptors"
+        7,
+        "the entry exposes exactly seven plugin descriptors"
     );
     let gain = descriptors[0];
     assert_eq!(gain.name, "test_gain");
@@ -346,6 +346,11 @@ fn discovers_suite_plugins_through_production_host() {
     assert_eq!(editor.vendor, "Ruviform Test");
     assert_eq!(editor.version, "0.0.0");
     assert!(editor.features.contains(&"audio-effect"));
+    let dynamic = descriptors[6];
+    assert_eq!(dynamic.name, "test_dynamic_params");
+    assert_eq!(dynamic.vendor, "Ruviform Test");
+    assert_eq!(dynamic.version, "0.0.0");
+    assert!(dynamic.features.contains(&"audio-effect"));
 }
 
 /// Parameter surface through the production path: the host
@@ -357,7 +362,7 @@ fn discovers_suite_plugins_through_production_host() {
 fn reports_gain_param_in_plain_domain() {
     let library = load_library();
     let factories = library.factories();
-    assert_eq!(factories.len(), 6);
+    assert_eq!(factories.len(), 7);
     let plugin = factories[0].create();
     let params = plugin.params();
     assert_eq!(
@@ -386,7 +391,7 @@ fn reports_gain_param_in_plain_domain() {
 fn reports_fault_param_in_plain_domain() {
     let library = load_library();
     let factories = library.factories();
-    assert_eq!(factories.len(), 6);
+    assert_eq!(factories.len(), 7);
     let plugin = factories[1].create();
     let params = plugin.params();
     assert_eq!(params.len(), 1, "test_fault exposes exactly one parameter");
@@ -741,7 +746,7 @@ fn fault_invalid_output_event_is_defined_skip() {
 fn reports_stateful_param_in_plain_domain() {
     let library = load_library();
     let factories = library.factories();
-    assert_eq!(factories.len(), 6);
+    assert_eq!(factories.len(), 7);
     let plugin = factories[2].create();
     let params = plugin.params();
     assert_eq!(
@@ -991,7 +996,7 @@ fn instrument_note_lifecycle_releases_to_silence() {
 fn editor_reports_fault_param_in_plain_domain() {
     let library = load_library();
     let factories = library.factories();
-    assert_eq!(factories.len(), 6);
+    assert_eq!(factories.len(), 7);
     let plugin = factories[4].create();
     let params = plugin.params();
     assert_eq!(params.len(), 1, "test_editor exposes exactly one parameter");

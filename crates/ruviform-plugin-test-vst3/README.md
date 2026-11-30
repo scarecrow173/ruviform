@@ -11,7 +11,7 @@ consumers (Issue #630).
 A single VST3 module binary exporting `GetPluginFactory` plus the
 platform module hooks (`InitDll`/`ExitDll` on Windows,
 `ModuleEntry`/`ModuleExit` on Linux, `bundleEntry`/`bundleExit` on
-macOS) that hosts seven plugins (twelve classes):
+macOS) that hosts eight plugins (thirteen classes):
 
 | Class | CID role | Surface |
 | --- | --- | --- |
@@ -27,6 +27,7 @@ macOS) that hosts seven plugins (twelve classes):
 | `test_instrument Controller` ("Component Controller Class") | controller | `IEditController` |
 | `test_spawn_fail` ("Audio Module Class") | component | enumerable; `createInstance` always declines (spawn-rejection oracle) |
 | `test_stateful_single` ("Audio Module Class") | component **and** controller | one COM object: `IComponent` + `IAudioProcessor` + `IProcessContextRequirements` + `IEditController`; `getControllerClassId` reports its own CID |
+| `test_dynamic_params` ("Audio Module Class") | component **and** controller | `IComponent`、`IAudioProcessor`、`IEditController` を持つ単一オブジェクト。状態復元でパラメータを削除する障害注入用のクラス |
 
 Vendor is `"Ruviform Test"` and the class IDs are fresh `uid`s,
 distinct from the `ruviform-plugin-vst3` adapter fixture's `"Gain"` /
@@ -225,6 +226,13 @@ distinct from the `ruviform-plugin-vst3` adapter fixture's `"Gain"` /
   call is a defined rejection). The controller state verbs stay
   honest — a conforming host never calls them on a single
   component, but they are real surface with specified semantics.
+
+## `test_dynamic_params` の障害注入
+
+`Initialized` で RFDP v1 の状態を復元し、初期化後のパラメータ削除を発生させる。
+`restartComponent(kParamTitlesChanged)` は再走査の契機であり、削除が VST3 準拠であることを示さない。
+この fixture を `dynamic_parameter_reenumeration` の対応証拠には使わない。
+バイト形式とレイアウトは [RFDP fixture の実装記録](../../docs/impl/ir/rf1090-dynamic-fixture.md) を参照。
 
 ## Independence boundary
 

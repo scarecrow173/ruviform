@@ -77,7 +77,7 @@
 //! | `clap_entry` | required by the CLAP module spec — a custom
 //!   `Entry` + `PluginFactoryImpl` exposing `test_gain`,
 //!   `test_fault`, `test_stateful`, `test_instrument` and
-//!   `test_editor`/`test_spawn_fail` through one factory (`plugin_count() == 6`) |
+//!   `test_editor`/`test_spawn_fail`/`test_dynamic_params` through one factory |
 //!
 //! ## Process path (RT)
 //!
@@ -96,6 +96,7 @@
 //! child only.
 
 mod block;
+mod dynamic;
 mod editor;
 mod fault;
 mod gain;
@@ -116,6 +117,7 @@ use clack_plugin::entry::prelude::{
 };
 use clack_plugin::prelude::clack_export_entry;
 
+use dynamic::TestDynamicClapPlugin;
 use editor::TestEditorClapPlugin;
 use fault::TestFaultClapPlugin;
 use instrument::TestInstrumentClapPlugin;
@@ -161,6 +163,7 @@ struct TestSuiteFactory {
     /// returns `None` (the spawn-phase `CreateInstance`-rejection
     /// oracle).
     spawn_fail: PluginDescriptor,
+    dynamic: PluginDescriptor,
 }
 
 impl TestSuiteFactory {
@@ -181,13 +184,14 @@ impl TestSuiteFactory {
                 "Ruviform test-suite CLAP fixture — listed but never creatable (spawn-fault oracle)",
             )
             .with_features([features::AUDIO_EFFECT, features::STEREO]),
+            dynamic: TestDynamicClapPlugin::get_descriptor(),
         }
     }
 }
 
 impl PluginFactoryImpl for TestSuiteFactory {
     fn plugin_count(&self) -> u32 {
-        6
+        7
     }
 
     fn plugin_descriptor(&self, index: u32) -> Option<&PluginDescriptor> {
@@ -198,6 +202,7 @@ impl PluginFactoryImpl for TestSuiteFactory {
             3 => Some(&self.instrument),
             4 => Some(&self.editor),
             5 => Some(&self.spawn_fail),
+            6 => Some(&self.dynamic),
             _ => None,
         }
     }
@@ -241,6 +246,13 @@ impl PluginFactoryImpl for TestSuiteFactory {
                 &self.editor,
                 TestEditorClapPlugin::new_shared,
                 TestEditorClapPlugin::new_main_thread,
+            ))
+        } else if plugin_id == self.dynamic.id().unwrap_or_default() {
+            Some(PluginInstance::new::<TestDynamicClapPlugin>(
+                host_info,
+                &self.dynamic,
+                TestDynamicClapPlugin::new_shared,
+                TestDynamicClapPlugin::new_main_thread,
             ))
         } else {
             None

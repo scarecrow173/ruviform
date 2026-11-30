@@ -1,9 +1,5 @@
 //! The VST3 plugin factory: `IPluginFactory` + `IPluginFactory2` +
-//! `IPluginFactory3` describing and instantiating the twelve classes
-//! the module ships (`test_gain`/`test_fault`/`test_editor`/
-//! `test_stateful`/`test_instrument` component + controller pairs, the
-//! listed-but-uncreatable `test_spawn_fail` class, and the
-//! single-component `test_stateful_single` class).
+//! `IPluginFactory3` describing and instantiating the fixture classes.
 
 use std::ffi::c_void;
 
@@ -19,6 +15,7 @@ use crate::controller::{
     EDITOR_CONTROLLER_CID, GAIN_CONTROLLER_CID, INSTRUMENT_CONTROLLER_CID, ParamController,
     TestEditorController,
 };
+use crate::dynamic::TestDynamicComponent;
 use crate::editor::TestEditorComponent;
 use crate::fault::{FAULT_CONTROLLER_CID, FAULT_PARAM, FAULT_STEP_COUNT, TestFaultComponent};
 use crate::gain::{GAIN_PARAM, READONLY_EXTRAS};
@@ -75,9 +72,9 @@ const SPAWN_FAIL_CID: TUID = vst3::uid(0x5E2A_9F14, 0x7C3D_8B61, 0xA4E9_1F27, 0x
 /// `test_spawn_fail`, a listed-but-uncreatable class whose
 /// `createInstance` always declines (the spawn-phase
 /// `CreateInstance`-rejection oracle), and class 11 =
-/// `test_stateful_single`, the suite's single-component class (one
-/// object carrying component + controller — no controller row).
-const CLASS_ROWS: [ClassRow; 12] = [
+/// `test_stateful_single`, followed by `test_dynamic_params` at 12.
+/// Both are single-component classes (no separate controller row).
+const CLASS_ROWS: [ClassRow; 13] = [
     ClassRow {
         cid: TestGainComponent::CID,
         category: "Audio Module Class",
@@ -150,6 +147,12 @@ const CLASS_ROWS: [ClassRow; 12] = [
         name: "test_stateful_single",
         sub_categories: "Fx",
     },
+    ClassRow {
+        cid: TestDynamicComponent::CID,
+        category: "Audio Module Class",
+        name: "test_dynamic_params",
+        sub_categories: "Fx",
+    },
 ];
 
 impl IPluginFactoryTrait for TestGainFactory {
@@ -169,7 +172,7 @@ impl IPluginFactoryTrait for TestGainFactory {
 
     #[expect(unsafe_code)]
     unsafe fn countClasses(&self) -> i32 {
-        12
+        i32::try_from(CLASS_ROWS.len()).unwrap_or(0)
     }
 
     #[expect(unsafe_code)]
@@ -242,6 +245,9 @@ impl IPluginFactoryTrait for TestGainFactory {
             }
             TestStatefulSingle::CID => {
                 ComWrapper::new(TestStatefulSingle::new()).to_com_ptr::<FUnknown>()
+            }
+            TestDynamicComponent::CID => {
+                ComWrapper::new(TestDynamicComponent::new()).to_com_ptr::<FUnknown>()
             }
             _ => None,
         };
