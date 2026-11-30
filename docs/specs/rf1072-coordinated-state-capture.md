@@ -4,7 +4,7 @@ type: "spec"
 status: "proposed"
 title: "rf#1072 coordinated state capture agreement foundation spec"
 created: "2026-11-29"
-updated: "2026-11-30"
+updated: "2026-12-01"
 owners: []
 relations:
   source:
@@ -68,7 +68,7 @@ relations:
 
 ## 本 slice で残すもの
 
-consumer更新は実装しない。rf#1071語彙統合はcapture provenance integration sliceで実装したが、real ABI evidenceはruviform `test_stateful` fixtureのopt-in seamに限定され、標準state verbのみのpluginや市販plugin一般へ昇格しない。Created positiveは現行real ABI coordinated captureのpositive scope外として確定し、残るのはnegative contract legの実装・実測とconsumer採用である。echo-mismatch専用fixture legとexpiry実時間待ちlegは両ABIのreal ABI stateful L1 testで実施済みだが、これらはAC8全項目やIssue closeを意味しない。
+consumer更新は実装しない。rf#1071語彙統合はcapture provenance integration sliceで実装したが、real ABI evidenceはruviform `test_stateful` fixtureのopt-in seamに限定され、標準state verbのみのpluginや市販plugin一般へ昇格しない。Created positiveは現行real ABI coordinated captureのpositive scope外として確定し、Created negative contract legは両ABIのreal ABI stateful L1 testで実装・実測済みである。Initialized positive real ABI capture legも両ABIで実装・実測済みだが、このscoped evidenceはAC8全項目やIssue closeを意味しない。残るのはconsumer採用と、fixture/adapter/host実装を伴う broader capability/evidence expansion の要否再評価である。echo-mismatch専用fixture legとexpiry実時間待ちlegも両ABIのreal ABI stateful L1 testで実施済みだが、これらはAC8全項目やIssue closeを意味しない。
 
 ## fixture-private ABI要件
 

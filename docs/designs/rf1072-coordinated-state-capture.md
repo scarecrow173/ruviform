@@ -4,7 +4,7 @@ type: "design"
 status: "proposed"
 title: "rf#1072 coordinated state capture agreement foundation"
 created: "2026-11-29"
-updated: "2026-11-30"
+updated: "2026-12-01"
 owners: []
 relations:
   source:
@@ -96,7 +96,7 @@ capture familyはwire v11で token/context/mode/outcome provenanceをlosslessに
 - child側 host control planeがtoken issuer/validatorであり、lifecycle boundaryとsingle-use tableを所有する。
 - plugin acknowledgementとechoはplugin participation evidenceであり、parentが独立にplugin内部を検証した意味ではない。
 - production `ruviform-plugin-l1-runner` はcapture familyをadvertiseし、instance entryごとのchild-side issuerで `BeginStateCapture`/`CaptureState` を plugin hookへpass-throughする。`l1-test-worker`もfixtureとしてfamilyをadvertiseし、同じhost-side issuer semanticsを再現する。capture bitはmechanism advertisementであり、任意pluginがcaptureに対応することを意味しない。capability-less/default pluginではtokenをmintせずdefined `Unsupported`を返す。video runnerはこのfamilyをadvertiseしない。
-- L0とL1ではobject lifetimeが違う。L0 fake-plugin positive evidence（`Created` を含む controlled in-process fixture）はreal ABI L1へ転用せず、L1 positive evidence（production reference runnerの`Initialized` mockとreal ABI fixtureの`Activated`）もL0一般へ転用しない。parent proxyはchildが返した `Unsupported`/`InvalidValue`/`PluginFailed` を成功へ潰さず、child-side issuerだけがtokenをmint/consume/invalidateする。
+- L0とL1ではobject lifetimeが違う。L0 fake-plugin positive evidence（`Created` を含む controlled in-process fixture）はreal ABI L1へ転用せず、L1 positive evidence（production reference runnerの`Initialized` mockとreal ABI fixtureの`Initialized`/`Activated`）もL0一般へ転用しない。parent proxyはchildが返した `Unsupported`/`InvalidValue`/`PluginFailed` を成功へ潰さず、child-side issuerだけがtokenをmint/consume/invalidateする。
 
 wire versionは exact negotiationを維持する。v10 peerとのversion mismatchは既存どおり handshake failure（host surfaceでは`HostError::Ipc`）であり、unknown verbを成功へ潰さない。capture bitをadvertiseしないchildにはdefined `Unsupported`を返す。
 
@@ -143,7 +143,7 @@ RFST v2 blobにはagreement metadataを埋め込まない。coordinated capture 
 
 VST3 adapterは `create()` ではCOM objectを作らず、`init` で `createInstance` と `initialize` を実行する。CLAP adapterも `create()` ではCLAP instanceを作らず、`init` で instantiate+`plugin.init` を実行する。この責務境界は両ABIで同じであり、`Created` ではfixture-private seamだけでなく標準state verbへも到達できない。VST3/CLAPのinstantiation mechanismは違うが、neutral lifecycleへ与える結果は同じである。
 
-このため、positive real ABI capture scopeは `Initialized` または `Activated` のstable non-processing boundaryに限定する。現行の測定済みpositive evidenceは`Activated`であり、`Initialized`のreal ABI legは後続evidenceである。`Created` positiveは設計上の対象外であり、adapter object不存在を隠したまま `NotRun` と書かない。現行adapterでは `Created` のcapture capabilityはphase-dependentに `Unsupported` であり、hostはtokenをmintしない。両stateful L1 testの `real_stateful_test_plugin_l1_created_capture_begin_unsupported` は、このnegative contract legとして `BeginStateCapture` がdefined `Unsupported`、agreement context/tokenが返らない、init前ad-hoc byte captureが `PluginFailed` でbytes/provenanceを返さない、init後に同じfixtureが `Initialized` boundaryのagreement beginへ進み得ることを分けて確認する。positive scope外の `Created` をfailure扱いしてconsumer品質を下げる必要はないが、`Created` で成功したかのように扱ってもいけない。
+このため、positive real ABI capture scopeは `Initialized` または `Activated` のstable non-processing boundaryに限定する。測定済みpositive evidenceは、両stateful L1 testの `real_stateful_test_plugin_l1_initialized_coordinated_capture_positive` が観測する `Initialized`、および `real_stateful_test_plugin_l1_coordinated_capture_matrix` のpositive legが観測する `Activated` である。`Created` positiveは設計上の対象外であり、adapter object不存在を隠したまま `NotRun` と書かない。現行adapterでは `Created` のcapture capabilityはphase-dependentに `Unsupported` であり、hostはtokenをmintしない。両stateful L1 testの `real_stateful_test_plugin_l1_created_capture_begin_unsupported` は、このnegative contract legとして `BeginStateCapture` がdefined `Unsupported`、agreement context/tokenが返らない、init前ad-hoc byte captureが `PluginFailed` でbytes/provenanceを返さない、init後に同じfixtureが `Initialized` boundaryのagreement beginへ進み得ることを分けて確認する。positive scope外の `Created` をfailure扱いしてconsumer品質を下げる必要はないが、`Created` で成功したかのように扱ってもいけない。
 
 ## rf#1071 との関係
 
@@ -153,4 +153,4 @@ ephemeral tokenそのもの、generation、nonce、expiryは offline attestation
 
 この統合は scoped fixture-private seamに限定される。Created positiveをreal ABI scopeから外す判断は、現行offline `Verified` attestationへ影響しない。canonical initial stateはactivate済みでprocessingへ入る前の `Activated` captureであり、`Created` evidenceを前提にしていないためである。pre-init initial state exactnessという仮想的な拡張は現行scope外であり、必要になった場合は別途object lifetimeとstate byte surfaceを評価する。
 
-consumer利用はrf#1072残件である。echo-mismatch専用fixture legとexpiry実時間legは両ABIのreal ABI stateful L1 testで実施済みだが、これらはAC8全項目やIssue closeを意味しない。既存のInitialized/Activated positive evidence、byte==`SaveState` oracle、capability matrixのscoped `Verified` は、それぞれ観測されたlifecycle/layer/fixture scopeだけを示し、Createdを証明しない。
+consumer利用はrf#1072残件である。Initialized positive、echo-mismatch専用fixture leg、expiry実時間legは両ABIのreal ABI stateful L1 testで実施済みだが、これらはAC8全項目やIssue closeを意味しない。既存のInitialized/Activated positive evidence、byte==`SaveState` oracle、capability matrixのscoped `Verified` は、それぞれ観測されたlifecycle/layer/fixture scopeだけを示し、Createdを証明しない。
