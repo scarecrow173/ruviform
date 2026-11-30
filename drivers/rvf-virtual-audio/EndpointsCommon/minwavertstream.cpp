@@ -286,6 +286,12 @@ NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
         DPF(D_VERBOSE, ("RtlQueryRegistryValues xrun scenario failed, using default values, 0x%x", ntStatus));
     }
 
+    // Cause-isolation diagnostic before validation normalizes malformed input
+    // to disabled. Allocation-time events intentionally show the effective
+    // post-validation snapshot, so stream creation needs this separate raw
+    // snapshot to distinguish registry decoding from range validation.
+    WriteXrunFrameQuantumDiagnostic(0);
+
     //
     // The injection target is the virtual-cable capture streaming pin:
     // in this driver that is the WaveMicIn system capture pin exposed as
@@ -817,7 +823,7 @@ VOID CMiniportWaveRTStream::WriteXrunZeroRangeDiagnostic
 {
     PAGED_CODE();
 
-    if (m_pMiniport == NULL)
+    if (m_pMiniport == NULL || m_pWfExt == NULL)
     {
         return;
     }
