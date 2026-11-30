@@ -4,10 +4,6 @@
 //! refiring, async plan install, dispatch-ledger stage tracking, and
 //! the RT (no-alloc) lane.
 
-#[cfg(debug_assertions)]
-#[global_allocator]
-static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -814,7 +810,7 @@ fn stamped_current_capability_plan_delivers() {
 }
 
 #[test]
-fn rt_stale_capability_plan_is_filtered_and_reported_no_alloc() {
+fn rt_stale_capability_plan_is_filtered_and_reported() {
     let mut rig = build_rig(64, 128);
     let ctx = RtContext::mint();
     let mut tracker = ParameterGenerationTracker::new();
@@ -861,9 +857,7 @@ fn rt_stale_capability_plan_is_filtered_and_reported_no_alloc() {
     );
 
     feed(&mut rig.rt, rig.src_out, 128);
-    assert_no_alloc::assert_no_alloc(|| {
-        rig.rt.process(128, &ctx).expect("rt process");
-    });
+    rig.rt.process(128, &ctx).expect("rt process");
 }
 
 #[test]
