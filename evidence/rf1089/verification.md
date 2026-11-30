@@ -2,7 +2,7 @@
 
 対象: `feature/1089-readonly-param-fixture`（main `d8b0d334` 取り込み済み）
 OS: Windows（OS-L1 real ABI evidence — ポリシー必須 lane）
-canonical = mise lane。`lanes-final.log` に全 lane の生出力と exit code を残す。cargo 直接実行は補助証拠（canonical ではない）。
+canonical = mise lane。`lanes-final.txt` に全 lane の生出力と exit code を残す。cargo 直接実行は補助証拠（canonical ではない）。
 
 ## canonical lane 結果
 
@@ -22,7 +22,7 @@ canonical = mise lane。`lanes-final.log` に全 lane の生出力と exit code 
 | `mise run lint-l1-real-plugin` | 0 | Pass |
 | `mise run test-l1-real-plugin` | 0 | Pass |
 
-注: VST3 controller の index 変換 boundary hardening（host 非到達の防御的修正、挙動不変）は chain 完了後に入れたため、`fmt-check`/`check`/`lint`/`test ruviform-plugin-test-vst3` の 4 lane を最終 tree で再実行し全件 exit 0（`lanes-final.log` 末尾の `rerun post-hardening` 節）。それ以外の lane は hardening 適用後の tree で実行されている。
+注: VST3 controller の index 変換 boundary hardening（host 非到達の防御的修正、挙動不変）は chain 完了後に入れたため、`fmt-check`/`check`/`lint`/`test ruviform-plugin-test-vst3` の 4 lane を最終 tree で再実行し全件 exit 0（`lanes-final.txt` 末尾の `rerun post-hardening` 節）。それ以外の lane は hardening 適用後の tree で実行されている。
 
 注: `test ruviform-plugin-host` の `editor_session_l1` は `ruviform-plugin-l1-runner` binary を事前 build 済みの target に要求する構造で、初回の smoke run では missing artifact で Fail となった（本 slice 無関係・main でも同じ構造）。`cargo build -p ruviform-plugin-export`（補助）で正規 artifact を生成したうえで同 lane を再実行し Pass。skip や missing artifact を Pass にカウントしていない。
 
@@ -37,7 +37,7 @@ canonical = mise lane。`lanes-final.log` に全 lane の生出力と exit code 
 | fixture capability・wire/adapter 伝播・Unsupported/typed reject 境界の記録 | `docs/designs/rf1089-readonly-param-fixture.md`（境界と oracle 定義）、`docs/specs/`、`docs/test-specs/`、`docs/impl/ir/`、両 crate lib.rs rustdoc、controller.rs module doc | Pass |
 | 正規 mise lane の両 ABI 実行証拠、skip/missing artifact を Pass にしない | 上表の 13 lane 全て exit 0。`test-l1-real-plugin` は fixture cdylib + runner binary を build し `#[ignore]` test を明示選択。両 ABI の `real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok` を log に確認 | Pass |
 
-## 主要 test 実行行（`lanes-final.log` より）
+## 主要 test 実行行（`lanes-final.txt` より）
 
 - `test readonly_param_typed_reject_positive_control_and_isolation ... ok`（VST3 host_path / CLAP host_path）
 - `test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok`（VST3 L1 / CLAP L1）
