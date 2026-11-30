@@ -112,9 +112,8 @@ relations:
 
 以下は本 slice の Pass根拠にしない。
 
-1. render program digest と attestation scopeの実行時照合。
-2. host provenance query。
-3. sub-`max_frames` split positive equivalence。
+1. host provenance query。
+2. sub-`max_frames` split positive equivalence。
 
 
 ## AC4-7 execution cases（implemented）
@@ -179,11 +178,25 @@ relations:
 
 - Given: 両ABIの real ABI `test_stateful`を production L1 routeで activateし、processingへ入る前の `Activated` boundaryに置く。
 - When: phaseごとに新しい agreementで `BeginStateCapture`→`CaptureState { mode: Agreed }`を実行し、capture bytesをcanonical initial state digestへ使う。
-- Then: provenanceは `VerifiedAgreement`、token echo exactかつsingle-use consume、capture bytesは同一stateの `SaveState` byte oracleとbyte-identical、schema v3 outcomeに capability/mode/provenance/boundary/token結果/byte一致が記録される。measurement/confirmationでraw tokenを使い回さない。
+- Then: provenanceは `VerifiedAgreement`、token echo exactかつsingle-use consume、capture bytesは同一stateの `SaveState` byte oracleとbyte-identical、schema v4 outcomeに capability/mode/provenance/boundary/token結果/byte一致が記録される。measurement/confirmationでraw tokenを使い回さない。
 - Covers: capture provenance integration positive。
 
 ### rf1071-t18_capture_provenance_negative_matrix_vst3_clap
 
 - Given: capture seamを持たない real ABI `test_fault`、または bridge validation上の byte-only/ad-hoc/token-negative入力。
-- Then: `BeginStateCapture`はtyped `Unsupported`、capability unsupported・byte-only save only・`HostStableBoundary`/ad-hoc・token reuse等の入力は positive `Verified` constructorまたはprojectionへ昇格しない。crash/timeout scaffoldは capability unsupportedと `verified_issued=false`を schema v3へ記録する。
+- Then: `BeginStateCapture`はtyped `Unsupported`、capability unsupported・byte-only save only・`HostStableBoundary`/ad-hoc・token reuse等の入力は positive `Verified` constructorまたはprojectionへ昇格しない。crash/timeout scaffoldは capability unsupportedと `verified_issued=false`を schema v4へ記録する。
 - Covers: capture provenance integration negative。
+
+### rf1071-t19_runtime_transport_program_digest_matches_positive_vst3_clap
+
+- Given: 両ABIの baseline measurement/confirmation と callback chunk probe。
+- When: render直前に actual `RenderSpec`、driver transport commands、install済み event plan、input parameterから canonical serialization v2 digestを再計算する。
+- Then: `transport_program_digest_match=true`、attestation/evidence digestと runtime digestが一致し、positive confirmationだけが `verified_issued=true` となる。input coefficient変更と event timing変更が canonical digestを変える negative controlを同じ harnessで示す。
+- Covers: render program digest runtime verification positive / FR-22。
+
+### rf1071-t20_render_program_digest_mismatch_never_issues_verified_vst3_clap
+
+- Given: real ABI `test_stateful`を L1 production routeで起動し、attestation scopeには first gain eventを1 frameずらした program digest、runtimeには baseline programを用意する。
+- When: production attach/compile/preflight後の runtime digest gateを通す。
+- Then: preflightは digest非観測のため rejectしないが、runtime gateが render前に停止し、outcomeは `Fail + render_program_digest_mismatch`、`transport_program_digest_match=false`、`verified_issued=false`、generated outputなしとなる。
+- Covers: render program digest runtime verification negative / FR-23。

@@ -158,7 +158,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Verified,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
-            notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility; coordinated capture is Verified only for the scoped real-ABI VST3/CLAP test_stateful fixture-private opt-in seam measured through the production L1 runner path — standard state-verb-only plugins, commercial plugins in general, rf#1071 offline attestation and consumer quality promotion are outside that scope; offline render is Verified only for the scoped real-ABI VST3/CLAP test_stateful L1 baseline measured in rf#1071 (48 kHz stereo, 8192-frame activation and callback, lookahead 64, no live input, deterministic initial state captured through the rf#1072 fixture-private Agreed seam at the stable Activated boundary with capture provenance, and gain-event program); the 128-frame sub-max split did not remain bit-exact and is outside the Verified scope",
+            notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility; coordinated capture is Verified only for the scoped real-ABI VST3/CLAP test_stateful fixture-private opt-in seam measured through the production L1 runner path — standard state-verb-only plugins, commercial plugins in general, rf#1071 offline attestation and consumer quality promotion are outside that scope; offline render is Verified only for the scoped real-ABI VST3/CLAP test_stateful L1 baseline measured in rf#1071 (48 kHz stereo, 8192-frame activation and callback, lookahead 64, no live input, deterministic initial state captured through the rf#1072 fixture-private Agreed seam at the stable Activated boundary with capture provenance, and gain-event program whose attestation digest is re-computed from the runtime transport/event program and render input parameters before use; digest mismatch is rejected and the 128-frame sub-max split did not remain bit-exact, so both are outside the Verified scope",
         },
         Backend::Clap => AdapterCapability {
             bus_enumeration: Unavailable,
@@ -306,6 +306,12 @@ mod tests {
                 .notes
                 .contains("capture provenance"),
             "the L1 offline promotion note must require scoped capture provenance"
+        );
+        assert!(
+            capability_for(Backend::L1)
+                .notes
+                .contains("digest mismatch is rejected"),
+            "the L1 offline promotion note must retain the runtime digest gate"
         );
         for backend in [Backend::L0, Backend::Clap, Backend::Vst3] {
             let row = capability_for(backend);

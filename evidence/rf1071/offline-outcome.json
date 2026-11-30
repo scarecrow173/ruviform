@@ -1,383 +1,145 @@
 {
   "schema": "rf1071-offline-run/4",
-  "generated_at_utc": "2026-11-29T20:33:38Z",
-  "origin_main_sha_merged": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
-  "base_sha": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
-  "final_head_sha_at_verification": "eaa9ef0a833073a6193cc62d5343f0e62cf42e75",
-  "head_sha_at_verification": "eaa9ef0a833073a6193cc62d5343f0e62cf42e75",
+  "generated_at_utc": "2026-11-30T05:14:55Z",
+  "origin_main_sha_merged": "36867defc8db395768ddf397bfe746466dcb8542",
+  "base_sha": "36867defc8db395768ddf397bfe746466dcb8542",
+  "final_head_sha_at_verification": "36867defc8db395768ddf397bfe746466dcb8542",
+  "head_sha_at_verification": "36867defc8db395768ddf397bfe746466dcb8542",
   "working_tree_uncommitted": true,
-  "working_tree_note": "canonical lanes ran on the capture-provenance working tree before evidence aggregation; raw logs are retained under evidence/rf1071/local/capture-provenance-windows-x86_64. Implementation/docs content is recorded by source_file_sha256.",
+  "working_tree_note": "canonical lanes ran on the render-digest-runtime working tree before commit/evidence aggregation; origin/main was already merged because it equaled the base SHA. Raw logs are retained under evidence/rf1071/local/digest-runtime-windows-x86_64. Implementation/docs content is recorded by source_file_sha256.",
   "clean_tree_at_verification": {
     "pre_run_status_entries": "implementation/docs modified; evidence raw log directory created for the run",
-    "post_run_status_entries": 3
+    "post_run_status_entries": "implementation/docs modified plus evidence outputs"
   },
-  "run_started_utc": "2026-11-29T20:29:21Z",
-  "verification_completed_utc": "2026-11-29T20:32:12Z",
+  "run_started_utc": "2026-11-30T05:10:35Z",
+  "verification_completed_utc": "2026-11-30T05:13:17Z",
   "environment": {
     "os": "MINGW64_NT-10.0-26300 DESKTOP-NH00KUI 3.6.7-fb42d713.x86_64 2026-03-29 11:44 UTC x86_64 Msys",
     "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
     "mise": "2026.11.2 windows-x64 (2026-11-05)"
   },
-  "content_identification": "canonical mise lanes for the rf#1071/rf#1072 capture-provenance integration slice; local validation only, not post-merge CI integration evidence",
+  "content_identification": "canonical mise lanes for the rf#1071 render program digest runtime verification slice; local validation only, not post-merge CI integration evidence",
   "source_file_sha256": {
-    "crates/ruviform-audio-plugin-bridge/src/attach.rs": "761eef84fec9c2c1107e0b3025c5f7930f1e6107faf08857bc60319f7305b779",
-    "crates/ruviform-audio-plugin-bridge/src/cap.rs": "4f6d67aa4e914fff1e68a5a266a3795c2a1d19b1b1cc5be43e0263238affc9cb",
-    "crates/ruviform-audio-plugin-bridge/tests/offline_attestation.rs": "6226086ae5f8c22ab7fdef0765e9a4ce56f6cbadfbd6dd7b3443fb524f74e8e1",
-    "crates/ruviform-audio-plugin-bridge/tests/e2e.rs": "73d6f0900441ccab917fcea72f6322d2b5ac84c3514fe270949547e6fdc0661c",
-    "crates/ruviform-plugin-test-vst3/tests/l1_offline_render_test_plugin_e2e.rs": "762ffbc2e64f931fc61efbad80734075d37ca27b87debe1490e1226e096743e8",
-    "crates/ruviform-plugin-test-clap/tests/l1_offline_render_test_plugin_e2e.rs": "eae844c4cb018310b93152c69c7f82437c20f468592e90f25cb130afdf509e3c",
-    "docs/designs/rf1071-offline-render-support.md": "f2c48233dacc1c354d6eebc084a1f0d74e7000da05a23477ab8cf3ce0f38ba01",
-    "docs/specs/rf1071-offline-render-support.md": "5515d16eb55a4209e2c61cda05b53e7e26961b6bc54c4ddd60506eb7c3a86f89",
-    "docs/test-specs/rf1071-offline-render-support.md": "6c1d48c5fb4f2bcbf976a24aaa1b4c2cc1ce8ebb52754ed5d0720feca80a7858",
-    "docs/impl/ir/rf1071-offline-render-support.md": "f72ba0ce53c85980577d33c22d4ff3ee2deac1b035940eb0bfd62bcabe8115e2",
-    "docs/designs/rf1072-coordinated-state-capture.md": "4da1dd9a479aa1c44019c38c586c8a8acdbd7da016759c18e7a079077decfe29",
-    "docs/specs/rf1072-coordinated-state-capture.md": "e5c474e58b1f40de6b15863799b9379c41b6cec352febab54ff57883091cc926",
-    "docs/test-specs/rf1072-coordinated-state-capture.md": "41e192bcf20ec7acda3966743ea0bd29de9c7051ba2ba7c4cb83c8b69ff986f6",
-    "docs/impl/ir/rf1072-coordinated-state-capture.md": "d8abe816607ddedb09d42f918e585f92bb7a480b83ee44dac8b57acb150408e5"
+    "crates/ruviform-audio-plugin-bridge/src/attach.rs": "1e81e74cb74080a0329edefaac80a25271f900145452a41bbb9ac0260adc15d6",
+    "crates/ruviform-audio-plugin-bridge/src/cap.rs": "8a22ec37ae0c07e7b58d2824621ff1ba145aac50ebb560f31a2fee7dc579d01e",
+    "crates/ruviform-audio-plugin-bridge/tests/offline_attestation.rs": "2cedb3a7d94c47c1a9433870ec4a93d0626623da4ed955dbae4300e5430aa8ab",
+    "crates/ruviform-plugin-test-vst3/tests/l1_offline_render_test_plugin_e2e.rs": "cd59bbaf043152cb5ba08c51d6bd0d5ca9ac1c9eb041a3bc7774dc8baed5aac4",
+    "crates/ruviform-plugin-test-clap/tests/l1_offline_render_test_plugin_e2e.rs": "21148f2b5fb7c01b2dc34b40f5c32e368ef8ac047aae96ea3355eef89f66c5c2",
+    "docs/designs/rf1071-offline-render-support.md": "44fabfecc78331e1ac314eaa0f9e441b9ffa840e3dd66c7f56528249c596ed03",
+    "docs/specs/rf1071-offline-render-support.md": "43fe6620350a23942574ac61302110e36efe2d973c5b738c6daf7365337f6034",
+    "docs/test-specs/rf1071-offline-render-support.md": "03483afab1098c790723ff2dad963dc59a8f2eea63046615d807c2e02fa7324e",
+    "docs/impl/ir/rf1071-offline-render-support.md": "94c24bc86ce86d372205efc5e73abc7a70c5494108e76d198150209d3b5ec635"
   },
   "lanes": [
     {
       "lane": "fmt-check",
       "command": "mise run fmt-check",
       "exit": 0,
-      "started_utc": "2026-11-29T20:29:21Z",
-      "completed_utc": "2026-11-29T20:29:33Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/fmt-check.txt"
-    },
-    {
-      "lane": "check-ruviform-audio",
-      "command": "mise run check ruviform-audio",
-      "exit": 0,
-      "started_utc": "2026-11-29T20:29:33Z",
-      "completed_utc": "2026-11-29T20:29:40Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/check-ruviform-audio.txt"
-    },
-    {
-      "lane": "lint-ruviform-audio",
-      "command": "mise run lint ruviform-audio",
-      "exit": 0,
-      "started_utc": "2026-11-29T20:29:40Z",
-      "completed_utc": "2026-11-29T20:29:44Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/lint-ruviform-audio.txt"
-    },
-    {
-      "lane": "test-ruviform-audio",
-      "command": "mise run test ruviform-audio",
-      "exit": 0,
-      "started_utc": "2026-11-29T20:29:44Z",
-      "completed_utc": "2026-11-29T20:29:58Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-audio.txt"
+      "started_utc": "2026-11-30T05:10:35Z",
+      "completed_utc": "2026-11-30T05:10:47Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/fmt-check.txt"
     },
     {
       "lane": "check-ruviform-audio-plugin-bridge",
       "command": "mise run check ruviform-audio-plugin-bridge",
       "exit": 0,
-      "started_utc": "2026-11-29T20:29:58Z",
-      "completed_utc": "2026-11-29T20:30:00Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/check-ruviform-audio-plugin-bridge.txt"
+      "started_utc": "2026-11-30T05:10:47Z",
+      "completed_utc": "2026-11-30T05:10:51Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/check-ruviform-audio-plugin-bridge.txt"
     },
     {
       "lane": "lint-ruviform-audio-plugin-bridge",
       "command": "mise run lint ruviform-audio-plugin-bridge",
       "exit": 0,
-      "started_utc": "2026-11-29T20:30:00Z",
-      "completed_utc": "2026-11-29T20:30:03Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/lint-ruviform-audio-plugin-bridge.txt"
+      "started_utc": "2026-11-30T05:10:51Z",
+      "completed_utc": "2026-11-30T05:10:54Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/lint-ruviform-audio-plugin-bridge.txt"
     },
     {
       "lane": "test-ruviform-audio-plugin-bridge",
       "command": "mise run test ruviform-audio-plugin-bridge",
       "exit": 0,
-      "started_utc": "2026-11-29T20:30:03Z",
-      "completed_utc": "2026-11-29T20:30:05Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-audio-plugin-bridge.txt"
+      "started_utc": "2026-11-30T05:10:54Z",
+      "completed_utc": "2026-11-30T05:11:03Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/test-ruviform-audio-plugin-bridge.txt"
     },
     {
-      "lane": "check-ruviform-plugin-host",
-      "command": "mise run check ruviform-plugin-host",
+      "lane": "check-ruviform-plugin-test-vst3",
+      "command": "mise run check ruviform-plugin-test-vst3",
       "exit": 0,
-      "started_utc": "2026-11-29T20:30:05Z",
-      "completed_utc": "2026-11-29T20:30:08Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/check-ruviform-plugin-host.txt"
+      "started_utc": "2026-11-30T05:12:56Z",
+      "completed_utc": "2026-11-30T05:12:57Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/check-ruviform-plugin-test-vst3.txt"
     },
     {
-      "lane": "lint-ruviform-plugin-host",
-      "command": "mise run lint ruviform-plugin-host",
+      "lane": "lint-ruviform-plugin-test-vst3",
+      "command": "mise run lint ruviform-plugin-test-vst3",
       "exit": 0,
-      "started_utc": "2026-11-29T20:30:08Z",
-      "completed_utc": "2026-11-29T20:30:10Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/lint-ruviform-plugin-host.txt"
+      "started_utc": "2026-11-30T05:12:57Z",
+      "completed_utc": "2026-11-30T05:12:59Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/lint-ruviform-plugin-test-vst3.txt"
     },
     {
-      "lane": "test-ruviform-plugin-host",
-      "command": "mise run test ruviform-plugin-host",
-      "exit": 101,
-      "started_utc": "2026-11-29T20:30:10Z",
-      "completed_utc": "2026-11-29T20:30:23Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-plugin-host.txt"
+      "lane": "test-ruviform-plugin-test-vst3",
+      "command": "mise run test ruviform-plugin-test-vst3",
+      "exit": 0,
+      "started_utc": "2026-11-30T05:12:59Z",
+      "completed_utc": "2026-11-30T05:13:05Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/test-ruviform-plugin-test-vst3.txt"
+    },
+    {
+      "lane": "check-ruviform-plugin-test-clap",
+      "command": "mise run check ruviform-plugin-test-clap",
+      "exit": 0,
+      "started_utc": "2026-11-30T05:13:05Z",
+      "completed_utc": "2026-11-30T05:13:07Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/check-ruviform-plugin-test-clap.txt"
+    },
+    {
+      "lane": "lint-ruviform-plugin-test-clap",
+      "command": "mise run lint ruviform-plugin-test-clap",
+      "exit": 0,
+      "started_utc": "2026-11-30T05:13:07Z",
+      "completed_utc": "2026-11-30T05:13:09Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/lint-ruviform-plugin-test-clap.txt"
+    },
+    {
+      "lane": "test-ruviform-plugin-test-clap",
+      "command": "mise run test ruviform-plugin-test-clap",
+      "exit": 0,
+      "started_utc": "2026-11-30T05:13:09Z",
+      "completed_utc": "2026-11-30T05:13:17Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/test-ruviform-plugin-test-clap.txt"
     },
     {
       "lane": "check-l1-real-plugin",
       "command": "mise run check-l1-real-plugin",
       "exit": 0,
-      "started_utc": "2026-11-29T20:30:23Z",
-      "completed_utc": "2026-11-29T20:30:27Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/check-l1-real-plugin.txt"
+      "started_utc": "2026-11-30T05:11:41Z",
+      "completed_utc": "2026-11-30T05:11:44Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/check-l1-real-plugin.txt"
     },
     {
       "lane": "lint-l1-real-plugin",
       "command": "mise run lint-l1-real-plugin",
       "exit": 0,
-      "started_utc": "2026-11-29T20:30:27Z",
-      "completed_utc": "2026-11-29T20:30:29Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/lint-l1-real-plugin.txt"
+      "started_utc": "2026-11-30T05:11:44Z",
+      "completed_utc": "2026-11-30T05:11:46Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/lint-l1-real-plugin.txt"
     },
     {
       "lane": "test-l1-real-plugin",
       "command": "mise run test-l1-real-plugin",
       "exit": 0,
-      "started_utc": "2026-11-29T20:30:29Z",
-      "completed_utc": "2026-11-29T20:31:17Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/test-l1-real-plugin.txt"
-    },
-    {
-      "lane": "auxiliary-test-ruviform-plugin-export",
-      "command": "mise run test ruviform-plugin-export",
-      "exit": 0,
-      "started_utc": "2026-11-29T20:31:36Z",
-      "completed_utc": "2026-11-29T20:31:48Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/auxiliary-test-ruviform-plugin-export.txt"
-    },
-    {
-      "lane": "test-ruviform-plugin-host-retry",
-      "command": "mise run test ruviform-plugin-host",
-      "exit": 0,
-      "started_utc": "2026-11-29T20:31:48Z",
-      "completed_utc": "2026-11-29T20:32:12Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-plugin-host-retry.txt"
+      "started_utc": "2026-11-30T05:11:46Z",
+      "completed_utc": "2026-11-30T05:12:38Z",
+      "raw_log": "local/digest-runtime-windows-x86_64/test-l1-real-plugin.txt"
     }
   ],
-  "auxiliary_setup_and_retry_evidence": [
-    {
-      "lane": "auxiliary-test-ruviform-plugin-export",
-      "command": "mise run test ruviform-plugin-export",
-      "exit": 0,
-      "started_utc": "2026-11-29T20:31:36Z",
-      "completed_utc": "2026-11-29T20:31:48Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/auxiliary-test-ruviform-plugin-export.log"
-    },
-    {
-      "lane": "test-ruviform-plugin-host-retry",
-      "command": "mise run test ruviform-plugin-host",
-      "exit": 0,
-      "started_utc": "2026-11-29T20:31:48Z",
-      "completed_utc": "2026-11-29T20:32:12Z",
-      "raw_log": "local/capture-provenance-windows-x86_64/test-ruviform-plugin-host-retry.log"
-    }
-  ],
+  "auxiliary_setup_and_retry_evidence": [],
   "outcomes": [
     {
-      "schema": "rf1071-offline-outcome/3",
-      "abi": "clap",
-      "host_mode": "L1",
-      "plugin": {
-        "id": "org.ruviform-test.clap-test-stateful",
-        "name": "test_stateful",
-        "version": "0.0.0"
-      },
-      "case": "attestation_live_input_scope_mismatch",
-      "phase": "negative_preflight",
-      "injection": "attestation_scope_mismatch",
-      "callback_chunk": 8192,
-      "process_config": {
-        "sample_rate": 48000,
-        "min_frames": 1,
-        "max_frames": 8192,
-        "channels": 2
-      },
-      "lookahead_blocks": 64,
-      "range": {
-        "start": 0,
-        "end": 4096
-      },
-      "live_input": false,
-      "status": "Fail",
-      "failure_kind": "attestation_scope_mismatch",
-      "detail": "attestation live_input=true mismatches attach live_input=false; projected support=Some(Unknown); validation=Err(Preflight(OfflineUnsupported { node: NodeId(2), support: Unknown })); preflight_rejected=true; cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
-      "oracle": {
-        "name": "rf1071-stateful-gain-oracle-v1",
-        "bit_exact": null,
-        "verdict": "not_applicable_scope_mismatch"
-      },
-      "verified_issued": false,
-      "preflight_rejected": true,
-      "frames_emitted": null,
-      "latency_frames": 524288,
-      "tail_spec": "Known(4096)",
-      "capture": {
-        "capability": "Declared",
-        "mode": "Agreed",
-        "provenance": "VerifiedAgreement",
-        "lifecycle_boundary": "Activated",
-        "initial_state_source": "CoordinatedCapture",
-        "agreement_token": {
-          "result": "ExactEchoConsumed",
-          "raw_token_recorded": false,
-          "ephemeral": true
-        },
-        "save_state_oracle_byte_identical": true,
-        "post_start_save_state_byte_identical": null
-      },
-      "judgment": "negative",
-      "initial_state": {
-        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
-        "sha256": "5951a387e30e669a21ba5e8078ac8d79c14f22593513d7702fb68383fae1a022"
-      },
-      "transport_program_sha256": "fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e",
-      "artifacts": {
-        "required_input_fixture": {
-          "present": true,
-          "sha256": "bd6a2a200f85c61c5b573ee465e33b1e38b02b34eb0a4d87b8304d26fab4959c",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_clap.dll",
-          "detail": "required input fixture cdylib artifact present and readable"
-        },
-        "runner": {
-          "present": true,
-          "sha256": "094e0be1eab596ddef1b35e0c832e88eb636a456e2eac2bc2b3c64a1d9190ef8",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
-          "detail": "required L1 runner executable artifact present and readable"
-        },
-        "generated_output": {
-          "present": false,
-          "sha256": null,
-          "path": "",
-          "detail": "render not executed because offline preflight rejects the mismatched attestation"
-        },
-        "evidence": {
-          "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
-          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
-        }
-      },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
-      "counters": {
-        "passthrough_submits": null,
-        "dropped_submits": null,
-        "results_failed_observed": null,
-        "results_dropped": null
-      },
-      "crash_timeout": {
-        "lifecycle_state": null,
-        "failure_cause": null,
-        "exit_code": null,
-        "exit_signal": null,
-        "command_timeout_ms": null,
-        "control_probe": null
-      }
-    },
-    {
-      "schema": "rf1071-offline-outcome/3",
-      "abi": "clap",
-      "host_mode": "L1",
-      "plugin": {
-        "id": "org.ruviform-test.clap-test-stateful",
-        "name": "test_stateful",
-        "version": "0.0.0"
-      },
-      "case": "baseline_max_frames_confirmation",
-      "phase": "final_confirmation",
-      "injection": "none",
-      "callback_chunk": 8192,
-      "process_config": {
-        "sample_rate": 48000,
-        "min_frames": 1,
-        "max_frames": 8192,
-        "channels": 2
-      },
-      "lookahead_blocks": 64,
-      "range": {
-        "start": 0,
-        "end": 4096
-      },
-      "live_input": false,
-      "status": "Pass",
-      "failure_kind": null,
-      "detail": "bit-exact oracle match with matched L1 blocks; cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
-      "oracle": {
-        "name": "rf1071-stateful-gain-oracle-v1",
-        "bit_exact": true,
-        "verdict": "bit_exact_match"
-      },
-      "verified_issued": true,
-      "preflight_rejected": null,
-      "frames_emitted": 8192,
-      "latency_frames": 524288,
-      "tail_spec": "Known(4096)",
-      "capture": {
-        "capability": "Declared",
-        "mode": "Agreed",
-        "provenance": "VerifiedAgreement",
-        "lifecycle_boundary": "Activated",
-        "initial_state_source": "CoordinatedCapture",
-        "agreement_token": {
-          "result": "ExactEchoConsumed",
-          "raw_token_recorded": false,
-          "ephemeral": true
-        },
-        "save_state_oracle_byte_identical": true,
-        "post_start_save_state_byte_identical": true
-      },
-      "judgment": "positive",
-      "initial_state": {
-        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
-        "sha256": "5951a387e30e669a21ba5e8078ac8d79c14f22593513d7702fb68383fae1a022"
-      },
-      "transport_program_sha256": "fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e",
-      "artifacts": {
-        "required_input_fixture": {
-          "present": true,
-          "sha256": "bd6a2a200f85c61c5b573ee465e33b1e38b02b34eb0a4d87b8304d26fab4959c",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_clap.dll",
-          "detail": "required input fixture cdylib artifact present and readable"
-        },
-        "runner": {
-          "present": true,
-          "sha256": "094e0be1eab596ddef1b35e0c832e88eb636a456e2eac2bc2b3c64a1d9190ef8",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
-          "detail": "required L1 runner executable artifact present and readable"
-        },
-        "generated_output": {
-          "present": true,
-          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-baseline_max_frames_confirmation-50864-1795984265240705200\\out.bin",
-          "detail": "generated output artifact present after render"
-        },
-        "evidence": {
-          "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
-          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
-        }
-      },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
-      "counters": {
-        "passthrough_submits": 64,
-        "dropped_submits": 0,
-        "results_failed_observed": 0,
-        "results_dropped": 0
-      },
-      "crash_timeout": {
-        "lifecycle_state": null,
-        "failure_cause": null,
-        "exit_code": null,
-        "exit_signal": null,
-        "command_timeout_ms": null,
-        "control_probe": null
-      }
-    },
-    {
-      "schema": "rf1071-offline-outcome/3",
+      "schema": "rf1071-offline-outcome/4",
       "abi": "clap",
       "host_mode": "L1",
       "plugin": {
@@ -433,34 +195,36 @@
         "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
         "sha256": "5951a387e30e669a21ba5e8078ac8d79c14f22593513d7702fb68383fae1a022"
       },
-      "transport_program_sha256": "fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e",
+      "transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "runtime_transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "transport_program_digest_match": true,
       "artifacts": {
         "required_input_fixture": {
           "present": true,
-          "sha256": "bd6a2a200f85c61c5b573ee465e33b1e38b02b34eb0a4d87b8304d26fab4959c",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_clap.dll",
+          "sha256": "9af317d0b606bce31089f79a65456aa3268a6304a76dc6c1d2c1db7b6c11ebf4",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_clap.dll",
           "detail": "required input fixture cdylib artifact present and readable"
         },
         "runner": {
           "present": true,
-          "sha256": "094e0be1eab596ddef1b35e0c832e88eb636a456e2eac2bc2b3c64a1d9190ef8",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+          "sha256": "7fb6989513624615aefb2c560317b35e82f0f4215becc3d957a9f591d75d211d",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
           "detail": "required L1 runner executable artifact present and readable"
         },
         "generated_output": {
           "present": true,
           "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-baseline_max_frames_measurement-50864-1795984264525259500\\out.bin",
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-baseline_max_frames_measurement-37252-1796015544553696100\\out.bin",
           "detail": "generated output artifact present after render"
         },
         "evidence": {
           "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
           "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
         }
       },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
       "counters": {
         "passthrough_submits": 64,
         "dropped_submits": 0,
@@ -477,7 +241,109 @@
       }
     },
     {
-      "schema": "rf1071-offline-outcome/3",
+      "schema": "rf1071-offline-outcome/4",
+      "abi": "clap",
+      "host_mode": "L1",
+      "plugin": {
+        "id": "org.ruviform-test.clap-test-stateful",
+        "name": "test_stateful",
+        "version": "0.0.0"
+      },
+      "case": "baseline_max_frames_confirmation",
+      "phase": "final_confirmation",
+      "injection": "none",
+      "callback_chunk": 8192,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Pass",
+      "failure_kind": null,
+      "detail": "bit-exact oracle match with matched L1 blocks; cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": true,
+        "verdict": "bit_exact_match"
+      },
+      "verified_issued": true,
+      "preflight_rejected": null,
+      "frames_emitted": 8192,
+      "latency_frames": 524288,
+      "tail_spec": "Known(4096)",
+      "capture": {
+        "capability": "Declared",
+        "mode": "Agreed",
+        "provenance": "VerifiedAgreement",
+        "lifecycle_boundary": "Activated",
+        "initial_state_source": "CoordinatedCapture",
+        "agreement_token": {
+          "result": "ExactEchoConsumed",
+          "raw_token_recorded": false,
+          "ephemeral": true
+        },
+        "save_state_oracle_byte_identical": true,
+        "post_start_save_state_byte_identical": true
+      },
+      "judgment": "positive",
+      "initial_state": {
+        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
+        "sha256": "5951a387e30e669a21ba5e8078ac8d79c14f22593513d7702fb68383fae1a022"
+      },
+      "transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "runtime_transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "transport_program_digest_match": true,
+      "artifacts": {
+        "required_input_fixture": {
+          "present": true,
+          "sha256": "9af317d0b606bce31089f79a65456aa3268a6304a76dc6c1d2c1db7b6c11ebf4",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_clap.dll",
+          "detail": "required input fixture cdylib artifact present and readable"
+        },
+        "runner": {
+          "present": true,
+          "sha256": "7fb6989513624615aefb2c560317b35e82f0f4215becc3d957a9f591d75d211d",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+          "detail": "required L1 runner executable artifact present and readable"
+        },
+        "generated_output": {
+          "present": true,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-baseline_max_frames_confirmation-37252-1796015545249400500\\out.bin",
+          "detail": "generated output artifact present after render"
+        },
+        "evidence": {
+          "present": true,
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
+        }
+      },
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
+      "counters": {
+        "passthrough_submits": 64,
+        "dropped_submits": 0,
+        "results_failed_observed": 0,
+        "results_dropped": 0
+      },
+      "crash_timeout": {
+        "lifecycle_state": null,
+        "failure_cause": null,
+        "exit_code": null,
+        "exit_signal": null,
+        "command_timeout_ms": null,
+        "control_probe": null
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/4",
       "abi": "clap",
       "host_mode": "L1",
       "plugin": {
@@ -503,7 +369,7 @@
       "live_input": false,
       "status": "Fail",
       "failure_kind": "oracle_mismatch",
-      "detail": "oracle mismatch: Some((0, 0, 0.363402, -0.75)); cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
+      "detail": "oracle mismatch: Some((0, 0, -0.14690721, -0.75)); cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
       "oracle": {
         "name": "rf1071-stateful-gain-oracle-v1",
         "bit_exact": false,
@@ -533,37 +399,39 @@
         "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
         "sha256": "5951a387e30e669a21ba5e8078ac8d79c14f22593513d7702fb68383fae1a022"
       },
-      "transport_program_sha256": "69ad7e0e68f59d60f590786543913a4270bc640827a948b4f2487de1649b1574",
+      "transport_program_sha256": "e7f63b4b473c71a6379d923b27d8814b7f4ea2205290ff53d2282b307dd065ac",
+      "runtime_transport_program_sha256": "e7f63b4b473c71a6379d923b27d8814b7f4ea2205290ff53d2282b307dd065ac",
+      "transport_program_digest_match": true,
       "artifacts": {
         "required_input_fixture": {
           "present": true,
-          "sha256": "bd6a2a200f85c61c5b573ee465e33b1e38b02b34eb0a4d87b8304d26fab4959c",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_clap.dll",
+          "sha256": "9af317d0b606bce31089f79a65456aa3268a6304a76dc6c1d2c1db7b6c11ebf4",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_clap.dll",
           "detail": "required input fixture cdylib artifact present and readable"
         },
         "runner": {
           "present": true,
-          "sha256": "094e0be1eab596ddef1b35e0c832e88eb636a456e2eac2bc2b3c64a1d9190ef8",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+          "sha256": "7fb6989513624615aefb2c560317b35e82f0f4215becc3d957a9f591d75d211d",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
           "detail": "required L1 runner executable artifact present and readable"
         },
         "generated_output": {
           "present": true,
           "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-callback_chunk_128_probe-50864-1795984266090172800\\out.bin",
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-callback_chunk_128_probe-37252-1796015546279476500\\out.bin",
           "detail": "generated output artifact present after render"
         },
         "evidence": {
           "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
           "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
         }
       },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
       "counters": {
-        "passthrough_submits": 4088,
-        "dropped_submits": 3603,
+        "passthrough_submits": 4053,
+        "dropped_submits": 3567,
         "results_failed_observed": 0,
         "results_dropped": 0
       },
@@ -577,7 +445,313 @@
       }
     },
     {
-      "schema": "rf1071-offline-outcome/3",
+      "schema": "rf1071-offline-outcome/4",
+      "abi": "clap",
+      "host_mode": "L1",
+      "plugin": {
+        "id": "org.ruviform-test.clap-test-stateful",
+        "name": "test_stateful",
+        "version": "0.0.0"
+      },
+      "case": "missing_required_fixture_validation",
+      "phase": "validation_probe",
+      "injection": "missing_artifact",
+      "callback_chunk": 8192,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Fail",
+      "failure_kind": "missing_required_input_artifact",
+      "detail": "non-destructive validation probe through the same required-artifact boundary: required input fixture cdylib artifact missing at C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-missing-artifact-probe-37252-1796015546903140800\\definitely-missing-fixture.bin",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": null,
+        "verdict": "not_run"
+      },
+      "verified_issued": false,
+      "preflight_rejected": null,
+      "frames_emitted": null,
+      "latency_frames": null,
+      "tail_spec": "Known(4096)",
+      "capture": {
+        "capability": null,
+        "mode": null,
+        "provenance": null,
+        "lifecycle_boundary": null,
+        "initial_state_source": null,
+        "agreement_token": {
+          "result": null,
+          "raw_token_recorded": false,
+          "ephemeral": true
+        },
+        "save_state_oracle_byte_identical": null,
+        "post_start_save_state_byte_identical": null
+      },
+      "judgment": "negative",
+      "initial_state": {
+        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
+        "sha256": null
+      },
+      "transport_program_sha256": null,
+      "runtime_transport_program_sha256": null,
+      "transport_program_digest_match": null,
+      "artifacts": {
+        "required_input_fixture": {
+          "present": false,
+          "sha256": null,
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-missing-artifact-probe-37252-1796015546903140800\\definitely-missing-fixture.bin",
+          "detail": "required input fixture cdylib artifact missing at C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-missing-artifact-probe-37252-1796015546903140800\\definitely-missing-fixture.bin"
+        },
+        "runner": {
+          "present": true,
+          "sha256": "7fb6989513624615aefb2c560317b35e82f0f4215becc3d957a9f591d75d211d",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+          "detail": "required L1 runner executable artifact present and readable"
+        },
+        "generated_output": {
+          "present": false,
+          "sha256": null,
+          "path": "",
+          "detail": "render not executed because the required input artifact is absent"
+        },
+        "evidence": {
+          "present": true,
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
+        }
+      },
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
+      "counters": {
+        "passthrough_submits": null,
+        "dropped_submits": null,
+        "results_failed_observed": null,
+        "results_dropped": null
+      },
+      "crash_timeout": {
+        "lifecycle_state": null,
+        "failure_cause": null,
+        "exit_code": null,
+        "exit_signal": null,
+        "command_timeout_ms": null,
+        "control_probe": null
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/4",
+      "abi": "clap",
+      "host_mode": "L1",
+      "plugin": {
+        "id": "org.ruviform-test.clap-test-stateful",
+        "name": "test_stateful",
+        "version": "0.0.0"
+      },
+      "case": "attestation_live_input_scope_mismatch",
+      "phase": "negative_preflight",
+      "injection": "attestation_scope_mismatch",
+      "callback_chunk": 8192,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Fail",
+      "failure_kind": "attestation_scope_mismatch",
+      "detail": "attestation live_input=true mismatches attach live_input=false; projected support=Some(Unknown); validation=Err(Preflight(OfflineUnsupported { node: NodeId(2), support: Unknown })); preflight_rejected=true; cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": null,
+        "verdict": "not_applicable_scope_mismatch"
+      },
+      "verified_issued": false,
+      "preflight_rejected": true,
+      "frames_emitted": null,
+      "latency_frames": 524288,
+      "tail_spec": "Known(4096)",
+      "capture": {
+        "capability": "Declared",
+        "mode": "Agreed",
+        "provenance": "VerifiedAgreement",
+        "lifecycle_boundary": "Activated",
+        "initial_state_source": "CoordinatedCapture",
+        "agreement_token": {
+          "result": "ExactEchoConsumed",
+          "raw_token_recorded": false,
+          "ephemeral": true
+        },
+        "save_state_oracle_byte_identical": true,
+        "post_start_save_state_byte_identical": null
+      },
+      "judgment": "negative",
+      "initial_state": {
+        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
+        "sha256": "5951a387e30e669a21ba5e8078ac8d79c14f22593513d7702fb68383fae1a022"
+      },
+      "transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "runtime_transport_program_sha256": null,
+      "transport_program_digest_match": null,
+      "artifacts": {
+        "required_input_fixture": {
+          "present": true,
+          "sha256": "9af317d0b606bce31089f79a65456aa3268a6304a76dc6c1d2c1db7b6c11ebf4",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_clap.dll",
+          "detail": "required input fixture cdylib artifact present and readable"
+        },
+        "runner": {
+          "present": true,
+          "sha256": "7fb6989513624615aefb2c560317b35e82f0f4215becc3d957a9f591d75d211d",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+          "detail": "required L1 runner executable artifact present and readable"
+        },
+        "generated_output": {
+          "present": false,
+          "sha256": null,
+          "path": "",
+          "detail": "render not executed because offline preflight rejects the mismatched attestation"
+        },
+        "evidence": {
+          "present": true,
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
+        }
+      },
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
+      "counters": {
+        "passthrough_submits": null,
+        "dropped_submits": null,
+        "results_failed_observed": null,
+        "results_dropped": null
+      },
+      "crash_timeout": {
+        "lifecycle_state": null,
+        "failure_cause": null,
+        "exit_code": null,
+        "exit_signal": null,
+        "command_timeout_ms": null,
+        "control_probe": null
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/4",
+      "abi": "clap",
+      "host_mode": "L1",
+      "plugin": {
+        "id": "org.ruviform-test.clap-test-stateful",
+        "name": "test_stateful",
+        "version": "0.0.0"
+      },
+      "case": "render_program_digest_mismatch",
+      "phase": "negative_runtime_digest",
+      "injection": "none",
+      "callback_chunk": 8192,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Fail",
+      "failure_kind": "render_program_digest_mismatch",
+      "detail": "attestation transport_program_sha256=fd913ef37453611cdfc45cd0e45908176f170cbc347f485887461c71ad9b6797 does not match runtime digest Some(\"a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4\"); offline preflight_rejected=false because the digest is not attach-observable, so the runtime gate stopped before render; cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": null,
+        "verdict": "not_run_digest_mismatch"
+      },
+      "verified_issued": false,
+      "preflight_rejected": false,
+      "frames_emitted": null,
+      "latency_frames": 524288,
+      "tail_spec": "Known(4096)",
+      "capture": {
+        "capability": "Declared",
+        "mode": "Agreed",
+        "provenance": "VerifiedAgreement",
+        "lifecycle_boundary": "Activated",
+        "initial_state_source": "CoordinatedCapture",
+        "agreement_token": {
+          "result": "ExactEchoConsumed",
+          "raw_token_recorded": false,
+          "ephemeral": true
+        },
+        "save_state_oracle_byte_identical": true,
+        "post_start_save_state_byte_identical": true
+      },
+      "judgment": "negative",
+      "initial_state": {
+        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
+        "sha256": null
+      },
+      "transport_program_sha256": null,
+      "runtime_transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "transport_program_digest_match": false,
+      "artifacts": {
+        "required_input_fixture": {
+          "present": true,
+          "sha256": "9af317d0b606bce31089f79a65456aa3268a6304a76dc6c1d2c1db7b6c11ebf4",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_clap.dll",
+          "detail": "required input fixture cdylib artifact present and readable"
+        },
+        "runner": {
+          "present": true,
+          "sha256": "7fb6989513624615aefb2c560317b35e82f0f4215becc3d957a9f591d75d211d",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+          "detail": "required L1 runner executable artifact present and readable"
+        },
+        "generated_output": {
+          "present": false,
+          "sha256": null,
+          "path": "",
+          "detail": "render not executed because the runtime render program digest mismatches the attestation scope"
+        },
+        "evidence": {
+          "present": true,
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
+        }
+      },
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
+      "counters": {
+        "passthrough_submits": null,
+        "dropped_submits": null,
+        "results_failed_observed": null,
+        "results_dropped": null
+      },
+      "crash_timeout": {
+        "lifecycle_state": null,
+        "failure_cause": null,
+        "exit_code": null,
+        "exit_signal": null,
+        "command_timeout_ms": null,
+        "control_probe": null
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/4",
       "abi": "clap",
       "host_mode": "L1",
       "plugin": {
@@ -633,18 +807,20 @@
         "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
         "sha256": "8a794a774e619377e38bd38cdf8327320105951ad187618ec615c090c2f70f21"
       },
-      "transport_program_sha256": "fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e",
+      "transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "runtime_transport_program_sha256": null,
+      "transport_program_digest_match": null,
       "artifacts": {
         "required_input_fixture": {
           "present": true,
-          "sha256": "bd6a2a200f85c61c5b573ee465e33b1e38b02b34eb0a4d87b8304d26fab4959c",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_clap.dll",
+          "sha256": "9af317d0b606bce31089f79a65456aa3268a6304a76dc6c1d2c1db7b6c11ebf4",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_clap.dll",
           "detail": "required input fixture cdylib artifact present and readable"
         },
         "runner": {
           "present": true,
-          "sha256": "094e0be1eab596ddef1b35e0c832e88eb636a456e2eac2bc2b3c64a1d9190ef8",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+          "sha256": "7fb6989513624615aefb2c560317b35e82f0f4215becc3d957a9f591d75d211d",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
           "detail": "required L1 runner executable artifact present and readable"
         },
         "generated_output": {
@@ -655,12 +831,12 @@
         },
         "evidence": {
           "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
           "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
         }
       },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
       "counters": {
         "passthrough_submits": null,
         "dropped_submits": null,
@@ -677,107 +853,7 @@
       }
     },
     {
-      "schema": "rf1071-offline-outcome/3",
-      "abi": "clap",
-      "host_mode": "L1",
-      "plugin": {
-        "id": "org.ruviform-test.clap-test-stateful",
-        "name": "test_stateful",
-        "version": "0.0.0"
-      },
-      "case": "missing_required_fixture_validation",
-      "phase": "validation_probe",
-      "injection": "missing_artifact",
-      "callback_chunk": 8192,
-      "process_config": {
-        "sample_rate": 48000,
-        "min_frames": 1,
-        "max_frames": 8192,
-        "channels": 2
-      },
-      "lookahead_blocks": 64,
-      "range": {
-        "start": 0,
-        "end": 4096
-      },
-      "live_input": false,
-      "status": "Fail",
-      "failure_kind": "missing_required_input_artifact",
-      "detail": "non-destructive validation probe through the same required-artifact boundary: required input fixture cdylib artifact missing at C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-missing-artifact-probe-50864-1795984266425004600\\definitely-missing-fixture.bin",
-      "oracle": {
-        "name": "rf1071-stateful-gain-oracle-v1",
-        "bit_exact": null,
-        "verdict": "not_run"
-      },
-      "verified_issued": false,
-      "preflight_rejected": null,
-      "frames_emitted": null,
-      "latency_frames": null,
-      "tail_spec": "Known(4096)",
-      "capture": {
-        "capability": null,
-        "mode": null,
-        "provenance": null,
-        "lifecycle_boundary": null,
-        "initial_state_source": null,
-        "agreement_token": {
-          "result": null,
-          "raw_token_recorded": false,
-          "ephemeral": true
-        },
-        "save_state_oracle_byte_identical": null,
-        "post_start_save_state_byte_identical": null
-      },
-      "judgment": "negative",
-      "initial_state": {
-        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
-        "sha256": null
-      },
-      "transport_program_sha256": null,
-      "artifacts": {
-        "required_input_fixture": {
-          "present": false,
-          "sha256": null,
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-missing-artifact-probe-50864-1795984266425004600\\definitely-missing-fixture.bin",
-          "detail": "required input fixture cdylib artifact missing at C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-missing-artifact-probe-50864-1795984266425004600\\definitely-missing-fixture.bin"
-        },
-        "runner": {
-          "present": true,
-          "sha256": "094e0be1eab596ddef1b35e0c832e88eb636a456e2eac2bc2b3c64a1d9190ef8",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
-          "detail": "required L1 runner executable artifact present and readable"
-        },
-        "generated_output": {
-          "present": false,
-          "sha256": null,
-          "path": "",
-          "detail": "render not executed because the required input artifact is absent"
-        },
-        "evidence": {
-          "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
-          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
-        }
-      },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
-      "counters": {
-        "passthrough_submits": null,
-        "dropped_submits": null,
-        "results_failed_observed": null,
-        "results_dropped": null
-      },
-      "crash_timeout": {
-        "lifecycle_state": null,
-        "failure_cause": null,
-        "exit_code": null,
-        "exit_signal": null,
-        "command_timeout_ms": null,
-        "control_probe": null
-      }
-    },
-    {
-      "schema": "rf1071-offline-outcome/3",
+      "schema": "rf1071-offline-outcome/4",
       "abi": "clap",
       "host_mode": "L1",
       "plugin": {
@@ -833,34 +909,36 @@
         "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
         "sha256": "8a794a774e619377e38bd38cdf8327320105951ad187618ec615c090c2f70f21"
       },
-      "transport_program_sha256": "287e81ca9cd196bcdf5e527400d1d06bf867349ecac21142b1576d3e34a26bd2",
+      "transport_program_sha256": "73f3fc6653565c3591ddab2ed79d46e1e761465344661c88229f2b471a04485e",
+      "runtime_transport_program_sha256": "73f3fc6653565c3591ddab2ed79d46e1e761465344661c88229f2b471a04485e",
+      "transport_program_digest_match": true,
       "artifacts": {
         "required_input_fixture": {
           "present": true,
-          "sha256": "bd6a2a200f85c61c5b573ee465e33b1e38b02b34eb0a4d87b8304d26fab4959c",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_clap.dll",
+          "sha256": "9af317d0b606bce31089f79a65456aa3268a6304a76dc6c1d2c1db7b6c11ebf4",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_clap.dll",
           "detail": "required input fixture cdylib artifact present and readable"
         },
         "runner": {
           "present": true,
-          "sha256": "094e0be1eab596ddef1b35e0c832e88eb636a456e2eac2bc2b3c64a1d9190ef8",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+          "sha256": "7fb6989513624615aefb2c560317b35e82f0f4215becc3d957a9f591d75d211d",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
           "detail": "required L1 runner executable artifact present and readable"
         },
         "generated_output": {
           "present": true,
           "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-plugin_crash_abort_in_render-50864-1795984268524069000\\out.bin",
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-plugin_crash_abort_in_render-37252-1796015549268248000\\out.bin",
           "detail": "generated output artifact present after render"
         },
         "evidence": {
           "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
           "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
         }
       },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
       "counters": {
         "passthrough_submits": 65,
         "dropped_submits": 0,
@@ -877,7 +955,7 @@
       }
     },
     {
-      "schema": "rf1071-offline-outcome/3",
+      "schema": "rf1071-offline-outcome/4",
       "abi": "clap",
       "host_mode": "L1",
       "plugin": {
@@ -933,38 +1011,40 @@
         "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
         "sha256": "8a794a774e619377e38bd38cdf8327320105951ad187618ec615c090c2f70f21"
       },
-      "transport_program_sha256": "028ee3c4d08e0fb28482ea920c145926f4f0c4f4d1f1f833c27b0e10369efe01",
+      "transport_program_sha256": "4056b12a156d9e1c68ac131ad8ea8bb0e84c6d02f2c7bf6e4910a1274ea7faeb",
+      "runtime_transport_program_sha256": "4056b12a156d9e1c68ac131ad8ea8bb0e84c6d02f2c7bf6e4910a1274ea7faeb",
+      "transport_program_digest_match": true,
       "artifacts": {
         "required_input_fixture": {
           "present": true,
-          "sha256": "bd6a2a200f85c61c5b573ee465e33b1e38b02b34eb0a4d87b8304d26fab4959c",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_clap.dll",
+          "sha256": "9af317d0b606bce31089f79a65456aa3268a6304a76dc6c1d2c1db7b6c11ebf4",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_clap.dll",
           "detail": "required input fixture cdylib artifact present and readable"
         },
         "runner": {
           "present": true,
-          "sha256": "094e0be1eab596ddef1b35e0c832e88eb636a456e2eac2bc2b3c64a1d9190ef8",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+          "sha256": "7fb6989513624615aefb2c560317b35e82f0f4215becc3d957a9f591d75d211d",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
           "detail": "required L1 runner executable artifact present and readable"
         },
         "generated_output": {
           "present": true,
           "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-plugin_crash_exit42_in_render-50864-1795984269378346200\\out.bin",
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-plugin_crash_exit42_in_render-37252-1796015549959466700\\out.bin",
           "detail": "generated output artifact present after render"
         },
         "evidence": {
           "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
           "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
         }
       },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
       "counters": {
-        "passthrough_submits": 4,
+        "passthrough_submits": 19,
         "dropped_submits": 0,
-        "results_failed_observed": 0,
+        "results_failed_observed": 3,
         "results_dropped": 0
       },
       "crash_timeout": {
@@ -977,7 +1057,7 @@
       }
     },
     {
-      "schema": "rf1071-offline-outcome/3",
+      "schema": "rf1071-offline-outcome/4",
       "abi": "clap",
       "host_mode": "L1",
       "plugin": {
@@ -1033,34 +1113,36 @@
         "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
         "sha256": "8a794a774e619377e38bd38cdf8327320105951ad187618ec615c090c2f70f21"
       },
-      "transport_program_sha256": "32416676a3a992f08acd03d4e7802e0b13bc30c43fab21fd9c8306daf351a459",
+      "transport_program_sha256": "957313a543ce243a6e6b81beae215084fe2feb4f8a92b655546eddfb389c3884",
+      "runtime_transport_program_sha256": "957313a543ce243a6e6b81beae215084fe2feb4f8a92b655546eddfb389c3884",
+      "transport_program_digest_match": true,
       "artifacts": {
         "required_input_fixture": {
           "present": true,
-          "sha256": "bd6a2a200f85c61c5b573ee465e33b1e38b02b34eb0a4d87b8304d26fab4959c",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_clap.dll",
+          "sha256": "9af317d0b606bce31089f79a65456aa3268a6304a76dc6c1d2c1db7b6c11ebf4",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_clap.dll",
           "detail": "required input fixture cdylib artifact present and readable"
         },
         "runner": {
           "present": true,
-          "sha256": "094e0be1eab596ddef1b35e0c832e88eb636a456e2eac2bc2b3c64a1d9190ef8",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+          "sha256": "7fb6989513624615aefb2c560317b35e82f0f4215becc3d957a9f591d75d211d",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
           "detail": "required L1 runner executable artifact present and readable"
         },
         "generated_output": {
           "present": true,
           "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-plugin_timeout_hang_in_render-50864-1795984270007179300\\out.bin",
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-plugin_timeout_hang_in_render-37252-1796015550578064500\\out.bin",
           "detail": "generated output artifact present after render"
         },
         "evidence": {
           "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-clap\\../..\\evidence\\rf1071\\offline-outcome.json",
           "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
         }
       },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
       "counters": {
         "passthrough_submits": 65,
         "dropped_submits": 0,
@@ -1077,207 +1159,7 @@
       }
     },
     {
-      "schema": "rf1071-offline-outcome/3",
-      "abi": "vst3",
-      "host_mode": "L1",
-      "plugin": {
-        "id": "946b2f8dc5a1073ef4b89d26c7e35a81",
-        "name": "test_stateful",
-        "version": "0.0.0"
-      },
-      "case": "attestation_live_input_scope_mismatch",
-      "phase": "negative_preflight",
-      "injection": "attestation_scope_mismatch",
-      "callback_chunk": 8192,
-      "process_config": {
-        "sample_rate": 48000,
-        "min_frames": 1,
-        "max_frames": 8192,
-        "channels": 2
-      },
-      "lookahead_blocks": 64,
-      "range": {
-        "start": 0,
-        "end": 4096
-      },
-      "live_input": false,
-      "status": "Fail",
-      "failure_kind": "attestation_scope_mismatch",
-      "detail": "attestation live_input=true mismatches attach live_input=false; projected support=Some(Unknown); validation=Err(Preflight(OfflineUnsupported { node: NodeId(2), support: Unknown })); preflight_rejected=true; cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
-      "oracle": {
-        "name": "rf1071-stateful-gain-oracle-v1",
-        "bit_exact": null,
-        "verdict": "not_applicable_scope_mismatch"
-      },
-      "verified_issued": false,
-      "preflight_rejected": true,
-      "frames_emitted": null,
-      "latency_frames": 524288,
-      "tail_spec": "Known(4096)",
-      "capture": {
-        "capability": "Declared",
-        "mode": "Agreed",
-        "provenance": "VerifiedAgreement",
-        "lifecycle_boundary": "Activated",
-        "initial_state_source": "CoordinatedCapture",
-        "agreement_token": {
-          "result": "ExactEchoConsumed",
-          "raw_token_recorded": false,
-          "ephemeral": true
-        },
-        "save_state_oracle_byte_identical": true,
-        "post_start_save_state_byte_identical": null
-      },
-      "judgment": "negative",
-      "initial_state": {
-        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
-        "sha256": "65a76e693fc229758977b539f355e9974b7bdaeda236aaf4e470f069fb91006e"
-      },
-      "transport_program_sha256": "fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e",
-      "artifacts": {
-        "required_input_fixture": {
-          "present": true,
-          "sha256": "22e32c20b13de50817ebf058903a0d3fac31f010e004b330bdb97984a2594730",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_vst3.dll",
-          "detail": "required input fixture cdylib artifact present and readable"
-        },
-        "runner": {
-          "present": true,
-          "sha256": "cf05b80613adb06b3a06fca95d3a6ad4a212adda8c03ef10ff477706170ef67b",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
-          "detail": "required L1 runner executable artifact present and readable"
-        },
-        "generated_output": {
-          "present": false,
-          "sha256": null,
-          "path": "",
-          "detail": "render not executed because offline preflight rejects the mismatched attestation"
-        },
-        "evidence": {
-          "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
-          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
-        }
-      },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
-      "counters": {
-        "passthrough_submits": null,
-        "dropped_submits": null,
-        "results_failed_observed": null,
-        "results_dropped": null
-      },
-      "crash_timeout": {
-        "lifecycle_state": null,
-        "failure_cause": null,
-        "exit_code": null,
-        "exit_signal": null,
-        "command_timeout_ms": null,
-        "control_probe": null
-      }
-    },
-    {
-      "schema": "rf1071-offline-outcome/3",
-      "abi": "vst3",
-      "host_mode": "L1",
-      "plugin": {
-        "id": "946b2f8dc5a1073ef4b89d26c7e35a81",
-        "name": "test_stateful",
-        "version": "0.0.0"
-      },
-      "case": "baseline_max_frames_confirmation",
-      "phase": "final_confirmation",
-      "injection": "none",
-      "callback_chunk": 8192,
-      "process_config": {
-        "sample_rate": 48000,
-        "min_frames": 1,
-        "max_frames": 8192,
-        "channels": 2
-      },
-      "lookahead_blocks": 64,
-      "range": {
-        "start": 0,
-        "end": 4096
-      },
-      "live_input": false,
-      "status": "Pass",
-      "failure_kind": null,
-      "detail": "bit-exact oracle match with matched L1 blocks; cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
-      "oracle": {
-        "name": "rf1071-stateful-gain-oracle-v1",
-        "bit_exact": true,
-        "verdict": "bit_exact_match"
-      },
-      "verified_issued": true,
-      "preflight_rejected": null,
-      "frames_emitted": 8192,
-      "latency_frames": 524288,
-      "tail_spec": "Known(4096)",
-      "capture": {
-        "capability": "Declared",
-        "mode": "Agreed",
-        "provenance": "VerifiedAgreement",
-        "lifecycle_boundary": "Activated",
-        "initial_state_source": "CoordinatedCapture",
-        "agreement_token": {
-          "result": "ExactEchoConsumed",
-          "raw_token_recorded": false,
-          "ephemeral": true
-        },
-        "save_state_oracle_byte_identical": true,
-        "post_start_save_state_byte_identical": true
-      },
-      "judgment": "positive",
-      "initial_state": {
-        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
-        "sha256": "65a76e693fc229758977b539f355e9974b7bdaeda236aaf4e470f069fb91006e"
-      },
-      "transport_program_sha256": "fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e",
-      "artifacts": {
-        "required_input_fixture": {
-          "present": true,
-          "sha256": "22e32c20b13de50817ebf058903a0d3fac31f010e004b330bdb97984a2594730",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_vst3.dll",
-          "detail": "required input fixture cdylib artifact present and readable"
-        },
-        "runner": {
-          "present": true,
-          "sha256": "cf05b80613adb06b3a06fca95d3a6ad4a212adda8c03ef10ff477706170ef67b",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
-          "detail": "required L1 runner executable artifact present and readable"
-        },
-        "generated_output": {
-          "present": true,
-          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-baseline_max_frames_confirmation-29956-1795984272464207900\\out.bin",
-          "detail": "generated output artifact present after render"
-        },
-        "evidence": {
-          "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
-          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
-        }
-      },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
-      "counters": {
-        "passthrough_submits": 64,
-        "dropped_submits": 0,
-        "results_failed_observed": 0,
-        "results_dropped": 0
-      },
-      "crash_timeout": {
-        "lifecycle_state": null,
-        "failure_cause": null,
-        "exit_code": null,
-        "exit_signal": null,
-        "command_timeout_ms": null,
-        "control_probe": null
-      }
-    },
-    {
-      "schema": "rf1071-offline-outcome/3",
+      "schema": "rf1071-offline-outcome/4",
       "abi": "vst3",
       "host_mode": "L1",
       "plugin": {
@@ -1333,34 +1215,36 @@
         "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
         "sha256": "65a76e693fc229758977b539f355e9974b7bdaeda236aaf4e470f069fb91006e"
       },
-      "transport_program_sha256": "fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e",
+      "transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "runtime_transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "transport_program_digest_match": true,
       "artifacts": {
         "required_input_fixture": {
           "present": true,
-          "sha256": "22e32c20b13de50817ebf058903a0d3fac31f010e004b330bdb97984a2594730",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_vst3.dll",
+          "sha256": "eeed83c880c664112e54c5a744708e6a9d5757f57d7ceb7a680cb6ffdbae6017",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_vst3.dll",
           "detail": "required input fixture cdylib artifact present and readable"
         },
         "runner": {
           "present": true,
-          "sha256": "cf05b80613adb06b3a06fca95d3a6ad4a212adda8c03ef10ff477706170ef67b",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
+          "sha256": "fde2d1b6f945063df3cd7cfacc9794a10edb72424315156361e1ba5dcf4e0629",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
           "detail": "required L1 runner executable artifact present and readable"
         },
         "generated_output": {
           "present": true,
           "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-baseline_max_frames_measurement-29956-1795984271527660500\\out.bin",
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-baseline_max_frames_measurement-29176-1796015551944245600\\out.bin",
           "detail": "generated output artifact present after render"
         },
         "evidence": {
           "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
           "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
         }
       },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
       "counters": {
         "passthrough_submits": 64,
         "dropped_submits": 0,
@@ -1377,7 +1261,109 @@
       }
     },
     {
-      "schema": "rf1071-offline-outcome/3",
+      "schema": "rf1071-offline-outcome/4",
+      "abi": "vst3",
+      "host_mode": "L1",
+      "plugin": {
+        "id": "946b2f8dc5a1073ef4b89d26c7e35a81",
+        "name": "test_stateful",
+        "version": "0.0.0"
+      },
+      "case": "baseline_max_frames_confirmation",
+      "phase": "final_confirmation",
+      "injection": "none",
+      "callback_chunk": 8192,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Pass",
+      "failure_kind": null,
+      "detail": "bit-exact oracle match with matched L1 blocks; cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": true,
+        "verdict": "bit_exact_match"
+      },
+      "verified_issued": true,
+      "preflight_rejected": null,
+      "frames_emitted": 8192,
+      "latency_frames": 524288,
+      "tail_spec": "Known(4096)",
+      "capture": {
+        "capability": "Declared",
+        "mode": "Agreed",
+        "provenance": "VerifiedAgreement",
+        "lifecycle_boundary": "Activated",
+        "initial_state_source": "CoordinatedCapture",
+        "agreement_token": {
+          "result": "ExactEchoConsumed",
+          "raw_token_recorded": false,
+          "ephemeral": true
+        },
+        "save_state_oracle_byte_identical": true,
+        "post_start_save_state_byte_identical": true
+      },
+      "judgment": "positive",
+      "initial_state": {
+        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
+        "sha256": "65a76e693fc229758977b539f355e9974b7bdaeda236aaf4e470f069fb91006e"
+      },
+      "transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "runtime_transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "transport_program_digest_match": true,
+      "artifacts": {
+        "required_input_fixture": {
+          "present": true,
+          "sha256": "eeed83c880c664112e54c5a744708e6a9d5757f57d7ceb7a680cb6ffdbae6017",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_vst3.dll",
+          "detail": "required input fixture cdylib artifact present and readable"
+        },
+        "runner": {
+          "present": true,
+          "sha256": "fde2d1b6f945063df3cd7cfacc9794a10edb72424315156361e1ba5dcf4e0629",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
+          "detail": "required L1 runner executable artifact present and readable"
+        },
+        "generated_output": {
+          "present": true,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-baseline_max_frames_confirmation-29176-1796015552619722100\\out.bin",
+          "detail": "generated output artifact present after render"
+        },
+        "evidence": {
+          "present": true,
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
+        }
+      },
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
+      "counters": {
+        "passthrough_submits": 64,
+        "dropped_submits": 0,
+        "results_failed_observed": 0,
+        "results_dropped": 0
+      },
+      "crash_timeout": {
+        "lifecycle_state": null,
+        "failure_cause": null,
+        "exit_code": null,
+        "exit_signal": null,
+        "command_timeout_ms": null,
+        "control_probe": null
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/4",
       "abi": "vst3",
       "host_mode": "L1",
       "plugin": {
@@ -1403,7 +1389,7 @@
       "live_input": false,
       "status": "Fail",
       "failure_kind": "oracle_mismatch",
-      "detail": "oracle mismatch: Some((0, 0, 0.22422677, -0.75)); cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
+      "detail": "oracle mismatch: Some((0, 0, 0.62628865, -0.75)); cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
       "oracle": {
         "name": "rf1071-stateful-gain-oracle-v1",
         "bit_exact": false,
@@ -1433,37 +1419,39 @@
         "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
         "sha256": "65a76e693fc229758977b539f355e9974b7bdaeda236aaf4e470f069fb91006e"
       },
-      "transport_program_sha256": "69ad7e0e68f59d60f590786543913a4270bc640827a948b4f2487de1649b1574",
+      "transport_program_sha256": "e7f63b4b473c71a6379d923b27d8814b7f4ea2205290ff53d2282b307dd065ac",
+      "runtime_transport_program_sha256": "e7f63b4b473c71a6379d923b27d8814b7f4ea2205290ff53d2282b307dd065ac",
+      "transport_program_digest_match": true,
       "artifacts": {
         "required_input_fixture": {
           "present": true,
-          "sha256": "22e32c20b13de50817ebf058903a0d3fac31f010e004b330bdb97984a2594730",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_vst3.dll",
+          "sha256": "eeed83c880c664112e54c5a744708e6a9d5757f57d7ceb7a680cb6ffdbae6017",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_vst3.dll",
           "detail": "required input fixture cdylib artifact present and readable"
         },
         "runner": {
           "present": true,
-          "sha256": "cf05b80613adb06b3a06fca95d3a6ad4a212adda8c03ef10ff477706170ef67b",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
+          "sha256": "fde2d1b6f945063df3cd7cfacc9794a10edb72424315156361e1ba5dcf4e0629",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
           "detail": "required L1 runner executable artifact present and readable"
         },
         "generated_output": {
           "present": true,
           "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-callback_chunk_128_probe-29956-1795984273126328600\\out.bin",
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-callback_chunk_128_probe-29176-1796015553261441700\\out.bin",
           "detail": "generated output artifact present after render"
         },
         "evidence": {
           "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
           "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
         }
       },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
       "counters": {
-        "passthrough_submits": 4111,
-        "dropped_submits": 3705,
+        "passthrough_submits": 4038,
+        "dropped_submits": 3607,
         "results_failed_observed": 0,
         "results_dropped": 0
       },
@@ -1477,7 +1465,313 @@
       }
     },
     {
-      "schema": "rf1071-offline-outcome/3",
+      "schema": "rf1071-offline-outcome/4",
+      "abi": "vst3",
+      "host_mode": "L1",
+      "plugin": {
+        "id": "946b2f8dc5a1073ef4b89d26c7e35a81",
+        "name": "test_stateful",
+        "version": "0.0.0"
+      },
+      "case": "missing_required_fixture_validation",
+      "phase": "validation_probe",
+      "injection": "missing_artifact",
+      "callback_chunk": 8192,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Fail",
+      "failure_kind": "missing_required_input_artifact",
+      "detail": "non-destructive validation probe through the same required-artifact boundary: required input fixture cdylib artifact missing at C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-missing-artifact-probe-29176-1796015553562784900\\definitely-missing-fixture.bin",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": null,
+        "verdict": "not_run"
+      },
+      "verified_issued": false,
+      "preflight_rejected": null,
+      "frames_emitted": null,
+      "latency_frames": null,
+      "tail_spec": "Known(4096)",
+      "capture": {
+        "capability": null,
+        "mode": null,
+        "provenance": null,
+        "lifecycle_boundary": null,
+        "initial_state_source": null,
+        "agreement_token": {
+          "result": null,
+          "raw_token_recorded": false,
+          "ephemeral": true
+        },
+        "save_state_oracle_byte_identical": null,
+        "post_start_save_state_byte_identical": null
+      },
+      "judgment": "negative",
+      "initial_state": {
+        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
+        "sha256": null
+      },
+      "transport_program_sha256": null,
+      "runtime_transport_program_sha256": null,
+      "transport_program_digest_match": null,
+      "artifacts": {
+        "required_input_fixture": {
+          "present": false,
+          "sha256": null,
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-missing-artifact-probe-29176-1796015553562784900\\definitely-missing-fixture.bin",
+          "detail": "required input fixture cdylib artifact missing at C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-missing-artifact-probe-29176-1796015553562784900\\definitely-missing-fixture.bin"
+        },
+        "runner": {
+          "present": true,
+          "sha256": "fde2d1b6f945063df3cd7cfacc9794a10edb72424315156361e1ba5dcf4e0629",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
+          "detail": "required L1 runner executable artifact present and readable"
+        },
+        "generated_output": {
+          "present": false,
+          "sha256": null,
+          "path": "",
+          "detail": "render not executed because the required input artifact is absent"
+        },
+        "evidence": {
+          "present": true,
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
+        }
+      },
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
+      "counters": {
+        "passthrough_submits": null,
+        "dropped_submits": null,
+        "results_failed_observed": null,
+        "results_dropped": null
+      },
+      "crash_timeout": {
+        "lifecycle_state": null,
+        "failure_cause": null,
+        "exit_code": null,
+        "exit_signal": null,
+        "command_timeout_ms": null,
+        "control_probe": null
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/4",
+      "abi": "vst3",
+      "host_mode": "L1",
+      "plugin": {
+        "id": "946b2f8dc5a1073ef4b89d26c7e35a81",
+        "name": "test_stateful",
+        "version": "0.0.0"
+      },
+      "case": "attestation_live_input_scope_mismatch",
+      "phase": "negative_preflight",
+      "injection": "attestation_scope_mismatch",
+      "callback_chunk": 8192,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Fail",
+      "failure_kind": "attestation_scope_mismatch",
+      "detail": "attestation live_input=true mismatches attach live_input=false; projected support=Some(Unknown); validation=Err(Preflight(OfflineUnsupported { node: NodeId(2), support: Unknown })); preflight_rejected=true; cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": null,
+        "verdict": "not_applicable_scope_mismatch"
+      },
+      "verified_issued": false,
+      "preflight_rejected": true,
+      "frames_emitted": null,
+      "latency_frames": 524288,
+      "tail_spec": "Known(4096)",
+      "capture": {
+        "capability": "Declared",
+        "mode": "Agreed",
+        "provenance": "VerifiedAgreement",
+        "lifecycle_boundary": "Activated",
+        "initial_state_source": "CoordinatedCapture",
+        "agreement_token": {
+          "result": "ExactEchoConsumed",
+          "raw_token_recorded": false,
+          "ephemeral": true
+        },
+        "save_state_oracle_byte_identical": true,
+        "post_start_save_state_byte_identical": null
+      },
+      "judgment": "negative",
+      "initial_state": {
+        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
+        "sha256": "65a76e693fc229758977b539f355e9974b7bdaeda236aaf4e470f069fb91006e"
+      },
+      "transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "runtime_transport_program_sha256": null,
+      "transport_program_digest_match": null,
+      "artifacts": {
+        "required_input_fixture": {
+          "present": true,
+          "sha256": "eeed83c880c664112e54c5a744708e6a9d5757f57d7ceb7a680cb6ffdbae6017",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_vst3.dll",
+          "detail": "required input fixture cdylib artifact present and readable"
+        },
+        "runner": {
+          "present": true,
+          "sha256": "fde2d1b6f945063df3cd7cfacc9794a10edb72424315156361e1ba5dcf4e0629",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
+          "detail": "required L1 runner executable artifact present and readable"
+        },
+        "generated_output": {
+          "present": false,
+          "sha256": null,
+          "path": "",
+          "detail": "render not executed because offline preflight rejects the mismatched attestation"
+        },
+        "evidence": {
+          "present": true,
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
+        }
+      },
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
+      "counters": {
+        "passthrough_submits": null,
+        "dropped_submits": null,
+        "results_failed_observed": null,
+        "results_dropped": null
+      },
+      "crash_timeout": {
+        "lifecycle_state": null,
+        "failure_cause": null,
+        "exit_code": null,
+        "exit_signal": null,
+        "command_timeout_ms": null,
+        "control_probe": null
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/4",
+      "abi": "vst3",
+      "host_mode": "L1",
+      "plugin": {
+        "id": "946b2f8dc5a1073ef4b89d26c7e35a81",
+        "name": "test_stateful",
+        "version": "0.0.0"
+      },
+      "case": "render_program_digest_mismatch",
+      "phase": "negative_runtime_digest",
+      "injection": "none",
+      "callback_chunk": 8192,
+      "process_config": {
+        "sample_rate": 48000,
+        "min_frames": 1,
+        "max_frames": 8192,
+        "channels": 2
+      },
+      "lookahead_blocks": 64,
+      "range": {
+        "start": 0,
+        "end": 4096
+      },
+      "live_input": false,
+      "status": "Fail",
+      "failure_kind": "render_program_digest_mismatch",
+      "detail": "attestation transport_program_sha256=fd913ef37453611cdfc45cd0e45908176f170cbc347f485887461c71ad9b6797 does not match runtime digest Some(\"a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4\"); offline preflight_rejected=false because the digest is not attach-observable, so the runtime gate stopped before render; cleanup: StopProcessing=Ok(Ok); Deactivate=Ok(Ok); Destroy=Ok(Ok)",
+      "oracle": {
+        "name": "rf1071-stateful-gain-oracle-v1",
+        "bit_exact": null,
+        "verdict": "not_run_digest_mismatch"
+      },
+      "verified_issued": false,
+      "preflight_rejected": false,
+      "frames_emitted": null,
+      "latency_frames": 524288,
+      "tail_spec": "Known(4096)",
+      "capture": {
+        "capability": "Declared",
+        "mode": "Agreed",
+        "provenance": "VerifiedAgreement",
+        "lifecycle_boundary": "Activated",
+        "initial_state_source": "CoordinatedCapture",
+        "agreement_token": {
+          "result": "ExactEchoConsumed",
+          "raw_token_recorded": false,
+          "ephemeral": true
+        },
+        "save_state_oracle_byte_identical": true,
+        "post_start_save_state_byte_identical": true
+      },
+      "judgment": "negative",
+      "initial_state": {
+        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
+        "sha256": null
+      },
+      "transport_program_sha256": null,
+      "runtime_transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "transport_program_digest_match": false,
+      "artifacts": {
+        "required_input_fixture": {
+          "present": true,
+          "sha256": "eeed83c880c664112e54c5a744708e6a9d5757f57d7ceb7a680cb6ffdbae6017",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_vst3.dll",
+          "detail": "required input fixture cdylib artifact present and readable"
+        },
+        "runner": {
+          "present": true,
+          "sha256": "fde2d1b6f945063df3cd7cfacc9794a10edb72424315156361e1ba5dcf4e0629",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
+          "detail": "required L1 runner executable artifact present and readable"
+        },
+        "generated_output": {
+          "present": false,
+          "sha256": null,
+          "path": "",
+          "detail": "render not executed because the runtime render program digest mismatches the attestation scope"
+        },
+        "evidence": {
+          "present": true,
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
+        }
+      },
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
+      "counters": {
+        "passthrough_submits": null,
+        "dropped_submits": null,
+        "results_failed_observed": null,
+        "results_dropped": null
+      },
+      "crash_timeout": {
+        "lifecycle_state": null,
+        "failure_cause": null,
+        "exit_code": null,
+        "exit_signal": null,
+        "command_timeout_ms": null,
+        "control_probe": null
+      }
+    },
+    {
+      "schema": "rf1071-offline-outcome/4",
       "abi": "vst3",
       "host_mode": "L1",
       "plugin": {
@@ -1533,18 +1827,20 @@
         "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
         "sha256": "0726cb9a9b4c753dfbcaa0a87a6f12d8f905ded067f927516230153187354f54"
       },
-      "transport_program_sha256": "fdd1d4778e3689cb05cfd8163074283199fcaad9a92d20a7f6fde5ebc07ac31e",
+      "transport_program_sha256": "a20d53ea148f971841cf23a1f6c0131f7031e8191da66f81d0c7258019acb6d4",
+      "runtime_transport_program_sha256": null,
+      "transport_program_digest_match": null,
       "artifacts": {
         "required_input_fixture": {
           "present": true,
-          "sha256": "22e32c20b13de50817ebf058903a0d3fac31f010e004b330bdb97984a2594730",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_vst3.dll",
+          "sha256": "eeed83c880c664112e54c5a744708e6a9d5757f57d7ceb7a680cb6ffdbae6017",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_vst3.dll",
           "detail": "required input fixture cdylib artifact present and readable"
         },
         "runner": {
           "present": true,
-          "sha256": "cf05b80613adb06b3a06fca95d3a6ad4a212adda8c03ef10ff477706170ef67b",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
+          "sha256": "fde2d1b6f945063df3cd7cfacc9794a10edb72424315156361e1ba5dcf4e0629",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
           "detail": "required L1 runner executable artifact present and readable"
         },
         "generated_output": {
@@ -1555,12 +1851,12 @@
         },
         "evidence": {
           "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
           "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
         }
       },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
       "counters": {
         "passthrough_submits": null,
         "dropped_submits": null,
@@ -1577,107 +1873,7 @@
       }
     },
     {
-      "schema": "rf1071-offline-outcome/3",
-      "abi": "vst3",
-      "host_mode": "L1",
-      "plugin": {
-        "id": "946b2f8dc5a1073ef4b89d26c7e35a81",
-        "name": "test_stateful",
-        "version": "0.0.0"
-      },
-      "case": "missing_required_fixture_validation",
-      "phase": "validation_probe",
-      "injection": "missing_artifact",
-      "callback_chunk": 8192,
-      "process_config": {
-        "sample_rate": 48000,
-        "min_frames": 1,
-        "max_frames": 8192,
-        "channels": 2
-      },
-      "lookahead_blocks": 64,
-      "range": {
-        "start": 0,
-        "end": 4096
-      },
-      "live_input": false,
-      "status": "Fail",
-      "failure_kind": "missing_required_input_artifact",
-      "detail": "non-destructive validation probe through the same required-artifact boundary: required input fixture cdylib artifact missing at C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-missing-artifact-probe-29956-1795984273426167200\\definitely-missing-fixture.bin",
-      "oracle": {
-        "name": "rf1071-stateful-gain-oracle-v1",
-        "bit_exact": null,
-        "verdict": "not_run"
-      },
-      "verified_issued": false,
-      "preflight_rejected": null,
-      "frames_emitted": null,
-      "latency_frames": null,
-      "tail_spec": "Known(4096)",
-      "capture": {
-        "capability": null,
-        "mode": null,
-        "provenance": null,
-        "lifecycle_boundary": null,
-        "initial_state_source": null,
-        "agreement_token": {
-          "result": null,
-          "raw_token_recorded": false,
-          "ephemeral": true
-        },
-        "save_state_oracle_byte_identical": null,
-        "post_start_save_state_byte_identical": null
-      },
-      "judgment": "negative",
-      "initial_state": {
-        "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
-        "sha256": null
-      },
-      "transport_program_sha256": null,
-      "artifacts": {
-        "required_input_fixture": {
-          "present": false,
-          "sha256": null,
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-missing-artifact-probe-29956-1795984273426167200\\definitely-missing-fixture.bin",
-          "detail": "required input fixture cdylib artifact missing at C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-missing-artifact-probe-29956-1795984273426167200\\definitely-missing-fixture.bin"
-        },
-        "runner": {
-          "present": true,
-          "sha256": "cf05b80613adb06b3a06fca95d3a6ad4a212adda8c03ef10ff477706170ef67b",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
-          "detail": "required L1 runner executable artifact present and readable"
-        },
-        "generated_output": {
-          "present": false,
-          "sha256": null,
-          "path": "",
-          "detail": "render not executed because the required input artifact is absent"
-        },
-        "evidence": {
-          "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
-          "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
-        }
-      },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
-      "counters": {
-        "passthrough_submits": null,
-        "dropped_submits": null,
-        "results_failed_observed": null,
-        "results_dropped": null
-      },
-      "crash_timeout": {
-        "lifecycle_state": null,
-        "failure_cause": null,
-        "exit_code": null,
-        "exit_signal": null,
-        "command_timeout_ms": null,
-        "control_probe": null
-      }
-    },
-    {
-      "schema": "rf1071-offline-outcome/3",
+      "schema": "rf1071-offline-outcome/4",
       "abi": "vst3",
       "host_mode": "L1",
       "plugin": {
@@ -1733,34 +1929,36 @@
         "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
         "sha256": "0726cb9a9b4c753dfbcaa0a87a6f12d8f905ded067f927516230153187354f54"
       },
-      "transport_program_sha256": "287e81ca9cd196bcdf5e527400d1d06bf867349ecac21142b1576d3e34a26bd2",
+      "transport_program_sha256": "73f3fc6653565c3591ddab2ed79d46e1e761465344661c88229f2b471a04485e",
+      "runtime_transport_program_sha256": "73f3fc6653565c3591ddab2ed79d46e1e761465344661c88229f2b471a04485e",
+      "transport_program_digest_match": true,
       "artifacts": {
         "required_input_fixture": {
           "present": true,
-          "sha256": "22e32c20b13de50817ebf058903a0d3fac31f010e004b330bdb97984a2594730",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_vst3.dll",
+          "sha256": "eeed83c880c664112e54c5a744708e6a9d5757f57d7ceb7a680cb6ffdbae6017",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_vst3.dll",
           "detail": "required input fixture cdylib artifact present and readable"
         },
         "runner": {
           "present": true,
-          "sha256": "cf05b80613adb06b3a06fca95d3a6ad4a212adda8c03ef10ff477706170ef67b",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
+          "sha256": "fde2d1b6f945063df3cd7cfacc9794a10edb72424315156361e1ba5dcf4e0629",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
           "detail": "required L1 runner executable artifact present and readable"
         },
         "generated_output": {
           "present": true,
           "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-plugin_crash_abort_in_render-29956-1795984275424348400\\out.bin",
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-plugin_crash_abort_in_render-29176-1796015556051728800\\out.bin",
           "detail": "generated output artifact present after render"
         },
         "evidence": {
           "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
           "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
         }
       },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
       "counters": {
         "passthrough_submits": 65,
         "dropped_submits": 0,
@@ -1777,7 +1975,7 @@
       }
     },
     {
-      "schema": "rf1071-offline-outcome/3",
+      "schema": "rf1071-offline-outcome/4",
       "abi": "vst3",
       "host_mode": "L1",
       "plugin": {
@@ -1833,36 +2031,38 @@
         "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
         "sha256": "0726cb9a9b4c753dfbcaa0a87a6f12d8f905ded067f927516230153187354f54"
       },
-      "transport_program_sha256": "028ee3c4d08e0fb28482ea920c145926f4f0c4f4d1f1f833c27b0e10369efe01",
+      "transport_program_sha256": "4056b12a156d9e1c68ac131ad8ea8bb0e84c6d02f2c7bf6e4910a1274ea7faeb",
+      "runtime_transport_program_sha256": "4056b12a156d9e1c68ac131ad8ea8bb0e84c6d02f2c7bf6e4910a1274ea7faeb",
+      "transport_program_digest_match": true,
       "artifacts": {
         "required_input_fixture": {
           "present": true,
-          "sha256": "22e32c20b13de50817ebf058903a0d3fac31f010e004b330bdb97984a2594730",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_vst3.dll",
+          "sha256": "eeed83c880c664112e54c5a744708e6a9d5757f57d7ceb7a680cb6ffdbae6017",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_vst3.dll",
           "detail": "required input fixture cdylib artifact present and readable"
         },
         "runner": {
           "present": true,
-          "sha256": "cf05b80613adb06b3a06fca95d3a6ad4a212adda8c03ef10ff477706170ef67b",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
+          "sha256": "fde2d1b6f945063df3cd7cfacc9794a10edb72424315156361e1ba5dcf4e0629",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
           "detail": "required L1 runner executable artifact present and readable"
         },
         "generated_output": {
           "present": true,
           "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-plugin_crash_exit42_in_render-29956-1795984276220481300\\out.bin",
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-plugin_crash_exit42_in_render-29176-1796015556777216800\\out.bin",
           "detail": "generated output artifact present after render"
         },
         "evidence": {
           "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
           "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
         }
       },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
       "counters": {
-        "passthrough_submits": 10,
+        "passthrough_submits": 8,
         "dropped_submits": 0,
         "results_failed_observed": 3,
         "results_dropped": 0
@@ -1877,7 +2077,7 @@
       }
     },
     {
-      "schema": "rf1071-offline-outcome/3",
+      "schema": "rf1071-offline-outcome/4",
       "abi": "vst3",
       "host_mode": "L1",
       "plugin": {
@@ -1933,34 +2133,36 @@
         "method": "coordinated Agreed CaptureState at stable Activated boundary before StartProcessing for positive state; byte-only SaveState only as explicit unsupported negative scaffold",
         "sha256": "0726cb9a9b4c753dfbcaa0a87a6f12d8f905ded067f927516230153187354f54"
       },
-      "transport_program_sha256": "32416676a3a992f08acd03d4e7802e0b13bc30c43fab21fd9c8306daf351a459",
+      "transport_program_sha256": "957313a543ce243a6e6b81beae215084fe2feb4f8a92b655546eddfb389c3884",
+      "runtime_transport_program_sha256": "957313a543ce243a6e6b81beae215084fe2feb4f8a92b655546eddfb389c3884",
+      "transport_program_digest_match": true,
       "artifacts": {
         "required_input_fixture": {
           "present": true,
-          "sha256": "22e32c20b13de50817ebf058903a0d3fac31f010e004b330bdb97984a2594730",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform_plugin_test_vst3.dll",
+          "sha256": "eeed83c880c664112e54c5a744708e6a9d5757f57d7ceb7a680cb6ffdbae6017",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform_plugin_test_vst3.dll",
           "detail": "required input fixture cdylib artifact present and readable"
         },
         "runner": {
           "present": true,
-          "sha256": "cf05b80613adb06b3a06fca95d3a6ad4a212adda8c03ef10ff477706170ef67b",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
+          "sha256": "fde2d1b6f945063df3cd7cfacc9794a10edb72424315156361e1ba5dcf4e0629",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
           "detail": "required L1 runner executable artifact present and readable"
         },
         "generated_output": {
           "present": true,
           "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-plugin_timeout_hang_in_render-29956-1795984276948788000\\out.bin",
+          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rvf-rf1071-plugin_timeout_hang_in_render-29176-1796015557380999600\\out.bin",
           "detail": "generated output artifact present after render"
         },
         "evidence": {
           "present": true,
-          "sha256": "b689be500639bfef185f4937c11d2f69133d6e92e12f73b1b6d2709bce085400",
-          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-capture-provenance\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
+          "sha256": "1f8e78284297ff549456f1f86561af28993a90b1b49886f853a8299879bcc486",
+          "path": "G:\\orca\\workspaces\\ruviform\\rf1071-digest-runtime\\crates\\ruviform-plugin-test-vst3\\../..\\evidence\\rf1071\\offline-outcome.json",
           "detail": "aggregate machine-readable evidence artifact maintained outside the test process"
         }
       },
-      "adapter_revision": "2cd67b18a44c77ea692f6290d6827bda68aaead4",
+      "adapter_revision": "36867defc8db395768ddf397bfe746466dcb8542",
       "counters": {
         "passthrough_submits": 65,
         "dropped_submits": 0,

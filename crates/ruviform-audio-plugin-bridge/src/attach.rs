@@ -572,6 +572,25 @@ impl OfflineRenderAttestation {
         &self.detail
     }
 
+    /// runtime render入力から再計算した canonical transport/event program digest
+    /// が、この attestation の scope digest と完全一致するかを返す。
+    ///
+    /// 比較は attach-time projection とは別の runtime gateである。caller は
+    /// renderへ渡す実際の transport command、event plan、render geometry、
+    /// input parameterから canonical serializationを再計算しなければならない。
+    /// 64文字の小文字SHA-256 hexではない入力、または1文字でも異なる入力は
+    /// `false`であり、digestが確認できない renderを positive evidenceへ使っては
+    /// ならない。このメソッドは digest文字列の一致だけを検査し、canonical
+    /// serialization自体の正しさや plugin artifact provenanceを証明しない。
+    #[must_use]
+    pub fn runtime_transport_program_matches(
+        &self,
+        runtime_transport_program_sha256: &str,
+    ) -> bool {
+        is_lower_hex_sha256(runtime_transport_program_sha256)
+            && self.scope.transport_program_sha256 == runtime_transport_program_sha256
+    }
+
     fn support_for(&self, cfg: &AttachConfig, endpoint_latency: u32) -> OfflineRenderSupport {
         let matches = self.scope.buses == cfg.buses
             && self.scope.port_format == cfg.port_format
