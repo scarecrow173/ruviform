@@ -155,6 +155,8 @@ protected:
     BOOL                        m_bXrunNotificationSuppressed;
     ULONG                       m_ulXrunZeroFillState;
     ULONG                       m_ulXrunDroppedPacketEvents;
+    ULONG                       m_ulXrunProgressEvents;
+    ULONGLONG                   m_ullXrunLastProgressLinearPosition;
 
 #if defined(SYSVAD_BTH_BYPASS) || defined(SYSVAD_USB_SIDEBAND)
     BOOL                        m_SidebandOpen;
@@ -324,6 +326,27 @@ private:
         _Out_opt_  LARGE_INTEGER *  _pliQPCTime
     );
     NTSTATUS ReadRegistrySettings();
+    ULONG CountNotificationEvents();
+    VOID WriteXrunAllocationDiagnostic(
+        _In_ ULONG AllocationPath,
+        _In_ ULONG NotificationCount,
+        _In_ ULONG RequestedSize,
+        _In_ ULONG ActualSize,
+        _In_ NTSTATUS Status
+    );
+    VOID WriteXrunZeroRangeDiagnostic(
+        _In_ ULONG Reason,
+        _In_ ULONG NotificationCount
+    );
+    VOID WriteXrunNotificationRegistrationDiagnostic(
+        _In_ ULONG Operation,
+        _In_ NTSTATUS Status,
+        _In_ ULONG CountBefore,
+        _In_ ULONG CountAfter
+    );
+    VOID WriteXrunProgressionDiagnostic(
+        _In_ ULONG Reason
+    );
 
 #if defined(SYSVAD_BTH_BYPASS) || defined(SYSVAD_USB_SIDEBAND)
     NTSTATUS GetSidebandStreamNtStatus();
