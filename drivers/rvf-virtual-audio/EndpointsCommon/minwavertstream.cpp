@@ -185,10 +185,11 @@ Return Value:
 static NTSTATUS RvfQueryRegistryQword(_In_ HANDLE Key, _In_ PCWSTR Name, _Out_ PULONGLONG Value)
 {
     PAGED_CODE();
-    DECLARE_CONST_UNICODE_STRING(valueName, Name);
+    UNICODE_STRING valueName;
+    RtlInitUnicodeString(&valueName, Name);
     UCHAR storage[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONGLONG)] = {0};
     ULONG length = 0;
-    NTSTATUS status = ZwQueryValueKey(Key, (PUNICODE_STRING)&valueName, KeyValuePartialInformation,
+    NTSTATUS status = ZwQueryValueKey(Key, &valueName, KeyValuePartialInformation,
         storage, sizeof(storage), &length);
     if (!NT_SUCCESS(status)) return status;
     PKEY_VALUE_PARTIAL_INFORMATION info = (PKEY_VALUE_PARTIAL_INFORMATION)storage;
