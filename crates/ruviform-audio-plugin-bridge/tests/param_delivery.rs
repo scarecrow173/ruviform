@@ -4,6 +4,10 @@
 //! refiring, async plan install, dispatch-ledger stage tracking, and
 //! the RT (no-alloc) lane.
 
+#[cfg(debug_assertions)]
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +15,7 @@ use ruviform_audio::typed::{Compiler, CompilerConfig, DEFAULT_ALIGNMENT, GraphRu
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_audio_plugin_bridge::{
     AttachConfig, DispatchStage, DropReason, ParamDispatchLedger, ParamTargetTable,
-    PluginNodeFactory, TargetId, TargetResolution, attach,
+    ParamWriteValidationError, PluginNodeFactory, TargetId, TargetResolution, attach,
 };
 use ruviform_graph::{
     Activation, Availability, ConnDef, Direction, EdgeDelay, GraphBuilder, Multiplicity, NodeDef,
@@ -26,9 +30,10 @@ use ruviform_media_core::{
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ErasedPlugin, Event,
     EventKind, EventList, HostInput, HostOutput, ParamEvent, ParamFlags, ParamId, ParamInfo,
-    ParamValue, ParamWriteMeans, ParamWriteRejection, Plugin, PluginDescriptor, PluginFactory,
-    PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult, TransportInfo,
-    check_param_write, erase_sendable,
+    ParamInfoOwned, ParamValue, ParamWriteMeans, ParamWriteRejection, ParameterEnumerationStatus,
+    ParameterGenerationTracker, ParameterInvalidationReason, Plugin, PluginDescriptor,
+    PluginFactory, PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult,
+    TransportInfo, check_param_write, erase_sendable,
 };
 use ruviform_plugin_host::{EndpointBounds, HostCommand, HostReply, PluginHost};
 use ruviform_rt::RtContext;
@@ -190,6 +195,7 @@ struct Rig {
     _runtime: GraphRuntime,
     rt: ruviform_audio::typed::RtRuntime,
     control: ruviform_audio_plugin_bridge::PluginNodeControl,
+    node: ruviform_graph::NodeId,
     calls: Arc<Mutex<Vec<CallRec>>>,
     src_out: PortId,
 }
@@ -326,6 +332,7 @@ fn build_rig(min_frames: u32, max_frames: u32) -> Rig {
         _runtime: runtime,
         rt,
         control: attached.control,
+        node,
         calls,
         src_out,
     }
@@ -749,6 +756,145 @@ fn ledger_tracks_stage_distinction() {
         "no plugin→host channel → honest Unavailable, got {:?}",
         obs.stage
     );
+}
+
+fn owned_param_row(id: u32, name: &str) -> ParamInfoOwned {
+    ParamInfoOwned {
+        id: ParamId(id),
+        name: name.to_owned(),
+        unit: String::new(),
+        min_value: 0.0,
+        max_value: 1.0,
+        default_value: 0.0,
+        flags: ParamFlags::AUTOMATABLE,
+    }
+}
+
+fn observed_table(
+    tracker: &mut ParameterGenerationTracker,
+    node: ruviform_graph::NodeId,
+    control: &ruviform_audio_plugin_bridge::PluginNodeControl,
+) -> ParamTargetTable {
+    tracker
+        .publish(vec![owned_param_row(1, "Gain"), owned_param_row(7, "Step")])
+        .unwrap();
+    let mut table = ParamTargetTable::new();
+    table
+        .sync_parameter_status(node, tracker.status().clone(), control)
+        .unwrap();
+    table
+}
+
+fn stamped_plan() -> (TimeBase, Arc<ruviform_media_core::TransportPlan<EventKind>>) {
+    let base = TimeBase::sample_rate(48_000).unwrap();
+    let mut builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(41));
+    builder
+        .event(MediaTime::new(64, base), 0, pe(1, 0.5))
+        .unwrap();
+    (base, Arc::new(builder.build()))
+}
+
+#[test]
+fn stamped_current_capability_plan_delivers() {
+    let mut rig = build_rig(64, 128);
+    let ctx = RtContext::mint();
+    let mut tracker = ParameterGenerationTracker::new();
+    let mut table = observed_table(&mut tracker, rig.node, &rig.control);
+    let token = table
+        .bind_with_capability(TargetId(1), rig.node, ParamId(1))
+        .unwrap();
+    let (_base, plan) = stamped_plan();
+    table
+        .install_validated_plan(&mut rig.control, rig.node, Arc::clone(&plan), 0, &[token])
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &ctx).expect("process");
+    assert_eq!(rig.calls.lock().unwrap()[0].events, vec![(64, 1, 0.5)]);
+}
+
+#[test]
+fn rt_stale_capability_plan_is_filtered_and_reported_no_alloc() {
+    let mut rig = build_rig(64, 128);
+    let ctx = RtContext::mint();
+    let mut tracker = ParameterGenerationTracker::new();
+    let mut table = observed_table(&mut tracker, rig.node, &rig.control);
+    let token = table
+        .bind_with_capability(TargetId(1), rig.node, ParamId(1))
+        .unwrap();
+    let (_base, plan) = stamped_plan();
+    table
+        .install_validated_plan(&mut rig.control, rig.node, Arc::clone(&plan), 0, &[token])
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+
+    tracker.invalidate_structural(ParameterInvalidationReason::StructuralChange);
+    let invalidated = tracker.status().clone();
+    assert!(matches!(
+        invalidated,
+        ParameterEnumerationStatus::Invalidated { .. }
+    ));
+    table
+        .sync_parameter_status(rig.node, invalidated, &rig.control)
+        .unwrap();
+    assert_eq!(
+        table.validate_token_write(token, ParamWriteMeans::TimedEvent),
+        Err(ParamWriteValidationError::Write(
+            ParamWriteRejection::CapabilityGenerationMismatch
+        ))
+    );
+
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &ctx).expect("process");
+    assert_eq!(
+        rig.calls.lock().unwrap()[0].events,
+        Vec::new(),
+        "invalidated stamped plan must not reach the plugin"
+    );
+    let reports = rig.control.drain_reports();
+    assert!(
+        reports.iter().any(|report| matches!(
+            report,
+            ruviform_audio_plugin_bridge::NodeReport::StaleParamEvents { dropped: 1, .. }
+        )),
+        "stale parameter application must be a defined report: {reports:?}"
+    );
+
+    feed(&mut rig.rt, rig.src_out, 128);
+    assert_no_alloc::assert_no_alloc(|| {
+        rig.rt.process(128, &ctx).expect("rt process");
+    });
+}
+
+#[test]
+fn ledger_marks_stale_capability_as_defined_outcome() {
+    let base = TimeBase::sample_rate(48_000).unwrap();
+    let node = rig_node();
+    let mut table = ParamTargetTable::new();
+    table.bind(TargetId(1), node, ParamId(1), &PARAMS).unwrap();
+    let mut builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1));
+    builder
+        .event(MediaTime::new(64, base), 0, pe(1, 0.5))
+        .unwrap();
+    let plan = Arc::new(builder.build());
+    let mut ledger = ParamDispatchLedger::new();
+    assert_eq!(ledger.record_plan(&plan, &table, node), 1);
+    assert_eq!(
+        ledger.apply_report(
+            &ruviform_audio_plugin_bridge::NodeReport::StaleParamEvents {
+                start: 0,
+                end: 128,
+                dropped: 1,
+            }
+        ),
+        1
+    );
+    assert!(matches!(
+        ledger.query(TargetId(1)).unwrap().stage,
+        DispatchStage::Dropped {
+            reason: DropReason::StaleCapabilityGeneration
+        }
+    ));
 }
 
 struct Slab<'a>(&'a [f32]);

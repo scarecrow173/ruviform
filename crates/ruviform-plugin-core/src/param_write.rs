@@ -43,6 +43,9 @@ use ruviform_media_core::MediaTime;
 
 use crate::event::ParamEvent;
 use crate::param::{ParamFlags, ParamId, ParamInfo};
+use crate::param_snapshot::{
+    CapabilityGeneration, ParamInfoOwned, ParameterEnumerationStatus, ParameterIdLineage,
+};
 
 /// How a parameter update reaches the plugin.
 ///
@@ -172,18 +175,25 @@ pub fn check_param_write(
     info: &ParamInfo,
     means: ParamWriteMeans,
 ) -> Result<(), ParamWriteRejection> {
+    check_param_write_flags(info.flags, means)
+}
+
+fn check_param_write_flags(
+    flags: ParamFlags,
+    means: ParamWriteMeans,
+) -> Result<(), ParamWriteRejection> {
     match means {
         ParamWriteMeans::TimedEvent => {
-            if info.flags.contains(ParamFlags::READONLY) {
+            if flags.contains(ParamFlags::READONLY) {
                 Err(ParamWriteRejection::ReadOnly)
-            } else if !info.flags.contains(ParamFlags::AUTOMATABLE) {
+            } else if !flags.contains(ParamFlags::AUTOMATABLE) {
                 Err(ParamWriteRejection::NotAutomatable)
             } else {
                 Ok(())
             }
         }
         ParamWriteMeans::BlockBoundary => {
-            if info.flags.contains(ParamFlags::READONLY) {
+            if flags.contains(ParamFlags::READONLY) {
                 Err(ParamWriteRejection::ReadOnly)
             } else {
                 Ok(())
@@ -192,6 +202,62 @@ pub fn check_param_write(
         ParamWriteMeans::Immediate | ParamWriteMeans::PerNote => {
             Err(ParamWriteRejection::UnsupportedMeans)
         }
+    }
+}
+
+fn check_param_write_owned(
+    info: &ParamInfoOwned,
+    means: ParamWriteMeans,
+) -> Result<(), ParamWriteRejection> {
+    check_param_write_flags(info.flags, means)
+}
+
+/// capability generationに pin された writeを、host観測の snapshot/statusと
+/// parent-side lineageへ照合する単一の authoritative validation helper。
+///
+/// 判定順序は rf#1090 design §5 に従う。
+///
+/// 1. `lineage` が [`ParameterIdLineage::NeverEnumerated`] なら
+///    [`ParamWriteRejection::UnknownParam`]。removal判定や flags判定より先に返す。
+/// 2. statusが [`ParameterEnumerationStatus::Current`] で、token generationと
+///    現在 generationが一致し、idが現在 rowsにあるなら flags/means検証へ進む。
+/// 3. `Invalidated`、`Unsupported`、`Unknown` では write capabilityが確立していない
+///    ため fail-closed の [`ParamWriteRejection::CapabilityGenerationMismatch`]。
+/// 4. generation不一致で idが現在 rowsにないなら [`ParamWriteRejection::ParamRemoved`]。
+/// 5. generation不一致で idが現在 rowsにあるなら
+///    [`ParamWriteRejection::CapabilityGenerationMismatch`]。
+///
+/// `lineage` は callerが観測した instance-local な分類であり、host authoritative
+/// tombstoneそのものではない。routing（別 target/別 instance/binding generation）の
+/// 判定はこの関数の外で先に行うこと。`Unsupported` と `Unknown` を成功へ潰さない
+/// 一方、現行の中立 write語彙には両者の専用 variantがないため、ここでは誤配送防止を
+/// 優先して `CapabilityGenerationMismatch` に保守的に分類する。
+///
+/// **RT contract:** non-RT only — snapshot rowsを走査する。RT callbackからは呼ばない。
+///
+/// # Errors
+///
+/// stale identity、removed/unknown id、unsupported means、read-only/non-automatable
+/// flagsに対応する [`ParamWriteRejection`] を返す。
+pub fn check_param_write_capability(
+    status: &ParameterEnumerationStatus,
+    lineage: ParameterIdLineage,
+    id: ParamId,
+    token_generation: CapabilityGeneration,
+    means: ParamWriteMeans,
+) -> Result<(), ParamWriteRejection> {
+    if matches!(lineage, ParameterIdLineage::NeverEnumerated) {
+        return Err(ParamWriteRejection::UnknownParam);
+    }
+    let ParameterEnumerationStatus::Current(snapshot) = status else {
+        return Err(ParamWriteRejection::CapabilityGenerationMismatch);
+    };
+    match snapshot.params().iter().find(|info| info.id == id) {
+        Some(info) if token_generation == snapshot.generation() => {
+            check_param_write_owned(info, means)
+        }
+        Some(_) => Err(ParamWriteRejection::CapabilityGenerationMismatch),
+        None => Err(ParamWriteRejection::ParamRemoved),
     }
 }
 
@@ -396,6 +462,127 @@ mod tests {
         assert_eq!(
             ParamWriteRejection::UnknownParam.to_string(),
             "param_unknown"
+        );
+    }
+
+    #[test]
+    fn capability_write_validation_orders_identity_before_flags() {
+        use crate::param_snapshot::{
+            ParamInfoOwned, ParameterGenerationTracker, ParameterIdLineage,
+            ParameterInvalidationReason,
+        };
+
+        fn row(id: u32, flags: ParamFlags) -> ParamInfoOwned {
+            ParamInfoOwned {
+                id: ParamId(id),
+                name: "p".to_owned(),
+                unit: String::new(),
+                min_value: 0.0,
+                max_value: 1.0,
+                default_value: 0.0,
+                flags,
+            }
+        }
+
+        let mut tracker = ParameterGenerationTracker::new();
+        tracker
+            .publish(vec![row(1, ParamFlags::AUTOMATABLE)])
+            .unwrap();
+        let generation = match tracker.status() {
+            ParameterEnumerationStatus::Current(snapshot) => snapshot.generation(),
+            _ => panic!("initial publication must be current"),
+        };
+
+        assert_eq!(
+            check_param_write_capability(
+                tracker.status(),
+                ParameterIdLineage::NeverEnumerated,
+                ParamId(99),
+                generation,
+                ParamWriteMeans::TimedEvent,
+            ),
+            Err(ParamWriteRejection::UnknownParam),
+        );
+        assert_eq!(
+            check_param_write_capability(
+                tracker.status(),
+                ParameterIdLineage::Current,
+                ParamId(1),
+                generation,
+                ParamWriteMeans::TimedEvent,
+            ),
+            Ok(()),
+        );
+
+        tracker.invalidate_structural(ParameterInvalidationReason::StructuralChange);
+        assert_eq!(
+            check_param_write_capability(
+                tracker.status(),
+                ParameterIdLineage::Removed,
+                ParamId(1),
+                generation,
+                ParamWriteMeans::TimedEvent,
+            ),
+            Err(ParamWriteRejection::CapabilityGenerationMismatch),
+            "invalidated generation must not be resolved as removed before re-enumeration"
+        );
+
+        tracker
+            .publish(vec![row(
+                1,
+                ParamFlags::AUTOMATABLE.union(ParamFlags::READONLY),
+            )])
+            .unwrap();
+        assert_eq!(
+            check_param_write_capability(
+                tracker.status(),
+                ParameterIdLineage::Current,
+                ParamId(1),
+                generation,
+                ParamWriteMeans::TimedEvent,
+            ),
+            Err(ParamWriteRejection::CapabilityGenerationMismatch),
+            "stale identity wins over the current row's READONLY flag"
+        );
+    }
+
+    #[test]
+    fn capability_write_validation_distinguishes_removed_id() {
+        use crate::param_snapshot::{
+            ParamInfoOwned, ParameterGenerationTracker, ParameterIdLineage,
+            ParameterInvalidationReason,
+        };
+
+        fn row(id: u32) -> ParamInfoOwned {
+            ParamInfoOwned {
+                id: ParamId(id),
+                name: "p".to_owned(),
+                unit: String::new(),
+                min_value: 0.0,
+                max_value: 1.0,
+                default_value: 0.0,
+                flags: ParamFlags::AUTOMATABLE,
+            }
+        }
+
+        let mut tracker = ParameterGenerationTracker::new();
+        tracker.publish(vec![row(1)]).unwrap();
+        let old_generation = match tracker.status() {
+            ParameterEnumerationStatus::Current(snapshot) => snapshot.generation(),
+            _ => panic!("initial publication must be current"),
+        };
+        tracker.invalidate_structural(ParameterInvalidationReason::StructuralChange);
+        tracker.publish(vec![row(2)]).unwrap();
+
+        assert_eq!(
+            check_param_write_capability(
+                tracker.status(),
+                ParameterIdLineage::Removed,
+                ParamId(1),
+                old_generation,
+                ParamWriteMeans::TimedEvent,
+            ),
+            Err(ParamWriteRejection::ParamRemoved),
         );
     }
 

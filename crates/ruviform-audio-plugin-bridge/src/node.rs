@@ -211,6 +211,14 @@ type SpanCtxKey = (
     LoopOccurrence,
 );
 
+/// install前 validationで確認した capability generationの RT-readable stamp。
+/// raw整数は観測値の比較専用であり、bridgeが generationを mintするものではない。
+#[derive(Copy, Clone, Debug)]
+struct PlanParamStamp {
+    plan_generation: PlanGeneration,
+    capability_generation: u64,
+}
+
 /// The sink `run_callback` feeds — holds disjoint borrows of the
 /// node's fields so `PluginNode::process` satisfies the borrow checker
 /// while staying allocation-free.
@@ -269,6 +277,10 @@ struct CallSink<'a, 'io> {
     /// `NodeIo` buffers, so it is silenced and reported instead of
     /// reaching the plugin.
     buffer_frames: usize,
+    /// stamped install済み planの capability generation table。
+    param_stamps: &'a [PlanParamStamp],
+    /// stale param eventを落とした後の plan source用 scratch。
+    gate_scratch: &'a mut [Event],
 }
 
 impl<'io> CallSink<'_, 'io> {
@@ -533,6 +545,39 @@ impl CallSink<'_, '_> {
         n
     }
 
+    /// stale stampの planから `ParamValue` eventだけを取り除く。MIDIなどの
+    /// 非parameter eventは capability invalidationの対象外なので残す。
+    /// legacy/unstamped planは従来 semanticどおり無検査で通す。
+    ///
+    /// **RT contract:** RT-suitable — bounded copy、atomic integer比較のみ、no allocation。
+    fn gate_plan_events<'a>(
+        plan_events: &[Event],
+        plan_generation: PlanGeneration,
+        param_stamps: &[PlanParamStamp],
+        param_invalidated_through: u64,
+        gate_scratch: &'a mut [Event],
+    ) -> (&'a [Event], usize) {
+        let stale = param_stamps.iter().any(|stamp| {
+            stamp.plan_generation == plan_generation
+                && param_invalidated_through != 0
+                && stamp.capability_generation <= param_invalidated_through
+        });
+        let mut n = 0usize;
+        let mut dropped = 0usize;
+        for event in plan_events {
+            let drop = stale && matches!(event.kind(), EventKind::ParamValue(_));
+            if drop {
+                dropped += 1;
+            } else if n < gate_scratch.len() {
+                gate_scratch[n] = *event;
+                n += 1;
+            }
+        }
+        // `gate_scratch` は plan window scratchと同じ bounded capacityなので、
+        // ここでの超過は既存 scratch overflow側で観測される。filterは削減方向だけに働く。
+        (&gate_scratch[..n], dropped)
+    }
+
     /// Merges the ordered call sources into the call scratch.
     /// Over-budget scratch is defined truncation inside the merge —
     /// the retained prefix is delivered and the shortfall is counted
@@ -559,6 +604,35 @@ impl CallSink<'_, '_> {
         } else {
             *overflow = true;
             <&mut [Event]>::default()
+        }
+    }
+
+    /// delivery failure/drop outcomesを defined reportとcounterへ写す。
+    ///
+    /// **RT contract:** RT-suitable — bounded counter updateとbest-effort report pushのみ。
+    fn emit_delivery_reports(
+        &mut self,
+        span: &TransportSpan,
+        stale_params: usize,
+        overflow: bool,
+        ledger_overflow: bool,
+    ) {
+        if stale_params > 0 {
+            self.status
+                .bump_by(Counter::StaleParamEvent, stale_params as u64);
+            self.emit(NodeReport::StaleParamEvents {
+                start: span.start.frame(),
+                end: span.end.frame(),
+                dropped: u64::try_from(stale_params).unwrap_or(u64::MAX),
+            });
+        }
+        if overflow {
+            self.status.bump(Counter::EventScratchOverflow);
+            self.emit(NodeReport::EventScratchOverflow);
+        }
+        if ledger_overflow {
+            self.status.bump(Counter::LedgerOverflow);
+            self.emit(NodeReport::LedgerOverflow);
         }
     }
 
@@ -633,11 +707,18 @@ impl CallSink<'_, '_> {
             }
             None => &[],
         };
+        let (gated_plan, stale_params) = Self::gate_plan_events(
+            plan_list.as_slice(),
+            span.ctx.plan_generation,
+            self.param_stamps,
+            self.status.param_capability_invalidated_through(),
+            &mut *self.gate_scratch,
+        );
         let sources = [
             &self.evict_events[..evict_n],
             &self.release_events[..release_n],
             &self.chase_scratch[..chase_n],
-            plan_list.as_slice(),
+            gated_plan,
             live,
         ];
         let merged = Self::merge_window(
@@ -677,14 +758,7 @@ impl CallSink<'_, '_> {
         );
         // The `self.in_views`/`out_views` window borrows end with
         // `hins`/`houts` above — self is free again for reports.
-        if overflow {
-            self.status.bump(Counter::EventScratchOverflow);
-            self.emit(NodeReport::EventScratchOverflow);
-        }
-        if ledger_overflow {
-            self.status.bump(Counter::LedgerOverflow);
-            self.emit(NodeReport::LedgerOverflow);
-        }
+        self.emit_delivery_reports(span, stale_params, overflow, ledger_overflow);
         if let Err(err) = result {
             self.silence_outputs(buf_off, len);
             self.status.bump(Counter::EndpointError);
@@ -741,6 +815,10 @@ pub struct PluginNode {
     last_ctx: Option<(SpanCtxKey, i64)>,
     silent: Vec<Vec<f32>>,
     vault: PlanVault,
+    /// stamped install済み planの bounded table。`PlanVault`と同じくnode寿命上限。
+    param_stamps: Vec<PlanParamStamp>,
+    /// stale parameter event filter用の preallocated scratch。
+    gate_scratch: Vec<Event>,
     /// attach で受け取った scoped attestation（監査用に保持）。
     offline_attestation: Option<OfflineRenderAttestation>,
     /// attach 時に投影した offline render capability。RT path では再評価しない。
@@ -830,6 +908,8 @@ impl PluginNode {
                 .map(|_| vec![0.0; scratch_frames])
                 .collect(),
             vault: PlanVault::new(PLAN_VAULT_CAPACITY),
+            param_stamps: Vec::with_capacity(PLAN_VAULT_CAPACITY),
+            gate_scratch: vec![event_seed; per_span],
             offline_attestation,
             offline_support,
         }
@@ -888,6 +968,58 @@ impl PluginNode {
                         self.status.bump(Counter::VaultOverflow);
                         if self.report_tx.try_push(NodeReport::VaultExceeded).is_err() {
                             self.status.bump(Counter::ReportOverflow);
+                        }
+                    }
+                }
+                NodeControl::InstallPlanStamped {
+                    plan,
+                    due_frames,
+                    capability_generation,
+                } => {
+                    let generation = plan.generation;
+                    let conflict = self
+                        .param_stamps
+                        .iter()
+                        .any(|stamp| stamp.plan_generation == generation);
+                    let full = self.param_stamps.len() >= self.param_stamps.capacity();
+                    if conflict || full {
+                        if conflict {
+                            self.status.bump(Counter::ParamStampConflict);
+                            if self
+                                .report_tx
+                                .try_push(NodeReport::ParamStampConflict)
+                                .is_err()
+                            {
+                                self.status.bump(Counter::ReportOverflow);
+                            }
+                        } else {
+                            self.status.bump(Counter::ParamStampOverflow);
+                            if self
+                                .report_tx
+                                .try_push(NodeReport::ParamStampOverflow)
+                                .is_err()
+                            {
+                                self.status.bump(Counter::ReportOverflow);
+                            }
+                        }
+                    } else {
+                        self.param_stamps.push(PlanParamStamp {
+                            plan_generation: generation,
+                            capability_generation: capability_generation.get(),
+                        });
+                        if self.vault.install(plan.clone()) {
+                            let due = self.cursor.advance(due_frames);
+                            if self.scheduler.install_plan(plan, due).is_err() {
+                                self.param_stamps
+                                    .retain(|stamp| stamp.plan_generation != generation);
+                            }
+                        } else {
+                            self.param_stamps
+                                .retain(|stamp| stamp.plan_generation != generation);
+                            self.status.bump(Counter::VaultOverflow);
+                            if self.report_tx.try_push(NodeReport::VaultExceeded).is_err() {
+                                self.status.bump(Counter::ReportOverflow);
+                            }
                         }
                     }
                 }
@@ -1003,6 +1135,8 @@ impl GraphProcessor for PluginNode {
                 bus_in: &self.bus_in,
                 bus_out: &self.bus_out,
                 buffer_frames: usize::try_from(frames).unwrap_or(usize::MAX),
+                param_stamps: &self.param_stamps,
+                gate_scratch: &mut self.gate_scratch,
             };
             self.scheduler.run_callback(start, frames, &mut sink);
         }
