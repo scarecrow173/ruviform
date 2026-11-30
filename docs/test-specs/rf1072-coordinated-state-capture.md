@@ -4,7 +4,7 @@ type: "test-spec"
 status: "proposed"
 title: "rf#1072 coordinated state capture agreement foundation test spec"
 created: "2026-11-29"
-updated: "2026-11-30"
+updated: "2026-12-01"
 owners: []
 relations:
   source:
@@ -41,7 +41,8 @@ relations:
 | L1 test-worker propagation | Pass, metadata lossless | `l1_proxy_e2e` composite test |
 | production runner mechanism bit and positive pass-through | Pass, exact echo/bytes/provenance | `l1_runner_e2e` direct wire tests and composite runner test |
 | bridge matrix separation | Pass, independent dimension | cap unit and bridge e2e tests |
-| real ABI VST3/CLAP fixture positive at Initialized/Activated | Pass, exact echo + `VerifiedAgreement` + bytes equal `SaveState` | contract-eligible positive boundaries; existing both `l1_stateful_test_plugin_e2e.rs` positive legs observe `Activated`, and an `Initialized` real ABI leg is future evidence rather than current measured evidence |
+| real ABI VST3/CLAP fixture positive at Initialized | Pass, exact echo + `VerifiedAgreement` lifecycle `Initialized` + bytes equal `SaveState` | `real_stateful_test_plugin_l1_initialized_coordinated_capture_positive` in both stateful L1 tests |
+| real ABI VST3/CLAP fixture positive at Activated | Pass, exact echo + `VerifiedAgreement` lifecycle `Activated` + bytes equal `SaveState` | positive leg of `real_stateful_test_plugin_l1_coordinated_capture_matrix` in both stateful L1 tests |
 | real ABI ad-hoc stable capture | Pass, `HostStableBoundary`, not verified | both stateful L1 tests |
 | real ABI processing capture | Pass, agreement fail-closed; AdHoc success is `Unverified` | both stateful L1 tests |
 | real ABI reused/stale/mismatched token | Pass, `InvalidValue` | both stateful L1 tests |
@@ -57,7 +58,7 @@ relations:
 
 `Created` は中立lifecycle上の stable non-processing boundaryだが、現行 VST3/CLAP real ABI positive scopeは `Initialized`/`Activated` に限定する。L0 in-process fake pluginでは `Created` positive verified agreementを構成できるが、object lifetimeの違うreal ABIへ転用しない。現行 VST3/CLAP adapterは `init` までABI objectを作らず、`Created` ではstate verbとcapture seamへ到達できない。
 
-このため、positive matrixでは `Created` を `NotApplicable` とし、negative matrixでは `BeginStateCapture` のdefined `Unsupported` とtoken非発行をpositive evidenceと分ける。両stateful L1 testの `real_stateful_test_plugin_l1_created_capture_begin_unsupported` は、instantiate直後の `Created` で `BeginStateCapture` が `Err(HostError::Unsupported)`、`CaptureState { mode: AdHoc }` が `Err(HostError::PluginFailed)` となり、いずれも agreement context/token、capture bytes、provenanceを返さないことを確認する。同じinstanceのinit後beginが `LifecycleState::Initialized` boundaryのcontextを返す対照はphase-dependent capabilityの区別を示すだけであり、Initialized positive capture evidenceではない。`NotRun` はlane未実行、`Unknown` は能力未確立、`Unsupported` は問い合わせたlayer/lifecycleでのdefined非対応、`NotApplicable` は設計上positive scope外を意味する。`Created` positiveを `NotRun` と書いて後続実施対象のように扱わない。
+このため、positive matrixでは `Created` を `NotApplicable` とし、negative matrixでは `BeginStateCapture` のdefined `Unsupported` とtoken非発行をpositive evidenceと分ける。両stateful L1 testの `real_stateful_test_plugin_l1_created_capture_begin_unsupported` は、instantiate直後の `Created` で `BeginStateCapture` が `Err(HostError::Unsupported)`、`CaptureState { mode: AdHoc }` が `Err(HostError::PluginFailed)` となり、いずれも agreement context/token、capture bytes、provenanceを返さないことを確認する。同じinstanceのinit後beginが `LifecycleState::Initialized` boundaryのcontextを返す対照はphase-dependent capabilityの区別を示すものであり、capture bytesとprovenanceを伴うInitialized positive capture evidenceは `real_stateful_test_plugin_l1_initialized_coordinated_capture_positive` が別途示す。`NotRun` はlane未実行、`Unknown` は能力未確立、`Unsupported` は問い合わせたlayer/lifecycleでのdefined非対応、`NotApplicable` は設計上positive scope外を意味する。`Created` positiveを `NotRun` と書いて後続実施対象のように扱わない。
 
 bridge capability matrixはbackend/layer単位の`CapabilityLevel`を持ち、lifecycleごとのcellを持たない。ここで使う`NotApplicable`はevidence matrix上の状態語であり、bridge matrixへ新しいcapability levelを追加する意味ではない。bridge matrixのscoped `Verified` noteは、positive evidenceが観測されたlifecycle/layer/fixture scopeへ限定して読む。`Created` positiveを`Unknown`へ落とす必要はないが、`Initialized`/`Activated`のscoped evidenceから`Created`へ昇格してもいけない。
 
@@ -69,7 +70,7 @@ Passは実際に実行しexit 0だったlaneだけに付ける。artifact不在�
 
 - `mise run test-l1-real-plugin` が canonical laneであり、両形式の`l1_stateful_test_plugin_e2e`を実行する。
 - mutationを使うcaseはL1 data planeのordering contractに従い、delivered audioでgateする。
-- positive captureは`Initialized`または`Activated`のstable non-processing boundaryで、`HostCommand::BeginStateCapture`→`HostReply::StateCaptureAgreement`、`CaptureState { mode: Agreed }`→`HostReply::CapturedState`、`StateCaptureProvenance::VerifiedAgreement`、token一致、capture bytesと同一stateの`SaveState` bytes一致をassertする。現行両stateful L1 testのpositive legは`Activated`を観測しており、このevidenceを`Created` positiveへ転用しない。
+- positive captureは`Initialized`または`Activated`のstable non-processing boundaryで、`HostCommand::BeginStateCapture`→`HostReply::StateCaptureAgreement`、`CaptureState { mode: Agreed }`→`HostReply::CapturedState`、`StateCaptureProvenance::VerifiedAgreement`、token一致、capture bytesと同一stateの`SaveState` bytes一致をassertする。`Initialized`は両stateful L1 testの`real_stateful_test_plugin_l1_initialized_coordinated_capture_positive`、`Activated`は`real_stateful_test_plugin_l1_coordinated_capture_matrix`のpositive legが観測する。いずれのevidenceも`Created` positiveへ転用しない。
 - expiry realtime legは即時controlでpositive captureを確認した後、別tokenをbeginし、fake clock/mock time/test-only time injectionなしに30,000 ms + 500 ms marginを実時間で経過させる。待機中はlifecycle/restore/processing/supersede/token mutationを行わず、同一tokenの`CaptureState`が`Err(HostError::InvalidValue)`でfail-closedすることをassertする。
 - echo-mismatch legは同一test内で先に通常のexact-echo positive controlを通し、次にfixture-private sentinel gain `f64::MIN_POSITIVE`のrestoreでそのinstanceだけwrong echoをarmする。新しいtokenをbeginし、plugin acknowledgement成功後の成功echoで`nonce`だけを`wrapping_add(1)`ずらし、`CaptureState`が`Err(HostError::PluginFailed)`、bytes/provenance非返却、同token retryが`Err(HostError::InvalidValue)`であることをassertする。制御はinstance-scopedであり、default `test_stateful`経路やprocess-wide stateではwrong echoを有効化しない。
 
@@ -82,4 +83,4 @@ Passは実際に実行しexit 0だったlaneだけに付ける。artifact不在�
 | offline capture capability unsupported | Pass as negative, typed `Unsupported`, `verified_issued=false` | both offline harnesses using `test_fault` |
 | offline token reuse/mismatch class | Pass as negative at bridge validation boundary, no fake runtime success | bridge regression plus harness matrix |
 
-これらはrf#1072残件の完了宣言ではない。echo-mismatch専用fixture legは両ABIのreal ABI stateful L1 testで実施済みだが、この完了はAC8全項目やIssue closeを意味しない。expiry実時間legも維持されている。
+これらはrf#1072残件の完了宣言ではない。Initialized positive、echo-mismatch専用fixture leg、expiry実時間legは両ABIのreal ABI stateful L1 testで実施済みだが、この完了はAC8全項目やIssue closeを意味しない。

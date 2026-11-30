@@ -4,7 +4,7 @@ type: "impl"
 status: "completed"
 title: "rf#1072 coordinated state capture agreement foundation implementation record"
 created: "2026-11-29"
-updated: "2026-11-30"
+updated: "2026-12-01"
 owners: []
 relations:
   source:
@@ -24,7 +24,7 @@ metadata:
 
 ## Summary
 
-capture bytesとは独立したagreement token/capability/provenance契約を`ruviform-plugin-core`へadditiveに追加し、wire v11、L0 host、composite host、`l1-test-worker`、bridge capability matrixへfoundation propagationを実装した。production-runner sliceでは、`ruviform-plugin-l1-runner`がcapture family bitをadvertiseし、instance entryごとのissuerでcapable mock `GainPlugin`へpositive pass-throughする。本real-ABI sliceでは、VST3/CLAP両adapterへfixture-private negotiation pass-throughを、両`test_stateful` fixtureへopt-in capture seamを実装し、real ABI経路のL1 positive evidenceとnegative matrixを追加した。expiry-realtime sliceでは、両ABIのreal ABI stateful L1 testにissuer-local TTL 30,000 msの実時間経過によるfail-closed evidenceを追加した。echo-mismatch sliceでは、両fixtureにinstance-scoped wrong-echo制御とreal ABI fail-closed evidenceを追加した。Created-boundary contract-design sliceでは、現行VST3/CLAP real ABI positive scopeを`Initialized`/`Activated`へ限定し、`Created` positiveを設計上の対象外とする公開契約を確定した。Created-negative contract sliceでは、両ABIのreal ABI stateful L1 testに`Created`のnegative contract legを追加し、`BeginStateCapture`のdefined `Unsupported`、init前ad-hoc captureの`PluginFailed`、post-init begin対照を実測した。
+capture bytesとは独立したagreement token/capability/provenance契約を`ruviform-plugin-core`へadditiveに追加し、wire v11、L0 host、composite host、`l1-test-worker`、bridge capability matrixへfoundation propagationを実装した。production-runner sliceでは、`ruviform-plugin-l1-runner`がcapture family bitをadvertiseし、instance entryごとのissuerでcapable mock `GainPlugin`へpositive pass-throughする。本real-ABI sliceでは、VST3/CLAP両adapterへfixture-private negotiation pass-throughを、両`test_stateful` fixtureへopt-in capture seamを実装し、real ABI経路のL1 positive evidenceとnegative matrixを追加した。expiry-realtime sliceでは、両ABIのreal ABI stateful L1 testにissuer-local TTL 30,000 msの実時間経過によるfail-closed evidenceを追加した。echo-mismatch sliceでは、両fixtureにinstance-scoped wrong-echo制御とreal ABI fail-closed evidenceを追加した。Created-boundary contract-design sliceでは、現行VST3/CLAP real ABI positive scopeを`Initialized`/`Activated`へ限定し、`Created` positiveを設計上の対象外とする公開契約を確定した。Created-negative contract sliceでは、両ABIのreal ABI stateful L1 testに`Created`のnegative contract legを追加し、`BeginStateCapture`のdefined `Unsupported`、init前ad-hoc captureの`PluginFailed`、post-init begin対照を実測した。Initialized-positive capture sliceでは、両ABIのreal ABI stateful L1 testにActivateへ進まない`Initialized` boundaryの完全なpositive capture evidenceを追加した。
 
 ## Implementation
 
@@ -66,7 +66,7 @@ capture bytesとは独立したagreement token/capability/provenance契約を`ru
 - adapter pass-through: `crates/ruviform-plugin-vst3/src/host.rs`と`crates/ruviform-plugin-clap/src/host.rs`にseam mirrorと`state_capture_capability`/`begin_state_capture`/`capture_state_with_agreement`を実装。`Declared`はlive ABI object上のversion handshake成功だけを意味し、標準state verbやfixture/descriptor名を根拠にしない。bytesはseamに乗せず、exact echo検証後に既存standard state verbで取得するため、coordinated capture bytesは同一stateの`SaveState` bytesとbyte-identicalである。echo不一致・seam失敗・bytes失敗は成功へ潰さずdefined errorを返す。adapterはtokenを発行・再利用・検証済み扱いしない。
 - lifecycle現実: VST3/CLAP adapterはABI objectが`init`まで存在しないため、`Created`でのcapture seam到達はなくpositive evidenceは`Initialized`/`Activated` boundaryに限定した。instantiation timingは変えない。Created-boundary contract-design sliceでは、この現実を公開契約として確定し、`Created`をstable non-processing boundaryではあるが現行real ABI positive scopeではないと定義した。L0 fake-pluginの`Created` positive evidenceはin-process objectが存在するcontrolled scopeに限定し、real ABIへ転用しない。
 - RFST v2 blob oracleとの分離: agreement metadataをblobへ埋め込まず、VST3 framing（component/controller payload）・CLAP single-stream layout・magic/version/checksum・v1 migration/degrade/rejection semanticsは不変。fixture version/formatは変更しなかった。
-- real ABI L1 tests: 両形式の`l1_stateful_test_plugin_e2e.rs`にpositive matrix（exact echo・`VerifiedAgreement`・bytes==`SaveState` oracle・host-observed lifecycle stable）とnegative matrix（reuse、stable ad-hoc非昇格、restore後stale、nonce/generation/expiry-field mismatch、processing中begin/agreed fail-closed、processing中ad-hoc`Unverified`、seam無し`Unsupported`、permission-denied save failure非昇格）を追加した。token順序依存を隠さないよう1 child内のsequential構成とした。
+- real ABI L1 tests: 両形式の`l1_stateful_test_plugin_e2e.rs`に`Activated` positive matrix（exact echo・`VerifiedAgreement`・bytes==`SaveState` oracle・host-observed lifecycle stable）とnegative matrix（reuse、stable ad-hoc非昇格、restore後stale、nonce/generation/expiry-field mismatch、processing中begin/agreed fail-closed、processing中ad-hoc`Unverified`、seam無し`Unsupported`、permission-denied save failure非昇格）を追加した。token順序依存を隠さないよう1 child内のsequential構成とした。Initialized-positive sliceでは、同名の`real_stateful_test_plugin_l1_initialized_coordinated_capture_positive`を両形式へ追加し、Activateへ進まない`Initialized` boundaryで同じ中立契約を実測する。
 - expiry realtime leg: 両形式に`real_stateful_test_plugin_l1_capture_expires_after_real_ttl`を追加した。即時controlでは専用tokenで`VerifiedAgreement` positive captureを確認し、expiry legでは別tokenをbeginして30,000 ms + 500 ms marginを`thread::sleep`/`Instant`による実時間経過で待つ。待機中のlifecycle/restore/processing/supersede/token mutationを排除し、同一tokenの`CaptureState`が`Err(HostError::InvalidValue)`でfail-closedすることをassertする。fake clock/mock time/test-only time injectionは使わない。
 - echo-mismatch leg: 両形式に`real_stateful_test_plugin_l1_capture_echo_mismatch_fail_closed`を追加した。各testは同一instanceでまずdefault exact-echo positive controlを`VerifiedAgreement`かつbytes==`SaveState` oracleで確認し、その後fixture-private sentinel gain `f64::MIN_POSITIVE`の通常`RestoreState`でそのinstanceだけwrong echoをarmする。fresh tokenをbeginし、pluginは正しいpresented tokenをacknowledgeしてtoken一致検証を通るが、成功echoの`nonce`だけを`wrapping_add(1)`ずらす。host-visible `CaptureState`は`Err(HostError::PluginFailed)`で、`CapturedState` bytes/provenanceを返さず、同token retryは`Err(HostError::InvalidValue)`である。VST3ではcomponent-state streamを読み取って巻き戻してから通常`setState`へdelegateし、CLAPでは`clap.ext.state` `load`後にmirror値を見て制御する。制御はinstance-scopedであり、production adapter/core/wire/runner/capability matrix、fixture descriptor/class inventory、RFST layoutは変更していない。
 
@@ -83,7 +83,7 @@ capture bytesとは独立したagreement token/capability/provenance契約を`ru
 
 本sliceではproduction adapter/host/fixture/wire/core implementationを変更しない。既存adapterはinit前capabilityを`Unsupported`として返し、hostはcapabilityが`Declared`でない限りtokenをmintしないため、確定した契約に反する実装差分はない。`Created` negative contract legのtest実装と実測は次節のとおりであり、positive capture実装ではない。
 
-既存evidenceのscopeは次のとおり固定する。real ABI VST3/CLAP positive、expiry realtime、echo mismatch、byte==`SaveState` oracleは`Activated`観測のevidenceでありCreatedを証明しない。production reference runnerのpositive evidenceは`Initialized`観測であり、L0 fake-pluginの`Created` positiveはin-process fixture scopeに限定される。bridge capability matrixのscoped `Verified`もこれらのscope外へ転用しない。
+既存evidenceのscopeは次のとおり固定する。Initialized-positive slice以前のreal ABI VST3/CLAP positive、expiry realtime、echo mismatch、byte==`SaveState` oracleは`Activated`観測のevidenceであり、Createdを証明しない。Initialized-positive sliceで追加した`Initialized`観測はruviform `test_stateful` fixture-private opt-in seamとreal ABI L1 laneへ限定される。production reference runnerのpositive evidenceは`Initialized`観測であり、L0 fake-pluginの`Created` positiveはin-process fixture scopeに限定される。bridge capability matrixのscoped `Verified`もこれらのscope外へ転用しない。
 
 rf#1071 offline initial stateへの影響は、現行`Verified` attestation scopeに限り「影響なし」と評価する。canonical initial stateは`Activated`のAgreed captureであり、Created positiveを前提にしていないためである。pre-init initial state exactnessという仮想的な拡張は現行scope外であり、必要になった場合はobject lifetimeとpre-init state byte surfaceの設計を別途評価する。
 
@@ -93,12 +93,19 @@ VST3/CLAP両方の`l1_stateful_test_plugin_e2e.rs`へ、同名の`real_stateful_
 
 black-box観測では、`Created`の`BeginStateCapture`は`Err(HostError::Unsupported)`であり、`Ok(HostReply::StateCaptureAgreement)`、agreement context、tokenは返らない。これをhost/runnerのcapability-first implementation contract（agreement capabilityが`Declared`でなければissuerへ進まずcandidate tokenをmintしない）と照合し、token非発行として記録する。opaque tokenのgeneration/nonce初期値へ依存するassertionは追加していない。
 
-同じ`Created` instanceでの`CaptureState { mode: AdHoc }`は、init前のstandard state verb未存在により`Err(HostError::PluginFailed)`であり、`CapturedState` bytes、`HostStableBoundary`、`VerifiedAgreement` provenanceを返さない。この`PluginFailed`はcapability unsupportedとは別のfailure classとして記録する。`Initialize`後のbegin対照では`StateCaptureContext::boundary() == LifecycleState::Initialized`を確認するが、capture bytes、`SaveState` oracle、provenanceを伴うInitialized positive capture evidenceへ拡大していない。production adapter/host/core/wire/runner/fixture source、cargo metadata、capability matrix、rf#1071 offline harnessは変更していない。
+同じ`Created` instanceでの`CaptureState { mode: AdHoc }`は、init前のstandard state verb未存在により`Err(HostError::PluginFailed)`であり、`CapturedState` bytes、`HostStableBoundary`、`VerifiedAgreement` provenanceを返さない。この`PluginFailed`はcapability unsupportedとは別のfailure classとして記録する。`Initialize`後のbegin対照では`StateCaptureContext::boundary() == LifecycleState::Initialized`を確認するが、このnegative leg自体はcapture bytes、`SaveState` oracle、provenanceを伴うInitialized positive capture evidenceではない。完全なpositive evidenceは次節のInitialized-positive capture sliceで追加した。production adapter/host/core/wire/runner/fixture source、cargo metadata、capability matrix、rf#1071 offline harnessは変更していない。
+
+## Initialized positive capture leg slice（2026-12-01）
+
+VST3/CLAP両方の`l1_stateful_test_plugin_e2e.rs`へ、同名の`real_stateful_test_plugin_l1_initialized_coordinated_capture_positive`を追加した。testは1 child内で instantiate → `Initialize` → `host.lifecycle_state(handle) == Some(LifecycleState::Initialized)` の確認 → 同一stateの`SaveState` oracle取得 → `BeginStateCapture` → agreed `CaptureState` → `Destroy` の順に実行する。Activate/StartProcessingへ進めず、Activated positive matrixの複写ではないことをtest構造で固定する。
+
+black-box観測では、`BeginStateCapture`が`Ok(HostReply::StateCaptureAgreement { context })`を返し、`context.boundary() == LifecycleState::Initialized`である。agreed captureは`Ok(HostReply::CapturedState { outcome })`を返し、`outcome.provenance`はtoken一致の`StateCaptureProvenance::VerifiedAgreement { token, lifecycle: LifecycleState::Initialized }`、`outcome.bytes`は同一stateの`SaveState` oracleとbyte-identicalである。byte equalityはequivalence checkであり、provenance昇格の根拠はtoken一致の`VerifiedAgreement`である。token consumeの追加negative chainは既存matrixへ委ね、child instanceは`Destroy`で終了する。
+
+このsliceでもproduction adapter/host/core/wire/runner/fixture source、capability matrix、rf#1071 offline harness、consumer repositoryは変更していない。Initialized positive evidenceのscopeはruviform `test_stateful` fixture-private opt-in seamとreal ABI L1 laneに限定され、Created positive、標準state verbのみのplugin、市販plugin一般、consumer quality昇格へ転用しない。
 
 ## Explicit non-goals left for later slices
 
 - consumer repository（Synvelis/AudioLens）のpin/code更新と`StateCaptureQuality`採用。
-- Initialized positive real ABI capture leg（capture bytes、`VerifiedAgreement` provenance、byte==`SaveState` oracleを伴う完全なpositive evidence）。
 - fixture/adapter/host実装を伴うcapability/evidence拡張、consumerが利用するL1 evidenceの拡張。
 - rf#1071 offline render側の独立残件。
 - docs index更新（Coordinatorが統合時に整備）。
@@ -113,4 +120,4 @@ follow-up sliceでは、本capture語彙をrf#1071 offline attestation/evidence/
 
 `HostStableBoundary`、`Unverified`、byte-only save only、capability unsupported、token/provenance mismatchはoffline positive evidenceへ昇格しない。real ABIで安全に発生させられない mismatchはbridge validationのfail-closed regressionで示し、fake成功を作らない。AC8 crash/timeout scaffoldはcapture unsupportedを正直に記録し、`verified_issued=false`のままである。
 
-この updateはrf#1072残件の完了ではない。consumer更新は未対応のまま残す。`Created` negative contract legは両ABIのreal ABI stateful L1 testで実施済みだが、`Created` positiveは設計上の対象外であり、未実施のpositive evidenceとして扱わない。echo-mismatch専用fixture legとexpiry実時間legも両ABIのreal ABI stateful L1 testで実施済みだが、AC8全項目やIssue closeを意味しない。
+この updateはrf#1072残件の完了ではない。consumer更新は未対応のまま残す。`Created` negative contract legは両ABIのreal ABI stateful L1 testで実施済みだが、`Created` positiveは設計上の対象外であり、未実施のpositive evidenceとして扱わない。Initialized positive、echo-mismatch専用fixture leg、expiry実時間legも両ABIのreal ABI stateful L1 testで実施済みだが、AC8全項目やIssue closeを意味しない。
