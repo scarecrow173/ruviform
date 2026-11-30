@@ -36,6 +36,27 @@ state byte列の成功だけでは、hostとpluginが同じ capture point に合
 
 本書は foundation contract、production `ruviform-plugin-l1-runner` pass-through、および VST3/CLAP adapter と両 `test_stateful` fixture の fixture-private negotiation を含む現在の authoritative contract である。real ABI positive evidence は ruviform `test_stateful` fixture の明示的 opt-in seamに限定され、標準state verbのみのpluginや市販plugin一般の能力を意味しない。
 
+## Created boundaryの確定判断（2026-11-30）
+
+本契約は、Createdを現行 VST3/CLAP real ABI coordinated capture の positive capture scope へ含めない判断を採用する。real ABI positive scopeは `Initialized` と `Activated`である。`Created` の positive cellは設計上の対象外（`NotApplicable`）であり、未実行の `NotRun` ではない。
+
+この判断は「`Created` が stable non-processing boundaryではない」という意味ではない。`stable_state_capture_boundary` は processingへ入っていない lifecycleを示す必要条件であり、state byte surfaceやagreement seamへ到達できることは別条件である。L0 in-process hostでは Rust objectが `Created` から存在するため、pre-init state hookを持つ controlled fixtureでは `Created` の verified agreementを構成できる。現行の L0 fake-plugin positive evidenceはその限定的なscopeだけを示し、real ABIへ転用しない。
+
+一方、現行 VST3/CLAP adapterは `create()` ではABI objectを作らず、`init` で component/controllerまたはCLAP instanceをinstantiateする。`Created` では capture seamだけでなく標準state verbも利用できず、両adapterの `save_state`/`restore_state` はinit前を `PluginFailed` として扱う。token acknowledgementを先に作っても、同じcapture pointのhost-visible bytesを取得するsurfaceがなければ `VerifiedAgreement` の意味を完成できない。したがって、現行real ABI adapterのpositive scopeは `Initialized`/`Activated` に限定する。
+
+### pre-init participation seamを却下する理由
+
+もう一つの案は、factory/instantiation layerでABI objectをinit前に作り、adapterがpre-initでcapture seamをqueryし、host/runner/wireがpre-init acknowledgementを通す設計である。この案を成立させるには、object lifetimeの分離、pre-init state byte surface、capability negotiation、token failure ownership、runner/host wiringを同時に変える必要がある。fixture-private seamを足すだけでは、bytesを取得できないcaptureをpositive evidenceへ昇格できない。
+
+consumerが必要とするcapture qualityは、state byte列を伴うcapture evidenceである。initialized state surfaceのないacknowledgementをcoordinatedへ昇格させると、hostが検証したのはplugin participationの一部だけで、capture pointにおけるbyte列の取得可能性を検証していない。この契約上の欠陥はimplementation convenienceの問題ではないため、pre-init participation seam設計は採用しない。将来この判断を覆す場合は、object lifetimeとpre-init state byte surfaceの責務をadapter、factory/instantiation layer、host、fixtureのどこが持つかを先に確定する。
+
+### Createdにおける公開意味
+
+- `HostCommand::BeginStateCapture` 経由で現行 VST3/CLAP adapter instanceへ `Created` のagreement beginを送った場合、capability queryでagreement hookがそのlifecycleへ到達不能と判定され、hostはtokenをmintする前に defined `Unsupported` を返す。tokenはmintされない。ここでの `Unsupported` は「問い合わせたlayer/lifecycleでagreement hook surfaceへ到達できない」ことを意味し、測定失敗ではない。init後に同じpluginがseamを公開する可能性まで否定しない。
+- `Created` の `CaptureState { mode: AdHoc }` は、現行adapterのstate verbがinit前を `PluginFailed` とするため成功しない。成功応答がない以上、`HostStableBoundary` provenanceも返らない。将来別のlayerがpre-init byte captureを許しても、そのprovenanceはhost-only observationに留まり、verified agreementへ昇格しない。
+- `Created` positive evidenceは `NotApplicable` である。将来追加できるのは、`Created` で `BeginStateCapture` が `Unsupported` となりtokenを発行しないことを示すnegative contract legであり、positive legではない。
+- `Unsupported` は問い合わせ時点のlayer/lifecycleでcapabilityまたはseamへ到達できないdefined outcome、`Unknown` はそのcellの能力が未確立であること、`NotRun` は必要な検証laneを実行していないこと、`NotApplicable` は設計上positive scopeに入らないことを意味する。これらを混同しない。
+
 ## token の公開契約
 
 `StateCaptureToken` は opaque な host-minted single-use token である。
@@ -51,7 +72,7 @@ state byte列の成功だけでは、hostとpluginが同じ capture point に合
 ## protocol sequence と lifecycle ordering
 
 1. callerが `HostCommand::BeginStateCapture` を送る。
-2. hostは instance lifecycleが `Created`/`Initialized`/`Activated` の stable non-processing boundaryにあることを確認する。`Processing`/`Failed`/`Destroyed`では mintせず `Err(HostError::InvalidValue)` でfail-closedする。
+2. hostは instance lifecycleが `Created`/`Initialized`/`Activated` の stable non-processing boundaryにあることを確認する。`Processing`/`Failed`/`Destroyed`では mintせず `Err(HostError::InvalidValue)` でfail-closedする。stable boundaryは必要条件であり、agreement capabilityが `Declared` でなければtokenをmintせず `Unsupported` を返す。現行 VST3/CLAP real ABI adapterでは `Created` のseamへ到達できないため、`Created` で `Declared` にならない。
 3. hostは candidate tokenをmintし、pluginの `begin_state_capture(context)` acknowledgement hookを呼ぶ。
 4. hook成功時だけ `StateCaptureContext` をcallerへ返す。hook失敗時はcandidateをinvalidateし、hook errorを返す。
 5. callerが `HostCommand::CaptureState { mode: Agreed { token } }` を送る。
@@ -69,14 +90,15 @@ verified agreementが意味するのは、hostが stable boundaryを観測し、
 
 ## L1 trust model
 
-wire v11は token/context/mode/outcome provenanceをlosslessに運ぶが、wire自体はagreementを成立させない。trust boundaryは次のとおりである。
+capture familyはwire v11で token/context/mode/outcome provenanceをlosslessに運ぶverbとして追加された。現行 `WIRE_VERSION` はrf#1071 `QueryProvenance` 追加後のv12だが、capture familyのtagと意味はv11のまま維持されている。wire自体はagreementを成立させない。trust boundaryは次のとおりである。
 
 - parent proxy/composite hostは command/reply metadataを転送し、reply kind pairingを検証する。
 - child側 host control planeがtoken issuer/validatorであり、lifecycle boundaryとsingle-use tableを所有する。
 - plugin acknowledgementとechoはplugin participation evidenceであり、parentが独立にplugin内部を検証した意味ではない。
 - production `ruviform-plugin-l1-runner` はcapture familyをadvertiseし、instance entryごとのchild-side issuerで `BeginStateCapture`/`CaptureState` を plugin hookへpass-throughする。`l1-test-worker`もfixtureとしてfamilyをadvertiseし、同じhost-side issuer semanticsを再現する。capture bitはmechanism advertisementであり、任意pluginがcaptureに対応することを意味しない。capability-less/default pluginではtokenをmintせずdefined `Unsupported`を返す。video runnerはこのfamilyをadvertiseしない。
+- L0とL1ではobject lifetimeが違う。L0 fake-plugin positive evidence（`Created` を含む controlled in-process fixture）はreal ABI L1へ転用せず、L1 positive evidence（production reference runnerの`Initialized` mockとreal ABI fixtureの`Activated`）もL0一般へ転用しない。parent proxyはchildが返した `Unsupported`/`InvalidValue`/`PluginFailed` を成功へ潰さず、child-side issuerだけがtokenをmint/consume/invalidateする。
 
-wire versionは exact negotiationを維持する。v10 peerとのversion mismatchは既存どおり handshake failure（host surfaceでは`HostError::Ipc`）であり、unknown verbを成功へ潰さない。同じv11でcapture bitをadvertiseしないchildにはdefined `Unsupported`を返す。
+wire versionは exact negotiationを維持する。v10 peerとのversion mismatchは既存どおり handshake failure（host surfaceでは`HostError::Ipc`）であり、unknown verbを成功へ潰さない。capture bitをadvertiseしないchildにはdefined `Unsupported`を返す。
 
 ## failure semantics
 
@@ -84,7 +106,8 @@ wire versionは exact negotiationを維持する。v10 peerとのversion mismatc
 - processing中またはstableでないboundary: begin/capture agreementは`InvalidValue`。
 - plugin acknowledgement/capture hook failure: hook errorを返し、tokenはconsumeまたはinvalidate済み。
 - token echo mismatch: `PluginFailed`、bytesは返さない。
-- layer未対応: `Unsupported`。unknown wire discriminantは`WireError::Malformed`でprotocol violationとしてfail-closedする。
+- layer未対応、seam不在、incomplete/unsupported version、capability negotiation失敗: `Unsupported`。unknown wire discriminantは`WireError::Malformed`でprotocol violationとしてfail-closedする。
+- 現行 VST3/CLAP real ABI adapterの `Created`: agreement seamがそのlifecycleで到達不能なので、begin agreementは`Unsupported`でtokenをmintしない。init前のbyte capture失敗は`PluginFailed`であり、どちらもpositive provenanceへ昇格しない。
 
 RT process pathにはallocation・blocking・lock・OS I/Oを追加しない。agreement確立と検証はnon-RT command planeだけで行う。
 
@@ -118,7 +141,9 @@ RFST v2 blobにはagreement metadataを埋め込まない。coordinated capture 
 
 ### lifecycle boundaryのadapter現実
 
-VST3/CLAP adapterは現行lifecycle設計上、ABI objectが`init`まで存在しない。したがって`Created`ではcompatible seamへ到達できず、positive real ABI evidenceは`Initialized`または`Activated`のstable non-processing boundaryに限定する。`Created`でのadapter behaviorは既存state verbと同じbad-state/capability mappingであり、Created対応のためだけにinstantiation timingを変えない。
+VST3 adapterは `create()` ではCOM objectを作らず、`init` で `createInstance` と `initialize` を実行する。CLAP adapterも `create()` ではCLAP instanceを作らず、`init` で instantiate+`plugin.init` を実行する。この責務境界は両ABIで同じであり、`Created` ではfixture-private seamだけでなく標準state verbへも到達できない。VST3/CLAPのinstantiation mechanismは違うが、neutral lifecycleへ与える結果は同じである。
+
+このため、positive real ABI capture scopeは `Initialized` または `Activated` のstable non-processing boundaryに限定する。現行の測定済みpositive evidenceは`Activated`であり、`Initialized`のreal ABI legは後続evidenceである。`Created` positiveは設計上の対象外であり、adapter object不存在を隠したまま `NotRun` と書かない。現行adapterでは `Created` のcapture capabilityはphase-dependentに `Unsupported` であり、hostはtokenをmintしない。`Created` のnegative contract legを後続で実測する場合は、少なくとも `BeginStateCapture` がdefined `Unsupported`、tokenが発行されない、init後に同じfixtureが `Declared` へ進み得ることを分けて確認する。positive scope外の `Created` をfailure扱いしてconsumer品質を下げる必要はないが、`Created` で成功したかのように扱ってもいけない。
 
 ## rf#1071 との関係
 
@@ -126,4 +151,6 @@ rf#1071の offline render initial state digest/attestationはrender equivalence 
 
 ephemeral tokenそのもの、generation、nonce、expiryは offline attestation scope identityへ混入しない。offline scopeへは capability/mode/provenance class/lifecycle boundary/initial-state sourceだけを写し、token結果は evidence/outcome artifactの分類として記録する。`HostStableBoundary`、`Unverified`、byte-only save、capability unsupportedは offline positive evidenceへ昇格しない。
 
-この統合は scoped fixture-private seamに限定される。consumer利用、Created boundaryはrf#1072残件であり、本 integrationで完了としない。echo-mismatch専用fixture legとexpiry実時間legは両ABIのreal ABI stateful L1 testで実施済みだが、これらはAC8全項目やIssue closeを意味しない。
+この統合は scoped fixture-private seamに限定される。Created positiveをreal ABI scopeから外す判断は、現行offline `Verified` attestationへ影響しない。canonical initial stateはactivate済みでprocessingへ入る前の `Activated` captureであり、`Created` evidenceを前提にしていないためである。pre-init initial state exactnessという仮想的な拡張は現行scope外であり、必要になった場合は別途object lifetimeとstate byte surfaceを評価する。
+
+consumer利用はrf#1072残件である。echo-mismatch専用fixture legとexpiry実時間legは両ABIのreal ABI stateful L1 testで実施済みだが、これらはAC8全項目やIssue closeを意味しない。既存のInitialized/Activated positive evidence、byte==`SaveState` oracle、capability matrixのscoped `Verified` は、それぞれ観測されたlifecycle/layer/fixture scopeだけを示し、Createdを証明しない。
