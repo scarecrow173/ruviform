@@ -1,0 +1,147 @@
+[
+  {
+    "file": "stage-cleanup-windows-2025.txt",
+    "bytes": 12239,
+    "sha256": "260e24621a4559d7e5de5c84258d0e00897a1185c7a6ac5753b986f3609173d9"
+  },
+  {
+    "file": "stage-driver-build-windows-2025.txt",
+    "bytes": 8146,
+    "sha256": "fe66fffc2d357c4a1a5069923977ecd14c33a3d4a48b5a57db13feaf7fbbe083"
+  },
+  {
+    "file": "stage-env-build-surface-windows-2025.txt",
+    "bytes": 3894,
+    "sha256": "c1b7248a332710868d1357158c50c04d3340f859542df2257494241f2dac182a"
+  },
+  {
+    "file": "stage-xrun-cases-windows-2025.txt",
+    "bytes": 57,
+    "sha256": "fd3e69abf95c3ea9b677fcf7e5bff674b6dd321b9968343488a8d72e580d53f6"
+  },
+  {
+    "file": "vaudio-primitive-provision/artifact-manifest.json",
+    "bytes": 3615,
+    "sha256": "394f3114f64adff7899f9733ed5f371f924a08d7a47900cd7797416375d357fc"
+  },
+  {
+    "file": "vaudio-primitive-provision/stage-driver-build.log",
+    "bytes": 1447,
+    "sha256": "5360556ea72fe862d1d5afd816fadbb559c298cecfd79fa606266cf1103d6cf3"
+  },
+  {
+    "file": "vaudio-primitive-provision/workflow-adapter-summary.txt",
+    "bytes": 104,
+    "sha256": "97073c3b45e0eb6e2e19e8a89021caca1aaa16e56adc920eefbf67e5a14803c6"
+  },
+  {
+    "file": "vaudio-primitive-state.json",
+    "bytes": 14302,
+    "sha256": "b618a954a6371452a6f46e0fb8ff61d799706351193da2e4b38200fab8c9cea8"
+  },
+  {
+    "file": "vaudio-primitive-unprovision/artifact-manifest.json",
+    "bytes": 1959,
+    "sha256": "654d00cddad072efe1d4cb641952daea6ef5740817fd9d498589b588b4b3f066"
+  },
+  {
+    "file": "vaudio-primitive-unprovision/stage-residue-check.log",
+    "bytes": 58,
+    "sha256": "f26c2b0fe5242601365cfc459c9fb6a6bf53d9fc256c63d74eb3d4bd38d1d025"
+  },
+  {
+    "file": "vaudio-probe-windows-2025.json",
+    "bytes": 4855,
+    "sha256": "ccf4d86371a1d391aa1b8bfbed085dd0d665c816a758fc161a915fbef406412a"
+  },
+  {
+    "file": "vaudio-unprovision-state.json",
+    "bytes": 11532,
+    "sha256": "28e4b8bffbd98f6ae7305e94d45283a77bafbce543ad6f539f28735dff7643e0"
+  },
+  {
+    "file": "xrun-cases-windows-2025/endpoint-probe-xrun-windows-2025.txt",
+    "bytes": 4377,
+    "sha256": "a76209bc506303b957ce35815d5146c5746b024e401b076a4a8ec1b07b1c9f27"
+  },
+  {
+    "file": "xrun-cases-windows-2025/rf1009-xrun-case-capture-content-gap-input-negative-windows-2025.json",
+    "bytes": 44197,
+    "sha256": "f5aa21d0c6f5f1443195be38fc481c59f4b61a456c9332850ce24d1a1656eff6"
+  },
+  {
+    "file": "xrun-cases-windows-2025/rf1009-xrun-case-capture-overflow-drop-input-windows-2025.json",
+    "bytes": 44205,
+    "sha256": "3063f045e9ea126ef7c9c22483592c6f95dd8563972b4d29dcf25a58c336a178"
+  },
+  {
+    "file": "xrun-cases-windows-2025/rf1009-xrun-cases-windows-2025.json",
+    "bytes": 93249,
+    "sha256": "539a6e3b35010bc29413f98226a2d13e783d26d1ab86dafbf4129f992bb01c7d"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-capture-content-gap-input-negative-windows-2025-driver-trace-decode.json",
+    "bytes": 66075,
+    "sha256": "625b472e88e7ad8985de7a475814f5a66127e244952ba362e0288c07525e60f1"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-capture-content-gap-input-negative-windows-2025-driver-trace-decode.txt",
+    "bytes": 8112,
+    "sha256": "de819ada110489afa8c9f87b8db1305f5f64ee1e26f9d187a275f5a0f905089b"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-capture-content-gap-input-negative-windows-2025-driver-trace-provider-file.txt",
+    "bytes": 198,
+    "sha256": "7f333b403ee39263ac0578f2dc70f49a826d5a3be3ae031ffecb2a2003a62cdf"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-capture-content-gap-input-negative-windows-2025.result.json",
+    "bytes": 29745,
+    "sha256": "d521d64d5d3e1f5615a694b796764ade4e41b07ab704eed7548be3917e8201f1"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-capture-content-gap-input-negative-windows-2025.stderr.txt",
+    "bytes": 170,
+    "sha256": "1fe47c206d26cef8a8c80c4a315cfb648161d02d07ff0c0fa6b0230ddb9e3359"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-capture-content-gap-input-negative-windows-2025.stdout.txt",
+    "bytes": 29949,
+    "sha256": "c45c6012e587311fb0bddcee0065b40abfd3167c1563b755e2d9d0ad2a085ebf"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-capture-overflow-drop-input-windows-2025-driver-trace-decode.json",
+    "bytes": 66075,
+    "sha256": "9461dd0a63827caf20d2c23181576303cd5f60675f61493d0ecc768b266b25ff"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-capture-overflow-drop-input-windows-2025-driver-trace-decode.txt",
+    "bytes": 8112,
+    "sha256": "17196d21d0eb1d6454038b6f651db28eca55e5275c9234c2d461f6eec5f7674c"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-capture-overflow-drop-input-windows-2025-driver-trace-provider-file.txt",
+    "bytes": 198,
+    "sha256": "7f333b403ee39263ac0578f2dc70f49a826d5a3be3ae031ffecb2a2003a62cdf"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-capture-overflow-drop-input-windows-2025.result.json",
+    "bytes": 32344,
+    "sha256": "2800076ec3412211eb3eacf5df4a75ce68e970ff4849e7be4c6b8d776972760e"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-capture-overflow-drop-input-windows-2025.stderr.txt",
+    "bytes": 170,
+    "sha256": "8f06388b36a94ded7a11a44809e5afabfc71cf3c94de9a0c17293516d62c993d"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-capture-overflow-drop-input-windows-2025.stdout.txt",
+    "bytes": 32541,
+    "sha256": "65e6bada4ce59a699b0a8a02c24424d4b182c1956c2461d286e4e98cfdcc804f"
+  },
+  {
+    "file": "xrun-cases-windows-2025/xrun-controller-windows-2025.txt",
+    "bytes": 3929,
+    "sha256": "75f5681ee3eb6c587b7e3d3d1c0fb089285c61801b9d8beb981896468df240f8"
+  }
+]
