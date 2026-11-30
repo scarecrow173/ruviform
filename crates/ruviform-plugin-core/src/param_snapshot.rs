@@ -63,6 +63,14 @@ impl CapabilityGeneration {
         self.0
     }
 
+    /// Reconstructs a generation observed on the wire.
+    ///
+    /// This is crate-internal so consumers and plugins cannot mint arbitrary
+    /// generations. Raw zero is invalid: generation numbering starts at 1.
+    pub(crate) const fn from_wire_raw(raw: u64) -> Option<Self> {
+        if raw == 0 { None } else { Some(Self(raw)) }
+    }
+
     const fn checked_next(self) -> Option<Self> {
         match self.0.checked_add(1) {
             Some(next) => Some(Self(next)),
@@ -409,7 +417,7 @@ pub struct ParameterSnapshot {
 }
 
 impl ParameterSnapshot {
-    const fn new(
+    pub(crate) const fn new(
         generation: CapabilityGeneration,
         enumeration_revision: u64,
         params: Vec<ParamInfoOwned>,

@@ -99,15 +99,17 @@ use ruviform_video_core::{
 };
 
 use crate::{
-    ClearAspects, DirtyNotice, Event, EventKind, EventList, GuiFocusTarget, GuiHandle,
-    GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind, GuiSize, HostError, LifecycleError,
-    LifecycleEvent, LifecycleState, OwnedPluginDescriptor, ParamEvent, ParamFlags, ParamId,
-    ParamNotice, ParamValue, ParentLease, PlainParamInfoOwned, PlainParamValue,
-    PluginArtifactIdentity, PluginDescriptor, PluginHandle, PluginHostMode, PluginInstanceIdentity,
-    PluginProvenance, PrepareError, PresetLocation, ProcessConfig, ProcessResult, ProcessStatus,
-    ProvenanceAuthority, ProvenanceField, RescanAspects, StateCaptureContext, StateCaptureMode,
-    StateCaptureOutcome, StateCaptureProvenance, StateCaptureScope, StateCaptureToken,
-    TransportInfo, VideoProcessConfig,
+    CapabilityGeneration, ClearAspects, DirtyNotice, Event, EventKind, EventList, GuiFocusTarget,
+    GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind, GuiSize, HostError,
+    LifecycleError, LifecycleEvent, LifecycleState, MAX_PARAMETER_SNAPSHOT_ROWS,
+    OwnedPluginDescriptor, ParamEvent, ParamFlags, ParamId, ParamInfoOwned, ParamNotice,
+    ParamValue, ParameterEnumerationStatus, ParameterInvalidationReason, ParameterSnapshot,
+    ParentLease, PlainParamInfoOwned, PlainParamValue, PluginArtifactIdentity, PluginDescriptor,
+    PluginHandle, PluginHostMode, PluginInstanceIdentity, PluginProvenance, PrepareError,
+    PresetLocation, ProcessConfig, ProcessResult, ProcessStatus, ProvenanceAuthority,
+    ProvenanceField, RescanAspects, StateCaptureContext, StateCaptureMode, StateCaptureOutcome,
+    StateCaptureProvenance, StateCaptureScope, StateCaptureToken, TransportInfo,
+    VideoProcessConfig, validate_parameter_table,
 };
 
 /// The protocol version carried by [`Message::Hello`]. A proxy and a
@@ -159,7 +161,13 @@ use crate::{
 /// (tag 13) and `Hello.capabilities` bit 2
 /// ([`WIRE_CAPABILITY_PROVENANCE`]) are additive on top of the v11
 /// tags, which are unchanged.
-pub const WIRE_VERSION: u16 = 12;
+/// `13` is the rf#1090 parameter-snapshot revision —
+/// [`Command::GetParameterSnapshot`] (tag 35),
+/// [`Command::ReenumerateParameters`] (tag 36),
+/// [`Reply::ParameterSnapshot`] (tag 14) and `Hello.capabilities` bit 3
+/// ([`WIRE_CAPABILITY_PARAMETER_SNAPSHOT`]) are additive on top of the v12
+/// tags, which are unchanged.
+pub const WIRE_VERSION: u16 = 13;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
 /// the GUI floating verb family ([`Command::OpenGui`],
@@ -190,9 +198,20 @@ pub const WIRE_CAPABILITY_STATE_CAPTURE: u32 = 0x2;
 /// can still answer `Unknown` or `Unsupported` inside the reply.
 pub const WIRE_CAPABILITY_PROVENANCE: u32 = 0x4;
 
+/// `Hello.capabilities` bit 3 — the child advertises the wire-v13
+/// parameter snapshot query/refresh verb family
+/// ([`Command::GetParameterSnapshot`] and
+/// [`Command::ReenumerateParameters`]). The advertisement is mechanism
+/// capability only; it is not evidence that an individual plugin supports
+/// dynamic live re-enumeration. A static-only plugin can still publish an
+/// initial snapshot while refresh answers `Err(HostError::Unsupported)`.
+pub const WIRE_CAPABILITY_PARAMETER_SNAPSHOT: u32 = 0x8;
+
 /// Every `Hello.capabilities` bit assigned at [`WIRE_VERSION`].
-pub(crate) const WIRE_CAPABILITIES_ASSIGNED: u32 =
-    WIRE_CAPABILITY_GUI_FLOATING | WIRE_CAPABILITY_STATE_CAPTURE | WIRE_CAPABILITY_PROVENANCE;
+pub(crate) const WIRE_CAPABILITIES_ASSIGNED: u32 = WIRE_CAPABILITY_GUI_FLOATING
+    | WIRE_CAPABILITY_STATE_CAPTURE
+    | WIRE_CAPABILITY_PROVENANCE
+    | WIRE_CAPABILITY_PARAMETER_SNAPSHOT;
 
 /// Maximum frames per processing block carried on the wire
 /// (`Activate` configs and shm block payloads share this bound).
@@ -1046,6 +1065,18 @@ pub enum Command {
     /// placement and public instance binding are parent-side facts and stay
     /// `Unsupported` in the child payload for the parent to overlay.
     QueryProvenance,
+    /// Query the child-side instance registry's last published parameter
+    /// snapshot/status — wire tag 35, wire v13 (rf#1090) →
+    /// [`Reply::ParameterSnapshot`]. This query never calls the plugin's
+    /// enumeration hook; it returns the immutable host-owned registry state.
+    GetParameterSnapshot,
+    /// Explicitly re-enumerate the instance's complete post-attach
+    /// parameter table — wire tag 36, wire v13 (rf#1090) →
+    /// [`Reply::ParameterSnapshot`]. The child-side control plane calls the
+    /// non-RT plugin hook, validates the complete table, publishes it
+    /// atomically on success, and returns the resulting status. Failed,
+    /// partial, or invalid scans publish nothing.
+    ReenumerateParameters,
 }
 
 /// The reply payload of a successful wire [`Command`].
@@ -1159,6 +1190,13 @@ pub enum Reply {
     Provenance {
         /// Instance-scoped provenance dimensions.
         provenance: Box<PluginProvenance>,
+    },
+    /// `GetParameterSnapshot`/`ReenumerateParameters` result — wire tag 14,
+    /// wire v13. The status carries owned rows, host-owned capability
+    /// generation, enumeration revision and invalidation reason losslessly.
+    ParameterSnapshot {
+        /// Last published immutable snapshot/status.
+        status: ParameterEnumerationStatus,
     },
 }
 
@@ -1975,10 +2013,11 @@ fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), WireError>
         }
         Command::SetGuiPopup { .. } => encode_gui_popup_command(command, out),
         Command::DrainParamNotices => push_u8(out, 31),
-        Command::BeginStateCapture | Command::CaptureState { .. } => {
-            encode_capture_cmd(command, out);
-        }
+        Command::BeginStateCapture | Command::CaptureState { .. } => encode_capture(command, out),
         Command::QueryProvenance => push_u8(out, 34),
+        Command::GetParameterSnapshot | Command::ReenumerateParameters => {
+            encode_parameter_snapshot_command(command, out);
+        }
     }
     Ok(())
 }
@@ -2094,6 +2133,8 @@ fn decode_command(verb: u8, reader: &mut Reader<'_>) -> Result<Command, WireErro
         31 => Ok(Command::DrainParamNotices),
         32 | 33 => decode_state_capture_command(verb, reader),
         34 => Ok(Command::QueryProvenance),
+        35 => Ok(Command::GetParameterSnapshot),
+        36 => Ok(Command::ReenumerateParameters),
         _ => Err(WireError::Malformed),
     }
 }
@@ -2189,6 +2230,10 @@ fn encode_reply(reply: &Reply, out: &mut Vec<u8>) -> Result<(), WireError> {
             push_u8(out, 13);
             encode_plugin_provenance(provenance, out);
         }
+        Reply::ParameterSnapshot { status } => {
+            push_u8(out, 14);
+            encode_parameter_enumeration_status(status, out);
+        }
     }
     Ok(())
 }
@@ -2280,6 +2325,123 @@ fn decode_reply(reader: &mut Reader<'_>) -> Result<Reply, WireError> {
         13 => Ok(Reply::Provenance {
             provenance: Box::new(decode_plugin_provenance(reader)?),
         }),
+        14 => Ok(Reply::ParameterSnapshot {
+            status: decode_parameter_enumeration_status(reader)?,
+        }),
+        _ => Err(WireError::Malformed),
+    }
+}
+
+// --- Parameter snapshot codecs (wire v13) -------------------------------
+
+fn encode_param_info_owned(row: &ParamInfoOwned, out: &mut Vec<u8>) {
+    push_u32(out, row.id.0);
+    push_str(out, &row.name);
+    push_str(out, &row.unit);
+    push_f64(out, row.min_value);
+    push_f64(out, row.max_value);
+    push_f64(out, row.default_value);
+    push_u32(out, row.flags.bits());
+}
+
+fn decode_param_info_owned(reader: &mut Reader<'_>) -> Result<ParamInfoOwned, WireError> {
+    Ok(ParamInfoOwned {
+        id: ParamId(reader.read_u32()?),
+        name: reader.read_string()?,
+        unit: reader.read_string()?,
+        min_value: reader.read_f64()?,
+        max_value: reader.read_f64()?,
+        default_value: reader.read_f64()?,
+        flags: ParamFlags::from_bits(reader.read_u32()?).ok_or(WireError::Malformed)?,
+    })
+}
+
+fn encode_parameter_snapshot(snapshot: &ParameterSnapshot, out: &mut Vec<u8>) {
+    push_u64(out, snapshot.generation().get());
+    push_u64(out, snapshot.enumeration_revision());
+    push_u32(out, len_u32(snapshot.params().len()));
+    for row in snapshot.params() {
+        encode_param_info_owned(row, out);
+    }
+}
+
+fn decode_parameter_rows(reader: &mut Reader<'_>) -> Result<Vec<ParamInfoOwned>, WireError> {
+    let count =
+        reader.read_count(u32::try_from(MAX_PARAMETER_SNAPSHOT_ROWS).unwrap_or(u32::MAX))?;
+    let mut rows = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        rows.push(decode_param_info_owned(reader)?);
+    }
+    // Snapshot rows are untrusted input at this boundary. Reuse the core
+    // table validator as the single policy owner: duplicate/reserved ids,
+    // non-finite or reversed ranges, non-finite defaults and undecodable
+    // flags are malformed wire data, never a partial publication.
+    validate_parameter_table(&rows).map_err(|error| match error {
+        crate::ParameterTableValidationError::TooManyRows { .. } => WireError::LimitExceeded,
+        _ => WireError::Malformed,
+    })?;
+    Ok(rows)
+}
+
+fn encode_parameter_enumeration_status(status: &ParameterEnumerationStatus, out: &mut Vec<u8>) {
+    match status {
+        ParameterEnumerationStatus::Current(snapshot) => {
+            push_u8(out, 0);
+            encode_parameter_snapshot(snapshot, out);
+        }
+        ParameterEnumerationStatus::Invalidated {
+            last_generation,
+            reason,
+        } => {
+            push_u8(out, 1);
+            push_u64(out, last_generation.get());
+            push_u8(
+                out,
+                match reason {
+                    ParameterInvalidationReason::StructuralChange => 0,
+                },
+            );
+        }
+        ParameterEnumerationStatus::Unsupported => push_u8(out, 2),
+        ParameterEnumerationStatus::Unknown => push_u8(out, 3),
+    }
+}
+
+fn decode_parameter_enumeration_status(
+    reader: &mut Reader<'_>,
+) -> Result<ParameterEnumerationStatus, WireError> {
+    match reader.read_u8()? {
+        0 => {
+            let generation = CapabilityGeneration::from_wire_raw(reader.read_u64()?)
+                .ok_or(WireError::Malformed)?;
+            let enumeration_revision = reader.read_u64()?;
+            // A current snapshot exists only after successful publication:
+            // generation and revision both start at 1, and generation can
+            // never exceed the publication revision it advanced within.
+            if enumeration_revision == 0 || generation.get() > enumeration_revision {
+                return Err(WireError::Malformed);
+            }
+            let rows = decode_parameter_rows(reader)?;
+            Ok(ParameterEnumerationStatus::Current(ParameterSnapshot::new(
+                generation,
+                enumeration_revision,
+                rows,
+            )))
+        }
+        1 => {
+            let last_generation = CapabilityGeneration::from_wire_raw(reader.read_u64()?)
+                .ok_or(WireError::Malformed)?;
+            let reason = match reader.read_u8()? {
+                0 => ParameterInvalidationReason::StructuralChange,
+                _ => return Err(WireError::Malformed),
+            };
+            Ok(ParameterEnumerationStatus::Invalidated {
+                last_generation,
+                reason,
+            })
+        }
+        2 => Ok(ParameterEnumerationStatus::Unsupported),
+        3 => Ok(ParameterEnumerationStatus::Unknown),
         _ => Err(WireError::Malformed),
     }
 }
@@ -2334,7 +2496,15 @@ fn encode_gui_popup_command(command: &Command, out: &mut Vec<u8>) {
     push_u8(out, *open);
 }
 
-fn encode_capture_cmd(command: &Command, out: &mut Vec<u8>) {
+fn encode_parameter_snapshot_command(command: &Command, out: &mut Vec<u8>) {
+    match command {
+        Command::GetParameterSnapshot => push_u8(out, 35),
+        Command::ReenumerateParameters => push_u8(out, 36),
+        _ => unreachable!("parameter snapshot helper only handles snapshot verbs"),
+    }
+}
+
+fn encode_capture(command: &Command, out: &mut Vec<u8>) {
     match command {
         Command::BeginStateCapture => push_u8(out, 32),
         Command::CaptureState { mode } => {
@@ -4553,7 +4723,7 @@ mod tests {
                 capabilities: WIRE_CAPABILITY_STATE_CAPTURE,
             }
         );
-        for capabilities in [0b1011_u32, 0b1000, 0xFFFF_FFF8] {
+        for capabilities in [0b1_0000_u32, 0xFFFF_FFF0] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {
@@ -4641,6 +4811,9 @@ mod tests {
             (Command::BeginStateCapture, 0),
             // Wire v12 (rf#1071) — instance-scoped provenance query.
             (Command::QueryProvenance, 0),
+            // Wire v13 (rf#1090) — parameter snapshot query/refresh.
+            (Command::GetParameterSnapshot, 0),
+            (Command::ReenumerateParameters, 0),
             (
                 Command::CaptureState {
                     mode: StateCaptureMode::AdHoc,
@@ -4780,6 +4953,46 @@ mod tests {
         }
     }
 
+    fn snapshot_test_row(id: u32, name: &str) -> ParamInfoOwned {
+        ParamInfoOwned {
+            id: ParamId(id),
+            name: name.to_owned(),
+            unit: "dB".to_owned(),
+            min_value: -60.0,
+            max_value: 12.0,
+            default_value: 0.0,
+            flags: ParamFlags::AUTOMATABLE.union(ParamFlags::MODULATABLE),
+        }
+    }
+
+    fn snapshot_test_replies() -> Vec<Reply> {
+        let generation = CapabilityGeneration::from_wire_raw(2).unwrap();
+        vec![
+            Reply::ParameterSnapshot {
+                status: ParameterEnumerationStatus::Current(ParameterSnapshot::new(
+                    generation,
+                    3,
+                    vec![
+                        snapshot_test_row(7, "ゲイン"),
+                        snapshot_test_row(11, "width"),
+                    ],
+                )),
+            },
+            Reply::ParameterSnapshot {
+                status: ParameterEnumerationStatus::Invalidated {
+                    last_generation: generation,
+                    reason: ParameterInvalidationReason::StructuralChange,
+                },
+            },
+            Reply::ParameterSnapshot {
+                status: ParameterEnumerationStatus::Unsupported,
+            },
+            Reply::ParameterSnapshot {
+                status: ParameterEnumerationStatus::Unknown,
+            },
+        ]
+    }
+
     #[test]
     fn reply_roundtrip_covers_every_payload() {
         let mut replies = vec![
@@ -4876,6 +5089,7 @@ mod tests {
         ];
         replies.push(provenance_reply());
         replies.extend(capture_replies());
+        replies.extend(snapshot_test_replies());
         for reply in replies {
             let message = Message::Reply {
                 seq: 7,
@@ -4884,6 +5098,111 @@ mod tests {
             };
             assert_eq!(roundtrip(&message), message);
         }
+    }
+
+    #[test]
+    fn parameter_snapshot_codec_is_strict_and_fail_closed() {
+        fn push_raw_row(
+            out: &mut Vec<u8>,
+            id: u32,
+            min_value: f64,
+            max_value: f64,
+            default_value: f64,
+            flags: u32,
+        ) {
+            push_u32(out, id);
+            push_str(out, "name");
+            push_str(out, "unit");
+            push_f64(out, min_value);
+            push_f64(out, max_value);
+            push_f64(out, default_value);
+            push_u32(out, flags);
+        }
+        fn status_payload(rows: usize, generation: u64, revision: u64) -> Vec<u8> {
+            let mut payload = vec![0];
+            push_u64(&mut payload, generation);
+            push_u64(&mut payload, revision);
+            push_u32(&mut payload, len_u32(rows));
+            payload
+        }
+        fn decode_status(payload: &[u8]) -> Result<ParameterEnumerationStatus, WireError> {
+            decode_parameter_enumeration_status(&mut Reader::new(payload))
+        }
+
+        assert_eq!(decode_status(&[4]), Err(WireError::Malformed));
+        assert_eq!(
+            decode_status(&[0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            Err(WireError::Malformed)
+        );
+        for (generation, revision) in [(0, 1), (1, 0), (2, 1)] {
+            let mut payload = status_payload(0, generation, revision);
+            let mut reader = Reader::new(&payload);
+            assert_eq!(
+                decode_parameter_enumeration_status(&mut reader),
+                Err(WireError::Malformed),
+                "generation {generation}/revision {revision} must be invalid"
+            );
+            payload.clear();
+        }
+
+        // Unknown invalidation reason and zero last-generation are malformed.
+        for mut payload in [vec![1], vec![1]] {
+            push_u64(&mut payload, 0);
+            push_u8(&mut payload, 0);
+            assert_eq!(decode_status(&payload), Err(WireError::Malformed));
+        }
+        let mut payload = vec![1];
+        push_u64(&mut payload, 1);
+        push_u8(&mut payload, 1);
+        assert_eq!(decode_status(&payload), Err(WireError::Malformed));
+
+        // The row count is bounded before allocation/row decode.
+        let mut payload = status_payload(0, 1, 1);
+        payload.truncate(1 + 8 + 8);
+        push_u32(
+            &mut payload,
+            u32::try_from(MAX_PARAMETER_SNAPSHOT_ROWS).unwrap_or(u32::MAX) + 1,
+        );
+        assert_eq!(decode_status(&payload), Err(WireError::LimitExceeded));
+
+        let valid_flags = ParamFlags::AUTOMATABLE.bits();
+        for (name, id, min_value, max_value, default_value, flags) in [
+            ("duplicate id", 1, 0.0, 1.0, 0.0, valid_flags),
+            ("reserved id", u32::MAX, 0.0, 1.0, 0.0, valid_flags),
+            ("non-finite minimum", 2, f64::NAN, 1.0, 0.0, valid_flags),
+            ("reversed range", 3, 2.0, 1.0, 0.0, valid_flags),
+            (
+                "non-finite default",
+                4,
+                0.0,
+                1.0,
+                f64::INFINITY,
+                valid_flags,
+            ),
+            ("invalid flags", 5, 0.0, 1.0, 0.0, 0x8000_0000),
+        ] {
+            let duplicate = name == "duplicate id";
+            let mut payload = status_payload(if duplicate { 2 } else { 1 }, 1, 1);
+            push_raw_row(&mut payload, id, min_value, max_value, default_value, flags);
+            if duplicate {
+                push_raw_row(&mut payload, id, min_value, max_value, default_value, flags);
+            }
+            assert_eq!(
+                decode_status(&payload),
+                Err(WireError::Malformed),
+                "{name} must reject the table"
+            );
+        }
+
+        // An over-bound row string is the bounded-field rejection, not an
+        // allocation or a truncated successful row.
+        let mut payload = status_payload(1, 1, 1);
+        push_u32(&mut payload, 6);
+        push_u32(&mut payload, WIRE_MAX_STRING_BYTES + 1);
+        assert!(matches!(
+            decode_status(&payload),
+            Err(WireError::LimitExceeded | WireError::Truncated)
+        ));
     }
 
     #[test]
@@ -6009,8 +6328,8 @@ mod tests {
     }
 
     #[test]
-    fn wire_version_is_v12() {
-        assert_eq!(WIRE_VERSION, 12);
+    fn wire_version_is_v13() {
+        assert_eq!(WIRE_VERSION, 13);
     }
 
     #[test]
@@ -6099,14 +6418,15 @@ mod tests {
                 "ParamInfo presence tag {tag} must be rejected",
             );
         }
-        // Reply tags > 13 are outside the vocabulary (tags 8-10 are
+        // Reply tags > 14 are outside the vocabulary (tags 8-10 are
         // report/notice payloads; 11-12 are the wire-v11 capture
-        // agreement payloads; 13 is wire-v12 provenance).
+        // agreement payloads; 13 is wire-v12 provenance; 14 is the
+        // wire-v13 parameter snapshot payload).
         let mut payload = Vec::new();
         push_u64(&mut payload, 1);
         push_u32(&mut payload, 0);
         push_u8(&mut payload, REPLY_OK);
-        push_u8(&mut payload, 14);
+        push_u8(&mut payload, 15);
         assert_eq!(
             decode(&raw_frame(KIND_REPLY, &payload)),
             Err(WireError::Malformed)
@@ -6853,9 +7173,10 @@ mod tests {
                 capabilities: 0
             }
         );
-        // Bits 0/1/2 are assigned (GUI floating/state capture/provenance);
-        // every unassigned bit stays the defined reserved rejection.
-        for capabilities in [0b1000_u32, 0xFFFF_FFF8] {
+        // Bits 0/1/2/3 are assigned (GUI floating/state capture/provenance/
+        // parameter snapshot); every unassigned bit stays the defined
+        // reserved rejection.
+        for capabilities in [0b1_0000_u32, 0xFFFF_FFF0] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {

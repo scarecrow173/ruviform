@@ -138,10 +138,12 @@ use ruviform_plugin_core::wire::{self, Command as WireCommand, Message, Reply as
 use ruviform_plugin_core::{
     AdapterLoadProvenance, BufferView, BufferViewMut, DirtyNotice, ErasedPlugin, ErasedVideoPlugin,
     Event, EventList, HostError, HostInput, HostOutput, Lifecycle, LifecycleEvent, LifecycleState,
-    OwnedPluginDescriptor, ParamId, ParamNotice, PlainParamValue, PluginFactory, PluginProvenance,
-    PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProvenanceField,
-    StateCaptureAgreementCapability, StateCaptureIssuer, StateCaptureMode, StateCaptureOutcome,
-    StateCaptureProvenance, VideoPluginFactory, VideoProcessConfig, stable_state_capture_boundary,
+    OwnedPluginDescriptor, ParamId, ParamInfoOwned, ParamNotice, ParameterGenerationTracker,
+    ParameterInvalidationReason, ParameterScanResult, PlainParamValue, PluginFactory,
+    PluginProvenance, PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProvenanceField,
+    RescanAspects, StateCaptureAgreementCapability, StateCaptureIssuer, StateCaptureMode,
+    StateCaptureOutcome, StateCaptureProvenance, VideoPluginFactory, VideoProcessConfig,
+    stable_state_capture_boundary,
 };
 use ruviform_video_core::VideoFrame;
 
@@ -167,11 +169,13 @@ const EXIT_USAGE: u8 = 2;
 #[cfg(windows)]
 const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_GUI_FLOATING
     | wire::WIRE_CAPABILITY_STATE_CAPTURE
-    | wire::WIRE_CAPABILITY_PROVENANCE;
+    | wire::WIRE_CAPABILITY_PROVENANCE
+    | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT;
 /// The non-Windows counterpart — see the Windows arm above.
 #[cfg(not(windows))]
-const AUDIO_HELLO_CAPABILITIES: u32 =
-    wire::WIRE_CAPABILITY_STATE_CAPTURE | wire::WIRE_CAPABILITY_PROVENANCE;
+const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_STATE_CAPTURE
+    | wire::WIRE_CAPABILITY_PROVENANCE
+    | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT;
 
 /// The child-process entry point — a plugin binary calls this from
 /// `main` and returns the result as the process exit code.
@@ -469,6 +473,10 @@ struct InstanceEntry {
     /// Tokens never cross instances; dropping the entry drops the
     /// issuer with the handle.
     capture_issuer: StateCaptureIssuer,
+    /// Host-owned post-attach parameter snapshot registry. Query reads
+    /// this immutable state only; refresh alone runs the non-RT plugin
+    /// scan hook. Generation/revision/lineage rules stay in core.
+    parameter_tracker: ParameterGenerationTracker,
     /// Surface bookkeeping (wire v6) — `Some` while an `Opened` reply
     /// minted a live GUI surface for this instance, `None` before and
     /// after the surface's fold. `#[cfg(windows)]`: off Windows the
@@ -646,6 +654,7 @@ impl Runner {
                 dirty_backlog: Vec::new(),
                 param_backlog: Vec::new(),
                 capture_issuer: StateCaptureIssuer::new(),
+                parameter_tracker: ParameterGenerationTracker::new(),
                 #[cfg(windows)]
                 gui_handle: None,
             },
@@ -777,6 +786,34 @@ fn guarded<R, P: ?Sized>(plugin: &mut P, hook: impl FnOnce(&mut P) -> R) -> Resu
     catch_unwind(AssertUnwindSafe(|| hook(plugin))).map_err(|_| HostError::PluginFailed)
 }
 
+/// Owned copy of the legacy static table — the static-only fallback,
+/// never evidence that a live post-attach ABI scan ran.
+fn static_parameter_rows(plugin: &dyn ErasedPlugin) -> Vec<ParamInfoOwned> {
+    plugin.params().iter().map(ParamInfoOwned::from).collect()
+}
+
+/// Conservative structural-rescan classification matching the L0 host:
+/// value/text/info-like notices do not invalidate write capability, while
+/// all/reload/io/other and unknown retained bits do.
+fn is_structural_rescan(notice: &ParamNotice) -> bool {
+    let ParamNotice::RescanRequested { aspects } = notice else {
+        return false;
+    };
+    let non_structural = RescanAspects::VALUES.bits()
+        | RescanAspects::INFO.bits()
+        | RescanAspects::TEXT.bits()
+        | RescanAspects::LATENCY.bits()
+        | RescanAspects::MIDI_CC.bits()
+        | RescanAspects::KEYSWITCH.bits();
+    aspects.bits() & !non_structural != 0
+}
+
+fn invalidate_for_param_notices(tracker: &mut ParameterGenerationTracker, drained: &[ParamNotice]) {
+    if drained.iter().any(is_structural_rescan) {
+        tracker.invalidate_structural(ParameterInvalidationReason::StructuralChange);
+    }
+}
+
 impl InstanceEntry {
     /// Dispatches one instance-scoped `wire::Command`, mirroring
     /// the L0 `InProcessHost` semantics. Plugin hooks run under
@@ -815,6 +852,10 @@ impl InstanceEntry {
             WireCommand::QueryProvenance => Ok(WireReply::Provenance {
                 provenance: Box::new(self.provenance()),
             }),
+            WireCommand::GetParameterSnapshot => Ok(WireReply::ParameterSnapshot {
+                status: self.parameter_tracker.status().clone(),
+            }),
+            WireCommand::ReenumerateParameters => self.reenumerate_parameters(),
             WireCommand::RestoreState { bytes } => {
                 guarded(&mut *self.instance, |plugin| plugin.restore_state(&bytes))
                     .and_then(|inner| inner)
@@ -926,6 +967,35 @@ impl InstanceEntry {
         })
     }
 
+    /// Initial post-attach scan attempt. Scan failure leaves `Unknown`
+    /// without turning a successful lifecycle transition into a scan
+    /// verdict; explicit refresh is the retry surface. `Unsupported`
+    /// means static-only, so generation 1 is assembled from `params()`.
+    fn scan_initial_parameters(&mut self) {
+        let scan = match guarded(&mut *self.instance, ErasedPlugin::enumerate_parameters) {
+            Ok(Ok(rows)) => ParameterScanResult::Complete(rows),
+            Ok(Err(HostError::Unsupported)) => {
+                ParameterScanResult::Complete(static_parameter_rows(&*self.instance))
+            }
+            Ok(Err(_)) | Err(_) => ParameterScanResult::Failed,
+        };
+        let _ = self.parameter_tracker.apply_scan(scan);
+    }
+
+    /// Explicit non-RT re-enumeration: only a complete hook result is
+    /// offered to the tracker; hook failure/panic and invalid publication
+    /// never mutate the prior snapshot.
+    fn reenumerate_parameters(&mut self) -> Result<WireReply, HostError> {
+        let rows = guarded(&mut *self.instance, ErasedPlugin::enumerate_parameters)
+            .and_then(|inner| inner)?;
+        self.parameter_tracker
+            .apply_scan(ParameterScanResult::Complete(rows))
+            .map_err(|_| HostError::PluginFailed)?;
+        Ok(WireReply::ParameterSnapshot {
+            status: self.parameter_tracker.status().clone(),
+        })
+    }
+
     /// `DrainOutputReports` (wire v4, Issue #253): pull the plugin's
     /// since-last-drain reports into the entry backlog, then answer
     /// the oldest `WIRE_MAX_EVENTS` — producer order preserved, the
@@ -967,9 +1037,11 @@ impl InstanceEntry {
     /// chunked, lifecycle-ungated contract as
     /// [`Self::drain_output_reports`].
     fn drain_param_notices(&mut self) -> Result<WireReply, HostError> {
+        let before = self.param_backlog.len();
         guarded(&mut *self.instance, |plugin| {
             plugin.drain_param_notices(&mut self.param_backlog);
         })?;
+        invalidate_for_param_notices(&mut self.parameter_tracker, &self.param_backlog[before..]);
         let take = self
             .param_backlog
             .len()
@@ -990,6 +1062,7 @@ impl InstanceEntry {
                 self.lifecycle
                     .transition(LifecycleEvent::Initialize)
                     .map_err(HostError::Lifecycle)?;
+                self.scan_initial_parameters();
                 Ok(WireReply::Ok)
             }
             Ok(Err(error)) => {
@@ -1905,23 +1978,27 @@ mod tests {
     }
 
     /// The `Hello.capabilities` seam: the audio runner advertises the
-    /// wire-v11 state-capture and wire-v12 provenance mechanism bits on
-    /// every OS, plus the GUI-floating mechanism bit exactly where that
-    /// mechanism exists — Windows. `run_video` always passes `0`; its
-    /// dispatch owns none of those mechanisms.
+    /// wire-v11 state-capture, wire-v12 provenance, and wire-v13
+    /// parameter-snapshot mechanism bits on every OS, plus the
+    /// GUI-floating mechanism bit exactly where that mechanism exists —
+    /// Windows. `run_video` always passes `0`; its dispatch owns none of
+    /// those mechanisms.
     #[test]
-    fn audio_hello_capabilities_advertise_capture_and_platform_gui() {
+    fn audio_hello_capabilities_advertise_audio_mechanisms() {
         #[cfg(windows)]
         assert_eq!(
             AUDIO_HELLO_CAPABILITIES,
             wire::WIRE_CAPABILITY_GUI_FLOATING
                 | wire::WIRE_CAPABILITY_STATE_CAPTURE
                 | wire::WIRE_CAPABILITY_PROVENANCE
+                | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
         );
         #[cfg(not(windows))]
         assert_eq!(
             AUDIO_HELLO_CAPABILITIES,
-            wire::WIRE_CAPABILITY_STATE_CAPTURE | wire::WIRE_CAPABILITY_PROVENANCE
+            wire::WIRE_CAPABILITY_STATE_CAPTURE
+                | wire::WIRE_CAPABILITY_PROVENANCE
+                | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
         );
     }
 }
