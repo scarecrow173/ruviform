@@ -27,7 +27,7 @@ metadata:
 
 ## Summary
 
-production bridge に scoped offline render attestation を受け取る additive seam を追加し、attestation なし・scope mismatch・未検証入力を `Verified` に昇格しない fail-closed projection を実装した。capability matrix に独立した `offline_render` 次元を追加し、AC4-7で real ABI positive harnessと scoped L1 evidence、AC8 residual sliceで crash/timeout injectionと failure outcome matrixを実装した。foundation slice当時の structural testを real ABI execution evidenceへ転用しない。
+production bridge に scoped offline render attestation を受け取る additive seam を追加し、attestation なし・scope mismatch・未検証入力を `Verified` に昇格しない fail-closed projection を実装した。capability matrix に独立した `offline_render` 次元を追加し、AC4-7で real ABI positive harnessと scoped L1 evidence、AC8 residual sliceで crash/timeout injectionと failure outcome matrix、render program digest runtime照合、rf#1072 capture provenance統合、host provenance queryを実装した。foundation slice当時の structural testを real ABI execution evidenceへ転用しない。
 
 ## Context
 
@@ -61,7 +61,7 @@ Issue rf#1071 は `OfflineRenderSupport::Verified` を scoped attestation に基
 1. **additive seam** — `AttachConfig` へ必須 field を追加せず、`attach_with_offline_attestation` を採用した。既存 API と plugin-test crate を破壊しない。
 2. **fail-closed projection** — attestation なし、scope mismatch、`NotRun`/`Unsupported`/`Failed` は `Unknown`。一致した `Declared` は `Declared`。いずれも `Verified` に昇格しない。
 3. **bridge が照合する範囲** — bus table、port format、bounds、process config、frame base、delivery policy、budget、live-input presence、endpoint latency を attach 時に照合する。
-4. **trust boundary** — plugin identity/artifact/ABI/host mode/adapter revision、initial state digest、transport/event program digest、tail は現行 host API から bridge が独立再証明できない provenance である。verification harness/issuer が対象 instance に結び付ける責務を持ち、in-process constructor は暗号学的真正性保証ではない。
+4. **trust boundary** — foundation slice当時は plugin identity/artifact/ABI/host mode/adapter revisionを bridge が独立再証明できなかった。host provenance query slice以降、これらは production queryで照合する。initial state digest、transport/event program digest、tail は query対象外であり、verification harness/issuerと runtime gateが対象 instanceへ結び付ける責務を持つ。in-process constructor は暗号学的真正性保証ではない。
 5. **L0/L1 non-transfer** — real ABI positive scope は L1 を前提に設計する。foundation slice当時は L1 execution evidenceを取得していなかったが、AC4-7で取得済みである。L0 native fixture testは plumbing証拠であり real ABI evidenceではない。
 6. **matrix の正直な scope** — foundation slice当時は backend一般の `offline_render`を全て `Unknown`とした。AC4-7の scoped evidence後は `Backend::L1.offline_render`だけが scope限定で `Verified`であり、ABI-wide rowsは `Unknown`のままである。
 
@@ -85,18 +85,14 @@ canonical lane matrix は `evidence/rf1071/verification.md` のとおり、指�
 
 ## Risks
 
-- positive attestation constructor は in-process API であり、caller が契約に反して手組みすることを型だけでは防げない。design/spec はこれを禁止し、positive issuance を後続 harness の責務としている。
-- bridge は plugin identity/artifact/ABI/host mode/adapter revision を独立再証明できない。 provenance query がない現行 host API の制約であり、後続 surface で authoritative にする必要がある。
-- render program digest と attestation scopeの実行時照合は未実装である。foundation slice は attestationの保持と attach-time projection に限定される。
+- positive attestation constructor は in-process API であり、caller が契約に反して手組みすることを型だけでは防げない。positive issuance は real ABI harnessの責務であり、constructor通過だけを execution evidenceにしない。
+- host provenance queryは adapterが観測できる範囲に限定される。statically linked factoryや adapterが artifactを測定できない layerでは `Unsupported`/`Unknown` のままであり、市販 plugin一般や registration宣言へ拡張しない。
 - synthetic positive projection test は plumbing を確認するだけであり、real ABI plugin が verified である証拠ではない。
 
 ## Follow-ups
 
-- real ABI VST3/CLAP test plugin を production scan/load/instantiate/activate/start/attach 経路で使う offline verification harness。
-- positive `Verified` issuance、deterministic stateful oracle、non-default block split/callback chunk proof。
-- L1 out-of-process real ABI execution evidence。
-- render program digest と `PluginNode` 保持 attestationの実行時照合。
-- host provenance query（descriptor/artifact/ABI/revision）の authoritative surface。
+- sub-`max_frames` split/callback chunk の positive equivalence。
+- consumer repository での artifact eligibility利用。
 - docs index は生成物であり、Coordinator が統合時に整備する。
 
 
@@ -117,9 +113,8 @@ provisional measurementは attestation循環を解くための test-local input�
 
 ### Remaining residual
 
-- AC8 crash/timeout injection matrixは実装済み。残るのは render program digest runtime照合、host provenance query、sub-`max_frames` split positive化である。rf#1072 capture provenance語彙統合は後続sliceで実装された。
+- AC4-7 update時点では render program digest runtime照合、host provenance query、sub-`max_frames` split positive化が後続だった。前2者は後続sliceで実装済みである。
 - sub-`max_frames` splitで latency/orderを positiveに保つには scope外の render driver/`PluginNode`/host latency model変更が必要である。
-- render program digest runtime照合、host provenance queryは後続。
 
 
 ## AC8 implementation update（2026-11-30）
@@ -143,7 +138,7 @@ provisional measurementは attestation循環を解くための test-local input�
 
 ### Remaining residual
 
-- render program digest runtime照合、host provenance queryは未実装。
+- AC8 update時点では render program digest runtime照合と host provenance queryが後続だった。両者は後続sliceで実装済みである。
 - sub-`max_frames` splitを positiveにする render driver/`PluginNode`/host latency model変更はlease外。
 - consumer側 artifact eligibility利用は未実装。
 
@@ -163,7 +158,7 @@ canonical lane `mise run test-l1-real-plugin` で VST3/CLAP positive confirmatio
 
 ### Remaining residual
 
-host provenance query、sub-`max_frames` split positive化、consumer利用、Created boundary real ABI capture、echo-mismatch/expiry real ABI拡張は未対応である。render program digest runtime照合は次節の updateで実装した。
+capture provenance integration update時点では host provenance query、sub-`max_frames` split positive化、consumer利用、Created boundary real ABI captureが未対応だった。render program digest runtime照合は次節の updateで、host provenance queryは最終節の updateで実装した。
 
 ## render program digest runtime verification update（2026-11-30）
 
@@ -180,4 +175,30 @@ canonical lane `mise run test-l1-real-plugin` の実走で、両ABI baseline con
 
 ### Remaining residual
 
-host provenance query、sub-`max_frames` split positive化、consumer利用、Created boundary real ABI capture、echo-mismatch/expiry real ABI拡張は本 sliceでも未対応である。docs indexは Coordinatorが統合時に整備する。
+sub-`max_frames` split positive化、consumer利用、Created boundary real ABI captureは本 sliceでも未対応である。host provenance queryは次節の updateで実装した。docs indexは Coordinatorが統合時に整備する。
+
+
+## host provenance query implementation update（2026-11-30）
+
+### Changes
+
+- `ruviform-plugin-core` に `ProvenanceAuthority`、`ProvenanceField<T>`、owned descriptor、artifact/ABI/host mode/adapter revision/instance identity、`AdapterLoadProvenance`、`PluginProvenance`、bounded SHA-256 helperを追加した。wire v12へ instance-scoped `QueryProvenance`（tag 34）と `Provenance`（tag 13）、capability bit `0x4`、owned/bounded codec、roundtrip/malformed/reply mismatch testsを追加した。
+- `ruviform-plugin-host` の L0/composite hostへ `HostCommand::QueryProvenance`/`HostReply::Provenance` を追加した。L0は static factoryでは artifact/ABI/revisionを `Unsupported` とし、adapter-backed factoryでは adapter観測値を返す。L1 parentは child replyの artifact/ABI/revisionを通し、host modeと public handle instance tokenだけを overlayする。
+- `ruviform-plugin-export` の child runnerへ query dispatchを追加し、VST3/CLAP adapterが実際に loadした artifact bytesの lowercase SHA-256、ABI名、adapter crate version（`CARGO_PKG_VERSION`）を `AdapterLoadProvenance` として返すようにした。parent registration宣言や test harnessだけの fixture hashは使っていない。
+- bridgeは `attach_with_offline_attestation` で queryし、descriptor authority `ScanVerified`、artifact/ABI/host mode/adapter revision/instance authority `HostObserved`、値一致、instance token一致をすべて要求する。失敗・Unsupported・Unknown・authority/値 mismatchでは `Verified` に投影しない。queryは non-RT attach pathだけであり RT callbackへ allocation/blockingを追加していない。
+- VST3/CLAP offline harnessは positive provenance一致、`provenance_instance_mismatch`、`provenance_binary_mismatch` を production L1経路で記録する。outcome schemaは `rf1071-offline-outcome/5`。scope mismatch negativeも instance binding済み attestationで検査する。
+
+### Decisions During Implementation
+
+1. adapter revisionは adapter crate versionとし、workspace git commitや harness helperの `git_revision` を authoritative provenanceに使わない。
+2. instance tokenは `l0|l1:<pid>:<host run id>:<slot>:<generation>`。永続IDや暗号学的真正性ではなく、同一binaryの別instanceとslot再利用を host-localに区別する bindingである。
+3. statically linked native fixtureには外部binary artifactがないため artifact/ABI/revisionは `Unsupported`。市販 plugin一般への適用や registration宣言による補完はしない。
+4. L1 childは自分の process-local host mode/instanceを決めず、parent compositeが authoritative overlayする。
+
+### Validation
+
+canonical lane matrixと raw outcome evidenceは `evidence/rf1071/verification.md` / `evidence/rf1071/offline-outcome.json` に記録する。wire codec、host query、bridge negative、real ABI positive/mismatchは canonical `mise` laneで検証し、補助 direct cargo実行は evidenceへ canonical扱いで記録しない。
+
+### Remaining residual
+
+sub-`max_frames` split positive化、consumer利用、Created boundary real ABI capture、市販 plugin一般への offline equivalence拡張は未対応である。docs indexは Coordinatorが統合時に整備する。

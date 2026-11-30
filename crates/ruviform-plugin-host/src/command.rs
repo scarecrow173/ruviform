@@ -22,7 +22,7 @@ use ruviform_plugin_core::{PluginDescriptor, ProcessConfig, StateCaptureMode};
 pub use ruviform_plugin_core::{
     FailureCause, GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
     GuiPopupKind, GuiSize, HostError, ParentLease, ParentSlotLease, PluginEditorSessionId,
-    PluginHandle, StateCaptureContext, StateCaptureOutcome,
+    PluginHandle, PluginProvenance, StateCaptureContext, StateCaptureOutcome,
 };
 
 /// A non-RT host operation expressed as serializable plain data.
@@ -198,6 +198,11 @@ pub enum HostCommand {
         /// `true` opens the popup, `false` closes it.
         open: bool,
     },
+    /// Query host-instance provenance (rf#1071) — non-RT control only.
+    QueryProvenance {
+        /// Target instance.
+        handle: PluginHandle,
+    },
 }
 
 /// The reply payload of a successful [`HostCommand`].
@@ -242,5 +247,10 @@ pub enum HostReply {
         /// report; an in-process surface reports the bits its
         /// accepted open proved (`dock` | `close`).
         capabilities: u32,
+    },
+    /// `QueryProvenance` result.
+    Provenance {
+        /// Host-instance provenance dimensions.
+        provenance: Box<PluginProvenance>,
     },
 }

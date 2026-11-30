@@ -226,9 +226,10 @@ impl MiniHost {
     }
 
     /// `Hello` must be the first frame, at `WIRE_VERSION`. Every audio
-    /// runner advertises the wire-v11 state-capture mechanism bit; on
-    /// Windows it also advertises the GUI-floating mechanism bit (wire
-    /// v6). Neither bit claims per-instance plugin support.
+    /// runner advertises the wire-v11 state-capture and wire-v12
+    /// provenance-query mechanism bits; on Windows it also advertises the
+    /// GUI-floating mechanism bit (wire v6). No bit claims per-instance
+    /// plugin support.
     fn expect_hello(&self) {
         match self.recv() {
             Message::Hello {
@@ -239,11 +240,16 @@ impl MiniHost {
                 #[cfg(windows)]
                 assert_eq!(
                     capabilities,
-                    wire::WIRE_CAPABILITY_GUI_FLOATING | wire::WIRE_CAPABILITY_STATE_CAPTURE,
-                    "the audio runner must advertise the GUI and capture mechanism bits on Windows"
+                    wire::WIRE_CAPABILITY_GUI_FLOATING
+                        | wire::WIRE_CAPABILITY_STATE_CAPTURE
+                        | wire::WIRE_CAPABILITY_PROVENANCE,
+                    "the audio runner must advertise the GUI, capture, and provenance mechanism bits on Windows"
                 );
                 #[cfg(not(windows))]
-                assert_eq!(capabilities, wire::WIRE_CAPABILITY_STATE_CAPTURE);
+                assert_eq!(
+                    capabilities,
+                    wire::WIRE_CAPABILITY_STATE_CAPTURE | wire::WIRE_CAPABILITY_PROVENANCE
+                );
             }
             other => panic!("expected Hello, got {other:?}"),
         }

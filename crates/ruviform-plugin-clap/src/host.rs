@@ -228,13 +228,14 @@ use ruviform_audio_core::ChannelLayout;
 use ruviform_media_core::{MidiEvent, MidiKind, MidiValue, TransportStatus};
 use ruviform_plugin_core::wire::{WIRE_MAX_FRAMES, WIRE_MAX_STRING_BYTES};
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ClearAspects, DirtyNotice,
-    DirtyNoticeQueue, ErasedPlugin, Event, EventKind, EventList, GuiFocusTarget, GuiHandle,
-    GuiKeyDirection, GuiKeyEvent, GuiPopupKind, GuiRequest, GuiSize, HostError, LifecycleState,
-    ParamFlags, ParamId, ParamInfo, ParamNotice, ParamNoticeQueue, ParentLease, Plugin,
-    PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, PresetLocation, ProcessConfig,
-    ProcessContext, ProcessResult, ProcessStatus, RescanAspects, StateCaptureCapability,
-    StateCaptureContext, StateCaptureResponse, StateCaptureScope, TransportInfo, erase,
+    AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole,
+    ClearAspects, DirtyNotice, DirtyNoticeQueue, ErasedPlugin, Event, EventKind, EventList,
+    GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiPopupKind, GuiRequest, GuiSize,
+    HostError, LifecycleState, ParamFlags, ParamId, ParamInfo, ParamNotice, ParamNoticeQueue,
+    ParentLease, Plugin, PluginArtifactIdentity, PluginDescriptor, PluginFactory, PluginProcessor,
+    PrepareError, PresetLocation, ProcessConfig, ProcessContext, ProcessResult, ProcessStatus,
+    RescanAspects, StateCaptureCapability, StateCaptureContext, StateCaptureResponse,
+    StateCaptureScope, TransportInfo, erase, sha256_hex,
 };
 
 use crate::adapt::{translate_output_event, translate_output_notice};
@@ -781,6 +782,10 @@ pub struct ClapLibrary {
     /// scanned plugin, enumerated once at load (see `enumerate_params`
     /// for why discovery needs a throwaway instance).
     params_tables: Vec<&'static [ParamInfo]>,
+    /// Lowercase SHA-256 of the file bytes at the path this library was
+    /// loaded from, measured after a successful load. `None` means the
+    /// measurement was unavailable; it is not a registration declaration.
+    artifact_sha256: Option<String>,
 }
 
 impl ClapLibrary {
@@ -809,7 +814,10 @@ impl ClapLibrary {
         // through clack's checked APIs, and `host` keeps this the
         // crate's single unsafe boundary.
         let entry = unsafe { PluginEntry::load(path.as_ref()) }.map_err(ClapHostError::entry)?;
-        Self::from_entry(entry)
+        let artifact_sha256 = std::fs::read(path.as_ref())
+            .ok()
+            .map(|bytes| sha256_hex(&bytes));
+        Self::from_entry(entry, artifact_sha256)
     }
 
     /// Descriptor + params scan shared by `load` — queries the
@@ -818,7 +826,10 @@ impl ClapLibrary {
     /// table here (once per load — `factories()` only reads the
     /// cache, so repeated calls neither re-instantiate a throwaway
     /// plugin nor leak a fresh table).
-    fn from_entry(entry: PluginEntry) -> Result<Self, ClapHostError> {
+    fn from_entry(
+        entry: PluginEntry,
+        artifact_sha256: Option<String>,
+    ) -> Result<Self, ClapHostError> {
         let factory = entry
             .get_plugin_factory()
             .ok_or(ClapHostError::MissingPluginFactory)?;
@@ -845,6 +856,7 @@ impl ClapLibrary {
             plugin_ids: plugin_ids.into_boxed_slice(),
             descriptors,
             params_tables,
+            artifact_sha256,
         })
     }
 
@@ -877,6 +889,7 @@ impl ClapLibrary {
                 entry: self.entry.clone(),
                 plugin_id: plugin_id.clone(),
                 host_info: self.host_info.clone(),
+                artifact_sha256: self.artifact_sha256.clone(),
             })
             .collect()
     }
@@ -1043,6 +1056,15 @@ fn enumerate_bus_table(handle: PluginMainThreadHandle<'_>) -> Option<Vec<BusDesc
 }
 
 // ---------------------------------------------------------------------------
+// Adapter provenance
+// ---------------------------------------------------------------------------
+
+/// Adapter implementation revision reported through the rf#1071 provenance
+/// query. rf#1071 defines this as this adapter crate's `CARGO_PKG_VERSION`,
+/// not the caller's git checkout revision.
+pub const ADAPTER_REVISION: &str = env!("CARGO_PKG_VERSION");
+
+// ---------------------------------------------------------------------------
 // Factory
 // ---------------------------------------------------------------------------
 
@@ -1058,11 +1080,24 @@ pub struct ClapPluginFactory {
     entry: PluginEntry,
     plugin_id: CString,
     host_info: HostInfo,
+    /// Artifact digest measured by this adapter at load time.
+    artifact_sha256: Option<String>,
 }
 
 impl PluginFactory for ClapPluginFactory {
     fn descriptor(&self) -> PluginDescriptor {
         self.descriptor
+    }
+
+    fn adapter_load_provenance(&self) -> Option<AdapterLoadProvenance> {
+        Some(AdapterLoadProvenance {
+            artifact: self
+                .artifact_sha256
+                .clone()
+                .map(PluginArtifactIdentity::BinarySha256),
+            abi: "clap".to_owned(),
+            adapter_revision: ADAPTER_REVISION.to_owned(),
+        })
     }
 
     fn create(&self) -> Box<dyn ErasedPlugin> {

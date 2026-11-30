@@ -136,12 +136,12 @@ use ruviform_media_core::MediaTime;
 use ruviform_plugin_core::GuiHandle;
 use ruviform_plugin_core::wire::{self, Command as WireCommand, Message, Reply as WireReply};
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, DirtyNotice, ErasedPlugin, ErasedVideoPlugin, Event, EventList,
-    HostError, HostInput, HostOutput, Lifecycle, LifecycleEvent, LifecycleState, ParamId,
-    ParamNotice, PlainParamValue, PluginFactory, PrepareError, ProcessConfig, ProcessContext,
-    ProcessResult, StateCaptureAgreementCapability, StateCaptureIssuer, StateCaptureMode,
-    StateCaptureOutcome, StateCaptureProvenance, VideoPluginFactory, VideoProcessConfig,
-    stable_state_capture_boundary,
+    AdapterLoadProvenance, BufferView, BufferViewMut, DirtyNotice, ErasedPlugin, ErasedVideoPlugin,
+    Event, EventList, HostError, HostInput, HostOutput, Lifecycle, LifecycleEvent, LifecycleState,
+    OwnedPluginDescriptor, ParamId, ParamNotice, PlainParamValue, PluginFactory, PluginProvenance,
+    PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProvenanceField,
+    StateCaptureAgreementCapability, StateCaptureIssuer, StateCaptureMode, StateCaptureOutcome,
+    StateCaptureProvenance, VideoPluginFactory, VideoProcessConfig, stable_state_capture_boundary,
 };
 use ruviform_video_core::VideoFrame;
 
@@ -155,19 +155,23 @@ const USAGE: &str = "usage: <runner>";
 const EXIT_USAGE: u8 = 2;
 
 /// The `Hello.capabilities` the audio runner advertises. Wire v11's
-/// [`wire::WIRE_CAPABILITY_STATE_CAPTURE`] bit is present on every OS
-/// because the runner implements the capture verb transport and the
-/// child-side issuer mechanism; it is not a claim that any individual
-/// plugin or instance supports agreement. [`wire::WIRE_CAPABILITY_GUI_FLOATING`]
-/// joins it only where the child-owned UI-thread mechanism exists
+/// [`wire::WIRE_CAPABILITY_STATE_CAPTURE`] bit and wire v12's
+/// [`wire::WIRE_CAPABILITY_PROVENANCE`] bit are present on every OS
+/// because the runner implements those verb transports and child-side
+/// mechanisms; neither is a claim that any individual plugin, instance,
+/// or provenance dimension is supported. [`wire::WIRE_CAPABILITY_GUI_FLOATING`]
+/// joins them only where the child-owned UI-thread mechanism exists
 /// (Windows, this slice). The video runner always passes `0`: its
-/// dispatch owns neither the GUI leg nor the audio state-capture leg.
+/// dispatch owns none of the GUI, audio state-capture, or audio
+/// provenance legs.
 #[cfg(windows)]
-const AUDIO_HELLO_CAPABILITIES: u32 =
-    wire::WIRE_CAPABILITY_GUI_FLOATING | wire::WIRE_CAPABILITY_STATE_CAPTURE;
+const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_GUI_FLOATING
+    | wire::WIRE_CAPABILITY_STATE_CAPTURE
+    | wire::WIRE_CAPABILITY_PROVENANCE;
 /// The non-Windows counterpart — see the Windows arm above.
 #[cfg(not(windows))]
-const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_STATE_CAPTURE;
+const AUDIO_HELLO_CAPABILITIES: u32 =
+    wire::WIRE_CAPABILITY_STATE_CAPTURE | wire::WIRE_CAPABILITY_PROVENANCE;
 
 /// The child-process entry point — a plugin binary calls this from
 /// `main` and returns the result as the process exit code.
@@ -433,6 +437,13 @@ struct Runner {
 /// its own attached shm segment and reusable block staging.
 struct InstanceEntry {
     instance: Box<dyn ErasedPlugin>,
+    /// Owned descriptor snapshot captured from the creating factory.
+    descriptor: OwnedPluginDescriptor,
+    /// Adapter/loader facts measured by the factory, when it is an
+    /// adapter implementation. A plain statically linked factory has
+    /// `None` and the query honestly reports those dimensions as
+    /// unsupported instead of inventing them.
+    adapter_load: Option<AdapterLoadProvenance>,
     lifecycle: Lifecycle,
     context: ProcessContext,
     /// `max_frames` of the last successful `Activate` — bounds the
@@ -615,12 +626,16 @@ impl Runner {
         }
         let segment =
             shm::Segment::attach(shm_key, in_depth, out_depth).map_err(|_| HostError::Ipc)?;
+        let descriptor = OwnedPluginDescriptor::from(self.factories[index].descriptor());
+        let adapter_load = self.factories[index].adapter_load_provenance();
         let plugin = catch_unwind(AssertUnwindSafe(|| self.factories[index].create()))
             .map_err(|_| HostError::PluginFailed)?;
         self.instances.insert(
             instance,
             InstanceEntry {
                 instance: plugin,
+                descriptor,
+                adapter_load,
                 lifecycle: Lifecycle::new(),
                 context: ProcessContext::new(),
                 activated_max_frames: None,
@@ -797,6 +812,9 @@ impl InstanceEntry {
                 .map(|bytes| WireReply::State { bytes }),
             WireCommand::BeginStateCapture => self.begin_state_capture(),
             WireCommand::CaptureState { mode } => self.capture_state(mode),
+            WireCommand::QueryProvenance => Ok(WireReply::Provenance {
+                provenance: Box::new(self.provenance()),
+            }),
             WireCommand::RestoreState { bytes } => {
                 guarded(&mut *self.instance, |plugin| plugin.restore_state(&bytes))
                     .and_then(|inner| inner)
@@ -811,6 +829,39 @@ impl InstanceEntry {
             // family never reaches here — `Runner::dispatch`
             // intercepts it for the marshal leg first.
             _ => Err(HostError::Unsupported),
+        }
+    }
+
+    /// The child-side half of the provenance query. Host placement and
+    /// the parent's public handle identity are not knowable here and stay
+    /// `Unsupported` for the parent to overlay. Descriptor metadata is
+    /// scan/handshake metadata; artifact, ABI and adapter revision are
+    /// adapter observations only when the adapter factory measured them.
+    fn provenance(&self) -> PluginProvenance {
+        PluginProvenance {
+            descriptor: ProvenanceField::scan_verified(self.descriptor.clone()),
+            artifact: self
+                .adapter_load
+                .as_ref()
+                .map_or(ProvenanceField::Unsupported, |load| {
+                    load.artifact
+                        .clone()
+                        .map_or(ProvenanceField::Unknown, ProvenanceField::host_observed)
+                }),
+            abi: self
+                .adapter_load
+                .as_ref()
+                .map_or(ProvenanceField::Unsupported, |load| {
+                    ProvenanceField::host_observed(load.abi.clone())
+                }),
+            host_mode: ProvenanceField::Unsupported,
+            adapter_revision: self
+                .adapter_load
+                .as_ref()
+                .map_or(ProvenanceField::Unsupported, |load| {
+                    ProvenanceField::host_observed(load.adapter_revision.clone())
+                }),
+            instance: ProvenanceField::Unsupported,
         }
     }
 
@@ -1854,21 +1905,23 @@ mod tests {
     }
 
     /// The `Hello.capabilities` seam: the audio runner advertises the
-    /// wire-v11 state-capture mechanism bit on every OS, plus the
-    /// GUI-floating mechanism bit exactly where that mechanism exists —
-    /// Windows. `run_video` always passes `0`; its dispatch owns neither
-    /// mechanism.
+    /// wire-v11 state-capture and wire-v12 provenance mechanism bits on
+    /// every OS, plus the GUI-floating mechanism bit exactly where that
+    /// mechanism exists — Windows. `run_video` always passes `0`; its
+    /// dispatch owns none of those mechanisms.
     #[test]
     fn audio_hello_capabilities_advertise_capture_and_platform_gui() {
         #[cfg(windows)]
         assert_eq!(
             AUDIO_HELLO_CAPABILITIES,
-            wire::WIRE_CAPABILITY_GUI_FLOATING | wire::WIRE_CAPABILITY_STATE_CAPTURE
+            wire::WIRE_CAPABILITY_GUI_FLOATING
+                | wire::WIRE_CAPABILITY_STATE_CAPTURE
+                | wire::WIRE_CAPABILITY_PROVENANCE
         );
         #[cfg(not(windows))]
         assert_eq!(
             AUDIO_HELLO_CAPABILITIES,
-            wire::WIRE_CAPABILITY_STATE_CAPTURE
+            wire::WIRE_CAPABILITY_STATE_CAPTURE | wire::WIRE_CAPABILITY_PROVENANCE
         );
     }
 }

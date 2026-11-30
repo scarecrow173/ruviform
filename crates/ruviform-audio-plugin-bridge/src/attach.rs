@@ -14,10 +14,13 @@ use ruviform_audio::typed::OfflineRenderSupport;
 use ruviform_audio_core::midi_input::TimedMidiInput;
 use ruviform_media_core::{DeliveryPolicy, InBlockTransportSupport, ScheduleBudget, TimeBase};
 use ruviform_plugin_core::{
-    BusDescriptor, LifecycleState, ProcessConfig, StateCaptureAgreementCapability,
+    BusDescriptor, LifecycleState, PluginArtifactIdentity, PluginHostMode, PluginProvenance,
+    ProcessConfig, ProvenanceAuthority, ProvenanceField, StateCaptureAgreementCapability,
     contract_from_process_config, stable_state_capture_boundary,
 };
-use ruviform_plugin_host::{BusReport, EndpointBounds, HostError, PluginHandle, PluginHost};
+use ruviform_plugin_host::{
+    BusReport, EndpointBounds, HostCommand, HostError, HostReply, PluginHandle, PluginHost,
+};
 use ruviform_rt::channel;
 
 use crate::bus::{BusError, bus_to_port_def, validate_buses};
@@ -377,6 +380,10 @@ pub struct OfflineRenderAttestation {
     status: OfflineAttestationStatus,
     evidence: Option<OfflineRenderEvidenceRef>,
     detail: String,
+    /// Host-local instance token this attestation was measured on.
+    /// `None` is deliberately ineligible for `Verified` projection:
+    /// same-binary instance reuse must not inherit the measurement.
+    instance_identity: Option<String>,
 }
 
 /// attestation construction failure。
@@ -452,6 +459,7 @@ impl OfflineRenderAttestation {
             status: OfflineAttestationStatus::Verified,
             evidence: Some(evidence),
             detail: String::new(),
+            instance_identity: None,
         })
     }
 
@@ -479,6 +487,7 @@ impl OfflineRenderAttestation {
             status: OfflineAttestationStatus::Verified,
             evidence: Some(evidence),
             detail: String::new(),
+            instance_identity: None,
         })
     }
 
@@ -545,7 +554,25 @@ impl OfflineRenderAttestation {
             status,
             evidence: None,
             detail,
+            instance_identity: None,
         })
+    }
+
+    /// Binds this attestation to the host-local instance token measured
+    /// by the verification harness. The token is opaque, process-local
+    /// identity evidence — not a cryptographic capability — and is
+    /// compared exactly at attach.
+    #[must_use]
+    pub fn bind_instance(mut self, instance_token: impl Into<String>) -> Self {
+        let token = instance_token.into();
+        self.instance_identity = (!token.is_empty()).then_some(token);
+        self
+    }
+
+    /// The host-local instance token this attestation is bound to.
+    #[must_use]
+    pub fn instance_identity(&self) -> Option<&str> {
+        self.instance_identity.as_deref()
     }
 
     /// 検証 scope。
@@ -591,8 +618,14 @@ impl OfflineRenderAttestation {
             && self.scope.transport_program_sha256 == runtime_transport_program_sha256
     }
 
-    fn support_for(&self, cfg: &AttachConfig, endpoint_latency: u32) -> OfflineRenderSupport {
-        let matches = self.scope.buses == cfg.buses
+    fn support_for(
+        &self,
+        cfg: &AttachConfig,
+        endpoint_latency: u32,
+        provenance_matches: bool,
+    ) -> OfflineRenderSupport {
+        let matches = provenance_matches
+            && self.scope.buses == cfg.buses
             && self.scope.port_format == cfg.port_format
             && self.scope.bounds == cfg.bounds
             && self.scope.process_config == cfg.process_config
@@ -828,6 +861,100 @@ pub fn attach_with_offline_attestation(
     attach_inner(host, handle, cfg, Some(attestation.clone()))
 }
 
+fn artifact_value(artifact: &OfflinePluginArtifact) -> &str {
+    match artifact {
+        OfflinePluginArtifact::BinarySha256(value)
+        | OfflinePluginArtifact::FixtureVersion(value) => value,
+    }
+}
+
+fn provenance_authority<T>(field: &ProvenanceField<T>) -> Option<ProvenanceAuthority> {
+    match field {
+        ProvenanceField::Value { authority, .. } => Some(*authority),
+        _ => None,
+    }
+}
+
+fn host_observed<T>(field: &ProvenanceField<T>) -> bool {
+    provenance_authority(field) == Some(ProvenanceAuthority::HostObserved)
+}
+
+fn provenance_matches(
+    scope: &OfflineRenderScope,
+    expected_instance: Option<&str>,
+    provenance: &PluginProvenance,
+) -> bool {
+    let descriptor_matches = provenance_authority(&provenance.descriptor)
+        == Some(ProvenanceAuthority::ScanVerified)
+        && provenance.descriptor.value().is_some_and(|descriptor| {
+            descriptor.id == scope.plugin_id && descriptor.version == scope.plugin_version
+        });
+    let artifact_matches = host_observed(&provenance.artifact)
+        && provenance.artifact.value().is_some_and(|artifact| {
+            artifact_value(&scope.artifact) == artifact.value()
+                && matches!(
+                    (&scope.artifact, artifact),
+                    (
+                        OfflinePluginArtifact::BinarySha256(_),
+                        PluginArtifactIdentity::BinarySha256(_)
+                    ) | (
+                        OfflinePluginArtifact::FixtureVersion(_),
+                        PluginArtifactIdentity::FixtureVersion(_)
+                    )
+                )
+        });
+    let abi_matches = host_observed(&provenance.abi)
+        && provenance.abi.value().is_some_and(|abi| {
+            matches!(
+                (scope.abi, abi.as_str()),
+                (OfflinePluginAbi::Vst3, "vst3")
+                    | (OfflinePluginAbi::Clap, "clap")
+                    | (OfflinePluginAbi::RuviformNative, "ruviform-native")
+            )
+        });
+    let host_mode_matches = host_observed(&provenance.host_mode)
+        && provenance.host_mode.value().is_some_and(|mode| {
+            matches!(
+                (scope.host_mode, mode),
+                (OfflineHostMode::L0, PluginHostMode::InProcess)
+                    | (OfflineHostMode::L1, PluginHostMode::OutOfProcess)
+            )
+        });
+    let revision_matches = host_observed(&provenance.adapter_revision)
+        && provenance
+            .adapter_revision
+            .value()
+            .is_some_and(|revision| *revision == scope.adapter_revision);
+    let instance_matches = host_observed(&provenance.instance)
+        && expected_instance.is_some_and(|expected| {
+            provenance
+                .instance
+                .value()
+                .is_some_and(|identity| identity.token == expected)
+        });
+    descriptor_matches
+        && artifact_matches
+        && abi_matches
+        && host_mode_matches
+        && revision_matches
+        && instance_matches
+}
+
+fn query_provenance_matches(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    attestation: &OfflineRenderAttestation,
+) -> bool {
+    match host.execute(HostCommand::QueryProvenance { handle }) {
+        Ok(HostReply::Provenance { provenance }) => provenance_matches(
+            attestation.scope(),
+            attestation.instance_identity(),
+            &provenance,
+        ),
+        _ => false,
+    }
+}
+
 fn attach_inner(
     host: &mut PluginHost,
     handle: PluginHandle,
@@ -862,7 +989,11 @@ fn attach_inner(
     let offline_support = attestation
         .as_ref()
         .map_or(OfflineRenderSupport::Unknown, |a| {
-            a.support_for(cfg, endpoint_latency)
+            a.support_for(
+                cfg,
+                endpoint_latency,
+                query_provenance_matches(host, handle, a),
+            )
         });
     let contract =
         contract_from_process_config(&cfg.process_config, InBlockTransportSupport::Unknown);

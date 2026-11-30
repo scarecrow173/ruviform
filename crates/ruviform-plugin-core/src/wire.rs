@@ -101,11 +101,13 @@ use ruviform_video_core::{
 use crate::{
     ClearAspects, DirtyNotice, Event, EventKind, EventList, GuiFocusTarget, GuiHandle,
     GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind, GuiSize, HostError, LifecycleError,
-    LifecycleEvent, LifecycleState, ParamEvent, ParamFlags, ParamId, ParamNotice, ParamValue,
-    ParentLease, PlainParamInfoOwned, PlainParamValue, PluginDescriptor, PluginHandle,
-    PrepareError, PresetLocation, ProcessConfig, ProcessResult, ProcessStatus, RescanAspects,
-    StateCaptureContext, StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance,
-    StateCaptureScope, StateCaptureToken, TransportInfo, VideoProcessConfig,
+    LifecycleEvent, LifecycleState, OwnedPluginDescriptor, ParamEvent, ParamFlags, ParamId,
+    ParamNotice, ParamValue, ParentLease, PlainParamInfoOwned, PlainParamValue,
+    PluginArtifactIdentity, PluginDescriptor, PluginHandle, PluginHostMode, PluginInstanceIdentity,
+    PluginProvenance, PrepareError, PresetLocation, ProcessConfig, ProcessResult, ProcessStatus,
+    ProvenanceAuthority, ProvenanceField, RescanAspects, StateCaptureContext, StateCaptureMode,
+    StateCaptureOutcome, StateCaptureProvenance, StateCaptureScope, StateCaptureToken,
+    TransportInfo, VideoProcessConfig,
 };
 
 /// The protocol version carried by [`Message::Hello`]. A proxy and a
@@ -152,7 +154,12 @@ use crate::{
 /// (tag 33), [`Reply::StateCaptureAgreement`] (tag 11) and
 /// [`Reply::CapturedState`] (tag 12) are additive on top of the v10
 /// tags, which are unchanged.
-pub const WIRE_VERSION: u16 = 11;
+/// `12` is the rf#1071 provenance revision —
+/// [`Command::QueryProvenance`] (tag 34), [`Reply::Provenance`]
+/// (tag 13) and `Hello.capabilities` bit 2
+/// ([`WIRE_CAPABILITY_PROVENANCE`]) are additive on top of the v11
+/// tags, which are unchanged.
+pub const WIRE_VERSION: u16 = 12;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
 /// the GUI floating verb family ([`Command::OpenGui`],
@@ -177,9 +184,15 @@ pub const WIRE_CAPABILITY_GUI_FLOATING: u32 = 0x1;
 /// replies such as `Err(HostError::Unsupported)`.
 pub const WIRE_CAPABILITY_STATE_CAPTURE: u32 = 0x2;
 
+/// `Hello.capabilities` bit 2 — the child advertises the wire-v12
+/// instance provenance query verb ([`Command::QueryProvenance`]). The
+/// advertisement is mechanism capability only; an individual dimension
+/// can still answer `Unknown` or `Unsupported` inside the reply.
+pub const WIRE_CAPABILITY_PROVENANCE: u32 = 0x4;
+
 /// Every `Hello.capabilities` bit assigned at [`WIRE_VERSION`].
 pub(crate) const WIRE_CAPABILITIES_ASSIGNED: u32 =
-    WIRE_CAPABILITY_GUI_FLOATING | WIRE_CAPABILITY_STATE_CAPTURE;
+    WIRE_CAPABILITY_GUI_FLOATING | WIRE_CAPABILITY_STATE_CAPTURE | WIRE_CAPABILITY_PROVENANCE;
 
 /// Maximum frames per processing block carried on the wire
 /// (`Activate` configs and shm block payloads share this bound).
@@ -1026,6 +1039,13 @@ pub enum Command {
         /// Capture mode requested by the parent.
         mode: StateCaptureMode,
     },
+    /// Query the instance-scoped provenance the child can authoritatively
+    /// supply — wire tag 34, wire v12 (rf#1071) → [`Reply::Provenance`].
+    /// Descriptor metadata is plugin-authored scan data; artifact, ABI and
+    /// adapter revision are adapter/loader observations when present. Host
+    /// placement and public instance binding are parent-side facts and stay
+    /// `Unsupported` in the child payload for the parent to overlay.
+    QueryProvenance,
 }
 
 /// The reply payload of a successful wire [`Command`].
@@ -1135,6 +1155,11 @@ pub enum Reply {
         /// Capture bytes plus provenance.
         outcome: StateCaptureOutcome,
     },
+    /// `QueryProvenance` result — wire tag 13, wire v12.
+    Provenance {
+        /// Instance-scoped provenance dimensions.
+        provenance: Box<PluginProvenance>,
+    },
 }
 
 /// The `mode` vocabulary of [`Command::OpenGui`] — how the child
@@ -1234,6 +1259,30 @@ impl From<PluginDescriptor> for Descriptor {
                 .iter()
                 .map(|feature| (*feature).to_owned())
                 .collect(),
+        }
+    }
+}
+
+impl From<Descriptor> for OwnedPluginDescriptor {
+    fn from(descriptor: Descriptor) -> Self {
+        Self {
+            id: descriptor.id,
+            name: descriptor.name,
+            vendor: descriptor.vendor,
+            version: descriptor.version,
+            features: descriptor.features,
+        }
+    }
+}
+
+impl From<OwnedPluginDescriptor> for Descriptor {
+    fn from(descriptor: OwnedPluginDescriptor) -> Self {
+        Self {
+            id: descriptor.id,
+            name: descriptor.name,
+            vendor: descriptor.vendor,
+            version: descriptor.version,
+            features: descriptor.features,
         }
     }
 }
@@ -1929,8 +1978,31 @@ fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), WireError>
         Command::BeginStateCapture | Command::CaptureState { .. } => {
             encode_capture_cmd(command, out);
         }
+        Command::QueryProvenance => push_u8(out, 34),
     }
     Ok(())
+}
+
+fn decode_create_instance_command(reader: &mut Reader<'_>) -> Result<Command, WireError> {
+    let plugin_id = reader.read_string()?;
+    let shm_key = reader.read_string()?;
+    let in_depth = reader.read_u32()?;
+    let out_depth = reader.read_u32()?;
+    // Depth declarations are bounded like every other scalar
+    // that sizes an allocation — `0` is invalid data,
+    // over-bound is the defined length rejection.
+    if in_depth > WIRE_MAX_ELEMENTS || out_depth > WIRE_MAX_ELEMENTS {
+        return Err(WireError::LimitExceeded);
+    }
+    if in_depth == 0 || out_depth == 0 {
+        return Err(WireError::Malformed);
+    }
+    Ok(Command::CreateInstance {
+        plugin_id,
+        shm_key,
+        in_depth,
+        out_depth,
+    })
 }
 
 /// Decodes one verb payload; `verb` is the tag byte the caller
@@ -1966,27 +2038,7 @@ fn decode_command(verb: u8, reader: &mut Reader<'_>) -> Result<Command, WireErro
             })
         }
         9 => Ok(Command::CloseGui),
-        10 => {
-            let plugin_id = reader.read_string()?;
-            let shm_key = reader.read_string()?;
-            let in_depth = reader.read_u32()?;
-            let out_depth = reader.read_u32()?;
-            // Depth declarations are bounded like every other scalar
-            // that sizes an allocation — `0` is invalid data,
-            // over-bound is the defined length rejection.
-            if in_depth > WIRE_MAX_ELEMENTS || out_depth > WIRE_MAX_ELEMENTS {
-                return Err(WireError::LimitExceeded);
-            }
-            if in_depth == 0 || out_depth == 0 {
-                return Err(WireError::Malformed);
-            }
-            Ok(Command::CreateInstance {
-                plugin_id,
-                shm_key,
-                in_depth,
-                out_depth,
-            })
-        }
+        10 => decode_create_instance_command(reader),
         11 => Ok(Command::DestroyInstance),
         12 => {
             let plugin_id = reader.read_string()?;
@@ -2041,6 +2093,7 @@ fn decode_command(verb: u8, reader: &mut Reader<'_>) -> Result<Command, WireErro
         }),
         31 => Ok(Command::DrainParamNotices),
         32 | 33 => decode_state_capture_command(verb, reader),
+        34 => Ok(Command::QueryProvenance),
         _ => Err(WireError::Malformed),
     }
 }
@@ -2132,6 +2185,10 @@ fn encode_reply(reply: &Reply, out: &mut Vec<u8>) -> Result<(), WireError> {
             push_bytes(out, &outcome.bytes);
             encode_state_capture_provenance(&outcome.provenance, out);
         }
+        Reply::Provenance { provenance } => {
+            push_u8(out, 13);
+            encode_plugin_provenance(provenance, out);
+        }
     }
     Ok(())
 }
@@ -2219,6 +2276,9 @@ fn decode_reply(reader: &mut Reader<'_>) -> Result<Reply, WireError> {
                 bytes: reader.read_bytes(WIRE_MAX_STATE_BYTES)?,
                 provenance: decode_state_capture_provenance(reader)?,
             },
+        }),
+        13 => Ok(Reply::Provenance {
+            provenance: Box::new(decode_plugin_provenance(reader)?),
         }),
         _ => Err(WireError::Malformed),
     }
@@ -3424,6 +3484,190 @@ pub fn decode_descriptor(reader: &mut Reader<'_>) -> Result<Descriptor, WireErro
     })
 }
 
+// --- Provenance codecs (WIRE_VERSION 12, rf#1071) --------------------------
+
+fn encode_provenance_authority(authority: ProvenanceAuthority, out: &mut Vec<u8>) {
+    push_u8(
+        out,
+        match authority {
+            ProvenanceAuthority::HostObserved => 0,
+            ProvenanceAuthority::ScanVerified => 1,
+            ProvenanceAuthority::RegistrationDeclared => 2,
+            ProvenanceAuthority::PluginReported => 3,
+        },
+    );
+}
+
+fn decode_provenance_authority(reader: &mut Reader<'_>) -> Result<ProvenanceAuthority, WireError> {
+    match reader.read_u8()? {
+        0 => Ok(ProvenanceAuthority::HostObserved),
+        1 => Ok(ProvenanceAuthority::ScanVerified),
+        2 => Ok(ProvenanceAuthority::RegistrationDeclared),
+        3 => Ok(ProvenanceAuthority::PluginReported),
+        _ => Err(WireError::Malformed),
+    }
+}
+
+fn encode_provenance_field<T>(
+    field: &ProvenanceField<T>,
+    out: &mut Vec<u8>,
+    encode_value: impl FnOnce(&T, &mut Vec<u8>),
+) {
+    match field {
+        ProvenanceField::Unsupported => push_u8(out, 0),
+        ProvenanceField::Unknown => push_u8(out, 1),
+        ProvenanceField::Value { value, authority } => {
+            push_u8(out, 2);
+            encode_provenance_authority(*authority, out);
+            encode_value(value, out);
+        }
+    }
+}
+
+fn decode_provenance_field<T>(
+    reader: &mut Reader<'_>,
+    decode_value: impl FnOnce(&mut Reader<'_>) -> Result<T, WireError>,
+) -> Result<ProvenanceField<T>, WireError> {
+    match reader.read_u8()? {
+        0 => Ok(ProvenanceField::Unsupported),
+        1 => Ok(ProvenanceField::Unknown),
+        2 => {
+            let authority = decode_provenance_authority(reader)?;
+            let value = decode_value(reader)?;
+            Ok(ProvenanceField::Value { value, authority })
+        }
+        _ => Err(WireError::Malformed),
+    }
+}
+
+fn encode_owned_descriptor(descriptor: &OwnedPluginDescriptor, out: &mut Vec<u8>) {
+    encode_descriptor(&Descriptor::from(descriptor.clone()), out);
+}
+
+fn decode_owned_descriptor(reader: &mut Reader<'_>) -> Result<OwnedPluginDescriptor, WireError> {
+    decode_descriptor(reader).map(OwnedPluginDescriptor::from)
+}
+
+fn encode_artifact_identity(artifact: &PluginArtifactIdentity, out: &mut Vec<u8>) {
+    match artifact {
+        PluginArtifactIdentity::BinarySha256(value) => {
+            push_u8(out, 0);
+            push_str(out, value);
+        }
+        PluginArtifactIdentity::FixtureVersion(value) => {
+            push_u8(out, 1);
+            push_str(out, value);
+        }
+    }
+}
+
+fn decode_artifact_identity(reader: &mut Reader<'_>) -> Result<PluginArtifactIdentity, WireError> {
+    let artifact = match reader.read_u8()? {
+        0 => PluginArtifactIdentity::BinarySha256(reader.read_string()?),
+        1 => PluginArtifactIdentity::FixtureVersion(reader.read_string()?),
+        _ => return Err(WireError::Malformed),
+    };
+    let valid = match &artifact {
+        PluginArtifactIdentity::BinarySha256(value) => {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        }
+        PluginArtifactIdentity::FixtureVersion(value) => !value.is_empty(),
+    };
+    if valid {
+        Ok(artifact)
+    } else {
+        Err(WireError::Malformed)
+    }
+}
+
+fn encode_host_mode(mode: PluginHostMode, out: &mut Vec<u8>) {
+    push_u8(
+        out,
+        match mode {
+            PluginHostMode::InProcess => 0,
+            PluginHostMode::OutOfProcess => 1,
+        },
+    );
+}
+
+fn decode_host_mode(reader: &mut Reader<'_>) -> Result<PluginHostMode, WireError> {
+    match reader.read_u8()? {
+        0 => Ok(PluginHostMode::InProcess),
+        1 => Ok(PluginHostMode::OutOfProcess),
+        _ => Err(WireError::Malformed),
+    }
+}
+
+fn encode_nonempty_string(value: &str, out: &mut Vec<u8>) {
+    push_str(out, value);
+}
+
+fn decode_nonempty_string(reader: &mut Reader<'_>) -> Result<String, WireError> {
+    let value = reader.read_string()?;
+    if value.is_empty() {
+        Err(WireError::Malformed)
+    } else {
+        Ok(value)
+    }
+}
+
+fn encode_instance_identity(identity: &PluginInstanceIdentity, out: &mut Vec<u8>) {
+    push_str(out, &identity.token);
+}
+
+fn decode_instance_identity(reader: &mut Reader<'_>) -> Result<PluginInstanceIdentity, WireError> {
+    Ok(PluginInstanceIdentity {
+        token: decode_nonempty_string(reader)?,
+    })
+}
+
+/// Appends a [`PluginProvenance`] in the wire-v12 bounded owned form.
+///
+/// Every dimension carries an availability tag (`Unsupported`, `Unknown`,
+/// or value) and, for values, an authority tag before its payload. Strings
+/// use the same [`WIRE_MAX_STRING_BYTES`] decode bound as descriptors.
+pub fn encode_plugin_provenance(provenance: &PluginProvenance, out: &mut Vec<u8>) {
+    encode_provenance_field(&provenance.descriptor, out, |value, out| {
+        encode_owned_descriptor(value, out);
+    });
+    encode_provenance_field(&provenance.artifact, out, |value, out| {
+        encode_artifact_identity(value, out);
+    });
+    encode_provenance_field(&provenance.abi, out, |value, out| {
+        encode_nonempty_string(value, out);
+    });
+    encode_provenance_field(&provenance.host_mode, out, |value, out| {
+        encode_host_mode(*value, out);
+    });
+    encode_provenance_field(&provenance.adapter_revision, out, |value, out| {
+        encode_nonempty_string(value, out);
+    });
+    encode_provenance_field(&provenance.instance, out, |value, out| {
+        encode_instance_identity(value, out);
+    });
+}
+
+/// Reads a [`PluginProvenance`].
+///
+/// # Errors
+///
+/// [`WireError`] — truncated, invalid UTF-8, over-limit strings/lists,
+/// malformed artifact identity, empty non-empty strings, or unassigned
+/// availability/authority/variant tags.
+pub fn decode_plugin_provenance(reader: &mut Reader<'_>) -> Result<PluginProvenance, WireError> {
+    Ok(PluginProvenance {
+        descriptor: decode_provenance_field(reader, decode_owned_descriptor)?,
+        artifact: decode_provenance_field(reader, decode_artifact_identity)?,
+        abi: decode_provenance_field(reader, decode_nonempty_string)?,
+        host_mode: decode_provenance_field(reader, decode_host_mode)?,
+        adapter_revision: decode_provenance_field(reader, decode_nonempty_string)?,
+        instance: decode_provenance_field(reader, decode_instance_identity)?,
+    })
+}
+
 // --- Video wire types (WIRE_VERSION 3, Issue #118) ------------------------
 //
 // The video domain types are `#[non_exhaustive]` in
@@ -4309,7 +4553,7 @@ mod tests {
                 capabilities: WIRE_CAPABILITY_STATE_CAPTURE,
             }
         );
-        for capabilities in [0b1011_u32, 0b100, 0xFFFF_FFFC] {
+        for capabilities in [0b1011_u32, 0b1000, 0xFFFF_FFF8] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {
@@ -4395,6 +4639,8 @@ mod tests {
             // Wire v11 (Issue #1072) — agreement begin and both capture
             // modes, instance-scoped like `SaveState`.
             (Command::BeginStateCapture, 0),
+            // Wire v12 (rf#1071) — instance-scoped provenance query.
+            (Command::QueryProvenance, 0),
             (
                 Command::CaptureState {
                     mode: StateCaptureMode::AdHoc,
@@ -4511,6 +4757,29 @@ mod tests {
         ]
     }
 
+    fn provenance_reply() -> Reply {
+        Reply::Provenance {
+            provenance: Box::new(PluginProvenance {
+                descriptor: ProvenanceField::scan_verified(OwnedPluginDescriptor {
+                    id: "org.ruviform.test.gain".to_owned(),
+                    name: "Gain".to_owned(),
+                    vendor: "Ruviform".to_owned(),
+                    version: "1.0.0".to_owned(),
+                    features: vec!["audio-effect".to_owned()],
+                }),
+                artifact: ProvenanceField::host_observed(PluginArtifactIdentity::BinarySha256(
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+                )),
+                abi: ProvenanceField::host_observed("vst3".to_owned()),
+                host_mode: ProvenanceField::host_observed(PluginHostMode::OutOfProcess),
+                adapter_revision: ProvenanceField::host_observed("0.1.0".to_owned()),
+                instance: ProvenanceField::host_observed(PluginInstanceIdentity {
+                    token: "l1:123:1:2:0".to_owned(),
+                }),
+            }),
+        }
+    }
+
     #[test]
     fn reply_roundtrip_covers_every_payload() {
         let mut replies = vec![
@@ -4605,6 +4874,7 @@ mod tests {
                 notices: Vec::new(),
             },
         ];
+        replies.push(provenance_reply());
         replies.extend(capture_replies());
         for reply in replies {
             let message = Message::Reply {
@@ -5739,8 +6009,8 @@ mod tests {
     }
 
     #[test]
-    fn wire_version_is_v11() {
-        assert_eq!(WIRE_VERSION, 11);
+    fn wire_version_is_v12() {
+        assert_eq!(WIRE_VERSION, 12);
     }
 
     #[test]
@@ -5829,14 +6099,14 @@ mod tests {
                 "ParamInfo presence tag {tag} must be rejected",
             );
         }
-        // Reply tags > 12 are outside the vocabulary (tags 8-10 are
+        // Reply tags > 13 are outside the vocabulary (tags 8-10 are
         // report/notice payloads; 11-12 are the wire-v11 capture
-        // agreement payloads — all covered above).
+        // agreement payloads; 13 is wire-v12 provenance).
         let mut payload = Vec::new();
         push_u64(&mut payload, 1);
         push_u32(&mut payload, 0);
         push_u8(&mut payload, REPLY_OK);
-        push_u8(&mut payload, 13);
+        push_u8(&mut payload, 14);
         assert_eq!(
             decode(&raw_frame(KIND_REPLY, &payload)),
             Err(WireError::Malformed)
@@ -6583,9 +6853,9 @@ mod tests {
                 capabilities: 0
             }
         );
-        // Bits 0/1 are assigned (GUI floating/state capture); every
-        // unassigned bit stays the defined reserved rejection.
-        for capabilities in [0b100_u32, 0xFFFF_FFFC] {
+        // Bits 0/1/2 are assigned (GUI floating/state capture/provenance);
+        // every unassigned bit stays the defined reserved rejection.
+        for capabilities in [0b1000_u32, 0xFFFF_FFF8] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {
@@ -6601,6 +6871,77 @@ mod tests {
                 "unassigned capability bits {capabilities:#b} must be rejected",
             );
         }
+    }
+
+    #[test]
+    fn provenance_codec_roundtrip_and_fail_closed_boundaries() {
+        let provenance = PluginProvenance {
+            descriptor: ProvenanceField::Unknown,
+            artifact: ProvenanceField::Unsupported,
+            abi: ProvenanceField::host_observed("clap".to_owned()),
+            host_mode: ProvenanceField::host_observed(PluginHostMode::InProcess),
+            adapter_revision: ProvenanceField::host_observed("0.1.0".to_owned()),
+            instance: ProvenanceField::host_observed(PluginInstanceIdentity {
+                token: "l0:1:2:3:4".to_owned(),
+            }),
+        };
+        let mut bytes = Vec::new();
+        encode_plugin_provenance(&provenance, &mut bytes);
+        let mut reader = Reader::new(&bytes);
+        assert_eq!(decode_plugin_provenance(&mut reader).unwrap(), provenance);
+        assert!(reader.read_u8().is_err(), "no trailing payload");
+
+        // Artifact variant, SHA-256 shape and non-empty string domains
+        // are strict typed-field boundaries, not lossy stringly data.
+        let mut artifact = Vec::new();
+        encode_artifact_identity(
+            &PluginArtifactIdentity::FixtureVersion("fixture-v1".to_owned()),
+            &mut artifact,
+        );
+        artifact[0] = 9;
+        assert_eq!(
+            decode_artifact_identity(&mut Reader::new(&artifact)),
+            Err(WireError::Malformed)
+        );
+        let mut short_sha = Vec::new();
+        encode_artifact_identity(
+            &PluginArtifactIdentity::BinarySha256("abc".to_owned()),
+            &mut short_sha,
+        );
+        assert_eq!(
+            decode_artifact_identity(&mut Reader::new(&short_sha)),
+            Err(WireError::Malformed)
+        );
+        let mut empty_abi = Vec::new();
+        encode_nonempty_string("", &mut empty_abi);
+        assert_eq!(
+            decode_nonempty_string(&mut Reader::new(&empty_abi)),
+            Err(WireError::Malformed)
+        );
+
+        // Availability and authority tags are strict. Byte 0 is the
+        // descriptor availability tag; byte 1/2 are only present when it
+        // is a value, so use a full-value payload and corrupt selected
+        // small tags without relying on payload offsets beyond it.
+        let full = PluginProvenance {
+            descriptor: ProvenanceField::scan_verified(OwnedPluginDescriptor::default()),
+            artifact: ProvenanceField::host_observed(PluginArtifactIdentity::FixtureVersion(
+                "fixture-v1".to_owned(),
+            )),
+            abi: ProvenanceField::host_observed("vst3".to_owned()),
+            host_mode: ProvenanceField::host_observed(PluginHostMode::OutOfProcess),
+            adapter_revision: ProvenanceField::host_observed("0.1.0".to_owned()),
+            instance: ProvenanceField::host_observed(PluginInstanceIdentity {
+                token: "l1:1:1:0:0".to_owned(),
+            }),
+        };
+        let mut bytes = Vec::new();
+        encode_plugin_provenance(&full, &mut bytes);
+        bytes[0] = 9;
+        assert_eq!(
+            decode_plugin_provenance(&mut Reader::new(&bytes)),
+            Err(WireError::Malformed)
+        );
     }
 
     // --- wire v3: bounded decode -----------------------------------------------

@@ -18,7 +18,8 @@ use ruviform_plugin_core::wire::{WIRE_MAX_CHANNELS, WIRE_MAX_FRAMES};
 use ruviform_plugin_core::{
     BusDescriptor, DirtyNotice, Event, EventList, GuiFocusTarget, GuiKeyEvent, GuiPopupKind,
     GuiRequest, GuiRequestSink, GuiSize, Lifecycle, LifecycleError, LifecycleEvent, LifecycleState,
-    ParamNotice, PrepareError, ProcessConfig, ProcessContext, ProcessResult,
+    OwnedPluginDescriptor, ParamNotice, PluginHostMode, PluginInstanceIdentity, PluginProvenance,
+    PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProvenanceField,
     StateCaptureAgreementCapability, StateCaptureContext, StateCaptureIssuer, StateCaptureMode,
     StateCaptureOutcome, StateCaptureProvenance, TransportInfo, stable_state_capture_boundary,
 };
@@ -29,6 +30,8 @@ use crate::{
     ErasedPlugin, GuiHandle, HostCommand, HostError, HostInput, HostOutput, HostReply,
     PluginFactory, PluginHandle,
 };
+
+static HOST_RUN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// How one live instance's plugin/context storage is held — chosen
 /// at `Instantiate` by the factory's `create_sendable` capability.
@@ -116,15 +119,20 @@ struct Instance {
     generation: u16,
     /// Host-side capture-agreement issuer for this instance.
     capture_issuer: StateCaptureIssuer,
+    /// Index of the factory that created this instance. Kept so the
+    /// provenance query observes the creating factory rather than a
+    /// registration-order lookup.
+    factory_index: usize,
 }
 
 impl Instance {
-    fn new(slot: InstanceSlot, generation: u16) -> Self {
+    fn new(slot: InstanceSlot, generation: u16, factory_index: usize) -> Self {
         Self {
             slot,
             lifecycle: Lifecycle::new(),
             generation,
             capture_issuer: StateCaptureIssuer::new(),
+            factory_index,
         }
     }
 }
@@ -296,6 +304,9 @@ pub struct InProcessHost {
     generations: Vec<u16>,
     /// Indices of reusable `None` slots.
     free_slots: Vec<u32>,
+    /// Process-unique host-run discriminator used only to namespace
+    /// the opaque host-local instance identity token.
+    run_id: u64,
 }
 
 impl Default for InProcessHost {
@@ -315,6 +326,7 @@ impl InProcessHost {
             instances: Vec::new(),
             generations: Vec::new(),
             free_slots: Vec::new(),
+            run_id: HOST_RUN_COUNTER.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -366,6 +378,7 @@ impl InProcessHost {
             HostCommand::RestoreState { handle, bytes } => self.restore_state(handle, &bytes),
             HostCommand::BeginStateCapture { handle } => self.begin_state_capture(handle),
             HostCommand::CaptureState { handle, mode } => self.capture_state(handle, mode),
+            HostCommand::QueryProvenance { handle } => self.query_provenance(handle),
             // `size` is advisory on the in-process surface — the
             // plugin's `open_gui` has no size vocabulary, so L0
             // opens at the plugin's preferred size.
@@ -812,18 +825,65 @@ impl InProcessHost {
             let index = slot_index as usize;
             let generation = self.generations[index].wrapping_add(1);
             self.generations[index] = generation;
-            self.instances[index] = Some(Instance::new(slot, generation));
+            self.instances[index] = Some(Instance::new(slot, generation, position));
             Ok(HostReply::Instantiated {
                 handle: PluginHandle::new(slot_index, generation),
             })
         } else {
             let slot_index = u32::try_from(self.instances.len()).expect("instance slots fit u32");
-            self.instances.push(Some(Instance::new(slot, 0)));
+            self.instances.push(Some(Instance::new(slot, 0, position)));
             self.generations.push(0);
             Ok(HostReply::Instantiated {
                 handle: PluginHandle::new(slot_index, 0),
             })
         }
+    }
+
+    /// Answers the instance-scoped provenance query.
+    ///
+    /// The descriptor is plugin-authored scan metadata (`ScanVerified`),
+    /// not independently authenticated plugin identity. Artifact/ABI/
+    /// adapter revision are present only when the creating factory is an
+    /// adapter implementation that measured its loaded artifact through
+    /// [`PluginFactory::adapter_load_provenance`]. A statically linked
+    /// factory therefore honestly reports those dimensions as
+    /// `Unsupported` rather than inventing a binary identity. The opaque
+    /// instance token namespaces host run, handle slot and generation; it
+    /// distinguishes live/reused instances in this process but is not a
+    /// cryptographic identity.
+    fn query_provenance(&mut self, handle: PluginHandle) -> Result<HostReply, HostError> {
+        let factory_index = self.instance_mut(handle)?.factory_index;
+        let factory = &self.factories[factory_index];
+        let load = factory.adapter_load_provenance();
+        let provenance = PluginProvenance {
+            descriptor: ProvenanceField::scan_verified(OwnedPluginDescriptor::from(
+                factory.descriptor(),
+            )),
+            artifact: load.as_ref().map_or(ProvenanceField::Unsupported, |load| {
+                load.artifact
+                    .clone()
+                    .map_or(ProvenanceField::Unknown, ProvenanceField::host_observed)
+            }),
+            abi: load.as_ref().map_or(ProvenanceField::Unsupported, |load| {
+                ProvenanceField::host_observed(load.abi.clone())
+            }),
+            host_mode: ProvenanceField::host_observed(PluginHostMode::InProcess),
+            adapter_revision: load.as_ref().map_or(ProvenanceField::Unsupported, |load| {
+                ProvenanceField::host_observed(load.adapter_revision.clone())
+            }),
+            instance: ProvenanceField::host_observed(PluginInstanceIdentity {
+                token: format!(
+                    "l0:{}:{}:{}:{}",
+                    std::process::id(),
+                    self.run_id,
+                    handle.slot(),
+                    handle.generation()
+                ),
+            }),
+        };
+        Ok(HostReply::Provenance {
+            provenance: Box::new(provenance),
+        })
     }
 
     fn initialize(&mut self, handle: PluginHandle) -> Result<HostReply, HostError> {
@@ -1596,8 +1656,8 @@ mod tests {
     use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
     use ruviform_plugin_core::{
         BufferView, BufferViewMut, EventKind, ParamEvent, ParamId, ParamInfo, ParamValue,
-        PluginDescriptor, PluginProcessor, ProcessStatus, StateCaptureCapability,
-        StateCaptureResponse, StateCaptureScope, StateCaptureToken,
+        PluginDescriptor, PluginProcessor, ProcessStatus, ProvenanceAuthority,
+        StateCaptureCapability, StateCaptureResponse, StateCaptureScope, StateCaptureToken,
     };
     use ruviform_rt::RtContext;
 
@@ -2372,6 +2432,67 @@ mod tests {
             host.attach_endpoint(handle, bounds(512, 2)).err(),
             Some(HostError::EndpointUnavailable)
         );
+    }
+
+    #[test]
+    fn provenance_query_is_instance_scoped_and_honest_for_static_l0_plugins() {
+        let mut host = InProcessHost::new();
+        host.register_factory(Box::new(PlainGainFactory));
+        let first = instantiate(&mut host, PLAIN_DESCRIPTOR.id);
+        let second = instantiate(&mut host, PLAIN_DESCRIPTOR.id);
+
+        let query = |host: &mut InProcessHost, handle| match host
+            .execute(HostCommand::QueryProvenance { handle })
+        {
+            Ok(HostReply::Provenance { provenance }) => provenance,
+            other => panic!("unexpected provenance reply: {other:?}"),
+        };
+        let first_provenance = query(&mut host, first);
+        let second_provenance = query(&mut host, second);
+
+        assert!(
+            first_provenance
+                .descriptor
+                .value()
+                .is_some_and(|descriptor| descriptor.matches(&PLAIN_DESCRIPTOR))
+        );
+        assert!(matches!(
+            first_provenance.descriptor,
+            ProvenanceField::Value {
+                authority: ProvenanceAuthority::ScanVerified,
+                ..
+            }
+        ));
+        // A statically linked plugin has no adapter-loaded external
+        // artifact. The query must say so instead of inventing a hash.
+        assert!(matches!(
+            first_provenance.artifact,
+            ProvenanceField::Unsupported
+        ));
+        assert!(matches!(first_provenance.abi, ProvenanceField::Unsupported));
+        assert!(matches!(
+            first_provenance.adapter_revision,
+            ProvenanceField::Unsupported
+        ));
+        assert!(matches!(
+            first_provenance.host_mode,
+            ProvenanceField::Value {
+                value: PluginHostMode::InProcess,
+                authority: ProvenanceAuthority::HostObserved
+            }
+        ));
+        let first_token = &first_provenance
+            .instance
+            .value()
+            .expect("L0 query binds the instance")
+            .token;
+        let second_token = &second_provenance
+            .instance
+            .value()
+            .expect("L0 query binds the second instance")
+            .token;
+        assert!(first_token.starts_with("l0:"));
+        assert_ne!(first_token, second_token);
     }
 
     /// The shared-cell rule from the spec: a `&mut dyn ErasedPlugin`

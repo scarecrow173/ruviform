@@ -48,9 +48,7 @@ relations:
     - "docs/test-specs/rf1071-offline-render-support.md"
   references: []
   defers:
-    - "render program digest runtime verification"
-    - "host provenance query"
-    - "rf#1072 capture provenance vocabulary integration"
+    - "sub-max_frames split positive equivalence"
   deferred-by: []
 ---
 
@@ -60,7 +58,7 @@ relations:
 
 `OfflineRenderSupport::Verified` を、plugin 実装や VST3/CLAP 標準一般の性質ではなく、**1 つの plugin instance に対する scoped verification の結果**として定義する。production bridge は attestation 入力がない限り `Unknown` のままとし、scope が一致しない入力や未検証入力を `Verified` へ昇格しない。
 
-本書は scoped attestation と real ABI offline verification harness の authoritative contract を定める。real ABI harness、positive Verified issuance、fixture oracle、L1 execution evidence は AC4-7 slice で、crash/timeout injection・missing artifact・scope mismatch を含む AC8 outcome matrix は AC8 residual sliceで実装した。render program digest runtime 照合は本書の runtime digest gate sliceで実装した。host provenance query、sub-`max_frames` split positive 化は後続である。rf#1072 capture provenance語彙統合は本 sliceで実装した。
+本書は scoped attestation と real ABI offline verification harness の authoritative contract を定める。real ABI harness、positive Verified issuance、fixture oracle、L1 execution evidence は AC4-7 slice で、crash/timeout injection・missing artifact・scope mismatch を含む AC8 outcome matrix は AC8 residual sliceで実装した。render program digest runtime 照合は runtime digest gate sliceで、host provenance query は host provenance query sliceで実装した。sub-`max_frames` split positive 化は後続である。rf#1072 capture provenance語彙統合は capture provenance integration sliceで実装した。
 
 ## 用語と責務
 
@@ -91,7 +89,7 @@ relations:
 
 positive `Verified` の証拠は、独立 reference 実行との bit-exact 一致、または block 分割と浮動小数点順序を明示した byte/PCM oracle による一致でなければならない。単に error/panic/timeout がなかった記録、smoke render、manual inspection、mock-only pass を positive evidence にしない。
 
-`OfflineRenderEvidenceRef` は evidence artifact/run id と oracle 名・版だけを運ぶ。foundation slice の constructor は必須文字列が空でないことだけを検査し、artifact の実在や oracle 適合を検証しない。実証は後続 harness の責務である。
+`OfflineRenderEvidenceRef` は evidence artifact/run id と oracle 名・版だけを運ぶ。constructor は必須文字列が空でないことだけを検査し、artifact の実在や oracle 適合を検証しない。実証は real ABI verification harness の責務であり、constructor 通過だけを実行証拠にしない。
 
 ## attestation の状態と fail-closed projection
 
@@ -112,9 +110,9 @@ foundation slice の bridge は、attach 時に直接観測できる以下だけ
 - live-input leg の有無。
 - endpoint latency。
 
-plugin artifact、ABI、host mode、adapter revision、initial state digest、transport/event program digest、tail は attach API だけから独立再証明できない。特に現行 audio `PluginHost` には descriptor query がなく、bridge は plugin identity をホストへ再問い合わせできない。したがってこれらは verification harness/issuer が scan/load/instantiate した対象に結び付けて発行する provenance であり、caller は attestation を別 instance へ流用してはならない。in-process API は暗号学的真正性保証ではない。
+host provenance query slice 以降、bridge は descriptor identity/version、実際に load した artifact identity、ABI、host mode、adapter revision、instance bindingを production host queryへ再問い合わせして照合する。query不能、`Unsupported`/`Unknown`、authority mismatch、または1次元でも値が一致しなければ `Verified` へ投影しない。initial state digest、transport/event program digest、tail は host queryの対象外であり、issuer/harnessと runtime gateの責務に残る。in-process API と scoped attestationは暗号学的真正性保証ではないが、registration宣言や caller が手組みした値を host 観測値とみなさない。
 
-`PluginNode` は受け取った attestation を保持し、後続 slice が render program digest や evidence identity を追加照合できるようにする。foundation slice ではこの保持と fail-closed projection までを実装し、positive verification を発行しない。
+`PluginNode` は受け取った attestation を non-RT snapshot として保持する。foundation slice ではこの保持と fail-closed projection までを実装し、その後の sliceで runtime digest gate、host provenance query、real ABI positive verificationを追加した。
 
 ## capability matrix
 
@@ -130,13 +128,12 @@ L0 と L1 は process isolation、lookahead/latency、ordering、crash/timeout �
 
 既存の `attach` は変更せず、attestation なしでは常に `Unknown` のままとする。scoped attestation は additive seam `attach_with_offline_attestation` で受け取る。これにより active lease 下の plugin-test crate が行う `AttachConfig` struct literal 構築を破壊しない。
 
-`AttachConfig` へ必須 field を追加する破壊的形は本 slice では採用しない。後続で provenance query や wire verb が必要になった場合は、plugin-host/adapter surface の変更として別途設計する。
+`AttachConfig` へ必須 field を追加する破壊的形は採用しない。host provenance query は `HostCommand::QueryProvenance` と wire v12の additive verbとして実装し、既存 lifecycle/state/GUI commandや public struct literalを破壊しない。
 
 ## 設計上の残課題
 
 - sub-`max_frames` split/callback chunk の positive equivalence。現行 callback chunk 128 probe は non-invariant な verification failure として記録し、Verified に昇格しない。
-- render program digest と `PluginNode` 保持 attestationの実行時照合。
-- host provenance query（descriptor/artifact/ABI/revision）の authoritative surface。
+- host provenance queryで観測できない市販 plugin 一般への適用拡大。
 
 ## AC4-7 implementation update（2026-11-29）
 
@@ -160,7 +157,7 @@ canonical initial state は `StartProcessing` 後の byte-only `SaveState` で�
 
 agreement tokenは generation/nonce/expiryを持つ ephemeral値である。measurementとconfirmationで使い回さず、raw token・nonce・expiryを `OfflineRenderScope` の stable identityへ入れない。scopeへ入れるのは capability、mode、provenance class、lifecycle boundary、initial-state sourceだけであり、token protocol結果は evidence/outcome artifact側へ `ExactEchoConsumed`/`ReuseRejected` 等の分類として記録する。これにより measurement/confirmation間で scope equalityを保ちつつ、token失敗をpositive evidenceへ昇格しない。
 
-bridgeは host provenanceを独立再証明しない。bridgeの責務は scoped attestationの形式検証、positive issuanceに必要な capture provenance classの fail-closed validation、attach時に観測可能な geometry/host conditionsの照合に限定する。capability unsupported、byte-only saveだけ、`HostStableBoundary`、`Unverified`、processing中capture、token echo/reuse/stale/mismatch/expiry失敗、byte oracle不一致は positive `OfflineRenderAttestation::verified`を構成できない。
+capture provenance integration当時、bridgeは host provenanceを独立再証明しなかった。host provenance query slice以降、bridgeの責務は scoped attestationの形式検証、positive issuanceに必要な capture provenance classの fail-closed validation、attach時に観測可能な geometry/host conditions、そして host queryによる identity/instance照合を含む。capability unsupported、byte-only saveだけ、`HostStableBoundary`、`Unverified`、processing中capture、token echo/reuse/stale/mismatch/expiry失敗、byte oracle不一致は positive `OfflineRenderAttestation::verified`を構成できない。
 
 AC8 crash/timeout legsは render pathへ到達させるため従来どおり negative scaffoldを使うが、capture seamを持たない `test_fault`の capability unsupported、byte-only initial-state source、`verified_issued=false`を schema v3 outcomeへ機械可読で残す。この scaffoldは positive evidenceや capability promotionへ転用しない。
 
@@ -181,3 +178,32 @@ attestation/evidence に記録する transport/event program digest は、render
 positive harnessは render 実行直前に、`render()` へ渡す `RenderSpec`、driver transport commands、install した同一 event plan、input parameterから runtime digestを再計算する。`OfflineRenderAttestation::runtime_transport_program_matches` による一致確認ができない場合は renderを実行せず、outcomeを `Fail + render_program_digest_mismatch`、`verified_issued=false` とする。digestは attach時に hostから観測できないため offline preflightは通過し得るが、これを Verified evidenceへ使わない authoritative な harness gateを別に置く。
 
 negative regression では、attestation scopeへ first gain eventを1 frameずらした programの digestを残し、runtimeでは baseline programを使う。両ABIの real ABI L1 production routeで `transport_program_digest_match=false`、preflight非reject、render未実行、`verified_issued=false` を記録する。schema v4は attestation digest、runtime digest、match結果を別fieldに保持し、digest mismatchを oracle mismatchや scope mismatchへ潰さない。
+
+
+## host provenance query update（2026-11-30）
+
+### query contract と trust boundary
+
+`HostCommand::QueryProvenance` は instance handleを対象とする non-RT queryである。replyの `PluginProvenance` は descriptor、artifact identity、ABI、host mode、adapter revision、instance identityを別次元に保持し、1つの曖昧な identity文字列へ潰さない。各次元は `Unsupported` / `Unknown` / `Value { authority }` を区別する。`Unsupported` は現行 layer/adapterがその次元を返せないこと、`Unknown` は layerが返せる位置にいるが個別 artifactを測定できなかったこと、`Value` は取得できた値とその authorityを意味する。
+
+authorityは `HostObserved`（parent/hostが host modeと public handle bindingを観測し、adapterが実際に loadした binary hash・ABI・adapter crate versionを観測したもの）、`ScanVerified`（scan/handshakeで得た plugin-authored descriptor metadata）、`RegistrationDeclared`（将来の登録宣言）、`PluginReported`（plugin自己申告）を区別する。descriptorは plugin-authored scan metadataなので暗号学的真正性ではなく `ScanVerified` とする。parent側 registration宣言や test harnessだけで計算した fixture hashを host観測値へ転用しない。VST3/CLAP adapterは実際に loaderへ渡した artifact bytesを読み、その lowercase SHA-256、ABI名、adapter crate version（`CARGO_PKG_VERSION`）を `AdapterLoadProvenance` として返す。adapter revisionは workspaceの git commitではなく adapter crate versionである。
+
+### L0/L1 wire propagation
+
+L0 in-process hostは instance queryへ直接応答する。statically linked ruviform-native factoryには load済み外部binaryが存在しないため、artifact/ABI/adapter revisionは defined `Unsupported` とし、host modeと instance bindingだけを host観測値として返す。adapter-backed factoryでは adapter観測値を返す。
+
+L1では wire v12へ `QueryProvenance` command（tag 34）と `Provenance` reply（tag 13）、capability bit `WIRE_CAPABILITY_PROVENANCE` を追加した。wire descriptorは owned表現であり、owned値から `&'static` を偽造しない。string/binary長は既存 bounded codecと同じ方針で制限し、unknown verb、malformed value、reply-kind mismatchは fail-closedとする。child runnerは adapter provenanceを返し、parent compositeだけが host mode（`OutOfProcess`）と public handle instance tokenを overlayする。childが host modeや instance tokenを決めない。runner/adapterが query未対応なら panicではなく defined `HostError::Unsupported` となる。
+
+### instance identity
+
+instance identityは opaque token `l0|l1:<process id>:<host run id>:<slot>:<generation>` である。process idと host run idで process/host起動を、slot/generationで同一binaryの別 instanceと slot再利用を区別する。これは監査用の host-local bindingであり、永続IDや暗号学的 identityではない。attestationは `bind_instance` で measurement対象の tokenへ結び付けられ、bridgeは attach対象 instanceの query tokenと完全一致しなければ `Verified` に投影しない。同じbinaryでも confirmation用fresh instanceや別instanceへは流用できない。
+
+### bridge照合と negative regression
+
+`attach_with_offline_attestation` は non-RT attach pathで queryする。RT `process` callback、shm data plane、allocation/blockingは追加しない。descriptorは `ScanVerified`、artifact/ABI/host mode/adapter revision/instanceは `HostObserved` を要求し、authorityが違う値や `Unknown`/`Unsupported` は一致とみなさない。query失敗、reply mismatch、値 mismatch、instance binding未設定のいずれでも `Verified` にしない。
+
+VST3/CLAP real ABI L1 harnessは、positive measurement/confirmationで実際に load済み fixture cdylib hashと query artifact hash、ABI、host mode、adapter crate version、instance bindingの一致を schema v5 outcomeへ記録する。negativeでは measurement instanceへ発行した attestationを同一binaryの別instanceへ attachする caseと、scope artifact hashを1文字変えた別binary相当の attestationを measurement instanceへ attachする caseを production attach経路で実行する。どちらも `Verified` へ投影されず、`verified_issued=false`、非空 detail、対応する `instance_binding_match=false` または `artifact_match=false` を記録する。
+
+### outcome schema v5
+
+`rf1071-offline-outcome/5` は v4の digest/capture/crash-timeout分類を維持し、`provenance` objectを追加する。objectは `query_status`、descriptor/artifact/ABI/host mode/adapter revision/instance bindingの bool/null照合結果、非空 detailを持つ。queryを行わない capture-only negativeでは `null` を使い、positive baselineやschema v5の provenance negativeと区別する。`adapter_revision` top-level fieldも harnessの暫定 git revisionではなく adapter crate versionを記録する。

@@ -43,8 +43,7 @@ relations:
     - "docs/test-specs/rf1071-offline-render-support.md"
   references: []
   defers:
-    - "render program digest runtime verification"
-    - "host provenance query"
+    - "sub-max_frames split positive equivalence"
   deferred-by: []
 ---
 
@@ -71,7 +70,7 @@ Issue rf#1071 のうち foundation slice として、`OfflineRenderSupport::Veri
 - deterministic stateful fixture oracle。
 - non-default block split/callback chunk の real ABI equivalence。
 - L1 execution evidence。
-- host provenance query や wire/adapter surface の変更。
+- foundation slice当時の制約として host provenance query や wire/adapter surface の変更（後続 host provenance query sliceで実装）。
 
 ## 要求
 
@@ -97,7 +96,7 @@ capability matrix に offline render support を独立次元で追加する。`s
 
 ### FR-6 additive API
 
-既存の `AttachConfig` struct literal 利用者を破壊しない additive seam とする。本 slice のために plugin-test crate、wire command、adapter host surface を変更しない。
+既存の `AttachConfig` struct literal 利用者を破壊しない additive seam とする。foundation sliceでは plugin-test crate、wire command、adapter host surface を変更しなかった。後続 host provenance query sliceでも、wire version bump・owned wire表現・defined `Unsupported`・別 constructor/optional bindingによって既存 lifecycle/state/GUI commandと public struct literalを破壊しない。
 
 ## 状態分類
 
@@ -114,7 +113,7 @@ capability matrix に offline render support を独立次元で追加する。`s
 - AC3（capability matrix）: FR-5 を `cap.rs` と regression testで示す。
 - AC9 のうち foundation regression: FR-4 を production bridge integration testで示す。
 
-AC4-7 は positive harness sliceで、AC8 crash/timeout injection matrixは AC8 residual sliceで実行する。render program digest runtime 照合は本 sliceの要件である。host provenance query、sub-`max_frames` split positive化は後続であり、Passへ読み替えない。rf#1072 capture provenance語彙統合は本 sliceの要件である。
+AC4-7 は positive harness sliceで、AC8 crash/timeout injection matrixは AC8 residual sliceで実行する。render program digest runtime 照合、rf#1072 capture provenance語彙統合、host provenance queryは統合済みの要件である。sub-`max_frames` split positive化は後続であり、Passへ読み替えない。
 
 
 ## AC4-7 positive harness requirements（implemented in this slice）
@@ -138,9 +137,19 @@ AC4-7 は positive harness sliceで、AC8 crash/timeout injection matrixは AC8 
 
 - FR-17: positive harnessの canonical initial stateは、activate後かつprocessing前の stable non-processing boundaryで `BeginStateCapture`/`CaptureState` の Agreed captureから取得する。measurementとconfirmationで tokenを再利用しない。
 - FR-18: capture bytesは canonical initial state serializationとして digestへ使い、同一stateの `SaveState` byte oracleと byte-identicalであることを確認する。byte一致は equivalence checkであり、byte-only saveを coordinated captureへ昇格する根拠ではない。
-- FR-19: `OfflineRenderScope`/evidence/outcome schema v4は capture capability、mode、provenance、lifecycle boundary、initial-state source、agreement token結果、byte oracle一致を機械可読に保持する。raw token・nonce・expiryは stable scope identityへ混ぜない。
+- FR-19: `OfflineRenderScope`/evidence/outcome schema v5（v4で導入した分類を維持するもの）として capture capability、mode、provenance、lifecycle boundary、initial-state source、agreement token結果、byte oracle一致を機械可読に保持する。raw token・nonce・expiryは stable scope identityへ混ぜない。
 - FR-20: capability unsupported、byte-only save only、`HostStableBoundary`/`Unverified`、processing中capture、token reuse/stale/mismatch/echo failureは offline `Verified`へ昇格しない。real ABIで安全に発生させられない mismatchは bridge validationで fail-closedを示し、成功を偽装しない。
-- FR-21: AC8 crash/timeout scaffoldは弱化しない。capture unsupportedを schema v4へ記録し、`verified_issued=false`を維持する。
+- FR-21: AC8 crash/timeout scaffoldは弱化しない。capture unsupportedを schema v5へ記録し、`verified_issued=false`を維持する。
 
 - FR-22: positive harnessは render直前に actual `RenderSpec`、driver transport commands、install済み event plan、input parameterから canonical serialization v2の runtime digestを再計算し、attestation scope digestとの完全一致を確認する。digest不能・形式不正・不一致は renderを実行せず `Fail + render_program_digest_mismatch`、`verified_issued=false` とする。
-- FR-23: 両ABIの real ABI L1 negative regressionで、attested programと runtime programが異なる入力が offline preflightを通過しても runtime gateでrejectされ、`transport_program_digest_match=false`、attestation/runtime両digest、render未実行を schema v4へ記録する。
+- FR-23: 両ABIの real ABI L1 negative regressionで、attested programと runtime programが異なる入力が offline preflightを通過しても runtime gateでrejectされ、`transport_program_digest_match=false`、attestation/runtime両digest、render未実行を schema v5へ記録する。
+
+
+## host provenance query requirements（implemented in this slice）
+
+- FR-24: hostは instance handleを対象に descriptor、artifact identity、ABI、host mode、adapter revision、instance identityを分離した `PluginProvenance` を返す。各次元は `Unsupported`/`Unknown`/`Value` と authorityを区別し、descriptorを `HostObserved` と偽らない。
+- FR-25: artifact/ABI/adapter revisionは adapterが実際にloadした対象から観測する。adapter revisionは adapter crate version（`CARGO_PKG_VERSION`）であり、workspace git commitや test helperの値を自己循環で authoritative evidenceにしない。測定不能な次元は推測せず defined `Unsupported`/`Unknown` とする。
+- FR-26: L1では wire v12の bounded encode/decode、roundtrip、unknown verb fail-closed、reply-kind mismatch rejectionを維持する。childは artifact/ABI/adapter revisionを報告し、parentが host modeと public instance tokenを overlayする。
+- FR-27: bridgeは attach時に query結果と attestation scopeを descriptor/artifact/ABI/host mode/adapter revision/instance identityで独立照合する。query不能、authority mismatch、missing provenance、または1次元の不一致で `Verified` にしない。照合は non-RT path限定とする。
+- FR-28: instance identityは process id、host run id、slot、generationを含む opaque tokenで、同一binaryの別instanceとslot再利用を区別する。attestationは measurement instance tokenへ結び付け、別instance/別binary mismatch negativeを VST3/CLAP real ABI L1 production経路で記録する。
+- FR-29: outcome schema v5は provenance query status、各照合次元、instance binding、detailを保持する。v4の capture/digest/crash-timeout分類を後退させない。

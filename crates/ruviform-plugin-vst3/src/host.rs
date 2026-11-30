@@ -225,14 +225,15 @@ use ruviform_audio_core::{ChannelLayout, SpeakerMask};
 use ruviform_media_core::{Rounding, TimeBase, TransportStatus};
 use ruviform_plugin_core::wire::{WIRE_MAX_FRAMES, WIRE_MAX_STATE_BYTES};
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, BusDescriptor, BusDirection as NeutralBusDirection, BusRole,
-    DirtyNotice, DirtyNoticeQueue, ErasedPlugin, Event, EventKind, EventList, GuiFocusTarget,
-    GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind, GuiRequest,
-    GuiRequestSink, GuiRequestVerdict, GuiSize, HostError, LifecycleState, ParamEvent, ParamFlags,
-    ParamId, ParamInfo, ParamNotice, ParamNoticeQueue, ParentLease, Plugin, PluginDescriptor,
-    PluginFactory, PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult,
-    ProcessStatus, RescanAspects, StateCaptureCapability, StateCaptureContext,
-    StateCaptureResponse, StateCaptureScope, TransportInfo, erase,
+    AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor,
+    BusDirection as NeutralBusDirection, BusRole, DirtyNotice, DirtyNoticeQueue, ErasedPlugin,
+    Event, EventKind, EventList, GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent,
+    GuiModifiers, GuiPopupKind, GuiRequest, GuiRequestSink, GuiRequestVerdict, GuiSize, HostError,
+    LifecycleState, ParamEvent, ParamFlags, ParamId, ParamInfo, ParamNotice, ParamNoticeQueue,
+    ParentLease, Plugin, PluginArtifactIdentity, PluginDescriptor, PluginFactory, PluginProcessor,
+    PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProcessStatus, RescanAspects,
+    StateCaptureCapability, StateCaptureContext, StateCaptureResponse, StateCaptureScope,
+    TransportInfo, erase, sha256_hex,
 };
 use vst3::Steinberg::IBStream_::IStreamSeekMode_::{kIBSeekCur, kIBSeekEnd, kIBSeekSet};
 use vst3::Steinberg::KeyModifier_::{kAlternateKey, kCommandKey, kControlKey, kShiftKey};
@@ -1529,6 +1530,10 @@ pub struct Vst3Library {
     /// re-instantiates a throwaway component/controller pair nor
     /// leaks a fresh table per call.
     params_tables: Vec<&'static [ParamInfo]>,
+    /// Lowercase SHA-256 of the file bytes at the path this library was
+    /// loaded from, measured after a successful load. `None` means the
+    /// measurement was unavailable; it is not a registration declaration.
+    artifact_sha256: Option<String>,
 }
 
 impl Vst3Library {
@@ -1588,11 +1593,15 @@ impl Vst3Library {
             exit_hook,
             _lib: lib,
         });
+        let artifact_sha256 = std::fs::read(path.as_ref())
+            .ok()
+            .map(|bytes| sha256_hex(&bytes));
         Ok(Self {
             inner,
             descriptors,
             cids,
             params_tables,
+            artifact_sha256,
         })
     }
 
@@ -1625,6 +1634,7 @@ impl Vst3Library {
                 params,
                 cid,
                 library: Arc::clone(&self.inner),
+                artifact_sha256: self.artifact_sha256.clone(),
             })
             .collect()
     }
@@ -1955,6 +1965,15 @@ fn map_param_flags(flags: i32, step_count: i32) -> ParamFlags {
 }
 
 // ---------------------------------------------------------------------------
+// Adapter provenance
+// ---------------------------------------------------------------------------
+
+/// Adapter implementation revision reported through the rf#1071 provenance
+/// query. rf#1071 defines this as this adapter crate's `CARGO_PKG_VERSION`,
+/// not the caller's git checkout revision.
+pub const ADAPTER_REVISION: &str = env!("CARGO_PKG_VERSION");
+
+// ---------------------------------------------------------------------------
 // Factory
 // ---------------------------------------------------------------------------
 
@@ -1969,11 +1988,24 @@ pub struct Vst3PluginFactory {
     /// Shared module handle — the instance created from this factory
     /// can never outlive its mapped code.
     library: Arc<LibraryInner>,
+    /// Artifact digest measured by this adapter at load time.
+    artifact_sha256: Option<String>,
 }
 
 impl PluginFactory for Vst3PluginFactory {
     fn descriptor(&self) -> PluginDescriptor {
         self.descriptor
+    }
+
+    fn adapter_load_provenance(&self) -> Option<AdapterLoadProvenance> {
+        Some(AdapterLoadProvenance {
+            artifact: self
+                .artifact_sha256
+                .clone()
+                .map(PluginArtifactIdentity::BinarySha256),
+            abi: "vst3".to_owned(),
+            adapter_revision: ADAPTER_REVISION.to_owned(),
+        })
     }
 
     fn create(&self) -> Box<dyn ErasedPlugin> {

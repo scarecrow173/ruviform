@@ -2,7 +2,7 @@
 //!
 //! ここでの positive `Verified` 入力は投影 plumbing を検査する合成値であり、
 //! real ABI plugin の実行証拠ではない。real ABI harness・fixture oracle・
-//! L1 evidence は後続 slice の責務である。
+//! L1 evidence は `l1_offline_render_test_plugin_e2e.rs` の責務である。
 
 use ruviform_audio::render::{PreflightError, PreparedRender, RenderError, TailSpec};
 use ruviform_audio::typed::{CompilerConfig, DEFAULT_ALIGNMENT, OfflineRenderSupport};
@@ -20,10 +20,10 @@ use ruviform_graph::{
 };
 use ruviform_media_core::{DeliveryPolicy, ScheduleBudget, TimeBase};
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ErasedPlugin, EventList,
-    LifecycleState, ParamInfo, Plugin, PluginDescriptor, PluginFactory, PluginProcessor,
-    PrepareError, ProcessConfig, ProcessContext, ProcessResult, StateCaptureAgreementCapability,
-    TransportInfo, erase, erase_sendable,
+    AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole,
+    ErasedPlugin, EventList, LifecycleState, ParamInfo, Plugin, PluginArtifactIdentity,
+    PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
+    ProcessResult, StateCaptureAgreementCapability, TransportInfo, erase, erase_sendable,
 };
 use ruviform_plugin_host::{EndpointBounds, HostCommand, HostReply, PluginHost};
 
@@ -107,6 +107,32 @@ impl PluginFactory for PassthroughFactory {
         DESCRIPTOR
     }
 
+    fn adapter_load_provenance(&self) -> Option<AdapterLoadProvenance> {
+        Some(AdapterLoadProvenance {
+            artifact: Some(PluginArtifactIdentity::FixtureVersion(
+                "fixture-v1".to_owned(),
+            )),
+            abi: "ruviform-native".to_owned(),
+            adapter_revision: "a".repeat(64),
+        })
+    }
+
+    fn create(&self) -> Box<dyn ErasedPlugin> {
+        erase(PassthroughPlugin)
+    }
+
+    fn create_sendable(&self) -> Option<Box<dyn ErasedPlugin + Send>> {
+        Some(erase_sendable(PassthroughPlugin))
+    }
+}
+
+struct StaticPassthroughFactory;
+
+impl PluginFactory for StaticPassthroughFactory {
+    fn descriptor(&self) -> PluginDescriptor {
+        DESCRIPTOR
+    }
+
     fn create(&self) -> Box<dyn ErasedPlugin> {
         erase(PassthroughPlugin)
     }
@@ -147,8 +173,15 @@ fn attach_config() -> AttachConfig {
 }
 
 fn attach_rig(attestation: Option<&OfflineRenderAttestation>) -> AttachRig {
+    attach_rig_with_factory(Box::new(PassthroughFactory), attestation)
+}
+
+fn attach_rig_with_factory(
+    factory: Box<dyn PluginFactory>,
+    attestation: Option<&OfflineRenderAttestation>,
+) -> AttachRig {
     let mut host = PluginHost::new();
-    host.register_factory(Box::new(PassthroughFactory));
+    host.register_factory(factory);
     let HostReply::Instantiated { handle } = host
         .execute(HostCommand::Instantiate {
             plugin_id: DESCRIPTOR.id.to_owned(),
@@ -167,7 +200,19 @@ fn attach_rig(attestation: Option<&OfflineRenderAttestation>) -> AttachRig {
     host.execute(HostCommand::StartProcessing { handle })
         .unwrap();
     let attached = match attestation {
-        Some(attestation) => attach_with_offline_attestation(&mut host, handle, &cfg, attestation),
+        Some(attestation) => {
+            let token = match host.execute(HostCommand::QueryProvenance { handle }) {
+                Ok(HostReply::Provenance { provenance }) => provenance
+                    .instance
+                    .value()
+                    .expect("L0 provenance binds the instance")
+                    .token
+                    .clone(),
+                other => panic!("provenance query failed: {other:?}"),
+            };
+            let bound = attestation.clone().bind_instance(token);
+            attach_with_offline_attestation(&mut host, handle, &cfg, &bound)
+        }
         None => attach(&mut host, handle, &cfg),
     }
     .expect("attach");
@@ -257,7 +302,14 @@ fn matching_verified_attestation_projects_verified_as_plumbing() {
         OfflineRenderSupport::Verified,
         "structural projection only — not real-ABI execution evidence"
     );
-    assert_eq!(rig.attached.node.offline_attestation(), Some(&attestation));
+    let stored = rig
+        .attached
+        .node
+        .offline_attestation()
+        .expect("the accepted attestation is stored as a non-RT snapshot");
+    assert_eq!(stored.scope(), attestation.scope());
+    assert_eq!(stored.status(), attestation.status());
+    assert!(stored.instance_identity().is_some());
 }
 
 #[test]
@@ -267,6 +319,79 @@ fn scope_mismatch_never_projects_verified() {
     scope.live_input = true;
     let attestation = OfflineRenderAttestation::verified(scope, evidence()).unwrap();
     let rig = attach_rig(Some(&attestation));
+    assert_eq!(
+        rig.attached.node.offline_support(),
+        OfflineRenderSupport::Unknown
+    );
+}
+
+#[test]
+fn provenance_dimension_mismatch_never_projects_verified() {
+    let cfg = attach_config();
+    for mutate in [
+        (|scope: &mut OfflineRenderScope| scope.plugin_id.push_str(".other"))
+            as fn(&mut OfflineRenderScope),
+        (|scope: &mut OfflineRenderScope| scope.plugin_version.push_str(".other"))
+            as fn(&mut OfflineRenderScope),
+        (|scope: &mut OfflineRenderScope| {
+            scope.artifact = OfflinePluginArtifact::FixtureVersion("other-fixture".to_owned());
+        }) as fn(&mut OfflineRenderScope),
+        (|scope: &mut OfflineRenderScope| scope.abi = OfflinePluginAbi::Vst3)
+            as fn(&mut OfflineRenderScope),
+        (|scope: &mut OfflineRenderScope| scope.host_mode = OfflineHostMode::L1)
+            as fn(&mut OfflineRenderScope),
+        (|scope: &mut OfflineRenderScope| scope.adapter_revision = sha('b'))
+            as fn(&mut OfflineRenderScope),
+    ] {
+        let mut scope = scope_for(&cfg);
+        mutate(&mut scope);
+        let attestation = OfflineRenderAttestation::verified(scope, evidence()).unwrap();
+        let rig = attach_rig(Some(&attestation));
+        assert_eq!(
+            rig.attached.node.offline_support(),
+            OfflineRenderSupport::Unknown,
+            "one host-observed provenance dimension mismatch must fail closed"
+        );
+    }
+}
+
+#[test]
+fn missing_instance_binding_or_unsupported_provenance_never_projects_verified() {
+    let cfg = attach_config();
+    let attestation = verified_for(&cfg);
+
+    // Do not bind the measurement instance token: even when every
+    // other dimension matches, the attestation is not tied to this
+    // instance and must not project Verified.
+    let mut host = PluginHost::new();
+    host.register_factory(Box::new(PassthroughFactory));
+    let HostReply::Instantiated { handle } = host
+        .execute(HostCommand::Instantiate {
+            plugin_id: DESCRIPTOR.id.to_owned(),
+        })
+        .unwrap()
+    else {
+        panic!("Instantiate")
+    };
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    host.execute(HostCommand::Activate {
+        handle,
+        config: cfg.process_config,
+    })
+    .unwrap();
+    host.execute(HostCommand::StartProcessing { handle })
+        .unwrap();
+    let attached = attach_with_offline_attestation(&mut host, handle, &cfg, &attestation)
+        .expect("production attach path accepts the unbound input");
+    assert_eq!(
+        attached.node.offline_support(),
+        OfflineRenderSupport::Unknown
+    );
+
+    // A statically linked factory honestly reports artifact/ABI/
+    // adapter revision as Unsupported. Those dimensions must not be
+    // filled from registration or caller-side declarations.
+    let rig = attach_rig_with_factory(Box::new(StaticPassthroughFactory), Some(&attestation));
     assert_eq!(
         rig.attached.node.offline_support(),
         OfflineRenderSupport::Unknown

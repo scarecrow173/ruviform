@@ -42,6 +42,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ruviform_audio_core::SampleRate;
@@ -49,11 +50,13 @@ use ruviform_observability::source::ObservationRegistrar;
 use ruviform_plugin_core::wire;
 use ruviform_plugin_core::{
     DirtyNotice, Event, EventList, FailureCause, LifecycleEvent, LifecycleState, ParamId,
-    ParamNotice, PlainParamValue, PluginDescriptor, PrepareError, ProcessResult, TransportInfo,
-    VideoProcessConfig,
+    ParamNotice, PlainParamValue, PluginDescriptor, PluginHostMode, PluginInstanceIdentity,
+    PrepareError, ProcessResult, ProvenanceField, TransportInfo, VideoProcessConfig,
 };
 
 use crate::endpoint::{EndpointBounds, EndpointInner, L1Endpoint, PluginEndpoint};
+
+static COMPOSITE_RUN_COUNTER: AtomicU64 = AtomicU64::new(1);
 use crate::l1::diag::{DiagRegistry, DiagnosticQuery, DiagnosticRecord};
 use crate::l1::{
     AudioCounterReaders, ChildExit as L1ChildExit, L1Child, L1Instance, SpawnSpec, VideoL1Instance,
@@ -485,6 +488,9 @@ pub struct PluginHost {
     /// their leases. Passed to the mint paths as `&dyn` — it never
     /// reaches an RT leg.
     observation_registrar: Option<Arc<dyn ObservationRegistrar>>,
+    /// Process-unique host-run discriminator used only to namespace
+    /// the opaque public instance identity token.
+    run_id: u64,
 }
 
 impl Default for PluginHost {
@@ -508,6 +514,7 @@ impl PluginHost {
             free_slots: Vec::new(),
             diag: Arc::new(DiagRegistry::new()),
             observation_registrar: None,
+            run_id: COMPOSITE_RUN_COUNTER.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -1726,15 +1733,58 @@ impl PluginHost {
         }
     }
 
+    /// Overlays the parent-authoritative dimensions of a provenance
+    /// reply: host placement and the public composite handle binding.
+    /// Child-reported descriptor/artifact/ABI/adapter facts pass through
+    /// unchanged; unavailable child dimensions stay unavailable.
+    fn overlay_provenance(
+        &self,
+        handle: PluginHandle,
+        mode: PluginHostMode,
+        reply: Result<HostReply, HostError>,
+    ) -> Result<HostReply, HostError> {
+        match reply? {
+            HostReply::Provenance { mut provenance } => {
+                let layer = match mode {
+                    PluginHostMode::InProcess => "l0",
+                    PluginHostMode::OutOfProcess => "l1",
+                    // This private seam only constructs the two modes
+                    // above; the wildcard keeps the non-exhaustive enum
+                    // future-compatible without inventing a new label.
+                    _ => "unknown",
+                };
+                provenance.host_mode = ProvenanceField::host_observed(mode);
+                provenance.instance = ProvenanceField::host_observed(PluginInstanceIdentity {
+                    token: format!(
+                        "{}:{}:{}:{}:{}",
+                        layer,
+                        std::process::id(),
+                        self.run_id,
+                        handle.slot(),
+                        handle.generation()
+                    ),
+                });
+                Ok(HostReply::Provenance { provenance })
+            }
+            other => Ok(other),
+        }
+    }
+
     /// Dispatches one handle-carrying command (every verb but
     /// `Scan`/`Instantiate`/`Destroy`) through the unified slot
     /// table.
     fn dispatch(&mut self, command: HostCommand) -> Result<HostReply, HostError> {
         let handle = command_handle(&command);
+        let provenance_query = matches!(command, HostCommand::QueryProvenance { .. });
         match self.slot_mut(handle)? {
             Slot::InProcess(inner) => {
                 let inner = *inner;
-                self.l0.execute(retarget(command, inner))
+                let reply = self.l0.execute(retarget(command, inner));
+                if provenance_query {
+                    self.overlay_provenance(handle, PluginHostMode::InProcess, reply)
+                } else {
+                    reply
+                }
             }
             Slot::OutOfProcess(instance) => {
                 // The L0-only GUI verbs carry no `wire::Command`
@@ -1745,9 +1795,14 @@ impl PluginHost {
                 }
                 let command = to_wire(command);
                 let expected = expected_reply_kind(&command);
-                instance
+                let reply = instance
                     .execute(command)
-                    .and_then(|reply| host_reply(expected, reply))
+                    .and_then(|reply| host_reply(expected, reply));
+                if provenance_query {
+                    self.overlay_provenance(handle, PluginHostMode::OutOfProcess, reply)
+                } else {
+                    reply
+                }
             }
             // An audio verb against a video slot — the defined
             // cross-kind `Unsupported` (the handle is valid; the
@@ -1912,6 +1967,7 @@ fn command_handle(command: &HostCommand) -> PluginHandle {
         | HostCommand::RestoreState { handle, .. }
         | HostCommand::BeginStateCapture { handle }
         | HostCommand::CaptureState { handle, .. }
+        | HostCommand::QueryProvenance { handle }
         | HostCommand::OpenGui { handle, .. }
         | HostCommand::CloseGui { handle }
         | HostCommand::SetGuiSize { handle, .. }
@@ -1942,6 +1998,7 @@ fn retarget(command: HostCommand, handle: PluginHandle) -> HostCommand {
         HostCommand::RestoreState { bytes, .. } => HostCommand::RestoreState { handle, bytes },
         HostCommand::BeginStateCapture { .. } => HostCommand::BeginStateCapture { handle },
         HostCommand::CaptureState { mode, .. } => HostCommand::CaptureState { handle, mode },
+        HostCommand::QueryProvenance { .. } => HostCommand::QueryProvenance { handle },
         HostCommand::OpenGui { parent, size, .. } => HostCommand::OpenGui {
             handle,
             parent,
@@ -1995,6 +2052,7 @@ fn to_wire(command: HostCommand) -> wire::Command {
         HostCommand::RestoreState { bytes, .. } => wire::Command::RestoreState { bytes },
         HostCommand::BeginStateCapture { .. } => wire::Command::BeginStateCapture,
         HostCommand::CaptureState { mode, .. } => wire::Command::CaptureState { mode },
+        HostCommand::QueryProvenance { .. } => wire::Command::QueryProvenance,
         HostCommand::OpenGui { parent, size, .. } => wire::Command::OpenGui {
             // Floating is the only v6 mode — `Docked` is refused
             // upstream (the ops layer / runner gate, Issue #115).
@@ -2045,6 +2103,8 @@ enum ReplyKind {
     StateCaptureAgreement,
     /// `CaptureState`'s bytes plus provenance.
     CapturedState,
+    /// `QueryProvenance`'s instance provenance.
+    Provenance,
 }
 
 /// The one legal reply kind for each wire verb — the reply side of
@@ -2064,6 +2124,7 @@ fn expected_reply_kind(cmd: &wire::Command) -> ReplyKind {
         wire::Command::OpenGui { .. } => ReplyKind::Opened,
         wire::Command::BeginStateCapture => ReplyKind::StateCaptureAgreement,
         wire::Command::CaptureState { .. } => ReplyKind::CapturedState,
+        wire::Command::QueryProvenance => ReplyKind::Provenance,
         wire::Command::CreateInstance { .. } | wire::Command::DestroyInstance => ReplyKind::Ok,
         _ => ReplyKind::Ok,
     }
@@ -2089,6 +2150,9 @@ fn host_reply(expected: ReplyKind, reply: wire::Reply) -> Result<HostReply, Host
         }
         (ReplyKind::CapturedState, wire::Reply::CapturedState { outcome }) => {
             Ok(HostReply::CapturedState { outcome })
+        }
+        (ReplyKind::Provenance, wire::Reply::Provenance { provenance }) => {
+            Ok(HostReply::Provenance { provenance })
         }
         // Every other pairing — a kind mismatch, `Scanned`, or a
         // future reply kind — is a protocol anomaly.
@@ -2261,7 +2325,7 @@ mod tests {
     use ruviform_plugin_core::{
         BufferView, BufferViewMut, EventKind, ParamEvent, ParamId, ParamInfo, ParamValue,
         PluginDescriptor, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
-        ProcessStatus,
+        ProcessStatus, ProvenanceAuthority,
     };
 
     use super::*;
@@ -2363,6 +2427,52 @@ mod tests {
         let mut output_view = PlanarBufferViewMut::new(&mut out_list).unwrap();
         let mut outputs = [HostOutput(&mut output_view)];
         host.process(handle, &inputs, &mut outputs, EventList::empty(8), None)
+    }
+
+    #[test]
+    fn provenance_query_overlays_public_l0_handle_binding() {
+        let mut host = PluginHost::new();
+        host.register_factory(Box::new(SendGainFactory));
+        let instantiate = |host: &mut PluginHost| match host.execute(HostCommand::Instantiate {
+            plugin_id: DESCRIPTOR.id.to_owned(),
+        }) {
+            Ok(HostReply::Instantiated { handle }) => handle,
+            other => panic!("unexpected instantiate reply: {other:?}"),
+        };
+        let first = instantiate(&mut host);
+        let second = instantiate(&mut host);
+        let query = |host: &mut PluginHost, handle| match host
+            .execute(HostCommand::QueryProvenance { handle })
+        {
+            Ok(HostReply::Provenance { provenance }) => provenance,
+            other => panic!("unexpected provenance reply: {other:?}"),
+        };
+        let first_provenance = query(&mut host, first);
+        let second_provenance = query(&mut host, second);
+
+        assert!(matches!(
+            first_provenance.host_mode,
+            ProvenanceField::Value {
+                value: PluginHostMode::InProcess,
+                authority: ProvenanceAuthority::HostObserved
+            }
+        ));
+        let first_token = &first_provenance
+            .instance
+            .value()
+            .expect("composite query binds the public handle")
+            .token;
+        let second_token = &second_provenance
+            .instance
+            .value()
+            .expect("composite query binds the second public handle")
+            .token;
+        assert!(first_token.starts_with("l0:"));
+        assert_ne!(first_token, second_token);
+        assert!(matches!(
+            first_provenance.artifact,
+            ProvenanceField::Unsupported
+        ));
     }
 
     /// The L0 arm: an `InProcess` slot delegates to
