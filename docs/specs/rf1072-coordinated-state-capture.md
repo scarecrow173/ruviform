@@ -59,16 +59,18 @@ relations:
 
 ## wire要件
 
-- capture familyはwire v11で追加され、現行 `WIRE_VERSION` はrf#1071 `QueryProvenance` 追加後の12である。capture familyのtag/意味はv11のまま維持する。
+- capture familyはwire v11、`QueryProvenance`（rf#1071）はv12、parameter snapshot（rf#1090）はv13で追加した。現行 `WIRE_VERSION` は13であり、capture familyのtagと意味はv11のまま維持する。
 - command tags: `BeginStateCapture = 32`、`CaptureState = 33`。
 - reply tags: `StateCaptureAgreement = 11`、`CapturedState = 12`。
 - `Hello.capabilities` bit 1をstate-capture familyとし、unadvertised childへの同family送信前にdefined `Unsupported`を返す。
 - unknown scope/mode/provenance discriminantはdecode `Malformed`でfail-closedする。
 - exact wire version negotiationは維持し、v10 peerとの混在はhandshake failureとして成功へ潰さない。
 
-## 本 slice で残すもの
+## Provider側の受入範囲
 
-consumer更新は実装しない。rf#1071語彙統合はcapture provenance integration sliceで実装したが、real ABI evidenceはruviform `test_stateful` fixtureのopt-in seamに限定され、標準state verbのみのpluginや市販plugin一般へ昇格しない。Created positiveは現行real ABI coordinated captureのpositive scope外として確定し、Created negative contract legは両ABIのreal ABI stateful L1 testで実装・実測済みである。Initialized positive real ABI capture legも両ABIで実装・実測済みだが、このscoped evidenceはAC8全項目やIssue closeを意味しない。残るのはconsumer採用と、fixture/adapter/host実装を伴う broader capability/evidence expansion の要否再評価である。echo-mismatch専用fixture legとexpiry実時間待ちlegも両ABIのreal ABI stateful L1 testで実施済みだが、これらはAC8全項目やIssue closeを意味しない。
+[受入条件と既存証拠の照合](../../evidence/rf1072/closeout-scope-evaluation.md)により、現行Issueのprovider側受入範囲には追加のfixture・adapter・host実装や実測範囲の拡張は不要と判断した。両ABIの`Created` negativeは実測済みだが、real ABIの`Created` positiveは`NotApplicable`である。`Initialized`/`Activated`のpositive実測とbridge matrixのL1・VST3・CLAPのscoped `Verified`は、観測したruviform `test_stateful`のfixture-private explicit opt-in seamに限る。`state_save_restore`とは別の能力であり、標準state verbのみのplugin、市販plugin一般、consumerのquality昇格へは転用しない。
+
+Synvelis/AudioLensのpin・コード更新と`StateCaptureQuality`、Recipe、Project、compatへの採用はdownstreamに残る。rf#1071へのcapture provenance語彙の接続は実装済みだが、同Issueのoffline renderの独立残件と、merge後の対象SHAに対するOS-L1／3OS統合CIはこの文書更新では満たさない。
 
 ## fixture-private ABI要件
 
