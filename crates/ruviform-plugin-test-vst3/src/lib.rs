@@ -29,7 +29,12 @@
 //! ## Module contents
 //!
 //! - `test_gain` — one stereo main bus pair, one automatable gain
-//!   parameter; `out[c][n] = in[c][n] * gain(n)` with sample-accurate
+//!   parameter plus the static read-only `ReadOnlyMeter` capability
+//!   (rf#1089: `ParamId(1)`, plain `[0.0, 1.0]`, default `1.0`,
+//!   VST3 `kIsReadOnly`; writes are capability-rejected and the
+//!   fixture never consumes process events for that id, so its value
+//!   is fixed at the default for the instance lifetime);
+//!   `out[c][n] = in[c][n] * gain(n)` with sample-accurate
 //!   parameter application at event frame offsets.
 //! - `test_fault` — the same bus shape with a stepped `Fault`
 //!   parameter; unarmed (`none`) it is pure pass-through, and an
