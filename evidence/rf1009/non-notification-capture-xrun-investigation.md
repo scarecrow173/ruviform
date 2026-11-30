@@ -174,6 +174,12 @@ content gap negative case の partial remediation は bounded fix が存在す�
 | fmt-check | `mise run fmt-check` | 0 | Pass | rustfmt 差分なし。docs/evidence-only で Rust 差分はないが lane は完走 |
 | prek | `mise exec -- prek run --all-files` | 0 | Pass | 全 hook pass。Markdown/frontmatter/構成の軽量検査を含む |
 
+## pstack Verification の分類
+
+- Runtime Verification: canonical 2 lane（`mise run fmt-check` exit 0 Pass、`mise exec -- prek run --all-files` exit 0 Pass）。docs/evidence-only の変更範囲に対する runtime 検証はこの 2 本が正規である。
+- Formal Verification: NotApplicable。docs/evidence-only であり、形式検証の対象となる実装・モデル変更がない。
+- pstack session subagent review: NotRun。本 slice のユーザー指定で direct worker が必須であり、subagents/swarm/poteto-agent/cheaper/`run_subagent` が禁止されているため、session subagent review は実施できない。
+
 ## 実施しなかった検証
 
 | lane | 区分 | 理由 | 後続 |
