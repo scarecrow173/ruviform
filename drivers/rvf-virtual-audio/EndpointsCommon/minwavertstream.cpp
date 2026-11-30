@@ -182,6 +182,21 @@ Return Value:
 //=============================================================================
 #pragma code_seg("PAGE")
 
+static NTSTATUS RvfQueryRegistryQword(_In_ HANDLE Key, _In_ PCWSTR Name, _Out_ PULONGLONG Value)
+{
+    PAGED_CODE();
+    DECLARE_CONST_UNICODE_STRING(valueName, Name);
+    UCHAR storage[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONGLONG)] = {0};
+    ULONG length = 0;
+    NTSTATUS status = ZwQueryValueKey(Key, (PUNICODE_STRING)&valueName, KeyValuePartialInformation,
+        storage, sizeof(storage), &length);
+    if (!NT_SUCCESS(status)) return status;
+    PKEY_VALUE_PARTIAL_INFORMATION info = (PKEY_VALUE_PARTIAL_INFORMATION)storage;
+    if (info->Type != REG_QWORD || info->DataLength != sizeof(ULONGLONG)) return STATUS_OBJECT_TYPE_MISMATCH;
+    RtlCopyMemory(Value, info->Data, sizeof(ULONGLONG));
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
 {
     PAGED_CODE();
@@ -254,12 +269,6 @@ NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
         { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunPacketCount", &m_ulXrunPacketCount, (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_ulXrunPacketCount, sizeof(DWORD) },
         { NULL,   0,                                                        NULL,                  NULL,                 0,                                                              NULL,                 0 }
     };
-    RTL_QUERY_REGISTRY_TABLE xrunFrameTable[] = {
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunStartFrame", &m_ullXrunStartFrame, (REG_QWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_QWORD, &m_ullXrunStartFrame, sizeof(ULONGLONG) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"RvfXrunFrameCount", &m_ullXrunFrameCount, (REG_QWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_QWORD, &m_ullXrunFrameCount, sizeof(ULONGLONG) },
-        { NULL,   0,                                                        NULL,                 NULL,                 0,                                                              NULL,                 0 }
-    };
-
     ntStatus = RtlQueryRegistryValues(RTL_REGISTRY_HANDLE,
                                   (PCWSTR) DriverKey,
                                   &xrunScenarioTable[0],
@@ -275,11 +284,11 @@ NTSTATUS CMiniportWaveRTStream::ReadRegistrySettings()
     }
     else if (NT_SUCCESS(ntStatus) && m_ulXrunScenario == RVF_XRUN_SCENARIO_CAPTURE_CONTENT_GAP)
     {
-        ntStatus = RtlQueryRegistryValues(RTL_REGISTRY_HANDLE,
-                                      (PCWSTR) DriverKey,
-                                      &xrunFrameTable[0],
-                                      NULL,
-                                      NULL);
+        ntStatus = RvfQueryRegistryQword(DriverKey, L"RvfXrunStartFrame", &m_ullXrunStartFrame);
+        if (NT_SUCCESS(ntStatus))
+        {
+            ntStatus = RvfQueryRegistryQword(DriverKey, L"RvfXrunFrameCount", &m_ullXrunFrameCount);
+        }
     }
     if (!NT_SUCCESS(ntStatus))
     {
