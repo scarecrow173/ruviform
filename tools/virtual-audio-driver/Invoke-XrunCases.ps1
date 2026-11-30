@@ -10,6 +10,8 @@ param(
   [string]$OutputDir = "$PWD",
   [int]$StartPacket = 20,
   [int]$PacketCount = 3,
+  [uint64]$StartFrame = 9600,
+  [uint64]$FrameCount = 1440,
   [switch]$ValidateOnly
 )
 
@@ -19,7 +21,9 @@ $ErrorActionPreference = 'Stop'
 $script:RegistryServiceRoot = 'SYSTEM\CurrentControlSet\Services\RvfVirtualAudio'
 $script:RegistrySubKey = "$script:RegistryServiceRoot\Parameters"
 $script:RegistryPath = "HKLM:\$script:RegistrySubKey"
-$script:XrunValues = @('RvfXrunScenario', 'RvfXrunStartPacket', 'RvfXrunPacketCount')
+$script:XrunValues = @('RvfXrunScenario', 'RvfXrunStartPacket', 'RvfXrunPacketCount', 'RvfXrunStartFrame', 'RvfXrunFrameCount')
+$script:XrunStartFrameMax = [uint64]1099511627775  # 2^40 - 1
+$script:XrunFrameCountMax = [uint64]1048576       # 2^20
 $script:CaseDefinitions = @(
   [ordered]@{ name = 'capture-overflow-drop-input'; test = 'virtual_audio_xrun_capture_overflow_drop_input'; scenario = 1; scenario_name = 'capture-overflow-drop' },
   [ordered]@{ name = 'capture-content-gap-input-negative'; test = 'virtual_audio_xrun_capture_content_gap_input_negative'; scenario = 2; scenario_name = 'capture-content-gap' }
@@ -47,7 +51,7 @@ $script:XrunTraceProviderCandidates = @(
   }
 )
 
-$script:XrunIhvEventIds = @(0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1006, 0x1007, 0x1008, 0x1009, 0x100A)
+$script:XrunIhvEventIds = @(0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1006, 0x1007, 0x1008, 0x1009, 0x100A, 0x100B)
 
 New-Item -ItemType Directory -Force $OutputDir | Out-Null
 $script:OutputRoot = (Resolve-Path -LiteralPath $OutputDir).Path
@@ -60,12 +64,31 @@ function Write-XrunLog([string]$line) {
   "  $line" | Out-Probe $script:ControllerLog | Out-Null
 }
 
-function Test-XrunScenarioParameters([int]$scenario, [int]$start, [int]$count) {
-  if ($scenario -notin @(1, 2)) { return [ordered]@{ valid = $false; reason = "unknown-scenario-$scenario" } }
-  if ($start -lt 0 -or $start -gt 4096) { return [ordered]@{ valid = $false; reason = "start-packet-out-of-range-$start" } }
-  if ($count -lt 1) { return [ordered]@{ valid = $false; reason = "packet-count-below-minimum-$count" } }
-  if ($count -gt 16) { return [ordered]@{ valid = $false; reason = "packet-count-above-maximum-$count" } }
-  return [ordered]@{ valid = $true; reason = 'valid' }
+function Test-XrunScenarioParameters([int]$scenario, [int]$startPacket, [int]$packetCount, [uint64]$startFrame, [uint64]$frameCount) {
+  if ($scenario -eq 1) {
+    if ($startPacket -lt 0 -or $startPacket -gt 4096) { return [ordered]@{ valid = $false; reason = "start-packet-out-of-range-$startPacket" } }
+    if ($packetCount -lt 1) { return [ordered]@{ valid = $false; reason = "packet-count-below-minimum-$packetCount" } }
+    if ($packetCount -gt 16) { return [ordered]@{ valid = $false; reason = "packet-count-above-maximum-$packetCount" } }
+    return [ordered]@{ valid = $true; reason = 'valid-notification-completion-quantum' }
+  }
+  if ($scenario -eq 2) {
+    if ($startFrame -gt $script:XrunStartFrameMax) { return [ordered]@{ valid = $false; reason = "start-frame-out-of-range-$startFrame" } }
+    if ($frameCount -lt 1) { return [ordered]@{ valid = $false; reason = "frame-count-below-minimum-$frameCount" } }
+    if ($frameCount -gt $script:XrunFrameCountMax) { return [ordered]@{ valid = $false; reason = "frame-count-above-maximum-$frameCount" } }
+    if ($startFrame -gt ([uint64]::MaxValue - $frameCount)) { return [ordered]@{ valid = $false; reason = 'frame-range-overflow' } }
+    return [ordered]@{ valid = $true; reason = 'valid-capture-frame-quantum' }
+  }
+  return [ordered]@{ valid = $false; reason = "unknown-scenario-$scenario" }
+}
+
+function Test-XrunFrameByteRange([uint64]$startFrame, [uint64]$frameCount, [uint64]$blockAlign) {
+  if ($blockAlign -eq 0) { return [ordered]@{ valid = $false; reason = 'block-align-zero' } }
+  if ($startFrame -gt ([uint64]::MaxValue - $frameCount)) { return [ordered]@{ valid = $false; reason = 'frame-end-overflow' } }
+  $endFrame = $startFrame + $frameCount
+  if ($startFrame -gt [uint64]([uint64]::MaxValue / $blockAlign) -or $endFrame -gt [uint64]([uint64]::MaxValue / $blockAlign)) {
+    return [ordered]@{ valid = $false; reason = 'frame-byte-overflow' }
+  }
+  return [ordered]@{ valid = $true; reason = 'valid'; start_byte = $startFrame * $blockAlign; end_byte = $endFrame * $blockAlign }
 }
 
 function Get-MapValue($map, [string]$key) {
@@ -277,7 +300,8 @@ function Get-XrunName([int]$value, [object]$names) {
 }
 
 $script:XrunAllocationPathNames = @{ 1 = 'allocate-buffer-with-notification'; 2 = 'allocate-audio-buffer-non-notification' }
-$script:XrunZeroDerivationReasonNames = @{ 0 = 'derived'; 1 = 'non-notification-allocation'; 2 = 'scenario-not-content-gap-or-disabled'; 3 = 'non-target-pin'; 4 = 'invalid-notification-count-or-size'; 5 = 'allocation-failed' }
+$script:XrunZeroDerivationReasonNames = @{ 0 = 'derived'; 1 = 'legacy-non-notification-allocation'; 2 = 'scenario-not-content-gap-or-disabled'; 3 = 'non-target-pin'; 4 = 'invalid-notification-count-or-size'; 5 = 'allocation-failed'; 6 = 'invalid-frame-input-or-byte-overflow'; 7 = 'invalid-allocation-input' }
+$script:XrunQuantumUnitNames = @{ 0 = 'none'; 1 = 'notification-completion'; 2 = 'capture-frame' }
 $script:XrunTimerActionNames = @{ 0 = 'none'; 1 = 'arm'; 2 = 'cancel'; 3 = 'skipped-zero-interval' }
 $script:XrunProgressReasonNames = @{ 1 = 'run-transition'; 2 = 'first-completion'; 3 = 'suppression-entry'; 4 = 'suppression-exit'; 5 = 'periodic-completion'; 6 = 'stop-transition'; 7 = 'polling-position' }
 
@@ -297,6 +321,8 @@ function Decode-XrunIhvHit([object]$hit) {
         pin = [int](Get-XrunU64Bits $data2 8 8)
         device_type = [int](Get-XrunU64Bits $data2 16 16)
         scenario = [int](Get-XrunU64Bits $data3 32 8)
+        authoritative_unit = [int](Get-XrunU64Bits $data3 40 8)
+        authoritative_unit_name = Get-XrunName ([int](Get-XrunU64Bits $data3 40 8)) $script:XrunQuantumUnitNames
         start_packet = [int](Get-XrunU64Bits $data3 8 24)
         packet_count = [int](Get-XrunU64Bits $data3 0 8)
         status = Format-XrunU32Hex (Get-XrunU64Bits $data4 0 32)
@@ -306,7 +332,9 @@ function Decode-XrunIhvHit([object]$hit) {
       return [ordered]@{
         decode_status = 'decoded'; event_name = 'zero-range'
         notification_count = [int](Get-XrunU64Bits $data2 0 8)
-        packet_bytes = [uint64](Get-XrunU64Bits $data2 8 32)
+        bytes_per_quantum = [uint64](Get-XrunU64Bits $data2 8 32)
+        quantum_unit = [int](Get-XrunU64Bits $data2 40 8)
+        quantum_unit_name = Get-XrunName ([int](Get-XrunU64Bits $data2 40 8)) $script:XrunQuantumUnitNames
         zero_start_byte = $data3
         zero_end_byte = $data4
       }
@@ -380,10 +408,26 @@ function Decode-XrunIhvHit([object]$hit) {
         reason_name = Get-XrunName $reason $script:XrunZeroDerivationReasonNames
         notification_count = [int](Get-XrunU64Bits $data2 16 16)
         scenario = [int](Get-XrunU64Bits $data2 32 8)
-        start_packet = [int](Get-XrunU64Bits $data2 40 16)
-        packet_count = [int](Get-XrunU64Bits $data2 56 8)
+        quantum_unit = [int](Get-XrunU64Bits $data2 40 8)
+        quantum_unit_name = Get-XrunName ([int](Get-XrunU64Bits $data2 40 8)) $script:XrunQuantumUnitNames
         zero_start_byte = $data3
         zero_end_byte = $data4
+      }
+    }
+    '0x100B' {
+      $reason = [int](Get-XrunU64Bits $data2 16 16)
+      return [ordered]@{
+        decode_status = 'decoded'; event_name = 'frame-quantum-provenance'
+        scenario = [int](Get-XrunU64Bits $data2 0 8)
+        quantum_unit = [int](Get-XrunU64Bits $data2 8 8)
+        quantum_unit_name = Get-XrunName ([int](Get-XrunU64Bits $data2 8 8)) $script:XrunQuantumUnitNames
+        reason = $reason
+        reason_name = Get-XrunName $reason $script:XrunZeroDerivationReasonNames
+        block_align = [int](Get-XrunU64Bits $data2 32 16)
+        capture = [bool](Get-XrunU64Bits $data2 62 1)
+        injection_target = [bool](Get-XrunU64Bits $data2 63 1)
+        start_frame = $data3
+        frame_count = $data4
       }
     }
     default {
@@ -404,6 +448,8 @@ function Get-XrunDiagnosticSummary([object[]]$hits) {
   $targetProgressionEvents = @($progressionEvents | Where-Object { $_.capture -and $_.injection_target })
   $zeroRangeEvents = @($hits | Where-Object { $_.event_id -eq '0x1002' } | ForEach-Object { $_.decoded })
   $zeroDerivationEvents = @($hits | Where-Object { $_.event_id -eq '0x100A' } | ForEach-Object { $_.decoded })
+  $frameQuantumEvents = @($hits | Where-Object { $_.event_id -eq '0x100B' } | ForEach-Object { $_.decoded })
+  $targetFrameQuantumEvents = @($frameQuantumEvents | Where-Object { $_.capture -and $_.injection_target })
   $effectiveZeroDerivationEvents = @($zeroDerivationEvents | Where-Object { $_.reason -ne 3 })
   $notes = @()
   if (-not $targetAllocation) { $notes += 'target-allocation-event-absent' }
@@ -420,6 +466,8 @@ function Get-XrunDiagnosticSummary([object[]]$hits) {
     target_progression_events = $targetProgressionEvents
     zero_range_events = $zeroRangeEvents
     zero_range_derivation_events = $zeroDerivationEvents
+    frame_quantum_provenance_events = $frameQuantumEvents
+    target_frame_quantum_provenance_events = $targetFrameQuantumEvents
     effective_zero_range_derivation_events = $effectiveZeroDerivationEvents
     notes = $notes
   }
@@ -550,15 +598,21 @@ function Write-XrunTraceDecodeArtifacts([object]$decode, [string]$txtPath, [stri
     }
     $zeroRanges = @($summary.zero_range_events)
     if ($zeroRanges.Count) {
-      $lines += "- zero_ranges: count=$($zeroRanges.Count) " + (($zeroRanges | ForEach-Object { "packet-bytes=$($_.packet_bytes):start=$($_.zero_start_byte):end=$($_.zero_end_byte)" }) -join ';')
+      $lines += "- zero_ranges: count=$($zeroRanges.Count) " + (($zeroRanges | ForEach-Object { "unit=$($_.quantum_unit_name):bytes-per-quantum=$($_.bytes_per_quantum):start=$($_.zero_start_byte):end=$($_.zero_end_byte)" }) -join ';')
     } else {
       $lines += '- zero_ranges: absent-in-decoded-payload'
     }
     $zeroReasons = @($summary.zero_range_derivation_events)
     if ($zeroReasons.Count) {
-      $lines += "- zero_range_derivations: count=$($zeroReasons.Count) " + (($zeroReasons | ForEach-Object { "$($_.reason_name):notifications=$($_.notification_count):scenario=$($_.scenario):start=$($_.zero_start_byte):end=$($_.zero_end_byte)" }) -join ';')
+      $lines += "- zero_range_derivations: count=$($zeroReasons.Count) " + (($zeroReasons | ForEach-Object { "$($_.reason_name):unit=$($_.quantum_unit_name):notifications=$($_.notification_count):scenario=$($_.scenario):start-byte=$($_.zero_start_byte):end-byte=$($_.zero_end_byte)" }) -join ';')
     } else {
       $lines += '- zero_range_derivations: absent-in-decoded-payload'
+    }
+    $frameEvents = @($summary.target_frame_quantum_provenance_events)
+    if ($frameEvents.Count) {
+      $lines += "- frame_quantum_provenance: count=$($frameEvents.Count) " + (($frameEvents | ForEach-Object { "$($_.reason_name):unit=$($_.quantum_unit_name):start-frame=$($_.start_frame):frame-count=$($_.frame_count):block-align=$($_.block_align)" }) -join ';')
+    } else {
+      $lines += '- frame_quantum_provenance: absent-in-decoded-payload'
     }
     if (@($summary.notes).Count) { $lines += "- notes: $($summary.notes -join ',')" }
   }
@@ -587,7 +641,7 @@ function Format-XrunRegistryState([object]$state) {
   return "present kind=$($state.Kind) value=$($state.Value)"
 }
 
-function Write-XrunScenarioRegistry([int]$scenario, [int]$start, [int]$count) {
+function Write-XrunScenarioRegistry([int]$scenario, [int]$startPacket, [int]$packetCount, [uint64]$startFrame, [uint64]$frameCount) {
   $before = [ordered]@{}
   foreach ($name in $script:XrunValues) {
     $before[$name] = Get-XrunRegistryValueState $name
@@ -598,8 +652,17 @@ function Write-XrunScenarioRegistry([int]$scenario, [int]$start, [int]$count) {
     $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($script:RegistrySubKey, $true)
     try {
       $key.SetValue('RvfXrunScenario', $scenario, [Microsoft.Win32.RegistryValueKind]::DWord)
-      $key.SetValue('RvfXrunStartPacket', $start, [Microsoft.Win32.RegistryValueKind]::DWord)
-      $key.SetValue('RvfXrunPacketCount', $count, [Microsoft.Win32.RegistryValueKind]::DWord)
+      if ($scenario -eq 1) {
+        $key.SetValue('RvfXrunStartPacket', $startPacket, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $key.SetValue('RvfXrunPacketCount', $packetCount, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $key.DeleteValue('RvfXrunStartFrame', $false)
+        $key.DeleteValue('RvfXrunFrameCount', $false)
+      } elseif ($scenario -eq 2) {
+        $key.SetValue('RvfXrunStartFrame', $startFrame, [Microsoft.Win32.RegistryValueKind]::QWord)
+        $key.SetValue('RvfXrunFrameCount', $frameCount, [Microsoft.Win32.RegistryValueKind]::QWord)
+        $key.DeleteValue('RvfXrunStartPacket', $false)
+        $key.DeleteValue('RvfXrunPacketCount', $false)
+      }
     } finally {
       $key.Close()
     }
@@ -608,15 +671,27 @@ function Write-XrunScenarioRegistry([int]$scenario, [int]$start, [int]$count) {
     foreach ($name in $script:XrunValues) {
       $after[$name] = Get-XrunRegistryValueState $name
       Write-XrunLog "registry after-write $name=$(Format-XrunRegistryState $after[$name])"
-      if (-not $after[$name].Present -or $after[$name].Kind -ne [Microsoft.Win32.RegistryValueKind]::DWord) { $ok = $false }
     }
-    if ([int]$after['RvfXrunScenario'].Value -ne $scenario -or [int]$after['RvfXrunStartPacket'].Value -ne $start -or [int]$after['RvfXrunPacketCount'].Value -ne $count) { $ok = $false }
+    if (-not $after['RvfXrunScenario'].Present -or $after['RvfXrunScenario'].Kind -ne [Microsoft.Win32.RegistryValueKind]::DWord -or [int]$after['RvfXrunScenario'].Value -ne $scenario) { $ok = $false }
+    if ($scenario -eq 1) {
+      foreach ($name in @('RvfXrunStartPacket', 'RvfXrunPacketCount')) {
+        if (-not $after[$name].Present -or $after[$name].Kind -ne [Microsoft.Win32.RegistryValueKind]::DWord) { $ok = $false }
+      }
+      if ([int]$after['RvfXrunStartPacket'].Value -ne $startPacket -or [int]$after['RvfXrunPacketCount'].Value -ne $packetCount) { $ok = $false }
+      if ($after['RvfXrunStartFrame'].Present -or $after['RvfXrunFrameCount'].Present) { $ok = $false }
+    } elseif ($scenario -eq 2) {
+      foreach ($name in @('RvfXrunStartFrame', 'RvfXrunFrameCount')) {
+        if (-not $after[$name].Present -or $after[$name].Kind -ne [Microsoft.Win32.RegistryValueKind]::QWord) { $ok = $false }
+      }
+      if ([uint64]$after['RvfXrunStartFrame'].Value -ne $startFrame -or [uint64]$after['RvfXrunFrameCount'].Value -ne $frameCount) { $ok = $false }
+      if ($after['RvfXrunStartPacket'].Present -or $after['RvfXrunPacketCount'].Present) { $ok = $false }
+    }
     $result.applied = $ok
     if (-not $ok) { $result.error = 'registry-write-verification-failed' }
   } catch {
     $result.error = $_.Exception.Message
   }
-  Write-XrunLog "registry write scenario=$scenario start=$start count=$count applied=$($result.applied) error=$($result.error)"
+  Write-XrunLog "registry write scenario=$scenario start_packet=$startPacket packet_count=$packetCount start_frame=$startFrame frame_count=$frameCount applied=$($result.applied) error=$($result.error)"
   return $result
 }
 
@@ -704,6 +779,22 @@ function Read-XrunHarnessObservation([string]$resultFile) {
   foreach ($key in 'typed_xruns', 'clock_discontinuities', 'stream_invalidated', 'backend_errors', 'input_callbacks', 'output_callbacks', 'forward_frame_position_gaps', 'max_forward_gap_frames', 'sample_gap_detected', 'max_callback_stall_ms') {
     if ($null -eq (Get-MapValue $oracle $key)) { $problems += "missing-oracle-$key" }
   }
+  $injection = Get-MapValue $observation 'injection'
+  $caseName = "$(Get-ObservationValue $observation 'case.name' '')"
+  $unit = "$(Get-MapValue $injection 'authoritative_unit')"
+  if ($caseName -eq 'capture-content-gap-input-negative') {
+    if ($unit -ne 'capture-frame') { $problems += 'bad-negative-authoritative-unit' }
+    foreach ($key in 'start_frame', 'frame_count') {
+      if ($null -eq (Get-MapValue $injection $key)) { $problems += "missing-injection-$key" }
+    }
+  } elseif ($caseName -eq 'capture-overflow-drop-input') {
+    if ($unit -ne 'notification-completion') { $problems += 'bad-positive-authoritative-unit' }
+    foreach ($key in 'start_packet', 'packet_count') {
+      if ($null -eq (Get-MapValue $injection $key)) { $problems += "missing-injection-$key" }
+    }
+  } else {
+    $problems += 'unknown-case-name'
+  }
   if ($problems.Count) {
     return [ordered]@{ ok = $false; problem = ($problems -join ';'); observation = $observation }
   }
@@ -726,7 +817,7 @@ function Test-XrunFinalSchema($caseObject) {
     'run.id', 'run.attempt', 'run.repo', 'run.sha', 'run.os', 'run.recorded_utc',
     'case.name', 'case.direction', 'case.result', 'case.detail',
     'endpoint.render_name', 'endpoint.capture_name', 'endpoint.capture_instance_id', 'endpoint.target_pin',
-    'injection.control_surface', 'injection.scenario', 'injection.start_packet', 'injection.packet_count', 'injection.applied', 'injection.cleanup', 'injection.reload_boundary',
+    'injection.control_surface', 'injection.scenario', 'injection.authoritative_unit', 'injection.applied', 'injection.cleanup', 'injection.reload_boundary',
     'oracle.typed_xruns', 'oracle.clock_discontinuities', 'oracle.stream_invalidated', 'oracle.backend_errors', 'oracle.input_callbacks', 'oracle.output_callbacks', 'oracle.forward_frame_position_gaps', 'oracle.max_forward_gap_frames', 'oracle.sample_gap_detected', 'oracle.max_callback_stall_ms',
     'artifacts.raw_stdout', 'artifacts.raw_stderr', 'artifacts.controller_log'
   )) {
@@ -735,6 +826,25 @@ function Test-XrunFinalSchema($caseObject) {
   if ((Get-ObservationValue $caseObject 'case.result' '') -notin @('Pass', 'Fail', 'NotRun', 'Unsupported')) { $problems += 'bad-case-result' }
   if ((Get-ObservationValue $caseObject 'injection.cleanup' '') -notin @('cleared', 'clear_failed', 'not_applicable')) { $problems += 'bad-cleanup-vocabulary' }
   if ((Get-ObservationValue $caseObject 'case.detail' '') -eq '') { $problems += 'empty-detail' }
+  $unit = "$(Get-ObservationValue $caseObject 'injection.authoritative_unit' '')"
+  $caseName = "$(Get-ObservationValue $caseObject 'case.name' '')"
+  if ($caseName -eq 'capture-content-gap-input-negative') {
+    if ($unit -ne 'capture-frame') { $problems += 'bad-negative-authoritative-unit' }
+    foreach ($path in 'injection.start_frame', 'injection.frame_count') {
+      if ($null -eq (Get-ObservationValue $caseObject $path $null)) { $problems += "missing-$path" }
+    }
+    foreach ($path in 'injection.start_packet', 'injection.packet_count') {
+      if ($null -ne (Get-ObservationValue $caseObject $path $null)) { $problems += "unexpected-negative-$path" }
+    }
+  } else {
+    if ($unit -ne 'notification-completion') { $problems += 'bad-positive-authoritative-unit' }
+    foreach ($path in 'injection.start_packet', 'injection.packet_count') {
+      if ($null -eq (Get-ObservationValue $caseObject $path $null)) { $problems += "missing-$path" }
+    }
+    foreach ($path in 'injection.start_frame', 'injection.frame_count') {
+      if ($null -ne (Get-ObservationValue $caseObject $path $null)) { $problems += "unexpected-positive-$path" }
+    }
+  }
   return ,$problems
 }
 
@@ -758,7 +868,12 @@ function New-XrunFinalCase([string]$caseName, [string]$scenarioName, [string]$re
     }
     injection = [ordered]@{
       control_surface = 'static-registry-stream-snapshot'; scenario = $scenarioName
-      start_packet = $StartPacket; packet_count = $PacketCount; applied = $applied
+      authoritative_unit = if ($caseName -eq 'capture-content-gap-input-negative') { 'capture-frame' } else { 'notification-completion' }
+      start_packet = if ($caseName -eq 'capture-overflow-drop-input') { $StartPacket } else { $null }
+      packet_count = if ($caseName -eq 'capture-overflow-drop-input') { $PacketCount } else { $null }
+      start_frame = if ($caseName -eq 'capture-content-gap-input-negative') { $StartFrame } else { $null }
+      frame_count = if ($caseName -eq 'capture-content-gap-input-negative') { $FrameCount } else { $null }
+      applied = $applied
       cleanup = $cleanup; reload_boundary = 'stream-open'
     }
     oracle = [ordered]@{
@@ -961,30 +1076,36 @@ function Invoke-XrunHarnessCase([object]$definition) {
   $stderrName = [IO.Path]::GetFileName($stderrFile)
   $controllerName = [IO.Path]::GetFileName($script:ControllerLog)
 
-  $validation = Test-XrunScenarioParameters ([int]$definition.scenario) $StartPacket $PacketCount
+  $validation = Test-XrunScenarioParameters ([int]$definition.scenario) $StartPacket $PacketCount $StartFrame $FrameCount
   if (-not $validation.valid) {
     Write-XrunLog "case $caseName validation failed: $($validation.reason); registry not written"
     return New-XrunFinalCase $caseName $definition.scenario_name 'NotRun' "scenario-validation-failed:$($validation.reason)" $false 'not_applicable' $null $stdoutName $stderrName $controllerName
   }
 
-  Write-XrunLog "--- case $caseName scenario=$($definition.scenario) start=$StartPacket count=$PacketCount ---"
+  Write-XrunLog "--- case $caseName scenario=$($definition.scenario) start_packet=$StartPacket packet_count=$PacketCount start_frame=$StartFrame frame_count=$FrameCount ---"
   $write = [ordered]@{ attempted = $false; applied = $false; before = $null; error = 'not-attempted' }
   $cleanup = [ordered]@{ state = 'not_applicable'; errors = @() }
   $process = $null
   $measurementStarted = $false
   $trace = [ordered]@{ status = 'not_started'; detail = 'trace-not-attempted'; etl_name = $null; xml_name = $null }
   try {
-    $write = Write-XrunScenarioRegistry ([int]$definition.scenario) $StartPacket $PacketCount
+    $write = Write-XrunScenarioRegistry ([int]$definition.scenario) $StartPacket $PacketCount $StartFrame $FrameCount
     if (-not $write.applied) {
       Write-XrunLog "case $caseName registry write not applied: $($write.error)"
     } else {
-      foreach ($pair in @{
+      $harnessEnv = [ordered]@{
         RUVIFORM_RF1009_XRUN_CASE = $caseName
         RUVIFORM_RF1009_XRUN_RESULT_FILE = $resultFile
         RUVIFORM_RF1009_INJECTION_SCENARIO = "$($definition.scenario)"
-        RUVIFORM_RF1009_INJECTION_START_PACKET = "$StartPacket"
-        RUVIFORM_RF1009_INJECTION_PACKET_COUNT = "$PacketCount"
-      }.GetEnumerator()) { Set-Item -Path "Env:$($pair.Key)" -Value $pair.Value }
+      }
+      if ($definition.scenario -eq 1) {
+        $harnessEnv.RUVIFORM_RF1009_INJECTION_START_PACKET = "$StartPacket"
+        $harnessEnv.RUVIFORM_RF1009_INJECTION_PACKET_COUNT = "$PacketCount"
+      } else {
+        $harnessEnv.RUVIFORM_RF1009_INJECTION_START_FRAME = "$StartFrame"
+        $harnessEnv.RUVIFORM_RF1009_INJECTION_FRAME_COUNT = "$FrameCount"
+      }
+      foreach ($pair in $harnessEnv.GetEnumerator()) { Set-Item -Path "Env:$($pair.Key)" -Value $pair.Value }
       try {
         $mise = (Get-Command mise -ErrorAction Stop).Source
         $args = @('exec', '--', 'cargo', 'test', '-p', 'ruviform-audio-device', '--features', 'real-device', '--test', 'virtual_endpoint', $definition.test, '--', '--ignored', '--test-threads=1', '--nocapture')
@@ -993,7 +1114,7 @@ function Invoke-XrunHarnessCase([object]$definition) {
         $measurementStarted = $true
         Write-XrunLog "case $caseName harness process id=$($process.Id) started after registry write"
       } finally {
-        Remove-Item Env:RUVIFORM_RF1009_XRUN_CASE, Env:RUVIFORM_RF1009_XRUN_RESULT_FILE, Env:RUVIFORM_RF1009_INJECTION_SCENARIO, Env:RUVIFORM_RF1009_INJECTION_START_PACKET, Env:RUVIFORM_RF1009_INJECTION_PACKET_COUNT -ErrorAction SilentlyContinue
+        Remove-Item Env:RUVIFORM_RF1009_XRUN_CASE, Env:RUVIFORM_RF1009_XRUN_RESULT_FILE, Env:RUVIFORM_RF1009_INJECTION_SCENARIO, Env:RUVIFORM_RF1009_INJECTION_START_PACKET, Env:RUVIFORM_RF1009_INJECTION_PACKET_COUNT, Env:RUVIFORM_RF1009_INJECTION_START_FRAME, Env:RUVIFORM_RF1009_INJECTION_FRAME_COUNT -ErrorAction SilentlyContinue
       }
       if ($process) {
         Wait-Process -Id $process.Id -Timeout 150 -ErrorAction SilentlyContinue
@@ -1062,17 +1183,32 @@ function Invoke-XrunHarnessCase([object]$definition) {
 function Invoke-XrunValidateOnly {
   $checks = @()
   foreach ($item in @(
-    @{ s = 1; st = 20; c = 3; expect = $true; label = 'valid-positive-scenario' },
-    @{ s = 2; st = 20; c = 3; expect = $true; label = 'valid-negative-scenario' },
-    @{ s = 99; st = 20; c = 3; expect = $false; label = 'unknown-scenario' },
-    @{ s = 1; st = 4096; c = 3; expect = $true; label = 'start-upper-limit' },
-    @{ s = 1; st = 4097; c = 3; expect = $false; label = 'start-above-limit' },
-    @{ s = 1; st = 20; c = 1; expect = $true; label = 'count-lower-limit' },
-    @{ s = 1; st = 20; c = 16; expect = $true; label = 'count-upper-limit' },
-    @{ s = 1; st = 20; c = 0; expect = $false; label = 'count-below-limit' },
-    @{ s = 1; st = 20; c = 17; expect = $false; label = 'count-above-limit' }
+    @{ s = 1; st = 20; c = 3; sf = [uint64]960; fc = [uint64]1440; expect = $true; label = 'valid-positive-packet-scenario' },
+    @{ s = 2; st = 20; c = 3; sf = [uint64]960; fc = [uint64]1440; expect = $true; label = 'valid-negative-frame-scenario' },
+    @{ s = 99; st = 20; c = 3; sf = [uint64]960; fc = [uint64]1440; expect = $false; label = 'unknown-scenario' },
+    @{ s = 1; st = 4096; c = 3; sf = [uint64]960; fc = [uint64]1440; expect = $true; label = 'start-packet-upper-limit' },
+    @{ s = 1; st = 4097; c = 3; sf = [uint64]960; fc = [uint64]1440; expect = $false; label = 'start-packet-above-limit' },
+    @{ s = 1; st = 20; c = 1; sf = [uint64]960; fc = [uint64]1440; expect = $true; label = 'packet-count-lower-limit' },
+    @{ s = 1; st = 20; c = 16; sf = [uint64]960; fc = [uint64]1440; expect = $true; label = 'packet-count-upper-limit' },
+    @{ s = 1; st = 20; c = 0; sf = [uint64]960; fc = [uint64]1440; expect = $false; label = 'packet-count-below-limit' },
+    @{ s = 1; st = 20; c = 17; sf = [uint64]960; fc = [uint64]1440; expect = $false; label = 'packet-count-above-limit' },
+    @{ s = 2; st = 20; c = 3; sf = [uint64]1099511627775; fc = [uint64]1; expect = $true; label = 'start-frame-upper-limit' },
+    @{ s = 2; st = 20; c = 3; sf = [uint64]1099511627776; fc = [uint64]1; expect = $false; label = 'start-frame-above-limit' },
+    @{ s = 2; st = 20; c = 3; sf = [uint64]960; fc = [uint64]0; expect = $false; label = 'frame-count-below-limit' },
+    @{ s = 2; st = 20; c = 3; sf = [uint64]960; fc = [uint64]1048576; expect = $true; label = 'frame-count-upper-limit' },
+    @{ s = 2; st = 20; c = 3; sf = [uint64]960; fc = [uint64]1048577; expect = $false; label = 'frame-count-above-limit' }
   )) {
-    $validation = Test-XrunScenarioParameters $item.s $item.st $item.c
+    $validation = Test-XrunScenarioParameters $item.s $item.st $item.c $item.sf $item.fc
+    $ok = ($validation.valid -eq $item.expect)
+    $checks += [ordered]@{ label = $item.label; valid = $validation.valid; expected = $item.expect; result = $ok; reason = $validation.reason }
+  }
+  foreach ($item in @(
+    @{ sf = [uint64]960; fc = [uint64]1440; ba = [uint64]16; expect = $true; label = 'frame-byte-range-valid' },
+    @{ sf = [uint64]0; fc = [uint64]1440; ba = [uint64]0; expect = $false; label = 'frame-byte-range-zero-block-align' },
+    @{ sf = [uint64]18446744073709551615; fc = [uint64]1; ba = [uint64]1; expect = $false; label = 'frame-byte-range-end-overflow' },
+    @{ sf = [uint64]1844674407370955160; fc = [uint64]1; ba = [uint64]16; expect = $false; label = 'frame-byte-range-byte-overflow' }
+  )) {
+    $validation = Test-XrunFrameByteRange $item.sf $item.fc $item.ba
     $ok = ($validation.valid -eq $item.expect)
     $checks += [ordered]@{ label = $item.label; valid = $validation.valid; expected = $item.expect; result = $ok; reason = $validation.reason }
   }
@@ -1111,19 +1247,37 @@ function Invoke-XrunValidateOnly {
   $progressValid = ($null -ne $progressDecoded -and $progressDecoded.reason_name -eq 'polling-position' -and $progressDecoded.completion_index -eq 5 -and $progressDecoded.packet_counter_low16 -eq 9 -and $progressDecoded.linear_position_low32 -eq 123456 -and $progressDecoded.last_os_read_packet_low32 -eq 8)
   $checks += [ordered]@{ label = 'synthetic-progression-decode'; valid = $progressValid; expected = $true; result = $progressValid; reason = 'completion-packet-position-progression-scan' }
 
-  $zeroData2 = [uint64]1 + ([uint64]2 -shl 32) + ([uint64]20 -shl 40) + ([uint64]3 -shl 56)
+  $zeroData2 = [uint64]6 + ([uint64]2 -shl 32) + ([uint64]2 -shl 40)
   $zeroPayload = (ConvertTo-XrunU64LEHex 0x60) + (ConvertTo-XrunU64LEHex 0x100A) + (ConvertTo-XrunU64LEHex $zeroData2) + (ConvertTo-XrunU64LEHex 0) + (ConvertTo-XrunU64LEHex 0) + (ConvertTo-XrunU64LEHex 0)
   $zeroHits = @(Get-XrunTracePayloadHitsFromHex $zeroPayload)
   $zeroDecoded = if ($zeroHits.Count) { Decode-XrunIhvHit $zeroHits[0] } else { $null }
-  $zeroValid = ($null -ne $zeroDecoded -and $zeroDecoded.reason_name -eq 'non-notification-allocation' -and $zeroDecoded.scenario -eq 2 -and $zeroDecoded.start_packet -eq 20 -and $zeroDecoded.packet_count -eq 3)
-  $checks += [ordered]@{ label = 'synthetic-zero-range-skip-decode'; valid = $zeroValid; expected = $true; result = $zeroValid; reason = 'zero-range-derivation-skip-reason-scan' }
+  $zeroValid = ($null -ne $zeroDecoded -and $zeroDecoded.reason_name -eq 'invalid-frame-input-or-byte-overflow' -and $zeroDecoded.scenario -eq 2 -and $zeroDecoded.quantum_unit_name -eq 'capture-frame' -and -not $zeroDecoded.PSObject.Properties['start_packet'])
+  $checks += [ordered]@{ label = 'synthetic-zero-range-frame-decode'; valid = $zeroValid; expected = $true; result = $zeroValid; reason = 'zero-range-unit-reason-byte-scan' }
 
-  $summaryProbe = Get-XrunDiagnosticSummary @($allocationHits[0], $timerHits[0], $progressHits[0], $zeroHits[0])
-  $summaryValid = ($null -ne $summaryProbe.target_allocation -and $summaryProbe.target_allocation.allocation_path_name -eq 'allocate-audio-buffer-non-notification' -and @($summaryProbe.target_timer_state_events).Count -eq 1 -and @($summaryProbe.target_progression_events).Count -eq 1)
+  $frameData2 = [Convert]::ToUInt64('c000000000000000', 16) + [uint64]2 + ([uint64]2 -shl 8) + ([uint64]0 -shl 16) + ([uint64]16 -shl 32)
+  $framePayload = (ConvertTo-XrunU64LEHex 0x60) + (ConvertTo-XrunU64LEHex 0x100B) + (ConvertTo-XrunU64LEHex $frameData2) + (ConvertTo-XrunU64LEHex 4294967297) + (ConvertTo-XrunU64LEHex 1440) + (ConvertTo-XrunU64LEHex 0)
+  $frameHits = @(Get-XrunTracePayloadHitsFromHex $framePayload)
+  $frameDecoded = if ($frameHits.Count) { Decode-XrunIhvHit $frameHits[0] } else { $null }
+  $frameValid = ($null -ne $frameDecoded -and $frameDecoded.quantum_unit_name -eq 'capture-frame' -and $frameDecoded.start_frame -eq [uint64]4294967297 -and $frameDecoded.frame_count -eq [uint64]1440 -and $frameDecoded.block_align -eq 16)
+  $checks += [ordered]@{ label = 'synthetic-frame-provenance-decode'; valid = $frameValid; expected = $true; result = $frameValid; reason = 'frame-quantum-64bit-provenance-scan' }
+
+  $summaryProbe = Get-XrunDiagnosticSummary @($allocationHits[0], $timerHits[0], $progressHits[0], $zeroHits[0], $frameHits[0])
+  $summaryValid = ($null -ne $summaryProbe.target_allocation -and $summaryProbe.target_allocation.allocation_path_name -eq 'allocate-audio-buffer-non-notification' -and @($summaryProbe.target_timer_state_events).Count -eq 1 -and @($summaryProbe.target_progression_events).Count -eq 1 -and @($summaryProbe.target_frame_quantum_provenance_events).Count -eq 1)
   $checks += [ordered]@{ label = 'synthetic-diagnostic-summary'; valid = $summaryValid; expected = $true; result = $summaryValid; reason = 'artifact-summary-target-allocation-timer-progression' }
+
+  $registryNamesValid = (@('RvfXrunScenario', 'RvfXrunStartPacket', 'RvfXrunPacketCount', 'RvfXrunStartFrame', 'RvfXrunFrameCount') | Where-Object { $_ -notin $script:XrunValues }).Count -eq 0
+  $checks += [ordered]@{ label = 'registry-surface-names'; valid = $registryNamesValid; expected = $true; result = $registryNamesValid; reason = 'packet-and-frame-values-cleanup-readback-surface' }
 
   $sample = New-XrunFinalCase 'capture-overflow-drop-input' 'capture-overflow-drop' 'NotRun' 'validate-only-no-runtime-evidence' $false 'not_applicable' $null 'validate-only.stdout.txt' 'validate-only.stderr.txt' 'validate-only-controller.txt'
   $schemaProblems = Test-XrunFinalSchema $sample
+  $negativeSample = New-XrunFinalCase 'capture-content-gap-input-negative' 'capture-content-gap' 'NotRun' 'validate-only-no-runtime-evidence' $false 'not_applicable' $null 'validate-only.stdout.txt' 'validate-only.stderr.txt' 'validate-only-controller.txt'
+  $schemaProblems += Test-XrunFinalSchema $negativeSample
+  $packetConfusedNegative = $negativeSample.PSObject.Copy()
+  $packetConfusedNegative.injection.start_frame = $null
+  $packetConfusedNegative.injection.start_packet = 20
+  if (-not ((Test-XrunFinalSchema $packetConfusedNegative) -contains 'unexpected-negative-injection.start_packet')) {
+    $schemaProblems += 'negative-packet-unit-confusion-not-rejected'
+  }
   foreach ($state in 'cleared', 'clear_failed', 'not_applicable') {
     $sample.injection.cleanup = $state
     if ((Test-XrunFinalSchema $sample) -contains 'bad-cleanup-vocabulary') {

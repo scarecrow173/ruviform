@@ -147,6 +147,8 @@ protected:
     ULONG                       m_ulXrunScenario;
     ULONG                       m_ulXrunStartPacket;
     ULONG                       m_ulXrunPacketCount;
+    ULONGLONG                   m_ullXrunStartFrame;
+    ULONGLONG                   m_ullXrunFrameCount;
     BOOLEAN                     m_bXrunInjectionTarget;
     ULONGLONG                   m_ullXrunCompletionIndex;
     ULONGLONG                   m_ullXrunWriteBytePosition;
@@ -337,6 +339,13 @@ private:
     VOID WriteXrunZeroRangeDiagnostic(
         _In_ ULONG Reason,
         _In_ ULONG NotificationCount
+    );
+    VOID WriteXrunFrameQuantumDiagnostic(
+        _In_ ULONG Reason
+    );
+    BOOLEAN DeriveXrunFrameZeroRange(
+        _Out_ ULONGLONG *ZeroStartByte,
+        _Out_ ULONGLONG *ZeroEndByte
     );
     VOID WriteXrunNotificationRegistrationDiagnostic(
         _In_ ULONG Operation,
