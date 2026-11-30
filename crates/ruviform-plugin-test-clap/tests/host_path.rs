@@ -360,13 +360,23 @@ fn reports_gain_param_in_plain_domain() {
     assert_eq!(factories.len(), 6);
     let plugin = factories[0].create();
     let params = plugin.params();
-    assert_eq!(params.len(), 1, "test_gain exposes exactly one parameter");
+    assert_eq!(
+        params.len(),
+        2,
+        "test_gain exposes writable gain plus the read-only capability"
+    );
     let gain = params[0];
     assert_eq!(gain.id.0, 0);
     assert_eq!(gain.name, "Gain");
     assert_eq!(gain.min_value, 0.0);
     assert_eq!(gain.max_value, 2.0);
     assert_eq!(gain.default_value, 1.0);
+    let readonly = params[1];
+    assert_eq!(readonly.id.0, 1);
+    assert_eq!(readonly.name, "ReadOnlyMeter");
+    assert_eq!(readonly.min_value, 0.0);
+    assert_eq!(readonly.max_value, 1.0);
+    assert_eq!(readonly.default_value, 1.0);
 }
 
 /// The fault parameter surface through the production path: the
@@ -1592,4 +1602,248 @@ fn editor_verb_surface_over_real_child_hwnd() {
         ruviform_plugin_core::ProcessStatus::Continue
     ));
     assert_eq!(left, vec![0.5_f32; FRAMES]);
+}
+
+use std::sync::Arc;
+
+use ruviform_audio_plugin_bridge::{
+    DispatchStage, ParamBinding, ParamDispatchLedger, ParamTargetTable, TargetId, TargetResolution,
+};
+use ruviform_graph::{GraphBuilder, NodeDef, NodeKind};
+use ruviform_media_core::{MediaTime, PlanGeneration, TransportPlanBuilder};
+use ruviform_plugin_core::{
+    ParamFlags, ParamInfo, ParamWriteMeans, ParamWriteRejection, check_param_write_for,
+};
+
+/// rf#1089 — the production-enumerated surface oracle: exactly two
+/// parameters, writable `Gain` at id 0, read-only `ReadOnlyMeter` at
+/// id 1 with the fixed capability shape.
+fn assert_gain_readonly_surface(params: &[ParamInfo]) {
+    assert_eq!(
+        params.len(),
+        2,
+        "test_gain exposes writable gain plus the read-only capability"
+    );
+    let gain = params[0];
+    assert_eq!(gain.id, ParamId(0));
+    assert!(gain.flags.contains(ParamFlags::AUTOMATABLE));
+    assert!(!gain.flags.contains(ParamFlags::READONLY));
+    let readonly = params[1];
+    assert_eq!(readonly.id, ParamId(1));
+    assert_eq!(readonly.name, "ReadOnlyMeter");
+    assert!(readonly.flags.contains(ParamFlags::READONLY));
+    assert!(!readonly.flags.contains(ParamFlags::AUTOMATABLE));
+    assert_eq!(readonly.min_value, 0.0);
+    assert_eq!(readonly.max_value, 1.0);
+    assert_eq!(readonly.default_value, 1.0);
+}
+
+/// rf#1089 — the typed-reject matrix on the real enumerated
+/// `ParamInfo` (never a mock table): `TimedEvent`/`BlockBoundary`
+/// reject `ReadOnly`, `Immediate` rejects `UnsupportedMeans` (the
+/// means is the more fundamental rejection), the writable gain
+/// accepts.
+fn assert_readonly_write_matrix(params: &[ParamInfo]) {
+    for means in [ParamWriteMeans::TimedEvent, ParamWriteMeans::BlockBoundary] {
+        assert_eq!(
+            check_param_write_for(params, ParamId(1), means),
+            Err(ParamWriteRejection::ReadOnly),
+            "{means:?} on the read-only parameter must typed-reject"
+        );
+    }
+    assert_eq!(
+        check_param_write_for(params, ParamId(1), ParamWriteMeans::Immediate),
+        Err(ParamWriteRejection::UnsupportedMeans),
+    );
+    assert_eq!(
+        check_param_write_for(params, ParamId(0), ParamWriteMeans::TimedEvent),
+        Ok(()),
+        "the writable positive control must pass the gate"
+    );
+}
+
+/// rf#1089 — the binding/plan/ledger oracle's outcome, retained for
+/// the post-write invariance assertions.
+struct WriteOracle {
+    table: ParamTargetTable,
+    gain_target: TargetId,
+    readonly_target: TargetId,
+    gain_binding: ParamBinding,
+    readonly_binding: ParamBinding,
+}
+
+/// Builds the target table over the real enumeration, runs the write
+/// gate (the rejected read-only write never enters the transport
+/// plan; the accepted writable write does), and asserts the ledger
+/// negative matrix: exactly one entry on the writable target, no
+/// observation for the read-only target — the rejection was not
+/// misdelivered to another target.
+fn build_write_oracle(params: &[ParamInfo]) -> WriteOracle {
+    let mut graph = GraphBuilder::new();
+    let (node, _) = graph.add_node(&NodeDef {
+        kind: NodeKind::Processor,
+        ports: Vec::new(),
+    });
+    let mut table = ParamTargetTable::new();
+    let gain_target = TargetId(1);
+    let readonly_target = TargetId(2);
+    let gain_binding = table.bind(gain_target, node, ParamId(0), params).unwrap();
+    let readonly_binding = table
+        .bind(readonly_target, node, ParamId(1), params)
+        .unwrap();
+
+    let base = TimeBase::sample_rate(48_000).unwrap();
+    let mut plan_builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1));
+    let TargetResolution::Resolved(readonly_now) = table.resolve(readonly_target) else {
+        panic!("readonly target is bound");
+    };
+    assert_eq!(
+        check_param_write_for(params, readonly_now.param, ParamWriteMeans::TimedEvent),
+        Err(ParamWriteRejection::ReadOnly),
+    );
+    // Rejected — no `plan_builder.event(...)` call for this target.
+    let TargetResolution::Resolved(gain_now) = table.resolve(gain_target) else {
+        panic!("gain target is bound");
+    };
+    plan_builder
+        .event(
+            MediaTime::new(8, base),
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: gain_now.param,
+                value: ParamValue::new(0.75).unwrap(),
+            }),
+        )
+        .unwrap();
+    let plan = Arc::new(plan_builder.build());
+
+    let mut ledger = ParamDispatchLedger::new();
+    assert_eq!(ledger.record_plan(&plan, &table, node), 1);
+    assert!(
+        ledger.query(readonly_target).is_none(),
+        "the rejected read-only write must not reach the dispatch ledger"
+    );
+    let observation = ledger
+        .query(gain_target)
+        .expect("the accepted writable write is ledgered");
+    assert!(matches!(observation.stage, DispatchStage::Scheduled));
+    WriteOracle {
+        table,
+        gain_target,
+        readonly_target,
+        gain_binding,
+        readonly_binding,
+    }
+}
+
+/// rf#1089 — read-only value-invariance oracle: even a rogue direct
+/// process event for the read-only id (a consumer bypassing the typed
+/// gate) is never consumed by the fixture — the output keeps
+/// following the gain law alone. Were the rogue write misdelivered to
+/// the gain target, the output would jump to silence (normalized 0.0
+/// → plain 0.0); bit-exact persistence of the ×1.5 output proves the
+/// negative isolation.
+fn assert_rogue_readonly_event_inert(plugin: &mut dyn ErasedPlugin, readonly_id: ParamId) {
+    let rogue = [Event::new(
+        0,
+        EventKind::ParamValue(ParamEvent {
+            param_id: readonly_id,
+            value: ParamValue::new(0.0).unwrap(),
+        }),
+    )];
+    let (_result, [left, right]) = drive_block(plugin, &rogue);
+    assert_eq!(
+        left,
+        vec![0.75_f32; FRAMES],
+        "the rogue read-only event must not perturb the gain law"
+    );
+    assert_eq!(right, vec![-0.375_f32; FRAMES]);
+}
+
+/// rf#1089 — writable positive control through the real ABI process
+/// path: normalized 0.75 → plain 1.5 at frame 8.
+fn assert_writable_positive_control(plugin: &mut dyn ErasedPlugin) {
+    let events = [Event::new(
+        8,
+        EventKind::ParamValue(ParamEvent {
+            param_id: ParamId(0),
+            value: ParamValue::new(0.75).unwrap(),
+        }),
+    )];
+    let (result, [left, right]) = drive_block(plugin, &events);
+    assert!(matches!(
+        result.status,
+        ruviform_plugin_core::ProcessStatus::Continue
+    ));
+    let mut expected_left = vec![0.5_f32; 8];
+    expected_left.extend(vec![0.75_f32; FRAMES - 8]);
+    let mut expected_right = vec![-0.25_f32; 8];
+    expected_right.extend(vec![-0.375_f32; FRAMES - 8]);
+    assert_eq!(left, expected_left, "writable positive control, left");
+    assert_eq!(right, expected_right, "writable positive control, right");
+}
+
+/// rf#1089 — post-write invariance: binding generations did not
+/// advance, the pinned resolutions still hold, and the descriptor /
+/// parameter enumeration is bit-identical.
+fn assert_identity_invariant(
+    plugin: &mut dyn ErasedPlugin,
+    oracle: &WriteOracle,
+    descriptor_before: &ruviform_plugin_core::PluginDescriptor,
+    params_before: &[ParamInfo],
+) {
+    assert_eq!(
+        oracle
+            .table
+            .resolve_pin(oracle.gain_target, oracle.gain_binding.generation),
+        Some(oracle.gain_binding),
+        "the gain binding generation must not advance on a rejected write"
+    );
+    assert_eq!(
+        oracle
+            .table
+            .resolve_pin(oracle.readonly_target, oracle.readonly_binding.generation),
+        Some(oracle.readonly_binding),
+    );
+    assert_eq!(&plugin.descriptor(), descriptor_before);
+    let params_after: Vec<_> = plugin.params().to_vec();
+    assert_eq!(params_after.len(), params_before.len());
+    for (before, after) in params_before.iter().zip(params_after.iter()) {
+        assert_eq!(before.id, after.id);
+        assert_eq!(before.name, after.name);
+        assert_eq!(before.flags, after.flags);
+        assert_eq!(before.min_value, after.min_value);
+        assert_eq!(before.max_value, after.max_value);
+        assert_eq!(before.default_value, after.default_value);
+    }
+}
+
+/// rf#1089 — the read-only capability contract end to end through the
+/// production ABI: enumeration exposes `ReadOnlyMeter`, writes to it
+/// are typed-rejected before plan/dispatch, the fixture never consumes
+/// even a rogue direct event for the read-only id (its value is fixed
+/// at the default for the instance lifetime), the writable gain
+/// positive control still flows, and neither the rejection nor the
+/// rogue event disturbs target bindings, binding generations, the
+/// descriptor, or a second instance.
+#[test]
+fn readonly_param_typed_reject_positive_control_and_isolation() {
+    let mut plugin = prepared_plugin();
+    let descriptor_before = plugin.descriptor();
+    let params_before: Vec<_> = plugin.params().to_vec();
+    assert_gain_readonly_surface(&params_before);
+    assert_readonly_write_matrix(&params_before);
+    let oracle = build_write_oracle(&params_before);
+
+    assert_writable_positive_control(&mut *plugin);
+    assert_rogue_readonly_event_inert(&mut *plugin, ParamId(1));
+
+    // Instance isolation: a second instance never saw any write and
+    // renders the unity-gain law.
+    let mut other = prepared_plugin();
+    let (_result, [other_left, other_right]) = drive_block(&mut *other, &[]);
+    assert_eq!(other_left, vec![0.5_f32; FRAMES]);
+    assert_eq!(other_right, vec![-0.25_f32; FRAMES]);
+
+    assert_identity_invariant(&mut *plugin, &oracle, &descriptor_before, &params_before);
 }

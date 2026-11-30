@@ -12,6 +12,12 @@
 //! data-driven: [`ParamController::new`] binds one
 //! [`ParamInfo`] plus its VST3 `stepCount`, so `test_gain` and
 //! `test_fault` share this implementation.
+//! [`ParamController::with_readonly_extras`] additionally exposes
+//! static read-only capability parameters after the primary one
+//! (rf#1089 `test_gain`): the neutral [`ParamFlags`] are mapped onto
+//! the VST3 `ParameterInfo::flags` bits (`kIsReadOnly` for
+//! `READONLY`), writes to a read-only id are rejected with
+//! `kResultFalse`, and extras carry no mutable state.
 //!
 //! ## Domain mapping
 //!
@@ -52,7 +58,7 @@ use vst3::{Class, ComRef, ComWrapper, uid};
 use crate::editor_view::TestEditorView;
 use crate::stateful::{stream_read_all, stream_write_all};
 use crate::strings::{copy_wstring, cstring_eq};
-use ruviform_plugin_core::{ParamInfo as NeutralParamInfo, ParamValue};
+use ruviform_plugin_core::{ParamFlags, ParamInfo as NeutralParamInfo, ParamValue};
 
 /// `test_gain`'s controller class ID — a fresh `uid` for the test
 /// suite, distinct from the adapter fixture's `GainController::CID`.
@@ -91,6 +97,10 @@ pub(crate) struct ParamController {
     step_count: i32,
     /// The parameter's normalized value (`f64` bits).
     value: AtomicU64,
+    /// Additional read-only capability parameters exposed after the
+    /// primary parameter — static descriptors only; they carry no
+    /// mutable state and writes to them are rejected.
+    extras: &'static [NeutralParamInfo],
     /// The state codec when the state verbs are live; `None` keeps
     /// the honest `kNotImplemented`.
     state_codec: Option<StateCodec>,
@@ -120,8 +130,30 @@ impl ParamController {
                     .map_or(0.5, ParamValue::get)
                     .to_bits(),
             ),
+            extras: &[],
             state_codec: None,
             handler: AtomicPtr::new(ptr::null_mut()),
+        }
+    }
+
+    /// A stateless controller exposing the primary parameter plus
+    /// static read-only capability parameters (rf#1089 `test_gain`).
+    pub(crate) fn with_readonly_extras(
+        param: &'static NeutralParamInfo,
+        step_count: i32,
+        extras: &'static [NeutralParamInfo],
+    ) -> Self {
+        let mut controller = Self::new(param, step_count);
+        controller.extras = extras;
+        controller
+    }
+
+    /// Looks up any declared parameter — primary or extras — by id.
+    fn lookup(&self, id: u32) -> Option<&'static NeutralParamInfo> {
+        if self.param.id.0 == id {
+            Some(self.param)
+        } else {
+            self.extras.iter().find(|p| p.id.0 == id)
         }
     }
 
@@ -148,6 +180,25 @@ impl ParamController {
         });
         controller
     }
+}
+
+/// Maps the neutral [`ParamFlags`] onto the VST3 `ParameterInfo::flags`
+/// bits — the inverse of the host adapter's `map_param_flags`.
+fn vst3_param_flags(flags: ParamFlags) -> i32 {
+    let mut out = 0;
+    if flags.contains(ParamFlags::AUTOMATABLE) {
+        out |= crate::sdk_enum_i32(ParameterFlags_::kCanAutomate);
+    }
+    if flags.contains(ParamFlags::READONLY) {
+        out |= crate::sdk_enum_i32(ParameterFlags_::kIsReadOnly);
+    }
+    if flags.contains(ParamFlags::HIDDEN) {
+        out |= crate::sdk_enum_i32(ParameterFlags_::kIsHidden);
+    }
+    if flags.contains(ParamFlags::BYPASS) {
+        out |= crate::sdk_enum_i32(ParameterFlags_::kIsBypass);
+    }
+    out
 }
 
 /// Reads a NUL-terminated `TChar` string's length, bounded by
@@ -253,7 +304,7 @@ impl IEditControllerTrait for ParamController {
 
     #[expect(unsafe_code)]
     unsafe fn getParameterCount(&self) -> i32 {
-        1
+        1 + i32::try_from(self.extras.len()).unwrap_or(0)
     }
 
     #[expect(unsafe_code)]
@@ -261,19 +312,27 @@ impl IEditControllerTrait for ParamController {
         if info.is_null() {
             return kInvalidArgument;
         }
-        if param_index != 0 {
+        let Ok(index) = usize::try_from(param_index) else {
             return kInvalidArgument;
-        }
+        };
+        let param = if index == 0 {
+            self.param
+        } else {
+            let Some(param) = self.extras.get(index - 1) else {
+                return kInvalidArgument;
+            };
+            param
+        };
         // SAFETY: caller-provided out-param, checked non-null.
         let info = unsafe { &mut *info };
-        info.id = self.param.id.0;
-        copy_wstring(self.param.name, &mut info.title);
-        copy_wstring(self.param.name, &mut info.shortTitle);
-        copy_wstring(self.param.unit, &mut info.units);
-        info.stepCount = self.step_count;
-        info.defaultNormalizedValue = self.param.default_normalized().map_or(0.5, ParamValue::get);
+        info.id = param.id.0;
+        copy_wstring(param.name, &mut info.title);
+        copy_wstring(param.name, &mut info.shortTitle);
+        copy_wstring(param.unit, &mut info.units);
+        info.stepCount = if param_index == 0 { self.step_count } else { 0 };
+        info.defaultNormalizedValue = param.default_normalized().map_or(0.5, ParamValue::get);
         info.unitId = 0;
-        info.flags = ParameterFlags_::kCanAutomate;
+        info.flags = vst3_param_flags(param.flags);
         kResultOk
     }
 
@@ -291,9 +350,9 @@ impl IEditControllerTrait for ParamController {
         if string.is_null() {
             return kInvalidArgument;
         }
-        if id != self.param.id.0 {
+        let Some(param) = self.lookup(id) else {
             return kInvalidArgument;
-        }
+        };
         // Non-finite normalized input is a defined rejection — the
         // `ParamValue` NaN policy.
         let Ok(normalized) = ParamValue::new(value_normalized) else {
@@ -302,7 +361,7 @@ impl IEditControllerTrait for ParamController {
         // SAFETY: caller-provided out-param, checked non-null — a
         // 128-element `TChar` array.
         let string = unsafe { &mut *string };
-        let display = self.param.denormalize(normalized).to_string();
+        let display = param.denormalize(normalized).to_string();
         copy_wstring(&display, string);
         kResultOk
     }
@@ -321,9 +380,9 @@ impl IEditControllerTrait for ParamController {
         if string.is_null() || value_normalized.is_null() {
             return kInvalidArgument;
         }
-        if id != self.param.id.0 {
+        let Some(param) = self.lookup(id) else {
             return kInvalidArgument;
-        }
+        };
         // SAFETY: `string` is a valid 128-element `TChar` buffer per
         // the `String128` contract; `len_wstring` is bounded.
         let len = unsafe { len_wstring::<128>(string) };
@@ -337,7 +396,7 @@ impl IEditControllerTrait for ParamController {
         };
         // `normalize` rejects non-finite plain values and clamps
         // finite out-of-range ones into the normalized domain.
-        let Ok(normalized) = self.param.normalize(plain) else {
+        let Ok(normalized) = param.normalize(plain) else {
             return kInvalidArgument;
         };
         // SAFETY: out-param checked non-null.
@@ -350,28 +409,28 @@ impl IEditControllerTrait for ParamController {
     /// the `ParamValue` domain.
     #[expect(unsafe_code)]
     unsafe fn normalizedParamToPlain(&self, id: u32, value_normalized: f64) -> f64 {
-        if id != self.param.id.0 {
+        let Some(param) = self.lookup(id) else {
             return 0.0;
-        }
-        ParamValue::new(value_normalized).map_or(0.0, |v| self.param.denormalize(v))
+        };
+        ParamValue::new(value_normalized).map_or(0.0, |v| param.denormalize(v))
     }
 
     /// Plain → normalized via the `ParamInfo` linear law (clamped).
     /// Non-finite input maps to `0.0`.
     #[expect(unsafe_code)]
     unsafe fn plainParamToNormalized(&self, id: u32, plain_value: f64) -> f64 {
-        if id != self.param.id.0 {
+        let Some(param) = self.lookup(id) else {
             return 0.0;
-        }
-        self.param
-            .normalize(plain_value)
-            .map_or(0.0, ParamValue::get)
+        };
+        param.normalize(plain_value).map_or(0.0, ParamValue::get)
     }
 
     #[expect(unsafe_code)]
     unsafe fn getParamNormalized(&self, id: u32) -> f64 {
         if id == self.param.id.0 {
             f64::from_bits(self.value.load(Ordering::Acquire))
+        } else if let Some(param) = self.extras.iter().find(|p| p.id.0 == id) {
+            param.default_normalized().map_or(0.0, ParamValue::get)
         } else {
             0.0
         }
@@ -379,6 +438,9 @@ impl IEditControllerTrait for ParamController {
 
     #[expect(unsafe_code)]
     unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
+        if self.extras.iter().any(|p| p.id.0 == id) {
+            return kResultFalse;
+        }
         if id != self.param.id.0 {
             return kInvalidArgument;
         }

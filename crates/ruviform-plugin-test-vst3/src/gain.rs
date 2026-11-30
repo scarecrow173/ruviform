@@ -60,6 +60,27 @@ pub(crate) const GAIN_PARAM: ParamInfo = ParamInfo {
     flags: ParamFlags::AUTOMATABLE,
 };
 
+/// Parameter id of the static read-only capability fixture.
+pub(crate) const READONLY_PARAM_ID: u32 = 1;
+
+/// The `ReadOnlyMeter` parameter descriptor — a static output-style
+/// measurement capability. Host writes are capability-rejected; the
+/// fixture never consumes process events for this id, so its value is
+/// fixed at the default for the instance lifetime.
+pub(crate) const READONLY_PARAM: ParamInfo = ParamInfo {
+    id: ParamId(READONLY_PARAM_ID),
+    name: "ReadOnlyMeter",
+    unit: "",
+    min_value: 0.0,
+    max_value: 1.0,
+    default_value: 1.0,
+    flags: ParamFlags::READONLY,
+};
+
+/// The read-only capability table `test_gain`'s controller exposes
+/// after its primary writable parameter.
+pub(crate) const READONLY_EXTRAS: [ParamInfo; 1] = [READONLY_PARAM];
+
 /// Applies `gain` over frames `[start, end)` on every shared channel.
 /// `end` is additionally clamped to each channel slice's length —
 /// views guarantee uniform lengths, so this is only defensive.
