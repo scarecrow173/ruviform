@@ -1,0 +1,47 @@
+runner=windows-2025 runner_arch=X64 image=20261123.321.1 sha=dcd94c82f7db13ee45984e2b356fa0b17e5a2fff attempt=1
+
+Caption        : Microsoft Windows Server 2025 Datacenter
+Version        : 10.0.26100
+BuildNumber    : 26100
+OSArchitecture : 64-bit
+
+
+[SC] EnumQueryServicesStatus:OpenService FAILED 1060:
+
+The specified service does not exist as an installed service.
+
+stage=negative-control verdict=Pass scm_exit=1060 expected=1060
+package_version=0.99.92-preview.11 url=https://github.com/microsoft/MIDI/releases/download/inbox-preview-11/Windows.Devices.Midi2.0.99.92-preview.11.nupkg expected_sha256=13afc6e6da2adac309ab8c174352f46f1c0ebe2d79e65475bd6274defb73df74
+package_sha256=13AFC6E6DA2ADAC309AB8C174352F46F1C0EBE2D79E65475BD6274DEFB73DF74
+nuspec_license=MIT release_terms=https://github.com/microsoft/MIDI/releases/tag/inbox-preview-11#developer-go-live-agreement
+file=D:\a\_temp\wms-applocal\package\ref\native\Windows.Devices.Midi2.winmd sha256=49AB3BBE0954BF4F4D0D1AB933564974495762A11B9B02602F493C6C755C47BC
+file=D:\a\_temp\wms-applocal\run\Windows.Devices.Midi2.dll sha256=DB3544CAC751F174DA338FB43E754974A067432CE30ECE9845CFCF3B3DAA4CDC
+file=D:\a\_temp\wms-applocal\run\Windows.Devices.Midi2.pri sha256=D04A030D84C77C6BE8C0F2018A6D70FCD142AB5C940644B74223523F975DA9FA
+stage=provision verdict=Pass
+os_arch=x64 target_arch=x64
+**********************************************************************
+** Visual Studio 2026 Developer PowerShell v18.12.1
+** Copyright (c) 2026 Microsoft Corporation
+**********************************************************************
+probe.cpp
+runtime_pe_machine=0x8664 executable_pe_machine=0x8664
+stage=build verdict=Pass
+process_arch=x64
+service_before_state=0 service_before_error=1060 midisrv_absent=true
+begin=apartment
+stage=apartment verdict=Pass
+begin=activation
+stage=activation verdict=Pass
+begin=origin
+is_system_provided=false adjacent_loaded=true
+stage=origin verdict=Pass
+begin=service
+stage=service verdict=NotRun
+stage=start verdict=NotRun
+stage=transport verdict=NotRun
+stage=creation verdict=NotRun
+stage=winmm verdict=NotRun
+stage=round-trip verdict=NotRun
+stage=cleanup verdict=NotRun
+probe_exit=1
+script_exit=1
