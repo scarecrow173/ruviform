@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use ruviform_audio::typed::{Compiler, CompilerConfig, DEFAULT_ALIGNMENT, GraphRuntime};
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_audio_plugin_bridge::{
-    AttachConfig, DispatchStage, DropReason, ParamDispatchLedger, ParamTargetTable,
+    AttachConfig, DispatchStage, DropReason, InstallValidatedPlanError, ParamDispatchLedger,
+    ParamPlanValidationError, ParamRouteRejection, ParamTargetTable, ParamWriteToken,
     ParamWriteValidationError, PluginNodeFactory, TargetId, TargetResolution, attach,
 };
 use ruviform_graph::{
@@ -24,12 +25,12 @@ use ruviform_media_core::{
     TransportPlanBuilder, TransportSpan, TransportStatus,
 };
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ErasedPlugin, Event,
-    EventKind, EventList, HostInput, HostOutput, ParamEvent, ParamFlags, ParamId, ParamInfo,
-    ParamInfoOwned, ParamValue, ParamWriteMeans, ParamWriteRejection, ParameterEnumerationStatus,
-    ParameterGenerationTracker, ParameterInvalidationReason, Plugin, PluginDescriptor,
-    PluginFactory, PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult,
-    TransportInfo, check_param_write, erase_sendable,
+    BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, CapabilityGeneration,
+    ErasedPlugin, Event, EventKind, EventList, HostInput, HostOutput, ParamEvent, ParamFlags,
+    ParamId, ParamInfo, ParamInfoOwned, ParamValue, ParamWriteMeans, ParamWriteRejection,
+    ParameterEnumerationStatus, ParameterGenerationTracker, ParameterInvalidationReason, Plugin,
+    PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
+    ProcessResult, TransportInfo, check_param_write, erase_sendable,
 };
 use ruviform_plugin_host::{EndpointBounds, HostCommand, HostReply, PluginHost};
 use ruviform_rt::RtContext;
@@ -807,6 +808,133 @@ fn stamped_current_capability_plan_delivers() {
     feed(&mut rig.rt, rig.src_out, 128);
     rig.rt.process(128, &ctx).expect("process");
     assert_eq!(rig.calls.lock().unwrap()[0].events, vec![(64, 1, 0.5)]);
+}
+
+fn publish_layout(
+    rig: &Rig,
+    table: &mut ParamTargetTable,
+    tracker: &mut ParameterGenerationTracker,
+    removable_ids: &[u32],
+) {
+    if matches!(tracker.status(), ParameterEnumerationStatus::Current(_)) {
+        tracker.invalidate_structural(ParameterInvalidationReason::StructuralChange);
+        table
+            .sync_parameter_status(rig.node, tracker.status().clone(), &rig.control)
+            .unwrap();
+    }
+    let rows = std::iter::once(owned_param_row(0, "Gain"))
+        .chain(
+            removable_ids
+                .iter()
+                .map(|&id| owned_param_row(id, "Removable")),
+        )
+        .collect();
+    tracker.publish(rows).unwrap();
+    table
+        .sync_parameter_status(rig.node, tracker.status().clone(), &rig.control)
+        .unwrap();
+}
+
+fn try_install_write(
+    rig: &mut Rig,
+    table: &ParamTargetTable,
+    block: u64,
+    param: ParamId,
+    tokens: &[ParamWriteToken],
+) -> Result<CapabilityGeneration, InstallValidatedPlanError> {
+    let mut builder = rig.control.plan_builder(PlanGeneration::new(block + 1));
+    let at = i64::try_from(block * 128 + 64).unwrap();
+    builder
+        .event(
+            MediaTime::new(at, rig.control.frame_base()),
+            0,
+            pe(param.0, 0.5),
+        )
+        .unwrap();
+    table.install_validated_plan(
+        &mut rig.control,
+        rig.node,
+        Arc::new(builder.build()),
+        0,
+        tokens,
+    )
+}
+
+fn observe_block(rig: &mut Rig) -> Vec<(u32, u32, f64)> {
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+    let mut calls = rig.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    calls.pop().unwrap().events
+}
+
+#[test]
+fn validated_writes_distinguish_removal_from_same_id_readd() {
+    let mut rig = build_rig(64, 128);
+    let mut tracker = ParameterGenerationTracker::new();
+    let mut table = ParamTargetTable::new();
+    publish_layout(&rig, &mut table, &mut tracker, &[1]);
+    let param = ParamId(1);
+    let old = table
+        .bind_with_capability(TargetId(1), rig.node, param)
+        .unwrap();
+    assert_eq!(old.capability_generation().get(), 1);
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+
+    for (block, ids, rejection) in [
+        (0, &[2][..], ParamWriteRejection::ParamRemoved),
+        (
+            1,
+            &[1, 2][..],
+            ParamWriteRejection::CapabilityGenerationMismatch,
+        ),
+    ] {
+        publish_layout(&rig, &mut table, &mut tracker, ids);
+        let error = ParamWriteValidationError::Write(rejection);
+        assert_eq!(
+            table.validate_token_write(old, ParamWriteMeans::TimedEvent),
+            Err(error)
+        );
+        assert_eq!(
+            try_install_write(&mut rig, &table, block, param, &[old]),
+            Err(InstallValidatedPlanError::Validation(
+                ParamPlanValidationError::Event {
+                    event_index: 0,
+                    param,
+                    error,
+                }
+            ))
+        );
+        assert_eq!(observe_block(&mut rig), []);
+    }
+
+    let unknown = ParamId(99);
+    assert_eq!(
+        table.bind_with_capability(TargetId(99), rig.node, unknown),
+        Err(ParamWriteRejection::UnknownParam)
+    );
+    assert!(table.resolve_token(TargetId(99)).is_none());
+    assert_eq!(
+        try_install_write(&mut rig, &table, 2, unknown, &[]),
+        Err(InstallValidatedPlanError::Validation(
+            ParamPlanValidationError::Event {
+                event_index: 0,
+                param: unknown,
+                error: ParamWriteValidationError::Routing(ParamRouteRejection::NoTokenForParam),
+            }
+        ))
+    );
+    assert_eq!(observe_block(&mut rig), []);
+
+    let current = table
+        .bind_with_capability(TargetId(2), rig.node, param)
+        .unwrap();
+    assert_eq!(current.capability_generation().get(), 3);
+    assert_eq!(
+        try_install_write(&mut rig, &table, 3, param, &[current]),
+        Ok(current.capability_generation())
+    );
+    assert_eq!(observe_block(&mut rig), [(64, 1, 0.5)]);
 }
 
 #[test]
