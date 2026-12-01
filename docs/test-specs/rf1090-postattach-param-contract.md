@@ -174,6 +174,16 @@ testは次を確認する。
 
 「受理」の positive control N4/N7がないと、negative laneが全 writeを常時 rejectする欠陥実装でも通ってしまう。したがって negative matrixには positive controlを必須とする。
 
+N5 の `UnknownParam` は capability token を取得する段階で返る。token を発行しなかった
+raw ID の plan を強行した場合は、別の routing error `NoTokenForParam` として拒否する。
+
+実 ABI の N1–N5 は、同一 instance に attach して A の token を発行した後、
+ABI を非 active に戻して構成を変更する。先に実 ABI を変更してから A の snapshot を
+bridge に反映する手順は、token 発行と mutation の因果順が逆なので受入証拠にしない。
+現行 audio L1 は ABI の非 active 化を呼び出せないため、両 ABI とも `Blocked`
+（検証結果 `NotRun`）である。bridge の補助回帰試験と必要な hook は
+[実装記録](../impl/ir/rf1090-stale-write-negative-matrix.md) を参照。
+
 誤配送未到達の証拠は次の少なくとも1つを使う。
 
 - PCM oracleで id 2/id 1の係数変化がないことを確認する。
