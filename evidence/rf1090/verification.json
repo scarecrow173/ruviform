@@ -1,0 +1,221 @@
+{
+  "os": "Windows x64 (10.0.26300)",
+  "verification_scope": "local",
+  "canonical_cases": 29,
+  "runs": [
+    {
+      "command": "mise run test-l1-real-plugin",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run lint-l1-real-plugin",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run check-l1-real-plugin",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run fmt-check",
+      "exit_codes": [
+        1,
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run check ruviform-plugin-core",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run lint ruviform-plugin-core",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run test ruviform-plugin-core",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run check ruviform-plugin-host",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run lint ruviform-plugin-host",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run test ruviform-plugin-host",
+      "exit_codes": [
+        101,
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run check ruviform-plugin-export",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run lint ruviform-plugin-export",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run test ruviform-plugin-export",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run check ruviform-plugin-vst3",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run lint ruviform-plugin-vst3",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run test ruviform-plugin-vst3",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run check ruviform-plugin-clap",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run lint ruviform-plugin-clap",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run test ruviform-plugin-clap",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run check ruviform-plugin-test-vst3",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run lint ruviform-plugin-test-vst3",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run test ruviform-plugin-test-vst3",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run check ruviform-plugin-test-clap",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run lint ruviform-plugin-test-clap",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run test ruviform-plugin-test-clap",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run check ruviform-audio-plugin-bridge",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run lint ruviform-audio-plugin-bridge",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run test ruviform-audio-plugin-bridge",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    },
+    {
+      "command": "mise run test-rt",
+      "exit_codes": [
+        0
+      ],
+      "verdict": "Pass"
+    }
+  ],
+  "prerequisite": {
+    "command": "mise run build ruviform-plugin-export",
+    "exit_code": 0
+  },
+  "retry_reasons": {
+    "mise run fmt-check": "初回は PCM assertion の整形差分。整形後は exit 0。",
+    "mise run test ruviform-plugin-host": "初回は editor_session_l1 の参照 runner が未生成。build 後の再実行は exit 0。"
+  },
+  "post_merge_ci": "NotRun"
+}

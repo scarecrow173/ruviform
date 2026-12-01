@@ -157,6 +157,8 @@ production guarantee の対象は、host-controlled write path と host-mediated
 
 mutation 前にすでに物理 callback へ入った event を遡って取り消すことはできない。そのため、deactivate/quiescence を完了する前に mutation を適用してはいけない。CLAP の compliant flow はこの前提を満たす。VST3 の非準拠 dynamic fixture では、host が restore を制御する境界でのみ mutation を発生させ、race を検証対象から除く。plugin が境界外で勝手に structural mutation した場合は、その instance の positive dynamic capability を認めず、write を fail-closed にする。
 
+audio の `Deactivate` は `StopProcessing` と別の non-RT 操作である。L0/L1 host は `Activated` を確認し、`Plugin::deactivate` が成功した場合に限り、activation のフレーム上限を破棄して `Initialized` へ遷移する。CLAP は停止済み processor を ABI の `deactivate` に渡し、VST3 は `setActive(false)` を呼ぶ。同じ instance を再 activate できるが、既存 endpoint の上限は変わらない。deactivate 自体は parameter generation を変更しない。
+
 value change は structural change ではない。display-only な title/name/unit refresh も write capability generation を進めない。default、step、flags、range など capability-relevant metadata が変わる refresh は structural invalidation として quarantine しなければならない。VST3 `kParamTitlesChanged` は flags/step/default を含みうるため conservative に capability-relevant invalidationとして扱う。CLAP `CLAP_PARAM_RESCAN_VALUES` は value cache のみであり structural re-enumeration ではない。CLAP `CLAP_PARAM_RESCAN_INFO` は公式仕様上 noncritical info に限定されるため、単独では generation invalidation に使わない。
 
 ### 5. Stale write は host/bridge の control plane で reject する
