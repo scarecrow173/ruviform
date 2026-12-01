@@ -4282,6 +4282,7 @@ impl BackendOsTraceControl {
             self.commands.push(start);
             return;
         }
+        self.started = true;
         self.commands.push(start);
         let session_query = run_backend_trace_command(
             "logman_query_session",
@@ -4296,7 +4297,6 @@ impl BackendOsTraceControl {
             ));
         }
         self.commands.push(session_query);
-        self.started = true;
         if let Some(selftest) = self.selftest.as_mut() {
             selftest.wait_for_enable(Duration::from_secs(2));
             selftest.emit_once();
@@ -4404,14 +4404,18 @@ impl BackendOsTraceControl {
         )
     }
 
-    fn diagnostic_lines(&self) -> Vec<String> {
-        let leg = self.leg.label();
-        let context = format!(
+    fn diagnostic_context(&self) -> String {
+        format!(
             "path={} case={} pair={} ",
             self.leg.path(),
             self.leg.case(),
             self.pair_index
-        );
+        )
+    }
+
+    fn diagnostic_lines(&self) -> Vec<String> {
+        let leg = self.leg.label();
+        let context = self.diagnostic_context();
         let (etl_name, xml_name, summary_name) = self.paths.as_ref().map_or_else(
             || ("none".to_owned(), "none".to_owned(), "none".to_owned()),
             |paths| {
