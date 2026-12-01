@@ -7,7 +7,7 @@
 - この訂正前のPR head: `c231c15f4ff19ca3104d22e5cc744822d40231f8`
 - 訂正Worker/Dispatch: `orca_session_id:18a44828-875d-4dfa-86dd-9b27f9263ded` / `task_99c094ea1867` / `ctx_3ae8308129e7`
 
-本版は証跡訂正のみである。追加実走、GitHub Actions起動/再実行、workflow編集、driver/harness/raw artifact/`actions.jsonl`変更は行っていない。PRは保留、Issue #1034はopenのままである。訂正後のheadは本文書へ固定値としては記さず、完了報告に記録する。
+本版は `3346ca78` に対する証跡訂正のみである。追加実走、GitHub Actions起動/再実行、workflow編集、driver/harness/raw artifact/`actions.jsonl`変更は行っていない。PRは保留、Issue #1034はopenのままである。訂正後のheadは本文書へ固定値としては記さず、完了報告に記録する。
 
 ## 訂正の要点
 
@@ -64,8 +64,24 @@ run `46052251860` のupdated_atは `2026-11-27T18:57:06Z`、run `46053237700` �
 
 一方、実PortCls miniport eventは両runとも0件であり、rf position schema `0x2001`・standard presentation position eventも観測されなかった。sidecarのposition比較でもordinal4 mirror 0、ordinal5 mirror 0、schema `0x2001` mirror 0だった。したがってpin/xrun-like callsite到達とdownstream miniport absenceの分離にはなるが、position source-side callの有無・頻度はこのcontrol windowでは確定できない。
 
+## Issue 受入条件と verification matrix
+
+実測の結果と正式な受入判定を分ける。`measured Pass` は記載した観測対象にだけ適用し、Issue全体のPassにはしない。
+
+| 対象 | 証拠と判定 |
+| --- | --- |
+| Timestamp契約・責務分担 | [既存spec](../../docs/specs/issue-1034-render-timestamp-contract.md) に定義済み。同一stream epoch内のrender callback timestampは単調非減少（既存のbounded startup graceを除く）。frame position、capture timestampとの関係、およびdriver、backend/adapter、harnessの境界は本sliceで変更しない。 |
+| 最小baseline caseと再現（Windows EXT-L3） | 診断実測: `46052251860` はrf1034 baseline Pass（raw 1 / effective 0）、`46053237700` はFail（effective regression 1）。両runともrf629 audio Fail / MIDI Pass。run IDとartifactは前節参照。手順不適合により、正式な対象SHAでの再検証は `NotRun`。 |
+| Probeのcontrol / callsite | 診断の measured Pass: 両runでdriver-owned WMI controlとsampled `WriteEtwEvent` callsiteをdecode。これは当該経路の観測であり、timestamp契約のPassではない。 |
+| PortCls position sourceと原因層 | 実PortCls miniport/position event、ordinal 4/5 mirror、schema `0x2001` mirrorはいずれも実測0件。position source attributionおよび原因層は未解決。0件はdriver無関係の証明ではない。 |
+| 修正後のregression count 0 | `NotRun`。製品修正は本sliceの対象外。単発のeffective 0は修正後のregression-zero証拠ではない。 |
+| Synvelisとの受入分離 | Synvelisのround-trip結果はRuviformの受入に転用しない。この診断結果もSynvelisの受入に転用しない。Synvelis再評価は独立gateで対象SHA（Ruviformのresolved SHAを含む）の証拠を取得する。本sliceでは `NotRun`。 |
+| Canonical mise lane | 過去の `ruviform-audio-test` laneの measured Passと、runtime `NotRun` を下表で区別する。Issueが列挙する `ruviform-audio-device` のcheck/lint/testは本probeの検証として `NotRun`。 |
+
 ## 判定の制限
 
+- [既存のround-trip診断](roundtrip-output-diagnostics.md) では、同一stream epochの途中に約 `-1.46 ms` / `-1.48 ms` の逆行と直後の追いつきを実測した。backend timestamp層のpositionとQPCのcorrelation再anchorが最有力仮説だが、原因と確定していない。
+- timestamp合成、clamp、新規取得QPCへの置換、oracle緩和で逆行を隠さない。
 - 本evidenceはdiagnostic-onlyであり、回帰解消、root cause確定、driver無関係、driver innocence、regression-count-zeroを主張しない。
 - workflow conclusion successとcase-level resultは別である。rf1034/rf629 audioのfailをpassとは読まない。
 - miniport/position event未観測は、発火条件未成立、PortCls/publication/capture visibility、kernel WMI capture非互換を単独では分けない。
@@ -83,13 +99,13 @@ run `46052251860` のupdated_atは `2026-11-27T18:57:06Z`、run `46053237700` �
 | `mise run check ruviform-audio-test` | 0 | Pass |
 | `mise run lint ruviform-audio-test` | 0 | Pass |
 | `mise run test ruviform-audio-test` | 0 | Pass。os_endpoint 32 passed / 3 ignored |
-| `mise run test-os-endpoint-wiring` | process exit 0 | runtime Passとは読まない |
-| `mise run build-vaudio-driver` | NotRun/Unsupported | WindowsKernelModeDriver10.0不在。provisioned driver-build stageが実build evidence |
+| `mise run test-os-endpoint-wiring` | process exit 0 | ローカルruntime `NotRun`。プロセス成功は実OS endpoint caseのPassを示さない。 |
+| `mise run build-vaudio-driver` | `NotRun` | ローカルに `WindowsKernelModeDriver10.0` がないため。実buildは過去のprovisioned driver-build stageで実測。 |
 | `mise exec -- prek run --all-files` | 0 | Pass。当時のevidence追加後のhygiene |
 
 ## 検証
 
-本訂正は `evidence/rf1034/portcls-wmi-control-probe.md` のみを変更する証跡訂正であり、driver/harness/unit testの再検証や追加実走は行わない。訂正後に実行するのは `git diff --check` と `mise exec -- prek run --files evidence/rf1034/portcls-wmi-control-probe.md` だけであり、実測は完了報告に記録する。
+今回の変更は証跡とPR本文のみであり、driver/harness/unit testの再検証や追加実走は行わない。`mise exec -- actionlint .github/workflows/virtual-audio-driver-probe.yml` はexit 0（静的検査のみ）。`git diff --check` と `mise exec -- prek run --all-files` の今回の結果はPR本文に記録する。
 
 ## artifact inventory
 
@@ -97,6 +113,6 @@ run `46052251860` / `46053237700` の抽出artifact、byte size、SHA-256、arti
 
 ## next minimum handoff
 
-- 正式な受入に使う場合は、serialization条件を満たす新しいleaseとrun計画を別途確認する。
+- 正式な再検証はCoordinatorが別途計画・dispatchする。対象SHAを固定し、最大3回、重複なしで逐次実行し、run ID・artifact・case結果を記録する。旧履歴は正式判定に流用しない。
 - position source-side callの発火条件未成立とcapture/emit経路を分ける最小surfaceを別sliceで設計する。
 - cpal conversion、adapter passthrough、consumer harness、environmentの未排除仮説を残したまま、製品修正やIssue closeoutへ進まない。
