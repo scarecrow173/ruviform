@@ -51,6 +51,50 @@ env:
   MISE_ENV: ci
 
 jobs:
+  wms-applocal:
+    name: WMS app-local (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-11-arm
+            arch: arm64
+          - os: windows-2025
+            arch: x64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+      - name: Measure app-local activation and transient BLOOP
+        shell: pwsh
+        run: |
+          $out = 'wms-applocal-${{ matrix.os }}.txt'
+          "runner=${{ matrix.os }} runner_arch=${{ runner.arch }} image=$env:ImageVersion sha=${{ github.sha }} attempt=${{ github.run_attempt }}" |
+            Tee-Object -FilePath $out
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber, OSArchitecture |
+            Format-List | Out-String | Tee-Object -FilePath $out -Append
+          if ('${{ matrix.os }}' -eq 'windows-2025') {
+            sc.exe query midisrv 2>&1 | Tee-Object -FilePath $out -Append
+            $scExit = $LASTEXITCODE
+            $control = if ($scExit -eq 1060) { 'Pass' } else { 'Fail' }
+            "stage=negative-control verdict=$control scm_exit=$scExit expected=1060" | Tee-Object -FilePath $out -Append
+          }
+          & ./tools/wms-applocal/run.ps1 -Architecture '${{ matrix.arch }}' -WorkDirectory (Join-Path $env:RUNNER_TEMP 'wms-applocal') 2>&1 |
+            Tee-Object -FilePath $out -Append
+          "script_exit=$LASTEXITCODE" | Tee-Object -FilePath $out -Append
+          $global:LASTEXITCODE = 0
+      - name: Upload app-local probe evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wms-applocal-${{ matrix.os }}-attempt-${{ github.run_attempt }}
+          path: wms-applocal-${{ matrix.os }}.txt
+          if-no-files-found: error
+          retention-days: 30
+
   probe:
     name: probe (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
