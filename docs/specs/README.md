@@ -287,6 +287,7 @@ Directory: `docs/specs`
 
 | SPEC-OwR1rj9GBJ1Hbwm0XVIIQg | rf#1071 OfflineRenderSupport Verified scoped attestation foundation spec | proposed | [rf1071-offline-render-support.md](./rf1071-offline-render-support.md) |
 | SPEC-rf1072coordinatedcapture | rf#1072 coordinated state capture agreement foundation spec | proposed | [rf1072-coordinated-state-capture.md](./rf1072-coordinated-state-capture.md) |
+| SPEC-Rf1113WmsAppLocal01 | WMS app-local probe の観測仕様 | proposed | [issue-1113-wms-applocal-probe.md](./issue-1113-wms-applocal-probe.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 
