@@ -20,18 +20,19 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Bounds, Canvas, Context, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    LineLayout, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, Rgba, ScrollDelta, ScrollWheelEvent, SharedString,
-    Styled, Subscription, Window, WrappedLine, canvas, div, fill, point, px, rgb, size,
+    App, Bounds, Canvas, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, LineLayout, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba,
+    ScrollDelta, ScrollWheelEvent, SharedString, Styled, Subscription, UTF16Selection, Window,
+    WrappedLine, canvas, div, fill, point, px, rgb, size,
 };
 use ruviform_ui::behavior::{
     ControlInput, Extreme, GestureId, InputModifiers, InputSource, ValueInput,
 };
 use ruviform_ui::view::{
-    ButtonSpec, CellValue, ComponentKey, ComponentSpec, ControlSpec, LabelSpec, MeterSpec,
-    NativeSlotSpec, Orientation, ProjectionOp, SpectrogramSpec, TableSpec, TimeAxisSpec, ViewError,
-    ViewEvent, ViewHost, ViewSpec, WaveformBin, WaveformSpec,
+    ButtonSpec, CellValue, ComponentKey, ComponentSpec, ControlSpec, InputSpec, LabelSpec,
+    MeterSpec, NativeSlotSpec, Orientation, ProjectionOp, SpectrogramSpec, TableSpec, TimeAxisSpec,
+    ViewError, ViewEvent, ViewHost, ViewSpec, WaveformBin, WaveformSpec,
 };
 use ruviform_ui::{
     Event, Intent, LogicalRect, SlotError, SlotGeometry, SlotVisibility, SurfaceSlotId,
@@ -446,6 +447,66 @@ fn project_slot_frame(
     }
 }
 
+struct InputEditor {
+    focus: FocusHandle,
+    text: String,
+    marked_start: Option<usize>,
+    validation_error: Option<String>,
+    _blur: Subscription,
+}
+
+impl InputEditor {
+    fn cancel_composition(&mut self) -> bool {
+        if let Some(start) = self.marked_start.take() {
+            self.text.truncate(start);
+            return true;
+        }
+        false
+    }
+
+    fn marked_range(&self) -> Option<Range<usize>> {
+        let start = self.marked_start?;
+        Some(self.text[..start].encode_utf16().count()..self.text.encode_utf16().count())
+    }
+
+    // The caret stays at the end; IME may replace the provisional suffix.
+    fn replace_suffix(&mut self, range: Option<Range<usize>>, text: &str, mark: bool) -> bool {
+        if !text.is_empty() && text.chars().all(char::is_control) {
+            return false;
+        }
+        let end = self.text.encode_utf16().count();
+        let start = match range {
+            None => self.marked_start.unwrap_or(self.text.len()),
+            Some(range) if range == (end..end) => self.text.len(),
+            Some(range) if self.marked_range() == Some(range.clone()) => {
+                self.marked_start.unwrap_or(self.text.len())
+            }
+            Some(_) => return false,
+        };
+        self.text.truncate(start);
+        self.text.extend(text.chars().filter(|c| !c.is_control()));
+        self.marked_start = (mark && start < self.text.len()).then_some(start);
+        self.validation_error = None;
+        true
+    }
+}
+
+struct InputPlan {
+    label: String,
+    text: String,
+    error: Option<String>,
+}
+
+fn input_plan(spec: &InputSpec, editor: Option<&InputEditor>) -> InputPlan {
+    InputPlan {
+        label: spec.label.clone(),
+        text: editor.map_or_else(String::new, |editor| editor.text.clone()),
+        error: editor
+            .and_then(|editor| editor.validation_error.clone())
+            .or_else(|| spec.visual.error.clone()),
+    }
+}
+
 pub struct RvfView {
     host: ViewHost,
     palette: ViewPalette,
@@ -471,6 +532,7 @@ pub struct RvfView {
     /// first render; the keyboard target of [`control_key_input`]
     /// (Issue #479).
     control_focus: BTreeMap<ComponentKey, FocusHandle>,
+    inputs: BTreeMap<ComponentKey, InputEditor>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -509,6 +571,7 @@ impl RvfView {
             slots: None,
             tab_focus: BTreeMap::new(),
             control_focus: BTreeMap::new(),
+            inputs: BTreeMap::new(),
             _subscriptions: Vec::new(),
         }
     }
@@ -548,9 +611,15 @@ impl RvfView {
             }))),
             tab_focus: BTreeMap::new(),
             control_focus: BTreeMap::new(),
+            inputs: BTreeMap::new(),
             _subscriptions: vec![cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.cancel_active_drags(cx);
+                    for editor in this.inputs.values_mut() {
+                        if editor.cancel_composition() {
+                            cx.notify();
+                        }
+                    }
                 }
             })],
         }
@@ -760,6 +829,12 @@ impl RvfView {
                 // blurs a focused handle on the next effect flush.
                 ViewEvent::Op(ProjectionOp::Removed { key } | ProjectionOp::Unmounted { key }) => {
                     self.tab_focus.remove(&key);
+                    self.inputs.remove(&key);
+                }
+                ViewEvent::Op(ProjectionOp::Updated { key }) => {
+                    if let Some(editor) = self.inputs.get_mut(&key) {
+                        editor.validation_error = None;
+                    }
                 }
                 _ => {}
             }
@@ -1298,6 +1373,167 @@ impl RvfView {
             )
     }
 
+    fn input_editor_mut(&mut self, window: &Window) -> Option<&mut InputEditor> {
+        self.inputs
+            .values_mut()
+            .find(|editor| editor.focus.is_focused(window))
+    }
+
+    #[cfg(feature = "gpui-test")]
+    pub(crate) fn focused_input_key(&self, window: &Window) -> Option<ComponentKey> {
+        self.inputs
+            .iter()
+            .find(|(_, editor)| editor.focus.is_focused(window))
+            .map(|(key, _)| key.clone())
+    }
+
+    #[cfg(feature = "real-scenario")]
+    pub(crate) fn input_state(&self, key: &ComponentKey) -> Option<(String, Option<String>)> {
+        let editor = self.inputs.get(key)?;
+        Some((editor.text.clone(), editor.validation_error.clone()))
+    }
+
+    #[cfg(feature = "gpui-test")]
+    pub(crate) fn drawn_plans(&self) -> Vec<(ComponentKey, DrawPlan)> {
+        drawn_plans(&self.host, &self.inputs)
+    }
+
+    fn input_key_down(&mut self, key: &ComponentKey, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(editor) = self.inputs.get_mut(key) else {
+            return;
+        };
+        let stroke = &event.keystroke;
+        let modifiers = stroke.modifiers;
+        match stroke.key.as_str() {
+            "enter" if modifiers.number_of_modifiers() == 0 && editor.marked_start.is_none() => {
+                cx.stop_propagation();
+                if !event.is_held {
+                    let generation = self.host.generation();
+                    editor.validation_error = self
+                        .host
+                        .submit_input(generation, key, &editor.text)
+                        .err()
+                        .map(|error| match error {
+                            ViewError::InvalidInput { detail, .. } => detail,
+                            other => other.to_string(),
+                        });
+                    self.flush_events(cx);
+                }
+            }
+            "backspace"
+                if modifiers.number_of_modifiers() == 0 && editor.marked_start.is_none() =>
+            {
+                cx.stop_propagation();
+                if editor.text.pop().is_some() {
+                    editor.validation_error = None;
+                    cx.notify();
+                }
+            }
+            "v" if modifiers.number_of_modifiers() == 1
+                && (if cfg!(target_os = "macos") {
+                    modifiers.platform
+                } else {
+                    modifiers.control
+                })
+                && editor.marked_start.is_none() =>
+            {
+                cx.stop_propagation();
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    editor.replace_suffix(None, &text, false);
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn input_element(
+        &mut self,
+        spec: &InputSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let key = spec.key.clone();
+        let editor = self.inputs.entry(key.clone()).or_insert_with(|| {
+            let focus = cx.focus_handle().tab_stop(true);
+            let key = key.clone();
+            let blur = cx.on_blur(&focus, window, move |view, _, cx| {
+                if view
+                    .inputs
+                    .get_mut(&key)
+                    .is_some_and(InputEditor::cancel_composition)
+                {
+                    cx.notify();
+                }
+            });
+            InputEditor {
+                focus,
+                text: String::new(),
+                marked_start: None,
+                validation_error: None,
+                _blur: blur,
+            }
+        });
+        let focus = editor.focus.clone();
+        let plan = input_plan(spec, Some(editor));
+        let record = self.record_bounds(key.clone());
+        let entity = cx.entity();
+        let input_focus = focus.clone();
+        let input_layer = canvas(record, move |bounds, (), window, cx| {
+            window.handle_input(&input_focus, ElementInputHandler::new(bounds, entity), cx);
+        })
+        .absolute()
+        .size_full();
+        let palette = &self.palette;
+        let (accent, error_color) = (palette.accent, palette.error);
+        let error = plan.error.is_some();
+        let caret_focus = focus.clone();
+        let caret = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                if caret_focus.is_focused(window) {
+                    window.paint_quad(fill(bounds, accent));
+                }
+            },
+        )
+        .w(px(1.0))
+        .h(px(14.0))
+        .flex_shrink_0();
+        let field = div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(1.0))
+            .min_h(px(24.0))
+            .px(px(palette.space_sm))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .bg(palette.surface_raised)
+            .border_1()
+            .border_color(if error { error_color } else { palette.border })
+            .track_focus(&focus)
+            .focus(move |style| style.border_color(if error { error_color } else { accent }))
+            .on_mouse_down(MouseButton::Left, move |_, window, _| window.focus(&focus))
+            .on_key_down(cx.listener(move |this, event, _, cx| {
+                this.input_key_down(&key, event, cx);
+            }))
+            .child(input_layer)
+            .child(plan.text)
+            .child(caret);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(palette.space_sm))
+            .px(px(palette.space_md))
+            .py(px(palette.space_sm))
+            .child(plan.label)
+            .child(field)
+            .children(
+                plan.error
+                    .map(|error| div().text_color(error_color).child(error)),
+            )
+    }
+
     /// Intensity cells per time column and frequency row. Gap cells
     /// draw nothing; intensity is composited into an opaque cell
     /// colour (see [`spectrogram_cell_color`]).
@@ -1331,7 +1567,12 @@ impl RvfView {
         viz_slot(paint)
     }
 
-    fn element_for(&mut self, spec: &ComponentSpec, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn element_for(
+        &mut self,
+        spec: &ComponentSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         match spec {
             ComponentSpec::Panel(p) => {
                 let mut el = div()
@@ -1341,7 +1582,7 @@ impl RvfView {
                     .bg(self.palette.surface_bg)
                     .text_color(self.palette.text_primary);
                 for child in &p.children {
-                    el = el.child(self.element_for(child, cx));
+                    el = el.child(self.element_for(child, window, cx));
                 }
                 el.into_any_element()
             }
@@ -1400,7 +1641,7 @@ impl RvfView {
                 }
                 let mut body = div().size_full().flex().flex_col().child(header);
                 if let Some(tab) = t.tabs.get(active) {
-                    body = body.child(self.element_for(&tab.child, cx));
+                    body = body.child(self.element_for(&tab.child, window, cx));
                 }
                 body.into_any_element()
             }
@@ -1419,6 +1660,7 @@ impl RvfView {
             ComponentSpec::Label(l) => self.label_element(l).into_any_element(),
             ComponentSpec::Table(t) => self.table_element(t, cx).into_any_element(),
             ComponentSpec::Button(b) => self.button_element(b, cx).into_any_element(),
+            ComponentSpec::Input(i) => self.input_element(i, window, cx).into_any_element(),
             ComponentSpec::Spectrogram(s) => self.spectrogram_element(s).into_any_element(),
             ComponentSpec::NativeSlot(n) => self.native_slot_element(n),
             other => div()
@@ -1536,7 +1778,7 @@ impl RvfView {
 }
 
 impl Render for RvfView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Explicit consumption point: `post_event` payloads posted
         // since the last paint project into the host before the
         // element tree is built from it.
@@ -1564,11 +1806,106 @@ impl Render for RvfView {
             }),
         );
         let tree = match self.host.spec().map(|s| s.root.clone()) {
-            Some(spec) => root.child(self.element_for(&spec, cx)),
+            Some(spec) => root.child(self.element_for(&spec, window, cx)),
             None => root,
         };
         self.suppress_unpainted_slots();
         tree
+    }
+}
+
+impl EntityInputHandler for RvfView {
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let end = self.input_editor_mut(window)?.text.encode_utf16().count();
+        Some(UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.inputs
+            .values()
+            .find(|editor| editor.focus.is_focused(window))?
+            .marked_range()
+    }
+
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text: Vec<u16> = self.input_editor_mut(window)?.text.encode_utf16().collect();
+        let result = String::from_utf16(text.get(range.clone())?).ok()?;
+        *adjusted_range = Some(range);
+        Some(result)
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .input_editor_mut(window)
+            .is_some_and(|editor| editor.replace_suffix(range, text, false))
+        {
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .input_editor_mut(window)
+            .is_some_and(|editor| editor.replace_suffix(range, text, true))
+        {
+            cx.notify();
+        }
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+        if let Some(editor) = self.input_editor_mut(window) {
+            editor.marked_start = None;
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        self.input_editor_mut(window).map(|_| element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
     }
 }
 
@@ -1888,16 +2225,24 @@ pub(crate) enum DrawPlan {
     Table(TablePlan),
     /// The text `button_element` paints.
     Button(String),
+    Input {
+        label: String,
+        text: String,
+        error: Option<String>,
+    },
 }
 
 /// Drawing plans of the drawing components the renderer paints under the
 /// mounted tree of `host`, in paint order. Follows `element_for`: a Panel
 /// paints every child, and a Tabs strip paints only its displayed tab.
 #[cfg(feature = "gpui-test")]
-pub(crate) fn drawn_plans(host: &ViewHost) -> Vec<(ComponentKey, DrawPlan)> {
+fn drawn_plans(
+    host: &ViewHost,
+    inputs: &BTreeMap<ComponentKey, InputEditor>,
+) -> Vec<(ComponentKey, DrawPlan)> {
     let mut out = Vec::new();
     if let Some(spec) = host.spec() {
-        collect_drawn(&spec.root, host, &mut out);
+        collect_drawn(&spec.root, host, inputs, &mut out);
     }
     out
 }
@@ -2000,12 +2345,20 @@ fn control_key_input(key: &str, modifiers: Modifiers) -> Option<ControlInput> {
 }
 
 #[cfg(feature = "gpui-test")]
-fn collect_drawn(spec: &ComponentSpec, host: &ViewHost, out: &mut Vec<(ComponentKey, DrawPlan)>) {
+fn collect_drawn(
+    spec: &ComponentSpec,
+    host: &ViewHost,
+    inputs: &BTreeMap<ComponentKey, InputEditor>,
+    out: &mut Vec<(ComponentKey, DrawPlan)>,
+) {
     match spec {
-        ComponentSpec::Panel(p) => p.children.iter().for_each(|c| collect_drawn(c, host, out)),
+        ComponentSpec::Panel(p) => p
+            .children
+            .iter()
+            .for_each(|c| collect_drawn(c, host, inputs, out)),
         ComponentSpec::Tabs(t) => {
             if let Some(tab) = t.tabs.get(displayed_tab(host, &t.key, t.active)) {
-                collect_drawn(&tab.child, host, out);
+                collect_drawn(&tab.child, host, inputs, out);
             }
         }
         ComponentSpec::Meter(m) => out.push((m.key.clone(), DrawPlan::Meter(meter_bar_plan(m)))),
@@ -2034,6 +2387,10 @@ fn collect_drawn(spec: &ComponentSpec, host: &ViewHost, out: &mut Vec<(Component
         ComponentSpec::Label(l) => out.push((l.key.clone(), DrawPlan::Label(l.text.clone()))),
         ComponentSpec::Table(t) => out.push((t.key.clone(), DrawPlan::Table(table_plan(t)))),
         ComponentSpec::Button(b) => out.push((b.key.clone(), DrawPlan::Button(b.label.clone()))),
+        ComponentSpec::Input(i) => {
+            let InputPlan { label, text, error } = input_plan(i, inputs.get(&i.key));
+            out.push((i.key.clone(), DrawPlan::Input { label, text, error }));
+        }
         _ => {}
     }
 }
@@ -3606,7 +3963,7 @@ mod tests {
             AttachEpoch::new(1),
         );
         host.mount(ViewSpec { root }).expect("mount");
-        drawn_plans(&host)
+        drawn_plans(&host, &BTreeMap::new())
     }
 
     /// `drawn_plans` walks the tree the way `element_for` paints it: a

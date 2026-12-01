@@ -40,10 +40,7 @@ use ruviform_ui::UiError;
 
 /// A keyboard key [`press_key`] can inject.
 ///
-/// The set is deliberately limited to the keys the Issue #479
-/// keyboard convention handles (Tab focus traversal plus the
-/// value-control arrows/Home/End/Page keys). Modifier chords and
-/// unlisted keys are out of scope for this slice.
+/// Navigation, value-control adjustments and the Input editing keys.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OsKey {
@@ -65,6 +62,10 @@ pub enum OsKey {
     Home,
     /// End — maximum value.
     End,
+    /// Enter — submit a focused Input.
+    Enter,
+    /// Backspace — delete the last character of a focused Input.
+    Backspace,
 }
 
 impl OsKey {
@@ -81,13 +82,16 @@ impl OsKey {
             Self::PageDown => "pagedown",
             Self::Home => "home",
             Self::End => "end",
+            Self::Enter => "enter",
+            Self::Backspace => "backspace",
         }
     }
 
     #[cfg(windows)]
     fn vk(self) -> u16 {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_TAB, VK_UP,
+            VK_BACK, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
+            VK_TAB, VK_UP,
         };
         match self {
             Self::Tab => VK_TAB,
@@ -99,6 +103,8 @@ impl OsKey {
             Self::PageDown => VK_NEXT,
             Self::Home => VK_HOME,
             Self::End => VK_END,
+            Self::Enter => VK_RETURN,
+            Self::Backspace => VK_BACK,
         }
     }
 }
@@ -190,6 +196,28 @@ pub fn supported() -> bool {
 ///   (down + up); a partial keystroke is never reported as success.
 pub fn press_key(key: OsKey) -> Result<(), UiError> {
     imp::press(key)
+}
+
+/// Queues literal UTF-16 character input to the foreground window.
+/// This does not drive an IME composition or read/write the clipboard.
+///
+/// # Errors
+/// [`UiError::Unsupported`] outside Windows; [`UiError::Host`] if the
+/// input contains control characters or the OS rejects any events.
+pub fn type_text(text: &str) -> Result<(), UiError> {
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return Err(UiError::host("expected nonempty single-line keyboard text"));
+    }
+    imp::type_text(text)
+}
+
+/// Queues Ctrl+V on the foreground window without modifying the clipboard.
+///
+/// # Errors
+/// [`UiError::Unsupported`] outside Windows; [`UiError::Host`] if
+/// the OS rejects any events.
+pub fn paste() -> Result<(), UiError> {
+    imp::paste()
 }
 
 /// Reports the cursor position in physical screen pixels
@@ -572,8 +600,8 @@ mod imp {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-        MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
-        MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
+        KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput, VK_CONTROL, VK_V,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
@@ -618,6 +646,35 @@ mod imp {
             keyboard_input(key.vk(), KEYEVENTF_KEYUP),
         ];
         send(&inputs, 2, &format!("key {}", key.name()))
+    }
+
+    pub(super) fn type_text(text: &str) -> Result<(), UiError> {
+        let inputs: Vec<_> = text
+            .encode_utf16()
+            .flat_map(|unit| {
+                [
+                    keyboard_record(0, unit, KEYEVENTF_UNICODE),
+                    keyboard_record(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+                ]
+            })
+            .collect();
+        let count =
+            u32::try_from(inputs.len()).map_err(|_| UiError::host("too many key events"))?;
+        send(&inputs, count, "Unicode text")
+    }
+
+    pub(super) fn paste() -> Result<(), UiError> {
+        let inputs = [
+            keyboard_input(VK_CONTROL, 0),
+            keyboard_input(VK_V, 0),
+            keyboard_input(VK_V, KEYEVENTF_KEYUP),
+            keyboard_input(VK_CONTROL, KEYEVENTF_KEYUP),
+        ];
+        let result = send(&inputs, 4, "Ctrl+V");
+        if result.is_err() {
+            let _ = send(&inputs[2..], 2, "Ctrl+V release");
+        }
+        result
     }
 
     #[expect(unsafe_code)]
@@ -755,12 +812,16 @@ mod imp {
     }
 
     fn keyboard_input(vk: u16, flags: u32) -> INPUT {
+        keyboard_record(vk, 0, flags)
+    }
+
+    fn keyboard_record(vk: u16, scan: u16, flags: u32) -> INPUT {
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: vk,
-                    wScan: 0,
+                    wScan: scan,
                     dwFlags: flags,
                     time: 0,
                     dwExtraInfo: 0,
@@ -830,6 +891,20 @@ mod imp {
                 "real OS keyboard injection is implemented for Windows only (key {})",
                 key.name()
             ),
+        ))
+    }
+
+    pub(super) fn type_text(_text: &str) -> Result<(), UiError> {
+        Err(UiError::unsupported(
+            "os_input",
+            "real OS text injection is implemented for Windows only",
+        ))
+    }
+
+    pub(super) fn paste() -> Result<(), UiError> {
+        Err(UiError::unsupported(
+            "os_input",
+            "real OS Ctrl+V injection is implemented for Windows only",
         ))
     }
 

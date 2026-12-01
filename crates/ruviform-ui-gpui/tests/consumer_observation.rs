@@ -407,6 +407,89 @@ fn action_summaries(observer: &GpuiObserver) -> Value {
     )
 }
 
+#[test]
+fn input_command_draws_draft_and_validation_and_submits_from_keyboard() {
+    let fx = fixture("input-command.json");
+    let mut observer = GpuiObserver::new();
+    let window = mount_parity(&mut observer, &fx);
+    let input = |observer: &GpuiObserver, name: &str| {
+        drawn_plan(&observer.drawn(window).expect("drawn view"), name)
+    };
+    assert_eq!(
+        input(&observer, "resolution"),
+        DrawnPlan::Input {
+            label: "Resolution".into(),
+            text: String::new(),
+            error: None
+        },
+    );
+
+    for case in fx["cases"].as_array().expect("input cases") {
+        let name = case["key"].as_str().expect("input key");
+        let label = case["label"].as_str().expect("input label").to_string();
+        let text = case["text"].as_str().expect("input text").to_string();
+        let seen = observer.intents().len();
+        for stroke in strings(&case["keys"]) {
+            observer.press_key(window, &stroke).expect("edit key");
+            observer.settle(|_, _| {});
+        }
+        assert_eq!(observer.focused_input(window), Some(key(name)));
+        assert_eq!(observer.intents().len(), seen, "editing must not submit");
+        assert_eq!(
+            input(&observer, name),
+            DrawnPlan::Input {
+                label: label.clone(),
+                text: text.clone(),
+                error: None
+            },
+        );
+        observer
+            .press_key(window, fx["submitKey"].as_str().expect("submit key"))
+            .expect("submit key");
+        observer.settle(|_, _| {});
+        assert_eq!(
+            input(&observer, name),
+            DrawnPlan::Input {
+                label,
+                text,
+                error: case["error"].as_str().map(str::to_string)
+            },
+        );
+        assert_eq!(
+            &action_summaries(&observer)
+                .as_array()
+                .expect("action summaries")[seen..],
+            case["intents"].as_array().expect("expected intents"),
+        );
+    }
+    let seen = observer.intents().len();
+    observer.set_clipboard_text("\u{3042}\n\u{1f642}".into());
+    observer
+        .press_key(
+            window,
+            if cfg!(target_os = "macos") {
+                "cmd-v"
+            } else {
+                "ctrl-v"
+            },
+        )
+        .expect("paste key");
+    observer.settle(|_, _| {});
+    observer
+        .press_key(window, "backspace")
+        .expect("delete one scalar");
+    observer.settle(|_, _| {});
+    assert_eq!(
+        input(&observer, "name"),
+        DrawnPlan::Input {
+            label: "Name".into(),
+            text: " a \u{3042}".into(),
+            error: None
+        },
+    );
+    assert_eq!(observer.intents().len(), seen);
+}
+
 /// Issue #448: a row press and a Button press emit the Fake side's
 /// `Action` intents, and the observed snapshot and drawn plans equal the
 /// shared selection/command fixture's `expect`.
