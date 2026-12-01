@@ -256,6 +256,23 @@ fn processing_gain_plugin_host() -> (PluginHost, PluginHandle, ProcessConfig) {
     (host, handle, config)
 }
 
+#[test]
+fn gain_can_reactivate_on_the_same_instance() {
+    let (mut host, handle, config) = processing_gain_plugin_host();
+    assert!(matches!(
+        host.execute(HostCommand::Deactivate { handle }),
+        Err(HostError::Lifecycle(_))
+    ));
+    for command in [
+        HostCommand::StopProcessing { handle },
+        HostCommand::Deactivate { handle },
+        HostCommand::Activate { handle, config },
+        HostCommand::StartProcessing { handle },
+    ] {
+        assert_eq!(host.execute(command), Ok(HostReply::Ok));
+    }
+}
+
 /// rf#630 reproduction: the real `test_gain` fixture's stereo Main
 /// input/output ABI declaration reaches neutral enumeration as a
 /// `Reported` table, not the pre-fix empty default that looked like

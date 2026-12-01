@@ -1173,7 +1173,13 @@ impl InProcessHost {
     fn deactivate(&mut self, handle: PluginHandle) -> Result<HostReply, HostError> {
         let instance = self.instance_mut(handle)?;
         match &mut instance.slot {
-            InstanceSlot::Plain { .. } => {
+            InstanceSlot::Plain { plugin, .. } => {
+                instance
+                    .lifecycle
+                    .state()
+                    .transition(LifecycleEvent::Deactivate)
+                    .map_err(HostError::Lifecycle)?;
+                plugin.deactivate()?;
                 instance
                     .lifecycle
                     .transition(LifecycleEvent::Deactivate)
@@ -1182,6 +1188,11 @@ impl InProcessHost {
             }
             InstanceSlot::Shared(slot) => {
                 Self::shared_verb(slot, &mut instance.lifecycle, |lifecycle, slot, core| {
+                    lifecycle
+                        .state()
+                        .transition(LifecycleEvent::Deactivate)
+                        .map_err(HostError::Lifecycle)?;
+                    core.plugin.deactivate()?;
                     lifecycle
                         .transition(LifecycleEvent::Deactivate)
                         .map_err(HostError::Lifecycle)?;
@@ -1850,6 +1861,7 @@ mod tests {
         gain: f32,
         fail_prepare: bool,
         fail_start: bool,
+        fail_deactivate_once: bool,
         panic_in_process: bool,
         panic_in_save: bool,
         wrong_capture_echo: bool,
@@ -1908,6 +1920,12 @@ mod tests {
             }
             Ok(())
         }
+        fn deactivate(&mut self) -> Result<(), HostError> {
+            if core::mem::take(&mut self.fail_deactivate_once) {
+                return Err(HostError::PluginFailed);
+            }
+            Ok(())
+        }
         fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
             assert!(!self.panic_in_save, "injected save panic");
             Ok(self.gain.to_le_bytes().to_vec())
@@ -1957,6 +1975,7 @@ mod tests {
     struct SendGainFactory {
         fail_prepare: bool,
         fail_start: bool,
+        fail_deactivate_once: bool,
         panic_in_process: bool,
         panic_in_save: bool,
         wrong_capture_echo: bool,
@@ -1967,6 +1986,7 @@ mod tests {
             Self {
                 fail_prepare: false,
                 fail_start: false,
+                fail_deactivate_once: false,
                 panic_in_process: false,
                 panic_in_save: false,
                 wrong_capture_echo: false,
@@ -1977,6 +1997,7 @@ mod tests {
                 gain: 2.0,
                 fail_prepare: self.fail_prepare,
                 fail_start: self.fail_start,
+                fail_deactivate_once: self.fail_deactivate_once,
                 panic_in_process: self.panic_in_process,
                 panic_in_save: self.panic_in_save,
                 wrong_capture_echo: self.wrong_capture_echo,
@@ -3021,6 +3042,55 @@ mod tests {
             host.execute(HostCommand::Destroy { handle }),
             Ok(HostReply::Ok)
         );
+    }
+
+    #[test]
+    fn shared_deactivate_commits_only_after_the_hook_succeeds() {
+        let mut host = InProcessHost::new();
+        host.register_factory(Box::new(SendGainFactory {
+            fail_deactivate_once: true,
+            ..SendGainFactory::new()
+        }));
+        let handle = instantiate(&mut host, SEND_DESCRIPTOR.id);
+        drive_to_processing(&mut host, handle);
+        let mut endpoint = host.attach_endpoint(handle, bounds(512, 2)).unwrap();
+        assert!(matches!(
+            host.execute(HostCommand::Deactivate { handle }),
+            Err(HostError::Lifecycle(_))
+        ));
+        host.execute(HostCommand::StopProcessing { handle })
+            .unwrap();
+        assert_eq!(
+            host.execute(HostCommand::Deactivate { handle }),
+            Err(HostError::PluginFailed)
+        );
+        assert_eq!(
+            host.lifecycle_state(handle),
+            Some(LifecycleState::Activated)
+        );
+        host.execute(HostCommand::Deactivate { handle }).unwrap();
+        assert_eq!(
+            host.lifecycle_state(handle),
+            Some(LifecycleState::Initialized)
+        );
+
+        host.execute(HostCommand::Activate {
+            handle,
+            config: config(1, 2),
+        })
+        .unwrap();
+        host.execute(HostCommand::StartProcessing { handle })
+            .unwrap();
+        let input = [0.25_f32; 2];
+        let mut left = [0.0; 2];
+        let mut right = [0.0; 2];
+        run_endpoint(
+            &mut endpoint,
+            &[&input, &input],
+            &mut [&mut left, &mut right],
+        )
+        .unwrap();
+        assert_eq!([left, right], [[0.5; 2]; 2]);
     }
 
     /// `prepare` failure: `ActivateFailed` reports back to

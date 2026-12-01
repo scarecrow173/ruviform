@@ -216,6 +216,22 @@ pub trait Plugin: PluginProcessor {
         Ok(())
     }
 
+    /// Releases activation resources without destroying the instance.
+    ///
+    /// The host calls this only from `Activated`, after processing has
+    /// stopped if it was started. On success the host commits `Initialized`
+    /// and may prepare the same instance again.
+    ///
+    /// **RT contract:** non-RT control plane only.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::PluginFailed`] if the activation cannot be released.
+    /// On error the host does not commit deactivation.
+    fn deactivate(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
+
     /// Serializes plugin state into an opaque byte stream
     /// (plugin-defined encoding).
     ///
@@ -582,6 +598,10 @@ pub trait ErasedPlugin {
     fn start_processing(&mut self) -> Result<(), HostError>;
     /// [`Plugin::stop_processing`].
     fn stop_processing(&mut self) -> Result<(), HostError>;
+    /// [`Plugin::deactivate`].
+    fn deactivate(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
     /// [`Plugin::save_state`].
     fn save_state(&mut self) -> Result<Vec<u8>, HostError>;
     /// [`Plugin::restore_state`].
@@ -697,6 +717,9 @@ impl<P: Plugin> ErasedPlugin for Erased<P> {
     }
     fn stop_processing(&mut self) -> Result<(), HostError> {
         self.0.stop_processing()
+    }
+    fn deactivate(&mut self) -> Result<(), HostError> {
+        self.0.deactivate()
     }
     fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
         self.0.save_state()

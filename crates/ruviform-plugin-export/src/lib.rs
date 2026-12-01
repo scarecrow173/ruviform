@@ -837,13 +837,7 @@ impl InstanceEntry {
             WireCommand::Activate { config } => self.activate(&config),
             WireCommand::StartProcessing => self.start_processing(),
             WireCommand::StopProcessing => self.stop_processing(),
-            WireCommand::Deactivate => {
-                self.lifecycle
-                    .transition(LifecycleEvent::Deactivate)
-                    .map_err(HostError::Lifecycle)?;
-                self.activated_max_frames = None;
-                Ok(WireReply::Ok)
-            }
+            WireCommand::Deactivate => self.deactivate(),
             WireCommand::SaveState => guarded(&mut *self.instance, ErasedPlugin::save_state)
                 .and_then(|inner| inner)
                 .map(|bytes| WireReply::State { bytes }),
@@ -1142,6 +1136,19 @@ impl InstanceEntry {
         }
     }
 
+    fn deactivate(&mut self) -> Result<WireReply, HostError> {
+        self.lifecycle
+            .state()
+            .transition(LifecycleEvent::Deactivate)
+            .map_err(HostError::Lifecycle)?;
+        guarded(&mut *self.instance, ErasedPlugin::deactivate)??;
+        self.lifecycle
+            .transition(LifecycleEvent::Deactivate)
+            .map_err(HostError::Lifecycle)?;
+        self.activated_max_frames = None;
+        Ok(WireReply::Ok)
+    }
+
     /// `BlockIn { seq, instance }`: the `process` equivalent.
     /// `Lifecycle` must accept `Process` (i.e. be in `Processing`);
     /// the in-slot is parsed and validated, events/transport decoded,
@@ -1242,8 +1249,7 @@ impl InstanceEntry {
             let _ = guarded(&mut *self.instance, ErasedPlugin::stop_processing);
         }
         if self.lifecycle.state() == LifecycleState::Activated {
-            let _ = self.lifecycle.transition(LifecycleEvent::Deactivate);
-            self.activated_max_frames = None;
+            let _ = self.deactivate();
         }
         if matches!(
             self.lifecycle.state(),
