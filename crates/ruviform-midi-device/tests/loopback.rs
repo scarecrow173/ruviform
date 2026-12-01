@@ -140,7 +140,10 @@ fn drain_until_match(
 /// selects the first loopback pair candidate. Every `NotRun` verdict
 /// is printed here; `None` means the environment cannot run the
 /// verifier (honest skip — never a failure).
-fn select_loopback_pair() -> Option<(Box<dyn MidiInputPort>, Box<dyn MidiOutputPort>)> {
+fn select_loopback_pair(
+    reference_name: Option<&str>,
+    enumerate_only: bool,
+) -> Option<(Box<dyn MidiInputPort>, Box<dyn MidiOutputPort>)> {
     let backend_in: Box<dyn MidiInputEnumerator> = Box::new(backend());
     let backend_out: Box<dyn MidiOutputEnumerator> = Box::new(backend());
     let inputs = match backend_in.input_ports() {
@@ -163,6 +166,27 @@ fn select_loopback_pair() -> Option<(Box<dyn MidiInputPort>, Box<dyn MidiOutputP
         outputs.len()
     );
 
+    let (inputs, outputs) = if let Some(name) = reference_name {
+        let matching_inputs = inputs
+            .into_iter()
+            .filter(|port| port.info().name == name)
+            .collect::<Vec<_>>();
+        let matching_outputs = outputs
+            .into_iter()
+            .filter(|port| port.info().name == name)
+            .collect::<Vec<_>>();
+        eprintln!(
+            "RF762 enum {} {}",
+            matching_inputs.len(),
+            matching_outputs.len()
+        );
+        if enumerate_only || matching_inputs.len() != 1 || matching_outputs.len() != 1 {
+            return None;
+        }
+        (matching_inputs, matching_outputs)
+    } else {
+        (inputs, outputs)
+    };
     let mut pairs = loopback_pair_candidates(inputs, outputs);
     if pairs.is_empty() {
         eprintln!(
@@ -223,7 +247,13 @@ fn assert_stamp_contract(
 #[test]
 #[ignore = "requires a provisioned MIDI loopback pair; manual opt-in check"]
 fn loopback_round_trip() {
-    let Some((in_port, out_port)) = select_loopback_pair() else {
+    let reference_name = std::env::var("RVF_MIDI_REFERENCE_PORT").ok();
+    let enumerate_only = std::env::var_os("RVF_MIDI_REFERENCE_ENUM_ONLY").is_some();
+    if reference_name.is_some() {
+        eprintln!("RF762 arch {}", std::env::consts::ARCH);
+    }
+    let Some((in_port, out_port)) = select_loopback_pair(reference_name.as_deref(), enumerate_only)
+    else {
         return;
     };
     let in_info = in_port.info();
@@ -250,6 +280,26 @@ fn loopback_round_trip() {
 
     let (observed, dropped, unsupported) =
         drain_until_match(&mut *input, &expected, Duration::from_secs(3));
+
+    if reference_name.is_some() {
+        if let Some(domain) = in_info.capabilities.clock_domain {
+            eprintln!("RF762 declared_domain {}", domain.get());
+        }
+        eprintln!("RF762 counts {} {dropped} {unsupported}", expected.len());
+        for input in &observed {
+            let stamp = input.stamp;
+            let index = expected.iter().position(|event| event == &input.event);
+            let fixture_event = index.map_or(-1, |i| i32::try_from(i).unwrap());
+            eprintln!(
+                "RF762 event {fixture_event} {} {} {:?} {} {}",
+                stamp.ticks,
+                stamp.domain.get(),
+                stamp.provenance,
+                stamp.base.numerator(),
+                stamp.base.denominator()
+            );
+        }
+    }
 
     if !is_ordered_subsequence(&observed, &expected) {
         eprintln!("verdict: Fail — expected sequence did not round-trip");
@@ -303,6 +353,9 @@ fn loopback_round_trip() {
         output.send(expected[0]),
         Err(DeviceError::StreamInvalidated)
     ));
+    if reference_name.is_some() {
+        eprintln!("RF762 complete");
+    }
 }
 
 /// Real-device smoke for the output path on a *known* Windows synth —
