@@ -91,6 +91,10 @@ pub struct EndpointBounds {
 /// the RT-side owner (e.g. a graph node closure) after
 /// `prepare_endpoint` mints it.
 ///
+/// Lifecycle verbs remain with the host on its non-RT control plane.
+/// A stop/deactivate cycle does not detach the endpoint; reactivation
+/// must still fit the original attach bounds.
+///
 /// **RT contract:** [`PluginEndpoint::process`],
 /// [`PluginEndpoint::bounds`] and [`PluginEndpoint::latency_frames`]
 /// are RT-suitable — `process` never blocks and never allocates on

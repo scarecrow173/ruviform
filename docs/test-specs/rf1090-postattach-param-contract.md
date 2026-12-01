@@ -180,9 +180,9 @@ raw ID の plan を強行した場合は、別の routing error `NoTokenForParam
 実 ABI の N1–N5 は、同一 instance に attach して A の token を発行した後、
 ABI を非 active に戻して構成を変更する。先に実 ABI を変更してから A の snapshot を
 bridge に反映する手順は、token 発行と mutation の因果順が逆なので受入証拠にしない。
-現行 audio L1 は ABI の非 active 化を呼び出せないため、両 ABI とも `Blocked`
-（検証結果 `NotRun`）である。bridge の補助回帰試験と必要な hook は
-[実装記録](../impl/ir/rf1090-stale-write-negative-matrix.md) を参照。
+両 ABI の `l1_dynamic_params_e2e` は、既存 endpoint を保持したまま Stop → Deactivate →
+RFDP restore → notice drain → re-enumerate → Activate → Start を行う。実行結果と
+保証範囲は [deactivate hook の実装記録](../impl/ir/rf1090-deactivate-hook.md) を参照。
 
 誤配送未到達の証拠は次の少なくとも1つを使う。
 

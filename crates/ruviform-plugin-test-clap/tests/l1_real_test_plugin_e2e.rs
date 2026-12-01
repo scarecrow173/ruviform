@@ -509,9 +509,17 @@ fn test_gain_static_snapshot() {
     assert_eq!(host.execute(refresh()), Err(HostError::PluginFailed));
     assert_eq!(host.execute(query()).unwrap(), published);
     host.execute(HostCommand::Deactivate { handle }).unwrap();
-    // Audio Deactivate currently changes host state, not the CLAP instance.
-    assert_eq!(host.execute(refresh()), Err(HostError::PluginFailed));
-    assert_eq!(host.execute(query()).unwrap(), published);
+    let refreshed = host.execute(refresh()).unwrap();
+    let HostReply::ParameterSnapshot {
+        status: ParameterEnumerationStatus::Current(snapshot),
+    } = &refreshed
+    else {
+        panic!("expected current test_gain snapshot");
+    };
+    assert_eq!(snapshot.generation().get(), 1);
+    assert_eq!(snapshot.enumeration_revision(), 3);
+    assert_eq!(snapshot.params(), expected);
+    assert_eq!(host.execute(query()).unwrap(), refreshed);
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }
 

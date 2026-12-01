@@ -1,0 +1,56 @@
+{
+  "schema": "rf1090-postattach-pcm/1",
+  "lane": "test-l1-real-plugin",
+  "command": "mise run test-l1-real-plugin",
+  "os": "Windows x64 (10.0.26300)",
+  "exit_code": 0,
+  "git_sha": "eb2cd73fd5fbcaa5c78f59be3a3494a1bd9acada",
+  "base_sha": "d7a120ee753e4a6f3b879f8818858db0a1888e54",
+  "requirement": "Required",
+  "verdict": "Pass",
+  "reason": "両 ABI で artifact を読み込み、post-attach PCM テストと Initialized 回帰テストを各 1 件実行した。該当 suite の skip は 0 件。",
+  "scope": "Windows EXT-L3、実 ABI fixture、ローカル検証のみ",
+  "abi_runs": [
+    {
+      "abi": "CLAP",
+      "fault_injection": false,
+      "test": "post_attach_stale_writes_do_not_change_pcm",
+      "verdict": "Pass",
+      "dynamic_parameter_reenumeration": "fixture-only; not promoted to Verified"
+    },
+    {
+      "abi": "VST3",
+      "fault_injection": true,
+      "test": "post_attach_fault_injection_stale_writes_do_not_change_pcm",
+      "verdict": "Pass",
+      "dynamic_parameter_reenumeration": "Unsupported",
+      "scope": "fixture-private stale rejection robustness only"
+    }
+  ],
+  "fixture": "test_dynamic_params",
+  "layouts": [
+    { "name": "A", "ids": [0, 1], "generation": 1, "enumeration_revision": 1 },
+    { "name": "B", "ids": [0, 2], "generation": 2, "enumeration_revision": 2 },
+    { "name": "C", "ids": [0, 1, 2], "generation": 3, "enumeration_revision": 3 }
+  ],
+  "lifecycle_sequence": [
+    "A: Processing -> attach -> issue generation-1 token -> confirm id 1 via PCM",
+    "B and C: StopProcessing -> Activated -> Deactivate -> Initialized -> RFDP restore -> drain notices -> observe Invalidated -> re-enumerate -> Activate -> StartProcessing",
+    "Cleanup: StopProcessing -> Deactivate -> Destroy"
+  ],
+  "oracle": {
+    "input_per_channel": [0.25, -0.125],
+    "frames_per_channel": 64,
+    "minimum_matched_blocks_per_assertion": 2,
+    "comparison": "bit-exact stereo PCM; excludes L1 passthrough/underrun output",
+    "controls": "A id 1 at 0.25 -> gain 1.5; B id 2 at 0.25 -> gain 2.0",
+    "actual_applied_id": "inferred from independent fixture coefficient and PCM, not an internal counter"
+  },
+  "cases_per_abi": [
+    { "id": "N1", "layout": "B", "token_generation": 1, "current_generation": 2, "typed_rejection": "ParamRemoved", "expected_target_id": null, "attempted_raw_id": 1, "actual_applied_id": null, "pcm_gain_before": 2.0, "pcm_gain_after": 2.0, "verdict": "Pass" },
+    { "id": "N2", "layout": "B", "token_generation": 1, "current_generation": 2, "typed_rejection": "ParamRemoved", "expected_target_id": null, "attempted_raw_id": 1, "same_name_id": 2, "actual_applied_id": null, "pcm_gain_before": 2.0, "pcm_gain_after": 2.0, "verdict": "Pass" },
+    { "id": "N3", "layout": "C", "token_generation": 1, "current_generation": 3, "typed_rejection": "CapabilityGenerationMismatch", "expected_target_id": null, "attempted_raw_id": 1, "actual_applied_id": null, "pcm_gain_before": 2.0, "pcm_gain_after": 2.0, "verdict": "Pass" },
+    { "id": "N4", "layout": "C", "token_generation": 3, "current_generation": 3, "typed_rejection": null, "expected_target_id": 1, "attempted_raw_id": 1, "actual_applied_id": 1, "pcm_gain_before": 2.0, "pcm_gain_after": 2.5, "verdict": "Pass" },
+    { "id": "N5", "layout": "C", "token_generation": null, "current_generation": 3, "typed_rejection": "UnknownParam", "untokened_plan_rejection": "NoTokenForParam", "expected_target_id": null, "attempted_raw_id": 99, "actual_applied_id": null, "pcm_gain_before": 2.5, "pcm_gain_after": 2.5, "verdict": "Pass" }
+  ]
+}

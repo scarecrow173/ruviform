@@ -14,12 +14,11 @@
 //! | [`Plugin::start_processing`] | `IAudioProcessor::setProcessing(true)` |
 //! | [`PluginProcessor::process`] | `IAudioProcessor::process(ProcessData)` |
 //! | [`Plugin::stop_processing`] | `IAudioProcessor::setProcessing(false)` |
+//! | [`Plugin::deactivate`] | `IComponent::setActive(false)` |
 //! | `Drop` | best-effort `setProcessing(false)` → `setActive(false)` → `terminate` on both objects → COM `release` → module exit hook → unmap |
 //!
-//! Teardown is `Drop`-driven: the neutral `Plugin` surface has no
-//! `Deactivate`/`Destroy`/`Shutdown` hook (the export Runner owns
-//! those lifecycle transitions itself), so the symmetric VST3
-//! teardown runs in `Vst3Plugin::drop`. The fixture rejects
+//! Destruction is `Drop`-driven, with best-effort stop and deactivate
+//! if normal lifecycle descent did not run. The fixture rejects
 //! `setActive(false)` while `Processing` and `terminate` while
 //! `Activated`, so the descent order is pinned, not optional.
 //!
@@ -2278,6 +2277,7 @@ struct Vst3Plugin {
     /// monotonically increasing.
     gui_seq: u32,
     phase: Phase,
+    routing_param_ids: Vec<ParamId>,
     /// Negotiated max block + rate from `setupProcessing`.
     max_frames: usize,
     sample_rate: u32,
@@ -2391,6 +2391,7 @@ impl Vst3Plugin {
             controller_cp: None,
             gui_seq: 0,
             phase: Phase::Dormant,
+            routing_param_ids: params.iter().map(|info| info.id).collect(),
             max_frames: 0,
             sample_rate: 0,
             bus_cache: None,
@@ -2547,11 +2548,11 @@ impl Vst3Plugin {
         // `IParameterChanges` shell — `process` only fills inside
         // capacity (the module docs' no-allocation RT contract).
         self.event_queues = self
-            .params
+            .routing_param_ids
             .iter()
-            .map(|info| {
+            .map(|id| {
                 ComWrapper::new(BridgeParamQueue {
-                    id: info.id.0,
+                    id: id.0,
                     writable: false,
                     points: RefCell::new(Vec::with_capacity(MAX_EVENTS_PER_BLOCK)),
                 })
@@ -2575,11 +2576,11 @@ impl Vst3Plugin {
         // — same declared-param queue set, plugin-filled. Built once
         // here; `process` clears/collects inside capacity.
         self.output_queues = self
-            .params
+            .routing_param_ids
             .iter()
-            .map(|info| {
+            .map(|id| {
                 ComWrapper::new(BridgeParamQueue {
-                    id: info.id.0,
+                    id: id.0,
                     writable: true,
                     points: RefCell::new(Vec::with_capacity(MAX_EVENTS_PER_BLOCK)),
                 })
@@ -2754,9 +2755,8 @@ impl Vst3Plugin {
 }
 
 impl Drop for Vst3Plugin {
-    /// Symmetric teardown, best-effort — the neutral surface has no
-    /// `Deactivate`/`Destroy` hook, so they run here while `library`
-    /// (the last field) still keeps the module mapped:
+    /// Best-effort teardown while `library` (the last field) still
+    /// keeps the module mapped:
     /// `setProcessing(false)` → `setActive(false)` → `terminate` on
     /// both objects. The fixture rejects `setActive(false)` while
     /// `Processing` and `terminate` while `Activated`, so the descent
@@ -3839,7 +3839,9 @@ impl Plugin for Vst3Plugin {
 
     fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
         let controller = self.controller.as_ref().ok_or(HostError::PluginFailed)?;
-        scan_parameter_rows(controller)
+        let rows = scan_parameter_rows(controller)?;
+        self.routing_param_ids = rows.iter().map(|row| row.id).collect();
+        Ok(rows)
     }
 
     /// The cached faithful ABI bus projection captured at successful
@@ -4024,6 +4026,38 @@ impl Plugin for Vst3Plugin {
         } else {
             Err(HostError::PluginFailed)
         }
+    }
+
+    #[expect(unsafe_code)]
+    fn deactivate(&mut self) -> Result<(), HostError> {
+        if self.phase != Phase::Activated {
+            return Err(HostError::PluginFailed);
+        }
+        let component = self.component.as_ref().ok_or(HostError::PluginFailed)?;
+        // SAFETY: the component is live and no longer processing.
+        if unsafe { component.setActive(0) } != kResultOk {
+            return Err(HostError::PluginFailed);
+        }
+        self.phase = Phase::Initialized;
+        self.max_frames = 0;
+        self.sample_rate = 0;
+        self.in_channels = 0;
+        self.out_channels = 0;
+        self.input_scratch = Vec::new();
+        self.output_scrap = Vec::new();
+        self.input_ptrs = Vec::new();
+        self.output_ptrs = Vec::new();
+        self.param_changes = None;
+        self.event_queues = Vec::new();
+        self.input_events = None;
+        self.event_list = None;
+        self.output_param_changes = None;
+        self.output_queues = Vec::new();
+        self.output_events = None;
+        self.output_event_list = None;
+        self.midi_map = None;
+        self.report_event_scratch = Vec::new();
+        Ok(())
     }
 
     /// `save_state` → `IComponent::getState` (+ `IEditController::

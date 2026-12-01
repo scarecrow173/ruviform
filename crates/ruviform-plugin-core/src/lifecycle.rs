@@ -37,7 +37,8 @@
 //!   in `Activated` (activated but not processing; CLAP
 //!   `stop_processing` / VST3 `setProcessing(false)` map here).
 //!   `Deactivate` is legal only from `Activated`, i.e. it requires
-//!   processing to be stopped first.
+//!   processing to be stopped first. Audio hosts commit it only after
+//!   the non-RT plugin hook succeeds.
 //! - **Re-activation cycles are legal** — `Activated ⇄ Processing`
 //!   round-trips freely, and a deactivated plugin (`Activated →
 //!   Deactivate → Initialized`) may be activated again

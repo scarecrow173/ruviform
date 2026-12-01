@@ -13,14 +13,13 @@
 //! | [`Plugin::start_processing`] | `start_processing` (`Stopped` → `Started`) |
 //! | [`PluginProcessor::process`] | `StartedPluginAudioProcessor::process` |
 //! | [`Plugin::stop_processing`] | `stop_processing` (`Started` → `Stopped`) |
+//! | [`Plugin::deactivate`] | `PluginInstance::deactivate` (consumes the stopped processor) |
 //! | [`Plugin::open_gui`] | `clap.ext.gui`: `is_api_supported` → `create` → `set_parent` → `show` |
 //! | [`Plugin::close_gui`]/`Drop` | `clap.ext.gui`: `hide` (best-effort) → `destroy`, before instance teardown |
 //! | `Drop` | best-effort `stop_processing` → `deactivate` → `plugin.destroy` |
 //!
-//! Teardown is `Drop`-driven: the neutral `Plugin` surface has no
-//! `Deactivate`/`Destroy`/`Shutdown` hook (the export Runner owns those
-//! lifecycle transitions itself), so the symmetric CLAP teardown runs
-//! in `ClapPlugin::drop`.
+//! Destruction is `Drop`-driven, with best-effort stop and deactivate
+//! if normal lifecycle descent did not run.
 //!
 //! ## `'static` metadata (bounded intern-once)
 //!
@@ -1145,6 +1144,7 @@ impl PluginFactory for ClapPluginFactory {
 struct ClapPlugin {
     descriptor: PluginDescriptor,
     params: &'static [ParamInfo],
+    routing_params: Option<Vec<ParamInfo>>,
     host_info: HostInfo,
     entry: PluginEntry,
     plugin_id: CString,
@@ -1242,6 +1242,7 @@ impl ClapPlugin {
         Self {
             descriptor,
             params,
+            routing_params: None,
             host_info,
             entry,
             plugin_id,
@@ -1422,11 +1423,12 @@ impl ClapPlugin {
     ///
     /// **RT contract:** RT-suitable — bounded scan, no allocation.
     fn collect_output_reports(&mut self) {
+        let params = self.routing_params.as_deref().unwrap_or(self.params);
         self.report_stats.refused += self.output_events.take_refused();
         for unknown in self.output_events.iter() {
-            if let Some(event) = translate_output_event(unknown, self.params) {
+            if let Some(event) = translate_output_event(unknown, params) {
                 push_report(&mut self.pending_reports, &mut self.report_stats, event);
-            } else if let Some(notice) = translate_output_notice(unknown, self.params) {
+            } else if let Some(notice) = translate_output_notice(unknown, params) {
                 if self.pending_param_notices.len() < self.pending_param_notices.capacity() {
                     self.pending_param_notices.push(notice);
                 } else {
@@ -1453,13 +1455,7 @@ impl Drop for ClapPlugin {
         if let Some(gui) = self.gui.take() {
             self.teardown_gui(gui);
         }
-        // Symmetric teardown, best-effort: the neutral surface has no
-        // deactivate/destroy hook, so they run here. A still-started
-        // processor is stopped first (CLAP requires stop before
-        // deactivate), then `deactivate` consumes the stopped handle
-        // and runs `plugin.deactivate`; the instance drop at scope end
-        // runs `plugin.destroy` while the entry keeps the library
-        // mapped.
+        // Fallback for an instance dropped before normal deactivation.
         if let Some(processor) = self.processor.take() {
             let stopped = processor.into_stopped();
             if let Some(instance) = self.instance.as_mut()
@@ -2030,7 +2026,8 @@ impl PluginProcessor for ClapPlugin {
                     }
                 }));
 
-        push_events(&mut self.input_events, self.params, events, frames);
+        let params = self.routing_params.as_deref().unwrap_or(self.params);
+        push_events(&mut self.input_events, params, events, frames);
         let input_events = self.input_events.as_input();
         // Plugin output events land in the persistent bounded buffer —
         // pushes past the count/byte bounds are refused (the plugin
@@ -2099,6 +2096,7 @@ impl Plugin for ClapPlugin {
         }
         let Some(ScanParams(params)) = handle.get_extension::<ScanParams>() else {
             // No parameter extension on this instance: its live table is empty.
+            self.routing_params = Some(Vec::new());
             return Ok(Vec::new());
         };
         let params = params.ok_or(HostError::PluginFailed)?;
@@ -2127,6 +2125,20 @@ impl Plugin for ClapPlugin {
         }
         ruviform_plugin_core::validate_parameter_table(&rows)
             .map_err(|_| HostError::PluginFailed)?;
+        // Event translation needs numeric metadata, not display strings.
+        self.routing_params = Some(
+            rows.iter()
+                .map(|row| ParamInfo {
+                    id: row.id,
+                    name: "",
+                    unit: "",
+                    min_value: row.min_value,
+                    max_value: row.max_value,
+                    default_value: row.default_value,
+                    flags: row.flags,
+                })
+                .collect(),
+        );
         Ok(rows)
     }
 
@@ -2206,6 +2218,29 @@ impl Plugin for ClapPlugin {
             .stop_processing()
             .map(|_| ())
             .map_err(|_| HostError::PluginFailed)
+    }
+
+    fn deactivate(&mut self) -> Result<(), HostError> {
+        let instance = self.instance.as_mut().ok_or(HostError::PluginFailed)?;
+        if !instance.is_active() {
+            return Err(HostError::PluginFailed);
+        }
+        let Some(PluginAudioProcessor::Stopped(stopped)) = self
+            .processor
+            .take_if(|processor| matches!(processor, PluginAudioProcessor::Stopped(_)))
+        else {
+            return Err(HostError::PluginFailed);
+        };
+        instance.deactivate(stopped);
+        self.min_frames = 0;
+        self.max_frames = 0;
+        self.input_scratch = Vec::new();
+        self.output_scratch = Vec::new();
+        self.input_ports = AudioPorts::with_capacity(0, 0);
+        self.output_ports = AudioPorts::with_capacity(0, 0);
+        self.input_events = EventBuffer::new();
+        self.output_events = BoundedOutputBuffer::with_capacity(0);
+        Ok(())
     }
 
     /// `save_state` → `clap.ext.state` `PluginState::save` into a
