@@ -391,8 +391,7 @@ impl PcmRig {
             self.frame += i64::from(FRAMES);
             let after = self.host.audio_counters(self.handle).unwrap();
             assert_eq!(
-                after.results_failed_observed,
-                before.results_failed_observed,
+                after.results_failed_observed, before.results_failed_observed,
                 "failed child result at frame {}, expected gain {gain}",
                 self.frame
             );
