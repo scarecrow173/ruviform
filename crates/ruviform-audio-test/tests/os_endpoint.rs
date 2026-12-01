@@ -113,6 +113,7 @@ const STREAM_LIFECYCLE_LOG_SLOTS: usize = 32;
 const STREAM_ERROR_LOG_SLOTS: usize = 16;
 /// Case id tagged on round-trip output timestamp diagnostics.
 const ROUNDTRIP_AUDIO_CASE_ID: &str = "rf629.audio.virtual-endpoint.render-capture";
+const RENDER_BASELINE_CASE_ID: &str = "rf1034.audio.virtual-endpoint.render-timestamp-baseline";
 /// Timestamp-path tag distinguishing round-trip output rows from the
 /// render-only baseline rows, whose legacy line format stays unchanged.
 const ROUNDTRIP_OUTPUT_PATH: &str = "roundtrip_output";
@@ -2202,6 +2203,7 @@ struct BackendTracePaths {
     summary_json: PathBuf,
     driver_position_events_json: PathBuf,
     driver_position_correlation_json: PathBuf,
+    audio_position_correlation_json: PathBuf,
     event_split_json: PathBuf,
     wmi_control_probe_json: PathBuf,
     provider_logs: Vec<(String, PathBuf)>,
@@ -2237,6 +2239,7 @@ impl BackendTracePaths {
             summary_json: path("-summary.json"),
             driver_position_events_json: path("-driver-position-events.json"),
             driver_position_correlation_json: path("-driver-position-correlation.json"),
+            audio_position_correlation_json: path("-audio-position-correlation.json"),
             event_split_json: path("-event-split.json"),
             wmi_control_probe_json: path("-wmi-control-probe.json"),
             provider_logs,
@@ -2257,12 +2260,45 @@ fn backend_trace_file_component(value: &str) -> String {
         .collect()
 }
 
-fn backend_trace_session_name(pair_index: usize) -> String {
-    format!("rvf1034_bt_{}_{}", process::id(), pair_index)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackendTraceLeg {
+    Baseline,
+    Roundtrip,
 }
 
-fn backend_trace_base_name(pair_index: usize) -> String {
-    format!("backend-os-trace-pair{pair_index}-{}", process::id())
+impl BackendTraceLeg {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline",
+            Self::Roundtrip => "roundtrip",
+        }
+    }
+
+    fn case(self) -> &'static str {
+        match self {
+            Self::Baseline => RENDER_BASELINE_CASE_ID,
+            Self::Roundtrip => ROUNDTRIP_AUDIO_CASE_ID,
+        }
+    }
+
+    fn path(self) -> &'static str {
+        match self {
+            Self::Baseline => "render_baseline",
+            Self::Roundtrip => ROUNDTRIP_OUTPUT_PATH,
+        }
+    }
+}
+
+fn backend_trace_session_name(leg: BackendTraceLeg, pair_index: usize) -> String {
+    format!("rvf1034_bt_{}_{}_{pair_index}", process::id(), leg.label())
+}
+
+fn backend_trace_base_name(leg: BackendTraceLeg, pair_index: usize) -> String {
+    format!(
+        "backend-os-trace-{}-pair{pair_index}-{}",
+        leg.label(),
+        process::id()
+    )
 }
 
 fn discover_backend_trace_artifact_dir(
@@ -2566,6 +2602,70 @@ fn decode_driver_wmi_probe_payload(
     })
 }
 
+const AUDIO_POSITION_EVENT_LIMIT: usize = 4096;
+const AUDIO_POSITION_CHUNK_LIMIT: usize = 64 * 1024;
+const AUDIO_POSITION_WINDOW_NS: u64 = 20_000_000;
+const AUDIO_POSITION_MATCH_LIMIT: usize = 4;
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum AudioPositionPayload {
+    CorrectPosition {
+        orig_processing_start: u64,
+        new_processing_start: u64,
+        start_correction: i64,
+    },
+    AeTimestamp {
+        qpc_pos: u64,
+        dev_pos: u64,
+        strm_pos: u64,
+        padding: u64,
+    },
+}
+
+impl AudioPositionPayload {
+    fn decode(event_id: u64, data: &str) -> Option<Self> {
+        match event_id {
+            135 => Some(Self::CorrectPosition {
+                orig_processing_start: extract_trace_data_u64(data, "OrigProcessingStart")?,
+                new_processing_start: extract_trace_data_u64(data, "NewProcessingStart")?,
+                start_correction: extract_trace_data_text(data, "StartCorrection")?
+                    .parse()
+                    .ok()?,
+            }),
+            152 => Some(Self::AeTimestamp {
+                qpc_pos: extract_trace_data_u64(data, "QPCPos")?,
+                dev_pos: extract_trace_data_u64(data, "DevPos")?,
+                strm_pos: extract_trace_data_u64(data, "StrmPos")?,
+                padding: extract_trace_data_u64(data, "Padding")?,
+            }),
+            _ => None,
+        }
+    }
+
+    fn anchors(&self) -> (u64, Option<u64>) {
+        match *self {
+            Self::CorrectPosition {
+                orig_processing_start,
+                new_processing_start,
+                ..
+            } => (orig_processing_start, Some(new_processing_start)),
+            Self::AeTimestamp { qpc_pos, .. } => (qpc_pos, None),
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+struct AudioPositionEvent {
+    xml_event_index: u64,
+    system_time: Option<String>,
+    activity_id: Option<String>,
+    process_id: Option<u32>,
+    thread_id: Option<u32>,
+    #[serde(flatten)]
+    payload: AudioPositionPayload,
+}
+
 #[derive(Clone, Debug, Default)]
 struct BackendTraceXmlInventory {
     events_total: u64,
@@ -2609,6 +2709,11 @@ struct BackendTraceXmlInventory {
     driver_wmi_probe_control_disable_snapshot: Option<DriverWmiProbeEvent>,
     driver_wmi_probe_stored_events: Vec<DriverWmiProbeEvent>,
     ae_position_events: u64,
+    correct_position_decoded: u64,
+    ae_timestamp_decoded: u64,
+    audio_position_decode_failures: u64,
+    audio_position_overflow: u64,
+    audio_position_events: Vec<AudioPositionEvent>,
     set_current_timestamp_events: u64,
     glitch_events: u64,
     binary_event_data_events: u64,
@@ -2662,6 +2767,44 @@ fn extract_xml_element_text<'a>(chunk: &'a str, tag: &str) -> Option<&'a str> {
 
 fn extract_xml_element_u64(chunk: &str, tag: &str) -> Option<u64> {
     extract_xml_element_text(chunk, tag)?.parse::<u64>().ok()
+}
+
+fn analyze_audio_position_event(chunk: &str, inventory: &mut BackendTraceXmlInventory) {
+    let Some(system) = extract_xml_element_text(chunk, "System") else {
+        return;
+    };
+    let Some(id @ (135 | 152)) = extract_xml_element_u64(system, "EventID") else {
+        return;
+    };
+    let payload = (chunk.len() <= AUDIO_POSITION_CHUNK_LIMIT
+        && extract_xml_element_u64(system, "Version") == Some(0))
+    .then(|| extract_xml_element_text(chunk, "EventData"))
+    .flatten()
+    .and_then(|data| AudioPositionPayload::decode(id, data));
+    let Some(payload) = payload else {
+        inventory.audio_position_decode_failures += 1;
+        return;
+    };
+    match payload {
+        AudioPositionPayload::CorrectPosition { .. } => inventory.correct_position_decoded += 1,
+        AudioPositionPayload::AeTimestamp { .. } => inventory.ae_timestamp_decoded += 1,
+    }
+    if inventory.audio_position_events.len() >= AUDIO_POSITION_EVENT_LIMIT {
+        inventory.audio_position_overflow += 1;
+        return;
+    }
+    inventory.audio_position_events.push(AudioPositionEvent {
+        xml_event_index: inventory.events_total,
+        system_time: extract_xml_attribute(system, "TimeCreated", "SystemTime")
+            .filter(|value| value.len() <= 64),
+        activity_id: extract_xml_attribute(system, "Correlation", "ActivityID")
+            .filter(|value| value.len() <= 38),
+        process_id: extract_xml_attribute(system, "Execution", "ProcessID")
+            .and_then(|value| value.parse().ok()),
+        thread_id: extract_xml_attribute(system, "Execution", "ThreadID")
+            .and_then(|value| value.parse().ok()),
+        payload,
+    });
 }
 
 fn extract_xml_attribute(chunk: &str, element: &str, attribute: &str) -> Option<String> {
@@ -3117,6 +3260,9 @@ fn analyze_backend_trace_event_chunk_for_session(
     let audio_engine_guid = MICROSOFT_WINDOWS_AUDIOENGINEVERBOSE_GUID.to_ascii_lowercase();
     let provider_guid = extract_xml_attribute(chunk, "Provider", "Guid");
     let event_guid = extract_xml_element_text(chunk, "EventGuid").map(str::to_owned);
+    if guid_eq(provider_guid.as_deref(), MICROSOFT_WINDOWS_AUDIO_GUID) {
+        analyze_audio_position_event(chunk, inventory);
+    }
     let is_portcls = [
         PORTCLS_AUDIOENGINE_CONTROL_GUID,
         PORTCLS_AUDIOENGINE_EVENT_GUID,
@@ -3556,6 +3702,7 @@ fn direction_window_stats_json(
 fn build_driver_position_correlation(
     probe: &EndpointProbe,
     inventory: &BackendTraceXmlInventory,
+    leg: BackendTraceLeg,
 ) -> serde_json::Value {
     let callback_events = probe.out_timestamp.events();
     let boundary_cb = probe
@@ -3636,8 +3783,8 @@ fn build_driver_position_correlation(
         "schema": "rf1034-driver-position-correlation/v1",
         "diagnostic_artifact": true,
         "not_run_metadata_schema": true,
-        "case": ROUNDTRIP_AUDIO_CASE_ID,
-        "path": ROUNDTRIP_OUTPUT_PATH,
+        "case": leg.case(),
+        "path": leg.path(),
         "clock_conversion": "driver raw_qpc_ns = floor(raw_qpc * 1e9 / frequency_hz); callback ns are cpal StreamInstant values derived from WASAPI qpc_position 100ns units multiplied by 100; correlation assumes both are QPC-derived. ETW perf clock to host Instant calibration remains unresolved.",
         "raw_regressions": probe.out_timestamp.raw_regressions(),
         "effective_regressions": probe.out_timestamp.effective_regressions(),
@@ -3649,7 +3796,67 @@ fn build_driver_position_correlation(
     })
 }
 
+fn nearby_audio_position_events(
+    events: &[AudioPositionEvent],
+    callback_ns: i64,
+    reference_ns: Option<i64>,
+    corrections: bool,
+) -> Vec<serde_json::Value> {
+    let delta_ns = |anchor: u64, callback: i64| {
+        clamp_i128_to_i64(i128::from(anchor) * 100 - i128::from(callback))
+    };
+    let mut nearby = events
+        .iter()
+        .filter_map(|event| {
+            match event.payload {
+                AudioPositionPayload::CorrectPosition {
+                    start_correction, ..
+                } if corrections && start_correction != 0 => {}
+                AudioPositionPayload::AeTimestamp { .. } if !corrections => {}
+                _ => return None,
+            }
+            let (primary, secondary) = event.payload.anchors();
+            let current = [
+                Some(delta_ns(primary, callback_ns)),
+                secondary.map(|n| delta_ns(n, callback_ns)),
+            ];
+            let reference = [
+                reference_ns.map(|r| delta_ns(primary, r)),
+                secondary.zip(reference_ns).map(|(n, r)| delta_ns(n, r)),
+            ];
+            let distance = current
+                .into_iter()
+                .chain(reference)
+                .flatten()
+                .map(i64::unsigned_abs)
+                .min()?;
+            (distance <= AUDIO_POSITION_WINDOW_NS).then_some((
+                distance,
+                event.xml_event_index,
+                current,
+                reference,
+            ))
+        })
+        .collect::<Vec<_>>();
+    nearby.sort_unstable_by_key(|&(distance, index, _, _)| (distance, index));
+    nearby
+        .into_iter()
+        .take(AUDIO_POSITION_MATCH_LIMIT)
+        .map(|(distance, index, current, reference)| {
+            serde_json::json!({
+                "xml_event_index": index,
+                "min_distance_ns": distance,
+                "primary_minus_callback_ns": current[0],
+                "secondary_minus_callback_ns": current[1],
+                "primary_minus_reference_ns": reference[0],
+                "secondary_minus_reference_ns": reference[1],
+            })
+        })
+        .collect()
+}
+
 struct BackendOsTraceControl {
+    leg: BackendTraceLeg,
     pair_index: usize,
     session_name: String,
     host_origin: Instant,
@@ -3899,10 +4106,11 @@ fn event_split_details_json(
 }
 
 impl BackendOsTraceControl {
-    fn new(pair_index: usize, host_origin: Instant) -> Self {
+    fn new(leg: BackendTraceLeg, pair_index: usize, host_origin: Instant) -> Self {
         Self {
+            leg,
             pair_index,
-            session_name: backend_trace_session_name(pair_index),
+            session_name: backend_trace_session_name(leg, pair_index),
             host_origin,
             probe: None,
             artifact_dir: None,
@@ -4035,8 +4243,10 @@ impl BackendOsTraceControl {
         };
         self.artifact_dir = Some(artifact_dir.clone());
         self.artifact_dir_source = Some(source);
-        let paths =
-            BackendTracePaths::new(&artifact_dir, &backend_trace_base_name(self.pair_index));
+        let paths = BackendTracePaths::new(
+            &artifact_dir,
+            &backend_trace_base_name(self.leg, self.pair_index),
+        );
         self.paths = Some(paths.clone());
         if !self.prepare_providers(&paths) || !self.precheck_session(&paths) {
             return;
@@ -4160,6 +4370,7 @@ impl BackendOsTraceControl {
         self.write_event_split_sidecar();
         self.write_wmi_control_probe_sidecar();
         self.write_driver_position_sidecars();
+        self.write_audio_position_sidecar();
         self.write_summary();
         for line in self.diagnostic_lines() {
             eprintln!("{line}");
@@ -4171,8 +4382,9 @@ impl BackendOsTraceControl {
     }
 
     fn driver_wmi_probe_diagnostic_line(&self, context: &str) -> String {
+        let leg = self.leg.label();
         format!(
-            "roundtrip_driver_wmi_control_probe: {context}status={} witness_enable={} witness_disable={} events={} payload_match={} control_enable={} control_disable={} mirrors={} mirror_ordinal0={} mirror_ordinal1={} mirror_ordinal2={} mirror_ordinal4={} mirror_ordinal5={} missing_payload={} payload_mismatch={}",
+            "{leg}_driver_wmi_control_probe: {context}status={} witness_enable={} witness_disable={} events={} payload_match={} control_enable={} control_disable={} mirrors={} mirror_ordinal0={} mirror_ordinal1={} mirror_ordinal2={} mirror_ordinal4={} mirror_ordinal5={} missing_payload={} payload_mismatch={}",
             driver_wmi_probe_status(&self.xml_inventory),
             self.xml_inventory.kernel_witness_driver_probe_enable_events,
             self.xml_inventory
@@ -4193,7 +4405,13 @@ impl BackendOsTraceControl {
     }
 
     fn diagnostic_lines(&self) -> Vec<String> {
-        let context = roundtrip_output_context(self.pair_index);
+        let leg = self.leg.label();
+        let context = format!(
+            "path={} case={} pair={} ",
+            self.leg.path(),
+            self.leg.case(),
+            self.pair_index
+        );
         let (etl_name, xml_name, summary_name) = self.paths.as_ref().map_or_else(
             || ("none".to_owned(), "none".to_owned(), "none".to_owned()),
             |paths| {
@@ -4208,7 +4426,7 @@ impl BackendOsTraceControl {
         let statuses = self.event_split_statuses();
         vec![
             format!(
-                "roundtrip_backend_os_trace: {context}status={} coverage={} session={} artifact_dir_source={} etl={} etl_bytes={} xml={} xml_bytes={} summary={} provider_events_audio={} provider_events_kernelstreaming={} provider_events_audioengine={} provider_events_portcls={} ae_position_events={} set_current_timestamp_events={} glitch_events={} rvf_position_events={} standard_presentation_position_events={} miniport_events_total={} portcls_missing_payload={} portcls_undecoded_binary={} invalid_rvf_position_events={} driver_position_event_overflow={} start_exit={} stop_exit={} delete_exit={} tracerpt_exit={} notes={}",
+                "{leg}_backend_os_trace: {context}status={} coverage={} session={} artifact_dir_source={} etl={} etl_bytes={} xml={} xml_bytes={} summary={} provider_events_audio={} provider_events_kernelstreaming={} provider_events_audioengine={} provider_events_portcls={} ae_position_events={} set_current_timestamp_events={} glitch_events={} rvf_position_events={} standard_presentation_position_events={} miniport_events_total={} portcls_missing_payload={} portcls_undecoded_binary={} invalid_rvf_position_events={} driver_position_event_overflow={} start_exit={} stop_exit={} delete_exit={} tracerpt_exit={} notes={}",
                 self.status,
                 self.driver_coverage(),
                 backend_trace_bounded_text(&self.session_name),
@@ -4249,7 +4467,7 @@ impl BackendOsTraceControl {
                 notes,
             ),
             format!(
-                "roundtrip_portcls_event_split: {context}verdict={} control_witness={} classic_selftest={} miniport_lifecycle={} position_event={} kernel_events={} witness_portcls_control_enable={} witness_portcls_event_enable={} witness_selftest_enable={} selftest_emit={} selftest_payload_match={} xrun1001={} xrun1002={} ordinal1={} ordinal2={} ordinal4={}",
+                "{leg}_portcls_event_split: {context}verdict={} control_witness={} classic_selftest={} miniport_lifecycle={} position_event={} kernel_events={} witness_portcls_control_enable={} witness_portcls_event_enable={} witness_selftest_enable={} selftest_emit={} selftest_payload_match={} xrun1001={} xrun1002={} ordinal1={} ordinal2={} ordinal4={}",
                 statuses.verdict,
                 statuses.control_witness,
                 statuses.classic_selftest,
@@ -4271,7 +4489,7 @@ impl BackendOsTraceControl {
             ),
             self.driver_wmi_probe_diagnostic_line(&context),
             format!(
-                "roundtrip_backend_os_trace_calibration: {context}start_host_monotonic_ns={} start_system_time_unix_ns={} stop_before_host_monotonic_ns={} stop_before_system_time_unix_ns={} stop_after_host_monotonic_ns={} stop_after_system_time_unix_ns={} etw_perf_freq={} etw_start_time={}",
+                "{leg}_backend_os_trace_calibration: {context}start_host_monotonic_ns={} start_system_time_unix_ns={} stop_before_host_monotonic_ns={} stop_before_system_time_unix_ns={} stop_after_host_monotonic_ns={} stop_after_system_time_unix_ns={} etw_perf_freq={} etw_start_time={}",
                 self.start_calibration
                     .map_or_else(|| "none".to_owned(), |c| c.host_monotonic_ns.to_string()),
                 self.start_calibration
@@ -4307,8 +4525,9 @@ impl BackendOsTraceControl {
 
     fn stream_success(&self) -> bool {
         self.probe.as_ref().is_some_and(|probe| {
-            probe.in_callbacks.load(Ordering::Relaxed) != 0
-                && probe.out_callbacks.load(Ordering::Relaxed) != 0
+            probe.out_callbacks.load(Ordering::Relaxed) != 0
+                && (self.leg == BackendTraceLeg::Baseline
+                    || probe.in_callbacks.load(Ordering::Relaxed) != 0)
         })
     }
 
@@ -4330,8 +4549,8 @@ impl BackendOsTraceControl {
             "schema": "rf1034-portcls-event-split/v1",
             "diagnostic_artifact": true,
             "not_run_metadata_schema": true,
-            "case": ROUNDTRIP_AUDIO_CASE_ID,
-            "path": ROUNDTRIP_OUTPUT_PATH,
+            "case": self.leg.case(),
+            "path": self.leg.path(),
             "pair": self.pair_index,
             "session": self.session_name,
             "trace_status": self.status,
@@ -4381,8 +4600,8 @@ impl BackendOsTraceControl {
             "schema": "rf1034-portcls-wmi-control-probe/v1",
             "diagnostic_artifact": true,
             "not_run_metadata_schema": true,
-            "case": ROUNDTRIP_AUDIO_CASE_ID,
-            "path": ROUNDTRIP_OUTPUT_PATH,
+            "case": self.leg.case(),
+            "path": self.leg.path(),
             "pair": self.pair_index,
             "session": self.session_name,
             "trace_status": self.status,
@@ -4429,8 +4648,8 @@ impl BackendOsTraceControl {
             "schema": "rf1034-driver-position-events/v1",
             "diagnostic_artifact": true,
             "not_run_metadata_schema": true,
-            "case": ROUNDTRIP_AUDIO_CASE_ID,
-            "path": ROUNDTRIP_OUTPUT_PATH,
+            "case": self.leg.case(),
+            "path": self.leg.path(),
             "pair": self.pair_index,
             "session": self.session_name,
             "trace_status": self.status,
@@ -4461,7 +4680,7 @@ impl BackendOsTraceControl {
                 "driver-position events json serialization failed: {error}"
             )),
         }
-        let correlation = build_driver_position_correlation(&probe, &self.xml_inventory);
+        let correlation = build_driver_position_correlation(&probe, &self.xml_inventory, self.leg);
         match serde_json::to_vec_pretty(&correlation) {
             Ok(bytes) => {
                 if let Err(error) =
@@ -4472,6 +4691,88 @@ impl BackendOsTraceControl {
             }
             Err(error) => self.notes.push(format!(
                 "driver-position correlation json serialization failed: {error}"
+            )),
+        }
+    }
+
+    fn write_audio_position_sidecar(&mut self) {
+        let (Some(paths), Some(probe)) = (&self.paths, &self.probe) else {
+            return;
+        };
+        let timestamp = &probe.out_timestamp;
+        let callbacks = timestamp.events();
+        let boundary_cb = timestamp
+            .classifier
+            .epoch_boundary_cb
+            .load(Ordering::Relaxed);
+        let inventory = &self.xml_inventory;
+        let events = &inventory.audio_position_events;
+        let regressions = render_regression_diagnostics(&callbacks, boundary_cb)
+            .iter()
+            .filter_map(|diagnostic| {
+                let callback = callbacks
+                    .iter()
+                    .find(|event| event.callback_index == diagnostic.callback_index)?;
+                let candidates = |corrections| {
+                    nearby_audio_position_events(
+                        events,
+                        callback.callback_ns,
+                        diagnostic.reference_callback_ns,
+                        corrections,
+                    )
+                };
+                Some(serde_json::json!({
+                    "callback_index": callback.callback_index,
+                    "callback_ns": callback.callback_ns,
+                    "callback_host_monotonic_ns": callback.host_monotonic_ns,
+                    "epoch": diagnostic.epoch,
+                    "startup_grace": diagnostic.startup_grace,
+                    "reference_callback_index": diagnostic.reference_callback_index,
+                    "reference_callback_ns": diagnostic.reference_callback_ns,
+                    "regression_backstep_ns": diagnostic.regression_backstep_ns,
+                    "nearby_nonzero_correct_position": candidates(true),
+                    "nearby_ae_timestamp": candidates(false),
+                }))
+            })
+            .collect::<Vec<_>>();
+        let sidecar = serde_json::json!({
+            "schema": "rf1118-audio-position-correlation/v1",
+            "diagnostic_artifact": true,
+            "not_run_metadata_schema": true,
+            "leg": self.leg.label(),
+            "case": self.leg.case(),
+            "path": self.leg.path(),
+            "pair": self.pair_index,
+            "session": self.session_name,
+            "trace_status": self.status,
+            "xml_present": self.xml_present,
+            "xml_scan_error": inventory.decode_error,
+            "etw_perf_freq": inventory.perf_freq,
+            "clock_assumption": "Compare WASAPI callback_ns to payload positions interpreted as 100 ns QPC-derived units (x100); do not convert tracerpt SystemTime or equate it to a callback.",
+            "match_note": "Rank by the closest payload anchor to either the regressed callback or its high-water reference. CorrectPosition uses original/new processing start; AETimestamp uses QPCPos only. Proximity is not stream identity or causation; missing matches are not proof of absence.",
+            "window_ns": AUDIO_POSITION_WINDOW_NS,
+            "max_matches_per_kind": AUDIO_POSITION_MATCH_LIMIT,
+            "raw_regressions": timestamp.raw_regressions(),
+            "effective_regressions": timestamp.effective_regressions(),
+            "callback_log_overflow": timestamp.log_overflows(),
+            "correct_position_decoded": inventory.correct_position_decoded,
+            "ae_timestamp_decoded": inventory.ae_timestamp_decoded,
+            "decode_failures": inventory.audio_position_decode_failures,
+            "event_storage_limit": AUDIO_POSITION_EVENT_LIMIT,
+            "event_storage_overflow": inventory.audio_position_overflow,
+            "events": events,
+            "regressions": regressions,
+        });
+        match serde_json::to_vec_pretty(&sidecar) {
+            Ok(bytes) => {
+                if let Err(error) =
+                    write_artifact_bytes(&paths.audio_position_correlation_json, &bytes)
+                {
+                    self.notes.push(error);
+                }
+            }
+            Err(error) => self.notes.push(format!(
+                "audio-position correlation json serialization failed: {error}"
             )),
         }
     }
@@ -4514,8 +4815,8 @@ impl BackendOsTraceControl {
             "schema": "rf1034-backend-os-trace/v1",
             "diagnostic_artifact": true,
             "not_run_metadata_schema": true,
-            "case": ROUNDTRIP_AUDIO_CASE_ID,
-            "path": ROUNDTRIP_OUTPUT_PATH,
+            "case": self.leg.case(),
+            "path": self.leg.path(),
             "pair": self.pair_index,
             "session": self.session_name,
             "status": self.status,
@@ -4539,6 +4840,7 @@ impl BackendOsTraceControl {
                 "xml": file_entry(&paths.xml),
                 "driver_position_events_json": file_entry(&paths.driver_position_events_json),
                 "driver_position_correlation_json": file_entry(&paths.driver_position_correlation_json),
+                "audio_position_correlation_json": file_entry(&paths.audio_position_correlation_json),
                 "event_split_json": file_entry(&paths.event_split_json),
                 "wmi_control_probe_json": file_entry(&paths.wmi_control_probe_json),
             },
@@ -4585,11 +4887,12 @@ impl Drop for BackendOsTraceControl {
 }
 
 fn start_backend_os_trace(
+    leg: BackendTraceLeg,
     pair_index: usize,
     host_origin: Instant,
     probe: &Arc<EndpointProbe>,
 ) -> BackendOsTraceControl {
-    let mut control = BackendOsTraceControl::new(pair_index, host_origin);
+    let mut control = BackendOsTraceControl::new(leg, pair_index, host_origin);
     control.probe = Some(Arc::clone(probe));
     control.start();
     control
@@ -5415,7 +5718,7 @@ fn audio_virtual_endpoint_round_trip() {
 fn audio_render_timestamp_baseline() {
     spawn_watchdog();
     let meta = endpoint_record(
-        "rf1034.audio.virtual-endpoint.render-timestamp-baseline",
+        RENDER_BASELINE_CASE_ID,
         "render-callback-timestamp-contract-v1",
     );
     eprintln!("os_endpoint: render-only timestamp baseline verifier");
@@ -5470,10 +5773,10 @@ fn run_render_baseline_candidates(candidates: Vec<EndpointCandidate>, meta: &Run
             "render[{index}]: \"{}\" (candidate, unconfirmed)",
             candidate.name
         );
-        match run_render_timestamp_baseline(&candidate) {
+        match run_render_timestamp_baseline(&candidate, index) {
             Ok((rate, summary)) => {
                 let record = endpoint_record_at(
-                    "rf1034.audio.virtual-endpoint.render-timestamp-baseline",
+                    RENDER_BASELINE_CASE_ID,
                     "render-callback-timestamp-contract-v1",
                     rate,
                 )
@@ -5513,7 +5816,10 @@ fn run_render_baseline_candidates(candidates: Vec<EndpointCandidate>, meta: &Run
     );
 }
 
-fn run_render_timestamp_baseline(render: &EndpointCandidate) -> Result<(u32, String), Vec<String>> {
+fn run_render_timestamp_baseline(
+    render: &EndpointCandidate,
+    candidate_index: usize,
+) -> Result<(u32, String), Vec<String>> {
     eprintln!("  render: \"{}\" id={}", render.name, render.id);
     let Some(out_format) = render.format else {
         return Err(vec!["no F32-openable output format".to_owned()]);
@@ -5534,6 +5840,12 @@ fn run_render_timestamp_baseline(render: &EndpointCandidate) -> Result<(u32, Str
     )
     .map_err(|error| vec![format!("fixture construction failed: {error}")])?;
 
+    let mut backend_trace = start_backend_os_trace(
+        BackendTraceLeg::Baseline,
+        candidate_index,
+        probe.out_timestamp.host_origin,
+        &probe,
+    );
     let out_stream =
         match open_output_with_fallback(render.device.as_ref(), out_format, &probe, fixture) {
             Ok(stream) => stream,
@@ -5551,6 +5863,7 @@ fn run_render_timestamp_baseline(render: &EndpointCandidate) -> Result<(u32, Str
     thread::sleep(Duration::from_secs(CAPTURE_SECONDS));
     let lifecycle = run_render_baseline_lifecycle(&probe, &*out_stream);
     drop(out_stream);
+    backend_trace.finish();
 
     let mut failures = analyze_render_baseline(&probe);
     failures.extend(lifecycle);
@@ -6022,8 +6335,12 @@ fn run_audio_round_trip(pair: Pair, pair_index: usize) -> Result<(u32, u32), Vec
     )
     .map_err(|error| vec![format!("fixture construction failed: {error}")])?;
 
-    let mut backend_trace =
-        start_backend_os_trace(pair_index, probe.out_timestamp.host_origin, &probe);
+    let mut backend_trace = start_backend_os_trace(
+        BackendTraceLeg::Roundtrip,
+        pair_index,
+        probe.out_timestamp.host_origin,
+        &probe,
+    );
 
     let in_stream = match open_input_with_fallback(capture.device.as_ref(), in_format, &probe) {
         Ok(stream) => stream,
@@ -6647,16 +6964,120 @@ fn rms(samples: &[f32]) -> f64 {
 #[test]
 fn backend_trace_session_and_file_names_are_unique() {
     let pid = process::id().to_string();
-    let session0 = backend_trace_session_name(0);
-    let session1 = backend_trace_session_name(1);
+    let session0 = backend_trace_session_name(BackendTraceLeg::Roundtrip, 0);
+    let session1 = backend_trace_session_name(BackendTraceLeg::Roundtrip, 1);
     assert_ne!(session0, session1);
+    assert_ne!(
+        session0,
+        backend_trace_session_name(BackendTraceLeg::Baseline, 0)
+    );
     assert!(session0.contains(&pid));
     assert!(session0.starts_with("rvf1034_bt_"));
-    let base0 = backend_trace_base_name(0);
-    let base1 = backend_trace_base_name(1);
+    let base0 = backend_trace_base_name(BackendTraceLeg::Roundtrip, 0);
+    let base1 = backend_trace_base_name(BackendTraceLeg::Roundtrip, 1);
     assert_ne!(base0, base1);
-    assert!(base0.starts_with("backend-os-trace-pair0-"));
+    assert!(base0.starts_with("backend-os-trace-roundtrip-pair0-"));
+    assert!(
+        backend_trace_base_name(BackendTraceLeg::Baseline, 0)
+            .starts_with("backend-os-trace-baseline-pair0-")
+    );
     assert!(base0.contains(&pid));
+}
+
+fn audio_position_event_chunk(provider: &str, event_id: u32, version: u32, data: &str) -> String {
+    format!(
+        r#"<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+<System>
+    <Provider Name="Microsoft-Windows-Audio" Guid="{provider}" />
+    <EventID>{event_id}</EventID><Version>{version}</Version>
+    <TimeCreated SystemTime="2026-12-01T18:20:14.956153300+00:00" />
+    <Execution ProcessID="8576" ThreadID="1040" />
+</System>
+<EventData>{data}</EventData>
+</Event>"#
+    )
+}
+
+#[test]
+fn audio_position_decode_and_correlation_are_bounded_and_schema_specific() {
+    let audio = MICROSOFT_WINDOWS_AUDIO_GUID;
+    let correction = |start, new_start, delta| {
+        format!(
+            r#"<Data Name="OrigProcessingStart">{start}</Data>
+<Data Name="NewProcessingStart">{new_start}</Data><Data Name="StartCorrection">{delta}</Data>"#
+        )
+    };
+    let mut inventory = BackendTraceXmlInventory::default();
+    for chunk in [
+        audio_position_event_chunk(audio, 135, 0, &correction(10_100_000, 9_998_251, -101_749)),
+        audio_position_event_chunk(audio, 135, 0, &correction(10_000_000, 10_000_000, 0)),
+        audio_position_event_chunk(
+            audio,
+            135,
+            0,
+            &correction(20_000_000, 19_000_000, -1_000_000),
+        ),
+        audio_position_event_chunk(
+            audio,
+            152,
+            0,
+            r#"<Data Name="Padding">480</Data><Data Name="QPCPos">10000100</Data>
+<Data Name="DevPos">960</Data><Data Name="StrmPos">1440</Data>"#,
+        ),
+        audio_position_event_chunk(audio, 152, 0, r#"<Data Name="QPCPos">oops</Data>"#),
+        audio_position_event_chunk(audio, 135, 1, &correction(10, 9, -1)),
+        audio_position_event_chunk(
+            MICROSOFT_WINDOWS_KERNELSTREAMING_GUID,
+            135,
+            0,
+            &correction(10, 9, -1),
+        ),
+    ] {
+        analyze_backend_trace_event_chunk(&chunk, &mut inventory);
+    }
+    assert_eq!(inventory.correct_position_decoded, 3);
+    assert_eq!(inventory.ae_timestamp_decoded, 1);
+    assert_eq!(inventory.audio_position_decode_failures, 2);
+    let events = &inventory.audio_position_events;
+    let correction = nearby_audio_position_events(events, 1_000_000_000, Some(1_010_000_000), true);
+    assert_eq!(correction.len(), 1);
+    assert_eq!(correction[0]["xml_event_index"], 1);
+    assert_eq!(correction[0]["primary_minus_reference_ns"], 0);
+    assert_eq!(correction[0]["secondary_minus_callback_ns"], -174_900);
+    let payload = serde_json::to_value(&events[0]).unwrap();
+    assert_eq!(payload["start_correction"], -101_749);
+    let timestamp = nearby_audio_position_events(events, 1_000_000_000, None, false);
+    assert_eq!(timestamp.len(), 1);
+    assert_eq!(timestamp[0]["xml_event_index"], 4);
+    assert_eq!(timestamp[0]["primary_minus_callback_ns"], 10_000);
+    let payload = serde_json::to_value(&events[3]).unwrap();
+    assert_eq!(payload["dev_pos"], 960);
+    assert_eq!(payload["strm_pos"], 1440);
+    assert_eq!(payload["padding"], 480);
+
+    let template = events[3].clone();
+    inventory
+        .audio_position_events
+        .resize(AUDIO_POSITION_EVENT_LIMIT, template);
+    let too_many = audio_position_event_chunk(
+        audio,
+        152,
+        0,
+        r#"<Data Name="Padding">0</Data><Data Name="QPCPos">10000000</Data>
+<Data Name="DevPos">0</Data><Data Name="StrmPos">0</Data>"#,
+    );
+    analyze_backend_trace_event_chunk(&too_many, &mut inventory);
+    assert_eq!(
+        inventory.audio_position_events.len(),
+        AUDIO_POSITION_EVENT_LIMIT
+    );
+    assert_eq!(inventory.ae_timestamp_decoded, 2);
+    assert_eq!(inventory.audio_position_overflow, 1);
+    assert_eq!(
+        nearby_audio_position_events(&inventory.audio_position_events, 1_000_000_000, None, false)
+            .len(),
+        AUDIO_POSITION_MATCH_LIMIT
+    );
 }
 
 #[test]
@@ -6847,7 +7268,7 @@ fn backend_trace_rvf_decode_rejects_token_scan_false_positives() {
 
 #[test]
 fn backend_trace_diagnostic_lines_are_bounded_and_not_oracle_lines() {
-    let mut control = BackendOsTraceControl::new(0, Instant::now());
+    let mut control = BackendOsTraceControl::new(BackendTraceLeg::Roundtrip, 0, Instant::now());
     control.finished = true;
     control.notes.push("x".repeat(1_000));
     let lines = control.diagnostic_lines();
@@ -6869,7 +7290,7 @@ fn backend_trace_unsupported_status_does_not_change_timestamp_classifier() {
     let classifier = TimestampEpochClassifier::new();
     let epoch_resets_before = classifier.epoch_resets.load(Ordering::Relaxed);
     let regressions_before = classifier.raw_regressions();
-    let mut control = BackendOsTraceControl::new(0, Instant::now());
+    let mut control = BackendOsTraceControl::new(BackendTraceLeg::Roundtrip, 0, Instant::now());
     control.status = "unsupported".to_owned();
     control.finished = true;
     assert_eq!(control.status, "unsupported");
