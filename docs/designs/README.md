@@ -324,6 +324,7 @@ Directory: `docs/designs`
 
 | DESIGN-IU1lGo1bpX6HshjnfG5CFw | rf#1071 OfflineRenderSupport Verified scoped attestation foundation | proposed | [rf1071-offline-render-support.md](./rf1071-offline-render-support.md) |
 | DESIGN-rf1072coordinatedcapture | rf#1072 coordinated state capture agreement foundation | proposed | [rf1072-coordinated-state-capture.md](./rf1072-coordinated-state-capture.md) |
+| DESIGN-Rf1113WmsAppLocal01 | WMS app-local probe の設計 | proposed | [issue-1113-wms-applocal-probe.md](./issue-1113-wms-applocal-probe.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 

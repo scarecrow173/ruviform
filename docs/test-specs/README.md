@@ -324,6 +324,7 @@ Directory: `docs/test-specs`
 
 | TSPEC-QDyOClFY1wwiWZy0cw946w | rf#1071 OfflineRenderSupport scoped attestation foundation test spec | proposed | [rf1071-offline-render-support.md](./rf1071-offline-render-support.md) |
 | TSPEC-rf1072coordinatedcapture | rf#1072 coordinated state capture agreement foundation test spec | proposed | [rf1072-coordinated-state-capture.md](./rf1072-coordinated-state-capture.md) |
+| TSPEC-Rf1113WmsAppLocal01 | WMS app-local probe の検証仕様 | proposed | [issue-1113-wms-applocal-probe.md](./issue-1113-wms-applocal-probe.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 
