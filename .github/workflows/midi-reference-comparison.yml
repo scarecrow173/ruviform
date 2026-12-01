@@ -1,0 +1,75 @@
+name: MIDI reference comparison
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: midi-reference-comparison
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: Measure ${{ matrix.lane }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: rvfmidi
+            runner: windows-2025
+          - lane: bloop
+            runner: windows-11-arm
+    env:
+      MISE_ENV: ci
+      MISE_ENABLE_TOOLS: rust
+      NO_COLOR: '1'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@v5.2.0
+        with:
+          install: false
+      - name: Provision, observe and clean up
+        shell: pwsh
+        env:
+          MIDI_REFERENCE_LANE: ${{ matrix.lane }}
+        run: |
+          ./tools/midi-reference/Run-ComparisonLeg.ps1 -Lane $env:MIDI_REFERENCE_LANE `
+            -EvidenceDir (Join-Path $env:RUNNER_TEMP 'midi-reference')
+      - name: Upload leg evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: midi-reference-${{ matrix.lane }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/midi-reference/
+          if-no-files-found: error
+
+  comparison:
+    needs: measure
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: midi-reference-*-${{ github.run_attempt }}
+          path: leg-evidence
+      - name: Render normalized comparison
+        shell: pwsh
+        run: ./tools/midi-reference/Compare-Reference.ps1 -InputDir leg-evidence -OutputDir comparison
+      - uses: actions/upload-artifact@v4
+        with:
+          name: midi-reference-report-${{ github.run_attempt }}
+          path: comparison/
+          if-no-files-found: error
