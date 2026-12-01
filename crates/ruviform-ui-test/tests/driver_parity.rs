@@ -20,7 +20,8 @@ use ruviform_ui::behavior::{
 };
 use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::view::{
-    AttachEpoch, ComponentKey, ComponentSpec, ProjectionOp, ViewEvent, ViewHost, ViewSpec,
+    AttachEpoch, ComponentKey, ComponentSpec, ProjectionOp, ViewError, ViewEvent, ViewHost,
+    ViewSpec,
 };
 use ruviform_ui::{DataRegistry, DemoService, Event, UiRuntime};
 use serde_json::{Value, json};
@@ -378,6 +379,36 @@ fn action_summaries(host: &mut ViewHost) -> Value {
             })
             .collect(),
     )
+}
+
+#[test]
+fn ui_dvr_03_parity_input_command() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../fixtures/driver-lab/parity/input-command.json"
+    ))
+    .expect("parse input fixture");
+    let mut host = new_host();
+    host.mount(view_spec(&fx)).expect("mount input fixture");
+    host.drain_events();
+
+    for case in fx["cases"].as_array().expect("input cases") {
+        let key = key(case["key"].as_str().expect("input key"));
+        let text = case["text"].as_str().expect("input text");
+        let result = host.submit_input(host.generation(), &key, text);
+        let error = match result {
+            Ok(_) => None,
+            Err(ViewError::InvalidInput {
+                key: rejected,
+                detail,
+            }) => {
+                assert_eq!(rejected, key);
+                Some(detail)
+            }
+            Err(other) => panic!("unexpected submit error: {other}"),
+        };
+        assert_eq!(error.as_deref(), case["error"].as_str(), "{case}");
+        assert_eq!(action_summaries(&mut host), case["intents"], "{case}");
+    }
 }
 
 #[test]

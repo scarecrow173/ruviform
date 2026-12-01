@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "manifest": "rvf.driver-lab.parity/v1",
+  "issue": "https://github.com/scarecrow173/ruviform/issues/1112",
+  "description": "単一行の Input。Enter で確定し、拒否時はテキストと InvalidInput.detail を表示して Action を発行しない。",
+  "submitKey": "enter",
+  "view": {
+    "root": {
+      "type": "panel",
+      "key": "root",
+      "visual": {},
+      "a11y": {},
+      "children": [
+        {
+          "type": "input",
+          "key": "resolution",
+          "label": "Resolution",
+          "target": "settings.timing",
+          "action": "set-resolution",
+          "param": "ticks",
+          "value": { "kind": "integer", "min": 24, "max": 960 },
+          "visual": {},
+          "a11y": {}
+        },
+        {
+          "type": "input",
+          "key": "ratio",
+          "label": "Ratio",
+          "target": "settings.scale",
+          "action": "set-ratio",
+          "param": "factor",
+          "value": { "kind": "number", "min": 0, "max": 1 },
+          "visual": {},
+          "a11y": {}
+        },
+        {
+          "type": "input",
+          "key": "name",
+          "label": "Name",
+          "target": "settings.project",
+          "action": "rename",
+          "param": "title",
+          "value": { "kind": "text" },
+          "visual": {},
+          "a11y": {}
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "key": "resolution", "label": "Resolution",
+      "keys": ["tab", "9", "6", "1"], "text": "961",
+      "error": "961 is above 960", "intents": []
+    },
+    {
+      "key": "resolution", "label": "Resolution",
+      "keys": ["backspace", "backspace", "backspace", "x"], "text": "x",
+      "error": "\"x\" is not an integer", "intents": []
+    },
+    {
+      "key": "resolution", "label": "Resolution",
+      "keys": ["backspace", "9", "6", "0"], "text": "960",
+      "error": null,
+      "intents": [
+        {
+          "kind": "action", "target": "settings.timing", "controlId": "resolution",
+          "action": "set-resolution", "params": { "ticks": 960 }
+        }
+      ]
+    },
+    {
+      "key": "ratio", "label": "Ratio",
+      "keys": ["tab", "0", ".", "5"], "text": "0.5",
+      "error": null,
+      "intents": [
+        {
+          "kind": "action", "target": "settings.scale", "controlId": "ratio",
+          "action": "set-ratio", "params": { "factor": 0.5 }
+        }
+      ]
+    },
+    {
+      "key": "name", "label": "Name",
+      "keys": ["tab", "space", "a", "space"], "text": " a ",
+      "error": null,
+      "intents": [
+        {
+          "kind": "action", "target": "settings.project", "controlId": "name",
+          "action": "rename", "params": { "title": " a " }
+        }
+      ]
+    }
+  ]
+}

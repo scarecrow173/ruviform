@@ -17,7 +17,9 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{AnyWindowHandle, AppContext, Entity, FocusHandle, Keystroke, TestAppContext};
+use gpui::{
+    AnyWindowHandle, AppContext, ClipboardItem, Entity, FocusHandle, Keystroke, TestAppContext,
+};
 use ruviform_ui::behavior::ControlInput;
 use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::view::{AttachEpoch, ComponentKey, ComponentSnapshot};
@@ -103,6 +105,15 @@ pub enum DrawnPlan {
         /// Display text.
         label: String,
     },
+    /// Single-line input field and its visible error, if any.
+    Input {
+        /// Display label.
+        label: String,
+        /// The current draft, before or after submission.
+        text: String,
+        /// Host validation detail or the spec's visual error.
+        error: Option<String>,
+    },
 }
 
 /// One drawn Meter bar. `x0` and `x1` are fractions of the viewport
@@ -171,7 +182,7 @@ pub struct ViewDrawn {
     /// Window hosting the view.
     pub window: WindowId,
     /// Drawing plans in paint order. Only drawing components appear (Meter,
-    /// `TimeAxis`, Waveform, Spectrogram, Label, Table); a Tabs strip
+    /// `TimeAxis`, Waveform, Spectrogram, Label, Table, Button, Input); a Tabs strip
     /// contributes its active child only.
     pub components: Vec<ComponentDrawn>,
 }
@@ -437,6 +448,23 @@ impl GpuiObserver {
             .flatten()
     }
 
+    /// Input field currently holding keyboard focus in `window`.
+    #[must_use]
+    pub fn focused_input(&mut self, window: WindowId) -> Option<ComponentKey> {
+        let view = self.view(window).ok()?;
+        let handle = self.driver.window_of(window)?;
+        self.cx
+            .update_window(handle, |_, win, app| view.read(app).focused_input_key(win))
+            .ok()
+            .flatten()
+    }
+
+    /// Sets text on the simulated platform clipboard, not the OS clipboard.
+    pub fn set_clipboard_text(&self, text: String) {
+        self.cx
+            .update(|app| app.write_to_clipboard(ClipboardItem::new_string(text)));
+    }
+
     /// Focuses the value control `key` (Fader/Seek/Knob/Toggle) in
     /// `window` as a pointer press would, then presses `keystroke` (a
     /// GPUI key name such as `"right"` or `"shift-pageup"`) through
@@ -584,8 +612,8 @@ impl GpuiObserver {
     pub fn drawn(&self, window: WindowId) -> Option<ViewDrawn> {
         let view = self.view(window).ok()?;
         let plans = self.cx.update(|app| {
-            let host = view.read(app).host();
-            host.spec().map(|_| render::drawn_plans(host))
+            let view = view.read(app);
+            view.host().spec().map(|_| view.drawn_plans())
         })?;
         Some(ViewDrawn {
             window,
@@ -704,6 +732,7 @@ fn to_drawn_plan(plan: DrawPlan) -> DrawnPlan {
             rows: table.rows,
         },
         DrawPlan::Button(label) => DrawnPlan::Button { label },
+        DrawPlan::Input { label, text, error } => DrawnPlan::Input { label, text, error },
     }
 }
 

@@ -614,6 +614,42 @@ impl RealOsGuiTest {
         target: &ScenarioTarget,
         key: OsKey,
     ) -> Result<OsInputOutcome, ScenarioError> {
+        self.os_keyboard(target, "key-press", &format!("key {}", key.name()), || {
+            os_input::press_key(key)
+        })
+    }
+
+    /// Queues literal text through the foreground OS keyboard path, not a
+    /// semantic submit. Inspect [`Self::input_state`] to verify delivery.
+    ///
+    /// # Errors
+    /// Same target and partial-injection errors as [`Self::os_press_key`].
+    pub fn os_type_text(
+        &mut self,
+        target: &ScenarioTarget,
+        text: &str,
+    ) -> Result<OsInputOutcome, ScenarioError> {
+        self.os_keyboard(target, "type-text", "literal text", || {
+            os_input::type_text(text)
+        })
+    }
+
+    /// Queues Ctrl+V through the foreground OS keyboard path. The caller
+    /// prepares the clipboard; this operation does not change its contents.
+    ///
+    /// # Errors
+    /// Same target and partial-injection errors as [`Self::os_press_key`].
+    pub fn os_paste(&mut self, target: &ScenarioTarget) -> Result<OsInputOutcome, ScenarioError> {
+        self.os_keyboard(target, "paste", "Ctrl+V", os_input::paste)
+    }
+
+    fn os_keyboard(
+        &mut self,
+        target: &ScenarioTarget,
+        action: &'static str,
+        detail: &str,
+        inject: impl FnOnce() -> Result<(), UiError>,
+    ) -> Result<OsInputOutcome, ScenarioError> {
         if let Err(outcome) = self.os_gate("keyboard") {
             return Ok(outcome);
         }
@@ -628,12 +664,99 @@ impl RealOsGuiTest {
                 let _ = reply.send(exec_check_os_target(inner, driver, cx, &target, None));
             })
         })?;
-        os_input::press_key(key).map_err(ScenarioError::from)?;
+        inject().map_err(ScenarioError::from)?;
         Ok(OsInputOutcome::Injected {
-            action: "key-press",
+            action,
             commanded: None,
             cursor: None,
-            detail: format!("key {} injected via win32-SendInput", key.name()),
+            detail: format!("{detail} injected via win32-SendInput"),
+        })
+    }
+
+    /// Reads the real renderer's draft and optional validation detail.
+    /// `None` means `key` has no editor state (for example it has never painted).
+    ///
+    /// # Errors
+    /// Returns target/pin errors or [`ScenarioError::UnknownComponent`].
+    pub fn input_state(
+        &self,
+        target: &ScenarioTarget,
+        key: &ComponentKey,
+    ) -> Result<Option<(String, Option<String>)>, ScenarioError> {
+        let (target, key) = (target.clone(), key.clone());
+        self.call(move |reply| {
+            Box::new(move |inner, driver, cx| {
+                let result = checked_view(inner, driver, cx, &target, &key)
+                    .map(|mounted| mounted.entity.read(cx).input_state(&key));
+                let _ = reply.send(result);
+            })
+        })
+    }
+
+    /// Drives a native IME composition on the focused test window. The
+    /// outcome describes API acceptance; inspect the returned delivery and
+    /// [`Self::input_state`] before claiming the text reached the editor.
+    ///
+    /// # Errors
+    /// Returns target/pin errors or a scenario command failure.
+    pub fn os_compose_input(
+        &mut self,
+        target: &ScenarioTarget,
+        text: &str,
+    ) -> Result<(os_ime::OsImeOutcome, os_ime::ImeDelivery), ScenarioError> {
+        let no_delivery = |outcome| Ok((outcome, os_ime::ImeDelivery::default()));
+        if !os_ime::supported() {
+            return no_delivery(os_ime::OsImeOutcome::Unsupported {
+                reason: "no OS IME injection backend".into(),
+            });
+        }
+        if !self.window_focused(target.window) {
+            return no_delivery(os_ime::OsImeOutcome::NotRun {
+                reason: format!("window {} is not the focused window", target.window),
+            });
+        }
+        let (target, text) = (target.clone(), text.to_string());
+        self.call(move |reply| {
+            Box::new(move |inner, driver, cx| {
+                if let Err(err) = exec_check_os_target(inner, driver, cx, &target, None) {
+                    let _ = reply.send(Err(err));
+                    return;
+                }
+                let hwnd = inner
+                    .borrow()
+                    .windows
+                    .get(&target.window)
+                    .and_then(|slot| slot.raw_parent);
+                let Some(hwnd) = hwnd else {
+                    let outcome = os_ime::OsImeOutcome::NotRun {
+                        reason: "window has no native parent handle".into(),
+                    };
+                    let _ = reply.send(Ok((outcome, os_ime::ImeDelivery::default())));
+                    return;
+                };
+                // IMM32 dispatches synchronously into GPUI; release App's
+                // update borrow before driving the UI thread's native queue.
+                cx.foreground_executor()
+                    .spawn(async move {
+                        let hwnd = hwnd as u64;
+                        let preflight = os_ime::preflight(hwnd);
+                        if !preflight.effective {
+                            let _ =
+                                reply.send(no_delivery(os_ime::OsImeOutcome::EnvironmentBlocked {
+                                    detail: format!("IME preflight: {:?}", preflight.checks),
+                                }));
+                            return;
+                        }
+                        let result = os_ime::drive_composition_observed(
+                            hwnd,
+                            &text,
+                            Duration::from_millis(100),
+                            32,
+                        );
+                        let _ = reply.send(Ok(result));
+                    })
+                    .detach();
+            })
         })
     }
 

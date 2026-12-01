@@ -807,6 +807,165 @@ fn real_os_input_scenario() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn real_os_input_widget() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../ruviform-ui-test/fixtures/driver-lab/parity/input-command.json"
+    ))
+    .expect("input fixture");
+    let view = ViewInstanceId::new(1112).expect("nonzero");
+    let mut host = ViewHost::new(view, AttachEpochAllocator::new().mint());
+    host.mount(serde_json::from_value(fixture["view"].clone()).expect("view spec"))
+        .expect("mount input");
+    host.drain_events();
+    RealOsGuiTest::run(
+        vec![RealWindowMount {
+            window: WindowSpec::default(),
+            view: ViewMount { host, theme: None },
+        }],
+        RealWindowOptions::default(),
+        |gui| {
+            let window = gui.windows()[0];
+            let target = gui
+                .resolve_target(&TargetQuery::new(window, view))
+                .expect("input target");
+            let preflight = gui.os_input_preflight(PreflightScope::Keyboard);
+            assert!(preflight.effective, "not_run: {preflight:?}");
+            gui.request_focus(window, true).expect("request focus");
+            assert!(
+                settle_until(gui, |g| g.window_focused(window), 40).expect("settle"),
+                "not_run: no foreground test window",
+            );
+            assert_injected(gui.os_press_key(&target, OsKey::Tab));
+            gui.settle().expect("settle focus");
+            gui.settle().expect("paint focused input");
+
+            let key = key("resolution");
+            let mut draft: &str = "";
+            for case in fixture["cases"].as_array().expect("cases").iter().take(3) {
+                for _ in draft.chars() {
+                    assert_injected(gui.os_press_key(&target, OsKey::Backspace));
+                }
+                draft = case["text"].as_str().expect("draft");
+                assert_injected(gui.os_type_text(&target, draft));
+                let expected = Some((draft.to_string(), None));
+                assert!(
+                    settle_until(
+                        gui,
+                        |g| g.input_state(&target, &key).expect("input state") == expected,
+                        40
+                    )
+                    .expect("settle until draft"),
+                    "OS text did not reach the focused field: {draft}",
+                );
+                assert!(gui.drain_intents().is_empty(), "editing must not submit");
+                assert_injected(gui.os_press_key(&target, OsKey::Enter));
+                gui.settle().expect("settle submit");
+                gui.settle().expect("drain submit");
+                assert_eq!(
+                    gui.input_state(&target, &key).expect("input state"),
+                    Some((
+                        draft.to_string(),
+                        case["error"].as_str().map(str::to_string)
+                    )),
+                );
+                let actions: Vec<_> = gui
+                    .drain_intents()
+                    .into_iter()
+                    .map(|i| {
+                        let v = serde_json::to_value(i.intent).expect("intent");
+                        json!({
+                            "kind": v["kind"], "target": v["target"], "controlId": v["control_id"],
+                            "action": v["action"], "params": v["params"],
+                        })
+                    })
+                    .collect();
+                assert_eq!(Value::Array(actions), case["intents"]);
+            }
+
+            let ime = std::env::var_os("RUVIFORM_RF1112_IME").as_deref() == Some("1".as_ref());
+            let clipboard =
+                std::env::var_os("RUVIFORM_RF1112_CLIPBOARD").as_deref() == Some("1".as_ref());
+            if ime || clipboard {
+                focus_name_input(gui, &target);
+            }
+            if ime {
+                assert_os_ime_commit(gui, &target);
+            }
+            if clipboard {
+                assert_os_clipboard_paste(gui, &target);
+            }
+        },
+    )
+    .expect("real Input session");
+}
+
+#[cfg(windows)]
+fn focus_name_input(gui: &mut RealOsGuiTest, target: &ScenarioTarget) {
+    for _ in 0..2 {
+        assert_injected(gui.os_press_key(target, OsKey::Tab));
+        gui.settle().expect("settle focus");
+    }
+}
+
+#[cfg(windows)]
+fn assert_os_clipboard_paste(gui: &mut RealOsGuiTest, target: &ScenarioTarget) {
+    const TEXT: &str = "rvf1112";
+    let key = key("name");
+    let (draft, _) = gui
+        .input_state(target, &key)
+        .expect("draft")
+        .expect("rendered Input");
+    assert_injected(gui.os_paste(target));
+    let expected = Some((format!("{draft}{TEXT}"), None));
+    assert!(
+        settle_until(
+            gui,
+            |g| g.input_state(target, &key).expect("paste draft") == expected,
+            40
+        )
+        .expect("settle until paste"),
+        "expected the prepared clipboard text {TEXT:?} in {key}",
+    );
+    assert!(gui.drain_intents().is_empty(), "paste must not submit");
+}
+
+#[cfg(windows)]
+fn assert_os_ime_commit(gui: &mut RealOsGuiTest, target: &ScenarioTarget) {
+    let text = "\u{3042}";
+    let (outcome, delivery) = gui.os_compose_input(target, text).expect("IME drive");
+    assert!(
+        matches!(
+            outcome,
+            ruviform_ui_gpui::os_ime::OsImeOutcome::Injected { .. }
+        ),
+        "{outcome:?}",
+    );
+    assert!(delivery.commit_confirmed(), "{delivery:?}");
+    assert_eq!(
+        gui.input_state(target, &ComponentKey::from("name"))
+            .expect("IME draft"),
+        Some((text.to_string(), None)),
+    );
+    assert!(gui.drain_intents().is_empty(), "IME commit must not submit");
+    assert_injected(gui.os_press_key(target, OsKey::Enter));
+    gui.settle().expect("settle IME submit");
+    let intents = gui.drain_intents();
+    assert_eq!(intents.len(), 1);
+    let result = serde_json::to_value(&intents[0].intent).expect("IME action");
+    assert_eq!(result["params"], json!({ "title": text }));
+}
+
+#[cfg(windows)]
+fn assert_injected(outcome: Result<OsInputOutcome, ScenarioError>) {
+    let outcome = outcome.expect("OS input injection");
+    assert!(
+        matches!(outcome, OsInputOutcome::Injected { .. }),
+        "{outcome:?}"
+    );
+}
+
 /// Environment record for the verdict JSON — measured values only;
 /// `scale_factor` comes from the real capture meta when available.
 fn os_input_environment(scale_factor: Option<f64>) -> Value {
