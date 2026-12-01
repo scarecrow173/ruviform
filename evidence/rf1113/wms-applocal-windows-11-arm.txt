@@ -1,0 +1,46 @@
+runner=windows-11-arm runner_arch=ARM64 image=20261123.225.2 sha=dcd94c82f7db13ee45984e2b356fa0b17e5a2fff attempt=1
+
+Caption        : Microsoft Windows 11 Enterprise
+Version        : 10.0.26200
+BuildNumber    : 26200
+OSArchitecture : ARM 64-bit Processor
+
+
+package_version=0.99.92-preview.11 url=https://github.com/microsoft/MIDI/releases/download/inbox-preview-11/Windows.Devices.Midi2.0.99.92-preview.11.nupkg expected_sha256=13afc6e6da2adac309ab8c174352f46f1c0ebe2d79e65475bd6274defb73df74
+package_sha256=13AFC6E6DA2ADAC309AB8C174352F46F1C0EBE2D79E65475BD6274DEFB73DF74
+nuspec_license=MIT release_terms=https://github.com/microsoft/MIDI/releases/tag/inbox-preview-11#developer-go-live-agreement
+file=D:\a\_temp\wms-applocal\package\ref\native\Windows.Devices.Midi2.winmd sha256=49AB3BBE0954BF4F4D0D1AB933564974495762A11B9B02602F493C6C755C47BC
+file=D:\a\_temp\wms-applocal\run\Windows.Devices.Midi2.dll sha256=F47EDE35E64C7EC50C435D7DADFC7F83D142C99AD571F65B0BE248149265992D
+file=D:\a\_temp\wms-applocal\run\Windows.Devices.Midi2.pri sha256=D04A030D84C77C6BE8C0F2018A6D70FCD142AB5C940644B74223523F975DA9FA
+stage=provision verdict=Pass
+os_arch=arm64 target_arch=arm64
+**********************************************************************
+** Visual Studio 2026 Developer PowerShell v18.12.1
+** Copyright (c) 2026 Microsoft Corporation
+**********************************************************************
+probe.cpp
+runtime_pe_machine=0xaa64 executable_pe_machine=0xaa64
+stage=build verdict=Pass
+process_arch=arm64
+service_before_state=1 service_before_error=0 midisrv_absent=false
+begin=apartment
+stage=apartment verdict=Pass
+begin=activation
+stage=activation verdict=Pass
+begin=origin
+is_system_provided=false adjacent_loaded=true
+stage=origin verdict=Pass
+begin=service
+stage=service verdict=Pass
+begin=start
+ensure_service_available=true service_after_state=4 service_after_error=0
+stage=start verdict=Pass
+begin=transport
+stage=transport verdict=Fail
+error=BLOOP transport not available
+stage=creation verdict=NotRun
+stage=winmm verdict=NotRun
+stage=round-trip verdict=NotRun
+stage=cleanup verdict=NotRun
+probe_exit=1
+script_exit=1
