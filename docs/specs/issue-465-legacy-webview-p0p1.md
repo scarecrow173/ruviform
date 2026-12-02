@@ -4,7 +4,7 @@ type: "spec"
 status: "proposed"
 title: "Issue #465 Legacy WebView 基盤の段階的廃止 P0/P1 — 文書歴史化と棚卸し"
 created: "2026-11-10"
-updated: "2026-11-24"
+updated: "2026-12-03"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -155,27 +155,28 @@ PR #718）として決裁済み。本 spec はその **P0（文書歴史化・le
   `fmt-check`/`check`/`lint`/`test` と driver 境界 lane を実行する。
 - 旧文書は削除せず、履歴証拠として保持したまま分類注記を付ける。
 
-## 現行化記録（2026-11-24）
+## 現行化記録（2026-12-03）
 
 P0/P1 納品（PR #475・#535）以降の状態変化を反映する台帳現行化 slice
 の記録。分類・削除判定の仕様面を現行値へ更新したもので、本 spec の
 P0/P1 受入条件（A1〜A5）自体は変更しない。
 
-- **再実測値**: consumer lock pin は AL `e4c9f6f0`・SV `cd4213a1`
-  （各 repo `Cargo.lock` 実測 — 記録値 `54439fdc`/`79d1db0a` および
-  evidence/rf465 の共通値 `fd1d4d5f` から遷移し、tuple は 2 値に
-  分岐）。ruviform `origin/main` = `fc355d5c`。
-- **gate 変化**: #419 CLOSED（CONDITIONAL 採用・PR #718）・#532
-  CLOSED（class A 根治・class C は honest Fail 維持）・#262/#294/
-  #464/#627 すべて CLOSED。残 gate = AL #189/SV #232（OPEN）+
-  #630/#631（virtual-first L3/L2 証拠経路・OPEN）+ consumer Native
-  受入。SV PR #618/#619 着地済み。
-- **行別削除判定監査**: 判定ルール「Legacy consumer 利用なし・独立
-  Oracle PASS・同一 SHA tuple PASS・rollback 可能」+ 順序「製品
-  撤去 → 共通撤去」に照らし、(a) consumer/vendor 参照 grep、
-  (b) fixture 共有監査、(c) 代替 Oracle 実在照合の 3 手順で行別
-  監査を実施。判定結果（削除可/保留/例外+理由）の正本は
-  [inventory §5](../discovery/issue-465-legacy-webview-inventory.md)
-  — `ui/browser-test`+`ui/showcase` は条件付き削除可、`ui/guitest/
-  fixtures` は移転完了まで削除禁止、その他共通部は順序ルール上
-  すべて保留（物理削除は対象外・次 slice 以降）。
+- **再実測値**: consumer lock pin は AL `8c1db4a30af5190730aa67efac5379e19ffd167b`・SV `c6d87d19167aa56f23d9eaa46f02e85f2faf1fa7`。
+  どちらも ruviform `origin/main` `41fed79ba73cebceefe378883917b087d43ece7a` の ancestor で、AL pin は SV pin の descendant。tuple は単一値に戻っていない。
+- **gate 変化**: #419 CLOSED（CONDITIONAL 採用・PR #718）、#532
+  CLOSED（class A 根治・class C は honest Fail 維持）、#630/#631
+  CLOSED（virtual-first の実 ABI Test Plugin・実 Window Scenario
+  Runner は着地）。残 gate は SV #232 の製品撤去、SV #114/#176 の
+  Native/Plugin Dock 受入、AL #189 の撤去後検証。
+- **consumer 変化**: AudioLens は PR #270（2026-11-24）で webview
+  bin/feature/dep/assets/webview CI を撤去済み。現行 pin に
+  `ruviform-ui-webview` はないが、headless TS は vendored
+  `ui/{core,components,binding,viz}` を現役利用する。Synvelis は
+  `ruviform-ui-webview` dep/feature/bin/frontend/vendor/guitest を
+  現役保持し、SV #232 は OPEN。
+- **行別削除判定監査**: `ui/browser-test`+`ui/showcase` は原子的撤去を
+  条件とする削除可、`ui/guitest/fixtures` は移転完了まで削除禁止、
+  `poc/ui`・`poc/plugin-gui` は歴史的 PoC として保持、その他共通部は
+  順序ルール上すべて保留。正本は
+  [inventory §5](../discovery/issue-465-legacy-webview-inventory.md) と
+  `evidence/rf465/audit-2026-12-03.json`。物理削除は対象外。
