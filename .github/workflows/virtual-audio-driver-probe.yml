@@ -493,17 +493,21 @@ jobs:
           Add-StageRecord -JsonPath $json -Stage midi-loopback -Status $status -Detail "test_exit=$testExit; verdict=$verdict; probe_exit=$probeRc" -ExitCode $testExit
           exit 0
 
-      # os-endpoint-wiring: Issue #1001 Slice F — AC3 wiring leg 2 件
-      # （audio `rf629.audio.virtual-endpoint.render-capture` / midi
+      # os-endpoint-wiring: Issue #1001 Slice F — wiring leg 3 件
+      # （baseline `rf1034.audio.virtual-endpoint.render-timestamp-baseline` /
+      # audio `rf629.audio.virtual-endpoint.render-capture` / midi
       # `rf629.midi.virtual-endpoint.loopback`）の provisioned 実走。
       # stream-roundtrip stage で済ませた mic consent provisioning を同一
       # job 内で再利用するため `midi-loopback` 後・`cleanup` 前に置く。
       # canonical lane は `mise run test-os-endpoint-wiring` だが、passing
       # test の stderr は libtest が capture するため、ここでは RunMetadata
       # と verdict を surface させる補助証拠として mise 経由の直接 cargo
-      # 実行に `--nocapture` を付ける。Pass/NotRun は fail-closed contract
-      # 上の正常終端（stage ok）、Fail・crash・verdict/RunMetadata 未到達・
-      # artifact copy 不能は error に写す。
+      # 実行に `--nocapture` を付ける。1 回の cargo 実行で watchdog が
+      # leg をまたがないよう、test filter 付きの独立 invocation で順次
+      # 実行し、1 leg の exit/hang でも後続 leg の RunMetadata 生成を
+      # 継続する。Pass/NotRun は fail-closed contract 上の正常終端
+      # （stage ok）、Fail・crash・verdict/RunMetadata 未到達・artifact
+      # copy 不能は error に写す。
       - name: Stage os-endpoint-wiring
         if: always()
         shell: pwsh
@@ -524,16 +528,47 @@ jobs:
           "  prerequisite stream-roundtrip: $streamStatus / midi-loopback: $midiStatus" | Out-Probe $log
           "  run metadata identity: repo=${env:RUVIFORM_RUN_REPO} sha=${env:RUVIFORM_RUN_SHA}" | Out-Probe $log
 
-          "  --- os_endpoint wiring legs (--nocapture auxiliary evidence; canonical lane: mise run test-os-endpoint-wiring) ---" | Out-Probe $log
-          $out = @(& mise exec -- cargo test -p ruviform-audio-test --test os_endpoint -- --ignored --test-threads=1 --nocapture 2>&1)
-          $testExit = $LASTEXITCODE
-          $out | ForEach-Object { "  $_" | Out-Probe $log }
-          "  test exit=$testExit" | Out-Probe $log
+          "  --- os_endpoint wiring legs (independent filtered invocations; --nocapture auxiliary evidence; canonical lane: mise run test-os-endpoint-wiring) ---" | Out-Probe $log
+          $legSpecs = @(
+            @{
+              Label = 'baseline'
+              Filter = 'audio_render_timestamp_baseline'
+              CaseId = 'rf1034.audio.virtual-endpoint.render-timestamp-baseline'
+              MetadataFile = 'run-metadata-rf1034-audio-virtual-endpoint-render-timestamp-baseline.json'
+            },
+            @{
+              Label = 'audio'
+              Filter = 'audio_virtual_endpoint_round_trip'
+              CaseId = 'rf629.audio.virtual-endpoint.render-capture'
+              MetadataFile = 'run-metadata-rf629-audio-virtual-endpoint-render-capture.json'
+            },
+            @{
+              Label = 'midi'
+              Filter = 'midi_virtual_endpoint_loopback'
+              CaseId = 'rf629.midi.virtual-endpoint.loopback'
+              MetadataFile = 'run-metadata-rf629-midi-virtual-endpoint-loopback.json'
+            }
+          )
+          $out = @()
+          $legExits = @()
+          $testExit = 0
+          foreach ($leg in $legSpecs) {
+            "  --- leg $($leg.Label): $($leg.Filter) ---" | Out-Probe $log
+            $legOut = @(& mise exec -- cargo test -p ruviform-audio-test --test os_endpoint $($leg.Filter) -- --ignored --test-threads=1 --nocapture 2>&1)
+            $legExit = $LASTEXITCODE
+            $legOut | ForEach-Object { "  [$($leg.Label)] $_" | Out-Probe $log }
+            "  leg $($leg.Label) exit=$legExit" | Out-Probe $log
+            $out += $legOut
+            $legExits += "$($leg.Label)=$legExit"
+            if ($testExit -eq 0 -and $legExit -ne 0) { $testExit = $legExit }
+          }
+          "  test exits: $($legExits -join ', ')" | Out-Probe $log
 
           $verdictLines = @($out | Where-Object { "$_" -match '^verdict:\s*' })
           $badVerdicts = @($verdictLines | Where-Object { "$_" -notmatch '^verdict:\s*(Pass|NotRun)' })
           "  verdict lines=$($verdictLines.Count)" | Out-Probe $log
 
+          $baselineCase = 'rf1034.audio.virtual-endpoint.render-timestamp-baseline'
           $audioCase = 'rf629.audio.virtual-endpoint.render-capture'
           $midiCase = 'rf629.midi.virtual-endpoint.loopback'
           $metadata = @()
@@ -549,11 +584,13 @@ jobs:
               }
             }
           }
+          $baselineMeta = @($metadata | Where-Object { $_.case_id -eq $baselineCase }) | Select-Object -Last 1
           $audioMeta = @($metadata | Where-Object { $_.case_id -eq $audioCase }) | Select-Object -Last 1
           $midiMeta = @($metadata | Where-Object { $_.case_id -eq $midiCase }) | Select-Object -Last 1
+          $baselineResult = if ($baselineMeta) { $baselineMeta.result } else { 'metadata-missing' }
           $audioResult = if ($audioMeta) { $audioMeta.result } else { 'metadata-missing' }
           $midiResult = if ($midiMeta) { $midiMeta.result } else { 'metadata-missing' }
-          "  metadata: audio=$audioResult midi=$midiResult records=$($metadata.Count)" | Out-Probe $log
+          "  metadata: baseline=$baselineResult audio=$audioResult midi=$midiResult records=$($metadata.Count)" | Out-Probe $log
 
           $copyFailures = @()
           $copied = 0
@@ -572,10 +609,7 @@ jobs:
               }
             }
           }
-          $expectedFiles = @(
-            'run-metadata-rf629-audio-virtual-endpoint-render-capture.json',
-            'run-metadata-rf629-midi-virtual-endpoint-loopback.json'
-          )
+          $expectedFiles = @($legSpecs | ForEach-Object { $_.MetadataFile })
           $missingCopies = @($expectedFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $collect $_)) })
           if ($missingCopies.Count) {
             "  missing copied metadata: $($missingCopies -join ', ')" | Out-Probe $log
@@ -584,6 +618,7 @@ jobs:
 
           $metadataProblems = @()
           foreach ($case in @(
+              @{ label = 'baseline'; meta = $baselineMeta; caseId = $baselineCase },
               @{ label = 'audio'; meta = $audioMeta; caseId = $audioCase },
               @{ label = 'midi'; meta = $midiMeta; caseId = $midiCase }
             )) {
@@ -602,15 +637,15 @@ jobs:
           }
 
           # fail-closed: Pass/NotRun は観測終端として ok。Fail・crash
-          # （test exit 非ゼロ）・verdict 未到達・RunMetadata 未到達/不正・
-          # artifact copy 不能は error。両 leg pass の AC 判定は stage status
-          # ではなく RunMetadata JSON 本体を読んで行う。
+          # （いずれかの leg exit 非ゼロ）・verdict 未到達・RunMetadata
+          # 未到達/不正・artifact copy 不能は error。3 leg pass の AC 判定は
+          # stage status ではなく RunMetadata JSON 本体を読んで行う。
           $status = 'ok'
           if ($testExit -ne 0) { $status = 'error' }
-          if ($verdictLines.Count -lt 2 -or $badVerdicts.Count) { $status = 'error' }
-          if (-not $audioMeta -or -not $midiMeta -or $metadataParseErrors.Count -or $metadataProblems.Count) { $status = 'error' }
-          if ($copyFailures.Count -or $missingCopies.Count -or $copied -lt 2) { $status = 'error' }
-          $detail = "test_exit=$testExit; audio=$audioResult; midi=$midiResult; verdicts=$($verdictLines.Count); metadata=$($metadata.Count); copied=$copied"
+          if ($verdictLines.Count -lt 3 -or $badVerdicts.Count) { $status = 'error' }
+          if (-not $baselineMeta -or -not $audioMeta -or -not $midiMeta -or $metadataParseErrors.Count -or $metadataProblems.Count) { $status = 'error' }
+          if ($copyFailures.Count -or $missingCopies.Count -or $copied -lt 3) { $status = 'error' }
+          $detail = "test_exit=$testExit; legs=$($legExits -join '|'); baseline=$baselineResult; audio=$audioResult; midi=$midiResult; verdicts=$($verdictLines.Count); metadata=$($metadata.Count); copied=$copied"
           if ($metadataProblems.Count) { $detail += "; metadata_problems=$($metadataProblems -join '|')" }
           if ($copyFailures.Count) { $detail += "; copy_errors=$($copyFailures.Count)" }
           Add-StageRecord -JsonPath $json -Stage os-endpoint-wiring -Status $status -Detail $detail -ExitCode $testExit
