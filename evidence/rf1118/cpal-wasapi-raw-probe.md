@@ -48,3 +48,7 @@ case ごとに次を出力する。
 - provisioned endpoint での EXT-L3 実走と raw 系列の評価
 - 旧 5 run の burst 再集計と本 probe artifact の突合
 - upstream SysVAD 比較、原因層確定、production 修正、R05〜R07
+
+## adapter chunk attribution 追記（2026-12-03）
+
+run 46988650530 artifact の R01 control / R03 post8.47ms と旧 regression event の照合は `evidence/rf1118/adapter-chunk-attribution.md` に分離した。要約: CPAL raw callback/playback/raw QPC/stream position/device position regression はなく、write window/supply cursor mismatch も 0。逆行するのは adapter callback timestamp だけであり、1056-frame backend callback が 480/480/96 に分割されて +0/+10/+20ms に合成された後、近接した次 backend callback で backward jump になる shape を確認した。旧 idx155/idx285/idx145/idx201 も write window direct evidence はないが、正確な +10ms split、100µs 未満の host 近接、供給 cursor 連続、catch-up 幅が一致する pattern correlation だった。
