@@ -502,6 +502,65 @@ mod tests {
         assert!(mapped[1] < mapped[0]);
     }
 
+    #[test]
+    fn output_callback_state_close_backend_callbacks_can_reverse_chunk_timestamps() {
+        let collected = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = std::sync::Arc::clone(&collected);
+        let mut state = DataCallbackState::new(
+            Box::new(
+                move |out: ruviform_audio_core::AudioBufferViewMut<'_, f32>,
+                      info: OutputCallbackInfo| {
+                    captured.lock().unwrap().push((out.frames(), info));
+                },
+            ),
+            vec![0.0_f32; 960],
+            2,
+            480,
+            48_000,
+        );
+        let first_timestamp = OutputStreamTimestamp {
+            callback: instant(764, 718_593_000),
+            playback: instant(764, 718_593_000),
+        };
+        let next_timestamp = OutputStreamTimestamp {
+            callback: instant(764, 728_812_800),
+            playback: instant(764, 750_812_800),
+        };
+        assert!(next_timestamp.callback > first_timestamp.callback);
+
+        let mut first_backend_buffer = vec![0.0_f32; 1056 * 2];
+        state.handle(
+            &mut first_backend_buffer,
+            &CpalOutputCallbackInfo::new(first_timestamp),
+        );
+        let mut next_backend_buffer = vec![0.0_f32; 480 * 2];
+        state.handle(
+            &mut next_backend_buffer,
+            &CpalOutputCallbackInfo::new(next_timestamp),
+        );
+
+        let collected = collected.lock().unwrap();
+        let frames = collected
+            .iter()
+            .map(|(frames, _)| *frames)
+            .collect::<Vec<_>>();
+        let callbacks = collected
+            .iter()
+            .map(|(_, info)| info.timestamp.callback.value())
+            .collect::<Vec<_>>();
+        assert_eq!(frames, vec![480, 480, 96, 480]);
+        assert_eq!(
+            callbacks,
+            vec![
+                764_718_593_000,
+                764_728_593_000,
+                764_738_593_000,
+                764_728_812_800,
+            ]
+        );
+        assert_eq!(callbacks[3] - callbacks[2], -9_780_200);
+    }
+
     /// RT-lane check: the whole callback path — view construction +
     /// `copy_to_interleaved` pack + a representative user callback +
     /// timestamp mapping — must not allocate.
