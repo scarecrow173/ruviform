@@ -73,6 +73,9 @@ ruviform-midi-device = { path = "../ruviform-midi-device" }
 # recorded on the same stream. Same `windows` 0.62 edge already used by
 # cpal/ruviform-audio-device; dev-only, no production dependency impact.
 [target.'cfg(windows)'.dev-dependencies]
+# rf#1118 診断専用: vendored CPAL の test-only patch feature を
+# test build の feature unification 経由でのみ有効化する。製品依存グラフには波及しない。
+cpal = { version = "0.18.2", features = ["rf1118-diagnostics"] }
 windows = { version = "0.62", features = [
     "Win32_Devices_Properties",
     "Win32_Foundation",
