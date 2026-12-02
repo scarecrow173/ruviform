@@ -1,0 +1,153 @@
+{
+  "schema": "rf465-line-removal-audit/1",
+  "generated": "2026-12-03",
+  "issue": "https://github.com/scarecrow173/ruviform/issues/465",
+  "slice": "non-destructive ledger refresh and row-level physical-removal audit",
+  "target_sha": {
+    "ruviform": "41fed79ba73cebceefe378883917b087d43ece7a",
+    "audio-lens": "9d7684565bc9f94cefe1ebb8fb5ba7c239809410",
+    "synvelis": "74a835823db8f8eb88d69252609124474dd0b5f6"
+  },
+  "consumer_pins": {
+    "audio-lens": {
+      "pin": "8c1db4a30af5190730aa67efac5379e19ffd167b",
+      "unique_ruviform_pin": true,
+      "includes_ruviform_ui_webview": false,
+      "relation": "synvelis pin の descendant、ruviform origin/main の ancestor"
+    },
+    "synvelis": {
+      "pin": "c6d87d19167aa56f23d9eaa46f02e85f2faf1fa7",
+      "unique_ruviform_pin": true,
+      "includes_ruviform_ui_webview": true,
+      "relation": "audio-lens pin の ancestor、ruviform origin/main の ancestor"
+    }
+  },
+  "issue_states": {
+    "ruviform#419": "CLOSED/COMPLETED — CONDITIONAL verdict を ADR status=accepted + 本文条件へ反映（PR #718）",
+    "ruviform#532": "CLOSED/COMPLETED — class A 根治、class C residual は honest Fail として維持",
+    "ruviform#630": "CLOSED/COMPLETED — 実 ABI Test Plugin Suite 着地",
+    "ruviform#631": "CLOSED/COMPLETED — 実 Window Scenario Runner 着地、製品受入は consumer issue へ分離",
+    "audio-lens#189": "OPEN — PR #270 で webview bin/feature/CI/assets は撤去済み、OS/consumer 検証が残る",
+    "synvelis#232": "OPEN — ruviform-ui-webview dep/bin/frontend は現役",
+    "synvelis#114": "OPEN — 製品 Native GUI 受入",
+    "synvelis#176": "OPEN — Plugin Native Dock 受入、PR #618/#619 は headless 基盤として着地"
+  },
+  "audit_commands": [
+    {
+      "id": "pins",
+      "command": "parse Cargo.lock package sources in both consumer checkouts",
+      "result": "AL pin 8c1db4a3 (25 packages, webviewなし); SV pin c6d87d19 (36 packages, webviewあり); 各 repo 内で単一 SHA"
+    },
+    {
+      "id": "al-state",
+      "command": "test -e and rg in audio-lens checkout",
+      "result": "al-gui.rs/assets/webview-verify は absent、al-desktop.rs は present。Cargo.toml/Cargo.lock に ruviform-ui-webview なし。ui/src は vendored ui/{core,components,binding,viz} を参照"
+    },
+    {
+      "id": "sv-state",
+      "command": "rg in synvelis checkout",
+      "result": "ruviform-ui-webview optional dep、feature webview、bin synvelis、EmbedAssets、旧 WindowHandle/HostEvent 利用が現役。sync PACKAGES は ui/core,components,binding,viz,guitest"
+    },
+    {
+      "id": "zero-candidates",
+      "command": "rg showcase/browser-test in consumer repos outside generated/vendor/dependency dirs",
+      "result": "AL 0件。SV は docs/specs の歴史記述のみで、sync PACKAGES/package.json/tsconfig/source import には 0件"
+    },
+    {
+      "id": "fixture-sharing",
+      "command": "rg guitest/fixtures in crates and ui",
+      "result": "ruviform-ui/tests/ipc_conformance.rs:24 と ruviform-ui-webview/src/scheme.rs:308 が直接読む。SV ui/test/conformance.test.ts は @ruviform/ui-guitest を import"
+    },
+    {
+      "id": "alternative-oracles",
+      "command": "rg task/job names in mise.toml and ci.yml",
+      "result": "driver-contract/parity/boundary/native-slot/component-view/golden/scenario/consumer-observation/real-scenario/offscreen-xvfb/windowed-uitest/plugin-dock-real lanes が実在。CI jobs verify/ui-gpui-verify{,-macos}/ui-gpui-offscreen-verify が実在"
+    },
+    {
+      "id": "candidate-coupling",
+      "command": "inspect ui/browser-test tsconfig/serve/pages and mise.toml",
+      "result": "browser-test は @rvf/showcase → ../showcase/dist と build-ui-showcase depends を持つため ui/showcase と原子的撤去が必要"
+    }
+  ],
+  "path_existence": {
+    "ui/browser-test": "present",
+    "ui/showcase": "present",
+    "ui/guitest/fixtures": "present",
+    "poc/ui": "present",
+    "poc/plugin-gui": "present",
+    "crates/ruviform-ui-webview": "present"
+  },
+  "line_decisions": [
+    {
+      "id": "D1",
+      "path": "ui/browser-test",
+      "decision": "削除可（条件付き）",
+      "reason": "consumer 参照なし。driver-neutral/headless Oracle が実在。rollback 可能。ui/showcase と原子的撤去し、mise lane・CI step・ci contract test を同時整理する"
+    },
+    {
+      "id": "D2",
+      "path": "ui/showcase",
+      "decision": "削除可（条件付き）",
+      "reason": "consumer 参照なし。D1 の入力で逆方向依存はない。D1 と原子的撤去が条件"
+    },
+    {
+      "id": "D3",
+      "path": "crates/ruviform-ui-webview",
+      "decision": "保留",
+      "reason": "Synvelis が optional dep/feature/bin/assets で現役利用。SV #232 と製品 Native 受入が残る"
+    },
+    {
+      "id": "D4",
+      "path": "ui/core ui/components ui/viz ui/binding",
+      "decision": "保留",
+      "reason": "AL/SV の vendor 対象。consumer 側参照と vendor 解消が先"
+    },
+    {
+      "id": "D5",
+      "path": "ui/guitest/src",
+      "decision": "保留",
+      "reason": "SV vendor と ui/test/conformance.test.ts が現役利用"
+    },
+    {
+      "id": "D6",
+      "path": "crates/ruviform-ui 旧 API 面",
+      "decision": "保留",
+      "reason": "SV host/workspace、AL desktop.rs、ruviform-ui-test、crate tests が現役利用"
+    },
+    {
+      "id": "D7",
+      "path": "legacy ui-* mise lanes / ui-verify CI / consumer-verify consumer tasks",
+      "decision": "保留",
+      "reason": "vendored package と WebView adapter の現行検証に使用。D1〜D6 の対象行と同一変更で整理する"
+    },
+    {
+      "id": "D8",
+      "path": "ui/guitest/fixtures",
+      "decision": "例外（削除禁止）",
+      "reason": "rvf.ipc.v1/rvf://data の共用正本 corpus。現行 ruviform-ui ipc_conformance が直接依存。移転と参照書換え完了まで削除しない"
+    },
+    {
+      "id": "D9",
+      "path": "poc/ui poc/plugin-gui",
+      "decision": "例外（保持）",
+      "reason": "歴史的 PoC。独立 workspace で root members 外。Issue の保管方針に従いコードごと保持する"
+    },
+    {
+      "id": "D10",
+      "path": "audio-lens legacy WebView surface",
+      "decision": "保留（consumer repo・部分的に撤去済み）",
+      "reason": "PR #270 で bin/feature/dep/assets/webview CI は撤去済み。AL #189 は検証残で OPEN。ui/ headless TS と vendored ui/{core,components,binding,viz} は現役"
+    },
+    {
+      "id": "D11",
+      "path": "synvelis legacy WebView surface",
+      "decision": "保留（consumer repo）",
+      "reason": "ruviform-ui-webview dep/feature/bin/frontend/vendor/guitest が現役。SV #232/#114/#176 が OPEN"
+    }
+  ],
+  "notes": [
+    "本 audit は非破壊。物理削除、consumer repo 変更、docs index 更新を行わない",
+    "consumer pin は単一 tuple ではなく AL/SV で分岐している",
+    "#630/#631 は CLOSED だが、製品 Native 受入は SV #114/#176・AL #127/#189 に残る"
+  ]
+}

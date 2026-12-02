@@ -4,7 +4,7 @@ type: "design"
 status: "approved"
 title: "Issue #465 Legacy WebView P0/P1 — 分類ポリシーと文書歴史化の設計"
 created: "2026-11-10"
-updated: "2026-11-24"
+updated: "2026-12-03"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -160,7 +160,7 @@ driver 境界 guard の機械可読 ruleset であり、棚卸し記録の置き
 ない。今回の変更は文書・doc コメントのみで fixture 契約に影響しない
 ため、許可されていた編集権は行使しない。
 
-### D6. 行別削除判定は「削除可/保留/例外」の 3 値で inventory に記録する（2026-11-24 追加）
+### D6. 行別削除判定は「削除可/保留/例外」の 3 値で inventory に記録する（2026-12-03 現行化）
 
 物理削除判定の設計。判定ルールは Issue 本文（2026-11-10 節）の
 「Legacy consumer 利用なし・独立 Oracle PASS・同一 SHA tuple
@@ -217,16 +217,20 @@ package 丸ごとの一律判定ではなく、依存・fixture・設定行ま�
 - `mise run check-ui-driver-boundary` / `test-ui-driver-contract`
 - `node .agents/skills/doc-maintenance/scripts/doc_maintenance.js plan --json` で doc audit が新規 broken relation を出さないこと
 
-## 現行化記録（2026-11-24）
+## 現行化記録（2026-12-03）
 
 - gate 状態: #419 CONDITIONAL 採用・status=accepted（PR #718）、#532
-  close（class C は honest Fail 維持）、#262/#294/#464/#627 全
-  CLOSED。残 gate = AL #189/SV #232（製品撤去）+ #630/#631
-  （virtual-first L3/L2 証拠経路、OPEN）+ consumer Native 受入。
-- consumer pin 再実測: AL `e4c9f6f0`・SV `cd4213a1`（tuple 分岐）。
-  SV PR #618/#619（headless PluginDock panel + doc chain）着地済み。
-- 行別削除判定監査（D6）を実施し、判定結果を inventory §5 に記録
-  — `ui/browser-test`+`ui/showcase` 条件付き削除可、`ui/guitest/
-  fixtures` 削除禁止（移転まで）、`poc/{ui,plugin-gui}` 例外（保持）、
-  共通部は順序ルール上すべて保留。本 slice は docs/監査記録のみで
-  物理削除は対象外。
+  close（class C は honest Fail 維持）、#630/#631 close（virtual-first
+  証拠経路は着地）。残 gate = SV #232 の製品撤去、SV #114/#176 の
+  Native/Plugin Dock 受入、AL #189 の撤去後検証。
+- consumer pin 再実測: AL `8c1db4a3`・SV `c6d87d19`（AL pin は SV pin
+  の descendant、単一 tuple ではない）。AL PR #270 で webview bin/
+  feature/dep/assets/webview CI は撤去済み。SV PR #618/#619 は
+  headless PluginDock 基盤として着地済みだが、SV の WebView surface は
+  現役。
+- 行別削除判定監査（D6）を現行化し、判定結果を inventory §5 と
+  `evidence/rf465/audit-2026-12-03.json` に記録。`ui/browser-test`+
+  `ui/showcase` は条件付き削除可、`ui/guitest/fixtures` は削除禁止
+  （移転まで）、`poc/{ui,plugin-gui}` は歴史的 PoC として保持、共通部は
+  順序ルール上すべて保留。本 slice は docs/監査記録のみで物理削除は
+  対象外。

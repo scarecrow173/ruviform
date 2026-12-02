@@ -1,11 +1,11 @@
 {
   "schema": "rf465-wv-inventory/1",
-  "generated": "2026-11-14",
+  "generated": "2026-12-03",
   "issue": "https://github.com/scarecrow173/ruviform/issues/465",
-  "slice": "P2-prep inventory refresh — classification and ledger only; no physical removal",
+  "slice": "P2-prep ledger refresh — non-destructive line-removal audit at current main and consumer pins",
   "ruviform": {
     "repo": "scarecrow173/ruviform",
-    "sha": "fe69f8187587affca2f904e284bcb2bda47974cc",
+    "sha": "41fed79ba73cebceefe378883917b087d43ece7a",
     "baseline": {
       "pr": 475,
       "merge_commit": "4e59494a",
@@ -17,19 +17,22 @@
   "consumers": {
     "audio-lens": {
       "repo": "scarecrow173/audio-lens",
-      "sha": "0e2bfee57ead58510ead95212a2540540efc430b",
-      "ruviform_pin": "fd1d4d5f4de57092b96ad1cd309b85fe47cbef38",
+      "sha": "9d7684565bc9f94cefe1ebb8fb5ba7c239809410",
+      "ruviform_pin": "8c1db4a30af5190730aa67efac5379e19ffd167b",
       "removal_owner_issue": "https://github.com/scarecrow173/audio-lens/issues/189",
       "removal_owner_issue_state": "OPEN",
-      "enumeration": "local checkout at origin/main HEAD (clean); gh code search returned incomplete_results, so file-level enumeration used the synced checkout"
+      "enumeration": "local checkout at origin/main HEAD 9d768456 (clean); read-only audit. PR #270 removed the webview bin/feature/CI/assets; headless TS still references vendored ui/core,components,binding,viz",
+      "webview_dependency_present": false,
+      "webview_removal_pr": "https://github.com/scarecrow173/audio-lens/pull/270"
     },
     "synvelis": {
       "repo": "scarecrow173/synvelis",
-      "sha": "8119d3e82abd11e68ec708c6dcbb9519d4aa7bb5",
-      "ruviform_pin": "fd1d4d5f4de57092b96ad1cd309b85fe47cbef38",
+      "sha": "74a835823db8f8eb88d69252609124474dd0b5f6",
+      "ruviform_pin": "c6d87d19167aa56f23d9eaa46f02e85f2faf1fa7",
       "removal_owner_issue": "https://github.com/scarecrow173/synvelis/issues/232",
       "removal_owner_issue_state": "OPEN",
-      "enumeration": "local checkout at origin/main HEAD (clean); gh code search returned incomplete_results, so file-level enumeration used the synced checkout"
+      "enumeration": "local checkout at origin/main HEAD 74a83582 (clean); read-only audit. ruviform-ui-webview dep/feature/bin and vendored ui including guitest remain active",
+      "webview_dependency_present": true
     }
   },
   "classification_legend": {
@@ -39,7 +42,7 @@
     "exception": "例外 — legacy を意図的に保持する資産（歴史証拠・明示的保持方針）。Owner と保持理由/退役 Trigger を記録"
   },
   "gates": {
-    "p2_physical_removal": "NotRun — #419 GPUI 採用判定 + AL #189 / SV #232 consumer Native 受入が未達。本スライスは分類・台帳化のみ",
+    "p2_physical_removal": "NotRun — SV #232 の製品側撤去と consumer Native 受入が未完。AL #189 は物理撤去 slice 完了後も検証残で OPEN。本スライスは分類・台帳化のみ",
     "adoption_gate_issues": [
       "https://github.com/scarecrow173/ruviform/issues/419",
       "https://github.com/scarecrow173/ruviform/issues/262",
@@ -47,6 +50,16 @@
       "https://github.com/scarecrow173/ruviform/issues/389",
       "https://github.com/scarecrow173/ruviform/issues/532"
     ],
+    "gate_states": {
+      "ruviform#419": "CLOSED/COMPLETED — CONDITIONAL verdict を accepted ADR へ反映",
+      "ruviform#532": "CLOSED/COMPLETED — class A fixed, class C residual remains honest Fail",
+      "ruviform#630": "CLOSED/COMPLETED",
+      "ruviform#631": "CLOSED/COMPLETED",
+      "audio-lens#189": "OPEN — physical webview surface removal landed in PR #270; validation remains",
+      "synvelis#232": "OPEN — webview dependency remains active",
+      "synvelis#114": "OPEN",
+      "synvelis#176": "OPEN"
+    },
     "consumer_owner_issues": [
       "https://github.com/scarecrow173/audio-lens/issues/189",
       "https://github.com/scarecrow173/synvelis/issues/232"
@@ -62,12 +75,14 @@
       "summary": "wry/tao WebView adapter — driver-neutral WindowDriver 実装（#423 移行済み）。rvf://app・rvf://data scheme、detect、examples を内包",
       "classification": "remove_candidate",
       "webview_specific": true,
-      "consumers": ["audio-lens:crates/al-gui (webview feature, bin al-gui)", "synvelis:crates/synvelis-app (webview feature, bin synvelis)"],
+      "consumers": [
+        "synvelis:crates/synvelis-app (webview feature, bin synvelis)"
+      ],
       "evidence": "Cargo.toml optional deps wry/tao/http/dpi/rust-embed; src/{lib,detect,embed,host,scheme,session}.rs; examples/{demo_app,demo_multi,e2e_smoke}",
       "owner": "RF #465 P2（consumer 撤去完了が前提）",
-      "retirement_trigger": "AL #189 + SV #232 完了 かつ #419 採用判定で WebView adapter 撤去が承認された時点",
-      "diff_vs_p0p1": "変更なし（P0/P1 以降 commit なし）",
-      "notes": "公開 API は SessionConfig/WebViewWindowConfig/run_multi/detect_backend/webview_available/EmbedAssets。doc コメントに legacy 台帳根拠を追記（本スライス）"
+      "retirement_trigger": "SV #232 の製品側撤去と consumer Native 受入が完了し、RF#465 P2 で WebView adapter 撤去が承認された時点",
+      "diff_vs_p0p1": "2026-12-03 再監査: AudioLens は PR #270 で参照撤去済み。Synvelis は現役。pin は AL 8c1db4a3・SV c6d87d19 に更新",
+      "notes": "公開 API は SessionConfig/WebViewWindowConfig/run_multi/detect_backend/webview_available/EmbedAssets。doc コメントに legacy 台帳根拠を追記（本スライス） 2026-12-03時点の残 consumer は Synvelis のみ。"
     },
     {
       "id": "RV-002",
@@ -94,11 +109,13 @@
       "summary": "feature `webview`（非 default）— backend 実装を公開する唯一の gate",
       "classification": "remove_candidate",
       "webview_specific": true,
-      "consumers": ["audio-lens:al-gui feature webview", "synvelis:synvelis-app feature webview"],
+      "consumers": [
+        "synvelis:synvelis-app feature webview"
+      ],
       "evidence": "lib.rs #[cfg(feature = \"webview\")] mod embed/host/scheme/session",
       "owner": "RF #465 P2",
       "retirement_trigger": "RV-001 と同一",
-      "diff_vs_p0p1": "変更なし",
+      "diff_vs_p0p1": "2026-12-03 再監査: AL は feature 撤去済み、SV は現役",
       "notes": ""
     },
     {
@@ -126,7 +143,9 @@
       "summary": "check-ui-webview / lint-ui-webview / test-ui-webview / example-ui-webview-e2e",
       "classification": "remove_candidate",
       "webview_specific": true,
-      "consumers": ["ci.yml ui-verify / ui-verify-macos jobs"],
+      "consumers": [
+        "ci.yml ui-verify / ui-verify-macos jobs"
+      ],
       "evidence": "mise.toml tasks.check-ui-webview etc.; ci.yml が check/test（全 OS）・lint（Linux）を呼出",
       "owner": "RF #465 P2",
       "retirement_trigger": "RV-001 と同一（CI lane 撤去と同時）",
@@ -156,14 +175,14 @@
       "path": "poc/ui",
       "kind": "independent-workspace",
       "summary": "WebView 技術選定 PoC（wry+tao・Solid・WebGL2/Canvas2D/WebGPU benchmark・frontend TS）。独自 [workspace]+Cargo.lock で root members 外",
-      "classification": "remove_candidate",
+      "classification": "exception",
       "webview_specific": true,
       "consumers": [],
       "evidence": "poc/ui/Cargo.toml ([workspace] 独立), src/exp/*, frontend/, RESULTS.md",
-      "owner": "RF #465 P2",
-      "retirement_trigger": "RV-001 と同一。ただし RESULTS.md・計測証拠は例外として保持（RV-040）",
-      "diff_vs_p0p1": "変更なし",
-      "notes": "ADR ui-tech-selection-poc の証拠元 — コードは P2 候補、証拠文書は永久保持"
+      "owner": "RF #465（歴史的 PoC 保管）",
+      "retirement_trigger": "なし（Issue #465 の歴史的 PoC 保管方針。再評価する場合は別 ADR/Issue）",
+      "diff_vs_p0p1": "2026-12-03 再監査で行別判定を exception（保持）へ確定。独立 workspace で root members 外",
+      "notes": "歴史証拠として RESULTS.md だけでなく PoC コードも保持する"
     },
     {
       "id": "RV-008",
@@ -172,14 +191,14 @@
       "path": "poc/plugin-gui",
       "kind": "independent-workspace",
       "summary": "Plugin GUI 埋込 PoC（旧 WebView 前提、wry）。独自 [workspace]",
-      "classification": "remove_candidate",
+      "classification": "exception",
       "webview_specific": true,
       "consumers": [],
       "evidence": "poc/plugin-gui/Cargo.toml, src/main.rs, RESULTS.md",
-      "owner": "RF #465 P2",
-      "retirement_trigger": "RV-001 と同一。RESULTS.md は例外として保持（RV-041）",
-      "diff_vs_p0p1": "変更なし",
-      "notes": ""
+      "owner": "RF #465（歴史的 PoC 保管）",
+      "retirement_trigger": "なし（Issue #465 の歴史的 PoC 保管方針。再評価する場合は別 ADR/Issue）",
+      "diff_vs_p0p1": "2026-12-03 再監査で行別判定を exception（保持）へ確定。独立 workspace で root members 外",
+      "notes": "歴史証拠として RESULTS.md だけでなく PoC コードも保持する"
     },
     {
       "id": "RV-009",
@@ -190,11 +209,14 @@
       "summary": "ショーケース + 検証 fixture（DOM 実装）。検証 fixture の多くは driver-lab fixture へ移植済み",
       "classification": "remove_candidate",
       "webview_specific": true,
-      "consumers": ["ui/browser-test (build-ui-showcase dep)", "ci.yml ui-verify"],
+      "consumers": [
+        "ui/browser-test (build-ui-showcase dep)",
+        "ci.yml ui-verify"
+      ],
       "evidence": "ui/showcase/package.json; mise check/test/build-ui-showcase; browser-test が dist を typecheck 対象に使用",
       "owner": "RF #465 P2",
       "retirement_trigger": "RV-010 と同時（browser-test が showcase dist に依存）",
-      "diff_vs_p0p1": "変更なし",
+      "diff_vs_p0p1": "2026-12-03 再監査: consumer sync/source 参照なしを再確認。D2（ui/browser-test と原子的撤去）条件付き削除可",
       "notes": ""
     },
     {
@@ -206,11 +228,13 @@
       "summary": "Playwright + 実 Chromium の実ブラウザ GUI テスト基盤（Issue #310）。DOM/WebView 前提",
       "classification": "remove_candidate",
       "webview_specific": true,
-      "consumers": ["ci.yml ui-verify artifact upload"],
+      "consumers": [
+        "ci.yml ui-verify artifact upload"
+      ],
       "evidence": "ui/browser-test/{package.json,pages/,src/}; mise check-ui-browser-test/test-ui-browser/install-ui-browser-chromium; ci.yml Playwright cache + install-deps",
       "owner": "RF #465 P2",
       "retirement_trigger": "driver-lab Fake/GPUI parity lane が代替標準として確立済み（test-ui-driver-contract/test-ui-parity/test-ui-scenario-contract）。P2 で縮退判断",
-      "diff_vs_p0p1": "変更なし",
+      "diff_vs_p0p1": "2026-12-03 再監査: consumer sync/source 参照なしを再確認。D1（ui/showcase と原子的撤去）条件付き削除可",
       "notes": "browser-lane evidence であり OS WebView/製品 E2E 証拠ではない（mise task description 明記）"
     },
     {
@@ -222,7 +246,11 @@
       "summary": "DOM 非依存 headless 契約型（Gesture/Receipt 等）の TS 実装。意味論の正本は Rust 共通契約（#387/#390）へ移植済み",
       "classification": "provisional",
       "webview_specific": false,
-      "consumers": ["ui/{components,binding,viz,guitest,showcase}", "audio-lens ui/ vendor", "synvelis ui/ vendor"],
+      "consumers": [
+        "ui/{components,binding,viz,guitest,showcase}",
+        "audio-lens ui/ vendor",
+        "synvelis ui/ vendor"
+      ],
       "evidence": "ui/core/src/index.ts; consumer sync scripts vendor ui/core",
       "owner": "consumer ui/ layer の移行判断（AL/SV 各 repo）+ RF #465 P2",
       "retirement_trigger": "両 consumer の vendored ui/* 依存が解消された時点",
@@ -238,7 +266,11 @@
       "summary": "Web Components / SolidJS 部品（RvfFader/RvfKnob/RvfSeekbar/RvfTransport/RvfMeter/RvfWaveform 等の custom element 登録を含む）",
       "classification": "provisional",
       "webview_specific": false,
-      "consumers": ["synvelis ui/（WebView frontend が registerRvfElements で使用）", "audio-lens ui/（headless layer が型・部品を利用）", "ui/{viz,guitest,showcase}"],
+      "consumers": [
+        "synvelis ui/（WebView frontend が registerRvfElements で使用）",
+        "audio-lens ui/（headless layer が型・部品を利用）",
+        "ui/{viz,guitest,showcase}"
+      ],
       "evidence": "ui/components/src; SV ui/src/adapters/ruviform.ts, views/console.tsx; AL ui/src imports",
       "owner": "consumer ui/ layer の移行判断（AL #189 / SV #232）+ RF #465 P2",
       "retirement_trigger": "両 consumer の WebView frontend / vendored 依存解消時",
@@ -254,7 +286,11 @@
       "summary": "Canvas2D/WebGL2 Reference Viz（RvfMeter/RvfWaveform 等）。Rust 側の再利用正本は ruviform-viz（RV-031）",
       "classification": "provisional",
       "webview_specific": false,
-      "consumers": ["synvelis ui/（viz-source.ts, views/console.tsx）", "audio-lens ui/src/viz + vendor", "ui/{showcase,browser-test}"],
+      "consumers": [
+        "synvelis ui/（viz-source.ts, views/console.tsx）",
+        "audio-lens ui/src/viz + vendor",
+        "ui/{showcase,browser-test}"
+      ],
       "evidence": "ui/viz/src; SV ui/src/viewmodel/viz-source.ts; AL ui/src/viz/*",
       "owner": "consumer ui/ layer の移行判断 + RF #465 P2",
       "retirement_trigger": "両 consumer の viz 依存解消時。Rust ruviform-viz への移行先は確立済み",
@@ -270,7 +306,11 @@
       "summary": "rvf.ipc.v1 TS binding（contract.ts/query.ts/link.ts）。schema 正本は Rust ipc.rs（RV-023=reuse）",
       "classification": "provisional",
       "webview_specific": false,
-      "consumers": ["synvelis ui/（viewmodel/console-view-model.ts, views/console.tsx, binding/port.ts）", "audio-lens ui/（gateway.ts 等 11 箇所）", "ui/{components,guitest,showcase}"],
+      "consumers": [
+        "synvelis ui/（viewmodel/console-view-model.ts, views/console.tsx, binding/port.ts）",
+        "audio-lens ui/（gateway.ts 等 11 箇所）",
+        "ui/{components,guitest,showcase}"
+      ],
       "evidence": "ui/binding/src; P0/P1 後も #377/#489 contract 修正が継続投入（link.ts epoch 契約）",
       "owner": "consumer ui/ layer の移行判断 + RF #465 P2",
       "retirement_trigger": "両 consumer の binding 依存解消時",
@@ -286,7 +326,10 @@
       "summary": "決定的 GUI テスト基盤の TS 実装（fixtureload/ipcwire/oracle 等）。fixtures/ は Rust 側と共有（RV-016=reuse）",
       "classification": "provisional",
       "webview_specific": false,
-      "consumers": ["synvelis ui/ vendor（@ruviform/ui-guitest path alias）", "ui/* packages"],
+      "consumers": [
+        "synvelis ui/ vendor（@ruviform/ui-guitest path alias）",
+        "ui/* packages"
+      ],
       "evidence": "ui/guitest/src; P0/P1 後も #378/#490 oracle 契約修正が継続投入",
       "owner": "consumer ui/ layer の移行判断 + RF #465 P2",
       "retirement_trigger": "consumer の guitest 依存解消時。Rust ruviform-ui-test が契約正本",
@@ -302,7 +345,11 @@
       "summary": "versioned fixture corpus（ipc/data.v1.json, binding/, scenarios/）— Rust ipc_conformance.rs と ui/guitest TS lane の単一正本",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["crates/ruviform-ui/tests/ipc_conformance.rs", "ui/guitest TS lane", "consumer vendor sync（SV）"],
+      "consumers": [
+        "crates/ruviform-ui/tests/ipc_conformance.rs",
+        "ui/guitest TS lane",
+        "consumer vendor sync（SV）"
+      ],
       "evidence": "crates/ruviform-ui/tests/ipc_conformance.rs が ../../ui/guitest/fixtures を直接読む; ui/guitest/src/fixtureload.ts",
       "owner": "RF（共有契約資産）",
       "retirement_trigger": "なし — rvf.ipc.v1 / rvf://data 契約が存続する限り保持",
@@ -318,7 +365,13 @@
       "summary": "旧 WebView 向け API 面: HostEvent/HostHandle, WindowHandle/WindowConfig{url,devtools}, RenderTier::{Dom,Canvas2d,Webgl2}/NativeSurface 旧面, BRIDGE_JS/dispatch_script, BackendReport/BackendState",
       "classification": "provisional",
       "webview_specific": true,
-      "consumers": ["crates/ruviform-ui-test fake.rs(FakeHost/FakeWindow)", "crates/ruviform-ui/tests/{multi_window,dock}.rs", "synvelis:crates/synvelis-workspace(WindowHandle port)", "audio-lens:crates/al-gui/src/desktop.rs(HostEvent 正規化)", "P0/P1 で doc コメントに legacy 分類・移行先を明記済み"],
+      "consumers": [
+        "crates/ruviform-ui-test fake.rs(FakeHost/FakeWindow)",
+        "crates/ruviform-ui/tests/{multi_window,dock}.rs",
+        "synvelis:crates/synvelis-workspace(WindowHandle port)",
+        "audio-lens:crates/al-gui/src/desktop.rs(HostEvent 正規化)",
+        "P0/P1 で doc コメントに legacy 分類・移行先を明記済み"
+      ],
       "evidence": "crates/ruviform-ui/src/lib.rs module doc の **Legacy** 注記; docs/discovery/issue-465-legacy-webview-inventory.md §1.2",
       "owner": "RF #465 P2 + consumer 移行（SV workspace / AL desktop.rs の driver-neutral event 移行は consumer 側判断）",
       "retirement_trigger": "FakeHost 撤去 + synvelis-workspace/al-gui の旧語彙依存解消 + P2 承認",
@@ -334,7 +387,11 @@
       "summary": "AssetSource/MapAssetSource/resolve_path/mime_for + DataRegistry/DataSource/VecDataSource/DataRequest — 配信意味論は driver 非依存、wire は rvf://app・rvf://data（WebView scheme）",
       "classification": "provisional",
       "webview_specific": false,
-      "consumers": ["ruviform-ui-webview scheme handler", "consumer bins（DataRegistry/UiRuntime に登録）", "ruviform-ui-test"],
+      "consumers": [
+        "ruviform-ui-webview scheme handler",
+        "consumer bins（DataRegistry/UiRuntime に登録）",
+        "ruviform-ui-test"
+      ],
       "evidence": "lib.rs doc「Shared semantics, WebView-bound wire」; al-gui.rs/synvelis.rs が DataRegistry を session に渡す",
       "owner": "RF #465 P2（driver-neutral 配信契約の確立は P2 以降の検討事項）",
       "retirement_trigger": "driver-neutral な asset/data 配信契約が確立され consumer が移行した時点",
@@ -366,7 +423,10 @@
       "summary": "FakeHost/FakeWindow — 旧 WindowHandle trait バックの headless backend。HeadlessApp が UiRuntime+FakeHost を合成",
       "classification": "provisional",
       "webview_specific": false,
-      "consumers": ["crates/ruviform-ui-test 内 headless lane", "e2e_process 等の test"],
+      "consumers": [
+        "crates/ruviform-ui-test 内 headless lane",
+        "e2e_process 等の test"
+      ],
       "evidence": "src/lib.rs doc; fake.rs",
       "owner": "RF #465 P2",
       "retirement_trigger": "driver-neutral FakeDriver/HeadlessIo への全面移行完了時",
@@ -382,7 +442,9 @@
       "summary": "ui/* package lanes: install-ui-{core,components,viz,binding,guitest,showcase,browser-test}, setup-ui, check-ui-{headless,components,viz,binding,guitest,showcase,browser-test}, test-ui-{headless,components,viz,binding,guitest,showcase,browser}, build-ui-{components,viz,binding,showcase}, install-ui-browser-chromium",
       "classification": "provisional",
       "webview_specific": false,
-      "consumers": ["ci.yml ui-verify/ui-verify-macos"],
+      "consumers": [
+        "ci.yml ui-verify/ui-verify-macos"
+      ],
       "evidence": "mise.toml tasks.install-ui-*〜test-ui-browser; dev-env doc legacy 注記済み",
       "owner": "RF #465 P2",
       "retirement_trigger": "各 package の分類（RV-009〜RV-016）に連動。showcase/browser-test 系は remove_candidate と同時撤去",
@@ -398,7 +460,10 @@
       "summary": "ci/daily/tests/ci-yml-contract.test.mjs（ui-verify の lint-ui-webview 呼出を pin）、ci/consumer-verify/tests/evidence.test.mjs（webview lane 名を fixture 使用）、ci/metrics/collect-ci-metrics.mjs（webview-verify job 名 pattern — consumer repo の lane 名）",
       "classification": "provisional",
       "webview_specific": false,
-      "consumers": ["CI 自己検査", "consumer-verify metrics"],
+      "consumers": [
+        "CI 自己検査",
+        "consumer-verify metrics"
+      ],
       "evidence": "ci-yml-contract.test.mjs:269 [\"ui-verify\",\"ui-verify-macos\",\"lint-ui-webview\"]",
       "owner": "RF #465 P2",
       "retirement_trigger": "ui-verify job 撤去時に contract test を同時更新",
@@ -414,7 +479,15 @@
       "summary": "rvf.ipc.v1 wire schema — SCHEMA_VERSION=1, Intent/Event/ErrorBody, codes, parse_intent, size caps。driver.rs が Action(Intent) で直接使用",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["ruviform-ui driver contract", "ruviform-ui-webview host decode", "ruviform-ui-test proto", "ui/binding TS", "ui/guitest ipcwire", "両 consumer IPC", "fixtures/ipc corpus"],
+      "consumers": [
+        "ruviform-ui driver contract",
+        "ruviform-ui-webview host decode",
+        "ruviform-ui-test proto",
+        "ui/binding TS",
+        "ui/guitest ipcwire",
+        "両 consumer IPC",
+        "fixtures/ipc corpus"
+      ],
       "evidence": "lib.rs「Shared: the schema is driver-neutral」; Issue #465/P0-P1 で共有維持と確定済み",
       "owner": "RF（共通契約の正本）",
       "retirement_trigger": "なし — schema 存続の限り保持。破壊的変更は別 Issue の versioning 判断",
@@ -430,7 +503,12 @@
       "summary": "driver-neutral 契約の正本: WindowDriver/WindowSpec/WindowLifecycle/DriverEvent/WindowCapabilities, ViewSpec/ViewHost, gesture/command binding, dock 移動契約, NativeSurfaceSlot(#388), Service/JobSpec/UiRuntime, DemoService",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["ruviform-ui-gpui", "ruviform-ui-test", "両 consumer native/gpui lanes", "driver-lab fixtures"],
+      "consumers": [
+        "ruviform-ui-gpui",
+        "ruviform-ui-test",
+        "両 consumer native/gpui lanes",
+        "driver-lab fixtures"
+      ],
       "evidence": "docs/designs/issue-384-driver-neutral-gui-contract.md; issue-386/387/388 designs",
       "owner": "RF（現行契約）",
       "retirement_trigger": "なし",
@@ -446,7 +524,12 @@
       "summary": "GPUI 標準 Driver adapter（#386 実装）。features: gpui / gpui-test / uitest / real-scenario",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["audio-lens al-desktop bin", "synvelis synvelis-native bin", "ui-gpui-verify CI lanes", "consumer observation/scenario lanes"],
+      "consumers": [
+        "audio-lens al-desktop bin",
+        "synvelis synvelis-native bin",
+        "ui-gpui-verify CI lanes",
+        "consumer observation/scenario lanes"
+      ],
       "evidence": "Cargo.toml; mise check/lint/test-ui-gpui + example-ui-gpui-* + test-ui-* lanes; ci.yml ui-gpui-verify{,-macos}/ui-gpui-offscreen-verify",
       "owner": "RF（現行標準 Driver）",
       "retirement_trigger": "なし — #419 採用判定の対象だが WebView 撤去とは独立",
@@ -462,7 +545,11 @@
       "summary": "DTCG theme interpreter + theme-codegen（#418 ResolvedTheme codegen）",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["ruviform-ui-test fixtures", "consumer theme 解決", "codegen/theme 検証 lane"],
+      "consumers": [
+        "ruviform-ui-test fixtures",
+        "consumer theme 解決",
+        "codegen/theme 検証 lane"
+      ],
       "evidence": "Cargo.toml; mise theme-codegen check task; fixtures/themes",
       "owner": "RF（現行）",
       "retirement_trigger": "なし",
@@ -478,7 +565,11 @@
       "summary": "driver-neutral test foundation: rvf.uitest.v1 proto, TestAgent/TestIo/TestDriver, FakeDriver, driver_lab, driver_boundary guard, scenario(SemanticGuiTest/VisualGuiTest #464), golden(#314), fixtures",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["driver-contract/parity/scenario/golden lanes", "consumer-verify GUI-CONTRACT/GUI-SEMANTIC lanes", "windowed TestIo AUT（ui-gpui windowed_test_app）"],
+      "consumers": [
+        "driver-contract/parity/scenario/golden lanes",
+        "consumer-verify GUI-CONTRACT/GUI-SEMANTIC lanes",
+        "windowed TestIo AUT（ui-gpui windowed_test_app）"
+      ],
       "evidence": "src/lib.rs module 一覧; tests/{driver_contract,driver_parity,native_slot_contract,component_view,golden,scenario_contract,driver_boundary,headless_contract,e2e_process,lifecycle_fixture,fake_driver,window_job_headless}.rs",
       "owner": "RF（現行 test 層）",
       "retirement_trigger": "なし — ただし fake.rs(FakeHost)のみ provisional（RV-020）",
@@ -494,7 +585,10 @@
       "summary": "Issue #464 Consumer-neutral GUI Scenario Contract — SemanticGuiTest/VisualGuiTest の共有 surface。Fake adapter + GPUI adapter の contract test",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["consumer-verify semantic lanes", "AL/SV scenario 移植の正本"],
+      "consumers": [
+        "consumer-verify semantic lanes",
+        "AL/SV scenario 移植の正本"
+      ],
       "evidence": "mise test-ui-scenario-contract{,-fake,-gpui}; commits 57e4e8ce/967b6fd8/b0d06328/5094324f",
       "owner": "RF（現行契約）",
       "retirement_trigger": "なし",
@@ -510,7 +604,13 @@
       "summary": "Issue #314 Pixel Golden utility + GPUI 実窓 OS pixel capture backend + offscreen/real-window lanes",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["test-ui-golden", "test-ui-real-scenario", "test-ui-offscreen-xvfb", "test-ui-real-os-scenario", "test-ui-windowed-uitest"],
+      "consumers": [
+        "test-ui-golden",
+        "test-ui-real-scenario",
+        "test-ui-offscreen-xvfb",
+        "test-ui-real-os-scenario",
+        "test-ui-windowed-uitest"
+      ],
       "evidence": "mise lanes; commits 2230018e/7ae916b3/b0d06328/dc01934f/317094b7",
       "owner": "RF（現行 Visual 検証）",
       "retirement_trigger": "なし",
@@ -526,7 +626,10 @@
       "summary": "Issue #313 S2 — windowed TestIo/rvf.uitest.v1 GPUI backend 配線（#572）。RVF_WINDOWED_UITEST=1 で実窓駆動",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["test-ui-windowed-uitest lane", "evidence/issue-313-windowed-uitest"],
+      "consumers": [
+        "test-ui-windowed-uitest lane",
+        "evidence/issue-313-windowed-uitest"
+      ],
       "evidence": "mise test-ui-windowed-uitest; commit 4bcf1402",
       "owner": "RF（現行）",
       "retirement_trigger": "なし",
@@ -542,7 +645,11 @@
       "summary": "独立再利用可視化プリミティブ（Issue #157）— waveform LOD pyramid, spectrogram/STFT, timeline axes, BoundedCache。driver/DOM 非依存",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["audio-lens al-gui/al-cli", "synvelis-app", "ui/viz とは別系統の Rust 正本"],
+      "consumers": [
+        "audio-lens al-gui/al-cli",
+        "synvelis-app",
+        "ui/viz とは別系統の Rust 正本"
+      ],
       "evidence": "Cargo.toml deps=media-core/numeric/exec のみ; lib.rs docs",
       "owner": "RF（独立資産）",
       "retirement_trigger": "なし — Issue が「独立再利用資産を守る」と明記",
@@ -558,7 +665,9 @@
       "summary": "headless demo（DemoService 駆動、driver 非依存）",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["headless 検証"],
+      "consumers": [
+        "headless 検証"
+      ],
       "evidence": "P0/P1 inventory §1.4 で現行分類済み",
       "owner": "RF",
       "retirement_trigger": "なし",
@@ -574,7 +683,10 @@
       "summary": "driver-neutral lanes: check-ui-driver-boundary, test-ui-driver-contract, test-ui-parity, test-ui-native-slot, test-ui-component-view, test-ui-golden, test-ui-scenario-contract{,-fake,-gpui}, check/lint/test-ui-gpui, test-ui-consumer-observation, example-ui-gpui-*, test-ui-real-scenario, test-ui-offscreen-xvfb, test-ui-real-os-scenario, test-ui-windowed-uitest, poc-native-dock*, theme codegen, test-ui-test-msrv",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["ci.yml verify job / ui-gpui-verify* jobs", "consumer-verify GUI-CONTRACT/GUI-SEMANTIC"],
+      "consumers": [
+        "ci.yml verify job / ui-gpui-verify* jobs",
+        "consumer-verify GUI-CONTRACT/GUI-SEMANTIC"
+      ],
       "evidence": "mise.toml; ci.yml job definitions",
       "owner": "RF（現行検証面）",
       "retirement_trigger": "なし",
@@ -606,7 +718,9 @@
       "summary": "Cross-Consumer 情報 lane（workflow_dispatch 専用・非 required）。candidate SHA で consumer mise task（sync-ui-deps/setup-ui/check-ui/test-ui/build-ui + check-ui-driver-boundary/test-ui-driver-contract）を実行",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["AL/SV candidate 検証"],
+      "consumers": [
+        "AL/SV candidate 検証"
+      ],
       "evidence": "consumer-verify.yml; P0/P1 後に full task name + legacy candidate fallback 対応（810c09c7）",
       "owner": "RF（#219/#294）",
       "retirement_trigger": "なし — consumer の WebView 撤去後も driver-neutral lane として存続",
@@ -638,7 +752,10 @@
       "summary": "headless/CLI/RT/domain crate 群 — WebView 依存なし（boundary guard で強制）",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["両 consumer 全 lane", "Daily Full CI"],
+      "consumers": [
+        "両 consumer 全 lane",
+        "Daily Full CI"
+      ],
       "evidence": "driver_boundary guard; Cargo.toml workspace members",
       "owner": "RF",
       "retirement_trigger": "なし",
@@ -654,7 +771,10 @@
       "summary": "PoC 計測結果・技術選定 ADR — 歴史証拠として永久保持（Issue P2「歴史的ADR/PoC/Issue/数値・GUI試験結果は保管」）",
       "classification": "exception",
       "webview_specific": true,
-      "consumers": ["docs/adr 履歴", "design baseline の根拠参照"],
+      "consumers": [
+        "docs/adr 履歴",
+        "design baseline の根拠参照"
+      ],
       "evidence": "Issue #465 P2 条件; ADR status=superseded",
       "owner": "RF docs policy（scarecrow173）",
       "retirement_trigger": "なし — アーカイブ方針の判断のみ。WebView 撤去で証拠を消さない",
@@ -670,7 +790,10 @@
       "summary": "superseded 済み WebView ADR + legacy banner 注記済みの旧 GUI テスト基盤文書 — 履歴として保持",
       "classification": "exception",
       "webview_specific": true,
-      "consumers": ["docs graph relations", "履歴参照"],
+      "consumers": [
+        "docs graph relations",
+        "履歴参照"
+      ],
       "evidence": "P0/P1 で banner 注記・supersede 関係を確立済み",
       "owner": "RF docs policy",
       "retirement_trigger": "なし — 削除せず banner/索引で歴史性を識別",
@@ -683,15 +806,16 @@
       "area": "dependency",
       "path": "Cargo.toml + crates/al-gui/Cargo.toml",
       "kind": "cargo-dep+feature",
-      "summary": "workspace dep ruviform-ui-webview + al-gui optional dep + features webview/gpui/gpui-test。pin fd1d4d5f（2026-11-11）",
+      "summary": "2026-11-24 PR #270 で workspace dep ruviform-ui-webview・al-gui optional dep・webview feature は撤去済み。現行 pin 8c1db4a3 には ruviform-ui-webview がない",
       "classification": "provisional",
       "webview_specific": true,
       "consumers": [],
-      "evidence": "Cargo.toml:77, crates/al-gui/Cargo.toml:16,30; Cargo.lock pin fd1d4d5f",
+      "evidence": "AL PR #270 merge commit 342aea70; 現行 Cargo.toml/Cargo.lock に ruviform-ui-webview なし",
       "owner": "AL #189（OPEN）",
       "retirement_trigger": "AL #189 の撤去 PR。RF#465 P2 は consumer 参照消失後",
-      "diff_vs_p0p1": "pin 54439fdc→fd1d4d5f。al-desktop bin 新設（gpui）で webview/gpui が完全並存",
-      "notes": "webview feature は al-gui bin al-gui（required-features=[\"webview\"]）を gate"
+      "diff_vs_p0p1": "pin 54439fdc→fd1d4d5f→8c1db4a3。webview dep/feature は撤去済み。AL #189 は検証残で OPEN",
+      "notes": "headless 境界への再流入防止として tools/check-headless-deps.mjs の guard 対象名は残る",
+      "current_state": "removed"
     },
     {
       "id": "AL-002",
@@ -699,15 +823,16 @@
       "area": "bin+assets",
       "path": "crates/al-gui/src/bin/al-gui.rs + crates/al-gui/assets/",
       "kind": "bin+frontend",
-      "summary": "al-gui bin（webview feature）— SessionConfig/WebViewWindowConfig/run_multi/detect_backend/webview_available を使用。assets/{index.html,app.js,app.css} が rvf://app で serve される WebView frontend（__rvf.call + rvf://data pull）",
+      "summary": "2026-11-24 PR #270 で al-gui bin（webview feature）と assets/ は削除済み",
       "classification": "remove_candidate",
       "webview_specific": true,
-      "consumers": ["webview-verify CI lane（現行通過）"],
-      "evidence": "al-gui.rs imports; assets/ committed files; webview-verify action が check/lint/test-ui-webview を 3OS+macOS で実行",
+      "consumers": [],
+      "evidence": "AL PR #270; 現行 checkout で crates/al-gui/src/bin/al-gui.rs と crates/al-gui/assets/ は absent",
       "owner": "AL #189",
       "retirement_trigger": "AL #189。al-desktop（gpui）が製品 Native 代替",
-      "diff_vs_p0p1": "bin 名・API は P0/P1 と同等（SessionConfig 系）。assets は committed のまま",
-      "notes": "desktop.rs(DesktopSession)は webview/gpui 両 bin が共有 — HostEvent 正規化を含むため AL-004 で扱う"
+      "diff_vs_p0p1": "PR #270 で物理撤去済み。al-desktop（gpui）と al-gui-real-scenario は存続",
+      "notes": "desktop.rs(DesktopSession)は webview/gpui 両 bin が共有 — HostEvent 正規化を含むため AL-004 で扱う",
+      "current_state": "removed"
     },
     {
       "id": "AL-003",
@@ -718,7 +843,10 @@
       "summary": "al-desktop bin（gpui/gpui-test feature）— GpuiDriver/WindowDriver/ViewMount 組立の Native GUI",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["gpui-verify CI lane", "build-ui-gpui（production gpui build/link 検証）"],
+      "consumers": [
+        "gpui-verify CI lane",
+        "build-ui-gpui（production gpui build/link 検証）"
+      ],
       "evidence": "al-desktop.rs; .github/actions/gpui-verify; mise build-ui-gpui",
       "owner": "AL（現行 Native 経路）",
       "retirement_trigger": "なし",
@@ -734,7 +862,10 @@
       "summary": "DesktopSession — driver-neutral WindowDriver 駆動だが lifecycle を旧 ruviform_ui::HostEvent 語彙へ正規化（Ready{url} は WebView 固有のため写像しない旨明記）",
       "classification": "provisional",
       "webview_specific": false,
-      "consumers": ["al-gui bin", "al-desktop bin（共有）"],
+      "consumers": [
+        "al-gui bin",
+        "al-desktop bin（共有）"
+      ],
       "evidence": "desktop.rs map_lifecycle(); P0/P1 §2.2 と同構造",
       "owner": "AL（consumer 側設計判断）+ RF #465 P2（旧 API 撤去時に影響）",
       "retirement_trigger": "AL が HostEvent 正規化を driver-neutral event へ移行するか、RF が旧 API を撤去する時点",
@@ -750,11 +881,14 @@
       "summary": "headless-verifiable GUI integration layer（happy-dom test、framework-neutral）。vendored @ruviform/ui/{core,components,binding,viz} を lock SHA から再生成（ui/vendor は gitignore）",
       "classification": "provisional",
       "webview_specific": false,
-      "consumers": ["ui-verify CI lane（sync-ui-deps/setup-ui/check-ui/test-ui）", "consumer-verify AL lane"],
+      "consumers": [
+        "ui-verify CI lane（sync-ui-deps/setup-ui/check-ui/test-ui）",
+        "consumer-verify AL lane"
+      ],
       "evidence": "ui/package.json description; sync-ruviform-ui.mjs PACKAGES=[core,components,binding,viz]; ui/src imports",
       "owner": "AL（ui/ layer の存続判断は AL#189 範囲）",
       "retirement_trigger": "vendored ui/* への依存解消 or ui/ layer 自体の撤去判断",
-      "diff_vs_p0p1": "P0/P1 は「headless TS（WebView 本体ではない）」と記録 — 現行も同構造。pin 更新で vendor 再同期",
+      "diff_vs_p0p1": "P0/P1 は「headless TS（WebView 本体ではない）」と記録 — 現行も同構造。vendor 実体は gitignore 済み生成物で checkout には未展開だが、import/sync 契約は現役。pin 更新で vendor 再同期",
       "notes": "WebView frontend は assets/（AL-002）が担う — ui/ は headless 契約層。分類を明確化"
     },
     {
@@ -763,15 +897,18 @@
       "area": "mise-lane",
       "path": "mise.toml",
       "kind": "tasks",
-      "summary": "check-ui-webview/lint-ui-webview/test-ui-webview（al-gui webview feature）+ check/lint/test/build-ui-gpui（gpui-test/gpui）",
+      "summary": "check-ui-webview/lint-ui-webview/test-ui-webview は PR #270 で撤去済み。check/lint/test/build-ui-gpui と ui/ headless TS lane は存続",
       "classification": "provisional",
       "webview_specific": true,
-      "consumers": ["webview-verify/gpui-verify CI actions"],
-      "evidence": "mise.toml:185-221; .github/actions/{webview,gpui}-verify/action.yml",
+      "consumers": [
+        "webview-verify/gpui-verify CI actions"
+      ],
+      "evidence": "AL PR #270; 現行 mise.toml に webview task なし",
       "owner": "AL #189 / AL（gpui lane）",
       "retirement_trigger": "AL #189 で webview lane 撤去。gpui lane は存続",
-      "diff_vs_p0p1": "P0/P1 と同等",
-      "notes": ""
+      "diff_vs_p0p1": "webview lane 撤去済み。gpui lane は現行",
+      "notes": "",
+      "current_state": "webview lanes removed; gpui/headless lanes active"
     },
     {
       "id": "AL-007",
@@ -779,15 +916,16 @@
       "area": "ci-lane",
       "path": ".github/workflows/ci.yml + .github/actions/webview-verify",
       "kind": "workflow-jobs",
-      "summary": "webview-verify（ubuntu/windows matrix）+ webview-verify-macos jobs — al-gui webview feature lane を full CI で実行。gpui-verify 系と並存",
+      "summary": "webview-verify・webview-verify-macos jobs と .github/actions/webview-verify は PR #270 で撤去済み。gpui-verify 系は存続",
       "classification": "provisional",
       "webview_specific": true,
       "consumers": [],
-      "evidence": "ci.yml:277-316; action.yml が check/lint/test-ui-webview を実行; ci-summary needs に含まれる",
+      "evidence": "AL PR #270; 現行 checkout で .github/actions/webview-verify absent",
       "owner": "AL #189",
       "retirement_trigger": "AL #189",
-      "diff_vs_p0p1": "P0/P1 は consumer CI を「consumer 側 lane」として概括 — webview-verify が現行 CI で active と確認",
-      "notes": "ci-summary の needs に webview-verify{,-macos} が残る — 撤去時は summary 表も更新要"
+      "diff_vs_p0p1": "webview CI lane 撤去済み。ci summary/job contract も同 PR で更新済み",
+      "notes": "ci-summary の needs に webview-verify{,-macos} が残る — 撤去時は summary 表も更新要",
+      "current_state": "removed"
     },
     {
       "id": "SV-001",
@@ -795,14 +933,14 @@
       "area": "dependency",
       "path": "Cargo.toml + crates/synvelis-app/Cargo.toml",
       "kind": "cargo-dep+feature",
-      "summary": "workspace dep ruviform-ui-webview + synvelis-app optional dep + features webview/native/gpui-test。pin fd1d4d5f（2026-11-11）",
+      "summary": "workspace dep ruviform-ui-webview + synvelis-app optional dep + features webview/native/gpui-test。pin c6d87d19 で現役",
       "classification": "provisional",
       "webview_specific": true,
       "consumers": [],
-      "evidence": "Cargo.toml:68; synvelis-app/Cargo.toml:29,39-57; Cargo.lock pin fd1d4d5f",
+      "evidence": "synvelis Cargo.toml:90; synvelis-app/Cargo.toml:39,59-61,94; Cargo.lock pin c6d87d19",
       "owner": "SV #232（OPEN）",
       "retirement_trigger": "SV #232 の撤去 PR",
-      "diff_vs_p0p1": "pin 79d1db0a→fd1d4d5f。**webview bin が SessionConfig/run_multi API へ移行済み**（P0/P1 で「HEAD 非互換の見込み」と記録した問題は解消）",
+      "diff_vs_p0p1": "pin 79d1db0a→fd1d4d5f→c6d87d19。webview bin/dep は現役。SV #618/#619 は headless PluginDock 基盤を着地",
       "notes": "feature 名は `native`（gpui）/`gpui-test`/`webview` の 3 系統"
     },
     {
@@ -814,11 +952,13 @@
       "summary": "synvelis bin（webview feature）— SessionConfig/WebViewWindowConfig/run_multi/detect_backend 使用。ui/ の SolidJS frontend を vite build して rvf://app で serve（dev-ui/build-app task）",
       "classification": "remove_candidate",
       "webview_specific": true,
-      "consumers": ["local mise dev-ui/build-app/run-app-webview 系 task（CI lane なし）"],
+      "consumers": [
+        "local mise dev-ui/build-app/run-app-webview 系 task（CI lane なし）"
+      ],
       "evidence": "synvelis.rs imports; mise.toml dev-ui/build-app が --features webview --bin synvelis を build/run",
       "owner": "SV #232",
       "retirement_trigger": "SV #232。synvelis-native（gpui）が Native 代替",
-      "diff_vs_p0p1": "P0/P1 は HostConfig/run 旧 API 使用・pin 非互換を記録 — 現行は run_multi 系へ移行済みで pin fd1d4d5f で動作",
+      "diff_vs_p0p1": "2026-12-03 再監査でも synvelis bin/assets.rs/run_multi/rvf://app は現役。SV #618/#619 は headless 基盤であって webview 撤去ではない",
       "notes": "ui/ frontend dist は bin に埋め込み or live FS — build-app が release build"
     },
     {
@@ -830,7 +970,10 @@
       "summary": "synvelis-native bin（native/gpui-test feature）— GpuiDriver/WindowDriver/ViewHost 組立。SV-GPUI-01",
       "classification": "reuse",
       "webview_specific": false,
-      "consumers": ["ci.yml verify/verify-macos の check-app-native/lint-app-native/build-app-native + check/lint/test-app-gpui", "run-app-native manual lane"],
+      "consumers": [
+        "ci.yml verify/verify-macos の check-app-native/lint-app-native/build-app-native + check/lint/test-app-gpui",
+        "run-app-native manual lane"
+      ],
       "evidence": "synvelis-native.rs; ci.yml:211-249,400-426",
       "owner": "SV（現行 Native 経路）",
       "retirement_trigger": "なし",
@@ -846,7 +989,10 @@
       "summary": "WorkspaceManager 等が ruviform_ui::window::WindowHandle port を generic に使用（headless bridge、webview 依存なし）",
       "classification": "provisional",
       "webview_specific": false,
-      "consumers": ["synvelis-app", "workspace tests"],
+      "consumers": [
+        "synvelis-app",
+        "workspace tests"
+      ],
       "evidence": "lib.rs doc「through the ruviform_ui::window::WindowHandle port」",
       "owner": "SV（consumer 側移行判断）+ RF #465 P2",
       "retirement_trigger": "RF が WindowHandle 旧 API を撤去する時点 — それまで SV 側で driver-neutral port への移行が必要",
@@ -862,11 +1008,14 @@
       "summary": "SolidJS + TypeScript frontend over the Ruviform WebView host（SV-GUI-01）。@ruviform/ui-{core,components,binding,viz,guitest} を vendor path で利用（ui/vendor は gitignore・sync-ruviform-ui.mjs が pin SHA から生成）",
       "classification": "remove_candidate",
       "webview_specific": true,
-      "consumers": ["synvelis webview bin（rvf://app serve）", "ui-verify CI lane（sync-ui-deps/setup-ui/check-ui/test-ui/build-ui — headless vitest/happy-dom）"],
+      "consumers": [
+        "synvelis webview bin（rvf://app serve）",
+        "ui-verify CI lane（sync-ui-deps/setup-ui/check-ui/test-ui/build-ui — headless vitest/happy-dom）"
+      ],
       "evidence": "ui/package.json description; tsconfig paths; vite.config.ts @ruviform/* 解決; ui/src/adapters/ruviform.ts registerRvfElements",
       "owner": "SV #232",
       "retirement_trigger": "SV #232。headless test 層と WebView frontend の分離判断は SV 側",
-      "diff_vs_p0p1": "P0/P1 と同構造。vendor 対象に guitest が含まれる点を確認（AL は非 sync）",
+      "diff_vs_p0p1": "2026-12-03 再監査でも vendor 対象は ui/core,components,binding,viz,guitest。showcase/browser-test は含まれない",
       "notes": "ui-verify CI は headless TS lane を実行 — WebView bin そのものは CI 対象外（SV-006）"
     },
     {
@@ -878,12 +1027,14 @@
       "summary": "check-app-webview/lint-app-webview/test-app-webview + dev-ui/build-app/run（webview bin）task は mise.toml に存在するが **ci.yml/daily-ci.yml に webview 参照ゼロ** — 現行 CI は native/gpui lane + ui-verify(headless TS) のみ",
       "classification": "provisional",
       "webview_specific": true,
-      "consumers": ["local 開発のみ"],
+      "consumers": [
+        "local 開発のみ"
+      ],
       "evidence": "mise.toml:213-226,265-282; grep -ri webview .github/ → 0 件",
       "owner": "SV #232",
       "retirement_trigger": "SV #232。CI 未収載のため撤去影響は local のみ",
-      "diff_vs_p0p1": "**差分**: P0/P1 は consumer CI lane を「consumer 側 mise task を呼ぶ情報 lane」として記録 — 現行 SV ci.yml に webview lane は存在しない（native 移行に伴い CI から外れたか未収載）",
-      "notes": "webview bin は pin fd1d4d5f で build 可能だが CI 未検証 — 撤去判断を容易にする一方、現行機能の CI 証拠はない"
+      "diff_vs_p0p1": "2026-12-03 再監査でも mise webview task は存在し、.github workflows に webview lane はない。native/gpui CI は現役",
+      "notes": "webview bin は現行 pin c6d87d19 で local build 対象だが CI 未検証 — 撤去判断を容易にする一方、現行機能の CI 証拠はない"
     }
   ],
   "summary": {
@@ -894,9 +1045,22 @@
       "exception": 2
     },
     "consumers": {
-      "audio-lens": {"remove_candidate": 1, "reuse": 1, "provisional": 5},
-      "synvelis": {"remove_candidate": 2, "reuse": 1, "provisional": 3}
+      "audio-lens": {
+        "remove_candidate": 1,
+        "reuse": 1,
+        "provisional": 5
+      },
+      "synvelis": {
+        "remove_candidate": 2,
+        "reuse": 1,
+        "provisional": 3
+      }
     },
     "notes": "entries の classification を repo 別に集計。reuse/provisional/exception は削除禁止または条件付き維持、remove_candidate は P2 gate 成立後の撤去候補（本スライスでは一切削除しない）"
+  },
+  "audit": {
+    "line_removal_audit": "evidence/rf465/audit-2026-12-03.json",
+    "decision_log": "evidence/rf465/decision-log.tsv",
+    "physical_removal_performed": false
   }
 }
