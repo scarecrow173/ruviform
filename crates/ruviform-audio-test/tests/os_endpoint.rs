@@ -1580,6 +1580,10 @@ const DRIVER_POSITION_PROBE_FLAG_PRESENTATION_NEGATIVE_STEP: u32 = 0x0000_0008;
 const DRIVER_POSITION_PROBE_FLAG_PLAY_NEGATIVE_STEP: u32 = 0x0000_0010;
 const DRIVER_POSITION_PROBE_FLAG_WRITE_NEGATIVE_STEP: u32 = 0x0000_0020;
 const DRIVER_POSITION_PROBE_FLAG_EMIT_CAP_REACHED: u32 = 0x0000_0040;
+const DRIVER_POSITION_PROBE_FLAG_NEGATIVE_STEP_TRIGGER: u32 = 0x0000_0080;
+const DRIVER_POSITION_PROBE_FLAG_BURST_FOLLOWUP: u32 = 0x0000_0100;
+const DRIVER_POSITION_PROBE_FLAG_BURST_ACTIVE: u32 = 0x0000_0200;
+const DRIVER_POSITION_PROBE_FLAG_BURST_TRIGGER_CAP_REACHED: u32 = 0x0000_0400;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum BackendTraceProviderRole {
@@ -2722,6 +2726,8 @@ const AUDIO_POSITION_EVENT_LIMIT: usize = 4096;
 const AUDIO_POSITION_CHUNK_LIMIT: usize = 64 * 1024;
 const AUDIO_POSITION_WINDOW_NS: u64 = 20_000_000;
 const AUDIO_POSITION_MATCH_LIMIT: usize = 4;
+const AUDIO_POSITION_REANCHOR_PAIR_WINDOW_NS: u64 = 5_000_000;
+const AUDIO_POSITION_REANCHOR_PAIR_LIMIT: usize = 256;
 
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -3987,24 +3993,265 @@ fn nearby_audio_position_events(
             (distance <= AUDIO_POSITION_WINDOW_NS).then_some((
                 distance,
                 event.xml_event_index,
+                event,
                 current,
                 reference,
             ))
         })
         .collect::<Vec<_>>();
-    nearby.sort_unstable_by_key(|&(distance, index, _, _)| (distance, index));
+    nearby.sort_unstable_by_key(|&(distance, index, _, _, _)| (distance, index));
     nearby
         .into_iter()
         .take(AUDIO_POSITION_MATCH_LIMIT)
-        .map(|(distance, index, current, reference)| {
-            serde_json::json!({
-                "xml_event_index": index,
-                "min_distance_ns": distance,
-                "primary_minus_callback_ns": current[0],
-                "secondary_minus_callback_ns": current[1],
-                "primary_minus_reference_ns": reference[0],
-                "secondary_minus_reference_ns": reference[1],
+        .map(|(distance, _, event, current, reference)| {
+            let mut value = serde_json::to_value(event)
+                .unwrap_or_else(|_| serde_json::json!({"xml_event_index": event.xml_event_index}));
+            if let serde_json::Value::Object(object) = &mut value {
+                object.insert("min_distance_ns".to_owned(), distance.into());
+                object.insert(
+                    "primary_minus_callback_ns".to_owned(),
+                    serde_json::json!(current[0]),
+                );
+                object.insert(
+                    "secondary_minus_callback_ns".to_owned(),
+                    serde_json::json!(current[1]),
+                );
+                object.insert(
+                    "primary_minus_reference_ns".to_owned(),
+                    serde_json::json!(reference[0]),
+                );
+                object.insert(
+                    "secondary_minus_reference_ns".to_owned(),
+                    serde_json::json!(reference[1]),
+                );
+            }
+            value
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug)]
+struct AudioPositionReanchorPair {
+    correct_event_index: usize,
+    ae_event_index: Option<usize>,
+    identity_match: Option<&'static str>,
+    min_anchor_distance_ns: Option<u64>,
+}
+
+fn audio_position_identity_match(
+    correct: &AudioPositionEvent,
+    ae_timestamp: &AudioPositionEvent,
+) -> Option<&'static str> {
+    if let (Some(left), Some(right)) = (&correct.activity_id, &ae_timestamp.activity_id) {
+        return (left == right).then_some("activity_id");
+    }
+    if correct.process_id.is_some()
+        && correct.process_id == ae_timestamp.process_id
+        && correct.thread_id.is_some()
+        && correct.thread_id == ae_timestamp.thread_id
+    {
+        return Some("process_thread");
+    }
+    None
+}
+
+fn audio_position_units_distance_ns(left: u64, right: u64) -> u64 {
+    left.abs_diff(right).saturating_mul(100)
+}
+
+fn audio_position_units_signed_delta_ns(left: u64, right: u64) -> i64 {
+    clamp_i128_to_i64((i128::from(left) - i128::from(right)) * 100)
+}
+
+fn build_audio_position_reanchor_pairs(
+    events: &[AudioPositionEvent],
+) -> Vec<AudioPositionReanchorPair> {
+    let ae_indices = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            matches!(event.payload, AudioPositionPayload::AeTimestamp { .. }).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    events
+        .iter()
+        .enumerate()
+        .filter_map(|(correct_index, event)| {
+            let AudioPositionPayload::CorrectPosition {
+                orig_processing_start,
+                new_processing_start,
+                start_correction,
+            } = event.payload
+            else {
+                return None;
+            };
+            if start_correction == 0 {
+                return None;
+            }
+            let mut best: Option<(u64, usize, &'static str)> = None;
+            for ae_index in ae_indices.iter().copied() {
+                let ae_event = &events[ae_index];
+                let Some(identity_match) = audio_position_identity_match(event, ae_event) else {
+                    continue;
+                };
+                let AudioPositionPayload::AeTimestamp { qpc_pos, .. } = ae_event.payload else {
+                    continue;
+                };
+                let distance =
+                    audio_position_units_distance_ns(orig_processing_start, qpc_pos).min(
+                        audio_position_units_distance_ns(new_processing_start, qpc_pos),
+                    );
+                if distance > AUDIO_POSITION_REANCHOR_PAIR_WINDOW_NS {
+                    continue;
+                }
+                let replace = best.is_none_or(|(best_distance, best_index, _)| {
+                    (distance, ae_index) < (best_distance, best_index)
+                });
+                if replace {
+                    best = Some((distance, ae_index, identity_match));
+                }
+            }
+            Some(AudioPositionReanchorPair {
+                correct_event_index: correct_index,
+                ae_event_index: best.map(|(_, index, _)| index),
+                identity_match: best.map(|(_, _, identity_match)| identity_match),
+                min_anchor_distance_ns: best.map(|(distance, _, _)| distance),
             })
+        })
+        .collect()
+}
+
+fn audio_position_reanchor_pair_json(
+    pair: &AudioPositionReanchorPair,
+    events: &[AudioPositionEvent],
+) -> serde_json::Value {
+    let Some(correct) = events.get(pair.correct_event_index) else {
+        return serde_json::json!({"error": "correct-position-index-out-of-range"});
+    };
+    let AudioPositionPayload::CorrectPosition {
+        orig_processing_start,
+        new_processing_start,
+        start_correction,
+    } = correct.payload
+    else {
+        return serde_json::json!({"error": "indexed-event-is-not-correct-position"});
+    };
+    let ae_timestamp = pair.ae_event_index.and_then(|ae_index| {
+        let ae_event = events.get(ae_index)?;
+        let AudioPositionPayload::AeTimestamp {
+            qpc_pos,
+            dev_pos,
+            strm_pos,
+            padding,
+        } = ae_event.payload
+        else {
+            return None;
+        };
+        Some(serde_json::json!({
+            "xml_event_index": ae_event.xml_event_index,
+            "activity_id": ae_event.activity_id.as_deref(),
+            "process_id": ae_event.process_id,
+            "thread_id": ae_event.thread_id,
+            "qpc_pos": qpc_pos,
+            "dev_pos": dev_pos,
+            "strm_pos": strm_pos,
+            "padding": padding,
+            "qpc_minus_orig_processing_start_ns": audio_position_units_signed_delta_ns(qpc_pos, orig_processing_start),
+            "qpc_minus_new_processing_start_ns": audio_position_units_signed_delta_ns(qpc_pos, new_processing_start),
+        }))
+    });
+    serde_json::json!({
+        "correct_position": {
+            "xml_event_index": correct.xml_event_index,
+            "activity_id": correct.activity_id.as_deref(),
+            "process_id": correct.process_id,
+            "thread_id": correct.thread_id,
+            "orig_processing_start": orig_processing_start,
+            "new_processing_start": new_processing_start,
+            "start_correction": start_correction,
+        },
+        "ae_timestamp": ae_timestamp,
+        "identity_match": pair.identity_match.unwrap_or("unpaired"),
+        "min_anchor_distance_ns": pair.min_anchor_distance_ns,
+    })
+}
+
+type AudioPositionRegressionMetrics = (u64, [Option<i64>; 2], [Option<i64>; 2]);
+
+fn audio_position_reanchor_pair_regression_metrics(
+    pair: &AudioPositionReanchorPair,
+    events: &[AudioPositionEvent],
+    callback_ns: i64,
+    reference_ns: Option<i64>,
+) -> Option<AudioPositionRegressionMetrics> {
+    let correct = events.get(pair.correct_event_index)?;
+    let (primary, secondary) = correct.payload.anchors();
+    let delta_ns = |anchor: u64, callback: i64| {
+        clamp_i128_to_i64(i128::from(anchor) * 100 - i128::from(callback))
+    };
+    let current = [
+        Some(delta_ns(primary, callback_ns)),
+        secondary.map(|anchor| delta_ns(anchor, callback_ns)),
+    ];
+    let reference = [
+        reference_ns.map(|reference| delta_ns(primary, reference)),
+        secondary
+            .zip(reference_ns)
+            .map(|(anchor, reference)| delta_ns(anchor, reference)),
+    ];
+    let distance = current
+        .into_iter()
+        .chain(reference)
+        .flatten()
+        .map(i64::unsigned_abs)
+        .min()?;
+    Some((distance, current, reference))
+}
+
+fn nearby_audio_position_reanchor_pairs(
+    pairs: &[AudioPositionReanchorPair],
+    events: &[AudioPositionEvent],
+    callback_ns: i64,
+    reference_ns: Option<i64>,
+) -> Vec<serde_json::Value> {
+    let mut nearby = pairs
+        .iter()
+        .filter_map(|pair| {
+            let (distance, current, reference) = audio_position_reanchor_pair_regression_metrics(
+                pair,
+                events,
+                callback_ns,
+                reference_ns,
+            )?;
+            (distance <= AUDIO_POSITION_WINDOW_NS).then_some((distance, pair, current, reference))
+        })
+        .collect::<Vec<_>>();
+    nearby.sort_by_key(|&(distance, _, _, _)| distance);
+    nearby
+        .into_iter()
+        .take(AUDIO_POSITION_MATCH_LIMIT)
+        .map(|(distance, pair, current, reference)| {
+            let mut value = audio_position_reanchor_pair_json(pair, events);
+            if let serde_json::Value::Object(object) = &mut value {
+                object.insert("regression_min_distance_ns".to_owned(), distance.into());
+                object.insert(
+                    "correct_primary_minus_callback_ns".to_owned(),
+                    serde_json::json!(current[0]),
+                );
+                object.insert(
+                    "correct_secondary_minus_callback_ns".to_owned(),
+                    serde_json::json!(current[1]),
+                );
+                object.insert(
+                    "correct_primary_minus_reference_ns".to_owned(),
+                    serde_json::json!(reference[0]),
+                );
+                object.insert(
+                    "correct_secondary_minus_reference_ns".to_owned(),
+                    serde_json::json!(reference[1]),
+                );
+            }
+            value
         })
         .collect()
 }
@@ -4085,8 +4332,63 @@ fn position_probe_negative_step_counts(events: &[DriverPositionProbeEvent]) -> s
         "play_offset_negative_steps_modulo_cursor": count(DRIVER_POSITION_PROBE_FLAG_PLAY_NEGATIVE_STEP),
         "write_offset_negative_steps_modulo_cursor": count(DRIVER_POSITION_PROBE_FLAG_WRITE_NEGATIVE_STEP),
         "emit_cap_reached_events": count(DRIVER_POSITION_PROBE_FLAG_EMIT_CAP_REACHED),
+        "negative_step_trigger_events": count(DRIVER_POSITION_PROBE_FLAG_NEGATIVE_STEP_TRIGGER),
+        "burst_followup_events": count(DRIVER_POSITION_PROBE_FLAG_BURST_FOLLOWUP),
+        "burst_active_events": count(DRIVER_POSITION_PROBE_FLAG_BURST_ACTIVE),
+        "burst_trigger_cap_reached_events": count(DRIVER_POSITION_PROBE_FLAG_BURST_TRIGGER_CAP_REACHED),
         "interpretation": "counts are driver-observed transitions between enabled calls for the same stream/surface key; play/write offsets are modulo-buffer cursors, and capture stream restart resets are not by themselves defects",
     })
+}
+
+fn output_position_source_regression_json(
+    diagnostic: &RenderRegressionDiagnostic,
+    callback_events: &[RenderTimestampEvent],
+    inventory: &BackendTraceXmlInventory,
+    reanchor_pairs: &[AudioPositionReanchorPair],
+) -> Option<serde_json::Value> {
+    let callback = callbacks_find(callback_events, diagnostic.callback_index)?;
+    Some(serde_json::json!({
+        "callback_index": callback.callback_index,
+        "callback_ns": callback.callback_ns,
+        "callback_host_monotonic_ns": callback.host_monotonic_ns,
+        "epoch": diagnostic.epoch,
+        "startup_grace": diagnostic.startup_grace,
+        "reference_callback_index": diagnostic.reference_callback_index,
+        "reference_callback_ns": diagnostic.reference_callback_ns,
+        "regression_backstep_ns": diagnostic.regression_backstep_ns,
+        "nearby_driver_position_source_samples": nearby_position_probe_events(
+            &inventory.driver_position_probe_stored_events,
+            callback.callback_ns,
+        ),
+        "nearby_schema_2001_render_driver_events": nearby_driver_events_json(
+            &inventory.rvf_driver_position_events,
+            false,
+            callback.callback_ns,
+        ),
+        "nearby_schema_2001_capture_driver_events": nearby_driver_events_json(
+            &inventory.rvf_driver_position_events,
+            true,
+            callback.callback_ns,
+        ),
+        "nearby_nonzero_correct_position": nearby_audio_position_events(
+            &inventory.audio_position_events,
+            callback.callback_ns,
+            diagnostic.reference_callback_ns,
+            true,
+        ),
+        "nearby_ae_timestamp": nearby_audio_position_events(
+            &inventory.audio_position_events,
+            callback.callback_ns,
+            diagnostic.reference_callback_ns,
+            false,
+        ),
+        "nearby_reanchor_pairs": nearby_audio_position_reanchor_pairs(
+            reanchor_pairs,
+            &inventory.audio_position_events,
+            callback.callback_ns,
+            diagnostic.reference_callback_ns,
+        ),
+    }))
 }
 
 fn build_output_position_source_correlation(
@@ -4100,54 +4402,35 @@ fn build_output_position_source_correlation(
         .classifier
         .epoch_boundary_cb
         .load(Ordering::Relaxed);
-    let regressions = render_regression_diagnostics(&callback_events, boundary_cb)
-        .iter()
-        .filter_map(|diagnostic| {
-            let callback = callbacks_find(&callback_events, diagnostic.callback_index)?;
-            Some(serde_json::json!({
-                "callback_index": callback.callback_index,
-                "callback_ns": callback.callback_ns,
-                "callback_host_monotonic_ns": callback.host_monotonic_ns,
-                "epoch": diagnostic.epoch,
-                "startup_grace": diagnostic.startup_grace,
-                "reference_callback_index": diagnostic.reference_callback_index,
-                "reference_callback_ns": diagnostic.reference_callback_ns,
-                "regression_backstep_ns": diagnostic.regression_backstep_ns,
-                "nearby_driver_position_source_samples": nearby_position_probe_events(
-                    &inventory.driver_position_probe_stored_events,
-                    callback.callback_ns,
-                ),
-                "nearby_schema_2001_render_driver_events": nearby_driver_events_json(
-                    &inventory.rvf_driver_position_events,
-                    false,
-                    callback.callback_ns,
-                ),
-                "nearby_schema_2001_capture_driver_events": nearby_driver_events_json(
-                    &inventory.rvf_driver_position_events,
-                    true,
-                    callback.callback_ns,
-                ),
-                "nearby_nonzero_correct_position": nearby_audio_position_events(
-                    &inventory.audio_position_events,
-                    callback.callback_ns,
-                    diagnostic.reference_callback_ns,
-                    true,
-                ),
-                "nearby_ae_timestamp": nearby_audio_position_events(
-                    &inventory.audio_position_events,
-                    callback.callback_ns,
-                    diagnostic.reference_callback_ns,
-                    false,
-                ),
-            }))
-        })
-        .collect::<Vec<_>>();
     let correct_position_nonzero = inventory.audio_position_events.iter().filter(|event| {
         matches!(event.payload, AudioPositionPayload::CorrectPosition { start_correction, .. } if start_correction != 0)
     }).count() as u64;
     let correct_position_negative = inventory.audio_position_events.iter().filter(|event| {
         matches!(event.payload, AudioPositionPayload::CorrectPosition { start_correction, .. } if start_correction < 0)
     }).count() as u64;
+    let reanchor_pairs = build_audio_position_reanchor_pairs(&inventory.audio_position_events);
+    let paired_reanchor_count = reanchor_pairs
+        .iter()
+        .filter(|pair| pair.ae_event_index.is_some())
+        .count() as u64;
+    let stored_reanchor_pair_count =
+        reanchor_pairs.len().min(AUDIO_POSITION_REANCHOR_PAIR_LIMIT) as u64;
+    let reanchor_pair_json = reanchor_pairs
+        .iter()
+        .take(AUDIO_POSITION_REANCHOR_PAIR_LIMIT)
+        .map(|pair| audio_position_reanchor_pair_json(pair, &inventory.audio_position_events))
+        .collect::<Vec<_>>();
+    let regressions = render_regression_diagnostics(&callback_events, boundary_cb)
+        .iter()
+        .filter_map(|diagnostic| {
+            output_position_source_regression_json(
+                diagnostic,
+                &callback_events,
+                inventory,
+                &reanchor_pairs,
+            )
+        })
+        .collect::<Vec<_>>();
     serde_json::json!({
         "schema": "rf1118-output-position-source-correlation/v1",
         "diagnostic_artifact": true,
@@ -4159,6 +4442,7 @@ fn build_output_position_source_correlation(
         "raw_regressions": probe.out_timestamp.raw_regressions(),
         "effective_regressions": probe.out_timestamp.effective_regressions(),
         "driver_position_source_decode": {
+            "sampling_policy": "baseline first 4 then every 32nd call (<=192 baseline emits/key); raw-QPC/linear/presentation negative step starts a bounded anomaly trigger, then up to 12 follow-up emits within 32 calls/250ms at max one per 2ms; <=4 burst triggers and <=64 anomaly emits/key; total <=256 emits/key",
             "payload_match_events": inventory.driver_position_probe_payload_match_events,
             "get_position_events": inventory.driver_position_probe_get_position_events,
             "get_presentation_position_events": inventory.driver_position_probe_get_presentation_position_events,
@@ -4174,6 +4458,17 @@ fn build_output_position_source_correlation(
             "negative_correct_position_events": correct_position_negative,
             "ae_timestamp_decoded": inventory.ae_timestamp_decoded,
             "note": "these counts are WASAPI/audiodg-side witnesses, not driver raw position regressions",
+        },
+        "correct_position_ae_timestamp_pairs": {
+            "pair_window_ns": AUDIO_POSITION_REANCHOR_PAIR_WINDOW_NS,
+            "pair_output_limit": AUDIO_POSITION_REANCHOR_PAIR_LIMIT,
+            "total_nonzero_correct_position_events": reanchor_pairs.len() as u64,
+            "paired_events": paired_reanchor_count,
+            "unpaired_events": reanchor_pairs.len() as u64 - paired_reanchor_count,
+            "stored_pairs": stored_reanchor_pair_count,
+            "pair_output_overflow": (reanchor_pairs.len() as u64).saturating_sub(stored_reanchor_pair_count),
+            "identity_rule": "pair only within the same ETW ActivityID when both events carry one, otherwise within the same process and thread; time proximity alone is not identity or causation",
+            "pairs": reanchor_pair_json,
         },
         "schema_2001_decode": {
             "events": inventory.rvf_position_events,
@@ -7449,6 +7744,96 @@ fn audio_position_decode_and_correlation_are_bounded_and_schema_specific() {
 }
 
 #[test]
+fn correct_position_ae_timestamp_pairs_use_identity_then_time() {
+    let audio = MICROSOFT_WINDOWS_AUDIO_GUID;
+    let correction = |start, new_start, delta| {
+        format!(
+            r#"<Data Name="OrigProcessingStart">{start}</Data>
+<Data Name="NewProcessingStart">{new_start}</Data><Data Name="StartCorrection">{delta}</Data>"#
+        )
+    };
+    let ae_timestamp = |qpc| {
+        format!(
+            r#"<Data Name="Padding">480</Data><Data Name="QPCPos">{qpc}</Data>
+<Data Name="DevPos">960</Data><Data Name="StrmPos">1440</Data>"#
+        )
+    };
+    let mut inventory = BackendTraceXmlInventory::default();
+    for chunk in [
+        audio_position_event_chunk(audio, 135, 0, &correction(10_100_000, 9_998_251, -101_749)),
+        audio_position_event_chunk(audio, 152, 0, &ae_timestamp(10_100_020)),
+        audio_position_event_chunk(
+            audio,
+            135,
+            0,
+            &correction(20_000_000, 19_000_000, -1_000_000),
+        ),
+    ] {
+        analyze_backend_trace_event_chunk(&chunk, &mut inventory);
+    }
+
+    let pairs = build_audio_position_reanchor_pairs(&inventory.audio_position_events);
+    assert_eq!(pairs.len(), 2);
+    assert_eq!(pairs[0].identity_match, Some("process_thread"));
+    assert_eq!(pairs[0].min_anchor_distance_ns, Some(2_000));
+    assert!(pairs[0].ae_event_index.is_some());
+    assert!(pairs[1].ae_event_index.is_none());
+    let pair_json = audio_position_reanchor_pair_json(&pairs[0], &inventory.audio_position_events);
+    assert_eq!(pair_json["identity_match"], "process_thread");
+    assert_eq!(
+        pair_json["ae_timestamp"]["qpc_minus_orig_processing_start_ns"],
+        2_000
+    );
+    assert_eq!(pair_json["correct_position"]["start_correction"], -101_749);
+
+    inventory.audio_position_events[1].thread_id = Some(9999);
+    let unpaired = build_audio_position_reanchor_pairs(&inventory.audio_position_events);
+    assert!(unpaired.iter().all(|pair| pair.ae_event_index.is_none()));
+}
+
+#[test]
+fn correct_position_ae_timestamp_pair_output_is_bounded() {
+    let event_count = AUDIO_POSITION_REANCHOR_PAIR_LIMIT + 2;
+    let inventory = BackendTraceXmlInventory {
+        audio_position_events: (0..event_count)
+            .map(|index| AudioPositionEvent {
+                xml_event_index: index as u64 + 1,
+                system_time: None,
+                activity_id: None,
+                process_id: Some(4321),
+                thread_id: Some(1234),
+                payload: AudioPositionPayload::CorrectPosition {
+                    orig_processing_start: 100_000 + index as u64 * 1_000_000,
+                    new_processing_start: 99_000 + index as u64 * 1_000_000,
+                    start_correction: -1_000,
+                },
+            })
+            .collect(),
+        ..BackendTraceXmlInventory::default()
+    };
+    let probe = EndpointProbe::default();
+    let sidecar =
+        build_output_position_source_correlation(&probe, &inventory, BackendTraceLeg::Baseline);
+    let pair_section = &sidecar["correct_position_ae_timestamp_pairs"];
+    assert_eq!(
+        pair_section["total_nonzero_correct_position_events"],
+        event_count
+    );
+    assert_eq!(
+        pair_section["stored_pairs"],
+        AUDIO_POSITION_REANCHOR_PAIR_LIMIT
+    );
+    assert_eq!(pair_section["pair_output_overflow"], 2);
+    assert_eq!(
+        pair_section["pairs"]
+            .as_array()
+            .expect("stored pairs")
+            .len(),
+        AUDIO_POSITION_REANCHOR_PAIR_LIMIT
+    );
+}
+
+#[test]
 fn backend_trace_artifact_dir_failure_is_honest() {
     let missing = Path::new("definitely-missing-rvf1034-backend-trace-workspace");
     let error = discover_backend_trace_artifact_dir(Some(missing), None).unwrap_err();
@@ -7929,7 +8314,11 @@ fn driver_position_probe_binary_decode_is_strict_and_preserves_transition_eviden
         | DRIVER_POSITION_PROBE_FLAG_PRESENTATION_NEGATIVE_STEP
         | DRIVER_POSITION_PROBE_FLAG_PLAY_NEGATIVE_STEP
         | DRIVER_POSITION_PROBE_FLAG_WRITE_NEGATIVE_STEP
-        | DRIVER_POSITION_PROBE_FLAG_EMIT_CAP_REACHED;
+        | DRIVER_POSITION_PROBE_FLAG_EMIT_CAP_REACHED
+        | DRIVER_POSITION_PROBE_FLAG_NEGATIVE_STEP_TRIGGER
+        | DRIVER_POSITION_PROBE_FLAG_BURST_FOLLOWUP
+        | DRIVER_POSITION_PROBE_FLAG_BURST_ACTIVE
+        | DRIVER_POSITION_PROBE_FLAG_BURST_TRIGGER_CAP_REACHED;
     let payload = driver_position_probe_payload_hex(flags);
     let mut inventory = BackendTraceXmlInventory::default();
     analyze_backend_trace_event_chunk(&driver_wmi_probe_event_chunk(&payload), &mut inventory);
@@ -7989,6 +8378,10 @@ fn driver_position_probe_binary_decode_is_strict_and_preserves_transition_eviden
     assert_eq!(counts["play_offset_negative_steps_modulo_cursor"], 1);
     assert_eq!(counts["write_offset_negative_steps_modulo_cursor"], 1);
     assert_eq!(counts["emit_cap_reached_events"], 1);
+    assert_eq!(counts["negative_step_trigger_events"], 1);
+    assert_eq!(counts["burst_followup_events"], 1);
+    assert_eq!(counts["burst_active_events"], 1);
+    assert_eq!(counts["burst_trigger_cap_reached_events"], 1);
 }
 
 #[test]
@@ -8052,9 +8445,27 @@ fn output_position_source_correlation_keeps_driver_and_reanchor_lanes_separate()
     let flags = DRIVER_POSITION_PROBE_FLAG_RAW_QPC_NEGATIVE_STEP;
     let payload = driver_position_probe_payload_hex(flags);
     let mut inventory = BackendTraceXmlInventory::default();
-    analyze_backend_trace_event_chunk(&driver_wmi_probe_event_chunk(&payload), &mut inventory);
+    let correct = audio_position_event_chunk(
+        MICROSOFT_WINDOWS_AUDIO_GUID,
+        135,
+        0,
+        r#"<Data Name="OrigProcessingStart">190000</Data>
+<Data Name="NewProcessingStart">189000</Data><Data Name="StartCorrection">-100000</Data>"#,
+    );
+    let ae = audio_position_event_chunk(
+        MICROSOFT_WINDOWS_AUDIO_GUID,
+        152,
+        0,
+        r#"<Data Name="Padding">480</Data><Data Name="QPCPos">190002</Data>
+<Data Name="DevPos">960</Data><Data Name="StrmPos">1440</Data>"#,
+    );
+    for chunk in [driver_wmi_probe_event_chunk(&payload), correct, ae] {
+        analyze_backend_trace_event_chunk(&chunk, &mut inventory);
+    }
     inventory.ae_timestamp_decoded = 2;
     let probe = EndpointProbe::default();
+    probe.out_timestamp.observe(10, 20_000_000, None, 480, 0);
+    probe.out_timestamp.observe(11, 19_000_000, None, 480, 480);
     let sidecar =
         build_output_position_source_correlation(&probe, &inventory, BackendTraceLeg::Baseline);
     assert_eq!(
@@ -8080,12 +8491,18 @@ fn output_position_source_correlation_keeps_driver_and_reanchor_lanes_separate()
             .contains("separate evidence lanes")
     );
     assert_eq!(
-        sidecar["regressions"]
-            .as_array()
-            .expect("regressions array")
-            .len(),
-        0
+        sidecar["correct_position_ae_timestamp_pairs"]["paired_events"],
+        1
     );
+    let regressions = sidecar["regressions"]
+        .as_array()
+        .expect("regressions array");
+    assert_eq!(regressions.len(), 1);
+    let nearby_pairs = regressions[0]["nearby_reanchor_pairs"]
+        .as_array()
+        .expect("nearby reanchor pairs");
+    assert_eq!(nearby_pairs.len(), 1);
+    assert_eq!(nearby_pairs[0]["identity_match"], "process_thread");
 }
 
 #[test]
