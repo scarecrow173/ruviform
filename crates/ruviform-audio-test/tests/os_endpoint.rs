@@ -40,7 +40,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -2477,20 +2477,44 @@ fn run_process_with_timeout(
     }
 }
 
-fn run_backend_trace_command(
-    label: &str,
-    program: &str,
-    args: &[&str],
-    log_file: Option<&Path>,
-) -> BackendTraceCommandObservation {
-    let rendered_command = format!(
+fn backend_trace_rendered_command(program: &str, args: &[&str]) -> String {
+    format!(
         "{} {}",
         program,
         args.iter()
             .map(|arg| format!("\"{arg}\""))
             .collect::<Vec<_>>()
             .join(" ")
-    );
+    )
+}
+
+fn backend_trace_command_log_bytes(
+    rendered_command: &str,
+    output: &BackendTraceCommandOutput,
+) -> Vec<u8> {
+    let mut bytes = format!("$ {rendered_command}\n").into_bytes();
+    if let Some(code) = output.exit_code {
+        bytes.extend_from_slice(format!("exit_code={code}\n").as_bytes());
+    } else {
+        bytes.extend_from_slice(b"exit_code=spawn-error\n");
+    }
+    if let Some(error) = &output.error {
+        bytes.extend_from_slice(format!("spawn_error={error}\n").as_bytes());
+    }
+    bytes.extend_from_slice(b"--- stdout ---\n");
+    bytes.extend_from_slice(&output.stdout);
+    bytes.extend_from_slice(b"\n--- stderr ---\n");
+    bytes.extend_from_slice(&output.stderr);
+    bytes
+}
+
+fn run_backend_trace_command_capture(
+    label: &str,
+    program: &str,
+    args: &[&str],
+    log_file: Option<&Path>,
+) -> (BackendTraceCommandObservation, BackendTraceCommandOutput) {
+    let rendered_command = backend_trace_rendered_command(program, args);
     let timeout = if label == "tracerpt_xml" {
         Duration::from_secs(180)
     } else {
@@ -2498,30 +2522,30 @@ fn run_backend_trace_command(
     };
     let output = run_process_with_timeout(program, args, timeout);
     if let Some(path) = log_file {
-        let mut bytes = format!("$ {rendered_command}\n").into_bytes();
-        if let Some(code) = output.exit_code {
-            bytes.extend_from_slice(format!("exit_code={code}\n").as_bytes());
-        } else {
-            bytes.extend_from_slice(b"exit_code=spawn-error\n");
-        }
-        if let Some(error) = &output.error {
-            bytes.extend_from_slice(format!("spawn_error={error}\n").as_bytes());
-        }
-        bytes.extend_from_slice(b"--- stdout ---\n");
-        bytes.extend_from_slice(&output.stdout);
-        bytes.extend_from_slice(b"\n--- stderr ---\n");
-        bytes.extend_from_slice(&output.stderr);
-        let _ = write_artifact_bytes(path, &bytes);
+        let _ = write_artifact_bytes(
+            path,
+            &backend_trace_command_log_bytes(&rendered_command, &output),
+        );
     }
-    BackendTraceCommandObservation {
+    let observation = BackendTraceCommandObservation {
         label: label.to_owned(),
         program: program.to_owned(),
         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         exit_code: output.exit_code,
         success: output.success,
-        error: output.error,
+        error: output.error.clone(),
         log_file: log_file.map(Path::to_path_buf),
-    }
+    };
+    (observation, output)
+}
+
+fn run_backend_trace_command(
+    label: &str,
+    program: &str,
+    args: &[&str],
+    log_file: Option<&Path>,
+) -> BackendTraceCommandObservation {
+    run_backend_trace_command_capture(label, program, args, log_file).0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -4776,39 +4800,48 @@ impl BackendOsTraceControl {
     }
 
     fn prepare_providers(&mut self, paths: &BackendTracePaths) -> bool {
-        let discovery = run_backend_trace_command(
-            "provider_discovery",
-            "logman.exe",
-            &["query", "providers"],
-            Some(&paths.provider_discovery),
-        );
-        let discovery_success = discovery.success;
-        if !discovery_success {
-            self.notes.push(format!(
-                "provider discovery failed exit={:?} error={:?}; continuing with explicit provider list",
-                discovery.exit_code, discovery.error
+        let mut missing = Vec::new();
+        let mut query_failures = Vec::new();
+        let mut discovery_log = Vec::new();
+        for provider in BACKEND_TRACE_PROVIDERS
+            .iter()
+            .filter(|provider| provider.require_registered)
+        {
+            let args = ["query", "providers", provider.name];
+            let (observation, output) = run_backend_trace_command_capture(
+                "provider_discovery",
+                "logman.exe",
+                &args,
+                Some(&paths.provider_discovery),
+            );
+            discovery_log.extend_from_slice(&backend_trace_command_log_bytes(
+                &backend_trace_rendered_command("logman.exe", &args),
+                &output,
             ));
+            discovery_log.extend_from_slice(b"\n");
+            let output_text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .to_ascii_lowercase();
+            let name = provider.name.to_ascii_lowercase();
+            let guid = provider.guid.to_ascii_lowercase();
+            if !output_text.contains(&name) && !output_text.contains(&guid) {
+                missing.push(provider.name);
+            }
+            if !observation.success {
+                query_failures.push(format!(
+                    "{} exit={:?} error={:?}",
+                    provider.name, observation.exit_code, observation.error
+                ));
+            }
+            self.commands.push(observation);
         }
-        let discovery_text = fs::read(&paths.provider_discovery)
-            .map(|bytes| String::from_utf8_lossy(&bytes).to_ascii_lowercase())
-            .unwrap_or_default();
-        let missing = if discovery_success {
-            BACKEND_TRACE_PROVIDERS
-                .iter()
-                .filter(|provider| {
-                    if !provider.require_registered {
-                        return false;
-                    }
-                    let name = provider.name.to_ascii_lowercase();
-                    let guid = provider.guid.to_ascii_lowercase();
-                    !discovery_text.contains(&name) && !discovery_text.contains(&guid)
-                })
-                .map(|provider| provider.name)
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        self.commands.push(discovery);
+        if let Err(error) = write_artifact_bytes(&paths.provider_discovery, &discovery_log) {
+            self.notes.push(error);
+            return false;
+        }
         if !missing.is_empty() {
             self.notes.push(format!(
                 "required provider missing from discovery: {}",
@@ -4816,27 +4849,28 @@ impl BackendOsTraceControl {
             ));
             return false;
         }
+        if !query_failures.is_empty() {
+            self.notes.push(format!(
+                "targeted provider discovery command failed: {}",
+                query_failures.join(";")
+            ));
+            return false;
+        }
 
-        if discovery_success {
-            for (provider, log_path) in &paths.provider_logs {
-                let observation = run_backend_trace_command(
-                    "wevtutil_gp",
-                    "wevtutil.exe",
-                    &["gp", provider],
-                    Some(log_path),
-                );
-                if !observation.success {
-                    self.notes.push(format!(
-                        "wevtutil gp failed for {provider} exit={:?}",
-                        observation.exit_code
-                    ));
-                }
-                self.commands.push(observation);
-            }
-        } else {
-            self.notes.push(
-                "wevtutil provider metadata skipped after provider discovery failure".to_owned(),
+        for (provider, log_path) in &paths.provider_logs {
+            let observation = run_backend_trace_command(
+                "wevtutil_gp",
+                "wevtutil.exe",
+                &["gp", provider],
+                Some(log_path),
             );
+            if !observation.success {
+                self.notes.push(format!(
+                    "wevtutil gp failed for {provider} exit={:?}",
+                    observation.exit_code
+                ));
+            }
+            self.commands.push(observation);
         }
 
         let provider_list = backend_trace_provider_file_text();
@@ -4942,11 +4976,22 @@ impl BackendOsTraceControl {
         "incomplete".clone_into(&mut self.status);
     }
 
+    fn finish_progress(&self, phase: &str, detail: &str) {
+        eprintln!(
+            "{}_backend_os_trace_finish: {}phase={} detail={}",
+            self.leg.label(),
+            self.diagnostic_context(),
+            backend_trace_bounded_text(phase),
+            backend_trace_bounded_text(detail)
+        );
+    }
+
     fn finish(&mut self) {
         if self.finished {
             return;
         }
         self.finished = true;
+        self.finish_progress("finish", "begin");
         self.stop_before_calibration = Some(backend_trace_calibration(self.host_origin));
         if let Some(selftest) = self.selftest.as_mut() {
             selftest.unregister();
@@ -4973,6 +5018,7 @@ impl BackendOsTraceControl {
             if stop_success && etl_size.is_some_and(|size| size != 0) {
                 let etl = paths.etl.to_string_lossy().to_string();
                 let xml = paths.xml.to_string_lossy().to_string();
+                self.finish_progress("tracerpt", "begin");
                 let convert = run_backend_trace_command(
                     "tracerpt_xml",
                     "tracerpt.exe",
@@ -4980,16 +5026,32 @@ impl BackendOsTraceControl {
                     Some(&paths.convert_log),
                 );
                 let convert_success = convert.success;
+                let convert_exit = convert.exit_code;
                 self.commands.push(convert);
                 self.xml_present = convert_success
                     && backend_trace_file_size(&paths.xml).is_some_and(|size| size != 0);
+                self.finish_progress(
+                    "tracerpt",
+                    &format!("end exit={convert_exit:?} xml_present={}", self.xml_present),
+                );
                 if self.xml_present {
+                    self.finish_progress("xml-scan", "begin");
                     match scan_backend_trace_xml(&paths.xml, &self.session_name) {
-                        Ok(inventory) => self.xml_inventory = inventory,
+                        Ok(inventory) => {
+                            self.xml_inventory = inventory;
+                            self.finish_progress(
+                                "xml-scan",
+                                &format!(
+                                    "end result=ok events={}",
+                                    self.xml_inventory.events_total
+                                ),
+                            );
+                        }
                         Err(error) => {
                             self.xml_inventory.decode_error = Some(error.clone());
                             self.notes
                                 .push(format!("xml inventory scan failed: {error}"));
+                            self.finish_progress("xml-scan", "end result=error");
                         }
                     }
                 } else {
@@ -5005,12 +5067,14 @@ impl BackendOsTraceControl {
             }
         }
         self.stop_after_calibration = Some(backend_trace_calibration(self.host_origin));
+        self.finish_progress("sidecar-write", "begin");
         self.write_event_split_sidecar();
         self.write_wmi_control_probe_sidecar();
         self.write_driver_position_sidecars();
         self.write_audio_position_sidecar();
         self.write_output_position_source_sidecar();
         self.write_summary();
+        self.finish_progress("sidecar-write", "end");
         for line in self.diagnostic_lines() {
             eprintln!("{line}");
         }
@@ -6315,12 +6379,54 @@ fn pair_candidates(renders: Vec<EndpointCandidate>, captures: Vec<EndpointCandid
     pairs
 }
 
-fn spawn_watchdog() {
-    thread::spawn(|| {
+struct TestWatchdog {
+    disarmed: Arc<AtomicBool>,
+}
+
+impl TestWatchdog {
+    fn disarm(&self) {
+        self.disarmed.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for TestWatchdog {
+    fn drop(&mut self) {
+        self.disarm();
+    }
+}
+
+fn spawn_watchdog() -> TestWatchdog {
+    let disarmed = Arc::new(AtomicBool::new(false));
+    let watchdog_disarmed = Arc::clone(&disarmed);
+    thread::spawn(move || {
         thread::sleep(MAX_RUN);
+        if watchdog_disarmed.load(Ordering::SeqCst) {
+            return;
+        }
         eprintln!("os_endpoint: watchdog timeout after {MAX_RUN:?} — aborting");
         process::exit(3);
     });
+    TestWatchdog { disarmed }
+}
+
+#[test]
+fn watchdog_guard_disarms_on_drop_and_unwind() {
+    let normal_flag = {
+        let watchdog = spawn_watchdog();
+        let flag = Arc::clone(&watchdog.disarmed);
+        assert!(!flag.load(Ordering::SeqCst));
+        flag
+    };
+    assert!(normal_flag.load(Ordering::SeqCst));
+
+    let unwind_watchdog = spawn_watchdog();
+    let unwind_flag = Arc::clone(&unwind_watchdog.disarmed);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _watchdog = unwind_watchdog;
+        panic!("intentional watchdog guard unwind test");
+    }));
+    assert!(result.is_err());
+    assert!(unwind_flag.load(Ordering::SeqCst));
 }
 
 /// Audio virtual-endpoint leg — `PcmFixture` supplies the stimulus
@@ -6329,7 +6435,7 @@ fn spawn_watchdog() {
 #[test]
 #[ignore = "requires a provisioned virtual audio endpoint pair; manual opt-in check"]
 fn audio_virtual_endpoint_round_trip() {
-    spawn_watchdog();
+    let _watchdog = spawn_watchdog();
     let meta = endpoint_record(
         "rf629.audio.virtual-endpoint.render-capture",
         "marker-rms-contract-v1",
@@ -6379,7 +6485,7 @@ fn audio_virtual_endpoint_round_trip() {
 #[test]
 #[ignore = "requires a provisioned virtual render endpoint; manual opt-in check"]
 fn audio_render_timestamp_baseline() {
-    spawn_watchdog();
+    let _watchdog = spawn_watchdog();
     let meta = endpoint_record(
         RENDER_BASELINE_CASE_ID,
         "render-callback-timestamp-contract-v1",
