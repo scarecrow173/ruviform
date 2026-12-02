@@ -1,0 +1,72 @@
+== fmt-check: mise run fmt-check
+exit=0
+  [fmt-check] $ cargo fmt --all -- --check
+== check-gpui-test: mise run check ruviform-ui-gpui --features gpui-test
+exit=0
+  mbx[progress]: 30s elapsed; 14 hits, 22 misses, 2 bypassed, 2 not looked up; ~13.47s compiler work saved
+  mbx[warning]: result was not stored: absolute path has no stable cache mapping: C:\Users\akiyoshi\.cargo\git\checkouts\gpui-c4f59ca55eb5adbc\b3144f2\src\gpui.rs
+      Checking ruviform-ui-gpui v0.1.0 (G:\orca\workspaces\ruviform\rf1112-focus-acceptance\crates\ruviform-ui-gpui)
+      Finished `dev` profile [unoptimized + debuginfo] target(s) in 36.28s
+  warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+  note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+  mbx[cache]: 14 hits, 38 misses, 2 not looked up, 2 bypassed; 0 B downloaded, 0 B uploaded, 61.4 MiB stored locally
+  mbx[savings]: linked 807.3 GiB into place. copying is for people with disk to spare.
+== lint-gpui-test: mise run lint ruviform-ui-gpui --features gpui-test
+exit=101
+  1386 -     assert!(command_kinds(&observer).is_empty());
+  1386 +     assert_eq!(command_kinds(&observer), [] as [std::string::String; 0]);
+       |
+
+  error: could not compile `ruviform-ui-gpui` (test "consumer_observation") due to 26 previous errors
+  mbx[cache]: 2 hits, 17 misses, 2 not looked up; 0 B downloaded, 0 B uploaded, 5.2 MiB stored locally
+  mbx[savings]: 807.3 GiB shared among checkouts that each believe they are an only child.
+  [lint] ERROR task failed
+== lint-real-scenario: mise run lint ruviform-ui-gpui --features real-scenario
+exit=0
+  [lint] $ if [ "$#" -lt 1 ]; then
+      Checking ruviform-ui-gpui v0.1.0 (G:\orca\workspaces\ruviform\rf1112-focus-acceptance\crates\ruviform-ui-gpui)
+      Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.87s
+  warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+  note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+  mbx[cache]: 0 hits, 15 misses; 0 B downloaded, 0 B uploaded, 840.3 KiB stored locally
+  mbx[savings]: 27.0 TiB logical of old build output has been shown the door.
+== test-ui-gpui: mise run test-ui-gpui
+exit=0
+     Doc-tests ruviform_ui_gpui
+
+  running 0 tests
+
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  mbx[cache]: 20 hits, 37 misses, 2 not looked up, 3 bypassed; 0 B downloaded, 0 B uploaded, 5.5 GiB stored locally
+  mbx[savings]: 807.3 GiB in every checkout, 807.3 GiB on disk. arithmetic declined to comment.
+== test-ui-consumer-observation: mise run test-ui-consumer-observation
+exit=0
+  test observes_spectrogram_at_cell_bound_with_viewport_culling ... ok
+  test observes_meter_at_bin_bound_with_viewport_culling ... ok
+  test observes_waveform_at_bin_bound_with_long_frame_range ... ok
+
+  test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+  mbx[cache]: 0 hits, 2 misses; 0 B downloaded, 0 B uploaded, 375.2 MiB stored locally
+  mbx[savings]: linked 807.3 GiB into place. copying is for people with disk to spare.
+== test-ui-scenario-contract: mise run test-ui-scenario-contract
+exit=0
+  [test-ui-scenario-contract-gpui] test gpui_post_event_routes_receipt_and_projection ... ok
+  [test-ui-scenario-contract-gpui]
+  [test-ui-scenario-contract-gpui] test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+  [test-ui-scenario-contract-gpui]
+  [test-ui-scenario-contract-gpui] mbx[cache]: 0 hits, 1 misses; 0 B downloaded, 0 B uploaded, 315.0 MiB stored locally
+  [test-ui-scenario-contract-gpui] mbx[savings]: the checkouts are gone. their 15.7 TiB logical has gone to join them.
+  [test-ui-scenario-contract-gpui] Finished in 21.56s
+  Finished in 21.65s
+== check-ui-driver-boundary: mise run check-ui-driver-boundary
+exit=0
+      Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.58s
+       Running `mbx-launch 'target\debug\gui-boundary-guard.exe' --offline`
+  mbx[cache]: 1 hits, 4 misses, 1 bypassed; 0 B downloaded, 0 B uploaded, 132.5 MiB stored locally
+  [gui-boundary-guard] verdict: pass
+    dep-graph: pass
+    signature: pass
+    allowlist: pass
+  mbx[savings]: your deleted worktrees left 15.7 TiB logical behind. left. past tense.
