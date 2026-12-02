@@ -766,8 +766,15 @@ RvfWmiProbeCapturePositionSample
     ULONGLONG previousPresentationPosition = 0;
     ULONGLONG previousPlayOffset = 0;
     ULONGLONG previousWriteOffset = 0;
+    ULONG64 interruptQpc = 0;
+    ULONGLONG interruptTime100ns;
     ULONG flags = 0;
-    BOOLEAN selected;
+    BOOLEAN baselineSelected;
+    BOOLEAN negativeStep;
+    BOOLEAN negativeTrigger = FALSE;
+    BOOLEAN burstFollowup = FALSE;
+    BOOLEAN burstActive;
+    ULONG emissionClass = 0;
     BOOLEAN emit = FALSE;
 
     if (State == NULL || Sample == NULL ||
@@ -779,6 +786,7 @@ RvfWmiProbeCapturePositionSample
     }
 
     RtlZeroMemory(Sample, sizeof(*Sample));
+    interruptTime100ns = KeQueryInterruptTimePrecise(&interruptQpc);
 
     if (State->StreamToken == 0)
     {
@@ -821,26 +829,101 @@ RvfWmiProbeCapturePositionSample
         }
     }
 
-    selected = callIndex <= RVF_WMI_PROBE_POSITION_FIRST_SAMPLES ||
+    baselineSelected = callIndex <= RVF_WMI_PROBE_POSITION_FIRST_SAMPLES ||
         (callIndex % RVF_WMI_PROBE_POSITION_SAMPLE_INTERVAL) == 0;
+    negativeStep = (flags & (RVF_WMI_PROBE_POSITION_FLAG_RAW_QPC_NEGATIVE_STEP |
+        RVF_WMI_PROBE_POSITION_FLAG_LINEAR_NEGATIVE_STEP |
+        RVF_WMI_PROBE_POSITION_FLAG_PRESENTATION_NEGATIVE_STEP)) != 0;
 
-    if (!selected)
+    burstActive = State->BurstActive;
+    if (burstActive &&
+        ((callIndex - State->BurstStartCallIndex) > RVF_WMI_PROBE_POSITION_BURST_WINDOW_CALLS ||
+        (interruptTime100ns - State->BurstStartInterruptTime100ns) > RVF_WMI_PROBE_POSITION_BURST_WINDOW_100NS))
+    {
+        State->BurstActive = FALSE;
+        burstActive = FALSE;
+    }
+
+    if (negativeStep && !burstActive)
+    {
+        negativeTrigger = TRUE;
+        flags |= RVF_WMI_PROBE_POSITION_FLAG_NEGATIVE_STEP_TRIGGER;
+        if (State->BurstTriggerCount >= RVF_WMI_PROBE_POSITION_BURST_TRIGGER_LIMIT_PER_KEY)
+        {
+            flags |= RVF_WMI_PROBE_POSITION_FLAG_BURST_TRIGGER_CAP_REACHED;
+        }
+    }
+
+    if (burstActive)
+    {
+        flags |= RVF_WMI_PROBE_POSITION_FLAG_BURST_ACTIVE;
+        if (!negativeTrigger &&
+            State->BurstFollowupEmitCount < RVF_WMI_PROBE_POSITION_BURST_FOLLOWUP_EMIT_LIMIT &&
+            (interruptTime100ns - State->BurstLastEmitInterruptTime100ns) >= RVF_WMI_PROBE_POSITION_BURST_MIN_INTERVAL_100NS)
+        {
+            burstFollowup = TRUE;
+            flags |= RVF_WMI_PROBE_POSITION_FLAG_BURST_FOLLOWUP;
+        }
+    }
+
+    if (negativeTrigger || burstFollowup)
+    {
+        emissionClass = 2;
+    }
+    else if (baselineSelected)
+    {
+        emissionClass = 1;
+    }
+
+    if (emissionClass == 0)
     {
         InterlockedIncrement64(&g_RvfWmiProbePositionSuppressedCalls);
     }
-    else if (State->EmitCount >= RVF_WMI_PROBE_POSITION_EMIT_LIMIT_PER_KEY)
+    else if ((emissionClass == 1 &&
+        State->BaselineEmitCount >= RVF_WMI_PROBE_POSITION_BASELINE_EMIT_LIMIT_PER_KEY) ||
+        (emissionClass == 2 &&
+        State->AnomalyEmitCount >= RVF_WMI_PROBE_POSITION_ANOMALY_EMIT_LIMIT_PER_KEY) ||
+        State->EmitCount >= RVF_WMI_PROBE_POSITION_EMIT_LIMIT_PER_KEY)
     {
         InterlockedIncrement64(&g_RvfWmiProbePositionOverflowCalls);
     }
     else
     {
         State->EmitCount += 1;
+        if (emissionClass == 1)
+        {
+            State->BaselineEmitCount += 1;
+        }
+        else
+        {
+            State->AnomalyEmitCount += 1;
+        }
         InterlockedIncrement64(&g_RvfWmiProbePositionEmitCalls);
         if (State->EmitCount >= RVF_WMI_PROBE_POSITION_EMIT_LIMIT_PER_KEY)
         {
             flags |= RVF_WMI_PROBE_POSITION_FLAG_EMIT_CAP_REACHED;
         }
         emit = TRUE;
+    }
+
+    if (emit && negativeTrigger &&
+        State->BurstTriggerCount < RVF_WMI_PROBE_POSITION_BURST_TRIGGER_LIMIT_PER_KEY)
+    {
+        State->BurstTriggerCount += 1;
+        State->BurstActive = TRUE;
+        State->BurstStartCallIndex = callIndex;
+        State->BurstStartInterruptTime100ns = interruptTime100ns;
+        State->BurstLastEmitInterruptTime100ns = interruptTime100ns;
+        State->BurstFollowupEmitCount = 0;
+        flags |= RVF_WMI_PROBE_POSITION_FLAG_BURST_ACTIVE;
+    }
+    if (emit && burstFollowup)
+    {
+        State->BurstFollowupEmitCount += 1;
+    }
+    if (emit && State->BurstActive)
+    {
+        State->BurstLastEmitInterruptTime100ns = interruptTime100ns;
     }
 
     if (emit)
