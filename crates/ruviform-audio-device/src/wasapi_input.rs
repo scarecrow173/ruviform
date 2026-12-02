@@ -1341,6 +1341,8 @@ pub(crate) fn open_input_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use proptest::test_runner::TestCaseResult;
     use ruviform_audio_core::device::{InputCallbackInfo, InputTimestamp};
     use ruviform_media_core::MediaTimestamp;
     use std::sync::Mutex;
@@ -1981,6 +1983,271 @@ mod tests {
         assert_eq!(frames_seen.load(Ordering::Relaxed), 32);
         assert_eq!(errors_seen.load(Ordering::Relaxed), 2);
         assert_eq!(tracker.expected, Some(4112));
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum PacketPositionStep {
+        Contiguous,
+        ForwardGap(u64),
+        BackwardJump(u64),
+        ResetToZero,
+        RandomPosition(u64),
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct PacketPlan {
+        device_position: u64,
+        frames: u64,
+        flags: u32,
+    }
+
+    fn weighted_position() -> impl Strategy<Value = u64> {
+        prop_oneof![
+            8 => 0u64..=4096,
+            1 => any::<u64>(),
+            1 => (u64::MAX - 16)..=u64::MAX,
+        ]
+    }
+
+    fn arb_tracker_frames() -> impl Strategy<Value = u64> {
+        prop_oneof![
+            8 => 1u64..=16,
+            1 => Just(0u64),
+            1 => (u64::MAX - 16)..=u64::MAX,
+        ]
+    }
+
+    fn arb_position_step() -> impl Strategy<Value = PacketPositionStep> {
+        prop_oneof![
+            4 => Just(PacketPositionStep::Contiguous),
+            3 => (1u64..=256).prop_map(PacketPositionStep::ForwardGap),
+            2 => (1u64..=256).prop_map(PacketPositionStep::BackwardJump),
+            1 => Just(PacketPositionStep::ResetToZero),
+            1 => weighted_position().prop_map(PacketPositionStep::RandomPosition),
+        ]
+    }
+
+    fn discontinuity_flags(flagged: bool) -> u32 {
+        if flagged { DISCONTINUITY_FLAG } else { 0 }
+    }
+
+    fn materialize_packet_plan(
+        first_position: u64,
+        first_frames: u64,
+        first_flagged: bool,
+        steps: Vec<(PacketPositionStep, u64, bool)>,
+    ) -> Vec<PacketPlan> {
+        let mut plans = Vec::with_capacity(steps.len() + 1);
+        plans.push(PacketPlan {
+            device_position: first_position,
+            frames: first_frames,
+            flags: discontinuity_flags(first_flagged),
+        });
+        let mut expected = first_position.saturating_add(first_frames);
+        for (step, frames, flagged) in steps {
+            let device_position = match step {
+                PacketPositionStep::Contiguous => expected,
+                PacketPositionStep::ForwardGap(gap) => expected.saturating_add(gap),
+                PacketPositionStep::BackwardJump(distance) => expected.saturating_sub(distance),
+                PacketPositionStep::ResetToZero => 0,
+                PacketPositionStep::RandomPosition(position) => position,
+            };
+            plans.push(PacketPlan {
+                device_position,
+                frames,
+                flags: discontinuity_flags(flagged),
+            });
+            expected = device_position.saturating_add(frames);
+        }
+        plans
+    }
+
+    fn arb_handle_packet_plans() -> impl Strategy<Value = Vec<PacketPlan>> {
+        (
+            weighted_position(),
+            1u64..=8,
+            any::<bool>(),
+            prop::collection::vec((arb_position_step(), 1u64..=8, any::<bool>()), 1..24),
+        )
+            .prop_map(|(first_position, first_frames, first_flagged, steps)| {
+                materialize_packet_plan(first_position, first_frames, first_flagged, steps)
+            })
+    }
+
+    fn arb_tracker_packet_plans() -> impl Strategy<Value = Vec<PacketPlan>> {
+        (
+            weighted_position(),
+            arb_tracker_frames(),
+            any::<bool>(),
+            prop::collection::vec(
+                (arb_position_step(), arb_tracker_frames(), any::<bool>()),
+                1..24,
+            ),
+        )
+            .prop_map(|(first_position, first_frames, first_flagged, steps)| {
+                materialize_packet_plan(first_position, first_frames, first_flagged, steps)
+            })
+    }
+
+    fn classify_position(expected: Option<u64>, device_position: u64) -> PositionTransition {
+        match expected {
+            None => PositionTransition::FirstPacketAnchor,
+            Some(expected) if device_position > expected => PositionTransition::ForwardGap,
+            Some(expected) if device_position < expected => PositionTransition::BackwardJumpOrReset,
+            Some(_) => PositionTransition::Contiguous,
+        }
+    }
+
+    fn expected_events_for_packet(
+        transition: PositionTransition,
+        packet: &PacketPlan,
+    ) -> Vec<PacketEvent> {
+        let mut events = Vec::new();
+        let flagged = packet.device_position != 0 && packet.flags & DISCONTINUITY_FLAG != 0;
+        match transition {
+            PositionTransition::ForwardGap => {
+                events.push(PacketEvent::Error(DeviceError::Xrun));
+                events.push(PacketEvent::Error(DeviceError::ClockDiscontinuity));
+            }
+            PositionTransition::BackwardJumpOrReset => {
+                events.push(PacketEvent::Error(DeviceError::ClockDiscontinuity));
+            }
+            PositionTransition::FirstPacketAnchor | PositionTransition::Contiguous => {
+                if flagged {
+                    events.push(PacketEvent::Error(DeviceError::ClockDiscontinuity));
+                }
+            }
+        }
+        events.push(PacketEvent::Delivered(
+            usize::try_from(packet.frames).expect("handle-packet plans use small frame counts"),
+            Some(packet.device_position),
+        ));
+        events
+    }
+
+    fn sequence_contract_model(
+        plans: &[PacketPlan],
+    ) -> Vec<(PositionTransition, Vec<PacketEvent>)> {
+        let mut expected = None;
+        let mut groups = Vec::with_capacity(plans.len());
+        for packet in plans {
+            let transition = classify_position(expected, packet.device_position);
+            groups.push((transition, expected_events_for_packet(transition, packet)));
+            expected = Some(packet.device_position.saturating_add(packet.frames));
+        }
+        groups
+    }
+
+    fn assert_handle_packet_sequence_contract(plans: &[PacketPlan]) -> TestCaseResult {
+        let expected_groups = sequence_contract_model(plans);
+        let mut harness = PacketHarness::new();
+        let mut consumed = 0usize;
+        for (packet, (transition, expected_group)) in plans.iter().zip(expected_groups.iter()) {
+            let frames = usize::try_from(packet.frames).expect("small frame count");
+            let data = vec![0.0_f32; frames * 2];
+            harness.packet(&data, packet.frames, packet.device_position, packet.flags);
+            let events = harness.events();
+            let new_events = &events[consumed..];
+            prop_assert_eq!(new_events, expected_group.as_slice());
+            consumed = events.len();
+
+            let clock_errors = new_events
+                .iter()
+                .filter(|event| {
+                    matches!(event, &PacketEvent::Error(DeviceError::ClockDiscontinuity))
+                })
+                .count();
+            prop_assert!(
+                clock_errors <= 1,
+                "tracker- and flag-originated clock discontinuities must deduplicate"
+            );
+            if *transition == PositionTransition::ForwardGap {
+                prop_assert!(matches!(
+                    new_events.first(),
+                    Some(&PacketEvent::Error(DeviceError::Xrun))
+                ));
+                prop_assert!(matches!(
+                    new_events.get(1),
+                    Some(&PacketEvent::Error(DeviceError::ClockDiscontinuity))
+                ));
+                prop_assert!(matches!(
+                    new_events.get(2),
+                    Some(&PacketEvent::Delivered(_, _))
+                ));
+            }
+            if *transition == PositionTransition::Contiguous
+                && packet.flags & DISCONTINUITY_FLAG == 0
+            {
+                prop_assert!(
+                    new_events
+                        .iter()
+                        .all(|event| matches!(event, &PacketEvent::Delivered(..))),
+                    "a contiguous packet after re-anchor must not be reported as a new boundary"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    // These properties exercise only the adapter mapping seam below WASAPI:
+    // position sequence → error kind/order/epoch re-anchor. They are not
+    // evidence that Windows shared-mode capture surfaces a real overrun as a
+    // forward device-position gap or `DATA_DISCONTINUITY`; that OS behavior
+    // remains unverified when deterministic injection is contractually
+    // impossible.
+    proptest! {
+        /// Arbitrary contiguous, forward-gap, backward-jump, reset, random,
+        /// zero-width and `u64`-boundary position sequences are classified by
+        /// the pre-packet expectation ordering and re-anchor to saturating
+        /// arithmetic without panicking.
+        #[test]
+        fn position_tracker_classification_matches_position_order(plans in arb_tracker_packet_plans()) {
+            let mut tracker = PositionTracker::default();
+            for packet in plans {
+                let before = tracker.expected;
+                let actual = tracker.classify_and_reanchor(packet.device_position, packet.frames);
+                prop_assert_eq!(actual, classify_position(before, packet.device_position));
+                prop_assert_eq!(
+                    tracker.expected,
+                    Some(packet.device_position.saturating_add(packet.frames))
+                );
+            }
+        }
+
+        /// Boundary positions and frame counts never wrap the next expected
+        /// position; the following packet is still classified against the
+        /// saturated epoch.
+        #[test]
+        fn position_tracker_u64_boundaries_saturate_without_panics(
+            start in (u64::MAX - 16)..=u64::MAX,
+            frames in arb_tracker_frames(),
+            next in any::<u64>(),
+        ) {
+            let mut tracker = PositionTracker::default();
+            prop_assert_eq!(
+                tracker.classify_and_reanchor(start, frames),
+                PositionTransition::FirstPacketAnchor
+            );
+            prop_assert_eq!(tracker.expected, Some(start.saturating_add(frames)));
+            let before = tracker.expected;
+            prop_assert_eq!(
+                tracker.classify_and_reanchor(next, frames),
+                classify_position(before, next)
+            );
+            prop_assert_eq!(tracker.expected, Some(next.saturating_add(frames)));
+        }
+
+        /// Generated packet sequences preserve the mapping contract: forward
+        /// gaps emit `Xrun` before `ClockDiscontinuity`, a tracker/flag pair
+        /// emits at most one clock discontinuity, re-anchoring makes later
+        /// contiguous packets quiet unless flagged, and every packet remains
+        /// deliverable at its observed position.
+        #[test]
+        fn handle_packet_sequences_preserve_error_order_dedup_and_reanchor(
+            plans in arb_handle_packet_plans(),
+        ) {
+            assert_handle_packet_sequence_contract(&plans)?;
+        }
     }
 
     /// Sanity: `InputTimestamp`/`MediaTimestamp` imports used above

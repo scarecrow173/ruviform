@@ -4,7 +4,7 @@ type: "design"
 status: "approved"
 title: "Issue #629 provisioning runbook and MIDI virtual lane separation design"
 created: "2026-11-17"
-updated: "2026-11-25"
+updated: "2026-12-02"
 owners:
   - "scarecrow173"
 relations:
@@ -38,6 +38,7 @@ relations:
     - "docs/discovery/issue-629-virtual-endpoint-survey.md"
     - "docs/designs/issue-629-virtual-endpoint-lane.md"
     - "docs/designs/issue-629-wasapi-endpoint.md"
+    - "docs/designs/issue-1009-positive-overflow-redefinition.md"
     - "POLICIES.md"
   refines: []
   refined-by: []
@@ -650,7 +651,7 @@ repo 内 evidence/文書へ結び付く。COTS 候補の比較は後掲の歴史
 | MIDI device-loss disappearance observation | ✅ | run `45575005948` `midi_device_loss_observation=Pass`: before=True/exit0、during=False/exit0、after=False/exit0。正規 oracle は少なくとも disappearance を観測することであり、`Ruviform MIDI Loopback` が removal 中に WinMM enumeration から消えたことを確認した。open 中 Rust MIDI adapter への非同期通知を観測した証拠ではない。 |
 | MIDI reappearance after remove/recreate | ⚠️ | run `45575005948`: recreate と AudioEndpointBuilder/Audiosrv restart 後、45 秒（10 probe）の bounded polling でも midiIn=0/midiOut=1（GS synth のみ）のままで after=False。ただし attempt1 `45567369491` では audio reopen recovery（callbacks=38）が成功しており、attempt1 の MIDI probe は measurement bug で invalid なため、reappearance 不能とは断定しない。現行 evidence では再出現の再現性が確立していない不安定な境界である。 |
 | microphone permission denial + restore | ✅ | run `45575005948` `permission_denial_audio=Pass`: microphone consent Deny + service restart 後の capture open が exact `DeviceError::Backend("permission_denied")`。Allow restore 後に `Ruviform Cable Output` が再列挙され、clean open/start/stop・callbacks=39 を確認。どの consent layer が効いたかは単一層へ断定せず、runbook の OS 制御面として記録する。 |
-| input capture overflow deterministic injection → typed xrun observation | Fail | [run `46441303988` attempt 1 の実測](../../evidence/rf1009/content-gap-zero-fill-implementation.md): `capture-overflow-drop-input` では typed `DeviceError::Xrun`=0、`ClockDiscontinuity`=0、forward frame-position gap=0。workflow は成功したが、case は Fail。[NN3](issue-1009-non-notification-capture-xrun.md) のとおり、non-notification shared-mode capture の公開契約では position accounting と整合する drop 注入を定義できない。対応方針は Coordinator の判断待ちで、Unsupported には再分類しない。 |
+| input capture overflow deterministic injection → typed xrun observation | Unsupported | 調査済みの正式 Unsupported（[positive overflow の再定義](issue-1009-positive-overflow-redefinition.md)、[NN3](issue-1009-non-notification-capture-xrun.md)）。[run `46441303988` attempt 1 の実測](../../evidence/rf1009/content-gap-zero-fill-implementation.md)では `capture-overflow-drop-input` の typed `DeviceError::Xrun`=0、`ClockDiscontinuity`=0、forward frame-position gap=0。non-notification shared-mode capture の公開契約では position-ring-timestamp correlation を破らずに drop を表現できない。実際の shared-mode overrun が forward device-position gap や `DATA_DISCONTINUITY` として WASAPI に surface するかは、決定的注入が不能なため未検証の OS 挙動として残る。rf#1002 run `45575005948` の bounded starvation probe でも xruns/errors は 0 だった。negative content gap Pass を positive evidence へ転用しない。 |
 | input capture content gap negative control | Pass | run `46441303988` attempt 1、artifact `virtual-audio-driver-probe-windows-2025-attempt-1` の `capture-content-gap-input-negative`: `sample_gap_detected=true`、typed `DeviceError::Xrun`=0、`ClockDiscontinuity`=0、forward frame-position gap=0 で stream は継続。注入範囲は `scenario=2`、`unit=capture-frame`、`start_frame=9600`、`frame_count=1440`。registry readback `applied=true`、cleanup `cleared`（[実測記録](../../evidence/rf1009/content-gap-zero-fill-implementation.md)）。 |
 | output render underrun injection/observation | Unsupported | 調査済みの正式 Unsupported（[output render underrun の観測契約](issue-1009-output-render-underrun.md)、[調査 evidence](../../evidence/rf1009/output-render-underrun-investigation.md)）。現行 cpal/shared-mode WASAPI output contract では render-side xrun signal が adapter error callback へ届かず、typed output xrun oracle を構成できない。driver ETW/write-position staleness/loopback capture PCM/callback stall は diagnostic evidence または auxiliary oracle に留まり、typed output xrun evidence へ昇格しない。input capture evidence を output underrun evidence へ転用しない。 |
 | bounded user-mode starvation xrun probe（歴史的 negative evidence） | Unsupported | run `45575005948` `xrun_probe`: active stream（callbacks=423）に bounded user-mode starvation（2 spinner・900ms）を与えても `DeviceError::Xrun`・`ClockDiscontinuity`・`StreamInvalidated`・その他 error が 0。これは deterministic driver injection 以前の歴史的 negative evidence であり、run `45837299116` の deterministic injection 実測と混同しない。 |

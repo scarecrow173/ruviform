@@ -4,7 +4,7 @@ type: "design"
 status: "draft"
 title: "non-notification capture における xrun 注入契約（Issue #1009）"
 created: "2026-11-30"
-updated: "2026-11-30"
+updated: "2026-12-02"
 owners:
   - "scarecrow173"
 relations:
@@ -32,9 +32,11 @@ relations:
     - "docs/designs/issue-565-wasapi-input-frame-position-design.md"
     - "evidence/rf1009/non-notification-capture-xrun-investigation.md"
     - "evidence/rf1009/input-xrun-allocation-mode-trace.md"
+    - "docs/designs/issue-1009-positive-overflow-redefinition.md"
   refines:
     - "docs/designs/issue-1009-virtual-xrun-injection.md"
-  refined-by: []
+  refined-by:
+    - "docs/designs/issue-1009-positive-overflow-redefinition.md"
   derives-from:
     - "docs/designs/issue-1009-virtual-xrun-injection.md"
   derived-by: []
@@ -64,8 +66,8 @@ run `46377993502` attempt 1 で、target capture stream が non-notification の
 | NN4 | content gap の結論 | content gap zero-fill は notification count/interval から分離できる。schema 上の単位は明示 frame quantum（`start_frame`/`frame_count`）とし、driver 内部では allocation 時に byte range へ整数変換する。現行 `rf1009-xrun-case/v1` の `start_packet`/`packet_count` は notification completion 単位のまま変えず、frame quantum への移行は後続 implementation slice の schema/単位移行作業とする |
 | NN5 | oracle 非緩和 | typed Xrun、forward frame-position gap、`ClockDiscontinuity`、negative sample gap の役割を維持する。position/diagnostic/zero-fill observability、driver trace、workflow success、registry write/readback、cleanup success を Pass oracle に昇格しない |
 | NN6 | realtime invariant | frame quantum implementation でも、zero range 等の派生値を allocation 時（PASSIVE_LEVEL）にだけ計算し、RT path では整数比較のみ・allocation-free・bounded・DISPATCH_LEVEL で floating point を使わない。frame→byte 変換や端数検証を RT path に入れない。RT invariant の実装証拠は implementation slice の review/provisioned evidence で記録する |
-| NN7 | 最小 bounded fix 境界 | content gap negative case については、rf#1034 protected paths を避けた最小 bounded fix が contract 上存在し、implementation slice で frame quantum として実装された。positive overflow case については contract 上成立する bounded fix が存在しないため、Coordinator escalation / SERIAL-AFTER 条件のままとする |
-| NN8 | escalation 条件 | positive overflow の remediation に stream contract 変更（exclusive mode 等）、adapter/cpal/harness 契約変更、または undocumented な OS 挙動への依存が必要になる場合は実装せず Coordinator escalation。contract 上 `drivers/rvf-virtual-audio/adapter.cpp`、`common.cpp`、`common.h`、`RvfVirtualAudio.vcxproj`、`WmiControlProbe.*`、`crates/ruviform-audio-test/tests/os_endpoint.rs`、`evidence/rf1034/**` の変更が必要になった場合も同様に escalation / SERIAL-AFTER とする |
+| NN7 | 最小 bounded fix 境界 | content gap negative case については、rf#1034 protected paths を避けた最小 bounded fix が contract 上存在し、implementation slice で frame quantum として実装された。positive overflow case については contract 上成立する bounded fix が存在しない。2026-12-02 の判断で、non-notification shared-mode capture の positive case は正式 Unsupported へ再分類された。正本は `docs/designs/issue-1009-positive-overflow-redefinition.md` |
+| NN8 | escalation 条件 | positive overflow の remediation に stream contract 変更（exclusive mode 等）、adapter/cpal/harness 契約変更、または undocumented な OS 挙動への依存が必要になる場合は実装しない。この escalation は 2026-12-02 に Option 3（positive case 再定義）の採用で解消され、production contract を変えず正式 Unsupported とする判断へ収束した。`drivers/rvf-virtual-audio/adapter.cpp`、`common.cpp`、`common.h`、`RvfVirtualAudio.vcxproj`、`WmiControlProbe.*`、`crates/ruviform-audio-test/tests/os_endpoint.rs`、`evidence/rf1034/**` の変更は引き続き本 slice の範囲外とする |
 
 ## NN2: notification mode 利用可否の根拠
 
@@ -174,17 +176,17 @@ non-notification shared-mode capture のままでは、NN3 のとおり contract
 
 1. stream contract の変更（exclusive mode、raw/offload 等）— adapter/cpal/harness/OS 契約の変更を伴い本 slice の前提を満たさない。
 2. undocumented な audio engine 挙動への依存（position report 操作による overrun 誘発）— 公開契約に根拠がなく、実測で動いたとしても契約として採用するかは Coordinator 判断。
-3. positive case の再定義（non-notification shared-mode capture では deterministic positive 注入を Unsupported とし、AC3 の positive 観測方法そのものを見直す）— Issue 受入条件の解釈に関わるため Coordinator escalation。
+3. positive case の再定義（non-notification shared-mode capture では deterministic positive 注入を Unsupported とし、AC3 の positive 観測方法そのものを見直す）— 2026-12-02 に採用された。正本は `docs/designs/issue-1009-positive-overflow-redefinition.md`。
 
 ### escalation / SERIAL-AFTER 条件
 
-- positive overflow remediation の方向決定（上記 1-3 の選択）は Coordinator escalation とする。Worker 判断で undocumented 挙動に依存する実装を進めない。
+- positive overflow remediation の方向決定（上記 1-3 の選択）は、2026-12-02 に Option 3 へ確定した。Worker 判断で undocumented 挙動に依存する実装を進めない方針は変わらない。
 - 調査の結果、loopback fill（`common.cpp`）、adapter 初期化（`adapter.cpp`）、device interface（`common.h`/`RvfVirtualAudio.vcxproj`）、`WmiControlProbe.*`、`crates/ruviform-audio-test/tests/os_endpoint.rs`、`evidence/rf1034/**` の変更が必要だと判明した場合は実装せず、rf#1034 との順序関係を SERIAL-AFTER 相当として Coordinator へ返す。
 
 ## 後続 implementation/gate slice の境界
 
 1. content gap frame quantum implementation slice: 上表の候補ファイルを lease に取り、schema/単位移行、driver の non-notification zero range 導出、harness/controller の移行を実装する。exit evidence は対象 crate の check/lint/test lane、driver build lane、branch-ref `virtual-audio-driver-probe.yml` provisioned 実走の run id/attempt/artifact/case JSON/driver trace decode/cleanup provenance。negative case Pass（sample gap 検出かつ Xrun=0/ClockDiscontinuity=0）を typed oracle で確認する。
-2. positive overflow remediation slice: NN8 の escalation 回答に基づき方向を確定してから起こす。方向が undocumented 挙動の実測検証である場合でも、先に provisioned 実験で audio engine の overrun 検出・`DATA_DISCONTINUITY` 発火・forward device_position gap の有無を測定し、contract 採用可否を判断する。測定なしに実装しない。
+2. positive overflow remediation slice: NN8 の escalation は 2026-12-02 に Option 3 へ確定し、non-notification shared-mode capture の positive case は正式 Unsupported へ再分類された。正本は `docs/designs/issue-1009-positive-overflow-redefinition.md`。stream contract 変更や undocumented 挙動の利用は行わない。
 3. gate slice: capability matrix/runbook の xrun 行を provisioned 実測値で更新し、未対応部分を NotRun/Unsupported と区別する。本 slice では更新しない。
 
 ## 検証 lane の区分
@@ -195,4 +197,4 @@ non-notification shared-mode capture のままでは、NN3 のとおり contract
 
 - 第一に、NN3 の結論は公開契約に基づく設計判断であり、audio engine の内部実装が変われば成り立たない可能性がある。ただし undocumented 挙動に依存する design を contract にしない限り、このリスクは判断を変えない。
 - 第二に、frame quantum への移行は schema/registry/harness/controller の同時更新を要し、v1/v2 混在期間の解釈ミスが negative control の信頼性を損ない得る。移行は単一 implementation slice で原子的に行い、併記期間の暗黙換算を禁止する。
-- 第三に、positive case が Unsupported 相当へ再定義される場合、Issue #1009 の AC3（決定的注入の provisioned evidence）の解釈が変わる。これは Issue 受入条件の変更であり、Coordinator/Issue 上の判断として記録する必要がある。
+- 第三に、positive case は 2026-12-02 に正式 Unsupported へ再定義された。これは Issue #1009 の AC3（決定的注入の provisioned evidence）の解釈変更であり、evidence 内の Issue コメント文案を Coordinator が投稿して記録する。正本は `docs/designs/issue-1009-positive-overflow-redefinition.md`。
