@@ -1,0 +1,39 @@
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:18.5943875Z    Compiling ruviform-plugin-test-vst3 v0.1.0 (D:\a\ruviform\ruviform\crates\ruviform-plugin-test-vst3)
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:21.3835919Z     Finished `test` profile [unoptimized + debuginfo] target(s) in 3.07s
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:21.4038109Z      Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-786122014aa2df75.exe)
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:21.4252489Z
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:21.4253675Z running 14 tests
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:21.8623602Z test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:21.8666334Z test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:22.0958460Z test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:22.1277745Z test attach_integration::attach_midi_note_off_releases_to_silence ... FAILED
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:22.3206992Z test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:22.3969566Z test real_test_plugin_l1_instrument_note_lifecycle ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:22.4326442Z test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:22.5004359Z test real_test_plugin_l1_full_series ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:22.5027225Z test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:22.6139395Z test real_test_plugin_l1_kill_reports_failed_once ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:22.7421714Z test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:22.8418140Z test real_test_plugin_l1_instrument_transport_clicks ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:22.9284829Z test test_gain_static_snapshot ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1512868Z test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1513520Z
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1513653Z failures:
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1513809Z
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1514214Z ---- attach_integration::attach_midi_note_off_releases_to_silence stdout ----
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1514806Z
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1515748Z thread 'attach_integration::attach_midi_note_off_releases_to_silence' (7372) panicked at crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:1871:9:
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1517707Z assertion `left == right` failed: note-on at offset 0 → voice frame 0 at sample 0
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1518446Z   left: 1047010144
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1518794Z  right: 3212836864
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1519609Z note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1520467Z
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1520477Z
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1520608Z failures:
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1521046Z     attach_integration::attach_midi_note_off_releases_to_silence
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1521484Z
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1521950Z test result: FAILED. 13 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.73s
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1522602Z
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1536193Z error: test failed, to rerun pass `-p ruviform-plugin-test-clap --test l1_real_test_plugin_e2e`
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.1918880Z ^[[32m^[[1m[test-l1-real-plugin]^[[0m ^[[31mERROR^[[0m task failed
+l1-real-verify (windows-latest)	Run real-plugin L1 lane (mise run test-l1-real-plugin)	2026-12-02T10:38:23.3082808Z ##[error]Process completed with exit code 1.

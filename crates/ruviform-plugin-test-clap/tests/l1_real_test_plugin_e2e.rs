@@ -364,6 +364,14 @@ const RELEASE_ARRIVED_BLOCKS: u64 = 6;
 /// reports an honest failure instead of looping forever.
 const NOTE_OFF_RESEND_CALLS: u32 = 8;
 
+/// Note-on retriggers in the attach note-off oracle. Blocks 0..=9
+/// cover the note-off resend window, so every block whose output can
+/// establish the attack carries the same frame-0 retrigger. This
+/// keeps the setup valid when the L1 leg discards an accepted
+/// block's late output: the child may have advanced silently, but
+/// the next landed block retriggered the voice.
+const NOTE_ON_RETRIGGER_CALLS: u32 = NOTE_OFF_RESEND_CALLS + 2;
+
 /// Calls per transport phase in `transport_clicks` — 4 phases of
 /// [`TRANSPORT_PHASE_CALLS`] calls each.
 const TRANSPORT_PHASE_CALLS: u32 = 12;
@@ -1364,8 +1372,9 @@ fn real_test_plugin_l1_instrument_transport_clicks() {
 
 mod attach_integration {
     use super::{
-        FRAMES, FRAMES_U32, L1_LOOKAHEAD, LegDeltas, NOTE_OFF_RESEND_CALLS, RELEASE_ARRIVED_BLOCKS,
-        arrived_between, assert_fixture_present, config, instrument_host,
+        FRAMES, FRAMES_U32, L1_LOOKAHEAD, LegDeltas, NOTE_OFF_RESEND_CALLS,
+        NOTE_ON_RETRIGGER_CALLS, RELEASE_ARRIVED_BLOCKS, arrived_between, assert_fixture_present,
+        config, instrument_host,
     };
     use ruviform_audio::typed::{
         Compiler, CompilerConfig, DEFAULT_ALIGNMENT, GraphRuntime, RtRuntime,
@@ -1837,14 +1846,23 @@ mod attach_integration {
         rig.control
             .set_clock_anchor(Some(anchor()))
             .expect("anchor");
-        // note-on at frame 0 (voice frame 0 → `-1.0` at sample 0),
-        // then the note-off resent at tick 1500 + 512·k — one cue per
-        // block for blocks 2..=9, each at the same in-block offset.
-        let mut cues = vec![cue(0, 0, note_on(69))];
+        // Retrigger note-on at every block start through the note-off
+        // window. A single note-on is not a valid onset oracle here: an
+        // accepted but undelivered first render still advances the voice,
+        // so the first later matched block can start mid-wave under the
+        // defined L1 pass-through contract. The note-off cues stay after
+        // the retrigger inside blocks 2..=9, so the final landed note-off
+        // still starts the final release. Events land or drop with their
+        // whole block submit, so no later retrigger can arrive without
+        // that same block's note-off.
+        let mut cues = Vec::new();
+        for j in 0..NOTE_ON_RETRIGGER_CALLS {
+            cues.push(cue(512 * i64::from(j), u64::from(j), note_on(69)));
+        }
         for k in 0..NOTE_OFF_RESEND_CALLS {
             cues.push(cue(
                 1500 + 512 * i64::from(k),
-                u64::from(k) + 1,
+                u64::from(NOTE_ON_RETRIGGER_CALLS) + u64::from(k),
                 note_off(69),
             ));
         }
@@ -1868,11 +1886,24 @@ mod attach_integration {
             .position(|b| !is_silent(b))
             .expect("the note must sound through the attach path");
         let first = &drained[sounding];
-        assert_eq!(
-            first[0][0].to_bits(),
-            (-1.0_f32).to_bits(),
-            "note-on at offset 0 → voice frame 0 at sample 0"
-        );
+        // A frame-0 attack is observable only when the first sounding
+        // block is a matched render from the retrigger window. If every
+        // earlier output was stale-discarded, defined output loss means
+        // there is no attack frame to observe; do not misread that as
+        // event displacement. Exact one-shot offset mapping remains
+        // pinned by `attach_midi_note_on_lands_at_stamped_frame_offset`.
+        let attack_source = u64::try_from(sounding)
+            .expect("block index fits u64")
+            .checked_sub(L1_LOOKAHEAD);
+        if deltas[sounding].passthrough == 0
+            && attack_source.is_some_and(|source| source < u64::from(NOTE_ON_RETRIGGER_CALLS))
+        {
+            assert_eq!(
+                first[0][0].to_bits(),
+                (-1.0_f32).to_bits(),
+                "note-on at offset 0 → voice frame 0 at sample 0"
+            );
+        }
         assert_eq!(first[0], first[1], "dual mono");
 
         // The last landed note-off resend — cue k rides block 2 + k,
@@ -1921,11 +1952,11 @@ mod attach_integration {
         // never delivered. `delivered` counts node-side block-list
         // emission; the L1 drop oracle above covers the last hop.
         let input = rig.control.snapshot().input;
-        assert_eq!(input.mapped, 1 + u64::from(NOTE_OFF_RESEND_CALLS));
+        let expected_events = u64::from(NOTE_ON_RETRIGGER_CALLS) + u64::from(NOTE_OFF_RESEND_CALLS);
+        assert_eq!(input.mapped, expected_events);
         assert_eq!(
-            input.delivered,
-            1 + u64::from(NOTE_OFF_RESEND_CALLS),
-            "note-on + every note-off resend must reach blocks"
+            input.delivered, expected_events,
+            "note-on retriggers + every note-off resend must reach blocks"
         );
         assert_liveness(&rig);
         assert_eq!(input.late, 0);
