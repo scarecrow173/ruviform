@@ -321,6 +321,7 @@ Directory: `docs/designs`
 | DESIGN-034QqV7xR1009ZkLmNu | 仮想 endpoint の決定的 xrun 注入と adapter 観測契約（Issue #1009） | draft | [issue-1009-virtual-xrun-injection.md](./issue-1009-virtual-xrun-injection.md) |
 | DESIGN-1009NnCapXrunK3mQwZ | non-notification capture における xrun 注入契約（Issue #1009） | draft | [issue-1009-non-notification-capture-xrun.md](./issue-1009-non-notification-capture-xrun.md) |
 | DESIGN-034OutR1009RenderXrun | output render underrun の観測契約（Issue #1009） | draft | [issue-1009-output-render-underrun.md](./issue-1009-output-render-underrun.md) |
+| DESIGN-1009PosXrunRedefA3qZ | positive capture overflow の正式 Unsupported 再定義（Issue #1009） | draft | [issue-1009-positive-overflow-redefinition.md](./issue-1009-positive-overflow-redefinition.md) |
 
 | DESIGN-IU1lGo1bpX6HshjnfG5CFw | rf#1071 OfflineRenderSupport Verified scoped attestation foundation | proposed | [rf1071-offline-render-support.md](./rf1071-offline-render-support.md) |
 | DESIGN-rf1072coordinatedcapture | rf#1072 coordinated state capture agreement foundation | proposed | [rf1072-coordinated-state-capture.md](./rf1072-coordinated-state-capture.md) |
