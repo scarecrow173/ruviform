@@ -86,7 +86,7 @@ jobs:
         shell: pwsh
         run: |
           $os = '${{ matrix.os }}'
-          Remove-Item "vaudio-probe-$os.json", "vaudio-state-$os.json", "vaudio-primitive-state.json", "vaudio-unprovision-state.json", "vaudio-primitive-provision", "vaudio-primitive-unprovision", "stage-*-$os.txt", "endpoint-probe-$os.txt", "midi-endpoint-probe-$os.txt", "os-endpoint-run-metadata-$os", "os-endpoint-midi-e2e-run-metadata-$os", "native-wasapi-probe-$os", "fault-*-$os*", 'vaudio-pkg', 'vaudio-cert.cer' -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "vaudio-probe-$os.json", "vaudio-state-$os.json", "vaudio-primitive-state.json", "vaudio-unprovision-state.json", "vaudio-primitive-provision", "vaudio-primitive-unprovision", "stage-*-$os.txt", "endpoint-probe-$os.txt", "midi-endpoint-probe-$os.txt", "os-endpoint-run-metadata-$os", "os-endpoint-midi-e2e-run-metadata-$os", "native-wasapi-probe-$os", "cpal-wasapi-probe-$os", "fault-*-$os*", 'vaudio-pkg', 'vaudio-cert.cer' -Recurse -Force -ErrorAction SilentlyContinue
 
       # endpoint_probe 実行用の Rust toolchain。driver install 経路とは独立
       # に復元し、endpoint-probe stage がいつでも走れる状態にしておく。
@@ -721,6 +721,78 @@ jobs:
           Add-StageRecord -JsonPath $json -Stage native-wasapi-scheduling-probe -Status $status -Detail $detail -ExitCode $testExit
           exit 0
 
+      # cpal-wasapi-scheduling-probe: rf#1118 diagnostic slice。
+      # native-wasapi-scheduling-probe が CPAL 非経由の raw 系列を記録するのに対し、
+      # こちらは vendored CPAL 0.18.2 の test-only 診断 hook（feature
+      # `rf1118-diagnostics`、env opt-in）経由で、production adapter と同一 stream の
+      # CPAL 実呼出 raw 値・call ordering を bounded case matrix で記録する。
+      # consumer oracle とは独立した leg であり、trigger 未発生は仮説反証ではなく、
+      # Pass/NotRun は harness 完走または endpoint 不在の正直な終端として扱う。
+      - name: Stage cpal-wasapi-scheduling-probe
+        if: always()
+        shell: pwsh
+        env:
+          RUVIFORM_RUN_REPO: ${{ github.repository }}
+          RUVIFORM_RUN_SHA: ${{ github.sha }}
+        run: |
+          . ./tools/testsigned-driver/probe-stage.ps1
+          $os = '${{ matrix.os }}'
+          $json = "vaudio-probe-$os.json"
+          $log = "stage-cpal-wasapi-scheduling-probe-$os.txt"
+          $collect = "cpal-wasapi-probe-$os"
+          New-Item -ItemType File -Force $log | Out-Null
+          New-Item -ItemType Directory -Force $collect | Out-Null
+
+          $out = @()
+          $controllerError = ''
+          try {
+            $out = @(& ./tools/virtual-audio-driver/Invoke-CpalWasapiClockProbe.ps1 -Os $os 2>&1)
+          } catch {
+            $controllerError = $_.Exception.Message
+          }
+          foreach ($line in $out) { "  $line" | Out-Probe $log }
+          if ($controllerError) { "  controller invocation error: $controllerError" | Out-Probe $log }
+
+          $exitLine = @($out | Where-Object { "$_" -match '^cpal_probe_exit=' }) | Select-Object -Last 1
+          $testExit = if ($exitLine) { [int]($exitLine -replace '^cpal_probe_exit=', '') } else { -1 }
+          $copiedLine = @($out | Where-Object { "$_" -match '^cpal_probe_copied=' }) | Select-Object -Last 1
+          $copied = if ($copiedLine) { [int]($copiedLine -replace '^cpal_probe_copied=', '') } else { 0 }
+          $copyFailureLine = @($out | Where-Object { "$_" -match '^cpal_probe_copy_failures=' }) | Select-Object -Last 1
+          $copyFailures = if ($copyFailureLine) { [int]($copyFailureLine -replace '^cpal_probe_copy_failures=', '') } else { 99 }
+          $artifactLines = @($out | Where-Object { "$_" -match '^cpal_wasapi_probe_artifact:' })
+          $metadataJsonLines = @($out | Where-Object { "$_" -match '^run_metadata:\s*(\{.*\})\s*$' })
+          $metadata = $null
+          $metadataProblem = ''
+          if ($metadataJsonLines.Count -eq 1 -and "$($metadataJsonLines[0])" -match '^run_metadata:\s*(\{.*\})\s*$') {
+            try {
+              $metadata = $Matches[1] | ConvertFrom-Json -ErrorAction Stop
+              if ($metadata.level -ne 'ext-l3') { $metadataProblem = "level=$($metadata.level)" }
+              elseif ($metadata.environment_kind -ne 'virtual-os-endpoint') { $metadataProblem = "environment=$($metadata.environment_kind)" }
+              elseif ($metadata.repo -ne ${env:RUVIFORM_RUN_REPO}) { $metadataProblem = "repo=$($metadata.repo)" }
+              elseif ($metadata.sha -ne ${env:RUVIFORM_RUN_SHA}) { $metadataProblem = "sha=$($metadata.sha)" }
+              elseif ($metadata.result -notin @('pass', 'not-run')) { $metadataProblem = "result=$($metadata.result)" }
+            } catch {
+              $metadataProblem = "parse-error: $($_.Exception.Message)"
+            }
+          } else {
+            $metadataProblem = "records=$($metadataJsonLines.Count)"
+          }
+          $summaryCount = @(Get-ChildItem $collect -Filter 'cpal-wasapi-summary-*.json' -ErrorAction SilentlyContinue).Count
+          $eventCount = @(Get-ChildItem $collect -Filter 'cpal-wasapi-events-*.jsonl' -ErrorAction SilentlyContinue).Count
+          $metadataFileCount = @(Get-ChildItem $collect -Filter 'run-metadata-*.json' -ErrorAction SilentlyContinue).Count
+          "  collected: summaries=$summaryCount events=$eventCount metadata_files=$metadataFileCount copied=$copied" | Out-Probe $log
+
+          $status = 'ok'
+          if ($controllerError -or $testExit -ne 0 -or $copyFailures -ne 0) { $status = 'error' }
+          if ($metadataProblem) { $status = 'error' }
+          if ($metadataFileCount -ne 1 -or $artifactLines.Count -ne 14 -or $summaryCount -ne 14 -or $eventCount -ne 14) { $status = 'error' }
+          $detail = "test_exit=$testExit; artifacts=$($artifactLines.Count); summaries=$summaryCount; events=$eventCount; metadata_files=$metadataFileCount; copied=$copied; copy_failures=$copyFailures"
+          if ($metadata -and $metadata.result) { $detail += "; result=$($metadata.result)" }
+          if ($metadataProblem) { $detail += "; metadata_problem=$metadataProblem" }
+          if ($controllerError) { $detail += "; controller_error=$controllerError" }
+          Add-StageRecord -JsonPath $json -Stage cpal-wasapi-scheduling-probe -Status $status -Detail $detail -ExitCode $testExit
+          exit 0
+
       # os-endpoint-midi-e2e: Issue #253 AC1/AC6 — provisioned RvfMidi
       # loopback pair 経由で production WinMM backend → InputTx →
       # InputStage → attach → typed graph → out-of-process VST3
@@ -1038,6 +1110,7 @@ jobs:
             os-endpoint-run-metadata-${{ matrix.os }}/
             os-endpoint-midi-e2e-run-metadata-${{ matrix.os }}/
             native-wasapi-probe-${{ matrix.os }}/
+            cpal-wasapi-probe-${{ matrix.os }}/
             fault-*-${{ matrix.os }}*
             xrun-cases-${{ matrix.os }}/
             crashdumps/
