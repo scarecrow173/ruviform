@@ -193,6 +193,184 @@ impl EndpointProcessOutcome {
     }
 }
 
+/// An opaque token identifying one L1 endpoint attach.
+///
+/// The token is minted by `PluginHost::prepare_endpoint` before the RT leg
+/// moves into the endpoint. It is fixed-length and `Copy`; consumers may
+/// store and compare it, but must not interpret its fields as a versioning
+/// contract. The host-run discriminator, slot, instance generation and
+/// attach sequence together prevent a same-slot re-attach, a later instance
+/// generation, or a foreign host from aliasing the receipt target.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EndpointDetachToken {
+    host_run: u64,
+    slot: u32,
+    instance_generation: u16,
+    attach_sequence: u64,
+}
+
+impl EndpointDetachToken {
+    /// Creates a token inside the host boundary.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub(crate) const fn new(
+        host_run: u64,
+        slot: u32,
+        instance_generation: u16,
+        attach_sequence: u64,
+    ) -> Self {
+        Self {
+            host_run,
+            slot,
+            instance_generation,
+            attach_sequence,
+        }
+    }
+
+    /// Creates a token from raw parts for negative oracle tests.
+    ///
+    /// This constructor is not a minting capability: every token is plain
+    /// data, and the host decides whether the value names a retained attach.
+    /// It is hidden because production consumers should only use tokens
+    /// returned by endpoints or bridge controls.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn from_parts(
+        host_run: u64,
+        slot: u32,
+        instance_generation: u16,
+        attach_sequence: u64,
+    ) -> Self {
+        Self::new(host_run, slot, instance_generation, attach_sequence)
+    }
+
+    /// Host-run discriminator inside the opaque token.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn host_run(self) -> u64 {
+        self.host_run
+    }
+
+    /// Slot inside the opaque token.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn slot(self) -> u32 {
+        self.slot
+    }
+
+    /// Instance generation inside the opaque token.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn instance_generation(self) -> u16 {
+        self.instance_generation
+    }
+
+    /// Attach sequence inside the opaque token.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn attach_sequence(self) -> u64 {
+        self.attach_sequence
+    }
+}
+
+/// A proved detach failure for an L1 endpoint leg.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EndpointDetachFailure {
+    /// The instance generation was destroyed while the endpoint leg for this
+    /// attach had not been accepted back by the host. A leg returned after
+    /// that point is teardown residue, never success.
+    DestroyedBeforeReturn,
+}
+
+/// A reason detach completion was not observed, without proving failure.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EndpointDetachUnobservability {
+    /// The endpoint is still detached or its leg return has not reached a
+    /// bounded host-side drain. Later observation may still succeed.
+    ReturnPending,
+    /// The caller finalized the receipt before the host accepted the leg.
+    /// This closes the observation window; it is not evidence that the leg
+    /// never returned.
+    FinalizedBeforeReturn,
+}
+
+/// A reason a token names no retained receipt.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EndpointDetachUnknown {
+    /// The token belongs to a different host run.
+    ForeignToken,
+    /// The token is not a retained attach receipt of this host.
+    UnknownToken,
+    /// The token was minted by this host but bounded retention evicted its
+    /// receipt.
+    Expired,
+}
+
+/// The typed result of one endpoint detach observation.
+///
+/// `Success` means the leg carrying the exact same attach token was accepted
+/// by the host before the target instance generation was destroyed. It does
+/// not mean merely that some endpoint object was dropped. `Failure` is a
+/// proved negative outcome, `Unobserved` is an open or explicitly closed
+/// observation window, and `Unknown` covers foreign, forged, never-minted and
+/// evicted tokens. No non-`Success` variant may be read as success.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EndpointDetachStatus {
+    /// The exact attach leg was accepted before instance destruction.
+    Success,
+    /// The detach is known to have failed.
+    Failure(EndpointDetachFailure),
+    /// The host cannot yet or can no longer observe completion.
+    Unobserved(EndpointDetachUnobservability),
+    /// The token names no retained receipt of this host.
+    Unknown(EndpointDetachUnknown),
+}
+
+/// One bounded detach receipt query result.
+///
+/// The receipt repeats the queried token so a consumer cannot accidentally
+/// attribute the status to a different instance generation or attach.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EndpointDetachReceipt {
+    /// The token this status answers for.
+    pub token: EndpointDetachToken,
+    /// The typed observation result.
+    pub status: EndpointDetachStatus,
+}
+
+impl EndpointDetachReceipt {
+    /// Creates a receipt from its parts.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn new(token: EndpointDetachToken, status: EndpointDetachStatus) -> Self {
+        Self { token, status }
+    }
+}
+
 /// High bit partitioning doorbell seqs from command seqs — see the
 /// module docs. The child echoes it; the reader demultiplexes on it.
 pub(crate) const BLOCK_SEQ_FLAG: u64 = 1 << 63;

@@ -2927,6 +2927,13 @@ pub(crate) struct L1Instance {
     /// the endpoint's `last_output` was sized for is never
     /// outgrown.
     endpoint_bound: Option<(u32, u32)>,
+    /// The token of the currently detached attach. Cleared with the
+    /// rest of the per-attach channel state once the leg is home.
+    active_detach_token: Option<data::EndpointDetachToken>,
+    /// The token whose leg has been accepted back through the bounded
+    /// return channel. Kept until the next attach so the composite can
+    /// harvest the acceptance even when no receipt query interleaves.
+    accepted_detach_token: Option<data::EndpointDetachToken>,
     /// Sample rate of the last successful `Activate` — the
     /// composite reads it to size the endpoint input scratch.
     /// `Some` exactly when a staging ring is armed.
@@ -3020,6 +3027,8 @@ impl L1Instance {
             return_rx: None,
             arm_collector: None,
             endpoint_bound: None,
+            active_detach_token: None,
+            accepted_detach_token: None,
             activated_sample_rate: None,
             segment: parts.segment,
             source_leases: parts.source_leases,
@@ -3564,6 +3573,7 @@ impl L1Instance {
         &mut self,
         bound_max_frames: u32,
         bound_channels: u32,
+        detach_token: data::EndpointDetachToken,
     ) -> Result<data::EndpointLegParts, HostError> {
         self.drain_endpoint_channels();
         // (1) lifecycle/state — before anything moves (the same
@@ -3597,7 +3607,7 @@ impl L1Instance {
         // returning so a rejected attach leaves the instance
         // attachable/processable.
         let leg = self.rt.take().expect("presence checked above");
-        Ok(self.endpoint_channel_setup(leg, bound_max_frames, bound_channels))
+        Ok(self.endpoint_channel_setup(leg, bound_max_frames, bound_channels, detach_token))
     }
 
     /// The post-take half of [`L1Instance::prepare_endpoint`] —
@@ -3626,6 +3636,7 @@ impl L1Instance {
         mut leg: data::RtLeg,
         bound_max_frames: u32,
         bound_channels: u32,
+        detach_token: data::EndpointDetachToken,
     ) -> data::EndpointLegParts {
         let (mut arm_tx, arm_rx) = ruviform_rt::channel::<Arc<data::Staging>>(2);
         let (arm_retirer, arm_collector) = ruviform_rt::retire_channel::<Arc<data::Staging>>(4);
@@ -3651,6 +3662,8 @@ impl L1Instance {
         self.return_rx = Some(return_rx);
         self.arm_collector = Some(arm_collector);
         self.endpoint_bound = Some((bound_max_frames, bound_channels));
+        self.active_detach_token = Some(detach_token);
+        self.accepted_detach_token = None;
         // (8) the parts `crate::endpoint` assembles `L1Endpoint` from.
         data::EndpointLegParts {
             leg,
@@ -3745,8 +3758,13 @@ impl L1Instance {
         {
             // Restore only — `clear_endpoint_fields` stays on the
             // non-RT drain (the stale ends' teardown is destructor
-            // work).
+            // work). The acceptance fact survives the later clear so
+            // the composite can harvest the exact attach token even
+            // when no receipt query interleaves before a re-attach.
             self.rt = Some(leg);
+            if self.accepted_detach_token.is_none() {
+                self.accepted_detach_token = self.active_detach_token;
+            }
         }
     }
 
@@ -3766,6 +3784,21 @@ impl L1Instance {
         self.return_rx = None;
         self.arm_collector = None;
         self.endpoint_bound = None;
+        self.active_detach_token = None;
+    }
+
+    /// The token of the currently detached endpoint attach, if any.
+    ///
+    /// **RT contract:** non-RT only — plain field read.
+    pub(crate) fn active_detach_token(&self) -> Option<data::EndpointDetachToken> {
+        self.active_detach_token
+    }
+
+    /// The token whose endpoint leg was accepted back before destruction.
+    ///
+    /// **RT contract:** non-RT only — plain field read.
+    pub(crate) fn accepted_detach_token(&self) -> Option<data::EndpointDetachToken> {
+        self.accepted_detach_token
     }
 
     /// Per-block processing latency the instance's armed ring adds
@@ -4192,6 +4225,8 @@ impl L1Instance {
             return_rx: None,
             arm_collector: None,
             endpoint_bound: None,
+            active_detach_token: None,
+            accepted_detach_token: None,
             activated_sample_rate: activated_frames.map(|_| 48_000),
             segment,
             // Fixture instances minted no sources — the registrar
@@ -4225,6 +4260,10 @@ mod tests {
         ProcessConfig::new(SampleRate::new(48_000).unwrap(), min_frames, max_frames).unwrap()
     }
 
+    fn detach_token_for_test() -> data::EndpointDetachToken {
+        data::EndpointDetachToken::new(1, 0, 0, 1)
+    }
+
     /// One `L1Instance::process` block over mono planar views — the
     /// erased `HostInput`/`HostOutput` surface.
     fn run_block(instance: &mut L1Instance) -> Result<ProcessResult, HostError> {
@@ -4247,7 +4286,9 @@ mod tests {
     #[test]
     fn prepare_endpoint_takes_leg_and_blocks_reattach() {
         let mut instance = L1Instance::test_fixture(LifecycleState::Activated, Some(512));
-        let mut parts = instance.prepare_endpoint(512, 2).unwrap();
+        let mut parts = instance
+            .prepare_endpoint(512, 2, detach_token_for_test())
+            .unwrap();
         assert!(instance.rt.is_none());
         assert!(instance.arm_tx.is_some());
         assert!(instance.return_rx.is_some());
@@ -4262,7 +4303,7 @@ mod tests {
         assert!(Arc::ptr_eq(&parts.mirror, &instance.rt_state));
         // Single-endpoint rule — `rt.is_none()` is authoritative.
         assert!(matches!(
-            instance.prepare_endpoint(512, 2),
+            instance.prepare_endpoint(512, 2, detach_token_for_test()),
             Err(HostError::EndpointUnavailable)
         ));
     }
@@ -4276,7 +4317,7 @@ mod tests {
         // is `Err(Lifecycle)`.
         let mut failed = L1Instance::test_fixture(LifecycleState::Failed, Some(512));
         assert!(matches!(
-            failed.prepare_endpoint(512, 2),
+            failed.prepare_endpoint(512, 2, detach_token_for_test()),
             Err(HostError::Failed)
         ));
         assert!(failed.rt.is_some());
@@ -4288,7 +4329,7 @@ mod tests {
             let mut instance = L1Instance::test_fixture(state, None);
             assert!(
                 matches!(
-                    instance.prepare_endpoint(512, 2),
+                    instance.prepare_endpoint(512, 2, detach_token_for_test()),
                     Err(HostError::Lifecycle(_))
                 ),
                 "{state:?} must reject with Lifecycle"
@@ -4308,7 +4349,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    instance.prepare_endpoint(frames, channels),
+                    instance.prepare_endpoint(frames, channels, detach_token_for_test()),
                     Err(HostError::Prepare(PrepareError::UnsupportedConfig))
                 ),
                 "bounds ({frames}, {channels}) must reject with Prepare"
@@ -4316,7 +4357,11 @@ mod tests {
             assert!(instance.rt.is_some());
         }
         // A legal bound still attaches — nothing was consumed.
-        assert!(instance.prepare_endpoint(512, 2).is_ok());
+        assert!(
+            instance
+                .prepare_endpoint(512, 2, detach_token_for_test())
+                .is_ok()
+        );
         assert!(instance.rt.is_none());
     }
 
@@ -4331,7 +4376,9 @@ mod tests {
     #[test]
     fn detached_process_returns_endpoint_unavailable_then_restores() {
         let mut instance = L1Instance::test_fixture(LifecycleState::Processing, Some(512));
-        let mut parts = instance.prepare_endpoint(512, 2).unwrap();
+        let mut parts = instance
+            .prepare_endpoint(512, 2, detach_token_for_test())
+            .unwrap();
         assert!(matches!(
             run_block(&mut instance),
             Err(HostError::EndpointUnavailable)
@@ -4362,7 +4409,11 @@ mod tests {
         assert!(instance.endpoint_bound.is_none());
         assert!(instance.pending_arm.is_none());
         assert_eq!(instance.arm_retire_overflows(), 0);
-        assert!(instance.prepare_endpoint(512, 2).is_ok());
+        assert!(
+            instance
+                .prepare_endpoint(512, 2, detach_token_for_test())
+                .is_ok()
+        );
     }
 
     /// The public `latency_frames` gates on the mirror while the
@@ -4402,7 +4453,9 @@ mod tests {
     #[test]
     fn pending_arm_is_latest_wins_and_retries() {
         let mut instance = L1Instance::test_fixture(LifecycleState::Activated, Some(512));
-        let mut parts = instance.prepare_endpoint(512, 2).unwrap();
+        let mut parts = instance
+            .prepare_endpoint(512, 2, detach_token_for_test())
+            .unwrap();
         let config = config(1, 512);
         let ring = |generation| Arc::new(data::Staging::new(3, 512, generation));
         // Channel is `[seed]` — g2 fills it; g3/g4 go pending,
@@ -4432,7 +4485,9 @@ mod tests {
     #[test]
     fn activate_above_attach_bound_is_rejected_while_detached() {
         let mut instance = L1Instance::test_fixture(LifecycleState::Activated, Some(512));
-        let _parts = instance.prepare_endpoint(512, 2).unwrap();
+        let _parts = instance
+            .prepare_endpoint(512, 2, detach_token_for_test())
+            .unwrap();
         assert!(matches!(
             instance.execute(wire::Command::Activate {
                 config: config(1, 1024),
@@ -4469,7 +4524,9 @@ mod tests {
     #[test]
     fn restored_leg_rearms_to_the_newer_staging() {
         let mut instance = L1Instance::test_fixture(LifecycleState::Activated, Some(512));
-        let mut parts = instance.prepare_endpoint(512, 2).unwrap();
+        let mut parts = instance
+            .prepare_endpoint(512, 2, detach_token_for_test())
+            .unwrap();
         instance.arm_staging(Arc::new(data::Staging::new(3, 512, 2)), config(1, 512));
         // The g2 arm queued behind the seed; the leg is still gen 1.
         assert!(parts.return_tx.try_push(parts.leg).is_ok());
@@ -4477,7 +4534,9 @@ mod tests {
         // The restored leg is re-armed to `Inner::staging` (gen 2)
         // — the endpoint never consumed the queued arm.
         assert_eq!(instance.rt.as_ref().unwrap().armed_generation(), 2);
-        let mut parts = instance.prepare_endpoint(512, 2).unwrap();
+        let mut parts = instance
+            .prepare_endpoint(512, 2, detach_token_for_test())
+            .unwrap();
         assert_eq!(parts.leg.armed_generation(), 2);
         // The seed is now the same-generation normalized no-op.
         assert_eq!(parts.arm_rx.try_pop().unwrap().generation, 2);
@@ -4492,7 +4551,9 @@ mod tests {
     #[test]
     fn leg_returned_after_destroy_is_not_restored() {
         let mut instance = L1Instance::test_fixture(LifecycleState::Processing, Some(512));
-        let mut parts = instance.prepare_endpoint(512, 2).unwrap();
+        let mut parts = instance
+            .prepare_endpoint(512, 2, detach_token_for_test())
+            .unwrap();
         instance.destroy();
         assert_eq!(instance.lifecycle_state(), LifecycleState::Destroyed);
         assert!(parts.return_tx.try_push(parts.leg).is_ok());
@@ -4617,7 +4678,9 @@ mod tests {
     #[test]
     fn destroy_with_a_live_endpoint_does_not_block() {
         let mut instance = L1Instance::test_fixture(LifecycleState::Processing, Some(512));
-        let mut parts = instance.prepare_endpoint(512, 2).unwrap();
+        let mut parts = instance
+            .prepare_endpoint(512, 2, detach_token_for_test())
+            .unwrap();
         instance.destroy();
         assert_eq!(instance.lifecycle_state(), LifecycleState::Destroyed);
         drop(instance);
@@ -4633,7 +4696,9 @@ mod tests {
     #[test]
     fn rt_l1_detached_process_no_alloc() {
         let mut instance = L1Instance::test_fixture(LifecycleState::Processing, Some(512));
-        let _parts = instance.prepare_endpoint(512, 2).unwrap();
+        let _parts = instance
+            .prepare_endpoint(512, 2, detach_token_for_test())
+            .unwrap();
         // Warm-up outside the window.
         assert!(run_block(&mut instance).is_err());
         assert_no_alloc::assert_no_alloc(|| {

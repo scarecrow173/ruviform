@@ -67,3 +67,7 @@ pub use target::{
     ParameterObservationError, TargetId, TargetResolution,
 };
 pub use vault::PlanVault;
+
+// The host-owned receipt token type is re-exported so control consumers do
+// not need a direct dependency edge merely to name the returned value.
+pub use ruviform_plugin_host::EndpointDetachToken;
