@@ -12,7 +12,8 @@ use ruviform_media_core::{
     AppliedReceipt, ClockAnchor, ClockEpochId, PlanGeneration, ScheduleFault, TimeBase,
     TransportCommand, TransportPlan, TransportPlanBuilder,
 };
-use ruviform_plugin_core::{CapabilityGeneration, EventKind};
+use ruviform_plugin_core::{CapabilityGeneration, EventKind, ProcessResult};
+use ruviform_plugin_host::ProcessOutcomeProvenance;
 use ruviform_rt::{Consumer, Producer};
 
 use crate::status::{Counter, NodeStatus};
@@ -210,6 +211,76 @@ impl core::fmt::Display for InstallPlanError {
 
 impl core::error::Error for InstallPlanError {}
 
+/// One bounded RT → non-RT process-outcome observation.
+///
+/// `provenance` is authoritative: only `Observed` means
+/// `result.status`/`result.tail_frames` came from the plugin/child.
+/// `Substituted` and `Unobservable` carry the bounded fallback value and
+/// must never be read as observed success.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ProcessOutcomeReport {
+    /// Physical call start frame in the node's engine-frame space.
+    pub start: u64,
+    /// Physical call length in frames.
+    pub frames: u32,
+    /// Legacy process result value plus its provenance.
+    pub result: ProcessResult,
+    /// Whether `result` was observed, substituted, or unobservable.
+    pub provenance: ProcessOutcomeProvenance,
+}
+
+/// One drained batch of process outcomes plus the outcome-loss counters
+/// bracketing the drain. The counters are cumulative; a nonzero
+/// `outcome_overflows_after` means outcome loss exists in the node's
+/// history and an absence of outcomes is not evidence of success.
+#[derive(Debug)]
+#[must_use]
+pub struct ProcessOutcomeBatch {
+    /// Outcomes popped before the bounded channel emptied.
+    pub outcomes: Vec<ProcessOutcomeReport>,
+    /// Cumulative dropped-outcome count immediately before draining.
+    pub outcome_overflows_before: u64,
+    /// Cumulative dropped-outcome count immediately after draining.
+    pub outcome_overflows_after: u64,
+}
+
+impl ProcessOutcomeBatch {
+    /// Outcomes dropped while this drain was in progress.
+    #[must_use]
+    pub const fn loss_while_draining(&self) -> u64 {
+        self.outcome_overflows_after - self.outcome_overflows_before
+    }
+}
+
+/// One drained batch of reports plus the report-loss counters bracketing
+/// the drain.
+///
+/// `report_overflows_after` is cumulative. A nonzero value means report
+/// loss exists somewhere in the node's history; consumers tracking their
+/// own high-water mark can compare it with the last value they accepted.
+/// `loss_while_draining` is only the bounded concurrency window of this
+/// drain call and must not be treated as a complete causal attribution.
+#[derive(Debug)]
+#[must_use]
+pub struct NodeReportBatch {
+    /// Reports popped before the bounded channel emptied.
+    pub reports: Vec<NodeReport>,
+    /// Cumulative dropped-report count immediately before draining.
+    pub report_overflows_before: u64,
+    /// Cumulative dropped-report count immediately after draining.
+    pub report_overflows_after: u64,
+}
+
+impl NodeReportBatch {
+    /// Reports dropped while this drain was in progress.
+    #[must_use]
+    pub const fn loss_while_draining(&self) -> u64 {
+        self.report_overflows_after - self.report_overflows_before
+    }
+}
+
 /// The non-RT handle of a [`crate::PluginNode`]: stage transport
 /// control, drain reports, read fault counters.
 ///
@@ -219,6 +290,7 @@ impl core::error::Error for InstallPlanError {}
 pub struct PluginNodeControl {
     tx: Producer<NodeControl>,
     rx: Consumer<NodeReport>,
+    outcome_rx: Consumer<ProcessOutcomeReport>,
     status: Arc<NodeStatus>,
     frame_base: TimeBase,
 }
@@ -227,12 +299,14 @@ impl PluginNodeControl {
     pub(crate) const fn new(
         tx: Producer<NodeControl>,
         rx: Consumer<NodeReport>,
+        outcome_rx: Consumer<ProcessOutcomeReport>,
         status: Arc<NodeStatus>,
         frame_base: TimeBase,
     ) -> Self {
         Self {
             tx,
             rx,
+            outcome_rx,
             status,
             frame_base,
         }
@@ -409,13 +483,54 @@ impl PluginNodeControl {
     }
 
     /// Drains every pending report — non-RT.
+    ///
+    /// This legacy convenience discards the loss bracket. Consumers that
+    /// need completeness evidence use [`Self::drain_reports_with_loss`]
+    /// and inspect its cumulative overflow counters.
     #[must_use]
     pub fn drain_reports(&mut self) -> Vec<NodeReport> {
-        let mut out = Vec::new();
+        self.drain_reports_with_loss().reports
+    }
+
+    /// Drains every pending report and exposes the report-overflow
+    /// counters bracketing the drain — non-RT.
+    pub fn drain_reports_with_loss(&mut self) -> NodeReportBatch {
+        let report_overflows_before = self.status.snapshot().report_overflows;
+        let mut reports = Vec::new();
         while let Ok(report) = self.rx.try_pop() {
-            out.push(report);
+            reports.push(report);
         }
-        out
+        let report_overflows_after = self.status.snapshot().report_overflows;
+        NodeReportBatch {
+            reports,
+            report_overflows_before,
+            report_overflows_after,
+        }
+    }
+
+    /// Drains every pending process-outcome observation — non-RT.
+    ///
+    /// This convenience discards the loss bracket. Completeness-sensitive
+    /// consumers use [`Self::drain_process_outcomes_with_loss`].
+    #[must_use]
+    pub fn drain_process_outcomes(&mut self) -> Vec<ProcessOutcomeReport> {
+        self.drain_process_outcomes_with_loss().outcomes
+    }
+
+    /// Drains every pending process-outcome observation and exposes the
+    /// outcome-overflow counters bracketing the drain — non-RT.
+    pub fn drain_process_outcomes_with_loss(&mut self) -> ProcessOutcomeBatch {
+        let outcome_overflows_before = self.status.snapshot().outcome_overflows;
+        let mut outcomes = Vec::new();
+        while let Ok(outcome) = self.outcome_rx.try_pop() {
+            outcomes.push(outcome);
+        }
+        let outcome_overflows_after = self.status.snapshot().outcome_overflows;
+        ProcessOutcomeBatch {
+            outcomes,
+            outcome_overflows_before,
+            outcome_overflows_after,
+        }
     }
 
     fn queue_full(&self) -> QueueFull {

@@ -46,18 +46,33 @@
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
+use ruviform_audio::typed::{Compiler, CompilerConfig, DEFAULT_ALIGNMENT, GraphRuntime, RtRuntime};
+use ruviform_audio_core::{
+    AudioFormat, ChannelLayout, PlanarBufferView, PlanarBufferViewMut, SampleFormat, SampleRate,
+};
+use ruviform_audio_plugin_bridge::{AttachConfig, PluginNodeControl, PluginNodeFactory, attach};
+use ruviform_graph::{
+    Activation, Availability, ConnDef, Direction, EdgeDelay, GraphBuilder, Multiplicity, NodeDef,
+    NodeId, NodeKind, PortDef, PortFormat, PortId, PortRef, PortRole, Validator,
+};
+use ruviform_media_core::{
+    DeliveryPolicy, MediaTime, PlanGeneration, ScheduleBudget, TimeBase, TransportCommand,
+};
 use ruviform_plugin_core::{
-    Event, EventKind, EventList, FailureCause, HostError, HostInput, HostOutput, LifecycleState,
-    ParamEvent, ParamId, ParamValue, PluginDescriptor, ProcessConfig, ProcessResult, ProcessStatus,
+    BusDescriptor, BusDirection, BusRole, Event, EventKind, EventList, FailureCause, HostError,
+    HostInput, HostOutput, LifecycleState, ParamEvent, ParamId, ParamValue, PluginDescriptor,
+    ProcessConfig, ProcessResult, ProcessStatus,
 };
 use ruviform_plugin_host::{
-    ChildExit, DiagnosticQuery, HostCommand, HostNotification, HostReply, OutOfProcessIsolation,
-    OutOfProcessSpec, PluginHandle, PluginHost, SpawnPhase,
+    ChildExit, DiagnosticQuery, EndpointBounds, HostCommand, HostNotification, HostReply,
+    OutOfProcessIsolation, OutOfProcessSpec, PluginHandle, PluginHost, ProcessOutcomeProvenance,
+    SpawnPhase,
 };
+use ruviform_rt::RtContext;
 
 /// This crate's cdylib file name —
 /// `{DLL_PREFIX}ruviform_plugin_test_vst3{DLL_SUFFIX}`.
@@ -1725,4 +1740,274 @@ fn real_test_spawn_l1_create_instance_rejection() {
         .unwrap();
     host.execute(HostCommand::Destroy { handle: gain }).unwrap();
     assert!(host.try_recv_notification().is_none());
+}
+
+/// Fault arming repetition for the production-bridge outcome tests.
+/// The event rides the first several blocks because an L1 submit drop
+/// drops that block's events with it; once any one lands, `error` and
+/// `bad_time` remain armed persistently.
+const OUTCOME_ARM_BLOCKS: i64 = 8;
+
+/// The production bridge graph rig: real fixture child → `attach()` →
+/// `PluginNode` inside a source/processor/sink `GraphRuntime`.
+struct BridgeOutcomeRig {
+    host: PluginHost,
+    handle: PluginHandle,
+    _runtime: GraphRuntime,
+    rt: RtRuntime,
+    control: PluginNodeControl,
+    input: PortId,
+}
+
+impl BridgeOutcomeRig {
+    fn attach() -> Self {
+        assert_fixture_present();
+        let expected = expected_fault_descriptor();
+        let mut host = PluginHost::new();
+        host.register_out_of_process(OutOfProcessSpec::new(expected, runner_program()))
+            .unwrap();
+        let handle = instantiate(&mut host, expected.id);
+        drive_to_processing(&mut host, handle);
+
+        let sample_rate = SampleRate::new(48_000).unwrap();
+        let format = AudioFormat {
+            sample_rate,
+            layout: ChannelLayout::Stereo,
+            sample_format: SampleFormat::F32,
+        };
+        let attached = attach(
+            &mut host,
+            handle,
+            &AttachConfig {
+                buses: [BusDirection::Input, BusDirection::Output]
+                    .map(|direction| BusDescriptor {
+                        direction,
+                        name: "",
+                        role: BusRole::Main,
+                        layout: ChannelLayout::Stereo,
+                        enabled: true,
+                    })
+                    .to_vec(),
+                port_format: format,
+                bounds: EndpointBounds {
+                    max_frames: FRAMES_U32,
+                    channels: 2,
+                },
+                process_config: config(),
+                frame_base: TimeBase::sample_rate(48_000).unwrap(),
+                policy: DeliveryPolicy::Exact,
+                budget: ScheduleBudget::default(),
+                input: None,
+            },
+        )
+        .unwrap();
+
+        let (graph, node, input, _output) = outcome_graph(format, attached.ports);
+        let compiler_config = CompilerConfig {
+            max_frames: FRAMES,
+            alignment: DEFAULT_ALIGNMENT,
+            max_slots: 8,
+            max_channels: 2,
+            max_delay_lines: 4,
+            max_delay_frames: 1024,
+            max_processors: 1,
+        };
+        let mut factory = PluginNodeFactory::new();
+        factory.insert(node, attached.node);
+        let (mut runtime, rt) = GraphRuntime::new(&compiler_config, 8, 8);
+        let plan = Compiler::new(compiler_config)
+            .compile(
+                &graph,
+                &mut factory,
+                runtime.registry(),
+                runtime.allocator(),
+                runtime.generation() + 1,
+            )
+            .unwrap();
+        runtime.publish(plan).unwrap();
+
+        let mut control = attached.control;
+        control.request(TransportCommand::Play, 0).unwrap();
+        Self {
+            host,
+            handle,
+            _runtime: runtime,
+            rt,
+            control,
+            input,
+        }
+    }
+
+    /// Feeds one stereo block and drives one graph callback at roughly
+    /// the block's real-time pace so the L1 child can consume submits.
+    fn process_block(&mut self) {
+        let input = [0.5_f32, -0.25];
+        {
+            let mut slot = self.rt.input_writer(self.input, FRAMES).unwrap();
+            for (channel, sample) in input.into_iter().enumerate() {
+                slot.data.channel_mut(channel).unwrap()[..FRAMES].fill(sample);
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+        self.rt.process(FRAMES, &RtContext::mint()).unwrap();
+    }
+
+    fn teardown(&mut self) {
+        // Let the last submitted block reach the child before stopping it.
+        thread::sleep(Duration::from_millis(25));
+        self.host
+            .execute(HostCommand::StopProcessing {
+                handle: self.handle,
+            })
+            .unwrap();
+        self.host
+            .execute(HostCommand::Deactivate {
+                handle: self.handle,
+            })
+            .unwrap();
+        self.host
+            .execute(HostCommand::Destroy {
+                handle: self.handle,
+            })
+            .unwrap();
+        assert_eq!(self.host.lifecycle_state(self.handle), None);
+    }
+}
+
+/// source → processor → sink graph for the attached plugin ports. The
+/// returned `PortId`s are the external source output (fed through
+/// `input_writer`) and sink input.
+fn outcome_graph(
+    format: AudioFormat,
+    plugin_ports: Vec<PortDef>,
+) -> (ruviform_graph::ValidatedGraph, NodeId, PortId, PortId) {
+    let port = |direction| PortDef {
+        direction,
+        role: PortRole::Main,
+        format: PortFormat::Audio(format),
+        multiplicity: Multiplicity::unbounded(0),
+        capabilities: Vec::new(),
+        availability: Availability::Always,
+        activation: Activation::Enabled,
+    };
+    let mut graph = GraphBuilder::new();
+    let (source, inputs) = graph.add_node(&NodeDef {
+        kind: NodeKind::Source,
+        ports: vec![port(Direction::Output)],
+    });
+    let (node, ports) = graph.add_node(&NodeDef {
+        kind: NodeKind::Processor,
+        ports: plugin_ports,
+    });
+    let (sink, outputs) = graph.add_node(&NodeDef {
+        kind: NodeKind::Sink,
+        ports: vec![port(Direction::Input)],
+    });
+    let (input, output) = (inputs[0], outputs[0]);
+    for (from_node, from_port, to_node, to_port) in [
+        (source, input, node, ports[0]),
+        (node, ports[1], sink, output),
+    ] {
+        graph.connect(&ConnDef {
+            from: PortRef {
+                node: from_node,
+                port: from_port,
+            },
+            to: PortRef {
+                node: to_node,
+                port: to_port,
+            },
+            delay: EdgeDelay::Zero,
+            channel_map: None,
+        });
+    }
+    let graph = Validator::validate(&graph.build()).unwrap();
+    (graph, node, input, output)
+}
+
+/// Arms `test_fault` through a production transport plan rather than
+/// direct `PluginHost::process` event submission. The fault parameter is
+/// static, so the legacy unstamped plan path carries these events; no
+/// dynamic-parameter capability table is involved.
+fn install_fault_outcome_plan(control: &mut PluginNodeControl, normalized: f64) {
+    let base = control.frame_base();
+    let mut plan = control.plan_builder(PlanGeneration::new(1));
+    for block in 0..OUTCOME_ARM_BLOCKS {
+        plan.event(
+            MediaTime::new(block * i64::from(FRAMES_U32), base),
+            u64::try_from(block).unwrap(),
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(normalized).unwrap(),
+            }),
+        )
+        .unwrap();
+    }
+    control.install_plan(Arc::new(plan.build()), 0).unwrap();
+}
+
+/// Polls the production bridge until two separate `Observed` process
+/// outcomes carry the armed fault result. Early L1 outcomes are the
+/// defined latency warm-up substitutions and never count as evidence.
+fn assert_fault_outcomes_through_bridge(
+    normalized: f64,
+    status: ProcessStatus,
+    expected_tail: Option<u32>,
+) {
+    let mut rig = BridgeOutcomeRig::attach();
+    install_fault_outcome_plan(&mut rig.control, normalized);
+
+    let deadline = Instant::now() + NOTIFY_TIMEOUT;
+    let mut observed = 0_u32;
+    while Instant::now() < deadline && observed < 2 {
+        rig.process_block();
+
+        let reports = rig.control.drain_reports_with_loss();
+        assert_eq!(reports.report_overflows_before, 0);
+        assert_eq!(reports.report_overflows_after, 0);
+        assert_eq!(reports.loss_while_draining(), 0);
+
+        let batch = rig.control.drain_process_outcomes_with_loss();
+        assert_eq!(batch.outcome_overflows_before, 0);
+        assert_eq!(batch.outcome_overflows_after, 0);
+        assert_eq!(batch.loss_while_draining(), 0);
+        for outcome in &batch.outcomes {
+            if matches!(outcome.provenance, ProcessOutcomeProvenance::Observed)
+                && outcome.result.status == status
+                && expected_tail.is_none_or(|tail| outcome.result.tail_frames == tail)
+            {
+                observed += 1;
+            }
+        }
+    }
+    assert!(
+        observed >= 2,
+        "bridge did not observe two {status:?} outcomes for normalized fault {normalized}"
+    );
+    assert_eq!(rig.control.snapshot().report_overflows, 0);
+    assert_eq!(rig.control.snapshot().outcome_overflows, 0);
+    assert_eq!(
+        rig.host.lifecycle_state(rig.handle),
+        Some(LifecycleState::Processing),
+        "defined process faults must not converge the instance to Failed"
+    );
+    rig.teardown();
+}
+
+/// normalized `0.5` → plain `4.0` → mode `error`: the real child returns
+/// `ProcessStatus::Error`, and the production bridge surfaces that exact
+/// status with `Observed` provenance instead of a warm-up substitution.
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+fn real_test_fault_l1_bridge_error_outcomes_are_observed() {
+    assert_fault_outcomes_through_bridge(0.5, ProcessStatus::Error, None);
+}
+
+/// normalized `0.75` → plain `6.0` → mode `bad_time`: the real child
+/// returns `Continue` while claiming `tail_frames == u32::MAX`, and the
+/// production bridge preserves both fields with `Observed` provenance.
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+fn real_test_fault_l1_bridge_bad_time_outcomes_are_observed() {
+    assert_fault_outcomes_through_bridge(0.75, ProcessStatus::Continue, Some(u32::MAX));
 }

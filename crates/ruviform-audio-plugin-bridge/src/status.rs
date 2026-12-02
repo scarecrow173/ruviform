@@ -16,6 +16,7 @@ pub struct NodeStatus {
     event_scratch_overflows: AtomicU64,
     control_overflows: AtomicU64,
     report_overflows: AtomicU64,
+    outcome_overflows: AtomicU64,
     vault_overflows: AtomicU64,
     physical_calls: AtomicU64,
     /// `NoteOff`s emitted by the delivered-note ledger on transport
@@ -65,6 +66,10 @@ pub struct NodeStatusSnapshot {
     pub control_overflows: u64,
     /// Reports dropped because the report queue was full.
     pub report_overflows: u64,
+    /// Process-outcome observations dropped because their bounded queue
+    /// was full. A nonzero value means an absence of outcomes is never
+    /// evidence of success.
+    pub outcome_overflows: u64,
     /// Plan installs rejected by a full [`crate::PlanVault`].
     pub vault_overflows: u64,
     /// Physical `process` calls issued.
@@ -152,6 +157,7 @@ impl NodeStatus {
             Counter::EventScratchOverflow => &self.event_scratch_overflows,
             Counter::ControlOverflow => &self.control_overflows,
             Counter::ReportOverflow => &self.report_overflows,
+            Counter::OutcomeOverflow => &self.outcome_overflows,
             Counter::VaultOverflow => &self.vault_overflows,
             Counter::PhysicalCall => &self.physical_calls,
             Counter::NotesReleased => &self.notes_released,
@@ -176,6 +182,7 @@ impl NodeStatus {
             event_scratch_overflows: load(&self.event_scratch_overflows),
             control_overflows: load(&self.control_overflows),
             report_overflows: load(&self.report_overflows),
+            outcome_overflows: load(&self.outcome_overflows),
             vault_overflows: load(&self.vault_overflows),
             physical_calls: load(&self.physical_calls),
             notes_released: load(&self.notes_released),
@@ -209,6 +216,7 @@ pub(crate) enum Counter {
     EventScratchOverflow,
     ControlOverflow,
     ReportOverflow,
+    OutcomeOverflow,
     VaultOverflow,
     PhysicalCall,
     NotesReleased,

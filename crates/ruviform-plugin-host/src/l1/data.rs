@@ -80,6 +80,119 @@ use ruviform_rt::{Consumer, Producer, Retirer};
 
 use super::shm::{get_u32, get_u64, put_u32, put_u64};
 
+/// A fallback result the endpoint can prove never had a plugin
+/// process outcome.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ProcessOutcomeSubstitution {
+    /// A `Failed` observation, poisoned shared cell, or plugin panic
+    /// converged the block to the endpoint's defined fallback.
+    FailedConvergence,
+    /// An activation arm violated the endpoint's attach bound. The
+    /// control-side activation gate makes this unreachable in-protocol;
+    /// the endpoint keeps it as the internal backstop rather than
+    /// surfacing a wire error on the RT path.
+    InvalidActivation,
+    /// The L1 lookahead horizon has no completed block yet — the warm-up
+    /// blocks before the first output can exist.
+    LatencyWarmup,
+    /// The block was never submitted to the child, so no child outcome
+    /// can exist for it.
+    SubmitDropped,
+}
+
+/// A reason no trustworthy plugin process outcome was observed even
+/// though the RT path still had to produce output.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ProcessOutcomeUnobservability {
+    /// No completion for the expected block was observed inside the
+    /// RT lookahead horizon. The child may still complete it later;
+    /// the fallback must not be read as the child's `Continue`.
+    Missing,
+    /// The completion for the expected block was a rejection/failure
+    /// marker rather than a `ProcessResult`.
+    Rejected,
+    /// A completion arrived, but its staged outcome no longer matched
+    /// the expected sequence, so the status/tail cannot be trusted.
+    Mismatch,
+}
+
+/// How the `ProcessResult` returned for one endpoint call was obtained.
+///
+/// `Observed` is the only provenance that means the plugin or child
+/// actually returned the result for that block. `Substituted` means the
+/// host can prove no plugin outcome exists and generated the defined
+/// fallback. `Unobservable` means no trustworthy plugin outcome was
+/// observed; the accompanying result is still the fallback. In both
+/// non-`Observed` cases the `ProcessResult` value is transport output
+/// compensation, never evidence of a successful plugin render.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ProcessOutcomeProvenance {
+    /// The plugin or child returned this exact `ProcessResult` for the
+    /// block.
+    Observed,
+    /// The endpoint substituted the defined fallback for a block that
+    /// provably has no plugin outcome.
+    Substituted(ProcessOutcomeSubstitution),
+    /// No trustworthy plugin outcome was observed for the block.
+    Unobservable(ProcessOutcomeUnobservability),
+}
+
+/// One endpoint process outcome plus its provenance.
+///
+/// `result` keeps the legacy RT fallback vocabulary: callers of
+/// [`crate::PluginEndpoint::process`] receive the same value without the
+/// provenance. Only [`ProcessOutcomeProvenance::Observed`] licenses a
+/// consumer to interpret `result.status` and `result.tail_frames` as the
+/// plugin's own answer.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EndpointProcessOutcome {
+    /// The legacy result value returned by [`crate::PluginEndpoint::process`].
+    pub result: ProcessResult,
+    /// Whether `result` was observed from the plugin/child or produced
+    /// by the endpoint's bounded fallback semantics.
+    pub provenance: ProcessOutcomeProvenance,
+}
+
+impl EndpointProcessOutcome {
+    /// Creates an outcome from its parts.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn new(result: ProcessResult, provenance: ProcessOutcomeProvenance) -> Self {
+        Self { result, provenance }
+    }
+
+    /// Creates an outcome the plugin/child actually returned.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn observed(result: ProcessResult) -> Self {
+        Self::new(result, ProcessOutcomeProvenance::Observed)
+    }
+
+    /// Discards provenance and returns the legacy result value.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn into_result(self) -> ProcessResult {
+        self.result
+    }
+}
+
 /// High bit partitioning doorbell seqs from command seqs — see the
 /// module docs. The child echoes it; the reader demultiplexes on it.
 pub(crate) const BLOCK_SEQ_FLAG: u64 = 1 << 63;
@@ -505,6 +618,11 @@ pub(crate) struct RtLeg {
     /// `(frames, channels)` submitted per slot — the authoritative
     /// dims of the block a done seq answers.
     submit_dims: Vec<(u32, u32)>,
+    /// Last submit disposition per slot — `(wire seq, dropped)`. The
+    /// entry lives for at least `depth` blocks, so the lookahead horizon
+    /// can distinguish "never reached the child" from "completion not
+    /// observed" without allocation or unbounded state.
+    submit_states: Vec<Option<(u64, bool)>>,
     /// Pass-through history: the last real output block received,
     /// channel-major at `frame_capacity` stride.
     last_output: Vec<f32>,
@@ -547,6 +665,7 @@ impl RtLeg {
             cleared: vec![0; depth as usize],
             held: Vec::with_capacity(depth as usize),
             submit_dims: vec![(0, 0); depth as usize],
+            submit_states: vec![None; depth as usize],
             last_output: Vec::new(),
             frame_capacity: 0,
             last_frames: 0,
@@ -579,6 +698,7 @@ impl RtLeg {
         self.cleared.fill(0);
         self.held.clear();
         self.submit_dims.fill((0, 0));
+        self.submit_states.fill(None);
         self.last_frames = 0;
         self.last_channels = 0;
         self.have_output = false;
@@ -595,7 +715,7 @@ impl RtLeg {
     /// runs on this thread.
     ///
     /// The seq-space bookkeeping (`last_pushed`/`cleared`/`held`/
-    /// `submit_dims`/`next_block`/`depth`/`lookahead`) **persists**
+    /// `submit_dims`/`submit_states`/`next_block`/`depth`/`lookahead`) **persists**
     /// across the swap: blocks submitted under the old ring can
     /// still be in flight, so the strict-alternation invariant
     /// `cleared[i] >= last_pushed[i] ⇒ slot i free` must not be
@@ -676,12 +796,32 @@ impl RtLeg {
         events: EventList<'_>,
         transport: Option<TransportInfo>,
     ) -> Result<ProcessResult, HostError> {
+        self.process_with_provenance(mirror, inputs, outputs, events, transport)
+            .map(EndpointProcessOutcome::into_result)
+    }
+
+    /// The provenance-preserving form of [`RtLeg::process`]. This is the
+    /// endpoint-facing implementation; the legacy wrapper above remains
+    /// for the host's in-place L1 path.
+    pub(crate) fn process_with_provenance(
+        &mut self,
+        mirror: LifecycleState,
+        inputs: &[HostInput<'_>],
+        outputs: &mut [HostOutput<'_>],
+        events: EventList<'_>,
+        transport: Option<TransportInfo>,
+    ) -> Result<EndpointProcessOutcome, HostError> {
         // (1) The const-cheap lifecycle gate — `Failed` is the
         // defined silence path; anything else outside `Processing`
         // is the same `Lifecycle` error L0 returns.
         if mirror.is_failed() {
             Self::silence(outputs);
-            return Ok(ProcessResult::CONTINUE);
+            return Ok(EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Substituted(
+                    ProcessOutcomeSubstitution::FailedConvergence,
+                ),
+            ));
         }
         if !mirror.accepts_processing() {
             return Err(HostError::Lifecycle(LifecycleError::IllegalTransition {
@@ -708,7 +848,7 @@ impl RtLeg {
         let seq = block | BLOCK_SEQ_FLAG;
         let slot =
             usize::try_from(seq % u64::from(self.depth)).expect("slot index always fits usize");
-        if self.last_pushed[slot].is_none_or(|p| self.cleared[slot] >= p) {
+        let submit_dropped = if self.last_pushed[slot].is_none_or(|p| self.cleared[slot] >= p) {
             self.stage_in(&staging, slot, &block_data);
             if self
                 .submit
@@ -720,17 +860,21 @@ impl RtLeg {
             {
                 self.last_pushed[slot] = Some(seq);
                 self.submit_dims[slot] = (block_data.frames, block_data.channels);
+                false
             } else {
                 // Channel full → submission abandoned → pass-through
                 // (the seq is consumed but never doorbell'd).
                 self.counters.dropped_submits.increment();
                 self.counters.dropped_submits_chan_full.increment();
+                true
             }
         } else {
             // Slot still busy → this block is dropped → pass-through.
             self.counters.dropped_submits.increment();
             self.counters.dropped_submits_slot_busy.increment();
-        }
+            true
+        };
+        self.submit_states[slot] = Some((seq, submit_dropped));
 
         // (3) The block this call may output is `block - lookahead`
         // — underflow means none exists yet (defined silence), but
@@ -738,7 +882,10 @@ impl RtLeg {
         let Some(expected) = block.checked_sub(u64::from(self.lookahead)) else {
             self.drain_to(None);
             self.pass_through(outputs);
-            return Ok(ProcessResult::CONTINUE);
+            return Ok(EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup),
+            ));
         };
         let expected = expected | BLOCK_SEQ_FLAG;
 
@@ -747,22 +894,56 @@ impl RtLeg {
         // drain is bounded by the channel capacity.
         let resolved = self.drain_to(Some(expected));
 
-        // (5) A matched, non-failed done publishes `outs[slot]` —
-        // copy it to the outputs and refresh `last_output`.
-        if let Some(el) = resolved
-            && el & RESULT_FAILED == 0
-        {
-            let out_slot = usize::try_from(expected % u64::from(self.depth))
-                .expect("slot index always fits usize");
+        Ok(self.resolve_output(&staging, expected, resolved, outputs))
+    }
+
+    /// Resolves one expected block completion into either the observed
+    /// child result or fallback output plus explicit non-observed
+    /// provenance. Bounded atomics/copies only — the RT contract of
+    /// [`RtLeg::process_with_provenance`].
+    fn resolve_output(
+        &mut self,
+        staging: &Staging,
+        expected: u64,
+        resolved: Option<u64>,
+        outputs: &mut [HostOutput<'_>],
+    ) -> EndpointProcessOutcome {
+        let out_slot = usize::try_from(expected % u64::from(self.depth))
+            .expect("slot index always fits usize");
+        if let Some(el) = resolved {
+            if el & RESULT_FAILED != 0 {
+                self.pass_through(outputs);
+                return EndpointProcessOutcome::new(
+                    ProcessResult::CONTINUE,
+                    ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Rejected),
+                );
+            }
             let stage = &staging.outs[out_slot];
             if stage.seq.load(Ordering::Acquire) == expected {
                 let (frames, channels) = self.submit_dims[out_slot];
-                self.copy_out(&staging, out_slot, frames, channels, outputs);
-                return Ok(unpack_result(stage.result.load(Ordering::Relaxed)));
+                self.copy_out(staging, out_slot, frames, channels, outputs);
+                return EndpointProcessOutcome::observed(unpack_result(
+                    stage.result.load(Ordering::Relaxed),
+                ));
             }
+            self.pass_through(outputs);
+            return EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch),
+            );
         }
         self.pass_through(outputs);
-        Ok(ProcessResult::CONTINUE)
+        let provenance = if self
+            .submit_states
+            .get(out_slot)
+            .and_then(|state| *state)
+            .is_some_and(|(seen, dropped)| seen == expected && dropped)
+        {
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)
+        } else {
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing)
+        };
+        EndpointProcessOutcome::new(ProcessResult::CONTINUE, provenance)
     }
 
     /// Computes and bounds-checks the block shape — the wire

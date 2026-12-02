@@ -47,7 +47,8 @@ pub use attach::{
 pub use bus::{BusError, bus_to_port_def, role_to_port_role, validate_buses};
 pub use cap::{AdapterCapability, Backend, CapabilityLevel, capability_for};
 pub use control::{
-    FrameBaseMismatch, InstallPlanError, NodeControl, NodeReport, PluginNodeControl, QueueFull,
+    FrameBaseMismatch, InstallPlanError, NodeControl, NodeReport, NodeReportBatch,
+    PluginNodeControl, ProcessOutcomeBatch, ProcessOutcomeReport, QueueFull,
 };
 pub use dispatch::{DispatchStage, DropReason, ParamDispatchLedger, ParamValueObservation};
 pub use factory::PluginNodeFactory;
@@ -55,7 +56,10 @@ pub use input::{
     BlockInputStats, INPUT_STAGE_CAPACITY, InputConfig, InputStage, InputStageCounters, InputTx,
     PumpStats,
 };
-pub use node::{MAX_BUSES, MAX_CHANNELS, PluginNode, WindowedIn, WindowedOut, buses_from_specs};
+pub use node::{
+    MAX_BUSES, MAX_CHANNELS, PluginNode, REPORT_CHANNEL_CAPACITY, WindowedIn, WindowedOut,
+    buses_from_specs,
+};
 pub use status::{NodeStatus, NodeStatusSnapshot};
 pub use target::{
     BindingGeneration, InstallValidatedPlanError, ParamBinding, ParamPlanValidationError,
