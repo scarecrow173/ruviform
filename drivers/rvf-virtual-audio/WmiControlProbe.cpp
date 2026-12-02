@@ -67,6 +67,49 @@ typedef struct _RVF1034_WMI_PROBE_EVENT
     RVF1034_WMI_PROBE_PAYLOAD   Payload;
 } RVF1034_WMI_PROBE_EVENT;
 
+C_ASSERT(sizeof(RVF1034_WMI_PROBE_PAYLOAD) == 120);
+
+typedef struct _RVF_WMI_PROBE_POSITION_PAYLOAD
+{
+    UCHAR       Signature[8];
+    ULONG       SchemaVersion;
+    ULONG       Kind;
+    ULONGLONG   Sequence;
+    ULONG       Status;
+    ULONG       Flags;
+    ULONG       CallSurface;
+    ULONG       StreamState;
+    ULONGLONG   StreamToken;
+    ULONGLONG   EndpointFacts;
+    ULONGLONG   RawQpc;
+    ULONGLONG   QpcFrequency;
+    ULONGLONG   LinearPosition;
+    ULONGLONG   PresentationPosition;
+    ULONGLONG   PlayOffset;
+    ULONGLONG   WriteOffset;
+    ULONGLONG   CallIndex;
+    ULONGLONG   EmitIndex;
+    ULONGLONG   PreviousCallIndex;
+    ULONGLONG   PreviousRawQpc;
+    ULONGLONG   PreviousLinearPosition;
+    ULONGLONG   PreviousPresentationPosition;
+    ULONGLONG   PreviousPlayOffset;
+    ULONGLONG   PreviousWriteOffset;
+    ULONGLONG   PositionProbeCalls;
+    ULONGLONG   PositionProbeSuppressedCalls;
+    ULONGLONG   PositionProbeOverflowCalls;
+    ULONGLONG   PositionProbeEmitCalls;
+    ULONGLONG   PositionProbeFireErrorCalls;
+} RVF_WMI_PROBE_POSITION_PAYLOAD;
+
+C_ASSERT(sizeof(RVF_WMI_PROBE_POSITION_PAYLOAD) == RVF_WMI_PROBE_POSITION_PAYLOAD_BYTES);
+
+typedef struct _RVF_WMI_PROBE_POSITION_EVENT
+{
+    EVENT_TRACE_HEADER              Header;
+    RVF_WMI_PROBE_POSITION_PAYLOAD  Payload;
+} RVF_WMI_PROBE_POSITION_EVENT;
+
 typedef struct _RVF1034_WMI_PROBE_CONTROL_WORK_CONTEXT
 {
     ULONG       Kind;
@@ -104,6 +147,12 @@ static LONG64 volatile g_RvfWriteEtwEventForwardErrorCalls;
 static LONG64 volatile g_RvfWriteEtwEventMirrorSuppressedCalls;
 static LONG64 volatile g_RvfWriteEtwEventMirrorKeyCalls[RVF1034_WMI_PROBE_MIRROR_SLOTS];
 static LONG64 volatile g_RvfWriteEtwEventMirrorKeyEmitCalls[RVF1034_WMI_PROBE_MIRROR_SLOTS];
+static LONG64 volatile g_RvfWmiProbePositionStreamTokenSeed;
+static LONG64 volatile g_RvfWmiProbePositionCalls;
+static LONG64 volatile g_RvfWmiProbePositionSuppressedCalls;
+static LONG64 volatile g_RvfWmiProbePositionOverflowCalls;
+static LONG64 volatile g_RvfWmiProbePositionEmitCalls;
+static LONG64 volatile g_RvfWmiProbePositionFireErrorCalls;
 
 static
 ULONG
@@ -233,6 +282,102 @@ RvfWmiProbeFireEvent
         Data4,
         MirrorKeyCalls,
         MirrorKeyEmitCalls);
+}
+
+static
+ULONG
+RvfWmiProbePositionRuntimeFlags
+(
+    _In_ ULONG SampleFlags
+)
+{
+    ULONG flags = SampleFlags;
+
+    if (InterlockedCompareExchange(&g_RvfWmiProbeEnabled, 0, 0))
+    {
+        flags |= RVF_WMI_PROBE_POSITION_FLAG_PROBE_ENABLED;
+    }
+    if (InterlockedCompareExchange(&g_RvfWmiProbeRegistered, 0, 0))
+    {
+        flags |= RVF_WMI_PROBE_POSITION_FLAG_PROBE_REGISTERED;
+    }
+    if (InterlockedCompareExchange64(&g_RvfWmiProbeLoggerHandle, 0, 0) != 0)
+    {
+        flags |= RVF_WMI_PROBE_POSITION_FLAG_LOGGER_HANDLE;
+    }
+    return flags;
+}
+
+static
+NTSTATUS
+RvfWmiProbeFirePositionEventWithLogger
+(
+    _In_ LONG64 LoggerHandle,
+    _In_ PRVF_WMI_PROBE_POSITION_SAMPLE Sample
+)
+{
+    LONG64 loggerHandle = LoggerHandle;
+    RVF_WMI_PROBE_POSITION_EVENT event;
+    NTSTATUS fireStatus;
+
+    if (loggerHandle == 0)
+    {
+        return STATUS_INVALID_HANDLE;
+    }
+
+    RtlZeroMemory(&event, sizeof(event));
+    event.Header.Size = (USHORT)sizeof(event);
+    event.Header.Class.Type = (UCHAR)RVF_WMI_PROBE_KIND_POSITION_SAMPLE;
+    event.Header.Class.Level = 5;
+    event.Header.Class.Version = 1;
+    event.Header.Flags = WNODE_FLAG_TRACED_GUID;
+    event.Header.Guid = RVF1034_WMI_PROBE_EVENT_GUID;
+
+    event.Payload.Signature[0] = 'R';
+    event.Payload.Signature[1] = 'V';
+    event.Payload.Signature[2] = 'F';
+    event.Payload.Signature[3] = '1';
+    event.Payload.Signature[4] = '0';
+    event.Payload.Signature[5] = '3';
+    event.Payload.Signature[6] = '4';
+    event.Payload.Signature[7] = 'W';
+    event.Payload.SchemaVersion = RVF_WMI_PROBE_SCHEMA_POSITION_SAMPLE;
+    event.Payload.Kind = RVF_WMI_PROBE_KIND_POSITION_SAMPLE;
+    event.Payload.Sequence = (ULONGLONG)InterlockedIncrement64(&g_RvfWmiProbeSequence);
+    event.Payload.Status = Sample->Status;
+    event.Payload.Flags = RvfWmiProbePositionRuntimeFlags(Sample->Flags);
+    event.Payload.CallSurface = Sample->CallSurface;
+    event.Payload.StreamState = Sample->StreamState;
+    event.Payload.StreamToken = Sample->StreamToken;
+    event.Payload.EndpointFacts = Sample->EndpointFacts;
+    event.Payload.RawQpc = Sample->RawQpc;
+    event.Payload.QpcFrequency = Sample->QpcFrequency;
+    event.Payload.LinearPosition = Sample->LinearPosition;
+    event.Payload.PresentationPosition = Sample->PresentationPosition;
+    event.Payload.PlayOffset = Sample->PlayOffset;
+    event.Payload.WriteOffset = Sample->WriteOffset;
+    event.Payload.CallIndex = Sample->CallIndex;
+    event.Payload.EmitIndex = Sample->EmitIndex;
+    event.Payload.PreviousCallIndex = Sample->PreviousCallIndex;
+    event.Payload.PreviousRawQpc = Sample->PreviousRawQpc;
+    event.Payload.PreviousLinearPosition = Sample->PreviousLinearPosition;
+    event.Payload.PreviousPresentationPosition = Sample->PreviousPresentationPosition;
+    event.Payload.PreviousPlayOffset = Sample->PreviousPlayOffset;
+    event.Payload.PreviousWriteOffset = Sample->PreviousWriteOffset;
+    event.Payload.PositionProbeCalls = (ULONGLONG)InterlockedCompareExchange64(&g_RvfWmiProbePositionCalls, 0, 0);
+    event.Payload.PositionProbeSuppressedCalls = (ULONGLONG)InterlockedCompareExchange64(&g_RvfWmiProbePositionSuppressedCalls, 0, 0);
+    event.Payload.PositionProbeOverflowCalls = (ULONGLONG)InterlockedCompareExchange64(&g_RvfWmiProbePositionOverflowCalls, 0, 0);
+    event.Payload.PositionProbeEmitCalls = (ULONGLONG)InterlockedCompareExchange64(&g_RvfWmiProbePositionEmitCalls, 0, 0);
+    event.Payload.PositionProbeFireErrorCalls = (ULONGLONG)InterlockedCompareExchange64(&g_RvfWmiProbePositionFireErrorCalls, 0, 0);
+
+    ((PWNODE_HEADER)&event.Header)->HistoricalContext = (ULONG64)loggerHandle;
+    fireStatus = IoWMIWriteEvent(&event);
+    InterlockedExchange(&g_RvfWmiProbeLastFireStatus, (LONG)fireStatus);
+    if (!NT_SUCCESS(fireStatus))
+    {
+        InterlockedIncrement64(&g_RvfWmiProbePositionFireErrorCalls);
+    }
+    return fireStatus;
 }
 
 static
@@ -510,6 +655,11 @@ RvfWmiProbeResetRuntimeCounters()
     InterlockedExchange64(&g_RvfWriteEtwEventHelperNullCalls, 0);
     InterlockedExchange64(&g_RvfWriteEtwEventForwardErrorCalls, 0);
     InterlockedExchange64(&g_RvfWriteEtwEventMirrorSuppressedCalls, 0);
+    InterlockedExchange64(&g_RvfWmiProbePositionCalls, 0);
+    InterlockedExchange64(&g_RvfWmiProbePositionSuppressedCalls, 0);
+    InterlockedExchange64(&g_RvfWmiProbePositionOverflowCalls, 0);
+    InterlockedExchange64(&g_RvfWmiProbePositionEmitCalls, 0);
+    InterlockedExchange64(&g_RvfWmiProbePositionFireErrorCalls, 0);
 
     RvfWmiProbeResetMirrorSamplingCounters();
 }
@@ -580,6 +730,172 @@ RvfWmiProbeUnregister
     }
 
     InterlockedExchange(&g_RvfWmiProbeRegistered, 0);
+}
+
+#pragma code_seg()
+BOOLEAN
+RvfWmiProbePositionEnabled()
+{
+    return InterlockedCompareExchange(&g_RvfWmiProbeEnabled, 0, 0) != 0;
+}
+
+#pragma code_seg()
+BOOLEAN
+RvfWmiProbeCapturePositionSample
+(
+    _Inout_ PRVF_WMI_PROBE_POSITION_STREAM_STATE State,
+    _In_ ULONG CallSurface,
+    _In_ ULONG StreamState,
+    _In_ NTSTATUS Status,
+    _In_ ULONG DeviceType,
+    _In_ ULONG Pin,
+    _In_ BOOLEAN Capture,
+    _In_ ULONGLONG RawQpc,
+    _In_ ULONGLONG QpcFrequency,
+    _In_ ULONGLONG LinearPosition,
+    _In_ ULONGLONG PresentationPosition,
+    _In_ ULONGLONG PlayOffset,
+    _In_ ULONGLONG WriteOffset,
+    _Out_ PRVF_WMI_PROBE_POSITION_SAMPLE Sample
+)
+{
+    ULONGLONG callIndex;
+    ULONGLONG previousCallIndex = 0;
+    ULONGLONG previousRawQpc = 0;
+    ULONGLONG previousLinearPosition = 0;
+    ULONGLONG previousPresentationPosition = 0;
+    ULONGLONG previousPlayOffset = 0;
+    ULONGLONG previousWriteOffset = 0;
+    ULONG flags = 0;
+    BOOLEAN selected;
+    BOOLEAN emit = FALSE;
+
+    if (State == NULL || Sample == NULL ||
+        CallSurface == RVF_WMI_PROBE_POSITION_SURFACE_NONE ||
+        CallSurface >= RVF_WMI_PROBE_POSITION_SURFACE_COUNT ||
+        !RvfWmiProbePositionEnabled())
+    {
+        return FALSE;
+    }
+
+    RtlZeroMemory(Sample, sizeof(*Sample));
+
+    if (State->StreamToken == 0)
+    {
+        State->StreamToken = (ULONGLONG)InterlockedIncrement64(&g_RvfWmiProbePositionStreamTokenSeed);
+    }
+
+    State->CallCount += 1;
+    callIndex = State->CallCount;
+    InterlockedIncrement64(&g_RvfWmiProbePositionCalls);
+
+    if (State->PreviousValid)
+    {
+        previousCallIndex = State->PreviousCallIndex;
+        previousRawQpc = State->PreviousRawQpc;
+        previousLinearPosition = State->PreviousLinearPosition;
+        previousPresentationPosition = State->PreviousPresentationPosition;
+        previousPlayOffset = State->PreviousPlayOffset;
+        previousWriteOffset = State->PreviousWriteOffset;
+
+        flags |= RVF_WMI_PROBE_POSITION_FLAG_PREVIOUS_VALID;
+        if (RawQpc < previousRawQpc)
+        {
+            flags |= RVF_WMI_PROBE_POSITION_FLAG_RAW_QPC_NEGATIVE_STEP;
+        }
+        if (LinearPosition < previousLinearPosition)
+        {
+            flags |= RVF_WMI_PROBE_POSITION_FLAG_LINEAR_NEGATIVE_STEP;
+        }
+        if (PresentationPosition < previousPresentationPosition)
+        {
+            flags |= RVF_WMI_PROBE_POSITION_FLAG_PRESENTATION_NEGATIVE_STEP;
+        }
+        if (PlayOffset < previousPlayOffset)
+        {
+            flags |= RVF_WMI_PROBE_POSITION_FLAG_PLAY_NEGATIVE_STEP;
+        }
+        if (WriteOffset < previousWriteOffset)
+        {
+            flags |= RVF_WMI_PROBE_POSITION_FLAG_WRITE_NEGATIVE_STEP;
+        }
+    }
+
+    selected = callIndex <= RVF_WMI_PROBE_POSITION_FIRST_SAMPLES ||
+        (callIndex % RVF_WMI_PROBE_POSITION_SAMPLE_INTERVAL) == 0;
+
+    if (!selected)
+    {
+        InterlockedIncrement64(&g_RvfWmiProbePositionSuppressedCalls);
+    }
+    else if (State->EmitCount >= RVF_WMI_PROBE_POSITION_EMIT_LIMIT_PER_KEY)
+    {
+        InterlockedIncrement64(&g_RvfWmiProbePositionOverflowCalls);
+    }
+    else
+    {
+        State->EmitCount += 1;
+        InterlockedIncrement64(&g_RvfWmiProbePositionEmitCalls);
+        if (State->EmitCount >= RVF_WMI_PROBE_POSITION_EMIT_LIMIT_PER_KEY)
+        {
+            flags |= RVF_WMI_PROBE_POSITION_FLAG_EMIT_CAP_REACHED;
+        }
+        emit = TRUE;
+    }
+
+    if (emit)
+    {
+        Sample->CallSurface = CallSurface;
+        Sample->StreamState = StreamState;
+        Sample->Status = (ULONG)Status;
+        Sample->Flags = flags;
+        Sample->StreamToken = State->StreamToken;
+        Sample->EndpointFacts =
+            (((ULONGLONG)DeviceType & 0xffffULL) << 16) |
+            (((ULONGLONG)Pin & 0xffULL) << 8) |
+            (Capture ? 1ULL : 0ULL);
+        Sample->RawQpc = RawQpc;
+        Sample->QpcFrequency = QpcFrequency;
+        Sample->LinearPosition = LinearPosition;
+        Sample->PresentationPosition = PresentationPosition;
+        Sample->PlayOffset = PlayOffset;
+        Sample->WriteOffset = WriteOffset;
+        Sample->CallIndex = callIndex;
+        Sample->EmitIndex = State->EmitCount;
+        Sample->PreviousCallIndex = previousCallIndex;
+        Sample->PreviousRawQpc = previousRawQpc;
+        Sample->PreviousLinearPosition = previousLinearPosition;
+        Sample->PreviousPresentationPosition = previousPresentationPosition;
+        Sample->PreviousPlayOffset = previousPlayOffset;
+        Sample->PreviousWriteOffset = previousWriteOffset;
+    }
+
+    State->PreviousCallIndex = callIndex;
+    State->PreviousRawQpc = RawQpc;
+    State->PreviousLinearPosition = LinearPosition;
+    State->PreviousPresentationPosition = PresentationPosition;
+    State->PreviousPlayOffset = PlayOffset;
+    State->PreviousWriteOffset = WriteOffset;
+    State->PreviousValid = TRUE;
+
+    return emit;
+}
+
+#pragma code_seg()
+VOID
+RvfWmiProbeWritePositionSample
+(
+    _In_ PRVF_WMI_PROBE_POSITION_SAMPLE Sample
+)
+{
+    if (Sample == NULL || !RvfWmiProbePositionEnabled())
+    {
+        return;
+    }
+
+    RvfWmiProbeFirePositionEventWithLogger(
+        InterlockedCompareExchange64(&g_RvfWmiProbeLoggerHandle, 0, 0),
+        Sample);
 }
 
 #pragma code_seg()

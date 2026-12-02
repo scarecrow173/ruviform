@@ -17,6 +17,7 @@ Abstract:
 
 #include "savedata.h"
 #include "tonegenerator.h"
+#include "WmiControlProbe.h"
 
 
 //
@@ -104,6 +105,7 @@ protected:
     ULONGLONG                   m_ullWritePosition;
     ULONGLONG                   m_ullLinearPosition;
     ULONGLONG                   m_ullPresentationPosition;
+    RVF_WMI_PROBE_POSITION_STREAM_STATE m_PositionProbeStates[RVF_WMI_PROBE_POSITION_SURFACE_COUNT];
     ULONG                       m_ulLastOsReadPacket;
     ULONG                       m_ulLastOsWritePacket;
     LONGLONG                    m_llPacketCounter;
@@ -325,7 +327,17 @@ private:
     (
         _Out_opt_  ULONGLONG *      _pullLinearBufferPosition,
         _Out_opt_  ULONGLONG *      _pullPresentationPosition,
-        _Out_opt_  LARGE_INTEGER *  _pliQPCTime
+        _Out_opt_  LARGE_INTEGER *  _pliQPCTime,
+        _In_       ULONG            PositionProbeSurface,
+        _Out_opt_  PRVF_WMI_PROBE_POSITION_SAMPLE PositionProbeSample,
+        _Out_opt_  PBOOLEAN         PositionProbeEmit
+    );
+    BOOLEAN CapturePositionProbeSampleLocked
+    (
+        _In_  ULONG CallSurface,
+        _In_  NTSTATUS Status,
+        _In_  ULONGLONG RawQpc,
+        _Out_ PRVF_WMI_PROBE_POSITION_SAMPLE Sample
     );
     NTSTATUS ReadRegistrySettings();
     ULONG CountNotificationEvents();

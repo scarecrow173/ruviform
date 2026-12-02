@@ -464,7 +464,7 @@ NTSTATUS CMiniportWaveRTStream::GetStreamLinearBufferPosition(_Out_ ULONGLONG *_
     ASSERT(_pullLinearBufferPosition);
     DPF_ENTER(("[CMiniportWaveRTStream::GetStreamLinearBufferPosition]"));
 
-    ntStatus = GetPositions(_pullLinearBufferPosition, NULL, NULL);
+    ntStatus = GetPositions(_pullLinearBufferPosition, NULL, NULL, RVF_WMI_PROBE_POSITION_SURFACE_NONE, NULL, NULL);
 
     return ntStatus;
 }
@@ -754,7 +754,15 @@ NTSTATUS CMiniportWaveRTStream::GetPresentationPosition(_Out_  KSAUDIO_PRESENTAT
     ULONGLONG ullPresentationPosition = {0};
     NTSTATUS status = STATUS_SUCCESS;
 
-    status = GetPositions(&ullLinearPosition, &ullPresentationPosition, &timeStamp);
+    RVF_WMI_PROBE_POSITION_SAMPLE positionProbeSample;
+    BOOLEAN emitPositionProbe = FALSE;
+    status = GetPositions(
+        &ullLinearPosition,
+        &ullPresentationPosition,
+        &timeStamp,
+        RVF_WMI_PROBE_POSITION_SURFACE_GET_PRESENTATION_POSITION,
+        &positionProbeSample,
+        &emitPositionProbe);
     if (!NT_SUCCESS(status))
     {
         return status;
@@ -790,6 +798,10 @@ NTSTATUS CMiniportWaveRTStream::GetPresentationPosition(_Out_  KSAUDIO_PRESENTAT
                                 pinFacts,
                                 _pPresentationPosition->u64PositionInBlocks,
                                 _pPresentationPosition->u64QPCPosition);
+    if (emitPositionProbe)
+    {
+        RvfWmiProbeWritePositionSample(&positionProbeSample);
+    }
     return STATUS_SUCCESS;
 }
 
@@ -887,7 +899,10 @@ NTSTATUS CMiniportWaveRTStream::SetCurrentWritePositionInternal(_In_  ULONG _ulC
 NTSTATUS CMiniportWaveRTStream::GetPositions(
     _Out_opt_  ULONGLONG *      _pullLinearBufferPosition,
     _Out_opt_  ULONGLONG *      _pullPresentationPosition,
-    _Out_opt_  LARGE_INTEGER *  _pliQPCTime
+    _Out_opt_  LARGE_INTEGER *  _pliQPCTime,
+    _In_       ULONG            PositionProbeSurface,
+    _Out_opt_  PRVF_WMI_PROBE_POSITION_SAMPLE PositionProbeSample,
+    _Out_opt_  PBOOLEAN         PositionProbeEmit
     )
 {
     DPF_ENTER(("[CMiniportWaveRTStream::GetPositions]"));
@@ -923,6 +938,14 @@ NTSTATUS CMiniportWaveRTStream::GetPositions(
     if (_pullPresentationPosition)
     {
         *_pullPresentationPosition = m_ullPresentationPosition;
+    }
+    if (PositionProbeSample != NULL && PositionProbeEmit != NULL)
+    {
+        *PositionProbeEmit = CapturePositionProbeSampleLocked(
+            PositionProbeSurface,
+            STATUS_SUCCESS,
+            (ULONGLONG)ilQPC.QuadPart,
+            PositionProbeSample);
     }
     KeReleaseSpinLock(&m_PositionSpinLock, oldIrql);
     if (_pliQPCTime)

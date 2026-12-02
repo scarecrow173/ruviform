@@ -502,6 +502,7 @@ Return Value:
     m_ulXrunDroppedPacketEvents = 0;
     m_ulXrunProgressEvents = 0;
     m_ullXrunLastProgressLinearPosition = 0;
+    RtlZeroMemory(m_PositionProbeStates, sizeof(m_PositionProbeStates));
 
 #if defined(SYSVAD_BTH_BYPASS) || defined(SYSVAD_USB_SIDEBAND)
     m_SidebandOpen = FALSE;
@@ -1542,6 +1543,33 @@ _Out_   MEMORY_CACHING_TYPE    *CacheType_
 
 //=============================================================================
 #pragma code_seg()
+BOOLEAN CMiniportWaveRTStream::CapturePositionProbeSampleLocked
+(
+    _In_  ULONG CallSurface,
+    _In_  NTSTATUS Status,
+    _In_  ULONGLONG RawQpc,
+    _Out_ PRVF_WMI_PROBE_POSITION_SAMPLE Sample
+)
+{
+    return RvfWmiProbeCapturePositionSample(
+        &m_PositionProbeStates[CallSurface],
+        CallSurface,
+        (ULONG)m_KsState,
+        Status,
+        (ULONG)m_pMiniport->m_DeviceType,
+        m_ulPin,
+        m_bCapture,
+        RawQpc,
+        (ULONGLONG)m_ullPerformanceCounterFrequency.QuadPart,
+        m_ullLinearPosition,
+        m_ullPresentationPosition,
+        m_ullPlayPosition,
+        m_ullWritePosition,
+        Sample);
+}
+
+//=============================================================================
+#pragma code_seg()
 NTSTATUS CMiniportWaveRTStream::GetPosition
 (
     _Out_   KSAUDIO_POSITION    *Position_
@@ -1564,6 +1592,11 @@ NTSTATUS CMiniportWaveRTStream::GetPosition
     }
 
     KIRQL oldIrql;
+    LARGE_INTEGER ilQPC;
+    RVF_WMI_PROBE_POSITION_SAMPLE positionProbeSample;
+    BOOLEAN emitPositionProbe = FALSE;
+
+    ilQPC.QuadPart = 0;
     KeAcquireSpinLock(&m_PositionSpinLock, &oldIrql);
 
     if (m_KsState == KSSTATE_RUN)
@@ -1571,7 +1604,7 @@ NTSTATUS CMiniportWaveRTStream::GetPosition
         //
         // Get the current time and update position.
         //
-        LARGE_INTEGER ilQPC = KeQueryPerformanceCounter(NULL);
+        ilQPC = KeQueryPerformanceCounter(NULL);
         UpdatePosition(ilQPC);
 
         if (m_bCapture &&
@@ -1593,10 +1626,25 @@ NTSTATUS CMiniportWaveRTStream::GetPosition
         }
     }
 
+    if (ilQPC.QuadPart == 0 && RvfWmiProbePositionEnabled())
+    {
+        ilQPC = KeQueryPerformanceCounter(NULL);
+    }
+
     Position_->PlayOffset = m_ullPlayPosition;
     Position_->WriteOffset = m_ullWritePosition;
+    emitPositionProbe = CapturePositionProbeSampleLocked(
+        RVF_WMI_PROBE_POSITION_SURFACE_GET_POSITION,
+        STATUS_SUCCESS,
+        (ULONGLONG)ilQPC.QuadPart,
+        &positionProbeSample);
 
     KeReleaseSpinLock(&m_PositionSpinLock, oldIrql);
+
+    if (emitPositionProbe)
+    {
+        RvfWmiProbeWritePositionSample(&positionProbeSample);
+    }
 
     ntStatus = STATUS_SUCCESS;
 
@@ -2076,7 +2124,7 @@ NTSTATUS CMiniportWaveRTStream::SetState
 
             }
             // This call updates the linear buffer and presentation positions.
-            GetPositions(NULL, NULL, NULL);
+            GetPositions(NULL, NULL, NULL, RVF_WMI_PROBE_POSITION_SURFACE_NONE, NULL, NULL);
             break;
 
         case KSSTATE_RUN:
