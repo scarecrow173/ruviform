@@ -210,7 +210,10 @@ pub use editor_session::{
     OpenOutcome, PluginEditorSession, PluginEditorSessions, SessionClock, SessionDeadlinePolicy,
     SessionFailCause, Support, pump_notifications,
 };
-pub use endpoint::{EndpointBounds, PluginEndpoint};
+pub use endpoint::{
+    EndpointBounds, EndpointProcessOutcome, PluginEndpoint, ProcessOutcomeProvenance,
+    ProcessOutcomeSubstitution, ProcessOutcomeUnobservability,
+};
 pub use host::{BusReport, InProcessHost, ReportDrain};
 pub use l1::diag::{DiagRegistry, DiagnosticQuery, DiagnosticRecord, SpawnPhase, StderrSnapshot};
 pub use plugin::{

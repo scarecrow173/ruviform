@@ -53,7 +53,7 @@ use ruviform_rt::RtContext;
 use ruviform_rt::{Consumer, Producer};
 
 use crate::attach::OfflineRenderAttestation;
-use crate::control::{NodeControl, NodeReport};
+use crate::control::{NodeControl, NodeReport, ProcessOutcomeReport};
 use crate::input::InputStage;
 use crate::status::{Counter, NodeStatus};
 use crate::vault::PlanVault;
@@ -227,6 +227,7 @@ struct CallSink<'a, 'io> {
     contract: &'a BlockContract,
     endpoint: &'a mut PluginEndpoint,
     report: &'a mut Producer<NodeReport>,
+    outcome_report: &'a mut Producer<ProcessOutcomeReport>,
     status: &'a NodeStatus,
     /// Merge output — the merged list becomes the call's `EventList`.
     scratch: &'a mut [Event],
@@ -287,6 +288,12 @@ impl<'io> CallSink<'_, 'io> {
     fn emit(&mut self, report: NodeReport) {
         if self.report.try_push(report).is_err() {
             self.status.bump(Counter::ReportOverflow);
+        }
+    }
+
+    fn emit_process_outcome(&mut self, report: ProcessOutcomeReport) {
+        if self.outcome_report.try_push(report).is_err() {
+            self.status.bump(Counter::OutcomeOverflow);
         }
     }
 
@@ -636,6 +643,36 @@ impl CallSink<'_, '_> {
         }
     }
 
+    fn report_endpoint_result(
+        &mut self,
+        result: Result<ruviform_plugin_host::EndpointProcessOutcome, HostError>,
+        call_start: EngineFrame,
+        frames: u32,
+        buf_off: usize,
+        len: usize,
+    ) {
+        match result {
+            Ok(outcome) => self.emit_process_outcome(ProcessOutcomeReport {
+                start: call_start.frame(),
+                frames,
+                result: outcome.result,
+                provenance: outcome.provenance,
+            }),
+            Err(err) => {
+                self.silence_outputs(buf_off, len);
+                self.status.bump(Counter::EndpointError);
+                self.emit(NodeReport::EndpointError {
+                    kind: match err {
+                        HostError::Lifecycle(_) => 0,
+                        HostError::Prepare(_) => 1,
+                        HostError::EndpointUnavailable => 2,
+                        _ => 3,
+                    },
+                });
+            }
+        }
+    }
+
     /// One physical `process` call: merges
     /// `evict ++ release ++ chase ++ plan ++ live` into the call's `EventList`
     /// (each source already offset-sorted; release/chase ride only the
@@ -750,7 +787,7 @@ impl CallSink<'_, '_> {
         }
         let transport = call_transport_info(&span.ctx, rel, musical.tempo_map, musical.ppqn);
         self.status.bump(Counter::PhysicalCall);
-        let result = self.endpoint.process(
+        let result = self.endpoint.process_with_provenance(
             &hins[..self.bus_in.len()],
             &mut houts[..self.bus_out.len()],
             events,
@@ -759,18 +796,7 @@ impl CallSink<'_, '_> {
         // The `self.in_views`/`out_views` window borrows end with
         // `hins`/`houts` above — self is free again for reports.
         self.emit_delivery_reports(span, stale_params, overflow, ledger_overflow);
-        if let Err(err) = result {
-            self.silence_outputs(buf_off, len);
-            self.status.bump(Counter::EndpointError);
-            self.emit(NodeReport::EndpointError {
-                kind: match err {
-                    HostError::Lifecycle(_) => 0,
-                    HostError::Prepare(_) => 1,
-                    HostError::EndpointUnavailable => 2,
-                    _ => 3,
-                },
-            });
-        }
+        self.report_endpoint_result(result, call_start, len_u32, buf_off, len);
     }
 }
 
@@ -784,6 +810,7 @@ pub struct PluginNode {
     scheduler: TransportScheduler<EventKind>,
     ctrl_rx: Consumer<NodeControl>,
     report_tx: Producer<NodeReport>,
+    outcome_report_tx: Producer<ProcessOutcomeReport>,
     status: std::sync::Arc<NodeStatus>,
     cursor: EngineFrame,
     contract: BlockContract,
@@ -844,6 +871,7 @@ impl PluginNode {
         epoch: ClockEpochId,
         ctrl_rx: Consumer<NodeControl>,
         report_tx: Producer<NodeReport>,
+        outcome_report_tx: Producer<ProcessOutcomeReport>,
         status: std::sync::Arc<NodeStatus>,
         scratch_frames: usize,
         input_stage: Option<InputStage>,
@@ -885,6 +913,7 @@ impl PluginNode {
             scheduler: TransportScheduler::new(frame_base, contract, policy, budget),
             ctrl_rx,
             report_tx,
+            outcome_report_tx,
             status,
             cursor: EngineFrame::new(epoch, 0),
             contract,
@@ -1114,6 +1143,7 @@ impl GraphProcessor for PluginNode {
                 contract: &self.contract,
                 endpoint: &mut self.endpoint,
                 report: &mut self.report_tx,
+                outcome_report: &mut self.outcome_report_tx,
                 status: &self.status,
                 scratch: &mut self.event_scratch,
                 plan_scratch: &mut self.plan_scratch,

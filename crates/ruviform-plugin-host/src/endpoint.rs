@@ -55,6 +55,10 @@ use ruviform_rt::{Consumer, Producer, Retirer, RtContext};
 
 use crate::host::SendCore;
 use crate::l1::data::{EndpointLegParts, RtLeg, Staging, mirror_decode, mirror_encode};
+pub use crate::l1::data::{
+    EndpointProcessOutcome, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
+    ProcessOutcomeUnobservability,
+};
 
 /// The capacity contract an endpoint was attached under — the
 /// `bounds` given at `prepare_endpoint`, recorded for the
@@ -199,6 +203,31 @@ impl PluginEndpoint {
         events: EventList<'_>,
         transport: Option<TransportInfo>,
     ) -> Result<ProcessResult, HostError> {
+        self.process_with_provenance(inputs, outputs, events, transport)
+            .map(EndpointProcessOutcome::into_result)
+    }
+
+    /// One processing block with outcome provenance preserved.
+    ///
+    /// The returned [`EndpointProcessOutcome`] distinguishes a result the
+    /// plugin/child actually returned from the endpoint's bounded fallback
+    /// (`silence`/`pass-through` plus the legacy `CONTINUE` value). `Err`
+    /// keeps the existing host-error vocabulary and leaves `outputs`
+    /// unchanged.
+    ///
+    /// **RT contract:** RT-suitable — same bounded non-allocating path as
+    /// [`Self::process`].
+    ///
+    /// # Errors
+    ///
+    /// Same rows as [`Self::process`].
+    pub fn process_with_provenance(
+        &mut self,
+        inputs: &[HostInput<'_>],
+        outputs: &mut [HostOutput<'_>],
+        events: EventList<'_>,
+        transport: Option<TransportInfo>,
+    ) -> Result<EndpointProcessOutcome, HostError> {
         self.inner
             .process(self.bound, inputs, outputs, events, transport)
     }
@@ -296,7 +325,9 @@ impl PluginEndpoint {
         // closure's duty, per the module doc).
         let inputs = [HostInput(&input)];
         let mut outputs = [HostOutput(out)];
-        inner.process(*bound, &inputs, &mut outputs, events, transport)
+        inner
+            .process(*bound, &inputs, &mut outputs, events, transport)
+            .map(EndpointProcessOutcome::into_result)
     }
 }
 
@@ -328,7 +359,7 @@ impl EndpointInner {
         outputs: &mut [HostOutput<'_>],
         events: EventList<'_>,
         transport: Option<TransportInfo>,
-    ) -> Result<ProcessResult, HostError> {
+    ) -> Result<EndpointProcessOutcome, HostError> {
         match self {
             Self::L0(endpoint) => endpoint.process(bound, inputs, outputs, events, transport),
             Self::L1(endpoint) => endpoint.process(bound, inputs, outputs, events, transport),
@@ -371,7 +402,7 @@ impl L0Endpoint {
         outputs: &mut [HostOutput<'_>],
         events: EventList<'_>,
         transport: Option<TransportInfo>,
-    ) -> Result<ProcessResult, HostError> {
+    ) -> Result<EndpointProcessOutcome, HostError> {
         // (1) fast-skip — the terminal rows never touch the mutex.
         let mirror = mirror_decode(self.mirror.load(Ordering::Acquire));
         if mirror.is_failed() {
@@ -423,26 +454,34 @@ impl L0Endpoint {
             core.plugin
                 .process_host(inputs, outputs, events, transport, &mut core.context)
         })) {
-            Ok(result)
+            Ok(EndpointProcessOutcome::observed(result))
         } else {
             self.mirror
                 .store(mirror_encode(LifecycleState::Failed), Ordering::Release);
             silence(outputs);
-            Ok(ProcessResult::CONTINUE)
+            Ok(EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Substituted(
+                    ProcessOutcomeSubstitution::FailedConvergence,
+                ),
+            ))
         }
     }
 
     /// The endpoint-side `Failed` convergence for observations made
     /// *without* the lock: `fetch_max` publishes `Failed`
     /// monotonically — it can never regress a later `Destroyed`
-    /// store — then silence + `Ok(CONTINUE)` (the terminal row of
-    /// the output table; the endpoint is the mirror's second
-    /// writer).
-    fn converge_failed(&self, outputs: &mut [HostOutput<'_>]) -> ProcessResult {
+    /// store — then silence + the substituted `CONTINUE` fallback
+    /// (the terminal row of the output table; the endpoint is the
+    /// mirror's second writer).
+    fn converge_failed(&self, outputs: &mut [HostOutput<'_>]) -> EndpointProcessOutcome {
         self.mirror
             .fetch_max(mirror_encode(LifecycleState::Failed), Ordering::Release);
         silence(outputs);
-        ProcessResult::CONTINUE
+        EndpointProcessOutcome::new(
+            ProcessResult::CONTINUE,
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::FailedConvergence),
+        )
     }
 }
 
@@ -528,7 +567,7 @@ impl L1Endpoint {
         outputs: &mut [HostOutput<'_>],
         events: EventList<'_>,
         transport: Option<TransportInfo>,
-    ) -> Result<ProcessResult, HostError> {
+    ) -> Result<EndpointProcessOutcome, HostError> {
         let Some(leg) = self.leg.as_mut() else {
             // `Some` for the endpoint's entire live span — `Drop`
             // is the only taker. Unreachable by construction; the
@@ -551,7 +590,12 @@ impl L1Endpoint {
                     // pass-through row instead.
                     self.arm_retirer.retire(arm);
                     leg.pass_through(outputs);
-                    return Ok(ProcessResult::CONTINUE);
+                    return Ok(EndpointProcessOutcome::new(
+                        ProcessResult::CONTINUE,
+                        ProcessOutcomeProvenance::Substituted(
+                            ProcessOutcomeSubstitution::InvalidActivation,
+                        ),
+                    ));
                 }
                 leg.arm_apply(arm, &mut self.arm_retirer);
             } else {
@@ -568,7 +612,12 @@ impl L1Endpoint {
             self.mirror
                 .fetch_max(mirror_encode(LifecycleState::Failed), Ordering::Release);
             silence(outputs);
-            return Ok(ProcessResult::CONTINUE);
+            return Ok(EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Substituted(
+                    ProcessOutcomeSubstitution::FailedConvergence,
+                ),
+            ));
         }
         if !mirror.accepts_processing() {
             return Err(process_rejected(mirror));
@@ -589,7 +638,7 @@ impl L1Endpoint {
         // (4) the shared data plane — `Err(Ipc)` for dims is
         // unreachable behind the pre-gate; remap whatever shape it
         // takes so it never reads as a wire failure here.
-        match leg.process(mirror, inputs, outputs, events, transport) {
+        match leg.process_with_provenance(mirror, inputs, outputs, events, transport) {
             Err(HostError::Ipc) => Err(HostError::Prepare(PrepareError::UnsupportedConfig)),
             result => result,
         }
@@ -849,6 +898,32 @@ mod tests {
         let mut out_list = [&mut *output];
         let mut output_view = PlanarBufferViewMut::new(&mut out_list).unwrap();
         let mut outputs = [HostOutput(&mut output_view)];
+        endpoint
+            .process(
+                bound,
+                &inputs,
+                &mut outputs,
+                EventList::empty(u32::try_from(input.len()).unwrap()),
+                None,
+            )
+            .map(EndpointProcessOutcome::into_result)
+    }
+
+    /// The provenance-preserving twin of [`run_l1`] — the tests below
+    /// assert the fallback rows never read as observed plugin success.
+    fn run_l1_outcome(
+        endpoint: &mut L1Endpoint,
+        bound: EndpointBounds,
+        input: &[f32],
+        output: &mut [f32],
+    ) -> Result<EndpointProcessOutcome, HostError> {
+        use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut};
+        let in_list = [input];
+        let input_view = PlanarBufferView::new(&in_list).unwrap();
+        let inputs = [HostInput(&input_view)];
+        let mut out_list = [&mut *output];
+        let mut output_view = PlanarBufferViewMut::new(&mut out_list).unwrap();
+        let mut outputs = [HostOutput(&mut output_view)];
         endpoint.process(
             bound,
             &inputs,
@@ -906,6 +981,42 @@ mod tests {
         assert!(all_eq(&output, 0.0));
     }
 
+    #[test]
+    fn l1_endpoint_warmup_is_substituted_not_observed_success() {
+        let bound = EndpointBounds {
+            max_frames: 512,
+            channels: 1,
+        };
+        let (mut endpoint, _ends) = l1_leg(LifecycleState::Processing, 512);
+        let mut output = [1.0_f32; 8];
+        let outcome = run_l1_outcome(&mut endpoint, bound, &INPUT, &mut output).unwrap();
+        assert_eq!(outcome.result, ProcessResult::CONTINUE);
+        assert!(matches!(
+            outcome.provenance,
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup)
+        ));
+    }
+
+    #[test]
+    fn l1_endpoint_matched_result_is_observed() {
+        let bound = EndpointBounds {
+            max_frames: 512,
+            channels: 1,
+        };
+        let (mut endpoint, mut ends) = l1_leg(LifecycleState::Processing, 512);
+        let mut output = [0.0_f32; 8];
+        run_l1_outcome(&mut endpoint, bound, &INPUT, &mut output).unwrap();
+        complete_submits(&mut ends);
+        run_l1_outcome(&mut endpoint, bound, &INPUT, &mut output).unwrap();
+        complete_submits(&mut ends);
+        let outcome = run_l1_outcome(&mut endpoint, bound, &INPUT, &mut output).unwrap();
+        assert!(matches!(
+            outcome.provenance,
+            ProcessOutcomeProvenance::Observed
+        ));
+        assert_eq!(outcome.result, ProcessResult::CONTINUE);
+    }
+
     /// `Failed` mirror observation converges: `fetch_max` publishes
     /// `Failed` monotonically, silence is written and `Ok(CONTINUE)`
     /// returns — the terminal row, never an `Err`.
@@ -917,10 +1028,12 @@ mod tests {
         };
         let (mut endpoint, ends) = l1_leg(LifecycleState::Failed, 512);
         let mut output = [9.0_f32; 8];
-        assert_eq!(
-            run_l1(&mut endpoint, bound, &INPUT, &mut output).unwrap(),
-            ProcessResult::CONTINUE
-        );
+        let outcome = run_l1_outcome(&mut endpoint, bound, &INPUT, &mut output).unwrap();
+        assert_eq!(outcome.result, ProcessResult::CONTINUE);
+        assert!(matches!(
+            outcome.provenance,
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::FailedConvergence)
+        ));
         assert!(all_eq(&output, 0.0));
         assert_eq!(
             ends.mirror.load(Ordering::Acquire),
