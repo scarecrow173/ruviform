@@ -39,7 +39,7 @@
 //! the composite gates it on the instance's lifecycle mirror, the
 //! exact check [`InProcessHost`] performs on its own `Lifecycle`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,6 +55,10 @@ use ruviform_plugin_core::{
 };
 
 use crate::endpoint::{EndpointBounds, EndpointInner, L1Endpoint, PluginEndpoint};
+use crate::l1::data::{
+    EndpointDetachFailure, EndpointDetachReceipt, EndpointDetachStatus, EndpointDetachToken,
+    EndpointDetachUnknown, EndpointDetachUnobservability,
+};
 
 static COMPOSITE_RUN_COUNTER: AtomicU64 = AtomicU64::new(1);
 use crate::l1::diag::{DiagRegistry, DiagnosticQuery, DiagnosticRecord};
@@ -62,6 +66,11 @@ use crate::l1::{
     AudioCounterReaders, ChildExit as L1ChildExit, L1Child, L1Instance, SpawnSpec, VideoL1Instance,
 };
 use crate::video::{VideoHostCommand, VideoHostReply, VideoOutOfProcessSpec, VideoPluginHost};
+
+/// Bounded number of L1 endpoint detach receipts retained by one
+/// [`PluginHost`]. Receipts are evicted FIFO; an evicted token queries as
+/// [`EndpointDetachUnknown::Expired`], never as success.
+pub const ENDPOINT_DETACH_RECEIPT_CAPACITY: usize = 64;
 use crate::{
     BusReport, ErasedPlugin, HostCommand, HostError, HostInput, HostOutput, HostReply,
     InProcessHost, PluginFactory, PluginHandle, ReportDrain,
@@ -364,6 +373,108 @@ enum Slot {
     OutOfProcessVideo(Box<VideoL1Instance>),
 }
 
+/// Internal receipt state. `Pending` is the only non-terminal state;
+/// every terminal state is frozen by construction, so a later leg return or
+/// destroy path cannot rewrite an already answered observation into success.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndpointDetachReceiptState {
+    Pending,
+    Succeeded,
+    Failed(EndpointDetachFailure),
+    ClosedUnobserved(EndpointDetachUnobservability),
+}
+
+impl EndpointDetachReceiptState {
+    fn public_status(self) -> EndpointDetachStatus {
+        match self {
+            Self::Pending => {
+                EndpointDetachStatus::Unobserved(EndpointDetachUnobservability::ReturnPending)
+            }
+            Self::Succeeded => EndpointDetachStatus::Success,
+            Self::Failed(reason) => EndpointDetachStatus::Failure(reason),
+            Self::ClosedUnobserved(reason) => EndpointDetachStatus::Unobserved(reason),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EndpointDetachReceiptRecord {
+    token: EndpointDetachToken,
+    state: EndpointDetachReceiptState,
+}
+
+/// FIFO-bounded receipt retention. Attach sequences are monotone within a
+/// host run and eviction is strictly front-to-back, so the high-water mark
+/// distinguishes an evicted mint from a token this host never issued.
+struct EndpointDetachReceipts {
+    entries: VecDeque<EndpointDetachReceiptRecord>,
+    evicted_through_attach_sequence: u64,
+}
+
+impl EndpointDetachReceipts {
+    fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            evicted_through_attach_sequence: 0,
+        }
+    }
+
+    fn register(&mut self, token: EndpointDetachToken) {
+        if self.entries.len() == ENDPOINT_DETACH_RECEIPT_CAPACITY
+            && let Some(evicted) = self.entries.pop_front()
+        {
+            self.evicted_through_attach_sequence = self
+                .evicted_through_attach_sequence
+                .max(evicted.token.attach_sequence());
+        }
+        self.entries.push_back(EndpointDetachReceiptRecord {
+            token,
+            state: EndpointDetachReceiptState::Pending,
+        });
+    }
+
+    fn record_mut(
+        &mut self,
+        token: EndpointDetachToken,
+    ) -> Option<&mut EndpointDetachReceiptRecord> {
+        self.entries.iter_mut().find(|record| record.token == token)
+    }
+
+    fn note_leg_returned(&mut self, token: EndpointDetachToken) {
+        if let Some(record) = self.record_mut(token)
+            && record.state == EndpointDetachReceiptState::Pending
+        {
+            record.state = EndpointDetachReceiptState::Succeeded;
+        }
+    }
+
+    fn finalize_requested(&mut self, token: EndpointDetachToken) {
+        if let Some(record) = self.record_mut(token)
+            && record.state == EndpointDetachReceiptState::Pending
+        {
+            record.state = EndpointDetachReceiptState::ClosedUnobserved(
+                EndpointDetachUnobservability::FinalizedBeforeReturn,
+            );
+        }
+    }
+
+    fn finalize_destroyed_before_return(&mut self, token: EndpointDetachToken) {
+        if let Some(record) = self.record_mut(token)
+            && record.state == EndpointDetachReceiptState::Pending
+        {
+            record.state =
+                EndpointDetachReceiptState::Failed(EndpointDetachFailure::DestroyedBeforeReturn);
+        }
+    }
+
+    fn status(&self, token: EndpointDetachToken) -> Option<EndpointDetachStatus> {
+        self.entries
+            .iter()
+            .find(|record| record.token == token)
+            .map(|record| record.state.public_status())
+    }
+}
+
 /// Which kind of plugin a registration serves — the `Scan` kind
 /// filter's axis. A route is one kind end to end: `Scan` reports
 /// the matching entries only, and cross-kind `Instantiate` —
@@ -491,6 +602,12 @@ pub struct PluginHost {
     /// Process-unique host-run discriminator used only to namespace
     /// the opaque public instance identity token.
     run_id: u64,
+    /// Bounded FIFO retention for L1 endpoint detach observations.
+    detach_receipts: EndpointDetachReceipts,
+    /// Next attach-local sequence. It is independent of slot reuse and
+    /// instance generation so two attaches inside the same generation can
+    /// never share a receipt target.
+    next_endpoint_attach_sequence: u64,
 }
 
 impl Default for PluginHost {
@@ -515,6 +632,8 @@ impl PluginHost {
             diag: Arc::new(DiagRegistry::new()),
             observation_registrar: None,
             run_id: COMPOSITE_RUN_COUNTER.fetch_add(1, Ordering::Relaxed),
+            detach_receipts: EndpointDetachReceipts::new(),
+            next_endpoint_attach_sequence: 1,
         }
     }
 
@@ -1354,6 +1473,11 @@ impl PluginHost {
         handle: PluginHandle,
         bounds: EndpointBounds,
     ) -> Result<PluginEndpoint, HostError> {
+        // Re-attachment must not erase an unharvested leg acceptance: the
+        // next attach resets the instance's per-attach bookkeeping, so the
+        // non-RT entry point first harvests every returned leg into the
+        // bounded receipt ledger.
+        self.harvest_endpoint_detach_receipts();
         // The prelude — the pinned public order. `slot_mut` resolves
         // the handle first (stale/unknown → `InvalidHandle`), then
         // each route runs (1) state and (2) presence/occupancy
@@ -1418,6 +1542,12 @@ impl PluginHost {
         handle: PluginHandle,
         bounds: EndpointBounds,
     ) -> Result<PluginEndpoint, HostError> {
+        let detach_token = EndpointDetachToken::new(
+            self.run_id,
+            handle.slot(),
+            handle.generation(),
+            self.next_endpoint_attach_sequence,
+        );
         match self.slot_mut(handle)? {
             Slot::InProcess(inner) => {
                 let inner = *inner;
@@ -1431,7 +1561,8 @@ impl PluginHost {
             Slot::OutOfProcess(instance) => {
                 // `prepare_endpoint` runs the drain, the state/bounds
                 // rejections and the take/restore contract itself.
-                let parts = instance.prepare_endpoint(bounds.max_frames, bounds.channels)?;
+                let parts =
+                    instance.prepare_endpoint(bounds.max_frames, bounds.channels, detach_token)?;
                 // The leg is checked out now — assemble the
                 // endpoint first so a post-take failure can restore:
                 // `drop` pushes the leg onto the return channel and
@@ -1459,6 +1590,10 @@ impl PluginHost {
                         return Err(error);
                     }
                 };
+                let latency_frames = instance.armed_latency_frames().unwrap_or(0);
+                self.next_endpoint_attach_sequence =
+                    self.next_endpoint_attach_sequence.wrapping_add(1);
+                self.detach_receipts.register(detach_token);
                 Ok(PluginEndpoint::new(
                     EndpointInner::L1(Box::new(endpoint)),
                     bounds,
@@ -1470,10 +1605,77 @@ impl PluginHost {
                     // if convergence flips the mirror mid-attach
                     // (the public `latency_frames` gate must not
                     // leak into the bookkeeping value).
-                    instance.armed_latency_frames().unwrap_or(0),
-                ))
+                    latency_frames,
+                )
+                .with_detach_token(detach_token))
             }
         }
+    }
+
+    /// Queries the bounded detach receipt for `token`.
+    ///
+    /// The query is non-RT and may run the existing bounded endpoint-channel
+    /// drain so a leg already returned through the endpoint's bounded
+    /// `try_push` is harvested before the status is read. It never waits for
+    /// the endpoint object to drop: a still-detached or not-yet-drained leg
+    /// is `Unobserved(ReturnPending)`, while foreign, forged, never-minted
+    /// and evicted tokens are `Unknown` variants.
+    ///
+    /// **RT contract:** non-RT only — drains bounded non-RT endpoint state.
+    #[must_use]
+    pub fn endpoint_detach_receipt(&mut self, token: EndpointDetachToken) -> EndpointDetachReceipt {
+        self.harvest_endpoint_detach_receipts();
+        self.detach_receipt_for_token(token)
+    }
+
+    /// Closes the observation window for `token` and returns the resulting
+    /// receipt.
+    ///
+    /// If the exact leg was already accepted or destruction already proved
+    /// failure, the terminal status is unchanged. If completion is still
+    /// pending, the receipt becomes `Unobserved(FinalizedBeforeReturn)` and
+    /// a later return cannot rewrite it to success. This is an observability
+    /// boundary for a consumer that has stopped waiting; it is not evidence
+    /// that the leg never returned.
+    ///
+    /// **RT contract:** non-RT only — drains bounded non-RT endpoint state.
+    #[must_use]
+    pub fn finalize_endpoint_detach_receipt(
+        &mut self,
+        token: EndpointDetachToken,
+    ) -> EndpointDetachReceipt {
+        self.harvest_endpoint_detach_receipts();
+        self.detach_receipts.finalize_requested(token);
+        self.detach_receipt_for_token(token)
+    }
+
+    /// Harvests every endpoint leg acceptance visible to the non-RT drain.
+    /// Receipt writes stay here and in `Destroy`; the RT endpoint drop only
+    /// performs the pre-existing bounded `try_push` and learns nothing about
+    /// the ledger.
+    fn harvest_endpoint_detach_receipts(&mut self) {
+        for slot in &mut self.instances {
+            if let Some(Slot::OutOfProcess(instance)) = slot {
+                instance.drain_endpoint_channels();
+                if let Some(token) = instance.accepted_detach_token() {
+                    self.detach_receipts.note_leg_returned(token);
+                }
+            }
+        }
+    }
+
+    /// Reads the receipt after any caller-selected drain/finalize step.
+    fn detach_receipt_for_token(&self, token: EndpointDetachToken) -> EndpointDetachReceipt {
+        let status = if token.host_run() != self.run_id {
+            EndpointDetachStatus::Unknown(EndpointDetachUnknown::ForeignToken)
+        } else if let Some(status) = self.detach_receipts.status(token) {
+            status
+        } else if token.attach_sequence() <= self.detach_receipts.evicted_through_attach_sequence {
+            EndpointDetachStatus::Unknown(EndpointDetachUnknown::Expired)
+        } else {
+            EndpointDetachStatus::Unknown(EndpointDetachUnknown::UnknownToken)
+        };
+        EndpointDetachReceipt::new(token, status)
     }
 
     /// Pops one queued `Failed` notification — `Some` exactly once
@@ -1667,12 +1869,15 @@ impl PluginHost {
     fn destroy(&mut self, handle: PluginHandle) -> Result<HostReply, HostError> {
         let index = handle.slot() as usize;
         let mut emptied = None;
+        let mut active_detach_token = None;
+        let mut accepted_detach_token = None;
         match self.slot_mut(handle)? {
             Slot::InProcess(inner) => {
                 let inner = *inner;
                 self.l0.execute(HostCommand::Destroy { handle: inner })?;
             }
             Slot::OutOfProcess(instance) => {
+                active_detach_token = instance.active_detach_token();
                 // The L0 legality check, mirrored: `Destroy` is legal
                 // only from `Created`/`Initialized`/`Failed` —
                 // `Activated`/`Processing` reject `Err(Lifecycle)`
@@ -1682,6 +1887,7 @@ impl PluginHost {
                     .transition(LifecycleEvent::Destroy)
                     .map_err(HostError::Lifecycle)?;
                 instance.destroy();
+                accepted_detach_token = instance.accepted_detach_token();
                 // Cloned *after* `destroy` — the facade's
                 // `Arc::strong_count == 1` last-referrer check must
                 // see no extra references: under `Dedicated` that
@@ -1701,6 +1907,14 @@ impl PluginHost {
                     .map_err(HostError::Lifecycle)?;
                 instance.destroy();
             }
+        }
+        if let Some(token) = accepted_detach_token {
+            self.detach_receipts.note_leg_returned(token);
+        }
+        if let Some(token) = active_detach_token
+            && accepted_detach_token != Some(token)
+        {
+            self.detach_receipts.finalize_destroyed_before_return(token);
         }
         self.instances[index] = None;
         self.free_slots.push(handle.slot());

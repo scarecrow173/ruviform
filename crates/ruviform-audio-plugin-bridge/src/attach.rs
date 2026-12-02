@@ -985,6 +985,7 @@ fn attach_inner(
     let endpoint = host
         .prepare_endpoint(handle, cfg.bounds)
         .map_err(AttachError::Host)?;
+    let endpoint_detach_token = endpoint.detach_token();
     let endpoint_latency = endpoint.latency_frames();
     let offline_support = attestation
         .as_ref()
@@ -1043,6 +1044,7 @@ fn attach_inner(
         outcome_report_rx,
         status,
         cfg.frame_base,
+        endpoint_detach_token,
     );
     Ok(Attached {
         node,

@@ -13,7 +13,7 @@ use ruviform_media_core::{
     TransportCommand, TransportPlan, TransportPlanBuilder,
 };
 use ruviform_plugin_core::{CapabilityGeneration, EventKind, ProcessResult};
-use ruviform_plugin_host::ProcessOutcomeProvenance;
+use ruviform_plugin_host::{EndpointDetachToken, ProcessOutcomeProvenance};
 use ruviform_rt::{Consumer, Producer};
 
 use crate::status::{Counter, NodeStatus};
@@ -293,6 +293,7 @@ pub struct PluginNodeControl {
     outcome_rx: Consumer<ProcessOutcomeReport>,
     status: Arc<NodeStatus>,
     frame_base: TimeBase,
+    endpoint_detach_token: Option<EndpointDetachToken>,
 }
 
 impl PluginNodeControl {
@@ -302,6 +303,7 @@ impl PluginNodeControl {
         outcome_rx: Consumer<ProcessOutcomeReport>,
         status: Arc<NodeStatus>,
         frame_base: TimeBase,
+        endpoint_detach_token: Option<EndpointDetachToken>,
     ) -> Self {
         Self {
             tx,
@@ -309,7 +311,18 @@ impl PluginNodeControl {
             outcome_rx,
             status,
             frame_base,
+            endpoint_detach_token,
         }
+    }
+
+    /// The detach-receipt token of the L1 endpoint moved into the RT node.
+    /// `None` means the attach has no L1 detach observability target (for
+    /// example an L0 endpoint); it is neither success nor failure.
+    ///
+    /// **RT contract:** non-RT — control-surface read.
+    #[must_use]
+    pub const fn endpoint_detach_token(&self) -> Option<EndpointDetachToken> {
+        self.endpoint_detach_token
     }
 
     /// The attach-time frame base — the same `AttachConfig::frame_base`

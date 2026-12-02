@@ -54,11 +54,12 @@ use ruviform_plugin_core::{
 use ruviform_rt::{Consumer, Producer, Retirer, RtContext};
 
 use crate::host::SendCore;
-use crate::l1::data::{EndpointLegParts, RtLeg, Staging, mirror_decode, mirror_encode};
 pub use crate::l1::data::{
-    EndpointProcessOutcome, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
-    ProcessOutcomeUnobservability,
+    EndpointDetachFailure, EndpointDetachReceipt, EndpointDetachStatus, EndpointDetachToken,
+    EndpointDetachUnknown, EndpointDetachUnobservability, EndpointProcessOutcome,
+    ProcessOutcomeProvenance, ProcessOutcomeSubstitution, ProcessOutcomeUnobservability,
 };
+use crate::l1::data::{EndpointLegParts, RtLeg, Staging, mirror_decode, mirror_encode};
 
 /// The capacity contract an endpoint was attached under — the
 /// `bounds` given at `prepare_endpoint`, recorded for the
@@ -118,6 +119,11 @@ pub struct PluginEndpoint {
     /// Reported pipeline latency in frames — `0` for L0,
     /// `lookahead_blocks × activated max_frames` for L1.
     latency_frames: u32,
+    /// The detach-observation token — `Some` only for an L1 endpoint minted
+    /// through the composite. L0 endpoints have no out-of-process leg-return
+    /// boundary to observe, so they carry `None` rather than a fake receipt
+    /// target.
+    detach_token: Option<EndpointDetachToken>,
 }
 
 impl PluginEndpoint {
@@ -139,7 +145,17 @@ impl PluginEndpoint {
             bound,
             in_scratch,
             latency_frames,
+            detach_token: None,
         }
+    }
+
+    /// Pins the L1 detach-observation token at composite attach time.
+    ///
+    /// **RT contract:** non-RT only — attach-time assembly.
+    #[must_use]
+    pub(crate) const fn with_detach_token(mut self, token: EndpointDetachToken) -> Self {
+        self.detach_token = Some(token);
+        self
     }
 
     /// The capacity contract this endpoint was attached under.
@@ -159,6 +175,17 @@ impl PluginEndpoint {
     #[must_use]
     pub const fn latency_frames(&self) -> u32 {
         self.latency_frames
+    }
+
+    /// The opaque token identifying this L1 endpoint attach for detach
+    /// receipt queries. `None` on L0 endpoints: their in-process leg has no
+    /// child/process boundary whose detach needs this observability contract,
+    /// so absence must not be read as a successful or failed L1 detach.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn detach_token(&self) -> Option<EndpointDetachToken> {
+        self.detach_token
     }
 
     /// The attached block-size ceiling (`bound.max_frames`).

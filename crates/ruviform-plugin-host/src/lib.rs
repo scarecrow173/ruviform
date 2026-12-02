@@ -196,8 +196,8 @@ pub use command::{
     PluginEditorSessionId, PluginHandle,
 };
 pub use composite::{
-    AudioCounterSnapshot, ChildExit, HostNotification, OutOfProcessIsolation, OutOfProcessSpec,
-    PluginHost,
+    AudioCounterSnapshot, ChildExit, ENDPOINT_DETACH_RECEIPT_CAPACITY, HostNotification,
+    OutOfProcessIsolation, OutOfProcessSpec, PluginHost,
 };
 // The diagnostics query surface (Issue #121): `PluginHost`'s
 // `diagnostics_*` methods return these — re-exported here because
@@ -211,8 +211,10 @@ pub use editor_session::{
     SessionFailCause, Support, pump_notifications,
 };
 pub use endpoint::{
-    EndpointBounds, EndpointProcessOutcome, PluginEndpoint, ProcessOutcomeProvenance,
-    ProcessOutcomeSubstitution, ProcessOutcomeUnobservability,
+    EndpointBounds, EndpointDetachFailure, EndpointDetachReceipt, EndpointDetachStatus,
+    EndpointDetachToken, EndpointDetachUnknown, EndpointDetachUnobservability,
+    EndpointProcessOutcome, PluginEndpoint, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
+    ProcessOutcomeUnobservability,
 };
 pub use host::{BusReport, InProcessHost, ReportDrain};
 pub use l1::diag::{DiagRegistry, DiagnosticQuery, DiagnosticRecord, SpawnPhase, StderrSnapshot};
