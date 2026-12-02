@@ -1,0 +1,68 @@
+{
+  "id": "d74db185-642a-4350-8059-9dabb29fa2b6",
+  "ok": true,
+  "result": {
+    "snapshot": {
+      "id": "65661e25-3654-4d34-a22e-78b325a0d506",
+      "app": {
+        "name": "real_window-3594bde4f8ca72ec",
+        "bundleId": "real_window-3594bde4f8ca72ec",
+        "pid": 12044
+      },
+      "window": {
+        "title": "ruviform",
+        "id": 2559822,
+        "index": null,
+        "x": 312,
+        "y": 121,
+        "width": 1296,
+        "height": 839,
+        "isMinimized": null,
+        "isOffscreen": null,
+        "screenIndex": null
+      },
+      "coordinateSpace": "window",
+      "treeText": "App=real_window-3594bde4f8ca72ec (pid 12044)\nWindow: \"ruviform\", App: real_window-3594bde4f8ca72ec.\n\n0 window ruviform\n\t1 title bar ruviform\n\t\t2 menu bar システム メニュー バー\n\t\t\t3 menu item システム, Secondary Actions: Expand\n\t\t4 button 最小化\n\t\t5 button 最大化\n\t\t6 button 閉じる",
+      "elementCount": 7,
+      "focusedElementId": null,
+      "disabledElementIndexes": [],
+      "truncation": {
+        "truncated": false,
+        "maxNodes": 1200,
+        "maxDepth": 64,
+        "maxDepthReached": false
+      }
+    },
+    "screenshot": {
+      "format": "png",
+      "width": 1296,
+      "height": 839,
+      "scale": 1,
+      "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\orca-computer-use\\d74db185-642a-4350-8059-9dabb29fa2b6-screenshot.png",
+      "dataOmitted": true,
+      "expiresAt": "2026-12-03T10:58:22.371Z"
+    },
+    "screenshotStatus": {
+      "state": "captured",
+      "metadata": {
+        "engine": "unknown",
+        "windowId": 2559822
+      }
+    },
+    "action": {
+      "path": "synthetic",
+      "actionName": null,
+      "fallbackReason": "actionUnsupported",
+      "delivery": "foreground",
+      "targetWindowId": 2559822,
+      "targetWindowIndex": null,
+      "verification": {
+        "state": "unverified",
+        "reason": "synthetic_input"
+      }
+    }
+  },
+  "_meta": {
+    "runtimeId": "aa5cbd48-e8e5-4c76-899c-4ba1c33f4392"
+  }
+}
