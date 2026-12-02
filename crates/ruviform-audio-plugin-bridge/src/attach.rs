@@ -24,7 +24,7 @@ use ruviform_plugin_host::{
 use ruviform_rt::channel;
 
 use crate::bus::{BusError, bus_to_port_def, validate_buses};
-use crate::control::{NodeControl, NodeReport, PluginNodeControl};
+use crate::control::{NodeControl, NodeReport, PluginNodeControl, ProcessOutcomeReport};
 use crate::input::{INPUT_STAGE_CAPACITY, InputConfig, InputStage, InputTx};
 use crate::node::{CONTROL_CHANNEL_CAPACITY, PluginNode, REPORT_CHANNEL_CAPACITY};
 use crate::status::NodeStatus;
@@ -999,6 +999,8 @@ fn attach_inner(
         contract_from_process_config(&cfg.process_config, InBlockTransportSupport::Unknown);
     let (ctrl_tx, ctrl_rx) = channel::<NodeControl>(CONTROL_CHANNEL_CAPACITY);
     let (report_tx, report_rx) = channel::<NodeReport>(REPORT_CHANNEL_CAPACITY);
+    let (outcome_report_tx, outcome_report_rx) =
+        channel::<ProcessOutcomeReport>(REPORT_CHANNEL_CAPACITY);
     let status = Arc::new(NodeStatus::default());
     let epoch = ruviform_media_core::ClockEpochId::new(0);
     let (input_stage, input_rx, input_tx) = match cfg.input {
@@ -1025,6 +1027,7 @@ fn attach_inner(
         epoch,
         ctrl_rx,
         report_tx,
+        outcome_report_tx,
         Arc::clone(&status),
         cfg.bounds.max_frames as usize,
         input_stage,
@@ -1034,7 +1037,13 @@ fn attach_inner(
     );
     // Single origin: `cfg.frame_base` feeds both halves, so
     // `control.frame_base()` and `node.frame_base()` can never diverge.
-    let control = PluginNodeControl::new(ctrl_tx, report_rx, status, cfg.frame_base);
+    let control = PluginNodeControl::new(
+        ctrl_tx,
+        report_rx,
+        outcome_report_rx,
+        status,
+        cfg.frame_base,
+    );
     Ok(Attached {
         node,
         control,
