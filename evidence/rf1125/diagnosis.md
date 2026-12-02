@@ -41,7 +41,7 @@ test harness 自身も、初回 round-trip が lookahead を超えると result 
 
 ## 再現試行の記録
 
-- 修正前 canonical `mise run test-l1-real-plugin` 1 回は pass した（`prefix-canonical-run1.log`）。間欠失敗なので、これは反証にはならない。
-- 修正前補助証拠として direct cargo で `l1_real_test_plugin_e2e` 両 crate 10 反復を実行し、全て pass した（`prefix-aux-repeat10.log`。canonical = mise lane）。
-- 修正前補助証拠として両 test binary 並行 40 反復を実行した。対象 test は再現しなかったが、iteration 7 の CLAP binary で `real_test_plugin_l1_instrument_note_lifecycle` が `the L1 pipeline barely delivered — 3 blocks` に失敗し、並行負荷下で matched delivery が欠損し得ることは観測した（`prefix-concurrent-iter7-clap-note-lifecycle.log`）。
+- 修正前 canonical `mise run test-l1-real-plugin` 1 回は pass した（`prefix-canonical-run1.txt`）。間欠失敗なので、これは反証にはならない。
+- 修正前補助証拠として direct cargo で `l1_real_test_plugin_e2e` 両 crate 10 反復を実行し、全て pass した（`prefix-aux-repeat10.txt`。canonical = mise lane）。
+- 修正前補助証拠として両 test binary 並行 40 反復を実行した。対象 test は再現しなかったが、iteration 7 の CLAP binary で `real_test_plugin_l1_instrument_note_lifecycle` が `the L1 pipeline barely delivered — 3 blocks` に失敗し、並行負荷下で matched delivery が欠損し得ることは観測した（`prefix-concurrent-iter7-clap-note-lifecycle.txt`）。
 - 対象 test そのものはローカルでは再現しなかった。一次証拠は CI log の assertion と bit pattern であり、その値が voice frame 512 と一致すること、production contract、test oracle の前提から機構を特定した。

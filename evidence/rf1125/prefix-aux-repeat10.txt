@@ -1,0 +1,424 @@
+pre-fix auxiliary repeated l1_real_test_plugin_e2e runs (direct cargo; canonical = mise run test-l1-real-plugin)
+2026-12-02T11:20:59Z
+--- iteration 1
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-2f435363b13b36ff.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test test_gain_static_snapshot ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-18e7e9829446f63f.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test test_gain_static_snapshot ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+
+--- iteration 2
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-2f435363b13b36ff.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test test_gain_static_snapshot ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_full_series ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-18e7e9829446f63f.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test test_gain_static_snapshot ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+
+--- iteration 3
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.29s
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-2f435363b13b36ff.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test test_gain_static_snapshot ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-18e7e9829446f63f.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test test_gain_static_snapshot ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
+--- iteration 4
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-2f435363b13b36ff.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test test_gain_static_snapshot ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test real_test_plugin_l1_full_series ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-18e7e9829446f63f.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test test_gain_static_snapshot ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+
+--- iteration 5
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.29s
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-2f435363b13b36ff.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test test_gain_static_snapshot ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-18e7e9829446f63f.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test test_gain_static_snapshot ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
+--- iteration 6
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-2f435363b13b36ff.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test test_gain_static_snapshot ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-18e7e9829446f63f.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test test_gain_static_snapshot ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+
+--- iteration 7
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-2f435363b13b36ff.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test test_gain_static_snapshot ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-18e7e9829446f63f.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test test_gain_static_snapshot ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+
+--- iteration 8
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-2f435363b13b36ff.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test test_gain_static_snapshot ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-18e7e9829446f63f.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test test_gain_static_snapshot ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
+
+--- iteration 9
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-2f435363b13b36ff.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test test_gain_static_snapshot ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-18e7e9829446f63f.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test test_gain_static_snapshot ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+--- iteration 10
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.30s
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-2f435363b13b36ff.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test test_gain_static_snapshot ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-18e7e9829446f63f.exe)
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... ok
+test test_gain_static_snapshot ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test real_test_plugin_l1_full_series ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+
+all_iterations_passed
+2026-12-02T11:21:20Z

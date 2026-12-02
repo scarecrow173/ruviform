@@ -1,0 +1,30 @@
+
+running 14 tests
+test real_test_plugin_l1_missing_runner_is_spawn_failed ... ok
+test real_test_plugin_l1_dropped_submits_attributes_causes ... ok
+test real_test_plugin_l1_kill_reports_failed_once ... ok
+test real_test_plugin_l1_full_series ... ok
+test attach_integration::attach_midi_note_on_lands_at_stamped_frame_offset ... ok
+test attach_integration::attach_midi_cc7_mute_reaches_fixture ... ok
+test real_test_plugin_l1_instrument_note_lifecycle ... FAILED
+test real_test_plugin_l1_instrument_cc_and_offset_gating ... ok
+test attach_integration::attach_midi_note_off_releases_to_silence ... ok
+test test_gain_static_snapshot ... ok
+test real_test_plugin_l1_instrument_note_off_releases_to_silence ... ok
+test real_test_plugin_l1_instrument_transport_clicks ... ok
+test real_test_plugin_l1_readonly_typed_reject_and_positive_control ... ok
+test attach_integration::attach_transport_clicks_follow_production_plan_musical_handoff ... ok
+
+failures:
+
+---- real_test_plugin_l1_instrument_note_lifecycle stdout ----
+
+thread 'real_test_plugin_l1_instrument_note_lifecycle' (13220) panicked at crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:993:5:
+the L1 pipeline barely delivered — 3 blocks
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    real_test_plugin_l1_instrument_note_lifecycle
+
+test result: FAILED. 13 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s

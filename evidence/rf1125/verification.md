@@ -6,9 +6,9 @@
 
 | 実行 | 結果 | 記録 |
 | --- | --- | --- |
-| `mise run test-l1-real-plugin` 1 回 | Pass（間欠失敗の反証にはならない） | `prefix-canonical-run1.log` |
-| direct cargo `l1_real_test_plugin_e2e` 両 crate 10 反復 | 10/10 Pass（補助証拠） | `prefix-aux-repeat10.log` |
-| direct test binary 並行 40 反復 | 対象 test は未再現。iteration 7 CLAP で別 test `real_test_plugin_l1_instrument_note_lifecycle` が `barely delivered — 3 blocks` に失敗し、負荷下の delivery 欠損を観測（補助証拠） | `prefix-aux-concurrent-loop40-summary.log`, `prefix-concurrent-iter7-clap-note-lifecycle.log` |
+| `mise run test-l1-real-plugin` 1 回 | Pass（間欠失敗の反証にはならない） | `prefix-canonical-run1.txt` |
+| direct cargo `l1_real_test_plugin_e2e` 両 crate 10 反復 | 10/10 Pass（補助証拠） | `prefix-aux-repeat10.txt` |
+| direct test binary 並行 40 反復 | 対象 test は未再現。iteration 7 CLAP で別 test `real_test_plugin_l1_instrument_note_lifecycle` が `barely delivered — 3 blocks` に失敗し、負荷下の delivery 欠損を観測（補助証拠） | `prefix-aux-concurrent-loop40-summary.txt`, `prefix-concurrent-iter7-clap-note-lifecycle.txt` |
 | Full CI run `46862783111` / job `143396158272` | 対象 test が `left=1047010144`, `right=3212836864` で失敗 | `ci-failure-excerpt.txt` |
 
 ## 修正後
@@ -21,7 +21,7 @@ mise exec -- cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-cla
 
 結果: exit code 0。CLAP/VST3 それぞれ `1 passed; 0 failed`。
 
-canonical 検証は最新 `origin/main` `57b9f7ac178aa3df4ca26fb952ee83a34c6b8b36` を取り込んだ worktreeで `postfix-canonical-verification.log` に連続実行した。全て exit code 0。
+canonical 検証は最新 `origin/main` `57b9f7ac178aa3df4ca26fb952ee83a34c6b8b36` を取り込んだ worktreeで `postfix-canonical-verification.txt` に連続実行した。全て exit code 0。
 
 | canonical command | 結果 |
 | --- | --- |
