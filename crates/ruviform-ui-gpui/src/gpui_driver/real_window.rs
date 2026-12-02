@@ -63,6 +63,11 @@
 //!   context on every operation, capture, and `os_*` call.
 //! - `settle` is frame-paced: it counts `drain` boundaries (one per
 //!   tick), never sleeps.
+//! - `window_focused` seeds its session-start state from the live
+//!   GPUI/OS activation state before `body` runs, then follows
+//!   `WindowLifecycle::Focused` transitions. The seed is not emitted as
+//!   a lifecycle event: it is a state snapshot, not a fabricated
+//!   transition.
 //!
 //! **RT contract:** non-RT only.
 
@@ -242,7 +247,8 @@ pub struct RealOsGuiTest {
     /// Metadata of the last successful capture — see
     /// [`last_capture_meta`](Self::last_capture_meta).
     last_capture: Arc<Mutex<Option<CaptureMeta>>>,
-    /// Per-window focus state observed through the app thread's
+    /// Per-window focus state seeded from the live GPUI/OS activation
+    /// state at session startup, then maintained through the app thread's
     /// [`WindowLifecycle::Focused`] events — the gate for the
     /// `os_*` ops that deliver input to the foreground window.
     focused: Arc<Mutex<BTreeMap<WindowId, bool>>>,
@@ -379,7 +385,10 @@ impl RealOsGuiTest {
             lane_claimed: BTreeSet::new(),
         };
 
-        let outcome = match gui.settle_n(startup_settle_ticks) {
+        let startup = gui
+            .settle_n(startup_settle_ticks)
+            .and_then(|()| gui.seed_focused_from_os());
+        let outcome = match startup {
             Ok(()) => {
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&mut gui))) {
                     Ok(value) => BodyEnd::Value(value),
@@ -410,6 +419,41 @@ impl RealOsGuiTest {
     /// per-step value.
     fn settle_n(&self, ticks: u32) -> Result<(), ScenarioError> {
         self.call(|reply| settle_job(ticks.max(1), self.jobs.clone(), reply))
+    }
+
+    /// Seeds the caller-visible focus map from the live window state.
+    /// GPUI can activate a `focus: true` window while its root entity is
+    /// still being built, before `AppRoot` installs its activation
+    /// subscription; the resulting transition never reaches the driver's
+    /// lifecycle queue. This snapshot reads the same `Window::is_window_active`
+    /// state the subscription reads, so the harness starts from the OS truth
+    /// without inventing a `Focused` event.
+    fn seed_focused_from_os(&self) -> Result<(), ScenarioError> {
+        let focused = Arc::clone(&self.focused);
+        self.call(move |reply| {
+            Box::new(move |inner, _driver, cx| {
+                let handles: Vec<(WindowId, gpui::AnyWindowHandle)> = {
+                    let guard = inner.borrow();
+                    guard
+                        .windows
+                        .iter()
+                        .filter_map(|(id, slot)| slot.handle.map(|handle| (*id, handle)))
+                        .collect()
+                };
+                let mut snapshot = BTreeMap::new();
+                for (id, handle) in handles {
+                    let active = handle
+                        .update(cx, |_, window, _| window.is_window_active())
+                        .unwrap_or(false);
+                    snapshot.insert(id, active);
+                }
+                focused
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(snapshot);
+                let _ = reply.send(Ok(()));
+            })
+        })
     }
 
     /// Sends one command job and blocks for its reply — the
@@ -561,7 +605,8 @@ impl RealOsGuiTest {
         }
     }
 
-    /// Whether `window` is currently the focused window, as observed
+    /// Whether `window` is currently the focused window, seeded from the
+    /// live GPUI/OS activation state at session startup and then observed
     /// through the app thread's [`WindowLifecycle::Focused`] events.
     /// `false` covers both "never focused" and "focus lost" — OS
     /// input ops that target the foreground window refuse to run
