@@ -68,6 +68,27 @@ assert_no_alloc = "1.1"
 ruviform-audio-device = { path = "../ruviform-audio-device" }
 ruviform-midi-device = { path = "../ruviform-midi-device" }
 
+# rf#1118 diagnostic slice: `tests/native_wasapi_clock_probe.rs` drives
+# WASAPI directly without CPAL so raw clock/buffer API status can be
+# recorded on the same stream. Same `windows` 0.62 edge already used by
+# cpal/ruviform-audio-device; dev-only, no production dependency impact.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Devices_Properties",
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Performance",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+
 [lints]
 workspace = true
 
