@@ -1567,6 +1567,19 @@ const PORTCLS_MINIPORT_MAX_ORDINAL: u64 = 10;
 const PORTCLS_MINIPORT_PAYLOAD_U64S: usize = 5;
 const DRIVER_POSITION_EVENT_LIMIT: usize = 16_384;
 const DRIVER_WMI_PROBE_EVENT_LIMIT: usize = 4_096;
+const DRIVER_POSITION_PROBE_PAYLOAD_BYTES: usize = 208;
+const DRIVER_POSITION_PROBE_SCHEMA_VERSION: u32 = 2;
+const DRIVER_POSITION_PROBE_KIND: u32 = 4;
+const DRIVER_POSITION_PROBE_SURFACE_GET_POSITION: u32 = 1;
+const DRIVER_POSITION_PROBE_SURFACE_GET_PRESENTATION_POSITION: u32 = 2;
+const DRIVER_POSITION_PROBE_EVENT_LIMIT: usize = 8_192;
+const DRIVER_POSITION_PROBE_FLAG_PREVIOUS_VALID: u32 = 0x0000_0001;
+const DRIVER_POSITION_PROBE_FLAG_RAW_QPC_NEGATIVE_STEP: u32 = 0x0000_0002;
+const DRIVER_POSITION_PROBE_FLAG_LINEAR_NEGATIVE_STEP: u32 = 0x0000_0004;
+const DRIVER_POSITION_PROBE_FLAG_PRESENTATION_NEGATIVE_STEP: u32 = 0x0000_0008;
+const DRIVER_POSITION_PROBE_FLAG_PLAY_NEGATIVE_STEP: u32 = 0x0000_0010;
+const DRIVER_POSITION_PROBE_FLAG_WRITE_NEGATIVE_STEP: u32 = 0x0000_0020;
+const DRIVER_POSITION_PROBE_FLAG_EMIT_CAP_REACHED: u32 = 0x0000_0040;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum BackendTraceProviderRole {
@@ -2204,6 +2217,7 @@ struct BackendTracePaths {
     driver_position_events_json: PathBuf,
     driver_position_correlation_json: PathBuf,
     audio_position_correlation_json: PathBuf,
+    output_position_source_correlation_json: PathBuf,
     event_split_json: PathBuf,
     wmi_control_probe_json: PathBuf,
     provider_logs: Vec<(String, PathBuf)>,
@@ -2240,6 +2254,9 @@ impl BackendTracePaths {
             driver_position_events_json: path("-driver-position-events.json"),
             driver_position_correlation_json: path("-driver-position-correlation.json"),
             audio_position_correlation_json: path("-audio-position-correlation.json"),
+            output_position_source_correlation_json: path(
+                "-output-position-source-correlation.json",
+            ),
             event_split_json: path("-event-split.json"),
             wmi_control_probe_json: path("-wmi-control-probe.json"),
             provider_logs,
@@ -2557,6 +2574,45 @@ struct DriverWmiProbeEvent {
     event_guid: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+struct DriverPositionProbeEvent {
+    schema_version: u32,
+    kind: u32,
+    sequence: u64,
+    status: u32,
+    flags: u32,
+    call_surface: u32,
+    stream_state: u32,
+    stream_token: u64,
+    endpoint_facts: u64,
+    capture: bool,
+    pin: u64,
+    device_type: u64,
+    raw_qpc: u64,
+    qpc_frequency: u64,
+    raw_qpc_ns: Option<u64>,
+    linear_position: u64,
+    presentation_position: u64,
+    play_offset: u64,
+    write_offset: u64,
+    call_index: u64,
+    emit_index: u64,
+    previous_call_index: u64,
+    previous_raw_qpc: u64,
+    previous_linear_position: u64,
+    previous_presentation_position: u64,
+    previous_play_offset: u64,
+    previous_write_offset: u64,
+    position_probe_calls: u64,
+    position_probe_suppressed_calls: u64,
+    position_probe_overflow_calls: u64,
+    position_probe_emit_calls: u64,
+    position_probe_fire_error_calls: u64,
+    system_time: Option<String>,
+    provider_guid: Option<String>,
+    event_guid: Option<String>,
+}
+
 fn read_le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     let end = offset.checked_add(4)?;
     let raw = bytes.get(offset..end)?;
@@ -2596,6 +2652,66 @@ fn decode_driver_wmi_probe_payload(
         mirror_suppressed_calls: read_le_u64(&bytes, 96)?,
         mirror_key_calls: read_le_u64(&bytes, 104)?,
         mirror_key_emit_calls: read_le_u64(&bytes, 112)?,
+        system_time,
+        provider_guid,
+        event_guid,
+    })
+}
+
+fn decode_driver_position_probe_payload(
+    hex: &str,
+    system_time: Option<String>,
+    provider_guid: Option<String>,
+    event_guid: Option<String>,
+) -> Option<DriverPositionProbeEvent> {
+    let hex = hex.strip_prefix("0x").unwrap_or(hex);
+    let bytes = decode_hex_bytes(hex)?;
+    if bytes.len() != DRIVER_POSITION_PROBE_PAYLOAD_BYTES || bytes.get(..8)? != b"RVF1034W" {
+        return None;
+    }
+    let schema_version = read_le_u32(&bytes, 8)?;
+    let kind = read_le_u32(&bytes, 12)?;
+    if schema_version != DRIVER_POSITION_PROBE_SCHEMA_VERSION || kind != DRIVER_POSITION_PROBE_KIND
+    {
+        return None;
+    }
+    let endpoint_facts = read_le_u64(&bytes, 48)?;
+    let (device_type, pin, capture) = rvf_position_pin_facts_decode(endpoint_facts);
+    let raw_qpc = read_le_u64(&bytes, 56)?;
+    let qpc_frequency = read_le_u64(&bytes, 64)?;
+    Some(DriverPositionProbeEvent {
+        schema_version,
+        kind,
+        sequence: read_le_u64(&bytes, 16)?,
+        status: read_le_u32(&bytes, 24)?,
+        flags: read_le_u32(&bytes, 28)?,
+        call_surface: read_le_u32(&bytes, 32)?,
+        stream_state: read_le_u32(&bytes, 36)?,
+        stream_token: read_le_u64(&bytes, 40)?,
+        endpoint_facts,
+        capture,
+        pin,
+        device_type,
+        raw_qpc,
+        qpc_frequency,
+        raw_qpc_ns: qpc_ticks_to_ns(raw_qpc, qpc_frequency),
+        linear_position: read_le_u64(&bytes, 72)?,
+        presentation_position: read_le_u64(&bytes, 80)?,
+        play_offset: read_le_u64(&bytes, 88)?,
+        write_offset: read_le_u64(&bytes, 96)?,
+        call_index: read_le_u64(&bytes, 104)?,
+        emit_index: read_le_u64(&bytes, 112)?,
+        previous_call_index: read_le_u64(&bytes, 120)?,
+        previous_raw_qpc: read_le_u64(&bytes, 128)?,
+        previous_linear_position: read_le_u64(&bytes, 136)?,
+        previous_presentation_position: read_le_u64(&bytes, 144)?,
+        previous_play_offset: read_le_u64(&bytes, 152)?,
+        previous_write_offset: read_le_u64(&bytes, 160)?,
+        position_probe_calls: read_le_u64(&bytes, 168)?,
+        position_probe_suppressed_calls: read_le_u64(&bytes, 176)?,
+        position_probe_overflow_calls: read_le_u64(&bytes, 184)?,
+        position_probe_emit_calls: read_le_u64(&bytes, 192)?,
+        position_probe_fire_error_calls: read_le_u64(&bytes, 200)?,
         system_time,
         provider_guid,
         event_guid,
@@ -2708,6 +2824,11 @@ struct BackendTraceXmlInventory {
     driver_wmi_probe_control_enable_snapshot: Option<DriverWmiProbeEvent>,
     driver_wmi_probe_control_disable_snapshot: Option<DriverWmiProbeEvent>,
     driver_wmi_probe_stored_events: Vec<DriverWmiProbeEvent>,
+    driver_position_probe_payload_match_events: u64,
+    driver_position_probe_get_position_events: u64,
+    driver_position_probe_get_presentation_position_events: u64,
+    driver_position_probe_event_overflow: u64,
+    driver_position_probe_stored_events: Vec<DriverPositionProbeEvent>,
     ae_position_events: u64,
     correct_position_decoded: u64,
     ae_timestamp_decoded: u64,
@@ -3203,6 +3324,39 @@ fn analyze_driver_wmi_probe_chunk(
         return;
     };
     let system_time = extract_xml_attribute(chunk, "TimeCreated", "SystemTime");
+    if let Some(position_event) = decode_driver_position_probe_payload(
+        payload_hex,
+        system_time.clone(),
+        provider_guid.clone(),
+        event_guid.clone(),
+    ) {
+        inventory.driver_position_probe_payload_match_events = inventory
+            .driver_position_probe_payload_match_events
+            .saturating_add(1);
+        match position_event.call_surface {
+            DRIVER_POSITION_PROBE_SURFACE_GET_POSITION => {
+                inventory.driver_position_probe_get_position_events = inventory
+                    .driver_position_probe_get_position_events
+                    .saturating_add(1);
+            }
+            DRIVER_POSITION_PROBE_SURFACE_GET_PRESENTATION_POSITION => {
+                inventory.driver_position_probe_get_presentation_position_events = inventory
+                    .driver_position_probe_get_presentation_position_events
+                    .saturating_add(1);
+            }
+            _ => {}
+        }
+        if inventory.driver_position_probe_stored_events.len() < DRIVER_POSITION_PROBE_EVENT_LIMIT {
+            inventory
+                .driver_position_probe_stored_events
+                .push(position_event);
+        } else {
+            inventory.driver_position_probe_event_overflow = inventory
+                .driver_position_probe_event_overflow
+                .saturating_add(1);
+        }
+        return;
+    }
     let Some(event) =
         decode_driver_wmi_probe_payload(payload_hex, system_time, provider_guid, event_guid)
     else {
@@ -3855,6 +4009,190 @@ fn nearby_audio_position_events(
         .collect()
 }
 
+fn position_probe_event_json(
+    index: usize,
+    event: &DriverPositionProbeEvent,
+    callback_ns: Option<i64>,
+) -> serde_json::Value {
+    let delta_ns = callback_ns.and_then(|callback_ns| {
+        let callback_ns = u64::try_from(callback_ns).ok()?;
+        event
+            .raw_qpc_ns
+            .map(|raw| clamp_i128_to_i64(i128::from(raw) - i128::from(callback_ns)))
+    });
+    serde_json::json!({
+        "stored_event_index": index,
+        "sequence": event.sequence,
+        "call_surface": event.call_surface,
+        "stream_state": event.stream_state,
+        "stream_token": event.stream_token,
+        "capture": event.capture,
+        "pin": event.pin,
+        "device_type": event.device_type,
+        "raw_qpc": event.raw_qpc,
+        "raw_qpc_ns": event.raw_qpc_ns,
+        "delta_from_callback_ns": delta_ns,
+        "qpc_frequency": event.qpc_frequency,
+        "linear_position": event.linear_position,
+        "presentation_position": event.presentation_position,
+        "play_offset": event.play_offset,
+        "write_offset": event.write_offset,
+        "call_index": event.call_index,
+        "emit_index": event.emit_index,
+        "previous_call_index": event.previous_call_index,
+        "flags": event.flags,
+        "position_probe_suppressed_calls": event.position_probe_suppressed_calls,
+        "position_probe_overflow_calls": event.position_probe_overflow_calls,
+        "system_time": event.system_time,
+    })
+}
+
+fn nearby_position_probe_events(
+    events: &[DriverPositionProbeEvent],
+    callback_ns: i64,
+) -> Vec<serde_json::Value> {
+    let Ok(callback_ns_u64) = u64::try_from(callback_ns) else {
+        return Vec::new();
+    };
+    let mut nearest = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            let raw = event.raw_qpc_ns?;
+            let distance = raw.abs_diff(callback_ns_u64);
+            (distance <= AUDIO_POSITION_WINDOW_NS).then_some((distance, index, event))
+        })
+        .collect::<Vec<_>>();
+    nearest.sort_by_key(|&(distance, index, _)| (distance, index));
+    nearest
+        .into_iter()
+        .take(8)
+        .map(|(_, index, event)| position_probe_event_json(index, event, Some(callback_ns)))
+        .collect()
+}
+
+fn position_probe_negative_step_counts(events: &[DriverPositionProbeEvent]) -> serde_json::Value {
+    let count = |mask: u32| {
+        events
+            .iter()
+            .filter(|event| event.flags & mask != 0)
+            .count() as u64
+    };
+    serde_json::json!({
+        "raw_qpc_negative_steps": count(DRIVER_POSITION_PROBE_FLAG_RAW_QPC_NEGATIVE_STEP),
+        "linear_position_negative_steps": count(DRIVER_POSITION_PROBE_FLAG_LINEAR_NEGATIVE_STEP),
+        "presentation_position_negative_steps": count(DRIVER_POSITION_PROBE_FLAG_PRESENTATION_NEGATIVE_STEP),
+        "play_offset_negative_steps_modulo_cursor": count(DRIVER_POSITION_PROBE_FLAG_PLAY_NEGATIVE_STEP),
+        "write_offset_negative_steps_modulo_cursor": count(DRIVER_POSITION_PROBE_FLAG_WRITE_NEGATIVE_STEP),
+        "emit_cap_reached_events": count(DRIVER_POSITION_PROBE_FLAG_EMIT_CAP_REACHED),
+        "interpretation": "counts are driver-observed transitions between enabled calls for the same stream/surface key; play/write offsets are modulo-buffer cursors, and capture stream restart resets are not by themselves defects",
+    })
+}
+
+fn build_output_position_source_correlation(
+    probe: &EndpointProbe,
+    inventory: &BackendTraceXmlInventory,
+    leg: BackendTraceLeg,
+) -> serde_json::Value {
+    let callback_events = probe.out_timestamp.events();
+    let boundary_cb = probe
+        .out_timestamp
+        .classifier
+        .epoch_boundary_cb
+        .load(Ordering::Relaxed);
+    let regressions = render_regression_diagnostics(&callback_events, boundary_cb)
+        .iter()
+        .filter_map(|diagnostic| {
+            let callback = callbacks_find(&callback_events, diagnostic.callback_index)?;
+            Some(serde_json::json!({
+                "callback_index": callback.callback_index,
+                "callback_ns": callback.callback_ns,
+                "callback_host_monotonic_ns": callback.host_monotonic_ns,
+                "epoch": diagnostic.epoch,
+                "startup_grace": diagnostic.startup_grace,
+                "reference_callback_index": diagnostic.reference_callback_index,
+                "reference_callback_ns": diagnostic.reference_callback_ns,
+                "regression_backstep_ns": diagnostic.regression_backstep_ns,
+                "nearby_driver_position_source_samples": nearby_position_probe_events(
+                    &inventory.driver_position_probe_stored_events,
+                    callback.callback_ns,
+                ),
+                "nearby_schema_2001_render_driver_events": nearby_driver_events_json(
+                    &inventory.rvf_driver_position_events,
+                    false,
+                    callback.callback_ns,
+                ),
+                "nearby_schema_2001_capture_driver_events": nearby_driver_events_json(
+                    &inventory.rvf_driver_position_events,
+                    true,
+                    callback.callback_ns,
+                ),
+                "nearby_nonzero_correct_position": nearby_audio_position_events(
+                    &inventory.audio_position_events,
+                    callback.callback_ns,
+                    diagnostic.reference_callback_ns,
+                    true,
+                ),
+                "nearby_ae_timestamp": nearby_audio_position_events(
+                    &inventory.audio_position_events,
+                    callback.callback_ns,
+                    diagnostic.reference_callback_ns,
+                    false,
+                ),
+            }))
+        })
+        .collect::<Vec<_>>();
+    let correct_position_nonzero = inventory.audio_position_events.iter().filter(|event| {
+        matches!(event.payload, AudioPositionPayload::CorrectPosition { start_correction, .. } if start_correction != 0)
+    }).count() as u64;
+    let correct_position_negative = inventory.audio_position_events.iter().filter(|event| {
+        matches!(event.payload, AudioPositionPayload::CorrectPosition { start_correction, .. } if start_correction < 0)
+    }).count() as u64;
+    serde_json::json!({
+        "schema": "rf1118-output-position-source-correlation/v1",
+        "diagnostic_artifact": true,
+        "not_run_metadata_schema": true,
+        "case": leg.case(),
+        "path": leg.path(),
+        "clock_conversion": "driver source raw_qpc_ns = floor(raw_qpc * 1e9 / qpc_frequency); callback ns are cpal StreamInstant values derived from WASAPI qpc_position 100ns units multiplied by 100; correlation assumes both are QPC-derived. ETW perf clock to host Instant calibration remains unresolved.",
+        "separation_note": "driver source-side negative-step counts, schema 0x2001 presentation events, and CorrectPosition/AETimestamp re-anchor witnesses are separate evidence lanes; proximity is not stream identity or causation, and absence is not proof of absence because driver sampling is bounded",
+        "raw_regressions": probe.out_timestamp.raw_regressions(),
+        "effective_regressions": probe.out_timestamp.effective_regressions(),
+        "driver_position_source_decode": {
+            "payload_match_events": inventory.driver_position_probe_payload_match_events,
+            "get_position_events": inventory.driver_position_probe_get_position_events,
+            "get_presentation_position_events": inventory.driver_position_probe_get_presentation_position_events,
+            "stored_events": inventory.driver_position_probe_stored_events.len(),
+            "storage_overflow": inventory.driver_position_probe_event_overflow,
+            "latest_suppressed_calls": inventory.driver_position_probe_stored_events.last().map(|event| event.position_probe_suppressed_calls),
+            "latest_driver_overflow_calls": inventory.driver_position_probe_stored_events.last().map(|event| event.position_probe_overflow_calls),
+            "latest_fire_error_calls": inventory.driver_position_probe_stored_events.last().map(|event| event.position_probe_fire_error_calls),
+        },
+        "driver_raw_negative_step_counts": position_probe_negative_step_counts(&inventory.driver_position_probe_stored_events),
+        "correlation_reanchor_witness_counts": {
+            "nonzero_correct_position_events": correct_position_nonzero,
+            "negative_correct_position_events": correct_position_negative,
+            "ae_timestamp_decoded": inventory.ae_timestamp_decoded,
+            "note": "these counts are WASAPI/audiodg-side witnesses, not driver raw position regressions",
+        },
+        "schema_2001_decode": {
+            "events": inventory.rvf_position_events,
+            "stored_events": inventory.rvf_driver_position_events.len(),
+            "invalid_events": inventory.invalid_rvf_position_events,
+        },
+        "regressions": regressions,
+    })
+}
+
+fn callbacks_find(
+    events: &[RenderTimestampEvent],
+    callback_index: u64,
+) -> Option<&RenderTimestampEvent> {
+    events
+        .iter()
+        .find(|event| event.callback_index == callback_index)
+}
+
 struct BackendOsTraceControl {
     leg: BackendTraceLeg,
     pair_index: usize,
@@ -3894,6 +4232,11 @@ fn backend_trace_xml_inventory_json(inventory: &BackendTraceXmlInventory) -> ser
         "driver_wmi_probe_control_disable_events": inventory.driver_wmi_probe_control_disable_events,
         "driver_wmi_probe_write_mirror_events": inventory.driver_wmi_probe_write_mirror_events,
         "stored_driver_wmi_probe_events": inventory.driver_wmi_probe_stored_events.len(),
+        "driver_position_probe_payload_match_events": inventory.driver_position_probe_payload_match_events,
+        "driver_position_probe_get_position_events": inventory.driver_position_probe_get_position_events,
+        "driver_position_probe_get_presentation_position_events": inventory.driver_position_probe_get_presentation_position_events,
+        "stored_driver_position_probe_events": inventory.driver_position_probe_stored_events.len(),
+        "driver_position_probe_event_overflow": inventory.driver_position_probe_event_overflow,
         "ae_position_events": inventory.ae_position_events,
         "set_current_timestamp_events": inventory.set_current_timestamp_events,
         "glitch_events": inventory.glitch_events,
@@ -4371,6 +4714,7 @@ impl BackendOsTraceControl {
         self.write_wmi_control_probe_sidecar();
         self.write_driver_position_sidecars();
         self.write_audio_position_sidecar();
+        self.write_output_position_source_sidecar();
         self.write_summary();
         for line in self.diagnostic_lines() {
             eprintln!("{line}");
@@ -4695,6 +5039,26 @@ impl BackendOsTraceControl {
             }
             Err(error) => self.notes.push(format!(
                 "driver-position correlation json serialization failed: {error}"
+            )),
+        }
+    }
+
+    fn write_output_position_source_sidecar(&mut self) {
+        let (Some(paths), Some(probe)) = (&self.paths, &self.probe) else {
+            return;
+        };
+        let sidecar =
+            build_output_position_source_correlation(probe, &self.xml_inventory, self.leg);
+        match serde_json::to_vec_pretty(&sidecar) {
+            Ok(bytes) => {
+                if let Err(error) =
+                    write_artifact_bytes(&paths.output_position_source_correlation_json, &bytes)
+                {
+                    self.notes.push(error);
+                }
+            }
+            Err(error) => self.notes.push(format!(
+                "output-position-source correlation json serialization failed: {error}"
             )),
         }
     }
@@ -7516,6 +7880,212 @@ fn driver_wmi_probe_binary_decode_is_strict_and_counts_kinds() {
     assert_eq!(missing.driver_wmi_probe_events, 1);
     assert_eq!(missing.driver_wmi_probe_missing_payload_events, 1);
     assert_eq!(missing.driver_wmi_probe_payload_match_events, 0);
+}
+
+fn driver_position_probe_payload_hex(flags: u32) -> String {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RVF1034W");
+    bytes.extend_from_slice(&2_u32.to_le_bytes());
+    bytes.extend_from_slice(&4_u32.to_le_bytes());
+    bytes.extend_from_slice(&9_u64.to_le_bytes());
+    bytes.extend_from_slice(&0_u32.to_le_bytes());
+    bytes.extend_from_slice(&flags.to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(&4_u32.to_le_bytes());
+    for value in [
+        77_u64,
+        (7_u64 << 16) | (3_u64 << 8),
+        2_000,
+        1_000,
+        90,
+        80,
+        40,
+        60,
+        32,
+        5,
+        31,
+        2_100,
+        100,
+        90,
+        50,
+        70,
+        32,
+        27,
+        0,
+        5,
+        0,
+    ] {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    assert_eq!(bytes.len(), DRIVER_POSITION_PROBE_PAYLOAD_BYTES);
+    hex_encode(&bytes)
+}
+
+#[test]
+fn driver_position_probe_binary_decode_is_strict_and_preserves_transition_evidence() {
+    let flags = DRIVER_POSITION_PROBE_FLAG_PREVIOUS_VALID
+        | DRIVER_POSITION_PROBE_FLAG_RAW_QPC_NEGATIVE_STEP
+        | DRIVER_POSITION_PROBE_FLAG_LINEAR_NEGATIVE_STEP
+        | DRIVER_POSITION_PROBE_FLAG_PRESENTATION_NEGATIVE_STEP
+        | DRIVER_POSITION_PROBE_FLAG_PLAY_NEGATIVE_STEP
+        | DRIVER_POSITION_PROBE_FLAG_WRITE_NEGATIVE_STEP
+        | DRIVER_POSITION_PROBE_FLAG_EMIT_CAP_REACHED;
+    let payload = driver_position_probe_payload_hex(flags);
+    let mut inventory = BackendTraceXmlInventory::default();
+    analyze_backend_trace_event_chunk(&driver_wmi_probe_event_chunk(&payload), &mut inventory);
+    assert_eq!(inventory.driver_wmi_probe_events, 1);
+    assert_eq!(inventory.driver_wmi_probe_payload_match_events, 0);
+    assert_eq!(inventory.driver_wmi_probe_payload_mismatch_events, 0);
+    assert_eq!(inventory.driver_position_probe_payload_match_events, 1);
+    assert_eq!(inventory.driver_position_probe_get_position_events, 1);
+    assert_eq!(
+        inventory.driver_position_probe_get_presentation_position_events,
+        0
+    );
+    let event = inventory
+        .driver_position_probe_stored_events
+        .first()
+        .expect("stored driver position probe event");
+    assert_eq!(
+        (event.schema_version, event.kind, event.sequence),
+        (2, 4, 9)
+    );
+    assert_eq!(
+        event.call_surface,
+        DRIVER_POSITION_PROBE_SURFACE_GET_POSITION
+    );
+    assert_eq!(event.stream_state, 4);
+    assert_eq!(event.stream_token, 77);
+    assert_eq!((event.device_type, event.pin, event.capture), (7, 3, false));
+    assert_eq!(event.raw_qpc_ns, Some(2_000_000_000));
+    assert_eq!(event.linear_position, 90);
+    assert_eq!(event.previous_linear_position, 100);
+    assert_eq!(event.presentation_position, 80);
+    assert_eq!(event.play_offset, 40);
+    assert_eq!(event.write_offset, 60);
+    assert_eq!(
+        (
+            event.call_index,
+            event.emit_index,
+            event.previous_call_index
+        ),
+        (32, 5, 31)
+    );
+    assert_eq!(
+        (
+            event.position_probe_calls,
+            event.position_probe_suppressed_calls,
+            event.position_probe_overflow_calls,
+            event.position_probe_emit_calls,
+            event.position_probe_fire_error_calls
+        ),
+        (32, 27, 0, 5, 0)
+    );
+    let counts =
+        position_probe_negative_step_counts(&inventory.driver_position_probe_stored_events);
+    assert_eq!(counts["raw_qpc_negative_steps"], 1);
+    assert_eq!(counts["linear_position_negative_steps"], 1);
+    assert_eq!(counts["presentation_position_negative_steps"], 1);
+    assert_eq!(counts["play_offset_negative_steps_modulo_cursor"], 1);
+    assert_eq!(counts["write_offset_negative_steps_modulo_cursor"], 1);
+    assert_eq!(counts["emit_cap_reached_events"], 1);
+}
+
+#[test]
+fn driver_position_probe_binary_decode_rejects_malformed_or_wrong_schema_payloads() {
+    let valid_hex = driver_position_probe_payload_hex(0);
+    let valid = decode_hex_bytes(&valid_hex).expect("valid position probe payload");
+    for mut bytes in [
+        valid[..DRIVER_POSITION_PROBE_PAYLOAD_BYTES - 1].to_vec(),
+        {
+            let mut long = valid.clone();
+            long.push(0);
+            long
+        },
+        {
+            let mut wrong_schema = valid.clone();
+            wrong_schema[8..12].copy_from_slice(&1_u32.to_le_bytes());
+            wrong_schema
+        },
+        {
+            let mut wrong_kind = valid.clone();
+            wrong_kind[12..16].copy_from_slice(&3_u32.to_le_bytes());
+            wrong_kind
+        },
+    ] {
+        if bytes.len() == DRIVER_POSITION_PROBE_PAYLOAD_BYTES
+            && bytes.get(..8) != Some(b"RVF1034W".as_slice())
+        {
+            bytes[..8].copy_from_slice(b"RVF1034W");
+        }
+        let mut inventory = BackendTraceXmlInventory::default();
+        analyze_backend_trace_event_chunk(
+            &driver_wmi_probe_event_chunk(&hex_encode(&bytes)),
+            &mut inventory,
+        );
+        assert_eq!(inventory.driver_position_probe_payload_match_events, 0);
+        assert_eq!(inventory.driver_position_probe_stored_events.len(), 0);
+        assert_eq!(inventory.driver_wmi_probe_payload_mismatch_events, 1);
+    }
+}
+
+#[test]
+fn driver_position_probe_storage_overflow_is_bounded_and_counted() {
+    let payload = driver_position_probe_payload_hex(0);
+    let mut inventory = BackendTraceXmlInventory::default();
+    inventory.driver_position_probe_stored_events.resize(
+        DRIVER_POSITION_PROBE_EVENT_LIMIT,
+        decode_driver_position_probe_payload(&payload, None, None, None)
+            .expect("valid position probe event"),
+    );
+    analyze_backend_trace_event_chunk(&driver_wmi_probe_event_chunk(&payload), &mut inventory);
+    assert_eq!(inventory.driver_position_probe_payload_match_events, 1);
+    assert_eq!(
+        inventory.driver_position_probe_stored_events.len(),
+        DRIVER_POSITION_PROBE_EVENT_LIMIT
+    );
+    assert_eq!(inventory.driver_position_probe_event_overflow, 1);
+}
+
+#[test]
+fn output_position_source_correlation_keeps_driver_and_reanchor_lanes_separate() {
+    let flags = DRIVER_POSITION_PROBE_FLAG_RAW_QPC_NEGATIVE_STEP;
+    let payload = driver_position_probe_payload_hex(flags);
+    let mut inventory = BackendTraceXmlInventory::default();
+    analyze_backend_trace_event_chunk(&driver_wmi_probe_event_chunk(&payload), &mut inventory);
+    inventory.ae_timestamp_decoded = 2;
+    let probe = EndpointProbe::default();
+    let sidecar =
+        build_output_position_source_correlation(&probe, &inventory, BackendTraceLeg::Baseline);
+    assert_eq!(
+        sidecar["schema"],
+        "rf1118-output-position-source-correlation/v1"
+    );
+    assert_eq!(
+        sidecar["driver_position_source_decode"]["payload_match_events"],
+        1
+    );
+    assert_eq!(
+        sidecar["driver_raw_negative_step_counts"]["raw_qpc_negative_steps"],
+        1
+    );
+    assert_eq!(
+        sidecar["correlation_reanchor_witness_counts"]["ae_timestamp_decoded"],
+        2
+    );
+    assert!(
+        sidecar["separation_note"]
+            .as_str()
+            .expect("separation note")
+            .contains("separate evidence lanes")
+    );
+    assert_eq!(
+        sidecar["regressions"]
+            .as_array()
+            .expect("regressions array")
+            .len(),
+        0
+    );
 }
 
 #[test]
