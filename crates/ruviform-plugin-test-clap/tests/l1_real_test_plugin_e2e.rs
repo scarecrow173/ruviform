@@ -352,6 +352,13 @@ struct LegDeltas {
 /// `c - L1_LOOKAHEAD`.
 const L1_LOOKAHEAD: u64 = 2;
 
+/// rf#1132 note-lifecycle budget。12-call run は warmup 後 10 件の
+/// opportunity `2..12` を測る。allowed deficit 6 は旧 `delivered >= 4` と
+/// 同じ bound だが、判定は ad hoc な delivered 数ではなく budget coverage で述べる。
+const NOTE_LIFECYCLE_MEASUREMENT_START: u32 = 2;
+const NOTE_LIFECYCLE_MEASUREMENT_END: u32 = 12;
+const NOTE_LIFECYCLE_ALLOWED_DEFICIT: u32 = 6;
+
 /// Arrived blocks required after a landed note-off before a matched
 /// tail block is assertable as exact silence. The fixture's release
 /// is 2400 frames ≈ 4.7 blocks of [`FRAMES`]; once the note-off's own
@@ -962,7 +969,9 @@ fn real_test_plugin_l1_instrument_note_lifecycle() {
     let list = EventList::new(&events, FRAMES_U32).unwrap();
     let mut reference: Option<Vec<f32>> = None;
     let mut delivered = 0_u32;
-    for call in 0..12_u32 {
+    let mut submit_dropped = 0_u32;
+    let mut missing = 0_u32;
+    for call in 0..NOTE_LIFECYCLE_MEASUREMENT_END {
         let mut out_left = vec![0.0_f32; FRAMES];
         let mut out_right = vec![0.0_f32; FRAMES];
         thread::sleep(Duration::from_millis(5));
@@ -973,7 +982,19 @@ fn real_test_plugin_l1_instrument_note_lifecycle() {
         // defined, but not this call's child rendering, so the
         // content asserts and the delivered count apply to matched
         // blocks only (`passthrough_submits` delta == 0).
+        if call < NOTE_LIFECYCLE_MEASUREMENT_START {
+            assert!(
+                deltas.passthrough > 0,
+                "call {call}: warmup must be defined substitution, not delivery evidence"
+            );
+            continue;
+        }
         if deltas.passthrough > 0 {
+            if deltas.dropped > 0 {
+                submit_dropped += 1;
+            } else {
+                missing += 1;
+            }
             continue;
         }
         delivered += 1;
@@ -998,9 +1019,30 @@ fn real_test_plugin_l1_instrument_note_lifecycle() {
             }
         }
     }
+    let deficits = submit_dropped + missing;
+    let opportunities = NOTE_LIFECYCLE_MEASUREMENT_END - NOTE_LIFECYCLE_MEASUREMENT_START;
+    assert_eq!(
+        delivered + deficits,
+        opportunities,
+        "every post-warmup opportunity must be classified exactly once"
+    );
+    let attribution = if missing > NOTE_LIFECYCLE_ALLOWED_DEFICIT {
+        "starvation"
+    } else if submit_dropped > 0 && missing == 0 {
+        "backpressure"
+    } else if missing > 0 && submit_dropped == 0 {
+        "late discard"
+    } else if missing > 0 || submit_dropped > 0 {
+        "mixed"
+    } else {
+        "none"
+    };
     assert!(
-        delivered >= 4,
-        "the L1 pipeline barely delivered — {delivered} blocks"
+        deficits <= NOTE_LIFECYCLE_ALLOWED_DEFICIT,
+        "delivery budget exceeded — window {NOTE_LIFECYCLE_MEASUREMENT_START}..\
+             {NOTE_LIFECYCLE_MEASUREMENT_END}, delivered {delivered}/{opportunities}, \
+             deficits {deficits}/{NOTE_LIFECYCLE_ALLOWED_DEFICIT} \
+             (submit_dropped={submit_dropped}, missing={missing}, attribution={attribution})"
     );
 
     host.execute(HostCommand::StopProcessing { handle })

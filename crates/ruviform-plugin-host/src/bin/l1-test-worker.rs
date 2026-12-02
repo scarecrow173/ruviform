@@ -34,6 +34,7 @@
 //! | `--stderr-bytes=N` | emit `N` stderr bytes at startup, before `Hello` — the drain's pre-handshake capture oracle |
 //! | `--heir-stderr-bytes=N` / `--heir-stderr-delay-ms=M` | heir mode: emit `N` stderr bytes after `M` ms — forwarded into the heir's argv by the parent's `--leave-heir-after-msgs` spawn, exercising the drain's deadline flags |
 //! | `--reports-per-block=N` | queue `N` deterministic canonical `Event` reports per processed `BlockIn` (even indices `ParamValue`, odd `Midi`, content a pure function of a running index) — the wire-v4 `DrainOutputReports` fixture; `0` (default) queues nothing |
+//! | `--block-service-ms=N` | spend `N` ms inside each accepted `BlockIn` before touching the shared-memory slots — a test-only controlled child-service-time knob for delivery-budget load fixtures; `0` (default) keeps the immediate transform |
 //!
 //! Wire v2 retired the `--ruviform-plugin-id`/`--ruviform-shm-key`
 //! bootstrap flags — the `CreateInstance` payload now carries the
@@ -153,6 +154,9 @@ struct Flags {
     /// Deterministic reports queued per processed `BlockIn`
     /// (wire v4 fixture) — `0` queues nothing.
     reports_per_block: u64,
+    /// accepted `BlockIn` 内で shared-memory transform 前に費やす
+    /// controlled child service time。`0` なら従来どおり即時 transform する。
+    block_service_ms: u64,
 }
 
 /// Writes `n` bytes to stderr in bounded chunks — the drain-capture
@@ -190,6 +194,7 @@ fn parse_flags() -> Flags {
         heir_stderr_bytes: None,
         heir_stderr_delay_ms: None,
         reports_per_block: 0,
+        block_service_ms: 0,
     };
     for arg in std::env::args_os().skip(1) {
         let arg = arg.to_string_lossy();
@@ -235,6 +240,8 @@ fn parse_flags() -> Flags {
             flags.heir_stderr_delay_ms = value.parse().ok();
         } else if let Some(value) = arg.strip_prefix("--reports-per-block=") {
             flags.reports_per_block = value.parse().unwrap_or(0);
+        } else if let Some(value) = arg.strip_prefix("--block-service-ms=") {
+            flags.block_service_ms = value.parse().unwrap_or(0);
         }
     }
     flags
@@ -784,6 +791,7 @@ fn block_in(
     entry: &mut WorkerEntry,
     seq: u64,
     instance: u32,
+    block_service_ms: u64,
     stdout: &mut impl Write,
 ) -> io::Result<()> {
     if let Err(error) = transition(&mut entry.lifecycle, LifecycleEvent::Process) {
@@ -798,6 +806,12 @@ fn block_in(
         );
     }
     fence(Ordering::Acquire);
+    if block_service_ms > 0 {
+        // test-only の service-time injection。この child fixture は
+        // production RT host ではない。host-side RT callback は non-blocking のままで、
+        // 遅延は wire 越しの観測としてだけ現れる。
+        std::thread::sleep(std::time::Duration::from_millis(block_service_ms));
+    }
     let outcome = entry.segment.process_block(seq, entry.activated_max_frames);
     fence(Ordering::Release);
     if outcome.is_ok() {
@@ -838,7 +852,7 @@ fn block_in_dispatch(
     seq: u64,
     blocks_received: u64,
     hung: bool,
-    reject_blocks_after_msgs: Option<u64>,
+    flags: &Flags,
     stdout: &mut impl Write,
 ) -> io::Result<()> {
     if hung {
@@ -846,7 +860,10 @@ fn block_in_dispatch(
         // must pass through, never block.
         return Ok(());
     }
-    if reject_blocks_after_msgs.is_some_and(|limit| blocks_received > limit) {
+    if flags
+        .reject_blocks_after_msgs
+        .is_some_and(|limit| blocks_received > limit)
+    {
         return wire::write_message(
             stdout,
             &wire::Message::Reply {
@@ -858,7 +875,7 @@ fn block_in_dispatch(
         );
     }
     match instances.get_mut(&instance) {
-        Some(entry) => block_in(entry, seq, instance, stdout),
+        Some(entry) => block_in(entry, seq, instance, flags.block_service_ms, stdout),
         None => wire::write_message(
             stdout,
             &wire::Message::Reply {
@@ -1013,7 +1030,7 @@ fn main() -> ExitCode {
                     seq,
                     blocks_received,
                     hung,
-                    flags.reject_blocks_after_msgs,
+                    &flags,
                     &mut stdout,
                 )
                 .is_err()
