@@ -6662,6 +6662,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "cpal",
+ "proptest",
  "ruviform-audio-core",
  "ruviform-media-core",
  "ruviform-rt",

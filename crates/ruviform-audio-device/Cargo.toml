@@ -48,6 +48,11 @@ assert_no_alloc = "1.1"
 # mock input backend の capture→handoff 契約 PoC で使う SPSC（dev-dep のみ。
 # adapter 本体の依存にはしない — tests/mock_input_backend.rs 専用）。
 ruviform-rt = { path = "../ruviform-rt" }
+# - proptest: Issue #1009 positive overflow 再定義 slice — WASAPI native input
+#   mapping seam（position 系列 → error 種別/順序/epoch re-anchor）の
+#   property suite に使用する生成入力検査器。dev-dep のみで本番依存グラフへ
+#   波及しない。MIT OR Apache-2.0・pure Rust。MSRV 1.89 適合。
+proptest = "1"
 
 [features]
 default = []
