@@ -4,7 +4,7 @@ type: "design"
 status: "draft"
 title: "仮想 endpoint の決定的 xrun 注入と adapter 観測契約（Issue #1009）"
 created: "2026-11-26"
-updated: "2026-11-30"
+updated: "2026-12-02"
 owners:
   - "scarecrow173"
 relations:
@@ -34,10 +34,12 @@ relations:
     - "docs/designs/issue-952-virtual-endpoint-driver.md"
     - "docs/designs/issue-1009-output-render-underrun.md"
     - "docs/designs/issue-1009-non-notification-capture-xrun.md"
+    - "docs/designs/issue-1009-positive-overflow-redefinition.md"
   refines:
     - "docs/designs/issue-565-wasapi-input-frame-position-design.md"
   refined-by:
     - "docs/designs/issue-1009-non-notification-capture-xrun.md"
+    - "docs/designs/issue-1009-positive-overflow-redefinition.md"
   derives-from:
     - "docs/designs/issue-952-virtual-endpoint-driver.md"
   derived-by: []
@@ -55,17 +57,19 @@ relations:
 
 Issue #1009 は、RvfVirtualAudio virtual endpoint に xrun/drop/gap を決定的に注入し、adapter が観測できる oracle を定義する。本書は設計 slice であり、driver・adapter・test harness・workflow の実装は行わない。確定するのは oracle の種類、方向別の観測契約、注入制御面、realtime path の制約、後続実装 slice の境界と provisioned evidence schema である。
 
+2026-12-02 に positive `capture-overflow-drop-input` は non-notification shared-mode capture で正式 Unsupported へ再分類された。正本は `docs/designs/issue-1009-positive-overflow-redefinition.md`。本書の notification suppression 設計は notification-capable stream contract に限定される記録として残し、現行 shared-mode positive case の実行計画としては使わない。
+
 設計入力は 2026-11-26 時点の `ab6dc99fe8935ac09082d05e2176b10e729ba263` で確認した。rf#1002 run `45575005948` では、active stream に対する bounded user-mode CPU starvation が callback 継続を観測しながら `xruns=0`、`discontinuities=0`、`invalidated=0`、`errors=0` に留まり、`xrun_probe` は `Unsupported` と記録された。この結果は、user-mode 側の負荷だけでは型付き xrun evidence を作れないことを示す。本書ではこの negative result を再検証せず、driver 側で WaveRT packet/notification semantics を制御する注入面を設計する。
 
 ## 確定事項
 
 | ID | 決定 | 結論 |
 | --- | --- | --- |
-| D1 | 必須 Pass oracle | input capture overflow では typed `DeviceError::Xrun` を必須 Pass oracle にする。`ClockDiscontinuity`・timestamp/sample discontinuity・stall は補助 oracle であり、typed Xrun の代替にしない |
-| D2 | oracle 合成 | capture overflow case の Pass は、`Xrun >= 1`、前方 `frame_position` discontinuity に伴う `ClockDiscontinuity >= 1`、注入後も callback が継続すること、unexpected error がないことを同時に要求する |
+| D1 | 必須 Pass oracle | input capture overflow が観測可能な stream contract では typed `DeviceError::Xrun` を必須 Pass oracle にする。`ClockDiscontinuity`・timestamp/sample discontinuity・stall は補助 oracle であり、typed Xrun の代替にしない。non-notification shared-mode capture の positive case は契約上成立しないため正式 Unsupported とする |
+| D2 | oracle 合成 | capture overflow case が実行可能な stream contract では、Pass は `Xrun >= 1`、前方 `frame_position` discontinuity に伴う `ClockDiscontinuity >= 1`、注入後も callback が継続すること、unexpected error がないことを同時に要求する。正式 Unsupported の case にこの Pass 条件を適用しない |
 | D3 | 方向別契約 | `DeviceError::Xrun` の型は方向共通だが、観測・推論契約は方向別にする。input capture overflow を第一実装範囲とし、output render underrun は現行 cpal/shared-mode WASAPI output contract では adapter 観測経路がないため、調査済みの正式な Unsupported とする。output 側の正本は `docs/designs/issue-1009-output-render-underrun.md` |
 | D4 | 注入制御面 | 第一実装は static registry scenario を stream 作成時に snapshot する方式にする。private KS property set と device-interface control は不採用とし、動的制御が必要になった場合だけ後続 slice で再評価する |
-| D5 | 注入方法 | capture overflow は notification completion のうち指定区間だけ client notification を抑止し、position/packet counter は通常どおり進める。capture content gap は negative control として PCM だけを無音化し、notification/position を変えない |
+| D5 | 注入方法 | capture overflow は notification completion のうち指定区間だけ client notification を抑止し、position/packet counter は通常どおり進める方式として設計された。しかし non-notification shared-mode capture では発火しないため、現行 positive case は正式 Unsupported とする。capture content gap は negative control として PCM だけを無音化し、notification/position を変えない |
 | D6 | adapter mapping | WASAPI native input は、連続した capture epoch での前方 `frame_position` gap を capture overrun/loss として `DeviceError::Xrun` に写像し、同じ境界を `ClockDiscontinuity` としても通知する。後方 jump・stop/start reset・flag だけの不連続は `ClockDiscontinuity` に留める |
 | D7 | realtime 制約 | RT path での注入判定は integer-only・allocation-free・O(1) とする。registry I/O、動的メモリ確保、floating point、passive-level API、stream 生成後の scenario 再読込を RT path に入れない |
 | D8 | 責務分担 | driver は fault の発生だけを担い、adapter は backend 観測事実の normalization だけを担い、test harness は oracle 判定と JSON 出力、workflow/provisioning tool は scenario の投入・除去と artifact 収集を担う |
@@ -106,7 +110,7 @@ manual provisioned workflow `.github/workflows/virtual-audio-driver-probe.yml` �
 
 ### Pass/Fail/NotRun/Unsupported
 
-`capture-overflow-drop-input` caseの Pass 条件は次のとおりである。
+`capture-overflow-drop-input` caseが実行可能な stream contractで実行される場合の Pass 条件は次のとおりである。現行 non-notification shared-mode capture ではこの case は正式 Unsupported であり、次の条件を Pass 判定へ適用しない。
 
 1. controller が scenario を stream 作成前に書き込み、適用対象 stream の作成後に callbacks が注入前に進んでいる。
 2. 注入測定窓で input error callbackに `DeviceError::Xrun` が1回以上現れる。
@@ -114,7 +118,7 @@ manual provisioned workflow `.github/workflows/virtual-audio-driver-probe.yml` �
 4. 注入後も input callbackが再開し、`StreamInvalidated` や分類不能な `Backend(_)` errorで stream が終了しない。
 5. case JSON と raw logに scenario・run provenance・counterが欠けず残る。
 
-Fail は、stimulus が適用され harness が健康であるのに必須 oracleを満たさない場合、または negative controlで typed Xrun/discontinuityを誤って出した場合である。NotRun は provisioning、endpoint、driver、registry write、stream開始など case実行の前提が成立しなかった場合である。Unsupported は、契約上その direction/backendが観測できないと宣言されている caseである。output render underrun は第一実装でこの区分に置く。exit code 0や workflow jobの成功だけを Passとみなさない。
+Fail は、stimulus が適用され harness が健康であるのに必須 oracleを満たさない場合、または negative controlで typed Xrun/discontinuityを誤って出した場合である。NotRun は provisioning、endpoint、driver、registry write、stream開始など case実行の前提が成立しなかった場合である。Unsupported は、契約上その direction/backendが観測できないと宣言されている caseである。output render underrun に加え、non-notification shared-mode capture の positive `capture-overflow-drop-input` もこの区分に置く。exit code 0や workflow jobの成功だけを Passとみなさない。
 
 ### negative control
 
@@ -122,11 +126,11 @@ Fail は、stimulus が適用され harness が健康であるのに必須 oracl
 
 ## 方向別契約
 
-input capture overflow では、backendが配送する capture sequenceの前方欠損を overrun/lossと解釈できる。frame positionが `previous + frames` を超えて前方へ進み、stream が同じ epochで継続する場合、途中の capture frameは consumerへ配送されなかった。この観測は、注入が packet notificationを抑止して作る missing packet windowと一致する。したがって input では typed `DeviceError::Xrun` を必須 oracleにできる。
+backendが capture sequenceの前方欠損を露出する stream contractでは、input capture overflow を overrun/lossと解釈できる。frame positionが `previous + frames` を超えて前方へ進み、stream が同じ epochで継続する場合、途中の capture frameは consumerへ配送されなかった。この観測は、注入が packet notificationを抑止して作る missing packet windowと一致する。したがって input では typed `DeviceError::Xrun` を必須 oracleにできる。
 
 output render underrun では事情が異なる。driver内部には render write positionが更新されない場合の simple underrun detectionと ETW glitch reportがある（`minwavertstream.cpp:2141-2154`）。しかし cpal 0.18.2 WASAPI outputには underrunを adapter error callbackへ届ける発火経路がなく、ruviform outputは cpal output pathを使っている。loopback capture上の無音や callback timingの乱れは output underrunの同義語ではない。driver内部 ETW traceも adapter observationではない。このため output render underrun を inputと同じ推論規則で扱う設計は採用しない。
 
-結論として、`DeviceError::Xrun` の variantは方向共通のままにするが、観測契約は方向別に定義する。input では adapterが frame positionと packet flagから判定する。output では、backendか adapter output pathが underrunの観測事実を受け取る契約を実装するまで Unsupportedとする。対称性を欠く理由は実装の難易度ではなく、cpal/WASAPI output経路に観測可能な入力が存在しないことである。本 slice の調査で、この Unsupported は暫定扱いではなく現行 output contract に対する正式判断へ確定した。詳細な根拠と再評価条件の正本は `docs/designs/issue-1009-output-render-underrun.md` とする。
+結論として、`DeviceError::Xrun` の variantは方向共通のままにするが、観測契約は方向別に定義する。input では adapterが frame positionと packet flagから判定するが、non-notification shared-mode capture の positive deterministic injection は contract 上成立しないため Unsupportedとする。output では、backendか adapter output pathが underrunの観測事実を受け取る契約を実装するまで Unsupportedとする。対称性を欠く理由は実装の難易度ではなく、cpal/WASAPI output経路に観測可能な入力が存在しないことである。本 slice の調査で、この Unsupported は暫定扱いではなく現行 output contract に対する正式判断へ確定した。詳細な根拠と再評価条件の正本は `docs/designs/issue-1009-output-render-underrun.md` とする。
 
 ## adapter mapping の差分
 
@@ -182,7 +186,7 @@ controller は streamを開く前に値を書き、case終了後に `finally` �
 
 ### capture-overflow-drop
 
-capture streamの DPCは注入区間でも `UpdatePosition`、loopback capture fill、position/packet counter更新を通常どおり行う。変えるのは notification eventへの `KeSetEvent` だけで、`RvfXrunStartPacket` から `RvfXrunPacketCount` 個の notification completionでは client notificationを抑止する。抑止後の次の completionで notificationを再開する。対象は WaveRT event-driven capture streamであり、notificationを使わない capture modeではこの scenarioを Unsupportedとして扱う。
+notification-capable capture streamの DPCは注入区間でも `UpdatePosition`、loopback capture fill、position/packet counter更新を通常どおり行う。変えるのは notification eventへの `KeSetEvent` だけで、`RvfXrunStartPacket` から `RvfXrunPacketCount` 個の notification completionでは client notificationを抑止する。抑止後の次の completionで notificationを再開する。対象は WaveRT event-driven capture streamであり、notificationを使わない capture modeではこの scenarioを Unsupportedとして扱う。run `46377993502` で現行 shared-mode capture が non-notification であることが確定したため、現行 positive case はこの Unsupported に該当する。
 
 この方法では linear/presentation positionと packet counterの相関を人為的に壊さない。OSは抑止中に read packetを進められず、再開時には最新 completed packetだけを受け取るため、中間 packetを失う。driverが `m_llPacketCounter` を余分に跳ね上げる必要はなく、timestamp correlationにも反しない。adapterから見える evidenceは、callback stall後の forward frame position gap、必要に応じた WASAPI discontinuity flag、typed Xrun、ClockDiscontinuityである。driver内部の ETW/traceは診断用であり、この adapter evidenceと混同しない。
 
@@ -342,9 +346,9 @@ implementation sliceでは、少なくとも対象 crateに対する `mise run c
 | --- | --- |
 | oracle種類と現行 adapter mapping差分 | 本書で設計確定。typed Xrun必須、補助 oracleの地位、mapping差分を定義した |
 | driver注入面と adapter観測契約の責務分担 | 本書で設計確定。static registry stream snapshot採用、責務表を定義した |
-| 仮想endpointで決定的注入を観測した provisioned実走 evidence | 後続 implementation/gate slice。本 sliceでは採取していないため Passとしない |
+| 仮想endpointで決定的注入を観測した provisioned実走 evidence | negative content gap は後続 implementation で Pass済み。positive capture overflow は正式 Unsupported、output render underrun も正式 Unsupported。AC3 の解釈変更の正本は `docs/designs/issue-1009-positive-overflow-redefinition.md` と evidence に記録し、本書だけで充足を宣言しない |
 | realtime pathが allocation-free/bounded/no-floating-point | 設計 invariantとして確定。実装証拠は後続 slice |
-| capability matrix/runbookの xrun行を実測更新 | 後続 provisioned gate slice。本 sliceでは更新しない |
+| capability matrix/runbookの xrun行を実測更新 | positive redefinition slice で negative Pass と positive/output Unsupported を区別して更新する。docs index は Coordinator が統合時に整備する |
 | `mise run` の対象 lane pass | 本 slice指定の軽量 laneは PRで実測記録。implementation laneは後続 slice |
 
 ## 残リスク
