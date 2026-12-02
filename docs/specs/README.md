@@ -339,3 +339,4 @@ Directory: `docs/specs`
 | SPEC-281OBS002 | Issue #281 OBS consumer oracle lanes — spec | approved | [issue-281-obs-consumer-oracle-lanes.md](./issue-281-obs-consumer-oracle-lanes.md) |
 | SPEC-rf1090postattachparam | rf#1090 post-attach parameter re-enumeration/removal host contract spec | proposed | [rf1090-postattach-param-contract.md](./rf1090-postattach-param-contract.md) |
 | SPEC-rf1089readonlyparam | rf#1089 read-only parameter fixture spec | proposed | [rf1089-readonly-param-fixture.md](./rf1089-readonly-param-fixture.md) |
+| SPEC-Rf1129ProcessOutcome01 | Issue #1129 ProcessResult outcome observability | proposed | [issue-1129-process-result-observability.md](./issue-1129-process-result-observability.md) |
