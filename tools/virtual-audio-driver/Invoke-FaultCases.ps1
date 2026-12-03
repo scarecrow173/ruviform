@@ -415,6 +415,7 @@ if (-not $canRun) {
     }
     # The xrun ETL belongs to an earlier stream. Capture these providers for this fault.
     $providers = @(
+      '"{9E87B254-645E-4368-A17C-2BB2DFDBF19A}" 0x0 0x5' # Ruviform.VirtualAudio.Lifecycle
       '"{9502CBC6-AA74-4eff-BA91-D9329BCCE758}" 0xffffffffffffffff 0xff' # PortClsEvent
       '"{97BCD203-6286-4974-801D-A293B921F84B}" 0xffffffffffffffff 0xff' # PortCls_AudioEngine
       '"Microsoft-Windows-Kernel-PnP" 0xffffffffffffffff 0x5'

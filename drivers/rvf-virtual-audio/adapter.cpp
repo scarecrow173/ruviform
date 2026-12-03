@@ -21,6 +21,8 @@ Abstract:
 #define PUT_GUIDS_HERE
 
 #include <sysvad.h>
+#include <devpkey.h>
+#include "RvfLifecycleTrace.h"
 #include <ContosoKeywordDetector.h>
 #include "IHVPrivatePropertySet.h"
 
@@ -45,6 +47,8 @@ Abstract:
 
 typedef void (*fnPcDriverUnload) (PDRIVER_OBJECT);
 fnPcDriverUnload gPCDriverUnloadRoutine = NULL;
+TRACELOGGING_DEFINE_PROVIDER(g_RvfLifecycleProvider, "Ruviform.VirtualAudio.Lifecycle",
+    (0x9e87b254, 0x645e, 0x4368, 0xa1, 0x7c, 0x2b, 0xb2, 0xdf, 0xdb, 0xf1, 0x9a));
 extern "C" DRIVER_UNLOAD DriverUnload;
 
 #ifdef _USE_SingleComponentMultiFxStates
@@ -355,6 +359,7 @@ Environment:
 
 
 Done:
+    TraceLoggingUnregister(g_RvfLifecycleProvider);
     return;
 }
 
@@ -592,6 +597,7 @@ Return Value:
     //
     gPCDriverUnloadRoutine = DriverObject->DriverUnload;
     DriverObject->DriverUnload = DriverUnload;
+    (void)TraceLoggingRegister(g_RvfLifecycleProvider);
 
     //
     // All done.
@@ -1068,6 +1074,37 @@ UseSingleComponentMultiFxStates(
 
 //=============================================================================
 #pragma code_seg("PAGE")
+_IRQL_requires_(PASSIVE_LEVEL)
+static void TraceDeviceIdentity(_In_ PDEVICE_OBJECT device, _In_ PIRP irp)
+{
+    PAGED_CODE();
+    if (!TraceLoggingProviderEnabled(g_RvfLifecycleProvider, 0, 0))
+    {
+        return;
+    }
+
+    PDEVICE_OBJECT pdo = nullptr;
+    WCHAR instanceId[200] = {};
+    DEVPROPTYPE type = 0;
+    ULONG size = 0;
+    NTSTATUS status = PcGetPhysicalDeviceObject(device, &pdo);
+    if (NT_SUCCESS(status))
+    {
+        status = IoGetDevicePropertyData(pdo, &DEVPKEY_Device_InstanceId, LOCALE_NEUTRAL,
+            0, sizeof(instanceId), instanceId, &size, &type);
+    }
+    if (NT_SUCCESS(status) && (type != DEVPROP_TYPE_STRING ||
+        size < sizeof(WCHAR) || size > sizeof(instanceId) || size % sizeof(WCHAR) != 0 ||
+        instanceId[size / sizeof(WCHAR) - 1] != L'\0'))
+    {
+        status = STATUS_DATA_ERROR;
+    }
+    RVF_LIFECYCLE_TRACE("DeviceIdentity",
+        TraceLoggingPointer(device, "Fdo"), TraceLoggingPointer(pdo, "Pdo"),
+        TraceLoggingPointer(irp, "Irp"), TraceLoggingNTStatus(status, "Status"),
+        TraceLoggingWideString(NT_SUCCESS(status) ? instanceId : L"", "InstanceId"));
+}
+
 NTSTATUS
 StartDevice
 (
@@ -1112,6 +1149,8 @@ Return Value:
     PortClassDeviceContext*     pExtension      = static_cast<PortClassDeviceContext*>(DeviceObject->DeviceExtension);
 
     DPF_ENTER(("[StartDevice]"));
+    RVF_LIFECYCLE_TRACE("StartDeviceEnter",
+        TraceLoggingPointer(DeviceObject, "Fdo"), TraceLoggingPointer(Irp, "Irp"));
 
     //
     // create a new adapter common object
@@ -1120,7 +1159,8 @@ Return Value:
                                 &pUnknownCommon,
                                 IID_IAdapterCommon,
                                 NULL,
-                                POOL_FLAG_NON_PAGED
+                                POOL_FLAG_NON_PAGED,
+                                DeviceObject
                                 );
     IF_FAILED_JUMP(ntStatus, Exit);
 
@@ -1210,6 +1250,9 @@ Exit:
     //
     SAFE_RELEASE(pUnknownCommon);
 
+    RVF_LIFECYCLE_TRACE("StartDeviceExit", TraceLoggingPointer(DeviceObject, "Fdo"),
+        TraceLoggingPointer(Irp, "Irp"), TraceLoggingNTStatus(ntStatus, "Status"));
+    TraceDeviceIdentity(DeviceObject, Irp);
     return ntStatus;
 } // StartDevice
 
@@ -1257,6 +1300,14 @@ Return Value:
     // object.
     //
     stack = IoGetCurrentIrpStackLocation(_Irp);
+    const UCHAR minor = stack->MinorFunction;
+    const bool tracePnp = minor == IRP_MN_REMOVE_DEVICE ||
+        minor == IRP_MN_SURPRISE_REMOVAL || minor == IRP_MN_START_DEVICE;
+    if (tracePnp)
+    {
+        RVF_LIFECYCLE_TRACE("PnpEnter", TraceLoggingPointer(_DeviceObject, "Fdo"),
+            TraceLoggingPointer(_Irp, "Irp"), TraceLoggingUInt8(minor, "Minor"));
+    }
 
     switch (stack->MinorFunction)
     {
@@ -1299,8 +1350,13 @@ Return Value:
         {
             ext->m_pCommon->Cleanup();
 
-            ext->m_pCommon->Release();
+            const ULONG refs = ext->m_pCommon->Release();
             ext->m_pCommon = NULL;
+            if (tracePnp)
+            {
+                RVF_LIFECYCLE_TRACE("PnpAdapterRelease", TraceLoggingPointer(_DeviceObject, "Fdo"),
+                    TraceLoggingPointer(_Irp, "Irp"), TraceLoggingUInt32(refs, "RefsReturned"));
+            }
         }
         break;
 
@@ -1308,7 +1364,27 @@ Return Value:
         break;
     }
 
+    if (tracePnp)
+    {
+        if (minor != IRP_MN_START_DEVICE)
+        {
+            TraceDeviceIdentity(_DeviceObject, _Irp);
+        }
+        RVF_LIFECYCLE_TRACE("PcDispatchIrpEnter", TraceLoggingPointer(_DeviceObject, "Fdo"),
+            TraceLoggingPointer(_Irp, "Irp"), TraceLoggingUInt8(minor, "Minor"));
+    }
+
+    // PortCls may complete the IRP and delete the FDO inside dispatch.
+    const auto fdoKey = reinterpret_cast<ULONG_PTR>(_DeviceObject);
+    const auto irpKey = reinterpret_cast<ULONG_PTR>(_Irp);
     ntStatus = PcDispatchIrp(_DeviceObject, _Irp);
+    if (tracePnp)
+    {
+        RVF_LIFECYCLE_TRACE("PcDispatchIrpReturn",
+            TraceLoggingPointer(reinterpret_cast<PVOID>(fdoKey), "Fdo"),
+            TraceLoggingPointer(reinterpret_cast<PVOID>(irpKey), "Irp"),
+            TraceLoggingUInt8(minor, "Minor"), TraceLoggingNTStatus(ntStatus, "Status"));
+    }
 
     return ntStatus;
 }
