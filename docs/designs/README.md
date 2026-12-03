@@ -329,6 +329,7 @@ Directory: `docs/designs`
 | DESIGN-Rf1113WmsAppLocal01 | WMS app-local probe の設計 | proposed | [issue-1113-wms-applocal-probe.md](./issue-1113-wms-applocal-probe.md) |
 
 | DESIGN-Rf1118CloseoutReassessment01 | rf#1118 closeout evidence reassessment 設計 | proposed | [rf1118-closeout-reassessment.md](./rf1118-closeout-reassessment.md) |
+| DESIGN-Rf1118CloseoutReassessment02 | rf#1118 closeout 再評価 2 の設計 | proposed | [rf1118-closeout-reassessment-2.md](./rf1118-closeout-reassessment-2.md) |
 | DESIGN-Rf1034CloseoutReassessment01 | rf#1034 closeout evidence reassessment 設計 | proposed | [rf1034-closeout-reassessment.md](./rf1034-closeout-reassessment.md) |
 ## Settled <!-- doc-suite:settled-index -->
 
