@@ -311,9 +311,10 @@ pub(crate) struct InputCallbackState {
     scratch: Vec<f32>,
     channels: usize,
     frames_capacity: usize,
-    /// Negotiated sample rate — needed to synthesize per-chunk instant
-    /// offsets when a callback delivers more frames than the scratch
-    /// capacity (`read_interleaved` chunk path).
+    /// Negotiated sample rate — backend callback が scratch capacity を
+    /// 超えたとき、分割 chunk 先頭の capture media timing offset を
+    /// 合成するために使う（`read_interleaved` chunk path）。backend
+    /// invocation instant 自体は変更せず共有する。
     sample_rate: u32,
     /// First observed callback instant — the epoch anchor for the
     /// saturating timestamp fallback, recorded lazily because the
@@ -756,7 +757,7 @@ mod tests {
     }
 
     #[test]
-    fn input_callback_state_close_backend_callbacks_can_reverse_consumer_callback() {
+    fn input_callback_state_split_chunks_share_backend_invocation_instant() {
         let collected = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let captured = std::sync::Arc::clone(&collected);
         let mut state = InputCallbackState::new(
@@ -823,12 +824,13 @@ mod tests {
             callbacks,
             vec![
                 764_730_593_000,
-                764_740_593_000,
-                764_750_593_000,
+                764_730_593_000,
+                764_730_593_000,
                 764_740_812_800,
             ]
         );
-        assert_eq!(callbacks[3] - callbacks[2], -9_780_200);
+        assert!(callbacks.windows(2).all(|pair| pair[1] >= pair[0]));
+        assert_eq!(callbacks[3] - callbacks[2], 10_219_800);
         assert_eq!(
             capture_times,
             vec![
