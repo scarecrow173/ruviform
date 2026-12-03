@@ -52,6 +52,14 @@ upstream SysVAD の x64 source build では、WDK validation tool を正しい a
 
 ephemeral signing に使う `signtool.exe` は、Windows Server 2025 x64 host で起動できる architecture でなければならない。primitive は候補ファイルの PE machine type を読み、x64 を優先し、x64 がない場合だけ x86 を host-compatible fallback として選ぶ。arm64 や不明な machine type だけしかない場合は sign を試行せず、`cert-sign` stage `absent` / detail `SIGNTOOL_HOST_COMPATIBLE_ABSENT` で停止する。候補自体がない場合は `SIGNTOOL_ABSENT` と区別する。署名検査の省略や外部 prebuilt signed binary の利用で代替してはならない。
 
+## upstream endpoint selection 契約
+
+upstream SysVAD は複数の render endpoint（speaker/headphone/SPDIF/sink）を公開する。本 slice が観測するのは stereo speaker render endpoint 1 つであり、選択は upstream INF/source が作る endpoint contract に基づかなければならない。
+
+contract は次の独立した証拠の合成とする。(a) MMDevice render flow、(b) `PKEY_AudioEndpoint_JackSubType` = `KSNODETYPE_SPEAKER`（upstream `speakertoptable.h` の bridge pin jack description 由来）、(c) endpoint の wave/topology device interface reference が INF `AddInterface` refstring `WaveSpeaker` / `TopologySpeaker` で終わる、(d) endpoint の parent device reference が当該 lane が install した devnode instance id と一致する、(e) friendly name が INF `DeviceDesc` suffix ` (Virtual Audio Device (WDM) - Tablet Sample)` で終わる。INF wave interface friendly name `SYSVAD Wave Speaker` は MMDevice endpoint 名ではなく、選択条件に使ってはならない。OS が jack topology から生成する endpoint 名の prefix（英語 OS では `Speakers`）は localize 可能であり、これも選択条件にしない。
+
+候補がちょうど 1 つの場合だけ probe を実行し、解決した実 endpoint の friendly name を exact name として渡す。候補 0 は endpoint-readiness `absent`、複数は `ambiguous` で fail-closed とし、broad な部分一致や先着 endpoint への fallback を行わない。いずれの場合も全 render 候補の per-check 失敗内訳を state JSON に残す。
+
 ## 比較項目
 
 case ごとに RVF leg と upstream SysVAD leg で次を同じ schema 語彙で記録する。

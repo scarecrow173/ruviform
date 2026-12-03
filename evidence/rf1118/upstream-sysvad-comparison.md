@@ -31,6 +31,20 @@ run 47101627957（head SHA `8cf9fee0db62a8282a72bfb60e794d19db5dea34`）では�
 
 runner は AMD64 であり、arm64 PE binary は起動できない。修正前の `Find-UscTool` は PATH と WDK `bin` layout から見つけた最初の path を architecture なしに返していた。同じ WDK layout で抽出実行すると最初の候補は arm64 path だった。したがって原因は certificate や package ではなく、tool resolution が x64 host で起動できる architecture を選ばなかったことである。comparison merge は upstream leg の probe artifact がないため `not_run` であり、この workflow success も comparison Pass を意味しない。
 
+## run 47113914467 の endpoint readiness failure
+
+run 47113914467（merge SHA `1b6a03da5c00495383caeed1e4f3b7739d9efeb4`）では signtool x64 選択の修正が provisioned runner で確認され、upstream leg は environment から install/cleanup まで `ok` で完走した。RVF control leg も provision/probe/unprovision すべて exit 0 で、RVF-only comparison rows は raw/adapter/position regression 0 だった。残った blocker は `endpoint-readiness` stage の `UPSTREAM_RENDER_ENDPOINT_ABSENT` だけで、comparison は upstream leg 不在で `NotRun` のままだった。
+
+state JSON の endpoint 列挙では active render endpoint として `SinkDescription Sample` / `SPDIF Interface` / `Headphones` / `Speakers`（いずれも suffix ` (Virtual Audio Device (WDM) - Tablet Sample)`）が十分な polling 後に見つかったが、期待名 `SYSVAD Wave Speaker` の exact match は 0 件だった。
+
+pinned upstream source（`d49bb7d72f3651952b2b6e4ad28d14fe2247eb69`）と package artifact の generated INF（UTF-16）を照合し、次を確認した。
+
+- `SYSVAD Wave Speaker` は `SYSVAD.WaveSpeaker.szPname`、つまり `AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker%, SYSVAD.I.WaveSpeaker` に対応する wave interface の friendly name であり、MMDevice endpoint 名ではない。
+- MMDevice endpoint 名は OS audio endpoint builder が jack topology から `<jack 表示名> (<DeviceDesc>)` として生成する。speaker bridge pin の jack description は `EndpointsCommon/speakertoptable.h` で `KSNODETYPE_SPEAKER` / `KSAUDIO_SPEAKER_STEREO` / `ePortConnIntegratedDevice` であり、`speakertopo.cpp` は `KSPROPERTY_JACK_DESCRIPTION` をサポートするため `PKEY_AudioEndpoint_JackSubType` に反映される。英語 OS では endpoint 名は `Speakers (Virtual Audio Device (WDM) - Tablet Sample)` となり、run artifact の観測と一致する。
+- INF `AddInterface` refstring は `WaveSpeaker` / `TopologySpeaker` で、endpoint の device interface reference path 末尾に現れる。
+
+したがって原因は driver install/provisioning ではなく、lane が INF interface friendly name を MMDevice endpoint 名と誤認していたことである。
+
 ## lane 修正
 
 `tools/virtual-audio-driver/Invoke-UpstreamSysVadComparison.ps1` を次のように修正した。
@@ -43,6 +57,10 @@ runner は AMD64 であり、arm64 PE binary は起動できない。修正前�
 - `signtool.exe` candidate を PE machine type で分類し、x64 を優先、x64 不在時だけ x86 を x64 host compatible fallback として選択する。
 - arm64/unknown candidate だけの場合は sign/verify を起動せず、`cert-sign` stage `absent` / detail `SIGNTOOL_HOST_COMPATIBLE_ABSENT` で停止する。candidate 無しは `SIGNTOOL_ABSENT` と区別する。
 - `cert-sign` stage log に全 candidate の machine/path、成功時の stage detail に `signtool_machine` と選択 path を残す。
+- endpoint selection を upstream endpoint contract ベースに置き換えた。`endpoint-contract` stage で生成 INF と pinned source から interface/refstring/jack 情報を静的確認し、欠測時は `UPSTREAM_ENDPOINT_CONTRACT_UNPROVEN` で停止する。
+- 選択は render flow、`PKEY_AudioEndpoint_JackSubType` = `KSNODETYPE_SPEAKER`、wave/topology interface reference の refstring 末尾一致、parent device reference の install devnode instance id 一致、INF `DeviceDesc` suffix の合成で一意化する。OS 生成の localize 可能な名前 prefix と INF wave interface friendly name は選択条件に使わない。
+- 候補 0 は `UPSTREAM_RENDER_ENDPOINT_ABSENT`、複数は `UPSTREAM_RENDER_ENDPOINT_AMBIGUOUS` で fail-closed とし、全 render 候補の per-check 失敗内訳を state JSON `endpoint.candidates` に残す。解決した実 endpoint の friendly name を `RF1118_OUTPUT_ENDPOINT_NAME` として probe へ渡す。
+- 旧実装の `SYSVAD*` prefix filter と exact name 期待を除去した。broad な部分一致や先着選択への fallback はない。
 
 外部 prebuilt binary は使っていない。upstream source build、ephemeral signing、install、cleanup の契約は変更していない。
 
@@ -102,6 +120,9 @@ synthetic summary/event artifact 3 case ずつで `Compare-RvfUpstreamCpalArtifa
 | `mise run lint ruviform-audio-test` | exit 0 |
 | `mise run test ruviform-audio-test` | exit 0 |
 | run artifact JSON parse | exit 0 |
+| endpoint selection selftest（`-SelfTest`、6 synthetic case） | exit 0 / `endpoint-selection-selftest.txt` |
+| live endpoint registry property extraction + fail-closed selection smoke | exit 0 / `endpoint-registry-live-evidence.txt` |
+| upstream INF/source contract needle 照合（`Test-UscEndpointContractSource` を run 47113914467 generated INF artifact + pinned clone へ実行） | exit 0 / 全 12 needle `found=True` / `endpoint-contract-source-validation.txt` |
 
 補助証拠として、Windows PowerShell 5.1 parser では既存の `Compare-RvfUpstreamCpalArtifacts.ps1` が PowerShell 7 構文差分により parse error となる。workflow の実行 shell は `pwsh` であり、canonical な parser 検査も `pwsh` で行った。
 
@@ -115,6 +136,9 @@ merge後の manual workflow run では、少なくとも次を確認する必要
 4. x64/x86 `signtool.exe` がない環境では、`cert-sign` stage `absent` / detail `SIGNTOOL_HOST_COMPATIBLE_ABSENT` または `SIGNTOOL_ABSENT` で停止する。sign/verify 未実行を成功扱いにしない。
 5. build/install/endpoint/probe が成立しない場合、state JSON の正確な stage（`wdk`、`driver-build`、`cert-sign`、`driver-install`、`endpoint-readiness`、`cpal-probe`）が `blocked` / `absent` / `error` として残る。
 6. 両 leg の 3 case artifact がそろった場合だけ `rvf-upstream-comparison.json` が acquisition `Pass` になる。workflow success や state 存在だけを comparison Pass に読み替えない。
+7. `endpoint-contract` stage が `ok` で、contract evidence の 12 needle がすべて `found=true`。
+8. `endpoint-readiness` stage が `ok` の場合、detail の endpoint が `Speakers (Virtual Audio Device (WDM) - Tablet Sample)` で、state JSON `endpoint.matched_id`・`endpoint.candidates` の jack/refstring/parent 証拠が残る。cpal-probe summary の endpoint が同じ名前であること。
+9. `endpoint-readiness` が `absent` / `ambiguous` の場合、全候補の per-check 失敗内訳（`endpoint.candidates[].failed_checks`）が artifact に残り、どの contract 要素が provisioned runner で成立しなかったかをそこから判断する。失敗を Pass に読み替えない。
 
 ## 未実施 / NotRun / gap
 

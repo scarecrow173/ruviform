@@ -49,10 +49,11 @@ metadata:
 - `pnputil` published INF name と root-enumerated instance id が state JSON にある。
 - cleanup で自分が作った devnode、published INF、certificate を削除する。cleanup failure は隠さず stage error にする。
 
-### TC-04: endpoint readiness
+### TC-04: endpoint contract/readiness
 
-- active render endpoint `SYSVAD Wave Speaker` が exact name で見つかる。
-- 見つからない場合は endpoint-readiness absent/blocked であり、別 endpoint を無断選択しない。
+- `endpoint-contract` stage が `ok` であり、生成 INF に `WaveSpeaker` / `TopologySpeaker` の `AddInterface` refstring と `SYSVAD.WaveSpeaker.szPname`、pinned source に speaker minipair・`KSNODETYPE_SPEAKER`・`KSAUDIO_SPEAKER_STEREO`・`ePortConnIntegratedDevice` が確認できる。欠測時は `UPSTREAM_ENDPOINT_CONTRACT_UNPROVEN` で停止し、install 済み endpoint 名の推測で代替しない。
+- endpoint selection は active render endpoint のうち次をすべて満たすものを一意に選ぶ。(a) `PKEY_AudioEndpoint_JackSubType` = `KSNODETYPE_SPEAKER`、(b) wave/topology interface reference が refstring `WaveSpeaker` / `TopologySpeaker` で終わる、(c) parent device reference が install した devnode instance id と一致する、(d) friendly name が INF `DeviceDesc` suffix ` (Virtual Audio Device (WDM) - Tablet Sample)` で終わる。OS 生成の localize 可能な prefix（`Speakers` 等）や wave interface friendly name `SYSVAD Wave Speaker` は選択条件にしない。
+- 一意に解決できた場合だけ cpal-probe へ進み、解決した実 endpoint の friendly name を exact name として渡す。候補 0 なら `UPSTREAM_RENDER_ENDPOINT_ABSENT`、複数なら `UPSTREAM_RENDER_ENDPOINT_AMBIGUOUS` で absent/blocked とし、別 endpoint を無断選択しない。全 render 候補の per-check 失敗内訳が state JSON `endpoint.candidates` に残る。
 
 ### TC-05: bounded CPAL cases
 
@@ -93,6 +94,7 @@ provisioned driver install は local では実行しない。local で許可す�
 - comparison merger の synthetic artifact smoke test。
 - `Get-UscBuildSurface` の MSBuild host selection smoke。
 - `signtool.exe` candidate の PE machine type 分類と x64 優先/x86 fallback/incompatible fail-closed selection smoke。
+- endpoint selection selftest（`-SelfTest`: valid unique / localized prefix / 旧 friendly name 拒否 / headphone topology 拒否 / wrong parent 拒否 / duplicate ambiguous）と、live MMDevice endpoint に対する registry property extraction + fail-closed selection smoke。
 - `mise run fmt-check`、`mise run check ruviform-audio-test`、`mise run lint ruviform-audio-test`、`mise run test ruviform-audio-test`。
 
 これらは統合受入ではない。provisioned EXT-L3 証拠は merge 後の manual workflow run artifact とする。
