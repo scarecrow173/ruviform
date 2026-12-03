@@ -1,0 +1,149 @@
+{
+  "schema": "upstream-sysvad-comparison/v1",
+  "operation": "compare",
+  "status": "error",
+  "detail": "UPSTREAM_DRIVER_BUILD_FAILED",
+  "exit_code": 1,
+  "started_utc": "2026-12-03T08:36:42Z",
+  "recorded_utc": "2026-12-03T08:37:42Z",
+  "inputs": {
+    "source_root": "D:\\a\\ruviform\\ruviform",
+    "expected_source_rev": "f9985c4c28e57a499ebee5151b73ed1705ba24fc",
+    "upstream_repo_url": "https://github.com/microsoft/Windows-driver-samples.git",
+    "upstream_commit": "d49bb7d72f3651952b2b6e4ad28d14fe2247eb69",
+    "arch": "x64",
+    "configuration": "Release",
+    "timeout_seconds": 3600
+  },
+  "upstream": {
+    "checkout_rev": "d49bb7d72f3651952b2b6e4ad28d14fe2247eb69",
+    "wil_submodule_rev": null,
+    "license_sha256": "507cee67cffb838349ee0e6209debd40686f81d5d1073088ab80c5fd8a17c5eb",
+    "sparse_paths": [
+      "audio/sysvad",
+      "wil"
+    ],
+    "prebuilt_binary_used": false
+  },
+  "runner": {
+    "os_caption": "Microsoft Windows Server 2025 Datacenter",
+    "os_build": "26100",
+    "arch": "AMD64",
+    "github_actions": "true",
+    "runner_environment": "github-hosted",
+    "admin": true,
+    "testsigning": true
+  },
+  "package": {
+    "solution_path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\windows-driver-samples\\audio\\sysvad\\sysvad.sln",
+    "generated_inf": null,
+    "package_dir": null,
+    "staged_package_dir": null,
+    "sys_sha256": null,
+    "inf_sha256": null,
+    "cat_sha256": null,
+    "cert_thumbprint": null,
+    "file_hashes": []
+  },
+  "endpoint": {
+    "expected_render_name": "SYSVAD Wave Speaker",
+    "matched": false,
+    "render": [],
+    "sysvad_render": []
+  },
+  "comparison": {
+    "schema": "rf1118-upstream-sysvad-comparison/v1",
+    "status": "NotRun",
+    "bounded_cases": [
+      "r01-control",
+      "r03-post8_47ms",
+      "r08-cpal-raw"
+    ],
+    "case_mapping_note": "task label R08-idle-recovery は既存 bounded case family には存在しないため、追加観測を作らず既存 R08 CPAL raw case r08-cpal-raw に conservative mapping した",
+    "cases": [],
+    "rvf_comparison": "NotRun: this primitive observes upstream leg only; RVF artifacts are compared by evidence/document layer"
+  },
+  "os_state": {
+    "instance_id": null,
+    "inf_published": null,
+    "cert_thumbprint": null
+  },
+  "stages": [
+    {
+      "stage": "environment",
+      "status": "ok",
+      "detail": "build=26100; testsigning=True",
+      "exit_code": null,
+      "recorded_utc": "2026-12-03T08:36:42Z"
+    },
+    {
+      "stage": "source-acquire",
+      "status": "ok",
+      "detail": "rev=d49bb7d72f3651952b2b6e4ad28d14fe2247eb69; wil=; license_sha256=507cee67cffb838349ee0e6209debd40686f81d5d1073088ab80c5fd8a17c5eb",
+      "exit_code": null,
+      "recorded_utc": "2026-12-03T08:36:48Z"
+    },
+    {
+      "stage": "wdk",
+      "status": "ok",
+      "detail": "toolsets=1; kmHeaders=3; kmLibs=2",
+      "exit_code": null,
+      "recorded_utc": "2026-12-03T08:36:49Z"
+    },
+    {
+      "stage": "driver-build",
+      "status": "error",
+      "detail": "UPSTREAM_DRIVER_BUILD_FAILED msbuild_exit=1 generated_inf=1",
+      "exit_code": 1,
+      "recorded_utc": "2026-12-03T08:37:42Z"
+    },
+    {
+      "stage": "cleanup",
+      "status": "ok",
+      "detail": "OS mutations removed best-effort",
+      "exit_code": null,
+      "recorded_utc": "2026-12-03T08:37:42Z"
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\stage-cleanup.log",
+      "sha256": "365f8378960c6edfabee9e92cebdc5fa4494133829774df2a3a38162e79a8dc8",
+      "bytes": 65
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\stage-driver-build.log",
+      "sha256": "199a7bfb566b5f108cacb3d3e254049e2171eac97d8f4f36e5a41bc8467c4db4",
+      "bytes": 29366
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\stage-environment.log",
+      "sha256": "6bdc7702e4ed7f850a1460a12f86d0e72447ea112bb2de6bc232272e06f68cb9",
+      "bytes": 162
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\stage-source-acquire.log",
+      "sha256": "fdc4542894207c3bb2fc3ccd0758077b83096474eb3ea37a044bbfa8ae591acc",
+      "bytes": 1981
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\stage-wdk.log",
+      "sha256": "afd2d044012cc8147bf7f979c974ab9094b4497c1548f2f3c17a38304cafc31c",
+      "bytes": 62
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\upstream-sysvad-comparison.log",
+      "sha256": "8ea9de99e2fb01c9a0666d45bb8af51db60231a514aaece500266a8561cfeb3b",
+      "bytes": 31636
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\workflow-adapter.txt",
+      "sha256": null,
+      "bytes": 0
+    }
+  ],
+  "cleanup": {
+    "attempted": true,
+    "problems": []
+  }
+}

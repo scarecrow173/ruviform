@@ -43,6 +43,8 @@ required CI gate へは接続していない。primitive exit 2 だけを workfl
 
 script は GitHub-hosted Windows Server 2025 x64 admin ephemeral runner 以外で blocked となる。local dry-run では driver store・証明書・devnode を変更しない。cleanup は mutation があった場合だけ audio service restart を行う。
 
+初回 manual run 47067351248 では、upstream leg が Visual Studio の 32-bit `MSBuild\Current\Bin\MSBuild.exe` を選び、WDK 10.0.26100 に存在しない x86 `InfVerif.dll` / x86 validation path を参照して `UPSTREAM_DRIVER_BUILD_FAILED` となった。これを受けて build surface discovery を修正し、`Bin\amd64\MSBuild.exe` を優先選択する。選択した MSBuild path、`msbuild_host_arch`、kernel toolset/header/library、x64/x86 validation tool count を `toolchain` object として state JSON に残す。amd64 host または x64 validation tool がない場合は driver-build へ進まず、`wdk` stage `absent` / detail `WDK_TOOLCHAIN_INCOMPLETE` で終了する。validation tool を無効化する回避策は採用していない。あわせて `wil` submodule commit を state JSON へ正しく記録する修正を行った。
+
 ### CPAL probe 拡張
 
 `crates/ruviform-audio-test/tests/cpal_wasapi_clock_probe.rs` に診断実行時入力を追加した。

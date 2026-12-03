@@ -1,0 +1,489 @@
+    Building 'KeywordDetectorContosoAdapter' with toolset 'WindowsApplicationForDrivers10.0' and the 'Windows Driver' target platform.
+    64 bit Processing .\KeywordDetectorContosoAdapter.idl
+    KeywordDetectorContosoAdapter.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.idl
+    oaidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\objidl.idl
+    objidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\unknwn.idl
+    unknwn.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypes.idl
+    wtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypesbase.idl
+    wtypesbase.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\basetsd.h
+    basetsd.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\guiddef.h
+    guiddef.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.idl
+    ocidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oleidl.idl
+    oleidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\servprov.idl
+    servprov.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\urlmon.idl
+    urlmon.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\msxml.idl
+    msxml.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\KeywordDetectorOemAdapter.idl
+    KeywordDetectorOemAdapter.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\mfobjects.idl
+    mfobjects.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propsys.idl
+    propsys.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\shtypes.idl
+    shtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\StructuredQueryCondition.idl
+    StructuredQueryCondition.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propidl.idl
+    propidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\mediaobj.idl
+    mediaobj.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\mmreg.h
+    mmreg.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\EventDetectorOemAdapter.idl
+    EventDetectorOemAdapter.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.acf
+    oaidl.acf
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.acf
+    ocidl.acf
+    dllmain.cpp
+    KeywordDetectorContosoAdapter.cpp
+    stdafx.cpp
+    Generating Code...
+       Creating library x64\Release\KeywordDetectorContosoAdapter.lib and object x64\Release\KeywordDetectorContosoAdapter.exp
+    KeywordDetectorContosoAdapter.vcxproj -> D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\KeywordDetectorAdapter\x64\Release\KeywordDetectorContosoAdapter.dll
+    Driver is 'Windows Driver'.
+    Building 'SwapAPO' with toolset 'WindowsApplicationForDrivers10.0' and the 'Windows Driver' target platform.
+    64 bit Processing .\SwapAPODll.idl
+    SwapAPODll.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.idl
+    oaidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\objidl.idl
+    objidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\unknwn.idl
+    unknwn.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypes.idl
+    wtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypesbase.idl
+    wtypesbase.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\basetsd.h
+    basetsd.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\guiddef.h
+    guiddef.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.idl
+    ocidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oleidl.idl
+    oleidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\servprov.idl
+    servprov.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\urlmon.idl
+    urlmon.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\msxml.idl
+    msxml.idl
+    64 bit Processing .\SwapAPOInterface.idl
+    SwapAPOInterface.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audioenginebaseapo.idl
+    audioenginebaseapo.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\mmdeviceapi.idl
+    mmdeviceapi.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propsys.idl
+    propsys.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\shtypes.idl
+    shtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\StructuredQueryCondition.idl
+    StructuredQueryCondition.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propidl.idl
+    propidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audiomediatype.idl
+    audiomediatype.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\mmreg.h
+    mmreg.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\AudioAPOTypes.h
+    AudioAPOTypes.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.acf
+    oaidl.acf
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.acf
+    ocidl.acf
+    64 bit Processing .\SwapAPOInterface.idl
+    SwapAPOInterface.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.idl
+    oaidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\objidl.idl
+    objidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\unknwn.idl
+    unknwn.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypes.idl
+    wtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypesbase.idl
+    wtypesbase.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\basetsd.h
+    basetsd.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\guiddef.h
+    guiddef.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.idl
+    ocidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oleidl.idl
+    oleidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\servprov.idl
+    servprov.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\urlmon.idl
+    urlmon.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\msxml.idl
+    msxml.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audioenginebaseapo.idl
+    audioenginebaseapo.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\mmdeviceapi.idl
+    mmdeviceapi.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propsys.idl
+    propsys.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\shtypes.idl
+    shtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\StructuredQueryCondition.idl
+    StructuredQueryCondition.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propidl.idl
+    propidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audiomediatype.idl
+    audiomediatype.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\mmreg.h
+    mmreg.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\AudioAPOTypes.h
+    AudioAPOTypes.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.acf
+    oaidl.acf
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.acf
+    ocidl.acf
+    Swap.cpp
+    SwapAPODll.cpp
+    SwapAPOMFX.cpp
+    SwapAPOSFX.cpp
+    Generating Code...
+       Creating library x64\Release\SwapAPO.lib and object x64\Release\SwapAPO.exp
+    SwapAPO.vcxproj -> D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\APO\SwapAPO\x64\Release\SwapAPO.dll
+    Driver is 'Windows Driver'.
+    Building 'DelayAPO' with toolset 'WindowsApplicationForDrivers10.0' and the 'Windows Driver' target platform.
+    64 bit Processing .\DelayAPODll.idl
+    DelayAPODll.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.idl
+    oaidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\objidl.idl
+    objidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\unknwn.idl
+    unknwn.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypes.idl
+    wtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypesbase.idl
+    wtypesbase.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\basetsd.h
+    basetsd.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\guiddef.h
+    guiddef.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.idl
+    ocidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oleidl.idl
+    oleidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\servprov.idl
+    servprov.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\urlmon.idl
+    urlmon.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\msxml.idl
+    msxml.idl
+    64 bit Processing .\DelayAPOInterface.idl
+    DelayAPOInterface.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audioenginebaseapo.idl
+    audioenginebaseapo.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\mmdeviceapi.idl
+    mmdeviceapi.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propsys.idl
+    propsys.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\shtypes.idl
+    shtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\StructuredQueryCondition.idl
+    StructuredQueryCondition.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propidl.idl
+    propidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audiomediatype.idl
+    audiomediatype.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\mmreg.h
+    mmreg.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\AudioAPOTypes.h
+    AudioAPOTypes.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.acf
+    oaidl.acf
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.acf
+    ocidl.acf
+    64 bit Processing .\DelayAPOInterface.idl
+    DelayAPOInterface.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.idl
+    oaidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\objidl.idl
+    objidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\unknwn.idl
+    unknwn.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypes.idl
+    wtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypesbase.idl
+    wtypesbase.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\basetsd.h
+    basetsd.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\guiddef.h
+    guiddef.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.idl
+    ocidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oleidl.idl
+    oleidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\servprov.idl
+    servprov.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\urlmon.idl
+    urlmon.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\msxml.idl
+    msxml.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audioenginebaseapo.idl
+    audioenginebaseapo.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\mmdeviceapi.idl
+    mmdeviceapi.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propsys.idl
+    propsys.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\shtypes.idl
+    shtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\StructuredQueryCondition.idl
+    StructuredQueryCondition.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propidl.idl
+    propidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audiomediatype.idl
+    audiomediatype.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\mmreg.h
+    mmreg.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\AudioAPOTypes.h
+    AudioAPOTypes.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.acf
+    oaidl.acf
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.acf
+    ocidl.acf
+    Delay.cpp
+    DelayAPODll.cpp
+    DelayAPOMFX.cpp
+    DelayAPOSFX.cpp
+    Generating Code...
+       Creating library x64\Release\DelayAPO.lib and object x64\Release\DelayAPO.exp
+    DelayAPO.vcxproj -> D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\APO\DelayAPO\x64\Release\DelayAPO.dll
+    Driver is 'Windows Driver'.
+    Building 'KwsAPO' with toolset 'WindowsApplicationForDrivers10.0' and the 'Windows Driver' target platform.
+    64 bit Processing .\KWSApoDll.idl
+    KWSApoDll.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.idl
+    oaidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\objidl.idl
+    objidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\unknwn.idl
+    unknwn.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypes.idl
+    wtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypesbase.idl
+    wtypesbase.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\basetsd.h
+    basetsd.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\guiddef.h
+    guiddef.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.idl
+    ocidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oleidl.idl
+    oleidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\servprov.idl
+    servprov.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\urlmon.idl
+    urlmon.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\msxml.idl
+    msxml.idl
+    64 bit Processing .\KWSApoInterface.idl
+    KWSApoInterface.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audioenginebaseapo.idl
+    audioenginebaseapo.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\mmdeviceapi.idl
+    mmdeviceapi.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propsys.idl
+    propsys.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\shtypes.idl
+    shtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\StructuredQueryCondition.idl
+    StructuredQueryCondition.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propidl.idl
+    propidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audiomediatype.idl
+    audiomediatype.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\mmreg.h
+    mmreg.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\AudioAPOTypes.h
+    AudioAPOTypes.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.acf
+    oaidl.acf
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.acf
+    ocidl.acf
+    64 bit Processing .\KWSApoInterface.idl
+    KWSApoInterface.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.idl
+    oaidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\objidl.idl
+    objidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\unknwn.idl
+    unknwn.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypes.idl
+    wtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypesbase.idl
+    wtypesbase.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\basetsd.h
+    basetsd.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\guiddef.h
+    guiddef.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.idl
+    ocidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oleidl.idl
+    oleidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\servprov.idl
+    servprov.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\urlmon.idl
+    urlmon.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\msxml.idl
+    msxml.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audioenginebaseapo.idl
+    audioenginebaseapo.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\mmdeviceapi.idl
+    mmdeviceapi.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propsys.idl
+    propsys.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\shtypes.idl
+    shtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\StructuredQueryCondition.idl
+    StructuredQueryCondition.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propidl.idl
+    propidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audiomediatype.idl
+    audiomediatype.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\mmreg.h
+    mmreg.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\AudioAPOTypes.h
+    AudioAPOTypes.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.acf
+    oaidl.acf
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.acf
+    ocidl.acf
+    KWSApo.cpp
+    KWSApoDll.cpp
+    KWSApoEFX.cpp
+    Generating Code...
+       Creating library x64\Release\KWSApo.lib and object x64\Release\KWSApo.exp
+    KwsAPO.vcxproj -> D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\APO\KWSApo\x64\Release\KWSApo.dll
+    Driver is 'Windows Driver'.
+    Building 'AecAPO' with toolset 'WindowsApplicationForDrivers10.0' and the 'Windows Driver' target platform.
+    64 bit Processing .\AecApoDll.idl
+    AecApoDll.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.idl
+    oaidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\objidl.idl
+    objidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\unknwn.idl
+    unknwn.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypes.idl
+    wtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\wtypesbase.idl
+    wtypesbase.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\basetsd.h
+    basetsd.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\guiddef.h
+    guiddef.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.idl
+    ocidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oleidl.idl
+    oleidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\servprov.idl
+    servprov.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\urlmon.idl
+    urlmon.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\msxml.idl
+    msxml.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audioenginebaseapo.idl
+    audioenginebaseapo.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\mmdeviceapi.idl
+    mmdeviceapi.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propsys.idl
+    propsys.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\shtypes.idl
+    shtypes.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\StructuredQueryCondition.idl
+    StructuredQueryCondition.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\propidl.idl
+    propidl.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\audiomediatype.idl
+    audiomediatype.idl
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\mmreg.h
+    mmreg.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\AudioAPOTypes.h
+    AudioAPOTypes.h
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\oaidl.acf
+    oaidl.acf
+    64 bit Processing C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\ocidl.acf
+    ocidl.acf
+    AecApoDll.cpp
+    AecApoMFX.cpp
+    Generating Code...
+       Creating library x64\Release\AecApo.lib and object x64\Release\AecApo.exp
+    AecAPO.vcxproj -> D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\APO\AecApo\x64\Release\AecApo.dll
+    Driver is 'Windows Driver'.
+    Building 'EndpointsCommon' with toolset 'WindowsKernelModeDriver10.0' and the 'Windows Driver' target platform.
+    a2dphpminwavert.cpp
+    a2dphpspeakertopo.cpp
+    a2dphptopo.cpp
+    AudioModuleHelper.cpp
+    bthhfpmictopo.cpp
+    bthhfpminwavert.cpp
+    bthhfpspeakertopo.cpp
+    bthhfptopo.cpp
+    micarraytopo.cpp
+    MiniportAudioEngineNode.cpp
+    MiniportStreamAudioEngineNode.cpp
+    mintopo.cpp
+    minwavert.cpp
+    minwavertstream.cpp
+    NewDelete.cpp
+    speakerhptopo.cpp
+    speakertopo.cpp
+    usbhsminwavert.cpp
+    usbhsmictopo.cpp
+    usbhsspeakertopo.cpp
+    Generating Code...
+    Compiling...
+    usbhstopo.cpp
+    Generating Code...
+    EndpointsCommon.vcxproj -> D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\EndpointsCommon\x64\Release\EndpointsCommon.lib
+    Building 'TabletAudioSample' with toolset 'WindowsKernelModeDriver10.0' and the 'Universal' target platform.
+    Stamping x64\Release\ComponentizedApoSample.inf
+    Stamping [Version] section with DriverVer=12/03/2026,8.37.36.434
+    Stamping x64\Release\ComponentizedAudioSample.inf
+    Stamping [Version] section with DriverVer=12/03/2026,8.37.36.462
+    Stamping x64\Release\ComponentizedAudioSampleExtension.inf
+    Stamping [Version] section with DriverVer=12/03/2026,8.37.36.489
+  C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\WindowsDriver.common.targets(698,5): error : INF verification exception: Unable to load DLL 'x86\InfVerif.dll': The specified module could not be found. (Exception from HRESULT: 0x8007007E) [D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\TabletAudioSample\TabletAudioSample.vcxproj]
+  C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\WindowsDriver.common.targets(698,5): error : INF verification exception: Unable to load DLL 'x86\InfVerif.dll': The specified module could not be found. (Exception from HRESULT: 0x8007007E) [D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\TabletAudioSample\TabletAudioSample.vcxproj]
+  C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\WindowsDriver.common.targets(698,5): error : INF verification exception: Unable to load DLL 'x86\InfVerif.dll': The specified module could not be found. (Exception from HRESULT: 0x8007007E) [D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\TabletAudioSample\TabletAudioSample.vcxproj]
+    A2dpHpDevice.cpp
+    adapter.cpp
+    basetopo.cpp
+    BthhfpDevice.cpp
+    common.cpp
+    hw.cpp
+    kshelper.cpp
+    savedata.cpp
+    tonegenerator.cpp
+    UsbHsDevice.cpp
+    hdmitopo.cpp
+    micintopo.cpp
+    spdiftopo.cpp
+    Generating Code...
+    TabletAudioSample.vcxproj -> D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\TabletAudioSample\x64\Release\TabletAudioSample.sys
+    Done Adding Additional Store
+    Successfully signed: D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\TabletAudioSample\x64\Release\TabletAudioSample.sys
+
+  ApiValidation : error : While Checking file D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\TabletAudioSample\x64\Release\TabletAudioSample.sys aitstatic is returned exit code 193. [D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\TabletAudioSample\TabletAudioSample.vcxproj]
+  C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\WindowsDriver.common.targets(2002,5): error MSB3721: The command ""C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x86\ApiValidator.exe" -DriverPackagePath:x64\Release\TabletAudioSample.sys -SupportedApiXmlFiles:"C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\universalDDIs\x64\UniversalDDIs.xml" -ModuleWhiteListXmlFiles:"C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\universalDDIs\x64\ModuleWhiteList.xml" -ApiExtractorExePath:"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x86" " exited with code -1. [D:\a\_temp\rf1118-upstream-sysvad-comparison\workspace\windows-driver-samples\audio\sysvad\TabletAudioSample\TabletAudioSample.vcxproj]
+  msbuild exit=1 timed_out=False
+stage=driver-build status=error detail=UPSTREAM_DRIVER_BUILD_FAILED msbuild_exit=1 generated_inf=1

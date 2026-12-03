@@ -1,0 +1,1 @@
+stage=wdk status=ok detail=toolsets=1; kmHeaders=3; kmLibs=2

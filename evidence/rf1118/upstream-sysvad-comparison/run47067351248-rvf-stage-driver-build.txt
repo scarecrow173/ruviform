@@ -1,0 +1,44 @@
+    Building 'RvfVirtualAudio' with toolset 'WindowsKernelModeDriver10.0' and the 'Universal' target platform.
+    Stamping x64\Release\RvfVirtualAudio.inf
+    Stamping [Version] section with DriverVer=12/03/2026,8.35.21.256
+    adapter.cpp
+    basetopo.cpp
+    common.cpp
+    WmiControlProbe.cpp
+    hw.cpp
+    kshelper.cpp
+    savedata.cpp
+    RvfLoopback.cpp
+    RvfMidiMiniport.cpp
+    RvfMidiMpu.cpp
+    ToneGenerator.cpp
+    micintopo.cpp
+    AudioModuleHelper.cpp
+    MiniportAudioEngineNode.cpp
+    MiniportStreamAudioEngineNode.cpp
+    NewDelete.cpp
+    mintopo.cpp
+    minwavert.cpp
+    minwavertstream.cpp
+    speakertopo.cpp
+    Generating Code...
+    RvfVirtualAudio.vcxproj -> D:\a\ruviform\ruviform\drivers\rvf-virtual-audio\x64\Release\RvfVirtualAudio.sys
+    Driver is 'Universal'.
+    ........................
+    Signability test complete.
+
+    Errors:
+    None
+
+    Warnings:
+    None
+
+    Catalog generation complete.
+    D:\a\ruviform\ruviform\drivers\rvf-virtual-audio\x64\Release\RvfVirtualAudio\rvfvirtualaudio.cat
+    Set catalog attribute.
+    WdkVersion: 10.0.26100.0
+    Set catalog attribute.
+    WdkAssemblyVersion: 10.0.26100.6584
+  msbuild exit=0 timed_out=False
+  built: D:\a\ruviform\ruviform\drivers\rvf-virtual-audio\x64\Release\RvfVirtualAudio.sys
+stage=driver-build status=ok detail=arch=x64; sys=D:\a\ruviform\ruviform\drivers\rvf-virtual-audio\x64\Release\RvfVirtualAudio.sys
