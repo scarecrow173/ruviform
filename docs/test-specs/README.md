@@ -357,3 +357,4 @@ Directory: `docs/test-specs`
 | TSPEC-Rf1118CloseoutEvaluation01 | rf#1118 closeout evidence evaluation テスト仕様 | proposed | [rf1118-closeout-evaluation.md](./rf1118-closeout-evaluation.md) |
 | TSPEC-Rf1118InputChunkAttr01 | rf#1118 input split chunk timestamp attribution test | proposed | [rf1118-input-chunk-attribution.md](./rf1118-input-chunk-attribution.md) |
 | TSPEC-Rf1118InputCallbackTimestampFix01 | rf#1118 input callback timestamp contract fix テスト仕様 | proposed | [rf1118-input-callback-timestamp-fix.md](./rf1118-input-callback-timestamp-fix.md) |
+| TSPEC-Rf1118InputLiveAttribution01 | rf#1118 input live attribution evidence テスト仕様 | proposed | [rf1118-input-live-attribution.md](./rf1118-input-live-attribution.md) |
