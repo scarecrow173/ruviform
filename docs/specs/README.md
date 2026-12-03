@@ -340,3 +340,8 @@ Directory: `docs/specs`
 | SPEC-rf1090postattachparam | rf#1090 post-attach parameter re-enumeration/removal host contract spec | proposed | [rf1090-postattach-param-contract.md](./rf1090-postattach-param-contract.md) |
 | SPEC-rf1089readonlyparam | rf#1089 read-only parameter fixture spec | proposed | [rf1089-readonly-param-fixture.md](./rf1089-readonly-param-fixture.md) |
 | SPEC-Rf1129ProcessOutcome01 | Issue #1129 ProcessResult outcome observability | proposed | [issue-1129-process-result-observability.md](./issue-1129-process-result-observability.md) |
+| SPEC-Rf1132DeliveryBudget01 | rf#1132 L1 delivery budget oracle | proposed | [rf1132-l1-delivery-budget.md](./rf1132-l1-delivery-budget.md) |
+| SPEC-Rf1118NativeSchedulingProbe01 | rf#1118 Native WASAPI scheduling-controlled timestamp probe | proposed | [rf1118-native-scheduling-probe.md](./rf1118-native-scheduling-probe.md) |
+| SPEC-Rf1118CpalRawProbe01 | rf#1118 CPAL raw scheduling probe | proposed | [rf1118-cpal-raw-probe.md](./rf1118-cpal-raw-probe.md) |
+| SPEC-Rf1118AdapterChunkAttribution01 | rf#1118 adapter chunk timestamp attribution | proposed | [rf1118-adapter-chunk-attribution.md](./rf1118-adapter-chunk-attribution.md) |
+| SPEC-Rf1118OutputCallbackTimestampFix01 | rf#1118 output callback timestamp contract fix | proposed | [rf1118-output-callback-timestamp-fix.md](./rf1118-output-callback-timestamp-fix.md) |

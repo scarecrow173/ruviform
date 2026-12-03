@@ -347,3 +347,8 @@ Directory: `docs/designs`
 | DESIGN-281OBS003 | Issue #281 OBS consumer oracle lanes — 設計 | approved | [issue-281-obs-consumer-oracle-lanes.md](./issue-281-obs-consumer-oracle-lanes.md) |
 | DESIGN-rf1090postattachparam | rf#1090 post-attach parameter re-enumeration/removal host contract design | proposed | [rf1090-postattach-param-contract.md](./rf1090-postattach-param-contract.md) |
 | DESIGN-rf1089readonlyparam | rf#1089 read-only parameter fixture design | proposed | [rf1089-readonly-param-fixture.md](./rf1089-readonly-param-fixture.md) |
+| DESIGN-Rf1132DeliveryBudget01 | rf#1132 L1 delivery budget oracle 設計 | proposed | [rf1132-l1-delivery-budget.md](./rf1132-l1-delivery-budget.md) |
+| DESIGN-Rf1118NativeSchedulingProbe01 | rf#1118 Native WASAPI scheduling-controlled timestamp probe 設計 | proposed | [rf1118-native-scheduling-probe.md](./rf1118-native-scheduling-probe.md) |
+| DESIGN-Rf1118CpalRawProbe01 | rf#1118 CPAL raw scheduling probe 設計 | proposed | [rf1118-cpal-raw-probe.md](./rf1118-cpal-raw-probe.md) |
+| DESIGN-Rf1118AdapterChunkAttribution01 | rf#1118 adapter chunk timestamp attribution 設計メモ | proposed | [rf1118-adapter-chunk-attribution.md](./rf1118-adapter-chunk-attribution.md) |
+| DESIGN-Rf1118OutputCallbackTimestampFix01 | rf#1118 output callback timestamp contract fix 設計 | proposed | [rf1118-output-callback-timestamp-fix.md](./rf1118-output-callback-timestamp-fix.md) |
