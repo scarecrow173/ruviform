@@ -1,0 +1,78 @@
+---
+id: "IMPLIR-Rf1118UpstreamSysvadComparison01"
+type: "impl-ir"
+status: "proposed"
+title: "rf#1118 upstream SysVAD bounded comparison 実装記録"
+created: "2026-12-03"
+updated: "2026-12-03"
+owners:
+  - "scarecrow173"
+relations:
+  implements:
+    - "docs/designs/rf1118-upstream-sysvad-comparison.md"
+  references:
+    - "docs/test-specs/rf1118-upstream-sysvad-comparison.md"
+    - "evidence/rf1118/upstream-sysvad-comparison.md"
+metadata:
+  issue: 1118
+---
+
+# rf#1118 upstream SysVAD bounded comparison 実装記録
+
+## 変更内容
+
+### workflow
+
+`.github/workflows/upstream-sysvad-comparison.yml` を追加した。`workflow_dispatch` 専用、Windows Server 2025 x64 1 leg、timeout 120 分である。処理順は次のとおり。
+
+1. Rust toolchain/cache restore。
+2. `Invoke-RvfCpalControlLeg.ps1` による RVF control leg。
+3. `Invoke-UpstreamSysVadComparison.ps1` による upstream SysVAD leg。
+4. `Compare-RvfUpstreamCpalArtifacts.ps1` による comparison JSON/Markdown 生成。
+5. `if: always()` の artifact upload。
+
+required CI gate へは接続していない。primitive exit 2 だけを workflow adapter 側の contract violation として扱い、観測不能や driver install 失敗は evidence として完走する。
+
+### RVF control leg
+
+`tools/virtual-audio-driver/Invoke-RvfCpalControlLeg.ps1` を追加した。既存 provision/unprovision primitive を使い、RVF endpoint 上で 3 case の CPAL probe を実行する。終了時は必ず unprovision を呼び、provision state/evidence/copied artifact count を `rf1118-rvf-cpal-control-leg/v1` state に残す。
+
+### upstream SysVAD leg
+
+`tools/virtual-audio-driver/Invoke-UpstreamSysVadComparison.ps1` を追加した。pinned upstream commit sparse checkout、WDK surface 確認、upstream solution build、package staging、ephemeral signing、driver store staging、root-enumerated devnode、endpoint readiness、CPAL probe、cleanup を state machine として記録する。state schema は `upstream-sysvad-comparison/v1`。
+
+script は GitHub-hosted Windows Server 2025 x64 admin ephemeral runner 以外で blocked となる。local dry-run では driver store・証明書・devnode を変更しない。cleanup は mutation があった場合だけ audio service restart を行う。
+
+### CPAL probe 拡張
+
+`crates/ruviform-audio-test/tests/cpal_wasapi_clock_probe.rs` に診断実行時入力を追加した。
+
+- `RF1118_CPAL_CASES`
+- `RF1118_OUTPUT_ENDPOINT_NAME`
+- `RF1118_OUTPUT_ENDPOINT_HINTS`
+- `RF1118_COMPARISON_DRIVER_KIND`
+
+未設定時の default は従来の 14 case/virtual-name hints のままである。未知 case label は fail-closed とし、upstream comparison 用に `r01-control,r03-post8_47ms,r08-cpal-raw` を選択できる。endpoint exact name の unit test と bounded subset の unit testを追加した。
+
+### comparison merger
+
+`tools/virtual-audio-driver/Compare-RvfUpstreamCpalArtifacts.ps1` を追加した。両 leg の summary/event artifact から write-window、raw/adapter regression、position/padding/call ordering を抽出し、`rf1118-rvf-upstream-cpal-comparison/v1` JSON と Markdown 比較表を生成する。片側欠測では `NotRun` を返す。
+
+## 変更しなかったもの
+
+- production timestamp 契約、production adapter 実装。
+- RVF driver production 実装と既存 provisioning primitive。
+- CPAL/vendor 実装。
+- 外部 prebuilt binary の commit/download。
+- docs index、Issue close、consumer repository。
+- xrun/device-loss fault 観測拡張。
+
+## 実装上の注意
+
+`R08-idle-recovery` は既存 matrix に存在しないため、新しい無制限観測を作らず `r08-cpal-raw` に mapping した。このことは state JSON、spec、evidence に明記した。
+
+upstream SysVAD の base INF は `SYSVAD Wave Speaker` を含む複数 endpoint を公開する。本 slice は render-only の exact endpoint だけを選択し、capture pair や topology 差異を正規化しない。APO extension INF は install しない。
+
+## 検証記録の所在
+
+canonical 検証結果と local dry-run / synthetic merger 結果は `evidence/rf1118/upstream-sysvad-comparison.md` に記録する。provisioned EXT-L3 run は merge 後の manual workflow artifact が正であり、本実装記録はその事前実装証跡である。
