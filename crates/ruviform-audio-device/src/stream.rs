@@ -754,4 +754,97 @@ mod tests {
         assert_eq!(info.clock_domain, ClockDomainId::UNKNOWN);
         assert_eq!(info.frame_position, None);
     }
+
+    #[test]
+    fn input_callback_state_close_backend_callbacks_can_reverse_consumer_callback() {
+        let collected = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = std::sync::Arc::clone(&collected);
+        let mut state = InputCallbackState::new(
+            Box::new(
+                move |input: ruviform_audio_core::AudioBufferView<'_, f32>,
+                      info: InputCallbackInfo| {
+                    captured.lock().unwrap().push((input.frames(), info));
+                },
+            ),
+            vec![0.0_f32; 960],
+            2,
+            480,
+            48_000,
+            ClockDomainId::MONOTONIC,
+            TimestampProvenance::Carried,
+        );
+        let first_timestamp = InputStreamTimestamp {
+            callback: input_instant(764, 730_593_000),
+            capture: input_instant(764, 708_593_000),
+        };
+        let next_timestamp = InputStreamTimestamp {
+            callback: input_instant(764, 740_812_800),
+            capture: input_instant(764, 730_593_000),
+        };
+        assert!(next_timestamp.callback > first_timestamp.callback);
+        assert!(next_timestamp.capture > first_timestamp.capture);
+
+        let first_backend_buffer = vec![0.0_f32; 1056 * 2];
+        state.handle(
+            &first_backend_buffer,
+            &cpal_input_info(first_timestamp.callback, first_timestamp.capture),
+            Some(1_000),
+        );
+        let next_backend_buffer = vec![0.0_f32; 480 * 2];
+        state.handle(
+            &next_backend_buffer,
+            &cpal_input_info(next_timestamp.callback, next_timestamp.capture),
+            Some(2_056),
+        );
+
+        let collected = collected.lock().unwrap();
+        let frames = collected
+            .iter()
+            .map(|(frames, _)| *frames)
+            .collect::<Vec<_>>();
+        let callbacks = collected
+            .iter()
+            .map(|(_, info)| info.timestamp.callback.value())
+            .collect::<Vec<_>>();
+        let capture_times = collected
+            .iter()
+            .map(|(_, info)| info.timestamp.capture.unwrap().time.value())
+            .collect::<Vec<_>>();
+        let provenances = collected
+            .iter()
+            .map(|(_, info)| info.timestamp.capture.unwrap().provenance)
+            .collect::<Vec<_>>();
+        let positions = collected
+            .iter()
+            .map(|(_, info)| info.frame_position)
+            .collect::<Vec<_>>();
+        assert_eq!(frames, vec![480, 480, 96, 480]);
+        assert_eq!(
+            callbacks,
+            vec![
+                764_730_593_000,
+                764_740_593_000,
+                764_750_593_000,
+                764_740_812_800,
+            ]
+        );
+        assert_eq!(callbacks[3] - callbacks[2], -9_780_200);
+        assert_eq!(
+            capture_times,
+            vec![
+                764_708_593_000,
+                764_718_593_000,
+                764_728_593_000,
+                764_730_593_000,
+            ]
+        );
+        assert_eq!(capture_times[3] - capture_times[2], 2_000_000);
+        assert!(capture_times.windows(2).all(|pair| pair[1] > pair[0]));
+        assert_eq!(provenances, vec![TimestampProvenance::Carried; 4]);
+        assert_eq!(
+            positions,
+            vec![Some(1_000), Some(1_480), Some(1_960), Some(2_056)]
+        );
+        assert!(positions.windows(2).all(|pair| pair[1] > pair[0]));
+    }
 }
