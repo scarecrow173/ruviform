@@ -1,0 +1,1607 @@
+{
+  "schema": "rf1118-rvf-upstream-audio-comparison/v1",
+  "status": "Pass",
+  "pass_meaning": "Complete bounded acquisition of the comparison series",
+  "run": {
+    "attempt": "1",
+    "repo": "scarecrow173/ruviform",
+    "runner_os": "Windows",
+    "sha": "be0118f2ca680319c9c5b2a77d3a74f254dbff74",
+    "id": "47203600510",
+    "runner_arch": "X64"
+  },
+  "upstream_rev": "d49bb7d72f3651952b2b6e4ad28d14fe2247eb69",
+  "upstream_package": {
+    "solution_path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\windows-driver-samples\\audio\\sysvad\\sysvad.sln",
+    "generated_inf": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\windows-driver-samples\\audio\\sysvad\\x64\\Release\\package\\ComponentizedAudioSample.inf",
+    "package_dir": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\windows-driver-samples\\audio\\sysvad\\x64\\Release\\package",
+    "staged_package_dir": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\upstream-sysvad-pkg",
+    "sys_sha256": "df081ba38b0594c814fa5d2653321fbb30feadeef184c0559b16e70ef09eb25b",
+    "inf_sha256": "dfc9a2ae768eb5c8a3ef3110825dc97463ae58a22b9c9ead873954d09fc0c37d",
+    "cat_sha256": "d84e851cc9cb39ed592c7ab21185020cef1b27e880d623c3b2df2a7616271f23",
+    "cert_thumbprint": "7EC0E0EF86194AD390D79A547B0F7AF1542098DE",
+    "file_hashes": [
+      {
+        "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\upstream-sysvad-pkg\\ComponentizedAudioSample.inf",
+        "sha256": "dfc9a2ae768eb5c8a3ef3110825dc97463ae58a22b9c9ead873954d09fc0c37d"
+      },
+      {
+        "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\upstream-sysvad-pkg\\tabletaudiosample.sys",
+        "sha256": "df081ba38b0594c814fa5d2653321fbb30feadeef184c0559b16e70ef09eb25b"
+      },
+      {
+        "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\upstream-sysvad-pkg\\sysvad.cat",
+        "sha256": "d84e851cc9cb39ed592c7ab21185020cef1b27e880d623c3b2df2a7616271f23"
+      },
+      {
+        "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\upstream-sysvad-pkg\\keywordDetectorContosoAdapter.dll",
+        "sha256": "248b24f3ebb0654f33a11317d6b02c09ff0f39c75201f8c05302b431f7e02143"
+      }
+    ]
+  },
+  "rows": [
+    {
+      "driver": "rvf-virtual-audio",
+      "api": "cpal",
+      "label": "r01-control",
+      "status": "Pass",
+      "reason": null,
+      "primitive_status": "Pass",
+      "summary_path": "rvf-control-evidence\\rvf-cpal-wasapi-probe\\cpal-wasapi-summary-r01-control.json",
+      "events_path": "rvf-control-evidence\\rvf-cpal-wasapi-probe\\cpal-wasapi-events-r01-control.jsonl",
+      "summary_sha256": "44064a0174f3388235745be0a266fc972ad495b5f08c51a8c7f217fc19e4ee1a",
+      "events_sha256": "21234b041da1cef528d7c60e56eeb40c264126295342a04917dde12e05bf291b",
+      "facts": {
+        "adapter_error_counts": {
+          "backend": 0,
+          "other": 0,
+          "stream_invalidated": 0,
+          "total": 0,
+          "xrun": 0
+        },
+        "default_output_format": "AudioFormat { sample_rate: SampleRate(48000), layout: Stereo, sample_format: F32 }",
+        "default_output_format_error": null,
+        "endpoint_id": "DeviceId(\"wasapi:{0.0.0.00000000}.{b3b473d6-15b4-4c17-966d-ad5f555f8d3f}\")",
+        "endpoint_name": "Ruviform Cable Input (Ruviform Virtual Audio Device)",
+        "endpoint_selection": "default virtual-name hints (cable/vb/voicemeeter family)",
+        "endpoint_selection_caveat": "name match is a selection criterion, not proof of provisioning",
+        "execution_error": null,
+        "host_name": "WASAPI",
+        "start_error": null,
+        "stop_error": null,
+        "stream_buffer_size": "Fixed(480)",
+        "stream_clock_domain": "ClockDomainId(2)",
+        "stream_format": "AudioFormat { sample_rate: SampleRate(48000), layout: Stereo, sample_format: F32 }",
+        "stream_opened": true,
+        "supported_output_query_error": null,
+        "supported_output_range_count": 16,
+        "unsupported_reason": null
+      },
+      "analysis": {
+        "adapter_callback_events": 122,
+        "adapter_callback_timestamp_regressions": 0,
+        "adapter_model_residuals": [
+          {
+            "actual_ns": 9168400,
+            "b_ns": 32000,
+            "burst_chunk_index": 2,
+            "d_ns": 9093700,
+            "next_chunk_index": 3,
+            "p_ns": 0,
+            "predicted_ns": 9125700,
+            "residual_ns": 42700
+          }
+        ],
+        "adapter_playback_none_count": 0,
+        "adapter_playback_timestamp_regressions": 0,
+        "burst_chunk_count": 2,
+        "callback_timestamp_regressions": 0,
+        "cpal_command_error_count": 0,
+        "cpal_event_overflow_count": 0,
+        "cpal_model_residuals": [],
+        "cpal_output_callback_error_count": 0,
+        "device_position_regressions": 0,
+        "first_regression_callback_ordinal": null,
+        "iaudioclock2_availability": "available",
+        "initial_delay_actual_us": null,
+        "initial_delay_injected": false,
+        "metric_coverage": {
+          "adapter_callback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 121,
+            "regressions": 0
+          },
+          "adapter_playback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 121,
+            "regressions": 0
+          },
+          "callback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          },
+          "device_position": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          },
+          "playback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          },
+          "raw_qpc": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          },
+          "stream_position": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          }
+        },
+        "native_exact_trigger_reason": "CPAL は 1 wake 1 GetBuffer であり、native の write-in-wakeup chunk pair を直接観測できない",
+        "native_exact_trigger_status": "Unsupported",
+        "non_burst_raw_qpc_regressions": 0,
+        "output_callback_events": 120,
+        "playback_timestamp_regressions": 0,
+        "post_burst_delay_actual_us": null,
+        "post_burst_delay_injected": false,
+        "raw_qpc_regressions": 0,
+        "stream_position_regressions": 0,
+        "surrogate_baseline_requested_frames": 480,
+        "surrogate_catchup_write_count": 0,
+        "surrogate_threshold_frames": 720,
+        "trigger_basis": [
+          "adapter-close-callback-chunks"
+        ],
+        "trigger_conditional_raw_qpc_regressions": 0,
+        "trigger_generated": true,
+        "trigger_status": "burst",
+        "wait_error_count": 0
+      },
+      "fixed_conditions": {
+        "adapter_event_capacity": 2048,
+        "burst_interval_threshold_ns": 100000,
+        "channels": 2,
+        "cpal_event_capacity": 1024,
+        "default_injection_wake_index": 32,
+        "drain_policy": "CPAL は 1 wake で利用可能全 frames を 1 GetBuffer/ReleaseBuffer し、adapter は consumer callback を最大 requested frames ごとの chunk へ分割する",
+        "format": "f32",
+        "observation_ms": 1200,
+        "requested_buffer_frames": 480,
+        "sample_rate": 48000,
+        "surrogate_trigger_policy": "wake 8〜injection 直前の requested_frames 中央値 baseline に対し、injection 以降で baseline の 1.5 倍超を catch-up spike とみなす。startup burst は除外する"
+      },
+      "metadata_sha256": "7a5d7091f9c75ae511ecce031c1ec0605bcc3b985e2a9034322f6443a4770b3b",
+      "iaudioclock2": "available",
+      "observed": {
+        "write_events": 120,
+        "stream_position_qpc": 120,
+        "host_qpc": 120,
+        "padding": 120,
+        "supplied_frames": 120,
+        "api_status": 120,
+        "device_position_qpc": 120,
+        "cpal_callback_playback": 120,
+        "adapter_callbacks": 122
+      }
+    },
+    {
+      "driver": "rvf-virtual-audio",
+      "api": "native",
+      "label": "r01-control",
+      "status": "Pass",
+      "reason": null,
+      "primitive_status": "ok",
+      "summary_path": "rvf-control-evidence\\native-wasapi-probe\\native-wasapi-summary-r01-control.json",
+      "events_path": "rvf-control-evidence\\native-wasapi-probe\\native-wasapi-events-r01-control.jsonl",
+      "summary_sha256": "7ab8de1e56dc8196f5d5339676939803760065ae897cea8c1068b4bb8e353d5d",
+      "events_sha256": "bab5705441dc9452c73f4f2e3bd940c854784c1d04c938dff4e3cd20e8bf5b09",
+      "facts": {
+        "buffer_size_frames": 1056,
+        "device_period_100ns": 100000,
+        "endpoint_id": "{0.0.0.00000000}.{b3b473d6-15b4-4c17-966d-ad5f555f8d3f}",
+        "endpoint_name": "Ruviform Cable Input (Ruviform Virtual Audio Device)",
+        "execution_error": null,
+        "iaudioclock2_availability": "available",
+        "minimum_period_100ns": 20000
+      },
+      "analysis": {
+        "burst_chunk_count": 2,
+        "device_position_regressions": 0,
+        "first_regression_chunk": null,
+        "model_residuals": [
+          {
+            "actual_ns": 9556500,
+            "b_ns": 1400,
+            "burst_chunk_index": 3,
+            "d_ns": 9558800,
+            "next_chunk_index": 4,
+            "p_ns": 1600,
+            "predicted_ns": 9558600,
+            "residual_ns": -2100
+          }
+        ],
+        "non_burst_raw_qpc_regressions": 0,
+        "raw_qpc_regressions": 0,
+        "stream_position_regressions": 0,
+        "trigger_conditional_raw_qpc_regressions": 0,
+        "trigger_status": "burst",
+        "wait_timeouts": 0,
+        "write_events": 123
+      },
+      "fixed_conditions": {
+        "burst_interval_threshold_ns": 100000,
+        "channels": 2,
+        "drain_policy": "min(available_frames, measured_period_frames); maximum 8 chunks per wakeup; partial tail chunk recorded",
+        "event_capacity": 768,
+        "format": "f32",
+        "injection_wake_index": 32,
+        "observation_ms": 1200,
+        "requested_buffer_frames": 480,
+        "sample_rate": 48000
+      },
+      "metadata_sha256": "108edc58959c52e938ebdd3ef2be15e7b24a40acc48b4a3eb71ced36c5fafc1f",
+      "iaudioclock2": "available",
+      "observed": {
+        "write_events": 123,
+        "stream_position_qpc": 123,
+        "host_qpc": 123,
+        "padding": 123,
+        "supplied_frames": 123,
+        "api_status": 123,
+        "device_position_qpc": 123,
+        "cpal_callback_playback": null,
+        "adapter_callbacks": null
+      }
+    },
+    {
+      "driver": "upstream-sysvad",
+      "api": "cpal",
+      "label": "r01-control",
+      "status": "Pass",
+      "reason": null,
+      "primitive_status": "pass",
+      "summary_path": "upstream-sysvad-evidence\\cpal-wasapi-probe\\cpal-wasapi-summary-r01-control.json",
+      "events_path": "upstream-sysvad-evidence\\cpal-wasapi-probe\\cpal-wasapi-events-r01-control.jsonl",
+      "summary_sha256": "07f1917762ed1ce328964be21bc1cb091256b3e2b4cfb8726aefec41fe2711d0",
+      "events_sha256": "2a02e6a08c418a264a6720806af7f9c031da7964cb30c791557aab000f65e5f0",
+      "facts": {
+        "adapter_error_counts": {
+          "backend": 0,
+          "other": 0,
+          "stream_invalidated": 0,
+          "total": 0,
+          "xrun": 0
+        },
+        "default_output_format": "AudioFormat { sample_rate: SampleRate(48000), layout: Stereo, sample_format: F32 }",
+        "default_output_format_error": null,
+        "endpoint_id": "DeviceId(\"wasapi:{0.0.0.00000000}.{826be7a7-08f8-40eb-acb1-bb46b817a7af}\")",
+        "endpoint_name": "Speakers (Virtual Audio Device (WDM) - Tablet Sample)",
+        "endpoint_selection": "exact case-insensitive endpoint name from RF1118_OUTPUT_ENDPOINT_NAME: Speakers (Virtual Audio Device (WDM) - Tablet Sample)",
+        "endpoint_selection_caveat": "name match is a selection criterion, not proof of provisioning",
+        "execution_error": null,
+        "host_name": "WASAPI",
+        "start_error": null,
+        "stop_error": null,
+        "stream_buffer_size": "Fixed(480)",
+        "stream_clock_domain": "ClockDomainId(2)",
+        "stream_format": "AudioFormat { sample_rate: SampleRate(48000), layout: Stereo, sample_format: F32 }",
+        "stream_opened": true,
+        "supported_output_query_error": null,
+        "supported_output_range_count": 16,
+        "unsupported_reason": null
+      },
+      "analysis": {
+        "adapter_callback_events": 122,
+        "adapter_callback_timestamp_regressions": 0,
+        "adapter_model_residuals": [
+          {
+            "actual_ns": 10914200,
+            "b_ns": 32000,
+            "burst_chunk_index": 2,
+            "d_ns": 10840600,
+            "next_chunk_index": 3,
+            "p_ns": 0,
+            "predicted_ns": 10872600,
+            "residual_ns": 41600
+          }
+        ],
+        "adapter_playback_none_count": 0,
+        "adapter_playback_timestamp_regressions": 0,
+        "burst_chunk_count": 2,
+        "callback_timestamp_regressions": 0,
+        "cpal_command_error_count": 0,
+        "cpal_event_overflow_count": 0,
+        "cpal_model_residuals": [],
+        "cpal_output_callback_error_count": 0,
+        "device_position_regressions": 0,
+        "first_regression_callback_ordinal": null,
+        "iaudioclock2_availability": "available",
+        "initial_delay_actual_us": null,
+        "initial_delay_injected": false,
+        "metric_coverage": {
+          "adapter_callback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 121,
+            "regressions": 0
+          },
+          "adapter_playback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 121,
+            "regressions": 0
+          },
+          "callback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          },
+          "device_position": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          },
+          "playback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          },
+          "raw_qpc": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          },
+          "stream_position": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          }
+        },
+        "native_exact_trigger_reason": "CPAL は 1 wake 1 GetBuffer であり、native の write-in-wakeup chunk pair を直接観測できない",
+        "native_exact_trigger_status": "Unsupported",
+        "non_burst_raw_qpc_regressions": 0,
+        "output_callback_events": 120,
+        "playback_timestamp_regressions": 0,
+        "post_burst_delay_actual_us": null,
+        "post_burst_delay_injected": false,
+        "raw_qpc_regressions": 0,
+        "stream_position_regressions": 0,
+        "surrogate_baseline_requested_frames": 480,
+        "surrogate_catchup_write_count": 0,
+        "surrogate_threshold_frames": 720,
+        "trigger_basis": [
+          "adapter-close-callback-chunks"
+        ],
+        "trigger_conditional_raw_qpc_regressions": 0,
+        "trigger_generated": true,
+        "trigger_status": "burst",
+        "wait_error_count": 0
+      },
+      "fixed_conditions": {
+        "adapter_event_capacity": 2048,
+        "burst_interval_threshold_ns": 100000,
+        "channels": 2,
+        "cpal_event_capacity": 1024,
+        "default_injection_wake_index": 32,
+        "drain_policy": "CPAL は 1 wake で利用可能全 frames を 1 GetBuffer/ReleaseBuffer し、adapter は consumer callback を最大 requested frames ごとの chunk へ分割する",
+        "format": "f32",
+        "observation_ms": 1200,
+        "requested_buffer_frames": 480,
+        "sample_rate": 48000,
+        "surrogate_trigger_policy": "wake 8〜injection 直前の requested_frames 中央値 baseline に対し、injection 以降で baseline の 1.5 倍超を catch-up spike とみなす。startup burst は除外する"
+      },
+      "metadata_sha256": "6bbd4e268b8d6dab34159bb6894638677d42e563fc1f87dbc52d0086224279b9",
+      "iaudioclock2": "available",
+      "observed": {
+        "write_events": 120,
+        "stream_position_qpc": 120,
+        "host_qpc": 120,
+        "padding": 120,
+        "supplied_frames": 120,
+        "api_status": 120,
+        "device_position_qpc": 120,
+        "cpal_callback_playback": 120,
+        "adapter_callbacks": 122
+      }
+    },
+    {
+      "driver": "upstream-sysvad",
+      "api": "native",
+      "label": "r01-control",
+      "status": "Pass",
+      "reason": null,
+      "primitive_status": "ok",
+      "summary_path": "upstream-sysvad-evidence\\native-wasapi-probe\\native-wasapi-summary-r01-control.json",
+      "events_path": "upstream-sysvad-evidence\\native-wasapi-probe\\native-wasapi-events-r01-control.jsonl",
+      "summary_sha256": "889fd7c6e3e8c9bfb8860f5beae82ef319a676e9266aebb5498a46db0cf9bb7a",
+      "events_sha256": "0d5ba37f161ac695e7083abf405030e5c5dd9c21ec43e540d8fd167a569687d3",
+      "facts": {
+        "buffer_size_frames": 1056,
+        "device_period_100ns": 100000,
+        "endpoint_id": "{0.0.0.00000000}.{826be7a7-08f8-40eb-acb1-bb46b817a7af}",
+        "endpoint_name": "Speakers (Virtual Audio Device (WDM) - Tablet Sample)",
+        "execution_error": null,
+        "iaudioclock2_availability": "available",
+        "minimum_period_100ns": 20000
+      },
+      "analysis": {
+        "burst_chunk_count": 2,
+        "device_position_regressions": 0,
+        "first_regression_chunk": null,
+        "model_residuals": [
+          {
+            "actual_ns": 10944300,
+            "b_ns": 1500,
+            "burst_chunk_index": 3,
+            "d_ns": 10946200,
+            "next_chunk_index": 4,
+            "p_ns": 1800,
+            "predicted_ns": 10945900,
+            "residual_ns": -1600
+          }
+        ],
+        "non_burst_raw_qpc_regressions": 0,
+        "raw_qpc_regressions": 0,
+        "stream_position_regressions": 0,
+        "trigger_conditional_raw_qpc_regressions": 0,
+        "trigger_status": "burst",
+        "wait_timeouts": 0,
+        "write_events": 124
+      },
+      "fixed_conditions": {
+        "burst_interval_threshold_ns": 100000,
+        "channels": 2,
+        "drain_policy": "min(available_frames, measured_period_frames); maximum 8 chunks per wakeup; partial tail chunk recorded",
+        "event_capacity": 768,
+        "format": "f32",
+        "injection_wake_index": 32,
+        "observation_ms": 1200,
+        "requested_buffer_frames": 480,
+        "sample_rate": 48000
+      },
+      "metadata_sha256": "108edc58959c52e938ebdd3ef2be15e7b24a40acc48b4a3eb71ced36c5fafc1f",
+      "iaudioclock2": "available",
+      "observed": {
+        "write_events": 124,
+        "stream_position_qpc": 124,
+        "host_qpc": 124,
+        "padding": 124,
+        "supplied_frames": 124,
+        "api_status": 124,
+        "device_position_qpc": 124,
+        "cpal_callback_playback": null,
+        "adapter_callbacks": null
+      }
+    },
+    {
+      "driver": "rvf-virtual-audio",
+      "api": "cpal",
+      "label": "r03-post8_47ms",
+      "status": "Pass",
+      "reason": null,
+      "primitive_status": "Pass",
+      "summary_path": "rvf-control-evidence\\rvf-cpal-wasapi-probe\\cpal-wasapi-summary-r03-post8_47ms.json",
+      "events_path": "rvf-control-evidence\\rvf-cpal-wasapi-probe\\cpal-wasapi-events-r03-post8_47ms.jsonl",
+      "summary_sha256": "572c8b72502c44e36767a9f9cbd2672fbc1c4b97c8a05100bca3f5aebdc9b624",
+      "events_sha256": "f4609535ac7e5cafea218ff5c744675e11f961c5992b4b7bdab4601a72839c45",
+      "facts": {
+        "adapter_error_counts": {
+          "backend": 0,
+          "other": 0,
+          "stream_invalidated": 0,
+          "total": 0,
+          "xrun": 0
+        },
+        "default_output_format": "AudioFormat { sample_rate: SampleRate(48000), layout: Stereo, sample_format: F32 }",
+        "default_output_format_error": null,
+        "endpoint_id": "DeviceId(\"wasapi:{0.0.0.00000000}.{b3b473d6-15b4-4c17-966d-ad5f555f8d3f}\")",
+        "endpoint_name": "Ruviform Cable Input (Ruviform Virtual Audio Device)",
+        "endpoint_selection": "default virtual-name hints (cable/vb/voicemeeter family)",
+        "endpoint_selection_caveat": "name match is a selection criterion, not proof of provisioning",
+        "execution_error": null,
+        "host_name": "WASAPI",
+        "start_error": null,
+        "stop_error": null,
+        "stream_buffer_size": "Fixed(480)",
+        "stream_clock_domain": "ClockDomainId(2)",
+        "stream_format": "AudioFormat { sample_rate: SampleRate(48000), layout: Stereo, sample_format: F32 }",
+        "stream_opened": true,
+        "supported_output_query_error": null,
+        "supported_output_range_count": 16,
+        "unsupported_reason": null
+      },
+      "analysis": {
+        "adapter_callback_events": 122,
+        "adapter_callback_timestamp_regressions": 0,
+        "adapter_model_residuals": [
+          {
+            "actual_ns": 10436200,
+            "b_ns": 31900,
+            "burst_chunk_index": 2,
+            "d_ns": 10366600,
+            "next_chunk_index": 3,
+            "p_ns": 0,
+            "predicted_ns": 10398500,
+            "residual_ns": 37700
+          },
+          {
+            "actual_ns": 18533100,
+            "b_ns": 36900,
+            "burst_chunk_index": 12,
+            "d_ns": 18497600,
+            "next_chunk_index": 13,
+            "p_ns": 0,
+            "predicted_ns": 18534500,
+            "residual_ns": -1400
+          },
+          {
+            "actual_ns": 20041100,
+            "b_ns": 36400,
+            "burst_chunk_index": 17,
+            "d_ns": 20005500,
+            "next_chunk_index": 18,
+            "p_ns": 0,
+            "predicted_ns": 20041900,
+            "residual_ns": -800
+          },
+          {
+            "actual_ns": 19138500,
+            "b_ns": 36400,
+            "burst_chunk_index": 19,
+            "d_ns": 19103800,
+            "next_chunk_index": 20,
+            "p_ns": 0,
+            "predicted_ns": 19140200,
+            "residual_ns": -1700
+          },
+          {
+            "actual_ns": 9012100,
+            "b_ns": 32000,
+            "burst_chunk_index": 35,
+            "d_ns": 8938500,
+            "next_chunk_index": 36,
+            "p_ns": 0,
+            "predicted_ns": 8970500,
+            "residual_ns": 41600
+          }
+        ],
+        "adapter_playback_none_count": 0,
+        "adapter_playback_timestamp_regressions": 0,
+        "burst_chunk_count": 7,
+        "callback_timestamp_regressions": 0,
+        "cpal_command_error_count": 0,
+        "cpal_event_overflow_count": 0,
+        "cpal_model_residuals": [
+          {
+            "actual_ns": 9012100,
+            "b_ns": 35620800,
+            "burst_chunk_index": 32,
+            "d_ns": 9016000,
+            "next_chunk_index": 33,
+            "p_ns": 35626800,
+            "predicted_ns": 9010000,
+            "residual_ns": 2100
+          }
+        ],
+        "cpal_output_callback_error_count": 0,
+        "device_position_regressions": 0,
+        "first_regression_callback_ordinal": null,
+        "iaudioclock2_availability": "available",
+        "initial_delay_actual_us": 25547,
+        "initial_delay_injected": true,
+        "metric_coverage": {
+          "adapter_callback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 121,
+            "regressions": 0
+          },
+          "adapter_playback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 121,
+            "regressions": 0
+          },
+          "callback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 3,
+            "observed_pairs": 111,
+            "regressions": 0
+          },
+          "device_position": {
+            "first_regression_ordinal": null,
+            "missing_samples": 3,
+            "observed_pairs": 111,
+            "regressions": 0
+          },
+          "playback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 3,
+            "observed_pairs": 111,
+            "regressions": 0
+          },
+          "raw_qpc": {
+            "first_regression_ordinal": null,
+            "missing_samples": 3,
+            "observed_pairs": 111,
+            "regressions": 0
+          },
+          "stream_position": {
+            "first_regression_ordinal": null,
+            "missing_samples": 3,
+            "observed_pairs": 111,
+            "regressions": 0
+          }
+        },
+        "native_exact_trigger_reason": "CPAL は 1 wake 1 GetBuffer であり、native の write-in-wakeup chunk pair を直接観測できない",
+        "native_exact_trigger_status": "Unsupported",
+        "non_burst_raw_qpc_regressions": 0,
+        "output_callback_events": 118,
+        "playback_timestamp_regressions": 0,
+        "post_burst_delay_actual_us": 8851,
+        "post_burst_delay_injected": true,
+        "raw_qpc_regressions": 0,
+        "stream_position_regressions": 0,
+        "surrogate_baseline_requested_frames": 480,
+        "surrogate_catchup_write_count": 1,
+        "surrogate_threshold_frames": 720,
+        "trigger_basis": [
+          "cpal-catchup-frame-spike",
+          "adapter-close-callback-chunks"
+        ],
+        "trigger_conditional_raw_qpc_regressions": 0,
+        "trigger_generated": true,
+        "trigger_status": "burst",
+        "wait_error_count": 0
+      },
+      "fixed_conditions": {
+        "adapter_event_capacity": 2048,
+        "burst_interval_threshold_ns": 100000,
+        "channels": 2,
+        "cpal_event_capacity": 1024,
+        "default_injection_wake_index": 32,
+        "drain_policy": "CPAL は 1 wake で利用可能全 frames を 1 GetBuffer/ReleaseBuffer し、adapter は consumer callback を最大 requested frames ごとの chunk へ分割する",
+        "format": "f32",
+        "observation_ms": 1200,
+        "requested_buffer_frames": 480,
+        "sample_rate": 48000,
+        "surrogate_trigger_policy": "wake 8〜injection 直前の requested_frames 中央値 baseline に対し、injection 以降で baseline の 1.5 倍超を catch-up spike とみなす。startup burst は除外する"
+      },
+      "metadata_sha256": "7a5d7091f9c75ae511ecce031c1ec0605bcc3b985e2a9034322f6443a4770b3b",
+      "iaudioclock2": "available",
+      "observed": {
+        "write_events": 118,
+        "stream_position_qpc": 115,
+        "host_qpc": 118,
+        "padding": 118,
+        "supplied_frames": 115,
+        "api_status": 115,
+        "device_position_qpc": 115,
+        "cpal_callback_playback": 115,
+        "adapter_callbacks": 122
+      }
+    },
+    {
+      "driver": "rvf-virtual-audio",
+      "api": "native",
+      "label": "r03-post8_47ms",
+      "status": "Pass",
+      "reason": null,
+      "primitive_status": "ok",
+      "summary_path": "rvf-control-evidence\\native-wasapi-probe\\native-wasapi-summary-r03-post8_47ms.json",
+      "events_path": "rvf-control-evidence\\native-wasapi-probe\\native-wasapi-events-r03-post8_47ms.jsonl",
+      "summary_sha256": "fa155149e23585768f2200ae1a6b20d473d4432fb19686d1e2aa43868c205f4b",
+      "events_sha256": "14d23980fb65e9994e132baa6b640b99328938dd967db53a2404822416c55394",
+      "facts": {
+        "buffer_size_frames": 1056,
+        "device_period_100ns": 100000,
+        "endpoint_id": "{0.0.0.00000000}.{b3b473d6-15b4-4c17-966d-ad5f555f8d3f}",
+        "endpoint_name": "Ruviform Cable Input (Ruviform Virtual Audio Device)",
+        "execution_error": null,
+        "iaudioclock2_availability": "available",
+        "minimum_period_100ns": 20000
+      },
+      "analysis": {
+        "burst_chunk_count": 6,
+        "device_position_regressions": 0,
+        "first_regression_chunk": null,
+        "model_residuals": [
+          {
+            "actual_ns": 10060600,
+            "b_ns": 1400,
+            "burst_chunk_index": 3,
+            "d_ns": 10062800,
+            "next_chunk_index": 4,
+            "p_ns": 1500,
+            "predicted_ns": 10062700,
+            "residual_ns": -2100
+          },
+          {
+            "actual_ns": 19481600,
+            "b_ns": 44300,
+            "burst_chunk_index": 24,
+            "d_ns": 19486100,
+            "next_chunk_index": 25,
+            "p_ns": 46400,
+            "predicted_ns": 19484000,
+            "residual_ns": -2400
+          },
+          {
+            "actual_ns": 10172700,
+            "b_ns": 7500,
+            "burst_chunk_index": 27,
+            "d_ns": 10174800,
+            "next_chunk_index": 28,
+            "p_ns": 10900,
+            "predicted_ns": 10171400,
+            "residual_ns": 1300
+          },
+          {
+            "actual_ns": 8523500,
+            "b_ns": 1400,
+            "burst_chunk_index": 36,
+            "d_ns": 8524500,
+            "next_chunk_index": 37,
+            "p_ns": 1500,
+            "predicted_ns": 8524400,
+            "residual_ns": -900
+          }
+        ],
+        "non_burst_raw_qpc_regressions": 0,
+        "raw_qpc_regressions": 0,
+        "stream_position_regressions": 0,
+        "trigger_conditional_raw_qpc_regressions": 0,
+        "trigger_status": "burst",
+        "wait_timeouts": 0,
+        "write_events": 124
+      },
+      "fixed_conditions": {
+        "burst_interval_threshold_ns": 100000,
+        "channels": 2,
+        "drain_policy": "min(available_frames, measured_period_frames); maximum 8 chunks per wakeup; partial tail chunk recorded",
+        "event_capacity": 768,
+        "format": "f32",
+        "injection_wake_index": 32,
+        "observation_ms": 1200,
+        "requested_buffer_frames": 480,
+        "sample_rate": 48000
+      },
+      "metadata_sha256": "108edc58959c52e938ebdd3ef2be15e7b24a40acc48b4a3eb71ced36c5fafc1f",
+      "iaudioclock2": "available",
+      "observed": {
+        "write_events": 124,
+        "stream_position_qpc": 124,
+        "host_qpc": 124,
+        "padding": 124,
+        "supplied_frames": 124,
+        "api_status": 124,
+        "device_position_qpc": 124,
+        "cpal_callback_playback": null,
+        "adapter_callbacks": null
+      }
+    },
+    {
+      "driver": "upstream-sysvad",
+      "api": "cpal",
+      "label": "r03-post8_47ms",
+      "status": "Pass",
+      "reason": null,
+      "primitive_status": "pass",
+      "summary_path": "upstream-sysvad-evidence\\cpal-wasapi-probe\\cpal-wasapi-summary-r03-post8_47ms.json",
+      "events_path": "upstream-sysvad-evidence\\cpal-wasapi-probe\\cpal-wasapi-events-r03-post8_47ms.jsonl",
+      "summary_sha256": "818daa9f215976168fd0fd13fcfc77a418a0af2816198ca6f77b6a2b1d1d502d",
+      "events_sha256": "73c7e58b51c23b37737ec323eaa12eb8dc4259936f40f3040455e075edf03307",
+      "facts": {
+        "adapter_error_counts": {
+          "backend": 0,
+          "other": 0,
+          "stream_invalidated": 0,
+          "total": 0,
+          "xrun": 0
+        },
+        "default_output_format": "AudioFormat { sample_rate: SampleRate(48000), layout: Stereo, sample_format: F32 }",
+        "default_output_format_error": null,
+        "endpoint_id": "DeviceId(\"wasapi:{0.0.0.00000000}.{826be7a7-08f8-40eb-acb1-bb46b817a7af}\")",
+        "endpoint_name": "Speakers (Virtual Audio Device (WDM) - Tablet Sample)",
+        "endpoint_selection": "exact case-insensitive endpoint name from RF1118_OUTPUT_ENDPOINT_NAME: Speakers (Virtual Audio Device (WDM) - Tablet Sample)",
+        "endpoint_selection_caveat": "name match is a selection criterion, not proof of provisioning",
+        "execution_error": null,
+        "host_name": "WASAPI",
+        "start_error": null,
+        "stop_error": null,
+        "stream_buffer_size": "Fixed(480)",
+        "stream_clock_domain": "ClockDomainId(2)",
+        "stream_format": "AudioFormat { sample_rate: SampleRate(48000), layout: Stereo, sample_format: F32 }",
+        "stream_opened": true,
+        "supported_output_query_error": null,
+        "supported_output_range_count": 16,
+        "unsupported_reason": null
+      },
+      "analysis": {
+        "adapter_callback_events": 122,
+        "adapter_callback_timestamp_regressions": 0,
+        "adapter_model_residuals": [
+          {
+            "actual_ns": 10935600,
+            "b_ns": 31800,
+            "burst_chunk_index": 2,
+            "d_ns": 10863100,
+            "next_chunk_index": 3,
+            "p_ns": 0,
+            "predicted_ns": 10894900,
+            "residual_ns": 40700
+          },
+          {
+            "actual_ns": 9158300,
+            "b_ns": 31900,
+            "burst_chunk_index": 35,
+            "d_ns": 9078700,
+            "next_chunk_index": 36,
+            "p_ns": 0,
+            "predicted_ns": 9110600,
+            "residual_ns": 47700
+          }
+        ],
+        "adapter_playback_none_count": 0,
+        "adapter_playback_timestamp_regressions": 0,
+        "burst_chunk_count": 4,
+        "callback_timestamp_regressions": 0,
+        "cpal_command_error_count": 0,
+        "cpal_event_overflow_count": 0,
+        "cpal_model_residuals": [
+          {
+            "actual_ns": 9158300,
+            "b_ns": 35033500,
+            "burst_chunk_index": 32,
+            "d_ns": 9164600,
+            "next_chunk_index": 33,
+            "p_ns": 35041100,
+            "predicted_ns": 9157000,
+            "residual_ns": 1300
+          }
+        ],
+        "cpal_output_callback_error_count": 0,
+        "device_position_regressions": 0,
+        "first_regression_callback_ordinal": null,
+        "iaudioclock2_availability": "available",
+        "initial_delay_actual_us": 25340,
+        "initial_delay_injected": true,
+        "metric_coverage": {
+          "adapter_callback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 121,
+            "regressions": 0
+          },
+          "adapter_playback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 121,
+            "regressions": 0
+          },
+          "callback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 117,
+            "regressions": 0
+          },
+          "device_position": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 117,
+            "regressions": 0
+          },
+          "playback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 117,
+            "regressions": 0
+          },
+          "raw_qpc": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 117,
+            "regressions": 0
+          },
+          "stream_position": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 117,
+            "regressions": 0
+          }
+        },
+        "native_exact_trigger_reason": "CPAL は 1 wake 1 GetBuffer であり、native の write-in-wakeup chunk pair を直接観測できない",
+        "native_exact_trigger_status": "Unsupported",
+        "non_burst_raw_qpc_regressions": 0,
+        "output_callback_events": 118,
+        "playback_timestamp_regressions": 0,
+        "post_burst_delay_actual_us": 8976,
+        "post_burst_delay_injected": true,
+        "raw_qpc_regressions": 0,
+        "stream_position_regressions": 0,
+        "surrogate_baseline_requested_frames": 480,
+        "surrogate_catchup_write_count": 1,
+        "surrogate_threshold_frames": 720,
+        "trigger_basis": [
+          "cpal-catchup-frame-spike",
+          "adapter-close-callback-chunks"
+        ],
+        "trigger_conditional_raw_qpc_regressions": 0,
+        "trigger_generated": true,
+        "trigger_status": "burst",
+        "wait_error_count": 0
+      },
+      "fixed_conditions": {
+        "adapter_event_capacity": 2048,
+        "burst_interval_threshold_ns": 100000,
+        "channels": 2,
+        "cpal_event_capacity": 1024,
+        "default_injection_wake_index": 32,
+        "drain_policy": "CPAL は 1 wake で利用可能全 frames を 1 GetBuffer/ReleaseBuffer し、adapter は consumer callback を最大 requested frames ごとの chunk へ分割する",
+        "format": "f32",
+        "observation_ms": 1200,
+        "requested_buffer_frames": 480,
+        "sample_rate": 48000,
+        "surrogate_trigger_policy": "wake 8〜injection 直前の requested_frames 中央値 baseline に対し、injection 以降で baseline の 1.5 倍超を catch-up spike とみなす。startup burst は除外する"
+      },
+      "metadata_sha256": "6bbd4e268b8d6dab34159bb6894638677d42e563fc1f87dbc52d0086224279b9",
+      "iaudioclock2": "available",
+      "observed": {
+        "write_events": 118,
+        "stream_position_qpc": 118,
+        "host_qpc": 118,
+        "padding": 118,
+        "supplied_frames": 118,
+        "api_status": 118,
+        "device_position_qpc": 118,
+        "cpal_callback_playback": 118,
+        "adapter_callbacks": 122
+      }
+    },
+    {
+      "driver": "upstream-sysvad",
+      "api": "native",
+      "label": "r03-post8_47ms",
+      "status": "Pass",
+      "reason": null,
+      "primitive_status": "ok",
+      "summary_path": "upstream-sysvad-evidence\\native-wasapi-probe\\native-wasapi-summary-r03-post8_47ms.json",
+      "events_path": "upstream-sysvad-evidence\\native-wasapi-probe\\native-wasapi-events-r03-post8_47ms.jsonl",
+      "summary_sha256": "8566c03f5850122249e3c8d8dd3ec06d98862b165245f5a0aff959bbb03dc3ab",
+      "events_sha256": "5039a5efd2abdb9b54b9bfb1fc68d66d12ba3ea7df10461f47dfd227227601f9",
+      "facts": {
+        "buffer_size_frames": 1056,
+        "device_period_100ns": 100000,
+        "endpoint_id": "{0.0.0.00000000}.{826be7a7-08f8-40eb-acb1-bb46b817a7af}",
+        "endpoint_name": "Speakers (Virtual Audio Device (WDM) - Tablet Sample)",
+        "execution_error": null,
+        "iaudioclock2_availability": "available",
+        "minimum_period_100ns": 20000
+      },
+      "analysis": {
+        "burst_chunk_count": 4,
+        "device_position_regressions": 0,
+        "first_regression_chunk": null,
+        "model_residuals": [
+          {
+            "actual_ns": 10448900,
+            "b_ns": 1500,
+            "burst_chunk_index": 3,
+            "d_ns": 10450800,
+            "next_chunk_index": 4,
+            "p_ns": 1700,
+            "predicted_ns": 10450600,
+            "residual_ns": -1700
+          },
+          {
+            "actual_ns": 8590500,
+            "b_ns": 1300,
+            "burst_chunk_index": 36,
+            "d_ns": 8591200,
+            "next_chunk_index": 37,
+            "p_ns": 1400,
+            "predicted_ns": 8591100,
+            "residual_ns": -600
+          }
+        ],
+        "non_burst_raw_qpc_regressions": 0,
+        "raw_qpc_regressions": 0,
+        "stream_position_regressions": 0,
+        "trigger_conditional_raw_qpc_regressions": 0,
+        "trigger_status": "burst",
+        "wait_timeouts": 0,
+        "write_events": 123
+      },
+      "fixed_conditions": {
+        "burst_interval_threshold_ns": 100000,
+        "channels": 2,
+        "drain_policy": "min(available_frames, measured_period_frames); maximum 8 chunks per wakeup; partial tail chunk recorded",
+        "event_capacity": 768,
+        "format": "f32",
+        "injection_wake_index": 32,
+        "observation_ms": 1200,
+        "requested_buffer_frames": 480,
+        "sample_rate": 48000
+      },
+      "metadata_sha256": "108edc58959c52e938ebdd3ef2be15e7b24a40acc48b4a3eb71ced36c5fafc1f",
+      "iaudioclock2": "available",
+      "observed": {
+        "write_events": 123,
+        "stream_position_qpc": 123,
+        "host_qpc": 123,
+        "padding": 123,
+        "supplied_frames": 123,
+        "api_status": 123,
+        "device_position_qpc": 123,
+        "cpal_callback_playback": null,
+        "adapter_callbacks": null
+      }
+    },
+    {
+      "driver": "rvf-virtual-audio",
+      "api": "cpal",
+      "label": "r08-cpal-raw",
+      "status": "Pass",
+      "reason": null,
+      "primitive_status": "Pass",
+      "summary_path": "rvf-control-evidence\\rvf-cpal-wasapi-probe\\cpal-wasapi-summary-r08-cpal-raw.json",
+      "events_path": "rvf-control-evidence\\rvf-cpal-wasapi-probe\\cpal-wasapi-events-r08-cpal-raw.jsonl",
+      "summary_sha256": "5bf154cdb7500abae12f163fee6d5aa5cf3b90cdb118869779e6dab5e0020f2c",
+      "events_sha256": "b3fc2e13cedc7de45b07c372d82b6f1b9861a12714def5dc11a837e44a89fd31",
+      "facts": {
+        "adapter_error_counts": {
+          "backend": 0,
+          "other": 0,
+          "stream_invalidated": 0,
+          "total": 0,
+          "xrun": 0
+        },
+        "default_output_format": "AudioFormat { sample_rate: SampleRate(48000), layout: Stereo, sample_format: F32 }",
+        "default_output_format_error": null,
+        "endpoint_id": "DeviceId(\"wasapi:{0.0.0.00000000}.{b3b473d6-15b4-4c17-966d-ad5f555f8d3f}\")",
+        "endpoint_name": "Ruviform Cable Input (Ruviform Virtual Audio Device)",
+        "endpoint_selection": "default virtual-name hints (cable/vb/voicemeeter family)",
+        "endpoint_selection_caveat": "name match is a selection criterion, not proof of provisioning",
+        "execution_error": null,
+        "host_name": "WASAPI",
+        "start_error": null,
+        "stop_error": null,
+        "stream_buffer_size": "Fixed(480)",
+        "stream_clock_domain": "ClockDomainId(2)",
+        "stream_format": "AudioFormat { sample_rate: SampleRate(48000), layout: Stereo, sample_format: F32 }",
+        "stream_opened": true,
+        "supported_output_query_error": null,
+        "supported_output_range_count": 16,
+        "unsupported_reason": null
+      },
+      "analysis": {
+        "adapter_callback_events": 122,
+        "adapter_callback_timestamp_regressions": 0,
+        "adapter_model_residuals": [
+          {
+            "actual_ns": 10114500,
+            "b_ns": 32000,
+            "burst_chunk_index": 2,
+            "d_ns": 10045700,
+            "next_chunk_index": 3,
+            "p_ns": 0,
+            "predicted_ns": 10077700,
+            "residual_ns": 36800
+          },
+          {
+            "actual_ns": 19070600,
+            "b_ns": 36100,
+            "burst_chunk_index": 36,
+            "d_ns": 19035600,
+            "next_chunk_index": 37,
+            "p_ns": 0,
+            "predicted_ns": 19071700,
+            "residual_ns": -1100
+          },
+          {
+            "actual_ns": 19025700,
+            "b_ns": 36400,
+            "burst_chunk_index": 46,
+            "d_ns": 18988500,
+            "next_chunk_index": 47,
+            "p_ns": 0,
+            "predicted_ns": 19024900,
+            "residual_ns": 800
+          },
+          {
+            "actual_ns": 19027600,
+            "b_ns": 38000,
+            "burst_chunk_index": 58,
+            "d_ns": 18993900,
+            "next_chunk_index": 59,
+            "p_ns": 0,
+            "predicted_ns": 19031900,
+            "residual_ns": -4300
+          },
+          {
+            "actual_ns": 19020800,
+            "b_ns": 37100,
+            "burst_chunk_index": 69,
+            "d_ns": 18985300,
+            "next_chunk_index": 70,
+            "p_ns": 0,
+            "predicted_ns": 19022400,
+            "residual_ns": -1600
+          },
+          {
+            "actual_ns": 19017200,
+            "b_ns": 36200,
+            "burst_chunk_index": 78,
+            "d_ns": 18980400,
+            "next_chunk_index": 79,
+            "p_ns": 0,
+            "predicted_ns": 19016600,
+            "residual_ns": 600
+          },
+          {
+            "actual_ns": 19065200,
+            "b_ns": 36700,
+            "burst_chunk_index": 94,
+            "d_ns": 19032800,
+            "next_chunk_index": 95,
+            "p_ns": 0,
+            "predicted_ns": 19069500,
+            "residual_ns": -4300
+          }
+        ],
+        "adapter_playback_none_count": 0,
+        "adapter_playback_timestamp_regressions": 0,
+        "burst_chunk_count": 8,
+        "callback_timestamp_regressions": 0,
+        "cpal_command_error_count": 0,
+        "cpal_event_overflow_count": 0,
+        "cpal_model_residuals": [],
+        "cpal_output_callback_error_count": 0,
+        "device_position_regressions": 0,
+        "first_regression_callback_ordinal": null,
+        "iaudioclock2_availability": "available",
+        "initial_delay_actual_us": null,
+        "initial_delay_injected": false,
+        "metric_coverage": {
+          "adapter_callback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 121,
+            "regressions": 0
+          },
+          "adapter_playback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 121,
+            "regressions": 0
+          },
+          "callback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 6,
+            "observed_pairs": 107,
+            "regressions": 0
+          },
+          "device_position": {
+            "first_regression_ordinal": null,
+            "missing_samples": 6,
+            "observed_pairs": 107,
+            "regressions": 0
+          },
+          "playback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 6,
+            "observed_pairs": 107,
+            "regressions": 0
+          },
+          "raw_qpc": {
+            "first_regression_ordinal": null,
+            "missing_samples": 6,
+            "observed_pairs": 107,
+            "regressions": 0
+          },
+          "stream_position": {
+            "first_regression_ordinal": null,
+            "missing_samples": 6,
+            "observed_pairs": 107,
+            "regressions": 0
+          }
+        },
+        "native_exact_trigger_reason": "CPAL は 1 wake 1 GetBuffer であり、native の write-in-wakeup chunk pair を直接観測できない",
+        "native_exact_trigger_status": "Unsupported",
+        "non_burst_raw_qpc_regressions": 0,
+        "output_callback_events": 120,
+        "playback_timestamp_regressions": 0,
+        "post_burst_delay_actual_us": null,
+        "post_burst_delay_injected": false,
+        "raw_qpc_regressions": 0,
+        "stream_position_regressions": 0,
+        "surrogate_baseline_requested_frames": 480,
+        "surrogate_catchup_write_count": 6,
+        "surrogate_threshold_frames": 720,
+        "trigger_basis": [
+          "cpal-catchup-frame-spike",
+          "adapter-close-callback-chunks"
+        ],
+        "trigger_conditional_raw_qpc_regressions": 0,
+        "trigger_generated": true,
+        "trigger_status": "burst",
+        "wait_error_count": 0
+      },
+      "fixed_conditions": {
+        "adapter_event_capacity": 2048,
+        "burst_interval_threshold_ns": 100000,
+        "channels": 2,
+        "cpal_event_capacity": 1024,
+        "default_injection_wake_index": 32,
+        "drain_policy": "CPAL は 1 wake で利用可能全 frames を 1 GetBuffer/ReleaseBuffer し、adapter は consumer callback を最大 requested frames ごとの chunk へ分割する",
+        "format": "f32",
+        "observation_ms": 1200,
+        "requested_buffer_frames": 480,
+        "sample_rate": 48000,
+        "surrogate_trigger_policy": "wake 8〜injection 直前の requested_frames 中央値 baseline に対し、injection 以降で baseline の 1.5 倍超を catch-up spike とみなす。startup burst は除外する"
+      },
+      "metadata_sha256": "7a5d7091f9c75ae511ecce031c1ec0605bcc3b985e2a9034322f6443a4770b3b",
+      "iaudioclock2": "available",
+      "observed": {
+        "write_events": 120,
+        "stream_position_qpc": 114,
+        "host_qpc": 120,
+        "padding": 120,
+        "supplied_frames": 114,
+        "api_status": 114,
+        "device_position_qpc": 114,
+        "cpal_callback_playback": 114,
+        "adapter_callbacks": 122
+      }
+    },
+    {
+      "driver": "rvf-virtual-audio",
+      "api": "native",
+      "label": "r08-native",
+      "status": "Pass",
+      "reason": null,
+      "primitive_status": "ok",
+      "summary_path": "rvf-control-evidence\\native-wasapi-probe\\native-wasapi-summary-r08-native.json",
+      "events_path": "rvf-control-evidence\\native-wasapi-probe\\native-wasapi-events-r08-native.jsonl",
+      "summary_sha256": "d97e5495b622a2eeb5bc65313f8671a355aa3076b81ff1909697ddbdda79cf49",
+      "events_sha256": "b1e3addfa0615d7e84f089c4fa98b17494b71bcc2726ff21cbd8430ec2a3e231",
+      "facts": {
+        "buffer_size_frames": 1056,
+        "device_period_100ns": 100000,
+        "endpoint_id": "{0.0.0.00000000}.{b3b473d6-15b4-4c17-966d-ad5f555f8d3f}",
+        "endpoint_name": "Ruviform Cable Input (Ruviform Virtual Audio Device)",
+        "execution_error": null,
+        "iaudioclock2_availability": "available",
+        "minimum_period_100ns": 20000
+      },
+      "analysis": {
+        "burst_chunk_count": 5,
+        "device_position_regressions": 0,
+        "first_regression_chunk": null,
+        "model_residuals": [
+          {
+            "actual_ns": 9725400,
+            "b_ns": 1300,
+            "burst_chunk_index": 3,
+            "d_ns": 9726900,
+            "next_chunk_index": 4,
+            "p_ns": 1500,
+            "predicted_ns": 9726700,
+            "residual_ns": -1300
+          },
+          {
+            "actual_ns": 19060400,
+            "b_ns": 2600,
+            "burst_chunk_index": 85,
+            "d_ns": 19062200,
+            "next_chunk_index": 86,
+            "p_ns": 3000,
+            "predicted_ns": 19061800,
+            "residual_ns": -1400
+          },
+          {
+            "actual_ns": 19033100,
+            "b_ns": 3400,
+            "burst_chunk_index": 95,
+            "d_ns": 19035400,
+            "next_chunk_index": 96,
+            "p_ns": 7200,
+            "predicted_ns": 19031600,
+            "residual_ns": 1500
+          },
+          {
+            "actual_ns": 19027500,
+            "b_ns": 4100,
+            "burst_chunk_index": 115,
+            "d_ns": 19029300,
+            "next_chunk_index": 116,
+            "p_ns": 6700,
+            "predicted_ns": 19026700,
+            "residual_ns": 800
+          }
+        ],
+        "non_burst_raw_qpc_regressions": 0,
+        "raw_qpc_regressions": 0,
+        "stream_position_regressions": 0,
+        "trigger_conditional_raw_qpc_regressions": 0,
+        "trigger_status": "burst",
+        "wait_timeouts": 0,
+        "write_events": 124
+      },
+      "fixed_conditions": {
+        "burst_interval_threshold_ns": 100000,
+        "channels": 2,
+        "drain_policy": "min(available_frames, measured_period_frames); maximum 8 chunks per wakeup; partial tail chunk recorded",
+        "event_capacity": 768,
+        "format": "f32",
+        "injection_wake_index": 32,
+        "observation_ms": 1200,
+        "requested_buffer_frames": 480,
+        "sample_rate": 48000
+      },
+      "metadata_sha256": "108edc58959c52e938ebdd3ef2be15e7b24a40acc48b4a3eb71ced36c5fafc1f",
+      "iaudioclock2": "available",
+      "observed": {
+        "write_events": 124,
+        "stream_position_qpc": 124,
+        "host_qpc": 124,
+        "padding": 124,
+        "supplied_frames": 124,
+        "api_status": 124,
+        "device_position_qpc": 124,
+        "cpal_callback_playback": null,
+        "adapter_callbacks": null
+      }
+    },
+    {
+      "driver": "upstream-sysvad",
+      "api": "cpal",
+      "label": "r08-cpal-raw",
+      "status": "Pass",
+      "reason": null,
+      "primitive_status": "pass",
+      "summary_path": "upstream-sysvad-evidence\\cpal-wasapi-probe\\cpal-wasapi-summary-r08-cpal-raw.json",
+      "events_path": "upstream-sysvad-evidence\\cpal-wasapi-probe\\cpal-wasapi-events-r08-cpal-raw.jsonl",
+      "summary_sha256": "ad8bd17b73be6199f6d8b0d4ffc04fdffeef6a5513dc5022fe298f2168173dd5",
+      "events_sha256": "1a85606b69faa5fc85f819907997a6f9034efaf05b5c8ff72f5f0768d1ababb0",
+      "facts": {
+        "adapter_error_counts": {
+          "backend": 0,
+          "other": 0,
+          "stream_invalidated": 0,
+          "total": 0,
+          "xrun": 0
+        },
+        "default_output_format": "AudioFormat { sample_rate: SampleRate(48000), layout: Stereo, sample_format: F32 }",
+        "default_output_format_error": null,
+        "endpoint_id": "DeviceId(\"wasapi:{0.0.0.00000000}.{826be7a7-08f8-40eb-acb1-bb46b817a7af}\")",
+        "endpoint_name": "Speakers (Virtual Audio Device (WDM) - Tablet Sample)",
+        "endpoint_selection": "exact case-insensitive endpoint name from RF1118_OUTPUT_ENDPOINT_NAME: Speakers (Virtual Audio Device (WDM) - Tablet Sample)",
+        "endpoint_selection_caveat": "name match is a selection criterion, not proof of provisioning",
+        "execution_error": null,
+        "host_name": "WASAPI",
+        "start_error": null,
+        "stop_error": null,
+        "stream_buffer_size": "Fixed(480)",
+        "stream_clock_domain": "ClockDomainId(2)",
+        "stream_format": "AudioFormat { sample_rate: SampleRate(48000), layout: Stereo, sample_format: F32 }",
+        "stream_opened": true,
+        "supported_output_query_error": null,
+        "supported_output_range_count": 16,
+        "unsupported_reason": null
+      },
+      "analysis": {
+        "adapter_callback_events": 122,
+        "adapter_callback_timestamp_regressions": 0,
+        "adapter_model_residuals": [
+          {
+            "actual_ns": 9902700,
+            "b_ns": 31900,
+            "burst_chunk_index": 2,
+            "d_ns": 9831900,
+            "next_chunk_index": 3,
+            "p_ns": 0,
+            "predicted_ns": 9863800,
+            "residual_ns": 38900
+          }
+        ],
+        "adapter_playback_none_count": 0,
+        "adapter_playback_timestamp_regressions": 0,
+        "burst_chunk_count": 2,
+        "callback_timestamp_regressions": 0,
+        "cpal_command_error_count": 0,
+        "cpal_event_overflow_count": 0,
+        "cpal_model_residuals": [],
+        "cpal_output_callback_error_count": 0,
+        "device_position_regressions": 0,
+        "first_regression_callback_ordinal": null,
+        "iaudioclock2_availability": "available",
+        "initial_delay_actual_us": null,
+        "initial_delay_injected": false,
+        "metric_coverage": {
+          "adapter_callback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 121,
+            "regressions": 0
+          },
+          "adapter_playback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 121,
+            "regressions": 0
+          },
+          "callback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          },
+          "device_position": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          },
+          "playback_timestamp": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          },
+          "raw_qpc": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          },
+          "stream_position": {
+            "first_regression_ordinal": null,
+            "missing_samples": 0,
+            "observed_pairs": 119,
+            "regressions": 0
+          }
+        },
+        "native_exact_trigger_reason": "CPAL は 1 wake 1 GetBuffer であり、native の write-in-wakeup chunk pair を直接観測できない",
+        "native_exact_trigger_status": "Unsupported",
+        "non_burst_raw_qpc_regressions": 0,
+        "output_callback_events": 120,
+        "playback_timestamp_regressions": 0,
+        "post_burst_delay_actual_us": null,
+        "post_burst_delay_injected": false,
+        "raw_qpc_regressions": 0,
+        "stream_position_regressions": 0,
+        "surrogate_baseline_requested_frames": 480,
+        "surrogate_catchup_write_count": 0,
+        "surrogate_threshold_frames": 720,
+        "trigger_basis": [
+          "adapter-close-callback-chunks"
+        ],
+        "trigger_conditional_raw_qpc_regressions": 0,
+        "trigger_generated": true,
+        "trigger_status": "burst",
+        "wait_error_count": 0
+      },
+      "fixed_conditions": {
+        "adapter_event_capacity": 2048,
+        "burst_interval_threshold_ns": 100000,
+        "channels": 2,
+        "cpal_event_capacity": 1024,
+        "default_injection_wake_index": 32,
+        "drain_policy": "CPAL は 1 wake で利用可能全 frames を 1 GetBuffer/ReleaseBuffer し、adapter は consumer callback を最大 requested frames ごとの chunk へ分割する",
+        "format": "f32",
+        "observation_ms": 1200,
+        "requested_buffer_frames": 480,
+        "sample_rate": 48000,
+        "surrogate_trigger_policy": "wake 8〜injection 直前の requested_frames 中央値 baseline に対し、injection 以降で baseline の 1.5 倍超を catch-up spike とみなす。startup burst は除外する"
+      },
+      "metadata_sha256": "6bbd4e268b8d6dab34159bb6894638677d42e563fc1f87dbc52d0086224279b9",
+      "iaudioclock2": "available",
+      "observed": {
+        "write_events": 120,
+        "stream_position_qpc": 120,
+        "host_qpc": 120,
+        "padding": 120,
+        "supplied_frames": 120,
+        "api_status": 120,
+        "device_position_qpc": 120,
+        "cpal_callback_playback": 120,
+        "adapter_callbacks": 122
+      }
+    },
+    {
+      "driver": "upstream-sysvad",
+      "api": "native",
+      "label": "r08-native",
+      "status": "Pass",
+      "reason": null,
+      "primitive_status": "ok",
+      "summary_path": "upstream-sysvad-evidence\\native-wasapi-probe\\native-wasapi-summary-r08-native.json",
+      "events_path": "upstream-sysvad-evidence\\native-wasapi-probe\\native-wasapi-events-r08-native.jsonl",
+      "summary_sha256": "8ad83a30f1a4a6cd16dbc6aa7dc5e78041055efb7775761b03daca96a889a6bc",
+      "events_sha256": "7d32cf470742f673347463bbbbe76cc6eb1ad2126c47622327e8e301adff1876",
+      "facts": {
+        "buffer_size_frames": 1056,
+        "device_period_100ns": 100000,
+        "endpoint_id": "{0.0.0.00000000}.{826be7a7-08f8-40eb-acb1-bb46b817a7af}",
+        "endpoint_name": "Speakers (Virtual Audio Device (WDM) - Tablet Sample)",
+        "execution_error": null,
+        "iaudioclock2_availability": "available",
+        "minimum_period_100ns": 20000
+      },
+      "analysis": {
+        "burst_chunk_count": 2,
+        "device_position_regressions": 0,
+        "first_regression_chunk": null,
+        "model_residuals": [
+          {
+            "actual_ns": 10962800,
+            "b_ns": 1700,
+            "burst_chunk_index": 3,
+            "d_ns": 10964800,
+            "next_chunk_index": 4,
+            "p_ns": 1900,
+            "predicted_ns": 10964600,
+            "residual_ns": -1800
+          }
+        ],
+        "non_burst_raw_qpc_regressions": 0,
+        "raw_qpc_regressions": 0,
+        "stream_position_regressions": 0,
+        "trigger_conditional_raw_qpc_regressions": 0,
+        "trigger_status": "burst",
+        "wait_timeouts": 0,
+        "write_events": 124
+      },
+      "fixed_conditions": {
+        "burst_interval_threshold_ns": 100000,
+        "channels": 2,
+        "drain_policy": "min(available_frames, measured_period_frames); maximum 8 chunks per wakeup; partial tail chunk recorded",
+        "event_capacity": 768,
+        "format": "f32",
+        "injection_wake_index": 32,
+        "observation_ms": 1200,
+        "requested_buffer_frames": 480,
+        "sample_rate": 48000
+      },
+      "metadata_sha256": "108edc58959c52e938ebdd3ef2be15e7b24a40acc48b4a3eb71ced36c5fafc1f",
+      "iaudioclock2": "available",
+      "observed": {
+        "write_events": 124,
+        "stream_position_qpc": 124,
+        "host_qpc": 124,
+        "padding": 124,
+        "supplied_frames": 124,
+        "api_status": 124,
+        "device_position_qpc": 124,
+        "cpal_callback_playback": null,
+        "adapter_callbacks": null
+      }
+    }
+  ],
+  "cause_attribution": "NotRun",
+  "observation_limits": [
+    "Raw clock, host QPC, padding, supplied frames and API status are recorded per sequential call. Compare within-stream deltas only.",
+    "Burst/NoTrigger/Unsupported use different trigger mechanisms. Native drains period-sized chunks; CPAL drains available frames in one write.",
+    "CPAL callback/playback synthesis and adapter values are CPAL-leg observations. Native has no CPAL timestamp synthesis. An independent pre-correction playback timestamp is unavailable.",
+    "IAudioClock2 is optional. Availability and device-position counts are per case; unavailable values leave attribution below IAudioClock open.",
+    "Driver/ETW observation is NotRun. Isolated streams cannot correlate the same regression event across layers."
+  ]
+}

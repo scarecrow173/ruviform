@@ -62,6 +62,10 @@ script は GitHub-hosted Windows Server 2025 x64 admin ephemeral runner 以外�
 
 `tools/virtual-audio-driver/Compare-RvfUpstreamCpalArtifacts.ps1` を追加した。両 leg の summary/event artifact から write-window、raw/adapter regression、position/padding/call ordering を抽出し、`rf1118-rvf-upstream-cpal-comparison/v1` JSON と Markdown 比較表を生成する。片側欠測では `NotRun` を返す。
 
+## Native WASAPI leg の実装
+
+比較 workflow から両 primitive に `-IncludeNative` を渡す。既存 controller は比較時に endpoint ID と leg 専用出力先を受け取り、既存 Native probe の R01、R03、R08-native を実行する。Native の実行状態は各 primitive の `native` に残す。`Compare-RvfUpstreamAudioArtifacts.ps1` は既存 CPAL 比較とは独立に 4 leg の取得可否を判定する。
+
 ## 変更しなかったもの
 
 - production timestamp 契約、production adapter 実装。
@@ -79,4 +83,4 @@ upstream SysVAD の base INF は speaker/headphone/SPDIF 等の複数 render end
 
 ## 検証記録の所在
 
-canonical 検証結果と local dry-run / synthetic merger 結果は `evidence/rf1118/upstream-sysvad-comparison.md` に記録する。provisioned EXT-L3 run は merge 後の manual workflow artifact が正であり、本実装記録はその事前実装証跡である。
+ローカル検証と provisioned EXT-L3 の run/対象 SHA は [比較 evidence](../../../evidence/rf1118/upstream-sysvad-comparison.md) を参照。

@@ -572,6 +572,11 @@ const fn run_parameters() -> RunParameters {
 }
 
 fn endpoint_record() -> RunMetadata {
+    let expected = if std::env::var_os("RF1118_NATIVE_ENDPOINT_ID").is_some() {
+        "bounded R01/R03-post8.47ms/R08-native observation on the exact render endpoint"
+    } else {
+        "bounded R01-R04/R08-native native WASAPI raw clock observation series"
+    };
     RunMetadata::for_environment(
         CASE_ID,
         CaseRequirement::Required,
@@ -583,7 +588,7 @@ fn endpoint_record() -> RunMetadata {
         repo_sha(),
     )
     .with_platform(std::env::consts::OS, std::env::consts::ARCH)
-    .with_expected("bounded R01-R04/R08-native native WASAPI raw clock observation series")
+    .with_expected(expected)
 }
 
 fn emit_record(meta: &RunMetadata) {
@@ -624,8 +629,7 @@ fn emit_not_run(reason: &str) {
         reason.to_owned(),
         vec![
             "endpoint absence or platform incapability; absence is data, not success".to_owned(),
-            "cpal_raw_comparison=NotRun: deferred to a later rf#1118 slice".to_owned(),
-            "upstream_sysvad_comparison=NotRun: deferred to a later rf#1118 slice".to_owned(),
+            "comparison verdict is owned by the workflow aggregate".to_owned(),
         ],
     );
     println!("virtual endpoint not present; treating absence as NotRun: {reason}");
@@ -1251,6 +1255,14 @@ fn write_case_artifacts(
         "event_count": events.len(),
         "event_overflow_count": overflow_count,
         "analysis": analysis,
+        "cpal_raw_comparison": {
+            "status": "NotRun",
+            "reason": "Native probe records only WASAPI observations; see the workflow aggregate for CPAL comparison.",
+        },
+        "upstream_sysvad_comparison": {
+            "status": "NotRun",
+            "reason": "Comparison verdict is owned by the workflow aggregate.",
+        },
         "observation_limits": {
             "cpal_adapter_timestamps": "NotApplicable",
             "driver_etw": "NotRun",
@@ -1382,11 +1394,7 @@ fn native_wasapi_scheduling_probe() {
                 write_run_metadata(
                     CaseResult::Fail,
                     format!("native WASAPI probe execution failure: {error}"),
-                    vec![
-                        "cpal_raw_comparison=NotRun: deferred to a later rf#1118 slice".to_owned(),
-                        "upstream_sysvad_comparison=NotRun: deferred to a later rf#1118 slice"
-                            .to_owned(),
-                    ],
+                    vec!["comparison verdict is owned by the workflow aggregate".to_owned()],
                 );
                 panic!("native WASAPI scheduling probe failed: {error}");
             }

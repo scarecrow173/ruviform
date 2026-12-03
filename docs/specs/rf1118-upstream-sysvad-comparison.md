@@ -26,21 +26,21 @@ metadata:
 
 ## 目的とスコープ
 
-本書は Issue `scarecrow173/ruviform#1118` の upstream SysVAD bounded comparison slice の契約を定める。目的は、未改変 upstream SysVAD を外部 prebuilt binary なしで source build し、RVF virtual audio driver と同一の CPAL render-only 観測語彙で bounded 3 case を取得し、driver 層と adapter 層の切り分け材料を artifact として残すことである。
+本書は Issue `scarecrow173/ruviform#1118` の upstream SysVAD bounded comparison slice の契約を定める。未改変 upstream SysVAD を source build し、RVF virtual audio driver と upstream SysVAD それぞれで CPAL と Native WASAPI の render-only 観測を 3 case 取得する。観測した clock と buffer の系列を、driver 層と adapter 層の切り分け材料として残す。
 
 本 slice は診断 slice であり、production 修正ではない。production timestamp 契約、RVF driver production 実装、CPAL/vendor 実装、consumer repository、docs index、Issue close は変更しない。upstream driver を repo へ恒久組み込みせず、prebuilt `.sys` / `.cat` / `.cer` も commit しない。
 
 ## 比較条件
 
-比較対象は render-only の CPAL/WASAPI output path とする。入力 capture、MIDI、xrun/device-loss fault injection、Native WASAPI leg の拡張は本 slice の非目標である。
+比較対象は render-only の CPAL と Native WASAPI output path とする。capture、MIDI、xrun/device-loss fault injection は別の検証で扱う。
 
 事前宣言する case は次の 3 本で、各 1.2 s bounded observation とする。
 
-| 事前宣言 label | 既存 probe label | 意味 |
-| --- | --- | --- |
-| R01-control | `r01-control` | delay injection なし control |
-| R03-post8_47ms | `r03-post8_47ms` | post-burst 8.47 ms delay |
-| R08-idle-recovery | `r08-cpal-raw` | 既存 R08 CPAL raw baseline |
+| Case | CPAL | Native WASAPI | 条件 |
+| --- | --- | --- | --- |
+| R01 | `r01-control` | `r01-control` | delay injection なし |
+| R03 | `r03-post8_47ms` | `r03-post8_47ms` | 初期 delay 25 ms、post-burst delay 8.47 ms |
+| R08 | `r08-cpal-raw` | `r08-native` | 各 API の raw baseline |
 
 `R08-idle-recovery` という label は既存 CPAL case matrix に存在しない。本 slice は観測を無制限に増やさないため、新しい trigger family を追加せず、既存 bounded R08 raw case `r08-cpal-raw` への conservative mapping として記録する。この mapping は idle-recovery trigger の厳密再現ではなく、同じ R08 系 raw baseline の bounded 観測である。
 
@@ -62,7 +62,7 @@ contract は runtime selection evidence と upstream source の static pairing e
 
 ## 比較項目
 
-case ごとに RVF leg と upstream SysVAD leg で次を同じ schema 語彙で記録する。
+CPAL の RVF と upstream SysVAD で、case ごとに次を記録する。
 
 1. write-window 発生率: CPAL write window 数 / output callback 数、complete adapter match、frame/cursor mismatch、unconsumed callback。
 2. raw regression: CPAL callback timestamp、playback timestamp、raw QPC、stream position、device position regression。
@@ -70,9 +70,11 @@ case ごとに RVF leg と upstream SysVAD leg で次を同じ schema 語彙で�
 4. position/padding/call ordering: stream/device position regression、padding 観測数・min/max、process ordinal の順序違反。
 5. endpoint selection、stream format/buffer size、artifact digest、run provenance。
 
+Native と共通の項目は raw stream position/QPC、host QPC、padding、供給 frames、API status である。IAudioClock2 の可用性と取得結果は leg ごとに記録する。CPAL 生成の callback/playback timestamp と adapter 値は CPAL leg 固有である。driver/ETW と独立した補正前 playback timestamp の欠測は、原因層を確定する際の限界として記録する。
+
 ## 判定語彙と意味境界
 
-`Pass` は両 leg の bounded artifact がそろったことだけを意味する。regression 不存在、driver defect、adapter defect、仮説証明を意味しない。`NotRun` は実施できなかったこと、`Unsupported` は環境または観測機構の制約、`Fail` は実行した観測または artifact 検査の失敗を意味する。比較不能な結果を `Pass` にしない。
+`audio-comparison.json` の `Pass` は、4 leg × 3 case の clock/buffer 観測を取得し、endpoint と同一 run の repo/SHA を照合できたことを示す。欠測や来歴不一致は理由を添えて `NotRun` とする。`Burst` / `NoTrigger` / `Unsupported` は case の trigger 観測を表す。原因帰属には同一現象について層をまたいだ証拠が必要である。
 
 upstream で再現しないことは RVF driver defect の証明ではない。endpoint topology と timing が異なり得るためである。upstream で再現することは RVF driver 固有でない adapter 側 timestamp 合成の追加確認にはなるが、それだけで production 修正内容を確定しない。
 
@@ -95,6 +97,7 @@ artifact は少なくとも次を含む。
 - `upstream-sysvad-state.json` — schema `upstream-sysvad-comparison/v1`、source/build/sign/install/endpoint/probe/cleanup stage、upstream/license/package hash。
 - `rvf-control-leg-state.json` — schema `rf1118-rvf-cpal-control-leg/v1`、RVF provision/probe/unprovision 結果。
 - `cpal-wasapi-events-*.jsonl` と `cpal-wasapi-summary-*.json` — RVF/upstream 両 leg、3 case ずつ。
+- `native-wasapi-events-*.jsonl` と `native-wasapi-summary-*.json` に両 driver の 3 case を収録する。`audio-comparison.json` と `audio-comparison.md` に 12 case の取得判定、観測範囲、欠測理由を記録する。
 - `rvf-upstream-comparison.json` — schema `rf1118-rvf-upstream-cpal-comparison/v1`。
 - `rvf-upstream-comparison.md` — 人間向け比較表。
 - artifact manifest と stage log。

@@ -20,7 +20,7 @@ metadata:
 
 ## 事前宣言
 
-対象は `.github/workflows/upstream-sysvad-comparison.yml` の Windows Server 2025 x64 manual lane である。必須入力は ruviform checkout SHA、upstream pinned commit `d49bb7d72f3651952b2b6e4ad28d14fe2247eb69`、Release/x64、CPAL 3 case、各 1.2 s observation とする。
+対象は `.github/workflows/upstream-sysvad-comparison.yml` の Windows Server 2025 x64 manual lane である。必須入力は ruviform checkout SHA、upstream pinned commit `d49bb7d72f3651952b2b6e4ad28d14fe2247eb69`、Release/x64、4 leg × 3 case、各 1.2 s observation とする。
 
 ## テストケース
 
@@ -78,7 +78,11 @@ RVF/upstream 両 leg で次の 3 本だけを実行する。
 
 片側または 1 case でも artifact が欠測したら comparison status は `NotRun` とする。
 
-## 判定
+## Native WASAPI の比較判定
+
+`native-wasapi-probe` に各 driver の R01、R03、R08-native の summary、JSONL、run metadata があることを確認する。完全一致の endpoint ID、repo/SHA、固定条件、event 件数、overflow、比較対象の観測件数を検査する。`audio-comparison.json` の全 12 行が取得 `Pass` のときに 2×2 比較を成立とする。summary/JSONL の片方がない、選択 endpoint が異なる、必須観測が欠ける場合は行と全体を `NotRun` とする。IAudioClock2 の欠測と driver/ETW 未実施は原因帰属の制約に記録する。
+
+## CPAL 既存集約の判定
 
 - comparison `Pass`: RVF/upstream 両 leg、3 case ずつの bounded artifact がそろった。regression 不存在を意味しない。
 - `NotRun`: workflow未実行、case artifact 欠測、片側 leg 欠測。
@@ -97,4 +101,4 @@ provisioned driver install は local では実行しない。local で許可す�
 - endpoint selection selftest（`-SelfTest`: valid unique / run 47131038717 artifact shape / artifact render set / localized prefix / 旧 friendly name 拒否 / headphone 拒否 / capture direction 拒否 / wrong parent 拒否 / duplicate ambiguous）と、live MMDevice endpoint に対する registry property extraction + fail-closed selection smoke。
 - `mise run fmt-check`、`mise run check ruviform-audio-test`、`mise run lint ruviform-audio-test`、`mise run test ruviform-audio-test`。
 
-これらは統合受入ではない。provisioned EXT-L3 証拠は merge 後の manual workflow run artifact とする。
+branch SHA の manual workflow artifact を比較実測の証拠に使う。統合受入には merge 後の対象 SHA の CI 証拠を要する。

@@ -71,6 +71,12 @@ upstream INF は base componentized sample のみを使う。APO extension INF �
 
 `Compare-RvfUpstreamCpalArtifacts.ps1` は両 leg の summary/events を読み、`rf1118-rvf-upstream-cpal-comparison/v1` JSON と Markdown 比較表を生成する。比較器は regression を隠さず、件数差と presence 差をそのまま出す。一方が欠測なら comparison status は `NotRun` であり、片側だけから driver/adapter 判定を行わない。
 
+## Native WASAPI 比較
+
+各 driver の既存 provision から cleanup までの間に、CPAL と Native の stream を順番に開く。Native は upstream primitive の検証済み render endpoint ID、または RVF provision state の一意な Ruviform render endpoint ID を完全一致で選択する。集約時に CPAL の観測 endpoint ID も同じ ID と照合する。
+
+Native の有効な書き込みごとに raw stream position/QPC、ホスト QPC、padding、供給 frames、API status を採取する。IAudioClock2 の可用性と device position/QPC の取得件数を case ごとに残す。CPAL 側の生成 timestamp と adapter 側の値は CPAL leg に記録する。Native の period-sized chunk と CPAL の一括 drain では trigger 判定の基礎が異なるため、各系列の観測母数と併せて解釈する。独立した補正前 playback 値と driver/ETW を使った同一 event の相関はこの比較では取得できない。
+
 ## cleanup 安全性
 
 OS mutation は次に限定する。
