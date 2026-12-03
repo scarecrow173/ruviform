@@ -44,7 +44,7 @@ pub(crate) enum ErrorCtx {
 ///   (cpal [`ErrorKind`] is `#[non_exhaustive]`) →
 ///   [`DeviceError::Backend`]`("…")` classification names.
 pub(crate) fn map_error(e: &cpal::Error, ctx: ErrorCtx) -> DeviceError {
-    match e.kind() {
+    let mapped = match e.kind() {
         ErrorKind::DeviceBusy => DeviceError::DeviceBusy,
         ErrorKind::DeviceNotAvailable => match ctx {
             ErrorCtx::Control => DeviceError::DeviceNotFound,
@@ -70,7 +70,29 @@ pub(crate) fn map_error(e: &cpal::Error, ctx: ErrorCtx) -> DeviceError {
         // `ErrorKind::Other` and any variant added in future cpal
         // releases (the enum is `#[non_exhaustive]`).
         ErrorKind::Other | _ => DeviceError::Backend("other"),
+    };
+    #[cfg(all(windows, feature = "real-device"))]
+    if fault_trace_enabled() {
+        eprintln!(
+            "device_loss_trace: utc_us={} source=cpal_mapping context={ctx:?} raw={e:?} mapped={mapped:?}",
+            fault_trace_time()
+        );
     }
+    mapped
+}
+
+#[cfg(all(windows, feature = "real-device"))]
+pub(crate) fn fault_trace_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("RUVIFORM_FAULT_DEVICE_LOSS_TRACE").as_deref() == Ok("1"))
+}
+
+#[cfg(all(windows, feature = "real-device"))]
+pub(crate) fn fault_trace_time() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros()
 }
 
 #[cfg(test)]

@@ -98,6 +98,8 @@ use windows::Win32::System::{Com, Performance, SystemServices, Threading};
 use windows::core::Interface;
 
 use crate::error::ErrorCtx;
+#[cfg(feature = "real-device")]
+use crate::error::{fault_trace_enabled, fault_trace_time};
 use crate::stream::{InputCallbackState, instant_to_media_time};
 
 /// `AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY` as the raw `u32` bit the
@@ -225,7 +227,10 @@ fn create_event() -> DeviceResult<Foundation::HANDLE> {
 /// (device-loss reads differently on the control vs error-callback
 /// path).
 fn map_win_error(e: &windows::core::Error, ctx: ErrorCtx) -> DeviceError {
-    let hr = e.code();
+    map_win_hresult(e.code(), ctx)
+}
+
+fn map_win_hresult(hr: windows::core::HRESULT, ctx: ErrorCtx) -> DeviceError {
     if hr == Audio::AUDCLNT_E_SERVICE_NOT_RUNNING {
         // The audio service itself is gone — host-level, not a
         // per-device failure.
@@ -752,6 +757,8 @@ struct RunContext {
     /// Negotiated channel count — sizes the interleaved `f32` slice
     /// `GetBuffer` returns.
     channels: usize,
+    #[cfg(feature = "real-device")]
+    fault_trace: Option<CaptureFaultTrace>,
     /// The worker-owned event handles — declared **last** so the
     /// struct's field drop order releases every COM client (which may
     /// still reference `audio` internally via `SetEventHandle`)
@@ -941,6 +948,125 @@ fn handle_packet(
     state.handle(data, &info, Some(device_position));
 }
 
+#[cfg(feature = "real-device")]
+const CAPTURE_TRACE_LIMIT: usize = 65_536;
+
+#[cfg(feature = "real-device")]
+struct CaptureFaultTrace {
+    stream: usize,
+    records: Vec<CaptureCall>,
+    dropped: usize,
+}
+
+#[cfg(feature = "real-device")]
+struct CaptureCall {
+    utc_us: u128,
+    api: &'static str,
+    hr: windows::core::HRESULT,
+    frames: Option<u32>,
+    packet: Option<CapturePacket>,
+}
+
+#[cfg(feature = "real-device")]
+struct CapturePacket {
+    flags: u32,
+    position: u64,
+    qpc_100ns: u64,
+}
+
+#[cfg(feature = "real-device")]
+impl CaptureFaultTrace {
+    fn new() -> Option<Self> {
+        use std::sync::atomic::AtomicUsize;
+        static NEXT_STREAM: AtomicUsize = AtomicUsize::new(1);
+        fault_trace_enabled().then(|| Self {
+            stream: NEXT_STREAM.fetch_add(1, Ordering::Relaxed),
+            records: Vec::with_capacity(CAPTURE_TRACE_LIMIT),
+            dropped: 0,
+        })
+    }
+
+    fn record(
+        &mut self,
+        api: &'static str,
+        hr: windows::core::HRESULT,
+        frames: Option<u32>,
+        packet: Option<CapturePacket>,
+    ) {
+        if self.records.len() == CAPTURE_TRACE_LIMIT {
+            self.dropped += 1;
+            return;
+        }
+        self.records.push(CaptureCall {
+            utc_us: fault_trace_time(),
+            api,
+            hr,
+            frames,
+            packet,
+        });
+    }
+
+    fn next_packet_size(
+        &mut self,
+        client: &Audio::IAudioCaptureClient,
+    ) -> windows::core::Result<u32> {
+        let mut frames = 0;
+        // SAFETY: the client and frame count out-parameter are valid for the call.
+        let hr = unsafe { (client.vtable().GetNextPacketSize)(client.as_raw(), &raw mut frames) };
+        self.record("GetNextPacketSize", hr, hr.is_ok().then_some(frames), None);
+        hr.ok().map(|()| frames)
+    }
+
+    /// # Safety
+    /// The caller must hold a packet acquired from this client with this size.
+    unsafe fn release(
+        &mut self,
+        client: &Audio::IAudioCaptureClient,
+        frames: u32,
+    ) -> windows::core::Result<()> {
+        // SAFETY: guaranteed by the caller, as for the binding's ReleaseBuffer.
+        let hr = unsafe { (client.vtable().ReleaseBuffer)(client.as_raw(), frames) };
+        self.record("ReleaseBuffer", hr, Some(frames), None);
+        hr.ok()
+    }
+}
+
+#[cfg(feature = "real-device")]
+impl Drop for CaptureFaultTrace {
+    fn drop(&mut self) {
+        use std::io::Write as _;
+
+        // The worker has left the capture loop. Flush the preallocated trace
+        // here, outside packet processing and after its COM clients are released.
+        let mut log = std::io::stderr().lock();
+        for record in &self.records {
+            let mapped = (record.hr.is_err() && record.hr != Audio::AUDCLNT_S_BUFFER_EMPTY)
+                .then(|| map_win_hresult(record.hr, ErrorCtx::ErrorCallback));
+            let _ = write!(
+                log,
+                "device_loss_trace: utc_us={} source=wasapi_capture stream={} api={} hr=0x{:08X} frames={:?} mapped={mapped:?}",
+                record.utc_us, self.stream, record.api, record.hr.0, record.frames
+            );
+            if let Some(packet) = &record.packet {
+                let _ = write!(
+                    log,
+                    " flags=0x{:08X} position={} qpc_100ns={}",
+                    packet.flags, packet.position, packet.qpc_100ns
+                );
+            }
+            let _ = writeln!(log);
+        }
+        let _ = writeln!(
+            log,
+            "device_loss_trace: utc_us={} source=wasapi_capture_summary stream={} records={} dropped={}",
+            fault_trace_time(),
+            self.stream,
+            self.records.len(),
+            self.dropped
+        );
+    }
+}
+
 /// One wake of the capture event: drains every pending packet —
 /// `GetNextPacketSize`/`GetBuffer`/deliver/`ReleaseBuffer` per packet,
 /// the cpal `process_input` shape with the per-packet device position
@@ -956,10 +1082,16 @@ fn process_input(ctx: &mut RunContext) -> Result<(), DeviceError> {
     // `ReleaseBuffer` (see the slice's own SAFETY comment).
     unsafe {
         loop {
-            let mut frames_available = ctx
-                .capture_client
-                .GetNextPacketSize()
-                .map_err(|e| map_win_error(&e, ErrorCtx::ErrorCallback))?;
+            #[cfg(not(feature = "real-device"))]
+            let next_packet = ctx.capture_client.GetNextPacketSize();
+            #[cfg(feature = "real-device")]
+            let next_packet = if let Some(trace) = &mut ctx.fault_trace {
+                trace.next_packet_size(&ctx.capture_client)
+            } else {
+                ctx.capture_client.GetNextPacketSize()
+            };
+            let mut frames_available =
+                next_packet.map_err(|e| map_win_error(&e, ErrorCtx::ErrorCallback))?;
             if frames_available == 0 {
                 return Ok(());
             }
@@ -967,17 +1099,46 @@ fn process_input(ctx: &mut RunContext) -> Result<(), DeviceError> {
             let mut flags = mem::MaybeUninit::<u32>::uninit();
             let mut device_position = 0u64;
             let mut qpc_position = 0u64;
-            match ctx.capture_client.GetBuffer(
-                &raw mut buffer,
-                &raw mut frames_available,
-                flags.as_mut_ptr(),
-                Some(&raw mut device_position),
-                Some(&raw mut qpc_position),
-            ) {
-                // `AUDCLNT_S_BUFFER_EMPTY` is a failure-severity
-                // HRESULT the engine returns when the packet drained
-                // between `GetNextPacketSize` and `GetBuffer` — retry
-                // the packet loop, not an error (cpal parity).
+            let mut get_buffer = || {
+                ctx.capture_client.GetBuffer(
+                    &raw mut buffer,
+                    &raw mut frames_available,
+                    flags.as_mut_ptr(),
+                    Some(&raw mut device_position),
+                    Some(&raw mut qpc_position),
+                )
+            };
+            #[cfg(not(feature = "real-device"))]
+            let buffer_result = get_buffer();
+            #[cfg(feature = "real-device")]
+            let buffer_result = if let Some(trace) = &mut ctx.fault_trace {
+                let hr = (ctx.capture_client.vtable().GetBuffer)(
+                    ctx.capture_client.as_raw(),
+                    &raw mut buffer,
+                    &raw mut frames_available,
+                    flags.as_mut_ptr(),
+                    &raw mut device_position,
+                    &raw mut qpc_position,
+                );
+                let packet = (hr.is_ok() && frames_available != 0).then(|| CapturePacket {
+                    flags: flags.assume_init(),
+                    position: device_position,
+                    qpc_100ns: qpc_position,
+                });
+                trace.record(
+                    "GetBuffer",
+                    hr,
+                    hr.is_ok().then_some(frames_available),
+                    packet,
+                );
+                hr.ok()
+            } else {
+                get_buffer()
+            };
+            match buffer_result {
+                // Preserve the existing packet-loop handling for errors
+                // from the binding. The diagnostic records the HRESULT
+                // independently, before the binding's Result conversion.
                 Err(e) if e.code() == Audio::AUDCLNT_S_BUFFER_EMPTY => continue,
                 Err(e) => return Err(map_win_error(&e, ErrorCtx::ErrorCallback)),
                 Ok(()) => {}
@@ -1021,9 +1182,15 @@ fn process_input(ctx: &mut RunContext) -> Result<(), DeviceError> {
                 callback,
                 flags,
             );
-            ctx.capture_client
-                .ReleaseBuffer(frames_available)
-                .map_err(|e| map_win_error(&e, ErrorCtx::ErrorCallback))?;
+            #[cfg(not(feature = "real-device"))]
+            let release = ctx.capture_client.ReleaseBuffer(frames_available);
+            #[cfg(feature = "real-device")]
+            let release = if let Some(trace) = &mut ctx.fault_trace {
+                trace.release(&ctx.capture_client, frames_available)
+            } else {
+                ctx.capture_client.ReleaseBuffer(frames_available)
+            };
+            release.map_err(|e| map_win_error(&e, ErrorCtx::ErrorCallback))?;
         }
     }
 }
@@ -1310,6 +1477,8 @@ pub(crate) fn open_input_stream(
         tracker: PositionTracker::default(),
         playing: false,
         channels,
+        #[cfg(feature = "real-device")]
+        fault_trace: CaptureFaultTrace::new(),
         _events: WorkerEvents {
             audio: audio_event,
             pending: pending_event,
