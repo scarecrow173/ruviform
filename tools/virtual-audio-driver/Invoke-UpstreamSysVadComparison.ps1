@@ -18,6 +18,7 @@ param(
     [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
     [int]$TimeoutSeconds = 3600,
     [switch]$AllowWdkInstall,
+    [switch]$IncludeNative,
     [switch]$SelfTest
 )
 
@@ -511,6 +512,7 @@ $state = [pscustomobject][ordered]@{
     toolchain = [pscustomobject]@{}
     package = [pscustomobject]@{ solution_path = $null; generated_inf = $null; package_dir = $null; staged_package_dir = $null; sys_sha256 = $null; inf_sha256 = $null; cat_sha256 = $null; cert_thumbprint = $null; file_hashes = @() }
     endpoint = [pscustomobject]@{ contract = Get-UscEndpointContract; expected_render_name = (Get-UscEndpointContract).mmdevice_render_name; selection_status = 'not_run'; selection_detail = ''; matched = $false; matched_name = $null; matched_id = $null; render = @(); sysvad_render = @(); candidates = @(); contract_evidence = $null }
+    native = [pscustomobject]@{ status = 'not_run'; detail = 'upstream endpoint selection did not complete'; endpoint_id = $null }
     comparison = [pscustomobject]@{ schema = 'rf1118-upstream-sysvad-comparison/v1'; status = 'NotRun'; bounded_cases = @('r01-control','r03-post8_47ms','r08-cpal-raw'); case_mapping_note = 'task label R08-idle-recovery は既存 bounded case family には存在しないため、追加観測を作らず既存 R08 CPAL raw case r08-cpal-raw に conservative mapping した'; cases = @(); rvf_comparison = 'NotRun: this primitive observes upstream leg only; RVF artifacts are compared by evidence/document layer' }
     os_state = [pscustomobject]@{ instance_id = $null; inf_published = $null; cert_thumbprint = $null }
     stages = @(); artifacts = @(); cleanup = $null
@@ -797,10 +799,31 @@ try {
     $copyCount = 0; if ($copied -match '^cpal_probe_copied=(\d+)') { $copyCount = [int]$Matches[1] }
     if ($copyCount -lt 3) {
         Add-UscStage -State $state -Stage 'cpal-probe' -Status 'error' -Detail "CPAL_ARTIFACT_INCOMPLETE copied=$copyCount controller_exit=$($cpal.exit_code)" -ExitCode $cpal.exit_code
+    } else {
+        Add-UscStage -State $state -Stage 'cpal-probe' -Status 'ok' -Detail "copied=$copyCount; controller_exit=$($cpal.exit_code)" -ExitCode $cpal.exit_code
+    }
+    Stop-UscStage
+    if ($IncludeNative) {
+        Start-UscStage 'native-probe'
+        $state.native.endpoint_id = $state.endpoint.matched_id
+        try {
+            $controller = Join-Path $SourceRoot 'tools/virtual-audio-driver/Invoke-NativeWasapiClockProbe.ps1'
+            $native = Invoke-UscProcess -FilePath (Get-Command pwsh).Source -Arguments @(
+                '-NoProfile', '-NonInteractive', '-File', $controller, '-Os', 'windows-2025',
+                '-EvidenceDir', (Join-Path $EvidenceDir 'native-wasapi-probe'), '-EndpointId', $state.native.endpoint_id
+            ) -Timeout ([Math]::Min(1800,$TimeoutSeconds)) -WorkingDirectory $SourceRoot
+            Write-UscOutput $native '  '
+            $state.native.status = if ($native.exit_code -eq 0) { 'ok' } else { 'not_run' }
+            $state.native.detail = "native controller exit=$($native.exit_code)"
+        } catch {
+            $state.native.detail = $_.Exception.Message
+        }
+        Add-UscStage -State $state -Stage 'native-probe' -Status $state.native.status -Detail $state.native.detail
+        Stop-UscStage
+    }
+    if ($copyCount -lt 3) {
         $terminalStatus = 'error'; $terminalDetail = 'CPAL_ARTIFACT_INCOMPLETE'; throw 'USC_STAGE_STOP'
     }
-    Add-UscStage -State $state -Stage 'cpal-probe' -Status 'ok' -Detail "copied=$copyCount; controller_exit=$($cpal.exit_code)" -ExitCode $cpal.exit_code
-    Stop-UscStage
 
     Start-UscStage 'comparison-analysis'
     $caseResults = @(); $bad = @()

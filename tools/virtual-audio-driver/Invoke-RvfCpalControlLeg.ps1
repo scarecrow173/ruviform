@@ -12,7 +12,8 @@ param(
     [Parameter(Mandatory)][string]$EvidenceDir,
     [ValidateSet('x64')][string]$Arch = 'x64',
     [ValidateSet('Release')][string]$Configuration = 'Release',
-    [int]$TimeoutSeconds = 3600
+    [int]$TimeoutSeconds = 3600,
+    [switch]$IncludeNative
 )
 
 $ErrorActionPreference = 'Continue'
@@ -51,6 +52,7 @@ $state = [pscustomobject][ordered]@{
     probe_exit = $null
     unprovision_exit = $null
     copied_artifacts = 0
+    native = [pscustomobject]@{ status = 'not_run'; detail = 'RVF provisioning did not complete'; endpoint_id = $null }
     stages = @()
 }
 function Add-RvfControlStage([string]$Stage, [string]$Status, [string]$Detail, [object]$ExitCode = $null) {
@@ -104,6 +106,27 @@ try {
             }
         }
         if ($copied -ge 3 -and $passCount -eq 3) { Add-RvfControlStage 'cpal-probe' 'ok' "copied=$copied pass_cases=$passCount exit=$probeExit" $probeExit } else { Add-RvfControlStage 'cpal-probe' 'error' "CPAL_ARTIFACT_INCOMPLETE copied=$copied pass_cases=$passCount" $probeExit }
+        if ($IncludeNative) {
+            $state.native.detail = 'RVF provisioned render endpoint ID absent or ambiguous'
+            try {
+                $provisioned = Get-Content -LiteralPath $provisionState -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                $pairs = @($provisioned.endpoint.pairs | Where-Object { $_.render -like '*Ruviform Cable Input*' -and $_.render_id })
+                if ($pairs.Count -eq 1) {
+                    $state.native.endpoint_id = $pairs[0].render_id
+                    $controller = Join-Path $SourceRoot 'tools/virtual-audio-driver/Invoke-NativeWasapiClockProbe.ps1'
+                    $native = Invoke-RvfControlProcess -FilePath $pwsh -Arguments @(
+                        '-NoProfile', '-NonInteractive', '-File', $controller, '-Os', 'windows-2025',
+                        '-EvidenceDir', (Join-Path $EvidenceDir 'native-wasapi-probe'), '-EndpointId', $state.native.endpoint_id
+                    ) -Timeout ([Math]::Min(1800,$TimeoutSeconds)) -WorkingDirectory $SourceRoot
+                    foreach ($line in $native.output) { Write-RvfControlLog "native: $line" }
+                    $state.native.status = if ($native.exit_code -eq 0) { 'ok' } else { 'not_run' }
+                    $state.native.detail = "native controller exit=$($native.exit_code)"
+                }
+            } catch {
+                $state.native.detail = $_.Exception.Message
+            }
+            Add-RvfControlStage 'native-probe' $state.native.status $state.native.detail
+        }
     }
 } finally {
     $unprovisionEvidence = Join-Path $WorkspaceRoot 'rvf-unprovision-evidence'

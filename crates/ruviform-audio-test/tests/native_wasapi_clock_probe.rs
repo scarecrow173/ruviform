@@ -770,6 +770,7 @@ mod imp {
     }
 
     fn select_endpoint() -> Result<Option<(IMMDevice, String, String)>, String> {
+        let expected_id = std::env::var("RF1118_NATIVE_ENDPOINT_ID").ok();
         unsafe {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -790,6 +791,12 @@ mod imp {
                     .map_err(|error| format!("endpoint id failed: {error}"))?;
                 let id = pwstr_to_string(id_pwstr);
                 CoTaskMemFree(Some(id_pwstr.as_ptr().cast()));
+                if let Some(expected_id) = &expected_id {
+                    if id.eq_ignore_ascii_case(expected_id) {
+                        return Ok(Some((device, name, id)));
+                    }
+                    continue;
+                }
                 let lowered = name.to_ascii_lowercase();
                 if [
                     "vb-cable",
@@ -1220,6 +1227,12 @@ fn write_case_artifacts(
         "case_label": spec.label,
         "family": spec.family,
         "iteration": spec.iteration,
+        "comparison_leg": {
+            "driver_kind": std::env::var("RF1118_COMPARISON_DRIVER_KIND").ok(),
+            "expected_endpoint_id": std::env::var("RF1118_NATIVE_ENDPOINT_ID").ok(),
+            "repo": repo_name(),
+            "sha": repo_sha(),
+        },
         "fixed_conditions": {
             "sample_rate": SAMPLE_RATE,
             "channels": CHANNELS,
@@ -1238,13 +1251,9 @@ fn write_case_artifacts(
         "event_count": events.len(),
         "event_overflow_count": overflow_count,
         "analysis": analysis,
-        "cpal_raw_comparison": {
-            "status": "NotRun",
-            "reason": "Deferred to a later rf#1118 slice; this probe intentionally does not enter CPAL.",
-        },
-        "upstream_sysvad_comparison": {
-            "status": "NotRun",
-            "reason": "Deferred to a later rf#1118 slice; upstream SysVAD build is outside this slice.",
+        "observation_limits": {
+            "cpal_adapter_timestamps": "NotApplicable",
+            "driver_etw": "NotRun",
         },
         "interpretation_guard": "NoTrigger is not hypothesis falsification; Unsupported is an observation limitation. Values from different APIs are sequential observations, not an atomic snapshot.",
     });
@@ -1267,7 +1276,10 @@ fn execute_probe() -> Result<Vec<String>, String> {
     let mut summaries = Vec::new();
     let mut saw_endpoint_absent = false;
     let mut failures = Vec::new();
-    let cases = native_case_matrix();
+    let mut cases = native_case_matrix();
+    if std::env::var_os("RF1118_NATIVE_ENDPOINT_ID").is_some() {
+        cases.retain(|case| matches!(case.label, "r01-control" | "r03-post8_47ms" | "r08-native"));
+    }
     println!("rf1118 native case count: {}", cases.len());
     for spec in cases {
         let run = imp::run_case(spec)?;
@@ -1355,17 +1367,13 @@ fn native_wasapi_scheduling_probe() {
     {
         match execute_probe() {
             Ok(summaries) => {
+                let case_count = summaries.len();
                 write_run_metadata(
                     CaseResult::Pass,
-                    format!(
-                        "{} bounded native cases completed",
-                        native_case_matrix().len()
-                    ),
+                    format!("{case_count} bounded native cases completed"),
                     vec![
                         format!("summary_artifacts={}", summaries.join(";")),
-                        "cpal_raw_comparison=NotRun: deferred to a later rf#1118 slice".to_owned(),
-                        "upstream_sysvad_comparison=NotRun: deferred to a later rf#1118 slice"
-                            .to_owned(),
+                        "comparison verdict is owned by the workflow aggregate".to_owned(),
                     ],
                 );
             }
