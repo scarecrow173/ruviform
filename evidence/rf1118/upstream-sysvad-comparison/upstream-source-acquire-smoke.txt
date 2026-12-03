@@ -1,0 +1,9 @@
+Cloning into 'wds'...
+From https://github.com/microsoft/Windows-driver-samples
+ * branch            d49bb7d72f3651952b2b6e4ad28d14fe2247eb69 -> FETCH_HEAD
+HEAD is now at d49bb7d Merge pull request #1434 from microsoft/dependabot/github_actions/github-actions-3ccd67e1dd
+Submodule 'wil' (https://github.com/microsoft/wil) registered for path 'wil'
+Cloning into 'C:/Users/akiyoshi/AppData/Local/Temp/usc-clone-test/wds/wil'...
+From https://github.com/microsoft/wil
+ * branch            3c00e7f1d8cf9930bbb8e5be3ef0df65c84e8928 -> FETCH_HEAD
+Submodule path 'wil': checked out '3c00e7f1d8cf9930bbb8e5be3ef0df65c84e8928'

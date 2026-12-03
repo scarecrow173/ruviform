@@ -1,0 +1,108 @@
+{
+  "schema": "upstream-sysvad-comparison/v1",
+  "operation": "compare",
+  "status": "blocked",
+  "detail": "UNSUPPORTED_ENVIRONMENT",
+  "exit_code": 1,
+  "started_utc": "2026-12-03T07:34:54Z",
+  "recorded_utc": "2026-12-03T07:34:56Z",
+  "inputs": {
+    "source_root": "G:/orca/workspaces/ruviform/rf1118-upstream-sysvad-comparison",
+    "expected_source_rev": "24ae72be379a79209b1a8208a2a1491b1ae60e30",
+    "upstream_repo_url": "https://github.com/microsoft/Windows-driver-samples.git",
+    "upstream_commit": "d49bb7d72f3651952b2b6e4ad28d14fe2247eb69",
+    "arch": "x64",
+    "configuration": "Release",
+    "timeout_seconds": 30
+  },
+  "upstream": {
+    "checkout_rev": null,
+    "wil_submodule_rev": null,
+    "license_sha256": null,
+    "sparse_paths": [
+      "audio/sysvad",
+      "wil"
+    ],
+    "prebuilt_binary_used": false
+  },
+  "runner": {
+    "os_caption": "Microsoft Windows 11 Pro",
+    "os_build": "26300",
+    "arch": "AMD64",
+    "github_actions": null,
+    "runner_environment": null,
+    "admin": false,
+    "testsigning": false
+  },
+  "package": {
+    "solution_path": null,
+    "generated_inf": null,
+    "package_dir": null,
+    "staged_package_dir": null,
+    "sys_sha256": null,
+    "inf_sha256": null,
+    "cat_sha256": null,
+    "cert_thumbprint": null,
+    "file_hashes": []
+  },
+  "endpoint": {
+    "expected_render_name": "SYSVAD Wave Speaker",
+    "matched": false,
+    "render": [],
+    "sysvad_render": []
+  },
+  "comparison": {
+    "schema": "rf1118-upstream-sysvad-comparison/v1",
+    "status": "NotRun",
+    "bounded_cases": [
+      "r01-control",
+      "r03-post8_47ms",
+      "r08-cpal-raw"
+    ],
+    "case_mapping_note": "task label R08-idle-recovery は既存 bounded case family には存在しないため、追加観測を作らず既存 R08 CPAL raw case r08-cpal-raw に conservative mapping した",
+    "cases": [],
+    "rvf_comparison": "NotRun: this primitive observes upstream leg only; RVF artifacts are compared by evidence/document layer"
+  },
+  "os_state": {
+    "instance_id": null,
+    "inf_published": null,
+    "cert_thumbprint": null
+  },
+  "stages": [
+    {
+      "stage": "environment",
+      "status": "blocked",
+      "detail": "UNSUPPORTED_ENVIRONMENT: ephemeral github-hosted Windows Server 2025 x64 admin runner required",
+      "exit_code": null,
+      "recorded_utc": "2026-12-03T07:34:55Z"
+    },
+    {
+      "stage": "cleanup",
+      "status": "ok",
+      "detail": "OS mutations removed best-effort",
+      "exit_code": null,
+      "recorded_utc": "2026-12-03T07:34:56Z"
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\usc-dry\\evidence\\stage-cleanup.log",
+      "sha256": "365f8378960c6edfabee9e92cebdc5fa4494133829774df2a3a38162e79a8dc8",
+      "bytes": 65
+    },
+    {
+      "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\usc-dry\\evidence\\stage-environment.log",
+      "sha256": "eb53ffce6a47cf43d6617539aa55a372cbee743ed54d58ec0344bbdd161ce276",
+      "bytes": 218
+    },
+    {
+      "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\usc-dry\\evidence\\upstream-sysvad-comparison.log",
+      "sha256": "68e34b2d21888a383ec90756d16213ef91791c68bd480944ef9ec23a60898c66",
+      "bytes": 283
+    }
+  ],
+  "cleanup": {
+    "attempted": true,
+    "problems": []
+  }
+}

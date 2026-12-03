@@ -1,0 +1,91 @@
+---
+id: "DESIGN-Rf1118UpstreamSysvadComparison01"
+type: "design"
+status: "proposed"
+title: "rf#1118 upstream SysVAD bounded comparison 設計"
+created: "2026-12-03"
+updated: "2026-12-03"
+owners:
+  - "scarecrow173"
+relations:
+  implements:
+    - "docs/specs/rf1118-upstream-sysvad-comparison.md"
+  references:
+    - "docs/designs/rf1118-adapter-chunk-attribution.md"
+    - "evidence/rf1118/cpal-wasapi-raw-probe.md"
+metadata:
+  issue: 1118
+---
+
+# rf#1118 upstream SysVAD bounded comparison 設計
+
+## 設計判断
+
+### 既存 probe 拡張と専用 workflow の選択
+
+既存 `virtual-audio-driver-probe.yml` に stage を追加せず、専用 workflow `.github/workflows/upstream-sysvad-comparison.yml` に分離した。理由は次のとおりである。
+
+1. upstream SysVAD は RVF driver と同じ driver store / root-enumerated MEDIA devnode / audio endpoint 名前空間へ影響する。既存 lane の後続 stage へ混入すると、cleanup 失敗時に RVF 側 evidence の解釈を汚染する。
+2. 比較は RVF control leg と upstream leg を同一 runner で sequential に行う必要がある。既存 lane は RVF 側の広い endpoint/MIDI/fault survey を持ち、upstream の full source build を追加すると timeout と artifact 解釈が悪化する。
+3. 専用 lane にすると required CI と独立な manual evidence という位置づけを変えずに、artifact を小さく保てる。
+
+### RVF control leg
+
+RVF 側は既存 `Provision-RvfVirtualAudioEndpoint.ps1` / `Unprovision-RvfVirtualAudioEndpoint.ps1` を変更せずに使う。新しい `Invoke-RvfCpalControlLeg.ps1` は次だけを行う薄い orchestrator である。
+
+1. 既存 RVF provisioning primitive を Release/x64 で実行する。
+2. CPAL probe を `RF1118_CPAL_CASES=r01-control,r03-post8_47ms,r08-cpal-raw` で実行する。
+3. artifact を `rvf-cpal-wasapi-probe/` へ収集する。
+4. 成功・失敗にかかわらず unprovision primitive を実行する。
+
+endpoint selection は RVF 側では従来どおり virtual-name hints を使う。RVF provisioning 契約や production driver は変更しない。
+
+### upstream SysVAD leg
+
+`Invoke-UpstreamSysVadComparison.ps1` は upstream 側の build/provisioning/probe/cleanup を所有する。主な段階は次のとおりである。
+
+1. environment: GitHub-hosted Windows Server 2025 x64 admin ephemeral runner 以外では blocked。local/self-hosted mutation を拒否する。
+2. source-acquire: ruviform SHA を検査し、upstream pinned commit を sparse checkoutする。`wil` submodule は upstream が記録する commit で初期化する。
+3. wdk: WindowsKernelModeDriver10.0 toolset・kernel headers/libs を確認し、不在なら job-local に WDK を install する。
+4. driver-build: upstream `sysvad.sln` を build し、生成 INF/sys/dll/cat を確認する。
+5. cert/sign: ephemeral self-signed certificate を作り、Root/TrustedPublisher に入れて sys/dll/cat を署名・検証する。
+6. install: `pnputil /add-driver /install` で driver store へ入れ、`TestDevice.ps1` で `ROOT\sysvad_ComponentizedAudioSample` の MEDIA devnode を作る。
+7. endpoint readiness: `SYSVAD Wave Speaker` の active render endpoint をポーリング確認する。
+8. cpal-probe: 既存 CPAL probe を同じ 3 case/filter で実行する。endpoint exact name と `RF1118_COMPARISON_DRIVER_KIND=upstream-sysvad` を渡す。
+9. cleanup: devnode、published INF、証明書を best-effort で除去し、audio service を再起動する。
+
+upstream INF は base componentized sample のみを使う。APO extension INF は install しない。したがって今回の upstream leg は upstream SysVAD base render endpoint の観測であり、APO 込み製品構成の観測ではない。
+
+### CPAL probe の最小拡張
+
+`crates/ruviform-audio-test/tests/cpal_wasapi_clock_probe.rs` には production 非依存の診断入力だけを追加した。
+
+- `RF1118_CPAL_CASES`: comma 区切りの事前宣言 label subset。未知 label は fail-closed。
+- `RF1118_OUTPUT_ENDPOINT_NAME`: case-insensitive exact endpoint name。
+- `RF1118_OUTPUT_ENDPOINT_HINTS`: exact name がない場合の substring hint list。
+- `RF1118_COMPARISON_DRIVER_KIND`: summary/run metadata に comparison leg を記録する。
+
+環境変数がない既存呼び出しでは従来どおり 14 case / virtual-name hints を使う。これにより既存 `virtual-audio-driver-probe.yml` の挙動を変えない。新たな production API、timestamp semantics、CPAL/vendor 実装は変更していない。
+
+### artifact comparison
+
+`Compare-RvfUpstreamCpalArtifacts.ps1` は両 leg の summary/events を読み、`rf1118-rvf-upstream-cpal-comparison/v1` JSON と Markdown 比較表を生成する。比較器は regression を隠さず、件数差と presence 差をそのまま出す。一方が欠測なら comparison status は `NotRun` であり、片側だけから driver/adapter 判定を行わない。
+
+## cleanup 安全性
+
+OS mutation は次に限定する。
+
+- job-local WDK install（GitHub-hosted ephemeral runner のみ）。
+- ephemeral certificate の LocalMachine My/Root/TrustedPublisher 登録。
+- upstream package の driver store staging。
+- `ROOT\sysvad_ComponentizedAudioSample` devnode。
+- RVF primitive が従来行う provisioning/mic consent（既存 primitive の cleanup に委譲）。
+
+upstream script は endpoint/probe が失敗しても `finally` で cleanup する。certificate thumbprint、published INF name、instance id を state JSON に記録し、自分が作ったものだけを削除する。bcdedit testsigning flag と reboot は変更しない。
+
+## 既知の限界
+
+- `R08-idle-recovery` は厳密な idle-recovery trigger ではなく、既存 `r08-cpal-raw` への conservative mapping である。
+- upstream SysVAD endpoint topology は RVF cable-style loopback と同じではない。render-only に限定し、capture pair や round-trip は比較しない。
+- upstream build は WindowsApplicationForDrivers/WindowsKernelModeDriver toolset を含む複数 project に依存する。toolchain 差異で build できない場合は driver-build stage の error/blocked として記録し、手動修正や prebuilt binary で回避しない。
+- endpoint exact name `SYSVAD Wave Speaker` は upstream INF の friendly name 由来だが、OS 側表示名が変わる場合は endpoint-readiness stage absent となる。名前を広く推測して別 endpoint を選ばない。

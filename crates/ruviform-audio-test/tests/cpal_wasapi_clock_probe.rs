@@ -32,6 +32,10 @@ use serde_json::{Value, json};
 
 const CASE_ID: &str = "rf1118.audio.virtual-endpoint.cpal-wasapi-scheduling-probe";
 const DIAGNOSTICS_ENV: &str = "CPAL_RF1118_DIAGNOSTICS_DIR";
+const CASE_FILTER_ENV: &str = "RF1118_CPAL_CASES";
+const OUTPUT_ENDPOINT_NAME_ENV: &str = "RF1118_OUTPUT_ENDPOINT_NAME";
+const OUTPUT_ENDPOINT_HINTS_ENV: &str = "RF1118_OUTPUT_ENDPOINT_HINTS";
+const COMPARISON_DRIVER_ENV: &str = "RF1118_COMPARISON_DRIVER_KIND";
 const OBSERVATION_MS: u64 = 1_200;
 const DEFAULT_INJECTION_WAKE_INDEX: u64 = 32;
 const BURST_INTERVAL_NS: i64 = 100_000;
@@ -367,7 +371,66 @@ fn is_virtual_name(name: &str) -> bool {
     VIRTUAL_NAME_HINTS.iter().any(|hint| lower.contains(hint))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum EndpointSelectionPolicy {
+    DefaultVirtualHints,
+    ExactName(String),
+    HintList(Vec<String>),
+}
+
+impl EndpointSelectionPolicy {
+    fn from_env() -> Self {
+        if let Ok(exact) = env::var(OUTPUT_ENDPOINT_NAME_ENV) {
+            let exact = exact.trim().to_owned();
+            if !exact.is_empty() {
+                return Self::ExactName(exact);
+            }
+        }
+        if let Ok(hints) = env::var(OUTPUT_ENDPOINT_HINTS_ENV) {
+            let hints = hints
+                .split(',')
+                .map(str::trim)
+                .filter(|hint| !hint.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if !hints.is_empty() {
+                return Self::HintList(hints);
+            }
+        }
+        Self::DefaultVirtualHints
+    }
+
+    fn matches(&self, name: &str) -> bool {
+        match self {
+            Self::DefaultVirtualHints => is_virtual_name(name),
+            Self::ExactName(expected) => name.eq_ignore_ascii_case(expected),
+            Self::HintList(hints) => {
+                let lower = name.to_lowercase();
+                hints
+                    .iter()
+                    .any(|hint| lower.contains(&hint.to_lowercase()))
+            }
+        }
+    }
+
+    fn description(&self) -> String {
+        match self {
+            Self::DefaultVirtualHints => {
+                "default virtual-name hints (cable/vb/voicemeeter family)".to_owned()
+            }
+            Self::ExactName(expected) => format!(
+                "exact case-insensitive endpoint name from {OUTPUT_ENDPOINT_NAME_ENV}: {expected}"
+            ),
+            Self::HintList(hints) => format!(
+                "case-insensitive substring hints from {OUTPUT_ENDPOINT_HINTS_ENV}: {}",
+                hints.join(",")
+            ),
+        }
+    }
+}
+
 fn select_render_endpoint() -> Result<Option<EndpointCandidate>, String> {
+    let selection_policy = EndpointSelectionPolicy::from_env();
     let host = default_host().map_err(|error| format!("default_host() failed: {error}"))?;
     let host_name = host.name().to_owned();
     let devices = host
@@ -377,7 +440,7 @@ fn select_render_endpoint() -> Result<Option<EndpointCandidate>, String> {
         let Ok(name) = device.name() else {
             continue;
         };
-        if !is_virtual_name(&name) {
+        if !selection_policy.matches(&name) {
             continue;
         }
         let id = device
@@ -590,7 +653,8 @@ fn endpoint_facts(endpoint: &EndpointCandidate) -> Value {
         "host_name": endpoint.host_name,
         "endpoint_name": endpoint.name,
         "endpoint_id": endpoint.id,
-        "endpoint_selection": "virtual-name-hint candidate; name match is not proof of provisioning",
+        "endpoint_selection": EndpointSelectionPolicy::from_env().description(),
+        "endpoint_selection_caveat": "name match is a selection criterion, not proof of provisioning",
         "default_output_format": endpoint.default_format_debug,
         "default_output_format_error": endpoint.default_format_error,
         "supported_output_range_count": endpoint.supported_range_count,
@@ -1502,9 +1566,10 @@ fn write_case_artifacts(
             "supply_frame_correlation": supply_correlation,
             "supply_frame_correlation_policy": "CPAL frames_written_before/after windows are matched in order against adapter supply_frame_cursor + frames partitions; mismatches are explicit evidence, not zero-filled",
         },
+        "comparison_leg": comparison_leg_record(),
         "upstream_sysvad_comparison": {
             "status": "NotRun",
-            "reason": "upstream SysVAD build はこの rf#1118 slice の対象外",
+            "reason": "case artifact 生成時点では RVF/upstream comparison 未集約。comparison verdict は workflow/controller の集約 artifact が所有する。",
         },
         "deferred_or_not_run": {
             "r05_r07": {
@@ -1626,7 +1691,12 @@ fn emit_not_run(reason: &str) {
         reason.to_owned(),
         vec![
             "endpoint absence or platform incapability; absence is data, not success".to_owned(),
-            "upstream_sysvad_comparison=NotRun: outside this rf#1118 slice".to_owned(),
+            match env::var(COMPARISON_DRIVER_ENV) {
+                Ok(kind) if !kind.trim().is_empty() => {
+                    format!("upstream_sysvad_comparison=observation_leg driver_kind={kind}")
+                }
+                _ => "upstream_sysvad_comparison=NotRun: not an upstream comparison leg".to_owned(),
+            },
         ],
     );
     println!("virtual endpoint not present; treating absence as NotRun: {reason}");
@@ -1640,9 +1710,50 @@ struct ProbeOutcome {
     total_cases: usize,
 }
 
-fn execute_probe(diagnostics: &DiagnosticsDir) -> ProbeOutcome {
+fn cpal_cases_from_env() -> Result<Vec<CpalCaseSpec>, String> {
+    let all = cpal_case_matrix();
+    let Ok(filter) = env::var(CASE_FILTER_ENV) else {
+        return Ok(all);
+    };
+    let labels = filter
+        .split(',')
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if labels.is_empty() {
+        return Ok(all);
+    }
+    let mut selected = Vec::with_capacity(labels.len());
+    let mut unknown = Vec::new();
+    for label in labels {
+        if let Some(case) = all.iter().copied().find(|case| case.label == label) {
+            if !selected
+                .iter()
+                .any(|existing: &CpalCaseSpec| existing.label == case.label)
+            {
+                selected.push(case);
+            }
+        } else {
+            unknown.push(label);
+        }
+    }
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown labels in {CASE_FILTER_ENV}: {} (known: {})",
+            unknown.join(","),
+            all.iter()
+                .map(|case| case.label)
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+    }
+    Ok(selected)
+}
+
+fn execute_probe(diagnostics: &DiagnosticsDir) -> Result<ProbeOutcome, String> {
     let selection = select_render_endpoint();
-    let cases = cpal_case_matrix();
+    let cases = cpal_cases_from_env()?;
     println!("rf1118 cpal case count: {}", cases.len());
     let mut outcome = ProbeOutcome {
         summaries: Vec::new(),
@@ -1674,7 +1785,20 @@ fn execute_probe(diagnostics: &DiagnosticsDir) -> ProbeOutcome {
             run.adapter_events.len()
         );
     }
-    outcome
+    Ok(outcome)
+}
+
+fn comparison_leg_record() -> Value {
+    match env::var(COMPARISON_DRIVER_ENV) {
+        Ok(kind) if !kind.trim().is_empty() => json!({
+            "driver_kind": kind,
+            "meaning": "この artifact は RVF/upstream comparison の片側 leg の bounded observation である。comparison verdict 自体は workflow/controller の集約 artifact が所有する。",
+        }),
+        _ => json!({
+            "driver_kind": "unspecified",
+            "meaning": "comparison leg として実行されていない通常の CPAL probe 観測",
+        }),
+    }
 }
 
 #[test]
@@ -1691,10 +1815,26 @@ fn cpal_wasapi_scheduling_probe() {
             panic!("cpal WASAPI scheduling probe setup failed: {error}");
         }
     };
-    let outcome = execute_probe(&diagnostics);
+    let outcome = match execute_probe(&diagnostics) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            write_run_metadata(
+                CaseResult::Fail,
+                format!("cpal probe input invalid: {error}"),
+                vec!["case selector or endpoint selector validation".to_owned()],
+            );
+            panic!("cpal WASAPI scheduling probe input invalid: {error}");
+        }
+    };
+    let comparison_evidence = match env::var(COMPARISON_DRIVER_ENV) {
+        Ok(kind) if !kind.trim().is_empty() => {
+            format!("upstream_sysvad_comparison=observation_leg driver_kind={kind}")
+        }
+        _ => "upstream_sysvad_comparison=NotRun: not an upstream comparison leg".to_owned(),
+    };
     let evidence = vec![
         format!("summary_artifacts={}", outcome.summaries.join(";")),
-        "upstream_sysvad_comparison=NotRun: outside this rf#1118 slice".to_owned(),
+        comparison_evidence,
     ];
     if outcome.not_run_cases.len() == outcome.total_cases {
         emit_not_run("virtual render endpoint absent or host enumeration failed");
@@ -1780,6 +1920,26 @@ fn cpal_case_matrix_is_fixed_and_bounded() {
                 case.initial_delay_us == 25_000 && (32..=35).contains(&case.injection_wake_index)
             })
     );
+}
+
+#[test]
+fn cpal_case_matrix_contains_bounded_upstream_comparison_subset() {
+    let cases = cpal_case_matrix();
+    let wanted = ["r01-control", "r03-post8_47ms", "r08-cpal-raw"];
+    let selected = cases
+        .iter()
+        .filter(|case| wanted.contains(&case.label))
+        .map(|case| case.label)
+        .collect::<Vec<_>>();
+    assert_eq!(selected, wanted);
+}
+
+#[test]
+fn endpoint_selection_policy_exact_name_is_case_insensitive() {
+    let policy = EndpointSelectionPolicy::ExactName("SYSVAD Wave Speaker".to_owned());
+    assert!(policy.matches("sysvad wave speaker"));
+    assert!(!policy.matches("SYSVAD Wave Speaker Headphone"));
+    assert!(!policy.matches("Ruviform Cable Input"));
 }
 
 #[test]

@@ -1,0 +1,92 @@
+---
+id: "TESTSPEC-Rf1118UpstreamSysvadComparison01"
+type: "test-spec"
+status: "proposed"
+title: "rf#1118 upstream SysVAD bounded comparison テスト仕様"
+created: "2026-12-03"
+updated: "2026-12-03"
+owners:
+  - "scarecrow173"
+relations:
+  verifies:
+    - "docs/specs/rf1118-upstream-sysvad-comparison.md"
+  references:
+    - "docs/designs/rf1118-upstream-sysvad-comparison.md"
+metadata:
+  issue: 1118
+---
+
+# rf#1118 upstream SysVAD bounded comparison テスト仕様
+
+## 事前宣言
+
+対象は `.github/workflows/upstream-sysvad-comparison.yml` の Windows Server 2025 x64 manual lane である。必須入力は ruviform checkout SHA、upstream pinned commit `d49bb7d72f3651952b2b6e4ad28d14fe2247eb69`、Release/x64、CPAL 3 case、各 1.2 s observation とする。
+
+## テストケース
+
+### TC-01: upstream source provenance
+
+- upstream checkout HEAD が pinned commit と一致する。
+- `audio/sysvad` と `wil` の sparse checkout である。
+- `wil` submodule commit、LICENSE hash、ruviform checkout SHA が state JSON にある。
+- prebuilt binary use flag が false であり、外部 binary download がない。
+
+### TC-02: source build/package
+
+- `sysvad.sln` build が成功するか、失敗 stage が `driver-build` error として残る。
+- 成功時は `ComponentizedAudioSample.inf`、`tabletaudiosample.sys`、`keywordDetectorContosoAdapter.dll`、`sysvad.cat` が生成 package に存在する。
+- INF/sys/cat/dll の SHA-256 が state JSON にある。
+- 生成 INF の token 未解決、必要 file 欠測、catalog 欠測を成功とみなさない。
+
+### TC-03: signing/install/cleanup
+
+- ephemeral certificate thumbprint が state JSON にある。
+- sys/dll/cat の sign/verify が成功する。
+- `pnputil` published INF name と root-enumerated instance id が state JSON にある。
+- cleanup で自分が作った devnode、published INF、certificate を削除する。cleanup failure は隠さず stage error にする。
+
+### TC-04: endpoint readiness
+
+- active render endpoint `SYSVAD Wave Speaker` が exact name で見つかる。
+- 見つからない場合は endpoint-readiness absent/blocked であり、別 endpoint を無断選択しない。
+
+### TC-05: bounded CPAL cases
+
+RVF/upstream 両 leg で次の 3 本だけを実行する。
+
+1. `r01-control`
+2. `r03-post8_47ms`
+3. `r08-cpal-raw`（R08-idle-recovery の conservative mapping）
+
+各 case で summary/event artifact が存在し、case verdict が `Pass` の場合のみ observation acquisition として扱う。3 本以外の case を upstream comparison へ追加しない。
+
+### TC-06: comparison artifact
+
+`rvf-upstream-comparison.json` と `.md` に次が残る。
+
+- write-window 発生率、complete adapter match、frame/cursor mismatch。
+- raw callback/playback regression、raw QPC regression。
+- adapter callback/playback regression。
+- stream/device position regression。
+- padding observed count/min/max、process ordinal ordering violation。
+- endpoint name/selection、artifact SHA-256。
+
+片側または 1 case でも artifact が欠測したら comparison status は `NotRun` とする。
+
+## 判定
+
+- comparison `Pass`: RVF/upstream 両 leg、3 case ずつの bounded artifact がそろった。regression 不存在を意味しない。
+- `NotRun`: workflow未実行、case artifact 欠測、片側 leg 欠測。
+- `Unsupported`: GitHub-hosted ephemeral Windows Server 2025 x64 admin ではない、endpoint selection 機構が要件を満たさない等。
+- `Fail` / stage error: build、sign、install、probe、artifact shape、cleanup の失敗。
+
+## ローカル検証
+
+provisioned driver install は local では実行しない。local で許可するのは次である。
+
+- PowerShell parser による script 構文検査。
+- workflow YAML parse と actionlint。
+- comparison merger の synthetic artifact smoke test。
+- `mise run fmt-check`、`mise run check ruviform-audio-test`、`mise run lint ruviform-audio-test`、`mise run test ruviform-audio-test`。
+
+これらは統合受入ではない。provisioned EXT-L3 証拠は merge 後の manual workflow run artifact とする。

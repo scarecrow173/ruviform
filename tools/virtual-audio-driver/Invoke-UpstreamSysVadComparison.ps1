@@ -1,0 +1,518 @@
+# Invoke-UpstreamSysVadComparison.ps1
+# rf#1118 upstream SysVAD bounded comparison primitive。
+# unmodified microsoft/Windows-driver-samples SysVAD を ephemeral runner 上で
+# source build/test-sign/install し、CPAL render-only 3 case を観測する。
+# state schema: upstream-sysvad-comparison/v1。exit 0=bounded observation 完走、
+# exit 1=blocked/unsupported/not_run/error の観測結果、exit 2=primitive contract 違反。
+
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$SourceRoot,
+    [Parameter(Mandatory)][string]$ExpectedSourceRev,
+    [Parameter(Mandatory)][string]$WorkspaceRoot,
+    [Parameter(Mandatory)][string]$StatePath,
+    [Parameter(Mandatory)][string]$EvidenceDir,
+    [string]$UpstreamRepoUrl = 'https://github.com/microsoft/Windows-driver-samples.git',
+    [string]$UpstreamCommit = 'd49bb7d72f3651952b2b6e4ad28d14fe2247eb69',
+    [ValidateSet('x64')][string]$Arch = 'x64',
+    [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
+    [int]$TimeoutSeconds = 3600,
+    [switch]$AllowWdkInstall
+)
+
+$ErrorActionPreference = 'Continue'
+$script:LogPath = $null
+$script:StageLogPath = $null
+
+function Write-UscLog([AllowEmptyString()][string]$Message = '') {
+    Write-Host $Message
+    if ($script:LogPath) { Add-Content -LiteralPath $script:LogPath -Value $Message -Encoding utf8 }
+    if ($script:StageLogPath) { Add-Content -LiteralPath $script:StageLogPath -Value $Message -Encoding utf8 }
+}
+function Start-UscStage([string]$Stage) {
+    $script:StageLogPath = Join-Path $EvidenceDir "stage-$Stage.log"
+    New-Item -ItemType File -Force -Path $script:StageLogPath | Out-Null
+}
+function Stop-UscStage { $script:StageLogPath = $null }
+function Add-UscStage([object]$State, [string]$Stage, [ValidateSet('ok','absent','blocked','not_run','error')][string]$Status, [string]$Detail = '', [object]$ExitCode = $null) {
+    $State.stages = @($State.stages) + [pscustomobject][ordered]@{
+        stage = $Stage; status = $Status; detail = $Detail; exit_code = $ExitCode
+        recorded_utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+    Write-UscLog "stage=$Stage status=$Status detail=$Detail"
+}
+function Save-UscState([object]$State) {
+    $State.recorded_utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $parent = Split-Path -Parent $StatePath
+    if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+    [IO.File]::WriteAllText($StatePath, ($State | ConvertTo-Json -Depth 14), [Text.UTF8Encoding]::new($false))
+}
+function Get-UscHash([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+function Invoke-UscProcess([string]$FilePath, [string[]]$Arguments = @(), [int]$Timeout = 300, [string]$WorkingDirectory = $null) {
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $FilePath
+    $quoted = foreach ($arg in $Arguments) {
+        if ($arg -match '[\s"]') { '"' + ($arg -replace '"', '\"') + '"' } else { $arg }
+    }
+    $psi.Arguments = ($quoted -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
+    try { $p = [Diagnostics.Process]::Start($psi) } catch {
+        return [pscustomobject]@{ exit_code = 1; timed_out = $false; output = @("process start error: $($_.Exception.Message)") }
+    }
+    $outTask = $p.StandardOutput.ReadToEndAsync(); $errTask = $p.StandardError.ReadToEndAsync()
+    $timedOut = -not $p.WaitForExit([Math]::Max(1, $Timeout) * 1000)
+    if ($timedOut) { try { $p.Kill($true) } catch { try { $p.Kill() } catch {} } }
+    try { $p.WaitForExit() } catch {}
+    $lines = @()
+    foreach ($text in @($outTask.GetAwaiter().GetResult(), $errTask.GetAwaiter().GetResult())) {
+        if ($text) { $lines += @($text -split "`r?`n" | Where-Object { $_ -ne '' }) }
+    }
+    if ($timedOut) { $lines += "process timeout after $Timeout seconds" }
+    $code = if ($timedOut) { 124 } else { $p.ExitCode }
+    try { $p.Dispose() } catch {}
+    return [pscustomobject]@{ exit_code = $code; timed_out = $timedOut; output = $lines }
+}
+function Write-UscOutput([object]$Result, [string]$Prefix = '  ') {
+    foreach ($line in @($Result.output)) { Write-UscLog "$Prefix$line" }
+}
+function Find-UscTool([string]$Name) {
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $hits = @()
+    foreach ($root in @("${env:ProgramFiles(x86)}\Windows Kits\10\bin", "${env:ProgramFiles}\Windows Kits\10\bin") | Where-Object { $_ -and (Test-Path $_) }) {
+        $hits += @(Get-ChildItem $root -Recurse -Depth 3 -Filter $Name -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+    }
+    if ($hits.Count) { return $hits[0] }
+    return $null
+}
+function Get-UscBuildSurface([string]$Arch) {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $vsInstall = $null; $msbuild = $null
+    if (Test-Path $vswhere) {
+        $vsInstall = @(& $vswhere -latest -products * -property installationPath 2>$null | Select-Object -First 1) -join ''
+        $candidates = @(& $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' 2>$null)
+        $msbuild = @($candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1) -join ''
+    }
+    if (-not $msbuild) { $cmd = Get-Command msbuild -ErrorAction SilentlyContinue; if ($cmd) { $msbuild = $cmd.Source } }
+    $toolsets = @()
+    if ($vsInstall) { $toolsets = @(Get-ChildItem "$vsInstall\MSBuild\Microsoft\VC\*\Platforms\$Arch\PlatformToolsets\WindowsKernelModeDriver*" -Directory -ErrorAction SilentlyContinue) }
+    $includeRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\Include"
+    $kmHeaders = 0
+    foreach ($header in 'wdm.h','wdf.h','portcls.h','stdunk.h') {
+        if (Test-Path $includeRoot) { $kmHeaders += @(Get-ChildItem $includeRoot -Recurse -Depth 2 -Filter $header -ErrorAction SilentlyContinue).Count }
+    }
+    $libRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\Lib"
+    $kmLibs = 0
+    if (Test-Path $libRoot) { $kmLibs = @(Get-ChildItem $libRoot -Recurse -Depth 2 -Directory -ErrorAction SilentlyContinue | Where-Object FullName -Match '\\km\\').Count }
+    return [pscustomobject]@{ vs_install = $vsInstall; msbuild = $msbuild; toolset_count = $toolsets.Count; km_headers = $kmHeaders; km_libs = $kmLibs }
+}
+function Copy-UscDriverKitTasks([string]$MSBuildPath) {
+    $probe = Invoke-UscProcess -FilePath $MSBuildPath -Arguments @('-version','-nologo') -Timeout 60
+    $version = (@($probe.output | Select-Object -Last 1) -join '') -as [version]
+    if (-not $version) { return }
+    foreach ($binDir in @(Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\build\*\bin" -Directory -ErrorAction SilentlyContinue)) {
+        foreach ($src in @(Get-ChildItem $binDir.FullName -Filter 'Microsoft.DriverKit.Build.Tasks*.dll' -ErrorAction SilentlyContinue)) {
+            if ($src.Name -notmatch '\.\d+\.0\.dll$' -or $src.Name -match "\.$($version.Major)\.0\.dll$") { continue }
+            $dst = Join-Path $binDir.FullName ($src.Name -replace '\.\d+\.0\.dll$', ".$($version.Major).0.dll")
+            if (-not (Test-Path $dst)) { Copy-Item $src.FullName $dst -ErrorAction SilentlyContinue }
+        }
+    }
+}
+function Get-UscDriverStoreEntries {
+    $result = Invoke-UscProcess -FilePath 'pnputil.exe' -Arguments @('/enum-drivers') -Timeout 60
+    $entries = @(); $current = $null
+    foreach ($line in @($result.output)) {
+        if ($line -match '^\s*Published Name:\s*(\S+)') {
+            if ($current) { $entries += [pscustomobject]$current }
+            $current = [ordered]@{ published_name = $Matches[1]; original_name = ''; raw = @() }
+        }
+        if ($current) {
+            $current.raw += $line
+            if ($line -match '^\s*Original Name:\s*(\S+)') { $current.original_name = $Matches[1] }
+        }
+    }
+    if ($current) { $entries += [pscustomobject]$current }
+    return [pscustomobject]@{ output = $result.output; entries = $entries }
+}
+function Get-UscEndpointSnapshot {
+    Import-Module (Join-Path $SourceRoot 'tools\virtual-audio-driver\RvfVirtualAudioProvisioning.psm1') -Force -ErrorAction Stop
+    Initialize-RvfMmDeviceProbeType
+    return @([RvfMmDeviceProbe]::EnumerateActive())
+}
+function Add-UscArtifactManifest([object]$State) {
+    $files = @(Get-ChildItem -LiteralPath $EvidenceDir -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName)
+    $State.artifacts = @($files | ForEach-Object { [pscustomobject]@{ path = $_.FullName; sha256 = Get-UscHash $_.FullName; bytes = $_.Length } })
+}
+function Invoke-UscCleanup([object]$State) {
+    Start-UscStage 'cleanup'
+    $problems = @()
+    if ($State.os_state.instance_id) {
+        $remove = Invoke-UscProcess -FilePath (Get-Command pwsh -ErrorAction SilentlyContinue).Source -Arguments @('-NoProfile','-NonInteractive','-File',(Join-Path $SourceRoot 'tools\testsigned-driver\TestDevice.ps1'),'-Action','remove','-InstanceId',$State.os_state.instance_id) -Timeout 120 -WorkingDirectory $SourceRoot
+        Write-UscOutput $remove '  '
+        if ($remove.exit_code -ne 0) { $problems += "devnode_remove_exit=$($remove.exit_code)" }
+    }
+    if ($State.os_state.inf_published) {
+        $delete = Invoke-UscProcess -FilePath 'pnputil.exe' -Arguments @('/delete-driver', $State.os_state.inf_published, '/uninstall', '/force') -Timeout 180
+        Write-UscOutput $delete '  '
+        if ($delete.exit_code -ne 0) { $problems += "driver_delete_exit=$($delete.exit_code)" }
+    }
+    if ($State.os_state.cert_thumbprint) {
+        foreach ($store in 'Root','TrustedPublisher','My') {
+            $path = "Cert:\LocalMachine\$store\$($State.os_state.cert_thumbprint)"
+            try { if (Test-Path $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop } } catch { $problems += "cert_${store}_remove_error" }
+        }
+    }
+    if ($State.os_state.instance_id -or $State.os_state.inf_published -or $State.os_state.cert_thumbprint) {
+        foreach ($service in 'AudioEndpointBuilder','Audiosrv') {
+            try { Restart-Service $service -Force -ErrorAction Stop } catch { $problems += "svc_${service}_restart_error" }
+        }
+    }
+    $State.cleanup = [pscustomobject]@{ attempted = $true; problems = $problems }
+    Add-UscStage -State $State -Stage 'cleanup' -Status ($(if ($problems.Count) {'error'} else {'ok'})) -Detail ($(if ($problems.Count) {$problems -join ','} else {'OS mutations removed best-effort'}))
+    Stop-UscStage
+}
+
+New-Item -ItemType Directory -Force -Path $WorkspaceRoot, $EvidenceDir | Out-Null
+$script:LogPath = Join-Path $EvidenceDir 'upstream-sysvad-comparison.log'
+New-Item -ItemType File -Force -Path $script:LogPath | Out-Null
+$state = [pscustomobject][ordered]@{
+    schema = 'upstream-sysvad-comparison/v1'; operation = 'compare'; status = 'not_run'; detail = 'UNSET'; exit_code = 1
+    started_utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'); recorded_utc = $null
+    inputs = [pscustomobject]@{ source_root = $SourceRoot; expected_source_rev = $ExpectedSourceRev; upstream_repo_url = $UpstreamRepoUrl; upstream_commit = $UpstreamCommit; arch = $Arch; configuration = $Configuration; timeout_seconds = $TimeoutSeconds }
+    upstream = [pscustomobject]@{ checkout_rev = $null; wil_submodule_rev = $null; license_sha256 = $null; sparse_paths = @('audio/sysvad','wil'); prebuilt_binary_used = $false }
+    runner = [pscustomobject]@{}
+    package = [pscustomobject]@{ solution_path = $null; generated_inf = $null; package_dir = $null; staged_package_dir = $null; sys_sha256 = $null; inf_sha256 = $null; cat_sha256 = $null; cert_thumbprint = $null; file_hashes = @() }
+    endpoint = [pscustomobject]@{ expected_render_name = 'SYSVAD Wave Speaker'; matched = $false; render = @(); sysvad_render = @() }
+    comparison = [pscustomobject]@{ schema = 'rf1118-upstream-sysvad-comparison/v1'; status = 'NotRun'; bounded_cases = @('r01-control','r03-post8_47ms','r08-cpal-raw'); case_mapping_note = 'task label R08-idle-recovery は既存 bounded case family には存在しないため、追加観測を作らず既存 R08 CPAL raw case r08-cpal-raw に conservative mapping した'; cases = @(); rvf_comparison = 'NotRun: this primitive observes upstream leg only; RVF artifacts are compared by evidence/document layer' }
+    os_state = [pscustomobject]@{ instance_id = $null; inf_published = $null; cert_thumbprint = $null }
+    stages = @(); artifacts = @(); cleanup = $null
+}
+
+$mutated = $false; $terminalStatus = 'error'; $terminalDetail = 'UNSET'
+try {
+    Start-UscStage 'environment'
+    $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+    $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $bcd = Invoke-UscProcess -FilePath 'bcdedit.exe' -Arguments @('/enum') -Timeout 20
+    $state.runner = [pscustomobject]@{ os_caption = $os.Caption; os_build = $os.BuildNumber; arch = $env:PROCESSOR_ARCHITECTURE; github_actions = $env:GITHUB_ACTIONS; runner_environment = $env:RUNNER_ENVIRONMENT; admin = $admin; testsigning = [bool](@($bcd.output | Where-Object { $_ -match 'testsigning\s+Yes' }).Count) }
+    Write-UscLog "os=$($os.Caption) build=$($os.BuildNumber) arch=$($env:PROCESSOR_ARCHITECTURE) admin=$admin testsigning=$($state.runner.testsigning)"
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or -not $admin -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or "$($os.Caption)" -notmatch 'Windows Server 2025') {
+        Add-UscStage -State $state -Stage 'environment' -Status 'blocked' -Detail 'UNSUPPORTED_ENVIRONMENT: ephemeral github-hosted Windows Server 2025 x64 admin runner required'
+        $terminalStatus = 'blocked'; $terminalDetail = 'UNSUPPORTED_ENVIRONMENT'; throw 'USC_STAGE_STOP'
+    }
+    Add-UscStage -State $state -Stage 'environment' -Status 'ok' -Detail "build=$($os.BuildNumber); testsigning=$($state.runner.testsigning)"
+    Stop-UscStage
+
+    Start-UscStage 'source-acquire'
+    $ruviformRev = Invoke-UscProcess -FilePath 'git.exe' -Arguments @('-C',$SourceRoot,'rev-parse','HEAD') -Timeout 30
+    $ruviformHead = (@($ruviformRev.output) | Select-Object -First 1)
+    Write-UscLog "  ruviform head=$ruviformHead expected=$ExpectedSourceRev"
+    if ($ruviformRev.exit_code -ne 0 -or $ruviformHead -ne $ExpectedSourceRev) {
+        Add-UscStage -State $state -Stage 'source-acquire' -Status 'error' -Detail "RUVIFORM_SOURCE_REV_MISMATCH expected=$ExpectedSourceRev actual=$ruviformHead"
+        $terminalStatus = 'error'; $terminalDetail = 'RUVIFORM_SOURCE_REV_MISMATCH'; throw 'USC_STAGE_STOP'
+    }
+    $upstreamRoot = Join-Path $WorkspaceRoot 'windows-driver-samples'
+    if (Test-Path -LiteralPath $upstreamRoot) { Remove-Item -LiteralPath $upstreamRoot -Recurse -Force }
+    $gitSteps = @(
+        @('clone','--filter=blob:none','--no-checkout', $UpstreamRepoUrl, $upstreamRoot),
+        @('-C', $upstreamRoot, 'sparse-checkout','init','--cone'),
+        @('-C', $upstreamRoot, 'sparse-checkout','set','audio/sysvad','wil'),
+        @('-C', $upstreamRoot, 'fetch','--depth','1','origin', $UpstreamCommit),
+        @('-C', $upstreamRoot, 'checkout','--detach', $UpstreamCommit),
+        @('-C', $upstreamRoot, 'submodule','update','--init','--depth','1','wil')
+    )
+    $gitFailed = $false
+    foreach ($args in $gitSteps) {
+        $r = Invoke-UscProcess -FilePath 'git.exe' -Arguments $args -Timeout ([Math]::Min(900,$TimeoutSeconds)) -WorkingDirectory $WorkspaceRoot
+        Write-UscOutput $r '  git: '
+        Write-UscLog "  git exit=$($r.exit_code) args=$($args -join ' ')"
+        if ($r.exit_code -ne 0) { $gitFailed = $true; break }
+    }
+    $rev = Invoke-UscProcess -FilePath 'git.exe' -Arguments @('-C',$upstreamRoot,'rev-parse','HEAD') -Timeout 30
+    $state.upstream.checkout_rev = (@($rev.output) | Select-Object -First 1)
+    $sub = Invoke-UscProcess -FilePath 'git.exe' -Arguments @('-C',$upstreamRoot,'submodule','status','--','wil') -Timeout 30
+    if ($sub.output -match '([0-9a-f]{40})') { $state.upstream.wil_submodule_rev = $Matches[1] }
+    $license = Join-Path $upstreamRoot 'LICENSE'
+    $state.upstream.license_sha256 = Get-UscHash $license
+    if ($gitFailed -or $state.upstream.checkout_rev -ne $UpstreamCommit) {
+        Add-UscStage -State $state -Stage 'source-acquire' -Status 'error' -Detail "UPSTREAM_SOURCE_ACQUIRE_FAILED rev=$($state.upstream.checkout_rev)"
+        $terminalStatus = 'error'; $terminalDetail = 'UPSTREAM_SOURCE_ACQUIRE_FAILED'; throw 'USC_STAGE_STOP'
+    }
+    Add-UscStage -State $state -Stage 'source-acquire' -Status 'ok' -Detail "rev=$UpstreamCommit; wil=$($state.upstream.wil_submodule_rev); license_sha256=$($state.upstream.license_sha256)"
+    Stop-UscStage
+
+    Start-UscStage 'wdk'
+    $surface = Get-UscBuildSurface -Arch $Arch
+    if ((-not $surface.msbuild -or -not $surface.toolset_count -or -not $surface.km_headers) -and $AllowWdkInstall) {
+        $winget = Get-Command winget -ErrorAction SilentlyContinue
+        if ($winget) {
+            $install = Invoke-UscProcess -FilePath $winget.Source -Arguments @('install','--id','Microsoft.WindowsWDK.10.0.26100','--exact','--accept-source-agreements','--accept-package-agreements','--disable-interactivity') -Timeout 1800
+            Write-UscOutput $install '  winget: '
+        }
+        $surface = Get-UscBuildSurface -Arch $Arch
+    }
+    if ($surface.msbuild) { Copy-UscDriverKitTasks -MSBuildPath $surface.msbuild }
+    if (-not $surface.msbuild -or -not $surface.toolset_count -or -not $surface.km_headers) {
+        Add-UscStage -State $state -Stage 'wdk' -Status 'absent' -Detail "WDK_ABSENT msbuild=$(if($surface.msbuild){'present'}else{'absent'}); toolsets=$($surface.toolset_count); kmHeaders=$($surface.km_headers)"
+        $terminalStatus = 'blocked'; $terminalDetail = 'WDK_ABSENT'; throw 'USC_STAGE_STOP'
+    }
+    Add-UscStage -State $state -Stage 'wdk' -Status 'ok' -Detail "toolsets=$($surface.toolset_count); kmHeaders=$($surface.km_headers); kmLibs=$($surface.km_libs)"
+    Stop-UscStage
+
+    Start-UscStage 'driver-build'
+    $solution = Join-Path $upstreamRoot 'audio\sysvad\sysvad.sln'
+    $state.package.solution_path = $solution
+    $build = Invoke-UscProcess -FilePath $surface.msbuild -Arguments @($solution,"/p:Configuration=$Configuration","/p:Platform=$Arch",'/v:m','/nologo') -Timeout ([Math]::Min(2400,$TimeoutSeconds)) -WorkingDirectory (Join-Path $upstreamRoot 'audio\sysvad')
+    Write-UscOutput $build '  '
+    Write-UscLog "  msbuild exit=$($build.exit_code) timed_out=$($build.timed_out)"
+    $generatedInfs = @(Get-ChildItem -LiteralPath (Join-Path $upstreamRoot 'audio\sysvad') -Recurse -Filter 'ComponentizedAudioSample.inf' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    if ($build.exit_code -ne 0 -or -not $generatedInfs.Count) {
+        Add-UscStage -State $state -Stage 'driver-build' -Status 'error' -Detail "UPSTREAM_DRIVER_BUILD_FAILED msbuild_exit=$($build.exit_code) generated_inf=$($generatedInfs.Count)" -ExitCode $build.exit_code
+        $terminalStatus = 'error'; $terminalDetail = 'UPSTREAM_DRIVER_BUILD_FAILED'; throw 'USC_STAGE_STOP'
+    }
+    $generatedInf = $null
+    $candidateDetails = @()
+    foreach ($candidate in $generatedInfs) {
+        $candidateDir = $candidate.Directory.FullName
+        $missing = @(@('tabletaudiosample.sys','keywordDetectorContosoAdapter.dll','sysvad.cat') | Where-Object { -not (Test-Path -LiteralPath (Join-Path $candidateDir $_)) })
+        $candidateDetails += "$candidateDir missing=$($missing -join ',')"
+        if (-not $missing.Count) { $generatedInf = $candidate; break }
+    }
+    foreach ($candidateDetail in $candidateDetails) { Write-UscLog "  package candidate: $candidateDetail" }
+    if (-not $generatedInf) {
+        Add-UscStage -State $state -Stage 'driver-build' -Status 'error' -Detail "UPSTREAM_PACKAGE_INCOMPLETE candidates=$($generatedInfs.Count)"
+        $terminalStatus = 'error'; $terminalDetail = 'UPSTREAM_PACKAGE_INCOMPLETE'; throw 'USC_STAGE_STOP'
+    }
+    $state.package.generated_inf = $generatedInf.FullName
+    $outDir = $generatedInf.Directory.FullName
+    $state.package.package_dir = $outDir
+    Add-UscStage -State $state -Stage 'driver-build' -Status 'ok' -Detail "outDir=$outDir" -ExitCode $build.exit_code
+    Stop-UscStage
+
+    Start-UscStage 'package-stage'
+    $pkgDir = Join-Path $WorkspaceRoot 'upstream-sysvad-pkg'
+    New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+    foreach ($f in @(Get-ChildItem -LiteralPath $outDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.inf','.sys','.cat','.dll' })) { Copy-Item -LiteralPath $f.FullName -Destination $pkgDir -Force }
+    $infPath = Join-Path $pkgDir 'ComponentizedAudioSample.inf'
+    $sysPath = Join-Path $pkgDir 'tabletaudiosample.sys'
+    $catPath = Join-Path $pkgDir 'sysvad.cat'
+    $dllPath = Join-Path $pkgDir 'keywordDetectorContosoAdapter.dll'
+    $state.package.staged_package_dir = $pkgDir
+    $state.package.inf_sha256 = Get-UscHash $infPath
+    $state.package.sys_sha256 = Get-UscHash $sysPath
+    $state.package.cat_sha256 = Get-UscHash $catPath
+    foreach ($path in @($infPath,$sysPath,$catPath,$dllPath)) {
+        if (-not (Test-Path -LiteralPath $path)) {
+            Add-UscStage -State $state -Stage 'package-stage' -Status 'error' -Detail "PACKAGE_STAGE_MISSING $path"
+            $terminalStatus = 'error'; $terminalDetail = 'PACKAGE_STAGE_MISSING'; throw 'USC_STAGE_STOP'
+        }
+    }
+    $state.package.file_hashes = @(@($infPath,$sysPath,$catPath,$dllPath) | ForEach-Object { [pscustomobject]@{ path = $_; sha256 = Get-UscHash $_ } })
+    Add-UscStage -State $state -Stage 'package-stage' -Status 'ok' -Detail "inf_sha256=$($state.package.inf_sha256); sys_sha256=$($state.package.sys_sha256); cat_sha256=$($state.package.cat_sha256)"
+    Stop-UscStage
+
+    Start-UscStage 'cert-sign'
+    try {
+        $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Upstream SysVAD Comparison (rf1118)' -CertStoreLocation 'Cert:\LocalMachine\My' -KeyLength 2048 -HashAlgorithm sha256 -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(2) -ErrorAction Stop
+        $cerPath = Join-Path $EvidenceDir 'upstream-sysvad-cert.cer'
+        Export-Certificate -Cert $cert -FilePath $cerPath -ErrorAction Stop | Out-Null
+        foreach ($store in 'Root','TrustedPublisher') { Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\LocalMachine\$store" -ErrorAction Stop | Out-Null }
+        $mutated = $true
+        $state.os_state.cert_thumbprint = $cert.Thumbprint
+        $state.package.cert_thumbprint = $cert.Thumbprint
+    } catch {
+        Add-UscStage -State $state -Stage 'cert-sign' -Status 'error' -Detail "CERT_CREATE_OR_INSTALL_FAILED $($_.Exception.Message)"
+        $terminalStatus = 'error'; $terminalDetail = 'CERT_CREATE_OR_INSTALL_FAILED'; throw 'USC_STAGE_STOP'
+    }
+    $signtool = Find-UscTool 'signtool.exe'
+    if (-not $signtool) {
+        Add-UscStage -State $state -Stage 'cert-sign' -Status 'absent' -Detail 'SIGNTOOL_ABSENT'
+        $terminalStatus = 'blocked'; $terminalDetail = 'SIGNTOOL_ABSENT'; throw 'USC_STAGE_STOP'
+    }
+    $signSum = 0
+    foreach ($target in @($sysPath,$dllPath,$catPath)) {
+        $sign = Invoke-UscProcess -FilePath $signtool -Arguments @('sign','/fd','sha256','/sha1',$cert.Thumbprint,'/sm','/v',$target) -Timeout 300
+        Write-UscOutput $sign '  '
+        $signSum += $sign.exit_code
+        $verify = Invoke-UscProcess -FilePath $signtool -Arguments @('verify','/pa','/v',$target) -Timeout 300
+        Write-UscOutput $verify '  verify: '
+        $signSum += $verify.exit_code
+    }
+    if ($signSum -ne 0) {
+        Add-UscStage -State $state -Stage 'cert-sign' -Status 'error' -Detail "SIGN_OR_VERIFY_FAILED exit_sum=$signSum" -ExitCode $signSum
+        $terminalStatus = 'error'; $terminalDetail = 'SIGN_OR_VERIFY_FAILED'; throw 'USC_STAGE_STOP'
+    }
+    Add-UscStage -State $state -Stage 'cert-sign' -Status 'ok' -Detail "thumbprint=$($cert.Thumbprint); targets=sys,dll,cat"
+    Stop-UscStage
+
+    Start-UscStage 'driver-install'
+    $add = Invoke-UscProcess -FilePath 'pnputil.exe' -Arguments @('/add-driver',$infPath,'/install') -Timeout 600
+    Write-UscOutput $add '  '
+    $published = $null
+    foreach ($line in @($add.output)) { if ($line -match 'Published Name\s*:\s*(oem\d+\.inf)') { $published = $Matches[1] } }
+    if (-not $published) {
+        $entries = Get-UscDriverStoreEntries
+        foreach ($entry in @($entries.entries)) { if ($entry.original_name -ieq 'componentizedaudiosample.inf') { $published = $entry.published_name; break } }
+    }
+    if ($add.exit_code -ne 0 -or -not $published) {
+        Add-UscStage -State $state -Stage 'driver-install' -Status 'error' -Detail "DRIVER_STORE_STAGE_FAILED exit=$($add.exit_code) published=$published" -ExitCode $add.exit_code
+        $terminalStatus = 'error'; $terminalDetail = 'DRIVER_STORE_STAGE_FAILED'; throw 'USC_STAGE_STOP'
+    }
+    $mutated = $true
+    $state.os_state.inf_published = $published
+    $hwid = 'ROOT\sysvad_ComponentizedAudioSample'
+    $dev = Invoke-UscProcess -FilePath (Get-Command pwsh).Source -Arguments @('-NoProfile','-NonInteractive','-File',(Join-Path $SourceRoot 'tools\testsigned-driver\TestDevice.ps1'),'-Action','create','-HardwareId',$hwid,'-ClassName','MEDIA','-ClassGuid','4d36e96c-e325-11ce-bfc1-08002be10318','-DeviceDescription','Virtual Audio Device (WDM) - Tablet Sample','-InfPath',$infPath) -Timeout 300 -WorkingDirectory $SourceRoot
+    Write-UscOutput $dev '  '
+    $instance = $null
+    foreach ($line in @($dev.output)) { if ($line -match '^instance_id=(.+)$') { $instance = $Matches[1].Trim() } }
+    if ($dev.exit_code -ne 0 -or -not $instance) {
+        Add-UscStage -State $state -Stage 'driver-install' -Status 'error' -Detail "DEVNODE_CREATE_FAILED exit=$($dev.exit_code) instance=$instance" -ExitCode $dev.exit_code
+        $terminalStatus = 'error'; $terminalDetail = 'DEVNODE_CREATE_FAILED'; throw 'USC_STAGE_STOP'
+    }
+    $mutated = $true
+    $state.os_state.instance_id = $instance
+    Add-UscStage -State $state -Stage 'driver-install' -Status 'ok' -Detail "published=$published; instance=$instance"
+    Stop-UscStage
+
+    Start-UscStage 'endpoint-readiness'
+    foreach ($service in 'AudioEndpointBuilder','Audiosrv') { try { Restart-Service $service -Force -ErrorAction Stop } catch {} }
+    $matched = $null; $sysvadRender = @(); $allEndpoints = @()
+    for ($i = 0; $i -lt 15; $i++) {
+        try {
+            $allEndpoints = @(Get-UscEndpointSnapshot)
+            $sysvadRender = @($allEndpoints | Where-Object { $_.FlowName -eq 'render' -and $_.Name -like 'SYSVAD*' } | ForEach-Object { [pscustomobject]@{ name = $_.Name; id = $_.Id; state = $_.State } })
+            $matched = @($allEndpoints | Where-Object { $_.FlowName -eq 'render' -and $_.Name -eq $state.endpoint.expected_render_name } | Select-Object -First 1)
+            if ($matched) { break }
+        } catch { Write-UscLog "  endpoint enumeration error: $($_.Exception.Message)" }
+        Start-Sleep -Seconds 2
+    }
+    $state.endpoint.render = @($allEndpoints | Where-Object FlowName -eq 'render' | ForEach-Object { [pscustomobject]@{ name = $_.Name; id = $_.Id; state = $_.State } })
+    $state.endpoint.sysvad_render = $sysvadRender
+    $state.endpoint.matched = [bool]$matched
+    foreach ($ep in $sysvadRender) { Write-UscLog "  sysvad render: $($ep.name) state=$($ep.state) id=$($ep.id)" }
+    if (-not $matched) {
+        Add-UscStage -State $state -Stage 'endpoint-readiness' -Status 'absent' -Detail "UPSTREAM_RENDER_ENDPOINT_ABSENT expected=$($state.endpoint.expected_render_name); sysvad_render=$($sysvadRender.Count)"
+        $terminalStatus = 'blocked'; $terminalDetail = 'UPSTREAM_RENDER_ENDPOINT_ABSENT'; throw 'USC_STAGE_STOP'
+    }
+    Add-UscStage -State $state -Stage 'endpoint-readiness' -Status 'ok' -Detail "endpoint=$($matched.Name); sysvad_render=$($sysvadRender.Count)"
+    Stop-UscStage
+
+    Start-UscStage 'cpal-probe'
+    $env:RF1118_CPAL_CASES = 'r01-control,r03-post8_47ms,r08-cpal-raw'
+    $env:RF1118_OUTPUT_ENDPOINT_NAME = $state.endpoint.expected_render_name
+    $env:RF1118_COMPARISON_DRIVER_KIND = 'upstream-sysvad'
+    $controller = Join-Path $SourceRoot 'tools\virtual-audio-driver\Invoke-CpalWasapiClockProbe.ps1'
+    $cpal = Invoke-UscProcess -FilePath (Get-Command pwsh).Source -Arguments @('-NoProfile','-NonInteractive','-File',$controller,'-Os','windows-2025') -Timeout ([Math]::Min(1800,$TimeoutSeconds)) -WorkingDirectory $SourceRoot
+    Write-UscOutput $cpal '  '
+    $probeDir = Join-Path $SourceRoot 'cpal-wasapi-probe-windows-2025'
+    $evidenceProbeDir = Join-Path $EvidenceDir 'cpal-wasapi-probe'
+    if (Test-Path -LiteralPath $probeDir) { Copy-Item -LiteralPath $probeDir -Destination $evidenceProbeDir -Recurse -Force }
+    $copied = (@($cpal.output | Where-Object { $_ -match '^cpal_probe_copied=(\d+)' } | Select-Object -Last 1) -join '')
+    $copyCount = 0; if ($copied -match '^cpal_probe_copied=(\d+)') { $copyCount = [int]$Matches[1] }
+    if ($copyCount -lt 3) {
+        Add-UscStage -State $state -Stage 'cpal-probe' -Status 'error' -Detail "CPAL_ARTIFACT_INCOMPLETE copied=$copyCount controller_exit=$($cpal.exit_code)" -ExitCode $cpal.exit_code
+        $terminalStatus = 'error'; $terminalDetail = 'CPAL_ARTIFACT_INCOMPLETE'; throw 'USC_STAGE_STOP'
+    }
+    Add-UscStage -State $state -Stage 'cpal-probe' -Status 'ok' -Detail "copied=$copyCount; controller_exit=$($cpal.exit_code)" -ExitCode $cpal.exit_code
+    Stop-UscStage
+
+    Start-UscStage 'comparison-analysis'
+    $caseResults = @(); $bad = @()
+    foreach ($label in @('r01-control','r03-post8_47ms','r08-cpal-raw')) {
+        $summaryPath = Join-Path $evidenceProbeDir "cpal-wasapi-summary-$label.json"
+        $eventsPath = Join-Path $evidenceProbeDir "cpal-wasapi-events-$label.jsonl"
+        if (-not (Test-Path -LiteralPath $summaryPath)) {
+            $caseResults += [pscustomobject]@{ label = $label; status = 'NotRun'; reason = 'summary artifact absent' }
+            $bad += "$label=summary-absent"; continue
+        }
+        $summary = Get-Content -LiteralPath $summaryPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $corr = $summary.cpal_raw_comparison.supply_frame_correlation
+        $events = @()
+        if (Test-Path -LiteralPath $eventsPath) {
+            foreach ($line in Get-Content -LiteralPath $eventsPath -Encoding UTF8 -ErrorAction SilentlyContinue) {
+                if ($line.Trim()) { try { $events += ($line | ConvertFrom-Json) } catch {} }
+            }
+        }
+        $paddingValues = @($events | Where-Object { $_.kind -eq 'output_callback' -and $null -ne $_.padding_frames } | ForEach-Object { [uint32]$_.padding_frames })
+        $ordinal = @($events | Where-Object { $_.kind -eq 'output_callback' } | ForEach-Object { [uint64]$_.process_ordinal })
+        $orderViolations = 0; for ($i = 1; $i -lt $ordinal.Count; $i++) { if ($ordinal[$i] -lt $ordinal[$i-1]) { $orderViolations++ } }
+        $record = [pscustomobject][ordered]@{
+            label = $label
+            status = $summary.verdict.status
+            endpoint_name = $summary.facts.endpoint_name
+            endpoint_selection = $summary.facts.endpoint_selection
+            fixed_conditions = $summary.fixed_conditions
+            write_window = [pscustomobject]@{
+                output_callback_events = $summary.analysis.output_callback_events
+                cpal_write_windows = $corr.cpal_write_windows
+                occurrence_rate = $(if ($summary.analysis.output_callback_events) { [double]$corr.cpal_write_windows / [double]$summary.analysis.output_callback_events } else { $null })
+                complete_adapter_matches = $corr.complete_adapter_matches
+                frame_count_mismatches = $corr.frame_count_mismatches
+                adapter_cursor_mismatches = $corr.adapter_cursor_mismatches
+                unconsumed_adapter_callbacks = $corr.unconsumed_adapter_callbacks
+                invalid_or_empty_write_windows = $corr.invalid_or_empty_write_windows
+            }
+            regressions = [pscustomobject]@{
+                raw_callback_timestamp = $summary.analysis.callback_timestamp_regressions
+                raw_playback_timestamp = $summary.analysis.playback_timestamp_regressions
+                adapter_callback_timestamp = $summary.analysis.adapter_callback_timestamp_regressions
+                adapter_playback_timestamp = $summary.analysis.adapter_playback_timestamp_regressions
+                stream_position = $summary.analysis.stream_position_regressions
+                device_position = $summary.analysis.device_position_regressions
+                raw_qpc = $summary.analysis.raw_qpc_regressions
+            }
+            position_padding_call_order = [pscustomobject]@{
+                output_callback_events_in_jsonl = @($events | Where-Object kind -eq 'output_callback').Count
+                padding_observed_count = $paddingValues.Count
+                padding_min = $(if ($paddingValues.Count) { ($paddingValues | Measure-Object -Minimum).Minimum } else { $null })
+                padding_max = $(if ($paddingValues.Count) { ($paddingValues | Measure-Object -Maximum).Maximum } else { $null })
+                process_ordinal_order_violations = $orderViolations
+                stream_position_regressions = $summary.analysis.stream_position_regressions
+                device_position_regressions = $summary.analysis.device_position_regressions
+            }
+            trigger_status = $summary.analysis.trigger_status
+            summary_sha256 = Get-UscHash $summaryPath
+            events_sha256 = Get-UscHash $eventsPath
+        }
+        $caseResults += $record
+        if ($record.status -ne 'Pass') { $bad += "$label=$($record.status)" }
+    }
+    $state.comparison.cases = $caseResults
+    if ($bad.Count) {
+        $state.comparison.status = 'NotRun'
+        Add-UscStage -State $state -Stage 'comparison-analysis' -Status 'error' -Detail "BOUNDED_CASE_INCOMPLETE $($bad -join ',')"
+        $terminalStatus = 'error'; $terminalDetail = 'BOUNDED_CASE_INCOMPLETE'; throw 'USC_STAGE_STOP'
+    }
+    $state.comparison.status = 'Pass'
+    $comparisonJson = Join-Path $EvidenceDir 'upstream-sysvad-comparison.json'
+    [IO.File]::WriteAllText($comparisonJson, ($state.comparison | ConvertTo-Json -Depth 12), [Text.UTF8Encoding]::new($false))
+    Add-UscStage -State $state -Stage 'comparison-analysis' -Status 'ok' -Detail 'bounded 3 cases observed; Pass means acquisition only, not absence of regressions'
+    $terminalStatus = 'ok'; $terminalDetail = 'BOUNDED_COMPARISON_OBSERVED'
+    Stop-UscStage
+} catch {
+    if ($_.Exception.Message -ne 'USC_STAGE_STOP') {
+        Write-UscLog "primitive error: $($_.Exception.Message)"
+        $terminalStatus = 'error'; $terminalDetail = 'PRIMITIVE_CONTRACT_ERROR'
+    }
+} finally {
+    Stop-UscStage
+    Invoke-UscCleanup -State $state
+    if ($state.package.staged_package_dir -and (Test-Path -LiteralPath $state.package.staged_package_dir)) {
+        Copy-Item -LiteralPath $state.package.staged_package_dir -Destination (Join-Path $EvidenceDir 'package') -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $state.status = $(if ($terminalStatus -eq 'ok') {'pass'} elseif ($terminalStatus -eq 'blocked') {'blocked'} else {$terminalStatus})
+    $state.detail = $terminalDetail
+    $state.exit_code = $(if ($terminalStatus -eq 'ok') {0} else {1})
+    if ($terminalDetail -eq 'PRIMITIVE_CONTRACT_ERROR') { $state.exit_code = 2 }
+    Add-UscArtifactManifest -State $state
+    Save-UscState -State $state
+    foreach ($key in 'RF1118_CPAL_CASES','RF1118_OUTPUT_ENDPOINT_NAME','RF1118_COMPARISON_DRIVER_KIND') { Remove-Item "Env:$key" -ErrorAction SilentlyContinue }
+}
+exit $state.exit_code
