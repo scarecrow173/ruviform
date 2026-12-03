@@ -219,6 +219,8 @@ function Get-UscEndpointContract {
         render_direction = 'render'
         wave_interface_refstring = 'WaveSpeaker'
         topology_interface_refstring = 'TopologySpeaker'
+        topology_pairing_source = 'ENDPOINT_MINIPAIR SpeakerMiniports'
+        mmdevice_topology_backlink_required = $false
         wave_inf_friendly_name = 'SYSVAD Wave Speaker'
         topology_inf_friendly_name = 'SYSVAD Topology Speaker'
         mmdevice_render_name = "Speakers ($deviceDescription)"
@@ -280,7 +282,6 @@ function Test-UscEndpointContractMatch([object]$Endpoint, [object]$Contract, [st
         device_identity = ($Endpoint.Name -and $Endpoint.Name.EndsWith($deviceSuffix, [StringComparison]::OrdinalIgnoreCase))
         jack_subtype = ($Endpoint.jack_sub_type -ieq $Contract.jack_subtype_guid)
         wave_interface_reference = ($Endpoint.wave_interface_reference -and ($Endpoint.wave_interface_reference -imatch ('[\\/]' + [regex]::Escape($Contract.wave_interface_refstring) + '$')))
-        topology_interface_reference = ($Endpoint.topology_interface_reference -and ($Endpoint.topology_interface_reference -imatch ('[\\/]' + [regex]::Escape($Contract.topology_interface_refstring) + '$')))
         parent_instance = ($Endpoint.parent_device_reference -and ($Endpoint.parent_device_reference -ieq $expectedParentReference))
     }
     $failed = @($checks.GetEnumerator() | Where-Object { -not $_.Value } | ForEach-Object Name)
@@ -348,6 +349,7 @@ function Test-UscEndpointContractSource([string]$UpstreamRoot, [string]$Generate
         [pscustomobject]@{ id = 'source-speaker-miniport-wave'; path = (Join-Path $UpstreamRoot 'audio\sysvad\TabletAudioSample\minipairs.h'); needle = 'L"WaveSpeaker"' },
         [pscustomobject]@{ id = 'source-speaker-miniport-topology'; path = (Join-Path $UpstreamRoot 'audio\sysvad\TabletAudioSample\minipairs.h'); needle = 'L"TopologySpeaker"' },
         [pscustomobject]@{ id = 'source-speaker-render-list'; path = (Join-Path $UpstreamRoot 'audio\sysvad\TabletAudioSample\minipairs.h'); needle = '&SpeakerMiniports' },
+        [pscustomobject]@{ id = 'source-speaker-minipair-pairing'; path = (Join-Path $UpstreamRoot 'audio\sysvad\TabletAudioSample\minipairs.h'); regex = '(?ms)PHYSICALCONNECTIONTABLE\s+SpeakerTopologyPhysicalConnections\[\]\s*=\s*\{.*?CONNECTIONTYPE_WAVE_OUTPUT.*?\};.*?ENDPOINT_MINIPAIR\s+SpeakerMiniports\s*=\s*\{.*?L"TopologySpeaker".*?L"WaveSpeaker".*?SpeakerTopologyPhysicalConnections.*?\};' },
         [pscustomobject]@{ id = 'source-speaker-jack-category'; path = (Join-Path $UpstreamRoot 'audio\sysvad\EndpointsCommon\speakertoptable.h'); needle = '&KSNODETYPE_SPEAKER' },
         [pscustomobject]@{ id = 'source-speaker-jack-config'; path = (Join-Path $UpstreamRoot 'audio\sysvad\EndpointsCommon\speakertoptable.h'); needle = 'KSAUDIO_SPEAKER_STEREO' },
         [pscustomobject]@{ id = 'source-speaker-port-connection'; path = (Join-Path $UpstreamRoot 'audio\sysvad\EndpointsCommon\speakertoptable.h'); needle = 'ePortConnIntegratedDevice' }
@@ -360,9 +362,16 @@ function Test-UscEndpointContractSource([string]$UpstreamRoot, [string]$Generate
             if (-not $textCache.ContainsKey($requirement.path)) {
                 $textCache[$requirement.path] = if (Test-Path -LiteralPath $requirement.path) { Read-UscTextFile $requirement.path } else { $null }
             }
-            $found = ($null -ne $textCache[$requirement.path] -and $textCache[$requirement.path].Contains($requirement.needle))
+            $text = $textCache[$requirement.path]
+            if ($null -eq $text) {
+                $found = $false
+            } elseif ($requirement.PSObject.Properties['regex']) {
+                $found = [regex]::IsMatch($text, $requirement.regex)
+            } else {
+                $found = $text.Contains($requirement.needle)
+            }
         } catch { $readError = $_.Exception.Message }
-        $checks += [pscustomobject]@{ id = $requirement.id; path = $requirement.path; needle = $requirement.needle; found = $found; error = $readError }
+        $checks += [pscustomobject]@{ id = $requirement.id; path = $requirement.path; needle = $(if ($requirement.PSObject.Properties['regex']) { $requirement.regex } else { $requirement.needle }); found = $found; error = $readError }
         if (-not $found) { $missing += $requirement.id }
     }
     return [pscustomobject]@{ pass = ($missing.Count -eq 0); missing = $missing; checks = $checks }
@@ -382,6 +391,22 @@ function Invoke-UscEndpointSelectionSelfTest {
         jack_sub_type = $valid.jack_sub_type; parent_device_reference = $valid.parent_device_reference
         wave_interface_reference = $valid.wave_interface_reference; topology_interface_reference = $null; registry_error = $null
     }
+    $artifactHeadphone = [pscustomobject]@{
+        FlowName = 'render'; Name = 'Headphones (Virtual Audio Device (WDM) - Tablet Sample)'; Id = '{0.0.0.00000000}.{00000000-0000-0000-0000-000000000004}'; State = 1
+        jack_sub_type = '{DFF21CE2-F70F-11D0-B917-00A0C9223196}'; parent_device_reference = $valid.parent_device_reference
+        wave_interface_reference = ($valid.wave_interface_reference -replace 'WaveSpeaker$', 'wavespeakerheadphone'); topology_interface_reference = $null; registry_error = $null
+    }
+    $artifactSpdif = [pscustomobject]@{
+        FlowName = 'render'; Name = 'SPDIF Interface (Virtual Audio Device (WDM) - Tablet Sample)'; Id = '{0.0.0.00000000}.{00000000-0000-0000-0000-000000000005}'; State = 1
+        jack_sub_type = '{DFF21FE5-F70F-11D0-B917-00A0C9223196}'; parent_device_reference = $valid.parent_device_reference
+        wave_interface_reference = ($valid.wave_interface_reference -replace 'WaveSpeaker$', 'wavespdif'); topology_interface_reference = $null; registry_error = $null
+    }
+    $artifactHdmi = [pscustomobject]@{
+        FlowName = 'render'; Name = 'SinkDescription Sample (Virtual Audio Device (WDM) - Tablet Sample)'; Id = '{0.0.0.00000000}.{00000000-0000-0000-0000-000000000006}'; State = 1
+        jack_sub_type = '{D1B9CC2A-F519-417F-91C9-55FA65481001}'; parent_device_reference = $valid.parent_device_reference
+        wave_interface_reference = ($valid.wave_interface_reference -replace 'WaveSpeaker$', 'wavehdmi')
+        topology_interface_reference = ($valid.topology_interface_reference -replace 'TopologySpeaker$', 'topologyhdmi'); registry_error = $null
+    }
     $oldName = [pscustomobject]@{
         FlowName = 'render'; Name = 'SYSVAD Wave Speaker'; Id = $valid.Id; State = 1
         jack_sub_type = $valid.jack_sub_type; parent_device_reference = $valid.parent_device_reference
@@ -391,8 +416,13 @@ function Invoke-UscEndpointSelectionSelfTest {
         FlowName = 'render'; Name = $valid.Name; Id = $valid.Id; State = 1
         jack_sub_type = '{DFF21CE2-F70F-11D0-B917-00A0C9223196}'; parent_device_reference = $valid.parent_device_reference
         wave_interface_reference = '{2}.\\?\ROOT#MEDIA#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\WaveSpeakerHeadphone'
-        topology_interface_reference = '{2}.\\?\ROOT#MEDIA#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\TopologySpeakerHeadphone'
+        topology_interface_reference = $null
         registry_error = $null
+    }
+    $captureShape = [pscustomobject]@{
+        FlowName = 'capture'; Name = $valid.Name; Id = $valid.Id; State = 1
+        jack_sub_type = $valid.jack_sub_type; parent_device_reference = $valid.parent_device_reference
+        wave_interface_reference = $valid.wave_interface_reference; topology_interface_reference = $null; registry_error = $null
     }
     $wrongParent = [pscustomobject]@{
         FlowName = 'render'; Name = $valid.Name; Id = $valid.Id; State = 1
@@ -412,9 +442,11 @@ function Invoke-UscEndpointSelectionSelfTest {
     $cases = @(
         [pscustomobject]@{ name = 'valid_unique'; expected = 'ok'; endpoints = @($valid) },
         [pscustomobject]@{ name = 'artifact_shape_null_topology_ok'; expected = 'ok'; endpoints = @($artifactSpeaker) },
+        [pscustomobject]@{ name = 'artifact_render_set_unique_ok'; expected = 'ok'; endpoints = @($artifactSpeaker,$artifactHeadphone,$artifactSpdif,$artifactHdmi) },
         [pscustomobject]@{ name = 'localized_prefix_ok'; expected = 'ok'; endpoints = @($localizedPrefix) },
         [pscustomobject]@{ name = 'old_wave_friendly_name_absent'; expected = 'absent'; endpoints = @($oldName) },
-        [pscustomobject]@{ name = 'wrong_headphone_topology_absent'; expected = 'absent'; endpoints = @($headphone) },
+        [pscustomobject]@{ name = 'wrong_headphone_identity_absent'; expected = 'absent'; endpoints = @($headphone) },
+        [pscustomobject]@{ name = 'capture_direction_absent'; expected = 'absent'; endpoints = @($captureShape) },
         [pscustomobject]@{ name = 'wrong_parent_absent'; expected = 'absent'; endpoints = @($wrongParent) },
         [pscustomobject]@{ name = 'duplicate_ambiguous'; expected = 'ambiguous'; endpoints = @($valid, $valid2) }
     )
@@ -625,7 +657,7 @@ try {
         Add-UscStage -State $state -Stage 'endpoint-contract' -Status 'error' -Detail "UPSTREAM_ENDPOINT_CONTRACT_UNPROVEN missing=$($contractEvidence.missing -join ',')"
         $terminalStatus = 'error'; $terminalDetail = 'UPSTREAM_ENDPOINT_CONTRACT_UNPROVEN'; throw 'USC_STAGE_STOP'
     }
-    Add-UscStage -State $state -Stage 'endpoint-contract' -Status 'ok' -Detail "WaveSpeaker/TopologySpeaker contract proven from generated INF and pinned source; wave_friendly_name=$($state.endpoint.contract.wave_inf_friendly_name) is not the MMDevice endpoint name"
+    Add-UscStage -State $state -Stage 'endpoint-contract' -Status 'ok' -Detail "WaveSpeaker/TopologySpeaker minipair contract proven from generated INF and pinned source; wave_friendly_name=$($state.endpoint.contract.wave_inf_friendly_name) is not the MMDevice endpoint name; MMDevice topology backlink is not required"
     Stop-UscStage
 
     Start-UscStage 'cert-sign'
@@ -741,7 +773,7 @@ try {
         $terminalStatus = 'blocked'; $terminalDetail = 'UPSTREAM_RENDER_ENDPOINT_AMBIGUOUS'; throw 'USC_STAGE_STOP'
     }
     if ($selection.status -ne 'ok') {
-        $detail = "UPSTREAM_RENDER_ENDPOINT_ABSENT expected=$($state.endpoint.expected_render_name); sysvad_render=$($selection.upstream_render.Count); wave_ref=$($state.endpoint.contract.wave_interface_refstring); topo_ref=$($state.endpoint.contract.topology_interface_refstring); jack=$($state.endpoint.contract.jack_subtype_name)"
+        $detail = "UPSTREAM_RENDER_ENDPOINT_ABSENT expected=$($state.endpoint.expected_render_name); sysvad_render=$($selection.upstream_render.Count); wave_ref=$($state.endpoint.contract.wave_interface_refstring); paired_topo_ref=$($state.endpoint.contract.topology_interface_refstring); jack=$($state.endpoint.contract.jack_subtype_name)"
         $state.endpoint.selection_detail = $detail
         Add-UscStage -State $state -Stage 'endpoint-readiness' -Status 'absent' -Detail $detail
         $terminalStatus = 'blocked'; $terminalDetail = 'UPSTREAM_RENDER_ENDPOINT_ABSENT'; throw 'USC_STAGE_STOP'

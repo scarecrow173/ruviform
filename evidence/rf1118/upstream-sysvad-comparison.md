@@ -6,7 +6,7 @@ Refs #1118
 
 本書は upstream SysVAD bounded comparison slice の実装・診断・ローカル検証証跡である。provisioned EXT-L3 comparison の Pass 証拠ではない。manual workflow 実走は merge 後に Coordinator が行い、その run artifact が正式な EXT-L3 evidence になる。
 
-現時点の comparison verdict は `NotRun` である。run 47067351248 は upstream driver build が成立せず、run 47101627957 は `wdk` / `driver-build` / `package-stage` まで進んだが `cert-sign` で停止した。両 leg の provisioned artifact はそろっていない。workflow の success は absence-is-data 設計どおり evidence artifact が残ったことだけを意味し、close evidence ではない。
+現時点の comparison verdict は `NotRun` である。run 47067351248 は upstream driver build が成立せず、run 47101627957 は `wdk` / `driver-build` / `package-stage` まで進んだが `cert-sign` で停止し、run 47113914467/47131038717 は install まで進んだが endpoint contract 側の誤りで readiness が成立しなかった。両 leg の provisioned artifact はそろっていない。workflow の success は absence-is-data 設計どおり evidence artifact が残ったことだけを意味し、close evidence ではない。
 
 ## run 47067351248 の失敗原因
 
@@ -45,6 +45,14 @@ pinned upstream source（`d49bb7d72f3651952b2b6e4ad28d14fe2247eb69`）と packag
 
 したがって原因は driver install/provisioning ではなく、lane が INF interface friendly name を MMDevice endpoint 名と誤認していたことである。
 
+## run 47131038717 の endpoint contract recheck
+
+run 47131038717（merge SHA `29ee7958`、PR #1160 取込後）では endpoint selection contract が生成 INF/pinned source を読み、`endpoint-contract` stage は `ok` まで進んだ。しかし `endpoint-readiness` は `UPSTREAM_RENDER_ENDPOINT_ABSENT` で停止した。artifact では目的 `Speakers (Virtual Audio Device (WDM) - Tablet Sample)` が render flow、jack subtype `{DFF21CE1-F70F-11D0-B917-00A0C9223196}`、wave interface refstring 末尾 `wavespeaker`、parent `{1}.ROOT\MEDIA\0000`、DeviceDesc suffix を満たしていたが、MMDevice topology backlink だけ null だった。Headphones/SPDIF も topology backlink null で、HDMI だけ `topologyhdmi` backlink を持っていた。
+
+pinned source では `ENDPOINT_MINIPAIR SpeakerMiniports` が `TopologySpeaker` と `WaveSpeaker` を同じ pair に置き、`SpeakerTopologyPhysicalConnections` が topology wave-out source と wave render source を `CONNECTIONTYPE_WAVE_OUTPUT` で接続する。generated INF は `WaveSpeaker`/`TopologySpeaker` の AddInterface/refstring を公開する。一方、MMDevice registry が endpoint ごとに topology backlink property を必ず公開するという contract は upstream INF/source に存在しない。
+
+したがって `topology_interface_reference=null` は driver install/provisioning failure ではなく、それを必須化した selector の contract error である。詳細な artifact 照合は `upstream-sysvad-comparison/endpoint-contract-recheck-run47131038717.txt` に記録した。
+
 ## lane 修正
 
 `tools/virtual-audio-driver/Invoke-UpstreamSysVadComparison.ps1` を次のように修正した。
@@ -57,8 +65,8 @@ pinned upstream source（`d49bb7d72f3651952b2b6e4ad28d14fe2247eb69`）と packag
 - `signtool.exe` candidate を PE machine type で分類し、x64 を優先、x64 不在時だけ x86 を x64 host compatible fallback として選択する。
 - arm64/unknown candidate だけの場合は sign/verify を起動せず、`cert-sign` stage `absent` / detail `SIGNTOOL_HOST_COMPATIBLE_ABSENT` で停止する。candidate 無しは `SIGNTOOL_ABSENT` と区別する。
 - `cert-sign` stage log に全 candidate の machine/path、成功時の stage detail に `signtool_machine` と選択 path を残す。
-- endpoint selection を upstream endpoint contract ベースに置き換えた。`endpoint-contract` stage で生成 INF と pinned source から interface/refstring/jack 情報を静的確認し、欠測時は `UPSTREAM_ENDPOINT_CONTRACT_UNPROVEN` で停止する。
-- 選択は render flow、`PKEY_AudioEndpoint_JackSubType` = `KSNODETYPE_SPEAKER`、wave/topology interface reference の refstring 末尾一致、parent device reference の install devnode instance id 一致、INF `DeviceDesc` suffix の合成で一意化する。OS 生成の localize 可能な名前 prefix と INF wave interface friendly name は選択条件に使わない。
+- endpoint selection を upstream endpoint contract ベースに置き換えた。`endpoint-contract` stage で生成 INF と pinned source から interface/refstring/minipair pairing/jack 情報を静的確認し、欠測時は `UPSTREAM_ENDPOINT_CONTRACT_UNPROVEN` で停止する。
+- 選択は render flow、`PKEY_AudioEndpoint_JackSubType` = `KSNODETYPE_SPEAKER`、wave interface reference の `WaveSpeaker` refstring 末尾一致、parent device reference の install devnode instance id 一致、INF `DeviceDesc` suffix の合成で一意化する。`TopologySpeaker` pairing は pinned source の `ENDPOINT_MINIPAIR SpeakerMiniports` から静的検証し、MMDevice topology backlink は informational evidence として残すが selection 条件にしない。OS 生成の localize 可能な名前 prefix と INF wave interface friendly name は選択条件に使わない。
 - 候補 0 は `UPSTREAM_RENDER_ENDPOINT_ABSENT`、複数は `UPSTREAM_RENDER_ENDPOINT_AMBIGUOUS` で fail-closed とし、全 render 候補の per-check 失敗内訳を state JSON `endpoint.candidates` に残す。解決した実 endpoint の friendly name を `RF1118_OUTPUT_ENDPOINT_NAME` として probe へ渡す。
 - 旧実装の `SYSVAD*` prefix filter と exact name 期待を除去した。broad な部分一致や先着選択への fallback はない。
 
@@ -120,9 +128,9 @@ synthetic summary/event artifact 3 case ずつで `Compare-RvfUpstreamCpalArtifa
 | `mise run lint ruviform-audio-test` | exit 0 |
 | `mise run test ruviform-audio-test` | exit 0 |
 | run artifact JSON parse | exit 0 |
-| endpoint selection selftest（`-SelfTest`、6 synthetic case） | exit 0 / `endpoint-selection-selftest.txt` |
+| endpoint selection selftest（`-SelfTest`、9 synthetic case） | exit 0 / `endpoint-selection-selftest.txt` |
 | live endpoint registry property extraction + fail-closed selection smoke | exit 0 / `endpoint-registry-live-evidence.txt` |
-| upstream INF/source contract needle 照合（`Test-UscEndpointContractSource` を run 47113914467 generated INF artifact + pinned clone へ実行） | exit 0 / 全 12 needle `found=True` / `endpoint-contract-source-validation.txt` |
+| upstream INF/source contract needle 照合（`Test-UscEndpointContractSource` を run 47131038717 generated INF artifact + pinned clone へ実行） | exit 0 / 全 13 needle `found=True` / `endpoint-contract-source-validation.txt` |
 
 補助証拠として、Windows PowerShell 5.1 parser では既存の `Compare-RvfUpstreamCpalArtifacts.ps1` が PowerShell 7 構文差分により parse error となる。workflow の実行 shell は `pwsh` であり、canonical な parser 検査も `pwsh` で行った。
 
@@ -136,8 +144,8 @@ merge後の manual workflow run では、少なくとも次を確認する必要
 4. x64/x86 `signtool.exe` がない環境では、`cert-sign` stage `absent` / detail `SIGNTOOL_HOST_COMPATIBLE_ABSENT` または `SIGNTOOL_ABSENT` で停止する。sign/verify 未実行を成功扱いにしない。
 5. build/install/endpoint/probe が成立しない場合、state JSON の正確な stage（`wdk`、`driver-build`、`cert-sign`、`driver-install`、`endpoint-readiness`、`cpal-probe`）が `blocked` / `absent` / `error` として残る。
 6. 両 leg の 3 case artifact がそろった場合だけ `rvf-upstream-comparison.json` が acquisition `Pass` になる。workflow success や state 存在だけを comparison Pass に読み替えない。
-7. `endpoint-contract` stage が `ok` で、contract evidence の 12 needle がすべて `found=true`。
-8. `endpoint-readiness` stage が `ok` の場合、detail の endpoint が `Speakers (Virtual Audio Device (WDM) - Tablet Sample)` で、state JSON `endpoint.matched_id`・`endpoint.candidates` の jack/refstring/parent 証拠が残る。cpal-probe summary の endpoint が同じ名前であること。
+7. `endpoint-contract` stage が `ok` で、contract evidence の 13 needle がすべて `found=true`。
+8. `endpoint-readiness` stage が `ok` の場合、detail の endpoint が `Speakers (Virtual Audio Device (WDM) - Tablet Sample)` で、state JSON `endpoint.matched_id`・`endpoint.candidates` の jack/`WaveSpeaker` wave interface refstring/parent 証拠が残る。MMDevice topology backlink は null でも失敗ではなく、値があれば informational evidence として残る。cpal-probe summary の endpoint が同じ名前であること。
 9. `endpoint-readiness` が `absent` / `ambiguous` の場合、全候補の per-check 失敗内訳（`endpoint.candidates[].failed_checks`）が artifact に残り、どの contract 要素が provisioned runner で成立しなかったかをそこから判断する。失敗を Pass に読み替えない。
 
 ## 未実施 / NotRun / gap

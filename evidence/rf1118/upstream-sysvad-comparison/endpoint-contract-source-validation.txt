@@ -1,15 +1,14 @@
-# endpoint contract source validation against run 47113914467 generated INF artifact + pinned upstream clone d49bb7d72f3651952b2b6e4ad28d14fe2247eb69
-  inf-render-interface: found=True
-  inf-topology-interface: found=True
-  inf-wave-refstring: found=True
-  inf-topology-refstring: found=True
-  inf-wave-friendly-name: found=True
-  inf-device-description: found=True
-  source-speaker-miniport-wave: found=True
-  source-speaker-miniport-topology: found=True
-  source-speaker-render-list: found=True
-  source-speaker-jack-category: found=True
-  source-speaker-jack-config: found=True
-  source-speaker-port-connection: found=True
 contract_pass=True missing=
-exit_code=0
+contract_check inf-render-interface found=True
+contract_check inf-topology-interface found=True
+contract_check inf-wave-refstring found=True
+contract_check inf-topology-refstring found=True
+contract_check inf-wave-friendly-name found=True
+contract_check inf-device-description found=True
+contract_check source-speaker-miniport-wave found=True
+contract_check source-speaker-miniport-topology found=True
+contract_check source-speaker-render-list found=True
+contract_check source-speaker-minipair-pairing found=True
+contract_check source-speaker-jack-category found=True
+contract_check source-speaker-jack-config found=True
+contract_check source-speaker-port-connection found=True
