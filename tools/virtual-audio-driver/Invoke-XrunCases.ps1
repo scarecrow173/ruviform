@@ -848,6 +848,30 @@ function Test-XrunFinalSchema($caseObject) {
   return ,$problems
 }
 
+function Get-XrunTriggerStatus([string]$caseName, [bool]$applied, $trace) {
+  if (-not $applied) { return 'not-configured' }
+  if ((Get-MapValue $trace 'decode_status') -ne 'decoded') { return 'unverified' }
+  if ($caseName -eq 'capture-content-gap-input-negative') {
+    if ((Get-MapValue $trace 'hit_ids') -contains '0x1004') { return 'driver-zero-fill-observed' }
+    return 'unverified'
+  }
+
+  $summary = Get-MapValue $trace 'diagnostic_summary'
+  $progress = @($summary.target_progression_events | Where-Object { $_.capture -and $_.injection_target })
+  if ($progress.reason_name -contains 'suppression-entry') { return 'notification-suppression-observed' }
+  $allocations = @($summary.allocation_events | Where-Object { $_.capture -and $_.injection_target })
+  $skipped = @($summary.target_timer_state_events | Where-Object { $_.action_name -eq 'skipped-zero-interval' })
+  if ($allocations.Count -eq 1 -and
+      $allocations[0].allocation_path_name -eq 'allocate-audio-buffer-non-notification' -and
+      $allocations[0].status -eq '0x00000000' -and
+      $allocations[0].notification_interval_ms -eq 0 -and
+      $skipped.Count -gt 0 -and $progress.Count -gt 0 -and
+      -not ($progress | Where-Object { $_.completion_index -ne 0 -or $_.packet_counter_low16 -ne 0 })) {
+    return 'blocked-by-non-notification-allocation'
+  }
+  return 'unverified'
+}
+
 function New-XrunFinalCase([string]$caseName, [string]$scenarioName, [string]$result, [string]$detail, [bool]$applied, [string]$cleanup, $observation, [string]$stdoutName, [string]$stderrName, [string]$controllerName, [object]$trace = $null) {
   $runId = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'not-applicable-local' }
   $attempt = if ($env:GITHUB_RUN_ATTEMPT) { $env:GITHUB_RUN_ATTEMPT } else { 'not-applicable-local' }
@@ -874,6 +898,7 @@ function New-XrunFinalCase([string]$caseName, [string]$scenarioName, [string]$re
       start_frame = if ($caseName -eq 'capture-content-gap-input-negative') { $StartFrame } else { $null }
       frame_count = if ($caseName -eq 'capture-content-gap-input-negative') { $FrameCount } else { $null }
       applied = $applied
+      trigger_status = Get-XrunTriggerStatus $caseName $applied $trace
       cleanup = $cleanup; reload_boundary = 'stream-open'
     }
     oracle = [ordered]@{
@@ -1264,6 +1289,24 @@ function Invoke-XrunValidateOnly {
   $summaryProbe = Get-XrunDiagnosticSummary @($allocationHits[0], $timerHits[0], $progressHits[0], $zeroHits[0], $frameHits[0])
   $summaryValid = ($null -ne $summaryProbe.target_allocation -and $summaryProbe.target_allocation.allocation_path_name -eq 'allocate-audio-buffer-non-notification' -and @($summaryProbe.target_timer_state_events).Count -eq 1 -and @($summaryProbe.target_progression_events).Count -eq 1 -and @($summaryProbe.target_frame_quantum_provenance_events).Count -eq 1)
   $checks += [ordered]@{ label = 'synthetic-diagnostic-summary'; valid = $summaryValid; expected = $true; result = $summaryValid; reason = 'artifact-summary-target-allocation-timer-progression' }
+
+  $triggerTrace = @{ decode_status = 'decoded'; diagnostic_summary = $summaryProbe; hit_ids = @() }
+  $positiveName = 'capture-overflow-drop-input'
+  $triggerValid = (Get-XrunTriggerStatus $positiveName $true $triggerTrace) -eq 'unverified'
+  $summaryProbe.target_progression_events[0].completion_index = 0
+  $summaryProbe.target_progression_events[0].packet_counter_low16 = 0
+  $summaryProbe.target_allocation.status = '0x00000000'
+  $triggerValid = $triggerValid -and
+    (Get-XrunTriggerStatus $positiveName $true $triggerTrace) -eq 'blocked-by-non-notification-allocation'
+  $summaryProbe.target_progression_events[0].reason_name = 'suppression-entry'
+  $triggerValid = $triggerValid -and
+    (Get-XrunTriggerStatus $positiveName $true $triggerTrace) -eq 'notification-suppression-observed' -and
+    (Get-XrunTriggerStatus $positiveName $false $triggerTrace) -eq 'not-configured' -and
+    (Get-XrunTriggerStatus $positiveName $true $null) -eq 'unverified'
+  $triggerTrace.hit_ids = @('0x1004')
+  $triggerValid = $triggerValid -and
+    (Get-XrunTriggerStatus 'capture-content-gap-input-negative' $true $triggerTrace) -eq 'driver-zero-fill-observed'
+  $checks += [ordered]@{ label = 'driver-trigger-evidence'; valid = $triggerValid; expected = $true; result = $triggerValid; reason = 'driver-trigger-status-independent-of-registry-write-and-oracle' }
 
   $registryNamesValid = (@('RvfXrunScenario', 'RvfXrunStartPacket', 'RvfXrunPacketCount', 'RvfXrunStartFrame', 'RvfXrunFrameCount') | Where-Object { $_ -notin $script:XrunValues }).Count -eq 0
   $checks += [ordered]@{ label = 'registry-surface-names'; valid = $registryNamesValid; expected = $true; result = $registryNamesValid; reason = 'packet-and-frame-values-cleanup-readback-surface' }
