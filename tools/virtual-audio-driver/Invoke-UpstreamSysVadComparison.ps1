@@ -17,7 +17,8 @@ param(
     [ValidateSet('x64')][string]$Arch = 'x64',
     [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
     [int]$TimeoutSeconds = 3600,
-    [switch]$AllowWdkInstall
+    [switch]$AllowWdkInstall,
+    [switch]$SelfTest
 )
 
 $ErrorActionPreference = 'Continue'
@@ -209,6 +210,220 @@ function Get-UscEndpointSnapshot {
     Initialize-RvfMmDeviceProbeType
     return @([RvfMmDeviceProbe]::EnumerateActive())
 }
+
+function Get-UscEndpointContract {
+    $deviceDescription = 'Virtual Audio Device (WDM) - Tablet Sample'
+    return [pscustomobject][ordered]@{
+        device_description = $deviceDescription
+        hardware_id = 'ROOT\sysvad_ComponentizedAudioSample'
+        render_direction = 'render'
+        wave_interface_refstring = 'WaveSpeaker'
+        topology_interface_refstring = 'TopologySpeaker'
+        wave_inf_friendly_name = 'SYSVAD Wave Speaker'
+        topology_inf_friendly_name = 'SYSVAD Topology Speaker'
+        mmdevice_render_name = "Speakers ($deviceDescription)"
+        jack_subtype_name = 'KSNODETYPE_SPEAKER'
+        jack_subtype_guid = '{DFF21CE1-F70F-11D0-B917-00A0C9223196}'
+        topology_channel_config = 'KSAUDIO_SPEAKER_STEREO'
+        topology_port_connection = 'ePortConnIntegratedDevice'
+    }
+}
+function ConvertTo-UscText($Value) {
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [array]) { return (@($Value) -join ';') }
+    return [string]$Value
+}
+function Get-UscRegistryPropertyValue([object]$Properties, [string]$Guid, [int]$PropertyId) {
+    if (-not $Properties) { return $null }
+    $wanted = "{$Guid},$PropertyId"
+    foreach ($property in $Properties.PSObject.Properties) {
+        if ($property.Name -ieq $wanted) { return ConvertTo-UscText $property.Value }
+    }
+    return $null
+}
+function Get-UscEndpointRegistryEvidence([object]$Endpoint) {
+    $result = [pscustomobject][ordered]@{
+        jack_sub_type = $null
+        device_desc = $null
+        parent_device_reference = $null
+        wave_interface_reference = $null
+        topology_interface_reference = $null
+        registry_error = $null
+    }
+    if (-not $Endpoint.Id) { $result.registry_error = 'endpoint id absent'; return $result }
+    if ($Endpoint.Id -notmatch '^\{0\.0\.[01]\.00000000\}\.(\{[0-9a-fA-F-]{36}\})$') {
+        $result.registry_error = "unexpected endpoint id shape: $($Endpoint.Id)"
+        return $result
+    }
+    $guidKey = $Matches[1]
+    $flowKey = if ($Endpoint.FlowName -eq 'render') { 'Render' } elseif ($Endpoint.FlowName -eq 'capture') { 'Capture' } else { $null }
+    if (-not $flowKey) { $result.registry_error = "unexpected flow: $($Endpoint.FlowName)"; return $result }
+    $path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\$flowKey\$guidKey\Properties"
+    try {
+        if (-not (Test-Path -LiteralPath $path)) { $result.registry_error = "registry properties absent: $path"; return $result }
+        $properties = Get-ItemProperty -LiteralPath $path -ErrorAction Stop
+        $result.jack_sub_type = Get-UscRegistryPropertyValue $properties '1da5d803-d492-4edd-8c23-e0c0ffee7f0e' 8
+        $result.device_desc = Get-UscRegistryPropertyValue $properties 'a45c254e-df1c-4efd-8020-67d146a850e0' 2
+        $result.parent_device_reference = Get-UscRegistryPropertyValue $properties 'b3f8fa53-0004-438e-9003-51a46e139bfc' 2
+        $result.topology_interface_reference = Get-UscRegistryPropertyValue $properties 'b3f8fa53-0004-438e-9003-51a46e139bfc' 11
+        $result.wave_interface_reference = Get-UscRegistryPropertyValue $properties '233164c8-1b2c-4c7d-bc68-b671687a2567' 1
+    } catch {
+        $result.registry_error = $_.Exception.Message
+    }
+    return $result
+}
+function Test-UscEndpointContractMatch([object]$Endpoint, [object]$Contract, [string]$ExpectedInstanceId) {
+    $expectedParentReference = '{1}.' + $ExpectedInstanceId
+    $deviceSuffix = ' (' + $Contract.device_description + ')'
+    $checks = [ordered]@{
+        flow = ($Endpoint.FlowName -eq $Contract.render_direction)
+        device_identity = ($Endpoint.Name -and $Endpoint.Name.EndsWith($deviceSuffix, [StringComparison]::OrdinalIgnoreCase))
+        jack_subtype = ($Endpoint.jack_sub_type -ieq $Contract.jack_subtype_guid)
+        wave_interface_reference = ($Endpoint.wave_interface_reference -and ($Endpoint.wave_interface_reference -imatch ('[\\/]' + [regex]::Escape($Contract.wave_interface_refstring) + '$')))
+        topology_interface_reference = ($Endpoint.topology_interface_reference -and ($Endpoint.topology_interface_reference -imatch ('[\\/]' + [regex]::Escape($Contract.topology_interface_refstring) + '$')))
+        parent_instance = ($Endpoint.parent_device_reference -and ($Endpoint.parent_device_reference -ieq $expectedParentReference))
+    }
+    $failed = @($checks.GetEnumerator() | Where-Object { -not $_.Value } | ForEach-Object Name)
+    return [pscustomobject][ordered]@{
+        name = $Endpoint.Name; id = $Endpoint.Id; state = $Endpoint.State; flow = $Endpoint.FlowName
+        jack_sub_type = $Endpoint.jack_sub_type
+        parent_device_reference = $Endpoint.parent_device_reference
+        wave_interface_reference = $Endpoint.wave_interface_reference
+        topology_interface_reference = $Endpoint.topology_interface_reference
+        registry_error = $Endpoint.registry_error
+        checks = [pscustomobject]$checks
+        failed_checks = $failed
+        contract_match = ($failed.Count -eq 0)
+    }
+}
+function Select-UscSpeakerEndpoint([object[]]$Endpoints, [string]$ExpectedInstanceId) {
+    $contract = Get-UscEndpointContract
+    $evaluations = @()
+    foreach ($endpoint in @($Endpoints)) {
+        if ($endpoint.FlowName -ne 'render') { continue }
+        $evaluations += Test-UscEndpointContractMatch -Endpoint $endpoint -Contract $contract -ExpectedInstanceId $ExpectedInstanceId
+    }
+    $matches = @($evaluations | Where-Object contract_match)
+    $suffix = ' (' + $contract.device_description + ')'
+    $upstreamRender = @($Endpoints | Where-Object { $_.FlowName -eq 'render' -and $_.Name -and $_.Name.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { [pscustomobject]@{ name = $_.Name; id = $_.Id; state = $_.State } })
+    $reasonCounts = [ordered]@{}
+    foreach ($evaluation in @($evaluations | Where-Object { -not $_.contract_match })) {
+        foreach ($failedCheck in @($evaluation.failed_checks)) {
+            if (-not $reasonCounts.Contains($failedCheck)) { $reasonCounts[$failedCheck] = 0 }
+            $reasonCounts[$failedCheck]++
+        }
+    }
+    $status = if ($matches.Count -eq 1) { 'ok' } elseif ($matches.Count -eq 0) { 'absent' } else { 'ambiguous' }
+    return [pscustomobject][ordered]@{
+        status = $status
+        endpoint = $(if ($matches.Count -eq 1) { $matches[0] } else { $null })
+        matches = $matches
+        evaluations = $evaluations
+        upstream_render = $upstreamRender
+        rejected_reason_counts = [pscustomobject]$reasonCounts
+        contract = $contract
+    }
+}
+function Read-UscTextFile([string]$Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xff -and $bytes[1] -eq 0xfe) {
+        return [Text.Encoding]::Unicode.GetString($bytes)
+    }
+    $probeLen = [Math]::Min(200, $bytes.Length - 1)
+    $oddNulls = 0
+    for ($i = 1; $i -lt $probeLen; $i += 2) { if ($bytes[$i] -eq 0) { $oddNulls++ } }
+    if ($probeLen -gt 20 -and $oddNulls -gt ($probeLen / 4)) {
+        return [Text.Encoding]::Unicode.GetString($bytes)
+    }
+    return [Text.Encoding]::UTF8.GetString($bytes)
+}
+function Test-UscEndpointContractSource([string]$UpstreamRoot, [string]$GeneratedInfPath) {
+    $requirements = @(
+        [pscustomobject]@{ id = 'inf-render-interface'; path = $GeneratedInfPath; needle = 'AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker%, SYSVAD.I.WaveSpeaker' },
+        [pscustomobject]@{ id = 'inf-topology-interface'; path = $GeneratedInfPath; needle = 'AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologySpeaker%, SYSVAD.I.TopologySpeaker' },
+        [pscustomobject]@{ id = 'inf-wave-refstring'; path = $GeneratedInfPath; needle = 'KSNAME_WaveSpeaker="WaveSpeaker"' },
+        [pscustomobject]@{ id = 'inf-topology-refstring'; path = $GeneratedInfPath; needle = 'KSNAME_TopologySpeaker="TopologySpeaker"' },
+        [pscustomobject]@{ id = 'inf-wave-friendly-name'; path = $GeneratedInfPath; needle = 'SYSVAD.WaveSpeaker.szPname="SYSVAD Wave Speaker"' },
+        [pscustomobject]@{ id = 'inf-device-description'; path = $GeneratedInfPath; needle = 'SYSVAD_SA.DeviceDesc="Virtual Audio Device (WDM) - Tablet Sample"' },
+        [pscustomobject]@{ id = 'source-speaker-miniport-wave'; path = (Join-Path $UpstreamRoot 'audio\sysvad\TabletAudioSample\minipairs.h'); needle = 'L"WaveSpeaker"' },
+        [pscustomobject]@{ id = 'source-speaker-miniport-topology'; path = (Join-Path $UpstreamRoot 'audio\sysvad\TabletAudioSample\minipairs.h'); needle = 'L"TopologySpeaker"' },
+        [pscustomobject]@{ id = 'source-speaker-render-list'; path = (Join-Path $UpstreamRoot 'audio\sysvad\TabletAudioSample\minipairs.h'); needle = '&SpeakerMiniports' },
+        [pscustomobject]@{ id = 'source-speaker-jack-category'; path = (Join-Path $UpstreamRoot 'audio\sysvad\EndpointsCommon\speakertoptable.h'); needle = '&KSNODETYPE_SPEAKER' },
+        [pscustomobject]@{ id = 'source-speaker-jack-config'; path = (Join-Path $UpstreamRoot 'audio\sysvad\EndpointsCommon\speakertoptable.h'); needle = 'KSAUDIO_SPEAKER_STEREO' },
+        [pscustomobject]@{ id = 'source-speaker-port-connection'; path = (Join-Path $UpstreamRoot 'audio\sysvad\EndpointsCommon\speakertoptable.h'); needle = 'ePortConnIntegratedDevice' }
+    )
+    $textCache = @{}
+    $checks = @(); $missing = @()
+    foreach ($requirement in $requirements) {
+        $found = $false; $readError = $null
+        try {
+            if (-not $textCache.ContainsKey($requirement.path)) {
+                $textCache[$requirement.path] = if (Test-Path -LiteralPath $requirement.path) { Read-UscTextFile $requirement.path } else { $null }
+            }
+            $found = ($null -ne $textCache[$requirement.path] -and $textCache[$requirement.path].Contains($requirement.needle))
+        } catch { $readError = $_.Exception.Message }
+        $checks += [pscustomobject]@{ id = $requirement.id; path = $requirement.path; needle = $requirement.needle; found = $found; error = $readError }
+        if (-not $found) { $missing += $requirement.id }
+    }
+    return [pscustomobject]@{ pass = ($missing.Count -eq 0); missing = $missing; checks = $checks }
+}
+function Invoke-UscEndpointSelectionSelfTest {
+    $instanceId = 'ROOT\MEDIA\0000'
+    $valid = [pscustomobject]@{
+        FlowName = 'render'; Name = 'Speakers (Virtual Audio Device (WDM) - Tablet Sample)'; Id = '{0.0.0.00000000}.{00000000-0000-0000-0000-000000000001}'; State = 1
+        jack_sub_type = '{DFF21CE1-F70F-11D0-B917-00A0C9223196}'
+        parent_device_reference = '{1}.ROOT\MEDIA\0000'
+        wave_interface_reference = '{2}.\\?\ROOT#MEDIA#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\WaveSpeaker'
+        topology_interface_reference = '{2}.\\?\ROOT#MEDIA#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\TopologySpeaker'
+        registry_error = $null
+    }
+    $oldName = [pscustomobject]@{
+        FlowName = 'render'; Name = 'SYSVAD Wave Speaker'; Id = $valid.Id; State = 1
+        jack_sub_type = $valid.jack_sub_type; parent_device_reference = $valid.parent_device_reference
+        wave_interface_reference = $valid.wave_interface_reference; topology_interface_reference = $valid.topology_interface_reference; registry_error = $null
+    }
+    $headphone = [pscustomobject]@{
+        FlowName = 'render'; Name = $valid.Name; Id = $valid.Id; State = 1
+        jack_sub_type = '{DFF21CE2-F70F-11D0-B917-00A0C9223196}'; parent_device_reference = $valid.parent_device_reference
+        wave_interface_reference = '{2}.\\?\ROOT#MEDIA#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\WaveSpeakerHeadphone'
+        topology_interface_reference = '{2}.\\?\ROOT#MEDIA#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\TopologySpeakerHeadphone'
+        registry_error = $null
+    }
+    $wrongParent = [pscustomobject]@{
+        FlowName = 'render'; Name = $valid.Name; Id = $valid.Id; State = 1
+        jack_sub_type = $valid.jack_sub_type; parent_device_reference = '{1}.ROOT\MEDIA\9999'
+        wave_interface_reference = $valid.wave_interface_reference; topology_interface_reference = $valid.topology_interface_reference; registry_error = $null
+    }
+    $localizedPrefix = [pscustomobject]@{
+        FlowName = 'render'; Name = 'Lautsprecher (Virtual Audio Device (WDM) - Tablet Sample)'; Id = $valid.Id; State = 1
+        jack_sub_type = $valid.jack_sub_type; parent_device_reference = $valid.parent_device_reference
+        wave_interface_reference = $valid.wave_interface_reference; topology_interface_reference = $valid.topology_interface_reference; registry_error = $null
+    }
+    $valid2 = [pscustomobject]@{
+        FlowName = 'render'; Name = $valid.Name; Id = '{0.0.0.00000000}.{00000000-0000-0000-0000-000000000002}'; State = 1
+        jack_sub_type = $valid.jack_sub_type; parent_device_reference = $valid.parent_device_reference
+        wave_interface_reference = $valid.wave_interface_reference; topology_interface_reference = $valid.topology_interface_reference; registry_error = $null
+    }
+    $cases = @(
+        [pscustomobject]@{ name = 'valid_unique'; expected = 'ok'; endpoints = @($valid) },
+        [pscustomobject]@{ name = 'localized_prefix_ok'; expected = 'ok'; endpoints = @($localizedPrefix) },
+        [pscustomobject]@{ name = 'old_wave_friendly_name_absent'; expected = 'absent'; endpoints = @($oldName) },
+        [pscustomobject]@{ name = 'wrong_headphone_topology_absent'; expected = 'absent'; endpoints = @($headphone) },
+        [pscustomobject]@{ name = 'wrong_parent_absent'; expected = 'absent'; endpoints = @($wrongParent) },
+        [pscustomobject]@{ name = 'duplicate_ambiguous'; expected = 'ambiguous'; endpoints = @($valid, $valid2) }
+    )
+    $failed = @()
+    foreach ($case in $cases) {
+        $selection = Select-UscSpeakerEndpoint -Endpoints $case.endpoints -ExpectedInstanceId $instanceId
+        $pass = ($selection.status -eq $case.expected)
+        Write-Host "selftest_$($case.name)=$($selection.status) expected=$($case.expected) result=$(if ($pass) {'pass'} else {'fail'})"
+        if (-not $pass) { $failed += $case.name }
+    }
+    if ($failed.Count) { Write-Host "endpoint_selection_selftest=fail failed=$($failed -join ',')"; return 1 }
+    Write-Host 'endpoint_selection_selftest=pass'
+    return 0
+}
+
 function Add-UscArtifactManifest([object]$State) {
     $files = @(Get-ChildItem -LiteralPath $EvidenceDir -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName)
     $State.artifacts = @($files | ForEach-Object { [pscustomobject]@{ path = $_.FullName; sha256 = Get-UscHash $_.FullName; bytes = $_.Length } })
@@ -242,6 +457,10 @@ function Invoke-UscCleanup([object]$State) {
     Stop-UscStage
 }
 
+if ($SelfTest) {
+    exit (Invoke-UscEndpointSelectionSelfTest)
+}
+
 New-Item -ItemType Directory -Force -Path $WorkspaceRoot, $EvidenceDir | Out-Null
 $script:LogPath = Join-Path $EvidenceDir 'upstream-sysvad-comparison.log'
 New-Item -ItemType File -Force -Path $script:LogPath | Out-Null
@@ -253,7 +472,7 @@ $state = [pscustomobject][ordered]@{
     runner = [pscustomobject]@{}
     toolchain = [pscustomobject]@{}
     package = [pscustomobject]@{ solution_path = $null; generated_inf = $null; package_dir = $null; staged_package_dir = $null; sys_sha256 = $null; inf_sha256 = $null; cat_sha256 = $null; cert_thumbprint = $null; file_hashes = @() }
-    endpoint = [pscustomobject]@{ expected_render_name = 'SYSVAD Wave Speaker'; matched = $false; render = @(); sysvad_render = @() }
+    endpoint = [pscustomobject]@{ contract = Get-UscEndpointContract; expected_render_name = (Get-UscEndpointContract).mmdevice_render_name; selection_status = 'not_run'; selection_detail = ''; matched = $false; matched_name = $null; matched_id = $null; render = @(); sysvad_render = @(); candidates = @(); contract_evidence = $null }
     comparison = [pscustomobject]@{ schema = 'rf1118-upstream-sysvad-comparison/v1'; status = 'NotRun'; bounded_cases = @('r01-control','r03-post8_47ms','r08-cpal-raw'); case_mapping_note = 'task label R08-idle-recovery は既存 bounded case family には存在しないため、追加観測を作らず既存 R08 CPAL raw case r08-cpal-raw に conservative mapping した'; cases = @(); rvf_comparison = 'NotRun: this primitive observes upstream leg only; RVF artifacts are compared by evidence/document layer' }
     os_state = [pscustomobject]@{ instance_id = $null; inf_published = $null; cert_thumbprint = $null }
     stages = @(); artifacts = @(); cleanup = $null
@@ -393,6 +612,16 @@ try {
     Add-UscStage -State $state -Stage 'package-stage' -Status 'ok' -Detail "inf_sha256=$($state.package.inf_sha256); sys_sha256=$($state.package.sys_sha256); cat_sha256=$($state.package.cat_sha256)"
     Stop-UscStage
 
+    Start-UscStage 'endpoint-contract'
+    $contractEvidence = Test-UscEndpointContractSource -UpstreamRoot $upstreamRoot -GeneratedInfPath $infPath
+    $state.endpoint.contract_evidence = $contractEvidence
+    if (-not $contractEvidence.pass) {
+        Add-UscStage -State $state -Stage 'endpoint-contract' -Status 'error' -Detail "UPSTREAM_ENDPOINT_CONTRACT_UNPROVEN missing=$($contractEvidence.missing -join ',')"
+        $terminalStatus = 'error'; $terminalDetail = 'UPSTREAM_ENDPOINT_CONTRACT_UNPROVEN'; throw 'USC_STAGE_STOP'
+    }
+    Add-UscStage -State $state -Stage 'endpoint-contract' -Status 'ok' -Detail "WaveSpeaker/TopologySpeaker contract proven from generated INF and pinned source; wave_friendly_name=$($state.endpoint.contract.wave_inf_friendly_name) is not the MMDevice endpoint name"
+    Stop-UscStage
+
     Start-UscStage 'cert-sign'
     try {
         $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Upstream SysVAD Comparison (rf1118)' -CertStoreLocation 'Cert:\LocalMachine\My' -KeyLength 2048 -HashAlgorithm sha256 -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(2) -ErrorAction Stop
@@ -465,30 +694,60 @@ try {
 
     Start-UscStage 'endpoint-readiness'
     foreach ($service in 'AudioEndpointBuilder','Audiosrv') { try { Restart-Service $service -Force -ErrorAction Stop } catch {} }
-    $matched = $null; $sysvadRender = @(); $allEndpoints = @()
+    $selection = $null; $endpointRows = @(); $allEndpoints = @()
     for ($i = 0; $i -lt 15; $i++) {
         try {
             $allEndpoints = @(Get-UscEndpointSnapshot)
-            $sysvadRender = @($allEndpoints | Where-Object { $_.FlowName -eq 'render' -and $_.Name -like 'SYSVAD*' } | ForEach-Object { [pscustomobject]@{ name = $_.Name; id = $_.Id; state = $_.State } })
-            $matched = @($allEndpoints | Where-Object { $_.FlowName -eq 'render' -and $_.Name -eq $state.endpoint.expected_render_name } | Select-Object -First 1)
-            if ($matched) { break }
+            $endpointRows = @()
+            foreach ($endpoint in @($allEndpoints)) {
+                $registryEvidence = Get-UscEndpointRegistryEvidence $endpoint
+                $endpointRows += [pscustomobject]@{
+                    FlowName = $endpoint.FlowName; Name = $endpoint.Name; Id = $endpoint.Id; State = $endpoint.State
+                    jack_sub_type = $registryEvidence.jack_sub_type
+                    device_desc = $registryEvidence.device_desc
+                    parent_device_reference = $registryEvidence.parent_device_reference
+                    wave_interface_reference = $registryEvidence.wave_interface_reference
+                    topology_interface_reference = $registryEvidence.topology_interface_reference
+                    registry_error = $registryEvidence.registry_error
+                }
+            }
+            $selection = Select-UscSpeakerEndpoint -Endpoints $endpointRows -ExpectedInstanceId $state.os_state.instance_id
+            if ($selection.status -ne 'absent') { break }
         } catch { Write-UscLog "  endpoint enumeration error: $($_.Exception.Message)" }
         Start-Sleep -Seconds 2
     }
-    $state.endpoint.render = @($allEndpoints | Where-Object FlowName -eq 'render' | ForEach-Object { [pscustomobject]@{ name = $_.Name; id = $_.Id; state = $_.State } })
-    $state.endpoint.sysvad_render = $sysvadRender
-    $state.endpoint.matched = [bool]$matched
-    foreach ($ep in $sysvadRender) { Write-UscLog "  sysvad render: $($ep.name) state=$($ep.state) id=$($ep.id)" }
-    if (-not $matched) {
-        Add-UscStage -State $state -Stage 'endpoint-readiness' -Status 'absent' -Detail "UPSTREAM_RENDER_ENDPOINT_ABSENT expected=$($state.endpoint.expected_render_name); sysvad_render=$($sysvadRender.Count)"
+    if (-not $selection) { $selection = Select-UscSpeakerEndpoint -Endpoints @() -ExpectedInstanceId $state.os_state.instance_id }
+    $state.endpoint.render = @($endpointRows | Where-Object FlowName -eq 'render' | ForEach-Object { [pscustomobject]@{ name = $_.Name; id = $_.Id; state = $_.State; jack_sub_type = $_.jack_sub_type; parent_device_reference = $_.parent_device_reference; wave_interface_reference = $_.wave_interface_reference; topology_interface_reference = $_.topology_interface_reference; registry_error = $_.registry_error } })
+    $state.endpoint.sysvad_render = $selection.upstream_render
+    $state.endpoint.candidates = $selection.evaluations
+    $state.endpoint.selection_status = $selection.status
+    $state.endpoint.matched = ($selection.status -eq 'ok')
+    if ($selection.endpoint) {
+        $state.endpoint.matched_name = $selection.endpoint.name
+        $state.endpoint.matched_id = $selection.endpoint.id
+    }
+    foreach ($ep in $selection.upstream_render) { Write-UscLog "  upstream sysvad render: $($ep.name) state=$($ep.state) id=$($ep.id)" }
+    foreach ($evaluation in $selection.evaluations) { Write-UscLog "  endpoint candidate: name=$($evaluation.name) match=$($evaluation.contract_match) failed=$($evaluation.failed_checks -join ',') id=$($evaluation.id)" }
+    if ($selection.status -eq 'ambiguous') {
+        $detail = "UPSTREAM_RENDER_ENDPOINT_AMBIGUOUS expected=$($state.endpoint.expected_render_name); matches=$($selection.matches.Count); sysvad_render=$($selection.upstream_render.Count)"
+        $state.endpoint.selection_detail = $detail
+        Add-UscStage -State $state -Stage 'endpoint-readiness' -Status 'blocked' -Detail $detail
+        $terminalStatus = 'blocked'; $terminalDetail = 'UPSTREAM_RENDER_ENDPOINT_AMBIGUOUS'; throw 'USC_STAGE_STOP'
+    }
+    if ($selection.status -ne 'ok') {
+        $detail = "UPSTREAM_RENDER_ENDPOINT_ABSENT expected=$($state.endpoint.expected_render_name); sysvad_render=$($selection.upstream_render.Count); wave_ref=$($state.endpoint.contract.wave_interface_refstring); topo_ref=$($state.endpoint.contract.topology_interface_refstring); jack=$($state.endpoint.contract.jack_subtype_name)"
+        $state.endpoint.selection_detail = $detail
+        Add-UscStage -State $state -Stage 'endpoint-readiness' -Status 'absent' -Detail $detail
         $terminalStatus = 'blocked'; $terminalDetail = 'UPSTREAM_RENDER_ENDPOINT_ABSENT'; throw 'USC_STAGE_STOP'
     }
-    Add-UscStage -State $state -Stage 'endpoint-readiness' -Status 'ok' -Detail "endpoint=$($matched.Name); sysvad_render=$($sysvadRender.Count)"
+    $detail = "endpoint=$($selection.endpoint.name); id=$($selection.endpoint.id); sysvad_render=$($selection.upstream_render.Count); jack=$($selection.endpoint.jack_sub_type); parent=$($selection.endpoint.parent_device_reference)"
+    $state.endpoint.selection_detail = $detail
+    Add-UscStage -State $state -Stage 'endpoint-readiness' -Status 'ok' -Detail $detail
     Stop-UscStage
 
     Start-UscStage 'cpal-probe'
     $env:RF1118_CPAL_CASES = 'r01-control,r03-post8_47ms,r08-cpal-raw'
-    $env:RF1118_OUTPUT_ENDPOINT_NAME = $state.endpoint.expected_render_name
+    $env:RF1118_OUTPUT_ENDPOINT_NAME = $state.endpoint.matched_name
     $env:RF1118_COMPARISON_DRIVER_KIND = 'upstream-sysvad'
     $controller = Join-Path $SourceRoot 'tools\virtual-audio-driver\Invoke-CpalWasapiClockProbe.ps1'
     $cpal = Invoke-UscProcess -FilePath (Get-Command pwsh).Source -Arguments @('-NoProfile','-NonInteractive','-File',$controller,'-Os','windows-2025') -Timeout ([Math]::Min(1800,$TimeoutSeconds)) -WorkingDirectory $SourceRoot

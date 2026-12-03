@@ -1,0 +1,6 @@
+status=absent matches=0 evaluations=3
+  eval name=LG FULL HD (NVIDIA High Definition Audio) failed=device_identity,jack_subtype,wave_interface_reference,topology_interface_reference,parent_instance
+  eval name=Digital Audio (S/PDIF) (High Definition Audio Device) failed=device_identity,jack_subtype,wave_interface_reference,topology_interface_reference,parent_instance
+  eval name=LG FULL HD (NVIDIA High Definition Audio) failed=device_identity,jack_subtype,wave_interface_reference,topology_interface_reference,parent_instance
+live_selection=pass (correctly absent on machine without sysvad)
+exit_code=0

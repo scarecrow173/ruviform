@@ -75,7 +75,7 @@ script は GitHub-hosted Windows Server 2025 x64 admin ephemeral runner 以外�
 
 `R08-idle-recovery` は既存 matrix に存在しないため、新しい無制限観測を作らず `r08-cpal-raw` に mapping した。このことは state JSON、spec、evidence に明記した。
 
-upstream SysVAD の base INF は `SYSVAD Wave Speaker` を含む複数 endpoint を公開する。本 slice は render-only の exact endpoint だけを選択し、capture pair や topology 差異を正規化しない。APO extension INF は install しない。
+upstream SysVAD の base INF は speaker/headphone/SPDIF 等の複数 render endpoint を公開し、`SYSVAD Wave Speaker` は wave interface の friendly name であって MMDevice endpoint 名ではない。run 47113914467 で endpoint-readiness が `UPSTREAM_RENDER_ENDPOINT_ABSENT` となった直接原因は、この INF friendly name を OS endpoint 名と誤認して exact match したことだった。実際の MMDevice endpoint 名は OS endpoint builder が jack topology から生成し、`Speakers (Virtual Audio Device (WDM) - Tablet Sample)` のように `<jack 名> (<DeviceDesc>)` となる。本 slice は render-only の speaker endpoint を、jack subtype（`KSNODETYPE_SPEAKER`）・wave/topology interface refstring（`WaveSpeaker`/`TopologySpeaker`）・parent devnode instance id・INF `DeviceDesc` suffix の contract で一意に選択し、capture pair や topology 差異を正規化しない。APO extension INF は install しない。選択ロジックは `Select-UscSpeakerEndpoint` に集約し、`-SelfTest` で synthetic case（valid/localized prefix/旧 friendly name 拒否/headphone 拒否/wrong parent 拒否/duplicate ambiguous）を local で検証できる。
 
 ## 検証記録の所在
 

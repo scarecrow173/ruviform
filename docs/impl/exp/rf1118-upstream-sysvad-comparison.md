@@ -29,7 +29,7 @@ metadata:
 
 upstream `microsoft/Windows-driver-samples` commit `d49bb7d72f3651952b2b6e4ad28d14fe2247eb69` を一時領域へ clone し、`audio/sysvad/sysvad.sln`、package project、`TabletAudioSample`、`EndpointsCommon`、APO project、`wil` submodule の構成を確認した。`ComponentizedAudioSample.inx` は `$ARCH$` / `$KMDFVERSION$` を持つ tokenized INF で、WDK package build が生成 INF/catalog を作る前提とした。
 
-hardware id は `ROOT\sysvad_ComponentizedAudioSample`、render friendly name は `SYSVAD Wave Speaker`、catalog は `sysvad.cat`、必要 binary は `tabletaudiosample.sys` と `keywordDetectorContosoAdapter.dll` であることを upstream INF から確認した。
+hardware id は `ROOT\sysvad_ComponentizedAudioSample`、catalog は `sysvad.cat`、必要 binary は `tabletaudiosample.sys` と `keywordDetectorContosoAdapter.dll` であることを upstream INF から確認した。なお当初「render friendly name は `SYSVAD Wave Speaker`」と記録したが、これは誤りだった。`SYSVAD Wave Speaker` は INF `AddInterface` section の wave interface friendly name（`SYSVAD.WaveSpeaker.szPname`）であり、MMDevice endpoint の friendly name ではない。MMDevice endpoint 名は OS audio endpoint builder が jack topology から `<jack 表示名> (<DeviceDesc>)` として生成する。
 
 local host には Visual Studio BuildTools/MSBuild はあったが `WindowsKernelModeDriver10.0` toolset がなく、upstream build は MSB8020 で compiler へ到達しなかった。これは upstream source 不整合ではなく local toolchain 不足である。workflow は GitHub-hosted runner で WDK install を行う。
 
@@ -47,6 +47,18 @@ run 47101627957（head SHA `8cf9fee0db62a8282a72bfb60e794d19db5dea34`）では�
 
 修正後は同じ local WDK layout で x64 `signtool.exe` が選択されることを確認した。synthetic candidate ordering では、arm64 が先でも x64 を優先すること、x64 がない場合だけ x86 を選ぶこと、arm64/unknown のみでは選択結果が null になることを確認した。結果は `signtool-host-selection-smoke.txt` に記録した。local では driver package への実署名は行っていない。
 
+### run 47113914467 の endpoint readiness failure analysis
+
+run 47113914467（merge SHA `1b6a03da5c00495383caeed1e4f3b7739d9efeb4`）では signing repair が provisioned runner で確認され、`wdk` / `driver-build` / `package-stage` / `cert-sign` / `driver-install` / cleanup がすべて `ok` まで進んだ。一方 `endpoint-readiness` は `UPSTREAM_RENDER_ENDPOINT_ABSENT` で blocked となり、comparison は upstream leg 不在で `NotRun` のままだった。
+
+保存 artifact `upstream-sysvad-state.json` の endpoint 列挙では、active render endpoint として `SinkDescription Sample` / `SPDIF Interface` / `Headphones` / `Speakers`（いずれも suffix ` (Virtual Audio Device (WDM) - Tablet Sample)`）が見つかった。期待名 `SYSVAD Wave Speaker` の exact match は 0 件だった。`SYSVAD*` prefix filter も 0 件であり、これは endpoint が十分に現れてからの polling 後だったため、単純な startup timing 問題ではない。
+
+pinned upstream source と package artifact の generated INF（UTF-16）を照合した結果、`SYSVAD Wave Speaker` は `SYSVAD.WaveSpeaker.szPname`、すなわち `AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker%, SYSVAD.I.WaveSpeaker` の interface friendly name であり、MMDevice endpoint 名ではないことが確定した。Windows の MMDevice endpoint 名は audio endpoint builder が `<jack 表示名> (<DeviceDesc>)` として生成し、`Speakers (Virtual Audio Device (WDM) - Tablet Sample)` という観測と一致する。speaker endpoint の topology は `EndpointsCommon/speakertoptable.h` の bridge pin jack description で `KSNODETYPE_SPEAKER` / `KSAUDIO_SPEAKER_STEREO` / `ePortConnIntegratedDevice` であり、`speakertopo.cpp` は `KSPROPERTY_JACK_DESCRIPTION` をサポートするため endpoint property `PKEY_AudioEndpoint_JackSubType` に反映される。INF `AddInterface` refstring は `WaveSpeaker` / `TopologySpeaker` で、device interface reference path の末尾に現れる。
+
+したがって原因は driver install/provisioning の欠陥ではなく、lane の期待名が upstream endpoint contract と一致していなかったことである。修正では名前の broad matching ではなく、render flow + jack subtype + wave/topology refstring + parent devnode instance id + INF DeviceDesc suffix の合成で一意化し、解決した実 endpoint 名を probe へ渡す方式とした。
+
+local Windows machine の active endpoint に対し、primitive と同じ registry property extraction を実行し、全 endpoint で parent device reference（`{1}.<instance id>` 形式）と wave interface reference、speaker 系 endpoint で topology interface reference が取得できることを確認した。SPDIF endpoint では topology reference を持たない例も観測されたが、SysVAD speaker endpoint は topology miniport を持つため contract 上必要な property である。合成 selection を live endpoint に適用すると全候補が per-check 失敗内訳つきで正しく reject され、`absent` fail-closed となることを確認した。出力は `evidence/rf1118/upstream-sysvad-comparison/endpoint-registry-live-evidence.txt`、synthetic selftest は `endpoint-selection-selftest.txt` に記録した。
+
 ### comparison merger smoke
 
 synthetic summary/event artifact 3 case ずつを使い、`Compare-RvfUpstreamCpalArtifacts.ps1` を実行した。両 leg そろった入力では exit 0 / comparison status `Pass`、欠測入力では exit 1 / `NotRun` の Markdown/JSON が生成されることを確認した。`Pass` が artifact acquisition だけを意味することは generated Markdown にも明記されている。
@@ -57,7 +69,7 @@ synthetic summary/event artifact 3 case ずつを使い、`Compare-RvfUpstreamCp
 
 ## 未実施と理由
 
-- upstream SysVAD signing/install/endpoint/probe on provisioned runner after signing repair: `NotRun`。manual workflow は merge後に実行する。
+- upstream SysVAD endpoint readiness/probe/comparison on provisioned runner after endpoint repair: `NotRun`。manual workflow は merge後に実行する。signing/install 自体は run 47113914467 で `ok` 確認済み。
 - RVF/upstream 実測 comparison: `NotRun`。upstream leg の complete artifact がまだ存在しない。
 - endpoint-readiness / driver install / cleanup の実測: `NotRun`。run 47101627957 は `cert-sign` で停止し、local では mutation を防ぐ guard により blocked。
 - xrun/device-loss fault: `NotRun`。本 slice の非目標。
