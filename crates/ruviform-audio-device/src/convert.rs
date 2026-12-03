@@ -596,10 +596,10 @@ pub(crate) fn read_interleaved(
             chunk,
             &mut scratch[..len],
         );
-        // Per-chunk timestamp synthesis: chunk starting at `frame` was
-        // captured `frame / sample_rate` seconds after the buffer
-        // head, so both instants shift by that offset (same rule as
-        // the output direction).
+        // chunk 先頭 frame は buffer head より `frame / sample_rate`
+        // 秒後に capture されるため、capture 側の media timing だけを
+        // 進める。`callback` は backend invocation instant であり、
+        // 分割 chunk は別々の backend invocation ではないので共有する。
         let chunk_info = if frame == 0 || sample_rate == 0 {
             info
         } else {
@@ -628,18 +628,20 @@ fn unpack_interleaved(src: &[f32], channels: usize, frames: usize, dst: &mut [f3
     }
 }
 
-/// Synthesizes the per-chunk [`InputCallbackInfo`]: both instants shift
-/// by `frame_offset / sample_rate` seconds expressed as
-/// [`DEVICE_CLOCK_TIMEBASE`] (nanosecond) ticks — the input-direction
-/// mirror of [`chunk_timestamp_info`]. `clock_domain` is carried
-/// unchanged and `frame_position` advances by the chunk's frame offset
-/// when present (`None` on the cpal path, `Some` on the Windows
-/// WASAPI-native path — Issue #565).
+/// 分割 chunk 用の [`InputCallbackInfo`] を合成する。`callback` は
+/// backend invocation instant なので全 chunk で共有し、`capture` だけを
+/// chunk 先頭 frame の capture media timing に対応する
+/// `frame_offset / sample_rate` 秒分進める。オフセットは
+/// [`DEVICE_CLOCK_TIMEBASE`]（ナノ秒）整数 tick で表す。`clock_domain`
+/// は変えず、`frame_position` は存在するとき chunk の frame offset
+/// 分進める（cpal path では `None`、Windows WASAPI-native path では
+/// `Some` — Issue #565）。
 ///
-/// On `checked_add` overflow the original instant is kept rather than
-/// losing the timestamp; capture provenance is preserved.
+/// `capture` の `checked_add` が overflow した場合は timestamp を落とさず
+/// 元の capture instant を残し、capture provenance も維持する。`callback`
+/// は加算対象ではないため、この fallback の影響を受けない。
 ///
-/// **RT contract:** RT-suitable — integer math only, no allocation.
+/// **RT contract:** RT-suitable — 整数演算のみ、確保なし。
 fn chunk_input_timestamp_info(
     info: InputCallbackInfo,
     frame_offset: usize,
@@ -653,11 +655,7 @@ fn chunk_input_timestamp_info(
     let delta = MediaDuration::new(offset, DEVICE_CLOCK_TIMEBASE);
     InputCallbackInfo {
         timestamp: InputTimestamp {
-            callback: info
-                .timestamp
-                .callback
-                .checked_add(delta)
-                .unwrap_or(info.timestamp.callback),
+            callback: info.timestamp.callback,
             capture: info.timestamp.capture.map(|capture| MediaTimestamp {
                 time: capture.time.checked_add(delta).unwrap_or(capture.time),
                 provenance: capture.provenance,
@@ -1609,8 +1607,9 @@ mod tests {
         assert_eq!(collected.len(), 3);
         // Chunk frame counts 4, 4, 2 — planar slabs verify order.
         let expected_frames = [4_usize, 4, 2];
-        // At 48 kHz each chunk's instants shift by `f_k * 1e9 / 48_000`
-        // ns: 0, 83_333, 166_666.
+        // 48 kHz では chunk の capture media timing が
+        // `f_k * 1e9 / 48_000` ns だけ進む: 0, 83_333, 166_666。
+        // callback invocation instant は進めない。
         let expected_offsets = [0_i64, 83_333, 166_666];
         let mut frame_base = 0_usize;
         for ((slab, channels, frames, info), (&ef, &offset)) in collected
@@ -1626,7 +1625,7 @@ mod tests {
                 assert_eq!(*sample, expected, "slab[{i}]");
             }
             frame_base += ef;
-            assert_eq!(info.timestamp.callback.value(), 1_000 + offset);
+            assert_eq!(info.timestamp.callback.value(), 1_000);
             let capture = info.timestamp.capture.unwrap();
             assert_eq!(capture.time.value(), 500 + offset);
             assert_eq!(capture.provenance, TimestampProvenance::Derived);
@@ -1677,9 +1676,9 @@ mod tests {
     }
 
     #[test]
-    fn chunk_input_timestamp_info_shifts_both_instants() {
-        // 4 frames at 48 kHz → 83_333 ns offset; capture provenance and
-        // clock_domain pass through unchanged.
+    fn chunk_input_timestamp_info_shifts_capture_not_callback() {
+        // 48 kHz の 4 frames は 83_333 ns の capture offset になる。
+        // callback、capture provenance、clock_domain は変えない。
         let info = InputCallbackInfo {
             timestamp: InputTimestamp {
                 callback: MediaTime::new(10_000, DEVICE_CLOCK_TIMEBASE),
@@ -1692,7 +1691,7 @@ mod tests {
             frame_position: Some(1_000),
         };
         let shifted = chunk_input_timestamp_info(info, 4, 48_000);
-        assert_eq!(shifted.timestamp.callback.value(), 93_333);
+        assert_eq!(shifted.timestamp.callback.value(), 10_000);
         let capture = shifted.timestamp.capture.unwrap();
         assert_eq!(capture.time.value(), 92_333);
         assert_eq!(capture.provenance, TimestampProvenance::Carried);
@@ -1702,6 +1701,24 @@ mod tests {
         );
         // `frame_position` advances by the chunk's frame offset.
         assert_eq!(shifted.frame_position, Some(1_004));
+    }
+
+    #[test]
+    fn chunk_input_timestamp_info_preserves_unreported_capture_and_position() {
+        // `None` は backend が値を報告できない境界を表す。packet 分割で
+        // その境界を合成 capture instant や frame position へ変えない。
+        let info = InputCallbackInfo {
+            timestamp: InputTimestamp {
+                callback: MediaTime::new(10_000, DEVICE_CLOCK_TIMEBASE),
+                capture: None,
+            },
+            clock_domain: ruviform_media_core::ClockDomainId::MONOTONIC,
+            frame_position: None,
+        };
+        let shifted = chunk_input_timestamp_info(info, 4, 48_000);
+        assert_eq!(shifted.timestamp.callback.value(), 10_000);
+        assert!(shifted.timestamp.capture.is_none());
+        assert_eq!(shifted.frame_position, None);
     }
 
     #[test]
