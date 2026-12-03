@@ -377,6 +377,11 @@ function Invoke-UscEndpointSelectionSelfTest {
         topology_interface_reference = '{2}.\\?\ROOT#MEDIA#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\TopologySpeaker'
         registry_error = $null
     }
+    $artifactSpeaker = [pscustomobject]@{
+        FlowName = $valid.FlowName; Name = $valid.Name; Id = '{0.0.0.00000000}.{00000000-0000-0000-0000-000000000003}'; State = $valid.State
+        jack_sub_type = $valid.jack_sub_type; parent_device_reference = $valid.parent_device_reference
+        wave_interface_reference = $valid.wave_interface_reference; topology_interface_reference = $null; registry_error = $null
+    }
     $oldName = [pscustomobject]@{
         FlowName = 'render'; Name = 'SYSVAD Wave Speaker'; Id = $valid.Id; State = 1
         jack_sub_type = $valid.jack_sub_type; parent_device_reference = $valid.parent_device_reference
@@ -406,6 +411,7 @@ function Invoke-UscEndpointSelectionSelfTest {
     }
     $cases = @(
         [pscustomobject]@{ name = 'valid_unique'; expected = 'ok'; endpoints = @($valid) },
+        [pscustomobject]@{ name = 'artifact_shape_null_topology_ok'; expected = 'ok'; endpoints = @($artifactSpeaker) },
         [pscustomobject]@{ name = 'localized_prefix_ok'; expected = 'ok'; endpoints = @($localizedPrefix) },
         [pscustomobject]@{ name = 'old_wave_friendly_name_absent'; expected = 'absent'; endpoints = @($oldName) },
         [pscustomobject]@{ name = 'wrong_headphone_topology_absent'; expected = 'absent'; endpoints = @($headphone) },
