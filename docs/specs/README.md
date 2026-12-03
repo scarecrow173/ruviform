@@ -347,3 +347,4 @@ Directory: `docs/specs`
 | SPEC-Rf1118OutputCallbackTimestampFix01 | rf#1118 output callback timestamp contract fix | proposed | [rf1118-output-callback-timestamp-fix.md](./rf1118-output-callback-timestamp-fix.md) |
 | SPEC-Rf1118CloseoutEvaluation01 | rf#1118 closeout evidence evaluation | proposed | [rf1118-closeout-evaluation.md](./rf1118-closeout-evaluation.md) |
 | SPEC-Rf1118InputChunkAttr01 | rf#1118 input chunk timestamp measured attribution | proposed | [rf1118-input-chunk-attribution.md](./rf1118-input-chunk-attribution.md) |
+| SPEC-Rf1118InputCallbackTimestampFix01 | rf#1118 input callback timestamp contract fix | proposed | [rf1118-input-callback-timestamp-fix.md](./rf1118-input-callback-timestamp-fix.md) |
