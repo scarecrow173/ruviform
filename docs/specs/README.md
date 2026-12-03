@@ -345,3 +345,4 @@ Directory: `docs/specs`
 | SPEC-Rf1118CpalRawProbe01 | rf#1118 CPAL raw scheduling probe | proposed | [rf1118-cpal-raw-probe.md](./rf1118-cpal-raw-probe.md) |
 | SPEC-Rf1118AdapterChunkAttribution01 | rf#1118 adapter chunk timestamp attribution | proposed | [rf1118-adapter-chunk-attribution.md](./rf1118-adapter-chunk-attribution.md) |
 | SPEC-Rf1118OutputCallbackTimestampFix01 | rf#1118 output callback timestamp contract fix | proposed | [rf1118-output-callback-timestamp-fix.md](./rf1118-output-callback-timestamp-fix.md) |
+| SPEC-Rf1118CloseoutEvaluation01 | rf#1118 closeout evidence evaluation | proposed | [rf1118-closeout-evaluation.md](./rf1118-closeout-evaluation.md) |

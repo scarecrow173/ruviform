@@ -352,3 +352,4 @@ Directory: `docs/designs`
 | DESIGN-Rf1118CpalRawProbe01 | rf#1118 CPAL raw scheduling probe 設計 | proposed | [rf1118-cpal-raw-probe.md](./rf1118-cpal-raw-probe.md) |
 | DESIGN-Rf1118AdapterChunkAttribution01 | rf#1118 adapter chunk timestamp attribution 設計メモ | proposed | [rf1118-adapter-chunk-attribution.md](./rf1118-adapter-chunk-attribution.md) |
 | DESIGN-Rf1118OutputCallbackTimestampFix01 | rf#1118 output callback timestamp contract fix 設計 | proposed | [rf1118-output-callback-timestamp-fix.md](./rf1118-output-callback-timestamp-fix.md) |
+| DESIGN-Rf1118CloseoutEvaluation01 | rf#1118 closeout evidence evaluation 設計 | proposed | [rf1118-closeout-evaluation.md](./rf1118-closeout-evaluation.md) |
