@@ -3,6 +3,7 @@
 //! This integration test intentionally bypasses CPAL. It is not a production
 //! timestamp implementation and does not weaken the consumer oracle.
 
+#[cfg(windows)]
 use std::fs;
 use std::path::PathBuf;
 
@@ -11,16 +12,23 @@ use ruviform_audio_test::metadata::{
     CaseRequirement, CaseResult, EnvironmentKind, RunMetadata, RunParameters, VerificationLevel,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use serde_json::json;
 
 const CASE_ID: &str = "rf1118.audio.virtual-endpoint.native-wasapi-scheduling-probe";
+#[cfg(windows)]
 const EVENT_CAPACITY: usize = 768;
+#[cfg(windows)]
 const OBSERVATION_MS: u64 = 1_200;
+#[cfg(windows)]
 const INJECTION_WAKE_INDEX: u64 = 32;
 const BURST_INTERVAL_NS: i64 = 100_000;
 const SAMPLE_RATE: u32 = 48_000;
+#[cfg(windows)]
 const CHANNELS: u16 = 2;
+#[cfg(windows)]
 const BITS_PER_SAMPLE: u16 = 32;
+#[cfg(windows)]
 const BLOCK_ALIGN: u16 = CHANNELS * (BITS_PER_SAMPLE / 8);
 const PERIOD_FRAMES: u32 = 480;
 
@@ -34,6 +42,7 @@ enum ApiStatus {
     NotAttempted,
 }
 
+#[cfg(windows)]
 impl ApiStatus {
     fn from_hresult(value: i32) -> Self {
         match value {
@@ -226,12 +235,14 @@ impl NativeProbeEvent {
     }
 }
 
+#[cfg(windows)]
 struct EventLog {
     events: Vec<NativeProbeEvent>,
     overflow_count: u64,
     next_seq: u64,
 }
 
+#[cfg(windows)]
 impl EventLog {
     fn new(capacity: usize) -> Self {
         Self {
@@ -620,6 +631,7 @@ fn emit_not_run(reason: &str) {
     println!("virtual endpoint not present; treating absence as NotRun: {reason}");
 }
 
+#[cfg(windows)]
 fn artifact_paths(case_label: &str) -> (PathBuf, PathBuf) {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     (
@@ -1186,6 +1198,7 @@ mod imp {
     }
 }
 
+#[cfg(windows)]
 fn write_case_artifacts(
     spec: NativeCaseSpec,
     events: &[NativeProbeEvent],
@@ -1336,7 +1349,6 @@ fn native_wasapi_scheduling_probe() {
     #[cfg(not(windows))]
     {
         emit_not_run("Native WASAPI probe is Windows-only");
-        return;
     }
 
     #[cfg(windows)]
@@ -1403,6 +1415,37 @@ fn native_case_matrix_is_fixed_and_bounded() {
     assert_eq!(cases.iter().filter(|case| case.family == "R04").count(), 4);
     assert!(cases.iter().any(|case| case.family == "R01"));
     assert!(cases.iter().any(|case| case.family == "R08-native"));
+    let shape = cases
+        .iter()
+        .map(|case| {
+            (
+                case.label,
+                case.iteration,
+                case.initial_delay_us,
+                case.post_burst_delay_us,
+                case.phase_offset_us,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        shape,
+        vec![
+            ("r01-control", 1, 0, None, 0),
+            ("r02-delay15ms-iter1", 1, 15_000, None, 0),
+            ("r02-delay15ms-iter2", 2, 15_000, None, 0),
+            ("r02-delay25ms-iter1", 1, 25_000, None, 0),
+            ("r02-delay25ms-iter2", 2, 25_000, None, 0),
+            ("r03-post7ms", 1, 25_000, Some(7_000), 0),
+            ("r03-post8_47ms", 1, 25_000, Some(8_470), 0),
+            ("r03-post10ms", 1, 25_000, Some(10_000), 0),
+            ("r03-post12ms", 1, 25_000, Some(12_000), 0),
+            ("r04-phase0ms", 1, 20_000, None, 0),
+            ("r04-phase2ms", 1, 22_000, None, 2_000),
+            ("r04-phase5ms", 1, 25_000, None, 5_000),
+            ("r04-phase8ms", 1, 28_000, None, 8_000),
+            ("r08-native", 1, 0, None, 0),
+        ]
+    );
 }
 
 #[test]
