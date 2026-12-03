@@ -1,0 +1,23 @@
+[
+  {
+    "stage": "rvf-cpal-control-leg",
+    "status": "ok",
+    "detail": "control_exit=0",
+    "exit_code": 0,
+    "recorded_utc": "2026-12-03T12:07:01Z"
+  },
+  {
+    "stage": "upstream-sysvad-comparison",
+    "status": "error",
+    "detail": "SIGN_OR_VERIFY_FAILED; primitive_exit=1",
+    "exit_code": 1,
+    "recorded_utc": "2026-12-03T12:07:55Z"
+  },
+  {
+    "stage": "rvf-upstream-artifact-comparison",
+    "status": "not_run",
+    "detail": "merge_exit=1; NotRun means one or both legs absent/incomplete",
+    "exit_code": 1,
+    "recorded_utc": "2026-12-03T12:07:56Z"
+  }
+]

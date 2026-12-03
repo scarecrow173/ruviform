@@ -21,7 +21,7 @@ metadata:
 
 ## 実験状態
 
-本书记録時点では provisioned EXT-L3 comparison は `NotRun` である。初回 manual run 47067351248 は artifact を残したが upstream driver build が失敗し、comparison は成立しなかった。失敗原因を修正した後の成功 run は merge 後に Coordinator が実行する。local Windows 11/非 admin 環境は upstream primitive の environment guard により `UNSUPPORTED_ENVIRONMENT` で blocked となることを確認した。
+本書記録時点では provisioned EXT-L3 comparison は `NotRun` である。初回 manual run 47067351248 は upstream driver build で失敗し、続く run 47101627957 では build/package まで進んだが signing tool architecture 不一致で `cert-sign` に失敗した。signing repair 後の provisioned run は merge 後に Coordinator が実行する。local Windows 11/非 admin 環境は upstream primitive の environment guard により `UNSUPPORTED_ENVIRONMENT` で blocked となることを確認した。
 
 ## 実施済みの実験
 
@@ -39,6 +39,14 @@ run 47067351248 では upstream source compile と `TabletAudioSample.sys` signi
 
 修正後は local Visual Studio BuildTools layout で `Get-UscBuildSurface` を抽出実行し、`MSBuild\Current\Bin\amd64\MSBuild.exe` と `msbuild_host_arch=amd64` が選ばれることを確認した。local host には kernel-mode WDK toolset がないため、upstream build そのものは未実施である。
 
+### run 47101627957 の signing failure analysis
+
+run 47101627957（head SHA `8cf9fee0db62a8282a72bfb60e794d19db5dea34`）では、`wdk` / `driver-build` / `package-stage` が `ok` となり、x64 host 選択の修正は provisioned runner で確認できた。一方、`cert-sign` stage は `SIGN_OR_VERIFY_FAILED exit_sum=6` で停止し、comparison は upstream leg 未取得のため `NotRun` のままだった。
+
+保存した `stage-cert-sign.log` では、sign/verify の各起動が `Windows Kits\10\bin\10.0.26100.0\arm64\signtool.exe` に対する process start error だった。runner architecture は AMD64 であり、arm64 PE binary は起動できない。修正前の `Find-UscTool` を同じ WDK layout で抽出実行すると最初の候補として arm64 path を返した。したがって原因は certificate 作成や package 内容ではなく、tool resolution が architecture を見ずに enumeration 順の最初の候補を返したことである。
+
+修正後は同じ local WDK layout で x64 `signtool.exe` が選択されることを確認した。synthetic candidate ordering では、arm64 が先でも x64 を優先すること、x64 がない場合だけ x86 を選ぶこと、arm64/unknown のみでは選択結果が null になることを確認した。結果は `signtool-host-selection-smoke.txt` に記録した。local では driver package への実署名は行っていない。
+
 ### comparison merger smoke
 
 synthetic summary/event artifact 3 case ずつを使い、`Compare-RvfUpstreamCpalArtifacts.ps1` を実行した。両 leg そろった入力では exit 0 / comparison status `Pass`、欠測入力では exit 1 / `NotRun` の Markdown/JSON が生成されることを確認した。`Pass` が artifact acquisition だけを意味することは generated Markdown にも明記されている。
@@ -49,9 +57,9 @@ synthetic summary/event artifact 3 case ずつを使い、`Compare-RvfUpstreamCp
 
 ## 未実施と理由
 
-- upstream SysVAD source build on provisioned runner after repair: `NotRun`。manual workflow は merge後に実行する。
-- RVF/upstream 実測 comparison: `NotRun`。両 leg artifact はまだ存在しない。
-- endpoint-readiness / driver install / cleanup の実測: `NotRun`。local mutationを防ぐ guard により local では blocked。
+- upstream SysVAD signing/install/endpoint/probe on provisioned runner after signing repair: `NotRun`。manual workflow は merge後に実行する。
+- RVF/upstream 実測 comparison: `NotRun`。upstream leg の complete artifact がまだ存在しない。
+- endpoint-readiness / driver install / cleanup の実測: `NotRun`。run 47101627957 は `cert-sign` で停止し、local では mutation を防ぐ guard により blocked。
 - xrun/device-loss fault: `NotRun`。本 slice の非目標。
 
 ## 解釈 guard

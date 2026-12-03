@@ -48,7 +48,7 @@ endpoint selection は RVF 側では従来どおり virtual-name hints を使う
 2. source-acquire: ruviform SHA を検査し、upstream pinned commit を sparse checkoutする。`wil` submodule は upstream が記録する commit で初期化する。
 3. wdk: WindowsKernelModeDriver10.0 toolset・kernel headers/libs に加え、x64 driver validation tool（`InfVerif.dll`、`ApiValidator.exe`、`aitstatic.exe`）と 64-bit MSBuild host を確認し、不在なら job-local に WDK を install する。WDK 10.0.26100 の validation tool は host process architecture で選ばれるため、Visual Studio layout では `MSBuild\Current\Bin\amd64\MSBuild.exe` を優先する。amd64 host または x64 validation tool がない場合は build へ進まず、`wdk` stage `absent` / `WDK_TOOLCHAIN_INCOMPLETE` として残す。
 4. driver-build: upstream `sysvad.sln` を amd64 MSBuild host で build し、生成 INF/sys/dll/cat を確認する。
-5. cert/sign: ephemeral self-signed certificate を作り、Root/TrustedPublisher に入れて sys/dll/cat を署名・検証する。
+5. cert/sign: ephemeral self-signed certificate を作り、Root/TrustedPublisher に入れて sys/dll/cat を署名・検証する。`signtool.exe` は PATH と WDK `bin` layout から候補を集め、PE machine type で x64/x86/arm64/unknown を分類する。x64 host では x64 を優先し、x64 不在時だけ x86 を選ぶ。arm64/unknown だけなら sign/verify を起動せず `cert-sign` stage `absent` の fail-closed evidence とし、candidate 無しの `SIGNTOOL_ABSENT` と host-compatible 無しの `SIGNTOOL_HOST_COMPATIBLE_ABSENT` を区別する。
 6. install: `pnputil /add-driver /install` で driver store へ入れ、`TestDevice.ps1` で `ROOT\sysvad_ComponentizedAudioSample` の MEDIA devnode を作る。
 7. endpoint readiness: `SYSVAD Wave Speaker` の active render endpoint をポーリング確認する。
 8. cpal-probe: 既存 CPAL probe を同じ 3 case/filter で実行する。endpoint exact name と `RF1118_COMPARISON_DRIVER_KIND=upstream-sysvad` を渡す。

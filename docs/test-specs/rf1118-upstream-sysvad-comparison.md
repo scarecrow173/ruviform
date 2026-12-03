@@ -43,7 +43,9 @@ metadata:
 ### TC-03: signing/install/cleanup
 
 - ephemeral certificate thumbprint が state JSON にある。
-- sys/dll/cat の sign/verify が成功する。
+- `signtool.exe` の選択で x64 host 実行不可能な arm64/unknown candidate を使わない。x64 candidate を優先し、x64 がない場合だけ x86 fallback を使う。
+- x64/x86 candidate がない場合は `cert-sign` stage `absent` であり、candidate 無しなら detail `SIGNTOOL_ABSENT`、arm64/unknown のみなら `SIGNTOOL_HOST_COMPATIBLE_ABSENT` として停止する。sign/verify 未実行を成功扱いにしない。
+- sys/dll/cat の sign/verify が成功する。成功時の `cert-sign` detail には `signtool_machine` と選択 path が残る。
 - `pnputil` published INF name と root-enumerated instance id が state JSON にある。
 - cleanup で自分が作った devnode、published INF、certificate を削除する。cleanup failure は隠さず stage error にする。
 
@@ -90,6 +92,7 @@ provisioned driver install は local では実行しない。local で許可す�
 - workflow YAML parse と actionlint。
 - comparison merger の synthetic artifact smoke test。
 - `Get-UscBuildSurface` の MSBuild host selection smoke。
+- `signtool.exe` candidate の PE machine type 分類と x64 優先/x86 fallback/incompatible fail-closed selection smoke。
 - `mise run fmt-check`、`mise run check ruviform-audio-test`、`mise run lint ruviform-audio-test`、`mise run test ruviform-audio-test`。
 
 これらは統合受入ではない。provisioned EXT-L3 証拠は merge 後の manual workflow run artifact とする。

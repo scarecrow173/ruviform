@@ -1,0 +1,259 @@
+{
+  "schema": "upstream-sysvad-comparison/v1",
+  "operation": "compare",
+  "status": "error",
+  "detail": "SIGN_OR_VERIFY_FAILED",
+  "exit_code": 1,
+  "started_utc": "2026-12-03T12:07:01Z",
+  "recorded_utc": "2026-12-03T12:07:55Z",
+  "inputs": {
+    "source_root": "D:\\a\\ruviform\\ruviform",
+    "expected_source_rev": "8cf9fee0db62a8282a72bfb60e794d19db5dea34",
+    "upstream_repo_url": "https://github.com/microsoft/Windows-driver-samples.git",
+    "upstream_commit": "d49bb7d72f3651952b2b6e4ad28d14fe2247eb69",
+    "arch": "x64",
+    "configuration": "Release",
+    "timeout_seconds": 3600
+  },
+  "upstream": {
+    "checkout_rev": "d49bb7d72f3651952b2b6e4ad28d14fe2247eb69",
+    "wil_submodule_rev": "3c00e7f1d8cf9930bbb8e5be3ef0df65c84e8928",
+    "license_sha256": "507cee67cffb838349ee0e6209debd40686f81d5d1073088ab80c5fd8a17c5eb",
+    "sparse_paths": [
+      "audio/sysvad",
+      "wil"
+    ],
+    "prebuilt_binary_used": false
+  },
+  "runner": {
+    "os_caption": "Microsoft Windows Server 2025 Datacenter",
+    "os_build": "26100",
+    "arch": "AMD64",
+    "github_actions": "true",
+    "runner_environment": "github-hosted",
+    "admin": true,
+    "testsigning": true
+  },
+  "toolchain": {
+    "vs_install": "C:\\Program Files\\Microsoft Visual Studio\\18\\Enterprise",
+    "msbuild": "C:\\Program Files\\Microsoft Visual Studio\\18\\Enterprise\\MSBuild\\Current\\Bin\\amd64\\MSBuild.exe",
+    "msbuild_host_arch": "amd64",
+    "toolset_count": 1,
+    "km_headers": 3,
+    "km_libs": 2,
+    "infverif_x64": 1,
+    "infverif_x86": 0,
+    "apivalidator_x64": 1,
+    "apivalidator_x86": 1,
+    "aitstatic_x64": 2,
+    "aitstatic_x86": 2
+  },
+  "package": {
+    "solution_path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\windows-driver-samples\\audio\\sysvad\\sysvad.sln",
+    "generated_inf": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\windows-driver-samples\\audio\\sysvad\\x64\\Release\\package\\ComponentizedAudioSample.inf",
+    "package_dir": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\windows-driver-samples\\audio\\sysvad\\x64\\Release\\package",
+    "staged_package_dir": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\upstream-sysvad-pkg",
+    "sys_sha256": "b47bace272b2311da599587efa677af74ad5b3e0cda6d175c6695bd9818910c8",
+    "inf_sha256": "8e40afa135b40772a8e6b6e246518277bee23dc6458ca7072308093112a18194",
+    "cat_sha256": "06e316dfff24005300f534aee8fbd4e0291464f8651dafb94648d27629120223",
+    "cert_thumbprint": "0B691D44E3E1890835CB90675396539B7FEC46CC",
+    "file_hashes": [
+      {
+        "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\upstream-sysvad-pkg\\ComponentizedAudioSample.inf",
+        "sha256": "8e40afa135b40772a8e6b6e246518277bee23dc6458ca7072308093112a18194"
+      },
+      {
+        "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\upstream-sysvad-pkg\\tabletaudiosample.sys",
+        "sha256": "b47bace272b2311da599587efa677af74ad5b3e0cda6d175c6695bd9818910c8"
+      },
+      {
+        "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\upstream-sysvad-pkg\\sysvad.cat",
+        "sha256": "06e316dfff24005300f534aee8fbd4e0291464f8651dafb94648d27629120223"
+      },
+      {
+        "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\upstream-sysvad-pkg\\keywordDetectorContosoAdapter.dll",
+        "sha256": "906375c0d693dfda19954fb1cb1345ebd3de334255eb97f2c36859eeabee6ced"
+      }
+    ]
+  },
+  "endpoint": {
+    "expected_render_name": "SYSVAD Wave Speaker",
+    "matched": false,
+    "render": [],
+    "sysvad_render": []
+  },
+  "comparison": {
+    "schema": "rf1118-upstream-sysvad-comparison/v1",
+    "status": "NotRun",
+    "bounded_cases": [
+      "r01-control",
+      "r03-post8_47ms",
+      "r08-cpal-raw"
+    ],
+    "case_mapping_note": "task label R08-idle-recovery は既存 bounded case family には存在しないため、追加観測を作らず既存 R08 CPAL raw case r08-cpal-raw に conservative mapping した",
+    "cases": [],
+    "rvf_comparison": "NotRun: this primitive observes upstream leg only; RVF artifacts are compared by evidence/document layer"
+  },
+  "os_state": {
+    "instance_id": null,
+    "inf_published": null,
+    "cert_thumbprint": "0B691D44E3E1890835CB90675396539B7FEC46CC"
+  },
+  "stages": [
+    {
+      "stage": "environment",
+      "status": "ok",
+      "detail": "build=26100; testsigning=True",
+      "exit_code": null,
+      "recorded_utc": "2026-12-03T12:07:01Z"
+    },
+    {
+      "stage": "source-acquire",
+      "status": "ok",
+      "detail": "rev=d49bb7d72f3651952b2b6e4ad28d14fe2247eb69; wil=3c00e7f1d8cf9930bbb8e5be3ef0df65c84e8928; license_sha256=507cee67cffb838349ee0e6209debd40686f81d5d1073088ab80c5fd8a17c5eb",
+      "exit_code": null,
+      "recorded_utc": "2026-12-03T12:07:05Z"
+    },
+    {
+      "stage": "wdk",
+      "status": "ok",
+      "detail": "msbuild=C:\\Program Files\\Microsoft Visual Studio\\18\\Enterprise\\MSBuild\\Current\\Bin\\amd64\\MSBuild.exe; msbuildHostArch=amd64; toolsets=1; kmHeaders=3; kmLibs=2; infverifX64=1; apiValidatorX64=1; aitstaticX64=2",
+      "exit_code": null,
+      "recorded_utc": "2026-12-03T12:07:05Z"
+    },
+    {
+      "stage": "driver-build",
+      "status": "ok",
+      "detail": "outDir=D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\workspace\\windows-driver-samples\\audio\\sysvad\\x64\\Release\\package",
+      "exit_code": 0,
+      "recorded_utc": "2026-12-03T12:07:53Z"
+    },
+    {
+      "stage": "package-stage",
+      "status": "ok",
+      "detail": "inf_sha256=8e40afa135b40772a8e6b6e246518277bee23dc6458ca7072308093112a18194; sys_sha256=b47bace272b2311da599587efa677af74ad5b3e0cda6d175c6695bd9818910c8; cat_sha256=06e316dfff24005300f534aee8fbd4e0291464f8651dafb94648d27629120223",
+      "exit_code": null,
+      "recorded_utc": "2026-12-03T12:07:53Z"
+    },
+    {
+      "stage": "cert-sign",
+      "status": "error",
+      "detail": "SIGN_OR_VERIFY_FAILED exit_sum=6",
+      "exit_code": 6,
+      "recorded_utc": "2026-12-03T12:07:53Z"
+    },
+    {
+      "stage": "cleanup",
+      "status": "ok",
+      "detail": "OS mutations removed best-effort",
+      "exit_code": null,
+      "recorded_utc": "2026-12-03T12:07:55Z"
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\package\\AecApo.dll",
+      "sha256": "bb7855b0594f2260f32eff2a648796063b8459d6a2d2e99315273bee0be764c7",
+      "bytes": 629248
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\package\\ComponentizedApoSample.inf",
+      "sha256": "0615f2d93b29d5ce658bcc62e1e6b1d6c598c3d7eb390f89add036c41341754b",
+      "bytes": 22624
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\package\\ComponentizedAudioSample.inf",
+      "sha256": "8e40afa135b40772a8e6b6e246518277bee23dc6458ca7072308093112a18194",
+      "bytes": 52932
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\package\\ComponentizedAudioSampleExtension.inf",
+      "sha256": "ccfa9d2dc55870cca6f758029ccab77b88f97f887966c8a05410f67fe816c861",
+      "bytes": 13660
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\package\\DelayAPO.dll",
+      "sha256": "b132aabc02dd135929ad8c6003c919595ab0e1e9ccb21fc8fa2943c610bd2150",
+      "bytes": 628736
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\package\\KeywordDetectorContosoAdapter.dll",
+      "sha256": "906375c0d693dfda19954fb1cb1345ebd3de334255eb97f2c36859eeabee6ced",
+      "bytes": 570880
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\package\\KWSApo.dll",
+      "sha256": "c52ba407c873e0223c9d6386737fc7528f596dd422869d726f98506f10de1a04",
+      "bytes": 628224
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\package\\SwapAPO.dll",
+      "sha256": "01e66ae7664160dbd354a2e9e50a23dc9f3bccb20b336cca225a4a05ebc5d4a8",
+      "bytes": 655360
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\package\\sysvad.cat",
+      "sha256": "06e316dfff24005300f534aee8fbd4e0291464f8651dafb94648d27629120223",
+      "bytes": 37854
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\package\\TabletAudioSample.sys",
+      "sha256": "b47bace272b2311da599587efa677af74ad5b3e0cda6d175c6695bd9818910c8",
+      "bytes": 243432
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\stage-cert-sign.log",
+      "sha256": "71d6f7157c98fe3beee3effa31a8346c96097bf4f45cba857fac9602d5fd0c79",
+      "bytes": 1990
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\stage-cleanup.log",
+      "sha256": "365f8378960c6edfabee9e92cebdc5fa4494133829774df2a3a38162e79a8dc8",
+      "bytes": 65
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\stage-driver-build.log",
+      "sha256": "cb3d14bb85ebf81798e3d16d0125f8793404031a7f29aa749cec6c6d71ed0644",
+      "bytes": 28330
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\stage-environment.log",
+      "sha256": "6bdc7702e4ed7f850a1460a12f86d0e72447ea112bb2de6bc232272e06f68cb9",
+      "bytes": 162
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\stage-package-stage.log",
+      "sha256": "3e409c834137bd489e4892d55ad489f15dad77705e31cd6444c95506dcff12d3",
+      "bytes": 268
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\stage-source-acquire.log",
+      "sha256": "9129b5d27cccf122002449e79454f9e2d849a7b163b86d9bccf80ee85e3112b3",
+      "bytes": 2021
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\stage-wdk.log",
+      "sha256": "68b0424405af907d9a47e1e88c6edc8c83ef87e945ffedfdd8b7b3462de8b5cd",
+      "bytes": 237
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\upstream-sysvad-cert.cer",
+      "sha256": "4eb66556554bebd64cff2080b9a52601c67208270bdbbbf5be2c0989e9f96277",
+      "bytes": 816
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\upstream-sysvad-comparison.log",
+      "sha256": "9343ba085ed8391d387b9f8c6bab47cc62b0777bd2c11406528e98fafa03006f",
+      "bytes": 33073
+    },
+    {
+      "path": "D:\\a\\_temp\\rf1118-upstream-sysvad-comparison\\evidence\\workflow-adapter.txt",
+      "sha256": null,
+      "bytes": 0
+    }
+  ],
+  "cleanup": {
+    "attempted": true,
+    "problems": []
+  }
+}
