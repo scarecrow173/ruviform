@@ -1,10 +1,10 @@
-# endpoint selection selftest (Invoke-UpstreamSysVadComparison.ps1 -SelfTest)
-# host: local Windows x64, pwsh
 selftest_valid_unique=ok expected=ok result=pass
+selftest_artifact_shape_null_topology_ok=ok expected=ok result=pass
+selftest_artifact_render_set_unique_ok=ok expected=ok result=pass
 selftest_localized_prefix_ok=ok expected=ok result=pass
 selftest_old_wave_friendly_name_absent=absent expected=absent result=pass
-selftest_wrong_headphone_topology_absent=absent expected=absent result=pass
+selftest_wrong_headphone_identity_absent=absent expected=absent result=pass
+selftest_capture_direction_absent=absent expected=absent result=pass
 selftest_wrong_parent_absent=absent expected=absent result=pass
 selftest_duplicate_ambiguous=ambiguous expected=ambiguous result=pass
 endpoint_selection_selftest=pass
-exit_code=0

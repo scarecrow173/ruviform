@@ -1,0 +1,27 @@
+# run 47131038717 endpoint contract recheck
+
+対象: upstream SysVAD comparison run 47131038717 (merge SHA 29ee7958)。artifact の upstream-sysvad-state.json、generated INF、pinned upstream source d49bb7d72f3651952b2b6e4ad28d14fe2247eb69 を照合した。
+
+## observed artifact facts
+
+- Headphones (Virtual Audio Device (WDM) - Tablet Sample): jack={DFF21CE2-F70F-11D0-B917-00A0C9223196}; parent={1}.ROOT\MEDIA\0000; wave_ref={2}.\\?\root#media#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\wavespeakerheadphone; topology_ref=null
+- SPDIF Interface (Virtual Audio Device (WDM) - Tablet Sample): jack={DFF21FE5-F70F-11D0-B917-00A0C9223196}; parent={1}.ROOT\MEDIA\0000; wave_ref={2}.\\?\root#media#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\wavespdif; topology_ref=null
+- SinkDescription Sample (Virtual Audio Device (WDM) - Tablet Sample): jack={D1B9CC2A-F519-417F-91C9-55FA65481001}; parent={1}.ROOT\MEDIA\0000; wave_ref={2}.\\?\root#media#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\wavehdmi; topology_ref={2}.\\?\root#media#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\topologyhdmi
+- Speakers (Virtual Audio Device (WDM) - Tablet Sample): jack={DFF21CE1-F70F-11D0-B917-00A0C9223196}; parent={1}.ROOT\MEDIA\0000; wave_ref={2}.\\?\root#media#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\wavespeaker; topology_ref=null
+
+- endpoint-readiness detail: UPSTREAM_RENDER_ENDPOINT_ABSENT expected=Speakers (Virtual Audio Device (WDM) - Tablet Sample); sysvad_render=4; wave_ref=WaveSpeaker; topo_ref=TopologySpeaker; jack=KSNODETYPE_SPEAKER
+- driver-install stage: ok / instance=ROOT\MEDIA\0000。endpoint 列挙には upstream SysVAD render endpoint 4 件があり、install/provisioning 欠陥ではない。
+- 目的の Speakers endpoint は jack subtype {DFF21CE1-F70F-11D0-B917-00A0C9223196}、wave interface refstring 末尾 wavespeaker、parent ROOT\MEDIA\0000、DeviceDesc suffix を満たす。
+- 同じ endpoint の MMDevice topology backlink property は null。Headphones/SPDIF も null で、HDMI にだけ topologyhdmi backlink がある。
+
+## upstream source/INF facts
+
+- generated INF lines 358-362: WaveSpeaker を KSCATEGORY_RENDER に、TopologySpeaker を KSCATEGORY_TOPOLOGY に AddInterface する。lines 498-499: refstring は WaveSpeaker / TopologySpeaker。line 577: DeviceDesc。lines 582-583: SYSVAD Wave Speaker / SYSVAD Topology Speaker は interface friendly name。
+- minipairs.h lines 153-161: SpeakerTopologyPhysicalConnections は KSPIN_TOPO_WAVEOUT_SOURCE と KSPIN_WAVE_RENDER_SOURCE を CONNECTIONTYPE_WAVE_OUTPUT で接続する。
+- minipairs.h lines 164-187: 同じ ENDPOINT_MINIPAIR SpeakerMiniports が TopologySpeaker と WaveSpeaker を持ち、SpeakerTopologyPhysicalConnections を参照する。lines 510-516: SpeakerMiniports は render endpoints の先頭。
+- speakertoptable.h lines 64-83: speaker topology bridge pin category は KSNODETYPE_SPEAKER。lines 88-97: jack description は KSAUDIO_SPEAKER_STEREO / ePortConnIntegratedDevice。lines 128-150: jack description propertyを公開する。
+
+## contract judgment
+
+observed fact と source fact の合成では、MMDevice endpoint と wave filter を結ぶ direct runtime evidence は wave interface reference path である。TopologySpeaker は同じ ENDPOINT_MINIPAIR で WaveSpeaker に静的 paired されており、upstream driver contract の一部だが、MMDevice endpoint registry が endpoint ごとに topology backlink property を必ず公開するという contract は upstream source/INF には存在しない。
+したがって topology_interface_reference=null は provisioning failure ではなく、それを必須化した selector の contract error である。runtime selection は render flow + KSNODETYPE_SPEAKER + WaveSpeaker wave interface refstring + parent devnode instance + DeviceDesc suffix で一意化し、topology reference は informational evidence として残す。候補 0/複数は従来どおり absent/ambiguous で fail-closed。
