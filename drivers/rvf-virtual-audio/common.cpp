@@ -22,6 +22,7 @@ Abstract:
 #include "simple.h"
 #include "RvfLoopback.h"
 #include "WmiControlProbe.h"
+#include "RvfLifecycleTrace.h"
 
 #ifdef SYSVAD_BTH_BYPASS
 #include <limits.h>
@@ -373,7 +374,8 @@ class CAdapterCommon :
             _Out_       PUNKNOWN *              Unknown,
             _In_        REFCLSID,
             _In_opt_    PUNKNOWN                UnknownOuter,
-            _In_        POOL_FLAGS              PoolFlags
+            _In_        POOL_FLAGS              PoolFlags,
+            _In_        PDEVICE_OBJECT          DeviceObject
         );
 
 #ifdef SYSVAD_BTH_BYPASS
@@ -599,7 +601,8 @@ NewAdapterCommon
     _Out_       PUNKNOWN *              Unknown,
     _In_        REFCLSID,
     _In_opt_    PUNKNOWN                UnknownOuter,
-    _In_        POOL_FLAGS               PoolFlags
+    _In_        POOL_FLAGS               PoolFlags,
+    _In_        PDEVICE_OBJECT           DeviceObject
 )
 /*++
 
@@ -631,7 +634,10 @@ Return Value:
     // This sample supports only one instance of this object.
     // (b/c of CSaveData's static members and Bluetooth HFP logic).
     //
-    if (InterlockedCompareExchange(&CAdapterCommon::m_AdapterInstances, 1, 0) != 0)
+    const LONG previous = InterlockedCompareExchange(&CAdapterCommon::m_AdapterInstances, 1, 0);
+    RVF_LIFECYCLE_TRACE("AdapterGuardDecision", TraceLoggingPointer(DeviceObject, "Fdo"),
+        TraceLoggingInt32(previous, "PreviousInstances"));
+    if (previous != 0)
     {
         ntStatus = STATUS_DEVICE_BUSY;
         DPF(D_ERROR, ("NewAdapterCommon failed, only one instance is allowed"));
@@ -655,8 +661,12 @@ Return Value:
     *Unknown = PUNKNOWN((PADAPTERCOMMON)(p));
     (*Unknown)->AddRef();
     ntStatus = STATUS_SUCCESS;
+    RVF_LIFECYCLE_TRACE("AdapterCreated", TraceLoggingPointer(DeviceObject, "Fdo"),
+        TraceLoggingPointer(static_cast<PADAPTERCOMMON>(p), "Adapter"));
 
 Done:
+    RVF_LIFECYCLE_TRACE("NewAdapterCommonExit", TraceLoggingPointer(DeviceObject, "Fdo"),
+        TraceLoggingNTStatus(ntStatus, "Status"));
     return ntStatus;
 } // NewAdapterCommon
 
@@ -682,6 +692,8 @@ Return Value:
 {
     PAGED_CODE();
     DPF_ENTER(("[CAdapterCommon::~CAdapterCommon]"));
+    RVF_LIFECYCLE_TRACE("AdapterDestroyEnter", TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+        TraceLoggingPointer(static_cast<PADAPTERCOMMON>(this), "Adapter"));
 
     if (m_pHW)
     {
@@ -698,7 +710,12 @@ Return Value:
         m_WdfDevice = NULL;
     }
 
-    InterlockedDecrement(&CAdapterCommon::m_AdapterInstances);
+    RVF_LIFECYCLE_TRACE("AdapterGuardReleaseBegin", TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+        TraceLoggingPointer(static_cast<PADAPTERCOMMON>(this), "Adapter"));
+    const LONG remaining = InterlockedDecrement(&CAdapterCommon::m_AdapterInstances);
+    RVF_LIFECYCLE_TRACE("AdapterGuardReleaseEnd", TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+        TraceLoggingPointer(static_cast<PADAPTERCOMMON>(this), "Adapter"),
+        TraceLoggingInt32(remaining, "RemainingInstances"));
     ASSERT(CAdapterCommon::m_AdapterInstances == 0);
 #ifdef SYSVAD_USB_SIDEBAND
     ASSERT(IsListEmpty(&m_PowerRelations));
