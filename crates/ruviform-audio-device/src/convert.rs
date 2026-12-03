@@ -462,12 +462,11 @@ pub(crate) fn write_interleaved(
         let len = chunk * channels;
         scratch[..len].fill(0.0);
         let dst = &mut data[frame * channels..(frame + chunk) * channels];
-        // Per-chunk timestamp synthesis: chunk starting at `frame` plays
-        // `frame / sample_rate` seconds after the buffer head, so both
-        // instants shift by that offset. The synthesized value is an
-        // estimate from buffer position — not a backend-measured instant.
-        // On `checked_add` overflow the original instant is kept rather
-        // than losing the timestamp.
+        // chunk 先頭は buffer head より `frame / sample_rate` 秒遅れて
+        // 再生されるため、media timing である playback だけを進める。
+        // callback は backend invocation instant であり、分割 chunk 間で
+        // 同一値を保つ。合成 playback は backend 測定値ではなく buffer
+        // 位置からの推定であり、`checked_add` overflow 時は元値を残す。
         let chunk_info = if frame == 0 || sample_rate == 0 {
             info
         } else {
@@ -486,16 +485,18 @@ pub(crate) fn write_interleaved(
     }
 }
 
-/// Synthesizes the per-chunk [`OutputCallbackInfo`]: both instants shift
-/// by `frame_offset / sample_rate` seconds expressed as
-/// [`DEVICE_CLOCK_TIMEBASE`] (nanosecond) ticks.
+/// 分割 chunk 用の [`OutputCallbackInfo`] を合成する。`callback` は
+/// backend invocation instant なので元の値を共有し、`playback` だけを
+/// chunk 先頭 frame の media timing に対応する
+/// `frame_offset / sample_rate` 秒分進める。オフセットは
+/// [`DEVICE_CLOCK_TIMEBASE`]（ナノ秒）整数 tick で表す。
 ///
-/// `u128` intermediates keep `frame_offset * 1e9` from overflowing even
-/// for implausible frame counts; the result saturates through
-/// `i64::try_from` — and if `checked_add` still overflows, the original
-/// instant is kept rather than losing the timestamp entirely.
+/// `frame_offset * 1e9` が非現実的な frame count でも溢れないよう
+/// 中間計算は `u128` で行い、`i64::try_from` で表現域へ落とす。
+/// `checked_add` がそれでも overflow した場合は、timestamp を失うより
+/// 元の playback instant を残す。
 ///
-/// **RT contract:** RT-suitable — integer math only, no allocation.
+/// **RT contract:** RT-suitable — 整数演算のみ、確保なし。
 fn chunk_timestamp_info(
     info: OutputCallbackInfo,
     frame_offset: usize,
@@ -509,11 +510,7 @@ fn chunk_timestamp_info(
     let delta = MediaDuration::new(offset, DEVICE_CLOCK_TIMEBASE);
     OutputCallbackInfo {
         timestamp: ruviform_audio_core::device::OutputTimestamp {
-            callback: info
-                .timestamp
-                .callback
-                .checked_add(delta)
-                .unwrap_or(info.timestamp.callback),
+            callback: info.timestamp.callback,
             playback: info
                 .timestamp
                 .playback
@@ -1316,11 +1313,11 @@ mod tests {
     }
 
     #[test]
-    fn write_interleaved_synthesizes_per_chunk_timestamps() {
-        // 10 frames at capacity 4 → chunks starting at frames 0, 4, 8.
-        // At 48 kHz each chunk's instants shift by `f_k * 1e9 / 48_000`
-        // nanoseconds: 0, 83_333, 166_666 (integer division, sub-tick
-        // fraction truncated).
+    fn write_interleaved_offsets_only_playback_per_chunk() {
+        // 10 frames / capacity 4 は frame 0, 4, 8 開始の chunk になる。
+        // callback は backend invocation instant なので全 chunk で同一値、
+        // playback だけが chunk 先頭の media timing として 0, 83_333,
+        // 166_666 ns 進む。
         let (mut cb, infos) = info_collecting_callback();
         let mut scratch = vec![0.0_f32; 8];
         let mut data = vec![0.0_f32; 20];
@@ -1336,7 +1333,7 @@ mod tests {
         assert_eq!(infos.len(), 3);
         let expected = [0_i64, 83_333, 166_666];
         for (info, offset) in infos.iter().zip(expected) {
-            assert_eq!(info.timestamp.callback.value(), 1_000 + offset);
+            assert_eq!(info.timestamp.callback.value(), 1_000);
             assert_eq!(
                 info.timestamp.playback.map(MediaTime::value),
                 Some(2_000 + offset)
@@ -1355,24 +1352,27 @@ mod tests {
     }
 
     #[test]
-    fn write_interleaved_chunk_timestamp_add_overflow_keeps_original() {
-        // Base instant near `i64::MAX` → `checked_add` fails → the
-        // original instant is delivered instead of dropping it.
+    fn write_interleaved_playback_add_overflow_keeps_original() {
+        // playback の `checked_add` が失敗しても元 instant を落とさない。
+        // callback は chunk offset を持たないため、overflow 有無に関係なく
+        // backend invocation instant のままである。
         let (mut cb, infos) = info_collecting_callback();
         let mut scratch = vec![0.0_f32; 8];
         let mut data = vec![0.0_f32; 20];
         let near_max = OutputCallbackInfo {
             timestamp: OutputTimestamp {
-                callback: MediaTime::new(i64::MAX - 10, DEVICE_CLOCK_TIMEBASE),
+                callback: MediaTime::new(1_000, DEVICE_CLOCK_TIMEBASE),
                 playback: Some(MediaTime::new(i64::MAX - 10, DEVICE_CLOCK_TIMEBASE)),
             },
         };
         write_interleaved(&mut scratch, 4, 2, &mut data, near_max, 48_000, &mut cb);
         let infos = infos.lock().unwrap();
         assert_eq!(infos.len(), 3);
-        assert_eq!(infos[0].timestamp.callback.value(), i64::MAX - 10);
-        // Overflowing chunks keep the original instant rather than None.
-        assert_eq!(infos[1].timestamp.callback.value(), i64::MAX - 10);
+        assert!(
+            infos
+                .iter()
+                .all(|info| info.timestamp.callback.value() == 1_000)
+        );
         assert_eq!(
             infos[1].timestamp.playback.map(MediaTime::value),
             Some(i64::MAX - 10)
