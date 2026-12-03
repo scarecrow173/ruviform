@@ -327,6 +327,7 @@ Directory: `docs/test-specs`
 | TSPEC-rf1072coordinatedcapture | rf#1072 coordinated state capture agreement foundation test spec | proposed | [rf1072-coordinated-state-capture.md](./rf1072-coordinated-state-capture.md) |
 | TSPEC-Rf1113WmsAppLocal01 | WMS app-local probe の検証仕様 | proposed | [issue-1113-wms-applocal-probe.md](./issue-1113-wms-applocal-probe.md) |
 
+| TSPEC-Rf1118CloseoutReassessment01 | rf#1118 closeout evidence reassessment テスト仕様 | proposed | [rf1118-closeout-reassessment.md](./rf1118-closeout-reassessment.md) |
 ## Settled <!-- doc-suite:settled-index -->
 
 | ID | Title | Status | File |
