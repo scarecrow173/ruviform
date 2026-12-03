@@ -712,18 +712,280 @@ fn fault_write_phase(variable: &str, contents: &str) {
     }
 }
 
-fn fault_wait_for_file(variable: &str, timeout: Duration) -> bool {
+fn fault_wait_for_file(variable: &str, timeout: Duration, mut sample: impl FnMut()) -> bool {
     let Ok(path) = std::env::var(variable) else {
         return false;
     };
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
+        sample();
         if Path::new(&path).exists() {
             return true;
         }
         thread::sleep(Duration::from_millis(100));
     }
     Path::new(&path).exists()
+}
+
+#[cfg(windows)]
+mod device_loss_trace {
+    #![expect(
+        unsafe_code,
+        clippy::ref_as_ptr,
+        clippy::inline_always,
+        reason = "windows::core::implement macro output"
+    )]
+
+    use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use ruviform_audio_core::device::{Device, DeviceId};
+    use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE};
+    use windows::Win32::Media::Audio;
+    use windows::Win32::System::Com;
+    use windows::core::{Interface, PCWSTR};
+
+    use super::{Arc, AtomicUsize, Ordering, Pair};
+
+    fn utc_us() -> u128 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros()
+    }
+
+    pub(super) fn event(fields: &str) {
+        eprintln!("device_loss_trace: utc_us={} {fields}", utc_us());
+    }
+
+    struct Apartment(bool);
+
+    impl Drop for Apartment {
+        #[expect(unsafe_code)]
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: this same thread owns a successful COM init call.
+                unsafe { Com::CoUninitialize() };
+            }
+        }
+    }
+
+    struct Notification {
+        utc_us: u128,
+        endpoint: Option<String>,
+        kind: &'static str,
+        state: Option<u32>,
+    }
+
+    #[windows::core::implement(Audio::IMMNotificationClient)]
+    struct Listener {
+        tx: SyncSender<Notification>,
+        dropped: Arc<AtomicUsize>,
+    }
+
+    impl Listener {
+        #[expect(unsafe_code)]
+        fn record(&self, endpoint: PCWSTR, kind: &'static str, state: Option<u32>) {
+            // SAFETY: only used for the lifetime of a COM notification call,
+            // which supplies a nullable, terminated endpoint ID.
+            let endpoint = if endpoint.is_null() {
+                None
+            } else {
+                unsafe { endpoint.to_string() }.ok()
+            };
+            if self
+                .tx
+                .try_send(Notification {
+                    utc_us: utc_us(),
+                    endpoint,
+                    kind,
+                    state,
+                })
+                .is_err()
+            {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    impl Audio::IMMNotificationClient_Impl for Listener_Impl {
+        fn OnDeviceStateChanged(
+            &self,
+            id: &PCWSTR,
+            state: Audio::DEVICE_STATE,
+        ) -> windows::core::Result<()> {
+            self.record(*id, "state_changed", Some(state.0));
+            Ok(())
+        }
+
+        fn OnDeviceAdded(&self, id: &PCWSTR) -> windows::core::Result<()> {
+            self.record(*id, "added", None);
+            Ok(())
+        }
+
+        fn OnDeviceRemoved(&self, id: &PCWSTR) -> windows::core::Result<()> {
+            self.record(*id, "removed", None);
+            Ok(())
+        }
+
+        fn OnDefaultDeviceChanged(
+            &self,
+            _: Audio::EDataFlow,
+            _: Audio::ERole,
+            id: &PCWSTR,
+        ) -> windows::core::Result<()> {
+            self.record(*id, "default_changed", None);
+            Ok(())
+        }
+
+        fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub(super) struct EndpointTrace {
+        enumerator: Audio::IMMDeviceEnumerator,
+        client: Option<Audio::IMMNotificationClient>,
+        rx: Receiver<Notification>,
+        dropped: Arc<AtomicUsize>,
+        endpoints: [(&'static str, Option<String>); 2],
+        _apartment: Apartment,
+    }
+
+    impl EndpointTrace {
+        pub(super) fn new(pair: &Pair) -> Option<Self> {
+            match Self::open(pair) {
+                Ok(trace) => Some(trace),
+                Err(error) => {
+                    event(&format!(
+                        "source=endpoint_observer status=unavailable error={error:?}"
+                    ));
+                    None
+                }
+            }
+        }
+
+        #[expect(unsafe_code)]
+        fn open(pair: &Pair) -> windows::core::Result<Self> {
+            // SAFETY: initialize COM on this control thread and balance the
+            // reference if this call succeeds, including S_FALSE.
+            let hr = unsafe { Com::CoInitializeEx(None, Com::COINIT_MULTITHREADED) };
+            if hr != RPC_E_CHANGED_MODE {
+                hr.ok()?;
+            }
+            let apartment = Apartment(hr.is_ok());
+            // SAFETY: COM is initialized and MMDeviceEnumerator supplies
+            // the requested interface.
+            let enumerator: Audio::IMMDeviceEnumerator = unsafe {
+                Com::CoCreateInstance(&Audio::MMDeviceEnumerator, None, Com::CLSCTX_ALL)?
+            };
+            let endpoints = [
+                (
+                    "render",
+                    verified_id(pair.render.device.as_ref(), "RUVIFORM_FAULT_RENDER_ID"),
+                ),
+                (
+                    "capture",
+                    verified_id(pair.capture.device.as_ref(), "RUVIFORM_FAULT_CAPTURE_ID"),
+                ),
+            ];
+            let (tx, rx) = sync_channel(256);
+            let dropped = Arc::new(AtomicUsize::new(0));
+            let client = Listener {
+                tx,
+                dropped: Arc::clone(&dropped),
+            }
+            .into();
+            // SAFETY: the observer keeps both COM interfaces alive until
+            // the registration is explicitly removed in Drop.
+            let registration = unsafe { enumerator.RegisterEndpointNotificationCallback(&client) };
+            event(&format!(
+                "source=endpoint_observer registration={registration:?} endpoints={endpoints:?}"
+            ));
+            Ok(Self {
+                enumerator,
+                client: registration.ok().map(|()| client),
+                rx,
+                dropped,
+                endpoints,
+                _apartment: apartment,
+            })
+        }
+
+        pub(super) fn sample(&mut self, phase: &str) {
+            for (flow, id) in &self.endpoints {
+                if let Some(id) = id {
+                    self.sample_state(phase, flow, id);
+                }
+            }
+            self.drain_notifications();
+        }
+
+        #[expect(unsafe_code)]
+        fn sample_state(&self, phase: &str, flow: &str, id: &str) {
+            let wide: Vec<_> = id.encode_utf16().chain([0]).collect();
+            // SAFETY: the verified ID is a UTF-16 string terminated above.
+            match unsafe { self.enumerator.GetDevice(PCWSTR(wide.as_ptr())) } {
+                Ok(device) => {
+                    let mut state = Audio::DEVICE_STATE(0);
+                    // SAFETY: the COM reference and out-parameter are live
+                    // throughout the call. The state is valid only on success.
+                    let hr = unsafe { (device.vtable().GetState)(device.as_raw(), &raw mut state) };
+                    event(&format!(
+                        "source=endpoint_state phase={phase} flow={flow} endpoint={id:?} api=GetState hr=0x{:08X} state={:?}",
+                        hr.0,
+                        hr.is_ok().then_some(state.0),
+                    ));
+                }
+                Err(error) => event(&format!(
+                    "source=endpoint_state phase={phase} flow={flow} endpoint={id:?} api=GetDevice hr=0x{:08X} state=None",
+                    error.code().0,
+                )),
+            }
+        }
+
+        fn drain_notifications(&self) {
+            for notice in self.rx.try_iter() {
+                eprintln!(
+                    "device_loss_trace: utc_us={} source=endpoint_notification kind={} endpoint={:?} state={:?}",
+                    notice.utc_us, notice.kind, notice.endpoint, notice.state,
+                );
+            }
+        }
+    }
+
+    impl Drop for EndpointTrace {
+        #[expect(unsafe_code)]
+        fn drop(&mut self) {
+            if let Some(client) = &self.client {
+                // SAFETY: both COM references are live and the callback
+                // was successfully registered on this enumerator.
+                let result = unsafe {
+                    self.enumerator
+                        .UnregisterEndpointNotificationCallback(client)
+                };
+                self.drain_notifications();
+                event(&format!(
+                    "source=endpoint_observer unregistration={result:?} dropped_notifications={}",
+                    self.dropped.load(Ordering::Relaxed),
+                ));
+            }
+        }
+    }
+
+    fn verified_id(device: &dyn Device, env: &str) -> Option<String> {
+        let expected = std::env::var(env).ok().filter(|id| !id.is_empty());
+        let actual = device.id();
+        if let (Some(id), Ok(Some(actual))) = (&expected, &actual)
+            && *actual == DeviceId::new(format!("wasapi:{id}"))
+        {
+            return expected;
+        }
+        event(&format!(
+            "source=endpoint_identity status=unverified env={env} provisioned={expected:?} selected={actual:?}"
+        ));
+        None
+    }
 }
 
 /// Selects the first currently enumerable virtual render↔capture pair.
@@ -736,9 +998,14 @@ fn first_virtual_pair(host: &Host) -> Result<Option<Pair>, String> {
 /// Re-enumerates the capture endpoint by virtual stem and performs a clean
 /// open → start → stop recovery probe. Callback count is evidence; the
 /// recovery oracle is the successful control-path sequence after re-enumeration.
-fn reopen_capture_after_recovery(host: &Host, stem: &str) -> Result<String, String> {
+fn reopen_capture_after_recovery(
+    host: &Host,
+    stem: &str,
+    mut sample: impl FnMut(),
+) -> Result<String, String> {
     let mut last_error = "recovery not attempted".to_owned();
     for _attempt in 0..36 {
+        sample();
         match reopen_capture_once(host, stem) {
             Ok(observation) => return Ok(observation),
             Err(error) => {
@@ -838,6 +1105,16 @@ fn virtual_audio_device_loss_fault() {
     let capture_stem = pair.capture.stem.clone().unwrap_or_default();
     let capture_name = pair.capture.name.clone();
     let render_name = pair.render.name.clone();
+    #[cfg(windows)]
+    let mut endpoint_trace = device_loss_trace::EndpointTrace::new(&pair);
+    #[cfg(windows)]
+    let mut sample = |phase: &str| {
+        if let Some(trace) = &mut endpoint_trace {
+            trace.sample(phase);
+        }
+    };
+    #[cfg(not(windows))]
+    let sample = |_: &str| {};
     let Some(in_format) = pair.capture.format else {
         fault_emit(
             case,
@@ -921,6 +1198,11 @@ fn virtual_audio_device_loss_fault() {
         );
         return;
     }
+    sample("before_pnp");
+    #[cfg(windows)]
+    device_loss_trace::event(&format!(
+        "source=test phase=ready in_callbacks={in_before} out_callbacks={out_before}"
+    ));
     fault_write_phase(
         FAULT_ENV_READY_FILE,
         &format!(
@@ -928,11 +1210,15 @@ fn virtual_audio_device_loss_fault() {
         ),
     );
 
-    let stimulus_confirmed = fault_wait_for_file(FAULT_ENV_STIMULUS_FILE, Duration::from_secs(35));
+    let stimulus_confirmed =
+        fault_wait_for_file(FAULT_ENV_STIMULUS_FILE, Duration::from_secs(35), || {
+            sample("waiting_for_pnp");
+        });
     let mut control = 0;
     let observation_start = Instant::now();
     let mut control_probe_done = false;
     while stimulus_confirmed && observation_start.elapsed() < Duration::from_secs(10) {
+        sample("after_pnp_live");
         let invalidated = probe.in_invalidated.load(Ordering::Relaxed)
             + probe.out_invalidated.load(Ordering::Relaxed);
         if invalidated > 0 || control == 1 || control == 7 {
@@ -940,12 +1226,11 @@ fn virtual_audio_device_loss_fault() {
         }
         if !control_probe_done && observation_start.elapsed() >= Duration::from_secs(2) {
             control_probe_done = true;
-            for (operation, result) in [
-                ("input.stop", in_stream.stop()),
-                ("output.stop", out_stream.stop()),
-                ("input.start", in_stream.start()),
-                ("output.start", out_stream.start()),
-            ] {
+            let mut record_control = |operation: &str, result: Result<(), DeviceError>| {
+                #[cfg(windows)]
+                device_loss_trace::event(&format!(
+                    "source=adapter_control operation={operation} result={result:?}"
+                ));
                 eprintln!("device_loss_audio control {operation}={result:?}");
                 if let Err(error) = result {
                     let kind = error_kind_code(error);
@@ -953,7 +1238,11 @@ fn virtual_audio_device_loss_fault() {
                         control = kind;
                     }
                 }
-            }
+            };
+            record_control("input.stop", in_stream.stop());
+            record_control("output.stop", out_stream.stop());
+            record_control("input.start", in_stream.start());
+            record_control("output.start", out_stream.start());
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -961,6 +1250,7 @@ fn virtual_audio_device_loss_fault() {
     let invalidated = probe.in_invalidated.load(Ordering::Relaxed)
         + probe.out_invalidated.load(Ordering::Relaxed);
     let discontinuities = probe.in_discontinuities.load(Ordering::Relaxed);
+    sample("before_stream_drop");
     // Release the invalidated streams before asking the controller to
     // restore the devnode. PnP removal/disable can otherwise remain pending
     // behind the open handles and make recovery impossible for a reason
@@ -968,6 +1258,15 @@ fn virtual_audio_device_loss_fault() {
     // both the measurement signal and the handles-closed signal.
     drop(in_stream);
     drop(out_stream);
+    sample("after_stream_drop");
+    #[cfg(windows)]
+    device_loss_trace::event(&format!(
+        "source=test phase=streams_closed in_callbacks={} out_callbacks={} in_errors={} out_errors={} invalidated={invalidated} discontinuities={discontinuities}",
+        probe.in_callbacks.load(Ordering::Relaxed),
+        probe.out_callbacks.load(Ordering::Relaxed),
+        probe.in_errors.load(Ordering::Relaxed),
+        probe.out_errors.load(Ordering::Relaxed),
+    ));
     fault_write_phase(
         FAULT_ENV_OBSERVED_FILE,
         &format!(
@@ -978,13 +1277,20 @@ fn virtual_audio_device_loss_fault() {
             probe.out_errors.load(Ordering::Relaxed),
         ),
     );
-    let restored = fault_wait_for_file(FAULT_ENV_RESTORE_FILE, Duration::from_secs(35));
+    let restored = fault_wait_for_file(FAULT_ENV_RESTORE_FILE, Duration::from_secs(35), || {
+        sample("waiting_for_restore");
+    });
     let recovery = if restored {
         thread::sleep(Duration::from_millis(700));
-        reopen_capture_after_recovery(&host, &capture_stem)
+        reopen_capture_after_recovery(&host, &capture_stem, || sample("after_restore"))
     } else {
         Err("restore signal missing".to_owned())
     };
+    sample("recovery_complete");
+    #[cfg(windows)]
+    device_loss_trace::event(&format!(
+        "source=test phase=recovery_complete result={recovery:?}"
+    ));
 
     let invalidation_seen = invalidated > 0 || control == 1 || control == 7;
     let recovery_ok = recovery.is_ok();
@@ -995,7 +1301,7 @@ fn virtual_audio_device_loss_fault() {
     if !stimulus_confirmed {
         fault_emit(
             case,
-            "fail",
+            "notrun",
             "confirmed-devnode-operation",
             &observed,
             "device-loss-stimulus-confirmation-missing",
@@ -1116,10 +1422,10 @@ fn virtual_audio_permission_denial_fault() {
     );
     drop(open_result);
 
-    let restored = fault_wait_for_file(FAULT_ENV_RESTORE_FILE, Duration::from_secs(35));
+    let restored = fault_wait_for_file(FAULT_ENV_RESTORE_FILE, Duration::from_secs(35), || {});
     let recovery = if restored {
         thread::sleep(Duration::from_millis(700));
-        reopen_capture_after_recovery(&host, &capture_stem)
+        reopen_capture_after_recovery(&host, &capture_stem, || {})
     } else {
         Err("restore signal missing".to_owned())
     };
@@ -4640,7 +4946,15 @@ fn observe_output(
 /// allocating (mirrors `real_input_e2e.rs`).
 fn input_error_callback(probe: &Arc<Probe>) -> InputErrorCallback {
     let probe = Arc::clone(probe);
+    #[cfg(windows)]
+    let trace = fault_armed(FAULT_ENV_DEVICE_LOSS);
     Box::new(move |error: DeviceError| {
+        #[cfg(windows)]
+        if trace {
+            device_loss_trace::event(&format!(
+                "source=adapter_callback flow=capture error={error:?}"
+            ));
+        }
         let event_sequence = probe.in_event_sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let error_index = probe.in_errors.fetch_add(1, Ordering::Relaxed);
         let kind = error_kind_code(error);
@@ -4674,7 +4988,15 @@ fn input_error_callback(probe: &Arc<Probe>) -> InputErrorCallback {
 /// The output error callback — same discipline, output direction.
 fn output_error_callback(probe: &Arc<Probe>) -> OutputErrorCallback {
     let probe = Arc::clone(probe);
+    #[cfg(windows)]
+    let trace = fault_armed(FAULT_ENV_DEVICE_LOSS);
     Box::new(move |error: DeviceError| {
+        #[cfg(windows)]
+        if trace {
+            device_loss_trace::event(&format!(
+                "source=adapter_callback flow=render error={error:?}"
+            ));
+        }
         probe.out_errors.fetch_add(1, Ordering::Relaxed);
         probe
             .out_last_error_kind

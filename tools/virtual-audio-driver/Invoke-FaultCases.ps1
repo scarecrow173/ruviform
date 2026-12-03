@@ -18,9 +18,18 @@ $resultsPath = "fault-cases-results-$os.json"
 New-Item -ItemType File -Force $log | Out-Null
 $script:caseResults = @()
 $script:harnessProblems = @()
+$script:deviceLossTimeline = [Collections.Generic.List[object]]::new()
 
 function Write-FaultLog([string]$line) {
   "  $line" | Out-Probe $log | Out-Null
+}
+
+function Add-DeviceLossControllerEvent([string]$fields) {
+  $utcUs = [long]([decimal]([DateTime]::UtcNow.Ticks - [DateTime]::UnixEpoch.Ticks) / 10)
+  $script:deviceLossTimeline.Add([ordered]@{
+    utc_us = $utcUs
+    line = "device_loss_trace: utc_us=$utcUs source=controller $fields"
+  })
 }
 
 function Wait-FaultFile([string]$path, [int]$seconds) {
@@ -320,7 +329,8 @@ if (-not $canRun) {
   $observed = "fault-device-loss-observed-$os.txt"
   $restore = "fault-device-loss-restore-$os.txt"
   $resultFile = "fault-device-loss-result-$os.txt"
-  Remove-Item $ready, $applied, $observed, $restore, $resultFile -Force -ErrorAction SilentlyContinue
+  $timeline = "fault-device-loss-timeline-$os.txt"
+  Remove-Item $ready, $applied, $observed, $restore, $resultFile, $timeline -Force -ErrorAction SilentlyContinue
   Write-FaultLog "--- case $case ---"
   $midiBefore = Invoke-MidiWinmmProbe 'before-disable'
   $disableAttempted = $false
@@ -330,18 +340,37 @@ if (-not $canRun) {
   $job = $null
   $jobOutput = @()
   try {
-    $job = Start-FaultTestJob 'virtual_audio_device_loss_fault' @{
+    $jobEnv = @{
       RUVIFORM_FAULT_DEVICE_LOSS = '1'
+      RUVIFORM_FAULT_DEVICE_LOSS_TRACE = '1'
       RUVIFORM_FAULT_READY_FILE = "$PWD\$ready"
       RUVIFORM_FAULT_STIMULUS_FILE = "$PWD\$applied"
       RUVIFORM_FAULT_OBSERVED_FILE = "$PWD\$observed"
       RUVIFORM_FAULT_RESTORE_FILE = "$PWD\$restore"
       RUVIFORM_FAULT_RESULT_FILE = "$PWD\$resultFile"
     }
+    if (Test-Path -LiteralPath 'vaudio-primitive-state.json') {
+      $provisioned = Get-Content -Raw -LiteralPath 'vaudio-primitive-state.json' | ConvertFrom-Json
+      $pairs = @($provisioned.endpoint.pairs | Where-Object {
+        $_.render -like '*Ruviform Cable Input*' -and $_.render_id -and $_.capture_id
+      })
+      if ($pairs.Count -eq 1) {
+        $jobEnv.RUVIFORM_FAULT_RENDER_ID = $pairs[0].render_id
+        $jobEnv.RUVIFORM_FAULT_CAPTURE_ID = $pairs[0].capture_id
+        Add-DeviceLossControllerEvent "phase=provisioned_ids render=$($pairs[0].render_id) capture=$($pairs[0].capture_id)"
+      } else {
+        Add-DeviceLossControllerEvent "phase=provisioned_ids status=unverified candidate_pairs=$($pairs.Count)"
+      }
+    } else {
+      Add-DeviceLossControllerEvent 'phase=provisioned_ids status=state_missing'
+    }
+    $job = Start-FaultTestJob 'virtual_audio_device_loss_fault' $jobEnv
     Write-FaultLog "device-loss test job id=$($job.Id)"
     if (Wait-FaultFile "$PWD\$ready" 60) {
       Write-FaultLog "ready signal observed at $([DateTime]::UtcNow.ToString('o')); disabling devnode"
+      Add-DeviceLossControllerEvent "operation=disable phase=begin instance_id=$iid"
       $disableInvoke = Invoke-TestDeviceState 'disable' $iid
+      Add-DeviceLossControllerEvent "operation=disable phase=end instance_id=$iid success=$($disableInvoke.success)"
       $disableInvoke.output | ForEach-Object { "    disable: $_" | Out-Probe $log | Out-Null }
       if ($disableInvoke.error) { Write-FaultLog "disable error: $($disableInvoke.error)" }
       Write-FaultLog "disable success=$($disableInvoke.success)"
@@ -356,7 +385,9 @@ if (-not $canRun) {
         # The preferred disable/enable result and this fallback are
         # distinguished in the log and case detail.
         Write-FaultLog 'disable failed; attempting remove/recreate fallback while streams are live'
+        Add-DeviceLossControllerEvent "operation=remove phase=begin instance_id=$iid"
         $removeInvoke = Invoke-TestDeviceState 'remove' $iid
+        Add-DeviceLossControllerEvent "operation=remove phase=end instance_id=$iid success=$($removeInvoke.success)"
         $removeInvoke.output | ForEach-Object { "    remove-fallback: $_" | Out-Probe $log | Out-Null }
         if ($removeInvoke.error) { Write-FaultLog "remove fallback error: $($removeInvoke.error)" }
         Write-FaultLog "remove fallback success=$($removeInvoke.success)"
@@ -375,19 +406,25 @@ if (-not $canRun) {
         $midiDuring = [ordered]@{ exit = 1; present = $true; file = 'not-run' }
       }
       $observedSignal = Wait-FaultFile "$PWD\$observed" 35
+      Add-DeviceLossControllerEvent "phase=observation_signal seen=$observedSignal"
       Write-FaultLog "observed signal: $observedSignal at $([DateTime]::UtcNow.ToString('o'))"
       if ($disableAttempted -and $observedSignal) {
-        $null = Invoke-AudioEndpointProbe 'during-disable'
+        $audioDuring = Invoke-AudioEndpointProbe 'during-disable'
+        Add-DeviceLossControllerEvent "phase=before_restore audio_pairs=$($audioDuring.pair_count) audio_exit=$($audioDuring.exit) file=$($audioDuring.file)"
       }
       if ($stimulus -eq 'disable-enable') {
+        Add-DeviceLossControllerEvent "operation=enable phase=begin instance_id=$iid"
         $enableInvoke = Invoke-TestDeviceState 'enable' $iid
+        Add-DeviceLossControllerEvent "operation=enable phase=end instance_id=$iid success=$($enableInvoke.success)"
         $enableInvoke.output | ForEach-Object { "    enable: $_" | Out-Probe $log | Out-Null }
         if ($enableInvoke.error) { Write-FaultLog "enable error: $($enableInvoke.error)" }
         Write-FaultLog "enable success=$($enableInvoke.success)"
         $enableOk = [bool]$enableInvoke.success
         if (-not $enableOk) { $script:harnessProblems += 'device-loss-enable-failed' }
       } elseif ($stimulus -eq 'remove-recreate') {
+        Add-DeviceLossControllerEvent "operation=recreate phase=begin original_instance_id=$iid"
         $createInvoke = Invoke-TestDeviceCreate
+        Add-DeviceLossControllerEvent "operation=recreate phase=end original_instance_id=$iid new_instance_id=$($createInvoke.instance_id) success=$($createInvoke.success)"
         $createInvoke.output | ForEach-Object { "    recreate: $_" | Out-Probe $log | Out-Null }
         if ($createInvoke.error) { Write-FaultLog "recreate error: $($createInvoke.error)" }
         Write-FaultLog "recreate success=$($createInvoke.success) new_instance_id=$($createInvoke.instance_id)"
@@ -407,13 +444,16 @@ if (-not $canRun) {
           # Restart the user-mode audio services once, then poll both surfaces
           # instead of mistaking that asynchronous setup window for a negative
           # recovery measurement.
+          Add-DeviceLossControllerEvent 'operation=restart_audio_services phase=begin'
           $recoveryServiceProblems = Restart-FaultAudioServices
+          Add-DeviceLossControllerEvent "operation=restart_audio_services phase=end problems=$($recoveryServiceProblems.Count)"
           if ($recoveryServiceProblems.Count) {
             Write-FaultLog "recovery service restart problems: $($recoveryServiceProblems -join ',')"
             $script:harnessProblems += 'device-loss-recovery-service-restart-failed'
           }
         }
         $surfaceRecovery = Wait-EndpointSurfaceRecovery 45
+        Add-DeviceLossControllerEvent "phase=surface_recovery success=$($surfaceRecovery.success) polls=$($surfaceRecovery.polls) audio_pairs=$($surfaceRecovery.audio.pair_count) audio_exit=$($surfaceRecovery.audio.exit) audio_file=$($surfaceRecovery.audio.file) midi_present=$($surfaceRecovery.midi.present) midi_exit=$($surfaceRecovery.midi.exit)"
         if (-not $surfaceRecovery.success) {
           Write-FaultLog 'endpoint surfaces did not both re-enumerate within the bounded recovery window'
         }
@@ -422,6 +462,7 @@ if (-not $canRun) {
         $midiAfter = Invoke-MidiWinmmProbe 'after-enable'
       }
     } else {
+      Add-DeviceLossControllerEvent 'phase=ready_timeout'
       Write-FaultLog 'ready signal timeout — devnode was not disabled'
       $script:harnessProblems += 'device-loss-ready-timeout'
       $midiDuring = [ordered]@{ exit = 0; present = $true; file = 'not-run' }
@@ -434,9 +475,17 @@ if (-not $canRun) {
       $script:harnessProblems += 'device-loss-test-timeout'
     }
     $jobOutput = @(Receive-Job $job -ErrorAction SilentlyContinue)
-    $jobOutput | ForEach-Object { "    test: $_" | Out-Probe $log }
+    foreach ($line in $jobOutput) {
+      $entry = [regex]::Match("$line", 'device_loss_trace: utc_us=(\d+) .+')
+      if ($entry.Success) {
+        $script:deviceLossTimeline.Add([ordered]@{ utc_us = [long]$entry.Groups[1].Value; line = $entry.Value })
+      } else {
+        "    test: $line" | Out-Probe $log
+      }
+    }
   } finally {
     if ($disableAttempted -and -not $enableOk) {
+      Add-DeviceLossControllerEvent "phase=finally_restore_begin stimulus=$stimulus instance_id=$iid"
       if ($stimulus -eq 'remove-recreate') {
         Write-FaultLog 'finally restore: attempting devnode recreate'
         $finallyInvoke = Invoke-TestDeviceCreate
@@ -456,14 +505,21 @@ if (-not $canRun) {
       } else {
         $script:harnessProblems += 'device-loss-finally-restore-failed'
       }
+      Add-DeviceLossControllerEvent "phase=finally_restore_end stimulus=$stimulus instance_id=$iid success=$($finallyInvoke.success)"
     }
     if ($job) { Remove-Job $job -Force -ErrorAction SilentlyContinue }
+    $script:deviceLossTimeline | Sort-Object -Stable -Property { $_.utc_us } |
+      ForEach-Object { $_.line } | Set-Content -LiteralPath $timeline -Encoding utf8
+    Write-FaultLog "device-loss timeline file=$timeline records=$($script:deviceLossTimeline.Count)"
   }
   if (-not $observedSignal) { $script:harnessProblems += 'device-loss-observed-signal-missing' }
   if (-not $enableOk) { $script:harnessProblems += 'device-loss-restoration-incomplete' }
   $deviceResult = Read-FaultCaseResult $case "$PWD\$resultFile" $jobOutput
   $deviceResult.detail = "stimulus=$stimulus; $($deviceResult.detail)"
-  if (-not $enableOk -or -not $observedSignal) {
+  if (-not $disableAttempted) {
+    $deviceResult.result = 'NotRun'
+    $deviceResult.detail = "pnp-operation-unconfirmed; original=$($deviceResult.detail)"
+  } elseif (-not $enableOk -or -not $observedSignal) {
     $deviceResult.result = 'Fail'
     $deviceResult.detail = "controller-or-synchronization-failure; stimulus=$stimulus; original=$($deviceResult.detail)"
   }
