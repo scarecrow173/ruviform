@@ -354,3 +354,4 @@ Directory: `docs/test-specs`
 | TSPEC-Rf1118CpalRawProbe01 | rf#1118 CPAL raw scheduling probe テスト仕様 | proposed | [rf1118-cpal-raw-probe.md](./rf1118-cpal-raw-probe.md) |
 | TSPEC-Rf1118AdapterChunkAttribution01 | rf#1118 adapter chunk timestamp attribution テスト仕様 | proposed | [rf1118-adapter-chunk-attribution.md](./rf1118-adapter-chunk-attribution.md) |
 | TSPEC-Rf1118OutputCallbackTimestampFix01 | rf#1118 output callback timestamp contract fix テスト仕様 | proposed | [rf1118-output-callback-timestamp-fix.md](./rf1118-output-callback-timestamp-fix.md) |
+| TSPEC-Rf1118CloseoutEvaluation01 | rf#1118 closeout evidence evaluation テスト仕様 | proposed | [rf1118-closeout-evaluation.md](./rf1118-closeout-evaluation.md) |
