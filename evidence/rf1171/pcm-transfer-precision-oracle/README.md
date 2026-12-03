@@ -32,11 +32,48 @@ GitHub Actions では既存の [Full CI](../../../.github/workflows/ci.yml) に�
 `mise run test-full` でこのテストを実行する。各 job の checkout SHA と
 witness ログの `sha` を対象 SHA に照合し、case と Run の判定を記録する。
 
+## Windows ローカル結果
+
+対象 SHA は `7d9402aefaef779074417c640534ae01effc8fda`。
+環境は Windows x86_64、`x86_64-pc-windows-msvc`、rustc 1.99.1、mise 2026.11.2。
+
+| コマンド・確認方法 | Exit | 結果 |
+| --- | --- | --- |
+| `mise run fmt` | 0 | Pass。整形後に追跡差分なし |
+| `mise run check ruviform-audio-test` | 0 | Pass |
+| `mise run lint ruviform-audio-test` | 0 | Pass。先行試行で検出した `manual_is_multiple_of` は修正して再実行した |
+| `mise run test ruviform-audio-test` | 0 | Pass。186 件成功、5 件は既定どおり ignore。oracle は 5 件成功 |
+| `mise exec -- prek run` と `git diff --check` | 0 | Pass |
+| Markdown の解析、設計 front matter と相対リンクの検査 | 0 | Pass。`mise exec -- uv run --no-project` で markdown-it-py 4.0.0 と PyYAML 6.0.3 を利用 |
+
+check、lint、test では scope 外の vendored CPAL から2件の既存 dead-code 警告が出た。
+既存 RT 契約テストは package テストに含まれる。workspace `mise run test-rt` は NotRun。
+今回の追加はテスト実行側の非 RT API と接点設計である。
+[native witness の出力](windows-x86_64-witness.txt)
+
+## 3 OS の CI
+
+手動 Full CI は `expected_sha=7d9402aefaef779074417c640534ae01effc8fda` を指定した。
+[実装コミットに対する Full CI](https://github.com/scarecrow173/ruviform/actions/runs/47225659957)
+
+| OS / Arch | Job | `mise run test-full` | Native witness と mutation |
+| --- | --- | --- | --- |
+| Windows / x86_64 | [verify (windows-latest)](https://github.com/scarecrow173/ruviform/actions/runs/47225659957/job/144679154931) | exit 0 / Pass | 5 件 Pass。[出力](ci-windows-x86_64-witness.txt) |
+| macOS / aarch64 | [verify-macos](https://github.com/scarecrow173/ruviform/actions/runs/47225659957/job/144679154999) | exit 0 / Pass | 5 件 Pass。[出力](ci-macos-aarch64-witness.txt) |
+| Linux / x86_64 | [verify (ubuntu-latest)](https://github.com/scarecrow173/ruviform/actions/runs/47225659957/job/144679154850) | exit 0 / Pass | 5 件 Pass。[出力](ci-linux-x86_64-witness.txt) |
+
+各 job の attempt 1 の checkout SHA artifact と、実行ログの witness SHA が対象 SHA に
+一致した。表の Pass は実装コミットの3つの job と対象 case の結果である。
+後続の証跡コミットはこのディレクトリだけを更新する。
+
+merge 後の main に対する OS-L1 統合判定は Required / NotRun。
+main の対象 SHA に対して Full CI の checkout SHA、witness の case 結果と `ci-summary` を照合する。
+
 ## 製品接続の残作業
 
 | 担当 | 要求 / 結果 | 接続して取得する証拠 |
 | --- | --- | --- |
-| AudioLens | Required / NotRun | f64 を維持する小さな PCM コンテナを独立したリテラルから生成する。製品のデコード・コンテナ接続を通した PCM を、取り出した生の期待語と照合する。f64 解析の結果、欠測位置、Validity、Provenance を製品側の参照と比較し、精度を一度 f32 に落とす改変の検出を示す |
+| AudioLens | Required / NotRun | f64 を維持する小さな PCM コンテナを独立したリテラルから生成する。製品のデコード・コンテナ接続を通した PCM を、取り出した生の期待語と照合する。f64 解析の結果、欠測位置、Validity、Provenance を製品側の参照と比較し、精度を一度 f32 に落とす改変の検出を示す。[AudioLens 側の追跡 Issue](https://github.com/scarecrow173/audio-lens/issues/274) |
 | Synvelis | Required / NotRun | 既存の PCM 経路へ stereo witness を入れ、無変換と宣言する区間の生出力を整数 oracle に渡す。実 RT コールバックの出力フレームと異常処理後の状態を検査し、割り当てと処理量の制約を確認する。コールバックで取得した結果は RT 外で照合する |
 
 各接続で対象 RF/consumer SHA、OS/Arch、フォーマット、実行コマンドと出口コードを記録する。
