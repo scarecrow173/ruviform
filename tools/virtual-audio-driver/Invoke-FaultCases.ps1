@@ -10,6 +10,7 @@ param([Parameter(Mandatory)][string]$Os)
 
 $ErrorActionPreference = 'Stop'
 . ./tools/testsigned-driver/probe-stage.ps1
+Import-Module "$PSScriptRoot/RvfVirtualAudioProvisioning.psm1" -DisableNameChecking
 $os = $Os
 $json = "vaudio-probe-$os.json"
 $state = "vaudio-state-$os.json"
@@ -30,6 +31,32 @@ function Add-DeviceLossControllerEvent([string]$fields) {
     utc_us = $utcUs
     line = "device_loss_trace: utc_us=$utcUs source=controller $fields"
   })
+}
+
+function Invoke-DeviceLossObservation(
+  [string]$label, [string]$tool, [string[]]$arguments, [int]$timeoutSeconds
+) {
+  $file = "fault-device-loss-$label-$os.txt"
+  Add-DeviceLossControllerEvent "observation=$label phase=begin file=$file"
+  $codePage = [Globalization.CultureInfo]::InstalledUICulture.TextInfo.OEMCodePage
+  $encoding = [Text.CodePagesEncodingProvider]::Instance.GetEncoding($codePage)
+  $result = Invoke-RvfProcess -FilePath $tool -Arguments $arguments -TimeoutSeconds $timeoutSeconds -OutputEncoding $encoding
+  $status = if ($result.exit_code -eq 0) { 'collected' } else { 'unavailable' }
+  Add-DeviceLossControllerEvent "observation=$label phase=end status=$status exit=$($result.exit_code) timeout=$($result.timed_out) file=$file"
+  try {
+    @("command=$tool $($arguments -join ' ')", "exit=$($result.exit_code) timeout=$($result.timed_out)") +
+      $result.output | Set-Content -LiteralPath $file -Encoding utf8
+  } catch {
+    Add-DeviceLossControllerEvent "observation=$label phase=artifact_error file=$file"
+    Write-FaultLog "observation $label artifact error: $($_.Exception.Message)"
+  }
+  return $result.exit_code
+}
+
+function Save-DeviceLossDevnode([string]$label, [string]$instanceId) {
+  $null = Invoke-DeviceLossObservation $label 'pnputil.exe' @(
+    '/enum-devices', '/instanceid', $instanceId, '/relations', '/interfaces', '/drivers', '/services'
+  ) 4
 }
 
 function Wait-FaultFile([string]$path, [int]$seconds) {
@@ -167,24 +194,31 @@ function Invoke-TestDeviceState([string]$action, [string]$instanceId) {
 }
 
 function Invoke-TestDeviceCreate {
+  $output = [Collections.Generic.List[object]]::new()
   try {
     $inf = "$PWD\vaudio-pkg\RvfVirtualAudio.inf"
-    $out = @(& ./tools/testsigned-driver/TestDevice.ps1 -Action create `
+    & ./tools/testsigned-driver/TestDevice.ps1 -Action create `
       -HardwareId 'ROOT\RvfVirtualAudio' `
       -ClassName 'MEDIA' `
       -ClassGuid '4d36e96c-e325-11ce-bfc1-08002be10318' `
       -DeviceDescription 'Ruviform Virtual Audio Device' `
-      -InfPath $inf 2>&1)
-    $newId = (($out | Where-Object { $_ -match '^instance_id=' } | Select-Object -First 1) -replace '^instance_id=', '')
-    return [ordered]@{ success = [bool]$newId; output = $out; error = ''; instance_id = $newId }
+      -InfPath $inf 2>&1 | ForEach-Object {
+        $output.Add($_)
+        if ("$_" -match '^(instance_id|bind_ok|reboot_required)=') {
+          Add-DeviceLossControllerEvent "operation=create_devnode phase=output $_"
+        }
+      }
+    $newId = (($output | Where-Object { $_ -match '^instance_id=' } | Select-Object -First 1) -replace '^instance_id=', '')
+    return [ordered]@{ success = [bool]$newId; output = $output.ToArray(); error = ''; instance_id = $newId }
   } catch {
-    return [ordered]@{ success = $false; output = @(); error = $_.Exception.Message; instance_id = '' }
+    return [ordered]@{ success = $false; output = $output.ToArray(); error = $_.Exception.Message; instance_id = '' }
   }
 }
 
 
 function Invoke-AudioEndpointProbe([string]$label) {
   $file = "fault-audio-$label-$os.txt"
+  Add-DeviceLossControllerEvent "observation=audio_endpoint phase=begin label=$label file=$file"
   $out = @(& ./tools/virtual-audio-driver/Invoke-EndpointProbe.ps1 -OutFile $file 2>&1)
   $probeExit = $LASTEXITCODE
   $pairCount = 0
@@ -194,6 +228,7 @@ function Invoke-AudioEndpointProbe([string]$label) {
       break
     }
   }
+  Add-DeviceLossControllerEvent "observation=audio_endpoint phase=end label=$label exit=$probeExit pair_count=$pairCount file=$file"
   Write-FaultLog "audio probe[$label]: exit=$probeExit pair_count=$pairCount file=$file"
   return [ordered]@{ exit = $probeExit; pair_count = $pairCount; file = $file }
 }
@@ -339,6 +374,10 @@ if (-not $canRun) {
   $observedSignal = $false
   $job = $null
   $jobOutput = @()
+  $traceSession = "RvfDeviceLoss-$PID"
+  $traceAttempted = $false
+  $traceStarted = $false
+  $traceBase = Join-Path $PWD "fault-device-loss-etw-$os"
   try {
     $jobEnv = @{
       RUVIFORM_FAULT_DEVICE_LOSS = '1'
@@ -363,6 +402,35 @@ if (-not $canRun) {
       }
     } else {
       Add-DeviceLossControllerEvent 'phase=provisioned_ids status=state_missing'
+    }
+    Save-DeviceLossDevnode 'pnp-original' $iid
+    foreach ($flow in 'render', 'capture') {
+      $endpointId = $jobEnv["RUVIFORM_FAULT_${flow}_ID"]
+      if ($endpointId) {
+        # AudioEndpoint devnodes are keyed by the exact IMMDevice ID.
+        $null = Invoke-DeviceLossObservation "pnp-mmdevice-$flow" 'pnputil.exe' @(
+          '/enum-devices', '/instanceid', "SWD\MMDEVAPI\$endpointId", '/relations'
+        ) 4
+      }
+    }
+    # The xrun ETL belongs to an earlier stream. Capture these providers for this fault.
+    $providers = @(
+      '"{9502CBC6-AA74-4eff-BA91-D9329BCCE758}" 0xffffffffffffffff 0xff' # PortClsEvent
+      '"{97BCD203-6286-4974-801D-A293B921F84B}" 0xffffffffffffffff 0xff' # PortCls_AudioEngine
+      '"Microsoft-Windows-Kernel-PnP" 0xffffffffffffffff 0x5'
+      '"Microsoft-Windows-Audio" 0xffffffffffffffff 0x5'
+    )
+    try {
+      $providers | Set-Content -LiteralPath "$traceBase-providers.txt" -Encoding ascii
+      $traceAttempted = $true
+      $traceExit = Invoke-DeviceLossObservation 'etw-start' 'logman.exe' @(
+        'create', 'trace', $traceSession, '-o', "$traceBase.etl", '-pf', "$traceBase-providers.txt",
+        '-f', 'bincirc', '-max', '32', '-ets'
+      ) 10
+      $traceStarted = $traceExit -eq 0
+    } catch {
+      Add-DeviceLossControllerEvent 'observation=etw_start phase=error'
+      Write-FaultLog "fault ETW start error: $($_.Exception.Message)"
     }
     $job = Start-FaultTestJob 'virtual_audio_device_loss_fault' $jobEnv
     Write-FaultLog "device-loss test job id=$($job.Id)"
@@ -401,6 +469,7 @@ if (-not $canRun) {
       if ($disableAttempted) {
         "stimulus=$stimulus instance_id=$iid completed_utc=$([DateTime]::UtcNow.ToString('o'))" |
           Set-Content -LiteralPath "$PWD\$applied" -Encoding utf8
+        Save-DeviceLossDevnode 'pnp-after-stimulus' $iid
         $midiDuring = Invoke-MidiWinmmProbe 'during-disable'
       } else {
         $midiDuring = [ordered]@{ exit = 1; present = $true; file = 'not-run' }
@@ -411,6 +480,7 @@ if (-not $canRun) {
       if ($disableAttempted -and $observedSignal) {
         $audioDuring = Invoke-AudioEndpointProbe 'during-disable'
         Add-DeviceLossControllerEvent "phase=before_restore audio_pairs=$($audioDuring.pair_count) audio_exit=$($audioDuring.exit) file=$($audioDuring.file)"
+        Save-DeviceLossDevnode 'pnp-before-restore' $iid
       }
       if ($stimulus -eq 'disable-enable') {
         Add-DeviceLossControllerEvent "operation=enable phase=begin instance_id=$iid"
@@ -438,6 +508,7 @@ if (-not $canRun) {
       }
       if ($enableOk) {
         "restored stimulus=$stimulus $([DateTime]::UtcNow.ToString('o'))" | Set-Content -LiteralPath "$PWD\$restore" -Encoding utf8
+        Save-DeviceLossDevnode 'pnp-after-restore' $iid
         if ($stimulus -eq 'remove-recreate') {
           # Recreation returns after driver binding, before PortCls/WinMM and
           # the MMDevice endpoint surface necessarily finish re-enumerating.
@@ -458,6 +529,10 @@ if (-not $canRun) {
           Write-FaultLog 'endpoint surfaces did not both re-enumerate within the bounded recovery window'
         }
         $midiAfter = $surfaceRecovery.midi
+        Save-DeviceLossDevnode 'pnp-after-recovery' $iid
+        $null = Invoke-DeviceLossObservation 'pnp-audioendpoints-after-recovery' 'pnputil.exe' @(
+          '/enum-devices', '/class', 'AudioEndpoint', '/connected', '/relations'
+        ) 4
       } else {
         $midiAfter = Invoke-MidiWinmmProbe 'after-enable'
       }
@@ -508,6 +583,19 @@ if (-not $canRun) {
       Add-DeviceLossControllerEvent "phase=finally_restore_end stimulus=$stimulus instance_id=$iid success=$($finallyInvoke.success)"
     }
     if ($job) { Remove-Job $job -Force -ErrorAction SilentlyContinue }
+    if ($traceAttempted) {
+      $stopExit = Invoke-DeviceLossObservation 'etw-stop' 'logman.exe' @('stop', $traceSession, '-ets') 10
+      if ($traceStarted -and $stopExit -ne 0) {
+        $script:harnessProblems += 'device-loss-etw-stop-failed'
+      }
+      if (Test-Path -LiteralPath "$traceBase.etl") {
+        $null = Invoke-DeviceLossObservation 'etw-decode' 'tracerpt.exe' @(
+          "$traceBase.etl", '-o', "$traceBase.xml", '-of', 'XML', '-lr', '-summary', "$traceBase-summary.txt", '-y'
+        ) 45
+      } else {
+        Add-DeviceLossControllerEvent 'observation=etw_decode phase=unavailable reason=etl_missing'
+      }
+    }
     $script:deviceLossTimeline | Sort-Object -Stable -Property { $_.utc_us } |
       ForEach-Object { $_.line } | Set-Content -LiteralPath $timeline -Encoding utf8
     Write-FaultLog "device-loss timeline file=$timeline records=$($script:deviceLossTimeline.Count)"

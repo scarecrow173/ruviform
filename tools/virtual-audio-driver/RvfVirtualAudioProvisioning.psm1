@@ -232,7 +232,8 @@ function Invoke-RvfProcess {
         [Parameter(Mandatory)][string]$FilePath,
         [string[]]$Arguments = @(),
         [int]$TimeoutSeconds = 300,
-        [string]$WorkingDirectory = $null
+        [string]$WorkingDirectory = $null,
+        [Text.Encoding]$OutputEncoding
     )
     $psi = [Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $FilePath
@@ -249,6 +250,10 @@ function Invoke-RvfProcess {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    if ($OutputEncoding) {
+        $psi.StandardOutputEncoding = $OutputEncoding
+        $psi.StandardErrorEncoding = $OutputEncoding
+    }
     $psi.CreateNoWindow = $true
     if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
 
@@ -1756,4 +1761,4 @@ function Invoke-RvfUnprovision {
     return $state.exit_code
 }
 
-Export-ModuleMember -Function Invoke-RvfProvision, Invoke-RvfUnprovision, Invoke-RvfEndpointProbe, Initialize-RvfMmDeviceProbeType
+Export-ModuleMember -Function Invoke-RvfProvision, Invoke-RvfUnprovision, Invoke-RvfEndpointProbe, Initialize-RvfMmDeviceProbeType, Invoke-RvfProcess
