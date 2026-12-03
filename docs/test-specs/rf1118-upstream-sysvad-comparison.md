@@ -34,6 +34,8 @@ metadata:
 ### TC-02: source build/package
 
 - `sysvad.sln` build が成功するか、失敗 stage が `driver-build` error として残る。
+- build 前に state JSON `toolchain.msbuild` が `Bin\amd64\MSBuild.exe`、`toolchain.msbuild_host_arch` が `amd64` であり、x64 `InfVerif.dll` / `ApiValidator.exe` / `aitstatic.exe` count が 1 以上である。
+- 64-bit MSBuild host または x64 validation tool がない場合は `wdk` stage `absent` / `WDK_TOOLCHAIN_INCOMPLETE` で停止し、`driver-build` を成功扱いにしない。
 - 成功時は `ComponentizedAudioSample.inf`、`tabletaudiosample.sys`、`keywordDetectorContosoAdapter.dll`、`sysvad.cat` が生成 package に存在する。
 - INF/sys/cat/dll の SHA-256 が state JSON にある。
 - 生成 INF の token 未解決、必要 file 欠測、catalog 欠測を成功とみなさない。
@@ -87,6 +89,7 @@ provisioned driver install は local では実行しない。local で許可す�
 - PowerShell parser による script 構文検査。
 - workflow YAML parse と actionlint。
 - comparison merger の synthetic artifact smoke test。
+- `Get-UscBuildSurface` の MSBuild host selection smoke。
 - `mise run fmt-check`、`mise run check ruviform-audio-test`、`mise run lint ruviform-audio-test`、`mise run test ruviform-audio-test`。
 
 これらは統合受入ではない。provisioned EXT-L3 証拠は merge 後の manual workflow run artifact とする。

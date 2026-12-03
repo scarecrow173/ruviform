@@ -1,0 +1,4 @@
+local MSBuild host selection smoke
+command: extract Get-UscBuildSurface from Invoke-UpstreamSysVadComparison.ps1 with PowerShell AST, invoke with -Arch x64
+result json: {"vs_install":"C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools","msbuild":"C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\MSBuild\\Current\\Bin\\amd64\\MSBuild.exe","msbuild_host_arch":"amd64","toolset_count":0,"km_headers":0,"km_libs":0,"infverif_x64":0,"infverif_x86":0,"apivalidator_x64":0,"apivalidator_x86":0,"aitstatic_x64":0,"aitstatic_x86":0}
+verdict: PASS selected Bin\amd64\MSBuild.exe

@@ -46,6 +46,10 @@ metadata:
 
 固定条件は既存 CPAL probe と同じ 48 kHz / stereo / f32 / requested 480 frames / 1200 ms observation / single threaded case execution とする。endpoint topology、WASAPI share mode、period、notification 実装の完全一致は upstream driver 側の sample topology に依存するため、完全一致を主張しない。不一致は比較 artifact の limitation として残す。
 
+## upstream build toolchain 契約
+
+upstream SysVAD の x64 source build では、WDK validation tool を正しい architecture で実行できることを契約に含める。具体的には、64-bit MSBuild host（Visual Studio layout の `MSBuild\Current\Bin\amd64\MSBuild.exe`）と、x64 用 `InfVerif.dll` / `ApiValidator.exe` / `aitstatic.exe` を必要とする。これらがない環境で build を試行せず、primitive は `wdk` stage `absent` / `WDK_TOOLCHAIN_INCOMPLETE` で停止する。32-bit MSBuild host の選択や x86 validation tool 欠損を InfVerif/ApiValidator の無効化で隠してはならない。
+
 ## 比較項目
 
 case ごとに RVF leg と upstream SysVAD leg で次を同じ schema 語彙で記録する。

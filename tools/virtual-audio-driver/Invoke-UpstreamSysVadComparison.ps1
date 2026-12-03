@@ -98,20 +98,51 @@ function Get-UscBuildSurface([string]$Arch) {
     if (Test-Path $vswhere) {
         $vsInstall = @(& $vswhere -latest -products * -property installationPath 2>$null | Select-Object -First 1) -join ''
         $candidates = @(& $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' 2>$null)
-        $msbuild = @($candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1) -join ''
+        foreach ($candidate in @($candidates)) {
+            $amd64 = $candidate -replace 'Bin\\MSBuild\.exe$', 'Bin\amd64\MSBuild.exe'
+            if ($amd64 -ne $candidate -and (Test-Path $amd64)) { $msbuild = $amd64; break }
+        }
+        if (-not $msbuild) { $msbuild = @($candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1) -join '' }
     }
     if (-not $msbuild) { $cmd = Get-Command msbuild -ErrorAction SilentlyContinue; if ($cmd) { $msbuild = $cmd.Source } }
+    $msbuildHostArch = 'unknown'
+    if ($msbuild -match '\\Bin\\amd64\\MSBuild\.exe$') { $msbuildHostArch = 'amd64' }
+    elseif ($msbuild -match '\\Bin\\MSBuild\.exe$') { $msbuildHostArch = 'x86' }
     $toolsets = @()
     if ($vsInstall) { $toolsets = @(Get-ChildItem "$vsInstall\MSBuild\Microsoft\VC\*\Platforms\$Arch\PlatformToolsets\WindowsKernelModeDriver*" -Directory -ErrorAction SilentlyContinue) }
-    $includeRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\Include"
+    $kitsRoot = "${env:ProgramFiles(x86)}\Windows Kits\10"
+    $includeRoot = Join-Path $kitsRoot 'Include'
     $kmHeaders = 0
     foreach ($header in 'wdm.h','wdf.h','portcls.h','stdunk.h') {
         if (Test-Path $includeRoot) { $kmHeaders += @(Get-ChildItem $includeRoot -Recurse -Depth 2 -Filter $header -ErrorAction SilentlyContinue).Count }
     }
-    $libRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\Lib"
+    $libRoot = Join-Path $kitsRoot 'Lib'
     $kmLibs = 0
     if (Test-Path $libRoot) { $kmLibs = @(Get-ChildItem $libRoot -Recurse -Depth 2 -Directory -ErrorAction SilentlyContinue | Where-Object FullName -Match '\\km\\').Count }
-    return [pscustomobject]@{ vs_install = $vsInstall; msbuild = $msbuild; toolset_count = $toolsets.Count; km_headers = $kmHeaders; km_libs = $kmLibs }
+    $buildRoot = Join-Path $kitsRoot 'build'
+    $infVerifX64 = 0; $infVerifX86 = 0
+    if (Test-Path $buildRoot) {
+        $infVerifHits = @(Get-ChildItem $buildRoot -Recurse -Depth 3 -Filter 'InfVerif.dll' -ErrorAction SilentlyContinue)
+        $infVerifX64 = @($infVerifHits | Where-Object { $_.FullName -match '\\x64\\' }).Count
+        $infVerifX86 = @($infVerifHits | Where-Object { $_.FullName -match '\\x86\\' }).Count
+    }
+    $binRoot = Join-Path $kitsRoot 'bin'
+    $apiValidatorX64 = 0; $apiValidatorX86 = 0; $aitStaticX64 = 0; $aitStaticX86 = 0
+    if (Test-Path $binRoot) {
+        $apiValidatorHits = @(Get-ChildItem $binRoot -Recurse -Depth 3 -Filter 'ApiValidator.exe' -ErrorAction SilentlyContinue)
+        $apiValidatorX64 = @($apiValidatorHits | Where-Object { $_.FullName -match '\\x64\\' }).Count
+        $apiValidatorX86 = @($apiValidatorHits | Where-Object { $_.FullName -match '\\x86\\' }).Count
+        $aitStaticHits = @(Get-ChildItem $binRoot -Recurse -Depth 3 -Filter 'aitstatic.exe' -ErrorAction SilentlyContinue)
+        $aitStaticX64 = @($aitStaticHits | Where-Object { $_.FullName -match '\\x64\\' }).Count
+        $aitStaticX86 = @($aitStaticHits | Where-Object { $_.FullName -match '\\x86\\' }).Count
+    }
+    return [pscustomobject]@{
+        vs_install = $vsInstall; msbuild = $msbuild; msbuild_host_arch = $msbuildHostArch
+        toolset_count = $toolsets.Count; km_headers = $kmHeaders; km_libs = $kmLibs
+        infverif_x64 = $infVerifX64; infverif_x86 = $infVerifX86
+        apivalidator_x64 = $apiValidatorX64; apivalidator_x86 = $apiValidatorX86
+        aitstatic_x64 = $aitStaticX64; aitstatic_x86 = $aitStaticX86
+    }
 }
 function Copy-UscDriverKitTasks([string]$MSBuildPath) {
     $probe = Invoke-UscProcess -FilePath $MSBuildPath -Arguments @('-version','-nologo') -Timeout 60
@@ -188,6 +219,7 @@ $state = [pscustomobject][ordered]@{
     inputs = [pscustomobject]@{ source_root = $SourceRoot; expected_source_rev = $ExpectedSourceRev; upstream_repo_url = $UpstreamRepoUrl; upstream_commit = $UpstreamCommit; arch = $Arch; configuration = $Configuration; timeout_seconds = $TimeoutSeconds }
     upstream = [pscustomobject]@{ checkout_rev = $null; wil_submodule_rev = $null; license_sha256 = $null; sparse_paths = @('audio/sysvad','wil'); prebuilt_binary_used = $false }
     runner = [pscustomobject]@{}
+    toolchain = [pscustomobject]@{}
     package = [pscustomobject]@{ solution_path = $null; generated_inf = $null; package_dir = $null; staged_package_dir = $null; sys_sha256 = $null; inf_sha256 = $null; cat_sha256 = $null; cert_thumbprint = $null; file_hashes = @() }
     endpoint = [pscustomobject]@{ expected_render_name = 'SYSVAD Wave Speaker'; matched = $false; render = @(); sysvad_render = @() }
     comparison = [pscustomobject]@{ schema = 'rf1118-upstream-sysvad-comparison/v1'; status = 'NotRun'; bounded_cases = @('r01-control','r03-post8_47ms','r08-cpal-raw'); case_mapping_note = 'task label R08-idle-recovery は既存 bounded case family には存在しないため、追加観測を作らず既存 R08 CPAL raw case r08-cpal-raw に conservative mapping した'; cases = @(); rvf_comparison = 'NotRun: this primitive observes upstream leg only; RVF artifacts are compared by evidence/document layer' }
@@ -238,7 +270,8 @@ try {
     $rev = Invoke-UscProcess -FilePath 'git.exe' -Arguments @('-C',$upstreamRoot,'rev-parse','HEAD') -Timeout 30
     $state.upstream.checkout_rev = (@($rev.output) | Select-Object -First 1)
     $sub = Invoke-UscProcess -FilePath 'git.exe' -Arguments @('-C',$upstreamRoot,'submodule','status','--','wil') -Timeout 30
-    if ($sub.output -match '([0-9a-f]{40})') { $state.upstream.wil_submodule_rev = $Matches[1] }
+    $subLine = (@($sub.output) | Select-Object -First 1) -join ''
+    if ($subLine -match '([0-9a-f]{40})') { $state.upstream.wil_submodule_rev = $Matches[1] }
     $license = Join-Path $upstreamRoot 'LICENSE'
     $state.upstream.license_sha256 = Get-UscHash $license
     if ($gitFailed -or $state.upstream.checkout_rev -ne $UpstreamCommit) {
@@ -250,7 +283,8 @@ try {
 
     Start-UscStage 'wdk'
     $surface = Get-UscBuildSurface -Arch $Arch
-    if ((-not $surface.msbuild -or -not $surface.toolset_count -or -not $surface.km_headers) -and $AllowWdkInstall) {
+    $wdkInstallNeeded = (-not $surface.msbuild -or -not $surface.toolset_count -or -not $surface.km_headers -or -not $surface.infverif_x64 -or -not $surface.apivalidator_x64 -or -not $surface.aitstatic_x64)
+    if ($wdkInstallNeeded -and $AllowWdkInstall) {
         $winget = Get-Command winget -ErrorAction SilentlyContinue
         if ($winget) {
             $install = Invoke-UscProcess -FilePath $winget.Source -Arguments @('install','--id','Microsoft.WindowsWDK.10.0.26100','--exact','--accept-source-agreements','--accept-package-agreements','--disable-interactivity') -Timeout 1800
@@ -259,11 +293,20 @@ try {
         $surface = Get-UscBuildSurface -Arch $Arch
     }
     if ($surface.msbuild) { Copy-UscDriverKitTasks -MSBuildPath $surface.msbuild }
-    if (-not $surface.msbuild -or -not $surface.toolset_count -or -not $surface.km_headers) {
-        Add-UscStage -State $state -Stage 'wdk' -Status 'absent' -Detail "WDK_ABSENT msbuild=$(if($surface.msbuild){'present'}else{'absent'}); toolsets=$($surface.toolset_count); kmHeaders=$($surface.km_headers)"
-        $terminalStatus = 'blocked'; $terminalDetail = 'WDK_ABSENT'; throw 'USC_STAGE_STOP'
+    $state.toolchain = $surface
+    $missing = @()
+    if (-not $surface.msbuild) { $missing += 'msbuild=absent' }
+    elseif ($surface.msbuild_host_arch -ne 'amd64') { $missing += "msbuild_host_arch=$($surface.msbuild_host_arch)" }
+    if (-not $surface.toolset_count) { $missing += 'kernel_toolset=absent' }
+    if (-not $surface.km_headers) { $missing += 'km_headers=absent' }
+    if (-not $surface.infverif_x64) { $missing += 'infverif_x64=absent' }
+    if (-not $surface.apivalidator_x64) { $missing += 'apivalidator_x64=absent' }
+    if (-not $surface.aitstatic_x64) { $missing += 'aitstatic_x64=absent' }
+    if ($missing.Count) {
+        Add-UscStage -State $state -Stage 'wdk' -Status 'absent' -Detail "WDK_TOOLCHAIN_INCOMPLETE $($missing -join ','); msbuild=$($surface.msbuild); toolsets=$($surface.toolset_count); kmHeaders=$($surface.km_headers)"
+        $terminalStatus = 'blocked'; $terminalDetail = 'WDK_TOOLCHAIN_INCOMPLETE'; throw 'USC_STAGE_STOP'
     }
-    Add-UscStage -State $state -Stage 'wdk' -Status 'ok' -Detail "toolsets=$($surface.toolset_count); kmHeaders=$($surface.km_headers); kmLibs=$($surface.km_libs)"
+    Add-UscStage -State $state -Stage 'wdk' -Status 'ok' -Detail "msbuild=$($surface.msbuild); msbuildHostArch=$($surface.msbuild_host_arch); toolsets=$($surface.toolset_count); kmHeaders=$($surface.km_headers); kmLibs=$($surface.km_libs); infverifX64=$($surface.infverif_x64); apiValidatorX64=$($surface.apivalidator_x64); aitstaticX64=$($surface.aitstatic_x64)"
     Stop-UscStage
 
     Start-UscStage 'driver-build'

@@ -1,0 +1,72 @@
+WDK toolchain layout evidence for rf#1118 upstream SysVAD build repair
+source: https://api.nuget.org/v3-flatcontainer/microsoft.windows.wdk.x64/10.0.26100.6584/microsoft.windows.wdk.x64.10.0.26100.6584.nupkg
+sha256: c393d03dfb640b5c92f546b32f6770ef68cd3aaf691956e7d66d8e2c28a1b55e
+
+relevant package entries:
+[infverif.dll]
+c/build/10.0.26100.0/bin/arm64/infverif.dll bytes=556432
+c/build/10.0.26100.0/bin/x64/infverif.dll bytes=584024
+
+[apivalidator.exe]
+c/bin/10.0.26100.0/ARM64/apivalidator.exe bytes=44944
+c/bin/10.0.26100.0/x64/apivalidator.exe bytes=44912
+
+[aitstatic.exe]
+c/bin/10.0.26100.0/ARM64/aitstatic.exe bytes=3241848
+c/bin/10.0.26100.0/x64/aitstatic.exe bytes=3258728
+c/bin/10.0.26100.0/x86/aitstatic.exe bytes=3033432
+
+WindowsDriver.Shared.Props excerpts (line-numbered):
+...
+305:       the correct ApiValidator.exe is placed (based on the OS architecture).
+306:   -->
+307:   <Choose>
+308:     <When Condition="'$(PROCESSOR_ARCHITECTURE)' == 'x86' or '$(PROCESSOR_ARCHITECTURE)' == 'Win32'">
+309:       <PropertyGroup>
+310:         <ApiValidator_Arch>x86</ApiValidator_Arch>
+311:       </PropertyGroup>
+312:     </When>
+313:     <When Condition="'$(PROCESSOR_ARCHITECTURE)' == 'x64' or '$(PROCESSOR_ARCHITECTURE)' == 'AMD64'">
+314:       <PropertyGroup>
+315:         <ApiValidator_Arch>x64</ApiValidator_Arch>
+316:       </PropertyGroup>
+317:     </When>
+318:     <Otherwise>
+319:       <PropertyGroup>
+320:         <ApiValidator_Arch>arm64</ApiValidator_Arch>
+321:       </PropertyGroup>
+322:     </Otherwise>
+323:   </Choose>
+324:
+...
+328:       to be picked from project platform.
+329:   -->
+330:   <Choose>
+331:     <When Condition="'$(PROCESSOR_ARCHITECTURE)' == 'AMD64' or '$(PROCESSOR_ARCHITECTURE)' == 'x64'">
+332:       <PropertyGroup>
+333:         <ApiExtractor_Arch>x64</ApiExtractor_Arch>
+334:       </PropertyGroup>
+335:     </When>
+336:     <When Condition="'$(PROCESSOR_ARCHITECTURE)' == 'Win32' or '$(PROCESSOR_ARCHITECTURE)' == 'x86'">
+337:       <PropertyGroup>
+338:         <ApiExtractor_Arch>x86</ApiExtractor_Arch>
+339:       </PropertyGroup>
+340:     </When>
+341:     <Otherwise>
+342:       <PropertyGroup>
+343:         <ApiExtractor_Arch>ARM64</ApiExtractor_Arch>
+344:       </PropertyGroup>
+345:     </Otherwise>
+346:   </Choose>
+347:
+348:   <PropertyGroup Label="PropertySheets">
+349:     <ApiValidator_SupportedApisFile>$(WDKContentRoot)build\$(WDKBuildFolder)\universalDDIs\$(DDKPlatform)\UniversalDDIs.xml</ApiValidator_SupportedApisFile>
+350:     <ApiValidator_ModuleWhiteListFile>$(WDKContentRoot)build\$(WDKBuildFolder)\universalDDIs\$(DDKPlatform)\ModuleWhiteList.xml</ApiValidator_ModuleWhiteListFile>
+351:     <ApiValidator_ApiExtractorExePath>$(WDKBinRoot)\$(ApiExtractor_Arch)</ApiValidator_ApiExtractorExePath>
+352:     <ApiValidator_CmdLine>&quot;$(WDKBinRoot)\$(ApiValidator_Arch)\ApiValidator.exe&quot; [AllOptions]</ApiValidator_CmdLine>
+353:     <ApiValidator_Enable Condition="'$(ApiValidator_Enable)' == ''">true</ApiValidator_Enable>
+354:   </PropertyGroup>
+355:
+356:   <PropertyGroup Label="PropertySheets">
+
+Microsoft WDK known issues reference: https://learn.microsoft.com/en-us/windows-hardware/drivers/wdk-known-issues -- APIValidator on an x86 architecture cannot run against x64 binaries.
