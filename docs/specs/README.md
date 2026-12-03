@@ -291,6 +291,7 @@ Directory: `docs/specs`
 | SPEC-Rf1113WmsAppLocal01 | WMS app-local probe の観測仕様 | proposed | [issue-1113-wms-applocal-probe.md](./issue-1113-wms-applocal-probe.md) |
 
 | SPEC-Rf1118CloseoutReassessment01 | rf#1118 closeout evidence reassessment | proposed | [rf1118-closeout-reassessment.md](./rf1118-closeout-reassessment.md) |
+| SPEC-Rf1034CloseoutReassessment01 | rf#1034 closeout evidence reassessment | proposed | [rf1034-closeout-reassessment.md](./rf1034-closeout-reassessment.md) |
 ## Settled <!-- doc-suite:settled-index -->
 
 | ID | Title | Status | File |
