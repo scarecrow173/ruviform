@@ -21,7 +21,7 @@ metadata:
 
 ## 実験状態
 
-本書記録時点では provisioned EXT-L3 comparison は `NotRun` である。初回 manual run 47067351248 は upstream driver build で失敗し、続く run 47101627957 では build/package まで進んだが signing tool architecture 不一致で `cert-sign` に失敗した。signing repair 後の provisioned run は merge 後に Coordinator が実行する。local Windows 11/非 admin 環境は upstream primitive の environment guard により `UNSUPPORTED_ENVIRONMENT` で blocked となることを確認した。
+初回 manual run 47067351248 は upstream driver build で失敗し、続く run 47101627957 では build/package まで進んだが signing tool architecture 不一致で `cert-sign` に失敗した。endpoint selection 修正後の run 47139955001 で両 CPAL leg を取得した。2×2 比較の実測結果は [比較 evidence](../../../evidence/rf1118/upstream-sysvad-comparison.md) に記録する。
 
 ## 実施済みの実験
 
@@ -67,12 +67,9 @@ synthetic summary/event artifact 3 case ずつを使い、`Compare-RvfUpstreamCp
 
 追加した case subset と endpoint exact selection の unit testは `cpal_wasapi_clock_probe` test target 内で pass した。ignored EXT-L3 test本体は provisioned endpoint を必要とするため local では実行していない。
 
-## 未実施と理由
+## Native WASAPI 比較のローカル実験
 
-- upstream SysVAD endpoint readiness/probe/comparison on provisioned runner after endpoint repair: `NotRun`。manual workflow は merge後に実行する。signing/install 自体は run 47113914467 で `ok` 確認済み。
-- RVF/upstream 実測 comparison: `NotRun`。upstream leg の complete artifact がまだ存在しない。
-- endpoint-readiness / driver install / cleanup の実測: `NotRun`。run 47101627957 は `cert-sign` で停止し、local では mutation を防ぐ guard により blocked。
-- xrun/device-loss fault: `NotRun`。本 slice の非目標。
+Windows で不存在の endpoint ID を指定し、指定 ID への完全一致が成立しない場合に 3 case が `Unsupported`、run metadata が `not-run` になることを確認した。PowerShell 集約器は過去の CPAL artifact の一時コピーと合成 Native artifact で検証した。全 12 行の入力では exit 0、Native 6 行がない場合と、1 行の event JSONL が不正な場合は exit 1 だった。過去 run の repo metadata は試験入力に限り補った。
 
 ## 解釈 guard
 

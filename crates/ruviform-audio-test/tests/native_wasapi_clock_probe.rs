@@ -572,6 +572,11 @@ const fn run_parameters() -> RunParameters {
 }
 
 fn endpoint_record() -> RunMetadata {
+    let expected = if std::env::var_os("RF1118_NATIVE_ENDPOINT_ID").is_some() {
+        "bounded R01/R03-post8.47ms/R08-native observation on the exact render endpoint"
+    } else {
+        "bounded R01-R04/R08-native native WASAPI raw clock observation series"
+    };
     RunMetadata::for_environment(
         CASE_ID,
         CaseRequirement::Required,
@@ -583,7 +588,7 @@ fn endpoint_record() -> RunMetadata {
         repo_sha(),
     )
     .with_platform(std::env::consts::OS, std::env::consts::ARCH)
-    .with_expected("bounded R01-R04/R08-native native WASAPI raw clock observation series")
+    .with_expected(expected)
 }
 
 fn emit_record(meta: &RunMetadata) {
@@ -624,8 +629,7 @@ fn emit_not_run(reason: &str) {
         reason.to_owned(),
         vec![
             "endpoint absence or platform incapability; absence is data, not success".to_owned(),
-            "cpal_raw_comparison=NotRun: deferred to a later rf#1118 slice".to_owned(),
-            "upstream_sysvad_comparison=NotRun: deferred to a later rf#1118 slice".to_owned(),
+            "comparison verdict is owned by the workflow aggregate".to_owned(),
         ],
     );
     println!("virtual endpoint not present; treating absence as NotRun: {reason}");
@@ -770,6 +774,7 @@ mod imp {
     }
 
     fn select_endpoint() -> Result<Option<(IMMDevice, String, String)>, String> {
+        let expected_id = std::env::var("RF1118_NATIVE_ENDPOINT_ID").ok();
         unsafe {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -790,6 +795,12 @@ mod imp {
                     .map_err(|error| format!("endpoint id failed: {error}"))?;
                 let id = pwstr_to_string(id_pwstr);
                 CoTaskMemFree(Some(id_pwstr.as_ptr().cast()));
+                if let Some(expected_id) = &expected_id {
+                    if id.eq_ignore_ascii_case(expected_id) {
+                        return Ok(Some((device, name, id)));
+                    }
+                    continue;
+                }
                 let lowered = name.to_ascii_lowercase();
                 if [
                     "vb-cable",
@@ -1220,6 +1231,12 @@ fn write_case_artifacts(
         "case_label": spec.label,
         "family": spec.family,
         "iteration": spec.iteration,
+        "comparison_leg": {
+            "driver_kind": std::env::var("RF1118_COMPARISON_DRIVER_KIND").ok(),
+            "expected_endpoint_id": std::env::var("RF1118_NATIVE_ENDPOINT_ID").ok(),
+            "repo": repo_name(),
+            "sha": repo_sha(),
+        },
         "fixed_conditions": {
             "sample_rate": SAMPLE_RATE,
             "channels": CHANNELS,
@@ -1240,11 +1257,15 @@ fn write_case_artifacts(
         "analysis": analysis,
         "cpal_raw_comparison": {
             "status": "NotRun",
-            "reason": "Deferred to a later rf#1118 slice; this probe intentionally does not enter CPAL.",
+            "reason": "Native probe records only WASAPI observations; see the workflow aggregate for CPAL comparison.",
         },
         "upstream_sysvad_comparison": {
             "status": "NotRun",
-            "reason": "Deferred to a later rf#1118 slice; upstream SysVAD build is outside this slice.",
+            "reason": "Comparison verdict is owned by the workflow aggregate.",
+        },
+        "observation_limits": {
+            "cpal_adapter_timestamps": "NotApplicable",
+            "driver_etw": "NotRun",
         },
         "interpretation_guard": "NoTrigger is not hypothesis falsification; Unsupported is an observation limitation. Values from different APIs are sequential observations, not an atomic snapshot.",
     });
@@ -1267,7 +1288,10 @@ fn execute_probe() -> Result<Vec<String>, String> {
     let mut summaries = Vec::new();
     let mut saw_endpoint_absent = false;
     let mut failures = Vec::new();
-    let cases = native_case_matrix();
+    let mut cases = native_case_matrix();
+    if std::env::var_os("RF1118_NATIVE_ENDPOINT_ID").is_some() {
+        cases.retain(|case| matches!(case.label, "r01-control" | "r03-post8_47ms" | "r08-native"));
+    }
     println!("rf1118 native case count: {}", cases.len());
     for spec in cases {
         let run = imp::run_case(spec)?;
@@ -1355,17 +1379,13 @@ fn native_wasapi_scheduling_probe() {
     {
         match execute_probe() {
             Ok(summaries) => {
+                let case_count = summaries.len();
                 write_run_metadata(
                     CaseResult::Pass,
-                    format!(
-                        "{} bounded native cases completed",
-                        native_case_matrix().len()
-                    ),
+                    format!("{case_count} bounded native cases completed"),
                     vec![
                         format!("summary_artifacts={}", summaries.join(";")),
-                        "cpal_raw_comparison=NotRun: deferred to a later rf#1118 slice".to_owned(),
-                        "upstream_sysvad_comparison=NotRun: deferred to a later rf#1118 slice"
-                            .to_owned(),
+                        "comparison verdict is owned by the workflow aggregate".to_owned(),
                     ],
                 );
             }
@@ -1374,11 +1394,7 @@ fn native_wasapi_scheduling_probe() {
                 write_run_metadata(
                     CaseResult::Fail,
                     format!("native WASAPI probe execution failure: {error}"),
-                    vec![
-                        "cpal_raw_comparison=NotRun: deferred to a later rf#1118 slice".to_owned(),
-                        "upstream_sysvad_comparison=NotRun: deferred to a later rf#1118 slice"
-                            .to_owned(),
-                    ],
+                    vec!["comparison verdict is owned by the workflow aggregate".to_owned()],
                 );
                 panic!("native WASAPI scheduling probe failed: {error}");
             }

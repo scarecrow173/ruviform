@@ -1,14 +1,23 @@
+[CmdletBinding(DefaultParameterSetName = 'Legacy')]
 param(
     [Parameter(Mandatory = $true)]
-    [string]$Os
+    [string]$Os,
+    [Parameter(Mandatory, ParameterSetName = 'Comparison')][string]$EvidenceDir,
+    [Parameter(Mandatory, ParameterSetName = 'Comparison')][string]$EndpointId
 )
 
 $ErrorActionPreference = 'Continue'
-$collect = "native-wasapi-probe-$Os"
+$collect = if ($EvidenceDir) { $EvidenceDir } else { "native-wasapi-probe-$Os" }
 New-Item -ItemType Directory -Force $collect | Out-Null
 
-$out = @(& mise exec -- cargo test -p ruviform-audio-test --test native_wasapi_clock_probe native_wasapi_scheduling_probe -- --ignored --test-threads=1 --nocapture 2>&1)
-$testExit = $LASTEXITCODE
+$previousEndpointId = $env:RF1118_NATIVE_ENDPOINT_ID
+try {
+    $env:RF1118_NATIVE_ENDPOINT_ID = if ($EvidenceDir) { $EndpointId } else { $null }
+    $out = @(& mise exec -- cargo test -p ruviform-audio-test --test native_wasapi_clock_probe native_wasapi_scheduling_probe -- --ignored --test-threads=1 --nocapture 2>&1)
+    $testExit = $LASTEXITCODE
+} finally {
+    $env:RF1118_NATIVE_ENDPOINT_ID = $previousEndpointId
+}
 foreach ($line in $out) { "$line" }
 "native_probe_exit=$testExit"
 
@@ -47,5 +56,9 @@ foreach ($line in $out) {
 "native_probe_copy_failures=$copyFailures"
 
 # The workflow owns fail-closed stage classification. This controller exits
-# zero after faithfully surfacing cargo output, exit code, and copy counts.
+# zero in the existing lane after surfacing cargo output and copy counts.
+if ($EvidenceDir -and ($testExit -ne 0 -or $copyFailures -ne 0 -or
+        $copied -ne 7 -or @($out | Where-Object { "$_" -match '^run_metadata:.*"result":\s*"pass"' }).Count -ne 1)) {
+    exit 1
+}
 exit 0

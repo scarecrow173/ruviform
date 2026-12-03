@@ -2,11 +2,60 @@
 
 Refs #1118
 
-## この evidence の位置づけ
+## B-01 の比較条件
+
+Windows Server 2025 x64 の同一 run で、RVF と pinned upstream SysVAD の各 render endpoint を使う。ドライバーを一つずつ provision し、その endpoint で CPAL と Native WASAPI を順に実行する。48 kHz、stereo、f32、要求 480 frames、各 1.2 s の観測を固定した。
+
+| Case | CPAL | Native WASAPI | 注入 |
+| --- | --- | --- | --- |
+| R01 | `r01-control` | `r01-control` | なし |
+| R03 | `r03-post8_47ms` | `r03-post8_47ms` | 初期 25 ms、post-burst 8.47 ms |
+| R08 | `r08-cpal-raw` | `r08-native` | なし。各 API の raw baseline |
+
+以前の [run 47139955001](https://github.com/scarecrow173/ruviform/actions/runs/47139955001) では、head SHA `9a96500573b49cb1e300b0be3cf71ccf3f505094` の CPAL 6 case を取得した。artifact ID は `15743367902`、digest は `sha256:b2993df50f8e49374ae5df27e4c04270bbf0ca9e37b8f5e96f5bb437abbe3b1e`。同 run の Native cell は未取得。旧 5 run の再集計と最新 baseline の評価は [closeout reassessment](closeout-reassessment.md) にある。
+
+旧 run の event 照合と再集計コードは [旧 run の照合表](adapter-chunk-attribution/old-run-correlation.md) と [再集計スクリプト](analyze_adapter_chunk_attribution.py) を参照。
+
+### Branch EXT-L3 比較結果
+
+[Run 47203600510](https://github.com/scarecrow173/ruviform/actions/runs/47203600510) attempt 1 は Windows Server 2025 Datacenter x64（build 26100）で完了し、`gh run watch 47203600510 --exit-status` は exit 0。実測した head SHA は `be0118f2ca680319c9c5b2a77d3a74f254dbff74`。以降の probe 差分は既存 summary 項目の復元と run metadata の説明に限る。upstream は `d49bb7d72f3651952b2b6e4ad28d14fe2247eb69`、WIL は `3c00e7f1d8cf9930bbb8e5be3ef0df65c84e8928` を使用した。
+
+[Artifact 15772764001](https://github.com/scarecrow173/ruviform/actions/runs/47203600510/artifacts/15772764001) の ZIP は `sha256:862ca462533141ef8176891847b03cb48e69abfd32e4b823293698081db3b41f` と照合した。取得した raw artifact をローカルで再集約し、元の JSON と構造一致、Markdown とバイト一致を確認した。各 leg の endpoint、観測件数、分析値、raw JSONL・summary・metadata の digest は [保存した比較 JSON](upstream-sysvad-comparison/run47203600510-audio-comparison.json) を参照。RVF unprovision は exit 0、upstream cleanup の problems は空だった。
+
+| Case | RVF CPAL | RVF Native | Upstream CPAL | Upstream Native |
+| --- | ---: | ---: | ---: | ---: |
+| R01 | 120/120 | 123/123 | 120/120 | 124/124 |
+| R03 | 115/118 | 124/124 | 118/118 | 123/123 |
+| R08 | 114/120 | 124/124 | 120/120 | 124/124 |
+
+数値は stream position/QPC の取得件数 / render callback または write event の件数。RVF CPAL の R03 と R08 でそれぞれ 3 件と 6 件の `no-available-frames` があり、当該 callback は clock/write timestamp の取得対象外だった。host QPC と padding はその callback にも残った。
+
+**B-01 の bounded acquisition は Pass（12/12、欠測 leg なし）。** すべての case で IAudioClock2 は available で、device position/QPC を取得した。全 case が各 probe の判定で `Burst` となり、raw QPC・stream/device position の逆行は 0 件。burst 条件付き・非 burst の raw QPC 逆行も 0 件だった。CPAL 生成と adapter の callback/playback timestamp も観測範囲で逆行 0 件だった。R01 と R08 は無注入でも burst が観測されたため、`Burst` だけで delay が trigger を作ったとは帰属できない。
+
+同一 regression event への層横断の原因帰属は `NotRun`。再現条件が確立した場合は、同一 event を driver/ETW と raw probe で採取する。B-02 と B-03/B-04 はそれぞれ独立の evidence が必要であり、ここでは判定していない。
+
+### ローカル検証
+
+| Windows x64 で実行した検証 | 結果 |
+| --- | --- |
+| `mise run fmt-check` | exit 0 |
+| `mise run check ruviform-audio-test` | exit 0 |
+| `mise run lint ruviform-audio-test` | exit 0 |
+| `mise run test ruviform-audio-test` | exit 0。手動 EXT-L3 は対象外 |
+| `mise exec -- actionlint .github/workflows/upstream-sysvad-comparison.yml`、`mise exec -- prek run`、変更 PowerShell の parser | exit 0 |
+| upstream primitive の `-SelfTest` | exit 0、endpoint 契約の合成 9 case |
+| Native controller に不存在の MMDevice ID を指定 | controller exit 1、Cargo exit 0、3 case の summary と JSONL、run metadata 1 件を収集し、metadata は `not-run` |
+| 比較器に過去 CPAL artifact の一時コピーと合成 Native artifact を入力 | 完全 12 行は exit 0。Native 全欠測および 1 case の不正 JSONL は exit 1。過去の CPAL metadata の repo は試験入力内で補った |
+
+### 比較から残る制約
+
+raw stream position/QPC と host QPC は異なる stream の相対値として比較する。padding、供給 frames、API status は対応する呼び出し単位で見る。CPAL の callback/playback timestamp と adapter 値は CPAL 系列に固有である。IAudioClock2 の欠測は device position を含む説明モデルの評価範囲を狭める。driver/ETW と独立した補正前 playback timestamp は未取得であり、同一 regression event の原因帰属は `NotRun`。決定的な誘発条件と production 修正の検証は別途必要である。
+
+## CPAL レーン開発時の記録
 
 本書は upstream SysVAD bounded comparison slice の実装・診断・ローカル検証証跡である。provisioned EXT-L3 comparison の Pass 証拠ではない。manual workflow 実走は merge 後に Coordinator が行い、その run artifact が正式な EXT-L3 evidence になる。
 
-現時点の comparison verdict は `NotRun` である。run 47067351248 は upstream driver build が成立せず、run 47101627957 は `wdk` / `driver-build` / `package-stage` まで進んだが `cert-sign` で停止し、run 47113914467/47131038717 は install まで進んだが endpoint contract 側の誤りで readiness が成立しなかった。両 leg の provisioned artifact はそろっていない。workflow の success は absence-is-data 設計どおり evidence artifact が残ったことだけを意味し、close evidence ではない。
+以下は run 47139955001 より前の記録である。run 47067351248 は upstream driver build が成立せず、run 47101627957 は `wdk` / `driver-build` / `package-stage` まで進んだが `cert-sign` で停止し、run 47113914467/47131038717 は install まで進んだが endpoint contract 側の誤りで readiness が成立しなかった。この時点では両 leg の provisioned artifact は欠測していた。
 
 ## run 47067351248 の失敗原因
 

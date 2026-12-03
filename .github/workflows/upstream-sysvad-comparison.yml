@@ -1,8 +1,8 @@
 name: upstream-sysvad-comparison
 
 # rf#1118 upstream SysVAD bounded comparison — unmodified upstream
-# microsoft/Windows-driver-samples SysVAD を source build し、CPAL render-only
-# 3 case を ephemeral Windows Server 2025 runner で観測する独立 manual lane。
+# microsoft/Windows-driver-samples SysVAD を source build し、RVF と upstream の
+# CPAL / Native WASAPI render-only 3 case を観測する独立 manual lane。
 #
 # 契約:
 #   - workflow_dispatch 専用。required gate・ci-summary の needs・ruleset とは接続しない。
@@ -25,10 +25,12 @@ concurrency:
 env:
   MISE_ENABLE_TOOLS: rust
   MISE_ENV: ci
+  RUVIFORM_RUN_REPO: ${{ github.repository }}
+  RUVIFORM_RUN_SHA: ${{ github.sha }}
 
 jobs:
   compare:
-    name: upstream-sysvad-cpal (${{ matrix.os }})
+    name: upstream-sysvad-comparison (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -66,7 +68,7 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
 
-      - name: Run RVF CPAL control leg
+      - name: Run RVF CPAL and Native controls
         if: always()
         shell: pwsh
         run: |
@@ -85,7 +87,8 @@ jobs:
             '-EvidenceDir', $evidence,
             '-Arch', 'x64',
             '-Configuration', 'Release',
-            '-TimeoutSeconds', '3600'
+            '-TimeoutSeconds', '3600',
+            '-IncludeNative'
           )
           & pwsh @args 2>&1 | Tee-Object -FilePath (Join-Path $evidence 'workflow-adapter.txt')
           $controlExit = $LASTEXITCODE
@@ -118,7 +121,8 @@ jobs:
             '-Arch', 'x64',
             '-Configuration', 'Release',
             '-TimeoutSeconds', '3600',
-            '-AllowWdkInstall'
+            '-AllowWdkInstall',
+            '-IncludeNative'
           )
           & pwsh @args 2>&1 | Tee-Object -FilePath (Join-Path $evidence 'workflow-adapter.txt')
           $primitiveExit = $LASTEXITCODE
@@ -162,6 +166,10 @@ jobs:
           $mergeExit = $LASTEXITCODE
           $status = if ($mergeExit -eq 0) { 'ok' } else { 'not_run' }
           Add-StageRecord -JsonPath $json -Stage rvf-upstream-artifact-comparison -Status $status -Detail "merge_exit=$mergeExit; NotRun means one or both legs absent/incomplete" -ExitCode $mergeExit
+          & pwsh -NoProfile -NonInteractive -File './tools/virtual-audio-driver/Compare-RvfUpstreamAudioArtifacts.ps1' -RvfEvidenceDir 'rvf-control-evidence' -UpstreamEvidenceDir 'upstream-sysvad-evidence' -UpstreamStatePath 'upstream-sysvad-state.json' -OutputDir 'upstream-sysvad-evidence' 2>&1 | Tee-Object -FilePath 'upstream-sysvad-evidence/audio-comparison.log'
+          $audioExit = $LASTEXITCODE
+          $audioStatus = if ($audioExit -eq 0) { 'ok' } else { 'not_run' }
+          Add-StageRecord -JsonPath $json -Stage rvf-upstream-audio-comparison -Status $audioStatus -Detail "merge_exit=$audioExit; see audio-comparison.json for per-case acquisition and gaps" -ExitCode $audioExit
           exit 0
 
       - name: Upload comparison evidence
