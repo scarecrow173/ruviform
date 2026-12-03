@@ -1107,14 +1107,14 @@ fn virtual_audio_device_loss_fault() {
     let render_name = pair.render.name.clone();
     #[cfg(windows)]
     let mut endpoint_trace = device_loss_trace::EndpointTrace::new(&pair);
+    #[cfg(windows)]
     let mut sample = |phase: &str| {
-        #[cfg(windows)]
         if let Some(trace) = &mut endpoint_trace {
             trace.sample(phase);
         }
-        #[cfg(not(windows))]
-        let _ = phase;
     };
+    #[cfg(not(windows))]
+    let sample = |_: &str| {};
     let Some(in_format) = pair.capture.format else {
         fault_emit(
             case,
