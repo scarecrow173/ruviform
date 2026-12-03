@@ -349,3 +349,8 @@ Directory: `docs/test-specs`
 | TSPEC-rf1090postattachparam | rf#1090 post-attach parameter re-enumeration/removal host contract test spec | proposed | [rf1090-postattach-param-contract.md](./rf1090-postattach-param-contract.md) |
 | TSPEC-rf1089readonlyparam | rf#1089 read-only parameter fixture test spec | proposed | [rf1089-readonly-param-fixture.md](./rf1089-readonly-param-fixture.md) |
 | TSPEC-Rf1129ProcessOutcome01 | Issue #1129 ProcessResult outcome observability テスト仕様 | proposed | [issue-1129-process-result-observability.md](./issue-1129-process-result-observability.md) |
+| TESTSPEC-Rf1132DeliveryBudget01 | rf#1132 L1 delivery budget oracle テスト仕様 | proposed | [rf1132-l1-delivery-budget.md](./rf1132-l1-delivery-budget.md) |
+| TSPEC-Rf1118NativeSchedulingProbe01 | rf#1118 Native WASAPI scheduling-controlled timestamp probe テスト仕様 | proposed | [rf1118-native-scheduling-probe.md](./rf1118-native-scheduling-probe.md) |
+| TSPEC-Rf1118CpalRawProbe01 | rf#1118 CPAL raw scheduling probe テスト仕様 | proposed | [rf1118-cpal-raw-probe.md](./rf1118-cpal-raw-probe.md) |
+| TSPEC-Rf1118AdapterChunkAttribution01 | rf#1118 adapter chunk timestamp attribution テスト仕様 | proposed | [rf1118-adapter-chunk-attribution.md](./rf1118-adapter-chunk-attribution.md) |
+| TSPEC-Rf1118OutputCallbackTimestampFix01 | rf#1118 output callback timestamp contract fix テスト仕様 | proposed | [rf1118-output-callback-timestamp-fix.md](./rf1118-output-callback-timestamp-fix.md) |
