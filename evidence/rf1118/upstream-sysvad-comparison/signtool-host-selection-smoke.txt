@@ -1,0 +1,7 @@
+local signtool host selection smoke
+command: extract Get-UscPeMachine/Get-UscToolCandidates/Select-UscHostCompatibleTool/Find-UscTool from Invoke-UpstreamSysVadComparison.ps1 with PowerShell AST, then invoke real WDK layout and synthetic candidate ordering cases
+pre-repair reproduction: extract Find-UscTool from git HEAD version; output was `prefix_selected=C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\arm64\signtool.exe`
+post-repair output json: {"pe_machines":{"arm64":"arm64","x64":"x64","x86":"x86"},"selected_path":"C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64\\signtool.exe","selected_machine":"x64","candidate_count":3,"candidates":"arm64:C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\arm64\\signtool.exe;x64:C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64\\signtool.exe;x86:C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x86\\signtool.exe","synthetic_prefers_x64":true,"synthetic_x86_fallback":true,"synthetic_incompatible_null":true}
+post-repair smoke exit code: 0
+real process start probe: selected x64 signtool started successfully with no sign arguments and exited 1 after printing its usage error (`process_start=ok exit=1`); this is a launchability check, not a signing pass
+verdict: PASS selected x64 signtool; x64 is preferred over earlier arm64, x86 is accepted only as host-compatible fallback, and arm64/unknown-only candidates select null for fail-closed cert-sign handling

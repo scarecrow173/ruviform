@@ -82,15 +82,47 @@ function Invoke-UscProcess([string]$FilePath, [string[]]$Arguments = @(), [int]$
 function Write-UscOutput([object]$Result, [string]$Prefix = '  ') {
     foreach ($line in @($Result.output)) { Write-UscLog "$Prefix$line" }
 }
-function Find-UscTool([string]$Name) {
-    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    $hits = @()
-    foreach ($root in @("${env:ProgramFiles(x86)}\Windows Kits\10\bin", "${env:ProgramFiles}\Windows Kits\10\bin") | Where-Object { $_ -and (Test-Path $_) }) {
-        $hits += @(Get-ChildItem $root -Recurse -Depth 3 -Filter $Name -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+function Get-UscPeMachine([string]$Path) {
+    try {
+        $stream = [IO.File]::OpenRead($Path)
+        try {
+            $headers = [System.Reflection.PortableExecutable.PEHeaders]::new($stream)
+            $machine = [int]$headers.CoffHeader.Machine
+        } finally {
+            $stream.Dispose()
+        }
+        if ($machine -eq 0x8664) { return 'x64' }
+        if ($machine -eq 0x014c) { return 'x86' }
+        if ($machine -eq 0xaa64) { return 'arm64' }
+        return ('pe_machine_0x{0:x4}' -f $machine)
+    } catch {
+        return 'unknown'
     }
-    if ($hits.Count) { return $hits[0] }
+}
+function Get-UscToolCandidates([string]$Name) {
+    $paths = @()
+    foreach ($cmd in @(Get-Command $Name -ErrorAction SilentlyContinue)) {
+        if ($cmd.Source) { $paths += $cmd.Source }
+    }
+    foreach ($root in @("${env:ProgramFiles(x86)}\Windows Kits\10\bin", "${env:ProgramFiles}\Windows Kits\10\bin") | Where-Object { $_ -and (Test-Path $_) }) {
+        $paths += @(Get-ChildItem $root -Recurse -Depth 3 -Filter $Name -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+    }
+    $paths = @($paths | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -Unique)
+    return @($paths | ForEach-Object { [pscustomobject]@{ path = $_; machine = Get-UscPeMachine $_ } })
+}
+function Select-UscHostCompatibleTool([object[]]$Candidates) {
+    $compatible = @($Candidates | Where-Object { $_.machine -in @('x64','x86') })
+    $x64 = @($compatible | Where-Object { $_.machine -eq 'x64' } | Select-Object -First 1)
+    if ($x64.Count) { return $x64[0] }
+    if ($compatible.Count) { return $compatible[0] }
     return $null
+}
+function Find-UscTool([string]$Name) {
+    $candidates = @(Get-UscToolCandidates $Name)
+    return [pscustomobject]@{
+        candidates = $candidates
+        selected = Select-UscHostCompatibleTool $candidates
+    }
 }
 function Get-UscBuildSurface([string]$Arch) {
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -374,11 +406,18 @@ try {
         Add-UscStage -State $state -Stage 'cert-sign' -Status 'error' -Detail "CERT_CREATE_OR_INSTALL_FAILED $($_.Exception.Message)"
         $terminalStatus = 'error'; $terminalDetail = 'CERT_CREATE_OR_INSTALL_FAILED'; throw 'USC_STAGE_STOP'
     }
-    $signtool = Find-UscTool 'signtool.exe'
-    if (-not $signtool) {
-        Add-UscStage -State $state -Stage 'cert-sign' -Status 'absent' -Detail 'SIGNTOOL_ABSENT'
-        $terminalStatus = 'blocked'; $terminalDetail = 'SIGNTOOL_ABSENT'; throw 'USC_STAGE_STOP'
+    $signtoolResolution = Find-UscTool 'signtool.exe'
+    foreach ($candidate in @($signtoolResolution.candidates)) { Write-UscLog "  signtool candidate: machine=$($candidate.machine) path=$($candidate.path)" }
+    $signtoolCandidate = $signtoolResolution.selected
+    if (-not $signtoolCandidate) {
+        $machineCounts = @($signtoolResolution.candidates | Group-Object machine | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" })
+        $candidateSummary = if ($machineCounts.Count) { $machineCounts -join ',' } else { 'none' }
+        $reason = if (@($signtoolResolution.candidates).Count) { 'SIGNTOOL_HOST_COMPATIBLE_ABSENT' } else { 'SIGNTOOL_ABSENT' }
+        Add-UscStage -State $state -Stage 'cert-sign' -Status 'absent' -Detail "$reason candidates=$candidateSummary"
+        $terminalStatus = 'blocked'; $terminalDetail = $reason; throw 'USC_STAGE_STOP'
     }
+    $signtool = $signtoolCandidate.path
+    Write-UscLog "  signtool selected: machine=$($signtoolCandidate.machine) path=$signtool"
     $signSum = 0
     foreach ($target in @($sysPath,$dllPath,$catPath)) {
         $sign = Invoke-UscProcess -FilePath $signtool -Arguments @('sign','/fd','sha256','/sha1',$cert.Thumbprint,'/sm','/v',$target) -Timeout 300
@@ -392,7 +431,7 @@ try {
         Add-UscStage -State $state -Stage 'cert-sign' -Status 'error' -Detail "SIGN_OR_VERIFY_FAILED exit_sum=$signSum" -ExitCode $signSum
         $terminalStatus = 'error'; $terminalDetail = 'SIGN_OR_VERIFY_FAILED'; throw 'USC_STAGE_STOP'
     }
-    Add-UscStage -State $state -Stage 'cert-sign' -Status 'ok' -Detail "thumbprint=$($cert.Thumbprint); targets=sys,dll,cat"
+    Add-UscStage -State $state -Stage 'cert-sign' -Status 'ok' -Detail "thumbprint=$($cert.Thumbprint); targets=sys,dll,cat; signtool_machine=$($signtoolCandidate.machine); signtool=$signtool"
     Stop-UscStage
 
     Start-UscStage 'driver-install'

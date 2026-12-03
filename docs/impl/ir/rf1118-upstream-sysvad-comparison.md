@@ -45,6 +45,8 @@ script は GitHub-hosted Windows Server 2025 x64 admin ephemeral runner 以外�
 
 初回 manual run 47067351248 では、upstream leg が Visual Studio の 32-bit `MSBuild\Current\Bin\MSBuild.exe` を選び、WDK 10.0.26100 に存在しない x86 `InfVerif.dll` / x86 validation path を参照して `UPSTREAM_DRIVER_BUILD_FAILED` となった。これを受けて build surface discovery を修正し、`Bin\amd64\MSBuild.exe` を優先選択する。選択した MSBuild path、`msbuild_host_arch`、kernel toolset/header/library、x64/x86 validation tool count を `toolchain` object として state JSON に残す。amd64 host または x64 validation tool がない場合は driver-build へ進まず、`wdk` stage `absent` / detail `WDK_TOOLCHAIN_INCOMPLETE` で終了する。validation tool を無効化する回避策は採用していない。あわせて `wil` submodule commit を state JSON へ正しく記録する修正を行った。
 
+続く manual run 47101627957 では `wdk`、`driver-build`、`package-stage` が `ok` まで進み、`cert-sign` で停止した。artifact の `stage-cert-sign.log` は x64 runner 上で `Windows Kits\10\bin\10.0.26100.0\arm64\signtool.exe` を起動し、sign/verify とも `not a valid application for this OS platform` で process start に失敗していた。原因は `Find-UscTool` が PATH と WDK layout から見つけた最初の path を architecture なしに返していたことである。修正では候補を `{ path, machine }` として表し、PE machine type を読んで x64/x86/arm64/unknown を分類する。x64 を優先し、x64 がない場合だけ x86 を x64 host compatible fallback として選ぶ。選択不能時は `cert-sign` stage `absent` のまま停止し、candidate 無しを `SIGNTOOL_ABSENT`、arm64/unknown のみを `SIGNTOOL_HOST_COMPATIBLE_ABSENT` として区別する。成功時は `signtool_machine` と選択 path を stage detail に残す。
+
 ### CPAL probe 拡張
 
 `crates/ruviform-audio-test/tests/cpal_wasapi_clock_probe.rs` に診断実行時入力を追加した。

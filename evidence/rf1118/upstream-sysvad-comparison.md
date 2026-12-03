@@ -6,7 +6,7 @@ Refs #1118
 
 本書は upstream SysVAD bounded comparison slice の実装・診断・ローカル検証証跡である。provisioned EXT-L3 comparison の Pass 証拠ではない。manual workflow 実走は merge 後に Coordinator が行い、その run artifact が正式な EXT-L3 evidence になる。
 
-現時点の comparison verdict は `NotRun` である。run 47067351248 は workflow 自体が success でも upstream driver build が成立せず、両 leg の provisioned artifact がそろっていない。workflow の success は absence-is-data 設計どおり evidence artifact が残ったことだけを意味し、close evidence ではない。
+現時点の comparison verdict は `NotRun` である。run 47067351248 は upstream driver build が成立せず、run 47101627957 は `wdk` / `driver-build` / `package-stage` まで進んだが `cert-sign` で停止した。両 leg の provisioned artifact はそろっていない。workflow の success は absence-is-data 設計どおり evidence artifact が残ったことだけを意味し、close evidence ではない。
 
 ## run 47067351248 の失敗原因
 
@@ -23,7 +23,15 @@ WDK 10.0.26100.6584 の layout を公式 NuGet package で確認した結果、`
 
 したがって原因は upstream source の不整合や WDK 未install ではなく、lane が x64 driver build に必要な 64-bit MSBuild host を選ばなかったことである。WDK install と Visual Studio toolset 自体は RVF leg が同一 runner で利用できていた。failure 時点の upstream state には選択した MSBuild path がなく、この診断を artifact だけから完結できない evidence gap もあった。
 
-## 今回の lane 修正
+## run 47101627957 の signing failure
+
+run 47101627957（head SHA `8cf9fee0db62a8282a72bfb60e794d19db5dea34`）では、amd64 MSBuild 選択により `wdk` / `driver-build` / `package-stage` が `ok` まで進んだ。保存した state は `run47101627957-upstream-sysvad-state.json`、stage 要約は `run47101627957-upstream-comparison-windows-2025.json`、package-stage log は `run47101627957-stage-package-stage.txt` である。
+
+一方、`cert-sign` stage は `SIGN_OR_VERIFY_FAILED exit_sum=6` で停止した。保存した `run47101627957-stage-cert-sign.txt` では、sign/verify の各対象が `C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\arm64\signtool.exe` を起動し、`The specified executable is not a valid application for this OS platform` で process start に失敗している。exit_sum=6 は 3 対象 × sign/verify の 6 回がそれぞれ process start error の exit 1 になった合計である。
+
+runner は AMD64 であり、arm64 PE binary は起動できない。修正前の `Find-UscTool` は PATH と WDK `bin` layout から見つけた最初の path を architecture なしに返していた。同じ WDK layout で抽出実行すると最初の候補は arm64 path だった。したがって原因は certificate や package ではなく、tool resolution が x64 host で起動できる architecture を選ばなかったことである。comparison merge は upstream leg の probe artifact がないため `not_run` であり、この workflow success も comparison Pass を意味しない。
+
+## lane 修正
 
 `tools/virtual-audio-driver/Invoke-UpstreamSysVadComparison.ps1` を次のように修正した。
 
@@ -32,6 +40,9 @@ WDK 10.0.26100.6584 の layout を公式 NuGet package で確認した結果、`
 - x64 `InfVerif.dll`、`ApiValidator.exe`、`aitstatic.exe` の存在を toolchain surface に数え、不足時も同じ fail-closed stage で止める。
 - 選択した MSBuild path、host arch、toolset/header/lib/validation tool count を state JSON の `toolchain` に残す。
 - `wil` submodule commit が state に空で残っていた artifact contract 違反を修正した。
+- `signtool.exe` candidate を PE machine type で分類し、x64 を優先、x64 不在時だけ x86 を x64 host compatible fallback として選択する。
+- arm64/unknown candidate だけの場合は sign/verify を起動せず、`cert-sign` stage `absent` / detail `SIGNTOOL_HOST_COMPATIBLE_ABSENT` で停止する。candidate 無しは `SIGNTOOL_ABSENT` と区別する。
+- `cert-sign` stage log に全 candidate の machine/path、成功時の stage detail に `signtool_machine` と選択 path を残す。
 
 外部 prebuilt binary は使っていない。upstream source build、ephemeral signing、install、cleanup の契約は変更していない。
 
@@ -62,6 +73,10 @@ upstream source は workflow 実行時に pinned commit `d49bb7d72f3651952b2b6e4
 
 PowerShell AST で `Get-UscBuildSurface` だけを抽出し、local Visual Studio BuildTools layout に対して実行した。修正前の同じ smoke は `Bin\MSBuild.exe` を返して fail し、修正後は `Bin\amd64\MSBuild.exe` と `msbuild_host_arch=amd64` を返して pass した。結果は `msbuild-host-selection-smoke.txt` に記録した。local host には WDK kernel toolset がないため、この smoke は architecture selection の確認であり upstream build の成功証拠ではない。
 
+### signtool host selection
+
+PowerShell AST で signing tool resolution 関数だけを抽出し、local WDK 10.0.26100 layout に対して実行した。修正前の `Find-UscTool` は arm64 path を返し、修正後は x64 path と `selected_machine=x64` を返した。synthetic candidate ordering では、arm64 が先でも x64 を優先すること、x64 不在時だけ x86 fallback を選ぶこと、arm64/unknown のみでは null になることを確認した。結果は `signtool-host-selection-smoke.txt` に記録した。この smoke は tool selection の確認であり、driver package の実署名証拠ではない。
+
 ### comparison merger smoke
 
 synthetic summary/event artifact 3 case ずつで `Compare-RvfUpstreamCpalArtifacts.ps1` を実行した。両 leg そろった synthetic input では exit 0 / `comparison_status=Pass`、artifact 欠測 input では exit 1 / `NotRun` だった。synthetic input は実測 artifact ではなく、ここでの `Pass` は merger の artifact acquisition 判定だけを確認したものである。
@@ -81,7 +96,12 @@ synthetic summary/event artifact 3 case ずつで `Compare-RvfUpstreamCpalArtifa
 | PowerShell parser（pwsh）: `Invoke-RvfCpalControlLeg.ps1` | parse ok |
 | PowerShell parser（pwsh）: `Compare-RvfUpstreamCpalArtifacts.ps1` | parse ok |
 | MSBuild host selection smoke | exit 0 |
+| signtool host selection smoke | exit 0 / selected x64 |
 | local environment guard smoke | exit 1 expected / `UNSUPPORTED_ENVIRONMENT` |
+| `mise run check ruviform-audio-test` | exit 0 |
+| `mise run lint ruviform-audio-test` | exit 0 |
+| `mise run test ruviform-audio-test` | exit 0 |
+| run artifact JSON parse | exit 0 |
 
 補助証拠として、Windows PowerShell 5.1 parser では既存の `Compare-RvfUpstreamCpalArtifacts.ps1` が PowerShell 7 構文差分により parse error となる。workflow の実行 shell は `pwsh` であり、canonical な parser 検査も `pwsh` で行った。
 
@@ -91,17 +111,19 @@ merge後の manual workflow run では、少なくとも次を確認する必要
 
 1. upstream `wdk` stage が `ok` で、state JSON `toolchain.msbuild` が `Bin\amd64\MSBuild.exe`、`msbuild_host_arch` が `amd64`。
 2. `driver-build` stage が `ok` で、`ComponentizedAudioSample.inf`、`tabletaudiosample.sys`、`keywordDetectorContosoAdapter.dll`、`sysvad.cat` の hash が state JSON に残る。
-3. build/install/endpoint/probe が成立しない場合、state JSON の正確な stage（`wdk`、`driver-build`、`cert-sign`、`driver-install`、`endpoint-readiness`、`cpal-probe`）が `blocked` / `absent` / `error` として残る。
-4. 両 leg の 3 case artifact がそろった場合だけ `rvf-upstream-comparison.json` が acquisition `Pass` になる。workflow success や state 存在だけを comparison Pass に読み替えない。
+3. `cert-sign` stage が `ok` なら、detail に `signtool_machine=x64` または x64 不在時の host-compatible fallback を示す `signtool_machine=x86` と選択 path が残る。detail の path が arm64 であってはならない。
+4. x64/x86 `signtool.exe` がない環境では、`cert-sign` stage `absent` / detail `SIGNTOOL_HOST_COMPATIBLE_ABSENT` または `SIGNTOOL_ABSENT` で停止する。sign/verify 未実行を成功扱いにしない。
+5. build/install/endpoint/probe が成立しない場合、state JSON の正確な stage（`wdk`、`driver-build`、`cert-sign`、`driver-install`、`endpoint-readiness`、`cpal-probe`）が `blocked` / `absent` / `error` として残る。
+6. 両 leg の 3 case artifact がそろった場合だけ `rvf-upstream-comparison.json` が acquisition `Pass` になる。workflow success や state 存在だけを comparison Pass に読み替えない。
 
 ## 未実施 / NotRun / gap
 
-- upstream SysVAD source build on GitHub-hosted runner: `NotRun`。merge後 manual workflow で実施。
+- signing repair 後の upstream SysVAD source build/sign/install/probe on GitHub-hosted runner: `NotRun`。merge後 manual workflow で実施。
 - upstream SysVAD install/endpoint readiness/cleanup: `NotRun`。同上。
-- RVF/upstream bounded 3 case 実測と comparison table: `NotRun`。両 leg artifact 未取得。
+- RVF/upstream bounded 3 case 実測と comparison table: `NotRun`。upstream leg の complete artifact 未取得。
 - Native WASAPI leg: `NotRun`。本 slice では acceptance に必須か、CPAL-only narrowing を受け入れるかを判断しない。Issue の RVF/Upstream × CPAL/Native 比較条件には gap が残る。
 - xrun/device-loss fault 観測: `NotRun`。本 slice の非目標。
 
 ## close 判定への影響
 
-本 slice は upstream comparison lane の build toolchain contract を修正したが、provisioned run 未実施のため closeout evaluation の upstream comparison verdict を `Pass` に変えない。merge後 run が完走すれば `rvf-upstream-comparison.json` に RVF/upstream 比較表と raw/adapter regression 判定が入る。build または provisioning が成立しない場合は state JSON の stage 単位 blocked/error/unsupported 情報が残る。
+本 slice は upstream comparison lane の build toolchain contract と signing tool architecture selection を修正したが、signing repair 後の provisioned run 未実施のため closeout evaluation の upstream comparison verdict を `Pass` に変えない。merge後 run が完走すれば `rvf-upstream-comparison.json` に RVF/upstream 比較表と raw/adapter regression 判定が入る。build、signing、または provisioning が成立しない場合は state JSON の stage 単位 blocked/absent/error/unsupported 情報が残る。

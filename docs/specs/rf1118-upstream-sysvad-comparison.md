@@ -50,6 +50,8 @@ metadata:
 
 upstream SysVAD の x64 source build では、WDK validation tool を正しい architecture で実行できることを契約に含める。具体的には、64-bit MSBuild host（Visual Studio layout の `MSBuild\Current\Bin\amd64\MSBuild.exe`）と、x64 用 `InfVerif.dll` / `ApiValidator.exe` / `aitstatic.exe` を必要とする。これらがない環境で build を試行せず、primitive は `wdk` stage `absent` / `WDK_TOOLCHAIN_INCOMPLETE` で停止する。32-bit MSBuild host の選択や x86 validation tool 欠損を InfVerif/ApiValidator の無効化で隠してはならない。
 
+ephemeral signing に使う `signtool.exe` は、Windows Server 2025 x64 host で起動できる architecture でなければならない。primitive は候補ファイルの PE machine type を読み、x64 を優先し、x64 がない場合だけ x86 を host-compatible fallback として選ぶ。arm64 や不明な machine type だけしかない場合は sign を試行せず、`cert-sign` stage `absent` / detail `SIGNTOOL_HOST_COMPATIBLE_ABSENT` で停止する。候補自体がない場合は `SIGNTOOL_ABSENT` と区別する。署名検査の省略や外部 prebuilt signed binary の利用で代替してはならない。
+
 ## 比較項目
 
 case ごとに RVF leg と upstream SysVAD leg で次を同じ schema 語彙で記録する。

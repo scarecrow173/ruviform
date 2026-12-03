@@ -4,16 +4,16 @@
   "status": "blocked",
   "detail": "UNSUPPORTED_ENVIRONMENT",
   "exit_code": 1,
-  "started_utc": "2026-12-03T10:33:50Z",
-  "recorded_utc": "2026-12-03T10:33:50Z",
+  "started_utc": "2026-12-03T12:33:37Z",
+  "recorded_utc": "2026-12-03T12:33:37Z",
   "inputs": {
-    "source_root": "G:\\orca\\workspaces\\ruviform\\rf1118-upstream-build-repair",
-    "expected_source_rev": "0000000000000000000000000000000000000000",
+    "source_root": "G:/orca/workspaces/ruviform/rf1118-signing-repair",
+    "expected_source_rev": "8cf9fee0db62a8282a72bfb60e794d19db5dea34",
     "upstream_repo_url": "https://github.com/microsoft/Windows-driver-samples.git",
     "upstream_commit": "d49bb7d72f3651952b2b6e4ad28d14fe2247eb69",
     "arch": "x64",
     "configuration": "Release",
-    "timeout_seconds": 30
+    "timeout_seconds": 60
   },
   "upstream": {
     "checkout_rev": null,
@@ -75,29 +75,29 @@
       "status": "blocked",
       "detail": "UNSUPPORTED_ENVIRONMENT: ephemeral github-hosted Windows Server 2025 x64 admin runner required",
       "exit_code": null,
-      "recorded_utc": "2026-12-03T10:33:50Z"
+      "recorded_utc": "2026-12-03T12:33:37Z"
     },
     {
       "stage": "cleanup",
       "status": "ok",
       "detail": "OS mutations removed best-effort",
       "exit_code": null,
-      "recorded_utc": "2026-12-03T10:33:50Z"
+      "recorded_utc": "2026-12-03T12:33:37Z"
     }
   ],
   "artifacts": [
     {
-      "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-upstream-local-guard-after\\evidence\\stage-cleanup.log",
+      "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-usc-guard-local\\evidence\\stage-cleanup.log",
       "sha256": "365f8378960c6edfabee9e92cebdc5fa4494133829774df2a3a38162e79a8dc8",
       "bytes": 65
     },
     {
-      "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-upstream-local-guard-after\\evidence\\stage-environment.log",
+      "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-usc-guard-local\\evidence\\stage-environment.log",
       "sha256": "eb53ffce6a47cf43d6617539aa55a372cbee743ed54d58ec0344bbdd161ce276",
       "bytes": 218
     },
     {
-      "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-upstream-local-guard-after\\evidence\\upstream-sysvad-comparison.log",
+      "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-usc-guard-local\\evidence\\upstream-sysvad-comparison.log",
       "sha256": "68e34b2d21888a383ec90756d16213ef91791c68bd480944ef9ec23a60898c66",
       "bytes": 283
     }
