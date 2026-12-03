@@ -354,3 +354,4 @@ Directory: `docs/designs`
 | DESIGN-Rf1118OutputCallbackTimestampFix01 | rf#1118 output callback timestamp contract fix 設計 | proposed | [rf1118-output-callback-timestamp-fix.md](./rf1118-output-callback-timestamp-fix.md) |
 | DESIGN-Rf1118CloseoutEvaluation01 | rf#1118 closeout evidence evaluation 設計 | proposed | [rf1118-closeout-evaluation.md](./rf1118-closeout-evaluation.md) |
 | DESIGN-Rf1118InputChunkAttr01 | rf#1118 input chunk attribution と最小修正方向 | proposed | [rf1118-input-chunk-attribution.md](./rf1118-input-chunk-attribution.md) |
+| DESIGN-Rf1118InputCallbackTimestampFix01 | rf#1118 input callback timestamp contract fix 設計 | proposed | [rf1118-input-callback-timestamp-fix.md](./rf1118-input-callback-timestamp-fix.md) |
