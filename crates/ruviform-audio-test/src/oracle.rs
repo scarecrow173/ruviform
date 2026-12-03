@@ -91,6 +91,207 @@ pub fn pcm_assert_eq(got: &[f32], want: &[f32], mode: PcmCompare) -> Result<f32,
     }
 }
 
+/// Width of an IEEE 754 floating-point PCM sample word.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PcmWordWidth {
+    /// IEEE 754 binary32.
+    F32,
+    /// IEEE 754 binary64.
+    F64,
+}
+
+/// Byte order shared by both buffers at a transparent transfer boundary.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PcmByteOrder {
+    /// Least significant byte first.
+    Little,
+    /// Most significant byte first.
+    Big,
+}
+
+/// Checks same-format, frame-major interleaved PCM transfer.
+///
+/// Both buffers use the specified width, byte order, and channel count.
+/// Equality of the ordered integer words in this shared encoding also
+/// guarantees byte-for-byte equality. Supply the original bytes before
+/// any float materialization. Endian repacking is a separate operation.
+///
+/// # Errors
+///
+/// Returns the first differing frame/channel and words, or an error for
+/// incomplete frames or different lengths.
+pub fn pcm_assert_transparent_transfer(
+    source: &[u8],
+    observed: &[u8],
+    width: PcmWordWidth,
+    order: PcmByteOrder,
+    channels: std::num::NonZeroU16,
+) -> Result<(), String> {
+    let channels = usize::from(channels.get());
+    let word_bytes = match width {
+        PcmWordWidth::F32 => 4,
+        PcmWordWidth::F64 => 8,
+    };
+    if source.len() != observed.len() {
+        return Err(format!(
+            "byte length mismatch: observed {}, source {}",
+            observed.len(),
+            source.len()
+        ));
+    }
+    if !source.len().is_multiple_of(word_bytes * channels) {
+        return Err("PCM buffer ends with an incomplete interleaved frame".into());
+    }
+    for (sample, (want, got)) in source
+        .chunks_exact(word_bytes)
+        .zip(observed.chunks_exact(word_bytes))
+        .enumerate()
+    {
+        let want = pcm_word(want, order);
+        let got = pcm_word(got, order);
+        if got != want {
+            return Err(format!(
+                "frame {}, channel {}: observed {got:#x}, source {want:#x}",
+                sample / channels,
+                sample % channels
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn pcm_word(bytes: &[u8], order: PcmByteOrder) -> u64 {
+    let append_byte = |word, &byte| (word << 8) | u64::from(byte);
+    match order {
+        PcmByteOrder::Little => bytes.iter().rev().fold(0, append_byte),
+        PcmByteOrder::Big => bytes.iter().fold(0, append_byte),
+    }
+}
+
+/// Checks ordered binary32 → binary64 numeric conversion.
+///
+/// NaN inputs require a NaN output. Every other input must widen exactly,
+/// including signed zeros, subnormals, and infinities.
+///
+/// # Errors
+///
+/// Returns a diagnostic on length mismatch or the first differing sample.
+pub fn pcm_assert_f32_to_f64(source: &[u32], observed: &[u64]) -> Result<(), String> {
+    assert_precision(source, observed, widen_f32_bits, is_nan64)
+}
+
+/// Checks ordered binary64 → binary32 numeric conversion.
+///
+/// NaN inputs require a NaN output. All other values follow IEEE 754
+/// round-to-nearest, ties-to-even, including gradual underflow, signed
+/// zero, and overflow to signed infinity.
+///
+/// # Errors
+///
+/// Returns a diagnostic on length mismatch or the first differing sample.
+pub fn pcm_assert_f64_to_f32(source: &[u64], observed: &[u32]) -> Result<(), String> {
+    assert_precision(source, observed, narrow_f64_bits, is_nan32)
+}
+
+fn assert_precision<Source: Copy + std::fmt::LowerHex, Target: Copy + Eq + std::fmt::LowerHex>(
+    source: &[Source],
+    observed: &[Target],
+    expected: impl Fn(Source) -> Option<Target>,
+    is_nan: impl Fn(Target) -> bool,
+) -> Result<(), String> {
+    if source.len() != observed.len() {
+        return Err(format!(
+            "sample length mismatch: observed {}, source {}",
+            observed.len(),
+            source.len()
+        ));
+    }
+    for (sample, (&source, &got)) in source.iter().zip(observed).enumerate() {
+        match expected(source) {
+            Some(want) if got == want => {}
+            None if is_nan(got) => {}
+            Some(want) => {
+                return Err(format!(
+                    "sample {sample} ({source:#x}): observed {got:#x}, expected {want:#x}"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "sample {sample} ({source:#x}): observed {got:#x}, expected NaN"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+const F32_INFINITY: u32 = 0x7f80_0000;
+const F64_INFINITY: u64 = 0x7ff0_0000_0000_0000;
+const F32_FRACTION_MASK: u32 = 0x007f_ffff;
+const F64_FRACTION_MASK: u64 = 0x000f_ffff_ffff_ffff;
+
+fn is_nan32(bits: u32) -> bool {
+    bits & 0x7fff_ffff > F32_INFINITY
+}
+
+fn is_nan64(bits: u64) -> bool {
+    bits & 0x7fff_ffff_ffff_ffff > F64_INFINITY
+}
+
+// None represents a NaN class expectation. Finite expectations are computed
+// with integer fields so the reference never executes the conversion under test.
+fn widen_f32_bits(bits: u32) -> Option<u64> {
+    let sign = u64::from(bits & 0x8000_0000) << 32;
+    let exponent = u64::from((bits >> 23) & 0xff);
+    let fraction = bits & F32_FRACTION_MASK;
+    match exponent {
+        255 => (fraction == 0).then_some(sign | F64_INFINITY),
+        0 if fraction == 0 => Some(sign),
+        0 => {
+            // Move the subnormal's leading one to the implicit-bit position.
+            let shift = fraction.leading_zeros() - 8;
+            let normalized = (fraction << shift) & F32_FRACTION_MASK;
+            let exponent = 1023 - 126 - u64::from(shift);
+            Some(sign | (exponent << 52) | (u64::from(normalized) << 29))
+        }
+        _ => Some(sign | ((exponent + (1023 - 127)) << 52) | (u64::from(fraction) << 29)),
+    }
+}
+
+fn narrow_f64_bits(bits: u64) -> Option<u32> {
+    let sign = if bits >> 63 == 0 { 0 } else { 0x8000_0000 };
+    let exponent = i32::try_from((bits >> 52) & 0x7ff).expect("11-bit exponent fits i32");
+    let fraction = bits & F64_FRACTION_MASK;
+    let unbiased = exponent - 1023;
+    let magnitude = match exponent {
+        2047 if fraction != 0 => return None,
+        2047 => F32_INFINITY,
+        // Binary64 zeros and subnormals are all below half a binary32 ulp at zero.
+        0 => 0,
+        _ if unbiased > 127 => F32_INFINITY,
+        _ if unbiased < -150 => 0,
+        _ => {
+            // For subnormal destinations, round once on the 2^-149 grid.
+            let significand = (1 << 52) | fraction;
+            let subnormal_shift = (-126 - unbiased).max(0);
+            let shift = 29 + subnormal_shift;
+            let truncated = significand >> shift;
+            let halfway = 1_u64 << (shift - 1);
+            let remainder = significand & ((halfway << 1) - 1);
+            let round_up = remainder > halfway || (remainder == halfway && truncated & 1 != 0);
+            // The rounded significand includes the hidden bit for normals.
+            // Adding it propagates a carry into the exponent (even to infinity).
+            let exponent_base = (unbiased + 126).max(0).unsigned_abs() << 23;
+            let rounded = u32::try_from(truncated + u64::from(round_up))
+                .expect("rounded binary32 significand fits u32");
+            exponent_base + rounded
+        }
+    };
+    Some(sign | magnitude)
+}
+
 /// Independent reference PCM block generated directly from the fixture
 /// spec — does **not** call [`PcmFixture::fill`] or
 /// [`PcmFixture::sample_at`].

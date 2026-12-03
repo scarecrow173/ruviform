@@ -22,6 +22,49 @@
 use ruviform_audio_core::{AudioBufferViewMut, SampleRate};
 use ruviform_media_core::{Error, Result};
 
+/// Binary32 PCM witness words in frame-major stereo order (two words per frame).
+///
+/// Input stays in integer form through transparent transfer, including NaN
+/// encodings. The first word is the input of the recorded quieting example.
+pub const PCM_WITNESS_F32: [u32; 16] = [
+    0x7f80_0001,
+    0xff80_0123, // positive/negative sNaN
+    0x7fc1_2345,
+    0xffc0_0001, // positive/negative qNaN
+    0x0000_0000,
+    0x8000_0000, // signed zeros
+    0x0000_0001,
+    0x807f_ffff, // minimum/maximum subnormal magnitude
+    0x0080_0000,
+    0x7f7f_ffff, // minimum/maximum normal magnitude
+    0x7f80_0000,
+    0xff80_0000, // infinities
+    0x3fa0_0000,
+    0xc060_0000, // 1.25 and -3.5
+    0x7f80_0201,
+    0xffc0_0042, // additional payloads
+];
+
+/// Binary64 PCM witness words in frame-major stereo order (two words per frame).
+pub const PCM_WITNESS_F64: [u64; 16] = [
+    0x7ff0_0000_0000_0001,
+    0xfff0_0000_0000_0123, // positive/negative sNaN
+    0x7ff8_0000_2000_0000,
+    0xfff8_0000_0000_0001, // positive/negative qNaN
+    0x0000_0000_0000_0000,
+    0x8000_0000_0000_0000, // signed zeros
+    0x0000_0000_0000_0001,
+    0x800f_ffff_ffff_ffff, // minimum/maximum subnormal magnitude
+    0x0010_0000_0000_0000,
+    0x7fef_ffff_ffff_ffff, // minimum/maximum normal magnitude
+    0x7ff0_0000_0000_0000,
+    0xfff0_0000_0000_0000, // infinities
+    0x3ff4_0000_0000_0000,
+    0xc00c_0000_0000_0000, // 1.25 and -3.5
+    0x7ff0_0000_0000_0201,
+    0xfff8_0000_0000_0042, // additional payloads
+];
+
 /// A deterministic PCM waveform specification.
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API
