@@ -103,6 +103,8 @@ const EPOCH_START_GRACE_CALLBACKS: u64 = 24;
 const REGRESSION_INDEX_SLOTS: usize = 32;
 /// Bound on the per-callback render timestamp observation log.
 const RENDER_TIMESTAMP_LOG_SLOTS: usize = 512;
+/// Bound on the per-callback input timestamp observation log.
+const INPUT_TIMESTAMP_LOG_SLOTS: usize = 512;
 /// Bound on the control-thread stream lifecycle context log. Lifecycle
 /// events are few by design; overflow means the run cannot be used for
 /// restart/mid-stream attribution without saying so.
@@ -117,6 +119,9 @@ const RENDER_BASELINE_CASE_ID: &str = "rf1034.audio.virtual-endpoint.render-time
 /// Timestamp-path tag distinguishing round-trip output rows from the
 /// render-only baseline rows, whose legacy line format stays unchanged.
 const ROUNDTRIP_OUTPUT_PATH: &str = "roundtrip_output";
+/// Timestamp-path tag for round-trip input rows. Input has no render-only
+/// baseline leg in this harness, so every live input row carries the path.
+const ROUNDTRIP_INPUT_PATH: &str = "roundtrip_input";
 
 /// Impulse-train stimulus supplied through `PcmFixture::fill_view`:
 /// one 0.8 impulse every 100 ms of render time. The independent
@@ -326,6 +331,159 @@ fn timestamp_classifier_applies_grace_separately_after_epoch_boundary() {
 }
 
 #[test]
+fn timestamp_classifier_treats_repeat_callback_instant_as_repeat_not_regression() {
+    let classifier = TimestampEpochClassifier::new();
+    classifier.observe(0, 1_000);
+    let repeat = classifier.observe(1, 1_000);
+
+    assert_eq!(repeat.interval_ns, Some(0));
+    assert_eq!(repeat.regression_backstep_ns, None);
+    assert_eq!(classifier.raw_regressions(), 0);
+    assert_eq!(classifier.effective_regressions(), 0);
+}
+
+#[test]
+fn input_timestamp_instrumentation_records_unreported_capture_position_and_repeat() {
+    let instrument = InputTimestampInstrument::new();
+    instrument.observe(0, 1_000, None, None, 480);
+    instrument.observe(1, 1_000, None, None, 480);
+
+    assert_eq!(instrument.raw_regressions(), 0);
+    assert_eq!(instrument.capture_none_count(), 2);
+    assert_eq!(instrument.frame_position_none_count(), 2);
+    let events = instrument.events();
+    assert_eq!(events[1].interval_ns, Some(0));
+    assert_eq!(events[1].regression_backstep_ns, None);
+    assert_eq!(events[1].capture_ns, None);
+    assert_eq!(events[1].frame_position, None);
+}
+
+#[test]
+fn input_timestamp_instrumentation_records_capture_position_and_epoch_reset() {
+    let instrument = InputTimestampInstrument::new();
+    instrument.observe(0, 1_000, Some(800), Some(0), 480);
+    instrument.observe(1, 2_000, Some(1_700), Some(480), 480);
+    instrument.split_epoch(2);
+    instrument.observe(2, 3_000, Some(2_600), Some(960), 480);
+
+    let events = instrument.events();
+    assert_eq!(events[1].capture_interval_ns, Some(900));
+    assert_eq!(events[1].capture_latency_ns, Some(300));
+    assert_eq!(events[1].frame_position, Some(480));
+    assert!(events[1].host_interval_ns.is_some());
+    assert_eq!(events[2].interval_ns, None);
+    assert_eq!(events[2].host_interval_ns, None);
+    assert_eq!(events[2].capture_interval_ns, None);
+}
+
+#[test]
+fn input_timestamp_instrumentation_detects_callback_overlap_without_blocking() {
+    let instrument = InputTimestampInstrument::new();
+    let first = instrument.enter_callback();
+    let second = instrument.enter_callback();
+    assert_eq!(instrument.max_active_callbacks(), 2);
+    assert_eq!(instrument.overlapping_callback_events(), 1);
+    drop(second);
+    drop(first);
+}
+
+#[test]
+fn roundtrip_input_diagnostics_are_tagged_and_include_required_fields() {
+    let probe = EndpointProbe::default();
+    probe.in_timestamp.observe(0, 1_000, None, None, 480);
+    probe.in_timestamp.observe(1, 1_000, None, None, 480);
+
+    let lines = roundtrip_input_diagnostic_lines(&probe, 2);
+    assert!(lines.iter().any(|line| line.starts_with(
+        "roundtrip_input_timestamp_summary: path=roundtrip_input case=rf629.audio.virtual-endpoint.render-capture pair=2 "
+    )));
+    let event = lines
+        .iter()
+        .find(|line| {
+            line.starts_with("roundtrip_input_timestamp_event:") && line.contains(" index=1 ")
+        })
+        .expect("round-trip input event");
+    for field in [
+        "path=roundtrip_input",
+        "case=rf629.audio.virtual-endpoint.render-capture",
+        "pair=2",
+        "epoch=",
+        "frames=480",
+        "callback_ns=1000",
+        "capture_present=0",
+        "capture_ns=none",
+        "frame_position_present=0",
+        "frame_position=none",
+        "interval_ns=0",
+        "regression_backstep_ns=none",
+        "host_monotonic_ns=",
+        "host_interval_ns=",
+    ] {
+        assert!(event.contains(field), "missing {field} in {event}");
+    }
+}
+
+#[test]
+fn roundtrip_input_regression_diag_preserves_epoch_offset_and_required_fields() {
+    let probe = EndpointProbe::default();
+    probe
+        .in_timestamp
+        .observe(0, 1_000, Some(800), Some(0), 480);
+    probe
+        .in_timestamp
+        .observe(1, 2_000, Some(1_800), Some(480), 480);
+    probe.in_timestamp.split_epoch(2);
+    for index in 2..=26_u64 {
+        let callback_ns = 10_000 + i64::try_from(index).unwrap() * 100;
+        probe.in_timestamp.observe(
+            index,
+            callback_ns,
+            Some(callback_ns - 200),
+            Some(index * 480),
+            480,
+        );
+    }
+    probe
+        .in_timestamp
+        .observe(27, 12_500, Some(12_300), Some(27 * 480), 480);
+
+    let lines = roundtrip_input_diagnostic_lines(&probe, 0);
+    let diagnostic = lines
+        .iter()
+        .find(|line| {
+            line.starts_with("roundtrip_input_timestamp_regression_diag:")
+                && line.contains(" index=27 ")
+        })
+        .expect("round-trip input regression diagnostic");
+    for field in [
+        "path=roundtrip_input",
+        "case=rf629.audio.virtual-endpoint.render-capture",
+        "pair=0",
+        "epoch=1",
+        "epoch_offset=25",
+        "startup_grace=0",
+        "reference_index=26",
+        "reference_callback_ns=",
+        "backstep_ns=",
+        "backend_two_step_ns=",
+        "host_two_step_ns=",
+        "frame_position=",
+        "previous_frame_position=",
+        "next_frame_position=",
+        "capture_latency_before_ns=",
+        "capture_latency_ns=",
+        "capture_latency_after_ns=",
+        "capture_interval_ns=",
+        "next_capture_interval_ns=",
+    ] {
+        assert!(
+            diagnostic.contains(field),
+            "missing {field} in {diagnostic}"
+        );
+    }
+}
+
+#[test]
 fn render_timestamp_instrumentation_records_playback_absence_and_overflow() {
     let instrument = RenderTimestampInstrument::new();
     let total = u64::try_from(RENDER_TIMESTAMP_LOG_SLOTS + 2).unwrap();
@@ -529,6 +687,7 @@ fn roundtrip_diagnostics_remain_available_when_capture_oracle_fails() {
     probe.in_frames.store(480, Ordering::Relaxed);
     probe.out_callbacks.store(1, Ordering::Relaxed);
     probe.out_frames.store(480, Ordering::Relaxed);
+    probe.in_timestamp.observe(0, 1_000, None, None, 480);
     probe.out_timestamp.observe(0, 1_000, Some(2_000), 480, 0);
     let format = AudioFormat {
         sample_rate: SampleRate::new(48_000).unwrap(),
@@ -549,6 +708,13 @@ fn roundtrip_diagnostics_remain_available_when_capture_oracle_fails() {
             .iter()
             .any(|line| line.starts_with("roundtrip_output_timestamp_event:")),
         "capture oracle failure must not suppress round-trip output diagnostics"
+    );
+    let input_lines = roundtrip_input_diagnostic_lines(&probe, 0);
+    assert!(
+        input_lines
+            .iter()
+            .any(|line| line.starts_with("roundtrip_input_timestamp_event:")),
+        "capture oracle failure must not suppress round-trip input diagnostics"
     );
 }
 
@@ -1527,6 +1693,324 @@ struct RenderCallbackActivity<'a> {
 }
 
 impl Drop for RenderCallbackActivity<'_> {
+    fn drop(&mut self) {
+        self.instrument
+            .active_callbacks
+            .fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct InputTimestampEvent {
+    callback_index: u64,
+    epoch: u64,
+    frames: u64,
+    callback_ns: i64,
+    capture_ns: Option<i64>,
+    frame_position: Option<u64>,
+    interval_ns: Option<i64>,
+    regression_backstep_ns: Option<i64>,
+    host_monotonic_ns: u64,
+    host_interval_ns: Option<u64>,
+    capture_interval_ns: Option<i64>,
+    capture_latency_ns: Option<i64>,
+}
+
+struct InputTimestampLog {
+    next: AtomicU64,
+    overflow: AtomicU64,
+    callback_index: [AtomicU64; INPUT_TIMESTAMP_LOG_SLOTS],
+    epoch: [AtomicU64; INPUT_TIMESTAMP_LOG_SLOTS],
+    frames: [AtomicU64; INPUT_TIMESTAMP_LOG_SLOTS],
+    callback_ns: [AtomicI64; INPUT_TIMESTAMP_LOG_SLOTS],
+    capture_present: [AtomicU64; INPUT_TIMESTAMP_LOG_SLOTS],
+    capture_ns: [AtomicI64; INPUT_TIMESTAMP_LOG_SLOTS],
+    frame_position_present: [AtomicU64; INPUT_TIMESTAMP_LOG_SLOTS],
+    frame_position: [AtomicU64; INPUT_TIMESTAMP_LOG_SLOTS],
+    interval_ns: [AtomicI64; INPUT_TIMESTAMP_LOG_SLOTS],
+    regression_backstep_ns: [AtomicI64; INPUT_TIMESTAMP_LOG_SLOTS],
+    host_monotonic_ns: [AtomicU64; INPUT_TIMESTAMP_LOG_SLOTS],
+    host_interval_ns: [AtomicU64; INPUT_TIMESTAMP_LOG_SLOTS],
+    capture_interval_ns: [AtomicI64; INPUT_TIMESTAMP_LOG_SLOTS],
+    capture_latency_ns: [AtomicI64; INPUT_TIMESTAMP_LOG_SLOTS],
+}
+
+impl InputTimestampLog {
+    fn new() -> Self {
+        Self {
+            next: AtomicU64::new(0),
+            overflow: AtomicU64::new(0),
+            callback_index: std::array::from_fn(|_| AtomicU64::new(u64::MAX)),
+            epoch: std::array::from_fn(|_| AtomicU64::new(0)),
+            frames: std::array::from_fn(|_| AtomicU64::new(0)),
+            callback_ns: std::array::from_fn(|_| AtomicI64::new(i64::MIN)),
+            capture_present: std::array::from_fn(|_| AtomicU64::new(0)),
+            capture_ns: std::array::from_fn(|_| AtomicI64::new(i64::MIN)),
+            frame_position_present: std::array::from_fn(|_| AtomicU64::new(0)),
+            frame_position: std::array::from_fn(|_| AtomicU64::new(u64::MAX)),
+            interval_ns: std::array::from_fn(|_| AtomicI64::new(i64::MIN)),
+            regression_backstep_ns: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
+            host_monotonic_ns: std::array::from_fn(|_| AtomicU64::new(u64::MAX)),
+            host_interval_ns: std::array::from_fn(|_| AtomicU64::new(u64::MAX)),
+            capture_interval_ns: std::array::from_fn(|_| AtomicI64::new(i64::MIN)),
+            capture_latency_ns: std::array::from_fn(|_| AtomicI64::new(i64::MIN)),
+        }
+    }
+
+    fn record(&self, event: InputTimestampEvent) {
+        let slot = self.next.fetch_add(1, Ordering::Relaxed);
+        let Ok(index) = usize::try_from(slot) else {
+            self.overflow.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        if index >= INPUT_TIMESTAMP_LOG_SLOTS {
+            self.overflow.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        self.callback_index[index].store(event.callback_index, Ordering::Relaxed);
+        self.epoch[index].store(event.epoch, Ordering::Relaxed);
+        self.frames[index].store(event.frames, Ordering::Relaxed);
+        self.callback_ns[index].store(event.callback_ns, Ordering::Relaxed);
+        self.capture_present[index].store(u64::from(event.capture_ns.is_some()), Ordering::Relaxed);
+        self.capture_ns[index].store(event.capture_ns.unwrap_or(i64::MIN), Ordering::Relaxed);
+        self.frame_position_present[index]
+            .store(u64::from(event.frame_position.is_some()), Ordering::Relaxed);
+        self.frame_position[index]
+            .store(event.frame_position.unwrap_or(u64::MAX), Ordering::Relaxed);
+        self.interval_ns[index].store(event.interval_ns.unwrap_or(i64::MIN), Ordering::Relaxed);
+        self.regression_backstep_ns[index].store(
+            event.regression_backstep_ns.unwrap_or(i64::MAX),
+            Ordering::Relaxed,
+        );
+        self.host_monotonic_ns[index].store(event.host_monotonic_ns, Ordering::Relaxed);
+        self.host_interval_ns[index].store(
+            event.host_interval_ns.unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        self.capture_interval_ns[index].store(
+            event.capture_interval_ns.unwrap_or(i64::MIN),
+            Ordering::Relaxed,
+        );
+        self.capture_latency_ns[index].store(
+            event.capture_latency_ns.unwrap_or(i64::MIN),
+            Ordering::Relaxed,
+        );
+    }
+
+    fn events(&self) -> Vec<InputTimestampEvent> {
+        let len = self
+            .next
+            .load(Ordering::Relaxed)
+            .min(u64::try_from(INPUT_TIMESTAMP_LOG_SLOTS).unwrap_or(u64::MAX));
+        (0..len)
+            .map(|slot| {
+                let index = usize::try_from(slot).unwrap_or(usize::MAX);
+                let capture_present = self.capture_present[index].load(Ordering::Relaxed) != 0;
+                let capture_ns = self.capture_ns[index].load(Ordering::Relaxed);
+                let frame_position_present =
+                    self.frame_position_present[index].load(Ordering::Relaxed) != 0;
+                let frame_position = self.frame_position[index].load(Ordering::Relaxed);
+                let interval_ns = self.interval_ns[index].load(Ordering::Relaxed);
+                let backstep_ns = self.regression_backstep_ns[index].load(Ordering::Relaxed);
+                let host_interval_ns = self.host_interval_ns[index].load(Ordering::Relaxed);
+                let capture_interval_ns = self.capture_interval_ns[index].load(Ordering::Relaxed);
+                let capture_latency_ns = self.capture_latency_ns[index].load(Ordering::Relaxed);
+                InputTimestampEvent {
+                    callback_index: self.callback_index[index].load(Ordering::Relaxed),
+                    epoch: self.epoch[index].load(Ordering::Relaxed),
+                    frames: self.frames[index].load(Ordering::Relaxed),
+                    callback_ns: self.callback_ns[index].load(Ordering::Relaxed),
+                    capture_ns: capture_present.then_some(capture_ns),
+                    frame_position: frame_position_present.then_some(frame_position),
+                    interval_ns: (interval_ns != i64::MIN).then_some(interval_ns),
+                    regression_backstep_ns: (backstep_ns != i64::MAX).then_some(backstep_ns),
+                    host_monotonic_ns: self.host_monotonic_ns[index].load(Ordering::Relaxed),
+                    host_interval_ns: (host_interval_ns != u64::MAX).then_some(host_interval_ns),
+                    capture_interval_ns: (capture_interval_ns != i64::MIN)
+                        .then_some(capture_interval_ns),
+                    capture_latency_ns: (capture_latency_ns != i64::MIN)
+                        .then_some(capture_latency_ns),
+                }
+            })
+            .collect()
+    }
+
+    fn overflow_count(&self) -> u64 {
+        self.overflow.load(Ordering::Relaxed)
+    }
+}
+
+impl Default for InputTimestampLog {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct InputTimestampInstrument {
+    classifier: TimestampEpochClassifier,
+    log: InputTimestampLog,
+    capture_some: AtomicU64,
+    capture_none: AtomicU64,
+    frame_position_some: AtomicU64,
+    frame_position_none: AtomicU64,
+    host_origin: Instant,
+    last_host_monotonic_ns: AtomicU64,
+    last_capture_ns: AtomicI64,
+    active_callbacks: AtomicU64,
+    max_active_callbacks: AtomicU64,
+    overlapping_callback_events: AtomicU64,
+}
+
+impl InputTimestampInstrument {
+    fn new() -> Self {
+        Self {
+            classifier: TimestampEpochClassifier::new(),
+            log: InputTimestampLog::new(),
+            capture_some: AtomicU64::new(0),
+            capture_none: AtomicU64::new(0),
+            frame_position_some: AtomicU64::new(0),
+            frame_position_none: AtomicU64::new(0),
+            host_origin: Instant::now(),
+            last_host_monotonic_ns: AtomicU64::new(u64::MAX),
+            last_capture_ns: AtomicI64::new(i64::MIN),
+            active_callbacks: AtomicU64::new(0),
+            max_active_callbacks: AtomicU64::new(0),
+            overlapping_callback_events: AtomicU64::new(0),
+        }
+    }
+
+    fn observe(
+        &self,
+        callback_index: u64,
+        callback_ns: i64,
+        capture_ns: Option<i64>,
+        frame_position: Option<u64>,
+        frames: u64,
+    ) {
+        let observation = self.classifier.observe(callback_index, callback_ns);
+        let host_monotonic_ns = self.host_monotonic_ns();
+        let previous_host = self
+            .last_host_monotonic_ns
+            .swap(host_monotonic_ns, Ordering::Relaxed);
+        let host_interval_ns =
+            (previous_host != u64::MAX).then_some(host_monotonic_ns.saturating_sub(previous_host));
+        let previous_capture = capture_ns.map_or(i64::MIN, |capture| {
+            self.last_capture_ns.swap(capture, Ordering::Relaxed)
+        });
+        let capture_interval_ns = capture_ns.and_then(|capture| {
+            (previous_capture != i64::MIN).then_some(capture.saturating_sub(previous_capture))
+        });
+        if capture_ns.is_some() {
+            self.capture_some.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.capture_none.fetch_add(1, Ordering::Relaxed);
+        }
+        if frame_position.is_some() {
+            self.frame_position_some.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.frame_position_none.fetch_add(1, Ordering::Relaxed);
+        }
+        self.log.record(InputTimestampEvent {
+            callback_index,
+            epoch: observation.epoch,
+            frames,
+            callback_ns,
+            capture_ns,
+            frame_position,
+            interval_ns: observation.interval_ns,
+            regression_backstep_ns: observation.regression_backstep_ns,
+            host_monotonic_ns,
+            host_interval_ns,
+            capture_interval_ns,
+            capture_latency_ns: capture_ns.map(|capture| callback_ns.saturating_sub(capture)),
+        });
+    }
+
+    fn host_monotonic_ns(&self) -> u64 {
+        u64::try_from(
+            self.host_origin
+                .elapsed()
+                .as_nanos()
+                .min(u128::from(u64::MAX)),
+        )
+        .unwrap_or(u64::MAX)
+    }
+
+    fn enter_callback(&self) -> InputCallbackActivity<'_> {
+        let previous_active = self.active_callbacks.fetch_add(1, Ordering::Relaxed);
+        let active = previous_active.saturating_add(1);
+        self.max_active_callbacks
+            .fetch_max(active, Ordering::Relaxed);
+        if previous_active != 0 {
+            self.overlapping_callback_events
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        InputCallbackActivity { instrument: self }
+    }
+
+    fn split_epoch(&self, boundary_cb: u64) {
+        self.classifier.split_epoch(boundary_cb);
+        self.last_host_monotonic_ns
+            .store(u64::MAX, Ordering::Relaxed);
+        self.last_capture_ns.store(i64::MIN, Ordering::Relaxed);
+    }
+
+    fn raw_regressions(&self) -> u64 {
+        self.classifier.raw_regressions()
+    }
+
+    fn effective_regressions(&self) -> u64 {
+        self.classifier.effective_regressions()
+    }
+
+    fn regression_index_log(&self) -> String {
+        self.classifier.regression_index_log()
+    }
+
+    fn capture_some_count(&self) -> u64 {
+        self.capture_some.load(Ordering::Relaxed)
+    }
+
+    fn capture_none_count(&self) -> u64 {
+        self.capture_none.load(Ordering::Relaxed)
+    }
+
+    fn frame_position_some_count(&self) -> u64 {
+        self.frame_position_some.load(Ordering::Relaxed)
+    }
+
+    fn frame_position_none_count(&self) -> u64 {
+        self.frame_position_none.load(Ordering::Relaxed)
+    }
+
+    fn max_active_callbacks(&self) -> u64 {
+        self.max_active_callbacks.load(Ordering::Relaxed)
+    }
+
+    fn overlapping_callback_events(&self) -> u64 {
+        self.overlapping_callback_events.load(Ordering::Relaxed)
+    }
+
+    fn events(&self) -> Vec<InputTimestampEvent> {
+        self.log.events()
+    }
+
+    fn log_overflows(&self) -> u64 {
+        self.log.overflow_count()
+    }
+}
+
+impl Default for InputTimestampInstrument {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct InputCallbackActivity<'a> {
+    instrument: &'a InputTimestampInstrument,
+}
+
+impl Drop for InputCallbackActivity<'_> {
     fn drop(&mut self) {
         self.instrument
             .active_callbacks
@@ -5978,6 +6462,27 @@ struct RenderRegressionDiagnostic {
     next_playback_interval_ns: Option<i64>,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct InputRegressionDiagnostic {
+    callback_index: u64,
+    epoch: u64,
+    epoch_callback_offset: u64,
+    startup_grace: bool,
+    reference_callback_index: Option<u64>,
+    reference_callback_ns: Option<i64>,
+    regression_backstep_ns: i64,
+    backend_two_step_ns: Option<i64>,
+    host_two_step_ns: Option<u64>,
+    frame_position: Option<u64>,
+    previous_frame_position: Option<u64>,
+    next_frame_position: Option<u64>,
+    capture_latency_before_ns: Option<i64>,
+    capture_latency_ns: Option<i64>,
+    capture_latency_after_ns: Option<i64>,
+    capture_interval_ns: Option<i64>,
+    next_capture_interval_ns: Option<i64>,
+}
+
 fn epoch_start_for_callback(callback_index: u64, boundary_cb: u64) -> u64 {
     if callback_index < boundary_cb {
         0
@@ -6043,6 +6548,53 @@ fn render_regression_diagnostics(
         .collect()
 }
 
+/// Control-thread input regression projection. It preserves the backend,
+/// host, capture, and frame-position facts around an already classified
+/// backward callback step; it never changes the Pass/Fail oracle.
+fn input_regression_diagnostics(
+    events: &[InputTimestampEvent],
+    boundary_cb: u64,
+) -> Vec<InputRegressionDiagnostic> {
+    events
+        .iter()
+        .enumerate()
+        .filter_map(|(position, event)| {
+            let regression_backstep_ns = event.regression_backstep_ns?;
+            let previous = position.checked_sub(1).and_then(|index| events.get(index));
+            let next = events.get(position + 1);
+            let reference = events[..position]
+                .iter()
+                .filter(|candidate| candidate.epoch == event.epoch)
+                .max_by_key(|candidate| candidate.callback_ns);
+            let epoch_start = epoch_start_for_callback(event.callback_index, boundary_cb);
+            Some(InputRegressionDiagnostic {
+                callback_index: event.callback_index,
+                epoch: event.epoch,
+                epoch_callback_offset: event.callback_index.saturating_sub(epoch_start),
+                startup_grace: is_epoch_start_grace(event.callback_index, boundary_cb),
+                reference_callback_index: reference.map(|event| event.callback_index),
+                reference_callback_ns: reference.map(|event| event.callback_ns),
+                regression_backstep_ns,
+                backend_two_step_ns: previous
+                    .zip(next)
+                    .map(|(previous, next)| next.callback_ns.saturating_sub(previous.callback_ns)),
+                host_two_step_ns: previous.zip(next).map(|(previous, next)| {
+                    next.host_monotonic_ns
+                        .saturating_sub(previous.host_monotonic_ns)
+                }),
+                frame_position: event.frame_position,
+                previous_frame_position: previous.and_then(|event| event.frame_position),
+                next_frame_position: next.and_then(|event| event.frame_position),
+                capture_latency_before_ns: previous.and_then(|event| event.capture_latency_ns),
+                capture_latency_ns: event.capture_latency_ns,
+                capture_latency_after_ns: next.and_then(|event| event.capture_latency_ns),
+                capture_interval_ns: event.capture_interval_ns,
+                next_capture_interval_ns: next.and_then(|event| event.capture_interval_ns),
+            })
+        })
+        .collect()
+}
+
 /// Per-pair observation state shared with the RT callbacks — the
 /// wiring test's contract-level subset of the device verifier's
 /// `Probe` (deep tolerance oracle stays in
@@ -6053,7 +6605,7 @@ struct EndpointProbe {
     in_callbacks: AtomicU64,
     in_frames: AtomicU64,
     in_channel_mismatches: AtomicU64,
-    in_timestamp: TimestampEpochClassifier,
+    in_timestamp: InputTimestampInstrument,
     in_domain_mismatches: AtomicU64,
     in_non_finite: AtomicU64,
     in_expected_domain: AtomicU64,
@@ -6867,6 +7419,152 @@ fn callback_index_text(index: u64) -> String {
     }
 }
 
+fn roundtrip_input_context(pair_index: usize) -> String {
+    format!("path={ROUNDTRIP_INPUT_PATH} case={ROUNDTRIP_AUDIO_CASE_ID} pair={pair_index} ")
+}
+
+fn input_timestamp_event_lines(
+    prefix: &str,
+    context: &str,
+    events: &[InputTimestampEvent],
+    boundary_cb: u64,
+) -> Vec<String> {
+    events
+        .iter()
+        .map(|event| {
+            format!(
+                "{prefix}: {context}index={} epoch={} epoch_boundary_cb={} is_epoch_boundary={} frames={} callback_ns={} capture_present={} capture_ns={} frame_position_present={} frame_position={} interval_ns={} regression_backstep_ns={} host_monotonic_ns={} host_interval_ns={} capture_interval_ns={} capture_latency_ns={}",
+                event.callback_index,
+                event.epoch,
+                boundary_cb,
+                u8::from(event.callback_index == boundary_cb),
+                event.frames,
+                event.callback_ns,
+                u8::from(event.capture_ns.is_some()),
+                optional_i64(event.capture_ns),
+                u8::from(event.frame_position.is_some()),
+                optional_u64(event.frame_position),
+                optional_i64(event.interval_ns),
+                optional_i64(event.regression_backstep_ns),
+                event.host_monotonic_ns,
+                optional_u64(event.host_interval_ns),
+                optional_i64(event.capture_interval_ns),
+                optional_i64(event.capture_latency_ns),
+            )
+        })
+        .collect()
+}
+
+fn input_timestamp_regression_diagnostic_lines(
+    prefix: &str,
+    context: &str,
+    events: &[InputTimestampEvent],
+    boundary_cb: u64,
+) -> Vec<String> {
+    input_regression_diagnostics(events, boundary_cb)
+        .iter()
+        .map(|diagnostic| {
+            format!(
+                "{prefix}: {context}index={} epoch={} epoch_offset={} startup_grace={} reference_index={} reference_callback_ns={} backstep_ns={} backend_two_step_ns={} host_two_step_ns={} frame_position={} previous_frame_position={} next_frame_position={} capture_latency_before_ns={} capture_latency_ns={} capture_latency_after_ns={} capture_interval_ns={} next_capture_interval_ns={}",
+                diagnostic.callback_index,
+                diagnostic.epoch,
+                diagnostic.epoch_callback_offset,
+                u8::from(diagnostic.startup_grace),
+                optional_u64(diagnostic.reference_callback_index),
+                optional_i64(diagnostic.reference_callback_ns),
+                diagnostic.regression_backstep_ns,
+                optional_i64(diagnostic.backend_two_step_ns),
+                optional_u64(diagnostic.host_two_step_ns),
+                optional_u64(diagnostic.frame_position),
+                optional_u64(diagnostic.previous_frame_position),
+                optional_u64(diagnostic.next_frame_position),
+                optional_i64(diagnostic.capture_latency_before_ns),
+                optional_i64(diagnostic.capture_latency_ns),
+                optional_i64(diagnostic.capture_latency_after_ns),
+                optional_i64(diagnostic.capture_interval_ns),
+                optional_i64(diagnostic.next_capture_interval_ns),
+            )
+        })
+        .collect()
+}
+
+fn roundtrip_input_summary_line(
+    probe: &EndpointProbe,
+    pair_index: usize,
+    timestamp_events: usize,
+) -> String {
+    let context = roundtrip_input_context(pair_index);
+    let classifier = &probe.in_timestamp.classifier;
+    format!(
+        "roundtrip_input_timestamp_summary: {context}input_callbacks={} input_frames={} raw_regressions={} effective_regressions={} epoch_resets={} boundary_cb={} regression_first_cb={} regression_last_cb={} regression_max_backstep_ns={} regression_idx=[{}] capture_some={} capture_none={} frame_position_some={} frame_position_none={} max_active_callbacks={} overlap_events={} timestamp_events={} timestamp_log_overflow={} input_errors={} input_xruns={} input_discontinuities={} input_invalidated={} input_backend_errors={}",
+        probe.in_callbacks.load(Ordering::Relaxed),
+        probe.in_frames.load(Ordering::Relaxed),
+        probe.in_timestamp.raw_regressions(),
+        probe.in_timestamp.effective_regressions(),
+        classifier.epoch_resets.load(Ordering::Relaxed),
+        classifier.epoch_boundary_cb.load(Ordering::Relaxed),
+        classifier.regression_first_cb.load(Ordering::Relaxed),
+        classifier.regression_last_cb.load(Ordering::Relaxed),
+        classifier
+            .regression_max_backstep_ns
+            .load(Ordering::Relaxed),
+        probe.in_timestamp.regression_index_log(),
+        probe.in_timestamp.capture_some_count(),
+        probe.in_timestamp.capture_none_count(),
+        probe.in_timestamp.frame_position_some_count(),
+        probe.in_timestamp.frame_position_none_count(),
+        probe.in_timestamp.max_active_callbacks(),
+        probe.in_timestamp.overlapping_callback_events(),
+        timestamp_events,
+        probe.in_timestamp.log_overflows(),
+        probe.in_errors.load(Ordering::Relaxed),
+        probe.in_xruns.load(Ordering::Relaxed),
+        probe.in_discontinuities.load(Ordering::Relaxed),
+        probe.in_invalidated.load(Ordering::Relaxed),
+        probe.in_backend_errors.load(Ordering::Relaxed),
+    )
+}
+
+fn roundtrip_input_diagnostic_lines(probe: &EndpointProbe, pair_index: usize) -> Vec<String> {
+    let boundary_cb = probe
+        .in_timestamp
+        .classifier
+        .epoch_boundary_cb
+        .load(Ordering::Relaxed);
+    let events = probe.in_timestamp.events();
+    let context = roundtrip_input_context(pair_index);
+    let mut lines = vec![roundtrip_input_summary_line(
+        probe,
+        pair_index,
+        events.len(),
+    )];
+    lines.extend(input_timestamp_event_lines(
+        "roundtrip_input_timestamp_event",
+        &context,
+        &events,
+        boundary_cb,
+    ));
+    lines.extend(input_timestamp_regression_diagnostic_lines(
+        "roundtrip_input_timestamp_regression_diag",
+        &context,
+        &events,
+        boundary_cb,
+    ));
+    lines.push(format!(
+        "roundtrip_input_timestamp_log: {context}events={} overflow={} bounded_slots={}",
+        events.len(),
+        probe.in_timestamp.log_overflows(),
+        INPUT_TIMESTAMP_LOG_SLOTS,
+    ));
+    lines
+}
+
+fn emit_roundtrip_input_diagnostics(probe: &EndpointProbe, pair_index: usize) {
+    for line in roundtrip_input_diagnostic_lines(probe, pair_index) {
+        eprintln!("{line}");
+    }
+}
+
 fn roundtrip_output_context(pair_index: usize) -> String {
     format!("path={ROUNDTRIP_OUTPUT_PATH} case={ROUNDTRIP_AUDIO_CASE_ID} pair={pair_index} ")
 }
@@ -6997,6 +7695,11 @@ fn emit_roundtrip_output_diagnostics(probe: &EndpointProbe, pair_index: usize) {
     }
 }
 
+fn emit_roundtrip_diagnostics(probe: &EndpointProbe, pair_index: usize) {
+    emit_roundtrip_input_diagnostics(probe, pair_index);
+    emit_roundtrip_output_diagnostics(probe, pair_index);
+}
+
 /// Runs every stem-matched pair candidate until one completes the
 /// round-trip. Empty candidate list → `NotRun NOT_PROVISIONED`;
 /// all candidates failing → `Fail` record + panic.
@@ -7114,7 +7817,7 @@ fn run_audio_round_trip(pair: Pair, pair_index: usize) -> Result<(u32, u32), Vec
     let in_stream = match open_input_with_fallback(capture.device.as_ref(), in_format, &probe) {
         Ok(stream) => stream,
         Err(error) => {
-            emit_roundtrip_output_diagnostics(&probe, pair_index);
+            emit_roundtrip_diagnostics(&probe, pair_index);
             return Err(vec![format!("input open failed: {error}")]);
         }
     };
@@ -7123,7 +7826,7 @@ fn run_audio_round_trip(pair: Pair, pair_index: usize) -> Result<(u32, u32), Vec
             Ok(stream) => stream,
             Err(error) => {
                 drop(in_stream);
-                emit_roundtrip_output_diagnostics(&probe, pair_index);
+                emit_roundtrip_diagnostics(&probe, pair_index);
                 return Err(vec![format!("output open failed: {error}")]);
             }
         };
@@ -7149,7 +7852,7 @@ fn run_audio_round_trip(pair: Pair, pair_index: usize) -> Result<(u32, u32), Vec
     if let Err(error) = input_start {
         drop(in_stream);
         drop(out_stream);
-        emit_roundtrip_output_diagnostics(&probe, pair_index);
+        emit_roundtrip_diagnostics(&probe, pair_index);
         return Err(vec![format!("input stream start failed: {error}")]);
     }
     let output_start = out_stream.start();
@@ -7162,14 +7865,14 @@ fn run_audio_round_trip(pair: Pair, pair_index: usize) -> Result<(u32, u32), Vec
     if let Err(error) = output_start {
         drop(in_stream);
         drop(out_stream);
-        emit_roundtrip_output_diagnostics(&probe, pair_index);
+        emit_roundtrip_diagnostics(&probe, pair_index);
         return Err(vec![format!("output stream start failed: {error}")]);
     }
     thread::sleep(Duration::from_secs(CAPTURE_SECONDS));
     let lifecycle = run_audio_lifecycle(&probe, &*in_stream, &*out_stream);
     drop(in_stream);
     drop(out_stream);
-    emit_roundtrip_output_diagnostics(&probe, pair_index);
+    emit_roundtrip_diagnostics(&probe, pair_index);
     backend_trace.finish();
 
     let mut failures = analyze_endpoint(&probe, &in_format);
@@ -7361,8 +8064,15 @@ fn observe_input(probe: &EndpointProbe, input: AudioBufferView<'_, f32>, info: I
     if input.channels() != probe.in_expected_channels {
         probe.in_channel_mismatches.fetch_add(1, Ordering::Relaxed);
     }
+    let _activity = probe.in_timestamp.enter_callback();
     let callback_ns = info.timestamp.callback.value();
-    probe.in_timestamp.observe(callback_index, callback_ns);
+    probe.in_timestamp.observe(
+        callback_index,
+        callback_ns,
+        info.timestamp.capture.map(|capture| capture.time.value()),
+        info.frame_position,
+        frames as u64,
+    );
     if info.clock_domain.get() != probe.in_expected_domain.load(Ordering::Relaxed) {
         probe.in_domain_mismatches.fetch_add(1, Ordering::Relaxed);
     }
@@ -7564,7 +8274,11 @@ fn regression_index_log(slots: &[AtomicU64], raw: u64) -> String {
 fn log_endpoint_stats(probe: &EndpointProbe, capture_stored: usize, in_cb: u64, out_cb: u64) {
     let in_raw_regressions = probe.in_timestamp.raw_regressions();
     let out_raw_regressions = probe.out_timestamp.raw_regressions();
-    let in_boundary_cb = probe.in_timestamp.epoch_boundary_cb.load(Ordering::Relaxed);
+    let in_boundary_cb = probe
+        .in_timestamp
+        .classifier
+        .epoch_boundary_cb
+        .load(Ordering::Relaxed);
     let out_boundary_cb = probe
         .out_timestamp
         .classifier
@@ -7595,18 +8309,25 @@ fn log_endpoint_stats(probe: &EndpointProbe, capture_stored: usize, in_cb: u64, 
         "  timestamps: in regressions={} effective={} epoch_resets={} boundary_cb={} first..last={}..{} max_backstep_ns={} idx=[{}] | out regressions={} effective={} epoch_resets={} boundary_cb={} first..last={}..{} max_backstep_ns={} idx=[{}]",
         in_raw_regressions,
         probe.in_timestamp.effective_regressions(),
-        probe.in_timestamp.epoch_resets.load(Ordering::Relaxed),
+        probe
+            .in_timestamp
+            .classifier
+            .epoch_resets
+            .load(Ordering::Relaxed),
         in_boundary_cb,
         probe
             .in_timestamp
+            .classifier
             .regression_first_cb
             .load(Ordering::Relaxed),
         probe
             .in_timestamp
+            .classifier
             .regression_last_cb
             .load(Ordering::Relaxed),
         probe
             .in_timestamp
+            .classifier
             .regression_max_backstep_ns
             .load(Ordering::Relaxed),
         probe.in_timestamp.regression_index_log(),
