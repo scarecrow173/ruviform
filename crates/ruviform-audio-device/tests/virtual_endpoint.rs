@@ -652,10 +652,10 @@ const FAULT_ENV_DEVICE_LOSS: &str = "RUVIFORM_FAULT_DEVICE_LOSS";
 const FAULT_ENV_PERMISSION_DENIAL: &str = "RUVIFORM_FAULT_PERMISSION_DENIAL";
 const FAULT_ENV_XRUN_PROBE: &str = "RUVIFORM_FAULT_XRUN_PROBE";
 const FAULT_ENV_READY_FILE: &str = "RUVIFORM_FAULT_READY_FILE";
+const FAULT_ENV_STIMULUS_FILE: &str = "RUVIFORM_FAULT_STIMULUS_FILE";
 const FAULT_ENV_OBSERVED_FILE: &str = "RUVIFORM_FAULT_OBSERVED_FILE";
 const FAULT_ENV_RESTORE_FILE: &str = "RUVIFORM_FAULT_RESTORE_FILE";
 const FAULT_ENV_RESULT_FILE: &str = "RUVIFORM_FAULT_RESULT_FILE";
-const FAULT_ENV_XRUN_SPIN_THREADS: &str = "RUVIFORM_FAULT_XRUN_SPIN_THREADS";
 
 /// Whether the workflow controller armed this process for one fault case.
 fn fault_armed(variable: &str) -> bool {
@@ -902,53 +902,64 @@ fn virtual_audio_device_loss_fault() {
         return;
     }
 
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline
+        && (probe.in_callbacks.load(Ordering::Relaxed) == 0
+            || probe.out_callbacks.load(Ordering::Relaxed) == 0)
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let in_before = probe.in_callbacks.load(Ordering::Relaxed);
+    let out_before = probe.out_callbacks.load(Ordering::Relaxed);
+    if in_before == 0 || out_before == 0 {
+        fault_emit(
+            case,
+            "fail",
+            "active-input-and-output-before-device-loss",
+            &format!("in_callbacks={in_before}; out_callbacks={out_before}"),
+            "streams-started-without-live-callbacks",
+        );
+        return;
+    }
     fault_write_phase(
         FAULT_ENV_READY_FILE,
-        &format!("case={case} streams-started render={render_name:?} capture={capture_name:?}"),
+        &format!(
+            "case={case} render={render_name:?} capture={capture_name:?} in_callbacks={in_before} out_callbacks={out_before}"
+        ),
     );
 
-    let control_error_kind = AtomicUsize::new(0);
+    let stimulus_confirmed = fault_wait_for_file(FAULT_ENV_STIMULUS_FILE, Duration::from_secs(35));
+    let mut control = 0;
     let observation_start = Instant::now();
-    let observation_limit = Duration::from_secs(15);
     let mut control_probe_done = false;
-    while observation_start.elapsed() < observation_limit {
-        if let Err(error) = in_stream.now() {
-            control_error_kind.store(error_kind_code(error), Ordering::Relaxed);
-        }
-        if let Err(error) = out_stream.now() {
-            control_error_kind.store(error_kind_code(error), Ordering::Relaxed);
-        }
-        if !control_probe_done && observation_start.elapsed() >= Duration::from_secs(4) {
-            control_probe_done = true;
-            // `now()` is a local stream-clock query on both the native and
-            // cpal paths; it cannot surface endpoint loss. Exercise real
-            // backend control operations instead. Native input executes
-            // these on its worker and reports a device-invalidated failure
-            // through the error callback; cpal output can return the
-            // control-path error directly.
-            for result in [
-                in_stream.stop(),
-                out_stream.stop(),
-                in_stream.start(),
-                out_stream.start(),
-            ] {
-                if let Err(error) = result {
-                    control_error_kind.store(error_kind_code(error), Ordering::Relaxed);
-                }
-            }
-        }
+    while stimulus_confirmed && observation_start.elapsed() < Duration::from_secs(10) {
         let invalidated = probe.in_invalidated.load(Ordering::Relaxed)
             + probe.out_invalidated.load(Ordering::Relaxed);
-        let control = control_error_kind.load(Ordering::Relaxed);
         if invalidated > 0 || control == 1 || control == 7 {
             break;
+        }
+        if !control_probe_done && observation_start.elapsed() >= Duration::from_secs(2) {
+            control_probe_done = true;
+            for (operation, result) in [
+                ("input.stop", in_stream.stop()),
+                ("output.stop", out_stream.stop()),
+                ("input.start", in_stream.start()),
+                ("output.start", out_stream.start()),
+            ] {
+                eprintln!("device_loss_audio control {operation}={result:?}");
+                if let Err(error) = result {
+                    let kind = error_kind_code(error);
+                    if control == 0 || kind == 1 || kind == 7 {
+                        control = kind;
+                    }
+                }
+            }
         }
         thread::sleep(Duration::from_millis(100));
     }
 
     let invalidated = probe.in_invalidated.load(Ordering::Relaxed)
         + probe.out_invalidated.load(Ordering::Relaxed);
-    let control = control_error_kind.load(Ordering::Relaxed);
     let discontinuities = probe.in_discontinuities.load(Ordering::Relaxed);
     // Release the invalidated streams before asking the controller to
     // restore the devnode. PnP removal/disable can otherwise remain pending
@@ -960,7 +971,9 @@ fn virtual_audio_device_loss_fault() {
     fault_write_phase(
         FAULT_ENV_OBSERVED_FILE,
         &format!(
-            "case={case} invalidated={invalidated} control_error_kind={control} discontinuities={discontinuities} in_errors={} out_errors={}",
+            "case={case} stimulus_confirmed={stimulus_confirmed} invalidated={invalidated} control_error_kind={control} discontinuities={discontinuities} in_callbacks={} out_callbacks={} in_errors={} out_errors={}",
+            probe.in_callbacks.load(Ordering::Relaxed),
+            probe.out_callbacks.load(Ordering::Relaxed),
             probe.in_errors.load(Ordering::Relaxed),
             probe.out_errors.load(Ordering::Relaxed),
         ),
@@ -979,7 +992,15 @@ fn virtual_audio_device_loss_fault() {
         "invalidated={invalidated}; control_error_kind={control}; discontinuities={discontinuities}; recovery={}",
         recovery.as_deref().unwrap_or("recovery-failed")
     );
-    if invalidation_seen && recovery_ok {
+    if !stimulus_confirmed {
+        fault_emit(
+            case,
+            "fail",
+            "confirmed-devnode-operation",
+            &observed,
+            "device-loss-stimulus-confirmation-missing",
+        );
+    } else if invalidation_seen && recovery_ok {
         fault_emit(
             case,
             "pass",
@@ -3722,14 +3743,15 @@ fn xrun_gap_stall_and_sample_gap_helpers_classify_units() {
     ));
 }
 
-/// Bounded xrun observation probe. This is not a deterministic xrun injector:
-/// it records whether bounded user-mode CPU starvation surfaces as
-/// `DeviceError::Xrun`, as another error kind, or not at all through the
-/// current WASAPI adapter contracts.
+/// Delays capture consumption once and observes what the WASAPI adapter
+/// surfaces. The delay alone does not establish that a packet was lost.
 #[test]
 #[ignore = "requires the workflow fault controller and a provisioned virtual audio pair"]
 #[expect(clippy::too_many_lines)]
 fn virtual_audio_xrun_probe() {
+    const STALL_CALLBACK: usize = 25;
+    const CAPTURE_STALL: Duration = Duration::from_millis(900);
+
     let case = "xrun_probe";
     if !fault_armed(FAULT_ENV_XRUN_PROBE) {
         fault_inactive(case);
@@ -3795,8 +3817,36 @@ fn virtual_audio_xrun_probe() {
         return;
     };
     let probe = Arc::new(Probe::new(&in_format, &out_format));
-    let in_stream = match open_input_with_fallback(pair.capture.device.as_ref(), in_format, &probe)
-    {
+    let stall_ms = Arc::new(AtomicU64::new(0));
+    let mut input_callback = input_data_callback(&probe);
+    let mut callback_count = 0;
+    let callback_stall_ms = Arc::clone(&stall_ms);
+    let xrun_count_before_stall = Arc::new(AtomicUsize::new(0));
+    let callback_xrun_baseline = Arc::clone(&xrun_count_before_stall);
+    let callback_probe = Arc::clone(&probe);
+    let in_stream = match pair.capture.device.open_input_stream(
+        &InputStreamConfig {
+            format: in_format,
+            buffer_size: BufferSize::Default,
+        },
+        Box::new(move |input, info| {
+            callback_count += 1;
+            input_callback(input, info);
+            if callback_count == STALL_CALLBACK {
+                callback_xrun_baseline.store(
+                    callback_probe.in_xruns.load(Ordering::Relaxed),
+                    Ordering::Relaxed,
+                );
+                let start = Instant::now();
+                thread::sleep(CAPTURE_STALL);
+                callback_stall_ms.store(
+                    start.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+                    Ordering::Relaxed,
+                );
+            }
+        }),
+        input_error_callback(&probe),
+    ) {
         Ok(stream) => stream,
         Err(error) => {
             fault_emit(
@@ -3838,27 +3888,7 @@ fn virtual_audio_xrun_probe() {
         return;
     }
 
-    let spin_threads = std::env::var(FAULT_ENV_XRUN_SPIN_THREADS)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(1)
-        .min(2);
-    thread::sleep(Duration::from_millis(500));
-    let spinners: Vec<_> = (0..spin_threads)
-        .map(|index| {
-            thread::spawn(move || {
-                let end = Instant::now() + Duration::from_millis(900);
-                while Instant::now() < end {
-                    std::hint::spin_loop();
-                }
-                eprintln!("xrun_probe spinner[{index}] done");
-            })
-        })
-        .collect();
-    for spinner in spinners {
-        let _ = spinner.join();
-    }
-    thread::sleep(Duration::from_millis(700));
+    thread::sleep(Duration::from_secs(3));
     let _ = in_stream.stop();
     let _ = out_stream.stop();
     drop(in_stream);
@@ -3873,36 +3903,39 @@ fn virtual_audio_xrun_probe() {
     let out_errors = probe.out_errors.load(Ordering::Relaxed);
     let in_callbacks = probe.in_callbacks.load(Ordering::Relaxed);
     let out_callbacks = probe.out_callbacks.load(Ordering::Relaxed);
+    let stalls_completed_ms = stall_ms.load(Ordering::Relaxed);
+    let before = xrun_count_before_stall.load(Ordering::Relaxed);
+    let forward_gaps = probe.in_forward_position_gaps.load(Ordering::Relaxed);
+    let max_gap = probe.in_max_forward_gap_frames.load(Ordering::Relaxed);
+    let expected = "capture-xrun-after-bounded-callback-stall+callback-resume";
     let observed = format!(
-        "xruns={}; discontinuities={discontinuities}; invalidated={invalidated}; errors={}; callbacks={}",
-        in_xruns + out_xruns,
+        "stall_ms={stalls_completed_ms}; in_xruns={in_xruns}; pre_stall_xruns={before}; out_xruns={out_xruns}; discontinuities={discontinuities}; forward_gaps={forward_gaps}; max_gap_frames={max_gap}; invalidated={invalidated}; errors={}; in_callbacks={in_callbacks}; out_callbacks={out_callbacks}",
         in_errors + out_errors,
-        in_callbacks + out_callbacks,
     );
     print_error_stats(&probe);
-    if in_xruns + out_xruns > 0 {
-        fault_emit(
-            case,
-            "pass",
-            "deviceerror-xrun-under-bounded-user-mode-starvation",
-            &observed,
-            "xrun-observed",
-        );
-    } else if in_callbacks == 0 || out_callbacks == 0 {
+    if stalls_completed_ms == 0 || in_callbacks <= STALL_CALLBACK || out_callbacks == 0 {
         fault_emit(
             case,
             "fail",
-            "active-input-and-output-callbacks",
+            expected,
             &observed,
-            "stream-callbacks-missing; xrun-experiment-invalid",
+            "capture-stall-or-callback-resume-missing",
+        );
+    } else if in_xruns > before {
+        fault_emit(
+            case,
+            "pass",
+            expected,
+            &observed,
+            "capture-xrun-observed-after-stall",
         );
     } else {
         fault_emit(
             case,
             "unsupported",
-            "deviceerror-xrun-under-bounded-user-mode-starvation",
+            expected,
             &observed,
-            "bounded-starvation-produced-no-xrun; current-adapter-contract-limits-observation",
+            "capture-stall-completed; no-typed-xrun-after-stall; OS-packet-loss-unconfirmed",
         );
     }
 }

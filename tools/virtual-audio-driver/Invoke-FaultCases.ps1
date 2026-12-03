@@ -301,13 +301,12 @@ if (-not $canRun) {
   Remove-Item $resultFile -Force -ErrorAction SilentlyContinue
   Write-FaultLog "--- case $case ---"
   $env:RUVIFORM_FAULT_XRUN_PROBE = '1'
-  $env:RUVIFORM_FAULT_XRUN_SPIN_THREADS = '2'
   $env:RUVIFORM_FAULT_RESULT_FILE = "$PWD\$resultFile"
   try {
     $xrunOut = @(& mise exec -- cargo test -p ruviform-audio-device --features real-device --test virtual_endpoint virtual_audio_xrun_probe -- --ignored --test-threads=1 --nocapture 2>&1)
     $xrunExit = $LASTEXITCODE
   } finally {
-    Remove-Item Env:RUVIFORM_FAULT_XRUN_PROBE, Env:RUVIFORM_FAULT_XRUN_SPIN_THREADS, Env:RUVIFORM_FAULT_RESULT_FILE -ErrorAction SilentlyContinue
+    Remove-Item Env:RUVIFORM_FAULT_XRUN_PROBE, Env:RUVIFORM_FAULT_RESULT_FILE -ErrorAction SilentlyContinue
   }
   $xrunOut | ForEach-Object { "    test: $_" | Out-Probe $log }
   Write-FaultLog "xrun probe exit=$xrunExit"
@@ -317,10 +316,11 @@ if (-not $canRun) {
   # ---- device-loss audio + MIDI disappearance observation ----
   $case = 'device_loss_audio'
   $ready = "fault-device-loss-ready-$os.txt"
+  $applied = "fault-device-loss-stimulus-$os.txt"
   $observed = "fault-device-loss-observed-$os.txt"
   $restore = "fault-device-loss-restore-$os.txt"
   $resultFile = "fault-device-loss-result-$os.txt"
-  Remove-Item $ready, $observed, $restore, $resultFile -Force -ErrorAction SilentlyContinue
+  Remove-Item $ready, $applied, $observed, $restore, $resultFile -Force -ErrorAction SilentlyContinue
   Write-FaultLog "--- case $case ---"
   $midiBefore = Invoke-MidiWinmmProbe 'before-disable'
   $disableAttempted = $false
@@ -333,13 +333,14 @@ if (-not $canRun) {
     $job = Start-FaultTestJob 'virtual_audio_device_loss_fault' @{
       RUVIFORM_FAULT_DEVICE_LOSS = '1'
       RUVIFORM_FAULT_READY_FILE = "$PWD\$ready"
+      RUVIFORM_FAULT_STIMULUS_FILE = "$PWD\$applied"
       RUVIFORM_FAULT_OBSERVED_FILE = "$PWD\$observed"
       RUVIFORM_FAULT_RESTORE_FILE = "$PWD\$restore"
       RUVIFORM_FAULT_RESULT_FILE = "$PWD\$resultFile"
     }
     Write-FaultLog "device-loss test job id=$($job.Id)"
     if (Wait-FaultFile "$PWD\$ready" 60) {
-      Write-FaultLog 'ready signal observed; disabling devnode'
+      Write-FaultLog "ready signal observed at $([DateTime]::UtcNow.ToString('o')); disabling devnode"
       $disableInvoke = Invoke-TestDeviceState 'disable' $iid
       $disableInvoke.output | ForEach-Object { "    disable: $_" | Out-Probe $log | Out-Null }
       if ($disableInvoke.error) { Write-FaultLog "disable error: $($disableInvoke.error)" }
@@ -367,12 +368,17 @@ if (-not $canRun) {
         }
       }
       if ($disableAttempted) {
+        "stimulus=$stimulus instance_id=$iid completed_utc=$([DateTime]::UtcNow.ToString('o'))" |
+          Set-Content -LiteralPath "$PWD\$applied" -Encoding utf8
         $midiDuring = Invoke-MidiWinmmProbe 'during-disable'
       } else {
         $midiDuring = [ordered]@{ exit = 1; present = $true; file = 'not-run' }
       }
       $observedSignal = Wait-FaultFile "$PWD\$observed" 35
-      Write-FaultLog "observed signal: $observedSignal"
+      Write-FaultLog "observed signal: $observedSignal at $([DateTime]::UtcNow.ToString('o'))"
+      if ($disableAttempted -and $observedSignal) {
+        $null = Invoke-AudioEndpointProbe 'during-disable'
+      }
       if ($stimulus -eq 'disable-enable') {
         $enableInvoke = Invoke-TestDeviceState 'enable' $iid
         $enableInvoke.output | ForEach-Object { "    enable: $_" | Out-Probe $log | Out-Null }
