@@ -833,6 +833,74 @@ fn bounded_handoff_delivers_all_blocks_in_order() {
 }
 
 #[test]
+fn cpal_no_position_split_chunks_keep_none_boundaries_end_to_end() {
+    // CPAL-shaped backend report: no capture instant and no frame position.
+    // The first three deliveries model one oversized backend packet split into
+    // consumer chunks, so they share the same backend invocation instant.
+    let invocation_ns = 1_000_000_000;
+    let next_invocation_ns = 1_010_219_800;
+    let no_position = |frames, callback_nanos| Block {
+        frames,
+        callback_nanos,
+        capture: None,
+        frame_position: None,
+    };
+    let (enumerator, _shared) = fake_input_enumerator(InputScript {
+        blocks: vec![
+            no_position(480, invocation_ns),
+            no_position(480, invocation_ns),
+            no_position(96, invocation_ns),
+            no_position(480, next_invocation_ns),
+        ],
+        ..InputScript::default()
+    });
+    let device = enumerator.default_input_device().unwrap().unwrap();
+
+    let (handoff_state, mut free_tx, mut filled_rx, dropped, starved, in_flight) = handoff(4, 4);
+    for _ in 0..4 {
+        free_tx
+            .try_push(CaptureBlock::with_capacity(2, 480))
+            .unwrap();
+    }
+    let stream = device
+        .open_input_stream(
+            &InputStreamConfig {
+                format: stereo_format(),
+                buffer_size: BufferSize::Fixed(480),
+            },
+            handoff_callback(handoff_state),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+    stream.start().unwrap();
+
+    let drained = (0..4)
+        .map(|_| filled_rx.try_pop().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        drained.iter().map(|block| block.frames).collect::<Vec<_>>(),
+        vec![480, 480, 96, 480],
+    );
+    assert_eq!(
+        drained
+            .iter()
+            .map(|block| block.callback_nanos)
+            .collect::<Vec<_>>(),
+        vec![
+            invocation_ns,
+            invocation_ns,
+            invocation_ns,
+            next_invocation_ns
+        ],
+    );
+    assert!(drained.iter().all(|block| block.capture.is_none()));
+    assert!(drained.iter().all(|block| block.frame_position.is_none()));
+    assert_eq!(dropped.load(Ordering::Relaxed), 0);
+    assert_eq!(starved.load(Ordering::Relaxed), 0);
+    assert_eq!(in_flight.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn queue_pressure_drops_are_observed_not_silent() {
     let (enumerator, _shared) = fake_input_enumerator(InputScript {
         blocks: vec![
