@@ -5,7 +5,7 @@ status: "draft"
 lifecycle: "draft"
 title: "オーディオデバイス・MIDI の検証記録"
 created: "2026-11-20"
-updated: "2026-11-24"
+updated: "2026-12-05"
 owners: []
 relations:
   source: ["https://github.com/scarecrow173/ruviform/issues/188", "https://github.com/scarecrow173/ruviform/issues/251", "https://github.com/scarecrow173/ruviform/issues/253", "https://github.com/scarecrow173/ruviform/issues/565", "https://github.com/scarecrow173/ruviform/issues/629", "https://github.com/scarecrow173/ruviform/issues/707"]
@@ -17,6 +17,19 @@ relations:
 # オーディオデバイス・MIDI の検証記録
 
 この文書は、オーディオデバイスと MIDI の backend に関する検証・実行結果を記録したものである。内容は後に削除された過去の実装記録から抽出した証拠に基づき、この文書はそれらなしで読めるよう自己完結させている。各事実には由来する Issue 番号を付記する。実測値や観測された動作は事実として記し、記録上の評価や制限はその旨を明示して区別する。
+
+
+## 2026-12-05 #251 audio evidence refresh（現行状態）
+
+この節は 2026-12-05 時点の audio 側 lane の最新状態である。後続の #251/#629/#565/#253/#188/#707 等の節は当時の実走記録として保持し、ここでは書き換えない。audio 側の詳細な matrix・run URL・artifact・SHA 差分の正本は `evidence/rf251-audio-input/report.md`（branch `docs/251-virtual-extl3-evidence-refresh`）とする。
+
+- **候補 SHA**: `9b9cf71e6d848247399491ded86372d17445727c`（2026-12-05 最終確認時点の `origin/main`。作業開始時は `b50dd296`、最終検証中に進行）。この SHA に対する completed `ci`/`daily-ci`/`virtual-audio-driver-probe` run は存在せず、OS-L1 の対象 SHA 判定は **NotRun（Pending）** のままである。
+- **OS-L1 補助証拠**: Full CI run [47318050683](https://github.com/scarecrow173/ruviform/actions/runs/47318050683) @ `f8d6d7e5a91e5c1c4106cf24355eba166b21d233`（2026-12-04、success）で、Windows/Ubuntu/macOS の native build/link、mock input/output、device capability/error/RT headless 回帰を確認。`f8d6d7e5..9b9cf71e` でも `ruviform-audio-device`/`ruviform-audio-core`/`ruviform-audio` の差分はゼロだが、`ruviform-audio-test` oracle 追加を含み、SHA も異なるため候補 SHA を Pass に繰り上げない。
+- **仮想 EXT-L3 gate**: rf#629（2026-11-25 CLOSED）と rf#762（2026-12-04 CLOSED）により、GitHub-hosted `windows-2025` x64 runner 上の test-signed `RvfVirtualAudio`/`RvfMidi` provisioning gate は解消済み。通常 CI では仮想 endpoint streaming は実行されず、実走証拠は manual workflow `virtual-audio-driver-probe` にある。
+- **主な仮想 EXT-L3 実測**: probe run [47300558606](https://github.com/scarecrow173/ruviform/actions/runs/47300558606) @ `2962787998372d21ca4d7eadf8cae8f5cb6e27a6`（artifact id `15823748458`）で、endpoint provisioning、PCM render→capture round-trip（independent oracle RMS ratio=1.002）、48 kHz Stereo F32 format/channel、clock domain/timestamp/frame_position、約 10 ms の capture latency 観測、stop/restart lifecycle、permission denial + recovery、cleanup は Pass。`29627879..9b9cf71e` の差分は `ruviform-audio-test` oracle 追加/内部整理だが、該当 oracle API は `virtual_endpoint.rs`/`os_endpoint.rs` から参照されない。それでも候補 SHA を head_sha とする probe run ではなく、fresh probe の要否は Coordinator 判断事項である。
+- **残る正直な制限**: `device_loss_audio` は typed invalidation が surface せず Unsupported/NotRun（detail=`typed-invalidation-not-surfaced`、recovery observation=`restore-signal-missing`/`no-input-devices-on-this-host` 系）。bounded stall の `xrun_probe` は現行系列で Pass（in_xruns=1）だが、deterministic positive injection `capture-overflow-drop-input` は Fail（`blocked-by-non-notification-allocation`）、negative injection `capture-content-gap-input-negative` は Pass。main-ref run [47050204797](https://github.com/scarecrow173/ruviform/actions/runs/47050204797) @ `7937f696` では xrun_probe が Unsupported であり、系列差を混ぜない。
+- **既知リスク**: rf#1118（OPEN、output timestamp の間欠的 backward-then-catch-up）が同一 driver/test/observability 領域を変更中。Clock/timestamp/device-loss 証拠は run SHA 付きの per-run 実測であり、今後の変更で陳腐化し得る。
+- **対象外/未解決**: 物理 USB 抜去、実 OS permission denied の物理再現、物理 xrun/underrun、macOS/Linux 実機 IO は Deferred/NotRun を維持。物理 fault の Owner/Trigger 付き追跡 Issue は見つかっていない。Issue #251 の checkbox 更新・close 判定は行わない。
 
 ## 実機エンドポイント probe の結果
 
