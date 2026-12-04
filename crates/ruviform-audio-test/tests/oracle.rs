@@ -5,8 +5,8 @@ use std::io::{self, Write};
 use std::num::NonZeroU16;
 
 use ruviform_audio_test::oracle::{
-    PcmByteOrder, PcmWordWidth, pcm_assert_f32_to_f64, pcm_assert_f64_to_f32,
-    pcm_assert_transparent_transfer,
+    PcmByteOrder, PcmWordWidth, pcm_assert_endian_repacking, pcm_assert_f32_to_f64,
+    pcm_assert_f64_to_f32, pcm_assert_transparent_transfer,
 };
 use ruviform_audio_test::pcm::{PCM_WITNESS_F32, PCM_WITNESS_F64};
 
@@ -100,6 +100,217 @@ fn transparent_transfer_checks_frame_shape_and_shared_byte_order() {
         assert!(check(&source[..4], &source[..4]).is_err());
         assert!(check(source.as_slice(), &source[..4]).is_err());
     }
+}
+
+fn encode32(words: &[u32], order: PcmByteOrder) -> Vec<u8> {
+    words
+        .iter()
+        .flat_map(|word| match order {
+            PcmByteOrder::Little => word.to_le_bytes(),
+            _ => word.to_be_bytes(),
+        })
+        .collect()
+}
+
+fn encode64(words: &[u64], order: PcmByteOrder) -> Vec<u8> {
+    words
+        .iter()
+        .flat_map(|word| match order {
+            PcmByteOrder::Little => word.to_le_bytes(),
+            _ => word.to_be_bytes(),
+        })
+        .collect()
+}
+
+fn opposite_order(order: PcmByteOrder) -> PcmByteOrder {
+    match order {
+        PcmByteOrder::Little => PcmByteOrder::Big,
+        _ => PcmByteOrder::Little,
+    }
+}
+
+#[test]
+fn endian_repacking_accepts_correctly_repacked_words() {
+    for source_order in [PcmByteOrder::Little, PcmByteOrder::Big] {
+        for observed_order in [PcmByteOrder::Little, PcmByteOrder::Big] {
+            let source32 = encode32(&PCM_WITNESS_F32, source_order);
+            let observed32 = encode32(&PCM_WITNESS_F32, observed_order);
+            pcm_assert_endian_repacking(
+                &source32,
+                &observed32,
+                PcmWordWidth::F32,
+                PcmWordWidth::F32,
+                source_order,
+                observed_order,
+                STEREO,
+            )
+            .unwrap();
+
+            let source64 = encode64(&PCM_WITNESS_F64, source_order);
+            let observed64 = encode64(&PCM_WITNESS_F64, observed_order);
+            pcm_assert_endian_repacking(
+                &source64,
+                &observed64,
+                PcmWordWidth::F64,
+                PcmWordWidth::F64,
+                source_order,
+                observed_order,
+                STEREO,
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn endian_repacking_rejects_bit_and_order_mutations() {
+    for source_order in [PcmByteOrder::Little, PcmByteOrder::Big] {
+        let observed_order = opposite_order(source_order);
+        let source32 = encode32(&PCM_WITNESS_F32, source_order);
+        let observed32 = encode32(&PCM_WITNESS_F32, observed_order);
+        assert_endian_repacking_mutations(
+            &source32,
+            &observed32,
+            PcmWordWidth::F32,
+            source_order,
+            observed_order,
+            4,
+        );
+
+        let source64 = encode64(&PCM_WITNESS_F64, source_order);
+        let observed64 = encode64(&PCM_WITNESS_F64, observed_order);
+        assert_endian_repacking_mutations(
+            &source64,
+            &observed64,
+            PcmWordWidth::F64,
+            source_order,
+            observed_order,
+            8,
+        );
+    }
+}
+
+fn assert_endian_repacking_mutations(
+    source: &[u8],
+    observed: &[u8],
+    width: PcmWordWidth,
+    source_order: PcmByteOrder,
+    observed_order: PcmByteOrder,
+    word_bytes: usize,
+) {
+    pcm_assert_endian_repacking(
+        source,
+        observed,
+        width,
+        width,
+        source_order,
+        observed_order,
+        STEREO,
+    )
+    .unwrap();
+
+    let mut mutations = [
+        ("broken repacking", observed.to_vec()),
+        ("quiet bit", observed.to_vec()),
+        ("sign", observed.to_vec()),
+        ("payload", observed.to_vec()),
+        ("channels", observed.to_vec()),
+        ("frames", observed.to_vec()),
+    ];
+    mutations[0].1[..word_bytes].swap(0, 1);
+    let (high, low) = match observed_order {
+        PcmByteOrder::Little => (word_bytes - 1, 0),
+        _ => (0, word_bytes - 1),
+    };
+    let (quiet_byte, quiet_mask) = match (width, observed_order) {
+        (PcmWordWidth::F32, PcmByteOrder::Little) => (2, 0x40),
+        (PcmWordWidth::F32, _) => (1, 0x40),
+        (PcmWordWidth::F64, PcmByteOrder::Little) => (6, 0x08),
+        _ => (1, 0x08),
+    };
+    mutations[1].1[quiet_byte] ^= quiet_mask;
+    mutations[2].1[high] ^= 0x80;
+    mutations[3].1[low] ^= 0x02;
+    mutations[4].1[..2 * word_bytes].rotate_left(word_bytes);
+    mutations[5].1[..4 * word_bytes].rotate_left(2 * word_bytes);
+    for (name, mutated) in mutations {
+        let err = pcm_assert_endian_repacking(
+            source,
+            &mutated,
+            width,
+            width,
+            source_order,
+            observed_order,
+            STEREO,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("frame 0, channel 0:"), "{name}: {err}");
+    }
+}
+
+#[test]
+fn endian_repacking_checks_format_declarations_and_frame_shape() {
+    let source_order = PcmByteOrder::Little;
+    let observed_order = PcmByteOrder::Big;
+    let source = encode32(&PCM_WITNESS_F32, source_order);
+    let observed = encode32(&PCM_WITNESS_F32, observed_order);
+
+    let err = pcm_assert_endian_repacking(
+        &source,
+        &observed,
+        PcmWordWidth::F32,
+        PcmWordWidth::F64,
+        source_order,
+        observed_order,
+        STEREO,
+    )
+    .unwrap_err();
+    assert_eq!(err, "width declaration mismatch: observed F64, source F32");
+
+    for (declared_source, declared_observed) in [
+        (PcmByteOrder::Little, PcmByteOrder::Little),
+        (PcmByteOrder::Big, PcmByteOrder::Big),
+    ] {
+        assert!(
+            pcm_assert_endian_repacking(
+                &source,
+                &observed,
+                PcmWordWidth::F32,
+                PcmWordWidth::F32,
+                declared_source,
+                declared_observed,
+                STEREO,
+            )
+            .is_err(),
+            "declared {declared_source:?} -> {declared_observed:?}"
+        );
+    }
+
+    assert!(
+        pcm_assert_endian_repacking(
+            &source,
+            &observed[..4],
+            PcmWordWidth::F32,
+            PcmWordWidth::F32,
+            source_order,
+            observed_order,
+            STEREO,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        pcm_assert_endian_repacking(
+            &source[..60],
+            &observed[..60],
+            PcmWordWidth::F32,
+            PcmWordWidth::F32,
+            source_order,
+            observed_order,
+            STEREO,
+        )
+        .unwrap_err(),
+        "PCM buffer ends with an incomplete interleaved frame"
+    );
 }
 
 #[test]
@@ -200,6 +411,34 @@ fn native_precision_witnesses() {
     let roundtrip = native_narrow(widened[0]);
     pcm_assert_f64_to_f32(&[widened[0]], &[roundtrip]).unwrap();
 
+    let endian_source = encode32(&PCM_WITNESS_F32, PcmByteOrder::Little);
+    let endian_observed = encode32(&PCM_WITNESS_F32, PcmByteOrder::Big);
+    pcm_assert_endian_repacking(
+        &endian_source,
+        &endian_observed,
+        PcmWordWidth::F32,
+        PcmWordWidth::F32,
+        PcmByteOrder::Little,
+        PcmByteOrder::Big,
+        STEREO,
+    )
+    .unwrap();
+    let mut quieted = PCM_WITNESS_F32;
+    quieted[0] |= 0x0040_0000;
+    let quieted_observed = encode32(&quieted, PcmByteOrder::Big);
+    assert!(
+        pcm_assert_endian_repacking(
+            &endian_source,
+            &quieted_observed,
+            PcmWordWidth::F32,
+            PcmWordWidth::F32,
+            PcmByteOrder::Little,
+            PcmByteOrder::Big,
+            STEREO,
+        )
+        .is_err()
+    );
+
     let Ok(sha) = std::env::var("RF1171_WITNESS_SHA").or_else(|_| std::env::var("GITHUB_SHA"))
     else {
         return;
@@ -237,6 +476,13 @@ fn native_precision_witnesses() {
         describe32(PCM_WITNESS_F32[0]),
         describe64(widened[0]),
         describe32(roundtrip)
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "endian input {} little_to_big correct_repacking accepted quiet_bit_output {} rejected",
+        describe32(PCM_WITNESS_F32[0]),
+        describe32(quieted[0])
     )
     .unwrap();
 }
