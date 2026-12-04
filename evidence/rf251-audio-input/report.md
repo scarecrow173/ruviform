@@ -1,179 +1,228 @@
-# RF251 Audio Input OS-L1 既存CI証拠照合 report — Issue #251
+# RF251 Audio Input OS-L1 / Virtual EXT-L3 証拠照合 report — Issue #251
 
 - Issue: https://github.com/scarecrow173/ruviform/issues/251
-- 対象 SHA: `fc355d5cca42833d79c8ae5e79ac18467a1b0c53`（main HEAD・PR #928 merge・収集時点の `origin/main`）。作業 branch `docs/251-os-l1-ci-evidence-refresh` は `origin/main` = `fc355d5c` 起点。前回 slice（PR #604）の対象 SHA は `b9eaf488`（対象 SHA の CI が NotRun(Pending) のまま証拠化された）で、本 slice はその後の audio-device 関連変更（#629 slices による `tests/virtual_endpoint.rs`・`examples/endpoint_probe.rs`・`test-audio-virtual-endpoint` lane 追加等）を含む最新 main での再照合
-- 収集日: 2026-11-24
-- 作業 branch: `docs/251-os-l1-ci-evidence-refresh`
-- 本 slice の範囲: Issue #251 受入条件のうち、既存 CI での Audio Device 関連コード Build/Link・Mock/Device capability/Error/RT Headless 回帰の対象 SHA 照合（行4）、macOS/Linux L1 の同候補 SHA 確認（行7）、能力別判定 matrix の更新（行8）、および非 Windows 実 Backend の Unsupported 契約記録の sanity check（行5 — 差分がある場合のみ追記）に限定。コード変更なし・CI 増設なし・証拠記録のみ。行1/行6 の仮想 Endpoint EXT-L3 実走・独立 Oracle 判定は gate owner `scarecrow173/ruviform#629`（正式 blockedBy `#762` — provisioned Windows runner 未整備）に委譲し、本 slice では Pass 化しない。macOS/Linux 実機測定・物理 USB 抜去・実 OS 権限拒否・xrun 実誘発・SV #115/#117 製品側受入・#315 異 Clock Drift も対象外で Issue は open 継続。
+- 対象 SHA（候補 SHA）: `9b9cf71e6d848247399491ded86372d17445727c`（2026-12-05 最終確認時点の `origin/main` HEAD。作業開始時は `b50dd296acee936bb218fd7c4a3e4c708f4da951`、最終検証中に `9b9cf71e` へ進行。直前の Full CI 対象 SHA は `f8d6d7e5a91e5c1c4106cf24355eba166b21d233`）
+- 収集日: 2026-12-05
+- 作業 branch: `docs/251-virtual-extl3-evidence-refresh`
+- 本 slice の範囲: Issue #251 受入条件のうち、Virtual-first 移行（行1）、既存 CI OS-L1 照合（行4）、非 Windows backend 契約の sanity check（行5の副次確認）、Windows 仮想 Endpoint EXT-L3（行6）、macOS/Linux L1（行7）、能力別判定 matrix（行8）の証拠更新。コード変更なし・CI 増設なし・workflow dispatch/rerun なし。GitHub 上の受入チェックボックス更新、Issue comment、close 判定は行わない。
+- 前回証拠: PR #604/#929 で確立された形式を踏襲しつつ、前回対象 SHA `fc355d5c`・補助 run 45248600736・`NotRun—gate（#629/#762）` 記述を、2026-12-05 時点の候補 SHA と既存の completed run/artifact/log で更新する。
 
-## 対象 SHA の CI 状態（最重要の正直な記録）
+## 1. 対象 SHA の CI 状態（最重要の正直な記録）
 
-**対象 SHA `fc355d5c` に対する completed CI run は収集時点で存在しない。**
+**対象 SHA `9b9cf71e` に対する completed `ci`/`daily-ci` run は、最終確認時点で存在しない。**
 
-- `.github/workflows/ci.yml` は `workflow_dispatch` 専用（Issue #365/#326 Stage 4 — PR 作成・main push では起動しない）。`gh api repos/scarecrow173/ruviform/actions/runs?head_sha=fc355d5c…` は `total_count=0`、`status=in_progress`/`queued` にも該当 run なし（2026-11-24 収集時点）。
-- 次回の検証機会は daily-ci scheduler（cron `17 21 * * *` UTC、main HEAD を `expected_sha` 付きで `ci.yml` へ dispatch する契約 — `.github/workflows/daily-ci.yml`。対象 SHA に有効な結果がない場合のみ dispatch・SHA 毎 2 回上限）。`fc355d5c` は 2026-11-23T20:49 UTC に merge されており、次回 scheduler 実行（2026-11-24T21:17 UTC 予定）で `expected_sha` 付き dispatch の対象になる見込み（main がさらに進行した場合は最新 SHA が対象になる）。
-- したがって **対象 SHA の OS-L1 統合検証は `NotRun`（Pending）** であり、本 report の CI 証拠は「同一コードに対する直近 completed run」の補助証拠として扱う（`POLICIES.md` §3・§5: 対象 main SHA の必須 CI 結果が揃うまで統合検証は NotRun）。
-- 補助証拠方式の選択理由: daily-ci の次回実行は約 1 日先で本 slice 内での待機は現実的でなく、かつ `a0e34564..fc355d5c` の audio 関連 crate 差分がゼロのため、PR #604 と同じ「直近成功 run + SHA 差分補助証拠」方式を採用した。対象 SHA 自体の Pass への繰り上げは行わない。
+- `gh api repos/scarecrow173/ruviform/actions/runs?head_sha=9b9cf71e…&status=completed` では run が返らず、`gh run list --commit 9b9cf71e` でも `ci`/`daily-ci`/`virtual-audio-driver-probe` の completed run は確認できなかった（2026-12-05 最終確認時点）。作業開始時点の候補だった `b50dd296` でも、`ci`/`daily-ci`/`virtual-audio-driver-probe` ではなく `ci-issue-tracker-reconcile` run [47349103142](https://github.com/scarecrow173/ruviform/actions/runs/47349103142) のみが存在した。
+- `ci.yml` は workflow_dispatch 専用であり、通常の main push では起動しない。`9b9cf71e` は `test(audio): endian repacking oracle を追加` であり、まだその SHA を対象にした Full CI は実行されていない。
+- したがって **対象 SHA `9b9cf71e` の OS-L1 統合検証は `NotRun`（Pending）** である。以下の OS-L1 CI 証拠は、直近 completed success run と、`ruviform-audio-device`/`ruviform-audio-core`/`ruviform-audio` の差分ゼロを組み合わせた補助証拠にすぎず、対象 SHA 自体を Pass に繰り上げない（`POLICIES.md` §3・§5）。
+- CI の待機、workflow_dispatch、rerun は実施していない。fresh run が必要かどうかは Coordinator 判断事項として残す。
 
-## 証拠 run の選定と SHA 差分
+## 2. OS-L1 証拠 run の選定と SHA 差分
 
 | 項目 | 値 |
 | --- | --- |
-| 採用 run | Full CI `ci.yml` workflow_dispatch run [45248600736](https://github.com/scarecrow173/ruviform/actions/runs/45248600736) — 2026-11-23T19:24:23Z 開始、conclusion=`success`、`ci-summary` verdict=`PASS`（22 lane job + ci-summary の計 23 job 全て success。`EXPECTED_SHA` = event sha = 各 leg 実測 checkout で一致を ci-summary job log で確認） |
-| run の対象 SHA | `a0e3456405092605519077988e012130cf82d32d`（PR #927 merge commit。`ci-summary` の checkout 証拠と NEEDS_JSON 17 lane group 全 success を job log で確認） |
-| 対象 SHA との差分 | `git diff a0e34564..fc355d5c` = `crates/ruviform-plugin-dock-test`（Issue #630 AC4 CLAP leg の real-window lane + JSONL evidence 化）+ `evidence/rf630・rf631` + `mise.toml`（plugin-dock 関連 task 追加 +50 行）+ `Cargo.lock`（+2 行）のみ。**`crates/ruviform-audio-device`・`ruviform-audio-core`・`ruviform-audio` の差分はゼロ** — audio device 関連コードは 2 SHA で同一 |
-| 前回対象 SHA `b9eaf488` からの audio 差分 | `git diff b9eaf488..fc355d5c` — `ruviform-audio-device` は **`src/` の差分がゼロ**（変更は `README.md`・新規 `examples/endpoint_probe.rs`・新規 `tests/virtual_endpoint.rs` のみ — #629 由来）。`ruviform-audio-core` は MIDI output backend・mock 追加（#629 MIDI output・#707 fault）、`ruviform-audio` は `tests/alternate_evaluation.rs` 追加・`typed/probe.rs` 修正（いずれも audio-device の backend surface・Unsupported 契約に影響しない） |
-| 判定 | run 45248600736 の cargo build/test/lint 証拠は対象 SHA と audio 関連コード同一だが **SHA が異なるため対象 SHA の Pass にはしない**。対象 SHA の CI 確定は daily-ci dispatch 後の同 SHA run をもって Coordinator が判定する |
+| 採用 run（補助証拠） | Full CI `ci.yml` workflow_dispatch run [47318050683](https://github.com/scarecrow173/ruviform/actions/runs/47318050683) — 2026-12-04T10:40:00Z 開始、conclusion=`success` |
+| run の対象 SHA | `f8d6d7e5a91e5c1c4106cf24355eba166b21d233`（`ci-summary` で `EXPECTED_SHA` = event sha = workflow sha = 各 checkout leg の実測 SHA 一致を確認） |
+| ci-summary | job [144995504272](https://github.com/scarecrow173/ruviform/actions/runs/47318050683/job/144995504272) — verdict=`PASS`。17 lane group 全て result=`success`/verdict=`Pass`、22 checkout leg 全て SHA `f8d6d7e5` で verdict=`Pass` |
+| daily-ci の関連 run | `daily-ci` scheduler run [47317987734](https://github.com/scarecrow173/ruviform/actions/runs/47317987734) @ `f8d6d7e5` completed success。OS-L1 の job log 照合は同 SHA の Full CI run 47318050683 を用いた |
+| 対象 SHA との差分 | `git diff f8d6d7e5..9b9cf71e` では `crates/ruviform-audio-test/src/oracle.rs`・`crates/ruviform-audio-test/tests/oracle.rs` が変更されている（`9b9cf71e` の endian repacking oracle）。一方で **`crates/ruviform-audio-device`・`crates/ruviform-audio-core`・`crates/ruviform-audio` の差分はゼロ**。`drivers/`・`tools/`・`.github/`・`mise.toml`・`Cargo.toml`・`Cargo.lock` にも差分なし |
+| 判定 | run 47318050683 は `ruviform-audio-device` 実装コードが対象 SHA と同一であることを示す補助証拠として使えるが、`ruviform-audio-test` の oracle 追加をカバーせず、SHA も異なるため **対象 SHA `9b9cf71e` の Pass にはしない** |
 
-## 検証スコープと Oracle
+## 3. 検証スコープと Oracle（OS-L1）
 
 | 項目 | 内容 |
 | --- | --- |
 | OS | `windows-latest` / `ubuntu-latest` / `macos-latest`（GitHub hosted runner） |
-| 採用 Feature | workspace default のみ（`check-full`/`lint-full`/`test-full` は `--all-features` なし）。opt-in feature `real-device` / `realtime` / `pipewire-backend` は CI のどの lane でも有効化されない（後述「Feature opt-in の実行範囲」） |
-| Device/Format | CI 上は実 Device なし — mock backend・cpal host の headless 経路・型付きエラー面のみ。実機は過去証拠（PR #568/#581、Audient iD4/WASAPI）を別枠で引用 |
-| Run URL / Oracle | run 45248600736。Oracle = 各 job/step success、cargo test の `test result` 集計行、`checkout-sha-*` artifact の実測 SHA、`ci-summary` の fail-closed verdict、および本 report が個別確認した job log 内のテスト名・件数 |
-| 新規 CI Workflow | 作成していない（既存 `ci.yml` の dispatch run のみを証拠とする） |
+| 採用 Feature | workspace default のみ。`check-full`/`lint-full`/`test-full` は `--all-features` なしで、opt-in feature `real-device`/`realtime`/`pipewire-backend` は CI の通常 lane で有効化されない |
+| Device/Format | CI 上は実 Device なし。mock backend・cpal host の headless 経路・型付きエラー面のみ。実機証拠は PR #568/#581（Windows/Audient iD4/WASAPI）を過去証拠として保持する |
+| Run URL / Oracle | run 47318050683。Oracle = 各 job/step success、cargo test の `test result` 集計行、`checkout-sha-*` artifact の実測 SHA、`ci-summary` の fail-closed verdict、および本 report が確認した job log 内のテスト名・件数 |
+| 新規 CI Workflow | 作成していない（既存 run/log/artifact のみを使用） |
 
-## audio-device 関連 job/log 証拠（run 45248600736、SHA `a0e34564`）
+## 4. audio-device 関連 job/log 証拠（run 47318050683、SHA `f8d6d7e5`）
 
-`ruviform-audio-device` は workspace leaf adapter（workspace 内に依存元 crate なし — `crates/ruviform-audio` は doc 言及のみ、実依存は外部 Consumer の Synvelis）。port 契約は `ruviform-audio-core::device`。CI での直接カバーは `verify`（ubuntu/windows）・`verify-macos`・`rt-verify`（ubuntu）のみ。`bench` job は `bench-smoke`（`cargo bench -p ruviform-math -p ruviform-rt -p ruviform-viz -p ruviform-numeric -p ruviform-io-e2e -- --test`）で audio-device を compile すらしない。`icc-verify`/`compression-verify`/`io-structured-verify`/`ui-*`/`l1-real-verify` は他 crate・feature 向けの package/feature scope lane、`msrv-verify` は audio-device 非対象（後述）。
+`ruviform-audio-device` の直接カバーは `verify`（ubuntu/windows）・`verify-macos`・`rt-verify`（ubuntu）である。`bench`/`icc-verify`/`compression-verify`/`io-structured-verify`/`ui-*`/`l1-real-verify` は audio-device を対象としない。`msrv-verify` の対象にも audio-device は含まれない。
 
 | job | OS | audio-device 関連の観測（job log 実測） | job URL |
 | --- | --- | --- | --- |
-| verify | ubuntu-latest | `lint-full` で `Checking ruviform-audio-device`（clippy `-D warnings` 通過）。`test-full`: lib unittests **59 passed**（`convert`/`device`/`error`/`host_impl`/`stream` 各 tests、`rt_input_callback_path_allocates_nothing`・`rt_output_callback_path_allocates_nothing`・`map_input_timestamp_*`・error 写像 tests 含む）、`tests/mock_backend.rs` **4 passed**、`tests/mock_input_backend.rs` **12 passed**（`rt_input_callback_handoff_allocates_nothing`・`rt_input_callback_queue_pressure_stays_bounded`・`same_clock_correlation_via_clock_domain`・`scripted_errors_reach_the_error_callback`・`open_failures_use_the_defined_error_surface`・`cpal_adapter_input_open_reports_typed_surface` 等）、`tests/real_input_e2e.rs` **0 tests**・`tests/virtual_endpoint.rs` **0 tests**（いずれも `real-device` feature 未設定で空 compile — 正直な非実行）、Doc-tests **6 passed**。ALSA backend は `libasound2-dev` install step 経由で `alsa-sys` link | [job](https://github.com/scarecrow173/ruviform/actions/runs/45248600736/job/137951890492) |
-| verify | windows-latest | `check-full`/`build-full` でネイティブ compile/link（`Checking`/`Compiling ruviform-audio-device`）。`test-full`: lib unittests **75 passed**（上記 59 + `wasapi_input::tests` 16 件 — `handle_packet_*`・`position_tracker_*`・`map_win_error_maps_audclnt_codes_per_context`（`E_ACCESSDENIED` 行含む）・`rt_wasapi_packet_path_allocates_nothing` 等）、`mock_backend` **4**、`mock_input_backend` **12**、`real_input_e2e` **0**、`virtual_endpoint` **0**、Doc-tests **6** | [job](https://github.com/scarecrow173/ruviform/actions/runs/45248600736/job/137951891024) |
-| verify-macos | macos-latest | `check-full`/`build-full` で `coreaudio-rs v0.14.2` を compile/link（CoreAudio backend の実在証拠）。`test-full`: lib unittests **59 passed**（`wasapi_input` は `cfg(windows)` で非含有）、`mock_backend` **4**、`mock_input_backend` **12**、`real_input_e2e` **0**、`virtual_endpoint` **0**、Doc-tests **6** | [job](https://github.com/scarecrow173/ruviform/actions/runs/45248600736/job/137951890410) |
-| rt-verify | ubuntu-latest | `mise run test-rt`（`cargo test --workspace rt_`、事前に `--list` で非空選択を検査）: audio-device lib から `rt_input_callback_path_allocates_nothing`・`rt_output_callback_path_allocates_nothing`（2 passed / 57 filtered）、`mock_input_backend` から `rt_input_callback_handoff_allocates_nothing`・`rt_input_callback_queue_pressure_stays_bounded`（2 passed / 10 filtered）を確認。`virtual_endpoint` は feature gate で 0 tests（0 filtered） | [job](https://github.com/scarecrow173/ruviform/actions/runs/45248600736/job/137951890589) |
-| msrv-verify | ubuntu-latest (rust@1.89.0) | 対象は `test-ofx-msrv`/`test-ui-test-msrv`/`test-observability-msrv`/`test-io-msrv` の 4 crate set のみ — **audio-device の MSRV 検証 lane は存在しない**（NotRun・既存 lane 構成の記録。CI pin は rust 1.99.0、workspace `rust-version = "1.89"`） | [job](https://github.com/scarecrow173/ruviform/actions/runs/45248600736/job/137951890640) |
-| l1-real-verify(-macos) | 3 OS | 実 Plugin L1 lane（`check-l1-real-plugin`/`test-l1-real-plugin`: `-p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap`）— package set に audio-device/cpal は含まれず **audio-device のカバーなし**（plugin host adapter の fixture cdylib E2E） | [job](https://github.com/scarecrow173/ruviform/actions/runs/45248600736/job/137951890779) |
-| ci-summary | ubuntu-latest | NEEDS_JSON の 17 lane group 全て `result: success`、`EXPECTED_SHA` = event sha = workflow sha = `a0e34564…` で一致し verdict=`PASS`（fail-closed evaluator、self-test 31 件 pass 済み） | [job](https://github.com/scarecrow173/ruviform/actions/runs/45248600736/job/137956629202) |
+| verify | ubuntu-latest | `lint-full`（clippy `-D warnings`）と `test-full` で `ruviform-audio-device` を compile/test。lib unittests **63 passed**（`convert`/`device`/`error`/`host_impl`/`stream` の timestamp・clock・RT・error 写像 tests 含む）、`tests/mock_backend.rs` **4 passed**、`tests/mock_input_backend.rs` **13 passed**（`rt_input_callback_handoff_allocates_nothing`・`rt_input_callback_queue_pressure_stays_bounded`・`same_clock_correlation_via_clock_domain`・`scripted_errors_reach_the_error_callback`・`open_failures_use_the_defined_error_surface`・`cpal_adapter_input_open_reports_typed_surface` 等）、`tests/real_input_e2e.rs` **0 tests**・`tests/virtual_endpoint.rs` **0 tests**（`real-device` feature 未設定で空 compile）、Doc-tests **6 passed** | [job](https://github.com/scarecrow173/ruviform/actions/runs/47318050683/job/144990076433) |
+| verify | windows-latest | `check-full`/`build-full`/`test-full` でネイティブ compile/link。lib unittests **91 passed**（ubuntu/macOS 共通分に加え、`wasapi_input::tests` 28 件 — `handle_packet_*`・`position_tracker_*`・`map_win_error_maps_audclnt_codes_per_context`・`rt_wasapi_packet_path_allocates_nothing` 等）、`mock_backend` **4 passed**、`mock_input_backend` **13 passed**、`real_input_e2e` **0 tests**、`virtual_endpoint` **0 tests**、Doc-tests **6 passed** | [job](https://github.com/scarecrow173/ruviform/actions/runs/47318050683/job/144990076511) |
+| verify-macos | macos-latest | `check-full`/`build-full`/`test-full` で CoreAudio/cpal backend を compile/link。lib unittests **63 passed**（`wasapi_input` は `cfg(windows)` で非含有）、`mock_backend` **4 passed**、`mock_input_backend` **13 passed**、`real_input_e2e` **0 tests**、`virtual_endpoint` **0 tests**、Doc-tests **6 passed** | [job](https://github.com/scarecrow173/ruviform/actions/runs/47318050683/job/144990076033) |
+| rt-verify | ubuntu-latest | `mise run test-rt`（`cargo test --workspace rt_`）で audio-device lib の `rt_input_callback_path_allocates_nothing`・`rt_output_callback_path_allocates_nothing` **2 passed / 61 filtered**、`mock_input_backend` の `rt_input_callback_handoff_allocates_nothing`・`rt_input_callback_queue_pressure_stays_bounded` **2 passed / 11 filtered**。Windows 固有の `rt_wasapi_packet_path_allocates_nothing` は verify windows の通常 unit test 内で pass | [job](https://github.com/scarecrow173/ruviform/actions/runs/47318050683/job/144990076451) |
+| msrv-verify | ubuntu-latest (rust@1.89.0) | 対象は `ofx`/`ui-test`/`observability`/`io` 系の crate set。**audio-device の MSRV 検証 lane は存在しない**（NotRun。CI pin は rust 1.99.0、workspace `rust-version = "1.89"`） | [job](https://github.com/scarecrow173/ruviform/actions/runs/47318050683/job/144990076588) |
+| ci-summary | ubuntu-latest | `EXPECTED_SHA` = event sha = workflow sha = `f8d6d7e5`。17 lane group 全て success、verdict=`PASS` | [job](https://github.com/scarecrow173/ruviform/actions/runs/47318050683/job/144995504272) |
 
-補足: `verify` 系 job の step 構成は OS 別に分割（ubuntu: prek・fmt-check・lint-full・test-full、windows: check-full・build-full・test-full、macos: check-full・build-full・test-full）。`test-full` が `real_input_e2e.rs`・`virtual_endpoint.rs` を compile するが両者とも `#![cfg(feature = "real-device")]` で中身は空 — CI で実機・仮想 endpoint テストが走らないことの log 上の証拠。`examples/endpoint_probe.rs` は `lint-full`/`check-full` の `--all-targets`（および `cargo test` の example build）で compile 対象に含まれるが実行はされない（手動 probe・`cargo run --example endpoint_probe` 経路）。
+補足: `tests/os_endpoint.rs` は 3 OS とも **46 passed・3 ignored** であった。ignored は `audio_render_timestamp_baseline`・`audio_virtual_endpoint_round_trip`・`midi_virtual_endpoint_loopback` で、いずれも provisioned virtual endpoint を要求する manual opt-in case である。deterministic な oracle/metadata/trace tests は pass している。`tests/virtual_endpoint.rs` は feature gate で 0 tests のままであり、通常 CI で仮想 endpoint の streaming verifier は実行されない。
 
-## #629 由来の仮想 endpoint lane の CI 上の振る舞い（新規・本 slice で追加観測）
+## 5. 仮想 Endpoint EXT-L3 証拠の選定（#629/#762 gate 解消後）
 
-#629 slices で追加された仮想 endpoint 関連の test target は、対象 run では以下の通り **実行されなかった**（Pass でも Fail でもない）:
+#629 は 2026-11-25、#762 は 2026-12-04に CLOSED となった。gate は解消済みであり、GitHub-hosted `windows-2025` x64 runner 上で test-signed な `RvfVirtualAudio`/`RvfMidi` driver を毎回 provision し、`virtual-audio-driver-probe.yml` が install→provisioning→endpoint probes→audio stream round-trip→MIDI loopback→os_endpoint wiring→xrun-cases→fault-cases→cleanup を実走する。
 
-| test target | crate | CI（全 3 OS の `test-full`）での観測 | 実行経路 |
+### 5.1 採用 run と SHA 系列
+
+| 系列 | run / SHA | 採用理由 |
+| --- | --- | --- |
+| 主証拠（最新 main に近い既存実走） | `virtual-audio-driver-probe` run [47300558606](https://github.com/scarecrow173/ruviform/actions/runs/47300558606) @ `2962787998372d21ca4d7eadf8cae8f5cb6e27a6`（head branch `test/1118-removal-quiescence-gate`、2026-12-04、conclusion=`success`、artifact `virtual-audio-driver-probe-windows-2025-attempt-1` id `15823748458`） | 作業開始時の候補 `b50dd296` までは `git diff 29627879..b50dd296 -- crates drivers tools .github/workflows/virtual-audio-driver-probe.yml mise.toml Cargo.toml Cargo.lock` がゼロだった。最終候補 `9b9cf71e` では `crates/ruviform-audio-test/src/oracle.rs`・`tests/oracle.rs` の差分が追加されたが、変更は endian repacking oracle 追加と `pcm_assert_transparent_transfer` の内部分解であり、これらの call site は oracle tests のみで `virtual_endpoint.rs`/`os_endpoint.rs` から参照されないことを source inspection で確認した。それでも対象 SHA そのものの run ではない |
+| 補助系列（main-ref） | run [47050204797](https://github.com/scarecrow173/ruviform/actions/runs/47050204797) @ `7937f6962e29c20724fcfa288d081b6cf7d12d1d`（head branch `main`、2026-12-03、conclusion=`success`、artifact id `15691654073`） | gate 解消後の main-ref 実走。ただしその後 main に `f00be6fa`・`337b9a17`・`ced89e58`・`0883ab1d`・`d9e1f896` 等の xrun/device-loss/removal 観測変更が入っているため、fault/xrun verdict の系列差を説明する補助証拠として扱う |
+
+重要な区別: 対象 SHA `9b9cf71e` そのものを head_sha とする probe run は存在しない。主証拠 run 47300558606 の SHA は branch SHA `29627879` であり、`9b9cf71e` で追加された oracle 変更は probe target から参照されないことを確認したが、exact-SHA の証拠ではない。SHA が異なることを隠さず、候補 SHA での fresh probe dispatch が必要かどうかは Coordinator 判断事項とする。
+
+### 5.2 provisioning / endpoint / stream-roundtrip stage
+
+run 47300558606 の stage record・artifact の実測値は以下の通りである。
+
+| stage / case | 実測 verdict | 証拠 |
+| --- | --- | --- |
+| driver install / devnode / endpoint probe | Pass（stage `ok`） | `devnode-create` ok（instance `ROOT\MEDIA\0000`、service `RvfVirtualAudio`）、`endpoint-probe` ok（`endpoints_enumerated=2`・`virtual_candidates=2`・`pair_count=1`、pair は `Ruviform Cable Input (Ruviform Virtual Audio Device)` ↔ `Ruviform Cable Output (Ruviform Virtual Audio Device)`）。test-signed driver は cleanup で driver store と証明書から除去された |
+| `stream-roundtrip` stage | Pass（test exit 0） | `cargo test -p ruviform-audio-device --features real-device --test virtual_endpoint -- --ignored --test-threads=1` が **7 passed / 0 failed**。`render_capture_round_trip`・`ruviform_channel_width_contract`・fault/xrun harness test が実行された。stage summary は `verdict=no-verdict-line` と記録するが、test exit=0 と各 test ok を artifact log で確認した |
+| format / channel contract | Pass | `render`/`capture` とも 48,000 Hz・Stereo・F32。`rf1029_channel_width_observation` は result=`Pass`・detail=`independent-left-right-content-preserved`、captured frames=157,920、L/440 ratio=0.954457、R/880 ratio=0.993536、min target=0.25・separation=4 を満たした |
+| `os-endpoint-wiring` audio leg | Pass | `audio_virtual_endpoint_round_trip` が 1 passed。run metadata `rf629.audio.virtual-endpoint.render-capture` は requirement=`required`・level=`ext-l3`・environment_kind=`virtual-os-endpoint`・result=`pass`・oracle=`marker-rms-contract-v1`。artifact path `os-endpoint-run-metadata-windows-2025/run-metadata-rf629-audio-virtual-endpoint-render-capture.json` |
+| PCM round-trip / independent oracle | Pass | oracle level observed RMS=0.01156・expected RMS≈0.01155・ratio=1.002。`in_cb=329 out_cb=332 in_frames=157920 out_frames=158976 in_err=0 out_err=0 capture_stored=157920 overflow=0 lock_failures=0` |
+| clock domain / timestamp / frame_position | Pass（既知リスク併記） | input/output とも `ClockDomainId(2)`。input は `capture_some=329/329`・`frame_position_some=329/329`・`input_xruns=0`・`input_discontinuities=0`・`input_invalidated=0`。timestamp は input/output とも raw regressions=0・effective regressions=0。`epoch_resets=1` は input/output 双方で観測され、epoch boundary 後の系列として oracle は Pass。既知リスクとして rf#1118 を後述する |
+| latency 観測 | Pass（観測） | input event log で `capture_latency_ns` が各 callback に記録され、代表値は約 10.0–10.1 ms（最初の callback は 10.1441 ms、以降多くは約 10.06–10.08 ms）。output event log では `playback_lead_ns` が約 31.9 ms 中心に記録された。`render_capture_round_trip` の latency record/lifecycle oracle を含む test が pass したが、集計済み min/max/mean の単一 summary は artifact に出力されていない |
+| stop → query → restart → stop lifecycle | Pass | `render_capture_round_trip ... ok`。この test の oracle は module contract どおり timestamp monotonicity、frame_position continuity、latency records、error counters、stop→query→restart→stop lifecycle を含む。artifact の test exit=0 をもって Pass と記録する |
+| cleanup | Pass | cleanup stage ok（`primitive_status=ok`、leftovers=0、errors=0。`RvfVirtualAudio` driver package と test certificate を削除） |
+
+### 5.3 fault-cases / xrun-cases の実測 verdict
+
+| case | run 47300558606 @ `29627879` | main-ref run 47050204797 @ `7937f696` | 判定メモ |
 | --- | --- | --- | --- |
-| `tests/virtual_endpoint.rs`（`render_capture_round_trip`） | `ruviform-audio-device` | **0 tests** — `#![cfg(feature = "real-device")]` で空 compile。`test result: ok. 0 passed` | `mise run test-audio-virtual-endpoint`（`--features real-device -- --ignored`・manual lane・never CI）。provisioned pair 不在時は `verdict: NotRun` で fail-closed |
-| `tests/os_endpoint.rs` の `audio_virtual_endpoint_round_trip` | `ruviform-audio-test` | **ignored** — `#[ignore]` gate で `test result: ok. 3 passed; 2 ignored`（ubuntu/windows/macos で同じ）。deterministic legs（`for_environment_builds_endpoint_case_record`・`pcm_fixture_block_records_run_metadata`・`midi_scenario_trace_records_run_metadata`）は pass | `mise run test-os-endpoint-wiring`（`-- --ignored`・manual lane）。provisioned pair 不在時は verdict: NotRun—NOT_PROVISIONED 系で fail-closed |
-| `tests/os_endpoint.rs` の `midi_virtual_endpoint_loopback` | `ruviform-audio-test` | **ignored**（同上・MIDI 側。#251 の audio-device 受入対象外だが同一 target のため併記） | `mise run test-midi-virtual-endpoint` 系（manual lane） |
+| `permission_denial_audio` | **Pass** — `capture-open-error_permission_denied`、restore 後に `Ruviform Cable Output` を re-enumerate、clean open-start-stop、callbacks=39。detail=`os-consent-deny-mapped-exactly-and-allow-restored` | **Pass**（同じ detail） | OS consent deny の typed error 写像と復旧後 reopen が仮想 endpoint で実測された |
+| `xrun_probe` | **Pass** — `stall_ms_900`・`in_xruns_1`・`pre_stall_xruns_0`・`out_xruns_0`・`discontinuities_2`・`forward_gaps_1`・`max_gap_frames_42624`・`invalidated_0`・`errors_3`・`in_callbacks_210`・`out_callbacks_302`。detail=`capture-xrun-observed-after-stall` | **Unsupported** — `xruns_0`、detail=`bounded-starvation-produced-no-xrun;current-adapter-contract-limits-observation` | 系列差あり。`7937f696` 後に xrun/device-loss 観測変更（`f00be6fa`・`337b9a17`・`ced89e58` 等）が入った。47300558606 系列は最終候補 `9b9cf71e` と exact-SHA ではないが、追加差分が probe target 未使用の oracle 変更に限定されるため現行に最も近い既存証拠として Pass を記録する。系列差自体を隠さない |
+| `device_loss_audio` | **Unsupported/NotRun** — raw harness line は `result=unsupported`・detail=`typed-invalidation-not-surfaced;recovery_observation_restore-signal-missing`、observed=`invalidated_0;control_error_kind_0;discontinuities_0;recovery_recovery-failed`。removal quiescence gate では weak terminal は観測されたが lifecycle evidence が欠け、`quiescence_timeout` で recreate が blocked となり、summary/normalized record は `result=NotRun`・detail=`removal-wait-quiescence_timeout; recreate-not-run; original=...typed-invalidation-not-surfaced...` | **Unsupported** — detail=`typed-invalidation-not-surfaced;recovery_observation_no-input-devices-on-this-host`（stimulus=`remove-recreate`） | typed invalidation はいずれの系列でも surface していない。device loss/reconnect を Pass にしない。adapter/product 欠陥か仮想 driver の再現限界かの closeout 判断は行わない |
+| `midi_device_loss_observation` | **NotRun** — removal wait timeout のため recovery-not-run。before=True/0・during=False/0・after=False/0 | **Pass（観測限定）** — disappearance は観測されたが reappearance は bounded recovery で未観測という detail | MIDI 側の新規採点は本 slice の対象外。audio device loss の文脈でのみ併記する |
+| `xrun-cases` / `capture-overflow-drop-input` | **Fail** — detail=`positive-oracle-not-met:typed-xrun-missing;clock-discontinuity-missing;forward-frame-position-gap-missing;max-forward-gap-zero`。injection applied=true だが trigger_status=`blocked-by-non-notification-allocation`。oracle typed_xruns=0・clock_discontinuities=0・forward_frame_position_gaps=0・sample_gap_detected=false | **Fail**（同じ positive oracle 未達） | xrun-cases stage は `status=error`。仮想 driver の non-notification allocation が trigger を阻害したことが artifact に記録されている。Fail を Pass にしない |
+| `xrun-cases` / `capture-content-gap-input-negative` | **Pass** — detail=`sample-gap-without-typed-xrun-or-discontinuity`。trigger_status=`driver-zero-fill-observed`、sample_gap_detected=true、typed_xruns=0・clock_discontinuities=0・forward_frame_position_gaps=0 | **Pass**（同じ negative oracle） | 負例 oracle は両系列で pass。harness_problems=0 |
 
-つまり CI 上は provisioned virtual endpoint pair が存在しないため、仮想 endpoint 系の streaming verifier は feature gate（`virtual_endpoint.rs`）または `#[ignore]` gate（`os_endpoint.rs`）で**一切実行されず**、job log 上もその非実行が明示的に記録されている。実走・独立 Oracle 判定・Pass 化は #629/#762（provisioned Windows runner）側の残作業であり、本 slice では NotRun + gate 明記を維持する。
+### 5.4 Clock/timestamp/device-loss の既知リスク（rf#1118 cross-reference）
 
-## 非 Windows 実 Backend の実装有無と Unsupported 契約（コード確認 @ `fc355d5c`、PR #604 記録の sanity check 済み）
+rf#1118（OPEN: `output timestamp の間欠的 mid-stream backward-then-catch-up`）は、本 report が使うのと同じ virtual audio driver/test/observability 領域を変更中である。run 47300558606 でも baseline/roundtrip の timestamp summaryに `epoch_resets=1` が記録されている。各 runでは epoch boundary 後の effective regressions=0 で oracle は Pass だが、rf#1118 の間欠的既知不具合が残る間は、Clock/timestamp 証拠は run SHA `29627879`・`7937f696` に紐づく per-run 実測として扱い、恒久な保証とはみなさない。rf#1118 系の driver/test 変更で本節の証拠は陳腐化し得る。
 
-`sanity check`: `git diff b9eaf488..fc355d5c -- crates/ruviform-audio-device/src` は**差分ゼロ** — 前回記録時点から adapter の backend surface・Unsupported 契約のコードは一切変わっていない。以下は `fc355d5c` で再確認した同一内容である。
+## 6. 通常 CI における仮想 endpoint laneの非実行（OS-L1 CI と EXT-L3 probe の区別）
 
-`crates/ruviform-audio-device` の backend 構造（`src/lib.rs`・`src/device.rs`・`src/host.rs`・`src/stream.rs`・`src/wasapi_input.rs`・`Cargo.toml` を精読）:
+run 47318050683 の通常 CI では、仮想 endpoint streaming verifier は依然として実行されない。
 
-| OS | cpal host（default feature） | adapter 側の実装 | port 契約上の正直な応答 |
+| test target | crate | 通常 CI（全 3 OS `test-full`）での観測 | 実走経路 |
 | --- | --- | --- | --- |
-| Windows | WASAPI（cpal `cfg(windows)` 常時 host） | input は `native_input_route`（`host_name=="WASAPI"`）で `wasapi_input.rs` の **WASAPI-native path** へ分岐（Issue #565 — `frame_position` を運べる唯一経路）。output は cpal portable | input: `frame_position=Some`（per-packet `GetBuffer` device position）・`input_latency()=Ok(Some(StreamLatency{frames, coverage:Unknown, provenance:Carried}))`（`GetStreamLatency`）・`clock_domain=MONOTONIC`・capture provenance=`Carried`。output: `output_latency()=Ok(None)`（port default — cpal は portable latency query を持たない） |
-| macOS | CoreAudio（cpal `target_vendor="apple"` 常時 host、`coreaudio-rs`/`objc2-core-audio` で link — CI log で compile 確認） | **native path なし** — `native_input_route` は `#[cfg(not(windows))]` で常に `false`、portable cpal `build_input_stream` のみ | `frame_position=None`（cpal が frame position を公開しない — 捏造しない設計）・`input_latency()=Ok(None)`・`output_latency()=Ok(None)`・`clock_profile("CoreAudio")=MONOTONIC`/capture provenance=`Derived`（`mach_absolute_time` 系の audited claim） |
-| Linux | ALSA（cpal linux target dep 常時。`pipewire-backend` feature で PipeWire 追加可・opt-in で CI 未踏） | 同上 — portable cpal path のみ | `frame_position=None`・`input_latency()=Ok(None)`・`output_latency()=Ok(None)`・`clock_profile("ALSA")=UNKNOWN`（per-substream device clock で same-clock を証明不能 → `same_clock_domain` が正しく false を返し duplex は fallback） |
+| `tests/virtual_endpoint.rs` | `ruviform-audio-device` | **0 tests** — `#![cfg(feature = "real-device")]` で空 compile | `virtual-audio-driver-probe` 内では `--features real-device -- --ignored` で 7 tests 実走。ローカル/manual の canonical 入口は `mise run test-audio-virtual-endpoint` |
+| `tests/os_endpoint.rs` の `audio_virtual_endpoint_round_trip` | `ruviform-audio-test` | **ignored** — 3 OS とも `46 passed; 3 ignored` の 3 ignored の 1 件 | `virtual-audio-driver-probe` の `os-endpoint-wiring` stage で 1 passed・metadata result=pass。manual lane は `mise run test-os-endpoint-wiring` |
+| `tests/os_endpoint.rs` の `audio_render_timestamp_baseline` | `ruviform-audio-test` | **ignored**（同上） | probe 内で baseline も 1 passed・metadata result=pass |
+| `tests/os_endpoint.rs` の `midi_virtual_endpoint_loopback` | `ruviform-audio-test` | **ignored**（MIDI 側。#251 audio の採点対象外） | probe 内では metadata result=pass。ただし test 自体は「name match is a candidate, not proof of a virtual endpoint」の注意を出力する |
 
-- **OS レベルの「未対応プラットフォーム」gate は存在しない**: 3 OS 全てで cpal が実 backend を提供し、adapter は同一 port 契約で build される。cpal の `Null` host は win/mac/linux 以外の fallback であり対象外。
-- **Unsupported 契約**（`device.rs`/`error.rs`/port `device.rs` で確認）: `!supports_input()` → `DeviceError::Unsupported`（input 非対応 device）、非 F32/範囲外 config → `UnsupportedConfig`、`ErrorKind::PermissionDenied`/`E_ACCESSDENIED` → `Backend("permission_denied")`（両経路で parity — PR #581）、host 不在 → `Backend("host_unavailable")`、`DeviceNotAvailable` は Control→`DeviceNotFound`/ErrorCallback→`StreamInvalidated` の context 別写像、`Xrun` は ErrorCallback のみ `Xrun`。
-- **Timeout**: port v1 は意図的に `open_timeout` を持たない（`device.rs` L170-174「opening delegates to the backend default, which may block」— 契約上の決定）。実機 lane は 30 s watchdog（`MAX_RUN`）で hang を abort するが、timeout 契約自体は NotApplicable/未実装ではなく設計上の非存在。
-- **存在しない Device IO を実動作と主張しない**: macOS/Linux で実 InputStream の capture・latency・frame_position・duplex・device loss の実測証拠は本 report に存在しない（後述 matrix で NotRun/Deferred）。cpal path の `frame_position=None`/`input_latency=Ok(None)`/`output_latency=Ok(None)` は「unsupported を型で正直に返す」契約応答であり、実測 Pass ではない。
+したがって、OS-L1 CI job log は「通常 CI では仮想 endpoint streaming を実行しない」ことの証拠であり、EXT-L3 の実測 Pass は manual workflow `virtual-audio-driver-probe` の artifact に由来する。両者を混同しない。
 
-## Feature opt-in の実行範囲（受入条件「Feature opt-in の明示」対応）
+## 7. 非 Windows 実 Backend の実装有無と Unsupported 契約（行5 sanity check）
+
+前回対象 SHA `fc355d5c` から候補 SHA `9b9cf71e` までには、`crates/ruviform-audio-device/src/convert.rs`・`error.rs`・`stream.rs`・`wasapi_input.rs` と `Cargo.toml` に差分がある。主な変化は Windows/WASAPI input の timestamp・frame_position・error/observability 強化と input chunk 処理である。行5の全面改訂はしないが、候補 SHA 時点の current source を確認した限り、非 Windows backend surface の基本契約は以下のままである。
+
+| OS | cpal host | adapter 側の実装 | port 契約上の正直な応答 |
+| --- | --- | --- | --- |
+| Windows | WASAPI | input は `native_input_route`（`host_name=="WASAPI"`）で `wasapi_input.rs` の WASAPI-native path へ分岐。output は cpal portable | input: `frame_position=Some`・`input_latency()=Ok(Some(...))`・`clock_domain=MONOTONIC`・capture provenance=`Carried`。output: `output_latency()=Ok(None)` |
+| macOS | CoreAudio | native input path なし。`native_input_route` は `#[cfg(not(windows))]` で常に false、portable cpal path | `frame_position=None`・`input_latency()=Ok(None)`・`output_latency()=Ok(None)`。`clock_profile("CoreAudio")=MONOTONIC`/capture provenance=`Derived` は audited claim であって実 Device 実測ではない |
+| Linux | ALSA（`pipewire-backend` は opt-in） | native input path なし。portable cpal path | `frame_position=None`・`input_latency()=Ok(None)`・`output_latency()=Ok(None)`・`clock_profile("ALSA")=UNKNOWN`（same-clock を証明しない） |
+
+- OS レベルの unsupported gate は存在せず、3 OS で compile/link される。存在しない Device IO を実動作したとは主張しない。
+- macOS/Linux の実 InputStream capture・latency・frame_position・duplex・device loss・permission・xrun の実測証拠はない。cpal path の `None`/`Ok(None)` は Unsupported を正直に返す契約応答であり、実測 Pass ではない。
+- timeout 契約は port v1 に `open_timeout` を持たない設計であり NotApplicable。実機/manual lane の watchdog とは区別する。
+
+## 8. Feature opt-in の実行範囲
 
 | feature | 内容 | CI 実行範囲 | 実機/手動 lane |
 | --- | --- | --- | --- |
-| `default`（空） | cpal backend・portable path・wasapi_input（Windows compile） | `verify` 3 OS + `rt-verify` で compile/test 済み（上表）。`bench` job（bench-smoke）は対象外 | — |
-| `real-device` | `tests/real_input_e2e.rs` の `#[ignore]` 5 test と `tests/virtual_endpoint.rs` の `#[ignore]` verifier を有効化する gate | **CI では一切実行されない**（`test-full` は feature なしで compile のみ・両 target とも 0 tests）。`lint-audio-real-input`（clippy `-D warnings` + feature・`--all-targets` で virtual_endpoint target も lint 対象）も CI lane なし | `mise run test-audio-real-input` / `mise run lint-audio-real-input` / `mise run test-audio-virtual-endpoint` — opt-in manual lane（mise.toml 明記「never CI」）。Windows+Audient iD4 で PR #568/#581 が実施。仮想 endpoint lane は provisioned pair 待ちで NotRun—NOT_PROVISIONED 系（#629/#762 gate） |
-| `realtime` | `cpal/realtime` → `audio_thread_priority`（RT 優先度昇格。Windows/Android のみ作用） | **未踏** — どの CI lane も本 feature を有効化しない | 手動 `cargo` 経路のみ（専用 mise task なし） |
-| `pipewire-backend` | `cpal/pipewire`（Linux PipeWire host 追加・`libpipewire-0.3-dev` 必須） | **未踏** — Linux lane は ALSA default のみ | 手動 opt-in（専用 mise task なし） |
+| `default`（空） | cpal backend・portable path・wasapi_input（Windows compile） | `verify` 3 OS + `rt-verify` で compile/test 済み（本 report §4） | — |
+| `real-device` | `tests/real_input_e2e.rs` と `tests/virtual_endpoint.rs` の `#[ignore]` test を有効化する gate | 通常 CI では実行されない。`test-full` は feature なしで両 target とも 0 tests | `mise run test-audio-real-input` / `lint-audio-real-input` / `test-audio-virtual-endpoint` は opt-in manual lane。`virtual-audio-driver-probe` では実走済み（§5）。実機 Audient iD4 証拠は PR #568/#581 |
+| `realtime` | `cpal/realtime` → `audio_thread_priority` | 未踏。どの通常 CI lane も有効化しない | 手動 cargo 経路のみ（専用 mise task なし） |
+| `pipewire-backend` | `cpal/pipewire`（Linux PipeWire host） | 未踏。Linux lane は ALSA default のみ | 手動 opt-in（専用 mise task なし） |
 
-## OS×Backend×Device×Case 一覧（実測 Pass / Unsupported / NotRun / Deferred）
+## 9. OS×Backend×Device×Case 一覧（実測 Pass / Fail / Unsupported / NotRun / Deferred）
 
-判定語彙は `POLICIES.md` §3。証拠 URL は run 45248600736（SHA `a0e34564`、対象 SHA と audio 関連 crates 同一）または PR/実機記録。**対象 SHA `fc355d5c` 自体の CI は全行で NotRun(Pending)** — 以下の CI 由来 Pass は「同一コードの直近 completed run」の補助証拠。
+判定語彙は `POLICIES.md` §3。`補助` と付した CI Pass は run 47318050683 @ `f8d6d7e5` の結果であり、対象 SHA `9b9cf71e` 自体の Pass ではない。仮想 EXT-L3 の Pass は run 47300558606 @ `29627879` の結果であり、`9b9cf71e` の追加差分が probe target 未使用の oracle 変更に限定されることを確認した既存証拠だが、対象 SHA を head_sha とする probe run ではない。
 
-### Windows / WASAPI / Audient iD4（実機・opt-in lane 証拠）
+### Windows / WASAPI / Audient iD4（実機・過去証拠）
 
 | Case | verdict | 証拠 |
 | --- | --- | --- |
-| Native Build/Link（adapter + cpal WASAPI + windows crate + wasapi_input） | Pass（補助） | verify (windows) job 137951891024（`a0e34564`）+ 実機 lane が同一コードで build |
-| Host/Device 列挙・default input device 解決 | Pass（実機） | PR #568 `test-audio-real-input` 4/4（`Analogue 1/2` endpoint 解決） |
-| Format negotiate・非 F32/範囲外の `UnsupportedConfig` 拒否 | Pass（実機） | PR #568 — format 拒否 7 行を実機 supported 空間で検証（`real_input_open_rejects_unsupported_configs`） |
-| 実 Capture（open→start→planar callback→stop） | Pass（実機） | PR #568 — 192 callbacks / 84,672 frames、order violations=0 |
-| Timestamp（callback/capture instant・provenance） | Pass（実機） | PR #568 — fresh QPC delivery instant 修正後 `capture > callback` 違反 0 |
-| `frame_position`（per-packet device position） | Pass（実機） | Issue #565 で WASAPI-native path に実装。`real_input_e2e` が「WASAPI input must report frame_position on every callback」を assert し、PR #568（4/4）で `Some` 192/192・gaps=0、PR #581（5/5）でも継続。packet-position discontinuity は `ClockDiscontinuity` に写像 |
-| `clock_domain` / same-clock duplex 判定 | Pass（実機・domain verdict まで） | PR #568 — input/output domain 一致・`same_clock_domain` verdict・UNKNOWN rejection。**frame 相関 math 自体は NotRun**（synvelis#115/#117・Issue #315 管轄） |
-| `input_latency()` | Pass（実機） | PR #568 — `Ok(Some{frames:0, coverage:Unknown, provenance:Carried})` + 実効 latency 10.04–10.12 ms を callback `callback-capture` で観測 |
-| `output_latency()` / 実効 output latency | Pass（実機・記録値） | PR #581 — `output_latency()=Ok(None)`（cpal portable の正直応答）・実効 `playback-callback` min=0 / max≈32.0 ms / mean≈30.9 ms（102 samples・assert なし記録） |
-| Error 写像（typed `DeviceError`、`E_ACCESSDENIED`→`permission_denied` parity 含む） | Pass（headless + 実機 error 経路） | headless: `map_win_error_maps_audclnt_codes_per_context`・`error::tests::*`（verify windows 75 tests 内）。実機: PR #581 で parity 追加、PR #568 で `StreamInvalidated`/`ClockDiscontinuity` 実観測 |
-| Device loss / invalidation | Pass（実機・代替経路） | PR #568 — 既定 endpoint 切替で `StreamInvalidated`×2 + `ClockDiscontinuity`×1 を error callback に観測。**物理 USB 抜去（`AUDCLNT_E_DEVICE_INVALIDATED`）は Deferred/NotRun** — 同一 typed error の別 trigger であり物理経路の Pass ではない |
-| OS permission denied 実再現 | **NotRun** | headless 写像 parity のみ（PR #581）。privacy deny を制御する環境がない |
-| xrun / underrun 実誘発 | **NotRun** | 観測 0 件（PR #568/#581）。誘発負荷は lane 責務外・別途 Owner/Trigger 付き Gate |
-| RT（callback path alloc-free） | Pass（headless） | `rt_input_callback_path_allocates_nothing`・`rt_output_callback_path_allocates_nothing`・`rt_wasapi_packet_path_allocates_nothing`（verify windows + rt-verify） |
-| Timeout（`open_timeout`） | NotApplicable（契約上非存在）+ lane watchdog | port v1 は `open_timeout` を持たない設計（`device.rs`）。実機 lane は 30 s watchdog |
+| Host/Device 列挙・default input device 解決 | Pass（実機・過去） | PR #568 `test-audio-real-input` 4/4 |
+| Format negotiate・非 F32/範囲外の `UnsupportedConfig` 拒否 | Pass（実機・過去） | PR #568 format 拒否 7 行 |
+| 実 Capture（open→start→planar callback→stop） | Pass（実機・過去） | PR #568 — 192 callbacks / 84,672 frames、order violations=0 |
+| Timestamp・frame_position・clock_domain・latency | Pass（実機・過去） | PR #568/#581・Issue #565。input latency 実効 10.04–10.12 ms、output latency 実効 max≈32.0 ms |
+| Error 写像（`permission_denied` parity 含む） | Pass（headless + 実機 error 経路） | PR #581 parity。CI run 47318050683 verify windows 91 tests 内でも `map_win_error_maps_audclnt_codes_per_context` pass |
+| Device loss / invalidation | Pass（実機・代替 trigger） | PR #568 — 既定 endpoint 切替で `StreamInvalidated`×2 + `ClockDiscontinuity`×1。物理 USB 抜去の Pass ではない |
+| 物理 USB 抜去（`AUDCLNT_E_DEVICE_INVALIDATED`） | **Deferred/NotRun** | 仮想 endpoint の device_loss は typed invalidation を surface できず、物理経路の代替にならない。Owner/Trigger 付き追跡 Issue は open issue 一覧に見つからない |
+| 実 OS permission denied の物理/恒久設定での再現 | **Deferred/NotRun** | 仮想 runner 上の OS consent deny/restore は Pass。物理機材・恒久 privacy 状態の実機再現は別環境 |
+| 物理 xrun/underrun 誘発 | **Deferred/NotRun** | 実機では観測 0 件。仮想 xrun probe は Pass、deterministic positive injection は Fail（§5.3）で、物理 xrun の保証ではない |
 
 ### Windows / WASAPI / CI runner（実 Device なし headless）
 
 | Case | verdict | 証拠 |
 | --- | --- | --- |
-| Native Build/Link・check-full/build-full・workspace test | Pass（補助・対象 SHA は NotRun） | verify (windows) job 137951891024 |
-| Mock Input/Output・Device capability/Error/RT headless 回帰 | Pass（補助） | lib 75 + mock_backend 4 + mock_input_backend 12 + doctest 6（同上）・rt-verify の rt_ filter |
-| 実 Device IO（capture/latency/device loss） | NotRun | `test-audio-real-input` は opt-in manual lane で CI 非実走。runner の audio device 有無・権限は未検証環境 |
+| Native Build/Link・check-full/build-full・workspace test | Pass（補助。対象 SHA は NotRun） | run 47318050683 verify windows job 144990076511 |
+| Mock Input/Output・Device capability/Error/RT headless 回帰 | Pass（補助） | lib 91 + mock_backend 4 + mock_input_backend 13 + doctest 6。rt-verify でも audio-device 2 + mock input 2 |
+| 実 Device IO（capture/latency/device loss） | NotRun | `test-audio-real-input` は opt-in manual lane。通常 CI runner の実 device 権限・有無は未検証 |
 
-### Windows / 仮想 Audio Endpoint pair / EXT-L3（#629 管轄 lane — gate・Pass 化しない）
+### Windows / 仮想 Audio Endpoint pair / EXT-L3（`Ruviform Virtual Audio Device`）
 
 | Case | verdict | 証拠 |
 | --- | --- | --- |
-| 仮想 Endpoint 実走 verifier（`render_capture_round_trip`: render→capture PCM/Clock/Format/Latency/復旧・安全停止を #628 固定信号+独立 Oracle で判定） | **NotRun — gate** | `tests/virtual_endpoint.rs` は `#![cfg(feature="real-device")]`+`#[ignore]`。CI（3 OS `test-full`）では feature 未設定で 0 tests・実行されず（job log で確認）。実行経路は manual lane `mise run test-audio-virtual-endpoint` のみ（mise.toml「never CI」）。VB-CABLE/VAC provisioned pair が必須で runner 未整備 — gate owner `scarecrow173/ruviform#629`（正式 blockedBy `#762`）。未 provisioning 環境では `verdict: NotRun` で fail-closed（Pass 偽装なし）が #629 evidence で記録済み |
-| `audio_virtual_endpoint_round_trip`（`ruviform-audio-test/tests/os_endpoint.rs` の audio leg） | **NotRun — gate** | `#[ignore]` gate で CI 3 OS 全て `ignored`（3 passed + 2 ignored を job log で確認）。実行経路は `mise run test-os-endpoint-wiring` の manual lane。provisioned pair 待ちは同上（#629/#762） |
+| endpoint provisioning / OS enumeration / pair discovery | **Pass（実測）** | run 47300558606 endpoint-probe stage ok、pair_count=1、cleanup ok |
+| PCM render→capture round-trip（production Host/backend・独立 oracle） | **Pass（実測）** | os-endpoint-wiring audio leg metadata result=pass。RMS ratio=1.002、input capture 実走 in_cb=329/capture_stored=157,920 |
+| Format/channel | **Pass（実測）** | render/capture とも 48 kHz Stereo F32。channel width observation result=Pass |
+| Clock domain / timestamp / frame_position | **Pass（実測・rf#1118 既知リスク併記）** | input/output ClockDomainId(2)、capture_some=329/329、frame_position_some=329/329、effective regressions=0。`epoch_resets=1` と rf#1118 OPEN を併記 |
+| Latency 観測 | **Pass（実測）** | per-callback capture latency 約 10 ms、playback lead 約 31.9 ms を artifact log で観測。集計 summary なし |
+| stop/restart lifecycle・安全停止 | **Pass（実測）** | `render_capture_round_trip ... ok`（stop→query→restart→stop oracle を含む）・cleanup stage ok |
+| permission denial + recovery | **Pass（実測）** | `permission_denial_audio` result=pass。deny exact mapping + restore 後 re-enumerate + clean open-start-stop |
+| device loss / reconnect | **Unsupported/NotRun** | typed invalidation が surface しない。branch raw detail=`typed-invalidation-not-surfaced;recovery_observation_restore-signal-missing`、main-ref detail=`...no-input-devices-on-this-host`。47300558606 では removal quiescence timeout により normalized record は NotRun。closeout 判断は行わない |
+| xrun probe（bounded callback stall） | **Pass（実測・現行系列）** | run 47300558606 fault-case `xrun_probe` result=pass、in_xruns=1。main-ref 47050204797 では Unsupported であり系列差あり |
+| deterministic positive xrun injection `capture-overflow-drop-input` | **Fail（実測）** | xrun-cases artifact result=Fail。trigger_status=`blocked-by-non-notification-allocation`、typed xrun/discontinuity/frame-position gap いずれも未観測 |
+| deterministic negative xrun injection `capture-content-gap-input-negative` | **Pass（実測）** | sample gap を検出しつつ typed xrun/discontinuity/frame-position gap false positive なし |
+| 仮想 driver が再現できない物理 USB 抜去・特定機種 driver・ADC/DAC アナログ遅延 | Deferred/NotRequired（通常必須ではない） | POLICIES.md §2.1 の物理適合性限界。未保証として記録し、追跡 Issue は見つからない |
 
 ### macOS / CoreAudio / CI runner
 
 | Case | verdict | 証拠 |
 | --- | --- | --- |
-| Native Build/Link（cpal CoreAudio backend — `coreaudio-rs` compile/link） | Pass（補助・対象 SHA は NotRun） | verify-macos job 137951890410 |
-| Mock/headless・型付きエラー面・clock_profile（CoreAudio→MONOTONIC/Derived）・RT | Pass（補助） | lib 59 + mock 4+12 + doctest 6・`rt_*` 含む |
-| 実 InputStream capture・timestamp 実測・`frame_position` | **NotRun** | 実機 lane が macOS に存在しない。cpal path は `frame_position=None` が契約上の正直応答（実測ではない） |
-| `input_latency()`/`output_latency()` 実値 | Unsupported（契約上 `Ok(None)`）+ 実測 NotRun | cpal portable path は latency query を populate しない設計。実機での確認自体が NotRun |
-| same-clock duplex 実測 | NotRun | `clock_domain=MONOTONIC` は audited claim（unit test 済み）だが実 stream での duplex 観測なし |
-| device loss・permission denied・xrun 実機 | NotRun | macOS 実機 session 未実施 |
+| Native Build/Link | Pass（補助。対象 SHA は NotRun） | run 47318050683 verify-macos job 144990076033 |
+| Mock/headless・型付きエラー面・clock_profile・RT | Pass（補助） | lib 63 + mock_backend 4 + mock_input_backend 13 + doctest 6 |
+| 実 InputStream capture・timestamp 実測・frame_position | **NotRun** | macOS 実機 lane なし。cpal path の `frame_position=None` は正直応答で実測ではない |
+| `input_latency()`/`output_latency()` 実値 | Unsupported（契約上 `Ok(None)`）+ 実測 NotRun | cpal portable path は latency query を持たない |
+| same-clock duplex 実測 | NotRun | unit/headless 契約のみ。実 stream duplex 観測なし |
+| device loss・permission denied・xrun 実機 | NotRun/Deferred | macOS 実機 session 未実施 |
 
 ### Linux / ALSA（+ opt-in PipeWire）/ CI runner
 
 | Case | verdict | 証拠 |
 | --- | --- | --- |
-| Native Build/Link（cpal ALSA backend — `alsa`/`alsa-sys` link、`libasound2-dev` step） | Pass（補助・対象 SHA は NotRun） | verify (ubuntu) job 137951890492 |
-| Mock/headless・型付きエラー面・clock_profile（ALSA→UNKNOWN → duplex fallback）・RT | Pass（補助） | lib 59 + mock 4+12 + doctest 6・`rt_*`・`same_clock_correlation_via_clock_domain` |
+| Native Build/Link | Pass（補助。対象 SHA は NotRun） | run 47318050683 verify ubuntu job 144990076433 |
+| Mock/headless・型付きエラー面・clock_profile・RT | Pass（補助） | lib 63 + mock_backend 4 + mock_input_backend 13 + doctest 6・rt-verify |
 | PipeWire backend（`pipewire-backend` feature） | NotRun | opt-in feature・CI 未踏・`libpipewire-0.3-dev` 必要 |
-| PulseAudio/JACK host | Unsupported（adapter 未公開） | cpal 0.18.2 に `pulseaudio`/`jack` feature は存在するが `ruviform-audio-device` は公開していない（`pipewire-backend` のみ opt-in）— adapter の surface に経路が存在しないため実行不能 |
-| 実 InputStream capture・latency・duplex・device loss・permission・xrun | **NotRun** | macOS と同様 — 実機 lane なし。ALSA runner には音声 device がなく `cpal_adapter_input_open_reports_typed_surface` は device 不在を skip/typed error で処理 |
+| PulseAudio/JACK host | Unsupported（adapter 未公開） | `ruviform-audio-device` の公開 surface に経路が存在しない |
+| 実 InputStream capture・latency・duplex・device loss・permission・xrun | **NotRun/Deferred** | Linux 実機 lane なし。ALSA runner には音声 device がない |
 
 ### 横断
 
-| Case | verdict | 証拠 |
+| Case | verdict | 証拠/理由 |
 | --- | --- | --- |
-| 対象 SHA `fc355d5c` の Full CI（3 OS Build/Link + headless 回帰） | **NotRun（Pending）** | completed run が存在しない（workflow_dispatch 専用、`?head_sha=fc355d5c…` = 0 件）。daily-ci（cron `17 21 * * *` UTC）は「対象 SHA に有効な Full CI 結果がない場合のみ `expected_sha` 付きで `ci.yml` を dispatch（sha 毎 2 回上限）」の決定契約 — `fc355d5c` は履歴なしのため次回 scheduler 実行で dispatch される見込み（main がさらに進行した場合は最新 SHA が対象になる）。同一 audio コードの直近 run 45248600736 @ `a0e34564` を補助証拠として上表に記録 |
-| audio-device の MSRV（rust 1.89）検証 | NotRun | `msrv-verify` の対象は ofx/ui-test/observability/io の 4 set のみ |
-| `realtime` feature（cpal/realtime → RT 優先度） | NotRun | opt-in・CI lane なし・専用 mise task なし |
-| SV 固有の録音/Frame 相関受入 | 対象外（委譲） | synvelis#115/#117・Issue #315 — 本 repo の OS-L1 証拠の範囲外 |
+| 対象 SHA `9b9cf71e` の Full CI（3 OS Build/Link + headless 回帰） | **NotRun（Pending）** | completed `ci`/`daily-ci` run が存在しない。run 47318050683 @ `f8d6d7e5` + `ruviform-audio-device` 差分ゼロを補助証拠として併記するが、`ruviform-audio-test` oracle 追加は未カバーであり Pass に繰り上げない |
+| 対象 SHA `9b9cf71e` を head_sha とする virtual-audio-driver-probe | **NotRun** | completed run は存在しない。run 47300558606 @ `29627879` は最新に近い既存証拠だが exact-SHA ではない。fresh probe dispatch は本 slice では実施せず Coordinator 判断事項 |
+| audio-device MSRV（rust 1.89） | NotRun | `msrv-verify` の対象外 |
+| `realtime` feature | NotRun | opt-in・CI lane なし・専用 mise task なし |
+| 物理 fault 追跡 Issue | 不在 | open issue 検索で物理 USB 抜去・実 OS permission denied・物理 xrun/underrun を Owner/Trigger 付きで追跡する専用 Issue は見つからなかった。新規起票は本 slice の権限外 |
+| SV 固有の録音/Frame 相関受入 | 対象外（委譲） | synvelis#115/#117・Issue #315。ruviform #251 の OS-L1/EXT-L3 証拠の範囲外 |
 
-## 実機証拠の引用（CI headless 証拠との区別）
+## 10. 実機証拠の引用（CI/probe 証拠との区別）
 
-以下は **opt-in manual lane（`mise run test-audio-real-input`、feature `real-device`）の過去実機証拠**であり、現行 CI run では実走しない（lane 定義に「never CI」と明記）。CI headless 証拠（上記 run 45248600736）とは別系統として記録する。
+以下は opt-in manual lane（`mise run test-audio-real-input`、feature `real-device`）の過去実機証拠であり、通常 CI や virtual-audio-driver-probe では実走しない。仮想 endpoint の Pass と混同しない。
 
 | PR | merge commit | 実機環境 | 結果 |
 | --- | --- | --- | --- |
-| [#568](https://github.com/scarecrow173/ruviform/pull/568)（Stage W closeout） | `68accdc7`（2026-11-11 merge） | Windows 11 x64・Audient iD4・WASAPI・44.1 kHz F32 Stereo・`Analogue 1/2` endpoint・rust 1.99.0 | `test-audio-real-input` **4/4 Pass**（capture 192cb/84672f・order violations=0・実効 input latency 10.04–10.12 ms・`input_latency()=Ok(Some)`・domain 一致+UNKNOWN rejection・format 拒否 7 行）。device loss は既定 endpoint 切替で `StreamInvalidated`×2+`ClockDiscontinuity`×1 実観測。物理 USB 抜去・permission denied・xrun は NotRun/観測なし |
-| [#581](https://github.com/scarecrow173/ruviform/pull/581)（Stage W residual） | `2db36a54`（2026-11-12 merge） | 同上 iD4/WASAPI | `test-audio-real-input` **5/5 Pass**。`map_win_error` に `E_ACCESSDENIED`→`Backend("permission_denied")` parity 追加（headless 検証）。`real_output_stream_observes_latency` で実効 output latency min=0/max≈32.0 ms/mean≈30.9 ms・`output_latency()=Ok(None)`・errors=0・xrun=0 を記録（assert なし・値は環境依存） |
+| [#568](https://github.com/scarecrow173/ruviform/pull/568) | `68accdc7`（2026-11-11） | Windows 11 x64・Audient iD4・WASAPI・44.1 kHz F32 Stereo・`Analogue 1/2` | `test-audio-real-input` 4/4 Pass。capture 192 callbacks/84,672 frames、order violations=0、input latency 実効 10.04–10.12 ms、domain一致、format 拒否。device loss は既定 endpoint 切替による代替 trigger |
+| [#581](https://github.com/scarecrow173/ruviform/pull/581) | `2db36a54`（2026-11-12） | 同上 | `test-audio-real-input` 5/5 Pass。`E_ACCESSDENIED`→`Backend("permission_denied")` parity。実効 output latency min=0/max≈32.0 ms/mean≈30.9 ms、errors=0、xrun=0 |
 
-両 PR の IR: `docs/impl/ir/issue-251-stage-w-real-device-closeout-slice.md`・`docs/impl/ir/issue-251-stage-w-output-latency.md`（headless slice は `issue-251-audio-device-real-backend-input-plumbing-headless-slice.md` = PR #538）。
+## 11. 判定まとめ
 
-## 判定まとめ
-
-- **対象 SHA `fc355d5c` の OS-L1 CI 証拠: NotRun（Pending）。** `ci.yml` は workflow_dispatch 専用で同 SHA の completed run がなく、daily-ci（cron `17 21 * * *` UTC）による dispatch が次の検証機会。統合検証の Pass 判定は Coordinator が対象 SHA の必須 CI 結果で行う（`POLICIES.md` §5）。
-- **補助証拠（同一コード・SHA 差あり）: run 45248600736 @ `a0e34564` は 23/23 job success・ci-summary verdict=PASS。** `audio-device`/`audio-core`/`audio` の差分ゼロのため audio-device の Build/Link・Mock Input/Output・Device capability/Error/RT headless 回帰は 3 OS で確認できるが、SHA が異なるため対象 SHA の Pass には繰り上げない。
-- **#629 由来の仮想 endpoint lane**: `test-audio-virtual-endpoint`（`tests/virtual_endpoint.rs`）・`audio_virtual_endpoint_round_trip`（`os_endpoint.rs`）は CI 上いずれも非実行（feature gate 0 tests / `#[ignore]` ignored）— provisioned pair 待ちの NotRun であり、行1/行6 の EXT-L3 受入は gate owner `scarecrow173/ruviform#629`（blockedBy `#762`）に委譲。本 slice は Pass 化しない。
-- **非 Windows backend**: macOS=CoreAudio・Linux=ALSA(+opt-in PipeWire) の実装は cpal 層に実在し 3 OS で compile/link されるが、adapter の native gap-fill は Windows/WASAPI input のみ（`src/` diff ゼロで前回記録と同一を確認）。macOS/Linux の実 Device IO（capture/latency/frame_position/duplex/device loss/permission/xrun）は **NotRun** であり、cpal path の `None`/`Ok(None)` 応答は Unsupported の正直な契約表現であって実測 Pass ではない。
-- **実機証拠**: Windows/WASAPI/Audient iD4 の input/output・latency・clock・format・error・device loss（代替 trigger）は PR #568/#581 で Pass 済み（opt-in lane・CI 非含有）。物理 USB 抜去・実 OS 権限拒否・xrun 誘発・macOS/Linux 実機は **Deferred — NotRun を Pass にしない**。
-- **Issue #251 は open 継続。** 残る阻害要因は (a) 対象 SHA の必須 CI 完了、(b) 仮想 Endpoint EXT-L3 実走（#629/#762 gate）、(c) macOS/Linux 実機測定（Stage M/L closeout）、(d) 物理 fault（USB 抜去・permission denied・xrun）の Owner/Trigger 付き後続 OS Gate、(e) SV #115/#117 の製品側受入と #315 の異 Clock Drift — いずれも本 slice の証拠記録の範囲外。
+- **対象 SHA `9b9cf71e` の OS-L1 統合検証は NotRun（Pending）。** 直近 run 47318050683 @ `f8d6d7e5` は ci-summary verdict=PASS で、`ruviform-audio-device` 実装コード差分はゼロだが、`ruviform-audio-test` oracle 追加を含む exact-SHA ではないため対象 SHA の Pass には繰り上げない。
+- **行4/行7の補助証拠:** run 47318050683 の job log 実測で、Windows/ubuntu/macOS の Native Build/Link、mock input/output、capability/error/timeout 設計、RT headless 回帰、Doc-tests を確認した。macOS/Linux の実機 IO は引き続き NotRun/Deferred。
+- **行1/行6の仮想 EXT-L3 gate は解消済み。** #629/#762 は CLOSED であり、provisioned GitHub-hosted windows-2025 runner 上で仮想 endpoint の実走証拠が存在する。PCM round-trip、format/channel、clock/timestamp/frame_position、latency 観測、stop/restart lifecycle、permission denial+recovery、endpoint provisioning、cleanup は run 47300558606 で Pass を実測した。ただし対象 SHA `9b9cf71e` を head_sha とする probe run ではなく、追加 oracle 変更が probe target 未使用であることを確認した SHA `29627879` の証拠である。
+- **device_loss/reconnect は Pass にしない。** typed invalidation が surface せず、raw detail は `typed-invalidation-not-surfaced`、recovery observation は `restore-signal-missing`/`no-input-devices-on-this-host` 系。run 47300558606 では removal quiescence timeout により normalized verdict は NotRun。adapter/product 欠陥か仮想 driver の再現限界かの判断は closeout audit/Coordinator に残す。
+- **xrun は case 別に分ける。** bounded stall 後の `xrun_probe` は現行系列で Pass（in_xruns=1）。deterministic positive injection `capture-overflow-drop-input` は Fail（non-notification allocation で trigger 阻害）、negative injection `capture-content-gap-input-negative` は Pass。main-ref `7937f696` では xrun_probe が Unsupported だった系列差を併記する。
+- **物理 fault と macOS/Linux 実機は Deferred/NotRun を維持。** 物理 USB 抜去、実 OS permission denied の物理再現、物理 xrun/underrun、macOS/Linux 実機測定を Pass にしない。Owner/Trigger 付きの物理 fault 追跡 Issue は見つからない。
+- **rf#1118 は OPEN の既知リスク。** Clock/timestamp/device-loss 証拠は run SHA 付きの per-run 実測として扱い、rf#1118 系の今後の変更で陳腐化し得る。
+- **Issue #251 の close 可否は判断しない。** 残る統合判断は、(a) 対象 SHA `9b9cf71e` の必須 CI 完了、(b) 候補 SHA での fresh virtual-audio-driver-probe dispatch の要否、(c) device_loss/reconnect の closeout 分類、(d) 物理 fault 追跡 Issue の要否、(e) macOS/Linux 実機測定、(f) Consumer 側受入である。
