@@ -1,0 +1,61 @@
+{
+  "schema_version": "rf1118-removal-wait-etw-correlation/v1",
+  "run_id": "47277972764",
+  "artifact": "virtual-audio-driver-probe-windows-2025-attempt-1/fault-device-loss-etw-windows-2025.xml",
+  "event_id": 832,
+  "old_devnode_instance_id": "ROOT\\MEDIA\u00000",
+  "removal_wait_since_utc": "2026-12-04T06:07:41.9174877Z",
+  "eventlog_query_observed": false,
+  "interpretation": "ETW に event id 832 End removal が存在する一方、同期間の eventlog query は空。circular analytic channel は disable 後でなければ query できないという harness 実装欠陥を示す。",
+  "events": [
+    {
+      "time_utc": "2026-12-04T06:07:41.619188900Z",
+      "opcode": "Stop",
+      "message": "End removal of ROOT\\MEDIA\\0000.",
+      "device": "ROOT\\MEDIA\\0000",
+      "provider_guid": "{9c205a39-1250-487d-abd7-e831c6290539}"
+    },
+    {
+      "time_utc": "2026-12-04T06:07:41.967106500Z",
+      "opcode": "Stop",
+      "message": "End removal of ROOT\\MEDIA\\0000.",
+      "device": "ROOT\\MEDIA\\0000",
+      "provider_guid": "{9c205a39-1250-487d-abd7-e831c6290539}"
+    },
+    {
+      "time_utc": "2026-12-04T06:07:41.980230900Z",
+      "opcode": "Stop",
+      "message": "End removal of SWD\\MMDEVAPI\\{0.0.1.00000000}.{1f2de604-cee8-46db-911b-e3d82ac96dfe}.",
+      "device": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{1f2de604-cee8-46db-911b-e3d82ac96dfe}",
+      "provider_guid": "{9c205a39-1250-487d-abd7-e831c6290539}"
+    },
+    {
+      "time_utc": "2026-12-04T06:07:41.990749700Z",
+      "opcode": "Stop",
+      "message": "End removal of SWD\\MMDEVAPI\\{0.0.0.00000000}.{f3f6db3d-4ee8-47ba-932c-b106249da537}.",
+      "device": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{f3f6db3d-4ee8-47ba-932c-b106249da537}",
+      "provider_guid": "{9c205a39-1250-487d-abd7-e831c6290539}"
+    },
+    {
+      "time_utc": "2026-12-04T06:07:42.001869300Z",
+      "opcode": "Stop",
+      "message": "End removal of SWD\\MMDEVAPI\\MIDII_088CFC0A.P_0004.",
+      "device": "SWD\\MMDEVAPI\\MIDII_088CFC0A.P_0004",
+      "provider_guid": "{9c205a39-1250-487d-abd7-e831c6290539}"
+    },
+    {
+      "time_utc": "2026-12-04T06:07:42.010026600Z",
+      "opcode": "Stop",
+      "message": "End removal of SWD\\MMDEVAPI\\MIDII_088CFC0A.P_0000.",
+      "device": "SWD\\MMDEVAPI\\MIDII_088CFC0A.P_0000",
+      "provider_guid": "{9c205a39-1250-487d-abd7-e831c6290539}"
+    },
+    {
+      "time_utc": "2026-12-04T06:07:42.049596100Z",
+      "opcode": "Stop",
+      "message": "End removal of ROOT\\MEDIA\\0000.",
+      "device": "ROOT\\MEDIA\\0000",
+      "provider_guid": "{9c205a39-1250-487d-abd7-e831c6290539}"
+    }
+  ]
+}

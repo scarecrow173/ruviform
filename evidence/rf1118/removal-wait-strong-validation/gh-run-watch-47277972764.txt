@@ -1,0 +1,3449 @@
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch less than a minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  * Checkout repository
+  * Reset probe workspace
+  * Set up mise
+  * Restore Rust toolchain from mise.lock
+  * Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch less than a minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  * Checkout repository
+  * Reset probe workspace
+  * Set up mise
+  * Restore Rust toolchain from mise.lock
+  * Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch less than a minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  * Checkout repository
+  * Reset probe workspace
+  * Set up mise
+  * Restore Rust toolchain from mise.lock
+  * Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch less than a minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  * Set up mise
+  * Restore Rust toolchain from mise.lock
+  * Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch less than a minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  * Set up mise
+  * Restore Rust toolchain from mise.lock
+  * Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch less than a minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  * Restore Rust toolchain from mise.lock
+  * Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch less than a minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  * Restore Rust toolchain from mise.lock
+  * Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch less than a minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  * Restore Rust toolchain from mise.lock
+  * Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch less than a minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  * Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch less than a minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  * Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 1 minute ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 2 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  * Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 3 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  * Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  * Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  * Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  * Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 4 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  * Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 5 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  * Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  * Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  * Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 6 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  * Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 7 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 8 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 8 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 8 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 8 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  * Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 8 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  ✓ Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 8 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  ✓ Stage fault-cases
+  * Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 8 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  ✓ Stage fault-cases
+  ✓ Stage cleanup
+  * Upload probe evidence
+  * Post Restore cargo registry/git index cache
+  * Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 8 minutes ago
+
+JOBS
+* vaudio-probe (windows-2025) (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  ✓ Stage fault-cases
+  ✓ Stage cleanup
+  ✓ Upload probe evidence
+  ✓ Post Restore cargo registry/git index cache
+  ✓ Post Set up mise
+  * Post Checkout repository
+Refreshing run status every 3 seconds. Press Ctrl+C to quit.
+
+* test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 8 minutes ago
+
+JOBS
+✓ vaudio-probe (windows-2025) in 8m27s (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  ✓ Stage fault-cases
+  ✓ Stage cleanup
+  ✓ Upload probe evidence
+  ✓ Post Restore cargo registry/git index cache
+  ✓ Post Set up mise
+  ✓ Post Checkout repository
+  ✓ Complete job
+
+ANNOTATIONS
+! Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+vaudio-probe (windows-2025): .github#3
+
+✓ test/1118-removal-wait-strong-validation virtual-audio-driver-probe · 47277972764
+Triggered via workflow_dispatch about 8 minutes ago
+
+JOBS
+✓ vaudio-probe (windows-2025) in 8m27s (ID 144856320809)
+  ✓ Set up job
+  ✓ Checkout repository
+  ✓ Reset probe workspace
+  ✓ Set up mise
+  ✓ Restore Rust toolchain from mise.lock
+  ✓ Restore cargo registry/git index cache
+  ✓ Provision virtual audio endpoint primitive
+  ✓ Stage endpoint-probe
+  ✓ Stage midi-endpoint-probe
+  ✓ Stage stream-roundtrip
+  ✓ Stage midi-loopback
+  ✓ Stage os-endpoint-wiring
+  ✓ Stage native-wasapi-scheduling-probe
+  ✓ Stage cpal-wasapi-scheduling-probe
+  ✓ Stage os-endpoint-midi-e2e
+  ✓ Stage xrun-cases
+  ✓ Stage fault-cases
+  ✓ Stage cleanup
+  ✓ Upload probe evidence
+  ✓ Post Restore cargo registry/git index cache
+  ✓ Post Set up mise
+  ✓ Post Checkout repository
+  ✓ Complete job
+
+ANNOTATIONS
+! Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+vaudio-probe (windows-2025): .github#3

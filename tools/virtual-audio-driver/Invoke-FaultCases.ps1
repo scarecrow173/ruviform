@@ -269,11 +269,14 @@ function Enable-RemovalWaitObservability {
     enable_output = ''
     restore_exit = $null
     restore_output = ''
+    log_mode = ''
+    restored_enabled = $null
     error = ''
   }
   try {
     $logInfo = Get-WinEvent -ListLog $RemovalWaitKernelPnpChannel -ErrorAction Stop
     $control.originally_enabled = [bool]$logInfo.IsEnabled
+    $control.log_mode = "$($logInfo.LogMode)"
     if ($logInfo.IsEnabled) {
       $control.available = $true
     } else {
@@ -298,6 +301,9 @@ function Restore-RemovalWaitObservability([object]$control) {
       $out = @(& wevtutil.exe 'sl' $RemovalWaitKernelPnpChannel '/e:false' '/q:true' 2>&1)
       $control.restore_exit = $LASTEXITCODE
       $control.restore_output = ($out | Out-String).Trim()
+      $after = Get-WinEvent -ListLog $RemovalWaitKernelPnpChannel -ErrorAction Stop
+      $control.restored_enabled = [bool]$after.IsEnabled
+      if ($after.IsEnabled) { $control.error = 'restore-left-channel-enabled' }
     } catch {
       $control.restore_output = $_.Exception.Message
       if ($null -eq $control.restore_exit) { $control.restore_exit = -1 }
@@ -389,6 +395,7 @@ function Get-RemovalWaitKernelPnpEvidence([DateTime]$sinceUtc, [string]$instance
     error = ''
     matched_event = $null
     candidate_events = @()
+    excluded_before_since_count = 0
   }
   $events = @()
   try {
@@ -408,6 +415,10 @@ function Get-RemovalWaitKernelPnpEvidence([DateTime]$sinceUtc, [string]$instance
   }
   $candidates = [Collections.Generic.List[object]]::new()
   foreach ($event in $events) {
+    if ($event.TimeCreated.ToUniversalTime() -lt $sinceUtc) {
+      $result.excluded_before_since_count += 1
+      continue
+    }
     $device = ''
     try {
       $xml = [xml]$event.ToXml()
@@ -448,6 +459,8 @@ function Wait-RemovalTerminalEvidence(
   $weakSamples = [Collections.Generic.List[object]]::new()
   $weakEvidence = $null
   $strongEvidence = [ordered]@{ observable = $false; observed = $false; error = 'not-polled'; matched_event = $null; candidate_events = @() }
+  $strongQueryPhase = 'not-run'
+  $terminalObservedUtc = $null
   $observabilityReady = $observabilityControl -and $observabilityControl.available
   if ($observabilityReady) {
     while ((Get-Date) -lt $deadline) {
@@ -455,9 +468,10 @@ function Wait-RemovalTerminalEvidence(
       $weakEvidence = Get-RemovalWaitWeakEvidence $instanceId $renderEndpointId $captureEndpointId
       if ($weakSamples.Count -ge 5) { $weakSamples.RemoveAt(0) }
       $weakSamples.Add($weakEvidence)
-      $strongEvidence = Get-RemovalWaitKernelPnpEvidence $sinceUtc $instanceId
-      if (-not $strongEvidence.observable) { break }
-      if ($strongEvidence.observed -and $weakEvidence.terminal) { break }
+      if ($weakEvidence.terminal) {
+        if ($null -eq $terminalObservedUtc) { $terminalObservedUtc = [DateTime]::UtcNow }
+        if (([DateTime]::UtcNow - $terminalObservedUtc).TotalMilliseconds -ge $pollMilliseconds) { break }
+      }
       Start-Sleep -Milliseconds $pollMilliseconds
     }
   } else {
@@ -468,6 +482,32 @@ function Wait-RemovalTerminalEvidence(
   }
 
   $restoredControl = Restore-RemovalWaitObservability $observabilityControl
+  if ($observabilityReady) {
+    $strongQueryAllowed = $false
+    $strongQueryError = ''
+    if ($restoredControl.changed -and $restoredControl.originally_enabled -eq $false) {
+      if ($restoredControl.restored_enabled -eq $false) {
+        $strongQueryAllowed = $true
+        $strongQueryPhase = 'after-capture-disable'
+      } else {
+        $strongQueryError = 'kernel-pnp-eventlog-channel-not-disabled-before-query'
+      }
+    } elseif ($restoredControl.originally_enabled -eq $true) {
+      if ($restoredControl.log_mode -and $restoredControl.log_mode -ne 'Circular') {
+        $strongQueryAllowed = $true
+        $strongQueryPhase = 'preexisting-enabled-noncircular'
+      } else {
+        $strongQueryError = 'kernel-pnp-eventlog-circular-channel-already-enabled'
+      }
+    } else {
+      $strongQueryError = 'kernel-pnp-eventlog-capture-state-unconfirmed'
+    }
+    if ($strongQueryAllowed) {
+      $strongEvidence = Get-RemovalWaitKernelPnpEvidence $sinceUtc $instanceId
+    } else {
+      $strongEvidence.error = $strongQueryError
+    }
+  }
   $waitFinishedUtc = [DateTime]::UtcNow
   $weakErrorCount = 0
   if ($weakEvidence) { $weakErrorCount = @($weakEvidence.errors).Count }
@@ -518,11 +558,13 @@ function Wait-RemovalTerminalEvidence(
       status = if ($strongEvidence.observed) { 'observed' } elseif ($strongEvidence.observable) { 'missing' } else { 'unobservable' }
       channel = $RemovalWaitKernelPnpChannel
       event_id = $RemovalWaitKernelPnpEventId
+      query_phase = $strongQueryPhase
       since_utc = $sinceUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
       observed = [bool]$strongEvidence.observed
       error = $strongEvidence.error
       matched_event = $strongEvidence.matched_event
       candidate_events = @($strongEvidence.candidate_events)
+      excluded_before_since_count = if ($null -ne $strongEvidence.excluded_before_since_count) { [int]$strongEvidence.excluded_before_since_count } else { 0 }
     }
     weak = [ordered]@{
       status = if ($weakEvidence -and $weakEvidence.terminal) { 'terminal' } elseif ($weakErrorCount) { 'unobservable' } else { 'not-terminal' }
@@ -668,6 +710,9 @@ if (-not $canRun) {
   $removalWaitObservability = $null
   $removeInvocationUtc = [DateTime]::UtcNow
   try {
+    $removalWaitObservability = Enable-RemovalWaitObservability
+    Add-DeviceLossControllerEvent "observability=removal_wait_channel available=$($removalWaitObservability.available) originally_enabled=$($removalWaitObservability.originally_enabled) changed=$($removalWaitObservability.changed) log_mode=$($removalWaitObservability.log_mode) error=$($removalWaitObservability.error)"
+    Write-FaultLog "removal wait channel: available=$($removalWaitObservability.available) originally_enabled=$($removalWaitObservability.originally_enabled) changed=$($removalWaitObservability.changed) log_mode=$($removalWaitObservability.log_mode) error=$($removalWaitObservability.error)"
     $jobEnv = @{
       RUVIFORM_FAULT_DEVICE_LOSS = '1'
       RUVIFORM_FAULT_DEVICE_LOSS_TRACE = '1'
@@ -743,9 +788,6 @@ if (-not $canRun) {
         # The preferred disable/enable result and this fallback are
         # distinguished in the log and case detail.
         Write-FaultLog 'disable failed; attempting remove/recreate fallback while streams are live'
-        $removalWaitObservability = Enable-RemovalWaitObservability
-        Add-DeviceLossControllerEvent "observability=removal_wait_channel available=$($removalWaitObservability.available) originally_enabled=$($removalWaitObservability.originally_enabled) changed=$($removalWaitObservability.changed) error=$($removalWaitObservability.error)"
-        Write-FaultLog "removal wait channel: available=$($removalWaitObservability.available) originally_enabled=$($removalWaitObservability.originally_enabled) changed=$($removalWaitObservability.changed) error=$($removalWaitObservability.error)"
         $removeInvocationUtc = [DateTime]::UtcNow
         Add-DeviceLossControllerEvent "operation=remove phase=begin instance_id=$iid"
         $removeInvoke = Invoke-TestDeviceState 'remove' $iid

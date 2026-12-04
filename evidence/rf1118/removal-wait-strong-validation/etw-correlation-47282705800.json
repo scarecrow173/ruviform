@@ -1,0 +1,356 @@
+{
+  "schema_version": "rf1118-removal-wait-etw-correlation/v1",
+  "run_id": "47282705800",
+  "artifact": "virtual-audio-driver-probe-windows-2025-attempt-1/fault-device-loss-etw-windows-2025.xml",
+  "old_devnode_instance_id": "ROOT\\MEDIA\\0000",
+  "recreated_devnode_instance_id": "ROOT\\MEDIA\u00001",
+  "removal_wait_since_utc": "2026-12-04T06:45:40.0989030Z",
+  "eventlog_strong": {
+    "observed": true,
+    "query_phase": "after-capture-disable",
+    "matched_event": {
+      "record_id": 6,
+      "time_utc": "2026-12-04T06:45:40.1265223Z",
+      "device": "ROOT\\MEDIA\\0000"
+    },
+    "excluded_before_since_count": 0
+  },
+  "event832": {
+    "total": 10,
+    "after_since_total": 9,
+    "after_since_exact_devnode": 3,
+    "events": [
+      {
+        "time_utc": "2026-12-04T06:45:39.454562300Z",
+        "device": "ROOT\\MEDIA\\0000",
+        "opcode": "Stop",
+        "message": "End removal of ROOT\\MEDIA\\0000."
+      },
+      {
+        "time_utc": "2026-12-04T06:45:40.126510500Z",
+        "device": "ROOT\\MEDIA\\0000",
+        "opcode": "Stop",
+        "message": "End removal of ROOT\\MEDIA\\0000."
+      },
+      {
+        "time_utc": "2026-12-04T06:45:40.142240700Z",
+        "device": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{c08de8ee-d00a-4098-859a-fc6d242980b0}",
+        "opcode": "Stop",
+        "message": "End removal of SWD\\MMDEVAPI\\{0.0.1.00000000}.{c08de8ee-d00a-4098-859a-fc6d242980b0}."
+      },
+      {
+        "time_utc": "2026-12-04T06:45:40.159478000Z",
+        "device": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{a1e48e10-9836-48ca-90bd-63570d99a523}",
+        "opcode": "Stop",
+        "message": "End removal of SWD\\MMDEVAPI\\{0.0.0.00000000}.{a1e48e10-9836-48ca-90bd-63570d99a523}."
+      },
+      {
+        "time_utc": "2026-12-04T06:45:40.177478300Z",
+        "device": "SWD\\MMDEVAPI\\MIDII_088CFC0A.P_0004",
+        "opcode": "Stop",
+        "message": "End removal of SWD\\MMDEVAPI\\MIDII_088CFC0A.P_0004."
+      },
+      {
+        "time_utc": "2026-12-04T06:45:40.196118700Z",
+        "device": "SWD\\MMDEVAPI\\MIDII_088CFC0A.P_0000",
+        "opcode": "Stop",
+        "message": "End removal of SWD\\MMDEVAPI\\MIDII_088CFC0A.P_0000."
+      },
+      {
+        "time_utc": "2026-12-04T06:45:40.223493200Z",
+        "device": "ROOT\\MEDIA\\0000",
+        "opcode": "Stop",
+        "message": "End removal of ROOT\\MEDIA\\0000."
+      },
+      {
+        "time_utc": "2026-12-04T06:45:54.437114400Z",
+        "device": "ROOT\\MEDIA\\0001",
+        "opcode": "Stop",
+        "message": "End removal of ROOT\\MEDIA\\0001."
+      },
+      {
+        "time_utc": "2026-12-04T06:45:54.438189600Z",
+        "device": "ROOT\\MEDIA\\0000",
+        "opcode": "Stop",
+        "message": "End removal of ROOT\\MEDIA\\0000."
+      },
+      {
+        "time_utc": "2026-12-04T06:45:54.859554000Z",
+        "device": "SWD\\MMDEVAPI\\MicrosoftGSWavetableSynth",
+        "opcode": "Stop",
+        "message": "End removal of SWD\\MMDEVAPI\\MicrosoftGSWavetableSynth."
+      }
+    ]
+  },
+  "controller_times": {
+    "removal_wait_logged_utc": "2026-12-04T06:45:54.231202Z",
+    "recreate_begin_utc": "2026-12-04T06:45:54.231669Z",
+    "recreate_end_utc": "2026-12-04T06:45:54.501760Z",
+    "surface_recovery_logged_utc": "2026-12-04T06:46:45.750304Z"
+  },
+  "lifecycle_key_events": [
+    {
+      "time_utc": "2026-12-04T06:45:54.436398800Z",
+      "event": "PnpEnter",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Minor": "0"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.436400100Z",
+      "event": "PcDispatchIrpEnter",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Minor": "0"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.436425600Z",
+      "event": "PcDispatchIrpReturn",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Minor": "0",
+      "Status": "0x103"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.436512100Z",
+      "event": "StartDeviceEnter",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "Irp": "0xFFFFA285B2A0C010"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.436513800Z",
+      "event": "AdapterGuardDecision",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "PreviousInstances": "1"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.436514400Z",
+      "event": "NewAdapterCommonExit",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "Status": "0x80000011"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.436515200Z",
+      "event": "StartDeviceExit",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Status": "0x80000011"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.436518300Z",
+      "event": "DeviceIdentity",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "Pdo": "0xFFFFA285B03477B0",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Status": "0x0",
+      "InstanceId": "ROOT\\MEDIA\\0001"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.436885200Z",
+      "event": "PnpEnter",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Minor": "2"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.436888800Z",
+      "event": "DeviceIdentity",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "Pdo": "0xFFFFA285B03477B0",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Status": "0x0",
+      "InstanceId": "ROOT\\MEDIA\\0001"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.436889500Z",
+      "event": "PcDispatchIrpEnter",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Minor": "2"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.437011000Z",
+      "event": "PcDispatchIrpReturn",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Minor": "2",
+      "Status": "0x0"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.437739700Z",
+      "event": "PnpEnter",
+      "Fdo": "0xFFFFA285B0342810",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Minor": "23"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.437753300Z",
+      "event": "AdapterRelease",
+      "Fdo": "0xFFFFA285B0342810",
+      "Adapter": "0xFFFFA285B2D6C980",
+      "TraceRefs": "3",
+      "Irql": "0",
+      "ReturnAddress": "0xFFFFF805877C2935"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.437754100Z",
+      "event": "PnpAdapterRelease",
+      "Fdo": "0xFFFFA285B0342810",
+      "Irp": "0xFFFFA285B2A0C010",
+      "RefsReturned": "3"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.437756200Z",
+      "event": "DeviceIdentity",
+      "Fdo": "0xFFFFA285B0342810",
+      "Pdo": "0xFFFFA285B32E0080",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Status": "0xC0000034",
+      "InstanceId": ""
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.437756900Z",
+      "event": "PcDispatchIrpEnter",
+      "Fdo": "0xFFFFA285B0342810",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Minor": "23"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.437990300Z",
+      "event": "AdapterRelease",
+      "Fdo": "0xFFFFA285B0342810",
+      "Adapter": "0xFFFFA285B2D6C980",
+      "TraceRefs": "2",
+      "Irql": "0",
+      "ReturnAddress": "0xFFFFF805878460C9"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.437993400Z",
+      "event": "PcDispatchIrpReturn",
+      "Fdo": "0xFFFFA285B0342810",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Minor": "23",
+      "Status": "0x0"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.440779200Z",
+      "event": "TopologyMiniportDestroy",
+      "Miniport": "0xFFFFA285B2AEF800",
+      "DeviceType": "0"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.440780400Z",
+      "event": "AdapterRelease",
+      "Fdo": "0xFFFFA285B0342810",
+      "Adapter": "0xFFFFA285B2D6C980",
+      "TraceRefs": "1",
+      "Irql": "0",
+      "ReturnAddress": "0xFFFFF805877C32E6"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.441426300Z",
+      "event": "WaveMiniportDestroy",
+      "Adapter": "0xFFFFA285B2D6C980",
+      "Miniport": "0xFFFFA285B24C6000",
+      "DeviceType": "0"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.442087700Z",
+      "event": "TopologyMiniportDestroy",
+      "Miniport": "0xFFFFA285B19D04E0",
+      "DeviceType": "3"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.442088700Z",
+      "event": "AdapterRelease",
+      "Fdo": "0xFFFFA285B0342810",
+      "Adapter": "0xFFFFA285B2D6C980",
+      "TraceRefs": "0",
+      "Irql": "0",
+      "ReturnAddress": "0xFFFFF805877C32E6"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.442089800Z",
+      "event": "AdapterDestroyEnter",
+      "Fdo": "0xFFFFA285B0342810",
+      "Adapter": "0xFFFFA285B2D6C980"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.442144000Z",
+      "event": "AdapterGuardReleaseBegin",
+      "Fdo": "0xFFFFA285B0342810",
+      "Adapter": "0xFFFFA285B2D6C980"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.442144600Z",
+      "event": "AdapterGuardReleaseEnd",
+      "Fdo": "0xFFFFA285B0342810",
+      "Adapter": "0xFFFFA285B2D6C980",
+      "RemainingInstances": "0"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.442308400Z",
+      "event": "WaveMiniportDestroy",
+      "Adapter": "0xFFFFA285B2D6C980",
+      "Miniport": "0xFFFFA285B41DE000",
+      "DeviceType": "3"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.444125000Z",
+      "event": "MidiMiniportDestroy",
+      "Miniport": "0xFFFFA285AB5FBA80"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.444241900Z",
+      "event": "PnpEnter",
+      "Fdo": "0xFFFFA285B0342810",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Minor": "2"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.444244200Z",
+      "event": "DeviceIdentity",
+      "Fdo": "0xFFFFA285B0342810",
+      "Pdo": "0xFFFFA285B32E0080",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Status": "0xC0000034",
+      "InstanceId": ""
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.444244800Z",
+      "event": "PcDispatchIrpEnter",
+      "Fdo": "0xFFFFA285B0342810",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Minor": "2"
+    },
+    {
+      "time_utc": "2026-12-04T06:45:54.444573800Z",
+      "event": "PcDispatchIrpReturn",
+      "Fdo": "0xFFFFA285B0342810",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Minor": "2",
+      "Status": "0x0"
+    }
+  ],
+  "derived": {
+    "start_device_exit": {
+      "time_utc": "2026-12-04T06:45:54.436515200Z",
+      "event": "StartDeviceExit",
+      "Fdo": "0xFFFFA285B39E5C40",
+      "Irp": "0xFFFFA285B2A0C010",
+      "Status": "0x80000011"
+    },
+    "adapter_guard_release_end": {
+      "time_utc": "2026-12-04T06:45:54.442144600Z",
+      "event": "AdapterGuardReleaseEnd",
+      "Fdo": "0xFFFFA285B0342810",
+      "Adapter": "0xFFFFA285B2D6C980",
+      "RemainingInstances": "0"
+    },
+    "adapter_guard_release_end_minus_start_device_exit_ms": 5.629,
+    "adapter_guard_release_after_start": true,
+    "start_device_status": "0x80000011",
+    "adapter_guard_previous_instances": "1"
+  },
+  "interpretation": "Kernel-PnP event 832 と weak terminal を満たして recreate したが、旧 adapter の guard release は新 devnode ROOT\\MEDIA\u00001 の StartDeviceExit(0x80000011) より後だった。eventlog strong evidence の観測経路は成立した一方、event 832 + weak terminal だけでは adapter lifecycle quiescence を保証しなかった。"
+}

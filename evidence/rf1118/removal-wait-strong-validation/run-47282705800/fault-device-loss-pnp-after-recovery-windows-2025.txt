@@ -1,0 +1,25 @@
+command=pnputil.exe /enum-devices /instanceid ROOT\MEDIA\0001 /relations /interfaces /drivers /services
+exit=0 timeout=False
+Microsoft PnP Utility
+Instance ID:                ROOT\MEDIA\0001
+Device Description:         Ruviform Virtual Audio Device
+Class Name:                 MEDIA
+Class GUID:                 {4d36e96c-e325-11ce-bfc1-08002be10318}
+Manufacturer Name:          Ruviform
+Status:                     Problem
+Problem Code:               10 (0x0A) [CM_PROB_FAILED_START]
+Problem Status:             0x80000011
+Driver Name:                oem12.inf
+Parent:                     HTREE\ROOT\0
+Service:                    RvfVirtualAudio
+Matching Drivers:
+    Driver Name:            oem12.inf
+    Original Name:          rvfvirtualaudio.inf
+    Provider Name:          Ruviform
+    Class Name:             MEDIA
+    Class GUID:             {4d36e96c-e325-11ce-bfc1-08002be10318}
+    Driver Version:         01/01/2025 1.0.0.0
+    Signer Name:            RvfVirtualAudio Probe (rf977)
+    Matching Device ID:     ROOT\RvfVirtualAudio
+    Driver Rank:            00FF0000
+    Driver Status:          Best Ranked / Installed

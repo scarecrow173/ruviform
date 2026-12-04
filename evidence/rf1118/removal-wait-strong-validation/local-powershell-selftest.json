@@ -1,0 +1,71 @@
+{
+  "target": "G:\\orca\\workspaces\\ruviform\\rf1118-strong-validation\\tools\\virtual-audio-driver\\Invoke-FaultCases.ps1",
+  "passed": true,
+  "results": [
+    {
+      "name": "parser",
+      "pass": true,
+      "detail": "parse_errors=0"
+    },
+    {
+      "name": "extract-Restore-RemovalWaitObservability",
+      "pass": true,
+      "detail": "extracted"
+    },
+    {
+      "name": "extract-Get-RemovalWaitPnpState",
+      "pass": true,
+      "detail": "extracted"
+    },
+    {
+      "name": "extract-Get-RemovalWaitWeakEvidence",
+      "pass": true,
+      "detail": "extracted"
+    },
+    {
+      "name": "extract-Get-RemovalWaitKernelPnpEvidence",
+      "pass": true,
+      "detail": "extracted"
+    },
+    {
+      "name": "extract-Wait-RemovalTerminalEvidence",
+      "pass": true,
+      "detail": "extracted"
+    },
+    {
+      "name": "missing-devnode-terminal",
+      "pass": true,
+      "detail": "state=absent terminal=True error="
+    },
+    {
+      "name": "missing-endpoint-id-unobservable",
+      "pass": true,
+      "detail": "terminal=False errors=2"
+    },
+    {
+      "name": "kernel-pnp-exact-device-and-since-match",
+      "pass": true,
+      "detail": "observable=True observed=True matched=3 candidates=2 excluded=1"
+    },
+    {
+      "name": "wait-satisfied-after-capture-disable",
+      "pass": true,
+      "detail": "verdict=satisfied recovery_allowed=True phase=after-capture-disable strong=observed polls=2 elapsed=33"
+    },
+    {
+      "name": "wait-preexisting-circular-unsupported",
+      "pass": true,
+      "detail": "verdict=observability-unsupported case=Unsupported error=kernel-pnp-eventlog-circular-channel-already-enabled"
+    },
+    {
+      "name": "wait-observability-unsupported-artifact",
+      "pass": true,
+      "detail": "verdict=observability-unsupported case=Unsupported recovery_allowed=False polls=1 artifact=True"
+    },
+    {
+      "name": "wevtutil-quiet-arguments-reach-channel-lookup",
+      "pass": true,
+      "detail": "exit=15007 output_chars=85"
+    }
+  ]
+}

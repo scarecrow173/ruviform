@@ -1,0 +1,296 @@
+Files Processed:
+	D:\a\ruviform\ruviform\fault-device-loss-etw-windows-2025.etl
+Total Buffers Processed 2554
+Total Events  Processed 181488
+Total Events  Lost      0
+Start Time              Friday, December 4, 2026
+End Time                Friday, December 4, 2026
+Elapsed Time            69 sec
++-------------------------------------------------------------------------------------------------------------------------+
+|Event Count   Event Name           Task            Opcode          Version         Guid                                  |
++-------------------------------------------------------------------------------------------------------------------------+
+|          1   EventTrace           0               DbgIdRSDS       2               {68fdd900-4a3e-11d1-84f4-0000f80464e3}|
+|          1   EventTrace           0               BuildInfo       2               {68fdd900-4a3e-11d1-84f4-0000f80464e3}|
+|          1   EventTrace           0               PartitionInfoExtension 2               {68fdd900-4a3e-11d1-84f4-0000f80464e3}|
+|          1   EventTrace           0               Header          2               {68fdd900-4a3e-11d1-84f4-0000f80464e3}|
+|          1   Microsoft-Windows-Kernel-PnP  1140            Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1140            Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1140            Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1110            Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1110            Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1100            Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1120            Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1120            Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1108            Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1100            Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  1160            Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  1160            Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  1170            Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  1109            Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  1122            Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  1175            Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  1170            Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  214             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  214             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1172            Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1172            Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1174            Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          4   Microsoft-Windows-Kernel-PnP  1177            Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          4   Microsoft-Windows-Kernel-PnP  813             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         16   Microsoft-Windows-Kernel-PnP  1190            Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         16   Microsoft-Windows-Kernel-PnP  1190            Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          4   Microsoft-Windows-Kernel-PnP  220             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          4   Microsoft-Windows-Kernel-PnP  220             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          4   Microsoft-Windows-Kernel-PnP  813             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          4   Microsoft-Windows-Kernel-PnP  813             Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  216             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  803             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  216             Suspend         0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  216             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  803             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  807             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  807             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  800             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  800             Info            1               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  800             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          9   Microsoft-Windows-Kernel-PnP  850             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          9   Microsoft-Windows-Kernel-PnP  850             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  816             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  250             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  0               Info            1               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  250             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  816             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  816             Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  819             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  819             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  819             Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         11   Microsoft-Windows-Kernel-PnP  860             Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          6   Microsoft-Windows-Kernel-PnP  1143            Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         14   Microsoft-Windows-Kernel-PnP  1176            Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          7   Microsoft-Windows-Kernel-PnP  704             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         10   Microsoft-Windows-Kernel-PnP  830             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         14   Microsoft-Windows-Kernel-PnP  0               Info            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          3   Microsoft-Windows-Kernel-PnP  223             Info            2               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         10   Microsoft-Windows-Kernel-PnP  830             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         10   Microsoft-Windows-Kernel-PnP  830             Info            1               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          7   Microsoft-Windows-Kernel-PnP  704             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|       2533   Microsoft-Windows-Kernel-PnP  500             ProcessingStop  0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|       2533   Microsoft-Windows-Kernel-PnP  500             ProcessingStart 0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         24   Microsoft-Windows-Kernel-PnP  700             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         24   Microsoft-Windows-Kernel-PnP  700             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         76   Microsoft-Windows-Kernel-PnP  702             Stop            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         76   Microsoft-Windows-Kernel-PnP  702             Start           0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|        267   Microsoft-Windows-Kernel-PnP  500             QueryStop       0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|        266   Microsoft-Windows-Kernel-PnP  500             QueryStart      0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Audio  180             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          8   Microsoft-Windows-Audio  129             MMDevAPI: DeviceRemoved callback  0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  129             MMDevAPI: Audio device state changed  0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         48   Microsoft-Windows-Audio  129             MMDevAPI: DefaultDeviceChanged callback  0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         12   Microsoft-Windows-Audio  129             MMDevAPI: Default device changed triggered  0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         62   Microsoft-Windows-Audio  129             Stop            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          6   Microsoft-Windows-Audio  129             MMDevAPI: DeviceStateChanged callback  0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         64   Microsoft-Windows-Audio  129             Start           0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  173             Stop            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          3   Microsoft-Windows-Audio  136             Info            2               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         70   Microsoft-Windows-Audio  137             Info            2               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       3938   Microsoft-Windows-Audio  161             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          1   Microsoft-Windows-Audio  123             Engine Glitch: CP Server Input Endpoint - Starvation  0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      13160   Microsoft-Windows-Audio  171             Stop            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      13160   Microsoft-Windows-Audio  171             Start           1               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       1316   Microsoft-Windows-Audio  169             Stop            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       1316   Microsoft-Windows-Audio  169             Start           0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2549   Microsoft-Windows-Audio  151             Stop            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2549   Microsoft-Windows-Audio  151             Start           0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2552   Microsoft-Windows-Audio  135             Info            3               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2552   Microsoft-Windows-Audio  144             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          3   Microsoft-Windows-Audio  138             Stop            2               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       1265   Microsoft-Windows-Audio  134             0               0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2581   Microsoft-Windows-Audio  159             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      18220   Microsoft-Windows-Audio  170             Stop            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      18220   Microsoft-Windows-Audio  170             Start           0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2581   Microsoft-Windows-Audio  165             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      44060   Microsoft-Windows-Audio  155             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          3   Microsoft-Windows-Audio  138             Start           2               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2583   Microsoft-Windows-Audio  167             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2583   Microsoft-Windows-Audio  147             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         30   Microsoft-Windows-Audio  168             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      10270   Microsoft-Windows-Audio  153             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2585   Microsoft-Windows-Audio  145             Stop            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2585   Microsoft-Windows-Audio  145             Start           0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2587   Microsoft-Windows-Audio  146             Stop            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       3855   Microsoft-Windows-Audio  158             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  173             Start           0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  175             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2587   Microsoft-Windows-Audio  146             Start           0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          1   Microsoft-Windows-Audio  124             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      10351   Microsoft-Windows-Audio  163             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  142             Stop            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  142             Connected StreamGroup to SaDevice  0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  142             Created SaDevice  0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  143             Stop            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  157             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  148             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         42   Microsoft-Windows-Audio  152             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  143             Start           0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  142             Created StreamGroup and stream  0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|        613   Microsoft-Windows-Audio  162             Info            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  142             Derived stream settings for stream  0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  142             Start           0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|        211   Microsoft-Windows-Audio  141             Stop            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|        211   Microsoft-Windows-Audio  141             Start           0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          6   Microsoft-Windows-Audio  140             Stop            0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          6   Microsoft-Windows-Audio  140             Start           0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         57                        0               0               0               {9e87b254-645e-4368-a17c-2bb2dfdbf19a}|
+|         14                        0               98              0               {97bcd203-6286-4974-801d-a293b921f84b}|
+|         46                        0               96              0               {97bcd203-6286-4974-801d-a293b921f84b}|
+|          2                        0               6               0               {ad04e508-145c-40af-8f6a-e6a270c74838}|
+|          2                        0               1               0               {ad04e508-145c-40af-8f6a-e6a270c74838}|
+|          3                        0               4               0               {ad04e508-145c-40af-8f6a-e6a270c74838}|
+|          5                        0               3               0               {ad04e508-145c-40af-8f6a-e6a270c74838}|
+|          4                        0               2               0               {ad04e508-145c-40af-8f6a-e6a270c74838}|
+|          2                        0               5               0               {ad04e508-145c-40af-8f6a-e6a270c74838}|
+|       3855                        0               48              0               {93bb152d-df9e-4282-b709-1696392f2557}|
+|          2                        0               112             0               {47c74b10-d1c0-4e50-acd1-116e1bd44d3b}|
++-------------------------------------------------------------------------------------------------------------------------+
++---------------------------------------------------------------------------------------------------------+
+|Event Count   Event Name           Event ID        Version         Guid                                  |
++---------------------------------------------------------------------------------------------------------+
+|          4   EventTrace           0               2               {68fdd900-4a3e-11d1-84f4-0000f80464e3}|
+|          2   Microsoft-Windows-Kernel-PnP  214             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  215             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  216             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  217             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  218             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          4   Microsoft-Windows-Kernel-PnP  220             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          4   Microsoft-Windows-Kernel-PnP  222             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          3   Microsoft-Windows-Kernel-PnP  225             2               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  250             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  252             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  400             1               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  411             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  420             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|        266   Microsoft-Windows-Kernel-PnP  500             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|       2533   Microsoft-Windows-Kernel-PnP  501             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|       2533   Microsoft-Windows-Kernel-PnP  502             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|        267   Microsoft-Windows-Kernel-PnP  503             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         24   Microsoft-Windows-Kernel-PnP  700             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         24   Microsoft-Windows-Kernel-PnP  701             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         76   Microsoft-Windows-Kernel-PnP  702             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         76   Microsoft-Windows-Kernel-PnP  703             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          7   Microsoft-Windows-Kernel-PnP  704             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          7   Microsoft-Windows-Kernel-PnP  705             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  800             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  801             1               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  802             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  803             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  804             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  807             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  808             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          4   Microsoft-Windows-Kernel-PnP  813             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          4   Microsoft-Windows-Kernel-PnP  814             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          4   Microsoft-Windows-Kernel-PnP  815             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  816             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  817             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  818             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  819             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  820             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  821             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         10   Microsoft-Windows-Kernel-PnP  830             1               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         10   Microsoft-Windows-Kernel-PnP  831             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         10   Microsoft-Windows-Kernel-PnP  832             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          9   Microsoft-Windows-Kernel-PnP  850             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          9   Microsoft-Windows-Kernel-PnP  851             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         11   Microsoft-Windows-Kernel-PnP  860             0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          3   Microsoft-Windows-Kernel-PnP  1000            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  1010            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  1065            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1100            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1101            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1104            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1108            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  1109            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1110            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1111            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1120            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1121            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  1122            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1140            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1141            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1142            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          6   Microsoft-Windows-Kernel-PnP  1143            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  1160            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          2   Microsoft-Windows-Kernel-PnP  1161            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  1170            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  1171            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1172            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1173            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Kernel-PnP  1174            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          5   Microsoft-Windows-Kernel-PnP  1175            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         14   Microsoft-Windows-Kernel-PnP  1176            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          4   Microsoft-Windows-Kernel-PnP  1177            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         16   Microsoft-Windows-Kernel-PnP  1190            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|         16   Microsoft-Windows-Kernel-PnP  1191            0               {9c205a39-1250-487d-abd7-e831c6290539}|
+|          1   Microsoft-Windows-Audio  33              0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          1   Microsoft-Windows-Audio  50              0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         12   Microsoft-Windows-Audio  58              0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         64   Microsoft-Windows-Audio  59              0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         62   Microsoft-Windows-Audio  60              0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          6   Microsoft-Windows-Audio  61              0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          8   Microsoft-Windows-Audio  63              0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         48   Microsoft-Windows-Audio  64              0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  65              0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       1265   Microsoft-Windows-Audio  115             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2552   Microsoft-Windows-Audio  116             3               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          3   Microsoft-Windows-Audio  117             2               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         70   Microsoft-Windows-Audio  118             2               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          3   Microsoft-Windows-Audio  119             2               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          3   Microsoft-Windows-Audio  120             2               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          6   Microsoft-Windows-Audio  123             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          6   Microsoft-Windows-Audio  124             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|        211   Microsoft-Windows-Audio  125             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|        211   Microsoft-Windows-Audio  126             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  127             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  128             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  129             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  130             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  131             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  132             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  133             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  134             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2552   Microsoft-Windows-Audio  135             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2585   Microsoft-Windows-Audio  136             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2585   Microsoft-Windows-Audio  137             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2587   Microsoft-Windows-Audio  138             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2587   Microsoft-Windows-Audio  139             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2583   Microsoft-Windows-Audio  140             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  141             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         42   Microsoft-Windows-Audio  145             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      10270   Microsoft-Windows-Audio  146             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      44060   Microsoft-Windows-Audio  148             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  150             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       3855   Microsoft-Windows-Audio  151             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2581   Microsoft-Windows-Audio  152             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       3938   Microsoft-Windows-Audio  154             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|        613   Microsoft-Windows-Audio  155             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      10351   Microsoft-Windows-Audio  156             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2581   Microsoft-Windows-Audio  158             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2583   Microsoft-Windows-Audio  160             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         30   Microsoft-Windows-Audio  161             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       1316   Microsoft-Windows-Audio  162             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       1316   Microsoft-Windows-Audio  163             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      13160   Microsoft-Windows-Audio  164             1               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      13160   Microsoft-Windows-Audio  165             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      18220   Microsoft-Windows-Audio  166             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|      18220   Microsoft-Windows-Audio  167             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2549   Microsoft-Windows-Audio  168             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|       2549   Microsoft-Windows-Audio  169             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  172             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  173             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  175             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|          2   Microsoft-Windows-Audio  180             0               {ae4bd3be-f36f-45b6-8d21-bdd6fb832853}|
+|         57                        0               0               {9e87b254-645e-4368-a17c-2bb2dfdbf19a}|
+|         60                        0               0               {97bcd203-6286-4974-801d-a293b921f84b}|
+|         18                        0               0               {ad04e508-145c-40af-8f6a-e6a270c74838}|
+|       3855                        0               0               {93bb152d-df9e-4282-b709-1696392f2557}|
+|          2                        0               0               {47c74b10-d1c0-4e50-acd1-116e1bd44d3b}|
++---------------------------------------------------------------------------------------------------------+

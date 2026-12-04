@@ -1,0 +1,100 @@
+{
+  "schema_version": "rf1118-removal-wait-validation-run/v1",
+  "run_id": "47277972764",
+  "run_url": "https://github.com/scarecrow173/ruviform/actions/runs/47277972764",
+  "head_sha": "d9e1f896ff42caa5a42278299453edc94cef46f4",
+  "artifact_name": "virtual-audio-driver-probe-windows-2025-attempt-1",
+  "artifact_id": 15815026574,
+  "artifact_digest": "sha256:323af19fd2878eac6718f1b592985bac08e2627b07695eb0406ca196de6913b7",
+  "workflow_conclusion": "success",
+  "trigger": {
+    "remove_recreate_fallback": true,
+    "stimulus_file": "stimulus=remove-recreate instance_id=ROOT\\MEDIA\\0000 completed_utc=2026-12-04T06:07:42.0634785Z"
+  },
+  "wait": {
+    "verdict": "strong-terminal-timeout",
+    "verdict_reason": "kernel-pnp-removal-end-not-observed-within-budget",
+    "case_verdict": "NotRun",
+    "elapsed_ms": 15317,
+    "polls": 22,
+    "recovery_allowed": false,
+    "strong_status": "missing",
+    "strong_observed": false,
+    "strong_error": "",
+    "weak_status": "terminal",
+    "weak_terminal": true,
+    "channel_control": {
+      "channel": "Microsoft-Windows-Kernel-PnP/Device Enumeration Diagnostic",
+      "event_id": 832,
+      "available": true,
+      "originally_enabled": false,
+      "changed": true,
+      "restored": true,
+      "enable_exit": 0,
+      "enable_output": "",
+      "restore_exit": 0,
+      "restore_output": "",
+      "error": ""
+    }
+  },
+  "etw_correlation": {
+    "event832_total": 7,
+    "event832_after_since_total": 6,
+    "event832_after_since_exact_devnode": 2,
+    "exact_devnode_events_after_since": [
+      {
+        "time_utc": "2026-12-04T06:07:41.967106500Z",
+        "opcode": "Stop",
+        "message": "End removal of ROOT\\MEDIA\\0000.",
+        "device": "ROOT\\MEDIA\\0000",
+        "provider_guid": "{9c205a39-1250-487d-abd7-e831c6290539}"
+      },
+      {
+        "time_utc": "2026-12-04T06:07:42.049596100Z",
+        "opcode": "Stop",
+        "message": "End removal of ROOT\\MEDIA\\0000.",
+        "device": "ROOT\\MEDIA\\0000",
+        "provider_guid": "{9c205a39-1250-487d-abd7-e831c6290539}"
+      }
+    ],
+    "note": "ETW trace は post-hoc corroborating evidence であり live gate ではない。eventlog strong evidence が空だったのは harness query 境界の欠陥と分類する。"
+  },
+  "recreate": {
+    "executed": false,
+    "gate_reason": "kernel-pnp-removal-end-not-observed-within-budget",
+    "traceable_in_artifact": true
+  },
+  "endpoint_capture_reopen": {
+    "device_loss_result": "NotRun",
+    "device_loss_observed": "invalidated_0;-control_error_kind_0;-discontinuities_0;-recovery_recovery-failed",
+    "device_loss_detail": "removal-wait-strong-terminal-timeout; recreate-not-run; file=fault-device-loss-removal-wait-windows-2025.json; original=stimulus=remove-recreate; typed-invalidation-not-surfaced;-recovery_observation_restore-signal-missing",
+    "classification": "NotRun — recreate gate が閉じたため endpoint surface 再列挙と capture reopen recovery は未検証"
+  },
+  "midi": {
+    "result": "NotRun",
+    "observed": "before=True/0; during=False/0; after=False/0",
+    "detail": "recovery-not-run-removal-wait-strong-terminal-timeout; disappearance-observed-before-gate",
+    "disappearance_observed": true
+  },
+  "non_regression": {
+    "permission_denial_audio": "Pass",
+    "xrun_probe": "Pass",
+    "fault_cases_stage": "ok",
+    "xrun_cases_stage": "error",
+    "xrun_cases_detail": "cases=capture-overflow-drop-input=Fail,capture-content-gap-input-negative=Pass; harness_problems=0",
+    "os_endpoint_wiring": "ok",
+    "native_wasapi_scheduling_probe": "ok",
+    "cpal_wasapi_scheduling_probe": "ok"
+  },
+  "cleanup": {
+    "stage_status": "ok",
+    "detail": "primitive_status=ok; detail=OK; leftovers=0; errors=0",
+    "leftovers_zero": true,
+    "errors_zero": true
+  },
+  "defects": [
+    "harness defect: circular analytic channel を enabled のまま Get-WinEvent query していた。Microsoft contract では circular analytic/debug channel は disable 後に query する必要がある。",
+    "harness defect: Get-WinEvent StartTime 前フィルタは秒境界へ丸められる可能性があるため、event TimeCreated の exact post-filter が必要。"
+  ],
+  "rerun_decision": "1本目は harness 実装欠陥で strong evidence 観測条件を構成できなかったため、タスク条件に従い修正後 2本目のみ実行した。製品失敗・timeout・観測不能を理由とした rerun ではない。"
+}

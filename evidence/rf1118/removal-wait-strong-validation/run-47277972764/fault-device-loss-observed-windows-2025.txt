@@ -1,0 +1,1 @@
+case=device_loss_audio stimulus_confirmed=true invalidated=0 control_error_kind=0 discontinuities=0 in_callbacks=1173 out_callbacks=1221 in_errors=0 out_errors=0

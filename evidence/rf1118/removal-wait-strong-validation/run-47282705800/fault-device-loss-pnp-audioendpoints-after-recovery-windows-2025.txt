@@ -1,0 +1,4 @@
+command=pnputil.exe /enum-devices /class AudioEndpoint /connected /relations
+exit=0 timeout=False
+Microsoft PnP Utility
+No devices were found on the system.
