@@ -1,0 +1,290 @@
+{
+  "schema_version": "rf1118-removal-quiescence-correlation-v1",
+  "issue": "https://github.com/scarecrow173/ruviform/issues/1118",
+  "primary_run": {
+    "workflow_run_id": 47282705800,
+    "pull_request": "https://github.com/scarecrow173/ruviform/pull/1179",
+    "merge_commit": "7dce4ae1",
+    "runner": "windows-2025",
+    "artifacts": [
+      "evidence/rf1118/removal-wait-strong-validation/README.md",
+      "evidence/rf1118/removal-wait-strong-validation/etw-correlation-47282705800.json",
+      "evidence/rf1118/removal-wait-strong-validation/fault-device-loss-removal-wait-windows-2025.json"
+    ]
+  },
+  "clock_note": "ETL/recording timestamps are used only for ordering and relative intervals. The recorded UTC date is not treated as product evidence.",
+  "time_origin": "2026-12-04T06:45:39.440553Z first ROOT\\MEDIA\\0000 Begin removal event",
+  "key_events": [
+    {
+      "t_plus_ms": 0.0,
+      "utc": "06:45:39.440553",
+      "source": "Kernel-PnP",
+      "event": "Begin removal",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "first query-removal round begins"
+    },
+    {
+      "t_plus_ms": 12.993,
+      "utc": "06:45:39.453546",
+      "source": "Kernel-PnP",
+      "event": "query removal vetoed",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "audiodg.exe veto, veto type 6, vetoed by ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio"
+    },
+    {
+      "t_plus_ms": 14.009,
+      "utc": "06:45:39.454562",
+      "source": "Kernel-PnP",
+      "event": "End removal",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "event 832 is emitted even though the query removal was vetoed",
+      "event_id": 832
+    },
+    {
+      "t_plus_ms": 676.52,
+      "utc": "06:45:40.117073",
+      "source": "Kernel-PnP",
+      "event": "Begin removal",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "second query-removal round begins"
+    },
+    {
+      "t_plus_ms": 685.345,
+      "utc": "06:45:40.125898",
+      "source": "Kernel-PnP",
+      "event": "query removal vetoed",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "audiodg.exe veto, veto type 6"
+    },
+    {
+      "t_plus_ms": 685.969,
+      "utc": "06:45:40.126522",
+      "source": "System event log",
+      "event": "End removal",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "record matched by the PR #1179 removal-wait gate",
+      "event_id": 832
+    },
+    {
+      "t_plus_ms": 772.485,
+      "utc": "06:45:40.213038",
+      "source": "Kernel-PnP",
+      "event": "Begin removal",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "third query-removal round begins"
+    },
+    {
+      "t_plus_ms": 782.124,
+      "utc": "06:45:40.222677",
+      "source": "Kernel-PnP",
+      "event": "query removal vetoed",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "audiodg.exe veto, veto type 6"
+    },
+    {
+      "t_plus_ms": 782.94,
+      "utc": "06:45:40.223493",
+      "source": "Kernel-PnP",
+      "event": "End removal",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "event 832 is emitted for this vetoed round as well",
+      "event_id": 832
+    },
+    {
+      "t_plus_ms": 799.7,
+      "utc": "06:45:40.240253",
+      "source": "Kernel-PnP",
+      "event": "device deleted",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "devnode deletion; no remove IRP has entered the Ruviform driver yet",
+      "event_id": 420
+    },
+    {
+      "t_plus_ms": 10971.509,
+      "utc": "06:45:50.412062",
+      "source": "Ruviform.VirtualAudio.Lifecycle",
+      "event": "stream teardown activity",
+      "object": "old adapter",
+      "fact": "stream teardown begins around test stream close"
+    },
+    {
+      "t_plus_ms": 11491.674,
+      "utc": "06:45:50.932227",
+      "source": "test timeline",
+      "event": "streams_closed",
+      "object": "test streams",
+      "fact": "test-owned streams closed; root removal still has not entered the driver"
+    },
+    {
+      "t_plus_ms": 14790.649,
+      "utc": "06:45:54.231202",
+      "source": "harness",
+      "event": "removal_wait verdict=satisfied",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "strong=observed, weak=terminal, recovery_allowed=true after 2 polls"
+    },
+    {
+      "t_plus_ms": 14791.116,
+      "utc": "06:45:54.231669",
+      "source": "harness",
+      "event": "recreate begin",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "new generation creation starts immediately after the old gate"
+    },
+    {
+      "t_plus_ms": 14995.961,
+      "utc": "06:45:54.436514",
+      "source": "Ruviform.VirtualAudio.Lifecycle",
+      "event": "AdapterGuardDecision",
+      "object": "new FDO",
+      "fact": "PreviousInstances=1, Status=0x80000011",
+      "fdo": "0xFFFFA285B39E5C40"
+    },
+    {
+      "t_plus_ms": 14996.032,
+      "utc": "06:45:54.436585",
+      "source": "Kernel-PnP",
+      "event": "StartDevice failure",
+      "object": "ROOT\\MEDIA\\0001",
+      "fact": "StartDevice ends with STATUS_DEVICE_BUSY / 0x80000011"
+    },
+    {
+      "t_plus_ms": 14997.186,
+      "utc": "06:45:54.437739",
+      "source": "Ruviform.VirtualAudio.Lifecycle",
+      "event": "PnpEnter Minor=23",
+      "object": "old FDO",
+      "fact": "IRP_MN_SURPRISE_REMOVAL first enters the old driver after the new StartDevice failure",
+      "fdo": "0xFFFFA285B0342810",
+      "irp": "0xFFFFA285B2A0C010"
+    },
+    {
+      "t_plus_ms": 14997.44,
+      "utc": "06:45:54.437993",
+      "source": "Ruviform.VirtualAudio.Lifecycle",
+      "event": "PcDispatchIrpReturn Minor=23 Status=0",
+      "object": "old FDO",
+      "fact": "old IRP_MN_SURPRISE_REMOVAL dispatch returns success before adapter references finish draining",
+      "fdo": "0xFFFFA285B0342810",
+      "irp": "0xFFFFA285B2A0C010"
+    },
+    {
+      "t_plus_ms": 14997.636,
+      "utc": "06:45:54.438189",
+      "source": "Kernel-PnP",
+      "event": "End removal",
+      "object": "ROOT\\MEDIA\\0000",
+      "fact": "final old-root event 832; it belongs to the surprise-removal round and precedes both guard release and the later IRP_MN_REMOVE_DEVICE dispatch",
+      "event_id": 832
+    },
+    {
+      "t_plus_ms": 15001.591,
+      "utc": "06:45:54.442144",
+      "source": "Ruviform.VirtualAudio.Lifecycle",
+      "event": "AdapterGuardReleaseEnd",
+      "object": "old adapter",
+      "fact": "RemainingInstances=0",
+      "fdo": "0xFFFFA285B0342810",
+      "adapter": "0xFFFFA285B2D6C980"
+    },
+    {
+      "t_plus_ms": 15003.688,
+      "utc": "06:45:54.444241",
+      "source": "Ruviform.VirtualAudio.Lifecycle",
+      "event": "PnpEnter Minor=2",
+      "object": "old FDO",
+      "fact": "old IRP_MN_REMOVE_DEVICE enters after the final event 832 and after guard release",
+      "fdo": "0xFFFFA285B0342810",
+      "irp": "0xFFFFA285B2A0C010"
+    },
+    {
+      "t_plus_ms": 15004.02,
+      "utc": "06:45:54.444573",
+      "source": "Ruviform.VirtualAudio.Lifecycle",
+      "event": "PcDispatchIrpReturn Minor=2 Status=0",
+      "object": "old FDO",
+      "fact": "old IRP_MN_REMOVE_DEVICE dispatch returns success",
+      "fdo": "0xFFFFA285B0342810",
+      "irp": "0xFFFFA285B2A0C010"
+    },
+    {
+      "t_plus_ms": 15061.207,
+      "utc": "06:45:54.501760",
+      "source": "harness",
+      "event": "recreate end",
+      "object": "ROOT\\MEDIA\\0001",
+      "fact": "harness create_devnode reports success, but the device is already in Problem Code 10"
+    }
+  ],
+  "intervals_ms": {
+    "recreate_begin_before_old_surprise_removal_enter": 206.07,
+    "start_failure_before_guard_release": 5.559,
+    "final_event832_before_guard_release": 3.955,
+    "guard_release_before_final_remove_dispatch_return": 2.429,
+    "test_stream_close_to_old_surprise_removal_enter": 3505.512
+  },
+  "endpoint_surface_observation": {
+    "source": "fault-device-loss-timeline-windows-2025.txt",
+    "fact": "existing render/capture MMDevice objects still returned GetState state=Some(1) through 06:45:54.164 even though PnP endpoint devnodes had been deleted; GetDevice first failed with 0x80070490 at 06:45:54.504, after recreate had already started",
+    "interpretation": "endpoint object state and endpoint enumeration are user-mode surface observations; neither is a driver lifecycle barrier"
+  },
+  "findings": [
+    {
+      "id": "F1",
+      "claim": "Kernel-PnP event 832 closes a removal round even when query removal is vetoed. It is not a successful remove-completion signal.",
+      "support": [
+        "06:45:39.453546 veto",
+        "06:45:39.454562 event 832",
+        "06:45:40.125898 veto",
+        "06:45:40.126522 event 832",
+        "06:45:40.222677 veto",
+        "06:45:40.223493 event 832"
+      ]
+    },
+    {
+      "id": "F2",
+      "claim": "devnode deletion makes weak terminal evidence pass but does not imply that a remove or surprise-removal IRP has reached the driver.",
+      "support": [
+        "06:45:40.240253 device deleted",
+        "06:45:54.437739 first old-driver PnpEnter Minor=23"
+      ]
+    },
+    {
+      "id": "F3",
+      "claim": "the recreate gate fired before adapter lifecycle quiescence and caused the singleton guard failure.",
+      "support": [
+        "06:45:54.231669 recreate begin",
+        "06:45:54.436514 AdapterGuardDecision PreviousInstances=1",
+        "06:45:54.442144 AdapterGuardReleaseEnd RemainingInstances=0"
+      ]
+    },
+    {
+      "id": "F4",
+      "claim": "even the final event 832 is too early: it precedes AdapterGuardReleaseEnd and the successful remove IRP dispatch return.",
+      "support": [
+        "06:45:54.438189 final event 832",
+        "06:45:54.442144 AdapterGuardReleaseEnd",
+        "06:45:54.444573 PcDispatchIrpReturn Minor=2 Status=0"
+      ]
+    },
+    {
+      "id": "F5",
+      "claim": "closing test-owned streams is necessary hygiene but does not control when audiodg.exe/OS audio references are released.",
+      "support": [
+        "audiodg.exe vetoes at 06:45:39/06:45:40",
+        "streams_closed at 06:45:50.932",
+        "old surprise removal enters at 06:45:54.437"
+      ]
+    },
+    {
+      "id": "F6",
+      "claim": "the successful old IRP_MN_REMOVE_DEVICE dispatch occurs after the final old-root event 832 and after AdapterGuardReleaseEnd; Kernel-PnP removal-round events therefore cannot be used as a terminal lifecycle barrier.",
+      "support": [
+        "06:45:54.438189 final event 832",
+        "06:45:54.442144 AdapterGuardReleaseEnd",
+        "06:45:54.444241 PnpEnter Minor=2",
+        "06:45:54.444573 PcDispatchIrpReturn Minor=2 Status=0"
+      ]
+    }
+  ]
+}
