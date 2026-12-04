@@ -1,0 +1,153 @@
+{
+  "schema_version": "rf1118-removal-quiescence-ext-l3-summary/v1",
+  "recorded_utc": "2026-12-04T09:04:05Z",
+  "target": {
+    "repo": "scarecrow173/ruviform",
+    "branch": "test/1118-removal-quiescence-gate",
+    "tested_sha": "2962787998372d21ca4d7eadf8cae8f5cb6e27a6",
+    "run_id": "47300558606",
+    "run_attempt": "1",
+    "run_url": "https://github.com/scarecrow173/ruviform/actions/runs/47300558606",
+    "workflow_conclusion": "success",
+    "artifact": {
+      "id": "15823748458",
+      "name": "virtual-audio-driver-probe-windows-2025-attempt-1",
+      "url": "https://api.github.com/repos/scarecrow173/ruviform/actions/artifacts/15823748458/zip"
+    }
+  },
+  "trigger": {
+    "stimulus": "remove-recreate",
+    "remove_invocation_utc": "2026-12-04T08:54:35.4604150Z",
+    "weak_terminal_observed": true,
+    "weak_terminal_observed_utc": "2026-12-04T08:54:47.4963409Z",
+    "lifecycle_satisfied": false,
+    "verdict": "quiescence_timeout",
+    "verdict_reason": "lifecycle-missing-lifecycle-evidence",
+    "case_verdict": "NotRun",
+    "recreate_decision": {
+      "allowed": false,
+      "decision": "blocked-quiescence_timeout",
+      "reason": "lifecycle-missing-lifecycle-evidence",
+      "decided_utc": "2026-12-04T08:55:02Z"
+    },
+    "timeout_semantics": "timeout.expired is the weak-terminal timeout bit; the composite gate outcome is authoritative in verdict/verdict_reason."
+  },
+  "gate_sequence": {
+    "e1_guard_release": null,
+    "e2_remove_dispatch": null,
+    "order": {
+      "satisfied": false,
+      "utc_comparison": "not-evaluated",
+      "qpc_comparison": "not-evaluated",
+      "utc_delta_ms": null,
+      "qpc_delta": null,
+      "qpc_delta_ms": null
+    },
+    "result": "not-observed-in-bounded-horizon"
+  },
+  "observability": {
+    "source_mode": "realtime-csv",
+    "source_diagnostics": [
+      {
+        "source_mode": "realtime-csv",
+        "usable": true,
+        "reason": "usable",
+        "lifecycle_satisfied": false,
+        "lifecycle_failure_reason": "missing-lifecycle-evidence",
+        "csv_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-rt.csv"
+      },
+      {
+        "source_mode": "deferred-file-csv",
+        "usable": true,
+        "reason": "usable",
+        "lifecycle_satisfied": false,
+        "lifecycle_failure_reason": "missing-lifecycle-evidence",
+        "csv_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-deferred.csv"
+      }
+    ],
+    "realtime_consumer_exit": 0,
+    "realtime_event_loss": {
+      "queried": true,
+      "status": "none",
+      "events_lost": 0,
+      "log_buffers_lost": 0,
+      "real_time_buffers_lost": 0,
+      "number_of_buffers": 8,
+      "free_buffers": 8,
+      "error": ""
+    },
+    "deferred_decode_exit": 0,
+    "deferred_event_loss": {
+      "queried": true,
+      "status": "none",
+      "events_lost": 0,
+      "log_buffers_lost": 0,
+      "real_time_buffers_lost": 0,
+      "number_of_buffers": 8,
+      "free_buffers": 4,
+      "error": ""
+    },
+    "realtime_csv": {
+      "line_count": 13,
+      "malformed_count": 0,
+      "target_fact_count": 0
+    },
+    "deferred_csv": {
+      "line_count": 15,
+      "malformed_count": 0,
+      "target_fact_count": 0
+    },
+    "realtime_deferred_shape_comparison": {
+      "custom_event_count_realtime": 12,
+      "custom_event_count_deferred": 12,
+      "event_sequence_equal": true,
+      "payload_event_sequence_equal": true,
+      "max_abs_clock_delta_ms": 0.0065,
+      "observed_event_names": [
+        "WaveStreamDestroyEnter",
+        "WaveStreamDestroyExit",
+        "WaveStreamSetState"
+      ]
+    }
+  },
+  "recreate": {
+    "allowed": false,
+    "begin_utc": null,
+    "end_utc": null,
+    "start_result": "not-run-because-gate-was-not-satisfied",
+    "artifact_recreate_property": null
+  },
+  "endpoint_surface_and_capture_reopen": {
+    "device_loss_measurement": "not-run-because-recreate-was-blocked",
+    "device_loss_audio_result": "NotRun",
+    "device_loss_audio_detail": "removal-wait-quiescence_timeout; recreate-not-run; file=fault-device-loss-removal-wait-windows-2025.json; original=stimulus=remove-recreate; typed-invalidation-not-surfaced;-recovery_observation_restore-signal-missing",
+    "midi_device_loss_result": "NotRun",
+    "permission_denial_audio_result": "Pass",
+    "xrun_probe_result": "Pass",
+    "stream_roundtrip_stage": "ok",
+    "os_endpoint_midi_e2e_stage": "ok"
+  },
+  "non_regression": {
+    "production_driver_semantic_changed": false,
+    "production_driver_files_changed": [],
+    "comparison_run": "47282705800",
+    "xrun_cases_same_as_comparison": "capture-overflow-drop-input=Fail,capture-content-gap-input-negative=Pass in both runs",
+    "fault_harness_problems": 0,
+    "stage_fault_cases_status": "ok",
+    "xrun_cases_status": "error"
+  },
+  "cleanup": {
+    "stage_status": "ok",
+    "detail": "primitive_status=ok; detail=OK; leftovers=0; errors=0",
+    "leftovers": 0,
+    "errors": 0
+  },
+  "missing_or_not_measured": [
+    "E1 AdapterGuardReleaseEnd and E2 PcDispatchIrpReturn were absent from both lifecycle-only capture paths inside the bounded horizon, so no positive EXT-L3 gate sequence was measured.",
+    "recreate begin/end, start busy classification, endpoint re-enumeration after recreate, and capture reopen were not measured because the gate correctly blocked recreate."
+  ],
+  "rerun_decision": {
+    "second_run_executed": false,
+    "reason": "The first run formed both observability paths without loss or malformed CSV and produced a fail-closed quiescence_timeout. The task forbids rerun merely because timeout or missing lifecycle evidence was observed."
+  }
+}

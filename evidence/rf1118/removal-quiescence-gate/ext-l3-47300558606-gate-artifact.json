@@ -1,0 +1,466 @@
+{
+  "schema_version": "rf1118-removal-quiescence/v2",
+  "instance_id": "ROOT\\MEDIA\\0000",
+  "render_endpoint_id": "{0.0.0.00000000}.{e923868a-1fa6-4e7c-bc55-09d4fdb425e8}",
+  "capture_endpoint_id": "{0.0.1.00000000}.{9cc1f305-8194-4d7e-adbf-e30f2f13d83f}",
+  "remove_invocation_utc": "2026-12-04T08:54:35.4604150Z",
+  "wait_started_utc": "2026-12-04T08:54:47.3421139Z",
+  "decided_utc": "2026-12-04T08:55:02.6258136Z",
+  "timeout": {
+    "seconds": 15,
+    "poll_milliseconds": 500,
+    "expired": false
+  },
+  "trigger": {
+    "required": "weak-terminal + same-FDO AdapterGuardReleaseEnd(RemainingInstances=0) before PcDispatchIrpReturn(Minor=IRP_MN_REMOVE_DEVICE, Status=success)",
+    "weak_terminal_observed": true,
+    "terminal_observed_utc": "2026-12-04T08:54:47.4963409Z",
+    "lifecycle_satisfied": false,
+    "lifecycle_failure_reason": "missing-lifecycle-evidence"
+  },
+  "lifecycle": {
+    "status": "missing-missing-lifecycle-evidence",
+    "source_mode": "realtime-csv",
+    "evaluation": {
+      "satisfied": false,
+      "failure_reason": "missing-lifecycle-evidence",
+      "e1": null,
+      "e2": null,
+      "fdo": "",
+      "order": {
+        "satisfied": false,
+        "utc_comparison": "not-evaluated",
+        "qpc_comparison": "not-evaluated",
+        "utc_delta_ms": null,
+        "qpc_delta": null,
+        "qpc_delta_ms": null
+      },
+      "counts": {
+        "input_facts": 0,
+        "guard_release_zero": 0,
+        "remove_dispatch_minor": 0,
+        "remove_dispatch_success": 0,
+        "same_fdo_pairs": 0,
+        "ordered_pairs": 0
+      },
+      "candidate_facts": []
+    }
+  },
+  "weak": {
+    "status": "observed",
+    "terminal": true,
+    "evidence": {
+      "terminal": true,
+      "devnode": {
+        "instance_id": "ROOT\\MEDIA\\0000",
+        "terminal": true,
+        "state": "absent",
+        "count": 0,
+        "present_count": 0,
+        "statuses": "",
+        "problems": "",
+        "error": ""
+      },
+      "interfaces": [
+        {
+          "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{e923868a-1fa6-4e7c-bc55-09d4fdb425e8}",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": "",
+          "kind": "render"
+        },
+        {
+          "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{9cc1f305-8194-4d7e-adbf-e30f2f13d83f}",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": "",
+          "kind": "capture"
+        }
+      ],
+      "errors": []
+    },
+    "final_samples": [
+      {
+        "terminal": true,
+        "devnode": {
+          "instance_id": "ROOT\\MEDIA\\0000",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": ""
+        },
+        "interfaces": [
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{e923868a-1fa6-4e7c-bc55-09d4fdb425e8}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "render"
+          },
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{9cc1f305-8194-4d7e-adbf-e30f2f13d83f}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "capture"
+          }
+        ],
+        "errors": []
+      },
+      {
+        "terminal": true,
+        "devnode": {
+          "instance_id": "ROOT\\MEDIA\\0000",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": ""
+        },
+        "interfaces": [
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{e923868a-1fa6-4e7c-bc55-09d4fdb425e8}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "render"
+          },
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{9cc1f305-8194-4d7e-adbf-e30f2f13d83f}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "capture"
+          }
+        ],
+        "errors": []
+      },
+      {
+        "terminal": true,
+        "devnode": {
+          "instance_id": "ROOT\\MEDIA\\0000",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": ""
+        },
+        "interfaces": [
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{e923868a-1fa6-4e7c-bc55-09d4fdb425e8}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "render"
+          },
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{9cc1f305-8194-4d7e-adbf-e30f2f13d83f}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "capture"
+          }
+        ],
+        "errors": []
+      },
+      {
+        "terminal": true,
+        "devnode": {
+          "instance_id": "ROOT\\MEDIA\\0000",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": ""
+        },
+        "interfaces": [
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{e923868a-1fa6-4e7c-bc55-09d4fdb425e8}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "render"
+          },
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{9cc1f305-8194-4d7e-adbf-e30f2f13d83f}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "capture"
+          }
+        ],
+        "errors": []
+      },
+      {
+        "terminal": true,
+        "devnode": {
+          "instance_id": "ROOT\\MEDIA\\0000",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": ""
+        },
+        "interfaces": [
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{e923868a-1fa6-4e7c-bc55-09d4fdb425e8}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "render"
+          },
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{9cc1f305-8194-4d7e-adbf-e30f2f13d83f}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "capture"
+          }
+        ],
+        "errors": []
+      }
+    ]
+  },
+  "capture": {
+    "started_utc": "2026-12-04T08:54:34Z",
+    "stopped_utc": "2026-12-04T08:55:02Z",
+    "provider_file": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-gate-providers.txt",
+    "realtime": {
+      "session": "RvfRemovalRt-7404",
+      "logman_start_exit": 0,
+      "session_started": true,
+      "consumer_started": true,
+      "consumer_process_id": 10236,
+      "consumer_exit": 0,
+      "csv_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-rt.csv",
+      "stdout_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-rt.stdout.log",
+      "stderr_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-rt.stderr.log",
+      "event_loss": {
+        "queried": true,
+        "status": "none",
+        "events_lost": 0,
+        "log_buffers_lost": 0,
+        "real_time_buffers_lost": 0,
+        "number_of_buffers": 8,
+        "free_buffers": 8,
+        "error": ""
+      },
+      "error": ""
+    },
+    "deferred": {
+      "session": "RvfRemovalFile-7404",
+      "logman_start_exit": 0,
+      "session_started": true,
+      "etl_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-deferred.etl",
+      "csv_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-deferred.csv",
+      "decode_exit": 0,
+      "event_loss": {
+        "queried": true,
+        "status": "none",
+        "events_lost": 0,
+        "log_buffers_lost": 0,
+        "real_time_buffers_lost": 0,
+        "number_of_buffers": 8,
+        "free_buffers": 4,
+        "error": ""
+      },
+      "error": ""
+    }
+  },
+  "sources": [
+    {
+      "source_mode": "realtime-csv",
+      "attempted": true,
+      "started": true,
+      "decode_completed": true,
+      "error": "",
+      "event_loss": {
+        "queried": true,
+        "status": "none",
+        "events_lost": 0,
+        "log_buffers_lost": 0,
+        "real_time_buffers_lost": 0,
+        "number_of_buffers": 8,
+        "free_buffers": 8,
+        "error": ""
+      },
+      "csv": {
+        "path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-rt.csv",
+        "exists": true,
+        "header_present": true,
+        "line_count": 13,
+        "target_fact_count": 0,
+        "excluded_before_since_count": 0,
+        "ignored_line_count": 12,
+        "malformed_count": 0,
+        "malformed_samples": [],
+        "facts": []
+      },
+      "evaluation": {
+        "satisfied": false,
+        "failure_reason": "missing-lifecycle-evidence",
+        "e1": null,
+        "e2": null,
+        "fdo": "",
+        "order": {
+          "satisfied": false,
+          "utc_comparison": "not-evaluated",
+          "qpc_comparison": "not-evaluated",
+          "utc_delta_ms": null,
+          "qpc_delta": null,
+          "qpc_delta_ms": null
+        },
+        "counts": {
+          "input_facts": 0,
+          "guard_release_zero": 0,
+          "remove_dispatch_minor": 0,
+          "remove_dispatch_success": 0,
+          "same_fdo_pairs": 0,
+          "ordered_pairs": 0
+        },
+        "candidate_facts": []
+      }
+    },
+    {
+      "source_mode": "deferred-file-csv",
+      "attempted": true,
+      "started": true,
+      "decode_completed": true,
+      "error": "",
+      "event_loss": {
+        "queried": true,
+        "status": "none",
+        "events_lost": 0,
+        "log_buffers_lost": 0,
+        "real_time_buffers_lost": 0,
+        "number_of_buffers": 8,
+        "free_buffers": 4,
+        "error": ""
+      },
+      "csv": {
+        "path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-deferred.csv",
+        "exists": true,
+        "header_present": true,
+        "line_count": 15,
+        "target_fact_count": 0,
+        "excluded_before_since_count": 0,
+        "ignored_line_count": 14,
+        "malformed_count": 0,
+        "malformed_samples": [],
+        "facts": []
+      },
+      "evaluation": {
+        "satisfied": false,
+        "failure_reason": "missing-lifecycle-evidence",
+        "e1": null,
+        "e2": null,
+        "fdo": "",
+        "order": {
+          "satisfied": false,
+          "utc_comparison": "not-evaluated",
+          "qpc_comparison": "not-evaluated",
+          "utc_delta_ms": null,
+          "qpc_delta": null,
+          "qpc_delta_ms": null
+        },
+        "counts": {
+          "input_facts": 0,
+          "guard_release_zero": 0,
+          "remove_dispatch_minor": 0,
+          "remove_dispatch_success": 0,
+          "same_fdo_pairs": 0,
+          "ordered_pairs": 0
+        },
+        "candidate_facts": []
+      }
+    }
+  ],
+  "source_diagnostics": [
+    {
+      "source_mode": "realtime-csv",
+      "usable": true,
+      "reason": "usable",
+      "lifecycle_satisfied": false,
+      "lifecycle_failure_reason": "missing-lifecycle-evidence",
+      "csv_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-rt.csv"
+    },
+    {
+      "source_mode": "deferred-file-csv",
+      "usable": true,
+      "reason": "usable",
+      "lifecycle_satisfied": false,
+      "lifecycle_failure_reason": "missing-lifecycle-evidence",
+      "csv_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-deferred.csv"
+    }
+  ],
+  "verdict": "quiescence_timeout",
+  "verdict_reason": "lifecycle-missing-lifecycle-evidence",
+  "case_verdict": "NotRun",
+  "recovery_allowed": false,
+  "recreate_decision": {
+    "allowed": false,
+    "decision": "blocked-quiescence_timeout",
+    "reason": "lifecycle-missing-lifecycle-evidence",
+    "decided_utc": "2026-12-04T08:55:02Z"
+  },
+  "polls": 23
+}

@@ -1,0 +1,16 @@
+{
+  "schema_version": "rf1118-real-csv-parse-check/v1",
+  "source": "run-47282705800-tracerpt-csv-local-copy",
+  "exists": true,
+  "header_present": true,
+  "line_count": 181489,
+  "target_fact_count": 5,
+  "malformed_count": 0,
+  "satisfied": true,
+  "failure_reason": "",
+  "e1_utc": "2026-12-04T06:45:54.4421446Z",
+  "e2_utc": "2026-12-04T06:45:54.4445738Z",
+  "fdo": "0XFFFFA285B0342810",
+  "utc_delta_ms": 2.429,
+  "recorded_utc": "2026-12-04T08:43:36Z"
+}
