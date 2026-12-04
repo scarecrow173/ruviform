@@ -3,3 +3,8 @@ ts	phase	decision	why	evidence	result
 2026-12-02T19:34:11Z	audit	編集前に現行 consumer pin と撤去状態を確認した	古い Issue 文言ではなく実 checkout を台帳の根拠にするため	evidence/rf465/audit-2026-12-03.json	open
 2026-12-02T19:40:56Z	audit	ファイルを削除せず行別削除判定を記録した	共有 IPC fixture と現役 consumer 依存を WebView 残骸として誤分類しないため	evidence/rf465/audit-2026-12-03.json	open
 2026-12-02T19:40:56Z	docs	現行 main・pin・gate・consumer 状態で台帳文書を更新した	11 月時点の古い状態ではなく現行の事実を次 slice へ引き渡すため	docs/discovery/issue-465-legacy-webview-inventory.md	open
+2026-12-04T17:40:43Z	start	rf#465 台帳現行化を 2026-12-05 の main と consumer HEAD で再開した	前回監査後に consumer pin と class C residual の扱いが変わったため	orca_session_id:c260d541-3c10-4784-a58b-9b9f1e601859	open
+2026-12-04T17:40:43Z	audit	consumer pin・Issue 状態・fixture 共有・代替 Oracle・zero-reference candidate を再実測した	行別判定を古い Issue 文言ではなく checkout と Cargo.lock の事実へ結び付けるため	evidence/rf465/audit-2026-12-05.json	open
+2026-12-04T17:40:43Z	audit	ui/browser-test と ui/showcase を条件付き削除可、ui/guitest/fixtures を削除禁止、poc/ui と poc/plugin-gui を保持と判定した	consumer 非依存の leaf と共用正本・歴史証拠を分離するため	evidence/rf465/audit-2026-12-05.json	open
+2026-12-04T17:46:34Z	write	inventory/spec/design/ADR と evidence/rf465 を現行値へ更新した	行別判定を次 slice へ機械可読に引き渡すため	evidence/rf465/inventory.json	open
+2026-12-04T17:46:34Z	verify	JSON/TSV 形式と git diff --check を検証し、mise run fmt-check を PASS した	docs/evidence 変更に比例した軽量検証のため	mise run fmt-check exit 0	open

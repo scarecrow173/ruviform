@@ -1,34 +1,35 @@
 # evidence/rf465 — Issue #465 WebView 移行台帳（現行 main 基準）
 
 Issue #465 の WebView 台帳化・分類検証の証拠成果物。P0/P1（PR #475）
-と現行化（PR #616 系）の棚卸しを、2026-12-03 時点の ruviform main と
-両 consumer checkout / Cargo.lock pin で再検証した。
+と 2026-12-03 現行化を、2026-12-05 時点の ruviform main と両 consumer
+checkout / Cargo.lock pin で再監査した。
 
 **本スライスは分類・記録のみ。物理撤去（P2）は SV #232・consumer
-Native 受入・AL #189 の撤去後検証が残るため一切実施しない。**
+Native/Plugin Dock 受入・AL #189 の撤去後検証が残るため一切実施しない。**
 
 ## ファイル
 
 | ファイル | 内容 |
 | --- | --- |
 | `inventory.json` | 台帳正本（機械可読）。`entries[]` に資産単位の分類・根拠・Owner・退役 Trigger・P0/P1 差分を記録 |
-| `audit-2026-12-03.json` | 2026-12-03 の行別物理削除判定監査。対象 SHA、consumer pin、Issue 状態、監査コマンド、D1〜D11 の判定を記録 |
+| `audit-2026-12-05.json` | 2026-12-05 の行別物理削除判定監査。対象 SHA、consumer pin、Issue 状態、監査コマンド、D1〜D11 の判定を記録 |
+| `audit-2026-12-03.json` | 前回監査の履歴証跡。class C residual の扱いと consumer pin は 2026-12-05 版が現行 |
 | `decision-log.tsv` | 非破壊監査の append-only 判断ログ |
 
 ## 対象 SHA
 
 | repo | SHA | 備考 |
 | --- | --- | --- |
-| scarecrow173/ruviform | `41fed79ba73cebceefe378883917b087d43ece7a` | origin/main（2026-12-03） |
-| scarecrow173/audio-lens | `9d7684565bc9f94cefe1ebb8fb5ba7c239809410` | origin/main HEAD・clean checkout |
-| scarecrow173/synvelis | `74a835823db8f8eb88d69252609124474dd0b5f6` | origin/main HEAD・clean checkout |
+| scarecrow173/ruviform | `a7d36141f349ea7c1634c6718cf6aaef61a9dfb3` | origin/main（2026-12-05） |
+| scarecrow173/audio-lens | `5c05516488fe82b2b0d28ddf61dd615678e05ddf` | origin/main HEAD・clean checkout |
+| scarecrow173/synvelis | `dc932999f0a6c55d7b5a60a92be02afd26bef188` | origin/main HEAD・clean checkout |
 
 consumer pin は単一 tuple ではない。
 
 | consumer | ruviform pin | 状態 |
 | --- | --- | --- |
-| audio-lens | `8c1db4a30af5190730aa67efac5379e19ffd167b` | 25 ruviform packages。`ruviform-ui-webview` なし。SV pin の descendant |
-| synvelis | `c6d87d19167aa56f23d9eaa46f02e85f2faf1fa7` | 36 ruviform packages。`ruviform-ui-webview` あり。ruviform main の ancestor |
+| audio-lens | `b50dd296acee936bb218fd7c4a3e4c708f4da951` | 25 ruviform packages。`ruviform-ui-webview` なし。SV pin の descendant |
+| synvelis | `29ee79587b4c80327e7a6532722a7a519a976c52` | 36 ruviform packages。`ruviform-ui-webview` あり。ruviform main の ancestor |
 
 ## 収集方法
 
@@ -36,12 +37,11 @@ consumer pin は単一 tuple ではない。
 - AL/SV: ローカル checkout を read-only で列挙。`Cargo.lock` の
   `ruviform*` package source を機械集計し、pin の一意性と ancestor
   関係を確認した。consumer repo への変更はない。
-- Issue 状態: `gh issue view` で RF #419/#532/#630/#631、AL #189、
-  SV #232/#114/#176 を確認。RF #419/#532/#630/#631 は CLOSED、
-  consumer 側の上記 Issue は OPEN。
+- Issue 状態: `gh issue view` で RF #419/#532/#630/#631/#388/#389、
+  AL #189/#127、SV #232/#114/#176/#618/#619 を確認した。
 - AudioLens PR #270（2026-11-24 merge）で `al-gui` bin、webview
   feature/dep、assets、webview verify CI が撤去済みであることを
-  現行 checkout の欠如と PR 本文で確認した。
+  現行 checkout の欠如で確認した。
 
 ## 分類凡例（4 分類）
 
@@ -67,17 +67,22 @@ consumer の撤去済み資産には `current_state: "removed"` を付し、
 ruviform の exception は `docs` 系 2 件に加え、`poc/ui`・
 `poc/plugin-gui` を歴史的 PoC として保持する判定を含む。
 
-## 2026-12-03 の主な差分
+## 2026-12-05 の主な差分
 
 **gate / 証拠経路:**
 
 - RF #419 は CLOSED/COMPLETED。CONDITIONAL 採用は accepted ADR に反映済み。
-- RF #532 は CLOSED/COMPLETED。class A は根治、class C residual は
-  honest Fail として維持。
-- RF #630/#631 は CLOSED/COMPLETED。virtual-first の実 ABI Test Plugin
-  Suite と実 Window Scenario Runner は着地済み。製品固有の受入は
+- RF #532 は CLOSED/COMPLETED。class A は根治済み。class C residual は
+  Issue #917/PR #919 で、as-child `WS_EX_LAYERED` 拒否を確定機序の
+  期待値として記録する診断行へ re-scope された。2026-12-03 版の
+  「honest Fail 維持」という記述は現行ではない。
+- RF #630/#631/#388/#389 は CLOSED/COMPLETED。virtual-first の実 ABI
+  Test Plugin、実 Window Scenario Runner、NativeSurfaceSlot、Plugin
+  Editor Session の ruviform 側基盤は着地済み。製品固有の受入は
   SV #114/#176・AL #127/#189 に残る。
-- AL #189・SV #232・SV #114・SV #176 は OPEN。
+- AL #189・SV #232・SV #114・SV #176 は OPEN。SV #618/#619 は merged
+  で、headless PluginDock panel と文書 chain は着地済みだが、WebView
+  撤去や SV #176 の製品受入完了ではない。
 
 **consumer:**
 
@@ -112,7 +117,7 @@ ruviform の exception は `docs` 系 2 件に加え、`poc/ui`・
 ## 検証コマンド（本スライスで実行）
 
 - `python -m json.tool evidence/rf465/inventory.json`
-- `python -m json.tool evidence/rf465/audit-2026-12-03.json`
+- `python -m json.tool evidence/rf465/audit-2026-12-05.json`
 - consumer checkout に対する read-only path/rg/Cargo.lock 監査
 - `gh issue view` による Issue 状態確認
 
