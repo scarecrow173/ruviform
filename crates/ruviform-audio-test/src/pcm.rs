@@ -65,6 +65,65 @@ pub const PCM_WITNESS_F64: [u64; 16] = [
     0xfff8_0000_0000_0042, // additional payloads
 ];
 
+/// Binary32 inputs for the fixed-policy float-to-integer conversion witness.
+///
+/// The words are in frame-major stereo order. They cover NaN payloads,
+/// signed zeros, subnormals, rounding half-way points, exact full scale,
+/// finite overflow, infinities, and ordinary finite values.
+pub const PCM_FLOAT_TO_INT_WITNESS_F32: [u32; 22] = [
+    0x7f80_0001,
+    0xffc0_0042, // sNaN/qNaN payloads
+    0x0000_0000,
+    0x8000_0000, // signed zeros
+    0x0000_0001,
+    0x807f_ffff, // minimum/maximum subnormal magnitude
+    0x3b80_0000,
+    0xbb80_0000, // +/- half a U8 quantum (final-code rounding)
+    0x3780_0000,
+    0xb780_0000, // +/- half an S16 quantum (ties away from zero)
+    0x377f_ffff,
+    0xb77f_ffff, // just below those ties
+    0x3780_0001,
+    0xb780_0001, // just above those ties
+    0x3f80_0000,
+    0xbf80_0000, // exact full scale
+    0x7f80_0000,
+    0xff80_0000, // infinities
+    0x3fa0_0000,
+    0xc060_0000, // finite overflow magnitudes 1.25 and -3.5
+    0x3e80_0000,
+    0xbf00_0000, // 0.25 and -0.5
+];
+
+/// Binary64 inputs for the fixed-policy float-to-integer conversion witness.
+///
+/// The case order and frame-major stereo arrangement mirror
+/// [`PCM_FLOAT_TO_INT_WITNESS_F32`].
+pub const PCM_FLOAT_TO_INT_WITNESS_F64: [u64; 22] = [
+    0x7ff0_0000_0000_0001,
+    0xfff8_0000_0000_0042, // sNaN/qNaN payloads
+    0x0000_0000_0000_0000,
+    0x8000_0000_0000_0000, // signed zeros
+    0x0000_0000_0000_0001,
+    0x800f_ffff_ffff_ffff, // minimum/maximum subnormal magnitude
+    0x3f70_0000_0000_0000,
+    0xbf70_0000_0000_0000, // +/- half a U8 quantum (final-code rounding)
+    0x3ef0_0000_0000_0000,
+    0xbef0_0000_0000_0000, // +/- half an S16 quantum (ties away from zero)
+    0x3eef_ffff_ffff_ffff,
+    0xbeef_ffff_ffff_ffff, // just below those ties
+    0x3ef0_0000_0000_0001,
+    0xbef0_0000_0000_0001, // just above those ties
+    0x3ff0_0000_0000_0000,
+    0xbff0_0000_0000_0000, // exact full scale
+    0x7ff0_0000_0000_0000,
+    0xfff0_0000_0000_0000, // infinities
+    0x3ff4_0000_0000_0000,
+    0xc00c_0000_0000_0000, // finite overflow magnitudes 1.25 and -3.5
+    0x3fd0_0000_0000_0000,
+    0xbfe0_0000_0000_0000, // 0.25 and -0.5
+];
+
 /// A deterministic PCM waveform specification.
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API
