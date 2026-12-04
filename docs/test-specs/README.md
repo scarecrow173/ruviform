@@ -330,6 +330,7 @@ Directory: `docs/test-specs`
 | TSPEC-Rf1118CloseoutReassessment01 | rf#1118 closeout evidence reassessment テスト仕様 | proposed | [rf1118-closeout-reassessment.md](./rf1118-closeout-reassessment.md) |
 | TSPEC-Rf1118CloseoutReassessment02 | rf#1118 closeout 再評価 2 の検証仕様 | proposed | [rf1118-closeout-reassessment-2.md](./rf1118-closeout-reassessment-2.md) |
 | TSPEC-Rf1034CloseoutReassessment01 | rf#1034 closeout evidence reassessment テスト仕様 | proposed | [rf1034-closeout-reassessment.md](./rf1034-closeout-reassessment.md) |
+| TSPEC-Rf1118RemovalPositivePath01 | rf#1118 removal positive path harness テスト仕様 | proposed | [rf1118-removal-positive-path.md](./rf1118-removal-positive-path.md) |
 ## Settled <!-- doc-suite:settled-index -->
 
 | ID | Title | Status | File |
