@@ -16,6 +16,9 @@
 | NaN 分類 | `precision_conversion_accepts_nan_representation_changes_and_rejects_non_nan` | f32↔f64 の各方向で、正負 sNaN/qNaN の入力に対する quiet bit、符号、payload の表現差を受理する。ゼロ、有限の非ゼロ値、∞ に置き換えると失敗する |
 | 非 NaN の精度・丸め | `precision_conversion_matches_fixed_ieee_boundaries` | 仕様から導いたビット対に対し native 変換と整数 oracle を照合する。偶数丸めの上下、桁上がり、subnormal、underflow、overflow、符号付きゼロ、∞を含む。下位ビットと符号の反転を検出する |
 | native の入力と出力 | `native_precision_witnesses` | f32 と f64 の各 16 語を native 変換する。NaN 表現差は記録し、分類で判定する。往復の 1 例は中間幅とビットも記録する。`0x7f800001` の正しい endian repacking を受理し、quiet bit を立てた `0x7fc00001` を拒否することも同じ witness で確認する |
+| float → 整数の固定 policy 境界 | `float_to_integer_matches_fixed_policy_boundaries` | binary32/binary64 の入力 bit word を U8/S16/S24/S32 の整数コードへ照合する。NaN payload、符号付きゼロ、subnormal、各幅の半量子と隣接値、full scale、有限 overflow、±Inf、通常の有限値を含む。U8 は ADR の最終コード `(x+1)*128` を丸めるため、負の半量子 tie は 128 になる |
+| float → 整数の mutation・形状検出 | `float_to_integer_rejects_policy_width_and_order_mutations`、`float_to_integer_checks_lengths_and_frame_shape` | payload 依存の NaN 出力、±Inf の符号反転、tie-to-even、U8 tie を振幅対称へ変える改変、clip 欠落、誤った幅宣言、channel/frame 順序改変、長さ違い、不完全 frame を検出する。NaN payload だけを変えた入力が同じ零振幅コードへ写ることも受理で確認する |
+| float → 整数の native 入出力 | `native_float_to_integer_witnesses` | f32/f64 各 22 語を 4 つの整数フォーマットへ native 変換し、独立整数 oracle で受理してから frame/channel、target、出力コード、policy 識別子を記録する。oracle を通らない出力は witness にしない |
 
 保証種別は固定入力による Example Tested。モデル検証の Bound・Stub は使用しない。
 各テストの処理量は fixture サイズで決まる。通常の対象 package テストと OS-L1 の
@@ -41,27 +44,28 @@ witness ログの `sha` を対象 SHA に照合し、case と Run の判定を�
 
 ## Windows ローカル結果
 
-対象 SHA は `d3d91f05355a253a0c625a9a1b6f395458321b80`。
-この SHA は endian-repacking oracle の実装コミットである。後続の証跡コミットはこのディレクトリと設計文書だけを更新する。
+対象 SHA は `e28335c7`。
+この SHA は float → 整数 oracle の実装コミットである。後続の証跡コミットはこのディレクトリと設計文書だけを更新する。
 環境は Windows x86_64、`x86_64-pc-windows-msvc`、rustc 1.99.1、mise 2026.11.2。
 
 | コマンド・確認方法 | Exit | 結果 |
 | --- | --- | --- |
 | `mise run fmt` | 0 | Pass |
+| `mise run fmt-check` | 0 | Pass |
 | `mise run check ruviform-audio-test` | 0 | Pass |
 | `mise run lint ruviform-audio-test` | 0 | Pass。scope 外の vendored CPAL から既存の dead-code 警告 2 件が出た |
-| `mise run test ruviform-audio-test` | 0 | Pass。189 件成功、5 件は既定どおり ignore。oracle は 8 件成功 |
-| `RF1171_WITNESS_SHA=$(git rev-parse HEAD) mise run test ruviform-audio-test --test oracle` | 0 | Pass。witness 出力を抽出して [windows-x86_64-witness.txt](windows-x86_64-witness.txt) に記録した |
-| Markdown の解析、設計 front matter と相対リンクの検査 | 0 | Pass。`mise exec -- uv run --no-project --with markdown-it-py --with pyyaml python -` で markdown-it-py と PyYAML を利用 |
+| `mise run test ruviform-audio-test` | 0 | Pass。193 件成功、5 件は既定どおり ignore。oracle は 12 件成功 |
+| `RF1171_WITNESS_SHA=e28335c7 mise run test ruviform-audio-test --test oracle` | 0 | Pass。witness 出力を抽出して [windows-x86_64-witness.txt](windows-x86_64-witness.txt) に記録した |
+| Markdown の解析、設計 front matter と相対リンクの検査 | 0 | Pass。`mise exec -- uv run --no-project --with markdown-it-py --with pyyaml python -` で markdown-it-py と PyYAML を利用し、`markdown_front_matter_link_errors=0 files=2` |
 | `mise exec -- prek run --files <changed files>` と `git diff --check` | 0 | Pass |
 
 check、lint、test では scope 外の vendored CPAL から 2 件の既存 dead-code 警告が出た。
 既存 RT 契約テストは package テストに含まれる。workspace `mise run test-rt` は NotRun。
 今回の追加はテスト実行側の非 RT API と接点設計である。
 
-[native witness と endian 対照の出力](windows-x86_64-witness.txt)
+[native witness と endian / float→integer 対照の出力](windows-x86_64-witness.txt)
 
-## endian-repacking oracle の 3 OS 状態
+## float → 整数 oracle を含む 3 OS 状態
 
 | OS / Arch | 状態 | 理由と後続 |
 | --- | --- | --- |
@@ -93,7 +97,7 @@ main の対象 SHA に対して Full CI の checkout SHA、witness の case 結�
 
 | 担当・対象 | 要求 / 結果 | 接続して取得する証拠 |
 | --- | --- | --- |
-| float → 整数 oracle | Required / NotRun | 選択した非有限値処理を適用した後の量子化・クリップ・丸めを、対象フォーマットの整数契約で照合する |
+| io-wav / container byte encoding 接続 | Required / NotRun | 整数コードの container byte encoding、endian、チャネル割り当てを接続側の生出力で照合する。この slice では production crate と io-wav 実装を変更しない |
 | 非有限値処理の policy seam | Required / NotRun | 採用した候補の出力値、状態遷移、RT 条件を同じ実装に対して検証する。拒否・置換・欠測の単位と観測方法を製品接続で固定する |
 | AudioLens | Required / NotRun | f64 を維持する小さな PCM コンテナを独立したリテラルから生成する。製品のデコード・コンテナ接続を通した PCM を、取り出した生の期待語と照合する。f64 解析の結果、欠測位置、Validity、Provenance を製品側の参照と比較し、精度を一度 f32 に落とす改変の検出を示す。[AudioLens 側の追跡 Issue](https://github.com/scarecrow173/audio-lens/issues/274) |
 | Synvelis | Required / NotRun | 既存の PCM 経路へ stereo witness を入れ、無変換と宣言する区間の生出力を整数 oracle に渡す。実 RT コールバックの出力フレームと異常処理後の状態を検査し、割り当てと処理量の制約を確認する。コールバックで取得した結果は RT 外で照合する |

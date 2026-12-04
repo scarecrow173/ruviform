@@ -1,4 +1,181 @@
-rf1171 witness os=windows arch=x86_64 sha=d3d91f05355a253a0c625a9a1b6f395458321b80
+rf1171 integer witness os=windows arch=x86_64 sha=e28335c7 policy=wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x7f800001 sNaN frame 0 channel 0 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xffc00042 qNaN frame 0 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x00000000 zero frame 1 channel 0 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x80000000 zero frame 1 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x00000001 subnormal frame 2 channel 0 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x807fffff subnormal frame 2 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3b800000 normal frame 3 channel 0 target U8 unsigned8 zero128 output 129 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xbb800000 normal frame 3 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x37800000 normal frame 4 channel 0 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xb7800000 normal frame 4 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x377fffff normal frame 5 channel 0 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xb77fffff normal frame 5 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x37800001 normal frame 6 channel 0 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xb7800001 normal frame 6 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3f800000 normal frame 7 channel 0 target U8 unsigned8 zero128 output 255 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xbf800000 normal frame 7 channel 1 target U8 unsigned8 zero128 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x7f800000 infinity frame 8 channel 0 target U8 unsigned8 zero128 output 255 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xff800000 infinity frame 8 channel 1 target U8 unsigned8 zero128 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3fa00000 normal frame 9 channel 0 target U8 unsigned8 zero128 output 255 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xc0600000 normal frame 9 channel 1 target U8 unsigned8 zero128 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3e800000 normal frame 10 channel 0 target U8 unsigned8 zero128 output 160 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xbf000000 normal frame 10 channel 1 target U8 unsigned8 zero128 output 64 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x7ff0000000000001 sNaN frame 0 channel 0 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xfff8000000000042 qNaN frame 0 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x0000000000000000 zero frame 1 channel 0 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x8000000000000000 zero frame 1 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x0000000000000001 subnormal frame 2 channel 0 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x800fffffffffffff subnormal frame 2 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3f70000000000000 normal frame 3 channel 0 target U8 unsigned8 zero128 output 129 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbf70000000000000 normal frame 3 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ef0000000000000 normal frame 4 channel 0 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbef0000000000000 normal frame 4 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3eefffffffffffff normal frame 5 channel 0 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbeefffffffffffff normal frame 5 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ef0000000000001 normal frame 6 channel 0 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbef0000000000001 normal frame 6 channel 1 target U8 unsigned8 zero128 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ff0000000000000 normal frame 7 channel 0 target U8 unsigned8 zero128 output 255 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbff0000000000000 normal frame 7 channel 1 target U8 unsigned8 zero128 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x7ff0000000000000 infinity frame 8 channel 0 target U8 unsigned8 zero128 output 255 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xfff0000000000000 infinity frame 8 channel 1 target U8 unsigned8 zero128 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ff4000000000000 normal frame 9 channel 0 target U8 unsigned8 zero128 output 255 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xc00c000000000000 normal frame 9 channel 1 target U8 unsigned8 zero128 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3fd0000000000000 normal frame 10 channel 0 target U8 unsigned8 zero128 output 160 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbfe0000000000000 normal frame 10 channel 1 target U8 unsigned8 zero128 output 64 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x7f800001 sNaN frame 0 channel 0 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xffc00042 qNaN frame 0 channel 1 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x00000000 zero frame 1 channel 0 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x80000000 zero frame 1 channel 1 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x00000001 subnormal frame 2 channel 0 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x807fffff subnormal frame 2 channel 1 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3b800000 normal frame 3 channel 0 target S16 signed16 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xbb800000 normal frame 3 channel 1 target S16 signed16 output -128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x37800000 normal frame 4 channel 0 target S16 signed16 output 1 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xb7800000 normal frame 4 channel 1 target S16 signed16 output -1 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x377fffff normal frame 5 channel 0 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xb77fffff normal frame 5 channel 1 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x37800001 normal frame 6 channel 0 target S16 signed16 output 1 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xb7800001 normal frame 6 channel 1 target S16 signed16 output -1 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3f800000 normal frame 7 channel 0 target S16 signed16 output 32767 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xbf800000 normal frame 7 channel 1 target S16 signed16 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x7f800000 infinity frame 8 channel 0 target S16 signed16 output 32767 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xff800000 infinity frame 8 channel 1 target S16 signed16 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3fa00000 normal frame 9 channel 0 target S16 signed16 output 32767 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xc0600000 normal frame 9 channel 1 target S16 signed16 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3e800000 normal frame 10 channel 0 target S16 signed16 output 8192 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xbf000000 normal frame 10 channel 1 target S16 signed16 output -16384 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x7ff0000000000001 sNaN frame 0 channel 0 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xfff8000000000042 qNaN frame 0 channel 1 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x0000000000000000 zero frame 1 channel 0 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x8000000000000000 zero frame 1 channel 1 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x0000000000000001 subnormal frame 2 channel 0 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x800fffffffffffff subnormal frame 2 channel 1 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3f70000000000000 normal frame 3 channel 0 target S16 signed16 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbf70000000000000 normal frame 3 channel 1 target S16 signed16 output -128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ef0000000000000 normal frame 4 channel 0 target S16 signed16 output 1 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbef0000000000000 normal frame 4 channel 1 target S16 signed16 output -1 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3eefffffffffffff normal frame 5 channel 0 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbeefffffffffffff normal frame 5 channel 1 target S16 signed16 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ef0000000000001 normal frame 6 channel 0 target S16 signed16 output 1 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbef0000000000001 normal frame 6 channel 1 target S16 signed16 output -1 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ff0000000000000 normal frame 7 channel 0 target S16 signed16 output 32767 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbff0000000000000 normal frame 7 channel 1 target S16 signed16 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x7ff0000000000000 infinity frame 8 channel 0 target S16 signed16 output 32767 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xfff0000000000000 infinity frame 8 channel 1 target S16 signed16 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ff4000000000000 normal frame 9 channel 0 target S16 signed16 output 32767 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xc00c000000000000 normal frame 9 channel 1 target S16 signed16 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3fd0000000000000 normal frame 10 channel 0 target S16 signed16 output 8192 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbfe0000000000000 normal frame 10 channel 1 target S16 signed16 output -16384 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x7f800001 sNaN frame 0 channel 0 target S24 signed24 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xffc00042 qNaN frame 0 channel 1 target S24 signed24 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x00000000 zero frame 1 channel 0 target S24 signed24 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x80000000 zero frame 1 channel 1 target S24 signed24 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x00000001 subnormal frame 2 channel 0 target S24 signed24 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x807fffff subnormal frame 2 channel 1 target S24 signed24 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3b800000 normal frame 3 channel 0 target S24 signed24 output 32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xbb800000 normal frame 3 channel 1 target S24 signed24 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x37800000 normal frame 4 channel 0 target S24 signed24 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xb7800000 normal frame 4 channel 1 target S24 signed24 output -128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x377fffff normal frame 5 channel 0 target S24 signed24 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xb77fffff normal frame 5 channel 1 target S24 signed24 output -128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x37800001 normal frame 6 channel 0 target S24 signed24 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xb7800001 normal frame 6 channel 1 target S24 signed24 output -128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3f800000 normal frame 7 channel 0 target S24 signed24 output 8388607 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xbf800000 normal frame 7 channel 1 target S24 signed24 output -8388608 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x7f800000 infinity frame 8 channel 0 target S24 signed24 output 8388607 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xff800000 infinity frame 8 channel 1 target S24 signed24 output -8388608 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3fa00000 normal frame 9 channel 0 target S24 signed24 output 8388607 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xc0600000 normal frame 9 channel 1 target S24 signed24 output -8388608 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3e800000 normal frame 10 channel 0 target S24 signed24 output 2097152 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xbf000000 normal frame 10 channel 1 target S24 signed24 output -4194304 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x7ff0000000000001 sNaN frame 0 channel 0 target S24 signed24 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xfff8000000000042 qNaN frame 0 channel 1 target S24 signed24 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x0000000000000000 zero frame 1 channel 0 target S24 signed24 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x8000000000000000 zero frame 1 channel 1 target S24 signed24 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x0000000000000001 subnormal frame 2 channel 0 target S24 signed24 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x800fffffffffffff subnormal frame 2 channel 1 target S24 signed24 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3f70000000000000 normal frame 3 channel 0 target S24 signed24 output 32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbf70000000000000 normal frame 3 channel 1 target S24 signed24 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ef0000000000000 normal frame 4 channel 0 target S24 signed24 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbef0000000000000 normal frame 4 channel 1 target S24 signed24 output -128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3eefffffffffffff normal frame 5 channel 0 target S24 signed24 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbeefffffffffffff normal frame 5 channel 1 target S24 signed24 output -128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ef0000000000001 normal frame 6 channel 0 target S24 signed24 output 128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbef0000000000001 normal frame 6 channel 1 target S24 signed24 output -128 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ff0000000000000 normal frame 7 channel 0 target S24 signed24 output 8388607 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbff0000000000000 normal frame 7 channel 1 target S24 signed24 output -8388608 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x7ff0000000000000 infinity frame 8 channel 0 target S24 signed24 output 8388607 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xfff0000000000000 infinity frame 8 channel 1 target S24 signed24 output -8388608 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ff4000000000000 normal frame 9 channel 0 target S24 signed24 output 8388607 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xc00c000000000000 normal frame 9 channel 1 target S24 signed24 output -8388608 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3fd0000000000000 normal frame 10 channel 0 target S24 signed24 output 2097152 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbfe0000000000000 normal frame 10 channel 1 target S24 signed24 output -4194304 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x7f800001 sNaN frame 0 channel 0 target S32 signed32 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xffc00042 qNaN frame 0 channel 1 target S32 signed32 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x00000000 zero frame 1 channel 0 target S32 signed32 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x80000000 zero frame 1 channel 1 target S32 signed32 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x00000001 subnormal frame 2 channel 0 target S32 signed32 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x807fffff subnormal frame 2 channel 1 target S32 signed32 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3b800000 normal frame 3 channel 0 target S32 signed32 output 8388608 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xbb800000 normal frame 3 channel 1 target S32 signed32 output -8388608 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x37800000 normal frame 4 channel 0 target S32 signed32 output 32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xb7800000 normal frame 4 channel 1 target S32 signed32 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x377fffff normal frame 5 channel 0 target S32 signed32 output 32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xb77fffff normal frame 5 channel 1 target S32 signed32 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x37800001 normal frame 6 channel 0 target S32 signed32 output 32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xb7800001 normal frame 6 channel 1 target S32 signed32 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3f800000 normal frame 7 channel 0 target S32 signed32 output 2147483647 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xbf800000 normal frame 7 channel 1 target S32 signed32 output -2147483648 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x7f800000 infinity frame 8 channel 0 target S32 signed32 output 2147483647 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xff800000 infinity frame 8 channel 1 target S32 signed32 output -2147483648 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3fa00000 normal frame 9 channel 0 target S32 signed32 output 2147483647 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xc0600000 normal frame 9 channel 1 target S32 signed32 output -2147483648 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0x3e800000 normal frame 10 channel 0 target S32 signed32 output 536870912 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f32 0xbf000000 normal frame 10 channel 1 target S32 signed32 output -1073741824 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x7ff0000000000001 sNaN frame 0 channel 0 target S32 signed32 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xfff8000000000042 qNaN frame 0 channel 1 target S32 signed32 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x0000000000000000 zero frame 1 channel 0 target S32 signed32 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x8000000000000000 zero frame 1 channel 1 target S32 signed32 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x0000000000000001 subnormal frame 2 channel 0 target S32 signed32 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x800fffffffffffff subnormal frame 2 channel 1 target S32 signed32 output 0 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3f70000000000000 normal frame 3 channel 0 target S32 signed32 output 8388608 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbf70000000000000 normal frame 3 channel 1 target S32 signed32 output -8388608 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ef0000000000000 normal frame 4 channel 0 target S32 signed32 output 32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbef0000000000000 normal frame 4 channel 1 target S32 signed32 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3eefffffffffffff normal frame 5 channel 0 target S32 signed32 output 32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbeefffffffffffff normal frame 5 channel 1 target S32 signed32 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ef0000000000001 normal frame 6 channel 0 target S32 signed32 output 32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbef0000000000001 normal frame 6 channel 1 target S32 signed32 output -32768 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ff0000000000000 normal frame 7 channel 0 target S32 signed32 output 2147483647 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbff0000000000000 normal frame 7 channel 1 target S32 signed32 output -2147483648 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x7ff0000000000000 infinity frame 8 channel 0 target S32 signed32 output 2147483647 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xfff0000000000000 infinity frame 8 channel 1 target S32 signed32 output -2147483648 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3ff4000000000000 normal frame 9 channel 0 target S32 signed32 output 2147483647 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xc00c000000000000 normal frame 9 channel 1 target S32 signed32 output -2147483648 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0x3fd0000000000000 normal frame 10 channel 0 target S32 signed32 output 536870912 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+int input f64 0xbfe0000000000000 normal frame 10 channel 1 target S32 signed32 output -1073741824 policy wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither
+rf1171 witness os=windows arch=x86_64 sha=e28335c7
 input f32 0x7f800001 sNaN output f64 0x7ff8000020000000 qNaN
 input f32 0xff800123 sNaN output f64 0xfff8002460000000 qNaN
 input f32 0x7fc12345 qNaN output f64 0x7ff82468a0000000 qNaN
@@ -34,11 +211,16 @@ input f64 0xfff8000000000042 qNaN output f32 0xffc00000 qNaN
 input f32 0x7f800001 sNaN intermediate f64 0x7ff8000020000000 qNaN output f32 0x7fc00001 qNaN
 endian input f32 0x7f800001 sNaN little_to_big correct_repacking accepted quiet_bit_output f32 0x7fc00001 qNaN rejected
 test endian_repacking_checks_format_declarations_and_frame_shape ... ok
-test precision_conversion_matches_fixed_ieee_boundaries ... ok
 test endian_repacking_accepts_correctly_repacked_words ... ok
-test endian_repacking_rejects_bit_and_order_mutations ... ok
+test float_to_integer_checks_lengths_and_frame_shape ... ok
+test precision_conversion_matches_fixed_ieee_boundaries ... ok
 test transparent_transfer_preserves_words_and_rejects_mutations ... ok
+test float_to_integer_rejects_policy_width_and_order_mutations ... ok
 test transparent_transfer_checks_frame_shape_and_shared_byte_order ... ok
+test float_to_integer_matches_fixed_policy_boundaries ... ok
+test endian_repacking_rejects_bit_and_order_mutations ... ok
 test precision_conversion_accepts_nan_representation_changes_and_rejects_non_nan ... ok
+test native_float_to_integer_witnesses ... ok
 test native_precision_witnesses ... ok
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
