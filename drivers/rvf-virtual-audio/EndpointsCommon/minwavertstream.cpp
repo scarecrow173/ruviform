@@ -1,4 +1,5 @@
 #include <sysvad.h>
+#include "RvfLifecycleTrace.h"
 #include <limits.h>
 #include <ks.h>
 #include "simple.h"
@@ -90,6 +91,16 @@ Return Value:
 --*/
 {
     PAGED_CODE();
+    CMiniportWaveRT* const traceMiniport = m_pMiniport;
+    PADAPTERCOMMON const traceAdapter = traceMiniport ? traceMiniport->GetAdapterCommObj() : NULL;
+    RVF_LIFECYCLE_TRACE("WaveStreamDestroyEnter",
+        TraceLoggingPointer(traceAdapter, "Adapter"),
+        TraceLoggingPointer(traceMiniport, "Miniport"),
+        TraceLoggingPointer(this, "Stream"),
+        TraceLoggingPointer(m_pPortStream, "PortStream"),
+        TraceLoggingUInt32(m_ulPin, "Pin"),
+        TraceLoggingBoolean(m_bCapture, "Capture"),
+        TraceLoggingUInt32((ULONG)m_KsState, "KsState"));
     if (NULL != m_pMiniport)
     {
         if (m_pAudioModules)
@@ -176,6 +187,13 @@ Return Value:
     ASSERT(m_SidebandStarted == FALSE);
 #endif  // SYSVAD_BTH_BYPASS
 
+    RVF_LIFECYCLE_TRACE("WaveStreamDestroyExit",
+        TraceLoggingPointer(traceAdapter, "Adapter"),
+        TraceLoggingPointer(traceMiniport, "Miniport"),
+        TraceLoggingPointer(this, "Stream"),
+        TraceLoggingPointer(m_pPortStream, "PortStream"),
+        TraceLoggingUInt32(m_ulPin, "Pin"),
+        TraceLoggingBoolean(m_bCapture, "Capture"));
     DPF_ENTER(("[CMiniportWaveRTStream::~CMiniportWaveRTStream]"));
 } // ~CMiniportWaveRTStream
 
@@ -685,6 +703,14 @@ Return Value:
         m_bUnregisterStream = TRUE;
     }
 
+    RVF_LIFECYCLE_TRACE("WaveStreamInitialized",
+        TraceLoggingPointer(m_pMiniport->GetAdapterCommObj(), "Adapter"),
+        TraceLoggingPointer(m_pMiniport, "Miniport"),
+        TraceLoggingPointer(this, "Stream"),
+        TraceLoggingPointer(m_pPortStream, "PortStream"),
+        TraceLoggingUInt32(m_ulPin, "Pin"),
+        TraceLoggingBoolean(m_bCapture, "Capture"),
+        TraceLoggingNTStatus(ntStatus, "Status"));
     return ntStatus;
 } // Init
 
@@ -1931,6 +1957,15 @@ NTSTATUS CMiniportWaveRTStream::SetState
     ULONG           timerAction     = RVF_XRUN_TIMER_ACTION_NONE;
     ULONG           timerApiResult  = 0;
 
+    RVF_LIFECYCLE_TRACE("WaveStreamSetState",
+        TraceLoggingPointer(pAdapterComm, "Adapter"),
+        TraceLoggingPointer(m_pMiniport, "Miniport"),
+        TraceLoggingPointer(this, "Stream"),
+        TraceLoggingPointer(m_pPortStream, "PortStream"),
+        TraceLoggingUInt32(m_ulPin, "Pin"),
+        TraceLoggingBoolean(m_bCapture, "Capture"),
+        TraceLoggingUInt32((ULONG)oldKsState, "OldKsState"),
+        TraceLoggingUInt32((ULONG)State_, "NewKsState"));
     // Spew an event for a pin state change request from portcls
     //Event type: eMINIPORT_PIN_STATE
     //Parameter 1: Current linear buffer position
