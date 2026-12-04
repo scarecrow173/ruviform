@@ -1,0 +1,2 @@
+Developer Mode key: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock
+AllowDevelopmentWithoutDevLicense=1

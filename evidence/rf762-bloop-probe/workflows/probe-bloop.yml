@@ -1,0 +1,214 @@
+name: BLOOP hosted runner probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [probe/bloop-hosted-runner]
+    paths: [.github/workflows/probe-bloop.yml]
+
+permissions: {}
+
+concurrency:
+  group: bloop-hosted-runner-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: github.ref == 'refs/heads/probe/bloop-hosted-runner'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: H1 - runner and OS identity
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP h1-os.txt
+          "run_id=$env:GITHUB_RUN_ID attempt=$env:GITHUB_RUN_ATTEMPT sha=$env:GITHUB_SHA" | Set-Content $path
+          "ImageOS=$env:ImageOS ImageVersion=$env:ImageVersion RUNNER_ARCH=$env:RUNNER_ARCH PSVersion=$($PSVersionTable.PSVersion)" | Add-Content $path
+          Get-CimInstance Win32_OperatingSystem |
+            Select-Object Caption, Version, BuildNumber, OperatingSystemSKU, ProductType, OSArchitecture |
+            Format-List | Out-String | Add-Content $path
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' |
+            Select-Object EditionID, InstallationType, CurrentBuild, UBR, DisplayVersion |
+            Format-List | Out-String | Add-Content $path
+          Get-Content $path
+      - name: Upload OS identity
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h1-os
+          path: ${{ runner.temp }}/h1-os.txt
+          if-no-files-found: error
+
+      - name: H1 - service and System32 inventory
+        if: always()
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP h1-service.txt
+          'Get-Service midisrv:' | Set-Content $path
+          try {
+            Get-Service midisrv -ErrorAction Stop |
+              Select-Object Name, DisplayName, Status, StartType |
+              Format-List | Out-String | Add-Content $path
+          } catch {
+            "$($_.FullyQualifiedErrorId): $($_.Exception.Message)" | Add-Content $path
+          }
+          'sc.exe query midisrv:' | Add-Content $path
+          $PSNativeCommandUseErrorActionPreference = $false
+          & sc.exe query midisrv 2>&1 | Out-String | Add-Content $path
+          "sc.exe exit=$LASTEXITCODE" | Add-Content $path
+          'HKLM:\SYSTEM\CurrentControlSet\Services\midisrv present:' | Add-Content $path
+          Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\midisrv' | Add-Content $path
+          'MIDI-related files in System32:' | Add-Content $path
+          Get-ChildItem "$env:windir\System32" -File |
+            Where-Object { $_.Name -match 'midi|^winmm\.dll$' } |
+            Select-Object Name, Length, @{Name='Version'; Expression={$_.VersionInfo.FileVersion}} |
+            Format-Table -AutoSize | Out-String | Add-Content $path
+          Get-Content $path
+          exit 0 # An absent service is a measurement, not a broken probe.
+      - name: Upload service inventory
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h1-service
+          path: ${{ runner.temp }}/h1-service.txt
+          if-no-files-found: error
+
+      - name: H1 - WinMM device counts
+        if: always()
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP h1-winmm.txt
+          'WinMM: midiInGetNumDevs / midiOutGetNumDevs' | Set-Content $path
+          Add-Type @'
+          using System.Runtime.InteropServices;
+          public static class WinMmCounts {
+              [DllImport("winmm.dll")] public static extern uint midiInGetNumDevs();
+              [DllImport("winmm.dll")] public static extern uint midiOutGetNumDevs();
+          }
+          '@
+          "midiInGetNumDevs=$([WinMmCounts]::midiInGetNumDevs())" | Add-Content $path
+          "midiOutGetNumDevs=$([WinMmCounts]::midiOutGetNumDevs())" | Add-Content $path
+          Get-Content $path
+      - name: Upload WinMM counts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h1-winmm
+          path: ${{ runner.temp }}/h1-winmm.txt
+          if-no-files-found: error
+
+      - name: H2 - enable Developer Mode on the disposable runner
+        id: developer-mode
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP h2-mode.txt
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+          "Developer Mode key: $key" | Set-Content $path
+          try {
+            New-Item $key -Force | Out-Null
+            New-ItemProperty $key -Name AllowDevelopmentWithoutDevLicense -Value 1 -PropertyType DWord -Force | Out-Null
+            $value = Get-ItemPropertyValue $key -Name AllowDevelopmentWithoutDevLicense
+            "AllowDevelopmentWithoutDevLicense=$value" | Add-Content $path
+            if ($value -ne 1) { throw 'Developer Mode registry readback failed.' }
+          } catch {
+            "$($_.FullyQualifiedErrorId): $($_.Exception.Message)" | Add-Content $path
+            throw
+          } finally {
+            Get-Content $path
+          }
+      - name: Upload Developer Mode evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h2-mode
+          path: ${{ runner.temp }}/h2-mode.txt
+          if-no-files-found: error
+
+      - name: H2 - attempt Tools and BLOOP Transports installation once
+        if: always() && steps.developer-mode.outcome == 'success'
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP h2-install
+          New-Item -ItemType Directory $dir | Out-Null
+          $summary = Join-Path $dir summary.txt
+          $base = 'https://github.com/microsoft/MIDI/releases/download/inbox-preview-14'
+          $bundles = @(
+            @{
+              Name = 'Tools'
+              File = 'Windows.MIDI.Services.Tools.0.99.103-preview.14-x64.exe'
+              Sha256 = '322da52afa97898183af145c7775f19a733c2c2a7b0aa3e568dbe83a76666141'
+            }
+            @{
+              Name = 'Transports'
+              File = 'Windows.MIDI.Services.Transports.1.0.52-preview.14-x64.exe'
+              Sha256 = '674b753ac21bd03535dc6f0cae9542d143a353804192284d5cd194f44be07242'
+            }
+          )
+          foreach ($bundle in $bundles) {
+            $url = "$base/$($bundle.File)"
+            $exe = Join-Path $env:RUNNER_TEMP $bundle.File
+            $installerLog = Join-Path $dir "$($bundle.Name).log"
+            "bundle=$($bundle.Name) url=$url" | Add-Content $summary
+            try {
+              Invoke-WebRequest -Uri $url -OutFile $exe -TimeoutSec 90
+              $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
+              "sha256=$hash" | Add-Content $summary
+              if ($hash -ne $bundle.Sha256) { throw 'Release SHA-256 mismatch; installer not executed.' }
+              $signature = Get-AuthenticodeSignature $exe
+              "signature=$($signature.Status) signer=$($signature.SignerCertificate.Subject)" | Add-Content $summary
+              $arguments = "/install /quiet /norestart /log `"$installerLog`""
+              "command=$exe $arguments" | Add-Content $summary
+              $process = Start-Process $exe -ArgumentList $arguments -PassThru
+              if (-not $process.WaitForExit(180000)) {
+                'installer_timeout_seconds=180; stopping installer tree' | Add-Content $summary
+                $PSNativeCommandUseErrorActionPreference = $false
+                & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-String | Add-Content $summary
+              } else {
+                $code = [int] $process.ExitCode
+                "installer_exit=$code (0x$($code.ToString('X8')))" | Add-Content $summary
+              }
+            } catch {
+              "$($_.FullyQualifiedErrorId): $($_.Exception.Message)" | Add-Content $summary
+            }
+          }
+          Get-Content $summary
+          exit 0 # Installer status is recorded separately from evidence collection.
+      - name: Upload installation evidence
+        if: always() && steps.developer-mode.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: h2-install
+          path: ${{ runner.temp }}/h2-install/
+          if-no-files-found: error
+
+      - name: H3 - check installation outcome and service activation precondition
+        if: always()
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP h3-activation.txt
+          $PSNativeCommandUseErrorActionPreference = $false
+          'Post-install sc.exe query midisrv:' | Set-Content $path
+          & sc.exe query midisrv 2>&1 | Out-String | Add-Content $path
+          $serviceExit = $LASTEXITCODE
+          "sc.exe exit=$serviceExit" | Add-Content $path
+          $console = Get-Command midi.exe -ErrorAction SilentlyContinue
+          $tools = Join-Path $env:ProgramFiles 'Windows MIDI Services'
+          $consoles = @($console.Source) + @(
+            Get-ChildItem $tools -Filter midi.exe -File -Recurse -ErrorAction SilentlyContinue |
+              Select-Object -ExpandProperty FullName
+          )
+          "midi.exe locations: $(($consoles | Where-Object { $_ } | Select-Object -Unique) -join '; ')" | Add-Content $path
+          if ($serviceExit -eq 0) {
+            'sc.exe start midisrv:' | Add-Content $path
+            & sc.exe start midisrv 2>&1 | Out-String | Add-Content $path
+            "sc.exe start exit=$LASTEXITCODE" | Add-Content $path
+            & sc.exe query midisrv 2>&1 | Out-String | Add-Content $path
+          } else {
+            'Activation and console enumeration not attempted: service query failed.' | Add-Content $path
+          }
+          Get-Content $path
+          exit 0
+      - name: Upload activation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h3-activation
+          path: ${{ runner.temp }}/h3-activation.txt
+          if-no-files-found: error

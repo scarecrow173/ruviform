@@ -1,0 +1,10 @@
+bundle=Tools url=https://github.com/microsoft/MIDI/releases/download/inbox-preview-14/Windows.MIDI.Services.Tools.0.99.103-preview.14-x64.exe
+sha256=322DA52AFA97898183AF145C7775F19A733C2C2A7B0AA3E568DBE83A76666141
+signature=Valid signer=CN=Pete Brown, O=Pete Brown, L=Gambrills, S=md, C=US
+command=D:\a\_temp\Windows.MIDI.Services.Tools.0.99.103-preview.14-x64.exe /install /quiet /norestart /log "D:\a\_temp\h2-install\Tools.log"
+installer_exit=0 (0x00000000)
+bundle=Transports url=https://github.com/microsoft/MIDI/releases/download/inbox-preview-14/Windows.MIDI.Services.Transports.1.0.52-preview.14-x64.exe
+sha256=674B753AC21BD03535DC6F0CAE9542D143A353804192284D5CD194F44BE07242
+signature=Valid signer=CN=Pete Brown, O=Pete Brown, L=Gambrills, S=md, C=US
+command=D:\a\_temp\Windows.MIDI.Services.Transports.1.0.52-preview.14-x64.exe /install /quiet /norestart /log "D:\a\_temp\h2-install\Transports.log"
+installer_exit=1603 (0x00000643)

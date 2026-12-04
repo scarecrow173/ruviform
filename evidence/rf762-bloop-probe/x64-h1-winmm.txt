@@ -1,0 +1,3 @@
+WinMM: midiInGetNumDevs / midiOutGetNumDevs
+midiInGetNumDevs=0
+midiOutGetNumDevs=1

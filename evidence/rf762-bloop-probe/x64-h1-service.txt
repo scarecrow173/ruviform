@@ -1,0 +1,18 @@
+Get-Service midisrv:
+NoServiceFoundForGivenName,Microsoft.PowerShell.Commands.GetServiceCommand: Cannot find any service with service name 'midisrv'.
+sc.exe query midisrv:
+[SC] EnumQueryServicesStatus:OpenService FAILED 1060:
+
+The specified service does not exist as an installed service.
+
+
+sc.exe exit=1060
+HKLM:\SYSTEM\CurrentControlSet\Services\midisrv present:
+False
+MIDI-related files in System32:
+
+Name                     Length Version
+----                     ------ -------
+midimap.dll               49152 10.0.26100.1882 (WinBuild.160101.0800)
+Windows.Devices.Midi.dll 466944 10.0.26100.33648 (WinBuild.160101.0800)
+winmm.dll                220448 10.0.26100.1 (WinBuild.160101.0800)
