@@ -1,0 +1,103 @@
+command=pnputil.exe /enum-devices /instanceid ROOT\MEDIA\0000 /relations /interfaces /drivers /services
+exit=0 timeout=False
+Microsoft PnP Utility
+Instance ID:                ROOT\MEDIA\0000
+Device Description:         Ruviform Virtual Audio Device
+Class Name:                 MEDIA
+Class GUID:                 {4d36e96c-e325-11ce-bfc1-08002be10318}
+Manufacturer Name:          Ruviform
+Status:                     Started
+Driver Name:                oem12.inf
+Parent:                     HTREE\ROOT\0
+Children:                   SWD\MMDEVAPI\{0.0.0.00000000}.{a1e48e10-9836-48ca-90bd-63570d99a523}
+                            SWD\MMDEVAPI\{0.0.1.00000000}.{c08de8ee-d00a-4098-859a-fc6d242980b0}
+                            SWD\MMDEVAPI\MIDII_088CFC0A.P_0000
+                            SWD\MMDEVAPI\MIDII_088CFC0A.P_0004
+Service:                    RvfVirtualAudio
+Matching Drivers:
+    Driver Name:            oem12.inf
+    Original Name:          rvfvirtualaudio.inf
+    Provider Name:          Ruviform
+    Class Name:             MEDIA
+    Class GUID:             {4d36e96c-e325-11ce-bfc1-08002be10318}
+    Driver Version:         01/01/2025 1.0.0.0
+    Signer Name:            RvfVirtualAudio Probe (rf977)
+    Matching Device ID:     ROOT\RvfVirtualAudio
+    Driver Rank:            00FF0000
+    Driver Status:          Best Ranked / Installed
+Interfaces:
+    Interface Path:         \\?\ROOT#MEDIA#0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\WaveMicIn
+    Interface Description:  RvfVirtualAudio Wave Mic In
+    Interface Class GUID:   {65e8773d-8f56-11d0-a3b9-00a0c9223196}
+    Reference String:       WaveMicIn
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{65e8773e-8f56-11d0-a3b9-00a0c9223196}\WaveSpeaker
+    Interface Description:  RvfVirtualAudio Wave Speaker
+    Interface Class GUID:   {65e8773e-8f56-11d0-a3b9-00a0c9223196}
+    Reference String:       WaveSpeaker
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\MidiLoopback
+    Interface Description:  Ruviform MIDI Loopback
+    Interface Class GUID:   {6994ad04-93ef-11d0-a3cc-00a0c9223196}
+    Reference String:       MidiLoopback
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\TopologyMicIn
+    Interface Description:  RvfVirtualAudio Topology Mic In
+    Interface Class GUID:   {6994ad04-93ef-11d0-a3cc-00a0c9223196}
+    Reference String:       TopologyMicIn
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\TopologySpeaker
+    Interface Description:  RvfVirtualAudio Topology Speaker
+    Interface Class GUID:   {6994ad04-93ef-11d0-a3cc-00a0c9223196}
+    Reference String:       TopologySpeaker
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\WaveMicIn
+    Interface Description:  RvfVirtualAudio Wave Mic In
+    Interface Class GUID:   {6994ad04-93ef-11d0-a3cc-00a0c9223196}
+    Reference String:       WaveMicIn
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\WaveSpeaker
+    Interface Description:  RvfVirtualAudio Wave Speaker
+    Interface Class GUID:   {6994ad04-93ef-11d0-a3cc-00a0c9223196}
+    Reference String:       WaveSpeaker
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{dda54a40-1e4c-11d1-a050-405705c10000}\TopologyMicIn
+    Interface Description:  RvfVirtualAudio Topology Mic In
+    Interface Class GUID:   {dda54a40-1e4c-11d1-a050-405705c10000}
+    Reference String:       TopologyMicIn
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{dda54a40-1e4c-11d1-a050-405705c10000}\TopologySpeaker
+    Interface Description:  RvfVirtualAudio Topology Speaker
+    Interface Class GUID:   {dda54a40-1e4c-11d1-a050-405705c10000}
+    Reference String:       TopologySpeaker
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{eb115ffc-10c8-4964-831d-6dcb02e6f23f}\WaveMicIn
+    Interface Description:  RvfVirtualAudio Wave Mic In
+    Interface Class GUID:   {eb115ffc-10c8-4964-831d-6dcb02e6f23f}
+    Reference String:       WaveMicIn
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{eb115ffc-10c8-4964-831d-6dcb02e6f23f}\WaveSpeaker
+    Interface Description:  RvfVirtualAudio Wave Speaker
+    Interface Class GUID:   {eb115ffc-10c8-4964-831d-6dcb02e6f23f}
+    Reference String:       WaveSpeaker
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\WaveSpeaker
+    Interface Description:  Unknown
+    Interface Class GUID:   {65e8773d-8f56-11d0-a3b9-00a0c9223196}
+    Reference String:       WaveSpeaker
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{65e8773e-8f56-11d0-a3b9-00a0c9223196}\WaveMicIn
+    Interface Description:  Unknown
+    Interface Class GUID:   {65e8773e-8f56-11d0-a3b9-00a0c9223196}
+    Reference String:       WaveMicIn
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{65e8773e-8f56-11d0-a3b9-00a0c9223196}\MidiLoopback
+    Interface Description:  Unknown
+    Interface Class GUID:   {65e8773e-8f56-11d0-a3b9-00a0c9223196}
+    Reference String:       MidiLoopback
+    Interface Status:       Enabled
+    Interface Path:         \\?\ROOT#MEDIA#0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\MidiLoopback
+    Interface Description:  Unknown
+    Interface Class GUID:   {65e8773d-8f56-11d0-a3b9-00a0c9223196}
+    Reference String:       MidiLoopback
+    Interface Status:       Enabled

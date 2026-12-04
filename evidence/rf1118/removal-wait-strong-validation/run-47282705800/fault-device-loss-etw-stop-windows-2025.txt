@@ -1,0 +1,3 @@
+command=logman.exe stop RvfDeviceLoss-2604 -ets
+exit=0 timeout=False
+The command completed successfully.

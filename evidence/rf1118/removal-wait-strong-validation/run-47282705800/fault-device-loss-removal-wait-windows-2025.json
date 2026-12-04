@@ -1,0 +1,206 @@
+{
+  "schema_version": "rf1118-removal-wait/v1",
+  "case": "device_loss_audio",
+  "instance_id": "ROOT\\MEDIA\\0000",
+  "render_endpoint_id": "{0.0.0.00000000}.{a1e48e10-9836-48ca-90bd-63570d99a523}",
+  "capture_endpoint_id": "{0.0.1.00000000}.{c08de8ee-d00a-4098-859a-fc6d242980b0}",
+  "wait_started_utc": "2026-12-04T06:45:53.0994321Z",
+  "wait_finished_utc": "2026-12-04T06:45:54.2102361Z",
+  "elapsed_ms": 1111,
+  "contract": {
+    "overall_timeout_seconds": 15,
+    "poll_interval_ms": 500,
+    "strong_predicate": "eventlog channel 'Microsoft-Windows-Kernel-PnP/Device Enumeration Diagnostic' event id 832 (End removal) whose Device exactly matches the old devnode instance id after the remove invocation; lifecycle ETW AdapterDestroyEnter/AdapterGuardReleaseEnd remains post-hoc corroborating evidence",
+    "weak_predicate": "old devnode absent or Present=false, and each known SWD\\MMDEVAPI endpoint absent, Present=false, or without an OK present interface",
+    "timeout_verdict": "NotRun for bounded evidence timeout; Unsupported for observability failure; never product Pass/Fail from timeout alone",
+    "recreate_policy": "sequential recovery may recreate only when strong and weak terminal evidence are both observed; overlap recreation is not measured by this case"
+  },
+  "verdict": "satisfied",
+  "verdict_reason": "kernel-pnp-removal-end-and-weak-terminal-observed",
+  "case_verdict": null,
+  "recovery_allowed": true,
+  "polls": 2,
+  "strong": {
+    "source": "kernel-pnp-eventlog",
+    "status": "observed",
+    "channel": "Microsoft-Windows-Kernel-PnP/Device Enumeration Diagnostic",
+    "event_id": 832,
+    "query_phase": "after-capture-disable",
+    "since_utc": "2026-12-04T06:45:40.0989030Z",
+    "observed": true,
+    "error": "",
+    "matched_event": {
+      "record_id": 6,
+      "time_utc": "2026-12-04T06:45:40.1265223Z",
+      "device": "ROOT\\MEDIA\\0000"
+    },
+    "candidate_events": [
+      {
+        "record_id": 6,
+        "time_utc": "2026-12-04T06:45:40.1265223Z",
+        "device": "ROOT\\MEDIA\\0000"
+      },
+      {
+        "record_id": 9,
+        "time_utc": "2026-12-04T06:45:40.1422528Z",
+        "device": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{c08de8ee-d00a-4098-859a-fc6d242980b0}"
+      },
+      {
+        "record_id": 12,
+        "time_utc": "2026-12-04T06:45:40.1594899Z",
+        "device": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{a1e48e10-9836-48ca-90bd-63570d99a523}"
+      },
+      {
+        "record_id": 15,
+        "time_utc": "2026-12-04T06:45:40.1774904Z",
+        "device": "SWD\\MMDEVAPI\\MIDII_088CFC0A.P_0004"
+      },
+      {
+        "record_id": 18,
+        "time_utc": "2026-12-04T06:45:40.1961309Z",
+        "device": "SWD\\MMDEVAPI\\MIDII_088CFC0A.P_0000"
+      },
+      {
+        "record_id": 21,
+        "time_utc": "2026-12-04T06:45:40.2235053Z",
+        "device": "ROOT\\MEDIA\\0000"
+      }
+    ],
+    "excluded_before_since_count": 0
+  },
+  "weak": {
+    "status": "terminal",
+    "terminal": true,
+    "final_sample": {
+      "terminal": true,
+      "devnode": {
+        "instance_id": "ROOT\\MEDIA\\0000",
+        "terminal": true,
+        "state": "absent",
+        "count": 0,
+        "present_count": 0,
+        "statuses": "",
+        "problems": "",
+        "error": ""
+      },
+      "interfaces": [
+        {
+          "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{a1e48e10-9836-48ca-90bd-63570d99a523}",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": "",
+          "kind": "render"
+        },
+        {
+          "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{c08de8ee-d00a-4098-859a-fc6d242980b0}",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": "",
+          "kind": "capture"
+        }
+      ],
+      "errors": []
+    },
+    "samples": [
+      {
+        "terminal": true,
+        "devnode": {
+          "instance_id": "ROOT\\MEDIA\\0000",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": ""
+        },
+        "interfaces": [
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{a1e48e10-9836-48ca-90bd-63570d99a523}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "render"
+          },
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{c08de8ee-d00a-4098-859a-fc6d242980b0}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "capture"
+          }
+        ],
+        "errors": []
+      },
+      {
+        "terminal": true,
+        "devnode": {
+          "instance_id": "ROOT\\MEDIA\\0000",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": ""
+        },
+        "interfaces": [
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{a1e48e10-9836-48ca-90bd-63570d99a523}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "render"
+          },
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{c08de8ee-d00a-4098-859a-fc6d242980b0}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "capture"
+          }
+        ],
+        "errors": []
+      }
+    ]
+  },
+  "channel_control": {
+    "channel": "Microsoft-Windows-Kernel-PnP/Device Enumeration Diagnostic",
+    "event_id": 832,
+    "available": true,
+    "originally_enabled": false,
+    "changed": true,
+    "restored": true,
+    "enable_exit": 0,
+    "enable_output": "",
+    "restore_exit": 0,
+    "restore_output": "",
+    "log_mode": "Circular",
+    "restored_enabled": false,
+    "error": ""
+  }
+}

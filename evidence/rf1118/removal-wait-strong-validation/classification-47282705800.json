@@ -1,0 +1,125 @@
+{
+  "schema_version": "rf1118-removal-wait-validation-run/v1",
+  "run_id": "47282705800",
+  "run_url": "https://github.com/scarecrow173/ruviform/actions/runs/47282705800",
+  "head_sha": "d1e09c2a3abdebe8855571f1ec19b781aecbbded",
+  "artifact_name": "virtual-audio-driver-probe-windows-2025-attempt-1",
+  "artifact_id": 15817017033,
+  "artifact_digest": "sha256:dc9c2d2ce8b910c4a89d7c72790baeb76fdcc9e1689e039ffd214a8e4a0134fb",
+  "workflow_conclusion": "success",
+  "trigger": {
+    "remove_recreate_fallback": true,
+    "stimulus_file": "stimulus=remove-recreate instance_id=ROOT\\MEDIA\\0000 completed_utc=2026-12-04T06:45:40.2456737Z"
+  },
+  "wait": {
+    "classification": "Pass",
+    "verdict": "satisfied",
+    "verdict_reason": "kernel-pnp-removal-end-and-weak-terminal-observed",
+    "case_verdict": null,
+    "elapsed_ms": 1111,
+    "polls": 2,
+    "recovery_allowed": true,
+    "strong_status": "observed",
+    "strong_observed": true,
+    "strong_query_phase": "after-capture-disable",
+    "strong_matched_event": {
+      "record_id": 6,
+      "time_utc": "2026-12-04T06:45:40.1265223Z",
+      "device": "ROOT\\MEDIA\\0000"
+    },
+    "excluded_before_since_count": 0,
+    "weak_status": "terminal",
+    "weak_terminal": true,
+    "channel_control": {
+      "channel": "Microsoft-Windows-Kernel-PnP/Device Enumeration Diagnostic",
+      "event_id": 832,
+      "available": true,
+      "originally_enabled": false,
+      "changed": true,
+      "restored": true,
+      "enable_exit": 0,
+      "enable_output": "",
+      "restore_exit": 0,
+      "restore_output": "",
+      "log_mode": "Circular",
+      "restored_enabled": false,
+      "error": ""
+    },
+    "basis": "event id 832 Device=ROOT\\MEDIA\u00000 exact match at 2026-12-04T06:45:40.1265223Z after remove invocation 2026-12-04T06:45:40.0989030Z; weak devnode/render/capture terminal; circular analytic channel disabled before query; restore exit 0 and restored_enabled=false"
+  },
+  "recreate": {
+    "executed": true,
+    "gate_traceable_in_artifact": true,
+    "begin_utc": "2026-12-04T06:45:54.231669Z",
+    "end_utc": "2026-12-04T06:45:54.501760Z",
+    "new_instance_id": "ROOT\\MEDIA\u00001",
+    "devnode_create_bind": "success",
+    "driver_start_classification": "recreate-start-failed",
+    "driver_start_evidence": {
+      "pnp_problem_code_10": true,
+      "problem_status_0x80000011": true,
+      "start_device_exit": {
+        "time_utc": "2026-12-04T06:45:54.436515200Z",
+        "event": "StartDeviceExit",
+        "Fdo": "0xFFFFA285B39E5C40",
+        "Irp": "0xFFFFA285B2A0C010",
+        "Status": "0x80000011"
+      },
+      "adapter_guard_previous_instances": "1",
+      "adapter_guard_release_end": {
+        "time_utc": "2026-12-04T06:45:54.442144600Z",
+        "event": "AdapterGuardReleaseEnd",
+        "Fdo": "0xFFFFA285B0342810",
+        "Adapter": "0xFFFFA285B2D6C980",
+        "RemainingInstances": "0"
+      },
+      "adapter_guard_release_end_minus_start_device_exit_ms": 5.629
+    },
+    "interpretation": "recreate 自体は strong+weak gate 後に実行され、devnode create/bind は成功した。ただし新 devnode の StartDevice は 0x80000011 で失敗し、旧 adapter guard release が StartDeviceExit より 5.629 ms 後だった。event 832 + weak terminal は adapter lifecycle quiescence を保証しなかった。"
+  },
+  "endpoint_capture_reopen": {
+    "endpoint_surface_classification": "not-re-enumerated-after-recreate-start-failed",
+    "endpoint_surface_evidence": "recreated devnode は Problem Code 10 / 0x80000011。45秒 bounded recovery では audio_pairs=0、midi_present=False、AudioEndpoint /connected は No devices were found on the system。timeout 単独ではなく failed start と結び付けて分類する。",
+    "capture_reopen_classification": "Unsupported",
+    "device_loss_result": "Unsupported",
+    "device_loss_observed": "invalidated_0;-control_error_kind_0;-discontinuities_0;-recovery_recovery-failed",
+    "device_loss_detail": "stimulus=remove-recreate; typed-invalidation-not-surfaced;-recovery_observation_no-input-devices-on-this-host",
+    "capture_reopen_basis": "recreated devnode が failed start で endpoint surface 0 のため capture reopen を測定できず、Rust case は no-input-devices-on-this-host で Unsupported。timeout を製品 Pass/Fail に読み替えていない。"
+  },
+  "midi": {
+    "result": "Pass",
+    "observed": "before=True/0; during=False/0; after=False/0",
+    "detail": "ruviform-midi-loopback-disappeared-during-remove-recreate; reappearance-not-observed-in-bounded-recovery",
+    "disappearance_observed": true,
+    "reappearance_observed": false
+  },
+  "non_regression": {
+    "permission_denial_audio": "Pass",
+    "xrun_probe": "Pass",
+    "fault_cases_stage": "ok",
+    "xrun_cases_stage": "error",
+    "xrun_cases_detail": "cases=capture-overflow-drop-input=Fail,capture-content-gap-input-negative=Pass; harness_problems=0",
+    "os_endpoint_wiring": "ok",
+    "native_wasapi_scheduling_probe": "ok",
+    "cpal_wasapi_scheduling_probe": "ok",
+    "note": "capture-overflow-drop-input=Fail は既存の xrun-cases 観測で、この removal-wait harness 変更による回帰とは判断していない。"
+  },
+  "cleanup": {
+    "stage_status": "ok",
+    "detail": "primitive_status=ok; detail=OK; leftovers=0; errors=0",
+    "leftovers_zero": true,
+    "errors_zero": true
+  },
+  "missing_or_limited_evidence": [
+    "capture reopen recovery は endpoint surface 0 のため Unsupported。reopen 成功/失敗そのものは未測定。",
+    "typed stream invalidation は invalidated_0/control_error_kind_0 で従来どおり surface していない。",
+    "Kernel-PnP event 832 と weak terminal は adapter guard release 完了を示さないことが ETW で分かったが、live gate はタスク契約どおり eventlog strong+weak のみで検証した。",
+    "posthoc ETW により event 832 + weak terminal の gate が actual adapter quiescence の false positive だったため、真に sequential な endpoint/capture recovery capability は NotRun。"
+  ],
+  "rerun_decision": "2本目で strong evidence 成功経路を観測したため追加 rerun なし。合計2本、同時実行1本。",
+  "posthoc_contract_finding": {
+    "classification": "kernel-pnp-strong-evidence-insufficient-for-adapter-quiescence",
+    "basis": "eventlog gate は契約どおり Pass だが、ETW では旧 adapter guard release が新 StartDeviceExit より 5.629 ms 後で、ROOT\\MEDIA\u00000 の後続 End removal event も recreate 後に記録された。したがって event 832 + weak terminal を removal 完了そのものと同義には扱えない。",
+    "sequential_recovery_after_actual_adapter_teardown": "NotRun — 実際の adapter guard release 後の recreate ではなかったため、真に sequential な recovery capability はこの run では測定できていない。"
+  }
+}

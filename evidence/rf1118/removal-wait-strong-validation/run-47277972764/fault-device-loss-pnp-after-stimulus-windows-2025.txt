@@ -1,0 +1,4 @@
+command=pnputil.exe /enum-devices /instanceid ROOT\MEDIA\0000 /relations /interfaces /drivers /services
+exit=0 timeout=False
+Microsoft PnP Utility
+No devices were found on the system.

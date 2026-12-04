@@ -1,0 +1,3 @@
+command=logman.exe create trace RvfDeviceLoss-8364 -o D:\a\ruviform\ruviform\fault-device-loss-etw-windows-2025.etl -pf D:\a\ruviform\ruviform\fault-device-loss-etw-windows-2025-providers.txt -f bincirc -max 32 -ets
+exit=0 timeout=False
+The command completed successfully.

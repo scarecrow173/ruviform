@@ -1,0 +1,11 @@
+command=pnputil.exe /enum-devices /instanceid SWD\MMDEVAPI\{0.0.1.00000000}.{1f2de604-cee8-46db-911b-e3d82ac96dfe} /relations
+exit=0 timeout=False
+Microsoft PnP Utility
+Instance ID:                SWD\MMDEVAPI\{0.0.1.00000000}.{1f2de604-cee8-46db-911b-e3d82ac96dfe}
+Device Description:         Ruviform Cable Output (Ruviform Virtual Audio Device)
+Class Name:                 AudioEndpoint
+Class GUID:                 {c166523c-fe0c-4a94-a586-f1a80cfbbf3e}
+Manufacturer Name:          Microsoft
+Status:                     Started
+Driver Name:                audioendpoint.inf
+Parent:                     ROOT\MEDIA\0000
