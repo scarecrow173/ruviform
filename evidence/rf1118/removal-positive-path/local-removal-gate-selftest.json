@@ -1,773 +1,777 @@
 {
-  "schema_version": "rf1118-removal-gate-selftest/v1",
-  "result": "Pass",
-  "total": 12,
-  "failed": 0,
-  "cases": [
-    {
-      "name": "positive ordered sequence",
-      "result": "Pass",
-      "expected": "gate_satisfied/recreate allowed from ordered same-FDO E1,E2",
-      "actual": "gate_satisfied/True/realtime-csv",
-      "evidence": {
-        "evaluation": {
-          "satisfied": true,
-          "failure_reason": "",
-          "e1": {
-            "event_name": "AdapterGuardReleaseEnd",
-            "rendered_event_name": "AdapterGuardReleaseEnd",
-            "utc_filetime": 134408403544010000,
-            "utc": "2026-12-04T06:45:54.4010000Z",
-            "qpc": 7105231000,
-            "qpc_frequency": 10000000,
-            "fdo": "0XFFFFA285B0342810",
-            "adapter": "0xFFFF000000000002",
-            "irp": "",
-            "minor": null,
-            "status": "",
-            "status_success": false,
-            "remaining_instances": 0,
-            "line_number": 2
-          },
-          "e2": {
-            "event_name": "PcDispatchIrpReturn",
-            "rendered_event_name": "PcDispatchIrpReturn",
-            "utc_filetime": 134408403544020000,
-            "utc": "2026-12-04T06:45:54.4020000Z",
-            "qpc": 7105232000,
-            "qpc_frequency": 10000000,
-            "fdo": "0XFFFFA285B0342810",
-            "adapter": "",
-            "irp": "0XFFFF000000000003",
-            "minor": 2,
-            "status": "STATUS_SUCCESS",
-            "status_success": true,
-            "remaining_instances": null,
-            "line_number": 3
-          },
-          "fdo": "0XFFFFA285B0342810",
-          "order": {
-            "satisfied": true,
-            "utc_comparison": "e2-after-e1",
-            "qpc_comparison": "e2-after-e1",
-            "utc_delta_ms": 1.0,
-            "qpc_delta": 1000,
-            "qpc_delta_ms": 0.1
-          },
-          "counts": {
-            "input_facts": 2,
-            "guard_release_zero": 1,
-            "remove_dispatch_minor": 1,
-            "remove_dispatch_success": 1,
-            "same_fdo_pairs": 1,
-            "ordered_pairs": 1
-          },
-          "candidate_facts": [
-            {
-              "event_name": "AdapterGuardReleaseEnd",
-              "rendered_event_name": "AdapterGuardReleaseEnd",
-              "utc_filetime": 134408403544010000,
-              "utc": "2026-12-04T06:45:54.4010000Z",
-              "qpc": 7105231000,
-              "qpc_frequency": 10000000,
-              "fdo": "0XFFFFA285B0342810",
-              "adapter": "0xFFFF000000000002",
-              "irp": "",
-              "minor": null,
-              "status": "",
-              "status_success": false,
-              "remaining_instances": 0,
-              "line_number": 2
-            },
-            {
-              "event_name": "PcDispatchIrpReturn",
-              "rendered_event_name": "PcDispatchIrpReturn",
-              "utc_filetime": 134408403544020000,
-              "utc": "2026-12-04T06:45:54.4020000Z",
-              "qpc": 7105232000,
-              "qpc_frequency": 10000000,
-              "fdo": "0XFFFFA285B0342810",
-              "adapter": "",
-              "irp": "0XFFFF000000000003",
-              "minor": 2,
-              "status": "STATUS_SUCCESS",
-              "status_success": true,
-              "remaining_instances": null,
-              "line_number": 3
-            }
-          ]
-        },
-        "decision": {
-          "verdict": "gate_satisfied",
-          "verdict_reason": "weak-terminal-and-lifecycle-e1-e2-order-observed",
-          "case_verdict": null,
-          "recovery_allowed": true,
-          "source_mode": "realtime-csv",
-          "chosen_lifecycle": {
-            "satisfied": true,
-            "failure_reason": "",
-            "e1": {
-              "event_name": "AdapterGuardReleaseEnd",
-              "rendered_event_name": "AdapterGuardReleaseEnd",
-              "utc_filetime": 134408403544010000,
-              "utc": "2026-12-04T06:45:54.4010000Z",
-              "qpc": 7105231000,
-              "qpc_frequency": 10000000,
-              "fdo": "0XFFFFA285B0342810",
-              "adapter": "0xFFFF000000000002",
-              "irp": "",
-              "minor": null,
-              "status": "",
-              "status_success": false,
-              "remaining_instances": 0,
-              "line_number": 2
-            },
-            "e2": {
-              "event_name": "PcDispatchIrpReturn",
-              "rendered_event_name": "PcDispatchIrpReturn",
-              "utc_filetime": 134408403544020000,
-              "utc": "2026-12-04T06:45:54.4020000Z",
-              "qpc": 7105232000,
-              "qpc_frequency": 10000000,
-              "fdo": "0XFFFFA285B0342810",
-              "adapter": "",
-              "irp": "0XFFFF000000000003",
-              "minor": 2,
-              "status": "STATUS_SUCCESS",
-              "status_success": true,
-              "remaining_instances": null,
-              "line_number": 3
-            },
-            "fdo": "0XFFFFA285B0342810",
-            "order": {
-              "satisfied": true,
-              "utc_comparison": "e2-after-e1",
-              "qpc_comparison": "e2-after-e1",
-              "utc_delta_ms": 1.0,
-              "qpc_delta": 1000,
-              "qpc_delta_ms": 0.1
-            },
-            "counts": {
-              "input_facts": 2,
-              "guard_release_zero": 1,
-              "remove_dispatch_minor": 1,
-              "remove_dispatch_success": 1,
-              "same_fdo_pairs": 1,
-              "ordered_pairs": 1
-            },
-            "candidate_facts": [
-              {
-                "event_name": "AdapterGuardReleaseEnd",
-                "rendered_event_name": "AdapterGuardReleaseEnd",
-                "utc_filetime": 134408403544010000,
-                "utc": "2026-12-04T06:45:54.4010000Z",
-                "qpc": 7105231000,
-                "qpc_frequency": 10000000,
-                "fdo": "0XFFFFA285B0342810",
-                "adapter": "0xFFFF000000000002",
-                "irp": "",
-                "minor": null,
-                "status": "",
-                "status_success": false,
-                "remaining_instances": 0,
-                "line_number": 2
-              },
-              {
-                "event_name": "PcDispatchIrpReturn",
-                "rendered_event_name": "PcDispatchIrpReturn",
-                "utc_filetime": 134408403544020000,
-                "utc": "2026-12-04T06:45:54.4020000Z",
-                "qpc": 7105232000,
-                "qpc_frequency": 10000000,
-                "fdo": "0XFFFFA285B0342810",
-                "adapter": "",
-                "irp": "0XFFFF000000000003",
-                "minor": 2,
-                "status": "STATUS_SUCCESS",
-                "status_success": true,
-                "remaining_instances": null,
-                "line_number": 3
-              }
-            ]
-          },
-          "source_diagnostics": [
-            {
-              "source_mode": "realtime-csv",
-              "usable": true,
-              "reason": "usable",
-              "lifecycle_satisfied": true,
-              "lifecycle_failure_reason": "",
-              "csv_path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-removal-gate-selftest-65264\\positive.csv"
-            }
-          ],
-          "recreate_decision": {
-            "allowed": true,
-            "decision": "recreate-allowed",
-            "reason": "weak-terminal-and-lifecycle-e1-e2-order-observed"
-          }
-        }
-      }
-    },
-    {
-      "name": "missing guard release",
-      "result": "Pass",
-      "expected": "not satisfied/missing-guard-release",
-      "actual": "satisfied=False/missing-guard-release",
-      "evidence": {
-        "satisfied": false,
-        "failure_reason": "missing-guard-release",
-        "e1": null,
-        "e2": null,
-        "fdo": "",
-        "order": {
-          "satisfied": false,
-          "utc_comparison": "not-evaluated",
-          "qpc_comparison": "not-evaluated",
-          "utc_delta_ms": null,
-          "qpc_delta": null,
-          "qpc_delta_ms": null
-        },
-        "counts": {
-          "input_facts": 1,
-          "guard_release_zero": 0,
-          "remove_dispatch_minor": 1,
-          "remove_dispatch_success": 1,
-          "same_fdo_pairs": 0,
-          "ordered_pairs": 0
-        },
-        "candidate_facts": [
-          {
-            "event_name": "PcDispatchIrpReturn",
-            "rendered_event_name": "PcDispatchIrpReturn",
-            "utc_filetime": 134408403544020000,
-            "utc": "2026-12-04T06:45:54.4020000Z",
-            "qpc": 7105232000,
-            "qpc_frequency": 10000000,
-            "fdo": "0XFFFFA285B0342810",
-            "adapter": "",
-            "irp": "0XFFFF000000000003",
-            "minor": 2,
-            "status": "STATUS_SUCCESS",
-            "status_success": true,
-            "remaining_instances": null,
-            "line_number": 2
-          }
-        ]
-      }
-    },
-    {
-      "name": "missing remove dispatch",
-      "result": "Pass",
-      "expected": "not satisfied/missing-remove-dispatch",
-      "actual": "satisfied=False/missing-remove-dispatch",
-      "evidence": {
-        "satisfied": false,
-        "failure_reason": "missing-remove-dispatch",
-        "e1": null,
-        "e2": null,
-        "fdo": "",
-        "order": {
-          "satisfied": false,
-          "utc_comparison": "not-evaluated",
-          "qpc_comparison": "not-evaluated",
-          "utc_delta_ms": null,
-          "qpc_delta": null,
-          "qpc_delta_ms": null
-        },
-        "counts": {
-          "input_facts": 1,
-          "guard_release_zero": 1,
-          "remove_dispatch_minor": 0,
-          "remove_dispatch_success": 0,
-          "same_fdo_pairs": 0,
-          "ordered_pairs": 0
-        },
-        "candidate_facts": [
-          {
-            "event_name": "AdapterGuardReleaseEnd",
-            "rendered_event_name": "AdapterGuardReleaseEnd",
-            "utc_filetime": 134408403544010000,
-            "utc": "2026-12-04T06:45:54.4010000Z",
-            "qpc": 7105231000,
-            "qpc_frequency": 10000000,
-            "fdo": "0XFFFFA285B0342810",
-            "adapter": "0xFFFF000000000002",
-            "irp": "",
-            "minor": null,
-            "status": "",
-            "status_success": false,
-            "remaining_instances": 0,
-            "line_number": 2
-          }
-        ]
-      }
-    },
-    {
-      "name": "wrong order",
-      "result": "Pass",
-      "expected": "not satisfied/wrong-order",
-      "actual": "satisfied=False/wrong-order",
-      "evidence": {
-        "satisfied": false,
-        "failure_reason": "wrong-order",
-        "e1": null,
-        "e2": null,
-        "fdo": "",
-        "order": {
-          "satisfied": false,
-          "utc_comparison": "not-evaluated",
-          "qpc_comparison": "not-evaluated",
-          "utc_delta_ms": null,
-          "qpc_delta": null,
-          "qpc_delta_ms": null
-        },
-        "counts": {
-          "input_facts": 2,
-          "guard_release_zero": 1,
-          "remove_dispatch_minor": 1,
-          "remove_dispatch_success": 1,
-          "same_fdo_pairs": 1,
-          "ordered_pairs": 0
-        },
-        "candidate_facts": [
-          {
-            "event_name": "PcDispatchIrpReturn",
-            "rendered_event_name": "PcDispatchIrpReturn",
-            "utc_filetime": 134408403544005000,
-            "utc": "2026-12-04T06:45:54.4005000Z",
-            "qpc": 7105230500,
-            "qpc_frequency": 10000000,
-            "fdo": "0XFFFFA285B0342810",
-            "adapter": "",
-            "irp": "0XFFFF000000000003",
-            "minor": 2,
-            "status": "STATUS_SUCCESS",
-            "status_success": true,
-            "remaining_instances": null,
-            "line_number": 2
-          },
-          {
-            "event_name": "AdapterGuardReleaseEnd",
-            "rendered_event_name": "AdapterGuardReleaseEnd",
-            "utc_filetime": 134408403544010000,
-            "utc": "2026-12-04T06:45:54.4010000Z",
-            "qpc": 7105231000,
-            "qpc_frequency": 10000000,
-            "fdo": "0XFFFFA285B0342810",
-            "adapter": "0xFFFF000000000002",
-            "irp": "",
-            "minor": null,
-            "status": "",
-            "status_success": false,
-            "remaining_instances": 0,
-            "line_number": 3
-          }
-        ]
-      }
-    },
-    {
-      "name": "different FDO",
-      "result": "Pass",
-      "expected": "not satisfied/different-fdo",
-      "actual": "satisfied=False/different-fdo",
-      "evidence": {
-        "satisfied": false,
-        "failure_reason": "different-fdo",
-        "e1": null,
-        "e2": null,
-        "fdo": "",
-        "order": {
-          "satisfied": false,
-          "utc_comparison": "not-evaluated",
-          "qpc_comparison": "not-evaluated",
-          "utc_delta_ms": null,
-          "qpc_delta": null,
-          "qpc_delta_ms": null
-        },
-        "counts": {
-          "input_facts": 2,
-          "guard_release_zero": 1,
-          "remove_dispatch_minor": 1,
-          "remove_dispatch_success": 1,
-          "same_fdo_pairs": 0,
-          "ordered_pairs": 0
-        },
-        "candidate_facts": [
-          {
-            "event_name": "AdapterGuardReleaseEnd",
-            "rendered_event_name": "AdapterGuardReleaseEnd",
-            "utc_filetime": 134408403544010000,
-            "utc": "2026-12-04T06:45:54.4010000Z",
-            "qpc": 7105231000,
-            "qpc_frequency": 10000000,
-            "fdo": "0XFFFFA285B0342810",
-            "adapter": "0xFFFF000000000002",
-            "irp": "",
-            "minor": null,
-            "status": "",
-            "status_success": false,
-            "remaining_instances": 0,
-            "line_number": 2
-          },
-          {
-            "event_name": "PcDispatchIrpReturn",
-            "rendered_event_name": "PcDispatchIrpReturn",
-            "utc_filetime": 134408403544020000,
-            "utc": "2026-12-04T06:45:54.4020000Z",
-            "qpc": 7105232000,
-            "qpc_frequency": 10000000,
-            "fdo": "0XFFFFA285B9999999",
-            "adapter": "",
-            "irp": "0XFFFF000000000003",
-            "minor": 2,
-            "status": "STATUS_SUCCESS",
-            "status_success": true,
-            "remaining_instances": null,
-            "line_number": 3
-          }
-        ]
-      }
-    },
-    {
-      "name": "non-success status",
-      "result": "Pass",
-      "expected": "not satisfied/non-success-status",
-      "actual": "satisfied=False/non-success-status",
-      "evidence": {
-        "satisfied": false,
-        "failure_reason": "non-success-status",
-        "e1": null,
-        "e2": null,
-        "fdo": "",
-        "order": {
-          "satisfied": false,
-          "utc_comparison": "not-evaluated",
-          "qpc_comparison": "not-evaluated",
-          "utc_delta_ms": null,
-          "qpc_delta": null,
-          "qpc_delta_ms": null
-        },
-        "counts": {
-          "input_facts": 2,
-          "guard_release_zero": 1,
-          "remove_dispatch_minor": 1,
-          "remove_dispatch_success": 0,
-          "same_fdo_pairs": 0,
-          "ordered_pairs": 0
-        },
-        "candidate_facts": [
-          {
-            "event_name": "AdapterGuardReleaseEnd",
-            "rendered_event_name": "AdapterGuardReleaseEnd",
-            "utc_filetime": 134408403544010000,
-            "utc": "2026-12-04T06:45:54.4010000Z",
-            "qpc": 7105231000,
-            "qpc_frequency": 10000000,
-            "fdo": "0XFFFFA285B0342810",
-            "adapter": "0xFFFF000000000002",
-            "irp": "",
-            "minor": null,
-            "status": "",
-            "status_success": false,
-            "remaining_instances": 0,
-            "line_number": 2
-          },
-          {
-            "event_name": "PcDispatchIrpReturn",
-            "rendered_event_name": "PcDispatchIrpReturn",
-            "utc_filetime": 134408403544020000,
-            "utc": "2026-12-04T06:45:54.4020000Z",
-            "qpc": 7105232000,
-            "qpc_frequency": 10000000,
-            "fdo": "0XFFFFA285B0342810",
-            "adapter": "",
-            "irp": "0XFFFF000000000003",
-            "minor": 2,
-            "status": "STATUS_DEVICE_BUSY",
-            "status_success": false,
-            "remaining_instances": null,
-            "line_number": 3
-          }
-        ]
-      }
-    },
-    {
-      "name": "malformed/partial CSV",
-      "result": "Pass",
-      "expected": "malformed artifact never becomes quiescence",
-      "actual": "malformed=1/observability_unsupported/False",
-      "evidence": {
-        "read": {
-          "path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-removal-gate-selftest-65264\\malformed-partial.csv",
-          "exists": true,
-          "header_present": true,
-          "line_count": 4,
-          "target_fact_count": 2,
-          "excluded_before_since_count": 0,
-          "ignored_line_count": 0,
-          "malformed_count": 1,
-          "malformed_samples": [
-            {
-              "line_number": 4,
-              "error": "guard-release-fields-truncated",
-              "line_excerpt": "AdapterGuardReleaseEnd,0,0,0,11,5,0,0,0x0000000000000000,0x00000004,0x00001018,0,,,{00000000-0000-0000-0000-000000000000},,134408403544010000,0,0,7105231000,10000000,\"AdapterGuardR"
-            }
-          ],
-          "facts": [
-            {
-              "event_name": "AdapterGuardReleaseEnd",
-              "rendered_event_name": "AdapterGuardReleaseEnd",
-              "utc_filetime": 134408403544010000,
-              "utc": "2026-12-04T06:45:54.4010000Z",
-              "qpc": 7105231000,
-              "qpc_frequency": 10000000,
-              "fdo": "0XFFFFA285B0342810",
-              "adapter": "0xFFFF000000000002",
-              "irp": "",
-              "minor": null,
-              "status": "",
-              "status_success": false,
-              "remaining_instances": 0,
-              "line_number": 2
-            },
-            {
-              "event_name": "PcDispatchIrpReturn",
-              "rendered_event_name": "PcDispatchIrpReturn",
-              "utc_filetime": 134408403544020000,
-              "utc": "2026-12-04T06:45:54.4020000Z",
-              "qpc": 7105232000,
-              "qpc_frequency": 10000000,
-              "fdo": "0XFFFFA285B0342810",
-              "adapter": "",
-              "irp": "0XFFFF000000000003",
-              "minor": 2,
-              "status": "STATUS_SUCCESS",
-              "status_success": true,
-              "remaining_instances": null,
-              "line_number": 3
-            }
-          ]
-        },
-        "decision": {
-          "verdict": "observability_unsupported",
-          "verdict_reason": "no-usable-lifecycle-observability-path",
-          "case_verdict": "Unsupported",
-          "recovery_allowed": false,
-          "source_mode": "none",
-          "chosen_lifecycle": null,
-          "source_diagnostics": [
-            {
-              "source_mode": "realtime-csv",
-              "usable": false,
-              "reason": "csv-malformed-1",
-              "lifecycle_satisfied": true,
-              "lifecycle_failure_reason": "",
-              "csv_path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-removal-gate-selftest-65264\\malformed-partial.csv"
-            }
-          ],
-          "recreate_decision": {
-            "allowed": false,
-            "decision": "blocked-observability_unsupported",
-            "reason": "no-usable-lifecycle-observability-path"
-          }
-        }
-      }
-    },
-    {
-      "name": "real-time unsupported to deferred decode",
-      "result": "Pass",
-      "expected": "deferred-file-csv fallback can satisfy the same causal predicate",
-      "actual": "gate_satisfied/deferred-file-csv",
-      "evidence": {
-        "verdict": "gate_satisfied",
-        "verdict_reason": "weak-terminal-and-lifecycle-e1-e2-order-observed",
-        "case_verdict": null,
-        "recovery_allowed": true,
-        "source_mode": "deferred-file-csv",
-        "chosen_lifecycle": {
-          "satisfied": true,
-          "failure_reason": "",
-          "e1": {
-            "event_name": "AdapterGuardReleaseEnd",
-            "rendered_event_name": "AdapterGuardReleaseEnd",
-            "utc_filetime": 134408403544010000,
-            "utc": "2026-12-04T06:45:54.4010000Z",
-            "qpc": 7105231000,
-            "qpc_frequency": 10000000,
-            "fdo": "0XFFFFA285B0342810",
-            "adapter": "0xFFFF000000000002",
-            "irp": "",
-            "minor": null,
-            "status": "",
-            "status_success": false,
-            "remaining_instances": 0,
-            "line_number": 2
-          },
-          "e2": {
-            "event_name": "PcDispatchIrpReturn",
-            "rendered_event_name": "PcDispatchIrpReturn",
-            "utc_filetime": 134408403544020000,
-            "utc": "2026-12-04T06:45:54.4020000Z",
-            "qpc": 7105232000,
-            "qpc_frequency": 10000000,
-            "fdo": "0XFFFFA285B0342810",
-            "adapter": "",
-            "irp": "0XFFFF000000000003",
-            "minor": 2,
-            "status": "STATUS_SUCCESS",
-            "status_success": true,
-            "remaining_instances": null,
-            "line_number": 3
-          },
-          "fdo": "0XFFFFA285B0342810",
-          "order": {
-            "satisfied": true,
-            "utc_comparison": "e2-after-e1",
-            "qpc_comparison": "e2-after-e1",
-            "utc_delta_ms": 1.0,
-            "qpc_delta": 1000,
-            "qpc_delta_ms": 0.1
-          },
-          "counts": {
-            "input_facts": 2,
-            "guard_release_zero": 1,
-            "remove_dispatch_minor": 1,
-            "remove_dispatch_success": 1,
-            "same_fdo_pairs": 1,
-            "ordered_pairs": 1
-          },
-          "candidate_facts": [
-            {
-              "event_name": "AdapterGuardReleaseEnd",
-              "rendered_event_name": "AdapterGuardReleaseEnd",
-              "utc_filetime": 134408403544010000,
-              "utc": "2026-12-04T06:45:54.4010000Z",
-              "qpc": 7105231000,
-              "qpc_frequency": 10000000,
-              "fdo": "0XFFFFA285B0342810",
-              "adapter": "0xFFFF000000000002",
-              "irp": "",
-              "minor": null,
-              "status": "",
-              "status_success": false,
-              "remaining_instances": 0,
-              "line_number": 2
-            },
-            {
-              "event_name": "PcDispatchIrpReturn",
-              "rendered_event_name": "PcDispatchIrpReturn",
-              "utc_filetime": 134408403544020000,
-              "utc": "2026-12-04T06:45:54.4020000Z",
-              "qpc": 7105232000,
-              "qpc_frequency": 10000000,
-              "fdo": "0XFFFFA285B0342810",
-              "adapter": "",
-              "irp": "0XFFFF000000000003",
-              "minor": 2,
-              "status": "STATUS_SUCCESS",
-              "status_success": true,
-              "remaining_instances": null,
-              "line_number": 3
-            }
-          ]
-        },
-        "source_diagnostics": [
-          {
-            "source_mode": "realtime-csv",
-            "usable": false,
-            "reason": "start-failed:realtime-start-failed",
-            "lifecycle_satisfied": false,
-            "lifecycle_failure_reason": "not-evaluated",
-            "csv_path": ""
-          },
-          {
-            "source_mode": "deferred-file-csv",
-            "usable": true,
-            "reason": "usable",
-            "lifecycle_satisfied": true,
-            "lifecycle_failure_reason": "",
-            "csv_path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-removal-gate-selftest-65264\\positive.csv"
-          }
-        ],
-        "recreate_decision": {
-          "allowed": true,
-          "decision": "recreate-allowed",
-          "reason": "weak-terminal-and-lifecycle-e1-e2-order-observed"
-        }
-      }
-    },
-    {
-      "name": "neither path available",
-      "result": "Pass",
-      "expected": "observability_unsupported/Unsupported/no recreate",
-      "actual": "observability_unsupported/Unsupported/False",
-      "evidence": {
-        "verdict": "observability_unsupported",
-        "verdict_reason": "no-usable-lifecycle-observability-path",
-        "case_verdict": "Unsupported",
-        "recovery_allowed": false,
-        "source_mode": "none",
-        "chosen_lifecycle": null,
-        "source_diagnostics": [
-          {
-            "source_mode": "realtime-csv",
-            "usable": false,
-            "reason": "start-failed:realtime-start-failed",
-            "lifecycle_satisfied": false,
-            "lifecycle_failure_reason": "not-evaluated",
-            "csv_path": ""
-          },
-          {
-            "source_mode": "deferred-file-csv",
-            "usable": false,
-            "reason": "start-failed:file-start-failed",
-            "lifecycle_satisfied": false,
-            "lifecycle_failure_reason": "not-evaluated",
-            "csv_path": ""
-          }
-        ],
-        "recreate_decision": {
-          "allowed": false,
-          "decision": "blocked-observability_unsupported",
-          "reason": "no-usable-lifecycle-observability-path"
-        }
-      }
-    },
-    {
-      "name": "handle-release schema positive",
-      "result": "Pass",
-      "expected": "valid attempted service restart phase",
-      "actual": "valid=True missing=",
-      "evidence": {
-        "valid": true,
-        "missing_facts": [],
-        "checked_utc": "2026-12-04T16:06:16Z"
-      }
-    },
-    {
-      "name": "handle-release schema negative",
-      "result": "Pass",
-      "expected": "missing timing is invalid schema evidence",
-      "actual": "valid=False missing=timing",
-      "evidence": {
-        "valid": false,
-        "missing_facts": [
-          "timing"
-        ],
-        "checked_utc": "2026-12-04T16:06:16Z"
-      }
-    },
-    {
-      "name": "handle-release schema not-run",
-      "result": "Pass",
-      "expected": "not-run phase is explicit and non-causal",
-      "actual": "valid=True attempted=False",
-      "evidence": {
-        "valid": true,
-        "missing_facts": [],
-        "checked_utc": "2026-12-04T16:06:16Z"
-      }
-    }
-  ],
-  "recorded_utc": "2026-12-04T16:06:16Z"
+    "schema_version":  "rf1118-removal-gate-selftest/v1",
+    "result":  "Pass",
+    "total":  12,
+    "failed":  0,
+    "cases":  [
+                  {
+                      "name":  "positive ordered sequence",
+                      "result":  "Pass",
+                      "expected":  "gate_satisfied/recreate allowed from ordered same-FDO E1,E2",
+                      "actual":  "gate_satisfied/True/realtime-csv",
+                      "evidence":  {
+                                       "evaluation":  {
+                                                          "satisfied":  true,
+                                                          "failure_reason":  "",
+                                                          "e1":  {
+                                                                     "event_name":  "AdapterGuardReleaseEnd",
+                                                                     "rendered_event_name":  "AdapterGuardReleaseEnd",
+                                                                     "utc_filetime":  134408403544010000,
+                                                                     "utc":  "2026-12-04T06:45:54.4010000Z",
+                                                                     "qpc":  7105231000,
+                                                                     "qpc_frequency":  10000000,
+                                                                     "fdo":  "0XFFFFA285B0342810",
+                                                                     "adapter":  "0xFFFF000000000002",
+                                                                     "irp":  "",
+                                                                     "minor":  null,
+                                                                     "status":  "",
+                                                                     "status_success":  false,
+                                                                     "remaining_instances":  0,
+                                                                     "line_number":  2
+                                                                 },
+                                                          "e2":  {
+                                                                     "event_name":  "PcDispatchIrpReturn",
+                                                                     "rendered_event_name":  "PcDispatchIrpReturn",
+                                                                     "utc_filetime":  134408403544020000,
+                                                                     "utc":  "2026-12-04T06:45:54.4020000Z",
+                                                                     "qpc":  7105232000,
+                                                                     "qpc_frequency":  10000000,
+                                                                     "fdo":  "0XFFFFA285B0342810",
+                                                                     "adapter":  "",
+                                                                     "irp":  "0XFFFF000000000003",
+                                                                     "minor":  2,
+                                                                     "status":  "STATUS_SUCCESS",
+                                                                     "status_success":  true,
+                                                                     "remaining_instances":  null,
+                                                                     "line_number":  3
+                                                                 },
+                                                          "fdo":  "0XFFFFA285B0342810",
+                                                          "order":  {
+                                                                        "satisfied":  true,
+                                                                        "utc_comparison":  "e2-after-e1",
+                                                                        "qpc_comparison":  "e2-after-e1",
+                                                                        "utc_delta_ms":  1,
+                                                                        "qpc_delta":  1000,
+                                                                        "qpc_delta_ms":  0.1
+                                                                    },
+                                                          "counts":  {
+                                                                         "input_facts":  2,
+                                                                         "guard_release_zero":  1,
+                                                                         "remove_dispatch_minor":  1,
+                                                                         "remove_dispatch_success":  1,
+                                                                         "same_fdo_pairs":  1,
+                                                                         "ordered_pairs":  1
+                                                                     },
+                                                          "candidate_facts":  [
+                                                                                  {
+                                                                                      "event_name":  "AdapterGuardReleaseEnd",
+                                                                                      "rendered_event_name":  "AdapterGuardReleaseEnd",
+                                                                                      "utc_filetime":  134408403544010000,
+                                                                                      "utc":  "2026-12-04T06:45:54.4010000Z",
+                                                                                      "qpc":  7105231000,
+                                                                                      "qpc_frequency":  10000000,
+                                                                                      "fdo":  "0XFFFFA285B0342810",
+                                                                                      "adapter":  "0xFFFF000000000002",
+                                                                                      "irp":  "",
+                                                                                      "minor":  null,
+                                                                                      "status":  "",
+                                                                                      "status_success":  false,
+                                                                                      "remaining_instances":  0,
+                                                                                      "line_number":  2
+                                                                                  },
+                                                                                  {
+                                                                                      "event_name":  "PcDispatchIrpReturn",
+                                                                                      "rendered_event_name":  "PcDispatchIrpReturn",
+                                                                                      "utc_filetime":  134408403544020000,
+                                                                                      "utc":  "2026-12-04T06:45:54.4020000Z",
+                                                                                      "qpc":  7105232000,
+                                                                                      "qpc_frequency":  10000000,
+                                                                                      "fdo":  "0XFFFFA285B0342810",
+                                                                                      "adapter":  "",
+                                                                                      "irp":  "0XFFFF000000000003",
+                                                                                      "minor":  2,
+                                                                                      "status":  "STATUS_SUCCESS",
+                                                                                      "status_success":  true,
+                                                                                      "remaining_instances":  null,
+                                                                                      "line_number":  3
+                                                                                  }
+                                                                              ]
+                                                      },
+                                       "decision":  {
+                                                        "verdict":  "gate_satisfied",
+                                                        "verdict_reason":  "weak-terminal-and-lifecycle-e1-e2-order-observed",
+                                                        "case_verdict":  null,
+                                                        "recovery_allowed":  true,
+                                                        "source_mode":  "realtime-csv",
+                                                        "chosen_lifecycle":  {
+                                                                                 "satisfied":  true,
+                                                                                 "failure_reason":  "",
+                                                                                 "e1":  {
+                                                                                            "event_name":  "AdapterGuardReleaseEnd",
+                                                                                            "rendered_event_name":  "AdapterGuardReleaseEnd",
+                                                                                            "utc_filetime":  134408403544010000,
+                                                                                            "utc":  "2026-12-04T06:45:54.4010000Z",
+                                                                                            "qpc":  7105231000,
+                                                                                            "qpc_frequency":  10000000,
+                                                                                            "fdo":  "0XFFFFA285B0342810",
+                                                                                            "adapter":  "0xFFFF000000000002",
+                                                                                            "irp":  "",
+                                                                                            "minor":  null,
+                                                                                            "status":  "",
+                                                                                            "status_success":  false,
+                                                                                            "remaining_instances":  0,
+                                                                                            "line_number":  2
+                                                                                        },
+                                                                                 "e2":  {
+                                                                                            "event_name":  "PcDispatchIrpReturn",
+                                                                                            "rendered_event_name":  "PcDispatchIrpReturn",
+                                                                                            "utc_filetime":  134408403544020000,
+                                                                                            "utc":  "2026-12-04T06:45:54.4020000Z",
+                                                                                            "qpc":  7105232000,
+                                                                                            "qpc_frequency":  10000000,
+                                                                                            "fdo":  "0XFFFFA285B0342810",
+                                                                                            "adapter":  "",
+                                                                                            "irp":  "0XFFFF000000000003",
+                                                                                            "minor":  2,
+                                                                                            "status":  "STATUS_SUCCESS",
+                                                                                            "status_success":  true,
+                                                                                            "remaining_instances":  null,
+                                                                                            "line_number":  3
+                                                                                        },
+                                                                                 "fdo":  "0XFFFFA285B0342810",
+                                                                                 "order":  {
+                                                                                               "satisfied":  true,
+                                                                                               "utc_comparison":  "e2-after-e1",
+                                                                                               "qpc_comparison":  "e2-after-e1",
+                                                                                               "utc_delta_ms":  1,
+                                                                                               "qpc_delta":  1000,
+                                                                                               "qpc_delta_ms":  0.1
+                                                                                           },
+                                                                                 "counts":  {
+                                                                                                "input_facts":  2,
+                                                                                                "guard_release_zero":  1,
+                                                                                                "remove_dispatch_minor":  1,
+                                                                                                "remove_dispatch_success":  1,
+                                                                                                "same_fdo_pairs":  1,
+                                                                                                "ordered_pairs":  1
+                                                                                            },
+                                                                                 "candidate_facts":  [
+                                                                                                         {
+                                                                                                             "event_name":  "AdapterGuardReleaseEnd",
+                                                                                                             "rendered_event_name":  "AdapterGuardReleaseEnd",
+                                                                                                             "utc_filetime":  134408403544010000,
+                                                                                                             "utc":  "2026-12-04T06:45:54.4010000Z",
+                                                                                                             "qpc":  7105231000,
+                                                                                                             "qpc_frequency":  10000000,
+                                                                                                             "fdo":  "0XFFFFA285B0342810",
+                                                                                                             "adapter":  "0xFFFF000000000002",
+                                                                                                             "irp":  "",
+                                                                                                             "minor":  null,
+                                                                                                             "status":  "",
+                                                                                                             "status_success":  false,
+                                                                                                             "remaining_instances":  0,
+                                                                                                             "line_number":  2
+                                                                                                         },
+                                                                                                         {
+                                                                                                             "event_name":  "PcDispatchIrpReturn",
+                                                                                                             "rendered_event_name":  "PcDispatchIrpReturn",
+                                                                                                             "utc_filetime":  134408403544020000,
+                                                                                                             "utc":  "2026-12-04T06:45:54.4020000Z",
+                                                                                                             "qpc":  7105232000,
+                                                                                                             "qpc_frequency":  10000000,
+                                                                                                             "fdo":  "0XFFFFA285B0342810",
+                                                                                                             "adapter":  "",
+                                                                                                             "irp":  "0XFFFF000000000003",
+                                                                                                             "minor":  2,
+                                                                                                             "status":  "STATUS_SUCCESS",
+                                                                                                             "status_success":  true,
+                                                                                                             "remaining_instances":  null,
+                                                                                                             "line_number":  3
+                                                                                                         }
+                                                                                                     ]
+                                                                             },
+                                                        "source_diagnostics":  [
+                                                                                   {
+                                                                                       "source_mode":  "realtime-csv",
+                                                                                       "usable":  true,
+                                                                                       "reason":  "usable",
+                                                                                       "lifecycle_satisfied":  true,
+                                                                                       "lifecycle_failure_reason":  "",
+                                                                                       "csv_path":  "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-removal-gate-selftest-67864\\positive.csv"
+                                                                                   }
+                                                                               ],
+                                                        "recreate_decision":  {
+                                                                                  "allowed":  true,
+                                                                                  "decision":  "recreate-allowed",
+                                                                                  "reason":  "weak-terminal-and-lifecycle-e1-e2-order-observed"
+                                                                              }
+                                                    }
+                                   }
+                  },
+                  {
+                      "name":  "missing guard release",
+                      "result":  "Pass",
+                      "expected":  "not satisfied/missing-guard-release",
+                      "actual":  "satisfied=False/missing-guard-release",
+                      "evidence":  {
+                                       "satisfied":  false,
+                                       "failure_reason":  "missing-guard-release",
+                                       "e1":  null,
+                                       "e2":  null,
+                                       "fdo":  "",
+                                       "order":  {
+                                                     "satisfied":  false,
+                                                     "utc_comparison":  "not-evaluated",
+                                                     "qpc_comparison":  "not-evaluated",
+                                                     "utc_delta_ms":  null,
+                                                     "qpc_delta":  null,
+                                                     "qpc_delta_ms":  null
+                                                 },
+                                       "counts":  {
+                                                      "input_facts":  1,
+                                                      "guard_release_zero":  0,
+                                                      "remove_dispatch_minor":  1,
+                                                      "remove_dispatch_success":  1,
+                                                      "same_fdo_pairs":  0,
+                                                      "ordered_pairs":  0
+                                                  },
+                                       "candidate_facts":  [
+                                                               {
+                                                                   "event_name":  "PcDispatchIrpReturn",
+                                                                   "rendered_event_name":  "PcDispatchIrpReturn",
+                                                                   "utc_filetime":  134408403544020000,
+                                                                   "utc":  "2026-12-04T06:45:54.4020000Z",
+                                                                   "qpc":  7105232000,
+                                                                   "qpc_frequency":  10000000,
+                                                                   "fdo":  "0XFFFFA285B0342810",
+                                                                   "adapter":  "",
+                                                                   "irp":  "0XFFFF000000000003",
+                                                                   "minor":  2,
+                                                                   "status":  "STATUS_SUCCESS",
+                                                                   "status_success":  true,
+                                                                   "remaining_instances":  null,
+                                                                   "line_number":  2
+                                                               }
+                                                           ]
+                                   }
+                  },
+                  {
+                      "name":  "missing remove dispatch",
+                      "result":  "Pass",
+                      "expected":  "not satisfied/missing-remove-dispatch",
+                      "actual":  "satisfied=False/missing-remove-dispatch",
+                      "evidence":  {
+                                       "satisfied":  false,
+                                       "failure_reason":  "missing-remove-dispatch",
+                                       "e1":  null,
+                                       "e2":  null,
+                                       "fdo":  "",
+                                       "order":  {
+                                                     "satisfied":  false,
+                                                     "utc_comparison":  "not-evaluated",
+                                                     "qpc_comparison":  "not-evaluated",
+                                                     "utc_delta_ms":  null,
+                                                     "qpc_delta":  null,
+                                                     "qpc_delta_ms":  null
+                                                 },
+                                       "counts":  {
+                                                      "input_facts":  1,
+                                                      "guard_release_zero":  1,
+                                                      "remove_dispatch_minor":  0,
+                                                      "remove_dispatch_success":  0,
+                                                      "same_fdo_pairs":  0,
+                                                      "ordered_pairs":  0
+                                                  },
+                                       "candidate_facts":  [
+                                                               {
+                                                                   "event_name":  "AdapterGuardReleaseEnd",
+                                                                   "rendered_event_name":  "AdapterGuardReleaseEnd",
+                                                                   "utc_filetime":  134408403544010000,
+                                                                   "utc":  "2026-12-04T06:45:54.4010000Z",
+                                                                   "qpc":  7105231000,
+                                                                   "qpc_frequency":  10000000,
+                                                                   "fdo":  "0XFFFFA285B0342810",
+                                                                   "adapter":  "0xFFFF000000000002",
+                                                                   "irp":  "",
+                                                                   "minor":  null,
+                                                                   "status":  "",
+                                                                   "status_success":  false,
+                                                                   "remaining_instances":  0,
+                                                                   "line_number":  2
+                                                               }
+                                                           ]
+                                   }
+                  },
+                  {
+                      "name":  "wrong order",
+                      "result":  "Pass",
+                      "expected":  "not satisfied/wrong-order",
+                      "actual":  "satisfied=False/wrong-order",
+                      "evidence":  {
+                                       "satisfied":  false,
+                                       "failure_reason":  "wrong-order",
+                                       "e1":  null,
+                                       "e2":  null,
+                                       "fdo":  "",
+                                       "order":  {
+                                                     "satisfied":  false,
+                                                     "utc_comparison":  "not-evaluated",
+                                                     "qpc_comparison":  "not-evaluated",
+                                                     "utc_delta_ms":  null,
+                                                     "qpc_delta":  null,
+                                                     "qpc_delta_ms":  null
+                                                 },
+                                       "counts":  {
+                                                      "input_facts":  2,
+                                                      "guard_release_zero":  1,
+                                                      "remove_dispatch_minor":  1,
+                                                      "remove_dispatch_success":  1,
+                                                      "same_fdo_pairs":  1,
+                                                      "ordered_pairs":  0
+                                                  },
+                                       "candidate_facts":  [
+                                                               {
+                                                                   "event_name":  "PcDispatchIrpReturn",
+                                                                   "rendered_event_name":  "PcDispatchIrpReturn",
+                                                                   "utc_filetime":  134408403544005000,
+                                                                   "utc":  "2026-12-04T06:45:54.4005000Z",
+                                                                   "qpc":  7105230500,
+                                                                   "qpc_frequency":  10000000,
+                                                                   "fdo":  "0XFFFFA285B0342810",
+                                                                   "adapter":  "",
+                                                                   "irp":  "0XFFFF000000000003",
+                                                                   "minor":  2,
+                                                                   "status":  "STATUS_SUCCESS",
+                                                                   "status_success":  true,
+                                                                   "remaining_instances":  null,
+                                                                   "line_number":  2
+                                                               },
+                                                               {
+                                                                   "event_name":  "AdapterGuardReleaseEnd",
+                                                                   "rendered_event_name":  "AdapterGuardReleaseEnd",
+                                                                   "utc_filetime":  134408403544010000,
+                                                                   "utc":  "2026-12-04T06:45:54.4010000Z",
+                                                                   "qpc":  7105231000,
+                                                                   "qpc_frequency":  10000000,
+                                                                   "fdo":  "0XFFFFA285B0342810",
+                                                                   "adapter":  "0xFFFF000000000002",
+                                                                   "irp":  "",
+                                                                   "minor":  null,
+                                                                   "status":  "",
+                                                                   "status_success":  false,
+                                                                   "remaining_instances":  0,
+                                                                   "line_number":  3
+                                                               }
+                                                           ]
+                                   }
+                  },
+                  {
+                      "name":  "different FDO",
+                      "result":  "Pass",
+                      "expected":  "not satisfied/different-fdo",
+                      "actual":  "satisfied=False/different-fdo",
+                      "evidence":  {
+                                       "satisfied":  false,
+                                       "failure_reason":  "different-fdo",
+                                       "e1":  null,
+                                       "e2":  null,
+                                       "fdo":  "",
+                                       "order":  {
+                                                     "satisfied":  false,
+                                                     "utc_comparison":  "not-evaluated",
+                                                     "qpc_comparison":  "not-evaluated",
+                                                     "utc_delta_ms":  null,
+                                                     "qpc_delta":  null,
+                                                     "qpc_delta_ms":  null
+                                                 },
+                                       "counts":  {
+                                                      "input_facts":  2,
+                                                      "guard_release_zero":  1,
+                                                      "remove_dispatch_minor":  1,
+                                                      "remove_dispatch_success":  1,
+                                                      "same_fdo_pairs":  0,
+                                                      "ordered_pairs":  0
+                                                  },
+                                       "candidate_facts":  [
+                                                               {
+                                                                   "event_name":  "AdapterGuardReleaseEnd",
+                                                                   "rendered_event_name":  "AdapterGuardReleaseEnd",
+                                                                   "utc_filetime":  134408403544010000,
+                                                                   "utc":  "2026-12-04T06:45:54.4010000Z",
+                                                                   "qpc":  7105231000,
+                                                                   "qpc_frequency":  10000000,
+                                                                   "fdo":  "0XFFFFA285B0342810",
+                                                                   "adapter":  "0xFFFF000000000002",
+                                                                   "irp":  "",
+                                                                   "minor":  null,
+                                                                   "status":  "",
+                                                                   "status_success":  false,
+                                                                   "remaining_instances":  0,
+                                                                   "line_number":  2
+                                                               },
+                                                               {
+                                                                   "event_name":  "PcDispatchIrpReturn",
+                                                                   "rendered_event_name":  "PcDispatchIrpReturn",
+                                                                   "utc_filetime":  134408403544020000,
+                                                                   "utc":  "2026-12-04T06:45:54.4020000Z",
+                                                                   "qpc":  7105232000,
+                                                                   "qpc_frequency":  10000000,
+                                                                   "fdo":  "0XFFFFA285B9999999",
+                                                                   "adapter":  "",
+                                                                   "irp":  "0XFFFF000000000003",
+                                                                   "minor":  2,
+                                                                   "status":  "STATUS_SUCCESS",
+                                                                   "status_success":  true,
+                                                                   "remaining_instances":  null,
+                                                                   "line_number":  3
+                                                               }
+                                                           ]
+                                   }
+                  },
+                  {
+                      "name":  "non-success status",
+                      "result":  "Pass",
+                      "expected":  "not satisfied/non-success-status",
+                      "actual":  "satisfied=False/non-success-status",
+                      "evidence":  {
+                                       "satisfied":  false,
+                                       "failure_reason":  "non-success-status",
+                                       "e1":  null,
+                                       "e2":  null,
+                                       "fdo":  "",
+                                       "order":  {
+                                                     "satisfied":  false,
+                                                     "utc_comparison":  "not-evaluated",
+                                                     "qpc_comparison":  "not-evaluated",
+                                                     "utc_delta_ms":  null,
+                                                     "qpc_delta":  null,
+                                                     "qpc_delta_ms":  null
+                                                 },
+                                       "counts":  {
+                                                      "input_facts":  2,
+                                                      "guard_release_zero":  1,
+                                                      "remove_dispatch_minor":  1,
+                                                      "remove_dispatch_success":  0,
+                                                      "same_fdo_pairs":  0,
+                                                      "ordered_pairs":  0
+                                                  },
+                                       "candidate_facts":  [
+                                                               {
+                                                                   "event_name":  "AdapterGuardReleaseEnd",
+                                                                   "rendered_event_name":  "AdapterGuardReleaseEnd",
+                                                                   "utc_filetime":  134408403544010000,
+                                                                   "utc":  "2026-12-04T06:45:54.4010000Z",
+                                                                   "qpc":  7105231000,
+                                                                   "qpc_frequency":  10000000,
+                                                                   "fdo":  "0XFFFFA285B0342810",
+                                                                   "adapter":  "0xFFFF000000000002",
+                                                                   "irp":  "",
+                                                                   "minor":  null,
+                                                                   "status":  "",
+                                                                   "status_success":  false,
+                                                                   "remaining_instances":  0,
+                                                                   "line_number":  2
+                                                               },
+                                                               {
+                                                                   "event_name":  "PcDispatchIrpReturn",
+                                                                   "rendered_event_name":  "PcDispatchIrpReturn",
+                                                                   "utc_filetime":  134408403544020000,
+                                                                   "utc":  "2026-12-04T06:45:54.4020000Z",
+                                                                   "qpc":  7105232000,
+                                                                   "qpc_frequency":  10000000,
+                                                                   "fdo":  "0XFFFFA285B0342810",
+                                                                   "adapter":  "",
+                                                                   "irp":  "0XFFFF000000000003",
+                                                                   "minor":  2,
+                                                                   "status":  "STATUS_DEVICE_BUSY",
+                                                                   "status_success":  false,
+                                                                   "remaining_instances":  null,
+                                                                   "line_number":  3
+                                                               }
+                                                           ]
+                                   }
+                  },
+                  {
+                      "name":  "malformed/partial CSV",
+                      "result":  "Pass",
+                      "expected":  "malformed artifact never becomes quiescence",
+                      "actual":  "malformed=1/observability_unsupported/False",
+                      "evidence":  {
+                                       "read":  {
+                                                    "path":  "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-removal-gate-selftest-67864\\malformed-partial.csv",
+                                                    "exists":  true,
+                                                    "header_present":  true,
+                                                    "line_count":  4,
+                                                    "target_fact_count":  2,
+                                                    "excluded_before_since_count":  0,
+                                                    "ignored_line_count":  0,
+                                                    "malformed_count":  1,
+                                                    "malformed_samples":  [
+                                                                              {
+                                                                                  "line_number":  4,
+                                                                                  "error":  "guard-release-fields-truncated",
+                                                                                  "line_excerpt":  "AdapterGuardReleaseEnd,0,0,0,11,5,0,0,0x0000000000000000,0x00000004,0x00001018,0,,,{00000000-0000-0000-0000-000000000000},,134408403544010000,0,0,7105231000,10000000,\"AdapterGuardR"
+                                                                              }
+                                                                          ],
+                                                    "facts":  [
+                                                                  {
+                                                                      "event_name":  "AdapterGuardReleaseEnd",
+                                                                      "rendered_event_name":  "AdapterGuardReleaseEnd",
+                                                                      "utc_filetime":  134408403544010000,
+                                                                      "utc":  "2026-12-04T06:45:54.4010000Z",
+                                                                      "qpc":  7105231000,
+                                                                      "qpc_frequency":  10000000,
+                                                                      "fdo":  "0XFFFFA285B0342810",
+                                                                      "adapter":  "0xFFFF000000000002",
+                                                                      "irp":  "",
+                                                                      "minor":  null,
+                                                                      "status":  "",
+                                                                      "status_success":  false,
+                                                                      "remaining_instances":  0,
+                                                                      "line_number":  2
+                                                                  },
+                                                                  {
+                                                                      "event_name":  "PcDispatchIrpReturn",
+                                                                      "rendered_event_name":  "PcDispatchIrpReturn",
+                                                                      "utc_filetime":  134408403544020000,
+                                                                      "utc":  "2026-12-04T06:45:54.4020000Z",
+                                                                      "qpc":  7105232000,
+                                                                      "qpc_frequency":  10000000,
+                                                                      "fdo":  "0XFFFFA285B0342810",
+                                                                      "adapter":  "",
+                                                                      "irp":  "0XFFFF000000000003",
+                                                                      "minor":  2,
+                                                                      "status":  "STATUS_SUCCESS",
+                                                                      "status_success":  true,
+                                                                      "remaining_instances":  null,
+                                                                      "line_number":  3
+                                                                  }
+                                                              ]
+                                                },
+                                       "decision":  {
+                                                        "verdict":  "observability_unsupported",
+                                                        "verdict_reason":  "no-usable-lifecycle-observability-path",
+                                                        "case_verdict":  "Unsupported",
+                                                        "recovery_allowed":  false,
+                                                        "source_mode":  "none",
+                                                        "chosen_lifecycle":  null,
+                                                        "source_diagnostics":  [
+                                                                                   {
+                                                                                       "source_mode":  "realtime-csv",
+                                                                                       "usable":  false,
+                                                                                       "reason":  "csv-malformed-1",
+                                                                                       "lifecycle_satisfied":  true,
+                                                                                       "lifecycle_failure_reason":  "",
+                                                                                       "csv_path":  "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-removal-gate-selftest-67864\\malformed-partial.csv"
+                                                                                   }
+                                                                               ],
+                                                        "recreate_decision":  {
+                                                                                  "allowed":  false,
+                                                                                  "decision":  "blocked-observability_unsupported",
+                                                                                  "reason":  "no-usable-lifecycle-observability-path"
+                                                                              }
+                                                    }
+                                   }
+                  },
+                  {
+                      "name":  "real-time unsupported to deferred decode",
+                      "result":  "Pass",
+                      "expected":  "deferred-file-csv fallback can satisfy the same causal predicate",
+                      "actual":  "gate_satisfied/deferred-file-csv",
+                      "evidence":  {
+                                       "verdict":  "gate_satisfied",
+                                       "verdict_reason":  "weak-terminal-and-lifecycle-e1-e2-order-observed",
+                                       "case_verdict":  null,
+                                       "recovery_allowed":  true,
+                                       "source_mode":  "deferred-file-csv",
+                                       "chosen_lifecycle":  {
+                                                                "satisfied":  true,
+                                                                "failure_reason":  "",
+                                                                "e1":  {
+                                                                           "event_name":  "AdapterGuardReleaseEnd",
+                                                                           "rendered_event_name":  "AdapterGuardReleaseEnd",
+                                                                           "utc_filetime":  134408403544010000,
+                                                                           "utc":  "2026-12-04T06:45:54.4010000Z",
+                                                                           "qpc":  7105231000,
+                                                                           "qpc_frequency":  10000000,
+                                                                           "fdo":  "0XFFFFA285B0342810",
+                                                                           "adapter":  "0xFFFF000000000002",
+                                                                           "irp":  "",
+                                                                           "minor":  null,
+                                                                           "status":  "",
+                                                                           "status_success":  false,
+                                                                           "remaining_instances":  0,
+                                                                           "line_number":  2
+                                                                       },
+                                                                "e2":  {
+                                                                           "event_name":  "PcDispatchIrpReturn",
+                                                                           "rendered_event_name":  "PcDispatchIrpReturn",
+                                                                           "utc_filetime":  134408403544020000,
+                                                                           "utc":  "2026-12-04T06:45:54.4020000Z",
+                                                                           "qpc":  7105232000,
+                                                                           "qpc_frequency":  10000000,
+                                                                           "fdo":  "0XFFFFA285B0342810",
+                                                                           "adapter":  "",
+                                                                           "irp":  "0XFFFF000000000003",
+                                                                           "minor":  2,
+                                                                           "status":  "STATUS_SUCCESS",
+                                                                           "status_success":  true,
+                                                                           "remaining_instances":  null,
+                                                                           "line_number":  3
+                                                                       },
+                                                                "fdo":  "0XFFFFA285B0342810",
+                                                                "order":  {
+                                                                              "satisfied":  true,
+                                                                              "utc_comparison":  "e2-after-e1",
+                                                                              "qpc_comparison":  "e2-after-e1",
+                                                                              "utc_delta_ms":  1,
+                                                                              "qpc_delta":  1000,
+                                                                              "qpc_delta_ms":  0.1
+                                                                          },
+                                                                "counts":  {
+                                                                               "input_facts":  2,
+                                                                               "guard_release_zero":  1,
+                                                                               "remove_dispatch_minor":  1,
+                                                                               "remove_dispatch_success":  1,
+                                                                               "same_fdo_pairs":  1,
+                                                                               "ordered_pairs":  1
+                                                                           },
+                                                                "candidate_facts":  [
+                                                                                        {
+                                                                                            "event_name":  "AdapterGuardReleaseEnd",
+                                                                                            "rendered_event_name":  "AdapterGuardReleaseEnd",
+                                                                                            "utc_filetime":  134408403544010000,
+                                                                                            "utc":  "2026-12-04T06:45:54.4010000Z",
+                                                                                            "qpc":  7105231000,
+                                                                                            "qpc_frequency":  10000000,
+                                                                                            "fdo":  "0XFFFFA285B0342810",
+                                                                                            "adapter":  "0xFFFF000000000002",
+                                                                                            "irp":  "",
+                                                                                            "minor":  null,
+                                                                                            "status":  "",
+                                                                                            "status_success":  false,
+                                                                                            "remaining_instances":  0,
+                                                                                            "line_number":  2
+                                                                                        },
+                                                                                        {
+                                                                                            "event_name":  "PcDispatchIrpReturn",
+                                                                                            "rendered_event_name":  "PcDispatchIrpReturn",
+                                                                                            "utc_filetime":  134408403544020000,
+                                                                                            "utc":  "2026-12-04T06:45:54.4020000Z",
+                                                                                            "qpc":  7105232000,
+                                                                                            "qpc_frequency":  10000000,
+                                                                                            "fdo":  "0XFFFFA285B0342810",
+                                                                                            "adapter":  "",
+                                                                                            "irp":  "0XFFFF000000000003",
+                                                                                            "minor":  2,
+                                                                                            "status":  "STATUS_SUCCESS",
+                                                                                            "status_success":  true,
+                                                                                            "remaining_instances":  null,
+                                                                                            "line_number":  3
+                                                                                        }
+                                                                                    ]
+                                                            },
+                                       "source_diagnostics":  [
+                                                                  {
+                                                                      "source_mode":  "realtime-csv",
+                                                                      "usable":  false,
+                                                                      "reason":  "start-failed:realtime-start-failed",
+                                                                      "lifecycle_satisfied":  false,
+                                                                      "lifecycle_failure_reason":  "not-evaluated",
+                                                                      "csv_path":  ""
+                                                                  },
+                                                                  {
+                                                                      "source_mode":  "deferred-file-csv",
+                                                                      "usable":  true,
+                                                                      "reason":  "usable",
+                                                                      "lifecycle_satisfied":  true,
+                                                                      "lifecycle_failure_reason":  "",
+                                                                      "csv_path":  "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-removal-gate-selftest-67864\\positive.csv"
+                                                                  }
+                                                              ],
+                                       "recreate_decision":  {
+                                                                 "allowed":  true,
+                                                                 "decision":  "recreate-allowed",
+                                                                 "reason":  "weak-terminal-and-lifecycle-e1-e2-order-observed"
+                                                             }
+                                   }
+                  },
+                  {
+                      "name":  "neither path available",
+                      "result":  "Pass",
+                      "expected":  "observability_unsupported/Unsupported/no recreate",
+                      "actual":  "observability_unsupported/Unsupported/False",
+                      "evidence":  {
+                                       "verdict":  "observability_unsupported",
+                                       "verdict_reason":  "no-usable-lifecycle-observability-path",
+                                       "case_verdict":  "Unsupported",
+                                       "recovery_allowed":  false,
+                                       "source_mode":  "none",
+                                       "chosen_lifecycle":  null,
+                                       "source_diagnostics":  [
+                                                                  {
+                                                                      "source_mode":  "realtime-csv",
+                                                                      "usable":  false,
+                                                                      "reason":  "start-failed:realtime-start-failed",
+                                                                      "lifecycle_satisfied":  false,
+                                                                      "lifecycle_failure_reason":  "not-evaluated",
+                                                                      "csv_path":  ""
+                                                                  },
+                                                                  {
+                                                                      "source_mode":  "deferred-file-csv",
+                                                                      "usable":  false,
+                                                                      "reason":  "start-failed:file-start-failed",
+                                                                      "lifecycle_satisfied":  false,
+                                                                      "lifecycle_failure_reason":  "not-evaluated",
+                                                                      "csv_path":  ""
+                                                                  }
+                                                              ],
+                                       "recreate_decision":  {
+                                                                 "allowed":  false,
+                                                                 "decision":  "blocked-observability_unsupported",
+                                                                 "reason":  "no-usable-lifecycle-observability-path"
+                                                             }
+                                   }
+                  },
+                  {
+                      "name":  "handle-release schema positive",
+                      "result":  "Pass",
+                      "expected":  "valid attempted service restart phase",
+                      "actual":  "valid=True missing=",
+                      "evidence":  {
+                                       "valid":  true,
+                                       "missing_facts":  [
+
+                                                         ],
+                                       "checked_utc":  "2026-12-04T17:22:51Z"
+                                   }
+                  },
+                  {
+                      "name":  "handle-release schema negative",
+                      "result":  "Pass",
+                      "expected":  "missing timing is invalid schema evidence",
+                      "actual":  "valid=False missing=timing",
+                      "evidence":  {
+                                       "valid":  false,
+                                       "missing_facts":  [
+                                                             "timing"
+                                                         ],
+                                       "checked_utc":  "2026-12-04T17:22:51Z"
+                                   }
+                  },
+                  {
+                      "name":  "handle-release schema not-run",
+                      "result":  "Pass",
+                      "expected":  "not-run phase is explicit and non-causal",
+                      "actual":  "valid=True attempted=False",
+                      "evidence":  {
+                                       "valid":  true,
+                                       "missing_facts":  [
+
+                                                         ],
+                                       "checked_utc":  "2026-12-04T17:22:51Z"
+                                   }
+                  }
+              ],
+    "recorded_utc":  "2026-12-04T17:22:51Z"
 }
