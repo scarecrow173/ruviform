@@ -1,0 +1,368 @@
+  prerequisite devnode-create: ok
+  prerequisite endpoint-probe: ok
+  prerequisite midi-endpoint-probe: ok
+  prerequisite stream-roundtrip: ok
+  prerequisite midi-loopback: ok
+  prerequisite os-endpoint-wiring: ok
+  controller context: instance_id=ROOT\MEDIA\0000 admin=True
+  provisioning details: audio_pair=True midi_candidates=True
+  --- case permission_denial_audio ---
+  mic-consent-Deny [hklm-devacc] HKLM:SOFTWARE\Microsoft\Windows\CurrentVersion\DeviceAccess\Global\{E5323777-F976-4f5b-9B55-B94699C46E44}\Value : 'Allow' -> 'Deny'
+  mic-consent-Deny [hkcu-devacc] HKCU:SOFTWARE\Microsoft\Windows\CurrentVersion\DeviceAccess\Global\{E5323777-F976-4f5b-9B55-B94699C46E44}\Value : 'Allow' -> 'Deny'
+  mic-consent-Deny [hklm-cam] HKLM:SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\Value : 'Allow' -> 'Deny'
+  mic-consent-Deny [hkcu-cam] HKCU:SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\Value : 'Allow' -> 'Deny'
+  mic-consent-Deny [policy] HKLM:SOFTWARE\Policies\Microsoft\Windows\AppPrivacy\LetAppsAccessMicrophone : '1' -> '2'
+  svc AudioEndpointBuilder : Running -> Running
+  svc Audiosrv : Running -> Running
+  permission test job id=1
+  permission observed signal: True
+  restoring mic consent Allow and audio services
+  mic-consent-Allow [hklm-devacc] HKLM:SOFTWARE\Microsoft\Windows\CurrentVersion\DeviceAccess\Global\{E5323777-F976-4f5b-9B55-B94699C46E44}\Value : 'Deny' -> 'Allow'
+  mic-consent-Allow [hkcu-devacc] HKCU:SOFTWARE\Microsoft\Windows\CurrentVersion\DeviceAccess\Global\{E5323777-F976-4f5b-9B55-B94699C46E44}\Value : 'Deny' -> 'Allow'
+  mic-consent-Allow [hklm-cam] HKLM:SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\Value : 'Deny' -> 'Allow'
+  mic-consent-Allow [hkcu-cam] HKCU:SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\Value : 'Deny' -> 'Allow'
+  mic-consent-Allow [policy] HKLM:SOFTWARE\Policies\Microsoft\Windows\AppPrivacy\LetAppsAccessMicrophone : '2' -> '1'
+  svc AudioEndpointBuilder : Running -> Running
+  svc Audiosrv : Running -> Running
+    test: warning: variable does not need to be mutable
+    test:    --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:293:9
+    test:     |
+    test: 293 |         mut record: CallbackRecord,
+    test:     |         ----^^^^^^
+    test:     |         |
+    test:     |         help: remove this `mut`
+    test:     |
+    test:     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+    test:
+    test: warning: function `frames_to_duration` is never used
+    test:    --> vendor\cpal-0.18.2\src\host\mod.rs:242:15
+    test:     |
+    test: 242 | pub(crate) fn frames_to_duration(
+    test:     |               ^^^^^^^^^^^^^^^^^^
+    test:     |
+    test:     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+    test:
+    test: warning: constant `EVENT_CAPACITY` is never used
+    test:   --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:22:7
+    test:    |
+    test: 22 | const EVENT_CAPACITY: usize = 1_024;
+    test:    |       ^^^^^^^^^^^^^^
+    test:
+    test: warning: fields `before`, `after`, and `frequency` are never read
+    test:   --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:26:16
+    test:    |
+    test: 25 | pub(crate) struct Timing {
+    test:    |                   ------ fields in this struct
+    test: 26 |     pub(crate) before: u64,
+    test:    |                ^^^^^^
+    test: 27 |     pub(crate) after: u64,
+    test:    |                ^^^^^
+    test: 28 |     pub(crate) frequency: u64,
+    test:    |                ^^^^^^^^^
+    test:    |
+    test:    = note: `Timing` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+    test:
+    test: warning: fields `before`, `frequency`, and `active` are never read
+    test:   --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:43:5
+    test:    |
+    test: 42 | pub(crate) struct Timer {
+    test:    |                   ----- fields in this struct
+    test: 43 |     before: u64,
+    test:    |     ^^^^^^
+    test: 44 |     frequency: u64,
+    test:    |     ^^^^^^^^^
+    test: 45 |     active: bool,
+    test:    |     ^^^^^^
+    test:
+    test: warning: fields `process_ordinal`, `wake_index`, `host`, and `error_message` are never read
+    test:    --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:104:16
+    test:     |
+    test: 103 | pub(crate) struct CallbackRecord {
+    test:     |                   -------------- fields in this struct
+    test: 104 |     pub(crate) process_ordinal: u64,
+    test:     |                ^^^^^^^^^^^^^^^
+    test: 105 |     pub(crate) wake_index: u64,
+    test:     |                ^^^^^^^^^^
+    test: 106 |     pub(crate) host: Timing,
+    test:     |                ^^^^
+    test: ...
+    test: 147 |     pub(crate) error_message: Option<String>,
+    test:     |                ^^^^^^^^^^^^^
+    test:     |
+    test:     = note: `CallbackRecord` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+    test:
+    test: warning: function `get_available_frames` is never used
+    test:    --> vendor\cpal-0.18.2\src\host\wasapi\stream.rs:614:4
+    test:     |
+    test: 614 | fn get_available_frames(stream: &StreamInner) -> Result<FrameCount, Error> {
+    test:     |    ^^^^^^^^^^^^^^^^^^^^
+    test:
+    test: warning: `cpal` (lib) generated 7 warnings (run `cargo fix --lib -p cpal` to apply 1 suggestion)
+    test:     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.19s
+    test:      Running tests\virtual_endpoint.rs (target\debug\deps\virtual_endpoint-6ed6feee9a1fe6bd.exe)
+    test:
+    test: running 1 test
+    test: virtual_endpoint fault: microphone privacy denial/recovery
+    test: fault_case_result: case=permission_denial_audio result=pass expected=backend-permission-denied+post-restore-reopen observed=capture-open-error_permission_denied;-recovery_re-enumerated-device__Ruviform-Cable-Output-(Ruviform-Virtual-Audio-Device)_;-clean-open-start-stop;-callbacks_39 detail=os-consent-deny-mapped-exactly-and-allow-restored
+    test: test virtual_audio_permission_denial_fault ... ok
+    test:
+    test: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 4.79s
+    test:
+  case result: case=permission_denial_audio result=Pass expected=backend-permission-denied+post-restore-reopen observed=capture-open-error_permission_denied;-recovery_re-enumerated-device__Ruviform-Cable-Output-(Ruviform-Virtual-Audio-Device)_;-clean-open-start-stop;-callbacks_39 detail=os-consent-deny-mapped-exactly-and-allow-restored
+  --- case xrun_probe ---
+    test: warning: variable does not need to be mutable
+    test:    --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:293:9
+    test:     |
+    test: 293 |         mut record: CallbackRecord,
+    test:     |         ----^^^^^^
+    test:     |         |
+    test:     |         help: remove this `mut`
+    test:     |
+    test:     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+    test:
+    test: warning: function `frames_to_duration` is never used
+    test:    --> vendor\cpal-0.18.2\src\host\mod.rs:242:15
+    test:     |
+    test: 242 | pub(crate) fn frames_to_duration(
+    test:     |               ^^^^^^^^^^^^^^^^^^
+    test:     |
+    test:     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+    test:
+    test: warning: constant `EVENT_CAPACITY` is never used
+    test:   --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:22:7
+    test:    |
+    test: 22 | const EVENT_CAPACITY: usize = 1_024;
+    test:    |       ^^^^^^^^^^^^^^
+    test:
+    test: warning: fields `before`, `after`, and `frequency` are never read
+    test:   --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:26:16
+    test:    |
+    test: 25 | pub(crate) struct Timing {
+    test:    |                   ------ fields in this struct
+    test: 26 |     pub(crate) before: u64,
+    test:    |                ^^^^^^
+    test: 27 |     pub(crate) after: u64,
+    test:    |                ^^^^^
+    test: 28 |     pub(crate) frequency: u64,
+    test:    |                ^^^^^^^^^
+    test:    |
+    test:    = note: `Timing` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+    test:
+    test: warning: fields `before`, `frequency`, and `active` are never read
+    test:   --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:43:5
+    test:    |
+    test: 42 | pub(crate) struct Timer {
+    test:    |                   ----- fields in this struct
+    test: 43 |     before: u64,
+    test:    |     ^^^^^^
+    test: 44 |     frequency: u64,
+    test:    |     ^^^^^^^^^
+    test: 45 |     active: bool,
+    test:    |     ^^^^^^
+    test:
+    test: warning: fields `process_ordinal`, `wake_index`, `host`, and `error_message` are never read
+    test:    --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:104:16
+    test:     |
+    test: 103 | pub(crate) struct CallbackRecord {
+    test:     |                   -------------- fields in this struct
+    test: 104 |     pub(crate) process_ordinal: u64,
+    test:     |                ^^^^^^^^^^^^^^^
+    test: 105 |     pub(crate) wake_index: u64,
+    test:     |                ^^^^^^^^^^
+    test: 106 |     pub(crate) host: Timing,
+    test:     |                ^^^^
+    test: ...
+    test: 147 |     pub(crate) error_message: Option<String>,
+    test:     |                ^^^^^^^^^^^^^
+    test:     |
+    test:     = note: `CallbackRecord` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+    test:
+    test: warning: function `get_available_frames` is never used
+    test:    --> vendor\cpal-0.18.2\src\host\wasapi\stream.rs:614:4
+    test:     |
+    test: 614 | fn get_available_frames(stream: &StreamInner) -> Result<FrameCount, Error> {
+    test:     |    ^^^^^^^^^^^^^^^^^^^^
+    test:
+    test: warning: `cpal` (lib) generated 7 warnings (run `cargo fix --lib -p cpal` to apply 1 suggestion)
+    test:     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+    test:      Running tests\virtual_endpoint.rs (target\debug\deps\virtual_endpoint-6ed6feee9a1fe6bd.exe)
+    test:
+    test: running 1 test
+    test: virtual_endpoint fault: bounded xrun observation probe
+    test:   errors: in total=3 xrun=1 discontinuity=2 invalidated=0 last_kind=8 | out total=0 xrun=0 last_kind=0
+    test: fault_case_result: case=xrun_probe result=pass expected=capture-xrun-after-bounded-callback-stall+callback-resume observed=stall_ms_900;-in_xruns_1;-pre_stall_xruns_0;-out_xruns_0;-discontinuities_2;-forward_gaps_1;-max_gap_frames_42624;-invalidated_0;-errors_3;-in_callbacks_210;-out_callbacks_302 detail=capture-xrun-observed-after-stall
+    test: test virtual_audio_xrun_probe ... ok
+    test:
+    test: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 3.05s
+    test:
+  xrun probe exit=0
+  case result: case=xrun_probe result=Pass expected=capture-xrun-after-bounded-callback-stall+callback-resume observed=stall_ms_900;-in_xruns_1;-pre_stall_xruns_0;-out_xruns_0;-discontinuities_2;-forward_gaps_1;-max_gap_frames_42624;-invalidated_0;-errors_3;-in_callbacks_210;-out_callbacks_302 detail=capture-xrun-observed-after-stall
+  --- case device_loss_audio ---
+    midi[before-disable] step: midiOutGetNumDevs
+    midi[before-disable]   midiOutGetNumDevs=2
+    midi[before-disable] step: midiOutGetDevCapsW[0]
+    midi[before-disable]   midiOut[0] rc=0 name='Microsoft GS Wavetable Synth' tech=0x0007 support=0x00000001
+    midi[before-disable] step: midiOutGetDevCapsW[1]
+    midi[before-disable]   midiOut[1] rc=0 name='Ruviform MIDI Loopback' tech=0x0001 support=0x00000000
+    midi[before-disable] step: midiInGetNumDevs
+    midi[before-disable]   midiInGetNumDevs=1
+    midi[before-disable] step: midiInGetDevCapsW[0]
+    midi[before-disable]   midiIn[0] rc=0 name='Ruviform MIDI Loopback' support=0x00000000
+    midi[before-disable]   loopbackOut=[1] loopbackIn=[0]
+    midi[before-disable] step: midiOutOpen[1]
+    midi[before-disable]   midiOutOpen rc=0 hmo=0x1bd157a6890
+    midi[before-disable] step: midiOutShortMsg[1] note-on
+    midi[before-disable]   midiOutShortMsg rc=0
+    midi[before-disable] step: midiOutReset[1]
+    midi[before-disable] step: midiOutClose[1]
+    midi[before-disable]   midiOutClose rc=0
+    midi[before-disable] step: midiInOpen[0] (CALLBACK_FUNCTION|MIDI_IO_STATUS)
+    midi[before-disable]   midiInOpen rc=0 hmi=0x1bd157a6ad0
+    midi[before-disable] step: midiInMessage DRV_QUERYDEVICEINTERFACE (open handle)
+    midi[before-disable]   open-handle ifsize rc=8 size=0
+    midi[before-disable] step: midiInPrepareHeader+AddBuffer[0]
+    midi[before-disable]   prepare rc=0
+    midi[before-disable]   addbuf rc=0
+    midi[before-disable] step: midiInPrepareHeader+AddBuffer[1]
+    midi[before-disable]   prepare rc=0
+    midi[before-disable]   addbuf rc=0
+    midi[before-disable] step: midiInStart[0]
+    midi[before-disable]   midiInStart rc=0
+    midi[before-disable] step: loopback send note-on via midiOut[1]
+    midi[before-disable]   loopback send done
+    midi[before-disable]   callback count=3 lastMsg=0x3c3 lastP1=0x3c80 lastP2=0x136
+    midi[before-disable] step: midiInStop[0]
+    midi[before-disable] step: midiInReset[0]
+    midi[before-disable] step: midiInUnprepareHeader
+    midi[before-disable] step: midiInUnprepareHeader
+    midi[before-disable] step: midiInClose[0]
+    midi[before-disable]   midiInClose rc=0
+    midi[before-disable]   callback count(final)=6 lastMsg=0x3c2
+    midi[before-disable] step: midiInMessage DRV_QUERYDEVICEINTERFACE[device-index-as-handle 0] (correct arg order)
+    midi[before-disable]   dev-index ifsize rc=0 size=144
+    midi[before-disable]   dev-index if rc=0 if='\\?\root#media#0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\midiloopback'
+    midi[before-disable] probe: done
+  midi probe[before-disable]: exit=0 loopback_present=True file=fault-midi-before-disable-windows-2025.txt
+  device-loss test job id=3
+  ready signal observed at 2026-12-04T08:54:34.4194786Z; disabling devnode
+  disable error: Disable-PnpDevice failed (Generic failure ); pnputil /disable-device exit=50
+  disable success=False
+  disable failed; attempting remove/recreate fallback while streams are live
+  removal gate capture: realtime_started=True consumer=True deferred_started=True
+    remove-fallback: removed=True
+  remove fallback success=True
+    midi[during-disable] step: midiOutGetNumDevs
+    midi[during-disable]   midiOutGetNumDevs=1
+    midi[during-disable] step: midiOutGetDevCapsW[0]
+    midi[during-disable]   midiOut[0] rc=0 name='Microsoft GS Wavetable Synth' tech=0x0007 support=0x00000001
+    midi[during-disable] step: midiInGetNumDevs
+    midi[during-disable]   midiInGetNumDevs=0
+    midi[during-disable]   loopbackOut=[] loopbackIn=[]
+    midi[during-disable] probe: done
+  midi probe[during-disable]: exit=0 loopback_present=False file=fault-midi-during-disable-windows-2025.txt
+  observed signal: True at 2026-12-04T08:54:45.9957192Z
+  audio probe[during-disable]: exit=0 pair_count=1 file=fault-audio-during-disable-windows-2025.txt
+  removal wait: verdict=quiescence_timeout case_verdict=NotRun recovery_allowed=False polls=23 lifecycle=missing-missing-lifecycle-evidence weak=observed file=fault-device-loss-removal-wait-windows-2025.json
+  recreate blocked: removal terminal evidence did not satisfy the bounded wait contract; overlap recreation is not measured in this sequential case
+    midi[after-enable] step: midiOutGetNumDevs
+    midi[after-enable]   midiOutGetNumDevs=1
+    midi[after-enable] step: midiOutGetDevCapsW[0]
+    midi[after-enable]   midiOut[0] rc=0 name='Microsoft GS Wavetable Synth' tech=0x0007 support=0x00000001
+    midi[after-enable] step: midiInGetNumDevs
+    midi[after-enable]   midiInGetNumDevs=0
+    midi[after-enable]   loopbackOut=[] loopbackIn=[]
+    midi[after-enable] probe: done
+  midi probe[after-enable]: exit=0 loopback_present=False file=fault-midi-after-enable-windows-2025.txt
+    test: warning: variable does not need to be mutable
+    test:    --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:293:9
+    test:     |
+    test: 293 |         mut record: CallbackRecord,
+    test:     |         ----^^^^^^
+    test:     |         |
+    test:     |         help: remove this `mut`
+    test:     |
+    test:     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+    test:
+    test: warning: function `frames_to_duration` is never used
+    test:    --> vendor\cpal-0.18.2\src\host\mod.rs:242:15
+    test:     |
+    test: 242 | pub(crate) fn frames_to_duration(
+    test:     |               ^^^^^^^^^^^^^^^^^^
+    test:     |
+    test:     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+    test:
+    test: warning: constant `EVENT_CAPACITY` is never used
+    test:   --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:22:7
+    test:    |
+    test: 22 | const EVENT_CAPACITY: usize = 1_024;
+    test:    |       ^^^^^^^^^^^^^^
+    test:
+    test: warning: fields `before`, `after`, and `frequency` are never read
+    test:   --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:26:16
+    test:    |
+    test: 25 | pub(crate) struct Timing {
+    test:    |                   ------ fields in this struct
+    test: 26 |     pub(crate) before: u64,
+    test:    |                ^^^^^^
+    test: 27 |     pub(crate) after: u64,
+    test:    |                ^^^^^
+    test: 28 |     pub(crate) frequency: u64,
+    test:    |                ^^^^^^^^^
+    test:    |
+    test:    = note: `Timing` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+    test:
+    test: warning: fields `before`, `frequency`, and `active` are never read
+    test:   --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:43:5
+    test:    |
+    test: 42 | pub(crate) struct Timer {
+    test:    |                   ----- fields in this struct
+    test: 43 |     before: u64,
+    test:    |     ^^^^^^
+    test: 44 |     frequency: u64,
+    test:    |     ^^^^^^^^^
+    test: 45 |     active: bool,
+    test:    |     ^^^^^^
+    test:
+    test: warning: fields `process_ordinal`, `wake_index`, `host`, and `error_message` are never read
+    test:    --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:104:16
+    test:     |
+    test: 103 | pub(crate) struct CallbackRecord {
+    test:     |                   -------------- fields in this struct
+    test: 104 |     pub(crate) process_ordinal: u64,
+    test:     |                ^^^^^^^^^^^^^^^
+    test: 105 |     pub(crate) wake_index: u64,
+    test:     |                ^^^^^^^^^^
+    test: 106 |     pub(crate) host: Timing,
+    test:     |                ^^^^
+    test: ...
+    test: 147 |     pub(crate) error_message: Option<String>,
+    test:     |                ^^^^^^^^^^^^^
+    test:     |
+    test:     = note: `CallbackRecord` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+    test:
+    test: warning: function `get_available_frames` is never used
+    test:    --> vendor\cpal-0.18.2\src\host\wasapi\stream.rs:614:4
+    test:     |
+    test: 614 | fn get_available_frames(stream: &StreamInner) -> Result<FrameCount, Error> {
+    test:     |    ^^^^^^^^^^^^^^^^^^^^
+    test:
+    test: warning: `cpal` (lib) generated 7 warnings (run `cargo fix --lib -p cpal` to apply 1 suggestion)
+    test:     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s
+    test:      Running tests\virtual_endpoint.rs (target\debug\deps\virtual_endpoint-6ed6feee9a1fe6bd.exe)
+    test:
+    test: running 1 test
+    test: virtual_endpoint fault: controlled devnode loss/recovery
+    test: device_loss_audio control input.stop=Ok(())
+    test: device_loss_audio control output.stop=Ok(())
+    test: device_loss_audio control input.start=Ok(())
+    test: device_loss_audio control output.start=Ok(())
+    test: fault_case_result: case=device_loss_audio result=unsupported expected=streaminvalidated-or-control-device-not-found+reopen observed=invalidated_0;-control_error_kind_0;-discontinuities_0;-recovery_recovery-failed detail=typed-invalidation-not-surfaced;-recovery_observation_restore-signal-missing
+    test: test virtual_audio_device_loss_fault ... ok
+    test:
+    test: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 46.74s
+    test:
+  finally restore: recreate skipped because removal terminal evidence did not satisfy the bounded wait contract
+  device-loss timeline file=fault-device-loss-timeline-windows-2025.txt records=5531
+  case result: case=device_loss_audio result=NotRun expected=streaminvalidated-or-control-device-not-found+reopen observed=invalidated_0;-control_error_kind_0;-discontinuities_0;-recovery_recovery-failed detail=removal-wait-quiescence_timeout; recreate-not-run; file=fault-device-loss-removal-wait-windows-2025.json; original=stimulus=remove-recreate; typed-invalidation-not-surfaced;-recovery_observation_restore-signal-missing
+  case result: case=midi_device_loss_observation result=NotRun expected=present-before+absent-during; reappearance-recorded observed=before=True/0; during=False/0; after=False/0 detail=recovery-not-run-removal-wait-quiescence_timeout; disappearance-observed-before-gate
+  machine-readable case results: fault-cases-results-windows-2025.json
