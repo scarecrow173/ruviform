@@ -5,12 +5,22 @@ use std::io::{self, Write};
 use std::num::NonZeroU16;
 
 use ruviform_audio_test::oracle::{
-    PcmByteOrder, PcmWordWidth, pcm_assert_endian_repacking, pcm_assert_f32_to_f64,
-    pcm_assert_f64_to_f32, pcm_assert_transparent_transfer,
+    PCM_FLOAT_TO_INTEGER_POLICY, PcmByteOrder, PcmIntegerFormat, PcmWordWidth,
+    pcm_assert_endian_repacking, pcm_assert_f32_to_f64, pcm_assert_f32_to_integer,
+    pcm_assert_f64_to_f32, pcm_assert_f64_to_integer, pcm_assert_transparent_transfer,
 };
-use ruviform_audio_test::pcm::{PCM_WITNESS_F32, PCM_WITNESS_F64};
+use ruviform_audio_test::pcm::{
+    PCM_FLOAT_TO_INT_WITNESS_F32, PCM_FLOAT_TO_INT_WITNESS_F64, PCM_WITNESS_F32, PCM_WITNESS_F64,
+};
 
 const STEREO: NonZeroU16 = NonZeroU16::new(2).unwrap();
+const MONO: NonZeroU16 = NonZeroU16::new(1).unwrap();
+const INTEGER_FORMATS: [PcmIntegerFormat; 4] = [
+    PcmIntegerFormat::U8,
+    PcmIntegerFormat::S16,
+    PcmIntegerFormat::S24,
+    PcmIntegerFormat::S32,
+];
 
 #[test]
 fn transparent_transfer_preserves_words_and_rejects_mutations() {
@@ -390,6 +400,351 @@ fn precision_conversion_matches_fixed_ieee_boundaries() {
     }
 }
 
+// Expected order is U8, S16, S24, S32. Signed half-way cases pin
+// round-half-away at the target scale. U8 follows the ADR's final-code
+// `(x+1)*128` rounding, so its negative half tie rounds toward code 128.
+const FLOAT_TO_INTEGER_CASES32: &[(&str, u32, [i32; 4])] = &[
+    ("sNaN payload", 0x7f80_0001, [128, 0, 0, 0]),
+    ("negative qNaN payload", 0xffc0_0042, [128, 0, 0, 0]),
+    ("positive zero", 0x0000_0000, [128, 0, 0, 0]),
+    ("negative zero", 0x8000_0000, [128, 0, 0, 0]),
+    ("minimum subnormal", 0x0000_0001, [128, 0, 0, 0]),
+    ("negative maximum subnormal", 0x807f_ffff, [128, 0, 0, 0]),
+    (
+        "half U8 quantum",
+        0x3b80_0000,
+        [129, 128, 32_768, 8_388_608],
+    ),
+    (
+        "negative half U8 quantum",
+        0xbb80_0000,
+        [128, -128, -32_768, -8_388_608],
+    ),
+    (
+        "below half U8 quantum",
+        0x3b7f_ffff,
+        [128, 128, 32_768, 8_388_608],
+    ),
+    (
+        "above half U8 quantum",
+        0x3b80_0001,
+        [129, 128, 32_768, 8_388_609],
+    ),
+    ("half S16 quantum", 0x3780_0000, [128, 1, 128, 32_768]),
+    (
+        "negative half S16 quantum",
+        0xb780_0000,
+        [128, -1, -128, -32_768],
+    ),
+    ("below half S16 quantum", 0x377f_ffff, [128, 0, 128, 32_768]),
+    ("above half S16 quantum", 0x3780_0001, [128, 1, 128, 32_768]),
+    ("half S24 quantum", 0x3380_0000, [128, 0, 1, 128]),
+    ("negative half S24 quantum", 0xb380_0000, [128, 0, -1, -128]),
+    ("below half S24 quantum", 0x337f_ffff, [128, 0, 0, 128]),
+    ("above half S24 quantum", 0x3380_0001, [128, 0, 1, 128]),
+    ("half S32 quantum", 0x2f80_0000, [128, 0, 0, 1]),
+    ("negative half S32 quantum", 0xaf80_0000, [128, 0, 0, -1]),
+    ("below half S32 quantum", 0x2f7f_ffff, [128, 0, 0, 0]),
+    ("above half S32 quantum", 0x2f80_0001, [128, 0, 0, 1]),
+    (
+        "positive full scale",
+        0x3f80_0000,
+        [255, 32_767, 8_388_607, 2_147_483_647],
+    ),
+    (
+        "negative full scale",
+        0xbf80_0000,
+        [0, -32_768, -8_388_608, -2_147_483_648],
+    ),
+    (
+        "positive finite overflow",
+        0x3fa0_0000,
+        [255, 32_767, 8_388_607, 2_147_483_647],
+    ),
+    (
+        "negative finite overflow",
+        0xc060_0000,
+        [0, -32_768, -8_388_608, -2_147_483_648],
+    ),
+    (
+        "positive infinity",
+        0x7f80_0000,
+        [255, 32_767, 8_388_607, 2_147_483_647],
+    ),
+    (
+        "negative infinity",
+        0xff80_0000,
+        [0, -32_768, -8_388_608, -2_147_483_648],
+    ),
+    (
+        "one quarter",
+        0x3e80_0000,
+        [160, 8_192, 2_097_152, 536_870_912],
+    ),
+    (
+        "negative one half",
+        0xbf00_0000,
+        [64, -16_384, -4_194_304, -1_073_741_824],
+    ),
+];
+const FLOAT_TO_INTEGER_CASES64: &[(&str, u64, [i32; 4])] = &[
+    ("sNaN payload", 0x7ff0_0000_0000_0001, [128, 0, 0, 0]),
+    (
+        "negative qNaN payload",
+        0xfff8_0000_0000_0042,
+        [128, 0, 0, 0],
+    ),
+    ("positive zero", 0x0000_0000_0000_0000, [128, 0, 0, 0]),
+    ("negative zero", 0x8000_0000_0000_0000, [128, 0, 0, 0]),
+    ("minimum subnormal", 0x0000_0000_0000_0001, [128, 0, 0, 0]),
+    (
+        "negative maximum subnormal",
+        0x800f_ffff_ffff_ffff,
+        [128, 0, 0, 0],
+    ),
+    (
+        "half U8 quantum",
+        0x3f70_0000_0000_0000,
+        [129, 128, 32_768, 8_388_608],
+    ),
+    (
+        "negative half U8 quantum",
+        0xbf70_0000_0000_0000,
+        [128, -128, -32_768, -8_388_608],
+    ),
+    (
+        "below half U8 quantum",
+        0x3f6f_ffff_ffff_ffff,
+        [128, 128, 32_768, 8_388_608],
+    ),
+    (
+        "above half U8 quantum",
+        0x3f70_0000_0000_0001,
+        [129, 128, 32_768, 8_388_608],
+    ),
+    (
+        "half S16 quantum",
+        0x3ef0_0000_0000_0000,
+        [128, 1, 128, 32_768],
+    ),
+    (
+        "negative half S16 quantum",
+        0xbef0_0000_0000_0000,
+        [128, -1, -128, -32_768],
+    ),
+    (
+        "below half S16 quantum",
+        0x3eef_ffff_ffff_ffff,
+        [128, 0, 128, 32_768],
+    ),
+    (
+        "above half S16 quantum",
+        0x3ef0_0000_0000_0001,
+        [128, 1, 128, 32_768],
+    ),
+    ("half S24 quantum", 0x3e70_0000_0000_0000, [128, 0, 1, 128]),
+    (
+        "negative half S24 quantum",
+        0xbe70_0000_0000_0000,
+        [128, 0, -1, -128],
+    ),
+    (
+        "below half S24 quantum",
+        0x3e6f_ffff_ffff_ffff,
+        [128, 0, 0, 128],
+    ),
+    (
+        "above half S24 quantum",
+        0x3e70_0000_0000_0001,
+        [128, 0, 1, 128],
+    ),
+    ("half S32 quantum", 0x3df0_0000_0000_0000, [128, 0, 0, 1]),
+    (
+        "negative half S32 quantum",
+        0xbdf0_0000_0000_0000,
+        [128, 0, 0, -1],
+    ),
+    (
+        "below half S32 quantum",
+        0x3def_ffff_ffff_ffff,
+        [128, 0, 0, 0],
+    ),
+    (
+        "above half S32 quantum",
+        0x3df0_0000_0000_0001,
+        [128, 0, 0, 1],
+    ),
+    (
+        "positive full scale",
+        0x3ff0_0000_0000_0000,
+        [255, 32_767, 8_388_607, 2_147_483_647],
+    ),
+    (
+        "negative full scale",
+        0xbff0_0000_0000_0000,
+        [0, -32_768, -8_388_608, -2_147_483_648],
+    ),
+    (
+        "positive finite overflow",
+        0x3ff4_0000_0000_0000,
+        [255, 32_767, 8_388_607, 2_147_483_647],
+    ),
+    (
+        "negative finite overflow",
+        0xc00c_0000_0000_0000,
+        [0, -32_768, -8_388_608, -2_147_483_648],
+    ),
+    (
+        "positive infinity",
+        0x7ff0_0000_0000_0000,
+        [255, 32_767, 8_388_607, 2_147_483_647],
+    ),
+    (
+        "negative infinity",
+        0xfff0_0000_0000_0000,
+        [0, -32_768, -8_388_608, -2_147_483_648],
+    ),
+    (
+        "one quarter",
+        0x3fd0_0000_0000_0000,
+        [160, 8_192, 2_097_152, 536_870_912],
+    ),
+    (
+        "negative one half",
+        0xbfe0_0000_0000_0000,
+        [64, -16_384, -4_194_304, -1_073_741_824],
+    ),
+];
+
+#[test]
+fn float_to_integer_matches_fixed_policy_boundaries() {
+    for (name, bits, expected) in FLOAT_TO_INTEGER_CASES32 {
+        for (target, expected) in INTEGER_FORMATS.into_iter().zip(*expected) {
+            pcm_assert_f32_to_integer(&[*bits], &[expected], target, MONO)
+                .unwrap_or_else(|err| panic!("f32 {name} {target:?}: {err}"));
+        }
+    }
+    for (name, bits, expected) in FLOAT_TO_INTEGER_CASES64 {
+        for (target, expected) in INTEGER_FORMATS.into_iter().zip(*expected) {
+            pcm_assert_f64_to_integer(&[*bits], &[expected], target, MONO)
+                .unwrap_or_else(|err| panic!("f64 {name} {target:?}: {err}"));
+        }
+    }
+}
+
+#[test]
+fn float_to_integer_rejects_policy_width_and_order_mutations() {
+    let source = [
+        0x7f80_0001,
+        0x7fc0_0002, // NaN payloads must both quantize as zero amplitude
+        0x7f80_0000,
+        0xff80_0000, // +Inf/-Inf
+        0x3780_0000,
+        0x3e80_0000, // S16 rounding tie and 0.25
+        0x3f80_0000,
+        0xbf80_0000, // exact full scale
+    ];
+    let correct: Vec<_> = source
+        .into_iter()
+        .map(|bits| native_float_to_integer32(bits, PcmIntegerFormat::S16))
+        .collect();
+    pcm_assert_f32_to_integer(&source, &correct, PcmIntegerFormat::S16, STEREO).unwrap();
+
+    let mut changed_payloads = source;
+    changed_payloads[0] = 0x7fc0_0001;
+    changed_payloads[1] = 0x7f80_0002;
+    pcm_assert_f32_to_integer(&changed_payloads, &correct, PcmIntegerFormat::S16, STEREO).unwrap();
+
+    let mut payload_leak = correct.clone();
+    payload_leak[1] = 1;
+    assert_rejection_starts(
+        pcm_assert_f32_to_integer(&source, &payload_leak, PcmIntegerFormat::S16, STEREO),
+        "frame 0, channel 1:",
+        "payload-dependent NaN code",
+    );
+
+    let mut inverted_infinity = correct.clone();
+    inverted_infinity[2] = -32_768;
+    assert_rejection_starts(
+        pcm_assert_f32_to_integer(&source, &inverted_infinity, PcmIntegerFormat::S16, STEREO),
+        "frame 1, channel 0:",
+        "infinity sign inversion",
+    );
+
+    let mut tie_to_even = correct.clone();
+    tie_to_even[4] = 0;
+    assert_rejection_starts(
+        pcm_assert_f32_to_integer(&source, &tie_to_even, PcmIntegerFormat::S16, STEREO),
+        "frame 2, channel 0:",
+        "rounding mutation",
+    );
+
+    assert_rejection_starts(
+        pcm_assert_f32_to_integer(&[0xbb80_0000], &[127], PcmIntegerFormat::U8, MONO),
+        "frame 0, channel 0:",
+        "U8 symmetric-tie rounding mutation",
+    );
+
+    let mut unclipped = correct.clone();
+    unclipped[6] = 32_768;
+    assert_rejection_starts(
+        pcm_assert_f32_to_integer(&source, &unclipped, PcmIntegerFormat::S16, STEREO),
+        "frame 3, channel 0:",
+        "missing clip",
+    );
+
+    assert!(
+        pcm_assert_f32_to_integer(&source, &correct, PcmIntegerFormat::S24, STEREO).is_err(),
+        "S16 codes must not satisfy the S24 width/signage declaration"
+    );
+
+    let mut channel_order = correct.clone();
+    channel_order.swap(4, 5);
+    assert_rejection_starts(
+        pcm_assert_f32_to_integer(&source, &channel_order, PcmIntegerFormat::S16, STEREO),
+        "frame 2, channel 0:",
+        "channel order mutation",
+    );
+
+    let mut frame_order = correct.clone();
+    frame_order[..4].rotate_left(2);
+    assert_rejection_starts(
+        pcm_assert_f32_to_integer(&source, &frame_order, PcmIntegerFormat::S16, STEREO),
+        "frame 0, channel 0:",
+        "frame order mutation",
+    );
+}
+
+fn assert_rejection_starts(result: Result<(), String>, prefix: &str, name: &str) {
+    let err = result.unwrap_err();
+    assert!(err.starts_with(prefix), "{name}: {err}");
+}
+
+#[test]
+fn float_to_integer_checks_lengths_and_frame_shape() {
+    let source = [0x3e80_0000, 0xbf00_0000, 0x3780_0000];
+    let observed = [8_192, -16_384, 1];
+    assert_eq!(
+        pcm_assert_f32_to_integer(&source, &observed[..2], PcmIntegerFormat::S16, MONO)
+            .unwrap_err(),
+        "sample length mismatch: observed 2, source 3"
+    );
+    assert_eq!(
+        pcm_assert_f32_to_integer(&source, &observed, PcmIntegerFormat::S16, STEREO).unwrap_err(),
+        "PCM integer conversion ends with an incomplete interleaved frame"
+    );
+    assert!(
+        pcm_assert_f64_to_integer(
+            &[0x3fd0_0000_0000_0000],
+            &[8_191],
+            PcmIntegerFormat::S16,
+            MONO,
+        )
+        .unwrap_err()
+        .starts_with("frame 0, channel 0: input 0x3fd0000000000000, target S16,")
+    );
+}
+
 fn native_widen(bits: u32) -> u64 {
     f64::from(f32::from_bits(black_box(bits))).to_bits()
 }
@@ -485,6 +840,114 @@ fn native_precision_witnesses() {
         describe32(quieted[0])
     )
     .unwrap();
+}
+
+fn native_float_to_integer32(bits: u32, target: PcmIntegerFormat) -> i32 {
+    native_float_to_integer(f64::from(f32::from_bits(black_box(bits))), target)
+}
+
+fn native_float_to_integer64(bits: u64, target: PcmIntegerFormat) -> i32 {
+    native_float_to_integer(f64::from_bits(black_box(bits)), target)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the policy clips before casting, so every value fits the target integer code"
+)]
+fn native_float_to_integer(value: f64, target: PcmIntegerFormat) -> i32 {
+    let clipped = if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(-1.0, 1.0)
+    };
+    match target {
+        PcmIntegerFormat::U8 => (clipped * 128.0 + 128.0).round().clamp(0.0, 255.0) as i32,
+        PcmIntegerFormat::S16 => (clipped * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i32,
+        PcmIntegerFormat::S24 => (clipped * 8_388_608.0)
+            .round()
+            .clamp(-8_388_608.0, 8_388_607.0) as i32,
+        PcmIntegerFormat::S32 => (clipped * 2_147_483_648.0)
+            .round()
+            .clamp(-2_147_483_648.0, 2_147_483_647.0) as i32,
+        _ => unreachable!("fixed witness covers the declared integer formats"),
+    }
+}
+
+#[test]
+fn native_float_to_integer_witnesses() {
+    for target in INTEGER_FORMATS {
+        let observed32: Vec<_> = PCM_FLOAT_TO_INT_WITNESS_F32
+            .into_iter()
+            .map(|bits| native_float_to_integer32(bits, target))
+            .collect();
+        pcm_assert_f32_to_integer(&PCM_FLOAT_TO_INT_WITNESS_F32, &observed32, target, STEREO)
+            .unwrap();
+        let observed64: Vec<_> = PCM_FLOAT_TO_INT_WITNESS_F64
+            .into_iter()
+            .map(|bits| native_float_to_integer64(bits, target))
+            .collect();
+        pcm_assert_f64_to_integer(&PCM_FLOAT_TO_INT_WITNESS_F64, &observed64, target, STEREO)
+            .unwrap();
+    }
+
+    let Ok(sha) = std::env::var("RF1171_WITNESS_SHA").or_else(|_| std::env::var("GITHUB_SHA"))
+    else {
+        return;
+    };
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "rf1171 integer witness os={} arch={} sha={sha} policy={PCM_FLOAT_TO_INTEGER_POLICY}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
+    .unwrap();
+    for target in INTEGER_FORMATS {
+        write_integer_witness32(&mut out, target);
+        write_integer_witness64(&mut out, target);
+    }
+}
+
+fn write_integer_witness32(out: &mut impl Write, target: PcmIntegerFormat) {
+    for (sample, bits) in PCM_FLOAT_TO_INT_WITNESS_F32.into_iter().enumerate() {
+        writeln!(
+            out,
+            "int input {} frame {} channel {} target {} output {} policy {}",
+            describe32(bits),
+            sample / 2,
+            sample % 2,
+            integer_format_label(target),
+            native_float_to_integer32(bits, target),
+            PCM_FLOAT_TO_INTEGER_POLICY
+        )
+        .unwrap();
+    }
+}
+
+fn write_integer_witness64(out: &mut impl Write, target: PcmIntegerFormat) {
+    for (sample, bits) in PCM_FLOAT_TO_INT_WITNESS_F64.into_iter().enumerate() {
+        writeln!(
+            out,
+            "int input {} frame {} channel {} target {} output {} policy {}",
+            describe64(bits),
+            sample / 2,
+            sample % 2,
+            integer_format_label(target),
+            native_float_to_integer64(bits, target),
+            PCM_FLOAT_TO_INTEGER_POLICY
+        )
+        .unwrap();
+    }
+}
+
+fn integer_format_label(target: PcmIntegerFormat) -> &'static str {
+    match target {
+        PcmIntegerFormat::U8 => "U8 unsigned8 zero128",
+        PcmIntegerFormat::S16 => "S16 signed16",
+        PcmIntegerFormat::S24 => "S24 signed24",
+        PcmIntegerFormat::S32 => "S32 signed32",
+        _ => "unknown",
+    }
 }
 
 fn describe32(bits: u32) -> String {

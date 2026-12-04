@@ -20,6 +20,7 @@ relations:
 | 無変換転送 | 同じ IEEE 754 binary32 または binary64、同じエンディアン、同じフレームとチャネルの並び | 対応する整数サンプル語の全ビットと出現順を保つ。同じエンディアンなので PCM byte 列も一致する |
 | エンディアンの並べ替え | 同じ幅、入出力それぞれのエンディアン、同じフレームとチャネルの並び | 各 byte 列を宣言されたエンディアンで整数語として解釈し、語と順序の一致を検査する。幅の宣言が異なる場合は endian repacking ではないので失敗とする |
 | 精度変換 | binary32 → binary64 または binary64 → binary32、同じサンプル順 | NaN は出力も NaN。quiet 化・符号・payload の変化を許容する。非 NaN は拡幅で厳密に保存し、縮幅では最近接・偶数丸めを適用する。符号付きゼロ、段階的なアンダーフロー、符号付き無限大へのオーバーフローを含む |
+| float → 整数変換 | binary32 または binary64 の入力 bit word、同じ frame/channel 順序、対象整数フォーマット、この slice で固定した変換 policy | 対応する frame/channel 位置の整数コードを照合する。NaN は零振幅コード、±Inf と範囲外は full scale、有限値は対象幅への scaling・rounding・clip を適用する。NaN の payload、符号、quiet bit は出力へ残さない |
 
 無変換の照合には浮動小数点値に変換する前の PCM byte 列を渡す。
 `pcm_assert_transparent_transfer` はフレーム順・チャネル順に並ぶインターリーブ PCM を受け取り、
@@ -37,10 +38,25 @@ relations:
 native witness の観測側は Rust の実変換を実行する。無変換の観測側では native の byte コピーを通す。
 実コンテナや製品経路に接続する場合は、その経路の生出力を観測側に渡す。
 
+`pcm_assert_f32_to_integer` と `pcm_assert_f64_to_integer` は、入力の浮動小数点 bit word、frame-major interleave の共有形状、観測側の整数コード、対象フォーマットを受け取る。
+`PcmIntegerFormat` は container の byte encoding ではなく整数コードの幅と符号を表す。`S24` も 3 byte の wire encoding ではなく、`-8388608..=8388607` の数値範囲である。
+独立参照は入力の指数と仮数を整数として decode し、native の浮動小数点キャストや丸めを参照実装として使わない。
+channel 数で割り切れない標本列と入出力の長さ違いは変換前に失敗とし、最初に一致しない整数コードは frame/channel 位置付きで報告する。
+
+この slice で選択する policy は、既存 WAV ADR の deterministic conversion policy である。
+witness には `PCM_FLOAT_TO_INTEGER_POLICY` の識別文字列を記録するが、caller-selectable policy API は作らない。
+NaN は符号・quiet bit・payload に関係なく零振幅コードへ変換する。零振幅は U8 で 128、S16/S24/S32 で 0 である。
+±Inf と `|x| >= 1` の有限値は full scale へ飽和し、正側は U8 255、S16 32767、S24 8388607、S32 2147483647、負側は U8 0、S16 -32768、S24 -8388608、S32 -2147483648 である。
+`-1 < x < 1` の有限値は、S16 を `x * 32768`、S24 を `x * 8388608`、S32 を `x * 2147483648`、U8 を `(x + 1) * 128` とし、dither を加えずに丸め、対象整数範囲へ clip する。
+S16/S24/S32 では scaled amplitude を half-away-from-zero に丸める。
+U8 では ADR が示す最終コード `(x + 1) * 128` を half-away-from-zero に丸める。この最終コードは非負なので、負の入力側でちょうど半量子の場合は零振幅側へ進む。例えば `-1/256` は 127.5 を経て 128、`+1/256` は 128.5 を経て 129 である。
+符号付きゼロと十分小さい subnormal は零振幅コードになる。NaN の payload 保存ではなく、policy 適用後の整数コードだけを互換性の対象にする。
+
 `0x7f800001 → 0x7ff8000020000000 → 0x7fc00001` は数値変換を往復したときの観測例である。
 始点と終点を同じ binary32 の無変換転送として比較すれば quiet bit の差で失敗する。
 同じ quiet bit 差を endian repacking の観測語へ入れた場合も、整数語が一致しないので失敗する。
 native witness はこの対照を OS、CPU アーキテクチャ、対象 SHA と一緒に記録する。CBMC の固定 NaN 表現から native のビット保存を判定しない。
+float → 整数変換では、同じ `0x7f800001` 系の sNaN 入力を payload 保存の対象にせず、符号・payload を変えた NaN 入力も零振幅コードへ変換されたことだけを照合する。
 
 ## 検証済みの範囲と残る slice
 
@@ -48,8 +64,8 @@ native witness はこの対照を OS、CPU アーキテクチャ、対象 SHA �
 | --- | --- |
 | endian-repacking oracle | `ruviform-audio-test` に追加済み。正しい LE↔BE repacking、壊れた byte repacking、quiet bit・符号・payload 改変、frame/channel 順序改変、幅宣言の不一致、実 byte 変換と一致しない endian 宣言を固定 witness で検査する。Windows ローカルでは Pass。macOS/Linux を含む 3OS CI は対象 SHA で Required / NotRun |
 | 無変換転送 oracle と f32↔f64 precision oracle | 前の slice の 3OS CI で Pass。今回の差分は既存 oracle を弱めない |
-| float → 整数 oracle | 未実装。非有限値処理の方針を適用した後の量子化・クリップ・丸めを後続 slice で照合する |
-| 非有限値処理の policy seam | 接点設計のみ。採用方針の代表ケースは Required / NotRun |
+| float → 整数 oracle | `ruviform-audio-test` に追加済み。U8/S16/S24/S32、binary32/binary64、frame/channel 順序、NaN payload 非依存、零振幅、subnormal、丸め、clip、full scale、±Inf、mutation 検出を固定 witness と native witness で検査する。Windows ローカルでは Pass。macOS/Linux を含む 3OS CI は対象 SHA で Required / NotRun |
+| 非有限値処理の policy seam | この slice では WAV ADR の deterministic policy を float → 整数変換の代表ケースとして固定した。DSP・解析・RT 再生の caller-selectable seam と製品状態遷移の検証は Required / NotRun |
 | AudioLens / Synvelis consumer 接続 | Required / NotRun。Ruviform 側 oracle の Pass を consumer 互換の証拠に転用しない |
 
 ## 非有限値処理を指定する接点
@@ -58,6 +74,8 @@ DSP、解析、再生の境界で、入力の NaN と正負の無限大に対す
 製品は呼び出し経路が選ぶ方針、適用範囲、処理結果を観測できる方法を明示する。
 この方針は上の PCM 契約と独立する。float → 整数では変換前に方針を適用し、
 有限値になった後の量子化・クリップ・丸めを対象フォーマットの契約で照合する。
+この slice が固定した WAV ADR の deterministic policy は、オフライン PCM 整数化の代表ケースである。
+それは DSP・解析・RT 再生へ公開する caller-selectable policy seam ではなく、各製品境界の状態遷移を決めるものでもない。
 
 | 適用境界 | 指定する場所 | 出力と状態の事後条件 |
 | --- | --- | --- |

@@ -238,6 +238,272 @@ fn pcm_word(bytes: &[u8], order: PcmByteOrder) -> u64 {
     }
 }
 
+/// Witness vocabulary for the fixed float-to-integer conversion policy.
+///
+/// This slice deliberately fixes the deterministic policy selected by the
+/// existing WAV ADR. It is metadata for witnesses, not a caller-selectable
+/// conversion-policy API.
+pub const PCM_FLOAT_TO_INTEGER_POLICY: &str = "wav-adr-deterministic-v1:nan-to-positive-zero-amplitude;inf-and-out-of-range-saturate;round-half-away;no-dither";
+
+/// Integer PCM destination format for fixed-policy conversion.
+///
+/// The output is the container-independent integer code. In particular,
+/// `S24` is the signed 24-bit numeric range, not a packed three-byte wire
+/// encoding. `U8` uses the WAV zero-amplitude code 128.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PcmIntegerFormat {
+    /// Unsigned 8-bit integer code (`0..=255`, zero amplitude 128), rounded
+    /// as the ADR's final `(x+1)*128` code.
+    U8,
+    /// Signed 16-bit integer code (`-32768..=32767`).
+    S16,
+    /// Signed 24-bit integer code (`-8388608..=8388607`).
+    S24,
+    /// Signed 32-bit integer code (`-2147483648..=2147483647`).
+    S32,
+}
+
+/// Checks ordered binary32 → integer PCM conversion under the fixed WAV ADR policy.
+///
+/// `source` contains the original binary32 bit words and `observed` contains
+/// the integer codes produced by the implementation under test. Both sequences
+/// use frame-major interleaved order with `channels` channels per frame. The
+/// independent reference decodes the IEEE fields as integers and applies
+/// NaN→+0 amplitude, saturation, scaling, and target rounding without
+/// executing the floating-point conversion under test. Signed targets round
+/// the scaled amplitude half away from zero. U8 rounds the ADR's final
+/// `(x+1)*128` code, so a negative half U8 quantum reaches zero amplitude.
+///
+/// # Errors
+///
+/// Returns a diagnostic on length mismatch, incomplete frames, or the first
+/// differing frame/channel position.
+pub fn pcm_assert_f32_to_integer(
+    source: &[u32],
+    observed: &[i32],
+    target: PcmIntegerFormat,
+    channels: std::num::NonZeroU16,
+) -> Result<(), String> {
+    assert_float_to_integer(source, observed, target, channels, |bits| {
+        integer_reference32(bits, target)
+    })
+}
+
+/// Checks ordered binary64 → integer PCM conversion under the fixed WAV ADR policy.
+///
+/// This applies the same mathematical conversion policy as
+/// [`pcm_assert_f32_to_integer`] to binary64 input bit words.
+///
+/// # Errors
+///
+/// Returns a diagnostic on length mismatch, incomplete frames, or the first
+/// differing frame/channel position.
+pub fn pcm_assert_f64_to_integer(
+    source: &[u64],
+    observed: &[i32],
+    target: PcmIntegerFormat,
+    channels: std::num::NonZeroU16,
+) -> Result<(), String> {
+    assert_float_to_integer(source, observed, target, channels, |bits| {
+        integer_reference64(bits, target)
+    })
+}
+
+fn assert_float_to_integer<Source: Copy + std::fmt::LowerHex>(
+    source: &[Source],
+    observed: &[i32],
+    target: PcmIntegerFormat,
+    channels: std::num::NonZeroU16,
+    reference: impl Fn(Source) -> i32,
+) -> Result<(), String> {
+    if source.len() != observed.len() {
+        return Err(format!(
+            "sample length mismatch: observed {}, source {}",
+            observed.len(),
+            source.len()
+        ));
+    }
+    if !source.len().is_multiple_of(usize::from(channels.get())) {
+        return Err("PCM integer conversion ends with an incomplete interleaved frame".into());
+    }
+    let channels = usize::from(channels.get());
+    for (sample, (&input, &got)) in source.iter().zip(observed).enumerate() {
+        let want = reference(input);
+        if got != want {
+            return Err(format!(
+                "frame {}, channel {}: input {input:#x}, target {target:?}, observed {got}, expected {want}",
+                sample / channels,
+                sample % channels
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Copy, Clone)]
+struct FloatLayout {
+    sign_bit: u64,
+    fraction_bits: u32,
+    exponent_bits: u32,
+    exponent_bias: i32,
+    one_bits: u64,
+}
+
+const F32_LAYOUT: FloatLayout = FloatLayout {
+    sign_bit: 0x8000_0000,
+    fraction_bits: 23,
+    exponent_bits: 8,
+    exponent_bias: 127,
+    one_bits: 0x3f80_0000,
+};
+
+const F64_LAYOUT: FloatLayout = FloatLayout {
+    sign_bit: 0x8000_0000_0000_0000,
+    fraction_bits: 52,
+    exponent_bits: 11,
+    exponent_bias: 1023,
+    one_bits: 0x3ff0_0000_0000_0000,
+};
+
+fn integer_reference32(bits: u32, target: PcmIntegerFormat) -> i32 {
+    integer_reference(u64::from(bits), F32_LAYOUT, target)
+}
+
+fn integer_reference64(bits: u64, target: PcmIntegerFormat) -> i32 {
+    integer_reference(bits, F64_LAYOUT, target)
+}
+
+fn integer_reference(bits: u64, layout: FloatLayout, target: PcmIntegerFormat) -> i32 {
+    let negative = bits & layout.sign_bit != 0;
+    let exponent_mask = (1_u64 << layout.exponent_bits) - 1;
+    let fraction_mask = (1_u64 << layout.fraction_bits) - 1;
+    let exponent = (bits >> layout.fraction_bits) & exponent_mask;
+    let fraction = bits & fraction_mask;
+
+    if exponent == exponent_mask {
+        return if fraction == 0 {
+            full_scale_code(target, negative)
+        } else {
+            zero_amplitude_code(target)
+        };
+    }
+    let abs_bits = bits & !layout.sign_bit;
+    if abs_bits >= layout.one_bits {
+        return full_scale_code(target, negative);
+    }
+    if abs_bits == 0 {
+        return zero_amplitude_code(target);
+    }
+
+    let fraction_bits = layout.fraction_bits;
+    let (significand, exponent2) = if exponent == 0 {
+        (
+            fraction,
+            1 - layout.exponent_bias
+                - i32::try_from(fraction_bits).expect("fraction width fits i32"),
+        )
+    } else {
+        (
+            (1_u64 << fraction_bits) | fraction,
+            i32::try_from(exponent).expect("exponent fits i32")
+                - layout.exponent_bias
+                - i32::try_from(fraction_bits).expect("fraction width fits i32"),
+        )
+    };
+    let scale_exponent = scale_exponent(target);
+    if target == PcmIntegerFormat::U8 {
+        let rounded =
+            rounded_scaled_signed_half_up(significand, exponent2, scale_exponent, negative);
+        return i32::try_from((rounded + 128).clamp(0, 255)).expect("clamped code fits i32");
+    }
+    let magnitude = rounded_scaled_magnitude(significand, exponent2, scale_exponent);
+    integer_code(target, negative, magnitude)
+}
+
+fn rounded_scaled_magnitude(significand: u64, exponent2: i32, scale_exponent: u32) -> u64 {
+    let shift = exponent2 + i32::try_from(scale_exponent).expect("scale exponent fits i32");
+    if shift >= 0 {
+        // Inputs were clipped below one before this calculation. For the
+        // widths supported here this shift is at most 7, so the shift is exact.
+        return significand << shift;
+    }
+    let denominator_shift = u32::try_from(-shift).expect("positive shift magnitude fits u32");
+    if denominator_shift >= 64 {
+        return 0;
+    }
+    let truncated = significand >> denominator_shift;
+    let remainder = significand & ((1_u64 << denominator_shift) - 1);
+    let halfway = 1_u64 << (denominator_shift - 1);
+    truncated + u64::from(remainder >= halfway)
+}
+
+fn rounded_scaled_signed_half_up(
+    significand: u64,
+    exponent2: i32,
+    scale_exponent: u32,
+    negative: bool,
+) -> i64 {
+    let shift = exponent2 + i32::try_from(scale_exponent).expect("scale exponent fits i32");
+    if shift >= 0 {
+        let magnitude = i64::try_from(significand << shift).expect("quantized magnitude fits i64");
+        return if negative { -magnitude } else { magnitude };
+    }
+    let denominator_shift = u32::try_from(-shift).expect("positive shift magnitude fits u32");
+    if denominator_shift >= 64 {
+        return 0;
+    }
+    let signed = if negative {
+        -i128::from(significand)
+    } else {
+        i128::from(significand)
+    };
+    let halfway = 1_i128 << (denominator_shift - 1);
+    let rounded = (signed + halfway) >> denominator_shift;
+    i64::try_from(rounded).expect("quantized code fits i64")
+}
+
+fn integer_code(target: PcmIntegerFormat, negative: bool, magnitude: u64) -> i32 {
+    let magnitude = i64::try_from(magnitude).expect("quantized magnitude fits i64");
+    let signed = if negative { -magnitude } else { magnitude };
+    let (minimum, maximum) = match target {
+        PcmIntegerFormat::S16 => (-32_768, 32_767),
+        PcmIntegerFormat::S24 => (-8_388_608, 8_388_607),
+        PcmIntegerFormat::S32 => (-2_147_483_648, 2_147_483_647),
+        PcmIntegerFormat::U8 => unreachable!("U8 applies final-code rounding before this function"),
+    };
+    i32::try_from(signed.clamp(minimum, maximum)).expect("clamped code fits i32")
+}
+
+fn scale_exponent(target: PcmIntegerFormat) -> u32 {
+    match target {
+        PcmIntegerFormat::U8 => 7,
+        PcmIntegerFormat::S16 => 15,
+        PcmIntegerFormat::S24 => 23,
+        PcmIntegerFormat::S32 => 31,
+    }
+}
+
+fn zero_amplitude_code(target: PcmIntegerFormat) -> i32 {
+    match target {
+        PcmIntegerFormat::U8 => 128,
+        PcmIntegerFormat::S16 | PcmIntegerFormat::S24 | PcmIntegerFormat::S32 => 0,
+    }
+}
+
+fn full_scale_code(target: PcmIntegerFormat, negative: bool) -> i32 {
+    match (target, negative) {
+        (PcmIntegerFormat::U8, true) => 0,
+        (PcmIntegerFormat::U8, false) => 255,
+        (PcmIntegerFormat::S16, true) => -32_768,
+        (PcmIntegerFormat::S16, false) => 32_767,
+        (PcmIntegerFormat::S24, true) => -8_388_608,
+        (PcmIntegerFormat::S24, false) => 8_388_607,
+        (PcmIntegerFormat::S32, true) => -2_147_483_648,
+        (PcmIntegerFormat::S32, false) => 2_147_483_647,
+    }
+}
+
 /// Checks ordered binary32 → binary64 numeric conversion.
 ///
 /// NaN inputs require a NaN output. Every other input must widen exactly,
