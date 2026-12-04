@@ -1,0 +1,70 @@
+{
+  "schema_version": "rf1118-removal-gate-capture-smoke/v1",
+  "result": "Pass",
+  "capture": {
+    "started_utc": "2026-12-04T08:42:13Z",
+    "stopped_utc": "2026-12-04T08:42:15Z",
+    "provider_file": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-capture-evidence-42700-gate-providers.txt",
+    "realtime": {
+      "session": "RvfRemovalRt-42700",
+      "logman_start_exit": 0,
+      "session_started": true,
+      "consumer_started": true,
+      "consumer_process_id": 34676,
+      "consumer_exit": 0,
+      "csv_path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-capture-evidence-42700-rt.csv",
+      "stdout_path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-capture-evidence-42700-rt.stdout.log",
+      "stderr_path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-capture-evidence-42700-rt.stderr.log",
+      "event_loss": {
+        "queried": true,
+        "status": "none",
+        "events_lost": 0,
+        "log_buffers_lost": 0,
+        "real_time_buffers_lost": 0,
+        "number_of_buffers": 32,
+        "free_buffers": 32,
+        "error": ""
+      },
+      "error": ""
+    },
+    "deferred": {
+      "session": "RvfRemovalFile-42700",
+      "logman_start_exit": 0,
+      "session_started": true,
+      "etl_path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-capture-evidence-42700-deferred.etl",
+      "csv_path": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-capture-evidence-42700-deferred.csv",
+      "decode_exit": 0,
+      "event_loss": {
+        "queried": true,
+        "status": "none",
+        "events_lost": 0,
+        "log_buffers_lost": 0,
+        "real_time_buffers_lost": 0,
+        "number_of_buffers": 32,
+        "free_buffers": 32,
+        "error": ""
+      },
+      "error": ""
+    }
+  },
+  "realtime": {
+    "started": true,
+    "decode_completed": true,
+    "error": "",
+    "csv_exists": true,
+    "header_present": true,
+    "malformed_count": 0,
+    "event_loss": "none"
+  },
+  "deferred": {
+    "started": true,
+    "decode_completed": true,
+    "error": "",
+    "csv_exists": true,
+    "header_present": true,
+    "malformed_count": 0,
+    "event_loss": "none"
+  },
+  "note": "provider produced no local events because the driver is not installed locally; validates session control, tracerpt real-time CSV creation/flush, deferred decode, and loss query",
+  "recorded_utc": "2026-12-04T08:42:15Z"
+}

@@ -1,8 +1,8 @@
 # tools/virtual-audio-driver/Invoke-FaultCases.ps1
 # Issue #1002 Slice G — provisioned fault-case controller for the
 # virtual-audio-driver-probe workflow. This script is the only place that
-# mutates devnode/microphone-consent/service state and temporarily enables the
-# Kernel-PnP diagnostic channel used by the removal wait; Rust tests observe and
+# mutates devnode/microphone-consent/service state and captures the dedicated
+# lifecycle ETW used by the removal quiescence gate; Rust tests observe and
 # judge through phase/result files. It is invoked only on ephemeral
 # GitHub-hosted runners by the workflow.
 
@@ -12,6 +12,8 @@ param([Parameter(Mandatory)][string]$Os)
 $ErrorActionPreference = 'Stop'
 . ./tools/testsigned-driver/probe-stage.ps1
 Import-Module "$PSScriptRoot/RvfVirtualAudioProvisioning.psm1" -DisableNameChecking
+Import-Module "$PSScriptRoot/RvfRemovalQuiescence.psm1" -DisableNameChecking
+Import-Module "$PSScriptRoot/RvfRemovalGateCapture.psm1" -DisableNameChecking
 $os = $Os
 $json = "vaudio-probe-$os.json"
 $state = "vaudio-state-$os.json"
@@ -19,8 +21,6 @@ $log = "stage-fault-cases-$os.txt"
 $resultsPath = "fault-cases-results-$os.json"
 $RemovalWaitTimeoutSeconds = 15
 $RemovalWaitPollMilliseconds = 500
-$RemovalWaitKernelPnpChannel = 'Microsoft-Windows-Kernel-PnP/Device Enumeration Diagnostic'
-$RemovalWaitKernelPnpEventId = 832
 New-Item -ItemType File -Force $log | Out-Null
 $script:caseResults = @()
 $script:harnessProblems = @()
@@ -257,62 +257,6 @@ function Wait-EndpointSurfaceRecovery([int]$seconds) {
   return [ordered]@{ success = $false; midi = $midiLast; audio = $audioLast; polls = $poll }
 }
 
-function Enable-RemovalWaitObservability {
-  $control = [ordered]@{
-    channel = $RemovalWaitKernelPnpChannel
-    event_id = $RemovalWaitKernelPnpEventId
-    available = $false
-    originally_enabled = $null
-    changed = $false
-    restored = $false
-    enable_exit = $null
-    enable_output = ''
-    restore_exit = $null
-    restore_output = ''
-    log_mode = ''
-    restored_enabled = $null
-    error = ''
-  }
-  try {
-    $logInfo = Get-WinEvent -ListLog $RemovalWaitKernelPnpChannel -ErrorAction Stop
-    $control.originally_enabled = [bool]$logInfo.IsEnabled
-    $control.log_mode = "$($logInfo.LogMode)"
-    if ($logInfo.IsEnabled) {
-      $control.available = $true
-    } else {
-      $out = @(& wevtutil.exe 'sl' $RemovalWaitKernelPnpChannel '/e:true' '/q:true' 2>&1)
-      $control.enable_exit = $LASTEXITCODE
-      $control.enable_output = ($out | Out-String).Trim()
-      $after = Get-WinEvent -ListLog $RemovalWaitKernelPnpChannel -ErrorAction Stop
-      $control.available = [bool]$after.IsEnabled
-      $control.changed = [bool]$after.IsEnabled
-      if (-not $after.IsEnabled) { $control.error = "wevtutil-enable-exit-$($control.enable_exit)" }
-    }
-  } catch {
-    $control.error = $_.Exception.Message
-  }
-  return $control
-}
-
-function Restore-RemovalWaitObservability([object]$control) {
-  if (-not $control -or $control.restored) { return $control }
-  if ($control.changed -and $control.originally_enabled -eq $false) {
-    try {
-      $out = @(& wevtutil.exe 'sl' $RemovalWaitKernelPnpChannel '/e:false' '/q:true' 2>&1)
-      $control.restore_exit = $LASTEXITCODE
-      $control.restore_output = ($out | Out-String).Trim()
-      $after = Get-WinEvent -ListLog $RemovalWaitKernelPnpChannel -ErrorAction Stop
-      $control.restored_enabled = [bool]$after.IsEnabled
-      if ($after.IsEnabled) { $control.error = 'restore-left-channel-enabled' }
-    } catch {
-      $control.restore_output = $_.Exception.Message
-      if ($null -eq $control.restore_exit) { $control.restore_exit = -1 }
-    }
-  }
-  $control.restored = $true
-  return $control
-}
-
 function Get-RemovalWaitPnpState([string]$instanceId, [bool]$notOkIsTerminal) {
   $state = [ordered]@{
     instance_id = $instanceId
@@ -388,67 +332,12 @@ function Get-RemovalWaitWeakEvidence([string]$instanceId, [string]$renderEndpoin
   }
 }
 
-function Get-RemovalWaitKernelPnpEvidence([DateTime]$sinceUtc, [string]$instanceId) {
-  $result = [ordered]@{
-    observable = $true
-    observed = $false
-    error = ''
-    matched_event = $null
-    candidate_events = @()
-    excluded_before_since_count = 0
-  }
-  $events = @()
-  try {
-    $events = @(Get-WinEvent -FilterHashtable @{
-      LogName = $RemovalWaitKernelPnpChannel
-      Id = $RemovalWaitKernelPnpEventId
-      StartTime = $sinceUtc.ToLocalTime()
-    } -Oldest -ErrorAction Stop)
-  } catch {
-    if ("$($_.FullyQualifiedErrorId)" -like 'NoMatchingEventsFound*') {
-      $events = @()
-    } else {
-      $result.observable = $false
-      $result.error = $_.Exception.Message
-      return $result
-    }
-  }
-  $candidates = [Collections.Generic.List[object]]::new()
-  foreach ($event in $events) {
-    if ($event.TimeCreated.ToUniversalTime() -lt $sinceUtc) {
-      $result.excluded_before_since_count += 1
-      continue
-    }
-    $device = ''
-    try {
-      $xml = [xml]$event.ToXml()
-      $dataNodes = @($xml.Event.EventData.Data)
-      $deviceNode = $dataNodes | Where-Object { $_.GetAttribute('Name') -eq 'Device' } | Select-Object -First 1
-      if ($deviceNode) { $device = $deviceNode.InnerText }
-    } catch {
-      $device = ''
-    }
-    $record = [ordered]@{
-      record_id = $event.RecordId
-      time_utc = $event.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
-      device = $device
-    }
-    if ($candidates.Count -lt 8) { $candidates.Add($record) }
-    if ($device -and $device -ieq $instanceId) {
-      $result.observed = $true
-      if (-not $result.matched_event) { $result.matched_event = $record }
-    }
-  }
-  $result.candidate_events = @($candidates.ToArray())
-  return $result
-}
-
 function Wait-RemovalTerminalEvidence(
   [string]$instanceId,
   [string]$renderEndpointId,
   [string]$captureEndpointId,
   [DateTime]$sinceUtc,
-  [object]$observabilityControl,
+  [object]$gateCapture,
   [string]$artifactPath,
   [int]$timeoutSeconds,
   [int]$pollMilliseconds
@@ -458,124 +347,67 @@ function Wait-RemovalTerminalEvidence(
   $polls = 0
   $weakSamples = [Collections.Generic.List[object]]::new()
   $weakEvidence = $null
-  $strongEvidence = [ordered]@{ observable = $false; observed = $false; error = 'not-polled'; matched_event = $null; candidate_events = @() }
-  $strongQueryPhase = 'not-run'
   $terminalObservedUtc = $null
-  $observabilityReady = $observabilityControl -and $observabilityControl.available
-  if ($observabilityReady) {
-    while ((Get-Date) -lt $deadline) {
-      $polls += 1
-      $weakEvidence = Get-RemovalWaitWeakEvidence $instanceId $renderEndpointId $captureEndpointId
-      if ($weakSamples.Count -ge 5) { $weakSamples.RemoveAt(0) }
-      $weakSamples.Add($weakEvidence)
-      if ($weakEvidence.terminal) {
-        if ($null -eq $terminalObservedUtc) { $terminalObservedUtc = [DateTime]::UtcNow }
-        if (([DateTime]::UtcNow - $terminalObservedUtc).TotalMilliseconds -ge $pollMilliseconds) { break }
-      }
-      Start-Sleep -Milliseconds $pollMilliseconds
-    }
-  } else {
-    $polls = 1
+  while ((Get-Date) -lt $deadline) {
+    $polls += 1
     $weakEvidence = Get-RemovalWaitWeakEvidence $instanceId $renderEndpointId $captureEndpointId
+    if ($weakSamples.Count -ge 5) { $weakSamples.RemoveAt(0) }
     $weakSamples.Add($weakEvidence)
-    if ($observabilityControl) { $strongEvidence.error = $observabilityControl.error }
+    if ($weakEvidence.terminal -and $null -eq $terminalObservedUtc) { $terminalObservedUtc = [DateTime]::UtcNow }
+    Start-Sleep -Milliseconds $pollMilliseconds
   }
-
-  $restoredControl = Restore-RemovalWaitObservability $observabilityControl
-  if ($observabilityReady) {
-    $strongQueryAllowed = $false
-    $strongQueryError = ''
-    if ($restoredControl.changed -and $restoredControl.originally_enabled -eq $false) {
-      if ($restoredControl.restored_enabled -eq $false) {
-        $strongQueryAllowed = $true
-        $strongQueryPhase = 'after-capture-disable'
-      } else {
-        $strongQueryError = 'kernel-pnp-eventlog-channel-not-disabled-before-query'
-      }
-    } elseif ($restoredControl.originally_enabled -eq $true) {
-      if ($restoredControl.log_mode -and $restoredControl.log_mode -ne 'Circular') {
-        $strongQueryAllowed = $true
-        $strongQueryPhase = 'preexisting-enabled-noncircular'
-      } else {
-        $strongQueryError = 'kernel-pnp-eventlog-circular-channel-already-enabled'
-      }
-    } else {
-      $strongQueryError = 'kernel-pnp-eventlog-capture-state-unconfirmed'
-    }
-    if ($strongQueryAllowed) {
-      $strongEvidence = Get-RemovalWaitKernelPnpEvidence $sinceUtc $instanceId
-    } else {
-      $strongEvidence.error = $strongQueryError
-    }
+  if (-not $weakEvidence) { $weakEvidence = Get-RemovalWaitWeakEvidence $instanceId $renderEndpointId $captureEndpointId }
+  $gateCapture = Stop-RvfRemovalGateCapture $gateCapture
+  $sinceFileTime = $sinceUtc.ToUniversalTime().ToFileTimeUtc()
+  $realtimeSource = Build-RvfRemovalGateSource 'realtime-csv' $gateCapture $sinceFileTime
+  $deferredSource = Build-RvfRemovalGateSource 'deferred-file-csv' $gateCapture $sinceFileTime
+  $decision = Resolve-RvfRemovalGateDecision -WeakEvidence $weakEvidence -Sources @($realtimeSource, $deferredSource)
+  $decision.recreate_decision["decided_utc"] = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+  $weakStatus = 'timeout'
+  if ($weakEvidence.terminal) { $weakStatus = 'observed' }
+  if (@($weakEvidence.errors).Count) { $weakStatus = 'observation-error' }
+  $lifecycleStatus = 'unobservable'
+  if ($decision.chosen_lifecycle) {
+    $lifecycleStatus = if ($decision.chosen_lifecycle.satisfied) { 'satisfied' } else { "missing-$($decision.chosen_lifecycle.failure_reason)" }
   }
-  $waitFinishedUtc = [DateTime]::UtcNow
-  $weakErrorCount = 0
-  if ($weakEvidence) { $weakErrorCount = @($weakEvidence.errors).Count }
-  $observabilityFailed = (-not $observabilityReady) -or (-not $strongEvidence.observable) -or ($weakErrorCount -gt 0)
-  $satisfied = $strongEvidence.observed -and $weakEvidence -and $weakEvidence.terminal -and -not $observabilityFailed
-  if ($satisfied) {
-    $verdict = 'satisfied'
-    $caseVerdict = $null
-    $reason = 'kernel-pnp-removal-end-and-weak-terminal-observed'
-  } elseif ($observabilityFailed) {
-    $verdict = 'observability-unsupported'
-    $caseVerdict = 'Unsupported'
-    $reason = if (-not $observabilityReady) { 'kernel-pnp-removal-end-channel-unavailable' } elseif (-not $strongEvidence.observable) { 'kernel-pnp-removal-end-query-unavailable' } else { 'weak-pnp-polling-unavailable' }
-  } elseif (-not $strongEvidence.observed) {
-    $verdict = 'strong-terminal-timeout'
-    $caseVerdict = 'NotRun'
-    $reason = 'kernel-pnp-removal-end-not-observed-within-budget'
-  } else {
-    $verdict = 'weak-terminal-timeout'
-    $caseVerdict = 'NotRun'
-    $reason = 'devnode-or-interface-terminal-state-not-observed-within-budget'
-  }
-  $recoveryAllowed = ($verdict -eq 'satisfied')
   $artifact = [ordered]@{
-    schema_version = 'rf1118-removal-wait/v1'
-    case = 'device_loss_audio'
+    schema_version = 'rf1118-removal-quiescence/v2'
     instance_id = $instanceId
     render_endpoint_id = $renderEndpointId
     capture_endpoint_id = $captureEndpointId
+    remove_invocation_utc = $sinceUtc.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
     wait_started_utc = $waitStartedUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
-    wait_finished_utc = $waitFinishedUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
-    elapsed_ms = [int]($waitFinishedUtc - $waitStartedUtc).TotalMilliseconds
-    contract = [ordered]@{
-      overall_timeout_seconds = $timeoutSeconds
-      poll_interval_ms = $pollMilliseconds
-      strong_predicate = "eventlog channel '$RemovalWaitKernelPnpChannel' event id $RemovalWaitKernelPnpEventId (End removal) whose Device exactly matches the old devnode instance id after the remove invocation; lifecycle ETW AdapterDestroyEnter/AdapterGuardReleaseEnd remains post-hoc corroborating evidence"
-      weak_predicate = 'old devnode absent or Present=false, and each known SWD\MMDEVAPI endpoint absent, Present=false, or without an OK present interface'
-      timeout_verdict = 'NotRun for bounded evidence timeout; Unsupported for observability failure; never product Pass/Fail from timeout alone'
-      recreate_policy = 'sequential recovery may recreate only when strong and weak terminal evidence are both observed; overlap recreation is not measured by this case'
+    decided_utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
+    timeout = [ordered]@{ seconds = $timeoutSeconds; poll_milliseconds = $pollMilliseconds; expired = (-not $weakEvidence.terminal) }
+    trigger = [ordered]@{
+      required = 'weak-terminal + same-FDO AdapterGuardReleaseEnd(RemainingInstances=0) before PcDispatchIrpReturn(Minor=IRP_MN_REMOVE_DEVICE, Status=success)'
+      weak_terminal_observed = [bool]$weakEvidence.terminal
+      terminal_observed_utc = if ($terminalObservedUtc) { $terminalObservedUtc.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ') } else { '' }
+      lifecycle_satisfied = if ($decision.chosen_lifecycle) { [bool]$decision.chosen_lifecycle.satisfied } else { $false }
+      lifecycle_failure_reason = if ($decision.chosen_lifecycle) { $decision.chosen_lifecycle.failure_reason } else { 'not-evaluated' }
     }
-    verdict = $verdict
-    verdict_reason = $reason
-    case_verdict = $caseVerdict
-    recovery_allowed = $recoveryAllowed
-    polls = $polls
-    strong = [ordered]@{
-      source = 'kernel-pnp-eventlog'
-      status = if ($strongEvidence.observed) { 'observed' } elseif ($strongEvidence.observable) { 'missing' } else { 'unobservable' }
-      channel = $RemovalWaitKernelPnpChannel
-      event_id = $RemovalWaitKernelPnpEventId
-      query_phase = $strongQueryPhase
-      since_utc = $sinceUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
-      observed = [bool]$strongEvidence.observed
-      error = $strongEvidence.error
-      matched_event = $strongEvidence.matched_event
-      candidate_events = @($strongEvidence.candidate_events)
-      excluded_before_since_count = if ($null -ne $strongEvidence.excluded_before_since_count) { [int]$strongEvidence.excluded_before_since_count } else { 0 }
+    lifecycle = [ordered]@{
+      status = $lifecycleStatus
+      source_mode = $decision.source_mode
+      evaluation = $decision.chosen_lifecycle
     }
     weak = [ordered]@{
-      status = if ($weakEvidence -and $weakEvidence.terminal) { 'terminal' } elseif ($weakErrorCount) { 'unobservable' } else { 'not-terminal' }
-      terminal = if ($weakEvidence) { [bool]$weakEvidence.terminal } else { $false }
-      final_sample = $weakEvidence
-      samples = @($weakSamples.ToArray())
+      status = $weakStatus
+      terminal = [bool]$weakEvidence.terminal
+      evidence = $weakEvidence
+      final_samples = @($weakSamples.ToArray())
     }
-    channel_control = $restoredControl
+    capture = Get-RvfRemovalGateCaptureSummary $gateCapture
+    sources = @($realtimeSource, $deferredSource)
+    source_diagnostics = $decision.source_diagnostics
+    verdict = $decision.verdict
+    verdict_reason = $decision.verdict_reason
+    case_verdict = $decision.case_verdict
+    recovery_allowed = $decision.recovery_allowed
+    recreate_decision = $decision.recreate_decision
+    polls = $polls
   }
-  ConvertTo-Json -InputObject $artifact -Depth 10 | Set-Content -LiteralPath $artifactPath -Encoding utf8
-  $artifact.file_path = $artifactPath
+  ConvertTo-Json -InputObject $artifact -Depth 14 | Set-Content -LiteralPath $artifactPath -Encoding utf8
   return $artifact
 }
 
@@ -707,12 +539,9 @@ if (-not $canRun) {
   $traceStarted = $false
   $traceBase = Join-Path $PWD "fault-device-loss-etw-$os"
   $removalWait = $null
-  $removalWaitObservability = $null
+  $removalGateCapture = $null
   $removeInvocationUtc = [DateTime]::UtcNow
   try {
-    $removalWaitObservability = Enable-RemovalWaitObservability
-    Add-DeviceLossControllerEvent "observability=removal_wait_channel available=$($removalWaitObservability.available) originally_enabled=$($removalWaitObservability.originally_enabled) changed=$($removalWaitObservability.changed) log_mode=$($removalWaitObservability.log_mode) error=$($removalWaitObservability.error)"
-    Write-FaultLog "removal wait channel: available=$($removalWaitObservability.available) originally_enabled=$($removalWaitObservability.originally_enabled) changed=$($removalWaitObservability.changed) log_mode=$($removalWaitObservability.log_mode) error=$($removalWaitObservability.error)"
     $jobEnv = @{
       RUVIFORM_FAULT_DEVICE_LOSS = '1'
       RUVIFORM_FAULT_DEVICE_LOSS_TRACE = '1'
@@ -788,6 +617,10 @@ if (-not $canRun) {
         # The preferred disable/enable result and this fallback are
         # distinguished in the log and case detail.
         Write-FaultLog 'disable failed; attempting remove/recreate fallback while streams are live'
+        $gateBase = Join-Path $PWD "fault-device-loss-removal-gate-$os"
+        $removalGateCapture = Start-RvfRemovalGateCapture $gateBase
+        Add-DeviceLossControllerEvent "observation=removal_gate_capture phase=start realtime_started=$($removalGateCapture.realtime.session_started) realtime_consumer=$($removalGateCapture.realtime.consumer_started) deferred_started=$($removalGateCapture.deferred.session_started)"
+        Write-FaultLog "removal gate capture: realtime_started=$($removalGateCapture.realtime.session_started) consumer=$($removalGateCapture.realtime.consumer_started) deferred_started=$($removalGateCapture.deferred.session_started)"
         $removeInvocationUtc = [DateTime]::UtcNow
         Add-DeviceLossControllerEvent "operation=remove phase=begin instance_id=$iid"
         $removeInvoke = Invoke-TestDeviceState 'remove' $iid
@@ -833,28 +666,69 @@ if (-not $canRun) {
           -renderEndpointId $jobEnv['RUVIFORM_FAULT_RENDER_ID'] `
           -captureEndpointId $jobEnv['RUVIFORM_FAULT_CAPTURE_ID'] `
           -sinceUtc $removeInvocationUtc `
-          -observabilityControl $removalWaitObservability `
+          -gateCapture $removalGateCapture `
           -artifactPath "$PWD\$removalWaitFile" `
           -timeoutSeconds $RemovalWaitTimeoutSeconds `
           -pollMilliseconds $RemovalWaitPollMilliseconds
-        Add-DeviceLossControllerEvent "phase=removal_wait verdict=$($removalWait.verdict) case_verdict=$($removalWait.case_verdict) recovery_allowed=$($removalWait.recovery_allowed) polls=$($removalWait.polls) strong=$($removalWait.strong.status) weak=$($removalWait.weak.status) file=$removalWaitFile"
-        Write-FaultLog "removal wait: verdict=$($removalWait.verdict) case_verdict=$($removalWait.case_verdict) recovery_allowed=$($removalWait.recovery_allowed) polls=$($removalWait.polls) strong=$($removalWait.strong.status) weak=$($removalWait.weak.status) file=$removalWaitFile"
+        Add-DeviceLossControllerEvent "phase=removal_wait verdict=$($removalWait.verdict) case_verdict=$($removalWait.case_verdict) recovery_allowed=$($removalWait.recovery_allowed) polls=$($removalWait.polls) lifecycle=$($removalWait.lifecycle.status) weak=$($removalWait.weak.status) file=$removalWaitFile"
+        Write-FaultLog "removal wait: verdict=$($removalWait.verdict) case_verdict=$($removalWait.case_verdict) recovery_allowed=$($removalWait.recovery_allowed) polls=$($removalWait.polls) lifecycle=$($removalWait.lifecycle.status) weak=$($removalWait.weak.status) file=$removalWaitFile"
         if (-not $removalWait.recovery_allowed) {
           Write-FaultLog 'recreate blocked: removal terminal evidence did not satisfy the bounded wait contract; overlap recreation is not measured in this sequential case'
           $enableOk = $false
         } else {
           Add-DeviceLossControllerEvent "operation=recreate phase=begin original_instance_id=$iid"
+          $recreateBeginUtc = [DateTime]::UtcNow
           $createInvoke = Invoke-TestDeviceCreate
+          $recreateEndUtc = [DateTime]::UtcNow
           Add-DeviceLossControllerEvent "operation=recreate phase=end original_instance_id=$iid new_instance_id=$($createInvoke.instance_id) success=$($createInvoke.success)"
           $createInvoke.output | ForEach-Object { "    recreate: $_" | Out-Probe $log | Out-Null }
           if ($createInvoke.error) { Write-FaultLog "recreate error: $($createInvoke.error)" }
           Write-FaultLog "recreate success=$($createInvoke.success) new_instance_id=$($createInvoke.instance_id)"
           $enableOk = [bool]$createInvoke.success
+          $recreateStartClassification = 'recreate-invoke-failed'
+          $recreateDeviceState = [ordered]@{ queried = $false; status = ''; problem_code = $null; error = '' }
           if ($enableOk) {
             $iid = $createInvoke.instance_id
             Set-ProbeState $state 'instance_id' $iid
+            try {
+              $createdDevice = Get-PnpDevice -InstanceId $iid -ErrorAction Stop
+              $recreateDeviceState.queried = $true
+              $recreateDeviceState.status = "$($createdDevice.Status)"
+              $recreateDeviceState.problem_code = [int]$createdDevice.ConfigManagerErrorCode
+              if ($recreateDeviceState.problem_code -eq 10 -or (($createInvoke.output -join "`n") -match 'STATUS_DEVICE_BUSY|0x80000011')) {
+                $recreateStartClassification = 'gate_positive_start_busy'
+                $script:harnessProblems += 'device-loss-gate-positive-start-busy'
+                Write-FaultLog 'blocking evidence: gate-positive recreate start busy/problem-code-10; no recreate retry'
+              } elseif ("$($createdDevice.Status)" -ne 'OK') {
+                $recreateStartClassification = 'gate_positive_start_not_ok'
+              } else {
+                $recreateStartClassification = 'start-not-busy-observed'
+              }
+            } catch {
+              $recreateDeviceState.error = $_.Exception.Message
+              $recreateStartClassification = 'start-state-unobservable'
+            }
           } else {
             $script:harnessProblems += 'device-loss-recreate-failed'
+          }
+          try {
+            $gateArtifact = Get-Content -Raw -LiteralPath "$PWD\$removalWaitFile" | ConvertFrom-Json
+            $recreateEvidence = [ordered]@{
+              begin_utc = $recreateBeginUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
+              end_utc = $recreateEndUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
+              success = [bool]$createInvoke.success
+              instance_id = "$($createInvoke.instance_id)"
+              start_classification = $recreateStartClassification
+              classification_basis = 'problem-code-10-or-explicit-busy-signature'
+              device_state = $recreateDeviceState
+              output_excerpt = @($createInvoke.output | Select-Object -First 30 | ForEach-Object { "$_" })
+              error = "$($createInvoke.error)"
+              retry_performed = $false
+            }
+            $gateArtifact | Add-Member -NotePropertyName recreate -NotePropertyValue $recreateEvidence -Force
+            ConvertTo-Json -InputObject $gateArtifact -Depth 14 | Set-Content -LiteralPath "$PWD\$removalWaitFile" -Encoding utf8
+          } catch {
+            Write-FaultLog "removal gate artifact recreate update error: $($_.Exception.Message)"
           }
         }
       }
@@ -939,9 +813,9 @@ if (-not $canRun) {
       Write-FaultLog 'finally restore: recreate skipped because removal terminal evidence did not satisfy the bounded wait contract'
       Add-DeviceLossControllerEvent "phase=finally_restore_skipped stimulus=$stimulus instance_id=$iid reason=removal_wait_$($removalWait.verdict)"
     }
-    if ($removalWaitObservability -and -not $removalWaitObservability.restored) {
-      $removalWaitObservability = Restore-RemovalWaitObservability $removalWaitObservability
-      Add-DeviceLossControllerEvent "observability=removal_wait_channel_restore exit=$($removalWaitObservability.restore_exit) restored=$($removalWaitObservability.restored)"
+    if ($removalGateCapture -and -not $removalGateCapture.stopped_utc) {
+      $null = Stop-RvfRemovalGateCapture $removalGateCapture
+      Add-DeviceLossControllerEvent 'observation=removal_gate_capture phase=finally_stop'
     }
     if ($job) { Remove-Job $job -Force -ErrorAction SilentlyContinue }
     if ($traceAttempted) {
