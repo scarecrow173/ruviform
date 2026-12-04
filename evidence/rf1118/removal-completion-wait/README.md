@@ -33,9 +33,28 @@ wait ごとに `fault-device-loss-removal-wait-<os>.json` を artifact へ出力
 
 ### EXT-L3 branch run
 
-- 対象 SHA: 実施後に記録する。
-- workflow run id/url: 実施後に記録する。
-- artifact id/digest: 実施後に記録する。
-- trigger 成立: 実施後に記録する。
-- device loss/recreate、xrun_probe、negative、permission、MIDI、round-trip、rf1034 baseline、cleanup: 実施後に記録する。
-- 欠測・非回帰: 実施後に記録する。
+#### 1本目（harness 欠陥の検出）
+
+- 対象 SHA: `82bae007ee34278cf44081efc8f8c24ea3ed40ce`。
+- run: `47270203856` — https://github.com/scarecrow173/ruviform/actions/runs/47270203856 — workflow success、windows-2025、9分弱。
+- artifact: id `15810353861`、digest `sha256:7c00204afa0ecac78575bbddbea4fd77ead1989ef43f74b85bf69b75225ad416`。
+- trigger: remove/recreate fallback が成立。weak evidence は terminal（旧 devnode/render/capture endpoint とも absent）。strong evidence は `wevtutil` の analytic log clear 確認 prompt により exit 235 で観測不能。
+- verdict: removal wait `observability-unsupported`、`device_loss_audio`/`midi_device_loss_observation` は Unsupported。recreate は gate により未実行。timeout ではなく observability failure であり、製品 Pass/Fail に読み替えていない。
+- 非回帰・cleanup: permission Pass、xrun_probe Pass、cleanup ok/leftovers=0/errors=0。xrun-cases の `capture-overflow-drop-input=Fail` は 2本目でも同一の既存観測。
+
+#### 2本目（修正後の許可された再実行）
+
+- 対象 SHA: `6ff96d0ad01bfb14a661044809124de4154ff68d`。
+- run: `47271591631` — https://github.com/scarecrow173/ruviform/actions/runs/47271591631 — workflow success、windows-2025、9m55s。
+- artifact: id `15811402935`、digest `sha256:de8c55077ec8512aa3cc975c67cf952833dc8a79ee5436ea358095a817903358`。
+- wait predicate: strong は Kernel-PnP diagnostic channel event 832 で Device が旧 devnode `ROOT\MEDIA\0000` と一致、weak は旧 devnodeと既知 SWD\MMDEVAPI endpoint の absent/Present=false/OK interface なし。budget は 15秒/500ms poll。
+- trigger: remove/recreate fallback が成立。weak terminal evidence は 1 poll で成立（devnode/render/capture endpoint とも absent）。
+- strong evidence: 欠測。原因は製品/driver ではなく harness の PowerShell native argument 形式ミスで、`/e:true` が `/e:true,` となり `wevtutil` exit 87（Too many arguments）。したがって verdict は `observability-unsupported`、case verdict は Unsupported、recreate は未実行。coordinator 指示どおり 3本目は実行していない。
+- recovery verdict: endpoint reopen recovery は測定せず Unsupported。MIDI disappearance は観測されたが recovery は `recovery-not-run-removal-wait-observability-unsupported` で Unsupported。
+- 非回帰: endpoint-probe、midi-endpoint-probe、stream-roundtrip、midi-loopback、os-endpoint-wiring、native/cpal scheduling probes、os-endpoint-midi-e2e は ok。permission_denial_audio Pass、fault xrun_probe Pass、negative `capture-content-gap-input-negative` Pass。rf1034 baseline は os-endpoint-wiring `baseline=pass`（`backend-os-trace-baseline-*` artifact あり）。`capture-overflow-drop-input=Fail` は 1本目と同一の xrun-cases 観測で、この harness 変更による差分とは判断していない。
+- cleanup: `primitive_status=ok; detail=OK; leftovers=0; errors=0`、devnode/root/trustedpublisher/my certificate cleanup 成功。
+
+#### run 後の最終修正と残検証 gap
+
+- run 47271591631 の後、PowerShell native argument 形式を `/e:true` `/q:true` の空白区切りへ修正した。最終 implementation commit は `eda03b405cff1621a42c16e52d35288e92757006`。
+- この最終修正は 2行の harness 引数修正のみだが、EXT-L3 rerun 禁止指示のため最終 head に対する EXT-L3 成功証拠はない。ローカルでは parser `parse_errors=0`、存在しない channel への引数が `wevtutil` exit 15007（channel 不存在）まで進むこと、`mise run fmt-check` exit 0、`prek run` exit 0 を確認した。strong evidence 成功経路は merge後 CI または次回許可された EXT-L3 で確認する必要がある。
