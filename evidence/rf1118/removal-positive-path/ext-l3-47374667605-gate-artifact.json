@@ -1,0 +1,881 @@
+{
+  "schema_version": "rf1118-removal-quiescence/v3",
+  "instance_id": "ROOT\\MEDIA\\0000",
+  "render_endpoint_id": "{0.0.0.00000000}.{bae415be-e673-45a7-9488-2e92349a5e9b}",
+  "capture_endpoint_id": "{0.0.1.00000000}.{0279d7d9-de8c-41be-87bc-312a0d6397d0}",
+  "remove_invocation_utc": "2026-12-04T16:30:06.3028715Z",
+  "wait_started_utc": "2026-12-04T16:30:20.2441077Z",
+  "decided_utc": "2026-12-04T16:30:35.8618914Z",
+  "timeout": {
+    "seconds": 15,
+    "poll_milliseconds": 500,
+    "expired": false
+  },
+  "trigger": {
+    "required": "weak-terminal + same-FDO AdapterGuardReleaseEnd(RemainingInstances=0) before PcDispatchIrpReturn(Minor=IRP_MN_REMOVE_DEVICE, Status=success)",
+    "weak_terminal_observed": true,
+    "terminal_observed_utc": "2026-12-04T16:30:20.4615737Z",
+    "lifecycle_satisfied": true,
+    "lifecycle_failure_reason": ""
+  },
+  "lifecycle": {
+    "status": "satisfied",
+    "source_mode": "realtime-csv",
+    "evaluation": {
+      "satisfied": true,
+      "failure_reason": "",
+      "e1": {
+        "event_name": "AdapterGuardReleaseEnd",
+        "rendered_event_name": "AdapterGuardReleaseEnd",
+        "utc_filetime": 134408754191761691,
+        "utc": "2026-12-04T16:30:19.1761691Z",
+        "qpc": 7703117148,
+        "qpc_frequency": 10000000,
+        "fdo": "0XFFFF9A8B8D52EC60",
+        "adapter": "0xFFFF9A8B8F0810B0",
+        "irp": "",
+        "minor": null,
+        "status": "",
+        "status_success": false,
+        "remaining_instances": 0,
+        "line_number": 27
+      },
+      "e2": {
+        "event_name": "PcDispatchIrpReturn",
+        "rendered_event_name": "PcDispatchIrpReturn",
+        "utc_filetime": 134408754191765279,
+        "utc": "2026-12-04T16:30:19.1765279Z",
+        "qpc": 7703120711,
+        "qpc_frequency": 10000000,
+        "fdo": "0XFFFF9A8B8D52EC60",
+        "adapter": "",
+        "irp": "0XFFFF9A8B89CDA010",
+        "minor": 2,
+        "status": "STATUS_SUCCESS",
+        "status_success": true,
+        "remaining_instances": null,
+        "line_number": 32
+      },
+      "fdo": "0XFFFF9A8B8D52EC60",
+      "order": {
+        "satisfied": true,
+        "utc_comparison": "e2-after-e1",
+        "qpc_comparison": "e2-after-e1",
+        "utc_delta_ms": 0.359,
+        "qpc_delta": 3563,
+        "qpc_delta_ms": 0.356
+      },
+      "counts": {
+        "input_facts": 3,
+        "guard_release_zero": 1,
+        "remove_dispatch_minor": 1,
+        "remove_dispatch_success": 1,
+        "same_fdo_pairs": 1,
+        "ordered_pairs": 1
+      },
+      "candidate_facts": [
+        {
+          "event_name": "AdapterGuardReleaseEnd",
+          "rendered_event_name": "AdapterGuardReleaseEnd",
+          "utc_filetime": 134408754191761691,
+          "utc": "2026-12-04T16:30:19.1761691Z",
+          "qpc": 7703117148,
+          "qpc_frequency": 10000000,
+          "fdo": "0XFFFF9A8B8D52EC60",
+          "adapter": "0xFFFF9A8B8F0810B0",
+          "irp": "",
+          "minor": null,
+          "status": "",
+          "status_success": false,
+          "remaining_instances": 0,
+          "line_number": 27
+        },
+        {
+          "event_name": "PcDispatchIrpReturn",
+          "rendered_event_name": "PcDispatchIrpReturn",
+          "utc_filetime": 134408754191761719,
+          "utc": "2026-12-04T16:30:19.1761719Z",
+          "qpc": 7703117175,
+          "qpc_frequency": 10000000,
+          "fdo": "0XFFFF9A8B8D52EC60",
+          "adapter": "",
+          "irp": "0XFFFF9A8B89CDA010",
+          "minor": 23,
+          "status": "STATUS_SUCCESS",
+          "status_success": true,
+          "remaining_instances": null,
+          "line_number": 28
+        },
+        {
+          "event_name": "PcDispatchIrpReturn",
+          "rendered_event_name": "PcDispatchIrpReturn",
+          "utc_filetime": 134408754191765279,
+          "utc": "2026-12-04T16:30:19.1765279Z",
+          "qpc": 7703120711,
+          "qpc_frequency": 10000000,
+          "fdo": "0XFFFF9A8B8D52EC60",
+          "adapter": "",
+          "irp": "0XFFFF9A8B89CDA010",
+          "minor": 2,
+          "status": "STATUS_SUCCESS",
+          "status_success": true,
+          "remaining_instances": null,
+          "line_number": 32
+        }
+      ]
+    }
+  },
+  "weak": {
+    "status": "observed",
+    "terminal": true,
+    "evidence": {
+      "terminal": true,
+      "devnode": {
+        "instance_id": "ROOT\\MEDIA\\0000",
+        "terminal": true,
+        "state": "absent",
+        "count": 0,
+        "present_count": 0,
+        "statuses": "",
+        "problems": "",
+        "error": ""
+      },
+      "interfaces": [
+        {
+          "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{bae415be-e673-45a7-9488-2e92349a5e9b}",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": "",
+          "kind": "render"
+        },
+        {
+          "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{0279d7d9-de8c-41be-87bc-312a0d6397d0}",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": "",
+          "kind": "capture"
+        }
+      ],
+      "errors": []
+    },
+    "final_samples": [
+      {
+        "terminal": true,
+        "devnode": {
+          "instance_id": "ROOT\\MEDIA\\0000",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": ""
+        },
+        "interfaces": [
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{bae415be-e673-45a7-9488-2e92349a5e9b}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "render"
+          },
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{0279d7d9-de8c-41be-87bc-312a0d6397d0}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "capture"
+          }
+        ],
+        "errors": []
+      },
+      {
+        "terminal": true,
+        "devnode": {
+          "instance_id": "ROOT\\MEDIA\\0000",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": ""
+        },
+        "interfaces": [
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{bae415be-e673-45a7-9488-2e92349a5e9b}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "render"
+          },
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{0279d7d9-de8c-41be-87bc-312a0d6397d0}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "capture"
+          }
+        ],
+        "errors": []
+      },
+      {
+        "terminal": true,
+        "devnode": {
+          "instance_id": "ROOT\\MEDIA\\0000",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": ""
+        },
+        "interfaces": [
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{bae415be-e673-45a7-9488-2e92349a5e9b}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "render"
+          },
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{0279d7d9-de8c-41be-87bc-312a0d6397d0}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "capture"
+          }
+        ],
+        "errors": []
+      },
+      {
+        "terminal": true,
+        "devnode": {
+          "instance_id": "ROOT\\MEDIA\\0000",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": ""
+        },
+        "interfaces": [
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{bae415be-e673-45a7-9488-2e92349a5e9b}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "render"
+          },
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{0279d7d9-de8c-41be-87bc-312a0d6397d0}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "capture"
+          }
+        ],
+        "errors": []
+      },
+      {
+        "terminal": true,
+        "devnode": {
+          "instance_id": "ROOT\\MEDIA\\0000",
+          "terminal": true,
+          "state": "absent",
+          "count": 0,
+          "present_count": 0,
+          "statuses": "",
+          "problems": "",
+          "error": ""
+        },
+        "interfaces": [
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.0.00000000}.{bae415be-e673-45a7-9488-2e92349a5e9b}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "render"
+          },
+          {
+            "instance_id": "SWD\\MMDEVAPI\\{0.0.1.00000000}.{0279d7d9-de8c-41be-87bc-312a0d6397d0}",
+            "terminal": true,
+            "state": "absent",
+            "count": 0,
+            "present_count": 0,
+            "statuses": "",
+            "problems": "",
+            "error": "",
+            "kind": "capture"
+          }
+        ],
+        "errors": []
+      }
+    ]
+  },
+  "capture": {
+    "started_utc": "2026-12-04T16:30:05Z",
+    "stopped_utc": "2026-12-04T16:30:35Z",
+    "provider_file": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-gate-providers.txt",
+    "realtime": {
+      "session": "RvfRemovalRt-8252",
+      "logman_start_exit": 0,
+      "session_started": true,
+      "consumer_started": true,
+      "consumer_process_id": 1876,
+      "consumer_exit": 0,
+      "csv_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-rt.csv",
+      "stdout_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-rt.stdout.log",
+      "stderr_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-rt.stderr.log",
+      "event_loss": {
+        "queried": true,
+        "status": "none",
+        "events_lost": 0,
+        "log_buffers_lost": 0,
+        "real_time_buffers_lost": 0,
+        "number_of_buffers": 8,
+        "free_buffers": 8,
+        "error": ""
+      },
+      "error": ""
+    },
+    "deferred": {
+      "session": "RvfRemovalFile-8252",
+      "logman_start_exit": 0,
+      "session_started": true,
+      "etl_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-deferred.etl",
+      "csv_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-deferred.csv",
+      "decode_exit": 0,
+      "event_loss": {
+        "queried": true,
+        "status": "none",
+        "events_lost": 0,
+        "log_buffers_lost": 0,
+        "real_time_buffers_lost": 0,
+        "number_of_buffers": 8,
+        "free_buffers": 4,
+        "error": ""
+      },
+      "error": ""
+    }
+  },
+  "sources": [
+    {
+      "source_mode": "realtime-csv",
+      "attempted": true,
+      "started": true,
+      "decode_completed": true,
+      "error": "",
+      "event_loss": {
+        "queried": true,
+        "status": "none",
+        "events_lost": 0,
+        "log_buffers_lost": 0,
+        "real_time_buffers_lost": 0,
+        "number_of_buffers": 8,
+        "free_buffers": 8,
+        "error": ""
+      },
+      "csv": {
+        "path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-rt.csv",
+        "exists": true,
+        "header_present": true,
+        "line_count": 32,
+        "target_fact_count": 3,
+        "excluded_before_since_count": 0,
+        "ignored_line_count": 28,
+        "malformed_count": 0,
+        "malformed_samples": [],
+        "facts": [
+          {
+            "event_name": "AdapterGuardReleaseEnd",
+            "rendered_event_name": "AdapterGuardReleaseEnd",
+            "utc_filetime": 134408754191761691,
+            "utc": "2026-12-04T16:30:19.1761691Z",
+            "qpc": 7703117148,
+            "qpc_frequency": 10000000,
+            "fdo": "0XFFFF9A8B8D52EC60",
+            "adapter": "0xFFFF9A8B8F0810B0",
+            "irp": "",
+            "minor": null,
+            "status": "",
+            "status_success": false,
+            "remaining_instances": 0,
+            "line_number": 27
+          },
+          {
+            "event_name": "PcDispatchIrpReturn",
+            "rendered_event_name": "PcDispatchIrpReturn",
+            "utc_filetime": 134408754191761719,
+            "utc": "2026-12-04T16:30:19.1761719Z",
+            "qpc": 7703117175,
+            "qpc_frequency": 10000000,
+            "fdo": "0XFFFF9A8B8D52EC60",
+            "adapter": "",
+            "irp": "0XFFFF9A8B89CDA010",
+            "minor": 23,
+            "status": "STATUS_SUCCESS",
+            "status_success": true,
+            "remaining_instances": null,
+            "line_number": 28
+          },
+          {
+            "event_name": "PcDispatchIrpReturn",
+            "rendered_event_name": "PcDispatchIrpReturn",
+            "utc_filetime": 134408754191765279,
+            "utc": "2026-12-04T16:30:19.1765279Z",
+            "qpc": 7703120711,
+            "qpc_frequency": 10000000,
+            "fdo": "0XFFFF9A8B8D52EC60",
+            "adapter": "",
+            "irp": "0XFFFF9A8B89CDA010",
+            "minor": 2,
+            "status": "STATUS_SUCCESS",
+            "status_success": true,
+            "remaining_instances": null,
+            "line_number": 32
+          }
+        ]
+      },
+      "evaluation": {
+        "satisfied": true,
+        "failure_reason": "",
+        "e1": {
+          "event_name": "AdapterGuardReleaseEnd",
+          "rendered_event_name": "AdapterGuardReleaseEnd",
+          "utc_filetime": 134408754191761691,
+          "utc": "2026-12-04T16:30:19.1761691Z",
+          "qpc": 7703117148,
+          "qpc_frequency": 10000000,
+          "fdo": "0XFFFF9A8B8D52EC60",
+          "adapter": "0xFFFF9A8B8F0810B0",
+          "irp": "",
+          "minor": null,
+          "status": "",
+          "status_success": false,
+          "remaining_instances": 0,
+          "line_number": 27
+        },
+        "e2": {
+          "event_name": "PcDispatchIrpReturn",
+          "rendered_event_name": "PcDispatchIrpReturn",
+          "utc_filetime": 134408754191765279,
+          "utc": "2026-12-04T16:30:19.1765279Z",
+          "qpc": 7703120711,
+          "qpc_frequency": 10000000,
+          "fdo": "0XFFFF9A8B8D52EC60",
+          "adapter": "",
+          "irp": "0XFFFF9A8B89CDA010",
+          "minor": 2,
+          "status": "STATUS_SUCCESS",
+          "status_success": true,
+          "remaining_instances": null,
+          "line_number": 32
+        },
+        "fdo": "0XFFFF9A8B8D52EC60",
+        "order": {
+          "satisfied": true,
+          "utc_comparison": "e2-after-e1",
+          "qpc_comparison": "e2-after-e1",
+          "utc_delta_ms": 0.359,
+          "qpc_delta": 3563,
+          "qpc_delta_ms": 0.356
+        },
+        "counts": {
+          "input_facts": 3,
+          "guard_release_zero": 1,
+          "remove_dispatch_minor": 1,
+          "remove_dispatch_success": 1,
+          "same_fdo_pairs": 1,
+          "ordered_pairs": 1
+        },
+        "candidate_facts": [
+          {
+            "event_name": "AdapterGuardReleaseEnd",
+            "rendered_event_name": "AdapterGuardReleaseEnd",
+            "utc_filetime": 134408754191761691,
+            "utc": "2026-12-04T16:30:19.1761691Z",
+            "qpc": 7703117148,
+            "qpc_frequency": 10000000,
+            "fdo": "0XFFFF9A8B8D52EC60",
+            "adapter": "0xFFFF9A8B8F0810B0",
+            "irp": "",
+            "minor": null,
+            "status": "",
+            "status_success": false,
+            "remaining_instances": 0,
+            "line_number": 27
+          },
+          {
+            "event_name": "PcDispatchIrpReturn",
+            "rendered_event_name": "PcDispatchIrpReturn",
+            "utc_filetime": 134408754191761719,
+            "utc": "2026-12-04T16:30:19.1761719Z",
+            "qpc": 7703117175,
+            "qpc_frequency": 10000000,
+            "fdo": "0XFFFF9A8B8D52EC60",
+            "adapter": "",
+            "irp": "0XFFFF9A8B89CDA010",
+            "minor": 23,
+            "status": "STATUS_SUCCESS",
+            "status_success": true,
+            "remaining_instances": null,
+            "line_number": 28
+          },
+          {
+            "event_name": "PcDispatchIrpReturn",
+            "rendered_event_name": "PcDispatchIrpReturn",
+            "utc_filetime": 134408754191765279,
+            "utc": "2026-12-04T16:30:19.1765279Z",
+            "qpc": 7703120711,
+            "qpc_frequency": 10000000,
+            "fdo": "0XFFFF9A8B8D52EC60",
+            "adapter": "",
+            "irp": "0XFFFF9A8B89CDA010",
+            "minor": 2,
+            "status": "STATUS_SUCCESS",
+            "status_success": true,
+            "remaining_instances": null,
+            "line_number": 32
+          }
+        ]
+      }
+    },
+    {
+      "source_mode": "deferred-file-csv",
+      "attempted": true,
+      "started": true,
+      "decode_completed": true,
+      "error": "",
+      "event_loss": {
+        "queried": true,
+        "status": "none",
+        "events_lost": 0,
+        "log_buffers_lost": 0,
+        "real_time_buffers_lost": 0,
+        "number_of_buffers": 8,
+        "free_buffers": 4,
+        "error": ""
+      },
+      "csv": {
+        "path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-deferred.csv",
+        "exists": true,
+        "header_present": true,
+        "line_count": 34,
+        "target_fact_count": 3,
+        "excluded_before_since_count": 0,
+        "ignored_line_count": 30,
+        "malformed_count": 0,
+        "malformed_samples": [],
+        "facts": [
+          {
+            "event_name": "AdapterGuardReleaseEnd",
+            "rendered_event_name": "AdapterGuardReleaseEnd",
+            "utc_filetime": 134408754191761639,
+            "utc": "2026-12-04T16:30:19.1761639Z",
+            "qpc": 7703117148,
+            "qpc_frequency": 10000000,
+            "fdo": "0XFFFF9A8B8D52EC60",
+            "adapter": "0xFFFF9A8B8F0810B0",
+            "irp": "",
+            "minor": null,
+            "status": "",
+            "status_success": false,
+            "remaining_instances": 0,
+            "line_number": 29
+          },
+          {
+            "event_name": "PcDispatchIrpReturn",
+            "rendered_event_name": "PcDispatchIrpReturn",
+            "utc_filetime": 134408754191761667,
+            "utc": "2026-12-04T16:30:19.1761667Z",
+            "qpc": 7703117175,
+            "qpc_frequency": 10000000,
+            "fdo": "0XFFFF9A8B8D52EC60",
+            "adapter": "",
+            "irp": "0XFFFF9A8B89CDA010",
+            "minor": 23,
+            "status": "STATUS_SUCCESS",
+            "status_success": true,
+            "remaining_instances": null,
+            "line_number": 30
+          },
+          {
+            "event_name": "PcDispatchIrpReturn",
+            "rendered_event_name": "PcDispatchIrpReturn",
+            "utc_filetime": 134408754191765230,
+            "utc": "2026-12-04T16:30:19.176523Z",
+            "qpc": 7703120711,
+            "qpc_frequency": 10000000,
+            "fdo": "0XFFFF9A8B8D52EC60",
+            "adapter": "",
+            "irp": "0XFFFF9A8B89CDA010",
+            "minor": 2,
+            "status": "STATUS_SUCCESS",
+            "status_success": true,
+            "remaining_instances": null,
+            "line_number": 34
+          }
+        ]
+      },
+      "evaluation": {
+        "satisfied": true,
+        "failure_reason": "",
+        "e1": {
+          "event_name": "AdapterGuardReleaseEnd",
+          "rendered_event_name": "AdapterGuardReleaseEnd",
+          "utc_filetime": 134408754191761639,
+          "utc": "2026-12-04T16:30:19.1761639Z",
+          "qpc": 7703117148,
+          "qpc_frequency": 10000000,
+          "fdo": "0XFFFF9A8B8D52EC60",
+          "adapter": "0xFFFF9A8B8F0810B0",
+          "irp": "",
+          "minor": null,
+          "status": "",
+          "status_success": false,
+          "remaining_instances": 0,
+          "line_number": 29
+        },
+        "e2": {
+          "event_name": "PcDispatchIrpReturn",
+          "rendered_event_name": "PcDispatchIrpReturn",
+          "utc_filetime": 134408754191765230,
+          "utc": "2026-12-04T16:30:19.176523Z",
+          "qpc": 7703120711,
+          "qpc_frequency": 10000000,
+          "fdo": "0XFFFF9A8B8D52EC60",
+          "adapter": "",
+          "irp": "0XFFFF9A8B89CDA010",
+          "minor": 2,
+          "status": "STATUS_SUCCESS",
+          "status_success": true,
+          "remaining_instances": null,
+          "line_number": 34
+        },
+        "fdo": "0XFFFF9A8B8D52EC60",
+        "order": {
+          "satisfied": true,
+          "utc_comparison": "e2-after-e1",
+          "qpc_comparison": "e2-after-e1",
+          "utc_delta_ms": 0.359,
+          "qpc_delta": 3563,
+          "qpc_delta_ms": 0.356
+        },
+        "counts": {
+          "input_facts": 3,
+          "guard_release_zero": 1,
+          "remove_dispatch_minor": 1,
+          "remove_dispatch_success": 1,
+          "same_fdo_pairs": 1,
+          "ordered_pairs": 1
+        },
+        "candidate_facts": [
+          {
+            "event_name": "AdapterGuardReleaseEnd",
+            "rendered_event_name": "AdapterGuardReleaseEnd",
+            "utc_filetime": 134408754191761639,
+            "utc": "2026-12-04T16:30:19.1761639Z",
+            "qpc": 7703117148,
+            "qpc_frequency": 10000000,
+            "fdo": "0XFFFF9A8B8D52EC60",
+            "adapter": "0xFFFF9A8B8F0810B0",
+            "irp": "",
+            "minor": null,
+            "status": "",
+            "status_success": false,
+            "remaining_instances": 0,
+            "line_number": 29
+          },
+          {
+            "event_name": "PcDispatchIrpReturn",
+            "rendered_event_name": "PcDispatchIrpReturn",
+            "utc_filetime": 134408754191761667,
+            "utc": "2026-12-04T16:30:19.1761667Z",
+            "qpc": 7703117175,
+            "qpc_frequency": 10000000,
+            "fdo": "0XFFFF9A8B8D52EC60",
+            "adapter": "",
+            "irp": "0XFFFF9A8B89CDA010",
+            "minor": 23,
+            "status": "STATUS_SUCCESS",
+            "status_success": true,
+            "remaining_instances": null,
+            "line_number": 30
+          },
+          {
+            "event_name": "PcDispatchIrpReturn",
+            "rendered_event_name": "PcDispatchIrpReturn",
+            "utc_filetime": 134408754191765230,
+            "utc": "2026-12-04T16:30:19.176523Z",
+            "qpc": 7703120711,
+            "qpc_frequency": 10000000,
+            "fdo": "0XFFFF9A8B8D52EC60",
+            "adapter": "",
+            "irp": "0XFFFF9A8B89CDA010",
+            "minor": 2,
+            "status": "STATUS_SUCCESS",
+            "status_success": true,
+            "remaining_instances": null,
+            "line_number": 34
+          }
+        ]
+      }
+    }
+  ],
+  "source_diagnostics": [
+    {
+      "source_mode": "realtime-csv",
+      "usable": true,
+      "reason": "usable",
+      "lifecycle_satisfied": true,
+      "lifecycle_failure_reason": "",
+      "csv_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-rt.csv"
+    },
+    {
+      "source_mode": "deferred-file-csv",
+      "usable": true,
+      "reason": "usable",
+      "lifecycle_satisfied": true,
+      "lifecycle_failure_reason": "",
+      "csv_path": "D:\\a\\ruviform\\ruviform\\fault-device-loss-removal-gate-windows-2025-deferred.csv"
+    }
+  ],
+  "verdict": "gate_satisfied",
+  "verdict_reason": "weak-terminal-and-lifecycle-e1-e2-order-observed",
+  "case_verdict": null,
+  "recovery_allowed": true,
+  "recreate_decision": {
+    "allowed": true,
+    "decision": "recreate-allowed",
+    "reason": "weak-terminal-and-lifecycle-e1-e2-order-observed",
+    "decided_utc": "2026-12-04T16:30:35Z"
+  },
+  "post_measurement_handle_release": {
+    "schema_version": "rf1118-post-measurement-handle-release/v1",
+    "role": "post-measurement-handle-release",
+    "attempted": true,
+    "reason": "post-measurement-handle-release",
+    "sequence": "after-observed-file+after-during-disable-invalidation-observation+before-lifecycle-gate-wait",
+    "timing": {
+      "begin_utc": "2026-12-04T16:30:18.8981663Z",
+      "end_utc": "2026-12-04T16:30:20.2310176Z",
+      "duration_ms": 1332.86
+    },
+    "overall_exit": 0,
+    "services": [
+      {
+        "name": "AudioEndpointBuilder",
+        "before_status": "Running",
+        "after_status": "Running",
+        "restart_begin_utc": "2026-12-04T16:30:18.8993975Z",
+        "restart_end_utc": "2026-12-04T16:30:19.7082275Z",
+        "duration_ms": 808.8,
+        "exit_code": 0,
+        "success": true,
+        "error": ""
+      },
+      {
+        "name": "Audiosrv",
+        "before_status": "Running",
+        "after_status": "Running",
+        "restart_begin_utc": "2026-12-04T16:30:19.7107814Z",
+        "restart_end_utc": "2026-12-04T16:30:20.2292721Z",
+        "duration_ms": 518.464,
+        "exit_code": 0,
+        "success": true,
+        "error": ""
+      }
+    ],
+    "problems": [],
+    "interpretation": {
+      "causal_evidence_for_quiescence": false,
+      "product_recovery_contract": false,
+      "gate_predicate_changed": false,
+      "note": "harness-only service handle-release phase; it neither proves quiescence nor permits recreate"
+    },
+    "validation": {
+      "valid": true,
+      "missing_facts": [],
+      "checked_utc": "2026-12-04T16:30:20Z"
+    },
+    "trigger": {
+      "observed_file": "fault-device-loss-observed-windows-2025.txt",
+      "observed_file_present": true,
+      "stream_close_signal": "observed-file-written-after-test-stream-drop",
+      "invalidation_observation_file": "fault-audio-during-disable-windows-2025.txt",
+      "invalidation_observation_exit": 0,
+      "invalidation_observation_audio_pair_count": 1,
+      "before_lifecycle_gate_wait": true
+    }
+  },
+  "polls": 22,
+  "recreate": {
+    "begin_utc": "2026-12-04T16:30:35.8873410Z",
+    "end_utc": "2026-12-04T16:30:36.1026300Z",
+    "success": true,
+    "instance_id": "ROOT\\MEDIA\\0000",
+    "start_classification": "start-not-busy-observed",
+    "classification_basis": "problem-code-10-or-explicit-busy-signature",
+    "device_state": {
+      "queried": true,
+      "status": "OK",
+      "problem_code": 0,
+      "error": ""
+    },
+    "output_excerpt": [
+      "instance_id=ROOT\\MEDIA\\0000",
+      "bind_ok=True",
+      "reboot_required=False",
+      "bound_inf=D:\\a\\ruviform\\ruviform\\vaudio-pkg\\RvfVirtualAudio.inf"
+    ],
+    "error": "",
+    "retry_performed": false
+  }
+}

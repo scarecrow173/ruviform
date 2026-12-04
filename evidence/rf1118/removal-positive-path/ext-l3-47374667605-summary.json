@@ -1,0 +1,779 @@
+{
+  "schema_version": "rf1118-removal-positive-path-ext-l3-summary/v1",
+  "run": {
+    "run_id": "47374667605",
+    "attempt": "1",
+    "url": "https://github.com/scarecrow173/ruviform/actions/runs/47374667605",
+    "workflow": "virtual-audio-driver-probe.yml",
+    "os": "windows-2025",
+    "target_sha": "a349fff3ec7db049b1d69881f51000e4f57e0c8e",
+    "conclusion": "success",
+    "watch_command": "gh run watch 47374667605 --repo scarecrow173/ruviform --exit-status",
+    "watch_exit": 0,
+    "artifact": "virtual-audio-driver-probe-windows-2025-attempt-1"
+  },
+  "trigger_and_gate": {
+    "artifact_schema": "rf1118-removal-quiescence/v3",
+    "weak_terminal": true,
+    "weak_status": "observed",
+    "lifecycle_status": "satisfied",
+    "source_mode": "realtime-csv",
+    "verdict": "gate_satisfied",
+    "verdict_reason": "weak-terminal-and-lifecycle-e1-e2-order-observed",
+    "recovery_allowed": true,
+    "fdo": "0XFFFF9A8B8D52EC60",
+    "e1_utc": "2026-12-04T16:30:19.1761691Z",
+    "e2_utc": "2026-12-04T16:30:19.1765279Z",
+    "utc_delta_ms": 0.359,
+    "e1_remaining_instances": 0,
+    "e2_minor": 2,
+    "e2_status": "STATUS_SUCCESS",
+    "realtime_event_loss": {
+      "queried": true,
+      "status": "none",
+      "events_lost": 0,
+      "log_buffers_lost": 0,
+      "real_time_buffers_lost": 0,
+      "number_of_buffers": 8,
+      "free_buffers": 8,
+      "error": ""
+    },
+    "deferred_event_loss": {
+      "queried": true,
+      "status": "none",
+      "events_lost": 0,
+      "log_buffers_lost": 0,
+      "real_time_buffers_lost": 0,
+      "number_of_buffers": 8,
+      "free_buffers": 4,
+      "error": ""
+    }
+  },
+  "post_measurement_handle_release": {
+    "attempted": true,
+    "sequence": "after-observed-file+after-during-disable-invalidation-observation+before-lifecycle-gate-wait",
+    "timing": {
+      "begin_utc": "2026-12-04T16:30:18.8981663Z",
+      "end_utc": "2026-12-04T16:30:20.2310176Z",
+      "duration_ms": 1332.86
+    },
+    "overall_exit": 0,
+    "services": [
+      {
+        "name": "AudioEndpointBuilder",
+        "before_status": "Running",
+        "after_status": "Running",
+        "restart_begin_utc": "2026-12-04T16:30:18.8993975Z",
+        "restart_end_utc": "2026-12-04T16:30:19.7082275Z",
+        "duration_ms": 808.8,
+        "exit_code": 0,
+        "success": true,
+        "error": ""
+      },
+      {
+        "name": "Audiosrv",
+        "before_status": "Running",
+        "after_status": "Running",
+        "restart_begin_utc": "2026-12-04T16:30:19.7107814Z",
+        "restart_end_utc": "2026-12-04T16:30:20.2292721Z",
+        "duration_ms": 518.464,
+        "exit_code": 0,
+        "success": true,
+        "error": ""
+      }
+    ],
+    "problems": [],
+    "validation": {
+      "valid": true,
+      "missing_facts": [],
+      "checked_utc": "2026-12-04T16:30:20Z"
+    },
+    "trigger": {
+      "observed_file": "fault-device-loss-observed-windows-2025.txt",
+      "observed_file_present": true,
+      "stream_close_signal": "observed-file-written-after-test-stream-drop",
+      "invalidation_observation_file": "fault-audio-during-disable-windows-2025.txt",
+      "invalidation_observation_exit": 0,
+      "invalidation_observation_audio_pair_count": 1,
+      "before_lifecycle_gate_wait": true
+    },
+    "interpretation": {
+      "causal_evidence_for_quiescence": false,
+      "product_recovery_contract": false,
+      "gate_predicate_changed": false,
+      "note": "harness-only service handle-release phase; it neither proves quiescence nor permits recreate"
+    }
+  },
+  "positive_path": {
+    "recreate": {
+      "begin_utc": "2026-12-04T16:30:35.8873410Z",
+      "end_utc": "2026-12-04T16:30:36.1026300Z",
+      "success": true,
+      "instance_id": "ROOT\\MEDIA\\0000",
+      "start_classification": "start-not-busy-observed",
+      "classification_basis": "problem-code-10-or-explicit-busy-signature",
+      "device_state": {
+        "queried": true,
+        "status": "OK",
+        "problem_code": 0,
+        "error": ""
+      },
+      "output_excerpt": [
+        "instance_id=ROOT\\MEDIA\\0000",
+        "bind_ok=True",
+        "reboot_required=False",
+        "bound_inf=D:\\a\\ruviform\\ruviform\\vaudio-pkg\\RvfVirtualAudio.inf"
+      ],
+      "error": "",
+      "retry_performed": false
+    },
+    "endpoint_surface": {
+      "success": true,
+      "polls": 1,
+      "audio_pair_count": 1,
+      "midi_loopback_present": true,
+      "evidence_files": [
+        "ext-l3-47374667605-audio-recovery-poll-1.txt",
+        "ext-l3-47374667605-midi-recovery-poll-1.txt"
+      ]
+    },
+    "capture_reopen": {
+      "observed": "invalidated_0;-control_error_kind_0;-discontinuities_0;-recovery_re-enumerated-device__Ruviform-Cable-Output-(Ruviform-Virtual-Audio-Device)_;-clean-open-start-stop;-callbacks_38",
+      "device_loss_result": "Unsupported",
+      "detail": "stimulus=remove-recreate; typed-invalidation-not-surfaced",
+      "clean_open_start_stop": true
+    },
+    "midi_device_loss": {
+      "result": "Pass",
+      "detail": "ruviform-midi-loopback-disappeared-during-remove-recreate-and-reappeared-after-restore"
+    }
+  },
+  "timestamp_xrun_non_regression": {
+    "timestamp": {
+      "line": "[audio]   timestamps: in regressions=0 effective=0 epoch_resets=1 boundary_cb=299 first..last=18446744073709551615..0 max_backstep_ns=9223372036854775807 idx=[] | out regressions=0 effective=0 epoch_resets=1 boundary_cb=302 first..last=18446744073709551615..0 max_backstep_ns=9223372036854775807 idx=[]",
+      "input_regressions": 0,
+      "input_effective": 0,
+      "output_regressions": 0,
+      "output_effective": 0,
+      "run_metadata_result": "pass",
+      "metadata_line": "metadata: baseline=pass audio=pass midi=pass records=3"
+    },
+    "xrun_probe": {
+      "result": "Pass",
+      "detail": "capture-xrun-observed-after-stall",
+      "observed": "stall_ms_900;-in_xruns_1;-pre_stall_xruns_0;-out_xruns_0;-discontinuities_2;-forward_gaps_1;-max_gap_frames_42624;-invalidated_0;-errors_3;-in_callbacks_211;-out_callbacks_302"
+    },
+    "xrun_cases": {
+      "capture-overflow-drop-input": {
+        "result": "Fail",
+        "detail": "positive-oracle-not-met:typed-xrun-missing;clock-discontinuity-missing;forward-frame-position-gap-missing;max-forward-gap-zero",
+        "classification": "pre-existing positive-oracle failure; same result and detail were present in baseline run 47300558606 before this slice"
+      },
+      "capture-content-gap-input-negative": {
+        "result": "Pass",
+        "detail": "sample-gap-without-typed-xrun-or-discontinuity"
+      }
+    }
+  },
+  "pnp_lifecycle_timeline": {
+    "initial_query_remove_vetoes": 3,
+    "veto_process": "audiodg.exe",
+    "post_service_restart_removal_round": "2026-12-04T16:30:19.175694000+00:00",
+    "adapter_guard_release_utc": "2026-12-04T16:30:19.176191900+00:00",
+    "remove_dispatch_success_utc": "2026-12-04T16:30:19.176549000+00:00",
+    "interpretation": "The successful removal round began during the AudioEndpointBuilder restart and about 2.1 s after test-owned stream destruction. This is temporal correlation, not causal proof.",
+    "focused_events": [
+      {
+        "utc": "2026-12-04T16:30:05.206042400+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 704,
+        "process_id": "6280",
+        "task": "704",
+        "opcode": "1",
+        "message": "",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:05.206055300+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 830,
+        "process_id": "6280",
+        "task": "830",
+        "opcode": "0",
+        "message": "Removal of ROOT\\MEDIA\\0000 has been queued.",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000",
+          "ProblemCode": "22",
+          "ProblemStatus": "0x0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:05.206174100+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 831,
+        "process_id": "4",
+        "task": "830",
+        "opcode": "1",
+        "message": "Begin removal of ROOT\\MEDIA\\0000.",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:05.240297400+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 225,
+        "process_id": "4",
+        "task": "223",
+        "opcode": "0",
+        "message": "The application \\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe with process id 8052 stopped the removal or ejection for the device ROOT\\MEDIA\\0000. Process command line: C:\\Windows\\system32\\AUDIODG.EXE 0x00000000000004A4 List of affected devices: ROOT\\MEDIA\\0000",
+        "fields": {
+          "ProcessId": "8052",
+          "ProcessName": "\\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe",
+          "DeviceInstance": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:05.240304300+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 1000,
+        "process_id": "4",
+        "task": "0",
+        "opcode": "0",
+        "message": "Device ROOT\\MEDIA\\0000 could not be query removed as the removal was vetoed. Veto Type: 6 Vetoed By: ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio",
+        "fields": {
+          "DeviceInstanceId": "ROOT\\MEDIA\\0000",
+          "VetoType": "6",
+          "VetoName": "ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:05.241508600+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 832,
+        "process_id": "4",
+        "task": "830",
+        "opcode": "2",
+        "message": "End removal of ROOT\\MEDIA\\0000.",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:05.241612600+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 705,
+        "process_id": "6280",
+        "task": "704",
+        "opcode": "2",
+        "message": "",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:05.242179000+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 1065,
+        "process_id": "4",
+        "task": "0",
+        "opcode": "0",
+        "message": "Device ROOT\\MEDIA\\0000 with problem code 0 and problem status 0x0 requires the system to be rebooted. Additional information: 0x1004000000",
+        "fields": {
+          "DeviceInstanceId": "ROOT\\MEDIA\\0000",
+          "ProblemCode": "0",
+          "ProblemStatus": "0x0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.320765800+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 704,
+        "process_id": "8252",
+        "task": "704",
+        "opcode": "1",
+        "message": "",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.320772000+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 830,
+        "process_id": "8252",
+        "task": "830",
+        "opcode": "0",
+        "message": "Removal of ROOT\\MEDIA\\0000 has been queued.",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000",
+          "ProblemCode": "21",
+          "ProblemStatus": "0x0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.320838000+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 831,
+        "process_id": "4",
+        "task": "830",
+        "opcode": "1",
+        "message": "Begin removal of ROOT\\MEDIA\\0000.",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.355455600+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 225,
+        "process_id": "4",
+        "task": "223",
+        "opcode": "0",
+        "message": "The application \\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe with process id 8052 stopped the removal or ejection for the device ROOT\\MEDIA\\0000. Process command line: C:\\Windows\\system32\\AUDIODG.EXE 0x00000000000004A4 List of affected devices: ROOT\\MEDIA\\0000",
+        "fields": {
+          "ProcessId": "8052",
+          "ProcessName": "\\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe",
+          "DeviceInstance": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.355464700+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 1000,
+        "process_id": "4",
+        "task": "0",
+        "opcode": "0",
+        "message": "Device ROOT\\MEDIA\\0000 could not be query removed as the removal was vetoed. Veto Type: 6 Vetoed By: ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio",
+        "fields": {
+          "DeviceInstanceId": "ROOT\\MEDIA\\0000",
+          "VetoType": "6",
+          "VetoName": "ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.356428400+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 832,
+        "process_id": "4",
+        "task": "830",
+        "opcode": "2",
+        "message": "End removal of ROOT\\MEDIA\\0000.",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.356480200+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 705,
+        "process_id": "8252",
+        "task": "704",
+        "opcode": "2",
+        "message": "",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.411245000+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 704,
+        "process_id": "8252",
+        "task": "704",
+        "opcode": "1",
+        "message": "",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.411248900+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 830,
+        "process_id": "8252",
+        "task": "830",
+        "opcode": "0",
+        "message": "Removal of ROOT\\MEDIA\\0000 has been queued.",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000",
+          "ProblemCode": "21",
+          "ProblemStatus": "0x0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.411289100+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 831,
+        "process_id": "4",
+        "task": "830",
+        "opcode": "1",
+        "message": "Begin removal of ROOT\\MEDIA\\0000.",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.441247100+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 225,
+        "process_id": "4",
+        "task": "223",
+        "opcode": "0",
+        "message": "The application \\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe with process id 8052 stopped the removal or ejection for the device ROOT\\MEDIA\\0000. Process command line: C:\\Windows\\system32\\AUDIODG.EXE 0x00000000000004A4 List of affected devices: ROOT\\MEDIA\\0000",
+        "fields": {
+          "ProcessId": "8052",
+          "ProcessName": "\\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe",
+          "DeviceInstance": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.441281300+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 1000,
+        "process_id": "4",
+        "task": "0",
+        "opcode": "0",
+        "message": "Device ROOT\\MEDIA\\0000 could not be query removed as the removal was vetoed. Veto Type: 6 Vetoed By: ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio",
+        "fields": {
+          "DeviceInstanceId": "ROOT\\MEDIA\\0000",
+          "VetoType": "6",
+          "VetoName": "ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.442006700+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 832,
+        "process_id": "4",
+        "task": "830",
+        "opcode": "2",
+        "message": "End removal of ROOT\\MEDIA\\0000.",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.442048900+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 705,
+        "process_id": "8252",
+        "task": "704",
+        "opcode": "2",
+        "message": "",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.442842400+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 1065,
+        "process_id": "4",
+        "task": "0",
+        "opcode": "0",
+        "message": "Device ROOT\\MEDIA\\0000 with problem code 0 and problem status 0x0 requires the system to be rebooted. Additional information: 0x1004800000",
+        "fields": {
+          "DeviceInstanceId": "ROOT\\MEDIA\\0000",
+          "ProblemCode": "0",
+          "ProblemStatus": "0x0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:06.452735800+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 420,
+        "process_id": "8252",
+        "task": "0",
+        "opcode": "0",
+        "message": "Device ROOT\\MEDIA\\0000 was deleted. Class GUID: {4d36e96c-e325-11ce-bfc1-08002be10318}",
+        "fields": {
+          "DeviceInstanceId": "ROOT\\MEDIA\\0000",
+          "Status": "0x0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:16.582784000+00:00",
+        "category": "lifecycle",
+        "provider": "Ruviform.VirtualAudio.Lifecycle",
+        "event_id": 0,
+        "process_id": "8052",
+        "task": "0",
+        "opcode": "0",
+        "message": "",
+        "fields": {
+          "Event": "WaveStreamDestroyEnter",
+          "Adapter": "0xFFFF9A8B8F0810B0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:16.582881600+00:00",
+        "category": "lifecycle",
+        "provider": "Ruviform.VirtualAudio.Lifecycle",
+        "event_id": 0,
+        "process_id": "8052",
+        "task": "0",
+        "opcode": "0",
+        "message": "",
+        "fields": {
+          "Event": "WaveStreamDestroyExit",
+          "Adapter": "0xFFFF9A8B8F0810B0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:17.056467200+00:00",
+        "category": "lifecycle",
+        "provider": "Ruviform.VirtualAudio.Lifecycle",
+        "event_id": 0,
+        "process_id": "8052",
+        "task": "0",
+        "opcode": "0",
+        "message": "",
+        "fields": {
+          "Event": "WaveStreamDestroyEnter",
+          "Adapter": "0xFFFF9A8B8F0810B0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:17.056553900+00:00",
+        "category": "lifecycle",
+        "provider": "Ruviform.VirtualAudio.Lifecycle",
+        "event_id": 0,
+        "process_id": "8052",
+        "task": "0",
+        "opcode": "0",
+        "message": "",
+        "fields": {
+          "Event": "WaveStreamDestroyExit",
+          "Adapter": "0xFFFF9A8B8F0810B0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:19.175694000+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 830,
+        "process_id": "4",
+        "task": "830",
+        "opcode": "0",
+        "message": "Removal of ROOT\\MEDIA\\0000 has been queued.",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000",
+          "ProblemCode": "24",
+          "ProblemStatus": "0x0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:19.175733100+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 831,
+        "process_id": "4",
+        "task": "830",
+        "opcode": "1",
+        "message": "Begin removal of ROOT\\MEDIA\\0000.",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:19.175813300+00:00",
+        "category": "lifecycle",
+        "provider": "Ruviform.VirtualAudio.Lifecycle",
+        "event_id": 0,
+        "process_id": "4",
+        "task": "0",
+        "opcode": "0",
+        "message": "",
+        "fields": {
+          "Event": "PnpEnter",
+          "Fdo": "0xFFFF9A8B8D52EC60",
+          "Irp": "0xFFFF9A8B89CDA010",
+          "Minor": "23"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:19.176191900+00:00",
+        "category": "lifecycle",
+        "provider": "Ruviform.VirtualAudio.Lifecycle",
+        "event_id": 0,
+        "process_id": "4",
+        "task": "0",
+        "opcode": "0",
+        "message": "",
+        "fields": {
+          "Event": "AdapterGuardReleaseEnd",
+          "Fdo": "0xFFFF9A8B8D52EC60",
+          "Adapter": "0xFFFF9A8B8F0810B0",
+          "RemainingInstances": "0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:19.176194700+00:00",
+        "category": "lifecycle",
+        "provider": "Ruviform.VirtualAudio.Lifecycle",
+        "event_id": 0,
+        "process_id": "4",
+        "task": "0",
+        "opcode": "0",
+        "message": "",
+        "fields": {
+          "Event": "PcDispatchIrpReturn",
+          "Fdo": "0xFFFF9A8B8D52EC60",
+          "Irp": "0xFFFF9A8B89CDA010",
+          "Minor": "23",
+          "Status": "0x0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:19.176251100+00:00",
+        "category": "lifecycle",
+        "provider": "Ruviform.VirtualAudio.Lifecycle",
+        "event_id": 0,
+        "process_id": "4",
+        "task": "0",
+        "opcode": "0",
+        "message": "",
+        "fields": {
+          "Event": "PnpEnter",
+          "Fdo": "0xFFFF9A8B8D52EC60",
+          "Irp": "0xFFFF9A8B89CDA010",
+          "Minor": "2"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:19.176549000+00:00",
+        "category": "lifecycle",
+        "provider": "Ruviform.VirtualAudio.Lifecycle",
+        "event_id": 0,
+        "process_id": "4",
+        "task": "0",
+        "opcode": "0",
+        "message": "",
+        "fields": {
+          "Event": "PcDispatchIrpReturn",
+          "Fdo": "0xFFFF9A8B8D52EC60",
+          "Irp": "0xFFFF9A8B89CDA010",
+          "Minor": "2",
+          "Status": "0x0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:19.185217500+00:00",
+        "category": "kernel-pnp-root",
+        "provider": "Microsoft-Windows-Kernel-PnP",
+        "event_id": 832,
+        "process_id": "4",
+        "task": "830",
+        "opcode": "2",
+        "message": "End removal of ROOT\\MEDIA\\0000.",
+        "fields": {
+          "Device": "ROOT\\MEDIA\\0000"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:36.075779300+00:00",
+        "category": "lifecycle",
+        "provider": "Ruviform.VirtualAudio.Lifecycle",
+        "event_id": 0,
+        "process_id": "4",
+        "task": "0",
+        "opcode": "0",
+        "message": "",
+        "fields": {
+          "Event": "PnpEnter",
+          "Fdo": "0xFFFF9A8B87C75580",
+          "Irp": "0xFFFF9A8B8D4312A0",
+          "Minor": "0"
+        }
+      },
+      {
+        "utc": "2026-12-04T16:30:36.075791900+00:00",
+        "category": "lifecycle",
+        "provider": "Ruviform.VirtualAudio.Lifecycle",
+        "event_id": 0,
+        "process_id": "4",
+        "task": "0",
+        "opcode": "0",
+        "message": "",
+        "fields": {
+          "Event": "PcDispatchIrpReturn",
+          "Fdo": "0xFFFF9A8B87C75580",
+          "Irp": "0xFFFF9A8B8D4312A0",
+          "Minor": "0",
+          "Status": "0x103"
+        }
+      }
+    ]
+  },
+  "cleanup": {
+    "stage_status": "ok",
+    "leftovers": 0,
+    "errors": 0,
+    "service_status": "ok",
+    "terminal_status": "ok",
+    "evidence_file": "ext-l3-47374667605-stage-cleanup.txt"
+  },
+  "missing_or_negative_facts": [
+    {
+      "fact": "typed stream invalidation",
+      "classification": "not surfaced in device_loss_audio; capture reopen still succeeded, so the case result is Unsupported rather than Pass"
+    },
+    {
+      "fact": "disable-enable stimulus",
+      "classification": "disable was refused, so the controller used the explicit remove-recreate fallback"
+    },
+    {
+      "fact": "capture-overflow-drop-input positive xrun oracle",
+      "classification": "Fail, but identical in pre-slice run 47300558606; treated as pre-existing/non-regression evidence, not caused by this slice"
+    }
+  ],
+  "rerun_decision": "No second EXT-L3 run. The first run produced gate_satisfied, recreate success, endpoint surface recovery, capture reopen, timestamp non-regression, xrun_probe Pass, and cleanup leftovers=0. Remaining gaps are classified facts rather than timeout/observability failures.",
+  "evidence_files": [
+    "ext-l3-47374667605-audio-recovery-poll-1.txt",
+    "ext-l3-47374667605-deferred.csv",
+    "ext-l3-47374667605-device-loss-result.txt",
+    "ext-l3-47374667605-fault-results.json",
+    "ext-l3-47374667605-fault-xrun-result.txt",
+    "ext-l3-47374667605-gate-artifact.json",
+    "ext-l3-47374667605-midi-recovery-poll-1.txt",
+    "ext-l3-47374667605-observed.txt",
+    "ext-l3-47374667605-realtime.csv",
+    "ext-l3-47374667605-stage-cleanup.txt",
+    "ext-l3-47374667605-stage-fault-cases.txt",
+    "ext-l3-47374667605-stage-records.json",
+    "ext-l3-47374667605-timeline-extract.json",
+    "ext-l3-47374667605-run-metadata-rf1034-audio-virtual-endpoint-render-timestamp-baseline.json",
+    "ext-l3-47374667605-run-metadata-rf629-audio-virtual-endpoint-render-capture.json",
+    "ext-l3-47374667605-run-metadata-rf629-midi-virtual-endpoint-loopback.json",
+    "ext-l3-47374667605-xrun-capture-overflow-drop-input-windows-2025.result.json",
+    "ext-l3-47374667605-xrun-capture-content-gap-input-negative-windows-2025.result.json"
+  ],
+  "recorded_utc": "2026-12-04T16:45:00Z"
+}

@@ -1,0 +1,4864 @@
+{
+  "schema_version": "rf1118-removal-positive-timeline-extract/v1",
+  "events": [
+    {
+      "utc": "2026-12-04T16:30:05.206042400+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 704,
+      "process_id": "6280",
+      "task": "704",
+      "opcode": "1",
+      "message": "",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:05.206055300+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 830,
+      "process_id": "6280",
+      "task": "830",
+      "opcode": "0",
+      "message": "Removal of ROOT\\MEDIA\\0000 has been queued.",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000",
+        "ProblemCode": "22",
+        "ProblemStatus": "0x0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:05.206174100+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 831,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "1",
+      "message": "Begin removal of ROOT\\MEDIA\\0000.",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:05.240297400+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 225,
+      "process_id": "4",
+      "task": "223",
+      "opcode": "0",
+      "message": "The application \\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe with process id 8052 stopped the removal or ejection for the device ROOT\\MEDIA\\0000. Process command line: C:\\Windows\\system32\\AUDIODG.EXE 0x00000000000004A4 List of affected devices: ROOT\\MEDIA\\0000",
+      "fields": {
+        "ProcessId": "8052",
+        "ProcessName": "\\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe",
+        "DeviceInstance": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:05.240304300+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 1000,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "Device ROOT\\MEDIA\\0000 could not be query removed as the removal was vetoed. Veto Type: 6 Vetoed By: ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio",
+      "fields": {
+        "DeviceInstanceId": "ROOT\\MEDIA\\0000",
+        "VetoType": "6",
+        "VetoName": "ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:05.241508600+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 832,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "2",
+      "message": "End removal of ROOT\\MEDIA\\0000.",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:05.241612600+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 705,
+      "process_id": "6280",
+      "task": "704",
+      "opcode": "2",
+      "message": "",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:05.242179000+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 1065,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "Device ROOT\\MEDIA\\0000 with problem code 0 and problem status 0x0 requires the system to be rebooted. Additional information: 0x1004000000",
+      "fields": {
+        "DeviceInstanceId": "ROOT\\MEDIA\\0000",
+        "ProblemCode": "0",
+        "ProblemStatus": "0x0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.320765800+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 704,
+      "process_id": "8252",
+      "task": "704",
+      "opcode": "1",
+      "message": "",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.320772000+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 830,
+      "process_id": "8252",
+      "task": "830",
+      "opcode": "0",
+      "message": "Removal of ROOT\\MEDIA\\0000 has been queued.",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000",
+        "ProblemCode": "21",
+        "ProblemStatus": "0x0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.320838000+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 831,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "1",
+      "message": "Begin removal of ROOT\\MEDIA\\0000.",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.355455600+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 225,
+      "process_id": "4",
+      "task": "223",
+      "opcode": "0",
+      "message": "The application \\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe with process id 8052 stopped the removal or ejection for the device ROOT\\MEDIA\\0000. Process command line: C:\\Windows\\system32\\AUDIODG.EXE 0x00000000000004A4 List of affected devices: ROOT\\MEDIA\\0000",
+      "fields": {
+        "ProcessId": "8052",
+        "ProcessName": "\\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe",
+        "DeviceInstance": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.355464700+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 1000,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "Device ROOT\\MEDIA\\0000 could not be query removed as the removal was vetoed. Veto Type: 6 Vetoed By: ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio",
+      "fields": {
+        "DeviceInstanceId": "ROOT\\MEDIA\\0000",
+        "VetoType": "6",
+        "VetoName": "ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.356428400+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 832,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "2",
+      "message": "End removal of ROOT\\MEDIA\\0000.",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.356480200+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 705,
+      "process_id": "8252",
+      "task": "704",
+      "opcode": "2",
+      "message": "",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.411245000+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 704,
+      "process_id": "8252",
+      "task": "704",
+      "opcode": "1",
+      "message": "",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.411248900+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 830,
+      "process_id": "8252",
+      "task": "830",
+      "opcode": "0",
+      "message": "Removal of ROOT\\MEDIA\\0000 has been queued.",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000",
+        "ProblemCode": "21",
+        "ProblemStatus": "0x0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.411289100+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 831,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "1",
+      "message": "Begin removal of ROOT\\MEDIA\\0000.",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.441247100+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 225,
+      "process_id": "4",
+      "task": "223",
+      "opcode": "0",
+      "message": "The application \\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe with process id 8052 stopped the removal or ejection for the device ROOT\\MEDIA\\0000. Process command line: C:\\Windows\\system32\\AUDIODG.EXE 0x00000000000004A4 List of affected devices: ROOT\\MEDIA\\0000",
+      "fields": {
+        "ProcessId": "8052",
+        "ProcessName": "\\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe",
+        "DeviceInstance": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.441281300+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 1000,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "Device ROOT\\MEDIA\\0000 could not be query removed as the removal was vetoed. Veto Type: 6 Vetoed By: ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio",
+      "fields": {
+        "DeviceInstanceId": "ROOT\\MEDIA\\0000",
+        "VetoType": "6",
+        "VetoName": "ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.442006700+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 832,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "2",
+      "message": "End removal of ROOT\\MEDIA\\0000.",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.442048900+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 705,
+      "process_id": "8252",
+      "task": "704",
+      "opcode": "2",
+      "message": "",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.442842400+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 1065,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "Device ROOT\\MEDIA\\0000 with problem code 0 and problem status 0x0 requires the system to be rebooted. Additional information: 0x1004800000",
+      "fields": {
+        "DeviceInstanceId": "ROOT\\MEDIA\\0000",
+        "ProblemCode": "0",
+        "ProblemStatus": "0x0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:06.452735800+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 420,
+      "process_id": "8252",
+      "task": "0",
+      "opcode": "0",
+      "message": "Device ROOT\\MEDIA\\0000 was deleted. Class GUID: {4d36e96c-e325-11ce-bfc1-08002be10318}",
+      "fields": {
+        "DeviceInstanceId": "ROOT\\MEDIA\\0000",
+        "Status": "0x0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:16.582784000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "8052",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B8F0810B0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:16.582881600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "8052",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B8F0810B0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:17.056467200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "8052",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B8F0810B0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:17.056553900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "8052",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B8F0810B0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:19.175694000+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 830,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "0",
+      "message": "Removal of ROOT\\MEDIA\\0000 has been queued.",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000",
+        "ProblemCode": "24",
+        "ProblemStatus": "0x0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:19.175733100+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 831,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "1",
+      "message": "Begin removal of ROOT\\MEDIA\\0000.",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:19.175813300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "PnpEnter",
+        "Fdo": "0xFFFF9A8B8D52EC60",
+        "Irp": "0xFFFF9A8B89CDA010",
+        "Minor": "23"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:19.176191900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "AdapterGuardReleaseEnd",
+        "Fdo": "0xFFFF9A8B8D52EC60",
+        "Adapter": "0xFFFF9A8B8F0810B0",
+        "RemainingInstances": "0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:19.176194700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "PcDispatchIrpReturn",
+        "Fdo": "0xFFFF9A8B8D52EC60",
+        "Irp": "0xFFFF9A8B89CDA010",
+        "Minor": "23",
+        "Status": "0x0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:19.176251100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "PnpEnter",
+        "Fdo": "0xFFFF9A8B8D52EC60",
+        "Irp": "0xFFFF9A8B89CDA010",
+        "Minor": "2"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:19.176549000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "PcDispatchIrpReturn",
+        "Fdo": "0xFFFF9A8B8D52EC60",
+        "Irp": "0xFFFF9A8B89CDA010",
+        "Minor": "2",
+        "Status": "0x0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:19.185217500+00:00",
+      "category": "kernel-pnp-root",
+      "provider": "Microsoft-Windows-Kernel-PnP",
+      "event_id": 832,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "2",
+      "message": "End removal of ROOT\\MEDIA\\0000.",
+      "fields": {
+        "Device": "ROOT\\MEDIA\\0000"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.075779300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "PnpEnter",
+        "Fdo": "0xFFFF9A8B87C75580",
+        "Irp": "0xFFFF9A8B8D4312A0",
+        "Minor": "0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.075791900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "PcDispatchIrpReturn",
+        "Fdo": "0xFFFF9A8B87C75580",
+        "Irp": "0xFFFF9A8B8D4312A0",
+        "Minor": "0",
+        "Status": "0x103"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.110464800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.110590800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.112382300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.112489600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.114947700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.115070800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.115503900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.115624300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.115989800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.116100900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.116512300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.116611600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.117144900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.117301000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.117881800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.117988700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.119401800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.119574300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.119917600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.120043300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.120390600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.120484600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.120715700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.120813100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.121129900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.121243000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.121641600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.121799900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.123141800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.123289200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.123581400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.123659100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.124007400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.124187400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.124476800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.124669400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.125150600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.125266600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.125905800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.126076300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.128622500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.128718700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.129146400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.129256900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.129644100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.129761200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.130103600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.130199900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.130640300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.130749100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.131268300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.131371500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.133117700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.133267600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.133574300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.133652700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.133890000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.133969800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.134192300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.134265000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.134596000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.134675300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.135203500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.135298200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.137044300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.137138700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.137352000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.137446200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.137688400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.137762000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.137981700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.138071600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.267009400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.267085100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.268092200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.268190200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.270860900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.270957800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.271408700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.271549100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.271888700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.271974200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.272268500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.272349900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.272787400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.272891100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.273831900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.273956200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.275858100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.275979500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.276298000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.276388500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.276754600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.276876200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.277261200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.277382000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.277835300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.277968400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.278792500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.278910000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.280732700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.280828000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.281136100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.281200300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.281449800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.281507100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.281753100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.281805800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.282186700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.282266200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.282756000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.282822400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.284406700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.284542900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.284834000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.284929900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.285167300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.285274000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.285576000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.285648300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.286018700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.286091900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.286607300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.286698400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.288244300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.288393000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.288730500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.288804100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.289061200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.289151200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.289402500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.289539700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.290008200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.290111200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.290702100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.290791000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.292325200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.292427500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.292730700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.292817100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.293130600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.293232500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.293580200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.293651800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.303014200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.303114900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.304599800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.304666200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.305242200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.305323700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.305942900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.306026200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.306615900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.306691600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.307255700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.307343500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.307790100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.307883300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.308553700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.308689400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.309210900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.309390300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.309912400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.310016500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.310534300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.310640400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.311107500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.311201500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.311697900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.311844500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.312340300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.312477800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.313342100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.313415900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.313947100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.314074600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.314784700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.314862100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.315570500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.315651200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.316185100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.316351200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.317945600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.318095500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.318610300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.318682900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.319121000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.319206800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.319661800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.319856000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.320363300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.320477600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.320920000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.320993100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.321460500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.321543600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.321993200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.322070300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.322506600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.322609000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.323052300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.323144400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.323591600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.323730000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.324163900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.324261800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.324737100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.324823800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.325343300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.325429300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.325971300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.326061800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.326439000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.326541600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.326888600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.326968300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.327290500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.327474000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.327824200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.327930800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.328234300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.328353200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.328703900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.328805000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.329186100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.329277400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.329631900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.329714800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.330033000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.330109500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.330485700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.330602400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.330941400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.331021400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.331336900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.331447000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.331805500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.331895900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.332362600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.332441700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.332940200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.333023700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.333597200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.333701200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.334074800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.334266300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.334673400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.334785300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.335131000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.335227800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.335528200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.335649800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.336028500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.336099400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.336446400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.336532400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.336860100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.336951900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.337292600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.337393600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.337777200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.337878300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.338184900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.338286900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.338593500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.338706600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.339082000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.339193100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.339536600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.339651200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.339951200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.340045800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.340460000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.340642700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.341084500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.341176100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.341465200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.341551900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.341820200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.341900800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.342181600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.342285200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.342589000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.342660600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.342927200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.342994300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.343274400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.343384200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.343690600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.343771100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.344054900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.344125000+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.344430900+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.344508200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.344776400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.344844800+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.345121400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.345187500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.345474300+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.345540200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.345829200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.345924100+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.346200600+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:36.346267500+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3228",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:37.170369200+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "4132",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:37.170468700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "4132",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:38.741357400+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3060",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyEnter",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    },
+    {
+      "utc": "2026-12-04T16:30:38.741442700+00:00",
+      "category": "lifecycle",
+      "provider": "Ruviform.VirtualAudio.Lifecycle",
+      "event_id": 0,
+      "process_id": "3060",
+      "task": "0",
+      "opcode": "0",
+      "message": "",
+      "fields": {
+        "Event": "WaveStreamDestroyExit",
+        "Adapter": "0xFFFF9A8B89EB38E0"
+      }
+    }
+  ]
+}

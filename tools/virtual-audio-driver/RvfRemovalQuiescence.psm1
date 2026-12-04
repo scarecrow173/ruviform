@@ -540,6 +540,122 @@ function Resolve-RvfRemovalGateDecision {
   }
 }
 
+
+function Get-RvfRemovalObjectValue {
+  param([AllowNull()][object]$Object, [Parameter(Mandatory)][string]$Name)
+
+  if ($null -eq $Object) { return $null }
+  if ($Object -is [System.Collections.IDictionary]) {
+    if ($Object.Contains($Name)) { return $Object[$Name] }
+    return $null
+  }
+  $property = $Object.PSObject.Properties[$Name]
+  if ($property) { return $property.Value }
+  return $null
+}
+
+function Test-RvfRemovalUtcText {
+  param([AllowNull()][object]$Value)
+  if ($null -eq $Value -or [string]::IsNullOrWhiteSpace("$Value")) { return $false }
+  $parsed = [DateTime]::MinValue
+  return [DateTime]::TryParse("$Value", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$parsed)
+}
+
+function Test-RvfRemovalNonNegativeNumber {
+  param([AllowNull()][object]$Value)
+  if ($null -eq $Value) { return $false }
+  $parsed = 0.0
+  return [double]::TryParse("$Value", [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$parsed) -and $parsed -ge 0
+}
+
+function Get-RvfRemovalHandleReleaseValidation {
+  [CmdletBinding()]
+  param([AllowNull()][object]$Phase)
+
+  $missing = [Collections.Generic.List[string]]::new()
+  if ($null -eq $Phase) {
+    $missing.Add('phase-missing')
+  } else {
+    if ((Get-RvfRemovalObjectValue $Phase 'schema_version') -ne 'rf1118-post-measurement-handle-release/v1') { $missing.Add('schema_version') }
+    if ((Get-RvfRemovalObjectValue $Phase 'role') -ne 'post-measurement-handle-release') { $missing.Add('role') }
+    $attempted = Get-RvfRemovalObjectValue $Phase 'attempted'
+    if ($null -eq $attempted -or $attempted -isnot [bool]) { $missing.Add('attempted') }
+    $interpretation = Get-RvfRemovalObjectValue $Phase 'interpretation'
+    if ($null -eq $interpretation) {
+      $missing.Add('interpretation')
+    } else {
+      if ((Get-RvfRemovalObjectValue $interpretation 'causal_evidence_for_quiescence') -ne $false) { $missing.Add('interpretation.causal_evidence_for_quiescence') }
+      if ((Get-RvfRemovalObjectValue $interpretation 'product_recovery_contract') -ne $false) { $missing.Add('interpretation.product_recovery_contract') }
+      if ((Get-RvfRemovalObjectValue $interpretation 'gate_predicate_changed') -ne $false) { $missing.Add('interpretation.gate_predicate_changed') }
+    }
+
+    if ($attempted -eq $false) {
+      if ([string]::IsNullOrWhiteSpace("$(Get-RvfRemovalObjectValue $Phase 'reason')")) { $missing.Add('reason') }
+    } elseif ($attempted -eq $true) {
+      if ([string]::IsNullOrWhiteSpace("$(Get-RvfRemovalObjectValue $Phase 'sequence')")) { $missing.Add('sequence') }
+      $timing = Get-RvfRemovalObjectValue $Phase 'timing'
+      if ($null -eq $timing) {
+        $missing.Add('timing')
+      } else {
+        if (-not (Test-RvfRemovalUtcText (Get-RvfRemovalObjectValue $timing 'begin_utc'))) { $missing.Add('timing.begin_utc') }
+        if (-not (Test-RvfRemovalUtcText (Get-RvfRemovalObjectValue $timing 'end_utc'))) { $missing.Add('timing.end_utc') }
+        if (-not (Test-RvfRemovalNonNegativeNumber (Get-RvfRemovalObjectValue $timing 'duration_ms'))) { $missing.Add('timing.duration_ms') }
+      }
+      $overallExit = Get-RvfRemovalObjectValue $Phase 'overall_exit'
+      if ($overallExit -notin @(0, 1)) { $missing.Add('overall_exit') }
+      $services = @(Get-RvfRemovalObjectValue $Phase 'services')
+      if ($services.Count -ne 2) {
+        $missing.Add('services.count')
+      } else {
+        foreach ($serviceName in @('AudioEndpointBuilder', 'Audiosrv')) {
+          $service = @($services | Where-Object { (Get-RvfRemovalObjectValue $_ 'name') -eq $serviceName }) | Select-Object -First 1
+          if (-not $service) {
+            $missing.Add("services.$serviceName")
+            continue
+          }
+          if ([string]::IsNullOrWhiteSpace("$(Get-RvfRemovalObjectValue $service 'before_status')")) { $missing.Add("services.$serviceName.before_status") }
+          if ([string]::IsNullOrWhiteSpace("$(Get-RvfRemovalObjectValue $service 'after_status')")) { $missing.Add("services.$serviceName.after_status") }
+          if (-not (Test-RvfRemovalUtcText (Get-RvfRemovalObjectValue $service 'restart_begin_utc'))) { $missing.Add("services.$serviceName.restart_begin_utc") }
+          if (-not (Test-RvfRemovalUtcText (Get-RvfRemovalObjectValue $service 'restart_end_utc'))) { $missing.Add("services.$serviceName.restart_end_utc") }
+          if (-not (Test-RvfRemovalNonNegativeNumber (Get-RvfRemovalObjectValue $service 'duration_ms'))) { $missing.Add("services.$serviceName.duration_ms") }
+          if ((Get-RvfRemovalObjectValue $service 'exit_code') -notin @(0, 1)) { $missing.Add("services.$serviceName.exit_code") }
+        }
+      }
+    }
+  }
+
+  return [ordered]@{
+    valid = ($missing.Count -eq 0)
+    missing_facts = @($missing.ToArray())
+    checked_utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+  }
+}
+
+function New-RvfRemovalHandleReleaseNotRun {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][string]$Reason)
+
+  $phase = [ordered]@{
+    schema_version = 'rf1118-post-measurement-handle-release/v1'
+    role = 'post-measurement-handle-release'
+    attempted = $false
+    reason = $Reason
+    sequence = ''
+    timing = $null
+    overall_exit = $null
+    services = @()
+    problems = @()
+    interpretation = [ordered]@{
+      causal_evidence_for_quiescence = $false
+      product_recovery_contract = $false
+      gate_predicate_changed = $false
+      note = 'harness-only service handle-release phase; it neither proves quiescence nor permits recreate'
+    }
+  }
+  $phase.validation = Get-RvfRemovalHandleReleaseValidation $phase
+  return $phase
+}
+
 Export-ModuleMember -Function @(
   'Get-RvfRemovalLifecycleProviderGuid',
   'Get-RvfRemovalEtwSessionLoss',
@@ -547,5 +663,7 @@ Export-ModuleMember -Function @(
   'Read-RvfLifecycleCsv',
   'Get-RvfRemovalQuiescenceEvaluation',
   'Resolve-RvfRemovalGateDecision',
+  'Get-RvfRemovalHandleReleaseValidation',
+  'New-RvfRemovalHandleReleaseNotRun',
   'Test-RvfSuccessStatus'
 )
