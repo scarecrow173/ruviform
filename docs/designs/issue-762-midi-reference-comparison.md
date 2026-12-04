@@ -5,7 +5,7 @@
 ## プロビジョニングと後処理
 
 - `windows-2025` は rf1002 と同じドライバー provision/unprovision primitive を使う。ビルド元と計測元は dispatch SHA に固定する。
-- `windows-11-arm` は[先行プローブ](https://github.com/scarecrow173/ruviform/blob/250c0beb/evidence/rf762-bloop-probe/verdict-arm.md)と同じ ARM64 Tools/Transports を使う。両方の SHA-256 と Authenticode を検証し、quiet/no-restart で導入する。起動したサービスに CLI から BLOOP を作成する。ARM64 と x64 は同じ端点を順に測る。
+- `windows-11-arm` は[先行プローブ](../../evidence/rf762-bloop-probe/verdict-arm.md)と同じ ARM64 Tools/Transports を使う。両方の SHA-256 と Authenticode を検証し、quiet/no-restart で導入する。起動したサービスに CLI から BLOOP を作成する。ARM64 と x64 は同じ端点を順に測る。
 - x64 の実行前に Rust の最小 x64 バイナリをビルド・起動する。リンクまたは実行が成立しない場合は、その runner とツールチェーンの `unsupported` としてログを残す。依存取得の失敗やポート不在は非対応の根拠にしない。
 - 後処理は `finally` で実行し、BLOOP を association ID で削除する。ドライバーについては Full unprovision と残留チェックを実行する。いずれも利用可能だったテスト対象でポートを再列挙する。WMS バンドルや Developer Mode の残りは使い捨て runner の破棄に委ねる。強制終了で後処理が記録されなければ確認済みとはしない。
 

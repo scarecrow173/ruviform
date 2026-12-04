@@ -1,0 +1,17 @@
+run_id=46697507275 attempt=1 sha=3e66dc4dcd8585340b46690f2e3acc1d3290cc30
+ImageOS=win25-vs2026 ImageVersion=20261123.321.1 RUNNER_ARCH=X64 PSVersion=7.6.10
+
+Caption            : Microsoft Windows Server 2025 Datacenter
+Version            : 10.0.26100
+BuildNumber        : 26100
+OperatingSystemSKU : 8
+ProductType        : 3
+OSArchitecture     : 64-bit
+
+
+
+EditionID        : ServerDatacenter
+InstallationType : Server
+CurrentBuild     : 26100
+UBR              : 33828
+DisplayVersion   : 24H2

@@ -1,0 +1,263 @@
+name: BLOOP hosted ARM probe
+
+on:
+  push:
+    branches: [probe/bloop-hosted-runner]
+    paths: [.github/workflows/probe-bloop-arm.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bloop-hosted-arm-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: H1 - inbox MIDI baseline
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP bloop-arm
+          New-Item -ItemType Directory $dir | Out-Null
+          Start-Transcript -Path (Join-Path $dir h1.txt)
+          "run_id=$env:GITHUB_RUN_ID attempt=$env:GITHUB_RUN_ATTEMPT sha=$env:GITHUB_SHA"
+          "ImageOS=$env:ImageOS ImageVersion=$env:ImageVersion RUNNER_ARCH=$env:RUNNER_ARCH"
+          "OS=$([Runtime.InteropServices.RuntimeInformation]::OSArchitecture) process=$([Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture) PowerShell=$($PSVersionTable.PSVersion)"
+          Get-CimInstance Win32_OperatingSystem |
+            Select-Object Caption, Version, BuildNumber, OperatingSystemSKU, ProductType, OSArchitecture |
+            Format-List
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' |
+            Select-Object EditionID, InstallationType, CurrentBuild, UBR, DisplayVersion | Format-List
+          $service = Get-Service midisrv -ErrorAction SilentlyContinue
+          if ($service) {
+            $service | Select-Object Name, DisplayName, Status, StartType | Format-List
+          } else {
+            Get-Service midisrv -ErrorAction Continue
+          }
+          $PSNativeCommandUseErrorActionPreference = $false
+          sc.exe query midisrv
+          "sc.exe exit=$LASTEXITCODE"
+          $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\midisrv'
+          "service_registry_present=$(Test-Path $key)"
+          if (Test-Path $key) {
+            Get-ItemProperty $key | Select-Object Start, ImagePath, ObjectName, DependOnService | Format-List
+            if (Test-Path "$key\Parameters") {
+              Get-ItemProperty "$key\Parameters" | Select-Object ServiceDll | Format-List
+            }
+          }
+          Get-ChildItem "$env:windir\System32" -File |
+            Where-Object Name -match 'midi|^winmm\.dll$' |
+            Select-Object Name, Length, @{Name='Version'; Expression={$_.VersionInfo.FileVersion}} |
+            Format-Table -AutoSize
+          Add-Type @'
+          using System.Runtime.InteropServices;
+          public static class WinMmCounts {
+              [DllImport("winmm.dll")] public static extern uint midiInGetNumDevs();
+              [DllImport("winmm.dll")] public static extern uint midiOutGetNumDevs();
+          }
+          '@
+          "midiInGetNumDevs=$([WinMmCounts]::midiInGetNumDevs())"
+          "midiOutGetNumDevs=$([WinMmCounts]::midiOutGetNumDevs())"
+          if (-not $service -or $service.StartType -eq 'Disabled') {
+            $features = @(Get-WindowsOptionalFeature -Online | Where-Object FeatureName -match 'midi')
+            $capabilities = @(Get-WindowsCapability -Online | Where-Object Name -match 'midi')
+            "midi_optional_features=$($features.Count) midi_capabilities=$($capabilities.Count)"
+            $features | Format-Table FeatureName, State
+            $capabilities | Format-Table Name, State
+            $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+            "windows_update_policy_present=$(Test-Path $policy)"
+            if (Test-Path $policy) {
+              Get-ItemProperty $policy | Select-Object AllowTemporaryEnterpriseFeatureControl,
+                SetPolicyDrivenUpdateSourceForQualityUpdates, DoNotConnectToWindowsUpdateInternetLocations |
+                Format-List
+            }
+          }
+          Stop-Transcript
+          if (-not $service -or $service.StartType -eq 'Disabled') {
+            throw 'H1 fatal: inbox MIDI service absent or disabled.'
+          }
+      - name: H2 - quiet ARM64 Tools and Transports installs
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP bloop-arm
+          Start-Transcript -Path (Join-Path $dir h2.txt)
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          "admin=$($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) session=$((Get-Process -Id $PID).SessionId) user_interactive=$([Environment]::UserInteractive)"
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+          if (-not (Test-Path $key)) { New-Item $key -Force | Out-Null }
+          $name = 'AllowDevelopmentWithoutDevLicense'
+          $previous = Get-ItemPropertyValue $key -Name $name -ErrorAction SilentlyContinue
+          New-ItemProperty $key -Name $name -Value 1 -PropertyType DWord -Force | Out-Null
+          $current = Get-ItemPropertyValue $key -Name $name
+          "Developer Mode $key $name previous=$previous readback=$current"
+          if ($current -ne 1) { throw 'Developer Mode readback failed.' }
+          $release = 'https://github.com/microsoft/MIDI/releases/download/inbox-preview-14'
+          $bundles = @(
+            @{
+              Name = 'Tools'
+              File = 'Windows.MIDI.Services.Tools.0.99.103-preview.14-arm64.exe'
+              Sha256 = '1602f9784182053322711f787aed7bf0e5b4ca457801e128688c7507aab2c6c6'
+            },
+            @{
+              Name = 'Transports'
+              File = 'Windows.MIDI.Services.Transports.1.0.52-preview.14-arm64.exe'
+              Sha256 = '056d5a5148d20bc22f0a0e9a4bbe0434950ca842b1ad97af072b5a472a2ac7ab'
+            }
+          )
+          foreach ($bundle in $bundles) {
+            $url = "$release/$($bundle.File)"
+            $exe = Join-Path $env:RUNNER_TEMP $bundle.File
+            $log = Join-Path $dir "$($bundle.Name).log"
+            "download=$url"
+            Invoke-WebRequest -Uri $url -OutFile $exe -TimeoutSec 90
+            $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
+            "sha256=$hash"
+            if ($hash -ne $bundle.Sha256) { throw 'Release SHA-256 mismatch.' }
+            $signature = Get-AuthenticodeSignature $exe
+            "signature=$($signature.Status) signer=$($signature.SignerCertificate.Subject)"
+            if ($signature.Status -ne 'Valid') { throw 'Bundle signature is not valid.' }
+            $arguments = "/install /quiet /norestart /log `"$log`""
+            "command=$exe $arguments"
+            $process = Start-Process $exe -ArgumentList $arguments -PassThru
+            if (-not $process.WaitForExit(180000)) {
+              taskkill.exe /PID $process.Id /T /F
+              throw 'Installer timed out after 180 seconds.'
+            }
+            "installer_exit=$($process.ExitCode) (0x$($process.ExitCode.ToString('X8')))"
+            if ($process.ExitCode -ne 0) { throw 'Quiet install failed or requires reboot; see installer logs.' }
+          }
+          Stop-Transcript
+      - name: H3 - activate service and enumerate MIDI endpoints
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP bloop-arm
+          Start-Transcript -Path (Join-Path $dir h3.txt)
+          $service = Get-Service midisrv
+          if ($service.Status -ne 'Running') {
+            sc.exe start midisrv
+            "start_exit=$LASTEXITCODE"
+          }
+          $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(25))
+          sc.exe query midisrv
+          $midi = Join-Path $env:ProgramFiles 'Windows MIDI Services\Tools\midi.exe'
+          "command=$midi enum ep --all --verbose"
+          & $midi enum ep --all --verbose | Tee-Object -FilePath (Join-Path $dir h3-enumeration.txt)
+          "enum_exit=$LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { throw 'MIDI console enumeration failed.' }
+          Stop-Transcript
+      - name: Checkout probe source
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build ARM64 and x64 WinMM probes
+        run: |
+          $project = 'evidence/rf762-bloop-probe/WinMmProbe.csproj'
+          dotnet --info
+          foreach ($rid in ('win-arm64', 'win-x64')) {
+            dotnet publish $project -c Release -r $rid --self-contained -o (Join-Path $env:RUNNER_TEMP $rid)
+            if ($LASTEXITCODE -ne 0) { throw "Build failed for $rid" }
+          }
+      - name: H4 and H5 - create BLOOP and exercise native and emulated WinMM
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP bloop-arm
+          Start-Transcript -Path (Join-Path $dir h4-h5.txt)
+          $midi = Join-Path $env:ProgramFiles 'Windows MIDI Services\Tools\midi.exe'
+          $name = 'RF762 BLOOP Loopback'
+          $arm = Join-Path $env:RUNNER_TEMP 'win-arm64\WinMmProbe.exe'
+          $x64 = Join-Path $env:RUNNER_TEMP 'win-x64\WinMmProbe.exe'
+          $created = $false
+          $association = $null
+          $PSNativeCommandUseErrorActionPreference = $false
+
+          function Wait-PortState($exe, $arch, $state) {
+            for ($attempt = 1; $attempt -le 10; $attempt++) {
+              & $exe $arch $state $name
+              if ($LASTEXITCODE -eq 0) { return }
+              if ($LASTEXITCODE -ne 2) { break }
+              Start-Sleep -Milliseconds 500
+            }
+            throw "WinMM $arch port state '$state' not confirmed."
+          }
+
+          function Test-RoundTrip($exe, $arch) {
+            "H5 $arch command=$exe $arch receive '$name' / $exe $arch send '$name'"
+            $ready = Join-Path $env:RUNNER_TEMP "receiver-$arch.ready"
+            $out = Join-Path $dir "receive-$arch.txt"
+            $err = Join-Path $dir "receive-$arch.stderr.txt"
+            $receiver = Start-Process $exe -ArgumentList "$arch receive `"$name`" `"$ready`"" `
+              -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -PassThru
+            try {
+              $clock = [Diagnostics.Stopwatch]::StartNew()
+              while (-not (Test-Path $ready) -and -not $receiver.HasExited -and $clock.Elapsed.TotalSeconds -lt 5) {
+                Start-Sleep -Milliseconds 50
+              }
+              if (-not (Test-Path $ready)) { throw "WinMM $arch receiver never became ready." }
+              & $exe $arch send $name | Tee-Object -FilePath (Join-Path $dir "send-$arch.txt")
+              if ($LASTEXITCODE -ne 0) { throw "WinMM $arch send failed." }
+              if (-not $receiver.WaitForExit(12000)) { throw "WinMM $arch receiver timed out." }
+              "receiver_exit=$($receiver.ExitCode)"
+              if ($receiver.ExitCode -ne 0) { throw "WinMM $arch receive failed." }
+            } finally {
+              if (-not $receiver.HasExited) {
+                $receiver.Kill()
+                $receiver.WaitForExit()
+              }
+              Get-Content $out, $err
+            }
+          }
+
+          try {
+            Wait-PortState $arm Arm64 absent
+            & $midi api-mode get
+            $identifier = [guid]::NewGuid().ToString('N')
+            "H4 command=$midi basic-loopback create --name '$name' --unique-identifier $identifier"
+            $output = & $midi basic-loopback create --name $name --unique-identifier $identifier |
+              Tee-Object -FilePath (Join-Path $dir h4-create.txt)
+            $createExit = $LASTEXITCODE
+            $output | Write-Host
+            "create_exit=$createExit"
+            if ($createExit -ne 0) { throw 'BLOOP creation failed.' }
+            $created = $true
+            $text = ($output -join "`n") -replace '\x1b\[[0-?]*[ -/]*[@-~]', ''
+            if ($text -match '(?im)Association\s*Id[^\r\n]*?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})') {
+              $association = $Matches[1]
+            } else {
+              throw 'Could not identify the created BLOOP for explicit cleanup.'
+            }
+            & $midi basic-loopback list | Tee-Object -FilePath (Join-Path $dir h4-list.txt)
+            Wait-PortState $arm Arm64 present
+            'h4_arm64=PASS'
+            Test-RoundTrip $arm Arm64
+            'h5_arm64=PASS'
+            Wait-PortState $x64 X64 present
+            'h4_x64=PASS'
+            Test-RoundTrip $x64 X64
+            'h5_x64=PASS'
+          } finally {
+            try {
+              if ($association) {
+                "cleanup_command=$midi basic-loopback remove --association-id $association"
+                & $midi basic-loopback remove --association-id $association
+                if ($LASTEXITCODE -ne 0) { throw 'BLOOP removal failed.' }
+                Wait-PortState $arm Arm64 absent
+                'cleanup=PASS'
+              }
+            } finally {
+              if ($created) {
+                Stop-Service midisrv
+                "final_service_status=$((Get-Service midisrv).Status)"
+              }
+              Stop-Transcript
+            }
+          }
+      - name: Upload probe evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloop-arm
+          path: ${{ runner.temp }}/bloop-arm/
+          if-no-files-found: error

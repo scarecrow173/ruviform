@@ -1,0 +1,13 @@
+# Excerpts from run 46697507275 artifact h2-install / Transports_001_WindowsMIDIServicesTransportsSetup.log
+# Line numbers refer to the artifact log.
+
+200:StopMidiService: midisrv is not installed.
+440:StopMidiService: midisrv is not installed.
+561:MSI (s) (3C:48) [16:58:45.563]: Executing op: ServiceControl(,Name=midisrv,Action=1,,)
+562:MSI (s) (3C:48) [16:59:15.581]: Product: Microsoft Windows MIDI Services Transports (Preview) x64 -- Error 1920. Service 'midisrv' (midisrv) failed to start.  Verify that you have sufficient privileges to start system services.
+564:Error 1920. Service 'midisrv' (midisrv) failed to start.  Verify that you have sufficient privileges to start system services.
+568:Action ended 16:59:15: InstallFinalize. Return value 3.
+608:Action ended 16:59:15: INSTALL. Return value 3.
+732:MSI (s) (3C:48) [16:59:15.630]: Windows Installer installed the product. Product Name: Microsoft Windows MIDI Services Transports (Preview) x64. Product Version: 1.0.52.0. Product Language: 0. Manufacturer: Microsoft Corporation. Installation success or error status: 1603.
+735:MSI (s) (3C:48) [16:59:15.632]: MainEngineThread is returning 1603
+748:MSI (c) (08:E8) [16:59:15.642]: MainEngineThread is returning 1603
