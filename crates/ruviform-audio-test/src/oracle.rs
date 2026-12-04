@@ -129,11 +129,64 @@ pub fn pcm_assert_transparent_transfer(
     order: PcmByteOrder,
     channels: std::num::NonZeroU16,
 ) -> Result<(), String> {
-    let channels = usize::from(channels.get());
-    let word_bytes = match width {
+    let word_bytes = pcm_word_bytes(width);
+    validate_pcm_byte_shape(source, observed, word_bytes, channels)?;
+    compare_pcm_words(source, observed, word_bytes, channels, order, order)
+}
+
+/// Checks frame-major interleaved PCM after endian repacking.
+///
+/// The source and observed sides declare their widths and byte orders
+/// independently. Endian repacking preserves width, so different width
+/// declarations fail before byte comparison. Otherwise each byte sequence is
+/// decoded into ordered integer words using its own declared byte order, and
+/// every word must match exactly at the same frame/channel position. This
+/// accepts correct little-endian ↔ big-endian repacking while rejecting any
+/// quiet-bit, sign, payload, or ordering change.
+///
+/// # Errors
+///
+/// Returns a width-declaration, length, frame-shape, or first differing
+/// frame/channel diagnostic.
+pub fn pcm_assert_endian_repacking(
+    source: &[u8],
+    observed: &[u8],
+    source_width: PcmWordWidth,
+    observed_width: PcmWordWidth,
+    source_order: PcmByteOrder,
+    observed_order: PcmByteOrder,
+    channels: std::num::NonZeroU16,
+) -> Result<(), String> {
+    if source_width != observed_width {
+        return Err(format!(
+            "width declaration mismatch: observed {observed_width:?}, source {source_width:?}"
+        ));
+    }
+    let word_bytes = pcm_word_bytes(source_width);
+    validate_pcm_byte_shape(source, observed, word_bytes, channels)?;
+    compare_pcm_words(
+        source,
+        observed,
+        word_bytes,
+        channels,
+        source_order,
+        observed_order,
+    )
+}
+
+fn pcm_word_bytes(width: PcmWordWidth) -> usize {
+    match width {
         PcmWordWidth::F32 => 4,
         PcmWordWidth::F64 => 8,
-    };
+    }
+}
+
+fn validate_pcm_byte_shape(
+    source: &[u8],
+    observed: &[u8],
+    word_bytes: usize,
+    channels: std::num::NonZeroU16,
+) -> Result<(), String> {
     if source.len() != observed.len() {
         return Err(format!(
             "byte length mismatch: observed {}, source {}",
@@ -141,16 +194,31 @@ pub fn pcm_assert_transparent_transfer(
             source.len()
         ));
     }
-    if !source.len().is_multiple_of(word_bytes * channels) {
+    if !source
+        .len()
+        .is_multiple_of(word_bytes * usize::from(channels.get()))
+    {
         return Err("PCM buffer ends with an incomplete interleaved frame".into());
     }
+    Ok(())
+}
+
+fn compare_pcm_words(
+    source: &[u8],
+    observed: &[u8],
+    word_bytes: usize,
+    channels: std::num::NonZeroU16,
+    source_order: PcmByteOrder,
+    observed_order: PcmByteOrder,
+) -> Result<(), String> {
+    let channels = usize::from(channels.get());
     for (sample, (want, got)) in source
         .chunks_exact(word_bytes)
         .zip(observed.chunks_exact(word_bytes))
         .enumerate()
     {
-        let want = pcm_word(want, order);
-        let got = pcm_word(got, order);
+        let want = pcm_word(want, source_order);
+        let got = pcm_word(got, observed_order);
         if got != want {
             return Err(format!(
                 "frame {}, channel {}: observed {got:#x}, source {want:#x}",

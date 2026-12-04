@@ -4,7 +4,7 @@ type: "design"
 status: "draft"
 title: "PCM 無変換転送・精度変換と非有限値処理の境界"
 created: "2026-12-04"
-updated: "2026-12-04"
+updated: "2026-12-05"
 owners: []
 relations:
   source:
@@ -18,7 +18,7 @@ relations:
 | 操作 | 呼び出し側が指定する条件 | 観測する結果 |
 | --- | --- | --- |
 | 無変換転送 | 同じ IEEE 754 binary32 または binary64、同じエンディアン、同じフレームとチャネルの並び | 対応する整数サンプル語の全ビットと出現順を保つ。同じエンディアンなので PCM byte 列も一致する |
-| エンディアンの並べ替え | 同じ幅、入出力それぞれのエンディアン、同じフレームとチャネルの並び | 各 byte 列を宣言されたエンディアンで整数語として解釈し、語と順序の一致を検査する。この変換の照合は後続 slice で扱う |
+| エンディアンの並べ替え | 同じ幅、入出力それぞれのエンディアン、同じフレームとチャネルの並び | 各 byte 列を宣言されたエンディアンで整数語として解釈し、語と順序の一致を検査する。幅の宣言が異なる場合は endian repacking ではないので失敗とする |
 | 精度変換 | binary32 → binary64 または binary64 → binary32、同じサンプル順 | NaN は出力も NaN。quiet 化・符号・payload の変化を許容する。非 NaN は拡幅で厳密に保存し、縮幅では最近接・偶数丸めを適用する。符号付きゼロ、段階的なアンダーフロー、符号付き無限大へのオーバーフローを含む |
 
 無変換の照合には浮動小数点値に変換する前の PCM byte 列を渡す。
@@ -27,6 +27,11 @@ relations:
 コンテナのヘッダー、パディングやチャネル割り当てのメタデータは接続側で検証する。
 この入口に別エンディアンへ並べ替えた結果を渡すと、変わったバイト位置の語が不一致になる。
 
+`pcm_assert_endian_repacking` は、source と observed の幅とエンディアンを別々に受け取り、共有の frame/channel 形状をチャネル数で受け取る。
+幅の宣言が一致しない入力は、byte 列を読む前に失敗とする。幅が一致する場合は、各 byte 列をその側に宣言されたエンディアンで整数語へ decode し、frame 内のチャネル順と frame 順を保ったまま語を比較する。
+正しい little-endian ↔ big-endian repacking は受理する。quiet bit、符号、payload、語順を変えた入力は、同じ整数語として扱わない。
+この oracle は宣言されたエンディアンを正しいメタデータとして decode する。両端の宣言が同じ向きに誤っている場合は、誤って decode した語同士の一致を区別できない。エンディアンの宣言そのものが容器や接続メタデータと一致することは、接続側で検証する。
+
 `pcm_assert_f32_to_f64` と `pcm_assert_f64_to_f32` は変換の前後を整数語で受け取る。
 整数参照は指数と仮数で NaN を分類する。有限値の期待語も整数の正規化と丸めで求める。
 native witness の観測側は Rust の実変換を実行する。無変換の観測側では native の byte コピーを通す。
@@ -34,7 +39,18 @@ native witness の観測側は Rust の実変換を実行する。無変換の�
 
 `0x7f800001 → 0x7ff8000020000000 → 0x7fc00001` は数値変換を往復したときの観測例である。
 始点と終点を同じ binary32 の無変換転送として比較すれば quiet bit の差で失敗する。
-証跡には native の出力を記録する。CBMC の固定 NaN 表現から native のビット保存を判定しない。
+同じ quiet bit 差を endian repacking の観測語へ入れた場合も、整数語が一致しないので失敗する。
+native witness はこの対照を OS、CPU アーキテクチャ、対象 SHA と一緒に記録する。CBMC の固定 NaN 表現から native のビット保存を判定しない。
+
+## 検証済みの範囲と残る slice
+
+| 対象 | 状態 |
+| --- | --- |
+| endian-repacking oracle | `ruviform-audio-test` に追加済み。正しい LE↔BE repacking、壊れた byte repacking、quiet bit・符号・payload 改変、frame/channel 順序改変、幅宣言の不一致、実 byte 変換と一致しない endian 宣言を固定 witness で検査する。Windows ローカルでは Pass。macOS/Linux を含む 3OS CI は対象 SHA で Required / NotRun |
+| 無変換転送 oracle と f32↔f64 precision oracle | 前の slice の 3OS CI で Pass。今回の差分は既存 oracle を弱めない |
+| float → 整数 oracle | 未実装。非有限値処理の方針を適用した後の量子化・クリップ・丸めを後続 slice で照合する |
+| 非有限値処理の policy seam | 接点設計のみ。採用方針の代表ケースは Required / NotRun |
+| AudioLens / Synvelis consumer 接続 | Required / NotRun。Ruviform 側 oracle の Pass を consumer 互換の証拠に転用しない |
 
 ## 非有限値処理を指定する接点
 
