@@ -277,7 +277,7 @@ function Enable-RemovalWaitObservability {
     if ($logInfo.IsEnabled) {
       $control.available = $true
     } else {
-      $out = @(& wevtutil.exe 'sl' $RemovalWaitKernelPnpChannel '/e:true', '/q:true' 2>&1)
+      $out = @(& wevtutil.exe 'sl' $RemovalWaitKernelPnpChannel '/e:true' '/q:true' 2>&1)
       $control.enable_exit = $LASTEXITCODE
       $control.enable_output = ($out | Out-String).Trim()
       $after = Get-WinEvent -ListLog $RemovalWaitKernelPnpChannel -ErrorAction Stop
@@ -295,7 +295,7 @@ function Restore-RemovalWaitObservability([object]$control) {
   if (-not $control -or $control.restored) { return $control }
   if ($control.changed -and $control.originally_enabled -eq $false) {
     try {
-      $out = @(& wevtutil.exe 'sl' $RemovalWaitKernelPnpChannel '/e:false', '/q:true' 2>&1)
+      $out = @(& wevtutil.exe 'sl' $RemovalWaitKernelPnpChannel '/e:false' '/q:true' 2>&1)
       $control.restore_exit = $LASTEXITCODE
       $control.restore_output = ($out | Out-String).Trim()
     } catch {
