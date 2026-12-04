@@ -1,0 +1,297 @@
+{
+  "schema_version": "rf1118-removal-positive-path-veto-analysis/v1",
+  "source_run_id": "47300558606",
+  "source_run_url": "https://github.com/scarecrow173/ruviform/actions/runs/47300558606",
+  "source_sha": "2962787998372d21ca4d7eadf8cae8f5cb6e27a6",
+  "target_devnode": "ROOT\\MEDIA\u00000",
+  "finding": "audiodg.exe vetoed query removal in every observed query-removal round while test-owned streams were live; devnode deletion/weak terminal did not imply driver lifecycle quiescence",
+  "kernel_pnp_root_events": [
+    {
+      "utc": "2026-12-04T08:54:34.833679800+00:00",
+      "event_id": 704,
+      "process_id": "5100",
+      "task": "704",
+      "opcode": "1",
+      "message": "",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:34.833691500+00:00",
+      "event_id": 830,
+      "process_id": "5100",
+      "task": "830",
+      "opcode": "0",
+      "message": "Removal of ROOT\\MEDIA\\0000 has been queued.",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:34.833753500+00:00",
+      "event_id": 831,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "1",
+      "message": "Begin removal of ROOT\\MEDIA\\0000.",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:34.843208600+00:00",
+      "event_id": 225,
+      "process_id": "4",
+      "task": "223",
+      "opcode": "0",
+      "message": "The application \\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe with process id 1280 stopped the removal or ejection for the device ROOT\\MEDIA\\0000. Process command line: C:\\Windows\\system32\\AUDIODG.EXE 0x00000000000004B4 List of affected devices: ROOT\\MEDIA\\0000",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": "\\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe"
+    },
+    {
+      "utc": "2026-12-04T08:54:34.843215200+00:00",
+      "event_id": 1000,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "Device ROOT\\MEDIA\\0000 could not be query removed as the removal was vetoed. Veto Type: 6 Vetoed By: ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio",
+      "veto_type": "6",
+      "veto_name": "ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:34.843924900+00:00",
+      "event_id": 832,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "2",
+      "message": "End removal of ROOT\\MEDIA\\0000.",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:34.844009200+00:00",
+      "event_id": 705,
+      "process_id": "5100",
+      "task": "704",
+      "opcode": "2",
+      "message": "",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:34.844345700+00:00",
+      "event_id": 1065,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "Device ROOT\\MEDIA\\0000 with problem code 0 and problem status 0x0 requires the system to be rebooted. Additional information: 0x1004000000",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.479938500+00:00",
+      "event_id": 704,
+      "process_id": "7404",
+      "task": "704",
+      "opcode": "1",
+      "message": "",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.479944700+00:00",
+      "event_id": 830,
+      "process_id": "7404",
+      "task": "830",
+      "opcode": "0",
+      "message": "Removal of ROOT\\MEDIA\\0000 has been queued.",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.480006000+00:00",
+      "event_id": 831,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "1",
+      "message": "Begin removal of ROOT\\MEDIA\\0000.",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.497061300+00:00",
+      "event_id": 225,
+      "process_id": "4",
+      "task": "223",
+      "opcode": "0",
+      "message": "The application \\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe with process id 1280 stopped the removal or ejection for the device ROOT\\MEDIA\\0000. Process command line: C:\\Windows\\system32\\AUDIODG.EXE 0x00000000000004B4 List of affected devices: ROOT\\MEDIA\\0000",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": "\\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe"
+    },
+    {
+      "utc": "2026-12-04T08:54:35.497072600+00:00",
+      "event_id": 1000,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "Device ROOT\\MEDIA\\0000 could not be query removed as the removal was vetoed. Veto Type: 6 Vetoed By: ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio",
+      "veto_type": "6",
+      "veto_name": "ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.498812400+00:00",
+      "event_id": 832,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "2",
+      "message": "End removal of ROOT\\MEDIA\\0000.",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.499020900+00:00",
+      "event_id": 705,
+      "process_id": "7404",
+      "task": "704",
+      "opcode": "2",
+      "message": "",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.540759400+00:00",
+      "event_id": 704,
+      "process_id": "7404",
+      "task": "704",
+      "opcode": "1",
+      "message": "",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.540762700+00:00",
+      "event_id": 830,
+      "process_id": "7404",
+      "task": "830",
+      "opcode": "0",
+      "message": "Removal of ROOT\\MEDIA\\0000 has been queued.",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.540783900+00:00",
+      "event_id": 831,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "1",
+      "message": "Begin removal of ROOT\\MEDIA\\0000.",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.549927800+00:00",
+      "event_id": 225,
+      "process_id": "4",
+      "task": "223",
+      "opcode": "0",
+      "message": "The application \\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe with process id 1280 stopped the removal or ejection for the device ROOT\\MEDIA\\0000. Process command line: C:\\Windows\\system32\\AUDIODG.EXE 0x00000000000004B4 List of affected devices: ROOT\\MEDIA\\0000",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": "\\Device\\HarddiskVolume3\\Windows\\System32\\audiodg.exe"
+    },
+    {
+      "utc": "2026-12-04T08:54:35.549932500+00:00",
+      "event_id": 1000,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "Device ROOT\\MEDIA\\0000 could not be query removed as the removal was vetoed. Veto Type: 6 Vetoed By: ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio",
+      "veto_type": "6",
+      "veto_name": "ROOT\\MEDIA\\0000\\Driver\\RvfVirtualAudio",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.550544200+00:00",
+      "event_id": 832,
+      "process_id": "4",
+      "task": "830",
+      "opcode": "2",
+      "message": "End removal of ROOT\\MEDIA\\0000.",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.550585100+00:00",
+      "event_id": 705,
+      "process_id": "7404",
+      "task": "704",
+      "opcode": "2",
+      "message": "",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.551341500+00:00",
+      "event_id": 1065,
+      "process_id": "4",
+      "task": "0",
+      "opcode": "0",
+      "message": "Device ROOT\\MEDIA\\0000 with problem code 0 and problem status 0x0 requires the system to be rebooted. Additional information: 0x1004800000",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    },
+    {
+      "utc": "2026-12-04T08:54:35.558637700+00:00",
+      "event_id": 420,
+      "process_id": "7404",
+      "task": "0",
+      "opcode": "0",
+      "message": "Device ROOT\\MEDIA\\0000 was deleted. Class GUID: {4d36e96c-e325-11ce-bfc1-08002be10318}",
+      "veto_type": "",
+      "veto_name": "",
+      "process_name": ""
+    }
+  ],
+  "wave_stream_destroy_events": [
+    "2026-12-04T08:54:45.714778500+00:00 pid=1280 tid=8584 WaveStreamDestroyEnter Qpc=6456989492 Event=WaveStreamDestroyEnter Adapter=0xFFFFA80C00C3F070 Miniport=0xFFFFA80BFBEEE000 Stream=0xFFFFA80BF8F72460 PortStream=0xFFFFA80BF9AFF998 Pin=1 Capture=1 KsState=0",
+    "2026-12-04T08:54:45.714852700+00:00 pid=1280 tid=8584 WaveStreamDestroyExit Qpc=6456990403 Event=WaveStreamDestroyExit Adapter=0xFFFFA80C00C3F070 Miniport=0xFFFFA80BFBEEE000 Stream=0xFFFFA80BF8F72460 PortStream=0xFFFFA80BF9AFF998 Pin=1 Capture=1",
+    "2026-12-04T08:54:45.932346600+00:00 pid=1280 tid=8584 WaveStreamDestroyEnter Qpc=6459165346 Event=WaveStreamDestroyEnter Adapter=0xFFFFA80C00C3F070 Miniport=0xFFFFA80BFF8BD000 Stream=0xFFFFA80BF97EF010 PortStream=0xFFFFA80C01856DF8 Pin=0 Capture=0 KsState=0",
+    "2026-12-04T08:54:45.932401100+00:00 pid=1280 tid=8584 WaveStreamDestroyExit Qpc=6459165888 Event=WaveStreamDestroyExit Adapter=0xFFFFA80C00C3F070 Miniport=0xFFFFA80BFF8BD000 Stream=0xFFFFA80BF97EF010 PortStream=0xFFFFA80C01856DF8 Pin=0 Capture=0"
+  ],
+  "lifecycle_positive_sequence": {
+    "adapter_guard_release_end_remaining_zero_count": 0,
+    "remove_dispatch_success_count": 0,
+    "gate_verdict": "quiescence_timeout",
+    "gate_lifecycle_status": "missing-missing-lifecycle-evidence",
+    "weak_terminal": true,
+    "source": "fault-device-loss-removal-wait-windows-2025.json"
+  },
+  "interpretation": "This supports the residual OS audio-service handle hypothesis, but does not prove that a post-measurement service restart is sufficient; EXT-L3 positive/negative evidence is required.",
+  "recorded_utc": "2026-12-04T16:25:00Z",
+  "wave_stream_destroy_event_count": 4,
+  "forensic_trace_window": {
+    "first_event_utc": "2026-12-04T08:54:33.637124400+00:00",
+    "last_event_utc": "2026-12-04T08:55:21.002735200+00:00",
+    "event_count": 157244
+  },
+  "post_stream_close_observation": "No AdapterGuardReleaseEnd or successful IRP_MN_REMOVE_DEVICE dispatch was present through 2026-12-04T08:55:21Z, about 35 seconds after the test-owned WaveStreamDestroy events."
+}

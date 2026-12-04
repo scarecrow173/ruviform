@@ -1,0 +1,134 @@
+warning: variable does not need to be mutable
+   --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:293:9
+    |
+293 |         mut record: CallbackRecord,
+    |         ----^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `frames_to_duration` is never used
+   --> vendor\cpal-0.18.2\src\host\mod.rs:242:15
+    |
+242 | pub(crate) fn frames_to_duration(
+    |               ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `EVENT_CAPACITY` is never used
+  --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:22:7
+   |
+22 | const EVENT_CAPACITY: usize = 1_024;
+   |       ^^^^^^^^^^^^^^
+
+warning: fields `before`, `after`, and `frequency` are never read
+  --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:26:16
+   |
+25 | pub(crate) struct Timing {
+   |                   ------ fields in this struct
+26 |     pub(crate) before: u64,
+   |                ^^^^^^
+27 |     pub(crate) after: u64,
+   |                ^^^^^
+28 |     pub(crate) frequency: u64,
+   |                ^^^^^^^^^
+   |
+   = note: `Timing` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `before`, `frequency`, and `active` are never read
+  --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:43:5
+   |
+42 | pub(crate) struct Timer {
+   |                   ----- fields in this struct
+43 |     before: u64,
+   |     ^^^^^^
+44 |     frequency: u64,
+   |     ^^^^^^^^^
+45 |     active: bool,
+   |     ^^^^^^
+
+warning: fields `process_ordinal`, `wake_index`, `host`, and `error_message` are never read
+   --> vendor\cpal-0.18.2\src\host\wasapi\rf1118_diagnostics.rs:104:16
+    |
+103 | pub(crate) struct CallbackRecord {
+    |                   -------------- fields in this struct
+104 |     pub(crate) process_ordinal: u64,
+    |                ^^^^^^^^^^^^^^^
+105 |     pub(crate) wake_index: u64,
+    |                ^^^^^^^^^^
+106 |     pub(crate) host: Timing,
+    |                ^^^^
+...
+147 |     pub(crate) error_message: Option<String>,
+    |                ^^^^^^^^^^^^^
+    |
+    = note: `CallbackRecord` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `get_available_frames` is never used
+   --> vendor\cpal-0.18.2\src\host\wasapi\stream.rs:614:4
+    |
+614 | fn get_available_frames(stream: &StreamInner) -> Result<FrameCount, Error> {
+    |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: `cpal` (lib) generated 7 warnings (run `cargo fix --lib -p cpal` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.25s
+     Running `target\debug\examples\endpoint_probe.exe`
+endpoint_probe — Issue #629 virtual-endpoint capability probe (WASAPI/MMDevice)
+manual diagnostic; the output is survey evidence, not a test verdict
+
+== environment ==
+  os=windows arch=x86_64 family=windows
+  os_version: Microsoft Windows [Version 10.0.26100.33828]
+
+== WASAPI MMDevice enumeration ==
+  [render] Ruviform Cable Input (Ruviform Virtual Audio Device) state=active id={0.0.0.00000000}.{89358b74-2b56-49e7-8b5b-ba654c9eab34}  [virtual-candidate: name heuristic, unconfirmed]
+      mix_format: tag=65534(extensible) ch=2 rate=48000Hz bits=32 cbSize=22
+      is_format_supported(shared): f32/2ch/48k: supported
+      is_format_supported(shared): f32/2ch/44.1k: supported
+      is_format_supported(shared): s16/2ch/48k: supported
+      device_period_100ns: default=100000 minimum=20000
+      note: GetStreamLatency failed: 0x88890001
+  [capture] Ruviform Cable Output (Ruviform Virtual Audio Device) state=active id={0.0.1.00000000}.{778e2f65-6bcf-437b-9030-222f51a244a6}  [virtual-candidate: name heuristic, unconfirmed]
+      mix_format: tag=65534(extensible) ch=2 rate=48000Hz bits=32 cbSize=22
+      is_format_supported(shared): f32/2ch/48k: supported
+      is_format_supported(shared): f32/2ch/44.1k: supported
+      is_format_supported(shared): s16/2ch/48k: supported
+      device_period_100ns: default=100000 minimum=30000
+      note: GetStreamLatency failed: 0x88890001
+
+== production port view (ruviform_audio_device) ==
+  host: WASAPI
+  output devices: 1
+    - Ruviform Cable Input (Ruviform Virtual Audio Device)  id=Some(DeviceId("wasapi:{0.0.0.00000000}.{89358b74-2b56-49e7-8b5b-ba654c9eab34}"))
+  input devices: 1
+    - Ruviform Cable Output (Ruviform Virtual Audio Device)  id=Some(DeviceId("wasapi:{0.0.1.00000000}.{778e2f65-6bcf-437b-9030-222f51a244a6}"))
+  default_output_device: Ruviform Cable Input (Ruviform Virtual Audio Device)
+  default_input_device: Ruviform Cable Output (Ruviform Virtual Audio Device)
+
+== pair candidates (virtual name-stem match) ==
+  render "Ruviform Cable Input (Ruviform Virtual Audio Device)" ↔ capture "Ruviform Cable Output (Ruviform Virtual Audio Device)"  stem="ruviform cable ruviform virtual audio device"
+
+== driver signature observations (best-effort) ==
+  Ruviform Virtual Audio Device | provider=Ruviform | version=1.0.0.0 | date=1/1/2025 12:00:00 AM | inf=oem12.inf | catalog:absent
+
+== microphone/capture permission (best-effort) ==
+  HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeviceAccess\Global\{2EEF81BE-33FA-4800-9670-1FEE788A9517} => absent
+  HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone => Allow
+  HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged => Allow
+
+== verdict ==
+  endpoints enumerated: 2
+  virtual-endpoint candidates (name heuristic, unconfirmed): 2
+  render↔capture pair candidates (name-stem match, unconfirmed): 1
+  driver signature / driver metadata: observed
+  microphone/capture permission (HKCU privacy keys): observed
+  provisioning: CANDIDATES_OBSERVED
+  capability notes:
+    mmdevice enumeration (all states) + id/state: observed
+    mix format / IsFormatSupported / device period / stream latency queries: attempted per endpoint (refusals recorded in notes)
+    pair candidate table + driver signature + permission observations: best-effort this slice (see sections above; failures are NotRun notes, never probe failures)
+    streaming proof: tests/virtual_endpoint.rs — `mise run test-audio-virtual-endpoint` (provisioning-dependent manual lane, never CI)
+    virtual hotplug / device-loss / format-switch / permission-denial / xrun / loopback latency: NotRun — need a provisioned endpoint plus the runtime-driven controller (next slice)
+  cleanup: no persistent state — COM references are dropped at scope end; `IAudioClient` is activated for queries only and never `Initialize()`d, so no audio session or stream is created; PowerShell/registry queries are read-only
+  audio virtual-endpoint cases: NotRun — enumeration/pairing is not `virtual-os-endpoint` evidence; the streaming verifier (`tests/virtual_endpoint.rs`) reports its own fail-closed verdict

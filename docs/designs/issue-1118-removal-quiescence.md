@@ -239,3 +239,9 @@ supporting evidence/docs:
 - `CSaveData` static device object と stream/work item lifetime を、remove dispatch completion だけで十分に封じ込められているか。今後 blocker が顕在化した場合は explicit accounting / explicit signal が必要になる。
 - endpoint surface re-enumeration に製品 latency contract を置くか。置くまでは bounded harness horizon の timeout を製品 Pass/Fail にしない。
 - overlap recreation を製品要求にするか。要求にする場合は generation identity、endpoint identity、coexistence blocker を別設計で扱う。
+
+## 11. removal positive-path implementation evidence（2026-12-04）
+
+post-measurement handle-release phase を追加した implementation slice の結果は `docs/impl/exp/rf1118-removal-positive-path.md` と `evidence/rf1118/removal-positive-path/` に記録した。run `47374667605` では、observed file と invalidation observation の後、lifecycle gate wait の前に AudioEndpointBuilder / Audiosrv を restart し、same-FDO E1/E2 positive sequence、recreate、endpoint surface recovery、capture reopen を得た。
+
+この結果は composite gate design を弱める理由にはならない。service restart は causal evidence ではなく、recreate を許可した事实は引き続き weak terminal と lifecycle ETW sequence だけである。また、initial query removal が `audiodg.exe` に veto された後、service restart 中に successful removal round が始まった時間相関は residual OS audio-service handle hypothesis と整合するが、因果証明ではない。typed stream invalidation が surface しなかった gap と、pre-existing の `capture-overflow-drop-input` positive-oracle failure は product recovery contract の承認とは別に残る。
