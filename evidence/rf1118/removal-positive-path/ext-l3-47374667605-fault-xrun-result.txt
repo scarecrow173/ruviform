@@ -1,0 +1,1 @@
+fault_case_result: case=xrun_probe result=pass expected=capture-xrun-after-bounded-callback-stall+callback-resume observed=stall_ms_900;-in_xruns_1;-pre_stall_xruns_0;-out_xruns_0;-discontinuities_2;-forward_gaps_1;-max_gap_frames_42624;-invalidated_0;-errors_3;-in_callbacks_211;-out_callbacks_302 detail=capture-xrun-observed-after-stall

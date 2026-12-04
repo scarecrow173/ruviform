@@ -139,6 +139,59 @@ try {
   Add-SelftestResult 'neither path available' (
     $decision.verdict -eq 'observability_unsupported' -and $decision.case_verdict -eq 'Unsupported' -and -not $decision.recovery_allowed
   ) 'observability_unsupported/Unsupported/no recreate' "$($decision.verdict)/$($decision.case_verdict)/$($decision.recovery_allowed)" $decision
+
+  $validService = {
+    param([string]$Name)
+    [ordered]@{
+      name = $Name
+      before_status = 'Running'
+      after_status = 'Running'
+      restart_begin_utc = '2026-12-05T00:00:00.0000000Z'
+      restart_end_utc = '2026-12-05T00:00:00.1000000Z'
+      duration_ms = 100.0
+      exit_code = 0
+      success = $true
+      error = ''
+    }
+  }
+  $positivePhase = [ordered]@{
+    schema_version = 'rf1118-post-measurement-handle-release/v1'
+    role = 'post-measurement-handle-release'
+    attempted = $true
+    reason = 'post-measurement-handle-release'
+    sequence = 'after-observed-file+after-during-disable-invalidation-observation+before-lifecycle-gate-wait'
+    timing = [ordered]@{
+      begin_utc = '2026-12-05T00:00:00.0000000Z'
+      end_utc = '2026-12-05T00:00:00.2000000Z'
+      duration_ms = 200.0
+    }
+    overall_exit = 0
+    services = @((& $validService 'AudioEndpointBuilder'), (& $validService 'Audiosrv'))
+    problems = @()
+    interpretation = [ordered]@{
+      causal_evidence_for_quiescence = $false
+      product_recovery_contract = $false
+      gate_predicate_changed = $false
+    }
+  }
+  $positiveValidation = Get-RvfRemovalHandleReleaseValidation $positivePhase
+  Add-SelftestResult 'handle-release schema positive' (
+    $positiveValidation.valid -and $positiveValidation.missing_facts.Count -eq 0
+  ) 'valid attempted service restart phase' "valid=$($positiveValidation.valid) missing=$($positiveValidation.missing_facts -join '|')" $positiveValidation
+
+  $negativePhase = [ordered]@{}
+  foreach ($key in $positivePhase.Keys) { $negativePhase[$key] = $positivePhase[$key] }
+  $negativePhase.Remove('timing')
+  $negativeValidation = Get-RvfRemovalHandleReleaseValidation $negativePhase
+  Add-SelftestResult 'handle-release schema negative' (
+    -not $negativeValidation.valid -and @($negativeValidation.missing_facts | Where-Object { $_ -eq 'timing' }).Count -eq 1
+  ) 'missing timing is invalid schema evidence' "valid=$($negativeValidation.valid) missing=$($negativeValidation.missing_facts -join '|')" $negativeValidation
+
+  $notRunPhase = New-RvfRemovalHandleReleaseNotRun 'synthetic-not-run'
+  Add-SelftestResult 'handle-release schema not-run' (
+    $notRunPhase.validation.valid -and $notRunPhase.attempted -eq $false -and $notRunPhase.interpretation.causal_evidence_for_quiescence -eq $false
+  ) 'not-run phase is explicit and non-causal' "valid=$($notRunPhase.validation.valid) attempted=$($notRunPhase.attempted)" $notRunPhase.validation
+
 } finally {
   Remove-Item $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

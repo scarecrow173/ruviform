@@ -171,22 +171,92 @@ function Set-MicConsentState([string]$mode) {
   return ,$problems
 }
 
-function Restart-FaultAudioServices {
-  $problems = @()
+function Restart-FaultAudioServicesDetailed([string]$Reason, [string]$Sequence) {
+  $beginUtc = [DateTime]::UtcNow
+  $stopwatch = [Diagnostics.Stopwatch]::StartNew()
+  $services = [Collections.Generic.List[object]]::new()
+  $problems = [Collections.Generic.List[string]]::new()
   foreach ($svc in 'AudioEndpointBuilder', 'Audiosrv') {
+    $entry = [ordered]@{
+      name = $svc
+      before_status = 'unobserved'
+      after_status = 'unobserved'
+      restart_begin_utc = ''
+      restart_end_utc = ''
+      duration_ms = $null
+      exit_code = $null
+      success = $false
+      error = ''
+    }
     try {
-      $before = (Get-Service $svc -ErrorAction SilentlyContinue).Status
-      Restart-Service $svc -Force -ErrorAction Stop
-      $after = (Get-Service $svc -ErrorAction Stop).Status
-      Write-FaultLog "svc $svc : $before -> $after"
-      if ($after -ne 'Running') { $problems += "$svc=$after" }
+      $beforeService = Get-Service $svc -ErrorAction Stop
+      $entry.before_status = "$($beforeService.Status)"
     } catch {
-      Write-FaultLog "svc $svc restart error: $($_.Exception.Message)"
-      $problems += "$svc=error"
+      $entry.before_status = 'query-error'
+      $entry.error = "before-query: $($_.Exception.Message)"
+    }
+
+    $entry.restart_begin_utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
+    $serviceWatch = [Diagnostics.Stopwatch]::StartNew()
+    try {
+      Restart-Service $svc -Force -ErrorAction Stop
+      $entry.exit_code = 0
+    } catch {
+      $entry.exit_code = 1
+      if ($entry.error) { $entry.error += '; ' }
+      $entry.error += "restart: $($_.Exception.Message)"
+    }
+    $serviceWatch.Stop()
+    $entry.restart_end_utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
+    $entry.duration_ms = [Math]::Round($serviceWatch.Elapsed.TotalMilliseconds, 3)
+
+    try {
+      $afterService = Get-Service $svc -ErrorAction Stop
+      $entry.after_status = "$($afterService.Status)"
+    } catch {
+      $entry.after_status = 'query-error'
+      if ($entry.error) { $entry.error += '; ' }
+      $entry.error += "after-query: $($_.Exception.Message)"
+    }
+    $entry.success = ($entry.exit_code -eq 0 -and $entry.after_status -eq 'Running')
+    Write-FaultLog "svc $svc : $($entry.before_status) -> $($entry.after_status) exit=$($entry.exit_code) duration_ms=$($entry.duration_ms)"
+    if (-not $entry.success) {
+      $problems.Add("$svc=exit$($entry.exit_code)/$($entry.after_status)")
+      if ($entry.error) { Write-FaultLog "svc $svc restart detail: $($entry.error)" }
+    }
+    $services.Add($entry)
+  }
+  $stopwatch.Stop()
+  $endUtc = [DateTime]::UtcNow
+  $phase = [ordered]@{
+    schema_version = 'rf1118-post-measurement-handle-release/v1'
+    role = 'post-measurement-handle-release'
+    attempted = $true
+    reason = $Reason
+    sequence = $Sequence
+    timing = [ordered]@{
+      begin_utc = $beginUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
+      end_utc = $endUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
+      duration_ms = [Math]::Round($stopwatch.Elapsed.TotalMilliseconds, 3)
+    }
+    overall_exit = if ($problems.Count) { 1 } else { 0 }
+    services = @($services.ToArray())
+    problems = @($problems.ToArray())
+    interpretation = [ordered]@{
+      causal_evidence_for_quiescence = $false
+      product_recovery_contract = $false
+      gate_predicate_changed = $false
+      note = 'harness-only service handle-release phase; it neither proves quiescence nor permits recreate'
     }
   }
+  $phase['validation'] = Get-RvfRemovalHandleReleaseValidation $phase
+  return $phase
+}
+
+function Restart-FaultAudioServices {
+  $phase = Restart-FaultAudioServicesDetailed 'legacy-audio-service-restart' 'existing-permission-or-post-recreate-harness-operation'
   Start-Sleep -Seconds 2
-  return ,$problems
+  return ,@($phase.problems)
 }
 
 function Invoke-TestDeviceState([string]$action, [string]$instanceId) {
@@ -340,7 +410,8 @@ function Wait-RemovalTerminalEvidence(
   [object]$gateCapture,
   [string]$artifactPath,
   [int]$timeoutSeconds,
-  [int]$pollMilliseconds
+  [int]$pollMilliseconds,
+  [object]$HandleReleasePhase = $null
 ) {
   $waitStartedUtc = [DateTime]::UtcNow
   $deadline = (Get-Date).AddSeconds($timeoutSeconds)
@@ -371,7 +442,7 @@ function Wait-RemovalTerminalEvidence(
     $lifecycleStatus = if ($decision.chosen_lifecycle.satisfied) { 'satisfied' } else { "missing-$($decision.chosen_lifecycle.failure_reason)" }
   }
   $artifact = [ordered]@{
-    schema_version = 'rf1118-removal-quiescence/v2'
+    schema_version = 'rf1118-removal-quiescence/v3'
     instance_id = $instanceId
     render_endpoint_id = $renderEndpointId
     capture_endpoint_id = $captureEndpointId
@@ -405,6 +476,7 @@ function Wait-RemovalTerminalEvidence(
     case_verdict = $decision.case_verdict
     recovery_allowed = $decision.recovery_allowed
     recreate_decision = $decision.recreate_decision
+    post_measurement_handle_release = if ($HandleReleasePhase) { $HandleReleasePhase } else { New-RvfRemovalHandleReleaseNotRun 'not-run-observed-file-or-invalidation-observation-missing' }
     polls = $polls
   }
   ConvertTo-Json -InputObject $artifact -Depth 14 | Set-Content -LiteralPath $artifactPath -Encoding utf8
@@ -540,6 +612,7 @@ if (-not $canRun) {
   $traceBase = Join-Path $PWD "fault-device-loss-etw-$os"
   $removalWait = $null
   $removalGateCapture = $null
+  $handleReleasePhase = $null
   $removeInvocationUtc = [DateTime]::UtcNow
   try {
     $jobEnv = @{
@@ -650,6 +723,25 @@ if (-not $canRun) {
         $audioDuring = Invoke-AudioEndpointProbe 'during-disable'
         Add-DeviceLossControllerEvent "phase=before_restore audio_pairs=$($audioDuring.pair_count) audio_exit=$($audioDuring.exit) file=$($audioDuring.file)"
         Save-DeviceLossDevnode 'pnp-before-restore' $iid
+        if ($stimulus -eq 'remove-recreate') {
+          Add-DeviceLossControllerEvent 'operation=post_measurement_handle_release phase=begin'
+          $handleReleasePhase = Restart-FaultAudioServicesDetailed 'post-measurement-handle-release' 'after-observed-file+after-during-disable-invalidation-observation+before-lifecycle-gate-wait'
+          $handleReleasePhase['trigger'] = [ordered]@{
+            observed_file = $observed
+            observed_file_present = [bool](Test-Path -LiteralPath "$PWD\$observed")
+            stream_close_signal = 'observed-file-written-after-test-stream-drop'
+            invalidation_observation_file = $audioDuring.file
+            invalidation_observation_exit = $audioDuring.exit
+            invalidation_observation_audio_pair_count = $audioDuring.pair_count
+            before_lifecycle_gate_wait = $true
+          }
+          $handleReleasePhase['validation'] = Get-RvfRemovalHandleReleaseValidation $handleReleasePhase
+          Add-DeviceLossControllerEvent "operation=post_measurement_handle_release phase=end overall_exit=$($handleReleasePhase.overall_exit) duration_ms=$($handleReleasePhase.timing.duration_ms)"
+          Write-FaultLog "post-measurement handle release: overall_exit=$($handleReleasePhase.overall_exit) duration_ms=$($handleReleasePhase.timing.duration_ms) problems=$($handleReleasePhase.problems.Count)"
+          if ($handleReleasePhase.overall_exit -ne 0 -or -not $handleReleasePhase.validation.valid) {
+            $script:harnessProblems += 'device-loss-handle-release-service-restart-failed'
+          }
+        }
       }
       if ($stimulus -eq 'disable-enable') {
         Add-DeviceLossControllerEvent "operation=enable phase=begin instance_id=$iid"
@@ -669,7 +761,8 @@ if (-not $canRun) {
           -gateCapture $removalGateCapture `
           -artifactPath "$PWD\$removalWaitFile" `
           -timeoutSeconds $RemovalWaitTimeoutSeconds `
-          -pollMilliseconds $RemovalWaitPollMilliseconds
+          -pollMilliseconds $RemovalWaitPollMilliseconds `
+          -HandleReleasePhase $handleReleasePhase
         Add-DeviceLossControllerEvent "phase=removal_wait verdict=$($removalWait.verdict) case_verdict=$($removalWait.case_verdict) recovery_allowed=$($removalWait.recovery_allowed) polls=$($removalWait.polls) lifecycle=$($removalWait.lifecycle.status) weak=$($removalWait.weak.status) file=$removalWaitFile"
         Write-FaultLog "removal wait: verdict=$($removalWait.verdict) case_verdict=$($removalWait.case_verdict) recovery_allowed=$($removalWait.recovery_allowed) polls=$($removalWait.polls) lifecycle=$($removalWait.lifecycle.status) weak=$($removalWait.weak.status) file=$removalWaitFile"
         if (-not $removalWait.recovery_allowed) {
