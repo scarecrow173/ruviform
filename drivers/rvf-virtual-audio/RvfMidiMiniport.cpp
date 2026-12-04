@@ -24,6 +24,7 @@
 #pragma warning (disable : 4127)
 
 #include "RvfMidi.h"
+#include "RvfLifecycleTrace.h"
 #include "ksdebug.h"
 
 #define STR_MODULENAME "RvfMidi:Miniport: "
@@ -400,7 +401,6 @@ CreateMiniportRvfMidi
     PAGED_CODE();
 
     UNREFERENCED_PARAMETER(ClassId);
-    UNREFERENCED_PARAMETER(UnknownAdapter);
     UNREFERENCED_PARAMETER(DeviceContext);
     UNREFERENCED_PARAMETER(MiniportPair);
 
@@ -416,6 +416,9 @@ CreateMiniportRvfMidi
     {
         *Unknown = PUNKNOWN(PMINIPORTDMUS(pMiniport));
         (*Unknown)->AddRef();
+        RVF_LIFECYCLE_TRACE("MidiMiniportCreated",
+            TraceLoggingPointer(UnknownAdapter, "Adapter"),
+            TraceLoggingPointer(pMiniport, "Miniport"));
         return STATUS_SUCCESS;
     }
 
@@ -493,6 +496,8 @@ CMiniportRvfMidi::~CMiniportRvfMidi(void)
 {
     PAGED_CODE();
 
+    RVF_LIFECYCLE_TRACE("MidiMiniportDestroy",
+        TraceLoggingPointer(this, "Miniport"));
     _DbgPrintF(DEBUGLVL_BLAB,("~CMiniportRvfMidi"));
 
     ASSERT(0 == m_NumCaptureStreams);

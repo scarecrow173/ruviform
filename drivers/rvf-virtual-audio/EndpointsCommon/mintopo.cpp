@@ -15,6 +15,7 @@ Abstract:
 #pragma warning (disable : 4127)
 
 #include <sysvad.h>
+#include "RvfLifecycleTrace.h"
 #include "simple.h"
 #include "minwavert.h"
 #include "mintopo.h"
@@ -60,7 +61,6 @@ Return Value:
 {
     PAGED_CODE();
 
-    UNREFERENCED_PARAMETER(UnknownAdapter);
 
     ASSERT(Unknown);
     ASSERT(MiniportPair);
@@ -78,6 +78,11 @@ Return Value:
     }
 
     obj->AddRef();
+    RVF_LIFECYCLE_TRACE("TopologyMiniportCreated",
+        TraceLoggingPointer(UnknownAdapter, "Adapter"),
+        TraceLoggingPointer(obj, "Miniport"),
+        TraceLoggingUInt32((ULONG)MiniportPair->DeviceType, "DeviceType"),
+        TraceLoggingWideString(MiniportPair->TopoName, "TopoName"));
     *Unknown = reinterpret_cast<IUnknown*>(obj);
 
     return STATUS_SUCCESS;
@@ -105,6 +110,9 @@ Return Value:
 {
     PAGED_CODE();
 
+    RVF_LIFECYCLE_TRACE("TopologyMiniportDestroy",
+        TraceLoggingPointer(this, "Miniport"),
+        TraceLoggingUInt32((ULONG)m_DeviceType, "DeviceType"));
     DPF_ENTER(("[CMiniportTopology::~CMiniportTopology]"));
 
 #if defined(SYSVAD_BTH_BYPASS) || defined(SYSVAD_USB_SIDEBAND) || defined (SYSVAD_A2DP_SIDEBAND)

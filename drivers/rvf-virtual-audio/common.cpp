@@ -23,6 +23,7 @@ Abstract:
 #include "RvfLoopback.h"
 #include "WmiControlProbe.h"
 #include "RvfLifecycleTrace.h"
+#include <intrin.h>
 
 #ifdef SYSVAD_BTH_BYPASS
 #include <limits.h>
@@ -88,6 +89,7 @@ class CAdapterCommon :
         PPORTCLSETWHELPER       m_pPortClsEtwHelper;
 
         static LONG             m_AdapterInstances;     // # of adapter objects.
+        LONG                    m_LifecycleTraceRefs;    // shadow count for lifecycle ETW attribution.
 
         DWORD                   m_dwIdleRequests;
 
@@ -111,7 +113,12 @@ class CAdapterCommon :
         //=====================================================================
         // Default CUnknown
         DECLARE_STD_UNKNOWN();
-        DEFINE_STD_CONSTRUCTOR(CAdapterCommon);
+        STDMETHODIMP_(ULONG) NonDelegatingAddRef();
+        STDMETHODIMP_(ULONG) NonDelegatingRelease();
+        CAdapterCommon(PUNKNOWN pUnknownOuter)
+            : CUnknown(pUnknownOuter), m_pDeviceObject(NULL), m_LifecycleTraceRefs(0)
+        {
+        }
         ~CAdapterCommon();
 
         //=====================================================================
@@ -550,6 +557,36 @@ typedef struct _MINIPAIR_UNKNOWN
 // Used to implement the singleton pattern.
 //
 LONG  CAdapterCommon::m_AdapterInstances = 0;
+
+#pragma code_seg()
+STDMETHODIMP_(ULONG)
+CAdapterCommon::NonDelegatingAddRef()
+{
+    const LONG traceRefs = InterlockedIncrement(&m_LifecycleTraceRefs);
+    const ULONG refs = CUnknown::NonDelegatingAddRef();
+    RVF_LIFECYCLE_TRACE("AdapterAddRef",
+        TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+        TraceLoggingPointer(static_cast<PADAPTERCOMMON>(this), "Adapter"),
+        TraceLoggingUInt32(refs, "RefsReturned"),
+        TraceLoggingInt32(traceRefs, "TraceRefs"),
+        TraceLoggingUInt8((UCHAR)KeGetCurrentIrql(), "Irql"),
+        TraceLoggingPointer(_ReturnAddress(), "ReturnAddress"));
+    return refs;
+}
+
+#pragma code_seg()
+STDMETHODIMP_(ULONG)
+CAdapterCommon::NonDelegatingRelease()
+{
+    const LONG traceRefs = InterlockedDecrement(&m_LifecycleTraceRefs);
+    RVF_LIFECYCLE_TRACE("AdapterRelease",
+        TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+        TraceLoggingPointer(static_cast<PADAPTERCOMMON>(this), "Adapter"),
+        TraceLoggingInt32(traceRefs, "TraceRefs"),
+        TraceLoggingUInt8((UCHAR)KeGetCurrentIrql(), "Irql"),
+        TraceLoggingPointer(_ReturnAddress(), "ReturnAddress"));
+    return CUnknown::NonDelegatingRelease();
+}
 
 
 
@@ -1113,13 +1150,35 @@ Return Value:
         *Object = NULL;
     }
 
+    ULONG interfaceKind = 0;
+    if (IsEqualGUIDAligned(Interface, IID_IUnknown))
+    {
+        interfaceKind = 1;
+    }
+    else if (IsEqualGUIDAligned(Interface, IID_IAdapterCommon))
+    {
+        interfaceKind = 2;
+    }
+    else if (IsEqualGUIDAligned(Interface, IID_IAdapterPowerManagement))
+    {
+        interfaceKind = 3;
+    }
+
+    const NTSTATUS qiStatus = *Object ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+    RVF_LIFECYCLE_TRACE("AdapterQueryInterface",
+        TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+        TraceLoggingPointer(static_cast<PADAPTERCOMMON>(this), "Adapter"),
+        TraceLoggingUInt32(interfaceKind, "InterfaceKind"),
+        TraceLoggingPointer(*Object, "InterfaceObject"),
+        TraceLoggingNTStatus(qiStatus, "Status"),
+        TraceLoggingPointer(_ReturnAddress(), "ReturnAddress"));
+
     if (*Object)
     {
         PUNKNOWN(*Object)->AddRef();
-        return STATUS_SUCCESS;
     }
 
-    return STATUS_INVALID_PARAMETER;
+    return qiStatus;
 } // NonDelegatingQueryInterface
 
 //=============================================================================
@@ -1886,6 +1945,11 @@ Return Value:
     UNICODE_STRING              symbolicLink    = { 0 };
 
     adapterCommon = PADAPTERCOMMON(this);
+    RVF_LIFECYCLE_TRACE("SubdeviceInstallBegin",
+        TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+        TraceLoggingPointer(adapterCommon, "Adapter"),
+        TraceLoggingPointer(Irp, "Irp"),
+        TraceLoggingWideString(Name, "Subdevice"));
 
     ntStatus = CreateAudioInterfaceWithProperties(Name, TemplateName, cPropertyCount, pProperties, &symbolicLink);
     if (NT_SUCCESS(ntStatus))
@@ -1902,6 +1966,11 @@ Return Value:
     //
     if (NT_SUCCESS(ntStatus))
     {
+        RVF_LIFECYCLE_TRACE("MiniportCreateBegin",
+            TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+            TraceLoggingPointer(adapterCommon, "Adapter"),
+            TraceLoggingPointer(Irp, "Irp"),
+            TraceLoggingWideString(Name, "Subdevice"));
         if (MiniportCreate)
         {
             ntStatus =
@@ -1925,6 +1994,13 @@ Return Value:
                     MiniportClassId
                 );
         }
+        RVF_LIFECYCLE_TRACE("MiniportCreateEnd",
+            TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+            TraceLoggingPointer(adapterCommon, "Adapter"),
+            TraceLoggingPointer(Irp, "Irp"),
+            TraceLoggingWideString(Name, "Subdevice"),
+            TraceLoggingPointer(miniport, "Miniport"),
+            TraceLoggingNTStatus(ntStatus, "Status"));
     }
 
     // Init the port driver and miniport in one go.
@@ -1937,6 +2013,13 @@ Return Value:
         // still succeed.
         //
 #pragma warning(disable:6387)
+        RVF_LIFECYCLE_TRACE("PortInitBegin",
+            TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+            TraceLoggingPointer(adapterCommon, "Adapter"),
+            TraceLoggingPointer(Irp, "Irp"),
+            TraceLoggingWideString(Name, "Subdevice"),
+            TraceLoggingPointer(port, "Port"),
+            TraceLoggingPointer(miniport, "Miniport"));
         ntStatus =
             port->Init
             (
@@ -1947,11 +2030,26 @@ Return Value:
                 ResourceList
             );
 #pragma warning (pop)
+        RVF_LIFECYCLE_TRACE("PortInitEnd",
+            TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+            TraceLoggingPointer(adapterCommon, "Adapter"),
+            TraceLoggingPointer(Irp, "Irp"),
+            TraceLoggingWideString(Name, "Subdevice"),
+            TraceLoggingPointer(port, "Port"),
+            TraceLoggingPointer(miniport, "Miniport"),
+            TraceLoggingNTStatus(ntStatus, "Status"));
 
         if (NT_SUCCESS(ntStatus))
         {
             // Register the subdevice (port/miniport combination).
             //
+            RVF_LIFECYCLE_TRACE("SubdeviceRegisterBegin",
+                TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+                TraceLoggingPointer(adapterCommon, "Adapter"),
+                TraceLoggingPointer(Irp, "Irp"),
+                TraceLoggingWideString(Name, "Subdevice"),
+                TraceLoggingPointer(port, "Port"),
+                TraceLoggingPointer(miniport, "Miniport"));
             ntStatus =
                 PcRegisterSubdevice
                 (
@@ -1959,6 +2057,14 @@ Return Value:
                     Name,
                     port
                 );
+            RVF_LIFECYCLE_TRACE("SubdeviceRegisterEnd",
+                TraceLoggingPointer(m_pDeviceObject, "Fdo"),
+                TraceLoggingPointer(adapterCommon, "Adapter"),
+                TraceLoggingPointer(Irp, "Irp"),
+                TraceLoggingWideString(Name, "Subdevice"),
+                TraceLoggingPointer(port, "Port"),
+                TraceLoggingPointer(miniport, "Miniport"),
+                TraceLoggingNTStatus(ntStatus, "Status"));
         }
     }
 

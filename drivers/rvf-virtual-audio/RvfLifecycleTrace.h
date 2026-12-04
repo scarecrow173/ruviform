@@ -12,6 +12,7 @@ TRACELOGGING_DECLARE_PROVIDER(g_RvfLifecycleProvider);
             TraceLoggingWrite(g_RvfLifecycleProvider, eventName,                 \
                 TraceLoggingInt64(qpc.QuadPart, "Qpc"),                          \
                 TraceLoggingInt64(qpcFrequency.QuadPart, "QpcFrequency"),         \
+                TraceLoggingString(eventName, "Event"),                          \
                 __VA_ARGS__);                                                    \
         }                                                                       \
     } while (0)

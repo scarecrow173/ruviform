@@ -15,6 +15,7 @@ Abstract:
 #pragma warning (disable : 4127)
 
 #include <sysvad.h>
+#include "RvfLifecycleTrace.h"
 #include <limits.h>
 #include <MsApoFxProxy.h>
 #include "ContosoKeywordDetector.h"
@@ -92,6 +93,11 @@ Return Value:
     }
 
     obj->AddRef();
+    RVF_LIFECYCLE_TRACE("WaveMiniportCreated",
+        TraceLoggingPointer(UnknownAdapter, "Adapter"),
+        TraceLoggingPointer(obj, "Miniport"),
+        TraceLoggingUInt32((ULONG)MiniportPair->DeviceType, "DeviceType"),
+        TraceLoggingWideString(MiniportPair->WaveName, "WaveName"));
     *Unknown = reinterpret_cast<IUnknown*>(obj);
 
     return STATUS_SUCCESS;
@@ -119,6 +125,10 @@ Return Value:
 {
     PAGED_CODE();
 
+    RVF_LIFECYCLE_TRACE("WaveMiniportDestroy",
+        TraceLoggingPointer(m_pAdapterCommon, "Adapter"),
+        TraceLoggingPointer(this, "Miniport"),
+        TraceLoggingUInt32((ULONG)m_DeviceType, "DeviceType"));
     DPF_ENTER(("[CMiniportWaveRT::~CMiniportWaveRT]"));
 
     if (m_pDeviceFormat)
@@ -676,6 +686,12 @@ Return Value:
     GUID                        signalProcessingMode = AUDIO_SIGNALPROCESSINGMODE_DEFAULT;
 
     *OutStream = NULL;
+    RVF_LIFECYCLE_TRACE("WaveStreamCreateBegin",
+        TraceLoggingPointer(m_pAdapterCommon, "Adapter"),
+        TraceLoggingPointer(this, "Miniport"),
+        TraceLoggingPointer(OuterUnknown, "PortStream"),
+        TraceLoggingUInt32(Pin, "Pin"),
+        TraceLoggingBoolean(Capture, "Capture"));
 
      //
     // If the data format attributes were specified, extract them.
@@ -747,6 +763,14 @@ Return Value:
         stream->Release();
     }
 
+    RVF_LIFECYCLE_TRACE("WaveStreamCreateEnd",
+        TraceLoggingPointer(m_pAdapterCommon, "Adapter"),
+        TraceLoggingPointer(this, "Miniport"),
+        TraceLoggingPointer(OuterUnknown, "PortStream"),
+        TraceLoggingPointer(stream, "Stream"),
+        TraceLoggingUInt32(Pin, "Pin"),
+        TraceLoggingBoolean(Capture, "Capture"),
+        TraceLoggingNTStatus(ntStatus, "Status"));
     return ntStatus;
 } // NewStream
 

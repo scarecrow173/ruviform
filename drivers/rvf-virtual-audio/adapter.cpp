@@ -1172,7 +1172,14 @@ Return Value:
 
     //
     // register with PortCls for power-management services
+    RVF_LIFECYCLE_TRACE("AdapterPowerRegisterBegin",
+        TraceLoggingPointer(DeviceObject, "Fdo"), TraceLoggingPointer(Irp, "Irp"),
+        TraceLoggingPointer(pAdapterCommon, "Adapter"));
     ntStatus = PcRegisterAdapterPowerManagement( PUNKNOWN(pAdapterCommon), DeviceObject);
+    RVF_LIFECYCLE_TRACE("AdapterPowerRegisterEnd",
+        TraceLoggingPointer(DeviceObject, "Fdo"), TraceLoggingPointer(Irp, "Irp"),
+        TraceLoggingPointer(pAdapterCommon, "Adapter"),
+        TraceLoggingNTStatus(ntStatus, "Status"));
     IF_FAILED_JUMP(ntStatus, Exit);
 
     //

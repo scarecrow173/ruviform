@@ -1115,6 +1115,7 @@ jobs:
             xrun-cases-${{ matrix.os }}/
             crashdumps/
             vaudio-pkg/
+            drivers/rvf-virtual-audio/**/RvfVirtualAudio.pdb
             vaudio-cert.cer
           if-no-files-found: warn
           retention-days: 30
