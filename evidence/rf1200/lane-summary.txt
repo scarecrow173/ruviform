@@ -1,0 +1,9 @@
+fmt-check exit_code=0
+check-media-core exit_code=0
+lint-media-core exit_code=0
+test-media-core exit_code=0
+check-plugin-bridge exit_code=0
+lint-plugin-bridge exit_code=0
+test-plugin-bridge exit_code=0
+test-rt exit_code=0
+check-audio-test exit_code=0
