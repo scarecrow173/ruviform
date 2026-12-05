@@ -10,19 +10,19 @@
 
 ## canonical lane 結果
 
-| lane | exit code | result | log |
+| lane | exit code | result | evidence |
 | --- | ---: | --- | --- |
-| `mise run fmt-check` | 0 | Pass | `fmt-check.log` |
-| `mise run check ruviform-media-core` | 0 | Pass | `check-media-core.log` |
-| `mise run lint ruviform-media-core` | 0 | Pass | `lint-media-core.log` |
-| `mise run test ruviform-media-core` | 0 | Pass | `test-media-core.log` |
-| `mise run check ruviform-audio-plugin-bridge` | 0 | Pass | `check-plugin-bridge.log` |
-| `mise run lint ruviform-audio-plugin-bridge` | 0 | Pass | `lint-plugin-bridge.log` |
-| `mise run test ruviform-audio-plugin-bridge` | 0 | Pass | `test-plugin-bridge.log` |
-| `mise run test-rt` | 0 | Pass | `test-rt.log` |
-| `mise run check ruviform-audio-test` | 0 | Pass | `check-audio-test.log` |
+| `mise run fmt-check` | 0 | Pass | `lane-summary.txt` |
+| `mise run check ruviform-media-core` | 0 | Pass | `lane-summary.txt` |
+| `mise run lint ruviform-media-core` | 0 | Pass | `lane-summary.txt` |
+| `mise run test ruviform-media-core` | 0 | Pass | `lane-summary.txt` |
+| `mise run check ruviform-audio-plugin-bridge` | 0 | Pass | `lane-summary.txt` |
+| `mise run lint ruviform-audio-plugin-bridge` | 0 | Pass | `lane-summary.txt` |
+| `mise run test ruviform-audio-plugin-bridge` | 0 | Pass | `lane-summary.txt` |
+| `mise run test-rt` | 0 | Pass | `lane-summary.txt` |
+| `mise run check ruviform-audio-test` | 0 | Pass | `lane-summary.txt` |
 
-`mise exec -- prek run --files <changed files>` は exit code 0 で Pass。対象ファイル一覧は `prek-files.txt`、出力は `prek.log`。
+`mise exec -- prek run --files <changed files>` は exit code 0 で Pass。対象ファイル一覧は `prek-files.txt`。raw `.log` は repository の `.gitignore` 方針により commit せず、exit code と必要な test名を本 report と `lane-summary.txt` に記録する。
 
 ## 実行された rf#1200 regression test
 
