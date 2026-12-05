@@ -38,6 +38,14 @@ function readWorkflow(name) {
   return readFileSync(join(WORKFLOWS_DIR, name), "utf8").replace(/^﻿/, ""); // strip UTF-8 BOM
 }
 
+function ciJob(ci, id) {
+  const start = ci.indexOf("\n  " + id + ":\n");
+  assert.ok(start >= 0, "missing CI job " + id);
+  const rest = ci.slice(start + 1);
+  const next = rest.slice(1).search(/\n  [A-Za-z][\w-]*:\n/);
+  return next < 0 ? rest : rest.slice(0, next + 1);
+}
+
 const stripComment = (line) => line.replace(/(^|\s)#.*$/, "");
 const unquote = (s) => s.trim().replace(/^['"]|['"]$/g, "");
 
@@ -246,13 +254,7 @@ test("self-check: nested keys and comments are not triggers", () => {
 // native build/link and feature execution must remain independently gated.
 test("CI: Linux owns shared lint; Windows/macOS retain OS-L1 checks", () => {
   const ci = readWorkflow("ci.yml");
-  function job(id) {
-    const start = ci.indexOf("\n  " + id + ":\n");
-    assert.ok(start >= 0, "missing CI job " + id);
-    const rest = ci.slice(start + 1);
-    const next = rest.slice(1).search(/\n  [A-Za-z][\w-]*:\n/);
-    return next < 0 ? rest : rest.slice(0, next + 1);
-  }
+  const job = (id) => ciJob(ci, id);
   const verify = job("verify");
   const mac = job("verify-macos");
   for (const command of ["mise exec -- prek run --all-files", "mise run fmt-check", "mise run lint-full"]) {
@@ -281,5 +283,38 @@ test("CI: Linux owns shared lint; Windows/macOS retain OS-L1 checks", () => {
   for (const j of ["verify", "verify-macos", "ui-verify", "ui-verify-macos",
     "ui-gpui-verify", "ui-gpui-verify-macos", "l1-real-verify", "l1-real-verify-macos"]) {
     assert.ok(/\brun: mise run test-/.test(job(j)), j + ": no native test");
+  }
+});
+
+test("CI: ui-verify lanes keep IDs without retired browser/showcase surface", () => {
+  const ci = readWorkflow("ci.yml");
+  for (const id of ["ui-verify", "ui-verify-macos"]) {
+    const body = ciJob(ci, id);
+    assert.ok(
+      body.includes("- name: Install UI npm dependencies (mise run setup-ui)"),
+      id + ": setup-ui step missing",
+    );
+  }
+  for (const retired of [
+    "install-ui-showcase",
+    "install-ui-browser-test",
+    "install-ui-browser-chromium",
+    "check-ui-showcase",
+    "test-ui-showcase",
+    "build-ui-showcase",
+    "check-ui-browser-test",
+    "test-ui-browser",
+    "ui-browser-evidence-",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "ui/browser-test",
+    "ui/showcase",
+    "Install Playwright browser system deps",
+    "Read Playwright browser version/revision",
+    "Restore Playwright Chromium cache",
+    "Prepare Playwright Chromium",
+    "Validate Playwright Chromium launch",
+    "Run UI browser tests",
+  ]) {
+    assert.ok(!ci.includes(retired), retired + " returned to ci.yml");
   }
 });

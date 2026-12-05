@@ -1085,42 +1085,17 @@ description = "Install ui/guitest deps via npm ci from package-lock (skipped whi
 sources = ["ui/guitest/package-lock.json", "ui/guitest/package.json"]
 outputs = ["ui/guitest/node_modules/.package-lock.json"]
 run = "npm --prefix ui/guitest ci --no-audit --no-fund"
-[tasks.install-ui-showcase]
-description = "Install ui/showcase deps via npm ci from package-lock (skipped while lockfile/manifest and node_modules marker are unchanged)"
-sources = ["ui/showcase/package-lock.json", "ui/showcase/package.json"]
-outputs = ["ui/showcase/node_modules/.package-lock.json"]
-run = "npm --prefix ui/showcase ci --no-audit --no-fund"
-[tasks.install-ui-browser-test]
-description = "Install ui/browser-test deps via npm ci from package-lock (skipped while lockfile/manifest and node_modules marker are unchanged)"
-sources = ["ui/browser-test/package-lock.json", "ui/browser-test/package.json"]
-outputs = ["ui/browser-test/node_modules/.package-lock.json"]
-run = "npm --prefix ui/browser-test ci --no-audit --no-fund"
-
-# Issue #332 (CI-OPT-05): browser binary install is a dedicated task so the
-# download is a separately measurable step in CI. `playwright install` is
-# revision-idempotent — existing binaries make it a fast no-op (~1-3s), so no
-# mise sources/outputs freshness: the browser path is PLAYWRIGHT_BROWSERS_PATH
-# dependent and playwright's own per-revision presence check is the
-# authoritative skip. OS system libraries stay out of this task (Linux CI
-# runs `playwright install-deps` separately; local runs stay non-privileged).
-[tasks.install-ui-browser-chromium]
-description = "Install the pinned Playwright Chromium (+headless shell, ffmpeg) browsers — idempotent per-revision check, downloads only what is missing (deps via install-ui-browser-test)"
-depends = ["install-ui-browser-test"]
-run = "npm --prefix ui/browser-test exec -- playwright install chromium"
-
 # Aggregate install entry point (Issue #330): the ui-verify CI job runs this
 # once so each package-lock gets a single `npm ci` per job; the verify tasks
 # below reuse the prepared node_modules via freshness-skipped depends.
 [tasks.setup-ui]
-description = "Install all seven ui/* npm deps once per lockfile (CI ui-verify preparation step; verify tasks reuse the result via freshness-skipped depends)"
+description = "Install the five ui/* npm deps once per lockfile (CI ui-verify preparation step; verify tasks reuse the result via freshness-skipped depends)"
 depends = [
   "install-ui-core",
   "install-ui-components",
   "install-ui-viz",
   "install-ui-binding",
   "install-ui-guitest",
-  "install-ui-showcase",
-  "install-ui-browser-test",
 ]
 
 # UI headless lane (Issue #258): the framework-neutral plain-TypeScript
@@ -1242,75 +1217,6 @@ run = "npm --prefix ui/guitest run typecheck"
 description = "Run fixture conformance + replay/oracle tests via node --test (headless, deterministic; deps via install-ui-guitest)"
 depends = ["install-ui-guitest"]
 run = "npm --prefix ui/guitest test"
-
-# UI showcase lane (Issue #263): the design-system showcase +
-# verification fixtures under ui/showcase — the theme matrix (Reference
-# Light/Dark + DAW/analysis exemplars + custom skin), ruviform-owned
-# deterministic demo data and generic BindingPort gateways, the
-# standalone vanilla-WebComponents page, and the headless regression /
-# a11y / cross-consumer / dependency-audit tests over the public
-# ui/components + ui/viz + ui/binding surfaces. Same discipline:
-# deps come from install-ui-showcase, node is the pinned mise
-# toolchain, and no UI framework/runtime or renderer dependency may be
-# added (happy-dom plus fake 2D/GL contexts are test-only
-# devDependencies). Real WebView/GPU/pixel/multiwindow evidence is out
-# of scope for this lane — it stays on the #243 manual gates.
-[tasks.check-ui-showcase]
-description = "Type-check the showcase + verification fixtures (tsc --noEmit; deps via install-ui-showcase)"
-depends = ["install-ui-showcase"]
-run = "npm --prefix ui/showcase run typecheck"
-[tasks.test-ui-showcase]
-description = "Run showcase tests via node --test (happy-dom + fake canvas/GL, no real GPU/WebView; deps via install-ui-showcase)"
-depends = ["install-ui-showcase"]
-run = "npm --prefix ui/showcase test"
-# The showcase build emits one composite dist (tsconfig.build.json compiles
-# showcase + core + components + viz + binding src with rootDir ".."), so its
-# sources span all five package trees — ui/browser-test typechecks/tests
-# against this dist via `depends` (Issue #310/#330).
-[tasks.build-ui-showcase]
-description = "Emit the composite dist/ build for the static showcase page (tsc over showcase+core+components+viz+binding src; deps via install-ui-showcase; skipped while sources and dist are unchanged)"
-depends = ["install-ui-showcase"]
-sources = [
-  "ui/showcase/src/**/*.ts",
-  "ui/showcase/tsconfig*.json",
-  "ui/showcase/package.json",
-  "ui/core/src/**/*.ts",
-  "ui/components/src/**/*.ts",
-  "ui/viz/src/**/*.ts",
-  "ui/binding/src/**/*.ts",
-]
-outputs = ["ui/showcase/dist/**/*"]
-run = "npm --prefix ui/showcase run build"
-
-# UI browser-test lane (Issue #310): framework-neutral real-browser GUI
-# verification — Playwright drives the actual Web Components in a real
-# Chromium DOM over hermetic fixture pages served straight from workspace
-# dist/ (no server process, deterministic clock/seed/viewport). Depends on
-# the showcase dist the same way the import map serves it, so the showcase
-# build is pinned via `depends`. The Chromium browser install lives in
-# `install-ui-browser-chromium` (Issue #332) so CI can cache/measure it
-# separately; `test-ui-browser` resolves it via `depends` so local runs
-# stay self-sufficient. Linux runners additionally need the
-# browser system libraries once (`playwright install-deps chromium`,
-# requires sudo) — CI performs that step; it is deliberately not inside
-# this task so local runs stay non-privileged. Browser PASS here is
-# browser-lane evidence only: it is NOT OS WebView, native GPU, or
-# product E2E evidence (those stay RF-GT-04 #313 / RF-GT-05 #314).
-[tasks.check-ui-browser-test]
-description = "Type-check the browser-test harness (tsc --noEmit; typechecks against ui/showcase dist declarations; deps via install-ui-browser-test + build-ui-showcase)"
-depends = ["install-ui-browser-test", "build-ui-showcase"]
-run = "npm --prefix ui/browser-test run typecheck"
-[tasks.test-ui-browser]
-description = "Build fixture page modules and run the Playwright browser suite (real browser DOM; writes test-results/evidence.json with env/revision/seed/outcomes; Chromium install resolved via install-ui-browser-chromium + showcase dist via build-ui-showcase deps)"
-depends = [
-  "install-ui-browser-test",
-  "build-ui-showcase",
-  "install-ui-browser-chromium",
-]
-run = [
-  "npm --prefix ui/browser-test run build",
-  "npm --prefix ui/browser-test test",
-]
 
 [tasks.test-ofx]
 description = "Run OFX native host and fixture contract tests"

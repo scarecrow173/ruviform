@@ -799,11 +799,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # checkout-sha artifact leg name (Issue #366 sha evidence)
       CHECKOUT_LEG: ui-verify-${{ matrix.os }}
-      # Issue #332 (CI-OPT-05): pin the Playwright browser directory inside the
-      # workspace so `actions/cache` can use one relative path on all three
-      # OSes (defaults differ per OS). Install and test steps resolve the
-      # same directory; local runs keep the OS-default path.
-      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.cache/ms-playwright
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -900,7 +895,7 @@ jobs:
           if [ -n "${ACTIONS_RESULTS_URL:-}" ]; then echo "ACTIONS_RESULTS_URL: set"; else echo "::warning::ACTIONS_RESULTS_URL missing — sccache GHA backend disabled (local disk fallback)"; fi
           if [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then echo "ACTIONS_RUNTIME_TOKEN: set"; else echo "::warning::ACTIONS_RUNTIME_TOKEN missing — sccache GHA backend disabled (local disk fallback)"; fi
 
-      # Issue #330: install every ui/* package-lock once per job. The
+      # Issue #330: install the five ui/* package-locks once per job. The
       # check/test/build tasks below `depends` on the same freshness-checked
       # install-ui-* tasks, so their npm ci is skipped while the lockfiles
       # are unchanged — each package is installed exactly once here.
@@ -956,91 +951,10 @@ jobs:
       - name: Test UI guitest (mise run test-ui-guitest)
         run: mise run test-ui-guitest
 
-      - name: Type-check UI showcase (mise run check-ui-showcase)
-        run: mise run check-ui-showcase
-
-      - name: Test UI showcase (mise run test-ui-showcase)
-        run: mise run test-ui-showcase
-
-      - name: Build UI showcase dist (mise run build-ui-showcase)
-        run: mise run build-ui-showcase
-
-      - name: Type-check UI browser-test harness (mise run check-ui-browser-test)
-        run: mise run check-ui-browser-test
-
-      # Chromium system libraries for the Playwright-managed browser; needed
-      # once on Linux only. Requires the ui/browser-test node_modules that
-      # the check step above (via install-ui-browser-test) already installed.
-      # Issue #332: OS system libraries are a separate layer from the browser
-      # binary cache below — they always run, cached browser or not.
-      - name: Install Playwright browser system deps (Linux)
-        if: runner.os == 'Linux'
-        run: npm --prefix ui/browser-test exec -- playwright install-deps chromium
-
-      # Browser binary cache (Issue #332): the key is pinned to the Playwright
-      # version and the Chromium revision the lockfile resolves to — a bump
-      # changes the key and falls back to a plain install. No restore-keys:
-      # restoring a stale-version cache only carries unused revisions.
-      - name: Read Playwright browser version/revision
-        id: pw-meta
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(mise exec -- node -p "require('./ui/browser-test/node_modules/@playwright/test/package.json').version")"
-          revision="$(mise exec -- node -p "require('./ui/browser-test/node_modules/playwright-core/browsers.json').browsers.find(b=>b.name==='chromium').revision")"
-          test -n "$version" && test -n "$revision"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Playwright Chromium cache
-        uses: actions/cache@v6.1.0
-        with:
-          path: .cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-pw${{ steps.pw-meta.outputs.version }}-chromium${{ steps.pw-meta.outputs.revision }}
-
-      # `playwright install` is revision-idempotent: a cache hit makes this a
-      # ~1-3s presence check, a miss downloads the pinned revision. This step
-      # is the browser-download measurement point (kept out of the test step).
-      - name: Prepare Playwright Chromium (mise run install-ui-browser-chromium)
-        run: mise run install-ui-browser-chromium
-
-      # A restored directory whose binaries are corrupt can still satisfy
-      # playwright's presence check, so validate with a real headless launch
-      # (the same headless-shell path the test suite uses). On failure, wipe
-      # the directory and reinstall — never proceed to tests on an
-      # unvalidated browser. Linux needs the system deps installed above.
-      - name: Validate Playwright Chromium launch
-        shell: bash
-        run: |
-          set -u
-          probe="${RUNNER_TEMP:-$(mktemp -d)}/chromium-launch-probe.png"
-          if ! npm --prefix ui/browser-test exec -- playwright screenshot --browser chromium about:blank "$probe"; then
-            echo "::warning::cached Chromium failed launch validation; wiping ${PLAYWRIGHT_BROWSERS_PATH} and reinstalling"
-            rm -rf "${PLAYWRIGHT_BROWSERS_PATH:?must be a non-empty workspace path}"
-            mise run install-ui-browser-chromium
-            npm --prefix ui/browser-test exec -- playwright screenshot --browser chromium about:blank "$probe"
-          fi
-
-      - name: Run UI browser tests (mise run test-ui-browser)
-        run: mise run test-ui-browser
-
       - name: sccache statistics
         if: vars.CI_SCCACHE_DISABLE != '1'
         shell: bash
         run: sccache --show-stats || true
-
-      # Browser-lane evidence only (Issue #294 gate input): evidence.json
-      # records env/revision/seed and pass/fail/skipped per spec; failure
-      # traces and screenshots land here too. Never an OS WebView / native
-      # GPU / product E2E signal.
-      - name: Upload UI browser evidence (browser lane)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ui-browser-evidence-${{ matrix.os }}-attempt-${{ github.run_attempt }}
-          path: ui/browser-test/test-results/
-          if-no-files-found: warn
-          retention-days: 30
 
   # macOS leg of `ui-verify` (Issue #333/#326 rev 2026-11-05,
   # kept in #366 Stage 1): identical lane steps minus the Linux-only
@@ -1053,7 +967,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # checkout-sha artifact leg name (Issue #366 sha evidence)
       CHECKOUT_LEG: ui-verify-macos
-      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.cache/ms-playwright
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -1191,66 +1104,10 @@ jobs:
       - name: Test UI guitest (mise run test-ui-guitest)
         run: mise run test-ui-guitest
 
-      - name: Type-check UI showcase (mise run check-ui-showcase)
-        run: mise run check-ui-showcase
-
-      - name: Test UI showcase (mise run test-ui-showcase)
-        run: mise run test-ui-showcase
-
-      - name: Build UI showcase dist (mise run build-ui-showcase)
-        run: mise run build-ui-showcase
-
-      - name: Type-check UI browser-test harness (mise run check-ui-browser-test)
-        run: mise run check-ui-browser-test
-
-      - name: Read Playwright browser version/revision
-        id: pw-meta
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(mise exec -- node -p "require('./ui/browser-test/node_modules/@playwright/test/package.json').version")"
-          revision="$(mise exec -- node -p "require('./ui/browser-test/node_modules/playwright-core/browsers.json').browsers.find(b=>b.name==='chromium').revision")"
-          test -n "$version" && test -n "$revision"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Playwright Chromium cache
-        uses: actions/cache@v6.1.0
-        with:
-          path: .cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-pw${{ steps.pw-meta.outputs.version }}-chromium${{ steps.pw-meta.outputs.revision }}
-
-      - name: Prepare Playwright Chromium (mise run install-ui-browser-chromium)
-        run: mise run install-ui-browser-chromium
-
-      - name: Validate Playwright Chromium launch
-        shell: bash
-        run: |
-          set -u
-          probe="${RUNNER_TEMP:-$(mktemp -d)}/chromium-launch-probe.png"
-          if ! npm --prefix ui/browser-test exec -- playwright screenshot --browser chromium about:blank "$probe"; then
-            echo "::warning::cached Chromium failed launch validation; wiping ${PLAYWRIGHT_BROWSERS_PATH} and reinstalling"
-            rm -rf "${PLAYWRIGHT_BROWSERS_PATH:?must be a non-empty workspace path}"
-            mise run install-ui-browser-chromium
-            npm --prefix ui/browser-test exec -- playwright screenshot --browser chromium about:blank "$probe"
-          fi
-
-      - name: Run UI browser tests (mise run test-ui-browser)
-        run: mise run test-ui-browser
-
       - name: sccache statistics
         if: vars.CI_SCCACHE_DISABLE != '1'
         shell: bash
         run: sccache --show-stats || true
-
-      - name: Upload UI browser evidence (browser lane)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ui-browser-evidence-macos-attempt-${{ github.run_attempt }}
-          path: ui/browser-test/test-results/
-          if-no-files-found: warn
-          retention-days: 30
 
   bench:
     name: bench
