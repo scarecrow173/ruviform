@@ -100,7 +100,7 @@ witness は `RF1171_WITNESS_SHA` または `GITHUB_SHA` があるとき stdout �
 | 無変換転送 oracle と f32↔f64 precision oracle | 前の slice の 3OS CI で Pass。今回の差分は既存 oracle を弱めない |
 | float → 整数 oracle | `ruviform-audio-test` に追加済み。U8/S16/S24/S32、binary32/binary64、frame/channel 順序、NaN payload 非依存、零振幅、subnormal、丸め、clip、full scale、±Inf、mutation 検出を固定 witness と native witness で検査する。Windows ローカルでは Pass。macOS/Linux を含む 3OS CI は対象 SHA で Required / NotRun |
 | io-wav / container byte encoding 接続 | `crates/ruviform-io-wav` の round-trip テストへ独立 oracle を接続済み。F32 wire transparent transfer、test-local endian repacking、native f32→f64 widening、harness f64→f32 narrowing、U8/S16/S24/S32 integer wire conversion と mutation 検出を固定 witness で照合する。Windows ローカルでは Pass。macOS/Linux を含む 3OS CI は対象 SHA で Required / NotRun |
-| 非有限値処理の policy seam | この slice では WAV ADR の deterministic policy を float → 整数変換の代表ケースとして固定した。DSP・解析・RT 再生の caller-selectable seam と製品状態遷移の検証は Required / NotRun |
+| 非有限値処理の policy seam | この slice では WAV ADR の deterministic policy を float → 整数変換の代表ケースとして固定した。caller-selectable seam の配置分析は [ADR](../adr/issue-1171-nonfinite-pcm-policy-seam.md) に記録済み。owner decision、DSP・解析・RT 再生の実装、製品状態遷移の検証は Required / NotRun |
 | AudioLens / Synvelis consumer 接続 | Required / NotRun。Ruviform 側 oracle の Pass を consumer 互換の証拠に転用しない |
 
 ## 非有限値処理を指定する接点
@@ -111,6 +111,8 @@ DSP、解析、再生の境界で、入力の NaN と正負の無限大に対す
 有限値になった後の量子化・クリップ・丸めを対象フォーマットの契約で照合する。
 この slice が固定した WAV ADR の deterministic policy は、オフライン PCM 整数化の代表ケースである。
 それは DSP・解析・RT 再生へ公開する caller-selectable policy seam ではなく、各製品境界の状態遷移を決めるものでもない。
+caller-selectable seam の配置選択肢、推奨、RT 制約、consumer ownership matrix は [Issue #1171 非有限 PCM policy seam の配置](../adr/issue-1171-nonfinite-pcm-policy-seam.md) に整理した。
+配置分析は ADR に記録済みだが、owner decision、implementation、代表検証、consumer 接続は Required / NotRun のままである。
 
 | 適用境界 | 指定する場所 | 出力と状態の事後条件 |
 | --- | --- | --- |
