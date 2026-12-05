@@ -9,14 +9,29 @@
 use std::sync::Arc;
 
 use ruviform_media_core::{
-    AppliedReceipt, ClockAnchor, ClockEpochId, PlanGeneration, ScheduleFault, TimeBase,
-    TransportCommand, TransportPlan, TransportPlanBuilder,
+    AppliedReceipt, ClockAnchor, ClockEpochId, EngineFrame, PlanGeneration, RejectReason,
+    ScheduleCorrelationToken, ScheduleFault, TimeBase, TransportCommand, TransportPlan,
+    TransportPlanBuilder,
 };
 use ruviform_plugin_core::{CapabilityGeneration, EventKind, ProcessResult};
 use ruviform_plugin_host::{EndpointDetachToken, ProcessOutcomeProvenance};
 use ruviform_rt::{Consumer, Producer};
 
 use crate::status::{Counter, NodeStatus};
+
+/// Maximum number of items in one fixed-size scheduled control group.
+///
+/// The bound is public so consumers can size their batching policy before
+/// enqueueing. It is independent of `CTRL_DRAIN_MAX`: one group is one
+/// control message, not one message per item.
+pub const SCHEDULED_GROUP_MAX_ITEMS: usize = 64;
+
+/// Bounded non-RT retention slots used to keep scheduled plan `Arc`s
+/// alive until the RT side has either committed them to the node vault or
+/// finished dropping a rejected group. Report loss can retain slots
+/// longer; enqueueing then fails closed with [`ScheduledControlError::Full`]
+/// instead of moving a last `Arc` drop onto the RT path.
+pub const SCHEDULED_PLAN_RETENTION_CAPACITY: usize = 64 * SCHEDULED_GROUP_MAX_ITEMS;
 
 /// A control message the RT node applies at callback head.
 ///
@@ -25,6 +40,10 @@ use crate::status::{Counter, NodeStatus};
 /// frame counter.
 #[non_exhaustive]
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the scheduled group is intentionally fixed inline storage; boxing it would move a heap free onto the RT pop path"
+)]
 pub enum NodeControl {
     /// `TransportScheduler::request` — `due_frames` ahead of the next
     /// callback's start.
@@ -66,6 +85,17 @@ pub enum NodeControl {
         /// Frame the new epoch starts at.
         base_frame: u64,
     },
+    /// An atomic group of absolute-due scheduled controls. The group is
+    /// one control message for drain-cap accounting; every item is either
+    /// staged for the same callback ordering or the whole group is
+    /// rejected without partial vault/stamp/scheduler effects.
+    ScheduledGroup {
+        /// Monotonic envelope identity used by node reports and non-RT
+        /// plan-retention release. It is not a consumer correlation token.
+        sequence: u64,
+        /// Fixed inline group payload.
+        group: ScheduledControlGroup,
+    },
     /// Publish (or clear) the live-input stamp→frame anchor — the
     /// node's [`crate::InputStage`] maps backend stamps against it at
     /// the next callback's `collect_block`. A defined no-op on nodes
@@ -74,6 +104,323 @@ pub enum NodeControl {
         /// The anchor, or `None` to suspend input mapping until the
         /// next anchor lands.
         anchor: Option<ClockAnchor>,
+    },
+}
+
+/// One absolute-due scheduled control item.
+///
+/// `apply_at` is an absolute engine frame including its clock epoch. The
+/// scheduled path never reinterprets it as callback-relative
+/// `due_frames`. Consumers are responsible for resolving window-relative
+/// predictions into this absolute frame plus epoch before enqueueing;
+/// Ruviform does not reconstruct consumer intent from the current cursor.
+/// A later typed late rejection is Exact evidence that the item did not
+/// apply.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Clone, Debug)]
+pub enum ScheduledControlItem {
+    /// A transport command at an absolute engine frame.
+    Transport {
+        /// The transport command.
+        command: TransportCommand,
+        /// Absolute engine frame, including clock epoch.
+        apply_at: EngineFrame,
+        /// Caller-owned correlation token echoed by receipts/reports.
+        correlation: ScheduleCorrelationToken,
+    },
+    /// A plan install at an absolute engine frame.
+    InstallPlan {
+        /// The compiled plan.
+        plan: Arc<TransportPlan<EventKind>>,
+        /// Absolute engine frame, including clock epoch.
+        apply_at: EngineFrame,
+        /// Caller-owned correlation token echoed by receipts/reports.
+        correlation: ScheduleCorrelationToken,
+    },
+    /// A capability-stamped plan install at an absolute engine frame.
+    InstallPlanStamped {
+        /// The compiled plan.
+        plan: Arc<TransportPlan<EventKind>>,
+        /// Absolute engine frame, including clock epoch.
+        apply_at: EngineFrame,
+        /// Generation confirmed by pre-install capability validation.
+        capability_generation: CapabilityGeneration,
+        /// Caller-owned correlation token echoed by receipts/reports.
+        correlation: ScheduleCorrelationToken,
+    },
+}
+
+impl ScheduledControlItem {
+    /// Absolute frame at which this item must apply.
+    #[must_use]
+    pub const fn apply_at(&self) -> EngineFrame {
+        match *self {
+            Self::Transport { apply_at, .. }
+            | Self::InstallPlan { apply_at, .. }
+            | Self::InstallPlanStamped { apply_at, .. } => apply_at,
+        }
+    }
+
+    /// Caller-owned correlation token carried by this item.
+    #[must_use]
+    pub const fn correlation(&self) -> ScheduleCorrelationToken {
+        match *self {
+            Self::Transport { correlation, .. }
+            | Self::InstallPlan { correlation, .. }
+            | Self::InstallPlanStamped { correlation, .. } => correlation,
+        }
+    }
+
+    pub(crate) const fn plan(&self) -> Option<&Arc<TransportPlan<EventKind>>> {
+        match self {
+            Self::InstallPlan { plan, .. } | Self::InstallPlanStamped { plan, .. } => Some(plan),
+            Self::Transport { .. } => None,
+        }
+    }
+
+    pub(crate) const fn capability_generation(&self) -> Option<CapabilityGeneration> {
+        match self {
+            Self::InstallPlanStamped {
+                capability_generation,
+                ..
+            } => Some(*capability_generation),
+            _ => None,
+        }
+    }
+}
+
+/// Fixed-inline bounded group of scheduled control items.
+///
+/// The storage is part of the value itself rather than a `Vec` or `Box`:
+/// popping the control message on the RT path never frees a heap buffer.
+/// Plan references inside a rejected group are protected by the non-RT
+/// bounded retention described on [`SCHEDULED_PLAN_RETENTION_CAPACITY`].
+/// construction is non-RT; draining a committed group is bounded and
+/// allocation-free.
+#[derive(Debug)]
+pub struct ScheduledControlGroup {
+    items: [Option<ScheduledControlItem>; SCHEDULED_GROUP_MAX_ITEMS],
+    len: usize,
+}
+
+impl ScheduledControlGroup {
+    /// Creates an empty bounded group. Construction is non-RT because the
+    /// inline array must be initialized; enqueue/drain do not allocate.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            items: core::array::from_fn(|_| None),
+            len: 0,
+        }
+    }
+
+    /// Number of items currently in the group.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether the group is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Returns an item by enqueue-order index.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&ScheduledControlItem> {
+        if index >= self.len {
+            return None;
+        }
+        self.items[index].as_ref()
+    }
+
+    /// Iterates items in caller enqueue order.
+    pub fn iter(&self) -> impl Iterator<Item = &ScheduledControlItem> {
+        self.items[..self.len].iter().filter_map(Option::as_ref)
+    }
+
+    fn push(&mut self, item: ScheduledControlItem) -> Result<(), ScheduledControlError> {
+        if self.len >= SCHEDULED_GROUP_MAX_ITEMS {
+            return Err(ScheduledControlError::TooLarge {
+                len: self.len + 1,
+                max: SCHEDULED_GROUP_MAX_ITEMS,
+            });
+        }
+        self.items[self.len] = Some(item);
+        self.len += 1;
+        Ok(())
+    }
+
+    /// Appends a transport command in caller order.
+    ///
+    /// # Errors
+    ///
+    /// [`ScheduledControlError::TooLarge`] when the fixed group capacity
+    /// would be exceeded; the item is not inserted.
+    pub fn push_transport(
+        &mut self,
+        command: TransportCommand,
+        apply_at: EngineFrame,
+        correlation: ScheduleCorrelationToken,
+    ) -> Result<(), ScheduledControlError> {
+        self.push(ScheduledControlItem::Transport {
+            command,
+            apply_at,
+            correlation,
+        })
+    }
+
+    /// Appends a plan install in caller order.
+    ///
+    /// # Errors
+    ///
+    /// [`ScheduledControlError::TooLarge`] when the fixed group capacity
+    /// would be exceeded; the item is not inserted.
+    pub fn push_install_plan(
+        &mut self,
+        plan: Arc<TransportPlan<EventKind>>,
+        apply_at: EngineFrame,
+        correlation: ScheduleCorrelationToken,
+    ) -> Result<(), ScheduledControlError> {
+        self.push(ScheduledControlItem::InstallPlan {
+            plan,
+            apply_at,
+            correlation,
+        })
+    }
+
+    /// Appends a capability-stamped plan install in caller order.
+    ///
+    /// # Errors
+    ///
+    /// [`ScheduledControlError::TooLarge`] when the fixed group capacity
+    /// would be exceeded; the item is not inserted.
+    pub fn push_install_plan_stamped(
+        &mut self,
+        plan: Arc<TransportPlan<EventKind>>,
+        apply_at: EngineFrame,
+        capability_generation: CapabilityGeneration,
+        correlation: ScheduleCorrelationToken,
+    ) -> Result<(), ScheduledControlError> {
+        self.push(ScheduledControlItem::InstallPlanStamped {
+            plan,
+            apply_at,
+            capability_generation,
+            correlation,
+        })
+    }
+}
+
+impl Default for ScheduledControlGroup {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Non-RT enqueue failure for a scheduled control group. Every variant is
+/// fail-closed: nothing was pushed to the control queue and no vault,
+/// stamp table, scheduler, or transport state changed.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ScheduledControlError {
+    /// The control queue or bounded non-RT plan-retention store is full.
+    Full,
+    /// The fixed group capacity would be exceeded.
+    TooLarge {
+        /// Attempted group length.
+        len: usize,
+        /// Maximum supported length.
+        max: usize,
+    },
+    /// The group has no items. Accepting it as success would fabricate an
+    /// outcome for a control that never existed.
+    Empty,
+    /// One install plan was built against a foreign frame base.
+    FrameBaseMismatch {
+        /// Zero-based item index in caller enqueue order.
+        item: usize,
+        /// Attach-time expected base.
+        expected: TimeBase,
+        /// Plan-provided actual base.
+        actual: TimeBase,
+    },
+}
+
+impl core::fmt::Display for ScheduledControlError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::Full => f.write_str("scheduled control capacity is full"),
+            Self::TooLarge { len, max } => {
+                write!(
+                    f,
+                    "scheduled control group length {len} exceeds maximum {max}"
+                )
+            }
+            Self::Empty => f.write_str("scheduled control group is empty"),
+            Self::FrameBaseMismatch {
+                item,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "scheduled control item {item} frame base {actual:?} does not match {expected:?}"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for ScheduledControlError {}
+
+/// Typed cause attached to one rejected scheduled-control item.
+///
+/// `GroupAborted` is deliberately distinct from the root cause: it marks
+/// sibling items rejected only because the atomic group was not committed.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ScheduledControlRejectionKind {
+    /// Scheduler pending capacity or another bounded group capacity was full.
+    Full,
+    /// `apply_at` belongs to a different clock epoch.
+    InvalidEpoch {
+        /// Scheduler epoch at validation time.
+        expected: ClockEpochId,
+        /// Epoch carried by `apply_at`.
+        actual: ClockEpochId,
+    },
+    /// The item was already behind the callback start at drain time and
+    /// therefore was not quantized or applied.
+    ApplyInPast {
+        /// Callback start against which the item was late.
+        callback_start: EngineFrame,
+    },
+    /// The bounded plan vault could not hold every install in the group.
+    VaultExceeded,
+    /// A plan frame base did not match the node frame base.
+    FrameBaseMismatch,
+    /// A stamped install named an invalidated capability generation.
+    CapabilityStale,
+    /// A stamped plan generation conflicted with an existing or earlier
+    /// stamped plan generation.
+    ParamStampConflict,
+    /// The bounded stamp table could not hold every stamped install.
+    ParamStampOverflow,
+    /// Core scheduler validation rejected the item.
+    SchedulerRejected {
+        /// Scheduler-local typed reason.
+        reason: RejectReason,
+    },
+    /// The item itself was valid, but atomicity rejected it because
+    /// another item in the same group failed.
+    GroupAborted {
+        /// Zero-based index of the item that caused the rejection.
+        failed_item: usize,
     },
 }
 
@@ -107,6 +454,29 @@ pub enum NodeReport {
     /// A plan install was rejected because the [`crate::PlanVault`]
     /// is full — the scheduler never saw it.
     VaultExceeded,
+    /// A scheduled control group was validated, committed, and its inline
+    /// envelope retired on the RT side. This is resolution evidence for
+    /// non-RT plan retention, not a per-item apply receipt.
+    ScheduledControlAccepted {
+        /// Envelope identity assigned by [`PluginNodeControl`].
+        group: u64,
+    },
+    /// One item of a scheduled control group rejected atomically. The
+    /// root-cause item carries its actual typed `kind`; sibling items
+    /// carry `GroupAborted` so every caller token has a terminal outcome
+    /// in enqueue order without predicting scheduler-local command ids.
+    ScheduledControlRejected {
+        /// Envelope identity assigned by [`PluginNodeControl`].
+        group: u64,
+        /// Zero-based item index in caller enqueue order.
+        item: usize,
+        /// Typed rejection cause.
+        kind: ScheduledControlRejectionKind,
+        /// Caller-owned token echoed from the item.
+        correlation: ScheduleCorrelationToken,
+        /// Absolute frame requested by the item.
+        apply_at: EngineFrame,
+    },
     /// The delivered-note ledger force-released an entry on overflow —
     /// an active note was cut early (bounded-table defined loss).
     LedgerOverflow,
@@ -294,10 +664,12 @@ pub struct PluginNodeControl {
     status: Arc<NodeStatus>,
     frame_base: TimeBase,
     endpoint_detach_token: Option<EndpointDetachToken>,
+    next_scheduled_group: u64,
+    scheduled_retention: Vec<(u64, Arc<TransportPlan<EventKind>>)>,
 }
 
 impl PluginNodeControl {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         tx: Producer<NodeControl>,
         rx: Consumer<NodeReport>,
         outcome_rx: Consumer<ProcessOutcomeReport>,
@@ -312,6 +684,8 @@ impl PluginNodeControl {
             status,
             frame_base,
             endpoint_detach_token,
+            next_scheduled_group: 1,
+            scheduled_retention: Vec::with_capacity(SCHEDULED_PLAN_RETENTION_CAPACITY),
         }
     }
 
@@ -461,6 +835,74 @@ impl PluginNodeControl {
             .map_err(|_| InstallPlanError::QueueFull(self.queue_full()))
     }
 
+    /// Atomically stages a fixed-size group of absolute-due scheduled
+    /// controls. The group travels as one control message: either every
+    /// item is accepted for the same drain ordering, or the whole group
+    /// is rejected without partial queue/vault/stamp/scheduler effects.
+    ///
+    /// `apply_at` values remain absolute epoch-scoped frames end to end;
+    /// this API never converts them to callback-relative `due_frames`.
+    /// Consumers must resolve window-relative predictions into absolute
+    /// frame plus epoch before enqueueing. Typed late rejection is Exact
+    /// evidence that an item did not apply and must not be treated as an
+    /// approximate application.
+    ///
+    /// **RT contract:** non-RT control-surface operation. The group
+    /// payload is fixed inline storage; plan references are cloned into a
+    /// bounded non-RT retention store before enqueue so a rejected RT
+    /// group never performs the last `Arc` drop inside the audio callback.
+    ///
+    /// # Errors
+    ///
+    /// [`ScheduledControlError::FrameBaseMismatch`] when any install plan
+    /// has a foreign frame base, [`ScheduledControlError::Full`] when the
+    /// control queue or bounded retention store is full, or
+    /// [`ScheduledControlError::Empty`] for an empty group. On every error
+    /// nothing is enqueued and no node state changes.
+    pub fn schedule_control_group(
+        &mut self,
+        group: ScheduledControlGroup,
+    ) -> Result<(), ScheduledControlError> {
+        if group.is_empty() {
+            return Err(ScheduledControlError::Empty);
+        }
+        for (item_index, item) in group.iter().enumerate() {
+            if let Some(plan) = item.plan()
+                && plan.frame_base != self.frame_base
+            {
+                return Err(ScheduledControlError::FrameBaseMismatch {
+                    item: item_index,
+                    expected: self.frame_base,
+                    actual: plan.frame_base,
+                });
+            }
+        }
+        let install_count = group.iter().filter(|item| item.plan().is_some()).count();
+        if self.scheduled_retention.len() + install_count > self.scheduled_retention.capacity() {
+            return Err(ScheduledControlError::Full);
+        }
+
+        let sequence = self.next_scheduled_group;
+        let retention_before = self.scheduled_retention.len();
+        for item in group.iter() {
+            if let Some(plan) = item.plan() {
+                self.scheduled_retention.push((sequence, Arc::clone(plan)));
+            }
+        }
+        if self
+            .tx
+            .try_push(NodeControl::ScheduledGroup { sequence, group })
+            .is_ok()
+        {
+            self.next_scheduled_group = self.next_scheduled_group.saturating_add(1);
+            Ok(())
+        } else {
+            self.scheduled_retention.truncate(retention_before);
+            self.status.bump(Counter::ControlOverflow);
+            Err(ScheduledControlError::Full)
+        }
+    }
+
     /// Rebases the node's frame cursor.
     ///
     /// # Errors
@@ -511,6 +953,14 @@ impl PluginNodeControl {
         let report_overflows_before = self.status.snapshot().report_overflows;
         let mut reports = Vec::new();
         while let Ok(report) = self.rx.try_pop() {
+            match &report {
+                NodeReport::ScheduledControlAccepted { group }
+                | NodeReport::ScheduledControlRejected { group, .. } => {
+                    self.scheduled_retention
+                        .retain(|(retained_group, _)| *retained_group != *group);
+                }
+                _ => {}
+            }
             reports.push(report);
         }
         let report_overflows_after = self.status.snapshot().report_overflows;

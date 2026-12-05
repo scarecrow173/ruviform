@@ -49,6 +49,8 @@ pub use cap::{AdapterCapability, Backend, CapabilityLevel, capability_for};
 pub use control::{
     FrameBaseMismatch, InstallPlanError, NodeControl, NodeReport, NodeReportBatch,
     PluginNodeControl, ProcessOutcomeBatch, ProcessOutcomeReport, QueueFull,
+    SCHEDULED_GROUP_MAX_ITEMS, SCHEDULED_PLAN_RETENTION_CAPACITY, ScheduledControlError,
+    ScheduledControlGroup, ScheduledControlItem, ScheduledControlRejectionKind,
 };
 pub use dispatch::{DispatchStage, DropReason, ParamDispatchLedger, ParamValueObservation};
 pub use factory::PluginNodeFactory;

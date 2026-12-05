@@ -36,9 +36,9 @@ use ruviform_audio_core::midi_input::TimedMidiInput;
 use ruviform_graph::{Direction, NodeSpec, PortFormat, PortRole};
 use ruviform_media_core::{
     BlockContract, ClockEpochId, DeliveryPolicy, EngineFrame, LoopOccurrence, MidiEvent,
-    MusicalTimeSource, NOTE_LEDGER_CAPACITY, NoteLedger, PlanGeneration, ScheduleBudget,
-    ScheduledEvent, SpanSink, TransportGeneration, TransportPlan, TransportScheduler,
-    TransportSpan,
+    MusicalTimeSource, NOTE_LEDGER_CAPACITY, NoteLedger, PlanGeneration, RejectReason,
+    ScheduleBudget, ScheduleCorrelationToken, ScheduledApply, ScheduledEvent, SpanSink,
+    TransportCommand, TransportGeneration, TransportPlan, TransportScheduler, TransportSpan,
 };
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, Event, EventKind, EventList,
@@ -53,7 +53,10 @@ use ruviform_rt::RtContext;
 use ruviform_rt::{Consumer, Producer};
 
 use crate::attach::OfflineRenderAttestation;
-use crate::control::{NodeControl, NodeReport, ProcessOutcomeReport};
+use crate::control::{
+    NodeControl, NodeReport, ProcessOutcomeReport, SCHEDULED_GROUP_MAX_ITEMS,
+    ScheduledControlGroup, ScheduledControlItem, ScheduledControlRejectionKind,
+};
 use crate::input::InputStage;
 use crate::status::{Counter, NodeStatus};
 use crate::vault::PlanVault;
@@ -976,6 +979,207 @@ impl PluginNode {
         self.scheduler.frame_base()
     }
 
+    fn push_control_report(&mut self, report: NodeReport) {
+        if self.report_tx.try_push(report).is_err() {
+            self.status.bump(Counter::ReportOverflow);
+        }
+    }
+
+    /// Validates every item in a scheduled group before any vault, stamp,
+    /// or scheduler mutation. The scan is bounded by the fixed group
+    /// capacity; capability invalidation is sampled once as the
+    /// linearization point for this drain.
+    fn validate_scheduled_group(
+        &self,
+        group: &ScheduledControlGroup,
+    ) -> Result<(), (usize, ScheduledControlRejectionKind)> {
+        let callback_start = self.cursor;
+        let scheduler_epoch = self.scheduler.epoch();
+        let invalidated_through = self.status.param_capability_invalidated_through();
+        let mut install_count = 0usize;
+        let mut stamped_count = 0usize;
+
+        for item_index in 0..group.len() {
+            let Some(item) = group.get(item_index) else {
+                continue;
+            };
+            let apply_at = item.apply_at();
+            if apply_at.epoch() != scheduler_epoch {
+                return Err((
+                    item_index,
+                    ScheduledControlRejectionKind::InvalidEpoch {
+                        expected: scheduler_epoch,
+                        actual: apply_at.epoch(),
+                    },
+                ));
+            }
+            if apply_at.frame() < callback_start.frame() {
+                return Err((
+                    item_index,
+                    ScheduledControlRejectionKind::ApplyInPast { callback_start },
+                ));
+            }
+            if let Some(plan) = item.plan() {
+                if plan.frame_base != self.scheduler.frame_base() {
+                    return Err((item_index, ScheduledControlRejectionKind::FrameBaseMismatch));
+                }
+                install_count += 1;
+                if self.vault.len() + install_count > PLAN_VAULT_CAPACITY {
+                    return Err((item_index, ScheduledControlRejectionKind::VaultExceeded));
+                }
+
+                if let Some(capability_generation) = item.capability_generation() {
+                    if invalidated_through != 0
+                        && capability_generation.get() <= invalidated_through
+                    {
+                        return Err((item_index, ScheduledControlRejectionKind::CapabilityStale));
+                    }
+                    let generation = plan.generation;
+                    let existing_conflict = self
+                        .param_stamps
+                        .iter()
+                        .any(|stamp| stamp.plan_generation == generation);
+                    let group_conflict = (0..item_index).any(|prior_index| {
+                        group.get(prior_index).is_some_and(|prior| {
+                            prior.capability_generation().is_some()
+                                && prior.plan().is_some_and(|p| p.generation == generation)
+                        })
+                    });
+                    if existing_conflict || group_conflict {
+                        return Err((
+                            item_index,
+                            ScheduledControlRejectionKind::ParamStampConflict,
+                        ));
+                    }
+                    stamped_count += 1;
+                    if self.param_stamps.len() + stamped_count > self.param_stamps.capacity() {
+                        return Err((
+                            item_index,
+                            ScheduledControlRejectionKind::ParamStampOverflow,
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Emits one terminal rejection report per item in enqueue order. The
+    /// inline group is dropped before reporting; non-RT retention owns a
+    /// plan reference until this resolution is observed, so that drop can
+    /// never run a plan destructor on the RT path.
+    fn reject_scheduled_group(
+        &mut self,
+        sequence: u64,
+        group: ScheduledControlGroup,
+        failed_item: usize,
+        cause: ScheduledControlRejectionKind,
+    ) {
+        let mut outcomes = [None; SCHEDULED_GROUP_MAX_ITEMS];
+        for (item_index, item) in group.iter().enumerate() {
+            outcomes[item_index] = Some((item.correlation(), item.apply_at()));
+        }
+        let len = group.len();
+        drop(group);
+        for (item_index, outcome) in outcomes.iter().take(len).enumerate() {
+            let Some((correlation, apply_at)) = outcome else {
+                continue;
+            };
+            let kind = if item_index == failed_item {
+                cause
+            } else {
+                ScheduledControlRejectionKind::GroupAborted { failed_item }
+            };
+            self.push_control_report(NodeReport::ScheduledControlRejected {
+                group: sequence,
+                item: item_index,
+                kind,
+                correlation: *correlation,
+                apply_at: *apply_at,
+            });
+        }
+    }
+
+    /// Drains one atomic scheduled group. `CTRL_DRAIN_MAX` counts this as
+    /// one control message regardless of the bounded item count, so a
+    /// group larger than the message cap still commits in one callback.
+    fn apply_scheduled_group(&mut self, sequence: u64, group: ScheduledControlGroup) {
+        if let Err((failed_item, cause)) = self.validate_scheduled_group(&group) {
+            self.reject_scheduled_group(sequence, group, failed_item, cause);
+            return;
+        }
+
+        let seed = ScheduledApply::Transport {
+            command: TransportCommand::Stop,
+            apply_at: self.cursor,
+            correlation: ScheduleCorrelationToken::new(1),
+        };
+        let mut batch = [seed; SCHEDULED_GROUP_MAX_ITEMS];
+        for (item_index, item) in group.iter().enumerate() {
+            batch[item_index] = match item {
+                ScheduledControlItem::Transport {
+                    command,
+                    apply_at,
+                    correlation,
+                } => ScheduledApply::Transport {
+                    command: *command,
+                    apply_at: *apply_at,
+                    correlation: *correlation,
+                },
+                ScheduledControlItem::InstallPlan {
+                    plan,
+                    apply_at,
+                    correlation,
+                }
+                | ScheduledControlItem::InstallPlanStamped {
+                    plan,
+                    apply_at,
+                    correlation,
+                    ..
+                } => ScheduledApply::InstallPlan {
+                    plan,
+                    apply_at: *apply_at,
+                    correlation: *correlation,
+                },
+            };
+        }
+
+        if let Err(rejection) = self.scheduler.stage_scheduled_group(&batch[..group.len()]) {
+            let reason = rejection.receipt.reason;
+            let cause = match reason {
+                Some(RejectReason::BudgetExceeded) => ScheduledControlRejectionKind::Full,
+                Some(RejectReason::InvalidEpoch) => ScheduledControlRejectionKind::InvalidEpoch {
+                    expected: self.scheduler.epoch(),
+                    actual: rejection.receipt.requested_frame.epoch(),
+                },
+                Some(RejectReason::ApplyInPast) => ScheduledControlRejectionKind::ApplyInPast {
+                    callback_start: self.cursor,
+                },
+                Some(reason) => ScheduledControlRejectionKind::SchedulerRejected { reason },
+                None => ScheduledControlRejectionKind::SchedulerRejected {
+                    reason: RejectReason::InvalidCommand,
+                },
+            };
+            self.reject_scheduled_group(sequence, group, rejection.item, cause);
+            return;
+        }
+
+        for item in group.iter() {
+            if let Some(plan) = item.plan() {
+                let installed = self.vault.install(std::sync::Arc::clone(plan));
+                debug_assert!(installed, "validated vault capacity must not regress");
+                if let Some(capability_generation) = item.capability_generation() {
+                    self.param_stamps.push(PlanParamStamp {
+                        plan_generation: plan.generation,
+                        capability_generation: capability_generation.get(),
+                    });
+                }
+            }
+        }
+        drop(group);
+        self.push_control_report(NodeReport::ScheduledControlAccepted { group: sequence });
+    }
+
     /// Bounded control drain at callback head — `due_frames` are
     /// relative to the cursor *as it was before this callback*;
     /// `install_plan` vault-clones the `Arc` before staging.
@@ -1051,6 +1255,9 @@ impl PluginNode {
                             }
                         }
                     }
+                }
+                NodeControl::ScheduledGroup { sequence, group } => {
+                    self.apply_scheduled_group(sequence, group);
                 }
                 NodeControl::SetClock { epoch, frame } => {
                     // The scheduler rejects every callback whose start
