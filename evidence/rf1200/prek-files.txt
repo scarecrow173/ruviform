@@ -1,1 +1,15 @@
-crates/ruviform-audio-plugin-bridge/src/control.rs crates/ruviform-audio-plugin-bridge/src/dispatch.rs crates/ruviform-audio-plugin-bridge/src/lib.rs crates/ruviform-audio-plugin-bridge/src/node.rs crates/ruviform-media-core/src/lib.rs crates/ruviform-media-core/src/transport_schedule.rs crates/ruviform-audio-plugin-bridge/tests/scheduled_control.rs docs/designs/rf1200-scheduled-control-contract.md docs/impl/exp/rf1200-scheduled-control-contract.md docs/impl/ir/rf1200-scheduled-control-contract.md docs/specs/rf1200-scheduled-control-contract.md docs/test-specs/rf1200-scheduled-control-contract.md evidence/rf1200/
+crates/ruviform-audio-plugin-bridge/src/control.rs
+crates/ruviform-audio-plugin-bridge/src/dispatch.rs
+crates/ruviform-audio-plugin-bridge/src/lib.rs
+crates/ruviform-audio-plugin-bridge/src/node.rs
+crates/ruviform-audio-plugin-bridge/tests/scheduled_control.rs
+crates/ruviform-media-core/src/lib.rs
+crates/ruviform-media-core/src/transport_schedule.rs
+docs/designs/rf1200-scheduled-control-contract.md
+docs/impl/exp/rf1200-scheduled-control-contract.md
+docs/impl/ir/rf1200-scheduled-control-contract.md
+docs/specs/rf1200-scheduled-control-contract.md
+docs/test-specs/rf1200-scheduled-control-contract.md
+evidence/rf1200/lane-summary.txt
+evidence/rf1200/prek-files.txt
+evidence/rf1200/verification-report.md
