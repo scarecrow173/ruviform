@@ -72,15 +72,15 @@ name: consumer-verify
 # - audio-lens は crates/al-cli/tests/observability.rs（Logging 系）と
 #   crates/al-cli/tests/obs_noninterference.rs（f64/CLI/privacy 非干渉系）、
 #   synvelis は crates/synvelis-app/tests/logging.rs（Logging/subscriber/
-#   sink-failure 系）を rf628 lane から独立して file 単位 probe→run→record
-#   する。canonical file 不在は owner 付き not_run、probe 未完了はその
-#   outcome を写し、check/test 等の広い lane へ依存しない。
-# - synvelis の PCM/RT/Project logging/privacy non-interference oracle は
-#   canonical test file/command 未定義のため static な owner 付き not_run 行
-#   とし、rf628_oracle・test-rt・test-full で代用しない。
-# - lane 行は resolved_ruviform_sha と oracle を記録する。OBS canonical
-#   test が versioned fixture の利用を示さない限り fixture_version は記録
-#   せず、machine-readable emitter 未接続の expected/observed も捏造しない。
+#   sink-failure 系）と crates/synvelis-app/tests/obs_noninterference.rs
+#   （PCM/RT/Project logging/privacy 非干渉系）を rf628 lane から独立して
+#   file 単位 probe→run→record する。canonical file 不在は owner 付き
+#   not_run、probe 未完了はその outcome を写し、check/test 等の広い lane
+#   へ依存しない。
+# - lane 行は resolved_ruviform_sha と oracle を記録する。consumer-verify
+#   側の per-case ingest・fixture/case/version 意味論は exact tuple
+#   acceptance 側の後続 gate なので、fixture_version と lane 行の
+#   expected/observed は記録せず、値を捏造・転用しない。
 
 on:
   workflow_dispatch:
@@ -703,9 +703,10 @@ jobs:
             else
               rec "${CONSUMER_NAME}-rf628-oracle|$DEF|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER" "rf628 oracle (al-analysis --test rf628_oracle) @ ruviform $RUVIFORM_REV" "mise run test al-analysis --test rf628_oracle" "consumer oracle" "$(o '${{ steps.oracle_probe.outcome }}')" "oracle probe 未完了（consumer checkout/tuple 未確立）"
             fi
-            # OBS consumer oracle lane（Issue #281 / OBS-06）— fixture_version は
-            # OBS canonical test の versioned fixture 利用を確認できないため省略し、
-            # expected/observed も machine-readable emitter 未接続のため記録しない。
+            # OBS consumer oracle lane（Issue #281 / OBS-06）— consumer-verify 側の
+            # per-case ingest・fixture/case/version 意味論は exact tuple acceptance 側の
+            # 後続 gate。値を捏造・転用しないため、fixture_version と lane 行の
+            # expected/observed は記録せず lane outcome のみを残す。
             if [ "${{ steps.obs_oracle_probe.outputs.obs_logging }}" = "1" ]; then
               rec "${CONSUMER_NAME}-obs-logging-oracle|$DEF|$RUVIFORM_REV|observability" "OBS logging oracle (al-cli --test observability) @ ruviform $RUVIFORM_REV" "mise run test al-cli --test observability" "consumer obs oracle" "$(o '${{ steps.obs_al_logging.outcome }}')"
             elif [ "${{ steps.obs_oracle_probe.outputs.obs_logging }}" = "0" ]; then
@@ -1048,22 +1049,29 @@ jobs:
           git lfs pull
           mise run test synvelis-recording --test rf628_oracle_rt_alloc
       # OBS consumer oracle lane（Issue #281 / OBS-06）。rf628 oracle と独立に
-      # Logging の canonical test file を probe し、存在すれば canonical command
-      # で実行する。PCM/RT/Project non-interference oracle は canonical test が
-      # 未定義のため実行せず、record 側で owner 付き not_run を記録する。
+      # Logging / non-interference の canonical test file を probe し、存在すれば
+      # file ごとの canonical command で実行する。check/test lane の成否には
+      # 依存しない（独立 oracle 判定）。
       - name: OBS oracle test probe (consumer checkout)
         id: obs_oracle_probe
         if: steps.gate.outputs.gate == 'run' && steps.resolution.outputs.tuple_ok == 'true' && steps.presence.outputs.presence == 'present'
         run: |
           set -euo pipefail
-          obs_logging=0
+          obs_logging=0; obs_noninterference=0
           [ -f "$CONSUMER_DIR/crates/synvelis-app/tests/logging.rs" ] && obs_logging=1
+          [ -f "$CONSUMER_DIR/crates/synvelis-app/tests/obs_noninterference.rs" ] && obs_noninterference=1
           echo "obs_logging=$obs_logging" >> "$GITHUB_OUTPUT"
+          echo "obs_noninterference=$obs_noninterference" >> "$GITHUB_OUTPUT"
       - name: OBS logging oracle lane (synvelis-app --test logging)
         id: obs_sv_logging
         if: steps.gate.outputs.gate == 'run' && steps.resolution.outputs.tuple_ok == 'true' && steps.presence.outputs.presence == 'present' && steps.fetch.outcome == 'success' && steps.obs_oracle_probe.outputs.obs_logging == '1'
         working-directory: ${{ runner.temp }}/synvelis
         run: mise run test synvelis-app --test logging
+      - name: OBS non-interference oracle lane (synvelis-app --test obs_noninterference)
+        id: obs_sv_noninterference
+        if: steps.gate.outputs.gate == 'run' && steps.resolution.outputs.tuple_ok == 'true' && steps.presence.outputs.presence == 'present' && steps.fetch.outcome == 'success' && steps.obs_oracle_probe.outputs.obs_noninterference == '1'
+        working-directory: ${{ runner.temp }}/synvelis
+        run: mise run test synvelis-app --test obs_noninterference
       # UI headless lane 群（sync-ui-deps は内部 git fetch — cleanup より前）。
       - name: sync-ui-deps (vendor を候補 SHA で再生成)
         id: sync_ui
@@ -1274,9 +1282,10 @@ jobs:
             else
               rec "${CONSUMER_NAME}-rf628-oracle-rt-alloc|$DEF|$RUVIFORM_REV|rf628_oracle_rt_alloc|$FIXTURE_VER" "rf628 oracle RT-alloc (synvelis-recording --test rf628_oracle_rt_alloc) @ ruviform $RUVIFORM_REV" "mise run test synvelis-recording --test rf628_oracle_rt_alloc" "consumer oracle" "$(o '${{ steps.oracle_probe.outcome }}')" "oracle probe 未完了（consumer checkout/tuple 未確立）"
             fi
-            # OBS consumer oracle lane（Issue #281 / OBS-06）— fixture_version は
-            # OBS canonical test の versioned fixture 利用を確認できないため省略し、
-            # expected/observed も machine-readable emitter 未接続のため記録しない。
+            # OBS consumer oracle lane（Issue #281 / OBS-06）— consumer-verify 側の
+            # per-case ingest・fixture/case/version 意味論は exact tuple acceptance 側の
+            # 後続 gate。値を捏造・転用しないため、fixture_version と lane 行の
+            # expected/observed は記録せず lane outcome のみを残す。
             if [ "${{ steps.obs_oracle_probe.outputs.obs_logging }}" = "1" ]; then
               rec "${CONSUMER_NAME}-obs-logging-oracle|$DEF|$RUVIFORM_REV|logging" "OBS logging oracle (synvelis-app --test logging) @ ruviform $RUVIFORM_REV" "mise run test synvelis-app --test logging" "consumer obs oracle" "$(o '${{ steps.obs_sv_logging.outcome }}')"
             elif [ "${{ steps.obs_oracle_probe.outputs.obs_logging }}" = "0" ]; then
@@ -1284,10 +1293,13 @@ jobs:
             else
               rec "${CONSUMER_NAME}-obs-logging-oracle|$DEF|$RUVIFORM_REV|logging" "OBS logging oracle (synvelis-app --test logging) @ ruviform $RUVIFORM_REV" "mise run test synvelis-app --test logging" "consumer obs oracle" "$(o '${{ steps.obs_oracle_probe.outcome }}')" "OBS oracle probe 未完了（consumer checkout/tuple 未確立）"
             fi
-            # SV PCM/RT/Project logging/privacy non-interference oracle は canonical
-            # test file/command 未定義。ruviform 側で製品 oracle を実装せず、owner
-            # 付き not_run として正直に記録する（rf628/test-rt/test-full 代用禁止）。
-            rec "${CONSUMER_NAME}-obs-noninterference-oracle|$DEF|$RUVIFORM_REV|obs_noninterference" "OBS PCM/RT/Project non-interference oracle" "-" "consumer obs oracle" "not_run" "canonical test file/command 未定義（scarecrow173/synvelis#28 Owner — Synvelis 側で canonical oracle を実装し、file/command を含む consumer ref で再実行。rf628_oracle/rf628_oracle_rt_alloc/test-rt/test-full 代用の偽 pass 禁止）"
+            if [ "${{ steps.obs_oracle_probe.outputs.obs_noninterference }}" = "1" ]; then
+              rec "${CONSUMER_NAME}-obs-noninterference-oracle|$DEF|$RUVIFORM_REV|obs_noninterference" "OBS non-interference oracle (synvelis-app --test obs_noninterference) @ ruviform $RUVIFORM_REV" "mise run test synvelis-app --test obs_noninterference" "consumer obs oracle" "$(o '${{ steps.obs_sv_noninterference.outcome }}')"
+            elif [ "${{ steps.obs_oracle_probe.outputs.obs_noninterference }}" = "0" ]; then
+              rec "${CONSUMER_NAME}-obs-noninterference-oracle|$DEF|$RUVIFORM_REV|obs_noninterference" "OBS non-interference oracle (synvelis-app --test obs_noninterference) @ ruviform $RUVIFORM_REV" "mise run test synvelis-app --test obs_noninterference" "consumer obs oracle" "not_run" "consumer ref に obs_noninterference test 未同梱（scarecrow173/synvelis#28 Owner — canonical file crates/synvelis-app/tests/obs_noninterference.rs を含む consumer ref で再実行。rf628_oracle/rf628_oracle_rt_alloc/test-rt/test-full 代用の偽 pass 禁止）"
+            else
+              rec "${CONSUMER_NAME}-obs-noninterference-oracle|$DEF|$RUVIFORM_REV|obs_noninterference" "OBS non-interference oracle (synvelis-app --test obs_noninterference) @ ruviform $RUVIFORM_REV" "mise run test synvelis-app --test obs_noninterference" "consumer obs oracle" "$(o '${{ steps.obs_oracle_probe.outcome }}')" "OBS oracle probe 未完了（consumer checkout/tuple 未確立）"
+            fi
             rec "${CONSUMER_NAME}-ui-vendor-sync|$DEF" "mise run sync-ui-deps (vendor 再生成)" "mise run sync-ui-deps" "ui vendor" "$(o '${{ steps.sync_ui.outcome }}')"
             rec "${CONSUMER_NAME}-ui-setup|$DEF" "mise run setup-ui (npm ci)" "mise run setup-ui" "ui headless" "$(o '${{ steps.setup_ui.outcome }}')"
             rec "${CONSUMER_NAME}-ui-check|$DEF" "mise run check-ui (typecheck+vendor)" "mise run check-ui" "ui headless" "$(o '${{ steps.check_ui.outcome }}')"

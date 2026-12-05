@@ -404,6 +404,15 @@ for (const [name, job] of [
             runId: "obs_sv_logging",
             owner: "scarecrow173/synvelis#28",
           },
+          {
+            slug: "obs-noninterference-oracle",
+            path: "crates/synvelis-app/tests/obs_noninterference.rs",
+            command: "mise run test synvelis-app --test obs_noninterference",
+            oracle: "obs_noninterference",
+            probe: "obs_noninterference",
+            runId: "obs_sv_noninterference",
+            owner: "scarecrow173/synvelis#28",
+          },
         ];
     const record = job.slice(job.indexOf("Record evidence"));
     const presence = name === "verify-synvelis" ? " && steps.presence.outputs.presence == 'present'" : "";
@@ -426,19 +435,22 @@ for (const [name, job] of [
         `${lane.slug} must have probe-run-record 3 branches with resolved sha + oracle and no fixture_version`);
       assert.ok(record.includes(`（${lane.owner} Owner`),
         `${lane.slug} target-absent row must keep owner ${lane.owner}`);
+      const absentRows = record.split("\n").filter((line) =>
+        line.includes(`-${lane.slug}|`) && line.includes('"not_run"'));
+      assert.equal(absentRows.length, 1,
+        `${lane.slug} must have exactly one target-absent not_run row`);
+      assert.ok(absentRows[0].includes("代用の偽 pass 禁止"),
+        `${lane.slug} target-absent row must forbid substitute lanes`);
       assert.ok(record.includes("OBS oracle probe 未完了（consumer checkout/tuple 未確立）"),
         `${lane.slug} probe-incomplete branch missing`);
     }
     if (name === "verify-synvelis") {
-      const staticRow = 'rec "${CONSUMER_NAME}-obs-noninterference-oracle|$DEF|$RUVIFORM_REV|obs_noninterference" "OBS PCM/RT/Project non-interference oracle" "-" "consumer obs oracle" "not_run"';
-      assert.ok(record.includes(staticRow),
-        "SV full non-interference oracle must be a static owner not_run row");
-      assert.ok(record.includes("canonical test file/command 未定義"),
-        "SV full non-interference row must state that the canonical test is undefined");
-      assert.ok(record.includes("scarecrow173/synvelis#28 Owner"),
-        "SV full non-interference row must keep scarecrow173/synvelis#28 as owner");
       assert.ok(record.includes("rf628_oracle/rf628_oracle_rt_alloc/test-rt/test-full 代用の偽 pass 禁止"),
-        "SV full non-interference row must forbid substitute lanes");
+        "SV non-interference target-absent row must forbid broad/rt substitute lanes");
+      assert.ok(!record.includes('"OBS PCM/RT/Project non-interference oracle" "-"'),
+        "SV non-interference oracle must not remain a static command-less row");
+      assert.ok(!record.includes("canonical test file/command 未定義"),
+        "SV non-interference oracle must not keep the stale undefined-canonical reason");
     }
   });
 }
@@ -452,6 +464,8 @@ test("contract: OBS canonical map matches doc chain and honest evidence boundary
     "mise run test al-cli --test obs_noninterference",
     "crates/synvelis-app/tests/logging.rs",
     "mise run test synvelis-app --test logging",
+    "crates/synvelis-app/tests/obs_noninterference.rs",
+    "mise run test synvelis-app --test obs_noninterference",
     "obs-logging-oracle",
     "obs-noninterference-oracle",
     "scarecrow173/audio-lens#127",
@@ -595,13 +609,17 @@ for (const [name, job] of [
     }
     // default classification constant exists and is the headless/infra default
     assert.ok(/DEF="OS-L1\|deterministic-backend\|Required"/.test(job), "DEF default classification missing");
-    // resolved_ruviform_sha is bound only on candidate-bound rows: GUI
-    // contract rows (boundary+semantic x3), rf628 consumer oracle rows, and
-    // OBS consumer oracle rows. OBS rows omit fixture_version honestly.
+    // resolved_ruviform_sha is bound only on candidate-bound rows. The count
+    // is derived from record branches, not lane count: GUI boundary/semantic
+    // rows (2 lanes x 3 branches = 6), rf628 oracle file rows (AL 1 file x 3
+    // branches = 3; SV 2 files x 3 branches = 6), and OBS oracle file rows
+    // (AL logging+non-interference 2 files x 3 branches = 6; SV
+    // logging+non-interference 2 files x 3 branches = 6). OBS rows omit
+    // fixture_version honestly.
     const rshaRows = specs.filter((s) => s.includes("$RUVIFORM_REV"));
-    const expectedRsha = name === "verify-audiolens" ? 15 : 16;
+    const expectedRsha = name === "verify-audiolens" ? 15 : 18;
     assert.ok(rshaRows.length === expectedRsha,
-      `expected ${expectedRsha} candidate-bound rows (gui x3 + oracle file rows), got ${rshaRows.length}`);
+      `expected ${expectedRsha} candidate-bound rows (gui 6 + rf628 file rows + OBS file rows), got ${rshaRows.length}`);
     for (const s of rshaRows) {
       assert.ok(/-(gui-(boundary|semantic)|rf628-oracle(-rt-alloc)?)\|/.test(s)
         || s.includes("-obs-logging-oracle|") || s.includes("-obs-noninterference-oracle|"),
