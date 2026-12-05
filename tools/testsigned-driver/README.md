@@ -8,7 +8,7 @@ runner job から呼ばれ、test-signed driver package（`drivers/testsigned-nu
 | ファイル | 役割 |
 | --- | --- |
 | `probe-stage.ps1` | workflow の各 step が dot-source する stage 記録ヘルパ。`Out-Probe`（生ログ tee）・`Add-StageRecord`/`Get-StageStatus`（stage↔status の JSON 記録 — `ok`/`absent`/`blocked`/`not_run`/`error`）・`Set-ProbeState`/`Get-ProbeState`（証明書 thumbprint・published INF 名・devnode instance id の stage 間受け渡し）・`Find-Tool`（PATH → `Windows Kits\10\bin` 探索）。 |
-| `TestDevice.ps1` | root-enumerated devnode の作成・driver 結合・削除。runner に `devcon` が absent（`evidence/rf952/probe-env-*.txt` 実測）のため、`devcon install` 相当を setupapi/newdev の P/Invoke（`SetupDiCreateDeviceInfo` → `DIF_REGISTERDEVICE` → `newdev!UpdateDriverForPlugAndPlayDevices`）で実装する。`-Action remove` は `DiUninstallDevice` 経路。 |
+| `TestDevice.ps1` | root-enumerated devnode の作成・driver 結合・削除。runner に `devcon` が absent（`evidence/rf952/probe-env-*.txt` 実測）のため、`devcon install` 相当を setupapi/newdev の P/Invoke（`SetupDiCreateDeviceInfo` → `DIF_REGISTERDEVICE` → `newdev!UpdateDriverForPlugAndPlayDevices`）で実装する。`-Action remove` は `DiUninstallDevice` 経路、`-Action eject` は SurpriseRemovalOK device 向けの `CM_Request_Device_Eject` 経路で、veto/failure 時も capability bitmask・CONFIGRET・veto detail を出力してから fail-closed に終了する。cleanup/uninstall は `remove` を authoritative に使う。 |
 
 ## 実行前提
 

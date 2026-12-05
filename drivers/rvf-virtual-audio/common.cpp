@@ -1733,9 +1733,12 @@ Return Value:
 
 --*/
 {
-    UNREFERENCED_PARAMETER(PowerDeviceCaps);
-
     DPF_ENTER(("[CAdapterCommon::QueryDeviceCapabilities]"));
+
+    // Root-enumerated software endpoints are dynamically removable and carry
+    // no physical-device state that must be quiesced before disappearance.
+    PowerDeviceCaps->Removable = TRUE;
+    PowerDeviceCaps->SurpriseRemovalOK = TRUE;
 
     return (STATUS_SUCCESS);
 } // QueryDeviceCapabilities
