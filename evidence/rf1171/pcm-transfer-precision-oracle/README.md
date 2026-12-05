@@ -92,7 +92,7 @@ io-wav 接続の 3 OS 状態:
 
 | OS / Arch | 状態 | 理由と後続 |
 | --- | --- | --- |
-| Windows / x86_64 | ローカル Pass、CI Required / NotRun | 上表の対象 SHA で Pass。push 後に確認したが、ci.yml は workflow_dispatch/schedule 専用で push 触发の branch CI は存在しない。対象 SHA の 3OS 証拠は Daily CI/Coordinator 側で取得する |
+| Windows / x86_64 | ローカル Pass、CI Required / NotRun | 上表の対象 SHA で Pass。push 後に確認したが、ci.yml は workflow_dispatch/schedule 専用で push を契機とする branch CI は存在しない。対象 SHA の 3OS 証拠は Daily CI/Coordinator 側で取得する |
 | macOS / aarch64 | Required / NotRun | 正規 CI/workflow で未実行 |
 | Linux / x86_64 | Required / NotRun | 正規 CI/workflow で未実行 |
 
