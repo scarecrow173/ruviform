@@ -23,6 +23,11 @@ ruviform-io-symphonia = { path = "../ruviform-io-symphonia" }
 # Staged-publish lifecycle in the contract tests (Issue #305): the
 # backend is generic over `MediaSink`; `StagedFile` satisfies it.
 ruviform-io-file = { path = "../ruviform-io-file" }
+# rf#1171 oracle connection: integration tests reuse the existing
+# independent PCM oracle implementations without copying them. This is a
+# dev-dependency only, so the production dependency graph and downstream
+# feature resolution do not include the test-only crate.
+ruviform-audio-test = { path = "../ruviform-audio-test" }
 # - proptest: Issue #806 D層 formal verification slice 4 — RIFF/WAVE
 #   serialization・canonical f32→wire conversion・muxer
 #   finalize/WavReceipt 契約の property suite

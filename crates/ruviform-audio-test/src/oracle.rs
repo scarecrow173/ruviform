@@ -561,6 +561,54 @@ fn assert_precision<Source: Copy + std::fmt::LowerHex, Target: Copy + Eq + std::
     Ok(())
 }
 
+/// Describes one binary32 bit word for PCM witness output.
+///
+/// The classification inspects the integer exponent and fraction fields
+/// directly, so witness formatting never depends on a floating-point
+/// operation. The zero class does not distinguish the sign bit; the bits
+/// printed beside it carry that information.
+#[must_use]
+pub fn pcm_describe_f32_bits(bits: u32) -> String {
+    let class = classify_float_bits(
+        u64::from((bits >> 23) & 0xff),
+        u64::from(bits & 0x007f_ffff),
+        0xff,
+        22,
+    );
+    format!("f32 {bits:#010x} {class}")
+}
+
+/// Describes one binary64 bit word for PCM witness output.
+///
+/// The classification inspects integer fields directly for the same
+/// reason as [`pcm_describe_f32_bits`].
+#[must_use]
+pub fn pcm_describe_f64_bits(bits: u64) -> String {
+    let class = classify_float_bits(
+        (bits >> 52) & 0x7ff,
+        bits & 0x000f_ffff_ffff_ffff,
+        0x7ff,
+        51,
+    );
+    format!("f64 {bits:#018x} {class}")
+}
+
+fn classify_float_bits(
+    exponent: u64,
+    fraction: u64,
+    max_exponent: u64,
+    quiet_bit: u32,
+) -> &'static str {
+    match (exponent, fraction) {
+        (0, 0) => "zero",
+        (0, _) => "subnormal",
+        (e, 0) if e == max_exponent => "infinity",
+        (e, f) if e == max_exponent && f & (1 << quiet_bit) == 0 => "sNaN",
+        (e, _) if e == max_exponent => "qNaN",
+        _ => "normal",
+    }
+}
+
 const F32_INFINITY: u32 = 0x7f80_0000;
 const F64_INFINITY: u64 = 0x7ff0_0000_0000_0000;
 const F32_FRACTION_MASK: u32 = 0x007f_ffff;

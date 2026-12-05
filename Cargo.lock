@@ -6848,6 +6848,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "ruviform-audio-core",
+ "ruviform-audio-test",
  "ruviform-io-file",
  "ruviform-io-symphonia",
  "ruviform-media-core",
