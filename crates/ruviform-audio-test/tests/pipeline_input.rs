@@ -8,16 +8,34 @@
 
 mod backend_support;
 
+use std::sync::Mutex;
+
 use backend_support::*;
-use ruviform_audio_core::SampleRate;
-use ruviform_audio_core::device::DeviceError;
+use ruviform_audio::typed::{
+    Compiler, FactoryError, GraphProcessor, GraphRuntime, InstalledInfo, NodeFactory, NodeIo,
+    PrepareOutcome, RtRuntime,
+};
+use ruviform_audio_core::device::{
+    BufferSize, DEVICE_CLOCK_TIMEBASE, Device, DeviceError, DeviceId, DeviceResult,
+    InputCallbackInfo, InputDataCallback, InputErrorCallback, InputStream, InputStreamConfig,
+    InputTimestamp, OutputDataCallback, OutputErrorCallback, OutputStream, OutputStreamConfig,
+    StreamLatency, SupportedBufferSize, SupportedInputFormat, SupportedOutputFormat,
+};
+use ruviform_audio_core::{AudioBufferView, AudioFormat, SampleRate};
 use ruviform_audio_test::backend::{ScriptedBackend, ScriptedDeviceHandle, StreamFault};
 use ruviform_audio_test::oracle::PcmCompare;
 use ruviform_audio_test::pcm::{PcmFixture, PcmPattern, PcmScenario, PcmSegment};
 use ruviform_audio_test::pipeline::{
-    InputPipeline, PipelineError, compare_planar, expected_block, pipeline_compiler_config,
-    scale_expected,
+    CaptureBlock, InputCapture, InputPipeline, PipelineError, compare_planar, expected_block,
+    expected_fixture_block, pipeline_compiler_config, scale_expected,
 };
+use ruviform_graph::{
+    Activation, Availability, ConnDef, Direction, EdgeDelay, GraphBuilder, GraphSpec, Multiplicity,
+    NodeDef, NodeId, NodeKind, NodeSpec, PortDef, PortFormat, PortId, PortRef, PortRole,
+    ValidatedGraph, Validator,
+};
+use ruviform_media_core::{ClockDomainId, MediaTime};
+use ruviform_rt::RtContext;
 
 /// Sine is transcendental — the established epsilon for this oracle.
 const SINE_EPS: f32 = 1e-5;
@@ -53,6 +71,322 @@ fn expected_output(
         &expected_block(scenario, start_frame, frames, channels),
         GAIN,
     )
+}
+
+#[derive(Copy, Clone)]
+struct NoPositionInputBlock {
+    frames: usize,
+    callback_nanos: i64,
+}
+
+/// Input-only fake whose backend contract honestly cannot report either
+/// capture instants or frame positions. PCM still has a deterministic
+/// logical position inside the fixture; it is just never reported in
+/// `InputCallbackInfo`.
+struct NoPositionInputDevice {
+    format: AudioFormat,
+    fixture: PcmFixture,
+    script: Vec<NoPositionInputBlock>,
+}
+
+impl NoPositionInputDevice {
+    fn new(fixture: PcmFixture, script: Vec<NoPositionInputBlock>) -> Self {
+        Self {
+            format: stereo_format(),
+            fixture,
+            script,
+        }
+    }
+}
+
+impl Device for NoPositionInputDevice {
+    fn name(&self) -> DeviceResult<String> {
+        Ok("no-position-input".to_owned())
+    }
+
+    fn id(&self) -> DeviceResult<Option<DeviceId>> {
+        Ok(None)
+    }
+
+    fn default_output_format(&self) -> DeviceResult<AudioFormat> {
+        Err(DeviceError::Unsupported)
+    }
+
+    fn supported_output_formats(&self) -> DeviceResult<Vec<SupportedOutputFormat>> {
+        Ok(Vec::new())
+    }
+
+    fn open_output_stream(
+        &self,
+        _config: &OutputStreamConfig,
+        _data_callback: OutputDataCallback,
+        _error_callback: OutputErrorCallback,
+    ) -> DeviceResult<Box<dyn OutputStream>> {
+        Err(DeviceError::Unsupported)
+    }
+
+    fn default_input_format(&self) -> DeviceResult<AudioFormat> {
+        Ok(self.format)
+    }
+
+    fn supported_input_formats(&self) -> DeviceResult<Vec<SupportedInputFormat>> {
+        Ok(vec![SupportedInputFormat {
+            channels: 2,
+            min_sample_rate: 48_000,
+            max_sample_rate: 48_000,
+            buffer_size: SupportedBufferSize::Unknown,
+            sample_format: ruviform_audio_core::SampleFormat::F32,
+        }])
+    }
+
+    fn open_input_stream(
+        &self,
+        config: &InputStreamConfig,
+        data_callback: InputDataCallback,
+        _error_callback: InputErrorCallback,
+    ) -> DeviceResult<Box<dyn InputStream>> {
+        if config.format != self.format {
+            return Err(DeviceError::UnsupportedConfig);
+        }
+        Ok(Box::new(NoPositionInputStream {
+            format: self.format,
+            fixture: self.fixture,
+            script: self.script.clone(),
+            data_callback: Mutex::new(data_callback),
+            started: Mutex::new(false),
+        }))
+    }
+}
+
+struct NoPositionInputStream {
+    format: AudioFormat,
+    fixture: PcmFixture,
+    script: Vec<NoPositionInputBlock>,
+    data_callback: Mutex<InputDataCallback>,
+    started: Mutex<bool>,
+}
+
+impl InputStream for NoPositionInputStream {
+    fn start(&self) -> DeviceResult<()> {
+        {
+            let mut started = self.started.lock().unwrap();
+            if *started {
+                return Ok(());
+            }
+            *started = true;
+        }
+
+        let channels = self.format.layout.channels() as usize;
+        let mut position = 0_u64;
+        let mut callback = self.data_callback.lock().unwrap();
+        for block in &self.script {
+            let mut scratch = vec![0.0_f32; channels * block.frames];
+            for ch in 0..channels {
+                let start = ch * block.frames;
+                self.fixture.fill_channel(
+                    u16::try_from(ch).unwrap_or(u16::MAX),
+                    position,
+                    &mut scratch[start..start + block.frames],
+                );
+            }
+            let info = InputCallbackInfo {
+                timestamp: InputTimestamp {
+                    callback: MediaTime::new(block.callback_nanos, DEVICE_CLOCK_TIMEBASE),
+                    capture: None,
+                },
+                clock_domain: ClockDomainId::MONOTONIC,
+                frame_position: None,
+            };
+            callback(
+                AudioBufferView::try_new(&scratch, channels, block.frames)
+                    .map_err(|_| DeviceError::UnsupportedConfig)?,
+                info,
+            );
+            position = position.saturating_add(block.frames as u64);
+        }
+        Ok(())
+    }
+
+    fn stop(&self) -> DeviceResult<()> {
+        *self.started.lock().unwrap() = false;
+        Ok(())
+    }
+
+    fn format(&self) -> AudioFormat {
+        self.format
+    }
+
+    fn buffer_size(&self) -> DeviceResult<BufferSize> {
+        Ok(BufferSize::Default)
+    }
+
+    fn now(&self) -> DeviceResult<MediaTime> {
+        Ok(MediaTime::new(0, DEVICE_CLOCK_TIMEBASE))
+    }
+
+    fn clock_domain(&self) -> ClockDomainId {
+        ClockDomainId::MONOTONIC
+    }
+
+    fn input_latency(&self) -> DeviceResult<Option<StreamLatency>> {
+        Ok(None)
+    }
+}
+
+struct HalfGainNode;
+
+impl GraphProcessor for HalfGainNode {
+    fn process(&mut self, io: &mut NodeIo<'_>, _ctx: &RtContext) {
+        let input = io.input(0);
+        for o in 0..io.outputs() {
+            let Some(mut out) = io.output(o) else {
+                continue;
+            };
+            for ch in 0..out.channels() {
+                let Some(plane) = out.channel_mut(ch) else {
+                    continue;
+                };
+                match input.as_ref().and_then(|view| view.channel(ch)) {
+                    Some(src) => {
+                        for (dst, src) in plane.iter_mut().zip(src.iter()) {
+                            *dst = src * GAIN;
+                        }
+                    }
+                    None => plane.fill(0.0),
+                }
+            }
+        }
+    }
+}
+
+struct HalfGainFactory {
+    node: NodeId,
+}
+
+impl NodeFactory for HalfGainFactory {
+    fn prepare(
+        &mut self,
+        node: &NodeSpec,
+        _existing: Option<&InstalledInfo>,
+    ) -> Result<PrepareOutcome, FactoryError> {
+        if node.id() == self.node && node.kind() == NodeKind::Processor {
+            Ok(PrepareOutcome::New(Box::new(HalfGainNode)))
+        } else {
+            Ok(PrepareOutcome::Boundary)
+        }
+    }
+}
+
+fn port(direction: Direction, format: PortFormat) -> PortDef {
+    PortDef {
+        direction,
+        role: PortRole::Main,
+        format,
+        multiplicity: Multiplicity::unbounded(0),
+        capabilities: Vec::new(),
+        availability: Availability::Always,
+        activation: Activation::Enabled,
+    }
+}
+
+fn conn(from: PortRef, to: PortRef) -> ConnDef {
+    ConnDef {
+        from,
+        to,
+        delay: EdgeDelay::Zero,
+        channel_map: None,
+    }
+}
+
+fn gain_chain_spec(format: AudioFormat) -> (GraphSpec, NodeId, PortId, PortId) {
+    let port_format = PortFormat::Audio(format);
+    let mut builder = GraphBuilder::new();
+    let (source, source_ports) = builder.add_node(&NodeDef {
+        kind: NodeKind::Source,
+        ports: vec![port(Direction::Output, port_format)],
+    });
+    let (processor, processor_ports) = builder.add_node(&NodeDef {
+        kind: NodeKind::Processor,
+        ports: vec![
+            port(Direction::Input, port_format),
+            port(Direction::Output, port_format),
+        ],
+    });
+    let (sink, sink_ports) = builder.add_node(&NodeDef {
+        kind: NodeKind::Sink,
+        ports: vec![port(Direction::Input, port_format)],
+    });
+    builder.connect(&conn(
+        PortRef {
+            node: source,
+            port: source_ports[0],
+        },
+        PortRef {
+            node: processor,
+            port: processor_ports[0],
+        },
+    ));
+    builder.connect(&conn(
+        PortRef {
+            node: processor,
+            port: processor_ports[1],
+        },
+        PortRef {
+            node: sink,
+            port: sink_ports[0],
+        },
+    ));
+    (builder.build(), processor, source_ports[0], sink_ports[0])
+}
+
+fn gain_runtime(format: AudioFormat) -> (GraphRuntime, RtRuntime, PortId, PortId) {
+    let (spec, processor, input_port, output_port) = gain_chain_spec(format);
+    let graph: ValidatedGraph = Validator::validate(&spec).expect("valid gain graph");
+    let compiler = pipeline_compiler_config(1024);
+    let (mut runtime, rt) = GraphRuntime::new(&compiler, 16, 16);
+    let mut factory = HalfGainFactory { node: processor };
+    let plan = Compiler::new(compiler)
+        .compile(
+            &graph,
+            &mut factory,
+            runtime.registry(),
+            runtime.allocator(),
+            runtime.generation() + 1,
+        )
+        .expect("compile gain graph");
+    runtime.publish(plan).expect("publish gain graph");
+    (runtime, rt, input_port, output_port)
+}
+
+fn drive_gain_block(
+    rt: &mut RtRuntime,
+    input_port: PortId,
+    output_port: PortId,
+    block: &CaptureBlock,
+) -> Vec<f32> {
+    let frames = block.frames as usize;
+    {
+        let mut slot = rt
+            .input_writer(input_port, frames)
+            .expect("graph input port");
+        for ch in 0..usize::from(block.channels) {
+            let src = block.channel(ch).expect("capture channel");
+            let plane = slot.data.channel_mut(ch).expect("runtime input channel");
+            plane[..frames].copy_from_slice(src);
+        }
+    }
+    let ctx = RtContext::mint();
+    rt.process(frames, &ctx).expect("typed runtime process");
+    let view = rt.output_reader(output_port).expect("graph output port");
+    let valid = usize::try_from(view.frames_valid).unwrap_or(0);
+    assert_eq!(valid, frames, "typed runtime output frame count");
+    let channels = usize::from(view.channels);
+    let mut observed = Vec::with_capacity(channels * valid);
+    for ch in 0..channels {
+        observed
+            .extend_from_slice(&view.data.channel(ch).expect("runtime output channel")[..valid]);
+    }
+    observed
 }
 
 #[test]
@@ -315,6 +649,98 @@ fn capture_none_fault_still_processes_pcm() {
     // the block still processed (PCM flowed through the runtime).
     assert!(blocks[0].capture.is_none());
     assert_eq!(blocks[0].frames, 256);
+}
+
+#[test]
+fn no_position_split_chunks_keep_none_boundaries_through_typed_runtime() {
+    let invocation_ns = 1_000_000_000;
+    let next_invocation_ns = 1_010_219_800;
+    let script = vec![
+        NoPositionInputBlock {
+            frames: 480,
+            callback_nanos: invocation_ns,
+        },
+        NoPositionInputBlock {
+            frames: 480,
+            callback_nanos: invocation_ns,
+        },
+        NoPositionInputBlock {
+            frames: 96,
+            callback_nanos: invocation_ns,
+        },
+        NoPositionInputBlock {
+            frames: 480,
+            callback_nanos: next_invocation_ns,
+        },
+    ];
+    let fixture = stereo_fixture();
+    let device = NoPositionInputDevice::new(fixture, script);
+    let (mut capture, data_callback) = InputCapture::pair(2, 480, 4);
+    let stream = device
+        .open_input_stream(&in_config(), data_callback, Box::new(|_| {}))
+        .expect("open no-position input");
+    let (_runtime, mut rt, input_port, output_port) = gain_runtime(in_config().format);
+
+    stream.start().expect("start no-position input");
+    stream.stop().expect("stop no-position input");
+
+    let mut blocks = Vec::with_capacity(4);
+    capture.drain_into(&mut blocks);
+    assert_eq!(blocks.len(), 4);
+    assert_eq!(
+        blocks.iter().map(|block| block.frames).collect::<Vec<_>>(),
+        vec![480, 480, 96, 480]
+    );
+    assert_eq!(
+        blocks
+            .iter()
+            .map(|block| block.info.timestamp.callback.value())
+            .collect::<Vec<_>>(),
+        vec![
+            invocation_ns,
+            invocation_ns,
+            invocation_ns,
+            next_invocation_ns
+        ]
+    );
+    assert!(
+        blocks
+            .iter()
+            .all(|block| block.info.timestamp.capture.is_none()),
+        "capture=None must propagate without substitution"
+    );
+    assert!(
+        blocks
+            .iter()
+            .all(|block| block.info.frame_position.is_none()),
+        "frame_position=None must propagate without synthesis"
+    );
+
+    let mut logical_position = 0_u64;
+    for (index, block) in blocks.iter().enumerate() {
+        let observed = drive_gain_block(&mut rt, input_port, output_port, block);
+        let expected = scale_expected(
+            &expected_fixture_block(&fixture, logical_position, block.frames, block.channels),
+            GAIN,
+        );
+        compare_planar(
+            &observed,
+            block.frames,
+            block.channels,
+            &expected,
+            PcmCompare::AbsEpsilon(SINE_EPS),
+        )
+        .unwrap_or_else(|error| panic!("no-position block {index} mismatch: {error}"));
+        logical_position = logical_position.saturating_add(u64::from(block.frames));
+    }
+    assert_eq!(logical_position, 1_536);
+
+    let counters = capture.counters();
+    assert_eq!(counters.delivered, 4);
+    assert_eq!(counters.starved, 0);
+    assert_eq!(counters.rejected_shape, 0);
+    assert_eq!(counters.overflow, 0);
+    assert_eq!(counters.recycle_dropped, 0);
 }
 
 #[test]
