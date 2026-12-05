@@ -4,7 +4,7 @@ type: "spec"
 status: "proposed"
 title: "rf#1200 scheduled control contract"
 created: "2026-12-05"
-updated: "2026-12-05"
+updated: "2026-12-06"
 owners:
   - "scarecrow173"
 relations:
@@ -37,7 +37,7 @@ metadata:
 | scheduled control item | transport command、plan install、stamped plan install のいずれかに absolute due と caller-supplied correlation token を付けた control item。 |
 | control group | 複数の scheduled control item を caller enqueue 順に保持する bounded group。enqueue は all-or-nothing であり、1 つの control message として RT node へ渡る。 |
 | late | scheduled item の drain 時点で `apply_at < callback_start` であること。`apply_at == callback_start` は late ではない。 |
-| correlation token | caller が item ごとに採番する `ScheduleCorrelationToken`。receipt、late rejection、group rejection、vault/stamp failure に echo される。0 は bounded receipt の absence 表現用に reserved であり、caller token としては使えない。 |
+| correlation token | caller が item ごとに採番する `ScheduleCorrelationToken`。receipt、late rejection、group rejection、vault/stamp failure、および単一 item に帰属できる fault に echo される。0 は bounded receipt の absence 表現用に reserved であり、caller token としては使えない。 |
 | atomic enqueue | group の一部だけを control queue、scheduler pending、vault、stamp table、apply へ入れないこと。失敗時は group 全体が拒否される。 |
 | Exact evidence | consumer が観測した receipt/rejection/fault から、要求した absolute frame と実際の結果を推測なしで対応付けられる証拠。 |
 
@@ -50,7 +50,7 @@ metadata:
 5. command/install/stamped install を混在できる group は all-or-nothing enqueue である。accepted group は同一 callback で caller enqueue 順に scheduler へ drain される。`CTRL_DRAIN_MAX` は control message 数の bound であり、1 つの group 内 item 数の cap ではない。したがって drain cap は group を分割しない。
 6. group item 数は bounded である。初版の public bound は `SCHEDULED_GROUP_MAX_ITEMS = 64` とし、超過は typed `TooLarge` で拒否する。scheduler pending budget、vault、stamp table、control queue が不足する場合も typed `Full` または個別 typed failure で拒否する。
 7. `Full` / `TooLarge` / `VaultExceeded` / `FrameBaseMismatch` / `CapabilityStale` で partial enqueue、partial vault install、partial apply を残さない。enqueue 前に確定する失敗は何も queue へ入れず typed error を返す。RT drain で確定する失敗は typed report/receipt とし、group 全体を拒否する。
-8. caller-supplied token は transport command receipt、install receipt、late rejection、vault/stamp failure に echo される。`CommandId` は内部観測と legacy 互換のために残るが、scheduled contract の correlation owner は caller tokenである。legacy item は token absence、scheduled item は token presence を持つ。
+8. caller-supplied token は transport command receipt、install receipt、late rejection、vault/stamp failure に echo される。`CommandId` は内部観測と legacy 互換のために残るが、scheduled contract の correlation owner は caller tokenである。legacy item は token absence、scheduled item は token presence を持つ。単一 pending itemに帰属する `UnrepresentableBoundary` fault はその tokenを echoし、複数 item共有または non-attributable faultでは `None` とする。
 9. report channel や scheduler receipt ledger の bounded loss が起きた場合は既存の overflow counter で観測できる。loss を成功や欠損なしと読み替えない。
 10. group buffer、validation scratch、receipt/fault path は bounded/prepallocated であり、RT hot path は allocation-free・non-blocking である。RT path で `Vec` growth、heap free、lock、I/O、last `Arc` drop、unbounded scan を行わない。
 
@@ -80,7 +80,8 @@ legacy wrapper が内部で absolute frame を計算することは許容され�
 | `VaultExceeded` | RT drain | typed group rejection |
 | `FrameBaseMismatch` | non-RT enqueue | typed error |
 | `CapabilityStale` | RT drain | typed group rejection |
-| stamp generation conflict / stamp table full | RT drain | `CapabilityStale` と区別した typed group rejection |
+| stamp generation conflict | RT drain | `CapabilityStale` と区別した typed group rejection |
+| stamp table full | RT drain | scheduled groupでは vault容量不足が先に確定するため独立した到達可能経路はない。legacy stamped install pathでは `ParamStampOverflow` を保持する |
 
 ## 受入条件との対応
 

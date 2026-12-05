@@ -4,7 +4,7 @@ type: "test-spec"
 status: "proposed"
 title: "rf#1200 scheduled control contract テスト仕様"
 created: "2026-12-05"
-updated: "2026-12-05"
+updated: "2026-12-06"
 owners:
   - "scarecrow173"
 relations:
@@ -29,14 +29,14 @@ headless scheduling/control contract のため OS-L1 の範囲で検証する。
 | AC | test | 観測する挙動 |
 | --- | --- | --- |
 | absolute due + token | `scheduled_group_public_contract_echoes_absolute_frame_and_token`（core integration） | `apply_at` が receiptの requested/applied frameに保たれ、tokenが echo される。enqueue後にcursorが進んでも指定frameが変わらない。 |
-| fail-closed late | `scheduled_past_apply_at_is_rejected_without_apply`（core） | past `apply_at` が `ApplyInPast`、transport state/live plan/delivered eventsが不変。 |
-| bridge late report | `scheduled_group_apply_in_past_rejects_whole_group`（bridge） | typed report、token echo、vault/stamp/apply無し。 |
+| fail-closed late | `scheduled_past_apply_at_is_rejected_without_apply`（core） | past `apply_at` が `ApplyInPast` であり、transport state/generation/live plan identity/delivered eventsが baselineから変わらない。 |
+| bridge late report | `scheduled_group_apply_in_past_rejects_whole_group`（bridge） | typed report、token echo、vault/stamp/apply無し。playing transportと既存live planの event deliveryが継続する。 |
 | exact future frame / FIFO | `scheduled_future_items_apply_exact_frame_in_fifo_order`（core） | future exact frame、same frame複数 itemの stable ordering/FIFO。 |
-| epoch mismatch | `scheduled_group_epoch_mismatch_is_atomic_and_typed` / `scheduled_device_restart_rejects_stale_epoch_without_apply`（core）、`scheduled_mixed_sequence_correlates_by_caller_token`（bridge） | wrong epochが typed error/receipt/reportになり、別epoch frameとして applyされない。device restart後の stale scheduled itemも silent applyされない。 |
+| epoch mismatch | `scheduled_group_epoch_mismatch_is_atomic_and_typed` / `scheduled_device_restart_rejects_stale_epoch_without_apply`（core）、`scheduled_mixed_sequence_correlates_by_caller_token`（bridge） | wrong epochが typed error/receipt/reportになり、別epoch frameとして applyされない。device restart後の stale scheduled itemも silent applyされず、receiptの `requested_frame` は旧epochの identityを保つ。 |
 | mixed atomic group | `scheduled_mixed_group_drains_fifo_in_one_callback`（bridge） | command/install/stamped install mixed groupが同一callbackで caller enqueue順に drainされる。 |
 | drain cap non-split | `scheduled_group_larger_than_ctrl_drain_max_commits_in_one_callback`（bridge） | `CTRL_DRAIN_MAX + 1` 以上の accepted groupが同一callbackで全item stagingされる。 |
-| failure taxonomy | `scheduled_group_failures_have_no_partial_effects`（bridge table-driven） | `Full`/`TooLarge`/`VaultExceeded`/`FrameBaseMismatch`/`CapabilityStale` で partial enqueue/vault/apply無し。 |
-| token correlation | `scheduled_mixed_sequence_correlates_by_caller_token`（bridge） | accepted/rejected mixed sequenceを scheduler-local `CommandId` 予測なしで ledger順に correlationできる。 |
+| failure taxonomy | `scheduled_group_failures_have_no_partial_effects` / `scheduled_group_rt_failure_rows_have_no_partial_commit`（bridge table-driven） | control queue `Full`/`TooLarge`/`VaultExceeded`/`FrameBaseMismatch`/`CapabilityStale`、scheduler pending `Full`、stamp conflictで partial enqueue/vault/stamp/apply無し。全itemに terminal typed reportがある。 |
+| token correlation | `scheduled_mixed_sequence_correlates_by_caller_token`（bridge）、`scheduled_single_item_boundary_fault_echoes_correlation_token`（core） | accepted/rejected mixed sequenceを scheduler-local `CommandId` 予測なしで ledger順に correlationできる。単一itemに帰属する boundary faultも tokenで correlationできる。 |
 | RT NoAlloc/NoBlock | `rt_scheduled_group_drain_stage_apply_report_no_alloc`（bridge RT lane） | measurement window内に control pop/group validation/core staging/apply/receipt/report pushを含む。 |
 | core RT scheduled path | `rt_scheduled_group_stage_and_apply_no_alloc`（core RT lane） | scheduled batch stageと exact apply/receipt productionが allocation-free。 |
 | legacy compatibility | `legacy_past_pending_applies_at_callback_start`（core） / 既存 bridge tests | callback-relative legacy semanticが維持される。 |
@@ -55,9 +55,11 @@ test名は実装時に多少調整してよいが、ACとの対応が evidence�
 | `VaultExceeded` | vault残量不足の install group | group全体の typed rejection、offending itemは `VaultExceeded` | scheduler/vault/stamp/apply |
 | `CapabilityStale` | invalidation済み generationの stamped install | group全体の typed rejection、offending itemは `CapabilityStale` | scheduler/vault/stamp/apply |
 | stamp conflict | 同一plan generationの stamped install競合 | `CapabilityStale`ではなく `ParamStampConflict` | scheduler/vault/stamp/apply |
-| stamp table full | stamp table残量不足 | `ParamStampOverflow` | scheduler/vault/stamp/apply |
+| stamp table full | stamp table残量不足 | scheduled group では独立rowを設けない。現行 invariant では stamped installも vault slotを使い、table/vault容量が同じなので vault不足が先に確定する。`ParamStampOverflow` は legacy stamped install pathの typed reportとして扱う | scheduled group固有の追加観測なし |
 | `InvalidEpoch` | foreign epochの `apply_at` | typed `InvalidEpoch` report/receipt | apply/state/event |
 | `ApplyInPast` | drain時 `apply_at < callback_start` | typed `ApplyInPast` report/receipt | apply/state/event/vault/stamp |
+
+stamp conflict rowは `scheduled_group_rt_failure_rows_have_no_partial_commit` で実装する。stamp table full rowは、test-spec初版の宣言を最終実装の到達可能性に合わせて修正した。production stateを人為的に壊して unreachable branchを成功扱いしない。
 
 ## RT verification case
 

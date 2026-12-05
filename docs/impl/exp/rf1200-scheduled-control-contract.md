@@ -4,7 +4,7 @@ type: "impl-exp"
 status: "proposed"
 title: "rf#1200 scheduled control contract 実験記録"
 created: "2026-12-05"
-updated: "2026-12-05"
+updated: "2026-12-06"
 owners:
   - "scarecrow173"
 relations:
@@ -49,5 +49,7 @@ receiptへの token追加は `Option<ScheduleCorrelationToken>` の layoutに影
 - `AppliedReceipt` / `ScheduleFault` に fieldを追加している。repository内 callerは更新済みだが、外部 pre-1.0 consumerが struct literalで構築している場合は source compatibility に影響し得る。本sliceでは receipt correlationを contract requirementどおり表現するためこの additive fieldを採用し、既存 runtime semanticは変えていない。
 - correlation token 0 は reserved。consumerは非零 tokenを採番する必要がある。
 - report channel lossがあると retention解放が遅れ、最終的に `Full` backpressureになる。成功扱いしない設計だが、consumerは `drain_reports_with_loss` と overflow counterを観測する必要がある。
-- group sizeは64でも、scheduler pending budgetが小さい nodeでは acceptedではなく typed `Full` rejectionになり得る。これは drain cap非分割とは独立した bounded capacity contractである。
+- group sizeは64でも、scheduler pending budgetが小さい nodeでは acceptedではなく typed `Full` rejectionになり得る。これは drain cap非分割とは独立した bounded capacity contractである。round-1では future pendingを80件埋めてから64 item groupを入れ、scheduler staging由来の `Full` を直接観測した。
+- vault容量と stamp table容量が同じで、stamped installも必ず vault slotを使う現行 invariant では、scheduled group validationの `ParamStampOverflow` は `VaultExceeded` に先行されて到達しない。test-specは unreachable rowを成功扱いせず、この語を legacy stamped install pathに限定した。
+- fault correlationは全faultへ一律tokenを付ける設計では意味を壊す。apply boundaryに単一 pending itemがある `UnrepresentableBoundary` のみ tokenを echoし、共有/non-attributable faultは `None` にする attribution ruleが必要だった。
 - 3OS OS-L1と merge後の統合検証はローカル結果で代替しない。Coordinatorが対象SHAのCI証拠で確認する。

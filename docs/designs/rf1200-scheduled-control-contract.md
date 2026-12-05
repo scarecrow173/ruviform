@@ -4,7 +4,7 @@ type: "design"
 status: "proposed"
 title: "rf#1200 scheduled control contract 設計"
 created: "2026-12-05"
-updated: "2026-12-05"
+updated: "2026-12-06"
 owners:
   - "scarecrow173"
 relations:
@@ -76,12 +76,9 @@ tradeoff は `NodeControl` enum が group 1 件分の inline size を持ち、co
 
 group item が RT drain で validation failure になった場合、その item は vault にも scheduler pending にも入らない。caller が `Arc` を move していると、RT での group drop が最後の参照になり得る。これを防ぐため、non-RT `PluginNodeControl` は scheduled group を enqueue する前に、group 内 install plan の `Arc` を bounded retention store へ clone する。retention は non-RT 側で `Vec::with_capacity` により preallocate する。
 
-retention entry は correlation tokenと plan参照を持ち、`drain_reports_with_loss` が次のいずれかを観測した時点で解放する。
+retention entry は group sequence と plan参照を持つ。1つの groupに複数 install itemがある場合、同じ sequenceで itemごとの参照を保持する。`drain_reports_with_loss` は `NodeReport::ScheduledControlAccepted { group }` または最初の `NodeReport::ScheduledControlRejected { group, .. }` を観測した時点で、その group sequenceに対応する entryをまとめて解放する。accepted groupは commit済みなら vaultが planを保持し、rejected groupは未commitが確定するため、item receiptごとの解放は不要である。
 
-- 対応する scheduled item の core receipt（commit 済みなら vault が plan を保持するため）。
-- 対応する scheduled item の `ScheduledControlRejected`（未 commit が確定したため）。
-
-report loss があると retention entry は残り得る。これは bounded leakであり成功扱いしない。retention capacity 不足は enqueue を typed `Full` で拒否し、RT に drop 責務を移さない。初版容量は `CONTROL_CHANNEL_CAPACITY * SCHEDULED_GROUP_MAX_ITEMS` とする。report drain を行わない consumer は最終的にこの backpressure を受ける。
+report loss があると retention entry は残り得る。これは bounded leakであり成功扱いしない。retention capacity 不足は enqueue を typed `Full` で拒否し、RT に drop 責務を移さない。初版容量は `64 * SCHEDULED_GROUP_MAX_ITEMS` とする。report drain を行わない consumer は最終的にこの backpressure を受ける。
 
 ## validation / commit ordering
 
@@ -89,7 +86,7 @@ group commit は validate-all-then-commit とする。
 
 ### non-RT enqueue validation
 
-`PluginNodeControl::enqueue_scheduled_group` は queue へ入れる前に次を検査する。
+`PluginNodeControl::schedule_control_group` は queue へ入れる前に次を検査する。
 
 1. 全 install/stamped install の `plan.frame_base` が attach-time frame base と一致する。1 件でも違えば `FrameBaseMismatch` を返し、retention にも queue にも何も入れない。
 2. retention capacity。不足なら typed `Full`。
@@ -106,7 +103,7 @@ RT nodeは group を1 messageとして popし、commit前に全 item を enqueue
 3. stamped install の capability generation が invalidation epoch より新しい。stale/invalidated は `CapabilityStale`。
 4. stamped plan generation が既存 stamp tableまたは group 内先行 itemと競合しない。競合は `ParamStampConflict` とし、`CapabilityStale` に畳み込まない。
 5. vault remaining capacity が group 内 install 数を満たす。不足は `VaultExceeded`。
-6. stamp table remaining capacity が group 内 stamped install 数を満たす。不足は `ParamStampOverflow`。
+6. stamp table remaining capacity が group 内 stamped install 数を満たす。不足は `ParamStampOverflow`。ただし現行 invariant では stamped installも必ず vault slotを使い、stamp tableと vaultの容量は同じであり、stamped entryは vault entryなしに残らない。したがって scheduled group validationでは vault不足が先に確定し、`ParamStampOverflow` 単独の到達可能な外部経路はない。この語は legacy stamped install pathの typed reportとして残す。
 7. core scheduler の atomic staging validation（epoch、command validation、pending budget）。
 
 capability invalidationは atomic counterの1回の snapshotを validation linearization pointとする。snapshot後の invalidationは enqueue順序上この group の後に来たものとして扱う。既存 semanticを弱めず、stale event filterの意味とは区別する。
@@ -148,13 +145,13 @@ late rejectionでは `apply` を呼ばないため、transport state・plan gene
 
 scheduled itemの `apply_at.epoch` は stage時に scheduler current epochと照合する。mismatchは `RejectReason::InvalidEpoch` であり、従来の generation staleとは区別する。
 
-device restartは pendingを全て拒否する。scheduled pendingには `InvalidEpoch`、legacy pendingには従来の `StaleGeneration` を使い、互換性とscheduled taxonomyを分ける。いずれにしても旧epoch frameを新epochとしてsilent applyしない。
+device restartは pendingを全て拒否する。scheduled pendingには `InvalidEpoch`、legacy pendingには従来の `StaleGeneration` を使い、互換性とscheduled taxonomyを分ける。receiptの `requested_frame` は restart前の旧epochに属する元の `apply_at` を保持し、`clock_epoch` だけが restart後のepochを示す。いずれにしても旧epoch frameを新epochとしてsilent applyしない。
 
 ## receipt/fault correlation propagation
 
 `AppliedReceipt` に `correlation: Option<ScheduleCorrelationToken>` を追加する。`Requested`/`Pending`/`Applied`/`Rejected` の全 receiptで同じ tokenを echoする。legacy entryは `None`である。receipt は RT で Copy/bounded である必要があり、Box や動的確保へ変えられない。`Option` を niche optimization 可能にするため token raw value 0 は reserved とし、`ScheduleCorrelationToken` は非零値だけを保持する。
 
-`ScheduleFault`にも optional correlation fieldを持たせられる形にするが、現行 faultの多くは control itemと1対1でない。1対1で特定できない faultに tokenを捏造しない。scheduled groupの pre-commit failureは core faultではなく bridge typed reportで返す。
+`ScheduleFault`にも optional correlation fieldを持たせる。`UnrepresentableBoundary` が apply boundaryに由来し、その boundaryに pending itemがちょうど1件だけある場合は、その scheduled itemの tokenを echoする。複数 itemが同じ boundaryを共有する場合、loop/event/budget fault、wrong-epoch callback startなど単一 itemに帰属しない faultでは `None` とし、tokenを捏造しない。scheduled groupの pre-commit failureは core faultではなく bridge typed reportで返す。
 
 ## RT / NoAlloc / NoBlock 設計
 
