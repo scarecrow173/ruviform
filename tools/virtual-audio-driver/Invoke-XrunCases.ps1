@@ -872,6 +872,31 @@ function Get-XrunTriggerStatus([string]$caseName, [bool]$applied, $trace) {
   return 'unverified'
 }
 
+function Resolve-XrunPositiveFinalVerdict([string]$caseName, [string]$result, [string]$detail, $observation, [string]$triggerStatus) {
+  $unchanged = [ordered]@{ result = $result; detail = $detail }
+  if ($caseName -ne 'capture-overflow-drop-input' -or $result -ne 'Fail') { return $unchanged }
+  if ($triggerStatus -ne 'blocked-by-non-notification-allocation') { return $unchanged }
+  if ($detail -notlike 'positive-oracle-not-met*') { return $unchanged }
+  $typedXruns = [int](Get-ObservationValue $observation 'oracle.typed_xruns' 0)
+  $clockDiscontinuities = [int](Get-ObservationValue $observation 'oracle.clock_discontinuities' 0)
+  $forwardGaps = [int](Get-ObservationValue $observation 'oracle.forward_frame_position_gaps' 0)
+  $maxForwardGap = [int](Get-ObservationValue $observation 'oracle.max_forward_gap_frames' 0)
+  $streamInvalidated = [int](Get-ObservationValue $observation 'oracle.stream_invalidated' 0)
+  $backendErrors = [int](Get-ObservationValue $observation 'oracle.backend_errors' 0)
+  $inputCallbacks = [int](Get-ObservationValue $observation 'oracle.input_callbacks' 0)
+  $outputCallbacks = [int](Get-ObservationValue $observation 'oracle.output_callbacks' 0)
+  if ($typedXruns -eq 0 -and $clockDiscontinuities -eq 0 -and
+      $forwardGaps -eq 0 -and $maxForwardGap -eq 0 -and
+      $streamInvalidated -eq 0 -and $backendErrors -eq 0 -and
+      $inputCallbacks -gt 0 -and $outputCallbacks -gt 0) {
+    return [ordered]@{
+      result = 'Unsupported'
+      detail = "unsupported-positive-overflow-non-notification-allocation;original=$detail"
+    }
+  }
+  return $unchanged
+}
+
 function New-XrunFinalCase([string]$caseName, [string]$scenarioName, [string]$result, [string]$detail, [bool]$applied, [string]$cleanup, $observation, [string]$stdoutName, [string]$stderrName, [string]$controllerName, [object]$trace = $null) {
   $runId = if ($env:GITHUB_RUN_ID) { $env:GITHUB_RUN_ID } else { 'not-applicable-local' }
   $attempt = if ($env:GITHUB_RUN_ATTEMPT) { $env:GITHUB_RUN_ATTEMPT } else { 'not-applicable-local' }
@@ -1202,6 +1227,13 @@ function Invoke-XrunHarnessCase([object]$definition) {
     $result = 'Fail'
     $detail = "registry-cleanup-failed; original=$detail"
   }
+  $triggerStatus = Get-XrunTriggerStatus $caseName $true $trace
+  $verdict = Resolve-XrunPositiveFinalVerdict $caseName $result $detail $observation $triggerStatus
+  if ($verdict.result -ne $result) {
+    Write-XrunLog "case $caseName reclassified: $result -> $($verdict.result) trigger_status=$triggerStatus"
+    $result = $verdict.result
+    $detail = $verdict.detail
+  }
   return New-XrunFinalCase $caseName $definition.scenario_name $result $detail $true $cleanup.state $observation $stdoutName $stderrName $controllerName $trace
 }
 
@@ -1308,6 +1340,37 @@ function Invoke-XrunValidateOnly {
     (Get-XrunTriggerStatus 'capture-content-gap-input-negative' $true $triggerTrace) -eq 'driver-zero-fill-observed'
   $checks += [ordered]@{ label = 'driver-trigger-evidence'; valid = $triggerValid; expected = $true; result = $triggerValid; reason = 'driver-trigger-status-independent-of-registry-write-and-oracle' }
 
+  $positiveDetailSample = 'positive-oracle-not-met:typed-xrun-missing;clock-discontinuity-missing;forward-frame-position-gap-missing;max-forward-gap-zero'
+  $zeroOracleObs = @{
+    oracle = @{
+      typed_xruns = 0; clock_discontinuities = 0; forward_frame_position_gaps = 0
+      max_forward_gap_frames = 0; stream_invalidated = 0; backend_errors = 0
+      input_callbacks = 210; output_callbacks = 302
+    }
+  }
+  $reclassified = Resolve-XrunPositiveFinalVerdict 'capture-overflow-drop-input' 'Fail' $positiveDetailSample $zeroOracleObs 'blocked-by-non-notification-allocation'
+  $classifyValid = ($reclassified.result -eq 'Unsupported' -and $reclassified.detail -like 'unsupported-positive-overflow-non-notification-allocation*')
+  $negativeUntouched = Resolve-XrunPositiveFinalVerdict 'capture-content-gap-input-negative' 'Fail' $positiveDetailSample $zeroOracleObs 'blocked-by-non-notification-allocation'
+  $classifyValid = $classifyValid -and $negativeUntouched.result -eq 'Fail' -and $negativeUntouched.detail -eq $positiveDetailSample
+  $signalObs = @{ oracle = @{ typed_xruns = 1; clock_discontinuities = 0; forward_frame_position_gaps = 0; max_forward_gap_frames = 0; stream_invalidated = 0; backend_errors = 0; input_callbacks = 210; output_callbacks = 302 } }
+  $withSignal = Resolve-XrunPositiveFinalVerdict 'capture-overflow-drop-input' 'Fail' $positiveDetailSample $signalObs 'blocked-by-non-notification-allocation'
+  $classifyValid = $classifyValid -and $withSignal.result -eq 'Fail'
+  $errorObs = @{ oracle = @{ typed_xruns = 0; clock_discontinuities = 0; forward_frame_position_gaps = 0; max_forward_gap_frames = 0; stream_invalidated = 0; backend_errors = 1; input_callbacks = 210; output_callbacks = 302 } }
+  $withError = Resolve-XrunPositiveFinalVerdict 'capture-overflow-drop-input' 'Fail' $positiveDetailSample $errorObs 'blocked-by-non-notification-allocation'
+  $classifyValid = $classifyValid -and $withError.result -eq 'Fail'
+  $noCallbackObs = @{ oracle = @{ typed_xruns = 0; clock_discontinuities = 0; forward_frame_position_gaps = 0; max_forward_gap_frames = 0; stream_invalidated = 0; backend_errors = 0; input_callbacks = 0; output_callbacks = 302 } }
+  $noCallback = Resolve-XrunPositiveFinalVerdict 'capture-overflow-drop-input' 'Fail' $positiveDetailSample $noCallbackObs 'blocked-by-non-notification-allocation'
+  $classifyValid = $classifyValid -and $noCallback.result -eq 'Fail'
+  $suppressedTrigger = Resolve-XrunPositiveFinalVerdict 'capture-overflow-drop-input' 'Fail' $positiveDetailSample $zeroOracleObs 'notification-suppression-observed'
+  $classifyValid = $classifyValid -and $suppressedTrigger.result -eq 'Fail'
+  $unverifiedTrigger = Resolve-XrunPositiveFinalVerdict 'capture-overflow-drop-input' 'Fail' $positiveDetailSample $zeroOracleObs 'unverified'
+  $classifyValid = $classifyValid -and $unverifiedTrigger.result -eq 'Fail'
+  $otherDetail = Resolve-XrunPositiveFinalVerdict 'capture-overflow-drop-input' 'Fail' 'harness-nonzero-exit-1; original=x' $zeroOracleObs 'blocked-by-non-notification-allocation'
+  $classifyValid = $classifyValid -and $otherDetail.result -eq 'Fail'
+  $passResult = Resolve-XrunPositiveFinalVerdict 'capture-overflow-drop-input' 'Pass' 'positive-oracle-met' $zeroOracleObs 'notification-suppression-observed'
+  $classifyValid = $classifyValid -and $passResult.result -eq 'Pass'
+  $checks += [ordered]@{ label = 'positive-unsupported-reclassification'; valid = $classifyValid; expected = $true; result = $classifyValid; reason = 'blocked-non-notification-zero-oracle-unsupported-only-when-clean' }
+
   $registryNamesValid = (@('RvfXrunScenario', 'RvfXrunStartPacket', 'RvfXrunPacketCount', 'RvfXrunStartFrame', 'RvfXrunFrameCount') | Where-Object { $_ -notin $script:XrunValues }).Count -eq 0
   $checks += [ordered]@{ label = 'registry-surface-names'; valid = $registryNamesValid; expected = $true; result = $registryNamesValid; reason = 'packet-and-frame-values-cleanup-readback-surface' }
 
@@ -1321,6 +1384,10 @@ function Invoke-XrunValidateOnly {
   if (-not ((Test-XrunFinalSchema $packetConfusedNegative) -contains 'unexpected-negative-injection.start_packet')) {
     $schemaProblems += 'negative-packet-unit-confusion-not-rejected'
   }
+  $sample.case.result = 'Unsupported'
+  $unsupportedSchemaProblems = Test-XrunFinalSchema $sample
+  if (@($unsupportedSchemaProblems).Count) { $schemaProblems += "unsupported-result-schema-$($unsupportedSchemaProblems -join ';')" }
+  $sample.case.result = 'NotRun'
   foreach ($state in 'cleared', 'clear_failed', 'not_applicable') {
     $sample.injection.cleanup = $state
     if ((Test-XrunFinalSchema $sample) -contains 'bad-cleanup-vocabulary') {
