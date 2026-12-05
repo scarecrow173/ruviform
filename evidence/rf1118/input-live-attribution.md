@@ -94,6 +94,12 @@ input artifact は `roundtrip_input_timestamp_summary` 1 件と `roundtrip_input
 | EXT-L3 watch | `gh run watch 47454178837 --exit-status` | windows-2025 provisioned runner | 0 | Pass（workflow conclusion `success`、8m22s） |
 | prek hooks | `mise exec -- prek run --files crates/ruviform-audio-test/tests/pipeline_input.rs evidence/rf1118/input-live-attribution.md evidence/rf1118/input-live-attribution/ext-l3-47454178837-analysis.json` | Windows 11 x86_64 | 0 | Pass（初回は生成 JSON の EOF/CRLF を hook が修正し、再実行で Pass） |
 
+### pstack Verification 分類
+
+- Runtime Verification: Pass。対象コード SHA `c4c35199852fbc5be9b1d0faf0966f9a392af545` に対し、canonical mise lane、focused/package test、provisioned EXT-L3 artifact 照合、prek を実行した。evidence-only commit は検証対象コードを変更しない。
+- Formal Verification: NotRun。本 slice は test fixture と evidence の追加であり、formal model/proof artifact 対象の production semantics、wire codec/archive/structured document/PCM WAV 契約を変更しない。既存 test を formal proof とみなさない。
+- pstack session subagent review: NotRun。Orca dispatch 指示が subagents/helper workers を task 要求時以外に使わない direct worker 実行を指定したため、独立 session subagent review は起動していない。NotRun を Pass とみなさない。
+
 ### pipeline_input fixture の追加契約
 
 `no_position_split_chunks_keep_none_boundaries_through_typed_runtime` は、capture instant と frame position を報告できない input-only fake backend を production typed runtime 境界へ接続する。`crates/ruviform-audio-device/tests/mock_input_backend.rs` の既存 test が bounded handoff までを固定するのに対し、この fixture は `InputCapture` handoff から `input_writer` → `process` → `output_reader` までを通す。
