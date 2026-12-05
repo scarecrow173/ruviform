@@ -1,0 +1,10 @@
+fmt-check	0	mise run fmt-check
+check-media-core	0	mise run check ruviform-media-core
+lint-media-core	0	mise run lint ruviform-media-core
+test-media-core	0	mise run test ruviform-media-core
+check-plugin-bridge	0	mise run check ruviform-audio-plugin-bridge
+lint-plugin-bridge	0	mise run lint ruviform-audio-plugin-bridge
+test-plugin-bridge	0	mise run test ruviform-audio-plugin-bridge
+test-rt	0	mise run test-rt
+check-audio-test	0	mise run check ruviform-audio-test
+target_sha	d72dc9044f8fd69a98f6cd1b3a2244090e456541

@@ -372,6 +372,8 @@ impl ParamDispatchLedger {
             NodeReport::Receipt(_)
             | NodeReport::LedgerOverflow
             | NodeReport::ChaseOverflow { .. }
+            | NodeReport::ScheduledControlAccepted { .. }
+            | NodeReport::ScheduledControlRejected { .. }
             | NodeReport::StaleEpochControl => 0,
         }
     }
