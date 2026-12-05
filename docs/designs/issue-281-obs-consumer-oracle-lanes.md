@@ -4,7 +4,7 @@ type: "design"
 status: "approved"
 title: "Issue #281 OBS consumer oracle lanes — 設計"
 created: "2026-11-30"
-updated: "2026-11-30"
+updated: "2026-12-05"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -27,17 +27,17 @@ OBS lane は rf628 oracle lane と同じ責務境界に置く。workflow は con
 
 AudioLens job では `obs_oracle_probe` が 2 つの file presence output（`obs_logging`・`obs_noninterference`）を出す。`obs_al_logging` と `obs_al_noninterference` は、gate が run・tuple guard が true・fetch 成功・対応する probe output が `1` のときだけ実行される。
 
-Synvelis job では `obs_oracle_probe` が `obs_logging` を出し、`obs_sv_logging` が同じ条件に workspace presence を加えて実行される。SV non-interference oracle は canonical file/command が未定義なので probe/run step を持たず、record step が static owner `not_run` 行を書く。
+Synvelis job でも `obs_oracle_probe` が 2 つの file presence output（`obs_logging`・`obs_noninterference`）を出す。`obs_sv_logging` と `obs_sv_noninterference` は、AudioLens と同じ条件に workspace presence を加えて実行される。canonical command はそれぞれ `mise run test synvelis-app --test logging` と `mise run test synvelis-app --test obs_noninterference` であり、dispatch ref checkout や別 crate/broad lane で代用しない。
 
 各 run step の if 条件には `steps.check.outcome` と `steps.test.outcome` を入れない。これにより、広い workspace lane が失敗しても OBS oracle が skipped へ隠れず、逆に広い lane の成功を OBS oracle の成功と読み違えない。
 
 ## evidence 写像
 
-record step の Case spec は `${CONSUMER_NAME}-<slug>|OS-L1|deterministic-backend|Required|$RUVIFORM_REV|<oracle>` とする。workflow 内では既定分類 `$DEF` を使う。`$RUVIFORM_REV` は tuple guard 済みの候補 SHAであり、declared/expected 値を resolved と偽らない。
+record step の Case spec は `${CONSUMER_NAME}-<slug>|OS-L1|deterministic-backend|Required|$RUVIFORM_REV|<oracle>` とする。workflow 内では既定分類 `$DEF` を使う。`$RUVIFORM_REV` は tuple guard 済みの候補 SHA であり、declared/expected 値を resolved と偽らない。
 
-`oracle` には canonical test target 名を入れる。`fixture_version` は OBS canonical test が versioned fixture を使うことを確認できないため付けない。`expected`・`observed` も emitter/ingest 契約がないため付けない。これらの省略は情報欠落を隠すためではなく、未接続の値を捏造しないための境界である。
+`oracle` には canonical test target 名を入れる。`expected`・`observed` は consumer-verify の per-case ingest が未接続なので記録しない。`fixture_version` も fixture/case/version 意味論が exact tuple acceptance 側の後続 gate なので記録しない。これらの省略は情報欠落を隠すためではなく、workflow が値を捏造・転用しないための境界である。Synvelis oracle は stdout JSONL で case ごとの expected/observed を emit し、`ruviform_audio_test` を利用するが、この slice では workflow へ ingest しないため lane outcome だけを記録する。
 
-SV non-interference static row の command は `-` とする。実行していない command を command field に書くと、未実行の検証を実施したように見えるためである。owner・再実行条件・代用禁止は reason に入れる。
+record は各 lane 3 分岐である。probe output が `1` なら run step の outcome、`0` なら owner・canonical file・再実行条件・代用禁止を含む `not_run`、それ以外なら probe outcome を写す。file 不在、probe 未完了、test 失敗を同一の事象として潰さない。
 
 ## contract test 構造
 
@@ -46,14 +46,15 @@ SV non-interference static row の command は `-` とする。実行してい�
 - canonical file path・canonical command・step id・probe output。
 - 実行 lane が fetch+probe にのみ依存し、check/test に依存しないこと。
 - 3 分岐 record が resolved SHA と oracle を持ち、fixture_version を持たないこと。
-- AL `#127`・SV `#28` の owner と再実行条件。
-- SV static row の command `-` と代用禁止。
+- AL `#127`・SV `#28` の owner、再実行条件、代用禁止。
+- SV non-interference が static row ではなく probe→run→record に接続されたこと。
 - doc chain の canonical map と workflow の対応。
+- candidate-bound row 数の根拠。GUI boundary/semantic の 2 lane × 3 分岐、rf628 oracle file rows、OBS oracle file rows を分けて数える。
 
 既存の rf628、GUI、tuple、summary contract は弱めない。Case schema 検証では rf628 の oracle+fixture pair を維持しつつ、OBS の oracle-only tail を個別に許可する。汎用 regex を広げて fixture 省略を一般化しないのは、fixture を持つべき lane まで省略を許さないためである。
 
 ## リスクと対応
 
-oracle field は consumer 間で重複し得る。これは test target 名を記録する設計であり、一意性は consumer name と case_id が担う。将来 SV non-interference test が別名で実装された場合は、canonical map を consumer owner と合意して更新する必要がある。
+oracle field は consumer 間で重複し得る。これは test target 名を記録する設計であり、一意性は consumer name と case_id が担う。canonical file や target が consumer 側で移動・改名された場合は、probe が file 不在を検出して `not_run` に落ちる。workflow 側で別 target へ推測で追随せず、canonical map を consumer owner と合意して更新する。
 
 workflow_dispatch 実走 artifact がない段階で local contract test green を実 lane Pass と誤認する危険がある。このため spec・evidence・PR 本文で、local 検証は変更範囲の検証、統合検証は merge 後の対象 SHA の CI 証拠と分離する。
