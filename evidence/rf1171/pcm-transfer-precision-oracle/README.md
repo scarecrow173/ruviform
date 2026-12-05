@@ -86,6 +86,10 @@ check、lint、test では scope 外の vendored CPAL から 2 件の既存 dead
 | `mise run check ruviform-audio-test` / `mise run lint ruviform-audio-test` / `mise run test ruviform-audio-test` | 0 | Pass。`pcm_describe_f32_bits/f64_bits` の additive helper 移動に対する非回帰。oracle は 12 件成功。lint では scope 外の vendored CPAL から既存の dead-code 警告 2 件が出た |
 | `RF1171_WITNESS_SHA=d91706102e343fcdec5502e75df1596c2332945b mise run test ruviform-audio-test --test oracle` | 0 | Pass。audio-test 側 oracle 系ファイル差分に対する非回帰 |
 
+pstack Verification 分類: Runtime Verification は Pass（Example Tested — 固定 witness。上表の mise 正規タスクで実行）。
+Formal Verification は NotRun（タスク spec 実装要件 18 がこの slice の Required から明示的に除外。既存 Kani/proptest lane は未変更）。
+セッション内サブエージェント review は NotRun（worker 契約が sub-dispatch と session subagent を禁止。review は Coordinator 側の統合プロセスに委ねる）。
+
 [io-wav 接続の native witness 出力](windows-x86_64-io-wav-witness.txt) には、F32 wire transparent transfer、native f32→f64 widening、harness f64→f32 narrowing、U8/S16/S24/S32 integer wire の各 case で、入力 bit word と分類、container 内 wire word、中間幅・出力の bit と分類、代表 mutation の accepted/rejected を記録した。
 
 io-wav 接続の 3 OS 状態:
