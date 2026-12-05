@@ -439,8 +439,7 @@ fn assert_terminal_group_rejections(
         len,
         "{context}: every group item must receive one terminal typed report: {reports:?}"
     );
-    for item_index in 0..len {
-        let (item, kind, correlation, _) = rejections[item_index];
+    for (item_index, &(item, kind, correlation, _)) in rejections.iter().enumerate() {
         assert_eq!(item, item_index, "{context}: reports keep enqueue order");
         let expected = if item_index == failed_item {
             cause
@@ -1034,13 +1033,14 @@ fn param_stamp_conflict_row(rig: &mut Rig) {
 
 #[test]
 fn scheduled_group_rt_failure_rows_have_no_partial_commit() {
-    let rows: [(&str, fn(&mut Rig)); 4] = [
+    type RtFailureRow = (&'static str, fn(&mut Rig));
+    let rows: [RtFailureRow; 4] = [
         ("scheduler pending full", scheduler_pending_full_row),
         ("vault exceeded", vault_exceeded_row),
         ("capability stale", capability_stale_row),
         ("param stamp conflict", param_stamp_conflict_row),
     ];
-    for (name, row) in rows {
+    for (_name, row) in rows {
         let mut rig = build_rig(64, 128);
         row(&mut rig);
     }
