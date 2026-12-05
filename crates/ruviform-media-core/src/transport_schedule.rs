@@ -22,6 +22,7 @@
 //! `request`/`preflight`/`install_plan`/`device_restart`/drain methods are
 //! non-RT and may allocate. Value types are `Copy` where the type allows.
 
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use crate::{MediaRange, MediaTime, Ppqn, TempoMap, TimeBase, TransportStatus};
@@ -171,6 +172,53 @@ impl CommandId {
     }
 }
 
+/// Caller-supplied correlation token for scheduled control items.
+///
+/// The token is opaque to the scheduler: it is never interpreted,
+/// renumbered, or made unique by Ruviform. Consumers that need
+/// unambiguous correlation should mint distinct tokens for in-flight
+/// items. Scheduled receipts echo this value; legacy callback-relative
+/// controls carry `None` instead.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ScheduleCorrelationToken(NonZeroU64);
+
+impl ScheduleCorrelationToken {
+    /// Creates a caller-owned correlation token.
+    ///
+    /// Zero is reserved so `Option<ScheduleCorrelationToken>` keeps the
+    /// nullable-pointer optimization in bounded RT receipts; use
+    /// [`Self::try_new`] when the value is not statically known.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `raw` is zero.
+    #[must_use]
+    pub const fn new(raw: u64) -> Self {
+        match NonZeroU64::new(raw) {
+            Some(value) => Self(value),
+            None => panic!("schedule correlation token zero is reserved"),
+        }
+    }
+
+    /// Creates a caller-owned correlation token, returning `None` for
+    /// the reserved zero value.
+    #[must_use]
+    pub const fn try_new(raw: u64) -> Option<Self> {
+        match NonZeroU64::new(raw) {
+            Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+
+    /// The caller-owned raw value.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+}
+
 /// Canonical engine frame inside a [`ClockEpochId`]: the position
 /// authority from which callback-relative, span-relative and
 /// process-relative offsets are derived.
@@ -300,6 +348,11 @@ pub enum RejectReason {
     /// The command is semantically invalid (negative position, empty
     /// loop, wrong epoch, …).
     InvalidCommand,
+    /// The requested frame belongs to a different clock epoch.
+    InvalidEpoch,
+    /// A fail-closed scheduled apply reached a callback whose start is
+    /// already later than its requested absolute frame.
+    ApplyInPast,
     /// A position cannot be represented in the scheduler's frame base.
     PositionUnrepresentable,
     /// The discontinuity cannot be placed on a legal physical-call
@@ -356,6 +409,10 @@ pub struct AppliedReceipt {
     pub degradation: Option<ApplyDegradation>,
     /// Reject reason, if `status == Rejected`.
     pub reason: Option<RejectReason>,
+    /// Caller-supplied correlation token for scheduled controls.
+    /// Legacy callback-relative controls do not own a token and use
+    /// `None`.
+    pub correlation: Option<ScheduleCorrelationToken>,
 }
 
 /// Classification of a bounded, observable RT fault.
@@ -395,6 +452,10 @@ pub struct ScheduleFault {
     pub at: EngineFrame,
     /// Kind-specific detail (span length, event count, …).
     pub detail: u64,
+    /// Correlation token when the fault is attributable to one
+    /// scheduled control item. Faults not attributable to a single
+    /// control item use `None`; Ruviform does not invent correlation.
+    pub correlation: Option<ScheduleCorrelationToken>,
 }
 
 /// Bounded-work budgets evaluated non-RT and enforced on the RT path.
@@ -1036,6 +1097,72 @@ struct PendingApply<P> {
     due: u64,
     kind: PendingKind<P>,
     policy: DeliveryPolicy,
+    correlation: Option<ScheduleCorrelationToken>,
+    fail_closed_late: bool,
+}
+
+/// One absolute-due scheduler submission borrowed by the atomic staging
+/// API.
+///
+/// The borrowed plan reference is cloned into scheduler-owned pending
+/// state only after the whole group validates. The caller-facing bridge
+/// envelope owns the plan; this view exists so bounded RT callers can
+/// stage a fixed-size group without allocating or moving a temporary
+/// `Vec`.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug)]
+pub enum ScheduledApply<'a, P> {
+    /// A transport command at an absolute engine frame.
+    Transport {
+        /// The command to validate and apply.
+        command: TransportCommand,
+        /// Absolute engine frame, including its clock epoch.
+        apply_at: EngineFrame,
+        /// Caller-owned correlation token echoed into receipts.
+        correlation: ScheduleCorrelationToken,
+    },
+    /// A plan install at an absolute engine frame.
+    InstallPlan {
+        /// The plan reference committed into pending state after the
+        /// whole group validates.
+        plan: &'a Arc<TransportPlan<P>>,
+        /// Absolute engine frame, including its clock epoch.
+        apply_at: EngineFrame,
+        /// Caller-owned correlation token echoed into receipts.
+        correlation: ScheduleCorrelationToken,
+    },
+}
+
+impl<P> ScheduledApply<'_, P> {
+    const fn apply_at(&self) -> EngineFrame {
+        match *self {
+            Self::Transport { apply_at, .. } | Self::InstallPlan { apply_at, .. } => apply_at,
+        }
+    }
+
+    const fn correlation(&self) -> ScheduleCorrelationToken {
+        match *self {
+            Self::Transport { correlation, .. } | Self::InstallPlan { correlation, .. } => {
+                correlation
+            }
+        }
+    }
+}
+
+/// Atomic scheduled-group staging rejection. `item` is the zero-based
+/// index inside the submitted group; `receipt` carries the typed reason
+/// and the caller-supplied correlation token.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ScheduledApplyRejection {
+    /// Zero-based item index inside the submitted group.
+    pub item: usize,
+    /// The rejected receipt that would be observable for this item.
+    pub receipt: AppliedReceipt,
 }
 
 /// Generic transport scheduler (`PoC`, Issue #190): a non-RT request side
@@ -1243,7 +1370,12 @@ impl<P> TransportScheduler<P> {
 
     fn push_fault(&mut self, kind: FaultKind, at: EngineFrame, detail: u64) {
         if self.faults.len() < self.faults.capacity() {
-            self.faults.push(ScheduleFault { kind, at, detail });
+            self.faults.push(ScheduleFault {
+                kind,
+                at,
+                detail,
+                correlation: None,
+            });
         } else {
             self.fault_overflow = self.fault_overflow.saturating_add(1);
         }
@@ -1265,12 +1397,31 @@ impl<P> TransportScheduler<P> {
             clock_epoch: self.epoch,
             degradation: None,
             reason: None,
+            correlation: None,
         }
     }
 
-    fn reject(&mut self, id: CommandId, requested: EngineFrame, reason: RejectReason) {
+    fn rejected_receipt(
+        &self,
+        id: CommandId,
+        requested: EngineFrame,
+        reason: RejectReason,
+        correlation: Option<ScheduleCorrelationToken>,
+    ) -> AppliedReceipt {
         let mut r = self.receipt(id, ApplyStatus::Rejected, requested);
         r.reason = Some(reason);
+        r.correlation = correlation;
+        r
+    }
+
+    fn reject(
+        &mut self,
+        id: CommandId,
+        requested: EngineFrame,
+        reason: RejectReason,
+        correlation: Option<ScheduleCorrelationToken>,
+    ) {
+        let r = self.rejected_receipt(id, requested, reason, correlation);
         self.push_receipt(r);
     }
 
@@ -1319,24 +1470,76 @@ impl<P> TransportScheduler<P> {
     ///
     /// Returns a `Rejected` [`AppliedReceipt`] when validation or the
     /// pending budget fails (the receipt is also recorded).
+    #[expect(
+        clippy::result_large_err,
+        reason = "AppliedReceipt is a bounded Copy RT evidence value; boxing it would allocate"
+    )]
     pub fn request(
         &mut self,
         cmd: TransportCommand,
         due: EngineFrame,
     ) -> Result<CommandId, AppliedReceipt> {
-        self.stage(PendingKind::Command(cmd), due, self.policy)
+        self.stage(PendingKind::Command(cmd), due, self.policy, None, false)
     }
 
+    /// Stages a fail-closed absolute-due command with a caller-owned
+    /// correlation token. Unlike the legacy [`Self::request`] path, a
+    /// command whose due frame is already behind a later callback start
+    /// is rejected as [`RejectReason::ApplyInPast`] instead of being
+    /// clamped to that callback start.
+    ///
+    /// Consumers remain responsible for turning window-relative
+    /// predictions into an absolute frame plus epoch before calling this
+    /// API. A late rejection is Exact evidence that the command did not
+    /// apply; it is not an approximate application.
+    ///
+    /// **RT contract:** allocation-free while the preallocated pending
+    /// budget has capacity; bounded and non-blocking.
+    ///
+    /// # Errors
+    ///
+    /// Returns a rejected [`AppliedReceipt`] when validation, epoch, or
+    /// pending budget fails.
+    #[expect(
+        clippy::result_large_err,
+        reason = "AppliedReceipt is a bounded Copy RT evidence value; boxing it would allocate"
+    )]
+    pub fn request_scheduled(
+        &mut self,
+        cmd: TransportCommand,
+        apply_at: EngineFrame,
+        correlation: ScheduleCorrelationToken,
+    ) -> Result<CommandId, AppliedReceipt> {
+        self.stage(
+            PendingKind::Command(cmd),
+            apply_at,
+            self.policy,
+            Some(correlation),
+            true,
+        )
+    }
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "AppliedReceipt is a bounded Copy RT evidence value; boxing it would allocate"
+    )]
     fn stage(
         &mut self,
         kind: PendingKind<P>,
         due: EngineFrame,
         policy: DeliveryPolicy,
+        correlation: Option<ScheduleCorrelationToken>,
+        fail_closed_late: bool,
     ) -> Result<CommandId, AppliedReceipt> {
         let id = CommandId(self.next_cmd);
         if due.epoch() != self.epoch {
             let mut r = self.receipt(id, ApplyStatus::Rejected, due);
-            r.reason = Some(RejectReason::StaleGeneration);
+            r.reason = Some(if fail_closed_late {
+                RejectReason::InvalidEpoch
+            } else {
+                RejectReason::StaleGeneration
+            });
+            r.correlation = correlation;
             self.push_receipt(r);
             return Err(r);
         }
@@ -1345,18 +1548,24 @@ impl<P> TransportScheduler<P> {
         {
             let mut r = self.receipt(id, ApplyStatus::Rejected, due);
             r.reason = Some(reason);
+            r.correlation = correlation;
             self.push_receipt(r);
             return Err(r);
         }
         if self.pending.len() >= self.budget.max_pending_applies as usize {
             let mut r = self.receipt(id, ApplyStatus::Rejected, due);
             r.reason = Some(RejectReason::BudgetExceeded);
+            r.correlation = correlation;
             self.push_receipt(r);
             return Err(r);
         }
         self.next_cmd += 1;
-        self.push_receipt(self.receipt(id, ApplyStatus::Requested, due));
-        self.push_receipt(self.receipt(id, ApplyStatus::Pending, due));
+        let mut requested = self.receipt(id, ApplyStatus::Requested, due);
+        requested.correlation = correlation;
+        self.push_receipt(requested);
+        let mut pending = self.receipt(id, ApplyStatus::Pending, due);
+        pending.correlation = correlation;
+        self.push_receipt(pending);
         let idx = self
             .pending
             .iter()
@@ -1369,6 +1578,8 @@ impl<P> TransportScheduler<P> {
                 due: due.frame(),
                 kind,
                 policy,
+                correlation,
+                fail_closed_late,
             },
         );
         Ok(id)
@@ -1382,12 +1593,170 @@ impl<P> TransportScheduler<P> {
     /// # Errors
     ///
     /// Same contract as [`Self::request`].
+    #[expect(
+        clippy::result_large_err,
+        reason = "AppliedReceipt is a bounded Copy RT evidence value; boxing it would allocate"
+    )]
     pub fn install_plan(
         &mut self,
         plan: Arc<TransportPlan<P>>,
         due: EngineFrame,
     ) -> Result<CommandId, AppliedReceipt> {
-        self.stage(PendingKind::InstallPlan(plan), due, self.policy)
+        self.stage(
+            PendingKind::InstallPlan(plan),
+            due,
+            self.policy,
+            None,
+            false,
+        )
+    }
+
+    /// Installs a compiled plan as a fail-closed absolute-due scheduled
+    /// control with a caller-owned correlation token. See
+    /// [`Self::request_scheduled`] for the late-rejection and consumer
+    /// responsibility contract.
+    ///
+    /// **RT contract:** allocation-free while the preallocated pending
+    /// budget has capacity; bounded and non-blocking. The caller retains
+    /// ownership of the moved `Arc` until it is committed into pending;
+    /// plan lifetime discipline at reject/drain boundaries belongs to
+    /// the surrounding node/consumer.
+    ///
+    /// # Errors
+    ///
+    /// Returns a rejected [`AppliedReceipt`] when validation, epoch, or
+    /// pending budget fails.
+    #[expect(
+        clippy::result_large_err,
+        reason = "AppliedReceipt is a bounded Copy RT evidence value; boxing it would allocate"
+    )]
+    pub fn install_plan_scheduled(
+        &mut self,
+        plan: Arc<TransportPlan<P>>,
+        apply_at: EngineFrame,
+        correlation: ScheduleCorrelationToken,
+    ) -> Result<CommandId, AppliedReceipt> {
+        self.stage(
+            PendingKind::InstallPlan(plan),
+            apply_at,
+            self.policy,
+            Some(correlation),
+            true,
+        )
+    }
+
+    /// Atomically stages a bounded caller-assembled group of
+    /// absolute-due scheduled controls.
+    ///
+    /// The method validates every item before committing any item:
+    /// epoch, transport-command shape, and the total pending budget.
+    /// On failure no pending item and no success-side receipt is
+    /// created; the returned rejection carries the zero-based group
+    /// item index, the typed reason, and that item's caller token. On
+    /// success every item is inserted in caller order. Items with the
+    /// same `apply_at` keep the scheduler's stable FIFO ordering.
+    ///
+    /// The caller owns group boundedness. The bridge passes at most its
+    /// fixed group capacity; direct callers must keep the slice bounded
+    /// by their own real-time contract. This method itself performs no
+    /// allocation: borrowed plan references are cloned into pending only
+    /// after validation, and insertion stays inside the preallocated
+    /// pending capacity.
+    ///
+    /// Consumers remain responsible for turning window-relative
+    /// predictions into an absolute frame plus epoch before calling this
+    /// API. A later [`RejectReason::ApplyInPast`] receipt is Exact
+    /// evidence that the item did not apply.
+    ///
+    /// **RT contract:** allocation-free, bounded by the caller-provided
+    /// group length and [`ScheduleBudget::max_pending_applies`], and
+    /// non-blocking.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScheduledApplyRejection`] when any item fails epoch,
+    /// command, or pending-budget validation. The group is all-or-nothing:
+    /// no partial pending insertion is performed.
+    #[expect(
+        clippy::result_large_err,
+        reason = "AppliedReceipt is a bounded Copy RT evidence value; boxing it would allocate"
+    )]
+    pub fn stage_scheduled_group(
+        &mut self,
+        items: &[ScheduledApply<'_, P>],
+    ) -> Result<(), ScheduledApplyRejection> {
+        let available =
+            (self.budget.max_pending_applies as usize).saturating_sub(self.pending.len());
+        if items.len() > available {
+            let item = available.min(items.len().saturating_sub(1));
+            let receipt = self.rejected_receipt(
+                CommandId(self.next_cmd + item as u64),
+                items[item].apply_at(),
+                RejectReason::BudgetExceeded,
+                Some(items[item].correlation()),
+            );
+            return Err(ScheduledApplyRejection { item, receipt });
+        }
+        for (item_index, item) in items.iter().enumerate() {
+            let apply_at = item.apply_at();
+            let correlation = Some(item.correlation());
+            let id = CommandId(self.next_cmd + item_index as u64);
+            if apply_at.epoch() != self.epoch {
+                return Err(ScheduledApplyRejection {
+                    item: item_index,
+                    receipt: self.rejected_receipt(
+                        id,
+                        apply_at,
+                        RejectReason::InvalidEpoch,
+                        correlation,
+                    ),
+                });
+            }
+            if let ScheduledApply::Transport { command, .. } = item
+                && let Err(reason) = self.validate(command)
+            {
+                return Err(ScheduledApplyRejection {
+                    item: item_index,
+                    receipt: self.rejected_receipt(id, apply_at, reason, correlation),
+                });
+            }
+        }
+
+        for item in items {
+            let due = item.apply_at();
+            let correlation = Some(item.correlation());
+            let id = CommandId(self.next_cmd);
+            self.next_cmd += 1;
+            let mut requested = self.receipt(id, ApplyStatus::Requested, due);
+            requested.correlation = correlation;
+            self.push_receipt(requested);
+            let mut pending = self.receipt(id, ApplyStatus::Pending, due);
+            pending.correlation = correlation;
+            self.push_receipt(pending);
+            let kind = match item {
+                ScheduledApply::Transport { command, .. } => PendingKind::Command(*command),
+                ScheduledApply::InstallPlan { plan, .. } => {
+                    PendingKind::InstallPlan(Arc::clone(plan))
+                }
+            };
+            let idx = self
+                .pending
+                .iter()
+                .position(|p| p.due > due.frame())
+                .unwrap_or(self.pending.len());
+            self.pending.insert(
+                idx,
+                PendingApply {
+                    id,
+                    due: due.frame(),
+                    kind,
+                    policy: self.policy,
+                    correlation,
+                    fail_closed_late: true,
+                },
+            );
+        }
+        Ok(())
     }
 
     /// Non-RT preflight of a command apply at `due` inside the declared
@@ -1559,11 +1928,21 @@ impl<P> TransportScheduler<P> {
         self.epoch = ClockEpochId::new(self.epoch.get() + 1);
         let at = EngineFrame::new(self.epoch, base_frame);
         for i in 0..self.pending.len() {
-            let (id, due) = (self.pending[i].id, self.pending[i].due);
+            let (id, due, correlation, fail_closed_late) = (
+                self.pending[i].id,
+                self.pending[i].due,
+                self.pending[i].correlation,
+                self.pending[i].fail_closed_late,
+            );
             self.reject(
                 id,
                 EngineFrame::new(self.epoch, due),
-                RejectReason::StaleGeneration,
+                if fail_closed_late {
+                    RejectReason::InvalidEpoch
+                } else {
+                    RejectReason::StaleGeneration
+                },
+                correlation,
             );
         }
         self.pending.clear();
@@ -1624,6 +2003,7 @@ impl<P> TransportScheduler<P> {
     }
 
     fn apply(&mut self, p: PendingApply<P>, frame: u64, degradation: Option<ApplyDegradation>) {
+        let correlation = p.correlation;
         match p.kind {
             PendingKind::Command(cmd) => {
                 let pos = self.pos_at(frame);
@@ -1664,6 +2044,7 @@ impl<P> TransportScheduler<P> {
                             p.id,
                             EngineFrame::new(self.epoch, p.due),
                             RejectReason::InvalidCommand,
+                            p.correlation,
                         );
                         return;
                     }
@@ -1684,6 +2065,7 @@ impl<P> TransportScheduler<P> {
                         p.id,
                         EngineFrame::new(self.epoch, p.due),
                         RejectReason::StaleGeneration,
+                        p.correlation,
                     );
                     return;
                 }
@@ -1700,7 +2082,28 @@ impl<P> TransportScheduler<P> {
         );
         r.applied_frame = Some(EngineFrame::new(self.epoch, frame));
         r.degradation = degradation;
+        r.correlation = correlation;
         self.push_receipt(r);
+    }
+
+    /// Applies or fail-closed rejects every pending entry due at or
+    /// before `frame`. Legacy entries retain the historical callback-head
+    /// compatibility semantic; scheduled entries strictly in the past are
+    /// rejected without touching transport or plan state.
+    fn apply_due_through(&mut self, frame: u64) {
+        while self.pending.first().is_some_and(|p| p.due <= frame) {
+            let p = self.pending.remove(0);
+            if p.fail_closed_late && p.due < frame {
+                self.reject(
+                    p.id,
+                    EngineFrame::new(self.epoch, p.due),
+                    RejectReason::ApplyInPast,
+                    p.correlation,
+                );
+            } else {
+                self.apply(p, frame, None);
+            }
+        }
     }
 
     /// Runs one callback `[start, +frames)` in the scheduler's epoch:
@@ -1721,11 +2124,10 @@ impl<P> TransportScheduler<P> {
             return;
         }
         let end = start.frame + u64::from(frames);
-        // Apply everything due at or before the callback start.
-        while self.pending.first().is_some_and(|p| p.due <= start.frame) {
-            let p = self.pending.remove(0);
-            self.apply(p, start.frame, None);
-        }
+        // Apply everything due at or before the callback start. Scheduled
+        // entries strictly behind the start fail closed instead of being
+        // quantized to the head; legacy entries keep the historical clamp.
+        self.apply_due_through(start.frame);
         let mut prev = start.frame;
         let mut spans: u32 = 0;
         loop {
@@ -1751,10 +2153,7 @@ impl<P> TransportScheduler<P> {
             if b <= prev {
                 // Boundary at the span start: applies due now plus a
                 // wrap due now take effect without emitting a span.
-                while self.pending.first().is_some_and(|p| p.due <= prev) {
-                    let p = self.pending.remove(0);
-                    self.apply(p, prev, None);
-                }
+                self.apply_due_through(prev);
                 if wrap {
                     self.do_wrap(prev);
                 }
@@ -1775,10 +2174,7 @@ impl<P> TransportScheduler<P> {
                 if wrap {
                     self.do_wrap(b);
                 } else {
-                    while self.pending.first().is_some_and(|p| p.due == b) {
-                        let p = self.pending.remove(0);
-                        self.apply(p, b, None);
-                    }
+                    self.apply_due_through(b);
                 }
             } else {
                 prev = self.resolve_illegal_boundary(prev, b, wrap, end, sink);
@@ -1888,7 +2284,7 @@ impl<P> TransportScheduler<P> {
             self.push_fault(FaultKind::UnrepresentableBoundary, at, u64::from(len32));
             while self.pending.first().is_some_and(|p| p.due == b) {
                 let p = self.pending.remove(0);
-                self.reject(p.id, at, reason);
+                self.reject(p.id, at, reason, p.correlation);
             }
             prev
         }
@@ -2687,6 +3083,261 @@ mod tests {
                 && r.reason == Some(RejectReason::StaleGeneration))
                 && receipts.len() == 2,
             "both pending applies rejected: {receipts:?}"
+        );
+    }
+
+    #[test]
+    fn scheduled_group_public_contract_echoes_absolute_frame_and_token() {
+        let mut s: TransportScheduler<u32> = scheduler(1, 512, DeliveryPolicy::Exact);
+        let e0 = s.epoch();
+        let apply_at = EngineFrame::new(e0, 256);
+        let token = ScheduleCorrelationToken::new(0x1200_0001);
+        s.request_scheduled(TransportCommand::Play, apply_at, token)
+            .unwrap();
+        s.drain_receipts();
+        let mut sink = CountSink {
+            spans: 0,
+            events: 0,
+        };
+
+        s.run_callback(EngineFrame::new(e0, 0), 128, &mut sink);
+        assert!(
+            s.drain_receipts()
+                .iter()
+                .all(|r| r.status != ApplyStatus::Applied),
+            "future apply_at must not be reinterpreted relative to the first drain"
+        );
+        s.run_callback(EngineFrame::new(e0, 128), 128, &mut sink);
+        assert!(
+            s.drain_receipts()
+                .iter()
+                .all(|r| r.status != ApplyStatus::Applied),
+            "the exact end boundary is exclusive for this callback"
+        );
+
+        s.run_callback(apply_at, 128, &mut sink);
+        let receipts = s.drain_receipts();
+        let applied = receipts
+            .iter()
+            .find(|r| r.status == ApplyStatus::Applied)
+            .expect("scheduled command must apply at its exact absolute frame");
+        assert_eq!(applied.requested_frame, apply_at);
+        assert_eq!(applied.applied_frame, Some(apply_at));
+        assert_eq!(applied.correlation, Some(token));
+    }
+
+    #[test]
+    fn scheduled_past_apply_at_is_rejected_without_apply() {
+        let mut s: TransportScheduler<u32> = scheduler(1, 512, DeliveryPolicy::Exact);
+        let e0 = s.epoch();
+        let token = ScheduleCorrelationToken::new(0x1200_0002);
+        let apply_at = EngineFrame::new(e0, 0);
+        s.request_scheduled(TransportCommand::Play, apply_at, token)
+            .unwrap();
+        s.drain_receipts();
+        let callback_start = EngineFrame::new(e0, 128);
+        let mut sink = CountSink {
+            spans: 0,
+            events: 0,
+        };
+
+        s.run_callback(callback_start, 128, &mut sink);
+        let receipts = s.drain_receipts();
+        let rejected = receipts
+            .iter()
+            .find(|r| r.status == ApplyStatus::Rejected)
+            .expect("past scheduled item must produce a typed rejection");
+        assert_eq!(rejected.reason, Some(RejectReason::ApplyInPast));
+        assert_eq!(rejected.requested_frame, apply_at);
+        assert_eq!(rejected.applied_frame, None);
+        assert_eq!(rejected.correlation, Some(token));
+        assert!(
+            receipts.iter().all(|r| r.status != ApplyStatus::Applied),
+            "fail-closed late rejection must not clamp or apply at callback start"
+        );
+    }
+
+    #[test]
+    fn scheduled_future_items_apply_exact_frame_in_fifo_order() {
+        let mut s: TransportScheduler<u32> = scheduler(1, 512, DeliveryPolicy::Exact);
+        let e0 = s.epoch();
+        let apply_at = EngineFrame::new(e0, 256);
+        let plan_a =
+            Arc::new(TransportPlanBuilder::<u32>::new(base(), PlanGeneration::new(1)).build());
+        let plan_b =
+            Arc::new(TransportPlanBuilder::<u32>::new(base(), PlanGeneration::new(2)).build());
+        let token_a = ScheduleCorrelationToken::new(0x1200_0003);
+        let token_b = ScheduleCorrelationToken::new(0x1200_0004);
+        let group = [
+            ScheduledApply::InstallPlan {
+                plan: &plan_a,
+                apply_at,
+                correlation: token_a,
+            },
+            ScheduledApply::InstallPlan {
+                plan: &plan_b,
+                apply_at,
+                correlation: token_b,
+            },
+        ];
+        s.stage_scheduled_group(&group).unwrap();
+        s.drain_receipts();
+        let mut sink = CountSink {
+            spans: 0,
+            events: 0,
+        };
+        s.run_callback(apply_at, 128, &mut sink);
+
+        let order: Vec<_> = s
+            .drain_receipts()
+            .iter()
+            .filter(|r| r.status == ApplyStatus::Applied)
+            .filter_map(|r| r.correlation)
+            .collect();
+        assert_eq!(
+            order,
+            vec![token_a, token_b],
+            "same-frame scheduled group items must retain stable FIFO order"
+        );
+    }
+
+    #[test]
+    fn scheduled_group_epoch_mismatch_is_atomic_and_typed() {
+        let mut s: TransportScheduler<u32> = scheduler(1, 512, DeliveryPolicy::Exact);
+        let e0 = s.epoch();
+        let foreign_epoch = ClockEpochId::new(e0.get().saturating_add(1));
+        let valid_at = EngineFrame::new(e0, 256);
+        let foreign_at = EngineFrame::new(foreign_epoch, 256);
+        let group = [
+            ScheduledApply::Transport {
+                command: TransportCommand::Play,
+                apply_at: valid_at,
+                correlation: ScheduleCorrelationToken::new(0x1200_0005),
+            },
+            ScheduledApply::Transport {
+                command: TransportCommand::Play,
+                apply_at: foreign_at,
+                correlation: ScheduleCorrelationToken::new(0x1200_0006),
+            },
+        ];
+
+        let rejection = s
+            .stage_scheduled_group(&group)
+            .expect_err("foreign epoch must reject the group");
+        assert_eq!(rejection.item, 1);
+        assert_eq!(rejection.receipt.reason, Some(RejectReason::InvalidEpoch));
+        assert_eq!(
+            rejection.receipt.correlation,
+            Some(ScheduleCorrelationToken::new(0x1200_0006))
+        );
+        assert!(
+            s.drain_receipts().is_empty(),
+            "atomic validation must not publish success receipts for the valid prefix"
+        );
+        let mut sink = CountSink {
+            spans: 0,
+            events: 0,
+        };
+        s.run_callback(valid_at, 128, &mut sink);
+        assert!(
+            s.drain_receipts()
+                .iter()
+                .all(|r| r.status != ApplyStatus::Applied),
+            "the valid prefix must not be partially committed"
+        );
+    }
+
+    #[test]
+    fn scheduled_device_restart_rejects_stale_epoch_without_apply() {
+        let mut s: TransportScheduler<u32> = scheduler(1, 512, DeliveryPolicy::Exact);
+        let e0 = s.epoch();
+        let token = ScheduleCorrelationToken::new(0x1200_0007);
+        s.request_scheduled(TransportCommand::Play, EngineFrame::new(e0, 256), token)
+            .unwrap();
+        s.drain_receipts();
+        let new_epoch = s.device_restart(0);
+        let receipts = s.drain_receipts();
+        let rejected = receipts
+            .iter()
+            .find(|r| r.correlation == Some(token) && r.status == ApplyStatus::Rejected)
+            .expect("device restart must reject stale scheduled pending items");
+        assert_eq!(rejected.reason, Some(RejectReason::InvalidEpoch));
+        assert_ne!(new_epoch, e0);
+
+        let mut sink = CountSink {
+            spans: 0,
+            events: 0,
+        };
+        s.run_callback(EngineFrame::new(new_epoch, 256), 128, &mut sink);
+        assert!(
+            s.drain_receipts()
+                .iter()
+                .all(|r| r.status != ApplyStatus::Applied),
+            "an old-epoch frame number must never be silently applied in the new epoch"
+        );
+    }
+
+    #[test]
+    fn legacy_past_pending_applies_at_callback_start() {
+        let mut s: TransportScheduler<u32> = scheduler(1, 512, DeliveryPolicy::Exact);
+        let e0 = s.epoch();
+        s.request(TransportCommand::Play, EngineFrame::new(e0, 0))
+            .unwrap();
+        s.drain_receipts();
+        let callback_start = EngineFrame::new(e0, 128);
+        let mut sink = CountSink {
+            spans: 0,
+            events: 0,
+        };
+        s.run_callback(callback_start, 128, &mut sink);
+
+        let receipts = s.drain_receipts();
+        let applied = receipts
+            .iter()
+            .find(|r| r.status == ApplyStatus::Applied)
+            .expect("legacy callback-relative compatibility must be preserved");
+        assert_eq!(applied.applied_frame, Some(callback_start));
+        assert_eq!(applied.correlation, None);
+    }
+
+    #[test]
+    fn rt_scheduled_group_stage_and_apply_no_alloc() {
+        let mut s: TransportScheduler<u32> = scheduler(1, 512, DeliveryPolicy::Exact);
+        let e0 = s.epoch();
+        let apply_at = EngineFrame::new(e0, 0);
+        let plan =
+            Arc::new(TransportPlanBuilder::<u32>::new(base(), PlanGeneration::new(1)).build());
+        let group = [
+            ScheduledApply::Transport {
+                command: TransportCommand::Play,
+                apply_at,
+                correlation: ScheduleCorrelationToken::new(0x1200_0008),
+            },
+            ScheduledApply::InstallPlan {
+                plan: &plan,
+                apply_at,
+                correlation: ScheduleCorrelationToken::new(0x1200_0009),
+            },
+        ];
+        let mut sink = CountSink {
+            spans: 0,
+            events: 0,
+        };
+
+        assert_no_alloc::assert_no_alloc(|| {
+            s.stage_scheduled_group(&group).unwrap();
+            s.run_callback(apply_at, 256, &mut sink);
+        });
+        let receipts = s.drain_receipts();
+        assert!(
+            receipts.iter().any(|r| r.status == ApplyStatus::Applied
+                && r.correlation == Some(ScheduleCorrelationToken::new(0x1200_0008))),
+            "scheduled command receipt must be produced inside the RT window"
+        );
+        assert!(
+            receipts.iter().any(|r| r.status == ApplyStatus::Applied
+                && r.correlation == Some(ScheduleCorrelationToken::new(0x1200_0009))),
+            "scheduled install receipt must be produced inside the RT window"
         );
     }
 }
