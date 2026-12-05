@@ -58,6 +58,40 @@ U8 では ADR が示す最終コード `(x + 1) * 128` を half-away-from-zero �
 native witness はこの対照を OS、CPU アーキテクチャ、対象 SHA と一緒に記録する。CBMC の固定 NaN 表現から native のビット保存を判定しない。
 float → 整数変換では、同じ `0x7f800001` 系の sNaN 入力を payload 保存の対象にせず、符号・payload を変えた NaN 入力も零振幅コードへ変換されたことだけを照合する。
 
+## io-wav への接続
+
+`crates/ruviform-io-wav` の WAV encode → decode round-trip に、上記の独立 oracle を test-only で接続した。
+接続は `ruviform-audio-test` への path dev-dependency で行い、test ビルド専用であり production 依存グラフと downstream の feature 解決へ伝播しない。
+oracle は複写せず、container の公開 API、WAV の受理フォーマット、production semantic は変更しない。
+接続テストは `crates/ruviform-io-wav/tests/roundtrip.rs` にあり、既存の近似 round-trip テストは残している。
+WAV byte 列からは RIFF/WAVE header、`fmt `、`data` chunk の ID と size を検査したうえで PCM 本体だけを切り出し、chunk padding・header・metadata は oracle に渡さない。
+`WavReceipt.total_bytes`、data chunk size、frame 数、channel 数、wire format の整合も接続側で確認する。
+
+この接続で照合する 5 つの経路は互いに別の契約であり、混同しない。
+
+| 経路 | 照合するもの | 意味しないもの |
+| --- | --- | --- |
+| F32 wire の write-side transparent transfer | `PCM_WITNESS_F32` の bit word を frame-major stereo 順に planar へ配置して書いた F32 WAV の `data` chunk が、入力 bit word の little-endian byte 列と語・順序で一致する | decode API が raw byte を保証すること |
+| write → read round-trip の transparent transfer | canonical f32 decode 結果を算術なしで `to_bits`/`to_le_bytes` により frame-major interleave byte 列へ戻したものが、元の bit word 列と一致する。NaN の quiet bit・符号・payload も保存される | normalized playback や数値変換を経た経路の無変換性 |
+| test-local endian repacking | 抽出した実 PCM payload を test 内で語単位に byte-swap し、LE→BE・BE→LE の両方向で `pcm_assert_endian_repacking` を適用する。独立に big-endian で encode した語列の transparent transfer も oracle レベルの pin とする | container が RIFX/big-endian WAV を読み書きできること |
+| native decoder の f32 → f64 widening | F32 WAV を write → read し、native decoder の `NativeAudioFrame` の format・transform・frame/channel 形状を検査したうえで、native-scale f64 sample の bit 列を `pcm_assert_f32_to_f64` に渡す。`Float32WidenedToF64` が記録される lossless な数値変換である | canonical normalized playback の無変換転送 |
+| harness 側の f64 → f32 narrowing | 固定 binary64 witness を test-local に native narrowing し、その narrowing 自体を `pcm_assert_f64_to_f32` で照合する。得られた f32 を WAV へ書き、read 後の widening を f32 → f64 oracle で追う | F64 wire や製品 f64 入力経路。io-wav が公開する入力は canonical f32 である |
+
+整数 wire では、U8/S16/S24/S32 の実 WAV `data` chunk を container-independent な整数コードへ test 側で decode し、`pcm_assert_f32_to_integer` で照合する。
+U8 は `0..=255` の wire code、S16/S32 は little-endian signed、S24 は little-endian 3 byte を sign-extension した意味値である。
+production private な変換実装を期待値へ複写しない。
+これとは別に、native decoder が返す native-scale f64 の整数 sample が wire integer code と exact に対応することを、container round-trip の観測証拠として区別して記録する。
+この整数 code exactness は float → 整数 oracle の代替ではなく、F64 入力から整数化する製品経路や caller-selectable policy の証拠でもない。
+
+mutation 検出は実接続データで pin する。quiet bit 反転、符号反転、payload 反転、channel 順序改変、frame 順序改変を観測 byte 列へ加えると transparent/endian oracle が拒否し、壊れた byte repacking と endian/width 宣言不整合も拒否される。
+precision では NaN 出力をゼロ・有限値・±∞ へ改変した場合と、符号付きゼロ・丸め bit の改変が拒否される。
+最初の不一致診断が frame/channel を示すことを確認する。
+
+witness は `RF1171_WITNESS_SHA` または `GITHUB_SHA` があるとき stdout へ出し、native OS/Arch・対象 SHA・format・frame/channel 形状・入出力と中間幅の bit と分類・wire word・代表 mutation の判定を含む。
+観測値は `black_box` で最適化から保護し、actual WAV write/read path から得た値だけを記録する。
+
+この slice の成果に含まれないもの: RIFX/big-endian WAV の読み書き、F64 wire、RF64、container 公開 API の追加や semantic 変更、caller-selectable policy seam、AudioLens/Synvelis への consumer 接続。
+
 ## 検証済みの範囲と残る slice
 
 | 対象 | 状態 |
@@ -65,6 +99,7 @@ float → 整数変換では、同じ `0x7f800001` 系の sNaN 入力を payload
 | endian-repacking oracle | `ruviform-audio-test` に追加済み。正しい LE↔BE repacking、壊れた byte repacking、quiet bit・符号・payload 改変、frame/channel 順序改変、幅宣言の不一致、実 byte 変換と一致しない endian 宣言を固定 witness で検査する。Windows ローカルでは Pass。macOS/Linux を含む 3OS CI は対象 SHA で Required / NotRun |
 | 無変換転送 oracle と f32↔f64 precision oracle | 前の slice の 3OS CI で Pass。今回の差分は既存 oracle を弱めない |
 | float → 整数 oracle | `ruviform-audio-test` に追加済み。U8/S16/S24/S32、binary32/binary64、frame/channel 順序、NaN payload 非依存、零振幅、subnormal、丸め、clip、full scale、±Inf、mutation 検出を固定 witness と native witness で検査する。Windows ローカルでは Pass。macOS/Linux を含む 3OS CI は対象 SHA で Required / NotRun |
+| io-wav / container byte encoding 接続 | `crates/ruviform-io-wav` の round-trip テストへ独立 oracle を接続済み。F32 wire transparent transfer、test-local endian repacking、native f32→f64 widening、harness f64→f32 narrowing、U8/S16/S24/S32 integer wire conversion と mutation 検出を固定 witness で照合する。Windows ローカルでは Pass。macOS/Linux を含む 3OS CI は対象 SHA で Required / NotRun |
 | 非有限値処理の policy seam | この slice では WAV ADR の deterministic policy を float → 整数変換の代表ケースとして固定した。DSP・解析・RT 再生の caller-selectable seam と製品状態遷移の検証は Required / NotRun |
 | AudioLens / Synvelis consumer 接続 | Required / NotRun。Ruviform 側 oracle の Pass を consumer 互換の証拠に転用しない |
 
