@@ -1,199 +1,127 @@
-# rf#1191 device loss typed invalidation — 第一境界と正式 Unsupported 分類
+# rf#1191 device loss typed invalidation — CM_Request_Device_Eject 評価と正式 Unsupported 分類
 
 - 対象 Issue: https://github.com/scarecrow173/ruviform/issues/1191
 - branch: `fix/1191-device-loss-typed-invalidation`
 - 診断 base `origin/main`: `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677`
-- 診断時の現行コード: 上記 base と同一（本ファイル作成時点では production/test harness code 非変更）
 - OS/Arch: Windows 2025 x64（EXT-L3 runner）/ ローカル検証 Windows x64
 - 実行日: 2026-12-05
-- Worker: Orca dispatched worker（task_815c8c5248eb / dispatch ctx_1d5fe3f06830）
-- 参照 artifact: run [47374667605](https://github.com/scarecrow173/ruviform/actions/runs/47374667605) @ `a349fff3ec7db049b1d69881f51000e4f57e0c8e`（artifact `virtual-audio-driver-probe-windows-2025-attempt-1` id `15862138593`）、run [47300558606](https://github.com/scarecrow173/ruviform/actions/runs/47300558606) @ `2962787998372d21ca4d7eadf8cae8f5cb6e27a6`（artifact id `15823748458`）
-- fresh EXT-L3 run: run [47475862191](https://github.com/scarecrow173/ruviform/actions/runs/47475862191) @ probe 対象 SHA `0d97222eab349694534e2a4043114ea97cd6edb4`、attempt 1、job conclusion `success`、artifact `virtual-audio-driver-probe-windows-2025-attempt-1` id `15914323105`
+- probe 対象 SHA: `1e89cbdffa1ce4f7f083770e7f3b445a16e1e9d4`
+- fresh EXT-L3 run: [47481573995](https://github.com/scarecrow173/ruviform/actions/runs/47481573995), attempt 1, job conclusion `success`, `vaudio-probe (windows-2025)` 9m5s
+- fresh artifact: `virtual-audio-driver-probe-windows-2025-attempt-1`, artifact id `15916981458`, size 20,085,862 bytes, expired=false
+- 先行 artifact: run [47475862191](https://github.com/scarecrow173/ruviform/actions/runs/47475862191) @ `0d97222eab349694534e2a4043114ea97cd6edb4`、artifact id `15914323105`
 
 ## 1. 結論
 
-**第一境界は Windows PnP の orderly/query removal と shared-mode audio client handle の境界である。** root-enumerated な仮想 devnode を user-mode から削除する刺激では、live stream を保持する `audiodg.exe` が query removal を veto し、removal IRP は stream が live の間 driver へ到達しない。driver removal、MMDevice endpoint invalidation、WASAPI error、cpal/native adapter mapping のどれも、まだ発生していない device loss fact を欠いている。したがって、現行の仮想 endpoint と user-mode remove stimulus では、open-stream typed invalidation を公開契約上再現できない。
+**open-stream typed invalidation は正式 Unsupported を維持する。** 根拠は前回 evidence の未評価な force/surprise removal 否定ではない。Microsoft が `SurpriseRemovalOK` デバイス向けに指定する `CM_Request_Device_Eject` 経路を source 実装し、fresh EXT-L3 で実測した結果、eject request が device によって veto され、removal stimulus 自体が成立しなかったという artifact/source/public contract の否定根拠である。
 
-本 slice はこの case を **正式 Unsupported** と分類する。Unsupported は Pass ではなく、rf#1186 と同じく「契約上 stimulus が成立しない」という evidence-backed classification である。`typed-invalidation-not-surfaced` の raw verdict は観測 gap を示す harness detail であり、この formal classification そのものではない。typed invalidation oracle の success 条件、production semantic、adapter public contract、driver semantic、harness の fail-closed vocabulary は変更していない。
+fresh run の raw case verdict は **NotRun** であり Unsupported ではない。test oracle が devnode operation 未確認のまま typed invalidation を判定せず fail-closed になったためである。本ファイルの「正式 Unsupported」は raw verdict の繰り上げではなく、公開契約上の positive stimulus path がこの root-enumerated virtual device architecture では成立しないことの分類である。`device_loss_audio` を Pass と扱ってはならない。
 
-### 1.1 因果の要点（run 47374667605）
+## 2. SurpriseRemovalOK / CM_Request_Device_Eject 経路の評価
 
-| 時刻（UTC） | fact |
-| --- | --- |
-| 16:30:04.581 | test は live stream を確認（input callbacks=1、output callbacks=5）して ready file を書いた |
-| 16:30:05.206 / 16:30:06.320 / 16:30:06.411 | Kernel-PnP が `ROOT\MEDIA\0000` の query removal round を開始し、各 round で `audiodg.exe` が removal/ejection を停止し、event 1000 が `could not be query removed as the removal was vetoed` / `Vetoed By: ROOT\MEDIA\0000\Driver\RvfVirtualAudio` を記録した |
-| 16:30:06.452 | devnode deletion event 420 は出たが、driver lifecycle にはこの時点で removal IRP がなかった |
-| 16:30:06.454 | controller の user-mode remove invocation は success を返し、stimulus file を書いた |
-| 16:30:06.454–16:30:17.058 | live stream の capture API は `GetNextPacketSize` 2025 回、`GetBuffer` 1012 回、`ReleaseBuffer` 1012 回、すべて HRESULT `0x00000000`。endpoint state は render/capture 各 103 sample で全て `DEVICE_STATE_ACTIVE (1)`。MMDevice notification は 0 件。typed invalidation、backend error、clock discontinuity は 0 |
-| 16:30:08.521 | 2 秒後の control probe は input/output stop/start とも `Ok(())` だった。ただし adapter の start/stop は worker queue への enqueue 成功であり、backend removal の同期証拠ではない |
-| 16:30:17.058 | test は input/output stream を close し、observed file を書いた |
-| 16:30:18.898–16:30:20.236 | harness は recovery 用に AudioEndpointBuilder / Audiosrv を restart した。stream close 後である |
-| 16:30:18.901 | 初めて元 render/capture endpoint の `state_changed state=4` と `removed` notification が出た。stream close から約 1.84 秒後、service restart 開始から約 3 ms 後である |
-| 16:30:19.175–16:30:19.176 | driver に `PnpEnter Minor=23`（surprise removal）と続けて `Minor=2`（remove）が到達し、same FDO で `AdapterGuardReleaseEnd RemainingInstances=0` → `PcDispatchIrpReturn Minor=2 Status=0` が揃った |
-| 16:30:35.887–16:30:38.755 | gate satisfied 後に recreate、endpoint re-enumeration、manual capture reopen（callbacks=38）が成功した |
+Microsoft contract は次の通りである。
 
-artifact 参照: `fault-device-loss-timeline-windows-2025.txt`、`fault-device-loss-etw-windows-2025.xml`、`fault-device-loss-removal-wait-windows-2025.json`、`fault-device-loss-result-windows-2025.txt`、`fault-device-loss-observed-windows-2025.txt`、`fault-audio-during-disable-windows-2025.txt`、rf#1118 の curated `evidence/rf1118/removal-positive-path/ext-l3-47374667605-timeline-extract.json` / `ext-l3-47374667605-summary.json`。
+1. [CM_Query_And_Remove_SubTree](https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_query_and_remove_subtreew) は `SurpriseRemovalOK` 非設定デバイス向けであり、設定済みデバイスでは `CM_Request_Device_Eject` を使うべきと明示する。
+2. [CM_Request_Device_Eject](https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_request_device_ejectw) は removable device の safe removal を prepare し、物理的に eject 可能なら eject する。
+3. [DEVICE_CAPABILITIES](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_device_capabilities) の `SurpriseRemovalOK` は function driver が `IRP_MN_QUERY_REMOVE_DEVICE` 前の消失を扱えることを示す。`Removable` は immediate parent から動的に外せることを示す。
 
-### 1.2 独立確認（run 47300558606）
+probe 対象 SHA では次を実装した。
 
-| fact | 値 |
-| --- | --- |
-| live stream 中の endpoint | remove invocation 成功後から stream close まで render/capture 各 103 sample で `DEVICE_STATE_ACTIVE (1)`、MMDevice notification 0 件 |
-| live stream 中の capture API | `GetNextPacketSize` 2031 回、`GetBuffer` 1016 回、`ReleaseBuffer` 1016 回、すべて HRESULT `0x00000000` |
-| query removal | 3 round とも `audiodg.exe` veto。`run47300558606-pnp-veto-analysis.json` の `finding` は live stream 中の全 round veto を記録する |
-| removal lifecycle | test-owned stream destroy 後も trace window 終了（stream close から約 35 秒後）まで `AdapterGuardReleaseEnd` と successful remove dispatch は 0 件。gate verdict は `quiescence_timeout`、normalized case verdict は NotRun |
-| result | raw detail は `typed-invalidation-not-surfaced; recovery_observation=restore-signal-missing` |
+- `drivers/rvf-virtual-audio/common.cpp:1739-1741` — root-enumerated software endpoint は動的に install/remove でき、物理デバイス状態を持たないため、`DEVICE_CAPABILITIES.Removable=TRUE` と `SurpriseRemovalOK=TRUE` を返す。`Removable` は `CM_Request_Device_Eject` の適用条件が removable device であるため併せて設定した。
+- `tools/testsigned-driver/TestDevice.ps1:202-206` — `CM_Locate_DevNode` の devinst に `CM_Request_Device_EjectW` を呼び、CONFIGRET / veto type / veto name を fail-closed に記録する。
+- `tools/virtual-audio-driver/Invoke-FaultCases.ps1:696-710` — open stream を保持したまま disable が失敗した場合の removal stimulus を `DiUninstallDevice(..., Flags=0)` fallback ではなく eject/recreate fallback に切り替えた。
 
-run 47300558606 は「10 秒の observation window を延ばせば invalidation が出た」という仮説を否定する。service restart などで OS audio handle を解放しない限り、query removal は進まず、少なくとも 35 秒経っても removal lifecycle に到達しなかった。
+artifact は capability bitmask そのものを別途採取していないが、probe は exact SHA `1e89cbdf...` から driver を build/provision しており、上記 source と harness が measurement surface である。workflow の provisioning/build stage は成功した。
 
-## 2. 4 境界の独立評価
-
-### 2.1 virtual driver PnP/removal semantic
-
-| 種別 | 内容 |
-| --- | --- |
-| fact（artifact） | run 47374667605 では、veto されていた間 driver lifecycle ETW に removal IRP がなく、service restart 後の 16:30:19.175813 に `PnpEnter Minor=23`、続いて `Minor=2` が同じ FDO `0xFFFF9A8B8D52EC60` に到達した。`AdapterGuardReleaseEnd RemainingInstances=0` と `PcDispatchIrpReturn Minor=2 Status=0` は 0.36 ms 内に揃い、recreate は `start-not-busy-observed` だった。run 47300558606 では veto 継続中に driver lifecycle event が出なかった |
-| fact（現行コード） | driver は `IRP_MN_REMOVE_DEVICE` / `IRP_MN_SURPRISE_REMOVAL` / `IRP_MN_STOP_DEVICE` で `CAdapterCommon::Cleanup()` と `Release()` を行い、PortCls へ dispatch する（`drivers/rvf-virtual-audio/adapter.cpp:1351-1368`, `1387-1394`）。interface 登録自体は start/provisioning 側の責務であり、remove 到達前に driver が能動的に endpoint invalidation を起こす経路はない |
-| inference | driver の remove handling は、実際に IRP が届いた時点では gate/recreate まで動いた。typed invalidation が出ない第一原因は driver の remove dispatch defect ではなく、removal IRP が live stream 中に到達しないことである |
-| unresolved | 真の surprise removal が driver/PortCls へ届いた場合に、既存 open pin が OS contract どおり invalidate されるかは、この stimulus では未検証。driver が仮想 device loss を自作して OS へ偽装する API は公開契約上確認できなかった |
-| owner | 第一境界の owner は driver ではなく Windows PnP/audio service の removal arbitration。仮想 bus 設計を変えない限り in-lease driver fix はない |
-
-### 2.2 WASAPI/OS notification
-
-| 種別 | 内容 |
-| --- | --- |
-| fact（artifact） | run 47374667605 では、remove invocation 後 10.6 秒の live observation 中、両 endpoint は active、MMDevice notification 0、capture API は全て成功だった。endpoint removal notification は stream close + service restart 開始後の 16:30:18.901 に初めて出た。run 47300558606 でも live observation 中の notification は 0 だった |
-| fact（現行コード） | test の `EndpointTrace` は provisioned endpoint ID を検証して `IMMNotificationClient` を登録し、`OnDeviceStateChanged` / `OnDeviceRemoved` / `OnDefaultDeviceChanged` を落とさず drain している（`crates/ruviform-audio-device/tests/virtual_endpoint.rs:731-978`）。artifact の endpoint observer unregistration は `Ok(())`、`dropped_notifications=0` だった |
-| inference | OS notification layer は observer の欠測ではなく、invalidation event 自体が stream close 後まで発生しなかった。観測対象 endpoint は runner 上の唯一の virtual pair で default endpoint でもあったが、pinned endpoint ID を明示して開いているため、default-device change monitor の有無はこの case の direct cause ではない |
-| unresolved | AudioEndpointBuilder / Audiosrv のどの内部 handle が veto の直接原因かは Kernel-PnP event だけでは分解できない。`audiodg.exe` が veto したことは確定だが、service 内部参照の詳細は OS 内部実装である |
-| owner | Windows audio service / MMDevice / PnP notification 境界 |
-
-### 2.3 cpal/native adapter mapping
-
-| 種別 | 内容 |
-| --- | --- |
-| fact（artifact） | live stream 中の raw capture API HRESULT は全て `0x00000000` で、`AUDCLNT_E_DEVICE_INVALIDATED` や `ERROR_DEVICE_NOT_CONNECTED` 相当は一度も adapter に届かなかった。`in_errors=0`、`out_errors=0`、`invalidated=0`、`discontinuities=0`。stream close 後の reopen は別 stream で成功した |
-| fact（現行コード） | native input は `AUDCLNT_E_DEVICE_INVALIDATED` / `AUDCLNT_E_ENDPOINT_CREATE_FAILED` を control path `DeviceNotFound`、error-callback path `StreamInvalidated` に写像し、`AUDCLNT_E_RESOURCES_INVALIDATED` を `StreamInvalidated` に写像する（`crates/ruviform-audio-device/src/wasapi_input.rs:233-249`）。cpal mapping も `DeviceNotAvailable` を context 別に `DeviceNotFound` / `StreamInvalidated` に写像する（`crates/ruviform-audio-device/src/error.rs:45-58`） |
-| fact（現行コード） | pinned endpoint activation は `IMMDevice::Activate` を使い、default-device monitor は付かない（`wasapi_input.rs:492-514`, `1338-1368`）。vendored cpal も `DeviceHandle::Specific` では monitor を作らない（`vendor/cpal-0.18.2/src/host/wasapi/device.rs:548-557`）。ただし packet/control error は monitor なしでも error callback へ mapping される設計である |
-| fact（現行コード） | start/stop の `Ok(())` は `push_command` の enqueue/`SetEvent` 成功を意味し（`wasapi_input.rs:1245-1265`）、backend の同期 HRESULT ではない。worker 内の backend error は error callback へ写像される |
-| inference | adapter mapping は入力 fact を落とした第一境界ではない。落とすべき OS error fact が存在しなかった。pinned endpoint に default monitor がないことは design fact だが、今回の zero invalidation を説明する根因ではない。endpoint removal notification 自体も stream close 前に発生していない |
-| unresolved | 真の surprise removal 時に pinned endpoint の packet/control API が `AUDCLNT_E_DEVICE_INVALIDATED` を返すか、output side cpal stream がどの error kind を出すかは未検証のまま残る |
-| owner | adapter は mapping owner だが、本 slice で修正すべき欠陥 fact は確認できなかった。cpal vendor 編集は行っていない |
-
-### 2.4 fault harness stimulus/timing/control
-
-| 種別 | 内容 |
-| --- | --- |
-| fact（現行コード） | controller は disable 失敗時に `Invoke-TestDeviceState 'remove'` を呼び（`tools/virtual-audio-driver/Invoke-FaultCases.ps1:699`）、user-mode invocation success 直後に stimulus file を書く（同 711-714）。test は stimulus file 後 10 秒を上限に live observation し、2 秒後に stop/start probe、最後に stream を drop して observed file を書く（`crates/ruviform-audio-device/tests/virtual_endpoint.rs:1214-1280`）。controller は observed file を待ってから AudioEndpointBuilder / Audiosrv を restart し、lifecycle gate 後に recreate する（`Invoke-FaultCases.ps1:719-744`） |
-| fact（artifact） | remove invocation success は driver removal の成立を意味しなかった。veto 中は endpoint active/notification なし/capture success が続き、service restart 後にだけ removal lifecycle が進んだ |
-| inference | harness は「実際の removal 前に measurement window を閉じる」 timing mismatch を持つ。しかし window extension は修正にならない。run 47300558606 では stream close 後も service restart なしに 35 秒経って removal lifecycle が進まず、open handle を保ったまま query removal を通す方法がないためである。control probe も removal surface を隠していない。raw capture API と endpoint state が success/active であり、隠せる invalidation fact が存在しなかった |
-| unresolved | virtual bus を新設して OS 側から asynchronous surprise removal を起こす、または Windows が documented な force removal を提供するかは、この slice の lease と既存 driver architecture の外である |
-| owner | harness は stimulus owner だが、現行 architecture 内で contract を維持した positive fix はない。fake invalidation を注入する harness fix は禁止事項に該当する |
-
-## 3. 公開契約に基づく正式 Unsupported の根拠
-
-1. Microsoft の query-remove contract は、user-mode application と kernel driver に removal query を通知し、application は handle を閉じるか query を fail できると定める。open handle は query remove の成功を妨げる。参照: [Handling an IRP_MN_QUERY_REMOVE_DEVICE Request](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/handling-an-irp-mn-query-remove-device-request)、[Registering for Notification of Device Interface Arrival and Removal](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/registering-for-notification-of-device-interface-arrival-and-device-removal)。
-2. surprise removal は bus driver が device の消失を検出した物理/バスイベントである。参照: [A User Unplugs a Device](https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/a-user-unplugs-a-device)。root-enumerated `ROOT\MEDIA\0000` には、この case で independent な physical bus disappearance を起こす仕組みがない。
-3. `DiUninstallDevice` は devnode uninstall API であり、Flags は Windows 7 以降 0 でなければならない。open handle を無視して surprise removal へ変換する documented force semantics はない。参照: [DiUninstallDevice function](https://learn.microsoft.com/en-us/windows/win32/api/newdev/nf-newdev-diuninstalldevice)。
-4. 実測はこの contract と一致する。user-mode invocation は devnode deletion event を伴っても、veto 中は driver removal・endpoint invalidation・WASAPI error に進まない。service restart で OS audio handle が解放された後にだけ removal lifecycle が進んだ。
-
-したがって、positive fix に必要なのは harness timeout の延長や adapter mapping の追加ではなく、asynchronous surprise removal を生成できる virtual bus/device architecture か、OS が提供する documented force-removal contract である。どちらもこの slice の編集 lease 内の局所修正ではなく、現行仮想 endpoint では再現不能と確定する。driver が removal を受けていない段階で stream invalidation を自作することは、device loss fact の偽装であり fake fix である。
-
-## 4. capability 分離
-
-| capability | verdict | evidence | 解釈 |
-| --- | --- | --- | --- |
-| open-stream typed invalidation | **Unsupported（正式）** | live stream 中は removal が veto され、driver/OS/adapter に invalidation fact が届かなかった。fresh run の raw case verdict は `Unsupported` のまま Pass に繰り上げない | `StreamInvalidated` または同一 live stream の契約上 control-path `DeviceNotFound` は未観測。manual reopen や endpoint disappearance を代用にしない |
-| device recreation + endpoint re-enumeration + manual clean reopen | **Pass（bounded recovery capability）** | run 47374667605 で callbacks=38、fresh run 47475862191 でも gate satisfied + endpoint pair 1 + capture clean open-start-stop callbacks=39 | 既存 stream の自動復旧・透過的 recovery ではない。stream close 後の manual reopen capability である |
-| MIDI disappearance/reappearance | Pass | MIDI loopback が removal 中に消え、recreate 後に再出現した | audio open-stream invalidation evidence に昇格しない |
-| permission denial / negative injection / bounded xrun probe / PCM round-trip / cleanup | 非退行確認対象 | fresh run 実測を §5/§6 に記録する | typed invalidation evidence に昇格しない |
-
-## 4.1 evidence-only commit 例外
-
-Coordinator 承認に基づき、probe 対象 SHA `0d97222eab349694534e2a4043114ea97cd6edb4` で EXT-L3 を実走し、run 結果を記録する後続 commit は evidence-only 例外とする。probe 実走 SHA から head までの diff は `evidence/rf1191/device-loss-invalidation.md` のみであり、`tools/`、`drivers/`、`crates/`、`.github/workflows/` を含む measurement surface diff はゼロでなければならない。run 結果を記録した primary evidence-only commit SHA は `64456accb110e007e3bce10a00d9c47b70e89020`。この SHA を追記する commit も evidence-only であり、final head SHA は PR 本文に記録する。記録後に measurement surface の再修正が必要になった場合は probe SHA で再実行する。
-
-## 5. fresh EXT-L3 run（Required targeted manual lane）
-
-**実施済み。** dispatch 前の `gh run list --workflow virtual-audio-driver-probe.yml` では active run 0 件であり、同一 SHA 同時実行 1 本の制約を満たした。`gh workflow run virtual-audio-driver-probe.yml --ref fix/1191-device-loss-typed-invalidation` で 1 本だけ起動し、`gh run watch 47475862191 --exit-status` を foreground で完了まで待った。workflow job conclusion と case verdict は混同しない。
+## 3. fresh EXT-L3 run の device-loss 結果
 
 | 項目 | 値 |
 | --- | --- |
-| probe 対象 SHA | `0d97222eab349694534e2a4043114ea97cd6edb4`（branch head as dispatched） |
-| run | [47475862191](https://github.com/scarecrow173/ruviform/actions/runs/47475862191), attempt 1, conclusion `success`, job `vaudio-probe (windows-2025)` 8m0s |
-| artifact | `virtual-audio-driver-probe-windows-2025-attempt-1`, artifact id `15914323105`, size 14,933,703 bytes, expired=false |
-| artifact 参照方法 | `gh run download 47475862191 --dir <local-dir>`。本 evidence では展開後の `fault-cases-results-windows-2025.json`、`fault-device-loss-timeline-windows-2025.txt`、`fault-device-loss-etw-windows-2025.xml`、`fault-device-loss-removal-wait-windows-2025.json`、stage logs、`xrun-cases-windows-2025/*.json` を参照した |
-| `device_loss_audio` | **Unsupported**。expected `streaminvalidated-or-control-device-not-found+reopen`、observed `invalidated_0; control_error_kind_0; discontinuities_0; recovery_re-enumerated-device__Ruviform-Cable-Output...; clean-open-start-stop; callbacks_39`、detail `stimulus=remove-recreate; typed-invalidation-not-surfaced`。raw line でも `result=unsupported` であり Pass に繰り上げない |
-| endpoint identity（removal 前） | render `{0.0.0.00000000}.{feb5dfb8-b8ef-4ded-b842-77cd27d9c9ad}`、capture `{0.0.1.00000000}.{a3ea2153-0eca-4993-af12-1aac9c38f27a}`、devnode `ROOT\MEDIA\0000` |
-| endpoint identity（recreate 後） | render `{0.0.0.00000000}.{f20217cc-2113-4d29-a682-148307231c41}`、capture `{0.0.1.00000000}.{37363d76-6afa-42e7-97e7-cb89925e4c0c}`。どちらも AudioEndpoint `Started`、parent `ROOT\MEDIA\0000`、MMDevice state active |
-| cleanup | cleanup-stage `devnode` / `driver-store` / `cert` / `consent` / `service` / `residue-check` すべて `status=ok`、`leftovers=0`、unprovision terminal `status=ok` |
+| probe 対象 SHA | `1e89cbdffa1ce4f7f083770e7f3b445a16e1e9d4` |
+| run / artifact | run 47481573995 / artifact id 15916981458 / attempt 1 / job success 9m5s |
+| endpoint identity | render `{0.0.0.00000000}.{35f3045c-3bb4-4e6b-9f50-a9fb761101b2}`、capture `{0.0.1.00000000}.{a0619435-7480-444d-b0cd-d8f3b5db8e85}`、parent devnode `ROOT\MEDIA\0000` |
+| raw file result | `case=device_loss_audio result=notrun expected=confirmed-devnode-operation observed=invalidated_0;-control_error_kind_0;-discontinuities_0;-recovery_recovery-failed detail=device-loss-stimulus-confirmation-missing` |
+| controller-normalized detail | `pnp-operation-unconfirmed; original=stimulus=none; device-loss-stimulus-confirmation-missing`。raw detail field とは区別する |
+| MIDI observation | NotRun。`before=True/0; during=True/1; after=True/0`、detail `devnode-loss-stimulus-was-not-applied` |
+| cleanup | driver-store/cert/consent/service/residue-check すべて `status=ok`、`leftovers=0`、unprovision terminal `status=ok` |
 
-### 5.1 fresh run の device-loss lifecycle
+### 3.1 eject stimulus の artifact fact
 
 | 時刻（UTC） | fact |
 | --- | --- |
-| 04:02:28.926–04:02:29.095 | controller の remove invocation は success を返した。stimulus file completed は 04:02:29.0971401 |
-| 04:02:27.968 / 04:02:28.942 / 04:02:29.038 | Kernel-PnP event 830/831/832 の query removal round が 3 回あり、各 round で event 225 が `audiodg.exe` process id 8676 による removal/ejection 停止、event 1000 が `could not be query removed as the removal was vetoed` / `Vetoed By: ROOT\MEDIA\0000\Driver\RvfVirtualAudio` を記録した。最初の round は controller remove begin 前の disable 試行に対応する |
-| 04:02:29.093 | devnode deletion event 420 が出たが、この時点では driver lifecycle removal は未達だった |
-| 04:02:29.095–04:02:39.737 | live stream observation window。capture API は `GetNextPacketSize` 2034 回、`GetBuffer` 1017 回、`ReleaseBuffer` 1017 回で nonzero HRESULT 0 件。endpoint state は render/capture 各 124 sample で全て state `1`。MMDevice notification 0 件 |
-| 04:02:39.737 | test stream close。`in_callbacks=1212`、`out_callbacks=1263`、`in_errors=0`、`out_errors=0`、`invalidated=0`、`discontinuities=0` |
-| 04:02:41.815–04:02:43.173 | harness は stream close と observed file 後に AudioEndpointBuilder / Audiosrv restart を行い、overall_exit=0 |
-| 04:02:41.818 | 元 render/capture endpoint で初めて `state_changed state=4` と `removed` notification が出た。stream close から約 2.08 秒後、service restart 開始から約 3 ms 後 |
-| 04:02:42.090767–04:02:42.091005 | same-FDO lifecycle で `AdapterGuardReleaseEnd RemainingInstances=0` → `PcDispatchIrpReturn Minor=2 Status=STATUS_SUCCESS` が揃った |
-| 04:02:58.705 | removal wait verdict `gate_satisfied`、weak terminal observed、recovery_allowed=true |
-| 04:02:59.209 | restore file `restored stimulus=remove-recreate` |
-| 04:03:01.671 | recovery observation は `re-enumerated device="Ruviform Cable Output..."; clean open-start-stop; callbacks=39` |
-| 04:03:05.491 | recovery surface poll は audio pair count 1、MIDI present true、polls=1 で success |
+| 05:08:06.676 | live stream ready。`in_callbacks=3`、`out_callbacks=6` |
+| 05:08:06.801–05:08:07.427 | `Disable-PnpDevice` / `pnputil /disable-device` は open stream 状態で失敗（pnputil exit=50） |
+| 05:08:08.002–05:08:08.140 | harness は `CM_Request_Device_Eject` を呼んだ。返り値は `configret=23` (`CR_REMOVE_VETOED`)、`veto_type=6` (`PNP_VetoDevice`)、`veto_name=ROOT\MEDIA\0000` であり、eject は適用されなかった |
+| 05:08:08.140 以降 | eject 失敗のため stimulus file は書かれず、`stimulus=none` のままだった。harness は recreation に進まず fail-closed となった |
+| 05:08:08–05:08:42 | endpoint state は `waiting_for_pnp` phase で render/capture 各 348 sample、すべて `DEVICE_STATE_ACTIVE (1)`。MMDevice observer notification は 0、`dropped_notifications=0` |
+| 同期間 | original capture stream の API は `GetNextPacketSize` 7020 回、`GetBuffer` 3509 回、`ReleaseBuffer` 3509 回、すべて HRESULT `0x00000000`。nonzero HRESULT 0 件 |
+| 05:08:42.736 | stream close。`in_callbacks=3509`、`out_callbacks=3612`、`in_errors=0`、`out_errors=0`、`invalidated=0`、`discontinuities=0` |
+| 05:09:17.742 | restore signal がないまま recovery wait timeout。endpoint observer unregistration は `Ok(())`、recovery/recreate は未実施 |
 
-この fresh run は診断 run 47374667605 と同じ境界を再現した。typed invalidation の欠如は adapter が受けた error を落とした結果ではなく、stream close と audio service restart 前に removal/invalidation fact が発生しない結果である。
+重要なのは、eject API が「成功したのに invalidation が出なかった」ことではなく、**`CM_Request_Device_Eject` 自体が veto されて removal preparation に入らなかった**ことである。したがって open audio handles を保持したままでは、この root-enumerated virtual device architecture では eject 経路の removal/invalidation も進まない。本 measurement surface における公開契約ベースの positive path は artifact レベルで否定された。
 
-## 6. 非退行判定
+## 4. 既存 remove-recreate evidence の修正済み fact
 
-**変更範囲に対する非退行あり（fresh EXT-L3）。** production/test harness code を変更していないため期待どおり既存挙動を維持した。positive `capture-overflow-drop-input` は rf#1186 の正式 Unsupported のままであり、Fail へ戻っていない。
+先行 run 47475862191（probe SHA `0d97222eab349694534e2a4043114ea97cd6edb4`、artifact id `15914323105`）は、従来の `DiUninstallDevice(..., Flags=0)` fallback で同じ第一境界を再現した。引用は次のように修正する。
 
-| case / lane | fresh verdict | observed/detail | 判定 |
-| --- | --- | --- | --- |
-| `permission_denial_audio` | Pass | `capture-open-error_permission_denied` + post-restore reopen、callbacks=38、detail `os-consent-deny-mapped-exactly-and-allow-restored` | 非退行 |
-| bounded stall `xrun_probe` | Pass | `stall_ms_900; in_xruns_1; discontinuities_2; forward_gaps_1; errors_3`、detail `capture-xrun-observed-after-stall` | 非退行 |
-| negative injection `capture-content-gap-input-negative` | Pass | detail `sample-gap-without-typed-xrun-or-discontinuity`、injection cleanup `cleared` | 非退行 |
-| positive injection `capture-overflow-drop-input` | Unsupported（期待値） | `unsupported-positive-overflow-non-notification-allocation`、trigger `blocked-by-non-notification-allocation`、typed xrun 0。rf#1186 の正式 Unsupported 維持 | 非退行（Fail ではない） |
-| PCM render→capture round-trip | Pass | `render_capture_round_trip` Pass、stereo preserve oracle Pass、7 tests passed / 0 failed | 非退行 |
-| endpoint / MIDI / os-endpoint wiring stages | Pass | workflow stage は全て exit 0。MIDI device-loss observation は before=True、during=False、after=True | 非退行 |
-| cleanup | Pass | devnode removed、driver package deleted、certificate/consent/service restored、residue `leftovers=0` | 非退行 |
+- raw test detail field は exactly `typed-invalidation-not-surfaced` である。`stimulus=remove-recreate` は stimulus file / controller context の値であり、raw detail field の一部ではない。controller-normalized JSON/detail が `stimulus=remove-recreate; typed-invalidation-not-surfaced` の形を取る場合があるため、artifact layer を混同しない。
+- live stream observation window 内の endpoint state は render/capture 各 **103 sample** であり、すべて active だった。**124** は stream close 後の `waiting_for_restore` sample を handle-release 開始まで含めた件数であり、live window の件数ではない。
+- live window 中の capture API は `GetNextPacketSize` 2034 回、`GetBuffer` 1017 回、`ReleaseBuffer` 1017 回で nonzero HRESULT 0 件、`invalidated=0`、`control_error_kind=0`、MMDevice notification 0 件だった。
+- removal lifecycle は stream close と AudioEndpointBuilder/Audiosrv restart の後にだけ進み、recreate 後 endpoint re-enumeration + manual clean open/start/stop（callbacks=39）は成功した。これは open-stream invalidation ではなく bounded manual recovery capability である。
+
+### 4.1 recovery-time incidental invalidation の区別
+
+先行 run 47475862191 では、recovery reopen 系の transient stream `stream=2` が audio-service restart 中に `GetNextPacketSize hr=0x88890004` を返し、adapter はこれを `StreamInvalidated` として error callback に写像した（`adapter_callback flow=capture error=StreamInvalidated`）。これは **removal-time original live stream `stream=1` の invalidation ではない**。したがって AC2 の open-stream typed invalidation 証拠にはならないが、adapter mapping が OS-generated invalidation を surface できることの傍証にはなる。original stream counters (`invalidated=0`, errors=0) と recovery-time transient stream を混同してはならない。
+
+## 5. 境界別評価
+
+| 境界 | verdict | 根拠 |
+| --- | --- | --- |
+| virtual driver PnP/removal semantic | Unsupported を維持 | driver は remove/surprise removal IRP 到達時に cleanup/remove dispatch できるが、fresh eject run では PnP manager が API request を device veto で拒否し、removal IRP へ進まなかった。driver に fake invalidation を生成させることは device loss fact の偽装であり採用しない |
+| WASAPI/MMDevice | Unsupported を維持 | endpoint observer registration/unregistration は `Ok(())`、drop 0。notification が落ちたのではなく、invalidation event が発生しなかった |
+| cpal/native adapter mapping | defect evidence なし | original live stream の raw WASAPI API は全て成功し、adapter に落とすべき OS error fact が届かなかった。unit-level mapping と recovery-time transient `stream=2` observation は mapping capability の傍証だが AC2 証拠ではない |
+| fault harness stimulus/control | stimulus 不成立を正しく検出 | harness は eject veto を握り潰さず、stimulus file を書かず、case を NotRun にした。これは fail-closed の正常動作である |
+
+## 6. capability 分離
+
+| capability | verdict | evidence |
+| --- | --- | --- |
+| open-stream typed invalidation | **正式 Unsupported** | documented `CM_Request_Device_Eject` path を exact SHA に実装しても `CR_REMOVE_VETOED/PNP_VetoDevice` で stimulus 不成立。`DiUninstallDevice` path でも live stream 中は query removal veto のままだった |
+| recreation + endpoint re-enumeration + manual clean reopen | **Pass（従来 remove-recreate path の bounded recovery）** | run 47475862191 で callbacks=39。fresh eject run では stimulus 不成立のため recreation に進まず、この capability を再確認した run ではない |
+| MIDI disappearance/reappearance | NotRun（fresh eject run） | eject stimulus が適用されず MIDI は消失しなかった。先行 run の MIDI disappearance/reappearance は audio invalidation evidence に昇格しない |
+| permission denial / bounded xrun / cleanup | Pass | fresh run で permission denial Pass（callbacks=38）、bounded xrun Pass（`in_xruns=1`）、cleanup residue 0 |
 
 ## 7. production semantic 変更分類
 
-**production semantic 非変更。** 本 slice は driver、adapter、cpal vendor、test oracle、harness controller、workflow を変更しない。公開契約・rollback・round-trip/permission/xrun/cleanup への production impact は発生しない。evidence/docs のみの変更であり、docs index は編集しない。
+本 branch は production Rust adapter semantic、cpal vendor semantic、test oracle を変更していない。probe 対象 SHA `1e89cbdf...` で変更したのは、test-signed virtual audio driver の capabilities、harness の documented eject stimulus、およびその説明/comment である。これらは measurement surface であり、positive production fix ではない。eject path が veto された以上、capabilities/harness 追加は評価用 infrastructure であり、open-stream invalidation を改善したとは主張しない。
 
-## 8. 代替観測と残リスク
+## 8. evidence-only commit 例外
 
-代替観測として残るのは、stream close 後の device recreation、endpoint re-enumeration、manual clean reopen、MIDI disappearance/reappearance、permission denial、negative injection、bounded xrun probe、PCM round-trip、cleanup である。これらは open-stream typed invalidation evidence に昇格しない。
-
-残リスクは次のとおりである。
-
-1. production の物理 USB removal や真の surprise removal が、error callback `StreamInvalidated` または control-path `DeviceNotFound` として surface するかは未検証である。
-2. pinned non-default endpoint と default endpoint で通知/error propagation が異なる可能性がある。今回の endpoint は runner 上で default だったが、test は pinned endpoint ID を使って開いた。default-only monitor の有無は今回の因果ではないが、真の surprise removal での差は未検証である。
-3. output stream 側は cpal portable path であり、input native pathと error surface が異なる可能性がある。今回は両方とも error 0 で、差分は観測できなかった。
-4. adapter mapping unit test は raw HRESULT を受けた場合の写像を確認するが、OS がその HRESULT を生成することは証明しない。
+probe 対象 SHA は measurement-surface commit `1e89cbdffa1ce4f7f083770e7f3b445a16e1e9d4` である。fresh run 47481573995 はこの SHA を checkout して実行された。本 evidence を記録する後続 commit は evidence-only 例外とし、probe SHA から final head までの diff で `tools/`、`drivers/`、`crates/`、`.github/workflows/` の measurement surface diff がゼロであることを確認する。evidence-only commit SHA は self-reference 不可能なため PR 本文に記録する。
 
 ## 9. 検証コマンド記録
 
-ローカル検証は変更範囲に比例した検証であり、merge 後統合 CI の代替ではない。fresh EXT-L3 は targeted manual lane であり full CI の代替ではない。
+| コマンド / lane | exit / verdict | 要点 |
+| --- | --- | --- |
+| `mise run fmt-check` | 0 / Pass | rustfmt 差分なし |
+| `mise run check ruviform-audio-device` | 0 / Pass | locked all-target check pass |
+| `mise run lint ruviform-audio-device` | 0 / Pass | clippy `-D warnings` pass |
+| `mise run test ruviform-audio-device` | 0 / Pass | unit/integration/doc tests pass |
+| `mise run lint-audio-real-input` | 0 / Pass | real-device feature lint pass |
+| PowerShell parser validation | 0 / Pass | `TestDevice.ps1`、`Invoke-FaultCases.ps1` parser-ok |
+| `Test-RemovalQuiescenceGate.ps1` selftest | 0 / Pass | 12/12 pass |
+| `actionlint .github/workflows/virtual-audio-driver-probe.yml` | 0 / Pass | workflow syntax pass |
+| `mise exec -- prek run --files <changed files>` | 0 / Pass | whitespace/YAML/private-key/actionlint hooks pass |
+| `mise run build-vaudio-driver` locally | environmental fail / NotRun equivalent | ローカル host に `WindowsKernelModeDriver10.0` build tools/WDK がなく MSB8020。driver source の正否はこの失敗では判断しない |
+| EXT-L3 `virtual-audio-driver-probe` targeted dispatch | lane success / case NotRun | probe SHA `1e89cbdf...`、直列 1 本、active run 0 を確認後 dispatch、`gh run watch 47481573995 --exit-status` foreground watch 完了 |
 
-| コマンド | OS | exit | verdict | 要点 |
-| --- | --- | ---: | --- | --- |
-| `mise run fmt-check` | Windows x64 | 0 | Pass | production/test code 非変更でも canonical lane を実行し差異なし |
-| `mise run check ruviform-audio-device` | Windows x64 | 0 | Pass | `cargo check --locked --all-targets -p ruviform-audio-device` 成功 |
-| `mise run lint ruviform-audio-device` | Windows x64 | 0 | Pass | `clippy -D warnings` 成功 |
-| `mise run test ruviform-audio-device` | Windows x64 | 0 | Pass | unit/integration/doc tests 成功（manual virtual endpoint lane は ignored/0 run） |
-| `mise run lint-audio-real-input` | — | — | NotRun（条件付き対象外） | `crates/ruviform-audio-device/**` 非変更 |
-| `mise run build-vaudio-driver` | — | — | NotRun（条件付き対象外） | driver 非変更 |
-| PowerShell parser validation | — | — | NotRun（条件付き対象外） | `.ps1` / `.psm1` 非変更 |
-| `Test-RemovalQuiescenceGate.ps1` | — | — | NotRun（条件付き対象外） | removal quiescence / handle-release / gate logic 非変更 |
-| `actionlint .github/workflows/virtual-audio-driver-probe.yml` | — | — | NotRun（条件付き対象外） | workflow 非変更 |
-| `mise exec -- prek run --files evidence/rf1191/device-loss-invalidation.md` | Windows x64 | 0 | Pass | whitespace/EOF/line-ending/private-key checks passed |
+## 10. 残リスク
 
-## 10. pstack Verification
+1. 真の物理 USB removal や、root-enumerated ではない virtual bus が生成する asynchronous disappearance では別結果になり得る。本 Unsupported は現行 root-enumerated virtual endpoint architecture と documented user-mode removal API の範囲である。
+2. eject request が `PNP_VetoDevice` だった理由の OS 内部分解（audio service handle、PortCls、root enumerator のどの判定が veto type を作ったか）は公開 artifact だけでは確定できない。ただし open-stream invalidation が進まないという acceptance 上の結論には影響しない。
+3. output stream は cpal portable path、input stream は native pathであり、真の surprise removal で error kind が異なる可能性は残る。現行 stimulus ではどちらにも OS error fact が届かなかった。
 
-- Runtime Verification: local canonical mise lanes Pass（`fmt-check`/`check`/`lint`/`test`、すべて exit 0）。prek Pass（exit 0）。fresh EXT-L3 artifact verification Pass（run 47475862191 artifact id 15914323105 を download/展開し、device-loss、fault/xrun/round-trip/cleanup evidence を照合）。
-- Formal Verification: NotApplicable。本 slice は proof target、formal harness、依存、検証境界、production/test code を変更せず、evidence-backed classification のみを記録する。`mise run test-formal` は実行していない。
-- session-subagent / independent review: NotRun。worker 指示により sub-dispatch/helper worker を使わず、調査・分類・文書化を direct session で実施した。pstack session subagent も使用していない。
+## 11. pstack Verification
+
+- Runtime Verification: Pass。local canonical mise lanes、PowerShell parser/selftest/actionlint/prek が pass。fresh EXT-L3 artifact id 15916981458 を download/展開し、raw/controller detail、eject veto、endpoint/capture counters、permission/xrun/cleanup evidence を照合した。
+- Formal Verification: NotApplicable。proof target/formal harness/依存/検証境界を変更していない。`mise run test-formal` は実行していない。
+- session-subagent / independent review: NotRun。worker 指示により helper worker/sub-dispatch を使わず、direct sessionで実施した。
