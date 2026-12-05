@@ -334,6 +334,8 @@ Directory: `docs/designs`
 | DESIGN-Rf1034CloseoutReassessment01 | rf#1034 closeout evidence reassessment 設計 | proposed | [rf1034-closeout-reassessment.md](./rf1034-closeout-reassessment.md) |
 | DESIGN-1CMk5r0AMx753ALm923Xbw | PCM 無変換転送・精度変換と非有限値処理の境界 | draft | [issue-1171-pcm-transfer-precision-oracle.md](./issue-1171-pcm-transfer-precision-oracle.md) |
 | DESIGN-Rf1118RemovalPositivePath01 | rf#1118 removal positive path harness 設計 | proposed | [rf1118-removal-positive-path.md](./rf1118-removal-positive-path.md) |
+| DESIGN-Rf1200ScheduledControl01 | rf#1200 scheduled control contract 設計 | proposed | [rf1200-scheduled-control-contract.md](./rf1200-scheduled-control-contract.md) |
+
 ## Settled <!-- doc-suite:settled-index -->
 
 | ID | Title | Status | File |
