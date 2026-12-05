@@ -110,7 +110,7 @@ run 47300558606 は「10 秒の observation window を延ばせば invalidation 
 
 ## 4.1 evidence-only commit 例外
 
-Coordinator 承認に基づき、probe 対象 SHA `0d97222eab349694534e2a4043114ea97cd6edb4` で EXT-L3 を実走し、run 結果を記録する後続 commit は evidence-only 例外とする。probe 実走 SHA から head までの diff は `evidence/rf1191/device-loss-invalidation.md` のみであり、`tools/`、`drivers/`、`crates/`、`.github/workflows/` を含む measurement surface diff はゼロでなければならない。evidence-only commit SHA は commit 後に確定するため、確定値は本ファイルの履歴と PR 本文に記録する。記録後に measurement surface の再修正が必要になった場合は probe SHA で再実行する。
+Coordinator 承認に基づき、probe 対象 SHA `0d97222eab349694534e2a4043114ea97cd6edb4` で EXT-L3 を実走し、run 結果を記録する後続 commit は evidence-only 例外とする。probe 実走 SHA から head までの diff は `evidence/rf1191/device-loss-invalidation.md` のみであり、`tools/`、`drivers/`、`crates/`、`.github/workflows/` を含む measurement surface diff はゼロでなければならない。run 結果を記録した primary evidence-only commit SHA は `64456accb110e007e3bce10a00d9c47b70e89020`。この SHA を追記する commit も evidence-only であり、final head SHA は PR 本文に記録する。記録後に measurement surface の再修正が必要になった場合は probe SHA で再実行する。
 
 ## 5. fresh EXT-L3 run（Required targeted manual lane）
 
