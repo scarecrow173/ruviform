@@ -1,0 +1,2095 @@
+{
+  "schema": "rf1118-closeout-reassessment-3-audit/v1",
+  "generated_at_utc": "2026-12-05T14:35:44.234779+00:00",
+  "repository": "scarecrow173/ruviform",
+  "audit_workspace": "G:\\orca\\workspaces\\ruviform\\rf1118-closeout",
+  "artifact_download_root": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf1118-closeout-audit-artifacts",
+  "artifact_download_commands": [
+    {
+      "command": "gh run download 47470270457 --repo scarecrow173/ruviform --dir <artifact-root>/47470270457",
+      "exit_code": 0
+    },
+    {
+      "command": "gh run download 47470243703 --repo scarecrow173/ruviform --dir <artifact-root>/47470243703",
+      "exit_code": 0
+    },
+    {
+      "command": "gh run download 47486605668 --repo scarecrow173/ruviform --dir <artifact-root>/47486605668",
+      "exit_code": 0
+    },
+    {
+      "command": "gh run download 47454491202 --repo scarecrow173/ruviform --dir <artifact-root>/47454491202",
+      "exit_code": 0
+    },
+    {
+      "command": "gh run download 47501354810 --repo scarecrow173/ruviform --dir <artifact-root>/47501354810",
+      "exit_code": 0
+    }
+  ],
+  "issues": {
+    "1118": {
+      "state": "open",
+      "title": "[bug/audio] output timestamp の間欠的 mid-stream backward-then-catch-up",
+      "closed_at": null,
+      "url": "https://github.com/scarecrow173/ruviform/issues/1118",
+      "latest_comment": "PR #1182 を統合しました。lifecycle ETW composite gate、deferred decode fallback、artifact schema v2、synthetic selftest 9/9 Pass、EXT-L3 run 47300558606 での fail-closed blocked 観測を確認しました。E1/E2 positive sequence、recreate start、endpoint re-enumeration、capture reopen は未取得のため Issue は open のままにします。"
+    },
+    "1186": {
+      "state": "closed",
+      "title": "[bug/audio] virtual xrun positive injection が non-notification allocation で阻害される",
+      "closed_at": "2026-12-05T01:16:03Z",
+      "url": "https://github.com/scarecrow173/ruviform/issues/1186",
+      "latest_comment": "PR #1192（merge commit 37db419213ef09027e7cde442eb89c11fdc9be37）で完了として Close します。positive `capture-overflow-drop-input` については、non-notification shared-mode capture では notification-completion suppression が公開契約上成立しないことが run 47454491202 / artifact 15904860223 と現行コード照合で確定し、製品契約を弱めない正式 Unsupported 分類が導入されました。negative injection・`xrun_probe` は fresh EXT-L3 run で非退行、production driver semantic は非変更です。自然な shared-mode capture overrun が OS から surface するかという残リスクは、本 Issue の positive injection 阻害の核心とは別の実機/capability 観測問題として `evidence/rf1186/positive-xrun-injection.md` と #251 の evidence に残し、こちらは受入条件の Unsupported 経路を満たしたものと判断します。"
+    },
+    "1191": {
+      "state": "closed",
+      "title": "[bug/audio] virtual device loss で typed invalidation が surface しない",
+      "closed_at": "2026-12-05T12:23:54Z",
+      "url": "https://github.com/scarecrow173/ruviform/issues/1191",
+      "latest_comment": "PR #1196 (merge commit 543dced72218c93df510896a618024fe4eb80748) で受入条件を evidence-backed formal Unsupported として完了判定します。fresh EXT-L3 run 47501354810 / artifact 15924584135 では、eject precheck が CR_REMOVE_VETOED/PNP_VetoDevice で否定され、実 stimulus remove-recreate が成立したうえで、open stream は invalidated 0 / control error 0 / endpoint active のままでした。recreation + endpoint re-enumeration + manual clean reopen は別 capability の Pass、permission/xrun/negative injection/PCM round-trip/cleanup は非退行です。第一境界は現行 root-enumerated virtual endpoint architecture における virtual driver/OS removal semantic と特定し、cpal/native adapter mapping defect evidence はありませんでした。物理 USB removal や真の virtual bus/asynchronous disappearance は本 Issue の対象外の残リスクとして evidence に記録されています。"
+    }
+  },
+  "actions": {
+    "pin_head_sha_query": {
+      "command": "gh api repos/scarecrow173/ruviform/actions/runs?head_sha=8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677&per_page=100",
+      "exit_code": 0,
+      "total_count": 2,
+      "runs": [
+        {
+          "id": 47470270457,
+          "name": "ci",
+          "head_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "head_branch": "main",
+          "event": "workflow_dispatch",
+          "status": "completed",
+          "conclusion": "success",
+          "created_at": "2026-12-05T02:54:48Z",
+          "html_url": "https://github.com/scarecrow173/ruviform/actions/runs/47470270457"
+        },
+        {
+          "id": 47470243703,
+          "name": "daily-ci",
+          "head_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "head_branch": "main",
+          "event": "schedule",
+          "status": "completed",
+          "conclusion": "success",
+          "created_at": "2026-12-05T02:54:29Z",
+          "html_url": "https://github.com/scarecrow173/ruviform/actions/runs/47470243703"
+        }
+      ]
+    },
+    "merge_head_sha_query": {
+      "command": "gh api repos/scarecrow173/ruviform/actions/runs?head_sha=543dced72218c93df510896a618024fe4eb80748&per_page=100",
+      "exit_code": 0,
+      "total_count": 0,
+      "runs": []
+    },
+    "run_metadata": {
+      "47470270457": {
+        "id": 47470270457,
+        "name": "ci",
+        "head_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+        "head_branch": "main",
+        "event": "workflow_dispatch",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-05T02:54:48Z",
+        "updated_at": "2026-12-05T03:04:34Z",
+        "html_url": "https://github.com/scarecrow173/ruviform/actions/runs/47470270457",
+        "run_attempt": 1
+      },
+      "47470243703": {
+        "id": 47470243703,
+        "name": "daily-ci",
+        "head_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+        "head_branch": "main",
+        "event": "schedule",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-05T02:54:29Z",
+        "updated_at": "2026-12-05T02:55:09Z",
+        "html_url": "https://github.com/scarecrow173/ruviform/actions/runs/47470243703",
+        "run_attempt": 1
+      },
+      "47486605668": {
+        "id": 47486605668,
+        "name": "consumer-verify",
+        "head_sha": "46d2d1a646c73548bc8d131032f49d00cabd91b7",
+        "head_branch": "main",
+        "event": "workflow_dispatch",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-05T05:59:54Z",
+        "updated_at": "2026-12-05T06:11:25Z",
+        "html_url": "https://github.com/scarecrow173/ruviform/actions/runs/47486605668",
+        "run_attempt": 1
+      },
+      "47454491202": {
+        "id": 47454491202,
+        "name": "virtual-audio-driver-probe",
+        "head_sha": "9c9860f28c66af0930035c3f421607c2116d3731",
+        "head_branch": "fix/1186-xrun-positive-injection",
+        "event": "workflow_dispatch",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-05T00:27:25Z",
+        "updated_at": "2026-12-05T00:34:18Z",
+        "html_url": "https://github.com/scarecrow173/ruviform/actions/runs/47454491202",
+        "run_attempt": 1
+      },
+      "47501354810": {
+        "id": 47501354810,
+        "name": "virtual-audio-driver-probe",
+        "head_sha": "413f8a3a3a2c92b7833b28395f1d8239fb2b57ce",
+        "head_branch": "fix/1191-device-loss-typed-invalidation",
+        "event": "workflow_dispatch",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-05T08:53:03Z",
+        "updated_at": "2026-12-05T09:00:53Z",
+        "html_url": "https://github.com/scarecrow173/ruviform/actions/runs/47501354810",
+        "run_attempt": 1
+      }
+    },
+    "run_artifacts": {
+      "47470270457": {
+        "query_exit_code": 0,
+        "total_count": 27,
+        "artifacts": [
+          {
+            "id": 15912060226,
+            "name": "checkout-sha-observability-verify-macos-attempt-1",
+            "size_in_bytes": 260,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:05Z"
+          },
+          {
+            "id": 15912035210,
+            "name": "checkout-sha-icc-verify-attempt-1",
+            "size_in_bytes": 228,
+            "expired": false,
+            "created_at": "2026-12-05T02:54:59Z"
+          },
+          {
+            "id": 15912025212,
+            "name": "checkout-sha-verify-macos-attempt-1",
+            "size_in_bytes": 232,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:02Z"
+          },
+          {
+            "id": 15911985414,
+            "name": "checkout-sha-io-structured-verify-attempt-1",
+            "size_in_bytes": 248,
+            "expired": false,
+            "created_at": "2026-12-05T02:54:59Z"
+          },
+          {
+            "id": 15911960081,
+            "name": "checkout-sha-l1-real-verify-windows-latest-attempt-1",
+            "size_in_bytes": 266,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:06Z"
+          },
+          {
+            "id": 15911960079,
+            "name": "checkout-sha-ui-verify-macos-attempt-1",
+            "size_in_bytes": 238,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:05Z"
+          },
+          {
+            "id": 15911811543,
+            "name": "ci-summary-report-attempt-1",
+            "size_in_bytes": 780,
+            "expired": false,
+            "created_at": "2026-12-05T03:04:31Z"
+          },
+          {
+            "id": 15911756123,
+            "name": "checkout-sha-bench-attempt-1",
+            "size_in_bytes": 218,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:00Z"
+          },
+          {
+            "id": 15911711208,
+            "name": "checkout-sha-l1-real-verify-ubuntu-latest-attempt-1",
+            "size_in_bytes": 264,
+            "expired": false,
+            "created_at": "2026-12-05T02:54:59Z"
+          },
+          {
+            "id": 15911571032,
+            "name": "ui-browser-evidence-macos-attempt-1",
+            "size_in_bytes": 1747,
+            "expired": false,
+            "created_at": "2026-12-05T02:57:15Z"
+          },
+          {
+            "id": 15911550788,
+            "name": "checkout-sha-ui-verify-ubuntu-latest-attempt-1",
+            "size_in_bytes": 254,
+            "expired": false,
+            "created_at": "2026-12-05T02:54:59Z"
+          },
+          {
+            "id": 15911540814,
+            "name": "checkout-sha-observability-verify-windows-latest-attempt-1",
+            "size_in_bytes": 278,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:02Z"
+          },
+          {
+            "id": 15911525826,
+            "name": "checkout-sha-l1-real-verify-macos-attempt-1",
+            "size_in_bytes": 248,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:01Z"
+          },
+          {
+            "id": 15911396233,
+            "name": "checkout-sha-verify-ubuntu-latest-attempt-1",
+            "size_in_bytes": 248,
+            "expired": false,
+            "created_at": "2026-12-05T02:54:59Z"
+          },
+          {
+            "id": 15911361412,
+            "name": "checkout-sha-verify-windows-latest-attempt-1",
+            "size_in_bytes": 250,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:10Z"
+          },
+          {
+            "id": 15911302097,
+            "name": "offscreen-evidence-attempt-1",
+            "size_in_bytes": 18170,
+            "expired": false,
+            "created_at": "2026-12-05T02:59:07Z"
+          },
+          {
+            "id": 15911281765,
+            "name": "checkout-sha-ui-gpui-verify-ubuntu-latest-attempt-1",
+            "size_in_bytes": 264,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:44Z"
+          },
+          {
+            "id": 15911207705,
+            "name": "checkout-sha-msrv-verify-attempt-1",
+            "size_in_bytes": 230,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:00Z"
+          },
+          {
+            "id": 15911202781,
+            "name": "checkout-sha-ui-gpui-verify-macos-attempt-1",
+            "size_in_bytes": 248,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:03Z"
+          },
+          {
+            "id": 15911084852,
+            "name": "checkout-sha-compression-verify-attempt-1",
+            "size_in_bytes": 244,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:00Z"
+          },
+          {
+            "id": 15911028116,
+            "name": "checkout-sha-ui-verify-windows-latest-attempt-1",
+            "size_in_bytes": 256,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:23Z"
+          },
+          {
+            "id": 15910998283,
+            "name": "checkout-sha-observability-verify-ubuntu-latest-attempt-1",
+            "size_in_bytes": 276,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:36Z"
+          },
+          {
+            "id": 15910958353,
+            "name": "ui-browser-evidence-ubuntu-latest-attempt-1",
+            "size_in_bytes": 1764,
+            "expired": false,
+            "created_at": "2026-12-05T02:56:52Z"
+          },
+          {
+            "id": 15910783371,
+            "name": "checkout-sha-rt-verify-attempt-1",
+            "size_in_bytes": 226,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:00Z"
+          },
+          {
+            "id": 15910748554,
+            "name": "checkout-sha-ui-gpui-verify-windows-latest-attempt-1",
+            "size_in_bytes": 266,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:27Z"
+          },
+          {
+            "id": 15910714193,
+            "name": "ui-browser-evidence-windows-latest-attempt-1",
+            "size_in_bytes": 1770,
+            "expired": false,
+            "created_at": "2026-12-05T03:00:00Z"
+          },
+          {
+            "id": 15910623698,
+            "name": "checkout-sha-ui-gpui-offscreen-verify-attempt-1",
+            "size_in_bytes": 256,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:01Z"
+          }
+        ]
+      },
+      "47470243703": {
+        "query_exit_code": 0,
+        "total_count": 2,
+        "artifacts": [
+          {
+            "id": 15911965002,
+            "name": "daily-ci-tuple-report-attempt-1",
+            "size_in_bytes": 774,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:05Z"
+          },
+          {
+            "id": 15911266769,
+            "name": "daily-ci-report-attempt-1",
+            "size_in_bytes": 726,
+            "expired": false,
+            "created_at": "2026-12-05T02:55:07Z"
+          }
+        ]
+      },
+      "47486605668": {
+        "query_exit_code": 0,
+        "total_count": 2,
+        "artifacts": [
+          {
+            "id": 15919555420,
+            "name": "consumer-evidence-synvelis-attempt-1",
+            "size_in_bytes": 2391,
+            "expired": false,
+            "created_at": "2026-12-05T06:11:13Z"
+          },
+          {
+            "id": 15919061459,
+            "name": "consumer-evidence-audiolens-attempt-1",
+            "size_in_bytes": 2201,
+            "expired": false,
+            "created_at": "2026-12-05T06:10:36Z"
+          }
+        ]
+      },
+      "47454491202": {
+        "query_exit_code": 0,
+        "total_count": 1,
+        "artifacts": [
+          {
+            "id": 15904860223,
+            "name": "virtual-audio-driver-probe-windows-2025-attempt-1",
+            "size_in_bytes": 14231848,
+            "expired": false,
+            "created_at": "2026-12-05T00:34:14Z"
+          }
+        ]
+      },
+      "47501354810": {
+        "query_exit_code": 0,
+        "total_count": 1,
+        "artifacts": [
+          {
+            "id": 15924584135,
+            "name": "virtual-audio-driver-probe-windows-2025-attempt-1",
+            "size_in_bytes": 14454591,
+            "expired": false,
+            "created_at": "2026-12-05T09:00:47Z"
+          }
+        ]
+      }
+    }
+  },
+  "git_close_target_chain": {
+    "pin": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+    "merge": "543dced72218c93df510896a618024fe4eb80748",
+    "merge_base_is_ancestor": {
+      "command": "git merge-base --is-ancestor 8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677 543dced72218c93df510896a618024fe4eb80748",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "crates_diff": {
+      "command": "git diff --name-only 8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677..543dced72218c93df510896a618024fe4eb80748 -- crates/",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "all_diff_name_status": {
+      "command": "git diff --name-status 8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677..543dced72218c93df510896a618024fe4eb80748",
+      "exit_code": 0,
+      "stdout": "M\t.github/workflows/ci.yml\nM\t.github/workflows/consumer-verify.yml\nM\t.github/workflows/virtual-audio-driver-probe.yml\nM\tci/consumer-verify/tests/consumer-verify-yml-contract.test.mjs\nM\tci/daily/tests/ci-yml-contract.test.mjs\nM\tdocs/adr/README.md\nA\tdocs/adr/issue-1171-nonfinite-pcm-policy-seam.md\nM\tdocs/adr/issue-465-legacy-webview-retirement-status.md\nM\tdocs/designs/issue-1171-pcm-transfer-precision-oracle.md\nM\tdocs/designs/issue-281-obs-consumer-oracle-lanes.md\nM\tdocs/designs/issue-465-legacy-webview-p0p1.md\nM\tdocs/discovery/issue-465-legacy-webview-inventory.md\nM\tdocs/specs/issue-281-obs-consumer-oracle-lanes.md\nM\tdocs/specs/issue-465-legacy-webview-p0p1.md\nM\tdocs/test-specs/issue-281-obs-consumer-oracle-lanes.md\nM\tdrivers/rvf-virtual-audio/common.cpp\nA\tevidence/rf1171/nonfinite-pcm-policy-seam-adr/README.md\nA\tevidence/rf1191/device-loss-invalidation.md\nA\tevidence/rf281/obs-consumer-oracle-wiring.md\nM\tevidence/rf465/README.md\nA\tevidence/rf465/d1d2-removal-2026-12-05.json\nM\tevidence/rf465/decision-log.tsv\nM\tevidence/rf465/inventory.json\nM\tmise.toml\nM\ttools/testsigned-driver/README.md\nM\ttools/testsigned-driver/TestDevice.ps1\nM\ttools/virtual-audio-driver/Invoke-FaultCases.ps1\nD\tui/browser-test/README.md\nD\tui/browser-test/package-lock.json\nD\tui/browser-test/package.json\nD\tui/browser-test/page/analysis.ts\nD\tui/browser-test/page/daw.ts\nD\tui/browser-test/page/lifecycle.ts\nD\tui/browser-test/page/rvf-page.ts\nD\tui/browser-test/page/showcase.ts\nD\tui/browser-test/pages/analysis.html\nD\tui/browser-test/pages/daw.html\nD\tui/browser-test/pages/lifecycle.html\nD\tui/browser-test/pages/showcase.html\nD\tui/browser-test/playwright.config.ts\nD\tui/browser-test/src/a11y.ts\nD\tui/browser-test/src/canvas.ts\nD\tui/browser-test/src/control.ts\nD\tui/browser-test/src/events.ts\nD\tui/browser-test/src/evidence.ts\nD\tui/browser-test/src/fixtures.ts\nD\tui/browser-test/src/harness.ts\nD\tui/browser-test/src/index.ts\nD\tui/browser-test/src/poll.ts\nD\tui/browser-test/src/protocol.ts\nD\tui/browser-test/src/receipts.ts\nD\tui/browser-test/src/serve.ts\nD\tui/browser-test/src/states.ts\nD\tui/browser-test/src/theme.ts\nD\tui/browser-test/test/analysis.spec.ts\nD\tui/browser-test/test/daw.spec.ts\nD\tui/browser-test/test/lifecycle.spec.ts\nD\tui/browser-test/test/showcase-gesture.spec.ts\nD\tui/browser-test/test/showcase-states.spec.ts\nD\tui/browser-test/test/showcase-theme.spec.ts\nD\tui/browser-test/test/viz-canvas.spec.ts\nD\tui/browser-test/tsconfig.build.json\nD\tui/browser-test/tsconfig.json\nD\tui/showcase/README.md\nD\tui/showcase/examples/showcase.html\nD\tui/showcase/package-lock.json\nD\tui/showcase/package.json\nD\tui/showcase/src/consumers.ts\nD\tui/showcase/src/demo-data.ts\nD\tui/showcase/src/demo-gateway.ts\nD\tui/showcase/src/index.ts\nD\tui/showcase/src/mount.ts\nD\tui/showcase/src/themes.ts\nD\tui/showcase/test/a11y.test.ts\nD\tui/showcase/test/consumers.test.ts\nD\tui/showcase/test/deps.test.ts\nD\tui/showcase/test/env.ts\nD\tui/showcase/test/helpers.ts\nD\tui/showcase/test/showcase.test.ts\nD\tui/showcase/test/theme-matrix.test.ts\nD\tui/showcase/tsconfig.build.json\nD\tui/showcase/tsconfig.json",
+      "stderr": "",
+      "parsed": [
+        {
+          "status": "M",
+          "path": ".github/workflows/ci.yml"
+        },
+        {
+          "status": "M",
+          "path": ".github/workflows/consumer-verify.yml"
+        },
+        {
+          "status": "M",
+          "path": ".github/workflows/virtual-audio-driver-probe.yml"
+        },
+        {
+          "status": "M",
+          "path": "ci/consumer-verify/tests/consumer-verify-yml-contract.test.mjs"
+        },
+        {
+          "status": "M",
+          "path": "ci/daily/tests/ci-yml-contract.test.mjs"
+        },
+        {
+          "status": "M",
+          "path": "docs/adr/README.md"
+        },
+        {
+          "status": "A",
+          "path": "docs/adr/issue-1171-nonfinite-pcm-policy-seam.md"
+        },
+        {
+          "status": "M",
+          "path": "docs/adr/issue-465-legacy-webview-retirement-status.md"
+        },
+        {
+          "status": "M",
+          "path": "docs/designs/issue-1171-pcm-transfer-precision-oracle.md"
+        },
+        {
+          "status": "M",
+          "path": "docs/designs/issue-281-obs-consumer-oracle-lanes.md"
+        },
+        {
+          "status": "M",
+          "path": "docs/designs/issue-465-legacy-webview-p0p1.md"
+        },
+        {
+          "status": "M",
+          "path": "docs/discovery/issue-465-legacy-webview-inventory.md"
+        },
+        {
+          "status": "M",
+          "path": "docs/specs/issue-281-obs-consumer-oracle-lanes.md"
+        },
+        {
+          "status": "M",
+          "path": "docs/specs/issue-465-legacy-webview-p0p1.md"
+        },
+        {
+          "status": "M",
+          "path": "docs/test-specs/issue-281-obs-consumer-oracle-lanes.md"
+        },
+        {
+          "status": "M",
+          "path": "drivers/rvf-virtual-audio/common.cpp"
+        },
+        {
+          "status": "A",
+          "path": "evidence/rf1171/nonfinite-pcm-policy-seam-adr/README.md"
+        },
+        {
+          "status": "A",
+          "path": "evidence/rf1191/device-loss-invalidation.md"
+        },
+        {
+          "status": "A",
+          "path": "evidence/rf281/obs-consumer-oracle-wiring.md"
+        },
+        {
+          "status": "M",
+          "path": "evidence/rf465/README.md"
+        },
+        {
+          "status": "A",
+          "path": "evidence/rf465/d1d2-removal-2026-12-05.json"
+        },
+        {
+          "status": "M",
+          "path": "evidence/rf465/decision-log.tsv"
+        },
+        {
+          "status": "M",
+          "path": "evidence/rf465/inventory.json"
+        },
+        {
+          "status": "M",
+          "path": "mise.toml"
+        },
+        {
+          "status": "M",
+          "path": "tools/testsigned-driver/README.md"
+        },
+        {
+          "status": "M",
+          "path": "tools/testsigned-driver/TestDevice.ps1"
+        },
+        {
+          "status": "M",
+          "path": "tools/virtual-audio-driver/Invoke-FaultCases.ps1"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/README.md"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/package-lock.json"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/package.json"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/page/analysis.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/page/daw.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/page/lifecycle.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/page/rvf-page.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/page/showcase.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/pages/analysis.html"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/pages/daw.html"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/pages/lifecycle.html"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/pages/showcase.html"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/playwright.config.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/a11y.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/canvas.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/control.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/events.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/evidence.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/fixtures.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/harness.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/index.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/poll.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/protocol.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/receipts.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/serve.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/states.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/src/theme.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/test/analysis.spec.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/test/daw.spec.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/test/lifecycle.spec.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/test/showcase-gesture.spec.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/test/showcase-states.spec.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/test/showcase-theme.spec.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/test/viz-canvas.spec.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/tsconfig.build.json"
+        },
+        {
+          "status": "D",
+          "path": "ui/browser-test/tsconfig.json"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/README.md"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/examples/showcase.html"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/package-lock.json"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/package.json"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/src/consumers.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/src/demo-data.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/src/demo-gateway.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/src/index.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/src/mount.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/src/themes.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/test/a11y.test.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/test/consumers.test.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/test/deps.test.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/test/env.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/test/helpers.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/test/showcase.test.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/test/theme-matrix.test.ts"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/tsconfig.build.json"
+        },
+        {
+          "status": "D",
+          "path": "ui/showcase/tsconfig.json"
+        }
+      ],
+      "count": 82,
+      "classification": {
+        ".github/workflows/": {
+          "count": 3,
+          "files": [
+            ".github/workflows/ci.yml",
+            ".github/workflows/consumer-verify.yml",
+            ".github/workflows/virtual-audio-driver-probe.yml"
+          ]
+        },
+        "ci/": {
+          "count": 2,
+          "files": [
+            "ci/consumer-verify/tests/consumer-verify-yml-contract.test.mjs",
+            "ci/daily/tests/ci-yml-contract.test.mjs"
+          ]
+        },
+        "docs/": {
+          "count": 10,
+          "files": [
+            "docs/adr/README.md",
+            "docs/adr/issue-1171-nonfinite-pcm-policy-seam.md",
+            "docs/adr/issue-465-legacy-webview-retirement-status.md",
+            "docs/designs/issue-1171-pcm-transfer-precision-oracle.md",
+            "docs/designs/issue-281-obs-consumer-oracle-lanes.md",
+            "docs/designs/issue-465-legacy-webview-p0p1.md",
+            "docs/discovery/issue-465-legacy-webview-inventory.md",
+            "docs/specs/issue-281-obs-consumer-oracle-lanes.md",
+            "docs/specs/issue-465-legacy-webview-p0p1.md",
+            "docs/test-specs/issue-281-obs-consumer-oracle-lanes.md"
+          ]
+        },
+        "drivers/": {
+          "count": 1,
+          "files": [
+            "drivers/rvf-virtual-audio/common.cpp"
+          ]
+        },
+        "evidence/": {
+          "count": 7,
+          "files": [
+            "evidence/rf1171/nonfinite-pcm-policy-seam-adr/README.md",
+            "evidence/rf1191/device-loss-invalidation.md",
+            "evidence/rf281/obs-consumer-oracle-wiring.md",
+            "evidence/rf465/README.md",
+            "evidence/rf465/d1d2-removal-2026-12-05.json",
+            "evidence/rf465/decision-log.tsv",
+            "evidence/rf465/inventory.json"
+          ]
+        },
+        "mise.toml": {
+          "count": 1,
+          "files": [
+            "mise.toml"
+          ]
+        },
+        "tools/": {
+          "count": 3,
+          "files": [
+            "tools/testsigned-driver/README.md",
+            "tools/testsigned-driver/TestDevice.ps1",
+            "tools/virtual-audio-driver/Invoke-FaultCases.ps1"
+          ]
+        },
+        "ui/": {
+          "count": 55,
+          "files": [
+            "ui/browser-test/README.md",
+            "ui/browser-test/package-lock.json",
+            "ui/browser-test/package.json",
+            "ui/browser-test/page/analysis.ts",
+            "ui/browser-test/page/daw.ts",
+            "ui/browser-test/page/lifecycle.ts",
+            "ui/browser-test/page/rvf-page.ts",
+            "ui/browser-test/page/showcase.ts",
+            "ui/browser-test/pages/analysis.html",
+            "ui/browser-test/pages/daw.html",
+            "ui/browser-test/pages/lifecycle.html",
+            "ui/browser-test/pages/showcase.html",
+            "ui/browser-test/playwright.config.ts",
+            "ui/browser-test/src/a11y.ts",
+            "ui/browser-test/src/canvas.ts",
+            "ui/browser-test/src/control.ts",
+            "ui/browser-test/src/events.ts",
+            "ui/browser-test/src/evidence.ts",
+            "ui/browser-test/src/fixtures.ts",
+            "ui/browser-test/src/harness.ts",
+            "ui/browser-test/src/index.ts",
+            "ui/browser-test/src/poll.ts",
+            "ui/browser-test/src/protocol.ts",
+            "ui/browser-test/src/receipts.ts",
+            "ui/browser-test/src/serve.ts",
+            "ui/browser-test/src/states.ts",
+            "ui/browser-test/src/theme.ts",
+            "ui/browser-test/test/analysis.spec.ts",
+            "ui/browser-test/test/daw.spec.ts",
+            "ui/browser-test/test/lifecycle.spec.ts",
+            "ui/browser-test/test/showcase-gesture.spec.ts",
+            "ui/browser-test/test/showcase-states.spec.ts",
+            "ui/browser-test/test/showcase-theme.spec.ts",
+            "ui/browser-test/test/viz-canvas.spec.ts",
+            "ui/browser-test/tsconfig.build.json",
+            "ui/browser-test/tsconfig.json",
+            "ui/showcase/README.md",
+            "ui/showcase/examples/showcase.html",
+            "ui/showcase/package-lock.json",
+            "ui/showcase/package.json",
+            "ui/showcase/src/consumers.ts",
+            "ui/showcase/src/demo-data.ts",
+            "ui/showcase/src/demo-gateway.ts",
+            "ui/showcase/src/index.ts",
+            "ui/showcase/src/mount.ts",
+            "ui/showcase/src/themes.ts",
+            "ui/showcase/test/a11y.test.ts",
+            "ui/showcase/test/consumers.test.ts",
+            "ui/showcase/test/deps.test.ts",
+            "ui/showcase/test/env.ts",
+            "ui/showcase/test/helpers.ts",
+            "ui/showcase/test/showcase.test.ts",
+            "ui/showcase/test/theme-matrix.test.ts",
+            "ui/showcase/tsconfig.build.json",
+            "ui/showcase/tsconfig.json"
+          ]
+        }
+      }
+    },
+    "log_oneline": {
+      "command": "git log --oneline --reverse 8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677..543dced72218c93df510896a618024fe4eb80748",
+      "exit_code": 0,
+      "stdout": "46d2d1a6 ci(consumer-verify): Synvelis OBS非干渉oracleをcanonical wiringへ接続 (#1195)\n4ae20a36 docs(rf1171): 非有限PCM policy seamの配置ADRを追加 (#1198)\nba59dbee docs(rf1171): ADR index に非有限PCM policy seamを追加 (#1199)\n16844674 chore(ui): legacy browser/showcase 基盤の原子的物理撤去と CI/mise 契約更新 (#1197)\n543dced7 test(driver): evaluate device-loss eject invalidation path (rf#1191) (#1196)",
+      "stderr": ""
+    }
+  },
+  "rf1186": {
+    "probe_sha": "9c9860f28c66af0930035c3f421607c2116d3731",
+    "merge_commit": "37db419213ef09027e7cde442eb89c11fdc9be37",
+    "probe_to_merge_measurement_diff": {
+      "command": "git diff --name-only 9c9860f28c66af0930035c3f421607c2116d3731..37db419213ef09027e7cde442eb89c11fdc9be37 -- drivers tools crates .github mise.toml Cargo.toml Cargo.lock",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "squash_commit_diff": {
+      "command": "git diff --name-status cdabcbfd6316a840172f82b4421d6f1b91cea7b9..37db419213ef09027e7cde442eb89c11fdc9be37",
+      "exit_code": 0,
+      "stdout": "A\tevidence/rf1186/positive-xrun-injection.md\nM\tevidence/rf251-audio-input/report.md\nM\ttools/virtual-audio-driver/Invoke-XrunCases.ps1",
+      "stderr": ""
+    },
+    "positive_case": {
+      "artifact_json": "47454491202\\virtual-audio-driver-probe-windows-2025-attempt-1\\xrun-cases-windows-2025\\rf1009-xrun-case-capture-overflow-drop-input-windows-2025.json",
+      "sha256": "7ff744a0300d0bbcf65d7407a024354b868b5a67628857b8990667fc91dbe329",
+      "run": {
+        "id": "47454491202",
+        "attempt": "1",
+        "repo": "scarecrow173/ruviform",
+        "sha": "9c9860f28c66af0930035c3f421607c2116d3731",
+        "os": "windows-2025",
+        "recorded_utc": "2026-12-05T00:33:03Z"
+      },
+      "case": {
+        "name": "capture-overflow-drop-input",
+        "direction": "input",
+        "result": "Unsupported",
+        "detail": "unsupported-positive-overflow-non-notification-allocation;original=positive-oracle-not-met:typed-xrun-missing;clock-discontinuity-missing;forward-frame-position-gap-missing;max-forward-gap-zero"
+      },
+      "injection": {
+        "control_surface": "static-registry-stream-snapshot",
+        "scenario": "capture-overflow-drop",
+        "authoritative_unit": "notification-completion",
+        "start_packet": 20,
+        "packet_count": 3,
+        "start_frame": null,
+        "frame_count": null,
+        "applied": true,
+        "trigger_status": "blocked-by-non-notification-allocation",
+        "cleanup": "cleared",
+        "reload_boundary": "stream-open"
+      },
+      "oracle": {
+        "typed_xruns": 0,
+        "clock_discontinuities": 0,
+        "stream_invalidated": 0,
+        "backend_errors": 0,
+        "input_callbacks": 299,
+        "output_callbacks": 302,
+        "forward_frame_position_gaps": 0,
+        "max_forward_gap_frames": 0,
+        "sample_gap_detected": false,
+        "max_callback_stall_ms": 20
+      },
+      "target_allocation": {
+        "decode_status": "decoded",
+        "event_name": "allocation-mode",
+        "allocation_path": 2,
+        "allocation_path_name": "allocate-audio-buffer-non-notification",
+        "capture": true,
+        "injection_target": true,
+        "notification_count": 0,
+        "requested_size": 12288,
+        "actual_size": 12288,
+        "status": "0x00000000",
+        "notification_interval_ms": 0
+      }
+    },
+    "negative_case": {
+      "artifact_json": "47454491202\\virtual-audio-driver-probe-windows-2025-attempt-1\\xrun-cases-windows-2025\\rf1009-xrun-case-capture-content-gap-input-negative-windows-2025.json",
+      "sha256": "262ec98f564bbc72aa7c52ac3188acf4cde5c699e24eeba55558a1bae038b41a",
+      "run": {
+        "id": "47454491202",
+        "attempt": "1",
+        "repo": "scarecrow173/ruviform",
+        "sha": "9c9860f28c66af0930035c3f421607c2116d3731",
+        "os": "windows-2025",
+        "recorded_utc": "2026-12-05T00:33:09Z"
+      },
+      "case": {
+        "name": "capture-content-gap-input-negative",
+        "direction": "input",
+        "result": "Pass",
+        "detail": "sample-gap-without-typed-xrun-or-discontinuity"
+      },
+      "injection": {
+        "control_surface": "static-registry-stream-snapshot",
+        "scenario": "capture-content-gap",
+        "authoritative_unit": "capture-frame",
+        "start_packet": null,
+        "packet_count": null,
+        "start_frame": 9600,
+        "frame_count": 1440,
+        "applied": true,
+        "trigger_status": "driver-zero-fill-observed",
+        "cleanup": "cleared",
+        "reload_boundary": "stream-open"
+      },
+      "oracle": {
+        "typed_xruns": 0,
+        "clock_discontinuities": 0,
+        "stream_invalidated": 0,
+        "backend_errors": 0,
+        "input_callbacks": 299,
+        "output_callbacks": 303,
+        "forward_frame_position_gaps": 0,
+        "max_forward_gap_frames": 0,
+        "sample_gap_detected": true,
+        "max_callback_stall_ms": 20
+      },
+      "target_allocation": {
+        "decode_status": "decoded",
+        "event_name": "allocation-mode",
+        "allocation_path": 2,
+        "allocation_path_name": "allocate-audio-buffer-non-notification",
+        "capture": true,
+        "injection_target": true,
+        "notification_count": 0,
+        "requested_size": 12288,
+        "actual_size": 12288,
+        "status": "0x00000000",
+        "notification_interval_ms": 0
+      }
+    }
+  },
+  "rf1191": {
+    "probe_sha": "413f8a3a3a2c92b7833b28395f1d8239fb2b57ce",
+    "merge_commit": "543dced72218c93df510896a618024fe4eb80748",
+    "probe_to_merge_measurement_diff": {
+      "command": "git diff --name-only 413f8a3a3a2c92b7833b28395f1d8239fb2b57ce..543dced72218c93df510896a618024fe4eb80748 -- drivers/rvf-virtual-audio tools/testsigned-driver tools/virtual-audio-driver crates .github/workflows/virtual-audio-driver-probe.yml",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "squash_commit_diff": {
+      "command": "git diff --name-status 16844674fa2b740c1525cbb0529e73d7f223f785..543dced72218c93df510896a618024fe4eb80748",
+      "exit_code": 0,
+      "stdout": "M\t.github/workflows/virtual-audio-driver-probe.yml\nM\tdrivers/rvf-virtual-audio/common.cpp\nA\tevidence/rf1191/device-loss-invalidation.md\nM\ttools/testsigned-driver/README.md\nM\ttools/testsigned-driver/TestDevice.ps1\nM\ttools/virtual-audio-driver/Invoke-FaultCases.ps1",
+      "stderr": ""
+    },
+    "positive_case": {
+      "artifact_json": "47501354810\\virtual-audio-driver-probe-windows-2025-attempt-1\\xrun-cases-windows-2025\\rf1009-xrun-case-capture-overflow-drop-input-windows-2025.json",
+      "sha256": "f6cab6b798fe187a5c266482a8b5884acb2c9453261fc1df060421fb025033b8",
+      "run": {
+        "id": "47501354810",
+        "attempt": "1",
+        "repo": "scarecrow173/ruviform",
+        "sha": "413f8a3a3a2c92b7833b28395f1d8239fb2b57ce",
+        "os": "windows-2025",
+        "recorded_utc": "2026-12-05T08:59:30Z"
+      },
+      "case": {
+        "name": "capture-overflow-drop-input",
+        "direction": "input",
+        "result": "Unsupported",
+        "detail": "unsupported-positive-overflow-non-notification-allocation;original=positive-oracle-not-met:typed-xrun-missing;clock-discontinuity-missing;forward-frame-position-gap-missing;max-forward-gap-zero"
+      },
+      "injection": {
+        "control_surface": "static-registry-stream-snapshot",
+        "scenario": "capture-overflow-drop",
+        "authoritative_unit": "notification-completion",
+        "start_packet": 20,
+        "packet_count": 3,
+        "start_frame": null,
+        "frame_count": null,
+        "applied": true,
+        "trigger_status": "blocked-by-non-notification-allocation",
+        "cleanup": "cleared",
+        "reload_boundary": "stream-open"
+      },
+      "oracle": {
+        "typed_xruns": 0,
+        "clock_discontinuities": 0,
+        "stream_invalidated": 0,
+        "backend_errors": 0,
+        "input_callbacks": 299,
+        "output_callbacks": 302,
+        "forward_frame_position_gaps": 0,
+        "max_forward_gap_frames": 0,
+        "sample_gap_detected": false,
+        "max_callback_stall_ms": 20
+      },
+      "target_allocation": {
+        "decode_status": "decoded",
+        "event_name": "allocation-mode",
+        "allocation_path": 2,
+        "allocation_path_name": "allocate-audio-buffer-non-notification",
+        "capture": true,
+        "injection_target": true,
+        "notification_count": 0,
+        "requested_size": 12288,
+        "actual_size": 12288,
+        "status": "0x00000000",
+        "notification_interval_ms": 0
+      }
+    },
+    "negative_case": {
+      "artifact_json": "47501354810\\virtual-audio-driver-probe-windows-2025-attempt-1\\xrun-cases-windows-2025\\rf1009-xrun-case-capture-content-gap-input-negative-windows-2025.json",
+      "sha256": "6a2b678d3029ec39351129295634f0cc8122e84edd55182e0b601888a04b9e33",
+      "run": {
+        "id": "47501354810",
+        "attempt": "1",
+        "repo": "scarecrow173/ruviform",
+        "sha": "413f8a3a3a2c92b7833b28395f1d8239fb2b57ce",
+        "os": "windows-2025",
+        "recorded_utc": "2026-12-05T08:59:36Z"
+      },
+      "case": {
+        "name": "capture-content-gap-input-negative",
+        "direction": "input",
+        "result": "Pass",
+        "detail": "sample-gap-without-typed-xrun-or-discontinuity"
+      },
+      "injection": {
+        "control_surface": "static-registry-stream-snapshot",
+        "scenario": "capture-content-gap",
+        "authoritative_unit": "capture-frame",
+        "start_packet": null,
+        "packet_count": null,
+        "start_frame": 9600,
+        "frame_count": 1440,
+        "applied": true,
+        "trigger_status": "driver-zero-fill-observed",
+        "cleanup": "cleared",
+        "reload_boundary": "stream-open"
+      },
+      "oracle": {
+        "typed_xruns": 0,
+        "clock_discontinuities": 0,
+        "stream_invalidated": 0,
+        "backend_errors": 0,
+        "input_callbacks": 298,
+        "output_callbacks": 302,
+        "forward_frame_position_gaps": 0,
+        "max_forward_gap_frames": 0,
+        "sample_gap_detected": true,
+        "max_callback_stall_ms": 20
+      },
+      "target_allocation": {
+        "decode_status": "decoded",
+        "event_name": "allocation-mode",
+        "allocation_path": 2,
+        "allocation_path_name": "allocate-audio-buffer-non-notification",
+        "capture": true,
+        "injection_target": true,
+        "notification_count": 0,
+        "requested_size": 12288,
+        "actual_size": 12288,
+        "status": "0x00000000",
+        "notification_interval_ms": 0
+      }
+    },
+    "fault_cases": {
+      "artifact_json": "47501354810\\virtual-audio-driver-probe-windows-2025-attempt-1\\fault-cases-results-windows-2025.json",
+      "sha256": "225d412da5689088d2e1347236d81858897d02e8d955a096e868eb57dd9fcab1",
+      "cases": [
+        {
+          "case": "permission_denial_audio",
+          "result": "Pass",
+          "expected": "backend-permission-denied+post-restore-reopen",
+          "observed": "capture-open-error_permission_denied;-recovery_re-enumerated-device__Ruviform-Cable-Output-(Ruviform-Virtual-Audio-Device)_;-clean-open-start-stop;-callbacks_39",
+          "detail": "os-consent-deny-mapped-exactly-and-allow-restored",
+          "removal_wait_verdict": null,
+          "recorded_utc": "2026-12-05T09:00:34Z"
+        },
+        {
+          "case": "xrun_probe",
+          "result": "Pass",
+          "expected": "capture-xrun-after-bounded-callback-stall+callback-resume",
+          "observed": "stall_ms_900;-in_xruns_1;-pre_stall_xruns_0;-out_xruns_0;-discontinuities_2;-forward_gaps_1;-max_gap_frames_42144;-invalidated_0;-errors_3;-in_callbacks_211;-out_callbacks_302",
+          "detail": "capture-xrun-observed-after-stall",
+          "removal_wait_verdict": null,
+          "recorded_utc": "2026-12-05T09:00:34Z"
+        },
+        {
+          "case": "device_loss_audio",
+          "result": "Unsupported",
+          "expected": "streaminvalidated-or-control-device-not-found+reopen",
+          "observed": "invalidated_0;-control_error_kind_0;-discontinuities_0;-recovery_re-enumerated-device__Ruviform-Cable-Output-(Ruviform-Virtual-Audio-Device)_;-clean-open-start-stop;-callbacks_38",
+          "detail": "stimulus=remove-recreate; eject_precheck=cr23-veto6; typed-invalidation-not-surfaced",
+          "removal_wait_verdict": "gate_satisfied",
+          "recorded_utc": "2026-12-05T09:00:34Z"
+        },
+        {
+          "case": "midi_device_loss_observation",
+          "result": "Pass",
+          "expected": "present-before+absent-during; reappearance-recorded",
+          "observed": "before=True/0; during=False/0; after=True/0",
+          "detail": "ruviform-midi-loopback-disappeared-during-remove-recreate-and-reappeared-after-restore",
+          "removal_wait_verdict": null,
+          "recorded_utc": "2026-12-05T09:00:34Z"
+        }
+      ]
+    },
+    "removal_wait": {
+      "artifact_json": "47501354810\\virtual-audio-driver-probe-windows-2025-attempt-1\\fault-device-loss-removal-wait-windows-2025.json",
+      "sha256": "d26215805161096dfb046ba24f9670a8c1b28bfaf1221bb35712ab90a32c916f",
+      "verdict": "gate_satisfied",
+      "verdict_reason": "weak-terminal-and-lifecycle-e1-e2-order-observed",
+      "recovery_allowed": true,
+      "polls": 22,
+      "trigger": {
+        "required": "weak-terminal + same-FDO AdapterGuardReleaseEnd(RemainingInstances=0) before PcDispatchIrpReturn(Minor=IRP_MN_REMOVE_DEVICE, Status=success)",
+        "weak_terminal_observed": true,
+        "terminal_observed_utc": "2026-12-05T09:00:06.8990923Z",
+        "lifecycle_satisfied": true,
+        "lifecycle_failure_reason": ""
+      },
+      "recreate": {
+        "begin_utc": "2026-12-05T09:00:22.5119355Z",
+        "end_utc": "2026-12-05T09:00:22.7224760Z",
+        "success": true,
+        "instance_id": "ROOT\\MEDIA\\0000",
+        "start_classification": "start-not-busy-observed",
+        "classification_basis": "problem-code-10-or-explicit-busy-signature",
+        "device_state": {
+          "queried": true,
+          "status": "OK",
+          "problem_code": 0,
+          "error": ""
+        },
+        "output_excerpt": [
+          "instance_id=ROOT\\MEDIA\\0000",
+          "bind_ok=True",
+          "reboot_required=False",
+          "bound_inf=D:\\a\\ruviform\\ruviform\\vaudio-pkg\\RvfVirtualAudio.inf"
+        ],
+        "error": "",
+        "retry_performed": false
+      }
+    },
+    "stage_summary": {
+      "artifact_json": "47501354810\\virtual-audio-driver-probe-windows-2025-attempt-1\\vaudio-probe-windows-2025.json",
+      "sha256": "98fa8ea5bad0b5726bf03f63bac7ad7ee0288b2b07b9ea2041283e403974fa93",
+      "stages": [
+        {
+          "stage": "env-build-surface",
+          "status": "ok",
+          "detail": "msbuild=present; toolset=3; kmHeaders=0; kmLibs=0; signtoolKits=3; inf2catKits=0; winget=present",
+          "exit_code": null,
+          "recorded_utc": "2026-12-05T08:56:34Z"
+        },
+        {
+          "stage": "driver-build",
+          "status": "ok",
+          "detail": "arch=x64; sys=D:\\a\\ruviform\\ruviform\\drivers\\rvf-virtual-audio\\x64\\Release\\RvfVirtualAudio.sys",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T08:56:34Z"
+        },
+        {
+          "stage": "catalog-create",
+          "status": "ok",
+          "detail": "cat=D:\\a\\ruviform\\ruviform\\vaudio-pkg\\rvfvirtualaudio.cat",
+          "exit_code": null,
+          "recorded_utc": "2026-12-05T08:56:34Z"
+        },
+        {
+          "stage": "cert-create",
+          "status": "ok",
+          "detail": "thumbprint=751760D0BDACE7FCD7F5A8470930E502AD4C72BA",
+          "exit_code": null,
+          "recorded_utc": "2026-12-05T08:56:34Z"
+        },
+        {
+          "stage": "store-register",
+          "status": "ok",
+          "detail": "thumbprint=751760D0BDACE7FCD7F5A8470930E502AD4C72BA; stores=Root+TrustedPublisher",
+          "exit_code": null,
+          "recorded_utc": "2026-12-05T08:56:35Z"
+        },
+        {
+          "stage": "sign",
+          "status": "ok",
+          "detail": "signtool=C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64\\signtool.exe; targets=RvfVirtualAudio.sys,rvfvirtualaudio.cat",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T08:56:35Z"
+        },
+        {
+          "stage": "sign-verify",
+          "status": "ok",
+          "detail": "targets=RvfVirtualAudio.sys,rvfvirtualaudio.cat",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T08:56:35Z"
+        },
+        {
+          "stage": "pnputil-add-driver",
+          "status": "ok",
+          "detail": "published=oem12.inf",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T08:56:35Z"
+        },
+        {
+          "stage": "enum-verify",
+          "status": "ok",
+          "detail": "inf_in_store=True; matching_devnodes=0",
+          "exit_code": null,
+          "recorded_utc": "2026-12-05T08:56:35Z"
+        },
+        {
+          "stage": "devnode-create",
+          "status": "ok",
+          "detail": "instance_id=ROOT\\MEDIA\\0000; status=OK; problem_code=0; service=RvfVirtualAudio",
+          "exit_code": null,
+          "recorded_utc": "2026-12-05T08:56:35Z"
+        },
+        {
+          "stage": "endpoint-probe",
+          "status": "ok",
+          "detail": "devnode=ok; probe_exit=0; probe_exit=0; endpoints_enumerated=2; virtual_candidates=2; pair_count=1; pairs=Ruviform Cable Input (Ruviform Virtual Audio Device) <-> Ruviform Cable Output (Ruviform Virtual Audio Device)",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T08:57:07Z"
+        },
+        {
+          "stage": "midi-endpoint-probe",
+          "status": "ok",
+          "detail": "devnode=ok; probe_exit=0; probe_exit=0; midi_in_ports=1; midi_out_ports=2; loopback_candidates=2; provisioning=CANDIDATES_OBSERVED; candidate_ports=Ruviform MIDI Loopback",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T08:57:12Z"
+        },
+        {
+          "stage": "stream-roundtrip",
+          "status": "ok",
+          "detail": "test_exit=0; verdict=no-verdict-line; consent=hklm-devacc=Allow,hkcu-devacc=Allow,hklm-cam=Allow,hkcu-cam=Allow,policy=1,AudioEndpointBuilder=Running,Audiosrv=Running",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T08:57:21Z"
+        },
+        {
+          "stage": "midi-loopback",
+          "status": "ok",
+          "detail": "test_exit=0; verdict=Pass — silent messages accepted by real WinMM output port; probe_exit=0",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T08:57:27Z"
+        },
+        {
+          "stage": "os-endpoint-wiring",
+          "status": "ok",
+          "detail": "test_exit=0; legs=baseline=0|audio=0|midi=0; baseline=pass; audio=pass; midi=pass; verdicts=3; metadata=3; copied=3",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T08:58:25Z"
+        },
+        {
+          "stage": "native-wasapi-scheduling-probe",
+          "status": "ok",
+          "detail": "test_exit=0; artifacts=14; summaries=14; events=14; metadata_files=1; copied=29; copy_failures=0; result=pass",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T08:58:44Z"
+        },
+        {
+          "stage": "cpal-wasapi-scheduling-probe",
+          "status": "ok",
+          "detail": "test_exit=0; artifacts=14; summaries=14; events=14; metadata_files=1; copied=29; copy_failures=0; result=pass",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T08:59:03Z"
+        },
+        {
+          "stage": "os-endpoint-midi-e2e",
+          "status": "ok",
+          "detail": "build_exit=0; test_exit=0; verdict=Pass — OS endpoint → attach → L1 test_instrument; case=pass; metadata=1; copied=1; provisioning_observed=True; midi_loopback_pass=True; endpoint_provenance=rvfmidi-testsigned-driver-probe; pass_without_provenance=False",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T08:59:20Z"
+        },
+        {
+          "stage": "xrun-cases",
+          "status": "ok",
+          "detail": "cases=capture-overflow-drop-input=Unsupported,capture-content-gap-input-negative=Pass; harness_problems=0",
+          "exit_code": null,
+          "recorded_utc": "2026-12-05T08:59:36Z"
+        },
+        {
+          "stage": "fault-cases",
+          "status": "ok",
+          "detail": "cases=permission_denial_audio=Pass,xrun_probe=Pass,device_loss_audio=Unsupported,midi_device_loss_observation=Pass; harness_problems=0",
+          "exit_code": null,
+          "recorded_utc": "2026-12-05T09:00:34Z"
+        },
+        {
+          "stage": "cleanup",
+          "status": "ok",
+          "detail": "primitive_status=ok; detail=OK; leftovers=0; errors=0",
+          "exit_code": 0,
+          "recorded_utc": "2026-12-05T09:00:43Z"
+        }
+      ]
+    }
+  },
+  "os_l1_ci": {
+    "ci_summary": {
+      "artifact_json": "47470270457\\ci-summary-report-attempt-1\\ci-summary-report.json",
+      "sha256": "932f73faa1340691cbec1e7bca59e3542a7c61fa9ffd3aa8c9bd2c1672cc2672",
+      "headSha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "expectedSha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "workflowSha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "verdict": "pass",
+      "reasons": [],
+      "job_count": 17,
+      "job_pass_count": 17,
+      "jobs": [
+        {
+          "name": "verify",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "verify-macos",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "rt-verify",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "icc-verify",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "compression-verify",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "io-structured-verify",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "observability-verify",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "observability-verify-macos",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "ui-verify",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "ui-verify-macos",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "ui-gpui-verify",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "ui-gpui-verify-macos",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "ui-gpui-offscreen-verify",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "bench",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "l1-real-verify",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "l1-real-verify-macos",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        },
+        {
+          "name": "msrv-verify",
+          "declared": true,
+          "result": "success",
+          "verdict": "Pass",
+          "note": ""
+        }
+      ],
+      "checkout_count": 22,
+      "checkout_pass_count": 22,
+      "checkout_shas": [
+        "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677"
+      ],
+      "checkout_names": [
+        "verify-ubuntu-latest",
+        "verify-windows-latest",
+        "verify-macos",
+        "rt-verify",
+        "icc-verify",
+        "compression-verify",
+        "io-structured-verify",
+        "observability-verify-ubuntu-latest",
+        "observability-verify-windows-latest",
+        "observability-verify-macos",
+        "ui-verify-ubuntu-latest",
+        "ui-verify-windows-latest",
+        "ui-verify-macos",
+        "ui-gpui-verify-ubuntu-latest",
+        "ui-gpui-verify-windows-latest",
+        "ui-gpui-verify-macos",
+        "ui-gpui-offscreen-verify",
+        "bench",
+        "l1-real-verify-ubuntu-latest",
+        "l1-real-verify-windows-latest",
+        "l1-real-verify-macos",
+        "msrv-verify"
+      ]
+    },
+    "daily_ci_decision": {
+      "artifact_json": "47470243703\\daily-ci-report-attempt-1\\daily-ci-report.json",
+      "sha256": "63dbbc89c0373b7f6f2abd21400e028bd377a8b27f2ca83bac406465587ac393",
+      "outcome": "dispatch-confirmed",
+      "reason": "dispatched run 47470270457 on 8ed7cd7dd8e5",
+      "decisionSha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "confirmedRun": {
+        "id": 47470270457,
+        "event": "workflow_dispatch",
+        "status": "queued",
+        "conclusion": null,
+        "runAttempt": 1,
+        "headSha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+        "createdAt": "2026-12-05T02:54:48Z",
+        "actor": "github-actions[bot]",
+        "url": "https://github.com/scarecrow173/ruviform/actions/runs/47470270457"
+      }
+    },
+    "daily_consumer_tuple_decision": {
+      "artifact_json": "47470243703\\daily-ci-tuple-report-attempt-1\\daily-ci-tuple-report.json",
+      "sha256": "03f06edf0b7f8e232785821b47a10360726d1a428076864d750c99009cef1dc8",
+      "outcome": "budget-exhausted",
+      "reason": "no-covering-history; 2 auto dispatches (covering+unverifiable) >= limit 2",
+      "warnings": [
+        "no-covering-history; 2 auto dispatches (covering+unverifiable) >= limit 2"
+      ],
+      "decisionTuple": {
+        "ruviformSha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+        "consumers": [
+          {
+            "name": "audiolens",
+            "repo": "scarecrow173/audio-lens",
+            "sha": "c72f9e22517b6a03750a6ddb35826451c781a0f4"
+          },
+          {
+            "name": "synvelis",
+            "repo": "scarecrow173/synvelis",
+            "sha": "031cbc46cecb26fe9927901fd656f7ddf4eccbcb"
+          }
+        ],
+        "contract": "consumer-verify-tuple/v2"
+      }
+    }
+  },
+  "consumer_verify": {
+    "audiolens": {
+      "artifact_json": "47486605668\\consumer-evidence-audiolens-attempt-1\\consumer-evidence-audiolens.json",
+      "sha256": "3b614681ab26a036633f9d6c8520bcd8f91c6ed70e5118a34da9a3f294b84c90",
+      "run": {
+        "workflow": "consumer-verify",
+        "runId": "47486605668",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/47486605668",
+        "event": "workflow_dispatch",
+        "repository": "scarecrow173/ruviform"
+      },
+      "candidate": {
+        "ruviformRev": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677"
+      },
+      "consumer": {
+        "name": "audiolens",
+        "repo": "scarecrow173/audio-lens",
+        "requestedRef": "7e1203765bd9b2f89760f824176c960dc010795d",
+        "resolvedSha": "7e1203765bd9b2f89760f824176c960dc010795d",
+        "expectedSha": "7e1203765bd9b2f89760f824176c960dc010795d",
+        "shaMatch": true
+      },
+      "tuple": {
+        "ruviformRev": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+        "consumerResolvedSha": "7e1203765bd9b2f89760f824176c960dc010795d",
+        "contract": "consumer-verify-tuple/v2"
+      },
+      "lane_count": 22,
+      "outcome_counts": {
+        "pass": 18,
+        "skipped": 1,
+        "not_run": 1,
+        "unsupported": 2
+      },
+      "lanes": [
+        {
+          "case_id": "audiolens-dep-access",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-manifest-pin",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-manifest-fetch",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-lock-check",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-check-full",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-cli-smoke-build",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-cli-headless",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-test-full",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-rf628-oracle",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": "rf628_oracle",
+          "resolved_ruviform_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-obs-logging-oracle",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": "observability",
+          "resolved_ruviform_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-obs-noninterference-oracle",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": "obs_noninterference",
+          "resolved_ruviform_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-ui-vendor-sync",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-rev-vendor",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-ui-setup",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-ui-check",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-ui-test",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-extra-aggregate",
+          "outcome": "skipped",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-gui-boundary",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-gui-semantic",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "reason": null
+        },
+        {
+          "case_id": "audiolens-gui-consumer-side",
+          "outcome": "not_run",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": "AL #127 が Owner — Consumer 通常 View/Domain headless fixture 未実装。実装後に extra_tasks/専用 lane で再実行"
+        },
+        {
+          "case_id": "audiolens-gui-real-window",
+          "outcome": "unsupported",
+          "requirement": "Required",
+          "level": "GUI-L2",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": "RF #631 + AL #127 — ubuntu headless では capability 不足・実機/別 OS Gate で実施"
+        },
+        {
+          "case_id": "audiolens-macos-os",
+          "outcome": "unsupported",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": "正式受入は対象 revision の macOS 実測が別途必須 — 本 run は ubuntu のみ"
+        }
+      ]
+    },
+    "synvelis": {
+      "artifact_json": "47486605668\\consumer-evidence-synvelis-attempt-1\\consumer-evidence-synvelis.json",
+      "sha256": "93d545dd6d0a4a3c6369cecd1e07c6a3185fa8905ef36c259f1e85260ed9d799",
+      "run": {
+        "workflow": "consumer-verify",
+        "runId": "47486605668",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/47486605668",
+        "event": "workflow_dispatch",
+        "repository": "scarecrow173/ruviform"
+      },
+      "candidate": {
+        "ruviformRev": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677"
+      },
+      "consumer": {
+        "name": "synvelis",
+        "repo": "scarecrow173/synvelis",
+        "requestedRef": "64116fc51fb1c9dd386b20c26db961ab2792b5ab",
+        "resolvedSha": "64116fc51fb1c9dd386b20c26db961ab2792b5ab",
+        "expectedSha": "64116fc51fb1c9dd386b20c26db961ab2792b5ab",
+        "shaMatch": true
+      },
+      "tuple": {
+        "ruviformRev": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+        "consumerResolvedSha": "64116fc51fb1c9dd386b20c26db961ab2792b5ab",
+        "contract": "consumer-verify-tuple/v2"
+      },
+      "lane_count": 25,
+      "outcome_counts": {
+        "pass": 20,
+        "skipped": 1,
+        "not_run": 1,
+        "unsupported": 3
+      },
+      "lanes": [
+        {
+          "case_id": "synvelis-dep-access",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-manifest-pin",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-manifest-fetch",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-rev-check",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-check-full",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-test-full",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-test-rt",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-headless-deps",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-rf628-oracle",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": "rf628_oracle",
+          "resolved_ruviform_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-rf628-oracle-rt-alloc",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": "rf628_oracle_rt_alloc",
+          "resolved_ruviform_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-obs-logging-oracle",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": "logging",
+          "resolved_ruviform_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-obs-noninterference-oracle",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": "obs_noninterference",
+          "resolved_ruviform_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-ui-vendor-sync",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-ui-setup",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-ui-check",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-ui-test",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-ui-build",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-rev-full",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-extra-aggregate",
+          "outcome": "skipped",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-gui-boundary",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-gui-semantic",
+          "outcome": "pass",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+          "reason": null
+        },
+        {
+          "case_id": "synvelis-gui-consumer-side",
+          "outcome": "not_run",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": "SV #176/#177 が Owner — Consumer 通常 View/Domain headless fixture 未実装。実装後に extra_tasks/専用 lane で再実行"
+        },
+        {
+          "case_id": "synvelis-gui-real-window",
+          "outcome": "unsupported",
+          "requirement": "Required",
+          "level": "GUI-L2",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": "RF #631 + SV #176/#177 — ubuntu headless では capability 不足・実機/別 OS Gate で実施"
+        },
+        {
+          "case_id": "synvelis-plugin-native-dock",
+          "outcome": "unsupported",
+          "requirement": "Required",
+          "level": "EXT-L3",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": "RF #388/#389 + RF #630 + SV #176 — Floating/Generic fallback のみの成功は採用 Pass にしない"
+        },
+        {
+          "case_id": "synvelis-macos-os",
+          "outcome": "unsupported",
+          "requirement": "Required",
+          "level": "OS-L1",
+          "oracle": null,
+          "resolved_ruviform_sha": null,
+          "reason": "正式受入は対象 revision の macOS 実測が別途必須 — 本 run は ubuntu のみ"
+        }
+      ]
+    }
+  }
+}
