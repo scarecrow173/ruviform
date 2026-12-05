@@ -1000,7 +1000,7 @@ jobs:
       # fault-cases: Issue #1002 Slice G — AC5 fault harness の provisioned
       # 実走。os-endpoint-wiring が必要とする mic consent provisioning を
       # 汚染しないよう wiring 後・cleanup 前に置く。OS 状態制御（devnode
-      # disable/enable/eject/recreate/remove・mic consent Deny/Allow・service restart・
+      # disable/enable/eject precheck/remove/recreate・mic consent Deny/Allow・service restart・
       # removal wait のための Kernel-PnP diagnostic channel の一時有効化）はこの
       # stage に閉じ、Rust test は Expected/Observed oracle と reopen
       # recovery だけを担当する。controller 未 armed の canonical lane では

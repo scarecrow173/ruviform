@@ -190,7 +190,7 @@ public static class RvfTestDevice
         return ok;
     }
 
-    public static string Eject(string instanceId)
+    public static uint Eject(string instanceId, out string detail)
     {
         uint devInst;
         uint cr = CM_Locate_DevNodeW(out devInst, instanceId, 0);
@@ -200,12 +200,9 @@ public static class RvfTestDevice
         int vetoType = 0;
         StringBuilder vetoName = new StringBuilder(260);
         cr = CM_Request_Device_EjectW(devInst, out vetoType, vetoName, (uint)vetoName.Capacity, 0);
-        string detail = "configret=" + cr + " veto_type=" + vetoType +
+        detail = "configret=" + cr + " veto_type=" + vetoType +
             " veto_name=" + vetoName.ToString();
-        if (cr != 0) {
-            throw new Exception("CM_Request_Device_Eject failed: " + detail);
-        }
-        return detail;
+        return cr;
     }
 
     public static bool Remove(string instanceId)
@@ -281,10 +278,15 @@ if ($Action -eq 'create') {
     } catch {
         "device_capabilities=unavailable error=$($_.Exception.Message)"
     }
-    $detail = [RvfTestDevice]::Eject($InstanceId)
+    $detail = [string]::Empty
+    $configret = [RvfTestDevice]::Eject($InstanceId, [ref]$detail)
     "method=CM_Request_Device_Eject"
-    "eject_invocation=success"
+    $invocation = if ($configret -eq 0) { 'success' } else { 'failed' }
+    "eject_invocation=$invocation"
     $detail
+    if ($configret -ne 0) {
+        throw "CM_Request_Device_Eject failed: $detail"
+    }
 } else {
     if (-not $InstanceId) {
         throw "$Action requires -InstanceId"

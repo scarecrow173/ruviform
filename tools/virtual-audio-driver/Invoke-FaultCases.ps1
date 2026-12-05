@@ -260,11 +260,19 @@ function Restart-FaultAudioServices {
 }
 
 function Invoke-TestDeviceState([string]$action, [string]$instanceId) {
+  $out = [Collections.Generic.List[object]]::new()
+  $errorRecords = [Collections.Generic.List[object]]::new()
   try {
-    $out = @(& ./tools/testsigned-driver/TestDevice.ps1 -Action $action -InstanceId $instanceId 2>&1)
-    return [ordered]@{ success = $true; output = $out; error = '' }
+    & ./tools/testsigned-driver/TestDevice.ps1 -Action $action -InstanceId $instanceId 2>&1 | ForEach-Object {
+      $out.Add($_)
+      if ($_ -is [System.Management.Automation.ErrorRecord]) { $errorRecords.Add($_) }
+    }
+    if ($errorRecords.Count) {
+      return [ordered]@{ success = $false; output = $out.ToArray(); error = "$($errorRecords[0].Exception.Message)" }
+    }
+    return [ordered]@{ success = $true; output = $out.ToArray(); error = '' }
   } catch {
-    return [ordered]@{ success = $false; output = @(); error = $_.Exception.Message }
+    return [ordered]@{ success = $false; output = $out.ToArray(); error = $_.Exception.Message }
   }
 }
 
@@ -606,6 +614,7 @@ if (-not $canRun) {
   $midiBefore = Invoke-MidiWinmmProbe 'before-disable'
   $disableAttempted = $false
   $stimulus = 'none'
+  $ejectPrecheck = 'not-run'
   $enableOk = $false
   $observedSignal = $false
   $job = $null
@@ -688,28 +697,48 @@ if (-not $canRun) {
         $stimulus = 'disable-enable'
       } else {
         # Disable-PnpDevice/pnputil can refuse a devnode while audio
-        # streams are open. The driver declares SurpriseRemovalOK, so use
-        # the documented CM_Request_Device_Eject removal path while the
-        # streams are live, then recreate a root-enumerated devnode after
-        # the test has closed them. The preferred disable/enable result
-        # and this fallback are distinguished in the log and case detail.
-        Write-FaultLog 'disable failed; attempting eject/recreate fallback while streams are live'
+        # streams are open. Evaluate the documented
+        # CM_Request_Device_Eject path first as a non-destructive stimulus
+        # probe: when PnP vetoes it, keep the established remove/recreate
+        # fallback instead of degrading the recovery measurement. If the
+        # eject request is accepted, it is itself the removal stimulus.
+        Write-FaultLog 'disable failed; evaluating eject path before remove/recreate fallback while streams are live'
         $gateBase = Join-Path $PWD "fault-device-loss-removal-gate-$os"
         $removalGateCapture = Start-RvfRemovalGateCapture $gateBase
         Add-DeviceLossControllerEvent "observation=removal_gate_capture phase=start realtime_started=$($removalGateCapture.realtime.session_started) realtime_consumer=$($removalGateCapture.realtime.consumer_started) deferred_started=$($removalGateCapture.deferred.session_started)"
         Write-FaultLog "removal gate capture: realtime_started=$($removalGateCapture.realtime.session_started) consumer=$($removalGateCapture.realtime.consumer_started) deferred_started=$($removalGateCapture.deferred.session_started)"
         $removeInvocationUtc = [DateTime]::UtcNow
-        Add-DeviceLossControllerEvent "operation=eject phase=begin instance_id=$iid"
-        $removeInvoke = Invoke-TestDeviceState 'eject' $iid
-        Add-DeviceLossControllerEvent "operation=eject phase=end instance_id=$iid success=$($removeInvoke.success)"
-        $removeInvoke.output | ForEach-Object { "    eject-fallback: $_" | Out-Probe $log | Out-Null }
-        if ($removeInvoke.error) { Write-FaultLog "eject fallback error: $($removeInvoke.error)" }
-        Write-FaultLog "eject fallback success=$($removeInvoke.success)"
-        if ($removeInvoke.success) {
+        Add-DeviceLossControllerEvent "operation=eject_precheck phase=begin instance_id=$iid"
+        $ejectInvoke = Invoke-TestDeviceState 'eject' $iid
+        Add-DeviceLossControllerEvent "operation=eject_precheck phase=end instance_id=$iid success=$($ejectInvoke.success)"
+        $ejectInvoke.output | ForEach-Object { "    eject-precheck: $_" | Out-Probe $log | Out-Null }
+        if ($ejectInvoke.error) { Write-FaultLog "eject precheck error: $($ejectInvoke.error)" }
+        Write-FaultLog "eject precheck success=$($ejectInvoke.success)"
+        if ($ejectInvoke.success) {
           $disableAttempted = $true
           $stimulus = 'eject-recreate'
+          $ejectPrecheck = 'accepted'
         } else {
-          $script:harnessProblems += 'device-loss-stimulus-failed'
+          $ejectPrecheck = 'failed'
+          $ejectText = ((@($ejectInvoke.output) + @($ejectInvoke.error)) -join ' ')
+          if ($ejectText -match 'configret=(\d+)') {
+            $ejectPrecheck = "cr$($Matches[1])"
+            if ($ejectText -match 'veto_type=(\d+)') { $ejectPrecheck += "-veto$($Matches[1])" }
+          }
+          Write-FaultLog 'eject precheck did not apply a removal; attempting remove/recreate fallback while streams are live'
+          $removeInvocationUtc = [DateTime]::UtcNow
+          Add-DeviceLossControllerEvent "operation=remove phase=begin instance_id=$iid eject_precheck=failed"
+          $removeInvoke = Invoke-TestDeviceState 'remove' $iid
+          Add-DeviceLossControllerEvent "operation=remove phase=end instance_id=$iid success=$($removeInvoke.success)"
+          $removeInvoke.output | ForEach-Object { "    remove-fallback: $_" | Out-Probe $log | Out-Null }
+          if ($removeInvoke.error) { Write-FaultLog "remove fallback error: $($removeInvoke.error)" }
+          Write-FaultLog "remove fallback success=$($removeInvoke.success)"
+          if ($removeInvoke.success) {
+            $disableAttempted = $true
+            $stimulus = 'remove-recreate'
+          } else {
+            $script:harnessProblems += 'device-loss-stimulus-failed'
+          }
         }
       }
       if ($disableAttempted) {
@@ -936,7 +965,7 @@ if (-not $canRun) {
   if (-not $observedSignal) { $script:harnessProblems += 'device-loss-observed-signal-missing' }
   if (-not $enableOk -and -not $recoveryBlockedByRemovalWait) { $script:harnessProblems += 'device-loss-restoration-incomplete' }
   $deviceResult = Read-FaultCaseResult $case "$PWD\$resultFile" $jobOutput
-  $deviceResult.detail = "stimulus=$stimulus; $($deviceResult.detail)"
+  $deviceResult.detail = "stimulus=$stimulus; eject_precheck=$ejectPrecheck; $($deviceResult.detail)"
   if ($recoveryBlockedByRemovalWait) {
     $deviceResult.result = $removalWait.case_verdict
     $deviceResult.detail = "removal-wait-$($removalWait.verdict); recreate-not-run; file=$removalWaitFile; original=$($deviceResult.detail)"
