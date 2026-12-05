@@ -20,13 +20,19 @@
 #     devnode 自体は削除せず、workflow の fault-cases stage が endpoint
 #     loss/recovery を同期させる。instance 不在・権限不足・PnP 操作失敗は
 #     例外として fail-closed に返し、成功時のみ disabled=/enabled= 行を出す。
+#   -Action eject:
+#     SurpriseRemovalOK を返す device 向けの documented removal request として
+#     cfgmgr32!CM_Locate_DevNode + CM_Request_Device_Eject を実行する。
+#     成功は API invocation の CR_SUCCESS を意味し、devnode absence 自体は
+#     caller が別途観測する。cleanup/uninstall の authoritative 経路は
+#     引き続き -Action remove (DiUninstallDevice) とする。
 #
 # 署名・証明書 store 変更・driver install 自体はこの script の責務外
 # （workflow の runner job 内でのみ実行。worker ホストでは構文確認まで）。
 
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('create', 'remove', 'disable', 'enable')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('create', 'remove', 'disable', 'enable', 'eject')][string]$Action,
     [string]$HardwareId = 'ROOT\RvfTestSigned',
     [string]$ClassName = 'System',
     [string]$ClassGuid = '4d36e97d-e325-11ce-bfc1-08002be10318',
@@ -107,6 +113,15 @@ public static class RvfTestDevice
         IntPtr hwndParent, IntPtr DeviceInfoSet,
         ref SP_DEVINFO_DATA DeviceInfoData, uint Flags, out bool NeedReboot);
 
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    static extern uint CM_Locate_DevNodeW(
+        out uint pdnDevInst, string pDeviceID, uint ulFlags);
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    static extern uint CM_Request_Device_EjectW(
+        uint dnDevInst, out int pVetoType,
+        StringBuilder pszVetoName, uint ulNameLength, uint ulFlags);
+
     static readonly IntPtr InvalidHandle = new IntPtr(-1);
 
     static void Check(bool ok, string api)
@@ -175,6 +190,24 @@ public static class RvfTestDevice
         return ok;
     }
 
+    public static string Eject(string instanceId)
+    {
+        uint devInst;
+        uint cr = CM_Locate_DevNodeW(out devInst, instanceId, 0);
+        if (cr != 0) {
+            throw new Exception("CM_Locate_DevNode failed: CONFIGRET=" + cr);
+        }
+        int vetoType = 0;
+        StringBuilder vetoName = new StringBuilder(260);
+        cr = CM_Request_Device_EjectW(devInst, out vetoType, vetoName, (uint)vetoName.Capacity, 0);
+        string detail = "configret=" + cr + " veto_type=" + vetoType +
+            " veto_name=" + vetoName.ToString();
+        if (cr != 0) {
+            throw new Exception("CM_Request_Device_Eject failed: " + detail);
+        }
+        return detail;
+    }
+
     public static bool Remove(string instanceId)
     {
         IntPtr set = SetupDiGetClassDevsW(IntPtr.Zero, "ROOT", IntPtr.Zero, DIGCF_ALLCLASSES);
@@ -235,6 +268,23 @@ if ($Action -eq 'create') {
     }
     $removed = [RvfTestDevice]::Remove($InstanceId)
     "removed=$removed"
+} elseif ($Action -eq 'eject') {
+    if (-not $InstanceId) {
+        throw 'eject requires -InstanceId'
+    }
+    try {
+        $capProperty = Get-PnpDeviceProperty -InstanceId $InstanceId -KeyName 'DEVPKEY_Device_Capabilities' -ErrorAction Stop
+        $capability = [uint32]$capProperty.Data
+        "device_capabilities=0x$($capability.ToString('x8'))"
+        "cap_removable=$(($capability -band 0x4) -ne 0)"
+        "cap_surprise_removal_ok=$(($capability -band 0x80) -ne 0)"
+    } catch {
+        "device_capabilities=unavailable error=$($_.Exception.Message)"
+    }
+    $detail = [RvfTestDevice]::Eject($InstanceId)
+    "method=CM_Request_Device_Eject"
+    "eject_invocation=success"
+    $detail
 } else {
     if (-not $InstanceId) {
         throw "$Action requires -InstanceId"

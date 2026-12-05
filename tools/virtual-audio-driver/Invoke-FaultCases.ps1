@@ -268,6 +268,10 @@ function Invoke-TestDeviceState([string]$action, [string]$instanceId) {
   }
 }
 
+function Test-FaultRecreateStimulus([string]$value) {
+  return $value -in @('remove-recreate', 'eject-recreate')
+}
+
 function Invoke-TestDeviceCreate {
   $output = [Collections.Generic.List[object]]::new()
   try {
@@ -684,26 +688,26 @@ if (-not $canRun) {
         $stimulus = 'disable-enable'
       } else {
         # Disable-PnpDevice/pnputil can refuse a devnode while audio
-        # streams are open. In that case fall back to a true PnP
-        # removal while the streams are live, then recreate the same
-        # root-enumerated devnode after the test has closed them.
-        # The preferred disable/enable result and this fallback are
-        # distinguished in the log and case detail.
-        Write-FaultLog 'disable failed; attempting remove/recreate fallback while streams are live'
+        # streams are open. The driver declares SurpriseRemovalOK, so use
+        # the documented CM_Request_Device_Eject removal path while the
+        # streams are live, then recreate a root-enumerated devnode after
+        # the test has closed them. The preferred disable/enable result
+        # and this fallback are distinguished in the log and case detail.
+        Write-FaultLog 'disable failed; attempting eject/recreate fallback while streams are live'
         $gateBase = Join-Path $PWD "fault-device-loss-removal-gate-$os"
         $removalGateCapture = Start-RvfRemovalGateCapture $gateBase
         Add-DeviceLossControllerEvent "observation=removal_gate_capture phase=start realtime_started=$($removalGateCapture.realtime.session_started) realtime_consumer=$($removalGateCapture.realtime.consumer_started) deferred_started=$($removalGateCapture.deferred.session_started)"
         Write-FaultLog "removal gate capture: realtime_started=$($removalGateCapture.realtime.session_started) consumer=$($removalGateCapture.realtime.consumer_started) deferred_started=$($removalGateCapture.deferred.session_started)"
         $removeInvocationUtc = [DateTime]::UtcNow
-        Add-DeviceLossControllerEvent "operation=remove phase=begin instance_id=$iid"
-        $removeInvoke = Invoke-TestDeviceState 'remove' $iid
-        Add-DeviceLossControllerEvent "operation=remove phase=end instance_id=$iid success=$($removeInvoke.success)"
-        $removeInvoke.output | ForEach-Object { "    remove-fallback: $_" | Out-Probe $log | Out-Null }
-        if ($removeInvoke.error) { Write-FaultLog "remove fallback error: $($removeInvoke.error)" }
-        Write-FaultLog "remove fallback success=$($removeInvoke.success)"
+        Add-DeviceLossControllerEvent "operation=eject phase=begin instance_id=$iid"
+        $removeInvoke = Invoke-TestDeviceState 'eject' $iid
+        Add-DeviceLossControllerEvent "operation=eject phase=end instance_id=$iid success=$($removeInvoke.success)"
+        $removeInvoke.output | ForEach-Object { "    eject-fallback: $_" | Out-Probe $log | Out-Null }
+        if ($removeInvoke.error) { Write-FaultLog "eject fallback error: $($removeInvoke.error)" }
+        Write-FaultLog "eject fallback success=$($removeInvoke.success)"
         if ($removeInvoke.success) {
           $disableAttempted = $true
-          $stimulus = 'remove-recreate'
+          $stimulus = 'eject-recreate'
         } else {
           $script:harnessProblems += 'device-loss-stimulus-failed'
         }
@@ -723,7 +727,7 @@ if (-not $canRun) {
         $audioDuring = Invoke-AudioEndpointProbe 'during-disable'
         Add-DeviceLossControllerEvent "phase=before_restore audio_pairs=$($audioDuring.pair_count) audio_exit=$($audioDuring.exit) file=$($audioDuring.file)"
         Save-DeviceLossDevnode 'pnp-before-restore' $iid
-        if ($stimulus -eq 'remove-recreate') {
+        if (Test-FaultRecreateStimulus $stimulus) {
           Add-DeviceLossControllerEvent 'operation=post_measurement_handle_release phase=begin'
           $handleReleasePhase = Restart-FaultAudioServicesDetailed 'post-measurement-handle-release' 'after-observed-file+after-during-disable-invalidation-observation+before-lifecycle-gate-wait'
           $handleReleasePhase['trigger'] = [ordered]@{
@@ -752,7 +756,7 @@ if (-not $canRun) {
         Write-FaultLog "enable success=$($enableInvoke.success)"
         $enableOk = [bool]$enableInvoke.success
         if (-not $enableOk) { $script:harnessProblems += 'device-loss-enable-failed' }
-      } elseif ($stimulus -eq 'remove-recreate') {
+      } elseif (Test-FaultRecreateStimulus $stimulus) {
         $removalWait = Wait-RemovalTerminalEvidence `
           -instanceId $iid `
           -renderEndpointId $jobEnv['RUVIFORM_FAULT_RENDER_ID'] `
@@ -828,7 +832,7 @@ if (-not $canRun) {
       if ($enableOk) {
         "restored stimulus=$stimulus $([DateTime]::UtcNow.ToString('o'))" | Set-Content -LiteralPath "$PWD\$restore" -Encoding utf8
         Save-DeviceLossDevnode 'pnp-after-restore' $iid
-        if ($stimulus -eq 'remove-recreate') {
+        if (Test-FaultRecreateStimulus $stimulus) {
           # Recreation returns after driver binding, before PortCls/WinMM and
           # the MMDevice endpoint surface necessarily finish re-enumerating.
           # Restart the user-mode audio services once, then poll both surfaces
@@ -878,10 +882,10 @@ if (-not $canRun) {
       }
     }
   } finally {
-    $removalWaitBlocksRecreate = ($stimulus -eq 'remove-recreate' -and $removalWait -and -not $removalWait.recovery_allowed)
+    $removalWaitBlocksRecreate = ((Test-FaultRecreateStimulus $stimulus) -and $removalWait -and -not $removalWait.recovery_allowed)
     if ($disableAttempted -and -not $enableOk -and -not $removalWaitBlocksRecreate) {
       Add-DeviceLossControllerEvent "phase=finally_restore_begin stimulus=$stimulus instance_id=$iid"
-      if ($stimulus -eq 'remove-recreate') {
+      if (Test-FaultRecreateStimulus $stimulus) {
         Write-FaultLog 'finally restore: attempting devnode recreate'
         $finallyInvoke = Invoke-TestDeviceCreate
       } else {
@@ -892,7 +896,7 @@ if (-not $canRun) {
       if ($finallyInvoke.error) { Write-FaultLog "finally-restore error: $($finallyInvoke.error)" }
       if ($finallyInvoke.success) {
         $enableOk = $true
-        if ($stimulus -eq 'remove-recreate' -and $finallyInvoke.instance_id) {
+        if ((Test-FaultRecreateStimulus $stimulus) -and $finallyInvoke.instance_id) {
           $iid = $finallyInvoke.instance_id
           Set-ProbeState $state 'instance_id' $iid
         }
@@ -928,7 +932,7 @@ if (-not $canRun) {
       ForEach-Object { $_.line } | Set-Content -LiteralPath $timeline -Encoding utf8
     Write-FaultLog "device-loss timeline file=$timeline records=$($script:deviceLossTimeline.Count)"
   }
-  $recoveryBlockedByRemovalWait = ($stimulus -eq 'remove-recreate' -and $removalWait -and -not $removalWait.recovery_allowed)
+  $recoveryBlockedByRemovalWait = ((Test-FaultRecreateStimulus $stimulus) -and $removalWait -and -not $removalWait.recovery_allowed)
   if (-not $observedSignal) { $script:harnessProblems += 'device-loss-observed-signal-missing' }
   if (-not $enableOk -and -not $recoveryBlockedByRemovalWait) { $script:harnessProblems += 'device-loss-restoration-incomplete' }
   $deviceResult = Read-FaultCaseResult $case "$PWD\$resultFile" $jobOutput
