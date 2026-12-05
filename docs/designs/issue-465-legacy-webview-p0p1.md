@@ -184,7 +184,8 @@ provisional/exception）と以下で対応付ける。
 `test-ui-parity` 等。存在しない代替を根拠にしない）。「削除可」は
 package 丸ごとの一律判定ではなく、依存・fixture・設定行まで条件を
 記録する（例: `ui/browser-test`+`ui/showcase` は `@rvf/showcase` →
-`../showcase/dist` 依存のため原子的撤去が条件）。判定結果の正本は
+`../showcase/dist` 依存のため原子的撤去が条件と判定され、2026-12-05 の
+D1/D2 slice でその条件どおり撤去済み）。判定結果の正本は
 [inventory §5](../discovery/issue-465-legacy-webview-inventory.md)。
 
 ## File Map
@@ -225,14 +226,13 @@ package 丸ごとの一律判定ではなく、依存・fixture・設定行ま�
   証拠経路と ruviform 側 Native/Plugin Editor 基盤は着地）。残 gate =
   SV #232 の製品撤去、SV #114/#176 の Native/Plugin Dock 受入、AL #189
   の撤去後検証。AL #127 も OPEN。
-- consumer pin 再実測: AL `b50dd296`・SV `29ee7958`（SV pin は AL pin
-  の ancestor、単一 tuple ではない）。AL PR #270 で webview bin/
-  feature/dep/assets/webview CI は撤去済み。SV PR #618/#619 は
-  headless PluginDock 基盤として着地済みだが、SV の WebView surface は
-  現役。
+- consumer pin 再実測: D1/D2 撤去開始時は AL/SV とも `8ed7cd7d`。
+  AL PR #270 で webview bin/feature/dep/assets/webview CI は撤去済み。
+  SV PR #618/#619 は headless PluginDock 基盤として着地済みだが、SV の
+  WebView surface は現役。
 - 行別削除判定監査（D6）を現行化し、判定結果を inventory §5 と
-  `evidence/rf465/audit-2026-12-05.json` に記録。`ui/browser-test`+
-  `ui/showcase` は条件付き削除可、`ui/guitest/fixtures` は削除禁止
-  （移転まで）、`poc/{ui,plugin-gui}` は歴史的 PoC として保持、共通部は
-  順序ルール上すべて保留。本 slice は docs/監査記録のみで物理削除は
-  対象外。
+  `evidence/rf465/audit-2026-12-05.json` に記録した。`ui/browser-test`+
+  `ui/showcase` は条件付き削除可と判定され、2026-12-05 の D1/D2 slice で
+  原子的に撤去済み。`ui/guitest/fixtures` は削除禁止（移転まで）、
+  `poc/{ui,plugin-gui}` は歴史的 PoC として保持、共通部は順序ルール上すべて保留。
+  撤去証跡は `evidence/rf465/d1d2-removal-2026-12-05.json` に記録する。

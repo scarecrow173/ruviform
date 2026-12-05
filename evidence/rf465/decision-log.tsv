@@ -8,3 +8,8 @@ ts	phase	decision	why	evidence	result
 2026-12-04T17:40:43Z	audit	ui/browser-test と ui/showcase を条件付き削除可、ui/guitest/fixtures を削除禁止、poc/ui と poc/plugin-gui を保持と判定した	consumer 非依存の leaf と共用正本・歴史証拠を分離するため	evidence/rf465/audit-2026-12-05.json	open
 2026-12-04T17:46:34Z	write	inventory/spec/design/ADR と evidence/rf465 を現行値へ更新した	行別判定を次 slice へ機械可読に引き渡すため	evidence/rf465/inventory.json	open
 2026-12-04T17:46:34Z	verify	JSON/TSV 形式と git diff --check を検証し、mise run fmt-check を PASS した	docs/evidence 変更に比例した軽量検証のため	mise run fmt-check exit 0	open
+2026-12-05T08:22:00Z	start	rf#465 D1/D2 物理撤去 slice を origin/main 46d2d1a から開始し、consumer HEAD/pin と read-only sweep を再実測した	前回監査後に consumer pin が両 repo 8ed7cd7d で一致する状態へ変わったため、撤去前提を最新の事実で確認する必要があった	evidence/rf465/d1d2-removal-2026-12-05.json	open
+2026-12-05T08:22:00Z	removal	ui/browser-test（36 files）と ui/showcase（19 files）を tracked file ごと原子的に削除した	browser-test が showcase dist に依存するため部分撤去は deps 整合を壊す。条件付き削除可 2 行の同一 PR 撤去が監査の条件だった	evidence/rf465/d1d2-removal-2026-12-05.json	open
+2026-12-05T08:22:00Z	removal	mise.toml の showcase/browser-test 専用 task と ci.yml の browser/showcase step・artifact・PLAYWRIGHT_BROWSERS_PATH を除去し、job/lane ID と checkout SHA leg を維持した	consumer 非依存 leaf の撤去であり、ui-verify の lane 契約を消すと統合 CI の証拠系列が切れるため	evidence/rf465/d1d2-removal-2026-12-05.json	open
+2026-12-05T08:22:00Z	contract	ci-yml-contract.test.mjs に post-removal assertion を追加し、summary/metrics は lane ID 保持のため no-op と判断した	ID を残す戦略では REQUIRED_JOBS/REQUIRED_CHECKOUT_LEGS/metrics classifier の変更は不要であり、無編集の判断も証拠化が必要だった	ci/daily/tests/ci-yml-contract.test.mjs	open
+2026-12-05T08:22:00Z	docs	inventory/spec/design/ADR と evidence/rf465 を撤去実施済みの現行値へ更新した	条件付き削除可のままでは次 slice が台帳を誤読するため	evidence/rf465/inventory.json	open

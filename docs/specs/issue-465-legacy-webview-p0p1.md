@@ -161,9 +161,8 @@ P0/P1 納品（PR #475・#535）と 2026-12-03 現行化以降の状態変化を
 台帳現行化 slice の記録。分類・削除判定の仕様面を現行値へ更新したもので、
 本 spec の P0/P1 受入条件（A1〜A5）自体は変更しない。
 
-- **再実測値**: ruviform `origin/main` は `a7d36141f349ea7c1634c6718cf6aaef61a9dfb3`。consumer lock pin は
-  AL `b50dd296acee936bb218fd7c4a3e4c708f4da951`・SV `29ee79587b4c80327e7a6532722a7a519a976c52`。どちらも現行 main の ancestor で、SV pin
-  は AL pin の ancestor。tuple は単一値に戻っていない。
+- **再実測値**: D1/D2 撤去開始時の ruviform `origin/main` は `46d2d1a646c73548bc8d131032f49d00cabd91b7`。consumer lock pin は
+  AL/SV とも `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677`。この pin は現行 main の ancestor で、両 consumer で一致する。撤去 PR の merge 後は consumer pin 更新まで main tuple ではない。
 - **gate 変化**: #419 CLOSED（CONDITIONAL 採用・PR #718）、#532
   CLOSED（class A 根治。class C residual は #917/PR #919 で確定機序の
   期待拒否診断へ re-scope）、#630/#631/#388/#389 CLOSED。残 gate は
@@ -176,12 +175,15 @@ P0/P1 納品（PR #475・#535）と 2026-12-03 現行化以降の状態変化を
   `ruviform-ui-webview` dep/feature/bin/frontend/vendor/guitest を現役
   保持し、SV #232 は OPEN。SV #618/#619 は headless PluginDock 基盤
   として merged だが、WebView 撤去ではない。
-- **行別削除判定監査**: `ui/browser-test`+`ui/showcase` は原子的撤去を
-  条件とする削除可、`ui/guitest/fixtures` は移転完了まで削除禁止、
-  `poc/ui`・`poc/plugin-gui` は歴史的 PoC として保持、その他共通部は
-  順序ルール上すべて保留。正本は
-  [inventory §5](../discovery/issue-465-legacy-webview-inventory.md) と
-  `evidence/rf465/audit-2026-12-05.json`。物理削除は対象外。
-- **本 slice の検証**: docs/evidence のみの変更なので、正規検証は
-  `mise run fmt-check` と `mise exec -- prek run` の軽量 lane。workspace
-  全体の Build/Test は統合時の CI に委ねる。
+- **行別削除判定監査と D1/D2 撤去**: `ui/browser-test`+`ui/showcase` は原子的撤去を
+  条件とする削除可と判定され、2026-12-05 の D1/D2 slice で物理撤去済み。
+  `ui/guitest/fixtures` は移転完了まで削除禁止、`poc/ui`・`poc/plugin-gui` は
+  歴史的 PoC として保持、その他共通部は順序ルール上すべて保留。正本は
+  [inventory §5](../discovery/issue-465-legacy-webview-inventory.md)、
+  `evidence/rf465/audit-2026-12-05.json`、および
+  `evidence/rf465/d1d2-removal-2026-12-05.json`。
+- **P0/P1 現行化 slice の検証**: docs/evidence のみの変更なので、正規検証は
+  `mise run fmt-check` と `mise exec -- prek run` の軽量 laneだった。
+- **D1/D2 撤去 slice の位置づけ**: package 削除と CI/mise 契約変更を伴うため、
+  検証コマンドと結果は `evidence/rf465/d1d2-removal-2026-12-05.json` と PR 本文に記録する。
+  本 spec の P0/P1 受入条件 A1〜A5 は変更しない。
