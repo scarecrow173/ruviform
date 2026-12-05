@@ -57,6 +57,7 @@ relations:
     - "evidence/rf465/inventory.json"
     - "evidence/rf465/README.md"
     - "evidence/rf465/audit-2026-12-05.json"
+    - "evidence/rf465/d1d2-removal-2026-12-05.json"
   defers: []
   deferred-by: []
 ---
@@ -65,15 +66,15 @@ relations:
 
 Issue #465 P0/P1 の調査成果物。旧 WebView-first GUI 基盤の全構成要素を
 「現行使用 / legacy 保持 / 撤去候補」に分類し、driver-neutral 側の
-移行先と consumer 影響を記録する。**本書は記録のみであり、物理撤去
-（P2）は両 consumer の legacy 参照・配布・CI 撤去（AL #189 / SV #232）
-と Native 受入を gate とする別 PR の判断事項である**。#419 GPUI 採用
+移行先と consumer 影響を記録する。**本書は棚卸しの記録であり、共通 WebView adapter や consumer 依存資産の
+物理撤去（P2）は両 consumer の legacy 参照・配布・CI 撤去（AL #189 /
+SV #232）と Native 受入を gate とする別 PR の判断事項である**。#419 GPUI 採用
 判定は 2026-11-16 に CONDITIONAL 採用（#384 ADR status=accepted、
 PR #718）として決裁済み、#532 DComp 制約も 2026-11-21 に close 済み
 （§4 参照）のため、採用判定 gate 自体は解消している。#532 の
 class C residual も #917 で確定機序の期待拒否診断へ再定義済みであり、
 残る gate は製品側撤去と consumer 側の Native/Plugin Dock 受入である。
-P2 は引き続き NotRun。
+D1 `ui/browser-test` と D2 `ui/showcase` の撤去は実施済みだが、P2 全体は引き続き NotRun。
 
 分類凡例:
 
@@ -132,8 +133,8 @@ P2 は引き続き NotRun。
 | `ui/viz` | legacy | Canvas2D/WebGL2 Reference Viz | GPUI 側に `ruviform-ui-gpui` の meter/timeaxis/spectrogram 描画が別系統で存在 |
 | `ui/binding` | legacy | `rvf.ipc.v1` TS binding | schema は共有だが TS client は WebView frontend 専用 |
 | `ui/guitest` | legacy 寄り | 決定的 GUI テスト基盤（fixture corpus 共有） | `src/` は TS 実装（`ui/{binding,core}` へ相対 import・SV vendor）で **保留**、`fixtures/` は Rust/TS 共用正本で **削除禁止**（§5 行別判定） |
-| `ui/showcase` | legacy | ショーケース + 検証 fixture（DOM 実装） | #263 の検証 fixture は driver-lab fixture へ移植済みのものが多い。行別判定は **削除可（`ui/browser-test` と原子的撤去）**（§5） |
-| `ui/browser-test` | legacy | Playwright + 実 Chromium ハーネス（Issue #310） | 実ブラウザ DOM 検証。WebView/DOM 前提のため P2 撤去候補筆頭。行別判定は **削除可（`ui/showcase` と原子的撤去）**（§5） |
+| `ui/showcase` | 撤去済み | ショーケース + 検証 fixture（DOM 実装） | D1 `ui/browser-test` と原子的に物理撤去済み。撤去記録は §5 と `evidence/rf465/d1d2-removal-2026-12-05.json` を参照 |
+| `ui/browser-test` | 撤去済み | Playwright + 実 Chromium ハーネス（Issue #310） | D2 `ui/showcase` と原子的に物理撤去済み。撤去記録は §5 と `evidence/rf465/d1d2-removal-2026-12-05.json` を参照 |
 
 ### 1.4 `poc/`・サンプル
 
@@ -149,11 +150,11 @@ P2 は引き続き NotRun。
 | 資産 | 分類 | 内容 |
 | --- | --- | --- |
 | `mise.toml` `check-ui-webview`/`lint-ui-webview`/`test-ui-webview` | legacy lane | `ruviform-ui-webview --features webview` の検証 lane。CI `ui-verify` が呼ぶ |
-| `mise.toml` `install-ui-*`/`setup-ui`/`check-ui-headless`/`test-ui-headless`/`check-ui-components`/`test-ui-components`/`build-ui-components`/`check-ui-viz`/`test-ui-viz`/`build-ui-viz`/`check-ui-binding`/`test-ui-binding`/`build-ui-binding`/`check-ui-guitest`/`test-ui-guitest`/`check-ui-showcase`/`test-ui-showcase`/`build-ui-showcase`/`check-ui-browser-test`/`test-ui-browser`/`install-ui-browser-chromium` | legacy lane | `ui/*` 各パッケージの npm 検証。CI `ui-verify`/`ui-verify-macos` が呼ぶ |
+| `mise.toml` `install-ui-{core,components,viz,binding,guitest}`/`setup-ui`/`check-ui-headless`/`test-ui-headless`/`check-ui-components`/`test-ui-components`/`build-ui-components`/`check-ui-viz`/`test-ui-viz`/`build-ui-viz`/`check-ui-binding`/`test-ui-binding`/`build-ui-binding`/`check-ui-guitest`/`test-ui-guitest` | legacy lane | 残る 5 package の `ui/*` npm 検証。CI `ui-verify`/`ui-verify-macos` が呼ぶ。showcase/browser-test 専用 task は撤去済み |
 | `mise.toml` `test-ui-driver-contract`/`check-ui-driver-boundary`/`test-ui-parity`/`test-ui-native-slot`/`test-ui-component-view`/`test-ui-gpui`/`check-ui-gpui`/`lint-ui-gpui`/`test-ui-consumer-observation` | **現行** | driver-neutral 契約・GPUI driver の検証 lane |
 | `mise.toml` `example-ui-webview-e2e` | legacy | WebView E2E 手動 example |
 | `mise.toml` `poc-native-dock`/`poc-native-dock-layout` | 現行 | GPUI Native Dock 検証 |
-| `.github/workflows/ci.yml` `ui-verify`/`ui-verify-macos` jobs | legacy lane | WebViewGTK 依存導入 + Playwright browser cache を含む。driver-neutral lane（`verify` 内の contract/boundary 呼出）とは別 job |
+| `.github/workflows/ci.yml` `ui-verify`/`ui-verify-macos` jobs | legacy lane | WebKitGTK 依存導入を含む。browser/showcase step と browser artifact は撤去済みで、job ID・matrix・checkout SHA evidence は維持される。driver-neutral lane（`verify` 内の contract/boundary 呼出）とは別 job |
 | `.github/workflows/consumer-verify.yml` の consumer 側 `setup-ui`/`check-ui`/`test-ui`/`build-ui` step | consumer 側 lane | consumer repo の mise task を呼ぶ情報 lane。consumer の WebView UI が残る間は必要 |
 | ルート `Cargo.toml` workspace members（`ruviform-ui-webview`） | legacy member | P2 で member 除外判断。現時点では除外しない。`poc/ui`・`poc/plugin-gui` は自前 `[workspace]` と lockfile を持つ独立ワークスペースで root members ではない（§1.4 参照） |
 | `Cargo.lock` / `ui/*/package-lock.json` | 追跡継続 | 依存 pin の正本。変更なし |
@@ -167,7 +168,7 @@ P2 は引き続き NotRun。
 
 | 資産 | 現状 | 影響 |
 | --- | --- | --- |
-| `Cargo.toml` + `crates/synvelis-app/Cargo.toml` | `ruviform-ui`（必須）+ optional `ruviform-ui-webview`/`ruviform-ui-gpui`/`ruviform-ui-test`。features `webview`/`native`/`gpui-test`/`uitest`/`real-os-scenario` | WebView/GPUI 両 feature が併存。現行 lock pin は `29ee79587b4c80327e7a6532722a7a519a976c52`。`ruviform-ui-webview` は Cargo.lock に現存する |
+| `Cargo.toml` + `crates/synvelis-app/Cargo.toml` | `ruviform-ui`（必須）+ optional `ruviform-ui-webview`/`ruviform-ui-gpui`/`ruviform-ui-test`。features `webview`/`native`/`gpui-test`/`uitest`/`real-os-scenario` | WebView/GPUI 両 feature が併存。現行 lock pin は `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677`。`ruviform-ui-webview` は Cargo.lock に現存する |
 | `crates/synvelis-app/src/bin/synvelis.rs`（feature `webview`） | `SessionConfig`/`WebViewWindowConfig`/`detect_backend`/`run_multi` を使用。`src/assets.rs` も `ruviform_ui_webview::EmbedAssets` を使用 | 旧 WebView bin は現役。SV #232 で撤去予定だが OPEN |
 | `crates/synvelis-app/src/bin/synvelis-native.rs`（feature `native`） | `GpuiDriver`/`WindowDriver`/`ViewHost` を組み立てる Native GUI | Native 代替は存在するが、製品受入 SV #114 と Plugin Dock 受入 SV #176 は OPEN |
 | `synvelis-workspace` | `WorkspaceManager<H: WindowHandle>`・`HostEvent`・`WindowHandle`・`WindowConfig` を generic に使用 | 旧 `WindowHandle` trait に現役依存 |
@@ -178,7 +179,7 @@ P2 は引き続き NotRun。
 
 | 資産 | 現状 | 影響 |
 | --- | --- | --- |
-| `Cargo.toml` + `crates/al-gui/Cargo.toml` | `ruviform-ui`/`ruviform-ui-theme`/`ruviform-viz`/optional `ruviform-ui-gpui` は残るが、`ruviform-ui-webview` workspace dep・optional dep・`webview` feature はない | PR #270（2026-11-24 merge）で旧 WebView surface は撤去済み。現行 lock pin は `b50dd296acee936bb218fd7c4a3e4c708f4da951` で、lock 内に `ruviform-ui-webview` はない |
+| `Cargo.toml` + `crates/al-gui/Cargo.toml` | `ruviform-ui`/`ruviform-ui-theme`/`ruviform-viz`/optional `ruviform-ui-gpui` は残るが、`ruviform-ui-webview` workspace dep・optional dep・`webview` feature はない | PR #270（2026-11-24 merge）で旧 WebView surface は撤去済み。現行 lock pin は `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677` で、lock 内に `ruviform-ui-webview` はない |
 | `crates/al-gui/src/bin/al-gui.rs` + `crates/al-gui/assets/` | 両方とも存在しない | 旧 WebView bin/frontend asset は撤去済み |
 | `crates/al-gui/src/bin/al-desktop.rs` + `src/desktop.rs` | `GpuiDriver`/`WindowDriver`/`ViewMount` 組立の Native GUI。`desktop.rs` は lifecycle を旧 `HostEvent` 語彙へ正規化する | GPUI が製品経路。旧 `HostEvent` 互換は残るため ruviform 側 API 面はまだ保留 |
 | `ui/`（`@audiolens/gui-headless`） | plain TypeScript/DOM-standard + happy-dom tests。`ui/src`/`ui/test` は generated vendor 配下の `@ruviform/ui/{core,components,binding,viz}` を参照。vendor 実体は gitignore 済み生成物で、この checkout には未展開 | headless TS 層は現役であり、`ui/{core,components,binding,viz}` の ruviform 側削除はできない。`ui/showcase`/`ui/browser-test`/`ui/guitest` は sync 対象にも import にもない |
@@ -188,11 +189,11 @@ P2 は引き続き NotRun。
 
 | 観点 | 結論 |
 | --- | --- |
-| pin | AL `b50dd296acee936bb218fd7c4a3e4c708f4da951`（25 ruviform packages・webview なし）、SV `29ee79587b4c80327e7a6532722a7a519a976c52`（36 ruviform packages・webview あり）。どちらも ruviform `origin/main` `a7d36141f349ea7c1634c6718cf6aaef61a9dfb3` の ancestor で、各 repo 内では単一 pin。AL pin は SV pin の descendantであり、tuple は単一値に戻っていない |
+| pin | AL/SV とも `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677`（AL は 25 ruviform packages・webview なし、SV は 36 ruviform packages・webview あり）。この pin は撤去開始時の ruviform `origin/main` `46d2d1a646c73548bc8d131032f49d00cabd91b7` の ancestor で、各 repo 内では単一 pin。両 consumer の pin は現時点で同じ値だが、撤去 PR の merge 後は pin 更新まで main tuple ではない |
 | 共通 Adapter 撤去 | Synvelis が `ruviform-ui-webview` optional dep/feature/bin/assets で現役利用するため禁止。AudioLens の参照消失だけでは条件を満たさない |
 | `ui/{core,components,viz,binding}` | 両 consumer の vendor/headless TS 参照が残るため保留 |
 | `ui/guitest` | Synvelis vendor と conformance test が現役利用。fixtures は ruviform 側共有正本でもあるため削除禁止 |
-| `ui/showcase`/`ui/browser-test` | 両 consumer の sync PACKAGES・package 依存・source import に参照なし。ruviform 内では browser-test が showcase dist に依存するため、両者は原子的撤去の条件付き削除可 |
+| `ui/showcase`/`ui/browser-test` | 両 consumer の sync PACKAGES・package 依存・source import に参照なし。2026-12-05 の read-only sweep は両 repo とも exit 1（一致なし）で、ruviform 側では原子的撤去を実施済み |
 | 歴史的資産 | `poc/ui`・`poc/plugin-gui` は独立 workspace の歴史的 PoCとして保持。RESULTS.md だけでなくコードも削除しない |
 
 ## 3. 移行先の決定（記録）
@@ -206,7 +207,7 @@ P2 は引き続き NotRun。
 | `render::NativeSurfaceHost` | `native_slot`（Issue #388） | 移行済み（README 明記） |
 | `bridge`/`detect`/`rvf://` scheme 配信 | WebView adapter 内に封じ込め。driver-neutral 公開面からは外す方向 | P2 判断 |
 | `ui/*` TS 資産 | headless 契約意味論は Rust 側（`behavior`/`view`/driver-lab fixture）へ移植済み。TS 実装の存続は consumer frontend の要否次第 | P2 判断 |
-| `ui/browser-test`（Playwright） | driver-lab の Fake/GPUI parity fixture（`test-ui-driver-contract`/`test-ui-parity`）が新標準 | legacy lane として保持、P2 で縮退判断 |
+| `ui/browser-test`（Playwright） | driver-lab の Fake/GPUI parity fixture（`test-ui-driver-contract`/`test-ui-parity`）が新標準 | 2026-12-05 の D1/D2 slice で撤去済み |
 
 ## 4. P1 引き渡し状況と P2 ゲート状態（2026-12-05 現行化）
 
@@ -216,12 +217,12 @@ P2 は引き続き NotRun。
 - **ruviform 側の検証基盤: 着地済み**。#630/#631 に加え、#388/#389 も CLOSED。virtual-first の実 ABI Test Plugin、実 Window Scenario Runner、NativeSurfaceSlot、Plugin Editor Session は ruviform 側では利用可能。製品意味論の受入は consumer issue へ分離されている。
 - **Synvelis の headless PluginDock 基盤: 着地済み**。SV PR #618（headless PluginDock panel）と PR #619（doc chain 登録）は merged。これらは SV #176 の製品受入完了や WebView 撤去ではない。
 - **残 gate（P2 実施条件）**: SV #232 の製品側撤去、SV #114/#176 の Native/Plugin Dock 受入、AL #189 の撤去後検証。AL #127 の consumer 追従・回帰も OPEN。AL は PR #270 で webview bin/feature/dep/assets/webview CI を撤去済みだが、SV 側が現役のため共通 Adapter 撤去順序は未達。
-- **P2（物理撤去）: NotRun / 対象外**。本 slice でも削除・member 除外・CI lane 撤去を一切行わない。行別判定と監査記録のみを §5 に確定する。
+- **P2（物理撤去）: D1/D2 のみ実施済み、全体は NotRun**。2026-12-05 の slice で `ui/browser-test`・`ui/showcase`・両者の mise/CI 契約を原子的に撤去した。WebView crate、vendored `ui/{core,components,viz,binding,guitest}`、legacy lane 全体、consumer repo の撤去は行っていない。
 - Issue #465 は Open 維持。撤去後も本チェーンは歴史証拠として保持する。
 
 ## 5. 行別物理削除判定監査（2026-12-05 再実測）
 
-Issue 本文の判定ルールに照らした行別監査。**本節は判定の記録のみ — 物理削除は次 slice 以降の対象**。機械可読証跡は `evidence/rf465/audit-2026-12-05.json`、判断ログは `evidence/rf465/decision-log.tsv`。
+Issue 本文の判定ルールに照らした行別監査と、その後の D1/D2 撤去結果を記録する。2026-12-05 監査の機械可読証跡は `evidence/rf465/audit-2026-12-05.json`、D1/D2 撤去証跡は `evidence/rf465/d1d2-removal-2026-12-05.json`、判断ログは `evidence/rf465/decision-log.tsv`。
 
 ### 5.1 判定ルール（正本）
 
@@ -231,14 +232,14 @@ Issue 本文の判定ルールに照らした行別監査。**本節は判定の
 
 ### 5.2 監査手順と観測値
 
-対象 SHA: ruviform `origin/main` = `a7d36141f349ea7c1634c6718cf6aaef61a9dfb3`、AudioLens HEAD = `5c05516488fe82b2b0d28ddf61dd615678e05ddf`、Synvelis HEAD = `dc932999f0a6c55d7b5a60a92be02afd26bef188`。
+対象 SHA: ruviform `origin/main` = `46d2d1a646c73548bc8d131032f49d00cabd91b7`、AudioLens HEAD = `7e1203765bd9b2f89760f824176c960dc010795d`、Synvelis HEAD = `4b9e28ec5b98591f3e8f72ec367afb81b4e7d4d1`。D1/D2 撤去開始時に再実測した。
 
 (a) **consumer/vendor 参照 grep**（読み取り専用・consumer 変更なし）:
 
 - sync PACKAGES は Synvelis `ui/core,components,binding,viz,guitest`、AudioLens `ui/core,components,binding,viz`。`ui/showcase`・`ui/browser-test` は両 consumer の sync/package/tsconfig/source import に存在しない。docs/evidence の歴史記述は active dependency とみなさない。
-- AudioLens は PR #270 により `ruviform-ui-webview` dep/feature、`al-gui` bin、assets、webview mise/CI lane を撤去済み。現行 pin `b50dd296acee936bb218fd7c4a3e4c708f4da951`（25 packages）に webview package はない。headless TS は vendored `ui/{components,binding,viz}` を直接 import し、sync は `ui/core` を含む。
-- Synvelis は pin `29ee79587b4c80327e7a6532722a7a519a976c52`（36 packages）で `ruviform-ui-webview` optional dep、`synvelis` bin、`EmbedAssets`、mise webview task、vendored `ui/guitest` を現役保持する。
-- 両 pin は ruviform `origin/main` の ancestor で、SV pin は AL pin の ancestor。AL/SV で単一 SHA tuple には戻っていない。
+- AudioLens は PR #270 により `ruviform-ui-webview` dep/feature、`al-gui` bin、assets、webview mise/CI lane を撤去済み。現行 pin `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677`（25 packages）に webview package はない。headless TS は vendored `ui/{components,binding,viz}` を直接 import し、sync は `ui/core` を含む。
+- Synvelis は pin `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677`（36 packages）で `ruviform-ui-webview` optional dep、`synvelis` bin、`EmbedAssets`、mise webview task、vendored `ui/guitest` を現役保持する。
+- 両 consumer の pin は `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677` で一致し、ruviform `origin/main` の ancestor。撤去 PR の merge 後は consumer pin 更新まで main tuple ではない。
 
 (b) **fixture 共有監査**:
 
@@ -255,13 +256,13 @@ Issue 本文の判定ルールに照らした行別監査。**本節は判定の
 
 | # | 行 | 判定 | 根拠 |
 | --- | --- | --- | --- |
-| D1 | `ui/browser-test`（package 全体） | **削除可（条件付き）** | consumer 利用なし、独立 Oracle 実在、tuple 無影響、rollback 可。`@rvf/showcase` → `../showcase/dist`、serve root `/showcase/dist`、`build-ui-showcase` depends があるため D2 と原子的撤去。mise browser/install/chromium task、`setup-ui`、ci.yml `ui-verify`/`ui-verify-macos` の Playwright/cache/test step、ci contract test を同一変更で整理する |
-| D2 | `ui/showcase`（package 全体） | **削除可（条件付き）** | consumer 利用なし、独立 Oracle 実在、tuple 無影響、rollback 可。D1 の入力で逆方向依存はない。未移植の DOM 固有カバレッジは保持契約ではない。D1 と原子的撤去し、mise showcase task と CI step を同一変更で整理する |
+| D1 | `ui/browser-test`（package 全体） | **撤去済み** | 2026-12-05 の D1/D2 slice で D2 と原子的に物理撤去。consumer sweep は両 repo exit 1、独立 Oracle 実在、rollback 可を確認し、mise browser/install/chromium task、`setup-ui`、ci.yml `ui-verify`/`ui-verify-macos` の Playwright/cache/test step、ci contract test を同一変更で整理した |
+| D2 | `ui/showcase`（package 全体） | **撤去済み** | 2026-12-05 の D1/D2 slice で D1 と原子的に物理撤去。D1 の入力で逆方向依存はなく、未移植の DOM 固有カバレッジは保持契約ではない。mise showcase task と CI step を同一変更で整理した |
 | D3 | `crates/ruviform-ui-webview`（crate/feature/deps/examples/mise lanes） | **保留** | Synvelis が optional dep/feature/bin/assets で現役利用。AL は PR #270 で参照撤去済みだが、SV #232・SV #114/#176 の受入が残る |
 | D4 | `ui/core`・`ui/components`・`ui/viz`・`ui/binding` | **保留** | AL/SV の vendor 対象であり、consumer の headless/frontend が現役利用。consumer 側参照と vendor 解消が先 |
 | D5 | `ui/guitest`（`src/` TS 実装 + package） | **保留** | SV vendor と `ui/test/conformance.test.ts` が現役利用。fixtures は D8 で別判定 |
 | D6 | `crates/ruviform-ui` 旧 API 面 | **保留** | SV host/workspace、AL desktop.rs、ruviform-ui-test、crate tests が現役利用。consumer・テスト基盤の両方が依存 |
-| D7 | legacy `ui-*` mise lanes / `ui-verify` CI / consumer-verify consumer tasks | **保留** | vendored package と WebView adapter の現行検証に使用。D1〜D6 の対象行と同一変更で整理する。`ci-yml-contract.test.mjs` の契約も同時更新が必要 |
+| D7 | legacy `ui-*` mise lanes / `ui-verify` CI / consumer-verify consumer tasks | **保留** | vendored package と WebView adapter の現行検証に使用。D1/D2 分の mise lane・CI step・`ci-yml-contract.test.mjs` 契約は撤去 slice で整理済み。残る lane/job 自体の撤去は保留 |
 | D8 | `ui/guitest/fixtures` | **例外（削除禁止）** | `rvf.ipc.v1`/`rvf://data` の共用正本 corpus。現行 `ruviform-ui` `ipc_conformance` が直接依存。移転と参照書換え完了まで一切削除しない |
 | D9 | `poc/ui`・`poc/plugin-gui` | **例外（保持）** | 歴史的 PoC。独立 `[workspace]` で root members 外。Issue 受入条件の保管方針に従い、RESULTS.md だけでなくコードも保持する |
 | D10 | AL 側行（Owner AL #189） | **保留（consumer repo・部分的に撤去済み）** | webview dep/feature/bin/assets/CI は PR #270 で撤去済み。AL #189 は OS/consumer 検証が残り OPEN。`ui/` headless TS と vendored `ui/{core,components,binding,viz}` は現役 |
@@ -269,9 +270,9 @@ Issue 本文の判定ルールに照らした行別監査。**本節は判定の
 
 ### 5.4 判定上の注意（次 slice への引き渡し）
 
-- **tuple の分岐**: AL pin `b50dd296` は SV pin `29ee7958` の descendant で、撤去 PR を含む ruviform SHA へ両 consumer を更新するまで単一 tuple 前提の検証は使えない。
-- **D1/D2 の実施形態**: 2 行は 1 PR で原子的に撤去し、記載した mise lane・CI step・contract test を同一変更で整理する。部分撤去は `ui/showcase/dist` 参照と deps ポリシを壊す。
+- **tuple の現状態**: 撤去開始時の AL/SV pin はともに `8ed7cd7d` で一致する。撤去 PR の merge 後は、両 consumer をその main SHA へ更新するまで単一 tuple 前提の検証は使えない。
+- **D1/D2 の実施記録**: 2 行は 1 PR で原子的に撤去し、mise lane・CI step・contract test を同一変更で整理した。部分撤去は `ui/showcase/dist` 参照と deps ポリシを壊すため採用しなかった。
 - **D8 の移転**: 移転先候補は `crates/ruviform-ui-test/fixtures/` または `crates/ruviform-ui` 直下。Rust 2 箇所・`ui/guitest` TS lane・SV vendor 対応が済むまで削除しない。
 - **PoC の扱い**: `poc/ui`・`poc/plugin-gui` は「コードは削除、文書だけ保持」ではなく、歴史的 PoC としてディレクトリごと保持する。再評価が必要なら別 ADR/Issue で行う。
 - **#532 class C の扱い**: class C residual は #917 で期待拒否診断へ re-scope 済みであり、D1/D2 の削除可否を直接否定しない。consumer Native/Plugin Dock 受入は SV #114/#176・AL #127/#189 で個別に判定する。
-- **検証の意味**: 本監査は非破壊の台帳現行化であり、D1/D2 を「削除可」と記録しても本 slice で物理削除は実施しない。
+- **検証の意味**: D1/D2 の物理撤去は leaf package と CI/mise 契約の整合を検証するものであり、WebView crate retirement や consumer 製品受入を完了扱いにしない。

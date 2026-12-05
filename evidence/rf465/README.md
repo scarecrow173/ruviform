@@ -4,8 +4,11 @@ Issue #465 の WebView 台帳化・分類検証の証拠成果物。P0/P1（PR #
 と 2026-12-03 現行化を、2026-12-05 時点の ruviform main と両 consumer
 checkout / Cargo.lock pin で再監査した。
 
-**本スライスは分類・記録のみ。物理撤去（P2）は SV #232・consumer
-Native/Plugin Dock 受入・AL #189 の撤去後検証が残るため一切実施しない。**
+**2026-12-05 の D1/D2 slice で、行別監査で条件付き削除可と判定された
+`ui/browser-test`・`ui/showcase` を原子的に物理撤去した。P2 全体
+（WebView crate・vendored `ui/{core,components,viz,binding,guitest}`・
+legacy lane 群）は SV #232・consumer Native/Plugin Dock 受入・AL #189
+の撤去後検証が残るため実施していない。**
 
 ## ファイル
 
@@ -13,6 +16,7 @@ Native/Plugin Dock 受入・AL #189 の撤去後検証が残るため一切実�
 | --- | --- |
 | `inventory.json` | 台帳正本（機械可読）。`entries[]` に資産単位の分類・根拠・Owner・退役 Trigger・P0/P1 差分を記録 |
 | `audit-2026-12-05.json` | 2026-12-05 の行別物理削除判定監査。対象 SHA、consumer pin、Issue 状態、監査コマンド、D1〜D11 の判定を記録 |
+| `d1d2-removal-2026-12-05.json` | D1/D2 物理撤去の実施証跡。撤去開始時 SHA、consumer read-only sweep、削除ファイル集計、mise/CI 契約 diff 要約、検証コマンド、pstack Verification を記録 |
 | `audit-2026-12-03.json` | 前回監査の履歴証跡。class C residual の扱いと consumer pin は 2026-12-05 版が現行 |
 | `decision-log.tsv` | 非破壊監査の append-only 判断ログ |
 
@@ -20,16 +24,16 @@ Native/Plugin Dock 受入・AL #189 の撤去後検証が残るため一切実�
 
 | repo | SHA | 備考 |
 | --- | --- | --- |
-| scarecrow173/ruviform | `a7d36141f349ea7c1634c6718cf6aaef61a9dfb3` | origin/main（2026-12-05） |
-| scarecrow173/audio-lens | `5c05516488fe82b2b0d28ddf61dd615678e05ddf` | origin/main HEAD・clean checkout |
-| scarecrow173/synvelis | `dc932999f0a6c55d7b5a60a92be02afd26bef188` | origin/main HEAD・clean checkout |
+| scarecrow173/ruviform | `46d2d1a646c73548bc8d131032f49d00cabd91b7` | origin/main（2026-12-05 D1/D2 撤去開始時） |
+| scarecrow173/audio-lens | `7e1203765bd9b2f89760f824176c960dc010795d` | origin/main HEAD・clean checkout |
+| scarecrow173/synvelis | `4b9e28ec5b98591f3e8f72ec367afb81b4e7d4d1` | origin/main HEAD・clean checkout |
 
-consumer pin は単一 tuple ではない。
+consumer pin は撤去開始時の再実測では両者一致する。撤去 PR merge 後は consumer pin 更新まで main tuple ではない。
 
 | consumer | ruviform pin | 状態 |
 | --- | --- | --- |
-| audio-lens | `b50dd296acee936bb218fd7c4a3e4c708f4da951` | 25 ruviform packages。`ruviform-ui-webview` なし。SV pin の descendant |
-| synvelis | `29ee79587b4c80327e7a6532722a7a519a976c52` | 36 ruviform packages。`ruviform-ui-webview` あり。ruviform main の ancestor |
+| audio-lens | `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677` | 25 ruviform packages。`ruviform-ui-webview` なし。ruviform main の ancestor |
+| synvelis | `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677` | 36 ruviform packages。`ruviform-ui-webview` あり。ruviform main の ancestor。AL pin と同一 |
 
 ## 収集方法
 
@@ -60,7 +64,7 @@ consumer の撤去済み資産には `current_state: "removed"` を付し、
 
 | repo | remove_candidate | reuse | provisional | exception |
 | --- | --- | --- | --- | --- |
-| ruviform | 8 | 16 | 11 | 4 |
+| ruviform | 8（うち RV-009/RV-010 は撤去済み） | 16 | 11 | 4 |
 | audio-lens | 1 | 1 | 5 | 0 |
 | synvelis | 2 | 1 | 3 | 0 |
 
@@ -98,7 +102,9 @@ ruviform の exception は `docs` 系 2 件に加え、`poc/ui`・
 
 - `ui/browser-test` と `ui/showcase` は consumer sync/source 参照がなく、
   driver-neutral/headless Oracle が実在するため、原子的撤去を条件に
-  削除可。本 slice では削除しない。
+  削除可と判定された。2026-12-05 の D1/D2 slice で原子的撤去を実施し、
+  mise lane・CI step・contract test・docs・本 evidence を同一変更で更新した
+  （実施証跡: `d1d2-removal-2026-12-05.json`）。
 - `ui/guitest/fixtures` は `rvf.ipc.v1`/`rvf://data` の共用正本であり、
   `crates/ruviform-ui/tests/ipc_conformance.rs` が直接読むため削除禁止。
 - `poc/ui`・`poc/plugin-gui` は独立 workspace の歴史的 PoCとして保持。
@@ -118,9 +124,13 @@ ruviform の exception は `docs` 系 2 件に加え、`poc/ui`・
 
 - `python -m json.tool evidence/rf465/inventory.json`
 - `python -m json.tool evidence/rf465/audit-2026-12-05.json`
+- `python -m json.tool evidence/rf465/d1d2-removal-2026-12-05.json`
 - consumer checkout に対する read-only path/rg/Cargo.lock 監査
 - `gh issue view` による Issue 状態確認
 
-正規の軽量検証として `mise run fmt-check` と `mise exec -- prek run`
-を実行し、結果は PR 本文に記録する。物理削除を行わないため、workspace
-全体の Build/Test は本スライスの必須検証に含めない。
+D1/D2 撤去 slice の正規検証は `mise tasks validate`、`mise run setup-ui`、
+`mise run test-ci-daily`、`mise run test-ci-summary`、
+`mise exec -- actionlint .github/workflows/ci.yml`、`mise run fmt-check`、
+`mise exec -- prek run`、active reference rg sweep。実行結果と exit code は
+`d1d2-removal-2026-12-05.json` と PR 本文に記録する。workspace 全体の
+Build/Test は本スライスの必須検証に含めない。

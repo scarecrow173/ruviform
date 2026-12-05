@@ -60,8 +60,10 @@ relations:
 
 Issue #384 の確定仕様 v2 で GUI 方針は Driver-neutral 契約 + GPUI
 標準 Driver（仮決定）へ移行したが、旧 WebView 実装（`wry`/`tao`
-adapter・`ui/*` TS・Playwright harness・旧 `ruviform-ui` API 面・
-関連 mise/CI lane）は consumer が現役利用するため残存している。
+adapter・`ui/*` TS・旧 `ruviform-ui` API 面・関連 mise/CI lane）の多くは
+consumer が現役利用するため残存している。consumer 非依存が確認された
+`ui/browser-test` と `ui/showcase` は、2026-12-05 の D1/D2 slice で
+原子的に撤去済みである。
 Issue #465 はこの残存物の段階的廃止を扱うが、P2 の物理撤去は
 両 consumer の製品側撤去（AL #189 / SV #232）と Native 受入を
 前提とする（#419 GPUI 採用判定は 2026-11-16 に CONDITIONAL 採用・
@@ -87,7 +89,9 @@ status=accepted として決裁済み — More Information 参照）。
    consumer 利用なし・独立 Oracle PASS・同一 SHA tuple PASS・
    rollback 可能な行だけ消す」+ 順序「製品撤去（AL #189/SV #232）
    → 共通撤去」が正本であり、行別判定の監査結果は棚卸し §5 に
-   記録する（2026-12-05 現行化）。
+   記録する（2026-12-05 現行化）。D1/D2 の撤去は、この行別判定で
+   条件を満たした leaf package に限定された実施であり、共通 WebView
+   adapter や consumer 依存資産の P2 gate を解除した意味ではない。
 5. WebView を新規 `ViewSpec` の parity 対象にせず、WebView 描画不足を
    GPUI 受入 blocker にもしない（#455 not-planned と整合）。
 
@@ -121,5 +125,6 @@ status=accepted として決裁済み — More Information 参照）。
 
 ## More Information
 
-- 棚卸し正本: [inventory](../discovery/issue-465-legacy-webview-inventory.md)（§5 に 2026-12-05 実施の行別削除判定監査）
+- 棚卸し正本: [inventory](../discovery/issue-465-legacy-webview-inventory.md)（§5 に 2026-12-05 実施の行別削除判定監査と D1/D2 撤去結果）
+- D1/D2 撤去証跡: `evidence/rf465/d1d2-removal-2026-12-05.json`
 - 後継関係: 本 ADR は [driver-neutral-gui-gpui-driver-webview-first-issue-384.md](driver-neutral-gui-gpui-driver-webview-first-issue-384.md) の移行表・縮退順序を Issue #465 の P0/P1 として実行するものであり、GPUI 最終採用判断（#262/#419）を代替しない。
