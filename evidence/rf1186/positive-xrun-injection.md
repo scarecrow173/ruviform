@@ -174,3 +174,9 @@ controller の変更は positive case の verdict 分類のみに作用し、neg
 | `mise run build-vaudio-driver` | — | — | NotRun | driver 非変更のため対象外（タスク spec の条件付き指定）。MSBuild/WDK 未装備環境でもある |
 
 補足: ローカル検証は変更範囲（controller のみ）に比例したもの。統合検証は merge 後の対象 SHA の CI 証拠であり、本 evidence の EXT-L3 は AC が要求する targeted manual lane であり full CI ではない。
+
+## 8. pstack Verification
+
+- Runtime Verification: Pass。§7 の canonical mise lane（fmt-check / check / lint / test）と ValidateOnly 静的検証、prek を Windows x64 で実行し全て Pass。EXT-L3 run 47454491202（対象 SHA `9c9860f2`）を foreground watch で完了まで待ち、artifact を展開して case verdict / trigger_status / oracle counter / stage verdict を照合した（§4-5）。
+- Formal Verification: NotRun。この slice の spec は formal verification を Required に含めず、proof target・依存・workflow の変更もない（controller PowerShell と evidence のみ）。
+- 独立 session-subagent review: NotRun。worker 契約で sub-dispatch は禁止されており、調査・実装・検証は単独で実施した。bulk-read 補助は読解のみでコード判断には使っていない。
