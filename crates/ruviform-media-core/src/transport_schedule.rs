@@ -453,8 +453,12 @@ pub struct ScheduleFault {
     /// Kind-specific detail (span length, event count, …).
     pub detail: u64,
     /// Correlation token when the fault is attributable to one
-    /// scheduled control item. Faults not attributable to a single
-    /// control item use `None`; Ruviform does not invent correlation.
+    /// scheduled control item. In particular, an
+    /// [`FaultKind::UnrepresentableBoundary`] caused by an apply boundary
+    /// with exactly one pending item echoes that item's token. Faults
+    /// shared by multiple items, loop/event/budget faults, and faults
+    /// otherwise not attributable to a single control item use `None`;
+    /// Ruviform does not invent correlation.
     pub correlation: Option<ScheduleCorrelationToken>,
 }
 
@@ -1369,15 +1373,38 @@ impl<P> TransportScheduler<P> {
     }
 
     fn push_fault(&mut self, kind: FaultKind, at: EngineFrame, detail: u64) {
+        self.push_fault_with_correlation(kind, at, detail, None);
+    }
+
+    fn push_fault_with_correlation(
+        &mut self,
+        kind: FaultKind,
+        at: EngineFrame,
+        detail: u64,
+        correlation: Option<ScheduleCorrelationToken>,
+    ) {
         if self.faults.len() < self.faults.capacity() {
             self.faults.push(ScheduleFault {
                 kind,
                 at,
                 detail,
-                correlation: None,
+                correlation,
             });
         } else {
             self.fault_overflow = self.fault_overflow.saturating_add(1);
+        }
+    }
+
+    /// Returns the caller token only when exactly one pending apply is
+    /// attributable to a boundary fault. Shared boundaries and legacy
+    /// items do not invent correlation.
+    fn single_pending_correlation_at(&self, due: u64) -> Option<ScheduleCorrelationToken> {
+        let mut matches = self.pending.iter().filter(|p| p.due == due);
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            None
+        } else {
+            first.correlation
         }
     }
 
@@ -1917,14 +1944,17 @@ impl<P> TransportScheduler<P> {
     }
 
     /// Device restart: bumps the clock epoch, resets the frame base and
-    /// rejects every pending apply as [`RejectReason::StaleGeneration`].
-    /// Distinct from a seek (which bumps transport generation inside the
-    /// same epoch).
+    /// rejects every pending apply without rewriting its requested frame
+    /// into the new epoch. Scheduled pending applies reject as
+    /// [`RejectReason::InvalidEpoch`]; legacy pending applies retain the
+    /// compatibility [`RejectReason::StaleGeneration`]. Distinct from a
+    /// seek (which bumps transport generation inside the same epoch).
     ///
     /// **RT contract:** RT-suitable — pending applies are rejected in
     /// place and `pending` cleared without releasing its reserved
     /// capacity (reachable from the audio callback via node controls).
     pub fn device_restart(&mut self, base_frame: u64) -> ClockEpochId {
+        let old_epoch = self.epoch;
         self.epoch = ClockEpochId::new(self.epoch.get() + 1);
         let at = EngineFrame::new(self.epoch, base_frame);
         for i in 0..self.pending.len() {
@@ -1936,7 +1966,7 @@ impl<P> TransportScheduler<P> {
             );
             self.reject(
                 id,
-                EngineFrame::new(self.epoch, due),
+                EngineFrame::new(old_epoch, due),
                 if fail_closed_late {
                     RejectReason::InvalidEpoch
                 } else {
@@ -2281,7 +2311,13 @@ impl<P> TransportScheduler<P> {
         } else {
             // Reject all applies at b; keep last-good state (boundary
             // dropped — the span continues under the current context).
-            self.push_fault(FaultKind::UnrepresentableBoundary, at, u64::from(len32));
+            let correlation = self.single_pending_correlation_at(b);
+            self.push_fault_with_correlation(
+                FaultKind::UnrepresentableBoundary,
+                at,
+                u64::from(len32),
+                correlation,
+            );
             while self.pending.first().is_some_and(|p| p.due == b) {
                 let p = self.pending.remove(0);
                 self.reject(p.id, at, reason, p.correlation);
@@ -3130,16 +3166,32 @@ mod tests {
     fn scheduled_past_apply_at_is_rejected_without_apply() {
         let mut s: TransportScheduler<u32> = scheduler(1, 512, DeliveryPolicy::Exact);
         let e0 = s.epoch();
+        let zero = EngineFrame::new(e0, 0);
+        let mut builder = s.plan_builder();
+        builder.event(t(64), 1, 11).unwrap();
+        builder.event(t(140), 2, 12).unwrap();
+        let plan = Arc::new(builder.build());
+        s.install_plan(Arc::clone(&plan), zero).unwrap();
+        s.request(TransportCommand::Play, zero).unwrap();
+        let mut baseline_sink = collect();
+        s.run_callback(zero, 128, &mut baseline_sink);
+        assert_eq!(
+            baseline_sink.events,
+            vec![vec![64]],
+            "baseline live plan must observably deliver before the late item"
+        );
+        s.drain_receipts();
+        let status_before = s.status();
+        let transport_generation_before = s.transport_generation();
+        let plan_generation_before = s.plan_generation();
+
         let token = ScheduleCorrelationToken::new(0x1200_0002);
-        let apply_at = EngineFrame::new(e0, 0);
-        s.request_scheduled(TransportCommand::Play, apply_at, token)
+        let apply_at = zero;
+        s.request_scheduled(TransportCommand::Pause, apply_at, token)
             .unwrap();
         s.drain_receipts();
         let callback_start = EngineFrame::new(e0, 128);
-        let mut sink = CountSink {
-            spans: 0,
-            events: 0,
-        };
+        let mut sink = collect();
 
         s.run_callback(callback_start, 128, &mut sink);
         let receipts = s.drain_receipts();
@@ -3154,6 +3206,18 @@ mod tests {
         assert!(
             receipts.iter().all(|r| r.status != ApplyStatus::Applied),
             "fail-closed late rejection must not clamp or apply at callback start"
+        );
+        assert_eq!(s.status(), status_before);
+        assert_eq!(s.transport_generation(), transport_generation_before);
+        assert_eq!(s.plan_generation(), plan_generation_before);
+        assert!(
+            Arc::ptr_eq(s.plan().expect("baseline plan must remain live"), &plan),
+            "late rejection must not replace or clear the live plan"
+        );
+        assert_eq!(
+            sink.events,
+            vec![vec![140]],
+            "the pre-existing live plan must keep its exact event delivery"
         );
     }
 
@@ -3262,6 +3326,12 @@ mod tests {
             .find(|r| r.correlation == Some(token) && r.status == ApplyStatus::Rejected)
             .expect("device restart must reject stale scheduled pending items");
         assert_eq!(rejected.reason, Some(RejectReason::InvalidEpoch));
+        assert_eq!(
+            rejected.requested_frame,
+            EngineFrame::new(e0, 256),
+            "restart rejection must preserve the requested frame identity in the old epoch"
+        );
+        assert_eq!(rejected.clock_epoch, new_epoch);
         assert_ne!(new_epoch, e0);
 
         let mut sink = CountSink {
@@ -3298,6 +3368,45 @@ mod tests {
             .expect("legacy callback-relative compatibility must be preserved");
         assert_eq!(applied.applied_frame, Some(callback_start));
         assert_eq!(applied.correlation, None);
+    }
+
+    #[test]
+    fn scheduled_single_item_boundary_fault_echoes_correlation_token() {
+        let mut s: TransportScheduler<u32> = scheduler(128, 512, DeliveryPolicy::Exact);
+        let e0 = s.epoch();
+        let token = ScheduleCorrelationToken::new(0x1200_000a);
+        s.request(TransportCommand::Play, EngineFrame::new(e0, 0))
+            .unwrap();
+        s.request_scheduled(
+            TransportCommand::Seek(t(500)),
+            EngineFrame::new(e0, 100),
+            token,
+        )
+        .unwrap();
+        s.drain_receipts();
+        let mut sink = collect();
+
+        s.run_callback(EngineFrame::new(e0, 0), 256, &mut sink);
+        let faults = s.drain_faults();
+        let fault = faults
+            .iter()
+            .find(|f| f.kind == FaultKind::UnrepresentableBoundary)
+            .expect("the illegal exact apply boundary must produce a typed fault");
+        assert_eq!(
+            fault.correlation,
+            Some(token),
+            "a fault attributable to one scheduled item must echo its caller token"
+        );
+        let receipts = s.drain_receipts();
+        let rejected = receipts
+            .iter()
+            .find(|r| r.status == ApplyStatus::Rejected)
+            .expect("the same boundary must reject the scheduled apply");
+        assert_eq!(
+            rejected.reason,
+            Some(RejectReason::UnsupportedExactTransport)
+        );
+        assert_eq!(rejected.correlation, Some(token));
     }
 
     #[test]
