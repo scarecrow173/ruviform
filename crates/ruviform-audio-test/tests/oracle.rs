@@ -8,6 +8,7 @@ use ruviform_audio_test::oracle::{
     PCM_FLOAT_TO_INTEGER_POLICY, PcmByteOrder, PcmIntegerFormat, PcmWordWidth,
     pcm_assert_endian_repacking, pcm_assert_f32_to_f64, pcm_assert_f32_to_integer,
     pcm_assert_f64_to_f32, pcm_assert_f64_to_integer, pcm_assert_transparent_transfer,
+    pcm_describe_f32_bits as describe32, pcm_describe_f64_bits as describe64,
 };
 use ruviform_audio_test::pcm::{
     PCM_FLOAT_TO_INT_WITNESS_F32, PCM_FLOAT_TO_INT_WITNESS_F64, PCM_WITNESS_F32, PCM_WITNESS_F64,
@@ -947,36 +948,5 @@ fn integer_format_label(target: PcmIntegerFormat) -> &'static str {
         PcmIntegerFormat::S24 => "S24 signed24",
         PcmIntegerFormat::S32 => "S32 signed32",
         _ => "unknown",
-    }
-}
-
-fn describe32(bits: u32) -> String {
-    let class = classify(
-        u64::from((bits >> 23) & 0xff),
-        u64::from(bits & 0x007f_ffff),
-        0xff,
-        22,
-    );
-    format!("f32 {bits:#010x} {class}")
-}
-
-fn describe64(bits: u64) -> String {
-    let class = classify(
-        (bits >> 52) & 0x7ff,
-        bits & 0x000f_ffff_ffff_ffff,
-        0x7ff,
-        51,
-    );
-    format!("f64 {bits:#018x} {class}")
-}
-
-fn classify(exponent: u64, fraction: u64, max_exponent: u64, quiet_bit: u32) -> &'static str {
-    match (exponent, fraction) {
-        (0, 0) => "zero",
-        (0, _) => "subnormal",
-        (e, 0) if e == max_exponent => "infinity",
-        (e, f) if e == max_exponent && f & (1 << quiet_bit) == 0 => "sNaN",
-        (e, _) if e == max_exponent => "qNaN",
-        _ => "normal",
     }
 }
