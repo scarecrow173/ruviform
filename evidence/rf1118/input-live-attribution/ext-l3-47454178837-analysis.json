@@ -1,0 +1,430 @@
+{
+  "input_summary": {
+    "path": "roundtrip_input",
+    "case": "rf629.audio.virtual-endpoint.render-capture",
+    "pair": "0",
+    "input_callbacks": "329",
+    "input_frames": "157920",
+    "raw_regressions": "0",
+    "effective_regressions": "0",
+    "epoch_resets": "1",
+    "boundary_cb": "299",
+    "regression_first_cb": "18446744073709551615",
+    "regression_last_cb": "0",
+    "regression_max_backstep_ns": "9223372036854775807",
+    "regression_idx": "[]",
+    "capture_some": "329",
+    "capture_none": "0",
+    "frame_position_some": "329",
+    "frame_position_none": "0",
+    "max_active_callbacks": "1",
+    "overlap_events": "0",
+    "timestamp_events": "329",
+    "timestamp_log_overflow": "0",
+    "input_errors": "0",
+    "input_xruns": "0",
+    "input_discontinuities": "0",
+    "input_invalidated": "0",
+    "input_backend_errors": "0"
+  },
+  "output_summary": {
+    "path": "roundtrip_output",
+    "case": "rf629.audio.virtual-endpoint.render-capture",
+    "pair": "0",
+    "input_callbacks": "329",
+    "output_callbacks": "332",
+    "output_frames": "158976",
+    "raw_regressions": "0",
+    "effective_regressions": "0",
+    "epoch_resets": "1",
+    "boundary_cb": "302",
+    "regression_first_cb": "18446744073709551615",
+    "regression_last_cb": "0",
+    "regression_max_backstep_ns": "9223372036854775807",
+    "regression_idx": "[]",
+    "playback_some": "332",
+    "playback_none": "0",
+    "playback_regressions": "0",
+    "max_active_callbacks": "1",
+    "overlap_events": "0",
+    "timestamp_events": "332",
+    "timestamp_log_overflow": "0",
+    "input_errors": "0",
+    "input_xruns": "0",
+    "input_discontinuities": "0",
+    "input_invalidated": "0",
+    "input_backend_errors": "0",
+    "output_errors": "0",
+    "output_xruns": "0",
+    "output_invalidated": "0",
+    "output_backend_errors": "0",
+    "error_events": "0",
+    "error_log_overflow": "0",
+    "lifecycle_events": "10",
+    "lifecycle_log_overflow": "0"
+  },
+  "input_event_count": 329,
+  "input_regression_diag_count": 0,
+  "input_log": {
+    "path": "roundtrip_input",
+    "case": "rf629.audio.virtual-endpoint.render-capture",
+    "pair": "0",
+    "events": "329",
+    "overflow": "0",
+    "bounded_slots": "512"
+  },
+  "input_event_frames_sum": 157920,
+  "input_monotonic": {
+    "callback_ns": {
+      "count": 329,
+      "decreases": 0,
+      "repeats": 0,
+      "delta_top": [
+        [
+          43800,
+          3
+        ],
+        [
+          10043200,
+          2
+        ],
+        [
+          10018300,
+          2
+        ],
+        [
+          10006800,
+          2
+        ],
+        [
+          37500,
+          2
+        ]
+      ]
+    },
+    "capture_ns": {
+      "count": 329,
+      "decreases": 0,
+      "repeats": 0,
+      "delta_top": [
+        [
+          10032300,
+          4
+        ],
+        [
+          10046800,
+          3
+        ],
+        [
+          10049200,
+          2
+        ],
+        [
+          10067500,
+          2
+        ],
+        [
+          10046400,
+          2
+        ]
+      ]
+    },
+    "host_monotonic_ns": {
+      "count": 329,
+      "decreases": 0,
+      "repeats": 0,
+      "delta_top": [
+        [
+          24700,
+          3
+        ],
+        [
+          10012600,
+          3
+        ],
+        [
+          10030100,
+          2
+        ],
+        [
+          20130100,
+          2
+        ],
+        [
+          10055000,
+          2
+        ]
+      ]
+    },
+    "frame_position": {
+      "count": 329,
+      "decreases": 0,
+      "repeats": 0,
+      "delta_top": [
+        [
+          480,
+          328
+        ]
+      ]
+    }
+  },
+  "input_regression_events": [],
+  "verdicts": [
+    "verdict: Pass — render timestamp baseline observed",
+    "verdict: Pass — render→capture round-trip observed",
+    "verdict: Pass — round-trip observed through real OS ports"
+  ],
+  "run_metadata": [
+    {
+      "case_id": "rf1034.audio.virtual-endpoint.render-timestamp-baseline",
+      "result": "pass",
+      "level": "ext-l3",
+      "environment_kind": "virtual-os-endpoint",
+      "repo": "scarecrow173/ruviform",
+      "sha": "c4c35199852fbc5be9b1d0faf0966f9a392af545",
+      "observed": "render[0] baseline observed at 48000 Hz (callbacks=331 frames=158496 raw_regressions=0 effective_regressions=0 playback_some=331 playback_none=0 playback_regressions=0 max_active_callbacks=1 overlap_events=0 log_overflow=0)"
+    },
+    {
+      "case_id": "rf629.audio.virtual-endpoint.render-capture",
+      "result": "pass",
+      "level": "ext-l3",
+      "environment_kind": "virtual-os-endpoint",
+      "repo": "scarecrow173/ruviform",
+      "sha": "c4c35199852fbc5be9b1d0faf0966f9a392af545",
+      "observed": "pair[0] round-trip observed through real OS streams (negotiated in=48000 Hz out=48000 Hz)"
+    },
+    {
+      "case_id": "rf629.midi.virtual-endpoint.loopback",
+      "result": "pass",
+      "level": "ext-l3",
+      "environment_kind": "virtual-os-endpoint",
+      "repo": "scarecrow173/ruviform",
+      "sha": "c4c35199852fbc5be9b1d0faf0966f9a392af545",
+      "observed": "sent=4 observed=4 dropped=0 unsupported=0 elapsed=123.1253ms tick_span=Some(92) invalidated_in=true invalidated_out=true"
+    }
+  ],
+  "native_probe": {
+    "files": 14,
+    "labels": [
+      "r01-control",
+      "r02-delay15ms-iter1",
+      "r02-delay15ms-iter2",
+      "r02-delay25ms-iter1",
+      "r02-delay25ms-iter2",
+      "r03-post10ms",
+      "r03-post12ms",
+      "r03-post7ms",
+      "r03-post8_47ms",
+      "r04-phase0ms",
+      "r04-phase2ms",
+      "r04-phase5ms",
+      "r04-phase8ms",
+      "r08-native"
+    ],
+    "numeric_totals": {
+      "device_position_regressions": 0,
+      "event_overflow_count": 0,
+      "non_burst_raw_qpc_regressions": 0,
+      "raw_qpc_regressions": 0,
+      "stream_position_regressions": 0,
+      "trigger_conditional_raw_qpc_regressions": 0,
+      "wait_timeouts": 0
+    },
+    "verdicts": {
+      "None": 14
+    },
+    "trigger_statuses": {
+      "burst": 14
+    }
+  },
+  "cpal_probe": {
+    "files": 14,
+    "labels": [
+      "r01-control",
+      "r02-delay15ms-iter1",
+      "r02-delay15ms-iter2",
+      "r02-delay25ms-iter1",
+      "r02-delay25ms-iter2",
+      "r03-post10ms",
+      "r03-post12ms",
+      "r03-post7ms",
+      "r03-post8_47ms",
+      "r04-phase0ms",
+      "r04-phase2ms",
+      "r04-phase5ms",
+      "r04-phase8ms",
+      "r08-cpal-raw"
+    ],
+    "numeric_totals": {
+      "adapter_callback_timestamp_regressions": 0,
+      "adapter_playback_timestamp_regressions": 0,
+      "artifact_overflow_count": 0,
+      "callback_timestamp_regressions": 0,
+      "cpal_command_error_count": 0,
+      "cpal_event_overflow_count": 0,
+      "cpal_output_callback_error_count": 0,
+      "device_position_regressions": 0,
+      "non_burst_raw_qpc_regressions": 0,
+      "playback_timestamp_regressions": 0,
+      "raw_qpc_regressions": 0,
+      "stream_position_regressions": 0,
+      "trigger_conditional_raw_qpc_regressions": 0,
+      "wait_error_count": 0
+    },
+    "verdicts": {
+      "Pass": 14
+    },
+    "trigger_statuses": {
+      "burst": 14
+    }
+  },
+  "stage_summary": {
+    "env-build-surface": {
+      "status": "ok",
+      "detail": "msbuild=present; toolset=3; kmHeaders=0; kmLibs=0; signtoolKits=3; inf2catKits=0; winget=present",
+      "exit_code": null
+    },
+    "driver-build": {
+      "status": "ok",
+      "detail": "arch=x64; sys=D:\\a\\ruviform\\ruviform\\drivers\\rvf-virtual-audio\\x64\\Release\\RvfVirtualAudio.sys",
+      "exit_code": 0
+    },
+    "catalog-create": {
+      "status": "ok",
+      "detail": "cat=D:\\a\\ruviform\\ruviform\\vaudio-pkg\\rvfvirtualaudio.cat",
+      "exit_code": null
+    },
+    "cert-create": {
+      "status": "ok",
+      "detail": "thumbprint=9B079F7D980176F8A051BB6145D6A96CF7FA4F2D",
+      "exit_code": null
+    },
+    "store-register": {
+      "status": "ok",
+      "detail": "thumbprint=9B079F7D980176F8A051BB6145D6A96CF7FA4F2D; stores=Root+TrustedPublisher",
+      "exit_code": null
+    },
+    "sign": {
+      "status": "ok",
+      "detail": "signtool=C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64\\signtool.exe; targets=RvfVirtualAudio.sys,rvfvirtualaudio.cat",
+      "exit_code": 0
+    },
+    "sign-verify": {
+      "status": "ok",
+      "detail": "targets=RvfVirtualAudio.sys,rvfvirtualaudio.cat",
+      "exit_code": 0
+    },
+    "pnputil-add-driver": {
+      "status": "ok",
+      "detail": "published=oem12.inf",
+      "exit_code": 0
+    },
+    "enum-verify": {
+      "status": "ok",
+      "detail": "inf_in_store=True; matching_devnodes=0",
+      "exit_code": null
+    },
+    "devnode-create": {
+      "status": "ok",
+      "detail": "instance_id=ROOT\\MEDIA\\0000; status=OK; problem_code=0; service=RvfVirtualAudio",
+      "exit_code": null
+    },
+    "endpoint-probe": {
+      "status": "ok",
+      "detail": "devnode=ok; probe_exit=0; probe_exit=0; endpoints_enumerated=2; virtual_candidates=2; pair_count=1; pairs=Ruviform Cable Input (Ruviform Virtual Audio Device) <-> Ruviform Cable Output (Ruviform Virtual Audio Device)",
+      "exit_code": 0
+    },
+    "midi-endpoint-probe": {
+      "status": "ok",
+      "detail": "devnode=ok; probe_exit=0; probe_exit=0; midi_in_ports=1; midi_out_ports=2; loopback_candidates=2; provisioning=CANDIDATES_OBSERVED; candidate_ports=Ruviform MIDI Loopback",
+      "exit_code": 0
+    },
+    "stream-roundtrip": {
+      "status": "ok",
+      "detail": "test_exit=0; verdict=no-verdict-line; consent=hklm-devacc=Allow,hkcu-devacc=Allow,hklm-cam=Allow,hkcu-cam=Allow,policy=1,AudioEndpointBuilder=Running,Audiosrv=Running",
+      "exit_code": 0
+    },
+    "midi-loopback": {
+      "status": "ok",
+      "detail": "test_exit=0; verdict=Pass — silent messages accepted by real WinMM output port; probe_exit=0",
+      "exit_code": 0
+    },
+    "os-endpoint-wiring": {
+      "status": "ok",
+      "detail": "test_exit=0; legs=baseline=0|audio=0|midi=0; baseline=pass; audio=pass; midi=pass; verdicts=3; metadata=3; copied=3",
+      "exit_code": 0
+    },
+    "native-wasapi-scheduling-probe": {
+      "status": "ok",
+      "detail": "test_exit=0; artifacts=14; summaries=14; events=14; metadata_files=1; copied=29; copy_failures=0; result=pass",
+      "exit_code": 0
+    },
+    "cpal-wasapi-scheduling-probe": {
+      "status": "ok",
+      "detail": "test_exit=0; artifacts=14; summaries=14; events=14; metadata_files=1; copied=29; copy_failures=0; result=pass",
+      "exit_code": 0
+    },
+    "os-endpoint-midi-e2e": {
+      "status": "ok",
+      "detail": "build_exit=0; test_exit=0; verdict=Pass — OS endpoint → attach → L1 test_instrument; case=pass; metadata=1; copied=1; provisioning_observed=True; midi_loopback_pass=True; endpoint_provenance=rvfmidi-testsigned-driver-probe; pass_without_provenance=False",
+      "exit_code": 0
+    },
+    "xrun-cases": {
+      "status": "error",
+      "detail": "cases=capture-overflow-drop-input=Fail,capture-content-gap-input-negative=Pass; harness_problems=0",
+      "exit_code": null
+    },
+    "fault-cases": {
+      "status": "ok",
+      "detail": "cases=permission_denial_audio=Pass,xrun_probe=Pass,device_loss_audio=Unsupported,midi_device_loss_observation=Pass; harness_problems=0",
+      "exit_code": null
+    },
+    "cleanup": {
+      "status": "ok",
+      "detail": "primitive_status=ok; detail=OK; leftovers=0; errors=0",
+      "exit_code": 0
+    }
+  },
+  "output_event_monotonic": {
+    "roundtrip_output": {
+      "event_count": 332,
+      "callback_ns": {
+        "count": 332,
+        "decreases": 0,
+        "repeats": 7
+      },
+      "playback_ns": {
+        "count": 332,
+        "decreases": 0,
+        "repeats": 0
+      },
+      "host_monotonic_ns": {
+        "count": 332,
+        "decreases": 0,
+        "repeats": 0
+      },
+      "regression_event_count": 0,
+      "playback_regression_event_count": 0
+    },
+    "baseline_output": {
+      "event_count": 331,
+      "callback_ns": {
+        "count": 331,
+        "decreases": 0,
+        "repeats": 5
+      },
+      "playback_ns": {
+        "count": 331,
+        "decreases": 0,
+        "repeats": 0
+      },
+      "host_monotonic_ns": {
+        "count": 331,
+        "decreases": 0,
+        "repeats": 0
+      },
+      "regression_event_count": 0,
+      "playback_regression_event_count": 0
+    }
+  }
+}
