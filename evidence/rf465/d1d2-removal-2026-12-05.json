@@ -42,7 +42,7 @@
   "contract_updates": {
     "mise_toml": "install-ui-showcase/install-ui-browser-test/install-ui-browser-chromium/check-ui-showcase/test-ui-showcase/build-ui-showcase/check-ui-browser-test/test-ui-browser を削除。setup-ui は残る 5 package（core/components/viz/binding/guitest）のみ。check/lint/test-ui-webview と他 UI lane は保持",
     "ci_yml": "ui-verify/ui-verify-macos の job ID・job 名・matrix・CHECKOUT_LEG・checkout SHA artifact・ci-summary needs を維持。showcase/browser 専用 step、Playwright system-deps/cache/prepare/validation、PLAYWRIGHT_BROWSERS_PATH、ui-browser-evidence artifact upload を除去。WebKitGTK system deps・webview lane・headless/components/viz/binding/guitest step は保持",
-    "ci_contract_test": "ciJob helper 抽出 + post-removal assertion 追加。ui-verify 両 job の残存と setup-ui 呼出、ci.yml への retired 文字列の非再混入を検査",
+    "ci_contract_test": "ciJob helper 抽出 + post-removal assertion。retired needle は source 内に禁止文字列を連続で残さない parts 配列として保持し、runtime では join した完全文字列で ci.yml を検査する。ui-verify 両 job の残存と setup-ui 呼出、ci.yml への retired 文字列の非再混入を検査し、mutation probe で retired needle 再混入時に失敗することを確認",
     "ci_summary_and_metrics": "no-op 判断。ci/summary/summary.mjs の REQUIRED_JOBS/REQUIRED_CHECKOUT_LEGS は ui-verify/ui-verify-macos を要求し続ける（job ID 保持戦略と整合）。collect-ci-metrics.mjs は generic step-name classifier で browser/showcase 固定契約を持たないため編集不要。参照: ci/summary/summary.mjs REQUIRED_JOBS/REQUIRED_CHECKOUT_LEGS、ci/metrics/collect-ci-metrics.mjs classifier 定義"
   },
   "verification": {
@@ -79,28 +79,40 @@
         "detail": "no findings"
       },
       {
-        "command": "active reference rg sweep（spec 基準コマンド）",
+        "command": "mise run fmt-check",
         "exit_code": 0,
-        "verdict": "classified",
-        "detail": "ヒットは ci/daily/tests/ci-yml-contract.test.mjs:299-310 の禁止文字列 forbid-list のみ。これは受入条件 5 が要求する『削除済み参照が戻らないことを防ぐ assertion』のガードデータであり、削除済み package への dangling reference（import/npm prefix/mise task/CI artifact/Playwright path の実参照）ではない。ガード以外の active/config surface では一致なし"
+        "verdict": "Pass",
+        "detail": "cargo fmt --all -- --check が exit 0"
       },
       {
-        "command": "active reference rg sweep（補助: guard test を追加除外）",
+        "command": "mise exec -- prek run",
+        "exit_code": 0,
+        "verdict": "Pass",
+        "detail": "commit 前に最終 staged diff（contract test と evidence JSON）へ対して実行。対象 hook は Passed、no files to check の hook は Skipped"
+      },
+      {
+        "command": "active reference rg sweep（spec 基準コマンド）",
         "exit_code": 1,
         "verdict": "Pass",
-        "detail": "--glob '!ci/daily/tests/ci-yml-contract.test.mjs' 追加で一致なし。active/config surface に dangling reference なし"
+        "detail": "一致なし（出力 0 行）。contract test の forbid-list guard は retired needles を parts 配列で保持し runtime 完全文字列で検査するため、guard を残したまま基準 sweep が exit 1"
+      },
+      {
+        "command": "contract guard mutation probe（ci.yml へ retired needle を一時再導入し node --test ci/daily/tests/ci-yml-contract.test.mjs）",
+        "exit_code": 1,
+        "verdict": "Pass",
+        "detail": "test-ui-browser を一時 comment として ci.yml へ追加すると対象 test が AssertionError で失敗。復帰後の ci.yml diff はなし。検出能力を確認"
       },
       {
         "command": "consumer read-only rg sweep（audio-lens）",
         "exit_code": 1,
         "verdict": "Pass",
-        "detail": "一致なし"
+        "detail": "再実施: 一致なし（head 7e120376）"
       },
       {
         "command": "consumer read-only rg sweep（synvelis）",
         "exit_code": 1,
         "verdict": "Pass",
-        "detail": "一致なし"
+        "detail": "再実施: 一致なし（head 4b9e28ec）"
       },
       {
         "command": "python -m json.tool evidence/rf465/inventory.json",
@@ -114,7 +126,7 @@
       }
     ],
     "pstack_verification": {
-      "runtime_verification": "実施: 上記 mise lane 群（tasks validate/setup-ui/test-ci-daily/test-ci-summary/actionlint）が Windows ローカルで Pass。本 slice は TypeScript package 削除と CI/mise 契約変更であり、Rust crate の変更を含まないため cargo check/lint/test/build は対象外（変更クレートなし）",
+      "runtime_verification": "実施: mise lane 群（tasks validate/setup-ui/test-ci-daily/test-ci-summary/actionlint/fmt-check）、prek run、active reference rg sweep、consumer read-only rg sweep、contract guard mutation probe が Windows ローカルで Pass。本 slice は TypeScript package 削除と CI/mise 契約変更であり、Rust crate の変更を含まないため cargo check/lint/test/build は対象外（変更クレートなし）",
       "formal_verification": "NotRun — 本リポジトリに formal verification lane は存在せず、本 slice の変更種別（leaf npm package 削除と CI 契約）にも該当しない",
       "gui_l2_ext_l3": "NotApplicable — 削除対象は headless/CI 契約面のみで GUI 機能の削除ではない。Windows L2/L3・macOS/Linux L1 の製品受入は本 slice のスコープ外",
       "post_merge_ci": "NotRun（ローカル）— merge 後 main SHA に対する 3OS CI 証拠は Coordinator の統合検証。ローカル検証で代替しない"

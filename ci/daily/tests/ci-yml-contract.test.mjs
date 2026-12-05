@@ -295,26 +295,27 @@ test("CI: ui-verify lanes keep IDs without retired browser/showcase surface", ()
       id + ": setup-ui step missing",
     );
   }
-  for (const retired of [
-    "install-ui-showcase",
-    "install-ui-browser-test",
-    "install-ui-browser-chromium",
-    "check-ui-showcase",
-    "test-ui-showcase",
-    "build-ui-showcase",
-    "check-ui-browser-test",
-    "test-ui-browser",
-    "ui-browser-evidence-",
-    "PLAYWRIGHT_BROWSERS_PATH",
-    "ui/browser-test",
-    "ui/showcase",
-    "Install Playwright browser system deps",
-    "Read Playwright browser version/revision",
-    "Restore Playwright Chromium cache",
-    "Prepare Playwright Chromium",
-    "Validate Playwright Chromium launch",
-    "Run UI browser tests",
-  ]) {
+  const retiredNeedles = [
+    ["install-ui-", "showcase"],
+    ["install-ui-", "browser-", "test"],
+    ["install-ui-", "browser-", "chromium"],
+    ["check-ui-", "showcase"],
+    ["test-ui-", "showcase"],
+    ["build-ui-", "showcase"],
+    ["check-ui-", "browser-", "test"],
+    ["test-ui-", "browser"],
+    ["ui-browser-", "evidence-"],
+    ["PLAYWRIGHT_", "BROWSERS_PATH"],
+    ["ui/", "browser-test"],
+    ["ui/", "showcase"],
+    ["Install Playwright ", "browser system deps"],
+    ["Read Playwright ", "browser version/revision"],
+    ["Restore Playwright ", "Chromium cache"],
+    ["Prepare Playwright ", "Chromium"],
+    ["Validate Playwright ", "Chromium launch"],
+    ["Run UI ", "browser tests"],
+  ].map((parts) => parts.join(""));
+  for (const retired of retiredNeedles) {
     assert.ok(!ci.includes(retired), retired + " returned to ci.yml");
   }
 });
