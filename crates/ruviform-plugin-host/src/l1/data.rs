@@ -73,8 +73,8 @@ use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use ruviform_observability::Counter;
 use ruviform_plugin_core::wire::{self, shm};
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, EventList, HostError, HostInput, HostOutput, LifecycleError,
-    LifecycleEvent, LifecycleState, ProcessResult, ProcessStatus, TransportInfo,
+    BufferView, BufferViewMut, EventList, HostError, HostInput, HostOutput, L1PcmDeliveryContract,
+    LifecycleError, LifecycleEvent, LifecycleState, ProcessResult, ProcessStatus, TransportInfo,
 };
 use ruviform_rt::{Consumer, Producer, Retirer};
 
@@ -523,6 +523,163 @@ pub(crate) struct OutStage {
     pub(crate) samples: Vec<AtomicU32>,
 }
 
+/// Crate-internal metadata-plane selection. `Disabled` is the
+/// production legacy path; the frame-indexed mode is an explicit
+/// host-internal gate, never inferred from block shape or test
+/// configuration.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FrameMetadataMode {
+    Disabled,
+    FrameIndexedPcmV1,
+}
+
+impl From<L1PcmDeliveryContract> for FrameMetadataMode {
+    fn from(contract: L1PcmDeliveryContract) -> Self {
+        if matches!(contract, L1PcmDeliveryContract::FrameIndexedPcmV1) {
+            Self::FrameIndexedPcmV1
+        } else {
+            // Legacy and unknown future contracts fail closed: they never
+            // enable this crate-internal metadata mode implicitly.
+            Self::Disabled
+        }
+    }
+}
+
+/// Why a production call cannot form positive frame-indexed
+/// evidence. The physical legacy submission path is deliberately
+/// unchanged in this slice; this classification is metadata only.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FrameProductionViolation {
+    ZeroLength,
+    BelowMinFrames,
+    AboveMaxFrames,
+    ChannelShape,
+    GenerationMismatch,
+    CursorOverflow,
+    UnrepresentableBlock,
+}
+
+/// The submit-side disposition recorded for one bounded metadata
+/// entry. `Submitted` means the doorbell entered the submit channel;
+/// the drop causes are the existing strict-alternation budget
+/// exhaustion paths.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FrameSubmitDisposition {
+    Empty,
+    Submitted,
+    DroppedSlotBusy,
+    DroppedSubmitChannelFull,
+}
+
+/// Completion observation state for one submit metadata entry.
+/// `Held` is an early completion preserved for ordering; `Completed`
+/// is only assigned when the seq is extracted at its own horizon.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FrameCompletionState {
+    Empty,
+    Pending,
+    Held,
+    Completed,
+    ResultFailed,
+    Late,
+    StaleGeneration,
+    SubmitDropped,
+}
+
+/// Host-owned metadata for one production/submission. The layout is
+/// bounded by the impl-s0 completion-metadata budget; no wire or shm
+/// payload field is derived from it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FrameSubmitMetadata {
+    pub(crate) seq: u64,
+    pub(crate) stream_start_frame: u64,
+    pub(crate) generation: u64,
+    pub(crate) frame_length: u32,
+    pub(crate) submit_disposition: FrameSubmitDisposition,
+    pub(crate) completion_state: FrameCompletionState,
+    pub(crate) production_violation: Option<FrameProductionViolation>,
+    pub(crate) cutoff: bool,
+    /// Completion classification retained for the immediately
+    /// overwritten occupant of this slot (`seq - D`). The seq itself
+    /// is derived from the current entry, so retention stays inside
+    /// the 40-byte metadata budget while ring reuse can still
+    /// distinguish a late completion from silence/absence.
+    prior_completion_state: FrameCompletionState,
+}
+
+impl FrameSubmitMetadata {
+    const fn empty() -> Self {
+        Self {
+            seq: 0,
+            stream_start_frame: 0,
+            generation: 0,
+            frame_length: 0,
+            submit_disposition: FrameSubmitDisposition::Empty,
+            completion_state: FrameCompletionState::Empty,
+            production_violation: None,
+            cutoff: false,
+            prior_completion_state: FrameCompletionState::Empty,
+        }
+    }
+}
+
+const _: () = assert!(
+    size_of::<FrameSubmitMetadata>() as u128
+        <= wire::FRAME_INDEXED_PCM_COMPLETION_METADATA_ENTRY_BYTES as u128
+);
+
+/// Bounded per-generation frame-coordinate state. The entry vector
+/// is allocated once when the crate-internal mode is enabled and is
+/// only indexed on the RT path — never pushed, sorted or reallocated.
+struct FrameIndexedPlane {
+    stream_cursor: u64,
+    generation: u64,
+    entries: Vec<FrameSubmitMetadata>,
+    violation_count: u64,
+    last_violation: Option<FrameProductionViolation>,
+}
+
+impl FrameIndexedPlane {
+    fn new(depth: u32, generation: u64) -> Self {
+        Self {
+            stream_cursor: 0,
+            generation,
+            entries: vec![FrameSubmitMetadata::empty(); depth as usize],
+            violation_count: 0,
+            last_violation: None,
+        }
+    }
+
+    fn reactivate(&mut self, generation: u64) {
+        for entry in &mut self.entries {
+            if entry.submit_disposition != FrameSubmitDisposition::Empty {
+                entry.cutoff = true;
+                if matches!(
+                    entry.completion_state,
+                    FrameCompletionState::Pending | FrameCompletionState::Held
+                ) {
+                    entry.completion_state = FrameCompletionState::StaleGeneration;
+                }
+                if matches!(
+                    entry.prior_completion_state,
+                    FrameCompletionState::Pending | FrameCompletionState::Held
+                ) {
+                    entry.prior_completion_state = FrameCompletionState::StaleGeneration;
+                }
+            }
+        }
+        self.stream_cursor = 0;
+        self.generation = generation;
+        self.violation_count = 0;
+        self.last_violation = None;
+    }
+
+    fn note_violation(&mut self, violation: FrameProductionViolation) {
+        self.violation_count = self.violation_count.saturating_add(1);
+        self.last_violation = Some(violation);
+    }
+}
+
 /// The per-activation staging ring: `depth` in/out slot stages.
 /// Allocated once per successful `Activate` (non-RT) at
 /// `max_frames × WIRE_MAX_CHANNELS` per slot — the channel count is
@@ -531,6 +688,10 @@ pub(crate) struct Staging {
     /// Per-channel sample capacity of one slot (the activated
     /// `max_frames`).
     pub(crate) frame_capacity: usize,
+    /// The activated `min_frames` — host-owned activation metadata
+    /// used by the crate-internal frame-indexed plane. It is not a
+    /// wire or shm payload field.
+    pub(crate) min_frames: u32,
     /// Which ring generation this is — the host bumps it at every
     /// successful `Activate`. [`Submit`]s carry it so the driver can
     /// drop submissions queued before a re-activation swapped the
@@ -574,10 +735,25 @@ impl Staging {
             .collect();
         Self {
             frame_capacity,
+            min_frames: 1,
             generation,
             ins,
             outs,
         }
+    }
+
+    /// Allocates the ring with the activation frame contract —
+    /// non-RT only. `min_frames` stays host-owned metadata; the
+    /// wire/shm payload and child protocol are unchanged.
+    pub(crate) fn new_with_frame_contract(
+        depth: u32,
+        min_frames: u32,
+        max_frames: u32,
+        generation: u64,
+    ) -> Self {
+        let mut staging = Self::new(depth, max_frames, generation);
+        staging.min_frames = min_frames;
+        staging
     }
 }
 
@@ -801,6 +977,12 @@ pub(crate) struct RtLeg {
     /// can distinguish "never reached the child" from "completion not
     /// observed" without allocation or unbounded state.
     submit_states: Vec<Option<(u64, bool)>>,
+    /// Explicit crate-internal metadata gate. `Disabled` leaves the
+    /// legacy block-count path as the only externally visible behavior.
+    frame_metadata_mode: FrameMetadataMode,
+    /// Bounded frame-coordinate metadata, allocated only when the
+    /// crate-internal mode is enabled outside the RT path.
+    frame_indexed: Option<FrameIndexedPlane>,
     /// Pass-through history: the last real output block received,
     /// channel-major at `frame_capacity` stride.
     last_output: Vec<f32>,
@@ -844,6 +1026,8 @@ impl RtLeg {
             held: Vec::with_capacity(depth as usize),
             submit_dims: vec![(0, 0); depth as usize],
             submit_states: vec![None; depth as usize],
+            frame_metadata_mode: FrameMetadataMode::Disabled,
+            frame_indexed: None,
             last_output: Vec::new(),
             frame_capacity: 0,
             last_frames: 0,
@@ -859,6 +1043,195 @@ impl RtLeg {
         leg
     }
 
+    /// Selects the crate-internal metadata mode. Enabling allocates
+    /// the fixed `depth` entry storage, so this is attach/test setup,
+    /// never an RT-path operation. Production attach leaves the mode
+    /// `Disabled` in impl-s1.
+    pub(crate) fn set_frame_metadata_mode(&mut self, mode: FrameMetadataMode) {
+        self.frame_metadata_mode = mode;
+        match mode {
+            FrameMetadataMode::Disabled => self.frame_indexed = None,
+            FrameMetadataMode::FrameIndexedPcmV1 => {
+                if self.frame_indexed.is_none() {
+                    self.frame_indexed =
+                        Some(FrameIndexedPlane::new(self.depth, self.armed_generation()));
+                }
+            }
+        }
+    }
+
+    /// Records a caller/contract violation observed outside the data
+    /// plane (for example the endpoint channel-shape pre-gate). This
+    /// is bounded metadata only and does not alter the legacy error.
+    pub(crate) fn note_frame_indexed_violation(&mut self, violation: FrameProductionViolation) {
+        if let Some(plane) = &mut self.frame_indexed {
+            plane.note_violation(violation);
+        }
+    }
+
+    fn reactivate_frame_indexed(&mut self, generation: u64) {
+        if let Some(plane) = &mut self.frame_indexed {
+            plane.reactivate(generation);
+        }
+    }
+
+    fn record_frame_indexed_submit(
+        &mut self,
+        seq: u64,
+        slot: usize,
+        generation: u64,
+        frame_length: u32,
+        mut violation: Option<FrameProductionViolation>,
+        submit_disposition: FrameSubmitDisposition,
+    ) {
+        let Some(plane) = &mut self.frame_indexed else {
+            return;
+        };
+        let stream_start_frame = plane.stream_cursor;
+        if violation.is_none() {
+            if generation == plane.generation {
+                if let Some(next) = plane.stream_cursor.checked_add(u64::from(frame_length)) {
+                    plane.stream_cursor = next;
+                } else {
+                    violation = Some(FrameProductionViolation::CursorOverflow);
+                    plane.note_violation(FrameProductionViolation::CursorOverflow);
+                }
+            } else {
+                violation = Some(FrameProductionViolation::GenerationMismatch);
+                plane.note_violation(FrameProductionViolation::GenerationMismatch);
+            }
+        }
+        let depth = u64::from(self.depth);
+        let previous = plane.entries[slot];
+        let prior_completion_state = if previous.submit_disposition != FrameSubmitDisposition::Empty
+            && previous.seq.checked_add(depth) == Some(seq)
+        {
+            previous.completion_state
+        } else {
+            FrameCompletionState::Empty
+        };
+        plane.entries[slot] = FrameSubmitMetadata {
+            seq,
+            stream_start_frame,
+            generation,
+            frame_length,
+            submit_disposition,
+            completion_state: if submit_disposition == FrameSubmitDisposition::Submitted {
+                FrameCompletionState::Pending
+            } else {
+                FrameCompletionState::SubmitDropped
+            },
+            production_violation: violation,
+            cutoff: false,
+            prior_completion_state,
+        };
+    }
+
+    fn note_frame_indexed_completion(&mut self, seq: u64, failed: bool, expected: Option<u64>) {
+        let Some(plane) = &mut self.frame_indexed else {
+            return;
+        };
+        let slot =
+            usize::try_from(seq % u64::from(self.depth)).expect("slot index always fits usize");
+        let entry = &mut plane.entries[slot];
+        if entry.seq != seq || entry.submit_disposition == FrameSubmitDisposition::Empty {
+            if entry.submit_disposition != FrameSubmitDisposition::Empty
+                && entry.seq.checked_sub(u64::from(self.depth)) == Some(seq)
+            {
+                entry.prior_completion_state = match entry.prior_completion_state {
+                    FrameCompletionState::Pending => {
+                        if failed {
+                            FrameCompletionState::ResultFailed
+                        } else {
+                            FrameCompletionState::Late
+                        }
+                    }
+                    state => state,
+                };
+            }
+            return;
+        }
+        entry.completion_state = if entry.generation != plane.generation {
+            FrameCompletionState::StaleGeneration
+        } else if entry.submit_disposition != FrameSubmitDisposition::Submitted {
+            FrameCompletionState::SubmitDropped
+        } else if failed {
+            FrameCompletionState::ResultFailed
+        } else if expected.is_some_and(|expected| seq < expected) {
+            FrameCompletionState::Late
+        } else if expected == Some(seq) {
+            FrameCompletionState::Completed
+        } else {
+            FrameCompletionState::Held
+        };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_metadata_mode(&self) -> FrameMetadataMode {
+        self.frame_metadata_mode
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_indexed_stream_position(&self) -> Option<(u64, u64)> {
+        self.frame_indexed
+            .as_ref()
+            .map(|plane| (plane.generation, plane.stream_cursor))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_indexed_entry(&self, seq: u64) -> Option<FrameSubmitMetadata> {
+        let plane = self.frame_indexed.as_ref()?;
+        let slot = usize::try_from(seq % u64::from(self.depth)).ok()?;
+        plane
+            .entries
+            .get(slot)
+            .copied()
+            .filter(|entry| entry.seq == seq)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_indexed_completion_state(&self, seq: u64) -> Option<FrameCompletionState> {
+        let plane = self.frame_indexed.as_ref()?;
+        let slot = usize::try_from(seq % u64::from(self.depth)).ok()?;
+        let entry = plane.entries.get(slot)?;
+        if entry.seq == seq && entry.submit_disposition != FrameSubmitDisposition::Empty {
+            return Some(entry.completion_state);
+        }
+        if entry.seq.checked_sub(u64::from(self.depth)) == Some(seq)
+            && entry.prior_completion_state != FrameCompletionState::Empty
+        {
+            return Some(entry.prior_completion_state);
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_indexed_violations(
+        &self,
+    ) -> Option<(u64, Option<FrameProductionViolation>)> {
+        self.frame_indexed
+            .as_ref()
+            .map(|plane| (plane.violation_count, plane.last_violation))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_indexed_completion_positive(&self, seq: u64) -> bool {
+        let Some(plane) = &self.frame_indexed else {
+            return false;
+        };
+        let Ok(slot) = usize::try_from(seq % u64::from(self.depth)) else {
+            return false;
+        };
+        plane.entries.get(slot).is_some_and(|entry| {
+            entry.seq == seq
+                && entry.generation == plane.generation
+                && entry.submit_disposition == FrameSubmitDisposition::Submitted
+                && entry.completion_state == FrameCompletionState::Completed
+                && entry.production_violation.is_none()
+                && !entry.cutoff
+        })
+    }
+
     /// Installs a fresh staging ring on a successful `Activate` —
     /// non-RT only (the command path). Re-activation swaps the ring
     /// and resets the per-slot gate and pass-through history;
@@ -866,12 +1239,14 @@ impl RtLeg {
     /// re-armed seq.
     pub(crate) fn arm(&mut self, staging: Arc<Staging>) {
         self.frame_capacity = staging.frame_capacity;
+        let generation = staging.generation;
         self.last_output.clear();
         self.last_output.resize(
             staging.frame_capacity * wire::WIRE_MAX_CHANNELS as usize,
             0.0,
         );
         self.staging = Some(staging);
+        self.reactivate_frame_indexed(generation);
         self.last_pushed.fill(None);
         self.cleared.fill(0);
         self.held.clear();
@@ -908,6 +1283,7 @@ impl RtLeg {
     /// the `resize` below never reallocs on the RT path.
     pub(crate) fn arm_apply(&mut self, arm: Arc<Staging>, retirer: &mut Retirer<Arc<Staging>>) {
         self.frame_capacity = arm.frame_capacity;
+        let generation = arm.generation;
         self.last_output.clear();
         debug_assert!(
             self.last_output.capacity() >= arm.frame_capacity * wire::WIRE_MAX_CHANNELS as usize,
@@ -918,6 +1294,7 @@ impl RtLeg {
         if let Some(old) = self.staging.replace(arm) {
             retirer.retire(old);
         }
+        self.reactivate_frame_indexed(generation);
         self.last_frames = 0;
         self.last_channels = 0;
         self.have_output = false;
@@ -1012,6 +1389,26 @@ impl RtLeg {
             // armed staging — unreachable in-protocol.
             return Err(HostError::Ipc);
         };
+        let (frames, channels) = Self::block_shape(inputs, outputs);
+        let production_violation = if self.frame_indexed.is_some() {
+            let plane_generation = self
+                .frame_indexed
+                .as_ref()
+                .map_or(0, |plane| plane.generation);
+            let violation = Self::frame_production_violation(
+                &staging,
+                plane_generation,
+                frames,
+                channels,
+                events.len(),
+            );
+            if let Some(violation) = violation {
+                self.note_frame_indexed_violation(violation);
+            }
+            violation
+        } else {
+            None
+        };
         let block_data = Self::block_data(inputs, outputs, events, transport, &staging)?;
 
         // (2) Stage the input into `ins[seq % D]` and submit the
@@ -1026,6 +1423,7 @@ impl RtLeg {
         let seq = block | BLOCK_SEQ_FLAG;
         let slot =
             usize::try_from(seq % u64::from(self.depth)).expect("slot index always fits usize");
+        let mut submit_disposition = FrameSubmitDisposition::Submitted;
         let submit_dropped = if self.last_pushed[slot].is_none_or(|p| self.cleared[slot] >= p) {
             self.stage_in(&staging, slot, &block_data);
             if self
@@ -1042,12 +1440,14 @@ impl RtLeg {
             } else {
                 // Channel full → submission abandoned → pass-through
                 // (the seq is consumed but never doorbell'd).
+                submit_disposition = FrameSubmitDisposition::DroppedSubmitChannelFull;
                 self.counters.dropped_submits.increment();
                 self.counters.dropped_submits_chan_full.increment();
                 true
             }
         } else {
             // Slot still busy → this block is dropped → pass-through.
+            submit_disposition = FrameSubmitDisposition::DroppedSlotBusy;
             self.counters.dropped_submits.increment();
             self.counters.dropped_submits_slot_busy.increment();
             true
@@ -1059,6 +1459,14 @@ impl RtLeg {
         // the drain still runs so `cleared` stays fresh.
         let Some(expected) = block.checked_sub(u64::from(self.lookahead)) else {
             self.drain_to(None);
+            self.record_frame_indexed_submit(
+                seq,
+                slot,
+                staging.generation,
+                block_data.frames,
+                production_violation,
+                submit_disposition,
+            );
             self.pass_through(outputs);
             return Ok(EndpointProcessOutcome::new(
                 ProcessResult::CONTINUE,
@@ -1071,6 +1479,14 @@ impl RtLeg {
         // seqs are discarded, future (`>`) seqs are stashed, and the
         // drain is bounded by the channel capacity.
         let resolved = self.drain_to(Some(expected));
+        self.record_frame_indexed_submit(
+            seq,
+            slot,
+            staging.generation,
+            block_data.frames,
+            production_violation,
+            submit_disposition,
+        );
 
         Ok(self.resolve_output(&staging, expected, resolved, outputs))
     }
@@ -1124,16 +1540,10 @@ impl RtLeg {
         EndpointProcessOutcome::new(ProcessResult::CONTINUE, provenance)
     }
 
-    /// Computes and bounds-checks the block shape — the wire
-    /// capacity rejections (`frames`/`channels`/`event_count`) are
-    /// `Err(Ipc)`: the block is unrepresentable on the transport.
-    fn block_data<'a>(
-        inputs: &'a [HostInput<'a>],
-        outputs: &[HostOutput<'_>],
-        events: EventList<'a>,
-        transport: Option<TransportInfo>,
-        staging: &Staging,
-    ) -> Result<BlockData<'a>, HostError> {
+    /// Computes the legacy block shape from the first input/output
+    /// bus. This remains the shared shape primitive for both the
+    /// legacy submission path and the frame-indexed metadata plane.
+    fn block_shape(inputs: &[HostInput<'_>], outputs: &[HostOutput<'_>]) -> (usize, usize) {
         let in_bus = inputs.first();
         let out_bus = outputs.first();
         let in_channels = in_bus.map_or(0, BufferView::channels);
@@ -1146,6 +1556,48 @@ impl RtLeg {
         };
         let frames =
             in_bus.map_or_else(|| out_bus.map_or(0, BufferView::frames), BufferView::frames);
+        (frames, channels)
+    }
+
+    /// Classifies a production call under the frame-indexed
+    /// activation contract. The legacy path still applies its own
+    /// transport-capacity errors; this function only decides whether
+    /// the call can consume positive stream-frame span metadata.
+    fn frame_production_violation(
+        staging: &Staging,
+        plane_generation: u64,
+        frames: usize,
+        channels: usize,
+        event_count: usize,
+    ) -> Option<FrameProductionViolation> {
+        if plane_generation != staging.generation {
+            Some(FrameProductionViolation::GenerationMismatch)
+        } else if frames == 0 {
+            Some(FrameProductionViolation::ZeroLength)
+        } else if frames < staging.min_frames as usize {
+            Some(FrameProductionViolation::BelowMinFrames)
+        } else if frames > staging.frame_capacity {
+            Some(FrameProductionViolation::AboveMaxFrames)
+        } else if channels == 0 || channels > wire::WIRE_MAX_CHANNELS as usize {
+            Some(FrameProductionViolation::ChannelShape)
+        } else if event_count > wire::WIRE_MAX_EVENTS as usize {
+            Some(FrameProductionViolation::UnrepresentableBlock)
+        } else {
+            None
+        }
+    }
+
+    /// Computes and bounds-checks the block shape — the wire
+    /// capacity rejections (`frames`/`channels`/`event_count`) are
+    /// `Err(Ipc)`: the block is unrepresentable on the transport.
+    fn block_data<'a>(
+        inputs: &'a [HostInput<'a>],
+        outputs: &[HostOutput<'_>],
+        events: EventList<'a>,
+        transport: Option<TransportInfo>,
+        staging: &Staging,
+    ) -> Result<BlockData<'a>, HostError> {
+        let (frames, channels) = Self::block_shape(inputs, outputs);
         if channels > wire::WIRE_MAX_CHANNELS as usize
             || frames > staging.frame_capacity
             || events.len() > wire::WIRE_MAX_EVENTS as usize
@@ -1235,7 +1687,13 @@ impl RtLeg {
         if let Some(expected) = expected
             && let Some(pos) = self.held.iter().position(|&el| el & SEQ_MASK == expected)
         {
-            return Some(self.held.remove(pos));
+            let el = self.held.remove(pos);
+            self.note_frame_indexed_completion(
+                el & SEQ_MASK,
+                el & RESULT_FAILED != 0,
+                Some(expected),
+            );
+            return Some(el);
         }
         for _ in 0..self.result.capacity() {
             match self.result.try_pop() {
@@ -1250,6 +1708,7 @@ impl RtLeg {
                     let slot = usize::try_from(seq % u64::from(self.depth))
                         .expect("slot index always fits usize");
                     self.cleared[slot] = seq;
+                    self.note_frame_indexed_completion(seq, el & RESULT_FAILED != 0, expected);
                     if Some(seq) == expected {
                         return Some(el);
                     }
@@ -1696,5 +2155,434 @@ mod tests {
         let (mut leg, _submit_rx, _result_tx) = counted_leg(3, counters.clone());
         run_block(&mut leg, &INPUT, &mut output).unwrap();
         assert_eq!(counters.passthrough_submits.read(), 2);
+    }
+
+    // ---------------------------------------------------------------
+    // rf#1206 impl-s1 — crate-internal frame-indexed metadata plane.
+    // These tests pin coordinates, correlation and fallback states only;
+    // they are not positive evidence for the unswitched output data plane.
+    // ---------------------------------------------------------------
+
+    /// A leg armed with an explicit activation frame contract and the
+    /// crate-internal frame-indexed mode enabled. The mode is selected
+    /// after `arm`, the same ordering the composite attach seam uses.
+    fn metadata_leg(
+        depth: u32,
+        min_frames: u32,
+        max_frames: u32,
+    ) -> (RtLeg, Consumer<Submit>, Producer<u64>) {
+        let (submit_tx, submit_rx) = ruviform_rt::channel::<Submit>(depth as usize);
+        let (result_tx, result_rx) = ruviform_rt::channel::<u64>(depth as usize);
+        let mut leg = RtLeg::new(
+            depth,
+            depth - 1,
+            submit_tx,
+            result_rx,
+            RtLegCounters::fresh(),
+        );
+        leg.arm(Arc::new(Staging::new_with_frame_contract(
+            depth, min_frames, max_frames, 1,
+        )));
+        leg.set_frame_metadata_mode(FrameMetadataMode::FrameIndexedPcmV1);
+        (leg, submit_rx, result_tx)
+    }
+
+    /// One provenance-preserving block whose length is the slice length.
+    fn run_block_len(
+        leg: &mut RtLeg,
+        input: &[f32],
+        output: &mut [f32],
+    ) -> Result<EndpointProcessOutcome, HostError> {
+        use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut};
+        let in_list = [input];
+        let input_view = PlanarBufferView::new(&in_list).unwrap();
+        let inputs = [HostInput(&input_view)];
+        let mut out_list = [&mut *output];
+        let mut output_view = PlanarBufferViewMut::new(&mut out_list).unwrap();
+        let mut outputs = [HostOutput(&mut output_view)];
+        leg.process_with_provenance(
+            LifecycleState::Processing,
+            &inputs,
+            &mut outputs,
+            EventList::empty(u32::try_from(input.len()).unwrap()),
+            None,
+        )
+    }
+
+    /// Variable valid lengths consume half-open stream-frame spans.
+    /// The wire seq stays a monotone correlation key; after the first
+    /// tiny block it no longer equals the stream-frame position.
+    #[test]
+    fn frame_indexed_cursor_tracks_valid_variable_lengths() {
+        const DEPTH: u32 = 8;
+        let (mut leg, _submit_rx, _result_tx) = metadata_leg(DEPTH, 1, 128);
+        let input = [0.5_f32; 128];
+        let mut output = [0.0_f32; 128];
+        let lengths = [1_usize, 127, 1, 100, 99];
+        let starts = [0_u64, 1, 128, 129, 229];
+
+        for (index, (&length, &start)) in lengths.iter().zip(&starts).enumerate() {
+            run_block_len(&mut leg, &input[..length], &mut output[..length]).unwrap();
+            let seq = BLOCK_SEQ_FLAG | index as u64;
+            let entry = leg.frame_indexed_entry(seq).unwrap();
+            assert_eq!(entry.stream_start_frame, start);
+            assert_eq!(entry.frame_length, u32::try_from(length).unwrap());
+            assert_eq!(entry.generation, 1);
+            assert_eq!(entry.submit_disposition, FrameSubmitDisposition::Submitted);
+            assert_eq!(entry.completion_state, FrameCompletionState::Pending);
+            assert_eq!(entry.production_violation, None);
+            if index >= 2 {
+                assert_ne!(entry.stream_start_frame, index as u64);
+            }
+        }
+
+        assert_eq!(leg.frame_indexed_stream_position(), Some((1, 328)));
+        assert_eq!(leg.next_block, lengths.len() as u64);
+        assert_eq!(
+            leg.frame_indexed.as_ref().unwrap().entries.len(),
+            DEPTH as usize
+        );
+    }
+
+    /// Contract-invalid calls leave provenance metadata but do not
+    /// consume stream-frame span. A later valid call starts at the
+    /// uncompacted cursor — invalid stream time is never requantized.
+    #[test]
+    fn frame_indexed_contract_violations_do_not_advance_cursor() {
+        let (mut leg, _submit_rx, _result_tx) = metadata_leg(4, 4, 8);
+        let input = [0.5_f32; 8];
+        let mut output = [0.0_f32; 8];
+
+        run_block_len(&mut leg, &input[..2], &mut output[..2]).unwrap();
+        let below_min = leg.frame_indexed_entry(BLOCK_SEQ_FLAG).unwrap();
+        assert_eq!(
+            below_min.production_violation,
+            Some(FrameProductionViolation::BelowMinFrames)
+        );
+        assert_eq!(below_min.stream_start_frame, 0);
+        assert_eq!(leg.frame_indexed_stream_position(), Some((1, 0)));
+
+        run_block_len(&mut leg, &input[..0], &mut output[..0]).unwrap();
+        let zero = leg.frame_indexed_entry(BLOCK_SEQ_FLAG | 1).unwrap();
+        assert_eq!(
+            zero.production_violation,
+            Some(FrameProductionViolation::ZeroLength)
+        );
+        assert_eq!(leg.frame_indexed_stream_position(), Some((1, 0)));
+
+        let mut long_output = [0.0_f32; 9];
+        let long_input = [0.5_f32; 9];
+        assert!(matches!(
+            run_block_len(&mut leg, &long_input, &mut long_output),
+            Err(HostError::Ipc)
+        ));
+        assert_eq!(leg.next_block, 2);
+        assert!(leg.frame_indexed_entry(BLOCK_SEQ_FLAG | 2).is_none());
+        assert_eq!(
+            leg.frame_indexed_violations(),
+            Some((3, Some(FrameProductionViolation::AboveMaxFrames)))
+        );
+
+        run_block_len(&mut leg, &input[..4], &mut output[..4]).unwrap();
+        let valid = leg.frame_indexed_entry(BLOCK_SEQ_FLAG | 2).unwrap();
+        assert_eq!(valid.stream_start_frame, 0);
+        assert_eq!(valid.frame_length, 4);
+        assert_eq!(valid.production_violation, None);
+        assert_eq!(leg.frame_indexed_stream_position(), Some((1, 4)));
+    }
+
+    /// The production validator is generation- and shape-aware even
+    /// though normal reactivation resets the plane before the next
+    /// call. These are fail-closed classifications, never silent
+    /// legacy requantization.
+    #[test]
+    fn frame_production_violation_covers_generation_shape_and_wire_bounds() {
+        let staging = Staging::new_with_frame_contract(3, 2, 8, 7);
+        assert_eq!(
+            RtLeg::frame_production_violation(&staging, 6, 4, 1, 0),
+            Some(FrameProductionViolation::GenerationMismatch)
+        );
+        assert_eq!(
+            RtLeg::frame_production_violation(&staging, 7, 4, 0, 0),
+            Some(FrameProductionViolation::ChannelShape)
+        );
+        assert_eq!(
+            RtLeg::frame_production_violation(
+                &staging,
+                7,
+                4,
+                1,
+                wire::WIRE_MAX_EVENTS as usize + 1,
+            ),
+            Some(FrameProductionViolation::UnrepresentableBlock)
+        );
+        assert_eq!(
+            RtLeg::frame_production_violation(&staging, 7, 4, 1, 0),
+            None
+        );
+    }
+
+    /// Strict-alternation budget exhaustion is a defined submit drop.
+    /// Host-accepted stream time still advances; the cursor is not
+    /// rewound to compact later frames into the dropped span.
+    #[test]
+    fn frame_indexed_slot_busy_is_submit_drop_and_cursor_still_advances() {
+        let (mut leg, _submit_rx, _result_tx) = metadata_leg(2, 1, 8);
+        let input = [0.5_f32; 8];
+        let mut output = [0.0_f32; 8];
+        for (index, start) in [0_u64, 8, 16].iter().enumerate() {
+            run_block_len(&mut leg, &input, &mut output).unwrap();
+            let entry = leg
+                .frame_indexed_entry(BLOCK_SEQ_FLAG | index as u64)
+                .unwrap();
+            assert_eq!(entry.stream_start_frame, *start);
+        }
+
+        let dropped = leg.frame_indexed_entry(BLOCK_SEQ_FLAG | 2).unwrap();
+        assert_eq!(
+            dropped.submit_disposition,
+            FrameSubmitDisposition::DroppedSlotBusy
+        );
+        assert_eq!(
+            dropped.completion_state,
+            FrameCompletionState::SubmitDropped
+        );
+        assert!(!leg.frame_indexed_completion_positive(BLOCK_SEQ_FLAG | 2));
+        assert_eq!(leg.frame_indexed_stream_position(), Some((1, 24)));
+        assert_eq!(leg.frame_indexed.as_ref().unwrap().entries.len(), 2);
+    }
+
+    /// The defensive submit-channel-full arm records its own drop
+    /// disposition without changing the public fallback schema.
+    #[test]
+    fn frame_indexed_submit_channel_full_is_distinct_submit_drop() {
+        let (mut submit_tx, _submit_rx) = ruviform_rt::channel::<Submit>(2);
+        let (_result_tx, result_rx) = ruviform_rt::channel::<u64>(2);
+        for seq in 0..2 {
+            submit_tx
+                .try_push(Submit {
+                    seq: BLOCK_SEQ_FLAG | seq,
+                    generation: 1,
+                })
+                .unwrap();
+        }
+        let mut leg = RtLeg::new(2, 1, submit_tx, result_rx, RtLegCounters::fresh());
+        leg.arm(Arc::new(Staging::new_with_frame_contract(2, 1, 8, 1)));
+        leg.set_frame_metadata_mode(FrameMetadataMode::FrameIndexedPcmV1);
+        let input = [0.5_f32; 8];
+        let mut output = [0.0_f32; 8];
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+
+        let entry = leg.frame_indexed_entry(BLOCK_SEQ_FLAG).unwrap();
+        assert_eq!(
+            entry.submit_disposition,
+            FrameSubmitDisposition::DroppedSubmitChannelFull
+        );
+        assert_eq!(entry.completion_state, FrameCompletionState::SubmitDropped);
+        assert_eq!(entry.stream_start_frame, 0);
+        assert_eq!(leg.frame_indexed_stream_position(), Some((1, 8)));
+        assert!(!leg.frame_indexed_completion_positive(BLOCK_SEQ_FLAG));
+    }
+
+    /// Completion correlation follows the seq into host metadata: an
+    /// early completion is `Held`, extraction at its own horizon is
+    /// `Completed`, and `RESULT_FAILED` remains non-positive evidence.
+    #[test]
+    fn frame_indexed_completion_states_track_held_completed_and_failed() {
+        let (mut leg, mut submit_rx, mut result_tx) = metadata_leg(3, 1, 8);
+        let input = [0.5_f32; 8];
+        let mut output = [0.0_f32; 8];
+
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        while submit_rx.try_pop().is_ok() {}
+        result_tx.try_push(BLOCK_SEQ_FLAG).unwrap();
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        while submit_rx.try_pop().is_ok() {}
+        let held = leg.frame_indexed_entry(BLOCK_SEQ_FLAG).unwrap();
+        assert_eq!(held.completion_state, FrameCompletionState::Held);
+        assert!(!leg.frame_indexed_completion_positive(BLOCK_SEQ_FLAG));
+
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        while submit_rx.try_pop().is_ok() {}
+        assert_eq!(
+            leg.frame_indexed_entry(BLOCK_SEQ_FLAG)
+                .unwrap()
+                .completion_state,
+            FrameCompletionState::Completed
+        );
+        assert!(leg.frame_indexed_completion_positive(BLOCK_SEQ_FLAG));
+
+        result_tx.try_push(mark_failed(BLOCK_SEQ_FLAG | 1)).unwrap();
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        while submit_rx.try_pop().is_ok() {}
+        assert_eq!(
+            leg.frame_indexed_entry(BLOCK_SEQ_FLAG | 1)
+                .unwrap()
+                .completion_state,
+            FrameCompletionState::ResultFailed
+        );
+        assert!(!leg.frame_indexed_completion_positive(BLOCK_SEQ_FLAG | 1));
+    }
+
+    /// A completion first observed after its own output horizon is
+    /// `Late`: it still updates ordering/correlation bookkeeping but
+    /// can never become positive evidence.
+    #[test]
+    fn frame_indexed_late_completion_is_distinct_and_non_positive() {
+        let (mut leg, mut submit_rx, mut result_tx) = metadata_leg(3, 1, 8);
+        let input = [0.5_f32; 8];
+        let mut output = [0.0_f32; 8];
+
+        for _ in 0..3 {
+            run_block_len(&mut leg, &input, &mut output).unwrap();
+            while submit_rx.try_pop().is_ok() {}
+        }
+        assert_eq!(
+            leg.frame_indexed_entry(BLOCK_SEQ_FLAG)
+                .unwrap()
+                .completion_state,
+            FrameCompletionState::Pending
+        );
+
+        result_tx.try_push(BLOCK_SEQ_FLAG).unwrap();
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        while submit_rx.try_pop().is_ok() {}
+        assert_eq!(
+            leg.frame_indexed_completion_state(BLOCK_SEQ_FLAG),
+            Some(FrameCompletionState::Late)
+        );
+        assert!(!leg.frame_indexed_completion_positive(BLOCK_SEQ_FLAG));
+    }
+
+    /// Reactivation resets the stream cursor but not the monotone seq
+    /// counter. The old generation's entries are cutoff metadata, and
+    /// a late old-generation completion cannot become new-generation
+    /// positive evidence.
+    #[test]
+    fn frame_indexed_reactivation_separates_cursor_generation_and_seq() {
+        let (mut leg, mut submit_rx, mut result_tx) = metadata_leg(3, 1, 8);
+        let input = [0.5_f32; 8];
+        let mut output = [0.0_f32; 8];
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        while submit_rx.try_pop().is_ok() {}
+        assert_eq!(leg.frame_indexed_stream_position(), Some((1, 8)));
+
+        leg.arm(Arc::new(Staging::new_with_frame_contract(3, 1, 8, 2)));
+        assert_eq!(leg.frame_indexed_stream_position(), Some((2, 0)));
+        let old = leg.frame_indexed_entry(BLOCK_SEQ_FLAG).unwrap();
+        assert!(old.cutoff);
+
+        result_tx.try_push(BLOCK_SEQ_FLAG).unwrap();
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        while submit_rx.try_pop().is_ok() {}
+        let stale = leg.frame_indexed_entry(BLOCK_SEQ_FLAG).unwrap();
+        assert_eq!(
+            stale.completion_state,
+            FrameCompletionState::StaleGeneration
+        );
+        assert!(stale.cutoff);
+        assert!(!leg.frame_indexed_completion_positive(BLOCK_SEQ_FLAG));
+
+        let new = leg.frame_indexed_entry(BLOCK_SEQ_FLAG | 1).unwrap();
+        assert_eq!(new.generation, 2);
+        assert_eq!(new.stream_start_frame, 0);
+        assert_eq!(new.frame_length, 8);
+        assert!(new.seq > stale.seq);
+        assert_eq!(leg.next_block, 2);
+        assert_eq!(leg.frame_indexed_stream_position(), Some((2, 8)));
+    }
+
+    /// Publishes a successful staged output block the way the reader
+    /// would: payload and result first, the seq tag last.
+    fn publish_success_output(staging: &Staging, depth: u32, seq: u64, value: f32) {
+        let slot = usize::try_from(seq % u64::from(depth)).unwrap();
+        let stage = &staging.outs[slot];
+        stage.frames.store(8, Ordering::Relaxed);
+        stage.channels.store(1, Ordering::Relaxed);
+        stage
+            .result
+            .store(pack_result(ProcessResult::CONTINUE), Ordering::Relaxed);
+        for frame in 0..8 {
+            stage.samples[frame].store(value.to_bits(), Ordering::Relaxed);
+        }
+        stage.seq.store(seq, Ordering::Release);
+    }
+
+    /// Runs the existing current-window copy path once, with one real
+    /// staged completion at the block-count horizon.
+    fn copy_path_scenario(
+        frame_indexed: bool,
+    ) -> (EndpointProcessOutcome, [f32; 8], Vec<f32>, u32, u32) {
+        const DEPTH: u32 = 3;
+        let (submit_tx, _submit_rx) = ruviform_rt::channel::<Submit>(DEPTH as usize);
+        let (mut result_tx, result_rx) = ruviform_rt::channel::<u64>(DEPTH as usize);
+        let mut leg = RtLeg::new(
+            DEPTH,
+            DEPTH - 1,
+            submit_tx,
+            result_rx,
+            RtLegCounters::fresh(),
+        );
+        let staging = Arc::new(Staging::new_with_frame_contract(DEPTH, 1, 8, 1));
+        leg.arm(Arc::clone(&staging));
+        if frame_indexed {
+            leg.set_frame_metadata_mode(FrameMetadataMode::FrameIndexedPcmV1);
+        }
+        let input = [0.25_f32; 8];
+        let mut output = [0.0_f32; 8];
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        publish_success_output(&staging, DEPTH, BLOCK_SEQ_FLAG, 0.75);
+        result_tx.try_push(BLOCK_SEQ_FLAG).unwrap();
+        let outcome = run_block_len(&mut leg, &input, &mut output).unwrap();
+        (
+            outcome,
+            output,
+            leg.last_output.clone(),
+            leg.last_frames,
+            leg.last_channels,
+        )
+    }
+
+    /// Boundary test, not positive support: the metadata mode does
+    /// not switch output bytes, copy placement, pass-through history
+    /// or provenance onto the future frame-indexed output data plane.
+    #[test]
+    fn frame_indexed_metadata_mode_does_not_switch_output_copy_path() {
+        let legacy = copy_path_scenario(false);
+        let indexed = copy_path_scenario(true);
+        assert_eq!(legacy.0.result, indexed.0.result);
+        assert_eq!(legacy.0.provenance, indexed.0.provenance);
+        assert_eq!(legacy.0.provenance, ProcessOutcomeProvenance::Observed);
+        assert_eq!(
+            legacy
+                .1
+                .iter()
+                .map(|sample| sample.to_bits())
+                .collect::<Vec<_>>(),
+            indexed
+                .1
+                .iter()
+                .map(|sample| sample.to_bits())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(legacy.2, indexed.2);
+        assert_eq!(legacy.3, indexed.3);
+        assert_eq!(legacy.4, indexed.4);
+    }
+
+    /// Issue #22 lane supplement: enabling the metadata plane adds
+    /// only bounded indexed writes to `process`; fixture setup and the
+    /// warm-up call stay outside the no-allocation window.
+    #[test]
+    fn rt_frame_indexed_metadata_process_no_alloc() {
+        let (mut leg, _submit_rx, _result_tx) = metadata_leg(3, 1, 8);
+        let input = [0.5_f32; 8];
+        let mut output = [0.0_f32; 8];
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        assert_no_alloc::assert_no_alloc(|| {
+            run_block_len(&mut leg, &input, &mut output).unwrap();
+        });
+        assert_eq!(leg.frame_indexed_stream_position(), Some((1, 16)));
     }
 }

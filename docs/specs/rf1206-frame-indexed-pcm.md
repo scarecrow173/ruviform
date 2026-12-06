@@ -41,13 +41,21 @@ relations:
 
 # rf#1206 frame-indexed PCM delivery contract v1（impl-s0 freeze）
 
-> 本書は implementation slice `impl-s0` の contract/API freeze である。positive data plane、wire/shm migration、real ABI oracle、consumer migration は実装済みとして扱わない。実行していない Runtime/Formal/real ABI 検証を Pass とみなしてはならない。
+> 本書は implementation slice `impl-s0` で freeze された authoritative contract/API である。`impl-s1` では host 内部の stream-frame coordinate / metadata / budget plane を crate-internal gate 付きで実装したが、positive output/copy data plane、wire/shm migration、bridge/attestation integration、real ABI oracle、consumer migration は実装済みとして扱わない。実行していない Runtime/Formal/real ABI 検証を Pass とみなしてはならない。
 
 ## Purpose
 
 out-of-process L1 PCM delivery に、opt-in/versioned な frame-indexed contract `l1.frame_indexed_pcm.v1` を定義する。目的は、sub-`max_frames` positive split（例: `W128/B1`, `W128/B127`）を、physical process-call ordinal ではなく audio stream frame の座標で表現し、fixed frame latency と output placement を consumer-visible に一致させることである。
 
 本 slice では authoritative contract、resource algebra、Rust API 形状、fail-closed validation を固定する。positive delivery path は未接続であり、opt-in 要求は defined `Unsupported` rejection でなければならない。
+
+## Implementation status
+
+- `impl-s0`: contract identity、budget algebra、Rust scaffold、public fail-closed boundary を freeze 済み。
+- `impl-s1`: `ruviform-plugin-host` 内部に crate-internal explicit gate 付きの metadata plane を実装済み。host/L1 endpoint は activation/reactivation generation ごとの stream frame cursor、bounded submit/completion metadata、generation/cutoff state、slot busy/submit channel full の submit-drop disposition を所有する。wire seq は ordering/correlation key に限定し、stream start frame の導出には使わない。
+- `impl-s1` の metadata storage は direct-indexed fixed-depth (`D`) entry であり、RT path で heap allocation、HashMap/BTreeMap、unbounded scan、shm access、blocking lock を追加しない。entry サイズは impl-s0 budget `40 bytes/entry` を超えないことを compile-time assertion で固定する。ring reuse で上書きされた直前 occupant の completion classification だけは entry 内の bounded state として保持し、late completion と未観測を区別できるようにする。
+- public production attach、capability matrix、bridge attach、attestation から frame-indexed positive support は有効化していない。`PluginHost::prepare_endpoint_with_options(..., EndpointAttachOptions::frame_indexed_pcm_v1())` は引き続き `Err(HostError::Unsupported)` であり、`Verified` は存在しない。
+- output copy、current-window placement、public latency publication、ProcessOutcome provenance、wire v13 payload、shm layout、runner/child protocol は `impl-s1` でも未切替である。metadata plane は後続 output/copy 切替の内部座標・相関・budget 基盤であり、positive runtime evidence ではない。
 
 ## Contract identity and compatibility
 

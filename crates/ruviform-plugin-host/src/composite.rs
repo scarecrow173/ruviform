@@ -59,7 +59,7 @@ use crate::endpoint::{
 };
 use crate::l1::data::{
     EndpointDetachFailure, EndpointDetachReceipt, EndpointDetachStatus, EndpointDetachToken,
-    EndpointDetachUnknown, EndpointDetachUnobservability,
+    EndpointDetachUnknown, EndpointDetachUnobservability, FrameMetadataMode,
 };
 
 static COMPOSITE_RUN_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -1576,6 +1576,19 @@ impl PluginHost {
         handle: PluginHandle,
         bounds: EndpointBounds,
     ) -> Result<PluginEndpoint, HostError> {
+        self.attach_endpoint_with_frame_metadata_mode(handle, bounds, FrameMetadataMode::Disabled)
+    }
+
+    /// The crate-internal metadata-plane seam. Production attach
+    /// passes `Disabled`; impl-s1 tests may explicitly select the
+    /// frame-indexed mode without changing the public opt-in
+    /// fail-closed boundary.
+    fn attach_endpoint_with_frame_metadata_mode(
+        &mut self,
+        handle: PluginHandle,
+        bounds: EndpointBounds,
+        frame_metadata_mode: FrameMetadataMode,
+    ) -> Result<PluginEndpoint, HostError> {
         let detach_token = EndpointDetachToken::new(
             self.run_id,
             handle.slot(),
@@ -1603,7 +1616,8 @@ impl PluginHost {
                 // `drain_endpoint_channels` moves it home, leaving
                 // the instance attachable/processable (the
                 // `prepare_endpoint` post-take contract).
-                let endpoint = L1Endpoint::from(parts);
+                let mut endpoint = L1Endpoint::from(parts);
+                endpoint.set_frame_metadata_mode(frame_metadata_mode);
                 // `Activated`/`Processing` implies a staging ring,
                 // which implies a recorded sample rate — and
                 // `in_scratch` for bound-validated shapes cannot
@@ -2834,12 +2848,53 @@ mod tests {
             .unwrap();
         assert_eq!(endpoint.bounds(), bounds);
         assert_eq!(endpoint.latency_frames(), 1024);
+        assert_eq!(endpoint.frame_metadata_mode(), FrameMetadataMode::Disabled);
         drop(endpoint);
         assert!(host.try_recv_notification().is_none());
         let default_options = host
             .prepare_endpoint_with_options(handle, bounds, EndpointAttachOptions::default())
             .unwrap();
         assert_eq!(default_options.latency_frames(), 1024);
+        assert_eq!(
+            default_options.frame_metadata_mode(),
+            FrameMetadataMode::Disabled
+        );
+    }
+
+    /// The impl-s1 activation seam is explicit and crate-internal:
+    /// a test can enable metadata mode through the private attach
+    /// helper, while the production attach entry point always leaves
+    /// it disabled and keeps the externally visible latency unchanged.
+    #[test]
+    fn frame_metadata_internal_gate_is_explicit_and_public_attach_stays_disabled() {
+        let mut host = PluginHost::new();
+        let handle = host.mint(Slot::OutOfProcess(Box::new(L1Instance::test_fixture(
+            LifecycleState::Processing,
+            Some(512),
+        ))));
+        let bounds = bounds(512, 2);
+
+        let internal = host
+            .attach_endpoint_with_frame_metadata_mode(
+                handle,
+                bounds,
+                FrameMetadataMode::FrameIndexedPcmV1,
+            )
+            .unwrap();
+        assert_eq!(
+            internal.frame_metadata_mode(),
+            FrameMetadataMode::FrameIndexedPcmV1
+        );
+        assert_eq!(internal.latency_frames(), 1024);
+        drop(internal);
+        assert!(host.try_recv_notification().is_none());
+
+        let production = host.attach_endpoint(handle, bounds).unwrap();
+        assert_eq!(
+            production.frame_metadata_mode(),
+            FrameMetadataMode::Disabled
+        );
+        assert_eq!(production.latency_frames(), 1024);
     }
 
     // ---------------------------------------------------------------
