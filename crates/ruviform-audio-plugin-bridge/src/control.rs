@@ -17,6 +17,7 @@ use ruviform_plugin_core::{CapabilityGeneration, EventKind, ProcessResult};
 use ruviform_plugin_host::{EndpointDetachToken, ProcessOutcomeProvenance};
 use ruviform_rt::{Consumer, Producer};
 
+use crate::attach::FrameIndexedPcmSurface;
 use crate::status::{Counter, NodeStatus};
 
 /// Maximum number of items in one fixed-size scheduled control group.
@@ -664,6 +665,7 @@ pub struct PluginNodeControl {
     status: Arc<NodeStatus>,
     frame_base: TimeBase,
     endpoint_detach_token: Option<EndpointDetachToken>,
+    frame_indexed_pcm: FrameIndexedPcmSurface,
     next_scheduled_group: u64,
     scheduled_retention: Vec<(u64, Arc<TransportPlan<EventKind>>)>,
 }
@@ -676,6 +678,7 @@ impl PluginNodeControl {
         status: Arc<NodeStatus>,
         frame_base: TimeBase,
         endpoint_detach_token: Option<EndpointDetachToken>,
+        frame_indexed_pcm: FrameIndexedPcmSurface,
     ) -> Self {
         Self {
             tx,
@@ -684,6 +687,7 @@ impl PluginNodeControl {
             status,
             frame_base,
             endpoint_detach_token,
+            frame_indexed_pcm,
             next_scheduled_group: 1,
             scheduled_retention: Vec::with_capacity(SCHEDULED_PLAN_RETENTION_CAPACITY),
         }
@@ -697,6 +701,17 @@ impl PluginNodeControl {
     #[must_use]
     pub const fn endpoint_detach_token(&self) -> Option<EndpointDetachToken> {
         self.endpoint_detach_token
+    }
+
+    /// Consumer-visible frame-indexed PCM contract/budget/attestation
+    /// surface captured at attach. This remains available after the RT node
+    /// moves into the graph; it is metadata only and does not imply runtime
+    /// verification unless [`FrameIndexedPcmSurface::runtime_verified`] is true.
+    ///
+    /// **RT contract:** non-RT — control-surface read.
+    #[must_use]
+    pub const fn frame_indexed_pcm(&self) -> &FrameIndexedPcmSurface {
+        &self.frame_indexed_pcm
     }
 
     /// The attach-time frame base — the same `AttachConfig::frame_base`

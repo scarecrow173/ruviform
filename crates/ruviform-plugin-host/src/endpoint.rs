@@ -48,8 +48,9 @@ use ruviform_audio_core::{
     AudioBuffer, AudioBufferViewMut, BufferSpec, ChannelLayout, SampleRate, SpeakerMask,
 };
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, EventList, HostError, HostInput, HostOutput, L1PcmDeliveryContract,
-    LifecycleError, LifecycleEvent, LifecycleState, PrepareError, ProcessResult, TransportInfo,
+    BufferView, BufferViewMut, EventList, FrameIndexedPcmBudget, HostError, HostInput, HostOutput,
+    L1PcmDeliveryContract, LifecycleError, LifecycleEvent, LifecycleState, PrepareError,
+    ProcessResult, TransportInfo,
 };
 use ruviform_rt::{Consumer, Producer, Retirer, RtContext};
 
@@ -99,9 +100,11 @@ pub struct EndpointBounds {
 ///
 /// The default is the legacy block-count PCM delivery contract. Selecting
 /// frame-indexed PCM v1 is a distinct request, never an implicit upgrade.
-/// In impl-s0 the positive data plane is intentionally unavailable, so
-/// [`PluginHost::prepare_endpoint_with_options`] rejects that request with
-/// [`HostError::Unsupported`] before detaching or mutating an endpoint leg.
+/// In impl-s4, [`PluginHost::prepare_endpoint_with_options`] accepts that
+/// request only for an L1 out-of-process audio endpoint whose activated
+/// geometry forms a finite frame-indexed resource budget. L0, video and
+/// unknown future contracts remain defined pre-mutation rejections; none of
+/// them silently degrades to legacy.
 ///
 /// [`PluginHost::prepare_endpoint_with_options`]: crate::PluginHost::prepare_endpoint_with_options
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -180,6 +183,11 @@ pub struct PluginEndpoint {
     /// Reported pipeline latency in frames — `0` for L0,
     /// `lookahead_blocks × activated max_frames` for L1.
     latency_frames: u32,
+    /// PCM delivery contract selected at endpoint attach.
+    pcm_delivery_contract: L1PcmDeliveryContract,
+    /// Authoritative frame-indexed resource budget, present only for an
+    /// endpoint explicitly minted under `l1.frame_indexed_pcm.v1`.
+    frame_indexed_pcm_budget: Option<FrameIndexedPcmBudget>,
     /// The detach-observation token — `Some` only for an L1 endpoint minted
     /// through the composite. L0 endpoints have no out-of-process leg-return
     /// boundary to observe, so they carry `None` rather than a fake receipt
@@ -206,6 +214,8 @@ impl PluginEndpoint {
             bound,
             in_scratch,
             latency_frames,
+            pcm_delivery_contract: L1PcmDeliveryContract::LegacyBlockCount,
+            frame_indexed_pcm_budget: None,
             detach_token: None,
         }
     }
@@ -216,6 +226,17 @@ impl PluginEndpoint {
             EndpointInner::L1(endpoint) => endpoint.frame_metadata_mode(),
             EndpointInner::L0(_) => FrameMetadataMode::Disabled,
         }
+    }
+
+    /// Marks this endpoint as an explicit frame-indexed PCM v1 attach and
+    /// carries the host-authoritative budget computed from activation geometry.
+    ///
+    /// **RT contract:** non-RT only — attach-time assembly.
+    #[must_use]
+    pub(crate) const fn with_frame_indexed_pcm_v1(mut self, budget: FrameIndexedPcmBudget) -> Self {
+        self.pcm_delivery_contract = L1PcmDeliveryContract::FrameIndexedPcmV1;
+        self.frame_indexed_pcm_budget = Some(budget);
+        self
     }
 
     /// Pins the L1 detach-observation token at composite attach time.
@@ -255,6 +276,27 @@ impl PluginEndpoint {
     #[must_use]
     pub const fn detach_token(&self) -> Option<EndpointDetachToken> {
         self.detach_token
+    }
+
+    /// The PCM delivery contract selected at attach time. Legacy endpoints
+    /// report [`L1PcmDeliveryContract::LegacyBlockCount`]; frame-indexed mode
+    /// is present only when the caller explicitly opted in and the host
+    /// validated the L1 activation geometry.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn pcm_delivery_contract(&self) -> L1PcmDeliveryContract {
+        self.pcm_delivery_contract
+    }
+
+    /// The finite frame-indexed resource budget minted with this endpoint.
+    /// `None` means the endpoint is not a positive frame-indexed PCM v1
+    /// attach; it never means an unlimited budget.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn frame_indexed_pcm_budget(&self) -> Option<FrameIndexedPcmBudget> {
+        self.frame_indexed_pcm_budget
     }
 
     /// The attached block-size ceiling (`bound.max_frames`).

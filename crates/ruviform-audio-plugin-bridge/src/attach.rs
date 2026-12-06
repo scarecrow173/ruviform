@@ -14,13 +14,14 @@ use ruviform_audio::typed::OfflineRenderSupport;
 use ruviform_audio_core::midi_input::TimedMidiInput;
 use ruviform_media_core::{DeliveryPolicy, InBlockTransportSupport, ScheduleBudget, TimeBase};
 use ruviform_plugin_core::{
-    BusDescriptor, LifecycleState, PluginArtifactIdentity, PluginHostMode, PluginProvenance,
-    ProcessConfig, ProvenanceAuthority, ProvenanceField, StateCaptureAgreementCapability,
-    contract_from_process_config, stable_state_capture_boundary,
+    BusDescriptor, FrameIndexedPcmBudget, L1PcmDeliveryContract, LifecycleState,
+    PluginArtifactIdentity, PluginHostMode, PluginProvenance, ProcessConfig, ProvenanceAuthority,
+    ProvenanceField, StateCaptureAgreementCapability, contract_from_process_config,
+    stable_state_capture_boundary,
 };
 use ruviform_plugin_host::{
     BusReport, EndpointAttachOptions, EndpointBounds, HostCommand, HostError, HostReply,
-    PluginHandle, PluginHost,
+    PluginEndpoint, PluginHandle, PluginHost,
 };
 use ruviform_rt::channel;
 
@@ -749,11 +750,10 @@ fn is_lower_hex_sha256(value: &str) -> bool {
 /// `OfflineRenderSupport` baseline scope.
 pub const L1_FRAME_INDEXED_PCM_V1_ATTESTATION_SCOPE: &str = "L1FrameIndexedPcmV1";
 
-/// Non-positive attestation states representable in impl-s0.
+/// Attestation states representable in impl-s4.
 ///
-/// There is intentionally no `Verified` variant: the positive frame-indexed
-/// runtime/data-plane evidence does not exist yet, so this scaffold cannot
-/// mint or project a positive verification claim.
+/// `RuntimeVerified` is scoped implementation/runtime evidence only. It is
+/// never real ABI evidence and never an rf#1071 offline-equivalence claim.
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
 #[non_exhaustive]
@@ -767,13 +767,17 @@ pub enum FrameIndexedPcmAttestationStatus {
     Unsupported,
     /// Verification ran and failed.
     Failed,
+    /// Runtime verification measured the exact endpoint latency and budget
+    /// carried by this attestation. This is implementation/runtime evidence
+    /// only — never real ABI or `rf#1071` offline-equivalence evidence.
+    RuntimeVerified,
 }
 
 /// Construction failure for [`FrameIndexedPcmAttestation`].
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FrameIndexedPcmAttestationError {
-    /// A non-`Declared` status requires a non-empty reason.
+    /// A non-`Declared` non-`RuntimeVerified` status requires a non-empty reason.
     MissingDetail,
 }
 
@@ -787,16 +791,18 @@ impl core::fmt::Display for FrameIndexedPcmAttestationError {
 
 impl core::error::Error for FrameIndexedPcmAttestationError {}
 
-/// Scoped frame-indexed PCM attestation scaffold.
+/// Scoped frame-indexed PCM attestation.
 ///
-/// This type can name the new scope and carry non-positive status only. It
-/// has no `verified` constructor and no projection into
-/// `OfflineRenderSupport`; positive evidence must introduce a separately
-/// reviewed positive path in a later implementation slice.
+/// The positive form is deliberately narrow: `RuntimeVerified` carries only
+/// the measured endpoint latency and host-authoritative budget scope. It has
+/// no projection into `OfflineRenderSupport` and does not attest real ABI
+/// identity, plugin correctness, capture provenance, or offline equivalence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameIndexedPcmAttestation {
     status: FrameIndexedPcmAttestationStatus,
     detail: String,
+    endpoint_latency_frames: Option<u32>,
+    budget: Option<FrameIndexedPcmBudget>,
 }
 
 impl FrameIndexedPcmAttestation {
@@ -805,19 +811,51 @@ impl FrameIndexedPcmAttestation {
         detail: impl Into<String>,
     ) -> Result<Self, FrameIndexedPcmAttestationError> {
         let detail = detail.into();
-        if !matches!(status, FrameIndexedPcmAttestationStatus::Declared) && detail.is_empty() {
+        if matches!(
+            status,
+            FrameIndexedPcmAttestationStatus::NotRun
+                | FrameIndexedPcmAttestationStatus::Unsupported
+                | FrameIndexedPcmAttestationStatus::Failed
+        ) && detail.is_empty()
+        {
             return Err(FrameIndexedPcmAttestationError::MissingDetail);
         }
-        Ok(Self { status, detail })
+        Ok(Self {
+            status,
+            detail,
+            endpoint_latency_frames: None,
+            budget: None,
+        })
     }
 
     /// Contract declared, without support or evidence.
     ///
     /// # Errors
     ///
-    /// Infallible in impl-s0; returns `Result` for constructor symmetry.
+    /// Infallible in this implementation slice; returns `Result` for constructor symmetry.
     pub fn declared() -> Result<Self, FrameIndexedPcmAttestationError> {
         Self::new(FrameIndexedPcmAttestationStatus::Declared, "")
+    }
+
+    /// Runtime verification evidence for one exact frame-indexed endpoint
+    /// geometry. The values are the measured scope, not a hint: projection is
+    /// positive only when the attached endpoint reports the same contract,
+    /// latency and host-authoritative budget. This constructor does not inspect
+    /// any plugin binary and must not be used as real ABI or offline-render
+    /// evidence.
+    ///
+    /// # Errors
+    ///
+    /// Infallible in this implementation slice; returns `Result` for
+    /// constructor symmetry.
+    pub fn runtime_verified(
+        endpoint_latency_frames: u32,
+        budget: FrameIndexedPcmBudget,
+    ) -> Result<Self, FrameIndexedPcmAttestationError> {
+        let mut attestation = Self::new(FrameIndexedPcmAttestationStatus::RuntimeVerified, "")?;
+        attestation.endpoint_latency_frames = Some(endpoint_latency_frames);
+        attestation.budget = Some(budget);
+        Ok(attestation)
     }
 
     /// Verification has not run.
@@ -853,16 +891,106 @@ impl FrameIndexedPcmAttestation {
         L1_FRAME_INDEXED_PCM_V1_ATTESTATION_SCOPE
     }
 
-    /// The non-positive attestation status.
+    /// The attestation status.
     #[must_use]
     pub const fn status(&self) -> FrameIndexedPcmAttestationStatus {
         self.status
+    }
+
+    /// The measured endpoint latency scope, present only for
+    /// [`FrameIndexedPcmAttestationStatus::RuntimeVerified`].
+    #[must_use]
+    pub const fn endpoint_latency_frames(&self) -> Option<u32> {
+        self.endpoint_latency_frames
+    }
+
+    /// The measured frame-indexed resource budget scope, present only for
+    /// [`FrameIndexedPcmAttestationStatus::RuntimeVerified`].
+    #[must_use]
+    pub const fn budget(&self) -> Option<FrameIndexedPcmBudget> {
+        self.budget
+    }
+
+    /// Exact runtime scope match against an attached endpoint. Only a
+    /// `RuntimeVerified` attestation can match; declaration, non-run,
+    /// unsupported, failed and every rf#1071 offline attestation are not
+    /// frame-indexed positive evidence.
+    #[must_use]
+    pub fn matches_endpoint(&self, endpoint: &PluginEndpoint) -> bool {
+        matches!(
+            self.status,
+            FrameIndexedPcmAttestationStatus::RuntimeVerified
+        ) && endpoint.pcm_delivery_contract() == L1PcmDeliveryContract::FrameIndexedPcmV1
+            && self.endpoint_latency_frames == Some(endpoint.latency_frames())
+            && self.budget == endpoint.frame_indexed_pcm_budget()
     }
 
     /// The status rationale.
     #[must_use]
     pub fn detail(&self) -> &str {
         &self.detail
+    }
+}
+
+/// Consumer-visible frame-indexed attach surface captured before the RT
+/// endpoint moves into the node.
+///
+/// `budget = None` means no positive frame-indexed endpoint was attached; it
+/// never means an unlimited budget. `runtime_verified` is true only when an
+/// exact [`FrameIndexedPcmAttestationStatus::RuntimeVerified`] scope matched
+/// this endpoint at attach time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameIndexedPcmSurface {
+    pcm_delivery_contract: L1PcmDeliveryContract,
+    endpoint_latency_frames: u32,
+    budget: Option<FrameIndexedPcmBudget>,
+    attestation: Option<FrameIndexedPcmAttestation>,
+    runtime_verified: bool,
+}
+
+impl FrameIndexedPcmSurface {
+    fn new(endpoint: &PluginEndpoint, attestation: Option<FrameIndexedPcmAttestation>) -> Self {
+        let runtime_verified = attestation
+            .as_ref()
+            .is_some_and(|a| a.matches_endpoint(endpoint));
+        Self {
+            pcm_delivery_contract: endpoint.pcm_delivery_contract(),
+            endpoint_latency_frames: endpoint.latency_frames(),
+            budget: endpoint.frame_indexed_pcm_budget(),
+            attestation,
+            runtime_verified,
+        }
+    }
+
+    /// The endpoint PCM delivery contract selected at attach.
+    #[must_use]
+    pub const fn pcm_delivery_contract(&self) -> L1PcmDeliveryContract {
+        self.pcm_delivery_contract
+    }
+
+    /// The latency the node/render path must use for this endpoint.
+    #[must_use]
+    pub const fn endpoint_latency_frames(&self) -> u32 {
+        self.endpoint_latency_frames
+    }
+
+    /// The finite host-authoritative budget for a positive frame-indexed
+    /// endpoint; `None` for every legacy/non-frame-indexed endpoint.
+    #[must_use]
+    pub const fn budget(&self) -> Option<FrameIndexedPcmBudget> {
+        self.budget
+    }
+
+    /// The scoped frame-indexed attestation supplied at attach, if any.
+    #[must_use]
+    pub fn attestation(&self) -> Option<&FrameIndexedPcmAttestation> {
+        self.attestation.as_ref()
+    }
+
+    /// Whether exact runtime verification scope matched this endpoint.
+    #[must_use]
+    pub const fn runtime_verified(&self) -> bool {
+        self.runtime_verified
     }
 }
 
@@ -946,6 +1074,9 @@ pub struct Attached {
     /// block (or faster) with [`InputTx::pump`] against an open
     /// `MidiInput`.
     pub input_tx: Option<InputTx>,
+    /// Consumer-visible frame-indexed PCM contract/budget/attestation
+    /// surface captured before endpoint ownership moved into the RT node.
+    pub frame_indexed_pcm: FrameIndexedPcmSurface,
 }
 
 /// Defined attach failure.
@@ -993,14 +1124,14 @@ pub fn attach(
     handle: PluginHandle,
     cfg: &AttachConfig,
 ) -> Result<Attached, AttachError> {
-    attach_inner(host, handle, cfg, None, AttachOptions::legacy())
+    attach_inner(host, handle, cfg, None, None, AttachOptions::legacy())
 }
 
 /// `attach` with additive attach options.
 ///
-/// In impl-s0, `AttachOptions::frame_indexed_pcm_v1()` is fail-closed: the
-/// host endpoint rejects it with `HostError::Unsupported` and this function
-/// returns [`AttachError::Host`] without silently degrading to legacy mode.
+/// `AttachOptions::frame_indexed_pcm_v1()` is an explicit opt-in. The host
+/// accepts it only for a coherent L1 audio endpoint; incapable routes return
+/// [`AttachError::Host`] without silently degrading to legacy mode.
 ///
 /// **RT contract:** non-RT only.
 ///
@@ -1013,7 +1144,7 @@ pub fn attach_with_options(
     cfg: &AttachConfig,
     options: AttachOptions,
 ) -> Result<Attached, AttachError> {
-    attach_inner(host, handle, cfg, None, options)
+    attach_inner(host, handle, cfg, None, None, options)
 }
 
 /// `attach` に scoped offline render attestation を明示入力する additive seam。
@@ -1040,6 +1171,7 @@ pub fn attach_with_offline_attestation(
         handle,
         cfg,
         Some(attestation.clone()),
+        None,
         AttachOptions::legacy(),
     )
 }
@@ -1061,7 +1193,32 @@ pub fn attach_with_offline_attestation_and_options(
     attestation: &OfflineRenderAttestation,
     options: AttachOptions,
 ) -> Result<Attached, AttachError> {
-    attach_inner(host, handle, cfg, Some(attestation.clone()), options)
+    attach_inner(host, handle, cfg, Some(attestation.clone()), None, options)
+}
+
+/// `attach` with additive attach options and a scoped frame-indexed PCM
+/// attestation.
+///
+/// The attestation is never promoted by declaration, contract identity,
+/// `rf#1071` offline evidence, or implementation availability. Only the
+/// exact endpoint contract + latency + host-authoritative budget scope in a
+/// [`FrameIndexedPcmAttestationStatus::RuntimeVerified`] attestation makes
+/// [`FrameIndexedPcmSurface::runtime_verified`] true. A mismatch leaves the
+/// attach usable but non-positive and auditable.
+///
+/// **RT contract:** non-RT only.
+///
+/// # Errors
+///
+/// Same as [`attach`].
+pub fn attach_with_frame_indexed_attestation_and_options(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    cfg: &AttachConfig,
+    attestation: &FrameIndexedPcmAttestation,
+    options: AttachOptions,
+) -> Result<Attached, AttachError> {
+    attach_inner(host, handle, cfg, None, Some(attestation.clone()), options)
 }
 
 fn artifact_value(artifact: &OfflinePluginArtifact) -> &str {
@@ -1163,6 +1320,7 @@ fn attach_inner(
     handle: PluginHandle,
     cfg: &AttachConfig,
     attestation: Option<OfflineRenderAttestation>,
+    frame_indexed_attestation: Option<FrameIndexedPcmAttestation>,
     options: AttachOptions,
 ) -> Result<Attached, AttachError> {
     validate_buses(&cfg.buses, None).map_err(AttachError::Bus)?;
@@ -1191,6 +1349,7 @@ fn attach_inner(
         .map_err(AttachError::Host)?;
     let endpoint_detach_token = endpoint.detach_token();
     let endpoint_latency = endpoint.latency_frames();
+    let frame_indexed_pcm = FrameIndexedPcmSurface::new(&endpoint, frame_indexed_attestation);
     let offline_support = attestation
         .as_ref()
         .map_or(OfflineRenderSupport::Unknown, |a| {
@@ -1249,11 +1408,13 @@ fn attach_inner(
         status,
         cfg.frame_base,
         endpoint_detach_token,
+        frame_indexed_pcm.clone(),
     );
     Ok(Attached {
         node,
         control,
         ports,
         input_tx,
+        frame_indexed_pcm,
     })
 }

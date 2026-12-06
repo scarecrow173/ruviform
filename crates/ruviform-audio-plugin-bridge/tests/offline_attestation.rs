@@ -675,7 +675,7 @@ fn production_plugin_node_without_attestation_is_rejected_by_preflight() {
 }
 
 #[test]
-fn frame_indexed_attach_is_fail_closed_and_never_offline_verified() {
+fn frame_indexed_attach_is_rejected_on_l0_and_never_offline_verified() {
     let mut host = PluginHost::new();
     host.register_factory(Box::new(PassthroughFactory));
     let HostReply::Instantiated { handle } = host
@@ -716,7 +716,7 @@ fn frame_indexed_attach_is_fail_closed_and_never_offline_verified() {
 }
 
 #[test]
-fn frame_indexed_attestation_scaffold_cannot_construct_verified() {
+fn frame_indexed_attestation_scaffold_keeps_non_positive_states_explicit() {
     assert_eq!(
         FrameIndexedPcmAttestation::not_run(""),
         Err(FrameIndexedPcmAttestationError::MissingDetail)
@@ -728,8 +728,11 @@ fn frame_indexed_attestation_scaffold_cannot_construct_verified() {
         ),
         (
             FrameIndexedPcmAttestationStatus::Unsupported,
-            (|| FrameIndexedPcmAttestation::unsupported("impl-s0 positive data plane absent"))
-                as fn() -> _,
+            (|| {
+                FrameIndexedPcmAttestation::unsupported(
+                    "positive data plane unsupported on this input",
+                )
+            }) as fn() -> _,
         ),
         (
             FrameIndexedPcmAttestationStatus::NotRun,

@@ -2,7 +2,7 @@
 id: "TSPEC-RqP6mKiHI5UyCsGe2ERMAA"
 type: "test-spec"
 status: "proposed"
-title: "rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2/impl-s3 テスト仕様"
+title: "rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2/impl-s3/impl-s4 テスト仕様"
 created: "2026-12-06"
 updated: "2026-12-06"
 owners: []
@@ -37,15 +37,15 @@ relations:
   deferred-by: []
 ---
 
-# rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2/impl-s3 テスト仕様
+# rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2/impl-s3/impl-s4 テスト仕様
 
-> 本書は `impl-s0` の fail-closed/negative/non-regression test、`impl-s1` の host-internal metadata plane test、`impl-s2` の wire/shm/runner migration decision（経路A）test、`impl-s3` の crate-internal positive data plane deterministic test、および後続 slice へ残る runtime/formal/real ABI verification requirement を分離する。実行していない検証を Pass と書かない。
+> 本書は `impl-s0` の fail-closed/negative/non-regression test、`impl-s1` の host-internal metadata plane test、`impl-s2` の wire/shm/runner migration decision（経路A）test、`impl-s3` の crate-internal positive data plane deterministic test、`impl-s4` の public bridge/attestation integration test、および後続 slice へ残る runtime/formal/real ABI verification requirement を分離する。実行していない検証を Pass と書かない。
 
 ## Purpose
 
 `docs/specs/rf1206-frame-indexed-pcm.md` の contract freeze が、legacy default を変えず、positive delivery を誤って有効化せず、capability/attestation が `Verified` を発行しないことを検証する。`impl-s1` では crate-internal metadata plane の stream cursor、seq demotion、submit/completion state、generation/cutoff、budget exhaustion、RT no-allocation boundary、output-copy 非切替を deterministic test で固定する。`impl-s2` では経路A（host-owned metadata 十分）の根拠として、wire v13/shm layout 非変更、reader/registry retrieval path、bounded retention、strict validation 非回帰を固定する。impl-s3 の crate-internal positive frame-indexed output/copy deterministic test は実施済み evidence として記録するが、Runtime Verification Pass、real ABI oracle Pass、`Verified` attestation ではない。
 
-## impl-s0 で必須の scaffold/negative/non-regression tests
+## impl-s0/impl-s4 の scaffold/negative/non-regression tests
 
 ### plugin-core
 
@@ -58,22 +58,24 @@ relations:
 
 ### plugin-host
 
-- `prepare_endpoint_with_options_fail_closes_frame_indexed_pcm_v1`
-  - `EndpointAttachOptions::frame_indexed_pcm_v1()` が `Err(HostError::Unsupported)` を返す。
-  - rejection 後に legacy/default attach が成功し、endpoint leg を poisoned/checked-out のまま残さない。
+- `prepare_endpoint_with_options_opens_frame_indexed_pcm_v1_on_l1`
+  - coherent な L1 audio endpoint で explicit opt-in が成功し、contract/budget/fixed latencyを公開する。
+- `prepare_endpoint_with_options_rejects_frame_indexed_pcm_v1_on_l0`
+  - L0で `Err(HostError::Unsupported)` を返し、legacyへ黙って降格しない。
   - `EndpointAttachOptions::default()` と explicit legacy が既存 latency/bounds semantics を維持する。
 - 既存 endpoint/proxy contract tests は変更しない。特に `l1_proxy_e2e.rs`、delivery budget tests、RT leg tests の oracle を弱めない。
 
 ### audio-plugin-bridge
 
-- `frame_indexed_attach_is_fail_closed_and_never_offline_verified`
-  - `attach_with_options(..., AttachOptions::frame_indexed_pcm_v1())` が `AttachError::Host(HostError::Unsupported)` を返す。
-  - その後 legacy attach が成功し、rf#1071 baseline の no-attestation projection が `OfflineRenderSupport::Unknown` のままである。
-- `frame_indexed_attestation_scaffold_cannot_construct_verified`
-  - `FrameIndexedPcmAttestation` が `L1FrameIndexedPcmV1` scope identity を返し、`Declared`/`Unsupported`/`NotRun` 以外に positive projection を持たない。
-  - 空 detail を fail-closed に拒否する。
-- `frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s0`
-  - L1 capability row は `contract=Declared`、`positive_delivery=Unsupported`、`attestation=Unavailable`。
+- `positive_attach_exposes_budget_and_exact_runtime_attestation_scope`
+  - production L1 test-worker attachで contract、host-authoritative budget、fixed latencyが `FrameIndexedPcmSurface` と control surfaceへ公開される。
+  - exact `RuntimeVerified` scopeだけが `runtime_verified=true` になり、render compile planの `total_latency` が同じ latencyを使う。
+- `mismatched_or_declared_attestation_is_not_promoted`
+  - latency mismatch、Declared、NotRun は positive projectionへ昇格しない。
+- `warmup_fallback_is_reported_as_substituted_not_observed` / `missing_fallback_is_reported_as_unobservable_not_observed`
+  - warmupと deterministic missing が bridge `ProcessOutcomeReport` 上で `Observed` に昇格しない。
+- `frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s4`
+  - L1 capability row は `contract=Declared`、`positive_delivery=Declared`、`attestation=Declared`。
   - L0/CLAP/VST3 rows は contract を `Unavailable` とし、どの row も `Verified` でない。
 - 既存 rf#1071 baseline tests と `callback_chunk_128_probe` negative assertion を変更しない。
 
@@ -110,9 +112,9 @@ relations:
 ### gate / output-copy boundary / RT boundary
 
 - `frame_metadata_internal_gate_is_explicit_and_public_attach_stays_disabled`
-  - metadata mode は crate-internal explicit seam からのみ有効化でき、production attach は `Disabled` のままである。public latency value は変わらない。
-- `prepare_endpoint_with_options_fail_closes_frame_indexed_pcm_v1`
-  - impl-s0 の public fail-closed test を維持し、legacy/default attach では metadata mode が accidental activation されないことも固定する。
+  - metadata mode は crate-internal explicit seam または validated public frame-indexed opt-in からのみ有効化でき、legacy production attach は `Disabled` のままである。public latency value は変わらない。
+- `prepare_endpoint_with_options_opens_frame_indexed_pcm_v1_on_l1` / `prepare_endpoint_with_options_rejects_frame_indexed_pcm_v1_on_l0`
+  - legacy/default attach では metadata mode が accidental activation されず、L1 positive opt-inだけが validated positive modeへ到達することを固定する。
 - `frame_indexed_metadata_mode_does_not_switch_output_copy_path`（impl-s1/impl-s2 時点の historical boundary）
   - 当時は metadata mode active でも current-window copy、output bytes、pass-through history、ProcessOutcome provenance が legacy path と一致することを固定した。impl-s3 で internal positive mode は output copy を切り替えるため、この oracle は削除・弱化せず `legacy_disabled_mode_keeps_current_window_copy_path`（legacy disabled mode 非切替）と `internal_positive_mode_switches_copy_path_and_fails_closed`（internal positive mode 切替 + fail-closed fallback）へ分解した。
 - `rt_frame_indexed_metadata_process_no_alloc`
@@ -150,8 +152,8 @@ relations:
 ### boundary / fail-closed / output non-switch
 
 - impl-s2 時点の output non-switch boundary は historical oracle として扱い、impl-s3 では `legacy_disabled_mode_keeps_current_window_copy_path` / `internal_positive_mode_switches_copy_path_and_fails_closed` へ分解する。前者は legacy output bytes/copy placement/pass-through history/provenance の非破壊を固定し、後者は internal positive gate で current-window contiguous copyを positive evidenceとしないことを固定する。
-- `prepare_endpoint_with_options_fail_closes_frame_indexed_pcm_v1`
-  - public opt-in が引き続き `Err(HostError::Unsupported)` であり、legacy/default attach が成功することを既存 test の非回帰で示す。lease 外の `endpoint.rs`/`composite.rs` は変更しない。
+- `prepare_endpoint_with_options_opens_frame_indexed_pcm_v1_on_l1` / `prepare_endpoint_with_options_rejects_frame_indexed_pcm_v1_on_l0`
+  - coherent な L1 では public opt-in が成功し、L0では `Err(HostError::Unsupported)`、legacy/default attach が成功することを示す。
 - `rt_frame_indexed_metadata_process_no_alloc`
   - shared table backing の RT process が heap allocation を追加しないことを固定する。blocking lock、shm access、unbounded scan を RT path に導入しない。
 
@@ -204,8 +206,8 @@ relations:
   - crate-internal positive modeでは contiguous current-window completionだけを positive outputとせず、ring occupant不在で deterministic fallbackになる。
 - `rt_frame_indexed_metadata_process_no_alloc`
   - positive ring copyを実行する RT process が heap allocationなしで完了する。fixture setup/reader transposeは non-RT window外であり、この testは blocking lock/shm access/unbounded scan非導入の設計 evidenceと併せて扱う。RT lane全体や real ABI Passではない。
-- `prepare_endpoint_with_options_fail_closes_frame_indexed_pcm_v1` と `frame_metadata_internal_gate_is_explicit_and_public_attach_stays_disabled`
-  - public opt-inは引き続き `Err(HostError::Unsupported)`、production/default attachは positive modeを accidental activationしない。
+- `prepare_endpoint_with_options_opens_frame_indexed_pcm_v1_on_l1` / `prepare_endpoint_with_options_rejects_frame_indexed_pcm_v1_on_l0` と `frame_metadata_internal_gate_is_explicit_and_public_attach_stays_disabled`
+  - coherent なL1以外の public opt-inは `Err(HostError::Unsupported)`、legacy/default attachは positive modeを accidental activationしない。
 - `l1_proxy_e2e` / `l1_delivery_budget_e2e` の既存 oracleは弱めない。package laneがこれらを実行したかを verification記録で区別する。
 
 ## Non-regression lanes required for impl-s2（historical）
@@ -247,11 +249,12 @@ impl-s3 worker slice の必須 canonical laneは `mise run fmt-check`、`mise ru
 - 複数 input block の slice 連結、overwrite safety、late completion invalidation、ring wraparound、strict ordering、defined fallback。
 - RT no-alloc/no-block/bounded copy/backpressure/drop/pass-through semantics が legacy を弱めない。
 
-### impl-s4 bridge/render/PDC/attestation integration
+### impl-s4 bridge/render/PDC/attestation integration（implemented in this slice）
 
-- PluginNode/endpoint attach への opt-in 伝搬、consumer-visible support matrix、resource budget、fallback provenance。
-- live graph latency publication と offline render fixed `total_latency` subtract の一致 gate。
-- positive runtime pass がない間は `Verified` を発行しない。
+- production bridge attach への opt-in 伝搬、consumer-visible support matrix、host-authoritative resource budget、fallback provenanceを実装した。
+- render compile planの fixed `total_latency` が node/publication latencyと一致することを integration testで固定した。
+- exact endpoint contract + latency + budget scopeを持つ `RuntimeVerified` だけが positive projectionになる。宣言、offline rf#1071 `Verified`、implementation availabilityは昇格しない。
+- capability rowは `Declared` に留める。positive runtime pass/tiny-edge independent oracle/real ABI evidenceがない間は `Verified` を発行しない。
 
 ### impl-s5 deterministic hardening
 

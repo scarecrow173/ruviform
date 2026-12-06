@@ -114,12 +114,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ruviform_audio_core::SampleRate;
 use ruviform_observability::source::ObservationRegistrar;
 use ruviform_observability::{Counter, CounterReader};
 use ruviform_plugin_core::wire;
 use ruviform_plugin_core::{
-    Event, EventList, FailureCause, HostError, HostInput, HostOutput, LifecycleState,
-    PluginDescriptor, PrepareError, ProcessConfig, ProcessResult, TransportInfo,
+    Event, EventList, FailureCause, FrameIndexedPcmBudget, HostError, HostInput, HostOutput,
+    LifecycleState, PluginDescriptor, PrepareError, ProcessConfig, ProcessResult, TransportInfo,
     VideoProcessConfig,
 };
 
@@ -3955,6 +3956,37 @@ impl L1Instance {
     /// `Some` exactly when a staging ring is armed.
     pub(crate) fn activated_sample_rate(&self) -> Option<u32> {
         self.activated_sample_rate
+    }
+
+    /// Computes the authoritative frame-indexed resource budget from the
+    /// instance's armed activation geometry and spawn-fixed lookahead.
+    ///
+    /// This is the host-side ownership point for the budget algebra: bridge
+    /// consumers must not infer lookahead by dividing endpoint latency.
+    /// The method is non-RT and performs no endpoint checkout or lifecycle
+    /// mutation. Contract-invalid activation geometry — including
+    /// `min_frames = 0` — is `Err(Prepare(UnsupportedConfig))`; missing or
+    /// internally inconsistent armed state is `Err(Ipc)`.
+    pub(crate) fn frame_indexed_pcm_budget(
+        &self,
+        channels: u32,
+    ) -> Result<FrameIndexedPcmBudget, HostError> {
+        let sample_rate = self
+            .activated_sample_rate
+            .and_then(|rate| SampleRate::new(rate).ok())
+            .ok_or(HostError::Ipc)?;
+        let inner = self.shared.lock();
+        let staging = inner
+            .instances
+            .get(&self.instance)
+            .and_then(InstShared::armed_staging)
+            .ok_or(HostError::Ipc)?;
+        let max_frames = u32::try_from(staging.frame_capacity).map_err(|_| HostError::Ipc)?;
+        let config = ProcessConfig::new(sample_rate, staging.min_frames, max_frames)
+            .map_err(|_| HostError::Prepare(PrepareError::UnsupportedConfig))?;
+        let lookahead = self.depth.checked_sub(1).ok_or(HostError::Ipc)?;
+        FrameIndexedPcmBudget::new(config, lookahead, channels)
+            .map_err(|_| HostError::Prepare(PrepareError::UnsupportedConfig))
     }
 
     /// The arm `DropCollector`'s cumulative overflow count — the

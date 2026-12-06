@@ -115,7 +115,7 @@ pub struct AdapterCapability {
     pub notes: &'static str,
 }
 
-/// Consumer-visible support state for the frozen
+/// Consumer-visible support state for the opt-in
 /// `l1.frame_indexed_pcm.v1` contract.
 ///
 /// `contract` records that the contract identity is defined. Positive
@@ -139,9 +139,9 @@ pub struct FrameIndexedPcmCapability {
 
 /// The frame-indexed PCM support row for `backend`.
 ///
-/// In impl-s0 the contract is declared for the L1 host contract surface,
-/// while the positive data plane is `Unsupported` and positive attestation is
-/// `Unavailable`. No row is `Verified`.
+/// In impl-s4 the contract and L1 implementation surface are declared, but
+/// implementation availability is not runtime-verification evidence. No row
+/// is `Verified`; positive projection remains attach-scope exact only.
 ///
 /// **RT contract:** non-RT only — declarative metadata.
 #[must_use]
@@ -150,9 +150,9 @@ pub const fn frame_indexed_pcm_v1_capability_for(backend: Backend) -> FrameIndex
     let (contract, positive_delivery, attestation, notes) = match backend {
         Backend::L1 => (
             Declared,
-            Unsupported,
-            Unavailable,
-            "l1.frame_indexed_pcm.v1 is frozen as an opt-in contract/API in impl-s0, but its positive data plane is not implemented; no Verified runtime or attestation claim exists",
+            Declared,
+            Declared,
+            "l1.frame_indexed_pcm.v1 has an opt-in L1 implementation and exact-scope attestation seam, but implementation availability is not runtime verification, real ABI evidence, or offline-render evidence; no row is Verified",
         ),
         _ => (
             Unavailable,
@@ -348,11 +348,11 @@ mod tests {
     }
 
     #[test]
-    fn frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s0() {
+    fn frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s4() {
         let row = frame_indexed_pcm_v1_capability_for(Backend::L1);
         assert_eq!(row.contract, CapabilityLevel::Declared);
-        assert_eq!(row.positive_delivery, CapabilityLevel::Unsupported);
-        assert_eq!(row.attestation, CapabilityLevel::Unavailable);
+        assert_eq!(row.positive_delivery, CapabilityLevel::Declared);
+        assert_eq!(row.attestation, CapabilityLevel::Declared);
         assert_ne!(row.positive_delivery, CapabilityLevel::Verified);
         assert_ne!(row.attestation, CapabilityLevel::Verified);
         assert_eq!(

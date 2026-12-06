@@ -208,17 +208,17 @@ pub const WIRE_CAPABILITY_PROVENANCE: u32 = 0x4;
 pub const WIRE_CAPABILITY_PARAMETER_SNAPSHOT: u32 = 0x8;
 
 /// The machine-readable contract identity of the opt-in frame-indexed
-/// PCM delivery contract freeze (rf#1206, implementation slice impl-s0).
-/// This is not a wire payload version and does not enable the positive
-/// data plane by itself.
+/// PCM delivery contract (rf#1206, implementation slice impl-s4).
+/// This is not a wire payload version and does not by itself attest that a
+/// particular endpoint or plugin runtime has been verified.
 pub const L1_FRAME_INDEXED_PCM_V1_CONTRACT: &str = "l1.frame_indexed_pcm.v1";
 
 /// The PCM delivery contract requested for one L1 endpoint attach.
 ///
 /// The default remains the legacy block-count horizon contract. The
-/// frame-indexed variant is a distinct opt-in contract; in impl-s0 it is
-/// a frozen API shape whose positive delivery path is deliberately not
-/// implemented.
+/// frame-indexed variant is a distinct opt-in contract. Implementations may
+/// reject it when their route or activation geometry cannot provide the
+/// contract; they must never silently degrade an explicit request to legacy.
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
 #[non_exhaustive]
@@ -294,8 +294,7 @@ impl std::error::Error for FrameIndexedPcmBudgetError {}
 
 /// The bounded resource contract for `l1.frame_indexed_pcm.v1`.
 ///
-/// The algebra is frozen in impl-s0 even though the positive data plane
-/// is not implemented yet:
+/// The algebra is fixed by the contract:
 ///
 /// - `D = lookahead_blocks + 1` is the existing shm slot depth and the
 ///   maximum number of in-flight blocks (`max_inflight_blocks`).
@@ -307,8 +306,9 @@ impl std::error::Error for FrameIndexedPcmBudgetError {}
 /// - Completion metadata capacity is `D` host-owned entries. No wire or
 ///   shm payload field is required for this placement metadata.
 ///
-/// All byte accessors are worst-case non-RT budget calculations. They do
-/// not imply that impl-s0 allocates the positive ring.
+/// All byte accessors are worst-case non-RT budget calculations. A budget
+/// value is resource/scope evidence only; it is not runtime verification or
+/// real ABI evidence.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FrameIndexedPcmBudget {
     min_frames: u32,

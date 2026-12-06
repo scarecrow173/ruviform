@@ -1475,6 +1475,15 @@ impl PluginHost {
         handle: PluginHandle,
         bounds: EndpointBounds,
     ) -> Result<PluginEndpoint, HostError> {
+        self.prepare_endpoint_with_frame_metadata_mode(handle, bounds, FrameMetadataMode::Disabled)
+    }
+
+    fn prepare_endpoint_with_frame_metadata_mode(
+        &mut self,
+        handle: PluginHandle,
+        bounds: EndpointBounds,
+        frame_metadata_mode: FrameMetadataMode,
+    ) -> Result<PluginEndpoint, HostError> {
         // Re-attachment must not erase an unharvested leg acceptance: the
         // next attach resets the instance's per-attach bookkeeping, so the
         // non-RT entry point first harvests every returned leg into the
@@ -1512,25 +1521,34 @@ impl PluginHost {
         // only; `max_frames ≥ activated max_frames` stays with the
         // inners' activated-layer re-validation.
         check_uniform_bounds(bounds)?;
-        self.attach_endpoint(handle, bounds)
+        match frame_metadata_mode {
+            FrameMetadataMode::Disabled => self.attach_endpoint(handle, bounds),
+            FrameMetadataMode::FrameIndexedPcmV1 => {
+                self.attach_endpoint_with_frame_metadata_mode(handle, bounds, frame_metadata_mode)
+            }
+        }
     }
 
     /// Endpoint attach with an explicit PCM delivery contract.
     ///
     /// `EndpointAttachOptions::legacy()` is exactly the existing
-    /// [`PluginHost::prepare_endpoint`] behavior. In impl-s0,
-    /// `l1.frame_indexed_pcm.v1` is a frozen contract/API surface without a
-    /// positive data plane, so requesting it is the defined failure
-    /// [`HostError::Unsupported`]. The rejection happens before any endpoint
-    /// leg checkout or host-state mutation; it never silently degrades to the
-    /// legacy contract.
+    /// [`PluginHost::prepare_endpoint`] behavior. An explicit
+    /// `l1.frame_indexed_pcm.v1` request is accepted only for an L1
+    /// out-of-process audio endpoint whose armed activation geometry forms
+    /// the finite frame-indexed resource budget. L0, video and unknown
+    /// future contracts are defined pre-mutation rejections and never
+    /// silently degrade to the legacy contract.
+    ///
+    /// Opening this opt-in means implementation availability only. It is
+    /// not Runtime Verification, real ABI evidence, or a `Verified`
+    /// attestation claim.
     ///
     /// **RT contract:** non-RT only.
     ///
     /// # Errors
     ///
-    /// [`HostError::Unsupported`] for the frame-indexed request in this
-    /// implementation slice; otherwise the same errors as
+    /// [`HostError::Unsupported`] when the requested contract cannot apply
+    /// to the selected route or is unknown; otherwise the same errors as
     /// [`PluginHost::prepare_endpoint`].
     pub fn prepare_endpoint_with_options(
         &mut self,
@@ -1538,13 +1556,26 @@ impl PluginHost {
         bounds: EndpointBounds,
         options: EndpointAttachOptions,
     ) -> Result<PluginEndpoint, HostError> {
-        if !matches!(
-            options.pcm_delivery_contract(),
-            ruviform_plugin_core::L1PcmDeliveryContract::LegacyBlockCount
-        ) {
-            return Err(HostError::Unsupported);
+        use ruviform_plugin_core::L1PcmDeliveryContract;
+
+        let mode = match options.pcm_delivery_contract() {
+            L1PcmDeliveryContract::LegacyBlockCount => FrameMetadataMode::Disabled,
+            L1PcmDeliveryContract::FrameIndexedPcmV1 => FrameMetadataMode::FrameIndexedPcmV1,
+            _ => return Err(HostError::Unsupported),
+        };
+        if matches!(mode, FrameMetadataMode::FrameIndexedPcmV1) {
+            let index = handle.slot() as usize;
+            if self.generations.get(index).copied() != Some(handle.generation()) {
+                return Err(HostError::InvalidHandle);
+            }
+            if !matches!(
+                self.instances.get(index).and_then(Option::as_ref),
+                Some(Slot::OutOfProcess(_))
+            ) {
+                return Err(HostError::Unsupported);
+            }
         }
-        self.prepare_endpoint(handle, bounds)
+        self.prepare_endpoint_with_frame_metadata_mode(handle, bounds, mode)
     }
 
     /// The inner entry point for endpoint attachment (Issue #113
@@ -1579,10 +1610,9 @@ impl PluginHost {
         self.attach_endpoint_with_frame_metadata_mode(handle, bounds, FrameMetadataMode::Disabled)
     }
 
-    /// The crate-internal metadata-plane seam. Production attach
-    /// passes `Disabled`; impl-s1 tests may explicitly select the
-    /// frame-indexed mode without changing the public opt-in
-    /// fail-closed boundary.
+    /// The crate-internal metadata-plane seam. Legacy production attach
+    /// passes `Disabled`; the explicit public frame-indexed opt-in reaches
+    /// this seam only after route and budget validation.
     fn attach_endpoint_with_frame_metadata_mode(
         &mut self,
         handle: PluginHandle,
@@ -1606,6 +1636,16 @@ impl PluginHost {
             // repeats the defined answer as defense-in-depth.
             Slot::OutOfProcessVideo(_) => Err(HostError::EndpointUnavailable),
             Slot::OutOfProcess(instance) => {
+                let frame_indexed_budget =
+                    if matches!(frame_metadata_mode, FrameMetadataMode::FrameIndexedPcmV1) {
+                        let budget = instance.frame_indexed_pcm_budget(bounds.channels)?;
+                        if instance.armed_latency_frames() != Some(budget.fixed_latency_frames()) {
+                            return Err(HostError::Prepare(PrepareError::UnsupportedConfig));
+                        }
+                        Some(budget)
+                    } else {
+                        None
+                    };
                 // `prepare_endpoint` runs the drain, the state/bounds
                 // rejections and the take/restore contract itself.
                 let parts =
@@ -1642,7 +1682,7 @@ impl PluginHost {
                 self.next_endpoint_attach_sequence =
                     self.next_endpoint_attach_sequence.wrapping_add(1);
                 self.detach_receipts.register(detach_token);
-                Ok(PluginEndpoint::new(
+                let endpoint = PluginEndpoint::new(
                     EndpointInner::L1(Box::new(endpoint)),
                     bounds,
                     in_scratch,
@@ -1655,7 +1695,11 @@ impl PluginHost {
                     // leak into the bookkeeping value).
                     latency_frames,
                 )
-                .with_detach_token(detach_token))
+                .with_detach_token(detach_token);
+                Ok(match frame_indexed_budget {
+                    Some(budget) => endpoint.with_frame_indexed_pcm_v1(budget),
+                    None => endpoint,
+                })
             }
         }
     }
@@ -2822,11 +2866,12 @@ mod tests {
         let _again = host.attach_endpoint(handle, bounds).unwrap();
     }
 
-    /// impl-s0 fail-closed contract: frame-indexed PCM v1 is a defined
-    /// `Unsupported` attach rejection before the endpoint leg is touched.
-    /// Legacy options remain exactly the existing default path.
+    /// The explicit frame-indexed opt-in is positive only on an L1 audio
+    /// route with coherent armed geometry. It carries the selected contract
+    /// and the host-authoritative resource budget onto the endpoint while
+    /// legacy/default options remain exactly the disabled metadata path.
     #[test]
-    fn prepare_endpoint_with_options_fail_closes_frame_indexed_pcm_v1() {
+    fn prepare_endpoint_with_options_opens_frame_indexed_pcm_v1_on_l1() {
         let mut host = PluginHost::new();
         let handle = host.mint(Slot::OutOfProcess(Box::new(L1Instance::test_fixture(
             LifecycleState::Processing,
@@ -2834,21 +2879,39 @@ mod tests {
         ))));
         let bounds = bounds(512, 2);
 
-        assert!(matches!(
-            host.prepare_endpoint_with_options(
+        let endpoint = host
+            .prepare_endpoint_with_options(
                 handle,
                 bounds,
                 EndpointAttachOptions::frame_indexed_pcm_v1(),
-            ),
-            Err(HostError::Unsupported)
-        ));
+            )
+            .unwrap();
+        assert_eq!(endpoint.bounds(), bounds);
+        assert_eq!(endpoint.latency_frames(), 1024);
+        assert_eq!(
+            endpoint.frame_metadata_mode(),
+            FrameMetadataMode::FrameIndexedPcmV1
+        );
+        assert_eq!(
+            endpoint.pcm_delivery_contract(),
+            ruviform_plugin_core::L1PcmDeliveryContract::FrameIndexedPcmV1
+        );
+        let budget = endpoint.frame_indexed_pcm_budget().unwrap();
+        assert_eq!(budget.fixed_latency_frames(), 1024);
+        assert_eq!(budget.ring_frame_capacity(), 1536);
+        assert_eq!(budget.max_inflight_blocks(), 3);
+        drop(endpoint);
+        assert!(host.try_recv_notification().is_none());
 
         let endpoint = host
             .prepare_endpoint_with_options(handle, bounds, EndpointAttachOptions::legacy())
             .unwrap();
-        assert_eq!(endpoint.bounds(), bounds);
-        assert_eq!(endpoint.latency_frames(), 1024);
         assert_eq!(endpoint.frame_metadata_mode(), FrameMetadataMode::Disabled);
+        assert_eq!(
+            endpoint.pcm_delivery_contract(),
+            ruviform_plugin_core::L1PcmDeliveryContract::LegacyBlockCount
+        );
+        assert_eq!(endpoint.frame_indexed_pcm_budget(), None);
         drop(endpoint);
         assert!(host.try_recv_notification().is_none());
         let default_options = host
@@ -2861,9 +2924,45 @@ mod tests {
         );
     }
 
-    /// The impl-s1 activation seam is explicit and crate-internal:
-    /// a test can enable metadata mode through the private attach
-    /// helper, while the production attach entry point always leaves
+    /// Frame-indexed PCM is an L1 audio contract. L0 slots reject it before
+    /// endpoint checkout or lifecycle/bounds validation, and never silently
+    /// fall back to legacy block-count delivery.
+    #[test]
+    fn prepare_endpoint_with_options_rejects_frame_indexed_pcm_v1_on_l0() {
+        let mut host = PluginHost::new();
+        host.register_factory(Box::new(SendGainFactory));
+        let HostReply::Instantiated { handle } = host
+            .execute(HostCommand::Instantiate {
+                plugin_id: DESCRIPTOR.id.to_owned(),
+            })
+            .unwrap()
+        else {
+            panic!("unexpected reply")
+        };
+        host.execute(HostCommand::Initialize { handle }).unwrap();
+        host.execute(HostCommand::Activate {
+            handle,
+            config: config(1, 512),
+        })
+        .unwrap();
+        host.execute(HostCommand::StartProcessing { handle })
+            .unwrap();
+
+        assert!(matches!(
+            host.prepare_endpoint_with_options(
+                handle,
+                bounds(512, 2),
+                EndpointAttachOptions::frame_indexed_pcm_v1(),
+            ),
+            Err(HostError::Unsupported)
+        ));
+        let legacy = host.prepare_endpoint(handle, bounds(512, 2)).unwrap();
+        assert_eq!(legacy.frame_indexed_pcm_budget(), None);
+    }
+
+    /// The metadata-plane activation seam remains explicit and
+    /// crate-internal: a test can enable metadata mode through the private
+    /// attach helper, while the legacy production attach entry point leaves
     /// it disabled and keeps the externally visible latency unchanged.
     #[test]
     fn frame_metadata_internal_gate_is_explicit_and_public_attach_stays_disabled() {

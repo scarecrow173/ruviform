@@ -226,3 +226,9 @@ relations:
 - Given: wire v12 codec、unknown verb/malformed/reply-kind mismatch、bridge synthetic provenance authority。
 - Then: wire roundtripは lossless、不正入力は error、registration/plugin申告や `Unknown`/`Unsupported` provenanceは bridge `Verified` projectionへ使われない。
 - Covers: FR-24/FR-26/FR-27、slice条件5/6。
+
+## rf#1206 frame-indexed scope separation
+
+- rf#1071 offline `Verified` attestationは `L1FrameIndexedPcmV1` positive evidenceではない。
+- rf#1206 `RuntimeVerified` は exact PCM delivery scopeだけを意味し、rf#1071 offline render equivalenceや real ABI/capture provenanceを昇格しない。
+- 両 scope の test evidenceは outcome/artifact上で別系列として記録し、一方の Passを他方へ転用しない。
