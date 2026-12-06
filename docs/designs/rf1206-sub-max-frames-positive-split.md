@@ -1,8 +1,8 @@
 ---
 id: "DESIGN-Rf1206SubMaxPositiveSplit01"
 type: "design"
-status: "proposed"
-title: "rf#1206 out-of-process L1 PCM delivery sub-max_frames positive split 設計提案"
+status: "approved"
+title: "rf#1206 out-of-process L1 PCM delivery sub-max_frames positive split 設計"
 created: "2026-12-06"
 updated: "2026-12-06"
 owners:
@@ -22,20 +22,24 @@ metadata:
   issue: 1206
 ---
 
-# rf#1206 out-of-process L1 PCM delivery sub-max_frames positive split 設計提案
+# rf#1206 out-of-process L1 PCM delivery sub-max_frames positive split 設計
+
+## 設計原則
+
+Ruviform を汎用 Audio 基盤として発展させるうえで、Block は処理・転送の単位であり、時間位置を決定する単位ではないという設計原則を確立する。今回の変更は tiny-edge split の個別対応ではなく、L1 PCM delivery を Frame-indexed architecture へ移行する第一段階として位置づける。
 
 ## 基本判断
 
-本書は、out-of-process L1 PCM delivery/copy model が sub-`max_frames` positive split、特に `B=1` / `B=W-1` の tiny-edge split を独立した click position として表現できるようにするかどうかを、owner/ユーザーが決裁するための設計提案である。本書だけでは採否を確定しない。実装、wire/shm/sequence metadata 変更、spec/test-spec 更新、real ABI oracle 実装は本 slice の対象外である。
+本書は、out-of-process L1 PCM delivery/copy model が sub-`max_frames` positive split、特に `B=1` / `B=W-1` の tiny-edge split を独立した click position として表現するための approved 設計である。採用案は **案 C: Opt-in / Versioned Frame-indexed PCM Delivery** である。実装、wire/shm/sequence metadata 変更、spec/test-spec 更新、real ABI oracle 実装は本 slice の対象外だが、後続 implementation slice への着手は許可されている。Runtime 受入は `NotRun` であり、本書は runtime Pass を主張しない。
 
-提案する推奨案は **案 C: variable block shape を明示した別 contract/attestation scope として positive 化する** である。ただし、これは owner/ユーザー決裁前の推奨であって確定決定ではない。案 C の technical core は fixed frame latency を保つ frame-indexed output/copy model であり、案 B と同じ root-cause 方向を向くが、既存の block-count horizon contract を既定値から切り離し、opt-in/capability/versioned scope として段階導入する点が異なる。
+案 C の technical core は fixed frame latency を保つ frame-indexed output/copy model である。案 B と同じ root-cause 方向を向くが、既存の block-count horizon contract を既定値から切り離し、opt-in/capability/versioned scope として段階導入する点が異なる。
 
-推奨理由は次のとおりである。
+採用理由は次のとおりである。
 
 1. Synvelis TIM-03 S1 の実測は、scheduler/bridge が exact physical split を作っている一方で、L1 PCM delivery/copy model 側が block ordinal を時間軸として使うために tiny-edge split を window head へ量子化していることを示す。問題は L1 data plane/copy model の invariant にある。
 2. fixed frame latency を保つ frame-indexed model は、live graph と offline render の両方で同じ insertion timing を定義でき、現行の fixed `total_latency` subtract とも整合する。
-3. ただし、この移行は wire/shm/sequence metadata、ring overwrite safety、in-flight metadata budget、RT fallback 意味論へ波及する製品契約変更である。既存 consumer（synvelis/audio-lens）と rf1071 の Verified scope を暗黙に拡張せず、明示 opt-in/versioned scope で導入する方が非破壊性と検証可能性を両立できる。
-4. 既定 contract をいきなり置き換える案 B は長期的には一本化できるが、negative split/head-clamp legacy 経路を含む全 L1 consumer への影響が大きい。案 C で real ABI oracle と RT evidence を得てから、既定 contract へ昇格するかを別決裁とする方が安全である。
+3. この移行は wire/shm/sequence metadata、ring overwrite safety、in-flight metadata budget、RT fallback 意味論へ波及する製品契約変更である。既存 consumer（synvelis/audio-lens）と rf1071 の Verified scope を暗黙に拡張せず、明示 opt-in/versioned scope で導入することで、非破壊性と検証可能性を両立する。
+4. 既定 contract を直ちに置き換える案 B は、negative split/head-clamp legacy 経路を含む全 L1 consumer への影響が大きい。案 C は legacy contract を移行期間中に維持しつつ、長期設計目標である Frame-indexed architecture への統一へ段階的に移行できる。
 
 ## 現行 contract と root cause
 
@@ -48,7 +52,7 @@ metadata:
 | completion horizon | L1 RtLeg は block sequence で submit し、`expected = block - lookahead_blocks` の physical call count horizon で出力を返す。frame 数ではなく call 数が遅延単位である。 | `crates/ruviform-plugin-host/src/l1/data.rs:1017-1075` |
 | output copy | copy は current output window へ直接行われる。block には absolute frame や output placement metadata がない。 | `crates/ruviform-plugin-host/src/l1/data.rs:1266-1314` |
 | fixed latency publication | latency は `(depth - 1) * staging.frame_capacity`、つまり lookahead blocks × activated `max_frames` の固定 frame 数として公開される。 | `crates/ruviform-plugin-host/src/l1/mod.rs:3848-3857`、public surface は `crates/ruviform-plugin-host/src/endpoint.rs:119-121,169-178` |
-| staging/shm shape | staging/shm slot は `D = lookahead_blocks + 1` の block slot であり、各 slot は activated `max_frames × channels` を保持する。slot 選択は `seq % D`、reuse は strict alternation で守られる。 | `docs/designs/plugin-l1-out-of-process.md`、`crates/ruviform-plugin-host/src/l1/data.rs:1-69` |
+| staging/shm shape | slot 選択は `seq % D`（`D = lookahead_blocks + 1`）、reuse は strict alternation で守られる。host staging は activated `max_frames × WIRE_MAX_CHANNELS` samples/slot を事前確保する。wire shm slot の sample 領域は `WIRE_MAX_FRAMES × WIRE_MAX_CHANNELS` samples の固定容量であり、有効 frame/channel 数は slot header に記録される。 | `docs/designs/plugin-l1-out-of-process.md`、`crates/ruviform-plugin-host/src/l1/data.rs:526-550`、`crates/ruviform-plugin-core/src/wire.rs:216-221,385-394` |
 | consumer-facing exact split | `PluginNode` は `calls_for_span` から physical call `1+127` 等を正しく作り、exact `ProcessOutcomeReport` を emit する。問題は scheduler/bridge の split 生成ではない。 | `crates/ruviform-audio-plugin-bridge/src/node.rs:423-466,649-663,689-803` |
 | offline render PDC | fixed `total_latency` を全 frame に一律 subtract する。variable-length split では block-count horizon と frame-based PDC が一致しない。 | `crates/ruviform-audio/src/render.rs:757-778` |
 | wire 境界 | `WIRE_VERSION = 13`、slot/frame/channel/sample rate/capability の固定 bound がある。payload 変更時は wire version を上げる方針で、後方互換は持たない。 | `crates/ruviform-plugin-core/src/wire.rs`、`crates/ruviform-plugin-host/src/l1/wire.rs` |
@@ -66,7 +70,7 @@ root cause は、**physical call の ordinal を completion/placement の時間�
 
 `docs/designs/plugin-l1-out-of-process.md:148` は遅延を `lookahead_blocks × block_frames / sample_rate` と記述する。現行実装は `lookahead_blocks × activated max_frames` を公開する。`block_frames` が固定 callback quantum を前提した設計語だったのか、variable physical call length を許容する抽象語だったのかは、現行資料だけからは確定できない。実装は少なくとも現時点で fixed `max_frames` latency を authoritative に公開している。
 
-この歴史的意図は owner/ユーザー確認事項とする。ただし、どちらの解釈でも現行の測定不整合は残る。固定 callback quantum を前提していたなら sub-`max_frames` split は contract 外であり、variable length を許容していたなら completion/copy model がその前提を実装していない。
+この歴史的意図は記録上の解釈差として残すが、現行実装が fixed `activated max_frames` latency を authoritative に公開している事実を基準とする。固定 callback quantum を前提していたなら sub-`max_frames` split は legacy contract 外であり、variable length を許容していたなら completion/copy model がその前提を実装していない。positive scope では fixed frame latency を必須とする。
 
 ## 計測根拠
 
@@ -94,7 +98,7 @@ rf1071 の現在の L1 offline render capability note も同じ境界を示す�
 2. **provenance を弱めない。** `Observed`、`Substituted(LatencyWarmup)`、`SubmitDropped`、その他 fallback/unobservable outcome を混同しない。positive split の証拠には `Observed` production outcome と clean loss/fallback counters を使う。
 3. **consumer 側 workaround を作らない。** synvelis/audio-lens で click をずらす、split を再量子化する、Unsupported cell を positive 扱いへ書き換える等の対応は行わない。
 4. **negative split/head-clamp legacy 経路は変更しない。** 本 Issue の対象は positive sub-`max_frames` split に限定する。
-5. **製品契約の暗黙変更をしない。** POLICIES.md §6.4 に照らし、positive 化は製品契約・保証範囲の変更になり得る。採用する場合も owner/ユーザー承認を implementation prerequisite とする。
+5. **製品契約の変更を明示する。** positive 化は製品契約・保証範囲の変更であり、2026-12-06 の決裁で案 C として承認された。実装は approved scope を超えて既定 contract を暗黙に変更しない。
 6. **live graph と offline render を分離しない。** offline render PDC だけを局所修正して live insertion timing を未定義のまま残す案は、root cause を残す。同じ PCM delivery invariant で両方を定義する。
 
 ## 選択肢
@@ -190,25 +194,25 @@ scope の入口は、OfflineRenderSupport だけに限定しない。Synvelis TI
 
 #### attestation scope versioning
 
-rf1071 の existing OfflineRenderSupport scope を silent に拡張しない。次のどちらかを owner/ユーザーが選ぶ必要があるが、本書の推奨は **別 scope/version** である。
+rf1071 の existing OfflineRenderSupport scope を silent に拡張しない。決裁により、attestation は **新規 Scope** とする。
 
-- 推奨: `OfflineRenderSupport` とは別に `L1FrameIndexedPcmV1` 等の scope/version を作り、live/offline 共通の delivery contract と offline oracle を紐付ける。
-- 非推奨だが可能: existing scope に block shape/delivery contract/version フィールドを additive に追加する。ただし、旧 scope の `callback_chunk_128_probe` negative assertion と混同しやすい。
+- 採用: `OfflineRenderSupport` とは別に `L1FrameIndexedPcmV1` 等の scope/version を作り、live/offline 共通の delivery contract と offline oracle を紐付ける。
+- 却下: existing scope に block shape/delivery contract/version フィールドを additive に追加する案は、旧 scope の `callback_chunk_128_probe` negative assertion と混同しやすいため採用しない。
 
-`callback_chunk_128_probe` の negative assertion は、baseline fixed-chunk Verified scope の非保証を示す記録として残す。新 scope で positive oracle が通ったからといって、旧 negative assertion を削除・反転した事实に書き換えない。
+`callback_chunk_128_probe` の negative assertion は、baseline fixed-chunk Verified scope の非保証を示す記録として残す。新 scope で positive oracle が通ったからといって、旧 negative assertion を削除・反転した事実に書き換えない。
 
 #### 利点
 
 - 既存 consumer と existing rf1071 Verified scope を破壊せずに導入できる。
 - positive 化が新しい製品契約であることを API/capability/attestation の形で明示できる。
-- frame-indexed implementation の RT/resource 影響を opt-in scope に限定し、real ABI oracle と cross-consumer evidence を得てから既定 contract へ昇格するか判断できる。
+- frame-indexed implementation の RT/resource 影響を opt-in scope に限定し、real ABI oracle と cross-consumer evidence を移行判定の根拠にできる。
 - tiny-edge positive split に必要な implementation shape を隠さず設計できる。
 
 #### 欠点・失敗時の挙動
 
-- legacy/block-count mode と frame-indexed mode が并存し、保守・検証 matrix が増える。
+- 二重 mode の保守・検証 matrix が増える。
 - opt-in 判定や capability report が曖昧だと、consumer が positive support を過剰に期待する恐れがある。contract identity と attestation scope を厳密にする必要がある。
-- 長期的に一本化しない場合、案 C は恒久 workaround に近づく。移行条件と deprecation 方針を決裁時に確認する必要がある。
+- 移行期間中は legacy/block-count mode と frame-indexed mode が并存する。長期設計目標は Frame-indexed architecture への統一であり、案 C を恒久併存の終点にしない。
 - 実装が shared core を持たず完全な二重実装になると、同じ invariant が複数箇所に分散する。shared primitives を使いつつ contract gate だけを分ける設計が望ましい。
 
 #### RT/consumer 影響
@@ -217,7 +221,7 @@ RT 保証そのものは案 B と同じ難度だが、影響範囲を opt-in con
 
 ### 参考案 D: variable frame latency を公開する
 
-physical call length に応じて実効 latency を可变とし、block-count horizon を正式な latency semantic にする案も理論上はある。しかし live graph の PDC/insertion timing は一般に fixed latency を要求し、offline render の fixed `total_latency` subtract とも衝突する。click timing が schedule shape に依存するため、independent click law も複雑になる。本書では推奨しない。fixed frame latency を緩和してよいかは owner/ユーザー確認事項の一つだが、緩和を選ぶ場合でも本 Issue の「tiny-edge split を independent click position として表現する」目的に対する simpler solution にはならない。
+physical call length に応じて実効 latency を可変とし、block-count horizon を正式な latency semantic にする案も理論上はある。しかし live graph の PDC/insertion timing は一般に fixed latency を要求し、offline render の fixed `total_latency` subtract とも衝突する。click timing が schedule shape に依存するため、independent click law も複雑になる。fixed frame latency は決裁により必須であり、本案は採用しない。
 
 ## 比較
 
@@ -233,43 +237,51 @@ physical call length に応じて実効 latency を可变とし、block-count ho
 | 責務境界 | L1 data plane が frame position を所有しないまま | L1 data plane が completion/placement invariant を所有する | 同じ invariant を versioned contract として所有する |
 | rf1071 scope/attestation | sub-max split を除外したまま維持 | 既存 scope の意味が変わるため移行が難しい | 別 scope/version にでき、旧 negative assertion を保存できる |
 | consumer 影響 | synvelis tiny-edge は Unsupported のまま。audio-lens も positive を期待できない | 全 consumer の挙動が変わる。cross-consumer evidence が重い | opt-in consumer のみ影響。既存 consumer は非破壊 |
-| 保守性 | 最小 | 長期的には一本化できる | 二重 mode のコストがある。昇格/deprecation 方針が必要 |
+| 保守性 | 最小 | 長期的には一本化できる | 移行期間は二重 mode のコストがある。長期目標は Frame-indexed 統一 |
 | 失敗時挙動 | limitation が継続する | fallback/pass-through を positive と誤認すると危険 | fallback は scope 内でも明示失敗。legacy は保証外 |
 | 実装リスク | なし | 高 | 中〜高。技術は重いが移行リスクを抑えられる |
 
-## 推奨案の形
+## 採用案の形
 
-推奨は案 C である。ただし「variable block shape を受け付ける」だけでは不十分で、次を implementation prerequisite とする。
+採用案は案 C である。「variable block shape を受け付ける」だけでは不十分で、次を implementation prerequisite とする。
 
-1. **fixed frame latency を保つ。** variable frame latency へ緩和しない。`L = lookahead_blocks × activated max_frames` を positive scope でも公開し、output frame `x` を stream frame `x + L` に置く。
+1. **fixed frame latency を必須とする。** variable frame latency へ緩和しない。`L = lookahead_blocks × activated max_frames` を positive scope でも公開し、input frame `x` に対応する output を stream frame `x + L` に置く。
 2. **frame-indexed placement を authoritative にする。** block seq は ordering/correlation のための metadata であって、時間位置の正本にしない。
-3. **resource budget を activation contract にする。** `max_inflight_blocks` 等の bounded budget、ring capacity、activation `min/max_frames`、lookahead から worst-case を説明できるようにする。budget を超えた場合は positive としない defined fallback にする。
-4. **legacy contract を変えない。** opt-in しない endpoint/attach は従来どおりであり、negative split/head-clamp legacy 経路も変更しない。
-5. **attestation scope を新規 version として区別する。** rf1071 baseline Verified scope を silent expansion しない。
-6. **shared core + explicit gate にする。** copy/ring metadata の共通 primitive は共有しつつ、block-count legacy と frame-indexed positive の semantic gate を明確に分ける。完全な二重実装は避ける。
+3. **stream frame coordinate owner を L1 endpoint とする。** endpoint が contiguous valid input stream から frame position を構成し、PCM placement invariant を bridge/PluginNode 側で重複実装しない。
+4. **resource budget を明示・有限にする。** `max_inflight_blocks` 等の bounded budget、ring capacity、activation `min/max_frames`、lookahead から保証範囲と worst-case を説明できるようにする。budget を超えた場合は positive としない defined fallback にする。
+5. **legacy contract を移行期間中は維持する。** opt-in しない endpoint/attach は従来どおりであり、negative split/head-clamp legacy 経路も変更しない。
+6. **attestation scope を新規 Scope として区別する。** rf1071 baseline Verified scope を silent expansion しない。
+7. **shared core + explicit gate にする。** copy/ring metadata の共通 primitive は共有しつつ、block-count legacy と frame-indexed positive の semantic gate を明確に分ける。完全な二重実装は避ける。
 
-## owner/ユーザーへ確認すべき判断点
+## 決裁記録
 
-1. positive sub-`max_frames` split support を採用するか。採用しない場合は案 A の documented limitation を正式化する。
-2. 採用する場合、fixed frame latency は非破壊の必須条件か。variable latency を許容する設計は本書では推奨しない。
-3. 導入形態は opt-in/versioned scope（案 C）でよいか。最初から既定 contract を置き換える案 B を選ぶ理由があるか。
-4. positive scope の対象は、TIM-03 で実測された tiny-edge splitを含む通常の variable split全般か。持続的な 1-frame calls のような adversarial shape まで exact success を保証するのか、bounded budget 内の fallback を認めるのか。
-5. `max_inflight_blocks` 等の resource budget を consumer へ公開する API/capability の粒度をどうするか。
-6. stream frame coordinate を L1 endpoint が cumulative valid input frames から構成するのか、bridge/PluginNode が absolute stream frame metadata を渡すのか。後者は public endpoint API の additive 変更になり得る。
-7. `docs/designs/plugin-l1-out-of-process.md` の `block_frames` が固定 callback quantum を意図していたか。意図が確定できない場合、現行実装の `activated max_frames` publication を authoritative とみなしてよいか。
-8. rf1071 OfflineRenderSupport は別 scope/version で拡張するか。既存 scope に version フィールドを足すか。
-9. 将来、frame-indexed positive mode を既定 contract へ昇格する条件と、legacy/block-count mode を deprecate する条件を何にするか。
-10. 本変更を製品契約・保証範囲の変更として承認するか。POLICIES.md §6.4 の承認対象とする。
+| 項目 | 決裁 |
+| --- | --- |
+| 採否 | 案C 採用 — Opt-in / Versioned Frame-indexed PCM Delivery |
+| Fixed frame latency | 必須 |
+| Variable block shape | 対応する |
+| Resource budget | 明示・有限 |
+| RT保証 | 維持 |
+| Coordinate Owner | L1 Endpoint |
+| Consumer workaround | 禁止 |
+| Attestation | 新規 Scope |
+| Legacy Contract | 移行期間中は維持 |
+| 長期設計目標 | Frame-indexed へ統一 |
+| 後続実装への着手 | 可 |
+| Runtime受入 | NotRun |
+| 決裁日 | 2026-12-06 |
+
+この決裁は設計採用と後続 implementation slice への着手を許可する。Runtime 受入、real ABI oracle Pass、統合 CI 受入を意味しない。
 
 ## 採用時の implementation prerequisite
 
-採用が決裁された場合でも、以下は後続 implementation slice で行う。本 slice では実施しない。
+後続 implementation slice への着手は決裁済みである。ただし、以下は implementation slice で行う。本 slice では実施しない。
 
 ### contract/API
 
 - `l1.frame_indexed_pcm.v1`（仮称）の exact semantics、activation 条件、fallback 条件、attestation scope、consumer-visible capability を spec 化する。
 - endpoint/bridge/attach のどこで opt-in を表現するかを決める。OfflineRenderSupport だけの flag にせず、live/scheduled transport を含む PCM delivery contract として定義する。
-- stream frame coordinate の owner を決める。`PluginNode` の engine-frame start を authoritative metadata として endpoint へ渡すか、endpoint が contiguous valid input stream を構成するかを決裁する。
+- stream frame coordinate は L1 endpoint が所有する。endpoint が contiguous valid input stream から frame position を構成し、bridge/PluginNode は PCM placement invariant を再計算しない。
 - positive scope の対象外（negative split/head-clamp legacy、unrepresentable block、fallback outcome）を明確化する。
 
 ### wire/shm/data plane
@@ -339,6 +351,6 @@ VST3/CLAP の real ABI oracle で、少なくとも次を fresh setup・反復 p
 
 ## 結論
 
-現行制限は、exact splitを作る scheduler/bridge と、block-count horizon/current-window copy に依存する L1 PCM delivery/copy model の境界にある。fixed frame latencyを保つ frame-indexed modelは root causeを解消できるが、製品契約と RT/data plane の広い変更である。したがって本書は、既定 contractを壊さずに opt-in/versioned scope として導入する案 Cを推奨する。
+現行制限は、exact split を作る scheduler/bridge と、block-count horizon/current-window copy に依存する L1 PCM delivery/copy model の境界にある。fixed frame latency を保つ frame-indexed model は root cause を解消できるが、製品契約と RT/data plane の広い変更である。したがって、既定 contract を移行期間中は維持しつつ、opt-in/versioned scope として導入する案 C を採用する。
 
-最終採否、scope粒度、resource budget、attestation versioning、将来の既定化は owner/ユーザー決裁が必要である。決裁前に実装へ進まない。
+本設計は L1 PCM delivery を Frame-indexed architecture へ移行する第一段階である。後続 implementation slice へ着手できるが、Runtime 受入は `NotRun` であり、real ABI oracle、RT/negative/formal verification、統合 CI の証拠が揃うまで positive split の runtime Pass としない。

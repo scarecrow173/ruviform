@@ -1,4 +1,4 @@
 ts	phase	decision	why	evidence	result
 2026-12-06T04:46:02Z	investigation	confirmed root cause on origin/main 61649da8	block-count horizon, direct current-window copy, fixed max_frames latency, and fixed PDC subtract are current authoritative facts	crates/ruviform-plugin-host/src/l1/data.rs:1017-1314; crates/ruviform-plugin-host/src/l1/mod.rs:3848-3857; crates/ruviform-audio/src/render.rs:757-778	open
 2026-12-06T04:53:14Z	design	recommended option C as proposal	frame-indexed positive support should be introduced as explicit opt-in/versioned scope to preserve existing consumers and rf1071 baseline	docs/designs/rf1206-sub-max-frames-positive-split.md	commit dd6442db
-2026-12-06T04:53:14Z	verification	canonical lanes passed at design target SHA	fmt-check test-ci-daily test-ci-tracker exited 0; prek hygiene exited 0 as supplemental evidence	evidence/rf1206/local/*.log	pass
+2026-12-06T04:53:14Z	verification	canonical lanes passed at design target SHA	fmt-check test-ci-daily test-ci-tracker exited 0; prek hygiene exited 0 as supplemental evidence	evidence/rf1206/local/*.txt	pass
