@@ -42,10 +42,10 @@
 
 | lane | 分類 | exit code | result | 完了 UTC | raw log | log SHA-256 |
 | --- | --- | ---: | --- | --- | --- | --- |
-| `mise run fmt-check` | canonical | 0 | Pass | 2026-12-06T04:52:01Z | `evidence/rf1206/local/fmt-check.log` | `d9e30b38ec3f2bb2561f7d67fe2080be9bc7db4e4d6053fb11b0302d36847184` |
-| `mise run test-ci-daily` | canonical | 0 | Pass（114 tests passed / 0 failed） | 2026-12-06T04:52:03Z | `evidence/rf1206/local/test-ci-daily.log` | `4280137ba4fc588a344ef067a63efe274a52cec38b5246d54f2d9abbd1b82ff6` |
-| `mise run test-ci-tracker` | canonical | 0 | Pass（108 tests passed / 0 failed） | 2026-12-06T04:52:04Z | `evidence/rf1206/local/test-ci-tracker.log` | `228156a0648e8827a13ffeb2e06a50175fecc8c9b44e56a0d8947454a1d340a8` |
-| `mise exec -- prek run --all-files` | 補助証拠（hygiene。mise task ではない） | 0 | Pass | 2026-12-06T04:52:06Z | `evidence/rf1206/local/prek-all-files.log` | `d4300057fb488defbc1102fe5d3414dfcd693308c5e3075bba5f11050bd568b6` |
+| `mise run fmt-check` | canonical | 0 | Pass | 2026-12-06T04:52:01Z | `evidence/rf1206/local/fmt-check.txt` | `d9e30b38ec3f2bb2561f7d67fe2080be9bc7db4e4d6053fb11b0302d36847184` |
+| `mise run test-ci-daily` | canonical | 0 | Pass（114 tests passed / 0 failed） | 2026-12-06T04:52:03Z | `evidence/rf1206/local/test-ci-daily.txt` | `4280137ba4fc588a344ef067a63efe274a52cec38b5246d54f2d9abbd1b82ff6` |
+| `mise run test-ci-tracker` | canonical | 0 | Pass（108 tests passed / 0 failed） | 2026-12-06T04:52:04Z | `evidence/rf1206/local/test-ci-tracker.txt` | `228156a0648e8827a13ffeb2e06a50175fecc8c9b44e56a0d8947454a1d340a8` |
+| `mise exec -- prek run --all-files` | 補助証拠（hygiene。mise task ではない） | 0 | Pass | 2026-12-06T04:52:06Z | `evidence/rf1206/local/prek-all-files.txt` | `d4300057fb488defbc1102fe5d3414dfcd693308c5e3075bba5f11050bd568b6` |
 
 `fmt-check` は Windows `os error 206` を再現せず exit 0 だった。cargo/rustfmt/node/prek を直接実行した結果を canonical evidence として使っていない。上記のうち `fmt-check`、`test-ci-daily`、`test-ci-tracker` は canonical mise lane、`prek` は補助証拠である。
 
@@ -55,7 +55,7 @@
 | --- | --- | --- |
 | `docs/designs/rf1206-sub-max-frames-positive-split.md` を新規作成し、現行 contract、root cause、計測根拠、少なくとも 3 つの選択肢、trade-off、推奨案、owner/ユーザー確認点、採用時 prerequisite、検証計画を記録する | Pass | target SHA `dd6442dbd84746dcb1c069d3d77c5efda5df2747`、design blob `7f001519b866289565a844cccf621aaa521b118b` |
 | 実装しない。Rust code、wire/shm/sequence metadata、spec/test-spec、test harness、docs index、consumer 側回避策、negative split/head-clamp legacy 経路を変更しない | Pass | commit `dd6442db` は design document 1 file のみ。evidence-only 差分を除き lease 外変更なし |
-| `evidence/rf1206/verification-report.md` と必要な生ログを残す | Pass | 本 report と `evidence/rf1206/local/*.log` / `*.exit` |
+| `evidence/rf1206/verification-report.md` と必要な生ログを残す | Pass | 本 report と `evidence/rf1206/local/*.txt` / `*.exit` |
 | docs index を編集しない | Pass | `docs/**/README.md` に変更なし |
 | PR 本文に partial slice、`Refs #1206`、ローカル/統合検証の区別、pstack Verification、決裁が必要な選択肢、lease 外変更の有無を書く | NotRun（この report 作成時点） | PR 作成時に確認する |
 
