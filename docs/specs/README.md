@@ -296,6 +296,7 @@ Directory: `docs/specs`
 | SPEC-Rf1034CloseoutReassessment01 | rf#1034 closeout evidence reassessment | proposed | [rf1034-closeout-reassessment.md](./rf1034-closeout-reassessment.md) |
 | SPEC-Rf1118RemovalPositivePath01 | rf#1118 removal positive path harness evidence | proposed | [rf1118-removal-positive-path.md](./rf1118-removal-positive-path.md) |
 | SPEC-Rf1200ScheduledControl01 | rf#1200 scheduled control contract | proposed | [rf1200-scheduled-control-contract.md](./rf1200-scheduled-control-contract.md) |
+| SPEC-mCFvdoXhkWkD95ESwRuuu1 | rf#1206 frame-indexed PCM delivery contract v1（impl-s0 freeze） | proposed | [rf1206-frame-indexed-pcm.md](./rf1206-frame-indexed-pcm.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 

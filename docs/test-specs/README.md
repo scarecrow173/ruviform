@@ -333,6 +333,7 @@ Directory: `docs/test-specs`
 | TSPEC-Rf1034CloseoutReassessment01 | rf#1034 closeout evidence reassessment テスト仕様 | proposed | [rf1034-closeout-reassessment.md](./rf1034-closeout-reassessment.md) |
 | TSPEC-Rf1118RemovalPositivePath01 | rf#1118 removal positive path harness テスト仕様 | proposed | [rf1118-removal-positive-path.md](./rf1118-removal-positive-path.md) |
 | TESTSPEC-Rf1200ScheduledControl01 | rf#1200 scheduled control contract テスト仕様 | proposed | [rf1200-scheduled-control-contract.md](./rf1200-scheduled-control-contract.md) |
+| TSPEC-RqP6mKiHI5UyCsGe2ERMAA | rf#1206 frame-indexed PCM v1 impl-s0 fail-closed scaffold テスト仕様 | proposed | [rf1206-frame-indexed-pcm.md](./rf1206-frame-indexed-pcm.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 
