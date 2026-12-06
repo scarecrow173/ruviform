@@ -496,6 +496,11 @@ enum InstKind {
         /// completions, the driver pushes the synthesized
         /// `mark_failed` every doorbell-less drop owes the leg).
         result_tx: Mutex<ruviform_rt::Producer<u64>>,
+        /// Host-owned frame-coordinate metadata shared with the audio
+        /// RT leg. `None` until the leg is minted; the reader uses the
+        /// table only as a bounded host-internal retrieval path and no
+        /// wire/shm payload is derived from it.
+        frame_metadata: Option<Arc<data::FrameMetadataTable>>,
         /// The six observability counter pairs — leg writers feed
         /// `RtLeg` via [`data::RtLegCounters`] clones, `results_dropped`
         /// feeds `push_result`, readers feed the query surface.
@@ -618,6 +623,15 @@ impl InstShared {
     fn audio_shm(&self) -> Option<&SegmentInfo> {
         match &self.kind {
             InstKind::Audio { shm, .. } => Some(shm),
+            InstKind::Video { .. } => None,
+        }
+    }
+
+    /// The audio entry's shared frame metadata table — `None` on a
+    /// video entry or before the audio leg is minted.
+    fn frame_metadata_table(&self) -> Option<Arc<data::FrameMetadataTable>> {
+        match &self.kind {
+            InstKind::Audio { frame_metadata, .. } => frame_metadata.clone(),
             InstKind::Video { .. } => None,
         }
     }
@@ -1233,6 +1247,29 @@ enum Verdict {
     Child,
 }
 
+/// Fail-closed reader-side validation for host-authored frame
+/// placement metadata. Inactive/legacy metadata tables accept the
+/// legacy contiguous path unchanged; an active frame-indexed table
+/// must publish the exact seq for the armed generation with no
+/// production violation, cutoff or submit drop before child output may
+/// enter host staging. This is strict validation only, not the impl-s3
+/// frame-addressable output transpose.
+fn frame_placement_valid(
+    frame_metadata: Option<&data::FrameMetadataTable>,
+    staging: &data::Staging,
+    seq: u64,
+) -> bool {
+    frame_metadata.is_none_or(|table| {
+        !table.is_active()
+            || table.entry(seq).is_some_and(|entry| {
+                entry.generation == staging.generation
+                    && entry.submit_disposition == data::FrameSubmitDisposition::Submitted
+                    && entry.production_violation.is_none()
+                    && !entry.cutoff
+            })
+    })
+}
+
 /// Runs a `Demux::Complete`: lazily attaches the reader's `View`
 /// for the instance's segment (first doorbell — and every later
 /// doorbell whose registry `SegmentInfo` no longer matches, i.e.
@@ -1265,7 +1302,7 @@ fn complete_doorbell(
     // `SegmentInfo` per completion keeps the compare cheap and the
     // `View::attach` off the hot path — only a first doorbell or a
     // segment-identity mismatch pays it.
-    let (attach, staging) = {
+    let (attach, staging, frame_metadata) = {
         let inner = shared.lock();
         let Some(inst) = inner.instances.get(&instance) else {
             // The entry raced removal — its `result_tx` died with
@@ -1281,7 +1318,11 @@ fn complete_doorbell(
             return Verdict::Completed;
         };
         let stale = views.get(&instance).is_none_or(|rview| rview.shm != *shm);
-        (stale.then(|| shm.clone()), inst.armed_staging())
+        (
+            stale.then(|| shm.clone()),
+            inst.armed_staging(),
+            inst.frame_metadata_table(),
+        )
     };
     if let Some(shm) = attach {
         // `View::attach` (the mapping syscall) stays outside the
@@ -1303,19 +1344,28 @@ fn complete_doorbell(
     if let Some(staging) = staging {
         let slot = usize::try_from(seq % u64::from(rview.shm.out_depth))
             .expect("slot index always fits usize");
-        let _published = data::read_out_slot(
-            rview
-                .view
-                .out_slot(rview.shm.in_depth, rview.shm.out_depth, seq),
-            seq,
-            &staging.outs[slot],
-            staging.frame_capacity,
-            result,
-        );
+        // rf#1206 impl-s2: when the crate-internal frame metadata
+        // mode is active, the reader retrieves the host-authored
+        // placement entry before accepting child output into host
+        // staging. This is fail-closed strict validation only — it
+        // does not transpose frames or switch the legacy current-
+        // window copy path. Legacy mode carries an inactive empty
+        // table, so its behavior is bit-for-bit unchanged.
+        let placement_valid = frame_placement_valid(frame_metadata.as_deref(), &staging, seq);
+        let _published = placement_valid
+            && data::read_out_slot(
+                rview
+                    .view
+                    .out_slot(rview.shm.in_depth, rview.shm.out_depth, seq),
+                seq,
+                &staging.outs[slot],
+                staging.frame_capacity,
+                result,
+            );
         // `_published == false` means the child wrote a mismatched
-        // slot seq — the data is withheld and the RT leg's tag
-        // check fails closed; the done still completes the
-        // alternation either way.
+        // slot seq or frame-indexed validation rejected the metadata
+        // — the data is withheld and the RT leg's tag check fails
+        // closed; the done still completes the alternation either way.
     }
     shared.push_result(instance, seq);
     Verdict::Completed
@@ -2397,6 +2447,7 @@ impl L1Child {
                             out_depth: depth,
                         },
                         result_tx: Mutex::new(result_tx),
+                        frame_metadata: None,
                         counters: AudioCounters::new(),
                     },
                     phase: InstPhase::Creating,
@@ -2436,17 +2487,24 @@ impl L1Child {
                     registrar,
                     source_readers.expect("a live audio entry carries counters"),
                 );
+                let rt = data::RtLeg::new(
+                    depth,
+                    spec.lookahead_blocks,
+                    submit_tx,
+                    result_rx,
+                    leg_counters.expect("a live audio entry carries counters"),
+                );
+                let metadata = rt.frame_metadata_table();
+                if let Some(inst) = self.shared.lock().instances.get_mut(&instance)
+                    && let InstKind::Audio { frame_metadata, .. } = &mut inst.kind
+                {
+                    *frame_metadata = Some(metadata);
+                }
                 return Ok(InstanceParts {
                     instance,
                     rt_state,
                     notify_rx,
-                    rt: data::RtLeg::new(
-                        depth,
-                        spec.lookahead_blocks,
-                        submit_tx,
-                        result_rx,
-                        leg_counters.expect("a live audio entry carries counters"),
-                    ),
+                    rt,
                     segment,
                     depth,
                     source_leases,
@@ -4052,6 +4110,7 @@ impl L1Child {
                             out_depth: 1,
                         },
                         result_tx: Mutex::new(result_tx),
+                        frame_metadata: None,
                         counters: AudioCounters::new(),
                     },
                     phase: InstPhase::Live,
@@ -4202,6 +4261,7 @@ impl L1Instance {
                         out_depth: DEPTH,
                     },
                     result_tx: Mutex::new(result_tx),
+                    frame_metadata: Some(leg.frame_metadata_table()),
                     counters: AudioCounters::new(),
                 },
                 phase: if mirror.is_failed() || mirror.is_destroyed() {
@@ -4277,6 +4337,96 @@ mod tests {
         let mut output_view = PlanarBufferViewMut::new(&mut out_list).unwrap();
         let mut outputs = [HostOutput(&mut output_view)];
         instance.process(&inputs, &mut outputs, EventList::empty(8), None)
+    }
+
+    /// The host-owned frame metadata table is the same allocation the
+    /// RT leg writes and the reader-side registry can retrieve by seq.
+    /// This is the impl-s2 host-internal propagation boundary: bounded
+    /// indexed atomics, no wire/shm payload, and no positive output
+    /// copy switch.
+    #[test]
+    fn frame_metadata_table_reaches_reader_registry() {
+        let mut instance = L1Instance::test_fixture(LifecycleState::Processing, Some(8));
+        instance
+            .rt
+            .as_mut()
+            .expect("fixture leg")
+            .set_frame_metadata_mode(data::FrameMetadataMode::FrameIndexedPcmV1);
+        assert_eq!(run_block(&mut instance).unwrap(), ProcessResult::CONTINUE);
+
+        let rt_table = instance
+            .rt
+            .as_ref()
+            .expect("fixture leg")
+            .frame_metadata_table();
+        let inner = instance.shared.lock();
+        let registry_table = inner
+            .instances
+            .get(&0)
+            .expect("fixture instance")
+            .frame_metadata_table()
+            .expect("audio frame metadata table");
+        assert!(Arc::ptr_eq(&rt_table, &registry_table));
+        let entry = registry_table
+            .entry(data::BLOCK_SEQ_FLAG)
+            .expect("published submit metadata");
+        assert_eq!(entry.stream_start_frame, 0);
+        assert_eq!(entry.frame_length, 8);
+        assert_eq!(entry.generation, 1);
+        assert_eq!(
+            entry.submit_disposition,
+            data::FrameSubmitDisposition::Submitted
+        );
+        assert_eq!(entry.completion_state, data::FrameCompletionState::Pending);
+    }
+
+    /// Reader-side placement validation is fail-closed only for an
+    /// active frame-indexed table: exact published metadata passes,
+    /// absent/reused seqs fail, and legacy inactive tables keep the
+    /// contiguous path unchanged.
+    #[test]
+    fn frame_placement_validation_is_fail_closed() {
+        let mut instance = L1Instance::test_fixture(LifecycleState::Processing, Some(8));
+        instance
+            .rt
+            .as_mut()
+            .expect("fixture leg")
+            .set_frame_metadata_mode(data::FrameMetadataMode::FrameIndexedPcmV1);
+        assert_eq!(run_block(&mut instance).unwrap(), ProcessResult::CONTINUE);
+        let inner = instance.shared.lock();
+        let inst = inner.instances.get(&0).expect("fixture instance");
+        let table = inst
+            .frame_metadata_table()
+            .expect("audio frame metadata table");
+        let staging = inst.armed_staging().expect("armed staging");
+        assert!(frame_placement_valid(
+            Some(&table),
+            &staging,
+            data::BLOCK_SEQ_FLAG
+        ));
+        assert!(!frame_placement_valid(
+            Some(&table),
+            &staging,
+            data::BLOCK_SEQ_FLAG | 1
+        ));
+        drop(inner);
+
+        instance
+            .rt
+            .as_mut()
+            .expect("fixture leg")
+            .set_frame_metadata_mode(data::FrameMetadataMode::Disabled);
+        let inner = instance.shared.lock();
+        let inst = inner.instances.get(&0).expect("fixture instance");
+        let table = inst
+            .frame_metadata_table()
+            .expect("audio frame metadata table");
+        let staging = inst.armed_staging().expect("armed staging");
+        assert!(frame_placement_valid(
+            Some(&table),
+            &staging,
+            data::BLOCK_SEQ_FLAG | 1
+        ));
     }
 
     /// Leg extraction: `prepare_endpoint` takes `rt` (the
@@ -4741,6 +4891,7 @@ mod tests {
                         out_depth: 3,
                     },
                     result_tx: Mutex::new(result_tx),
+                    frame_metadata: None,
                     counters: AudioCounters::new(),
                 },
                 phase: InstPhase::Live,
