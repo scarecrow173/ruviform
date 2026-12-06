@@ -3966,15 +3966,6 @@ impl L1Instance {
         self.return_rx.as_ref().is_some_and(|rx| !rx.is_empty())
     }
 
-    /// Computes the authoritative frame-indexed resource budget from the
-    /// instance's armed activation geometry and spawn-fixed lookahead.
-    ///
-    /// This is the host-side ownership point for the budget algebra: bridge
-    /// consumers must not infer lookahead by dividing endpoint latency.
-    /// The method is non-RT and performs no endpoint checkout or lifecycle
-    /// mutation. Contract-invalid activation geometry — including
-    /// `min_frames = 0` — is `Err(Prepare(UnsupportedConfig))`; missing or
-    /// internally inconsistent armed state is `Err(Ipc)`.
     /// Test-only geometry corruption hook used by the composite's
     /// defined-rejection ordering tests. Production activation writes this
     /// value through `Staging::new_with_frame_contract`; there is no
@@ -3998,6 +3989,15 @@ impl L1Instance {
         }
     }
 
+    /// Computes the authoritative frame-indexed resource budget from the
+    /// instance's armed activation geometry and spawn-fixed lookahead.
+    ///
+    /// This is the host-side ownership point for the budget algebra: bridge
+    /// consumers must not infer lookahead by dividing endpoint latency.
+    /// The method is non-RT and performs no endpoint checkout or lifecycle
+    /// mutation. Contract-invalid activation geometry — including
+    /// `min_frames = 0` — is `Err(Prepare(UnsupportedConfig))`; missing or
+    /// internally inconsistent armed state is `Err(Ipc)`.
     pub(crate) fn frame_indexed_pcm_budget(
         &self,
         channels: u32,

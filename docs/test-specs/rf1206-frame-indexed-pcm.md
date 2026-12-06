@@ -64,7 +64,7 @@ relations:
   - L0で `Err(HostError::Unsupported)` を返し、legacyへ黙って降格しない。
   - `EndpointAttachOptions::default()` と explicit legacy が既存 latency/bounds semantics を維持する。
 - `invalid_frame_indexed_geometry_rejects_before_receipt_harvest`
-  - `min_frames=0` の armed activation geometryを `Err(Prepare(UnsupportedConfig))` で rejection し、endpoint checkout sequence が進まず、関係しない returned leg の receipt が harvest されないことを固定する。
+  - `min_frames=0` の armed activation geometry、および endpoint bounds `max_frames` が armed activation `max_frames` を下回る geometry mismatch を `Err(Prepare(UnsupportedConfig))` で rejection し、endpoint checkout sequence が進まず、関係しない returned leg の receipt が harvest されないことを固定する。
 - 既存 endpoint/proxy contract tests は変更しない。特に `l1_proxy_e2e.rs`、delivery budget tests、RT leg tests の oracle を弱めない。
 
 ### audio-plugin-bridge
@@ -78,6 +78,8 @@ relations:
   - endpoint latency/budget scope mismatch、Declared、NotRun は positive projectionへ昇格しない。
 - `min_frames_zero_activation_rejects_frame_indexed_attach`
   - `min_frames=0` activationでは production bridge attachが positive にならず defined rejectionとなる。
+- `attestation_rejection_does_not_query_provenance_before_host_preflight`
+  - attestation付き `min_frames=0` rejection が host preflight 前に `QueryProvenance` を送らないことを、crash-after message ordering により固定する。`QueryProvenance` は L1 endpoint-channel drain を起こし得るため、rejection 済み入力が drain-on-execute bookkeeping を観測可能に進めてはならない。
 - `frame_indexed_node_without_positive_attestation_fails_offline_preflight`
   - positive frame-indexed attestationを持たない node は `PreparedRender::validate_offline_capabilities` で rejection される。
 - `warmup_fallback_is_reported_as_substituted_not_observed` / `missing_fallback_is_reported_as_unobservable_not_observed`

@@ -488,6 +488,38 @@ fn min_frames_zero_activation_rejects_frame_indexed_attach() {
 }
 
 #[test]
+fn attestation_rejection_does_not_query_provenance_before_host_preflight() {
+    let activation = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 0, FRAMES).unwrap();
+    // Scan, CreateInstance, Initialize, Activate and StartProcessing are
+    // messages 1-5. A pre-preflight provenance query would be message 6, so
+    // SaveState would become message 7 and the child would exit before
+    // dispatching it. With validation first, no provenance query is sent for
+    // the rejected attach and SaveState is the live sixth message.
+    let (mut host, handle) = processing_host_with_config(&["--crash-after-msgs=7"], activation);
+    let cfg = attach_config();
+    let attestation = scoped_frame_attestation(&cfg, expected_budget(), "l1:test:instance");
+    assert!(matches!(
+        attach_with_frame_indexed_attestation_and_options(
+            &mut host,
+            handle,
+            &cfg,
+            &attestation,
+            AttachOptions::frame_indexed_pcm_v1(),
+        ),
+        Err(AttachError::Host(HostError::Prepare(
+            ruviform_plugin_core::PrepareError::UnsupportedConfig
+        )))
+    ));
+    assert!(
+        matches!(
+            host.execute(HostCommand::SaveState { handle }),
+            Ok(HostReply::State { .. })
+        ),
+        "the rejected attestation attach must not send a provenance query before host preflight"
+    );
+}
+
+#[test]
 fn frame_indexed_node_without_positive_attestation_fails_offline_preflight() {
     let (mut host, handle) = processing_host(&[]);
     let cfg = attach_config();

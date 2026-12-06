@@ -1502,6 +1502,9 @@ impl PluginHost {
         }
         check_uniform_bounds(bounds)?;
         let budget = instance.frame_indexed_pcm_budget(bounds.channels)?;
+        if bounds.max_frames < budget.max_frames() {
+            return Err(HostError::Prepare(PrepareError::UnsupportedConfig));
+        }
         if instance.armed_latency_frames() != Some(budget.fixed_latency_frames()) {
             return Err(HostError::Prepare(PrepareError::UnsupportedConfig));
         }
@@ -3031,6 +3034,25 @@ mod tests {
                 EndpointDetachUnobservability::ReturnPending
             )),
             "the invalid-geometry rejection must happen before harvest rewrites receipt state"
+        );
+
+        let under_bound = L1Instance::test_fixture(LifecycleState::Processing, Some(512));
+        let under_bound_handle = host.mint(Slot::OutOfProcess(Box::new(under_bound)));
+        assert!(matches!(
+            host.prepare_endpoint_with_options(
+                under_bound_handle,
+                bounds(256, 2),
+                EndpointAttachOptions::frame_indexed_pcm_v1(),
+            ),
+            Err(HostError::Prepare(PrepareError::UnsupportedConfig))
+        ));
+        assert_eq!(host.next_endpoint_attach_sequence, sequence_before);
+        assert_eq!(
+            host.detach_receipts.status(returned_token),
+            Some(EndpointDetachStatus::Unobserved(
+                EndpointDetachUnobservability::ReturnPending
+            )),
+            "endpoint bounds below armed activation max_frames must reject before harvest"
         );
     }
 

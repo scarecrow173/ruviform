@@ -1649,12 +1649,18 @@ fn attach_inner(
         .iter()
         .map(|b| bus_to_port_def(b, cfg.port_format))
         .collect();
-    let provenance = (attestation.is_some() || frame_indexed_attestation.is_some())
-        .then(|| query_provenance(host, handle))
-        .flatten();
     let endpoint = host
         .prepare_endpoint_with_options(handle, cfg.bounds, options.endpoint_options())
         .map_err(AttachError::Host)?;
+    // Query provenance only after endpoint validation/attach rejection ordering.
+    // `QueryProvenance` can drain an L1 endpoint channel; running it before the
+    // host preflight would make even a rejected attestation attach mutate
+    // per-attach bookkeeping. Keeping the query here preserves the host's
+    // pre-mutation rejection boundary without changing drain-on-execute L1
+    // semantics.
+    let provenance = (attestation.is_some() || frame_indexed_attestation.is_some())
+        .then(|| query_provenance(host, handle))
+        .flatten();
     let endpoint_detach_token = endpoint.detach_token();
     let endpoint_latency = endpoint.latency_frames();
     let frame_indexed_pcm = FrameIndexedPcmSurface::new(
