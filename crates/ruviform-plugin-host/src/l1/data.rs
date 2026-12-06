@@ -552,12 +552,15 @@ pub(crate) struct OutStage {
 /// by the RT leg. The writer first rejects a stale/duplicate overwrite
 /// by scanning the bounded frame tags, writes every channel plane for
 /// the block span, and only then publishes each absolute frame tag
-/// with `Release`. A frame's samples are immutable while its exact tag
-/// is published: wraparound replacement is the only overwrite and the
-/// `C = L + M` algebra places it after the replaced frame left every
-/// possible output source window. Readers require the exact
-/// `Acquire` tag, so partially transposed blocks and stale occupants
-/// fail closed instead of becoming positive output.
+/// with `Release` as provisional occupants. A frame's samples are
+/// immutable while its exact tag is published: wraparound replacement is
+/// the only overwrite and the `C = L + M` algebra places it after the
+/// replaced frame left every possible output source window. The RT
+/// ordering horizon promotes only contributor spans whose completion it
+/// classifies `Completed`; readers require the exact validated `Acquire`
+/// tag, so partially transposed blocks, stale occupants, and
+/// pending/held/late contributor data fail closed instead of becoming
+/// positive output.
 pub(crate) struct FrameOutputRing {
     /// Logical frame capacity `C = D × M`.
     pub(crate) capacity_frames: usize,
@@ -588,9 +591,40 @@ impl FrameOutputRing {
             .expect("ring offset always fits usize")
     }
 
+    /// Even nonzero provisional tag for one absolute frame. Bit 0 is
+    /// the completion-validation bit; zero remains the empty tag. If the
+    /// stream ever reaches the representational limit the transpose
+    /// fails closed instead of aliasing a wrapped occupant.
+    fn provisional_tag(absolute_frame: u64) -> Option<u64> {
+        absolute_frame.checked_add(1)?.checked_shl(1)
+    }
+
+    fn validated_tag(absolute_frame: u64) -> Option<u64> {
+        Self::provisional_tag(absolute_frame).map(|tag| tag | 1)
+    }
+
+    fn tag_frame(tag: u64) -> Option<u64> {
+        if tag == 0 {
+            return None;
+        }
+        ((tag & !1) >> 1).checked_sub(1)
+    }
+
+    /// Positive validity requires both the exact absolute frame occupant
+    /// and promotion by the RT ordering horizon. A reader-transposed but
+    /// still pending/held/late completion is only provisional and never
+    /// satisfies this predicate.
     fn frame_valid(&self, absolute_frame: u64) -> bool {
         let offset = self.offset(absolute_frame);
-        self.tags[offset].load(Ordering::Acquire) == absolute_frame + 1
+        Self::validated_tag(absolute_frame)
+            .is_some_and(|expected| self.tags[offset].load(Ordering::Acquire) == expected)
+    }
+
+    #[cfg(test)]
+    fn frame_provisional(&self, absolute_frame: u64) -> bool {
+        let offset = self.offset(absolute_frame);
+        Self::provisional_tag(absolute_frame)
+            .is_some_and(|expected| self.tags[offset].load(Ordering::Acquire) == expected)
     }
 
     fn sample(&self, channel: usize, absolute_frame: u64) -> f32 {
@@ -607,7 +641,7 @@ impl FrameOutputRing {
         for frame in start..start + len as u64 {
             let offset = self.offset(frame);
             let tag = self.tags[offset].load(Ordering::Acquire);
-            if tag > frame {
+            if Self::tag_frame(tag).is_some_and(|occupant| occupant >= frame) {
                 return true;
             }
         }
@@ -621,7 +655,52 @@ impl FrameOutputRing {
 
     fn publish_frame(&self, absolute_frame: u64) {
         let offset = self.offset(absolute_frame);
-        self.tags[offset].store(absolute_frame + 1, Ordering::Release);
+        if let Some(tag) = Self::provisional_tag(absolute_frame) {
+            self.tags[offset].store(tag, Ordering::Release);
+        }
+    }
+
+    /// Promotes one provisionally published frame after its completion
+    /// is classified `Completed` by the strict RT ordering horizon.
+    fn promote_frame(&self, absolute_frame: u64) {
+        let offset = self.offset(absolute_frame);
+        if let (Some(provisional), Some(validated)) = (
+            Self::provisional_tag(absolute_frame),
+            Self::validated_tag(absolute_frame),
+        ) {
+            let _ = self.tags[offset].compare_exchange(
+                provisional,
+                validated,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    /// Bounded promotion of one metadata-described block span.
+    fn promote_span(&self, start: u64, len: u32) {
+        for frame in 0..len {
+            self.promote_frame(start + u64::from(frame));
+        }
+    }
+
+    /// Invalidates one exact frame occupant without erasing a newer
+    /// wrapped occupant. The RT leg uses this when ordering classification
+    /// proves that an already-transposed completion is non-positive.
+    fn invalidate_frame(&self, absolute_frame: u64) {
+        let offset = self.offset(absolute_frame);
+        let current = self.tags[offset].load(Ordering::Acquire);
+        if Self::tag_frame(current) == Some(absolute_frame) {
+            let _ =
+                self.tags[offset].compare_exchange(current, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
+    /// Bounded invalidation of one metadata-described block span.
+    fn invalidate_span(&self, start: u64, len: u32) {
+        for frame in 0..len {
+            self.invalidate_frame(start + u64::from(frame));
+        }
     }
 }
 
@@ -1322,6 +1401,8 @@ pub(crate) fn transpose_frame_output(
         || stream_start_frame
             .checked_add(u64::from(frame_length))
             .is_none()
+        || FrameOutputRing::provisional_tag(stream_start_frame + u64::from(frame_length) - 1)
+            .is_none()
         || ring.overwrite_conflict(stream_start_frame, len)
     {
         return false;
@@ -1640,6 +1721,25 @@ impl RtLeg {
         };
         self.frame_metadata
             .note_completion(seq, failed, expected, plane.generation);
+        // Reader transpose happens before the completion can pass the
+        // RT ordering horizon, so completion state is part of ring tag
+        // validity. Exact-frame promotion/invalidation is bounded by the
+        // activated `max_frames` in placement metadata and uses CAS so a
+        // newer wrapped occupant is never erased or promoted by stale
+        // completion bookkeeping.
+        if let Some(entry) = self.frame_metadata.entry(seq)
+            && let Some(staging) = &self.staging
+        {
+            match entry.completion_state {
+                FrameCompletionState::Completed => staging
+                    .frame_output
+                    .promote_span(entry.stream_start_frame, entry.frame_length),
+                FrameCompletionState::Late | FrameCompletionState::ResultFailed => staging
+                    .frame_output
+                    .invalidate_span(entry.stream_start_frame, entry.frame_length),
+                _ => {}
+            }
+        }
     }
 
     #[cfg(test)]
@@ -3273,21 +3373,14 @@ mod tests {
         f32::from(u16::try_from(frame + 1).expect("test frames fit exact f32 range"))
     }
 
-    /// Completes the next submitted block through the same two steps the
-    /// reader performs: contiguous slot publication, then host-authored
-    /// frame transpose, then completion publication.
-    fn complete_next_frame_output(
-        leg: &RtLeg,
-        submit_rx: &mut Consumer<Submit>,
-        result_tx: &mut Producer<u64>,
-        staging: &Staging,
-        transpose: bool,
-    ) {
-        let submit = submit_rx.try_pop().expect("one submit per process call");
+    /// Stages one submitted block through the same contiguous slot
+    /// publication and host-authored frame transpose the reader performs
+    /// before completion publication.
+    fn stage_frame_output(leg: &RtLeg, staging: &Staging, seq: u64, transpose: bool) {
         let entry = leg
-            .frame_indexed_entry(submit.seq)
+            .frame_indexed_entry(seq)
             .expect("fresh exact frame metadata");
-        let slot = usize::try_from(submit.seq % u64::from(leg.depth)).unwrap();
+        let slot = usize::try_from(seq % u64::from(leg.depth)).unwrap();
         let stage = &staging.outs[slot];
         stage.frames.store(entry.frame_length, Ordering::Relaxed);
         stage.channels.store(1, Ordering::Relaxed);
@@ -3300,7 +3393,7 @@ mod tests {
                 Ordering::Relaxed,
             );
         }
-        stage.seq.store(submit.seq, Ordering::Release);
+        stage.seq.store(seq, Ordering::Release);
         if transpose {
             assert!(transpose_frame_output(
                 stage,
@@ -3312,7 +3405,28 @@ mod tests {
                 ProcessResult::CONTINUE,
             ));
         }
-        result_tx.try_push(submit.seq).unwrap();
+    }
+
+    fn complete_frame_output(
+        leg: &RtLeg,
+        result_tx: &mut Producer<u64>,
+        staging: &Staging,
+        seq: u64,
+        transpose: bool,
+    ) {
+        stage_frame_output(leg, staging, seq, transpose);
+        result_tx.try_push(seq).unwrap();
+    }
+
+    fn complete_next_frame_output(
+        leg: &RtLeg,
+        submit_rx: &mut Consumer<Submit>,
+        result_tx: &mut Producer<u64>,
+        staging: &Staging,
+        transpose: bool,
+    ) {
+        let submit = submit_rx.try_pop().expect("one submit per process call");
+        complete_frame_output(leg, result_tx, staging, submit.seq, transpose);
     }
 
     /// Drives an in-order variable-shape stream. Every span start is the
@@ -3456,6 +3570,144 @@ mod tests {
         let latency = u64::from(DEPTH - 1) * u64::from(MAX);
         assert!(assert_positive_frame_oracle(&records, latency) >= 40);
         assert!(61 > 2 * staging.frame_output.capacity_frames);
+    }
+
+    /// Variable-shape adversarial ordering: a block that completes after
+    /// its physical horizon may already have been transposed by the
+    /// reader, but its frames remain inside the fixed frame latency for
+    /// later tiny output calls. The first drain that classifies it Late
+    /// must invalidate those exact ring tags before the output copy.
+    #[test]
+    fn frame_indexed_late_variable_contributor_never_enters_positive_output() {
+        const DEPTH: u32 = 3;
+        const MAX: u32 = 128;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, MAX);
+        let run_len = |leg: &mut RtLeg, length: usize| {
+            let input = vec![0.25_f32; length];
+            let mut output = vec![0.0_f32; length];
+            run_block_len(leg, &input, &mut output).unwrap();
+        };
+
+        // seq0 consumes frame 0 but is never made available to the block-2
+        // horizon. seq1 completes normally and is held as future evidence.
+        run_len(&mut leg, 1);
+        let seq0 = submit_rx.try_pop().unwrap().seq;
+        assert_eq!(seq0, BLOCK_SEQ_FLAG);
+        run_len(&mut leg, 127);
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        run_len(&mut leg, 127);
+
+        // The reader transposes seq0 before pushing its late completion.
+        // seq2 then completes normally so the next non-warmup call has a
+        // valid physical horizon while frame 0 is the sole source frame.
+        complete_frame_output(&leg, &mut result_tx, &staging, seq0, true);
+        run_len(&mut leg, 1);
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        assert!(staging.frame_output.frame_provisional(0));
+        assert!(!staging.frame_output.frame_valid(0));
+
+        let input = [0.25_f32];
+        let mut output = [0.0_f32];
+        let outcome = run_block_len(&mut leg, &input, &mut output).unwrap();
+        assert_eq!(
+            leg.frame_indexed_completion_state(seq0),
+            Some(FrameCompletionState::Late)
+        );
+        assert!(!staging.frame_output.frame_valid(0));
+        assert_eq!(
+            outcome.provenance,
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch)
+        );
+        assert_ne!(output[0].to_bits(), frame_value(0).to_bits());
+    }
+
+    /// The same variable-shape window must not depend on result-channel
+    /// scan order: when the physical-horizon completion is ahead of a
+    /// still-pending contributor completion, the contributor remains
+    /// provisional and cannot satisfy the output copy.
+    #[test]
+    fn frame_indexed_pending_variable_contributor_never_enters_positive_output() {
+        const DEPTH: u32 = 3;
+        const MAX: u32 = 128;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, MAX);
+        let run_len = |leg: &mut RtLeg, length: usize| {
+            let input = vec![0.25_f32; length];
+            let mut output = vec![0.0_f32; length];
+            run_block_len(leg, &input, &mut output).unwrap();
+        };
+
+        run_len(&mut leg, 1);
+        let seq0 = submit_rx.try_pop().unwrap().seq;
+        assert_eq!(seq0, BLOCK_SEQ_FLAG);
+        run_len(&mut leg, 127);
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        run_len(&mut leg, 127);
+        stage_frame_output(&leg, &staging, seq0, true);
+        run_len(&mut leg, 1);
+
+        // Push the physical-horizon seq2 before the late seq0. The next
+        // drain returns at seq2 without classifying seq0, so frame 0 is
+        // transposed but still completion-pending when it is sourced.
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        result_tx.try_push(seq0).unwrap();
+        assert!(staging.frame_output.frame_provisional(0));
+
+        let input = [0.25_f32];
+        let mut output = [0.0_f32];
+        let outcome = run_block_len(&mut leg, &input, &mut output).unwrap();
+        assert_eq!(
+            leg.frame_indexed_completion_state(seq0),
+            Some(FrameCompletionState::Pending)
+        );
+        assert!(!staging.frame_output.frame_valid(0));
+        assert_eq!(
+            outcome.provenance,
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch)
+        );
+        assert_ne!(output[0].to_bits(), frame_value(0).to_bits());
+    }
+
+    /// A future completion is `Held` before its own ordering horizon. Its
+    /// reader-transposed frames remain non-positive while held and are
+    /// promoted only when strict extraction classifies them `Completed`.
+    #[test]
+    fn frame_indexed_held_variable_contributor_waits_for_ordering_promotion() {
+        const DEPTH: u32 = 3;
+        const MAX: u32 = 8;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, MAX);
+        let run_len = |leg: &mut RtLeg, length: usize| {
+            let input = vec![0.25_f32; length];
+            let mut output = vec![0.0_f32; length];
+            run_block_len(leg, &input, &mut output).unwrap();
+        };
+
+        run_len(&mut leg, 8);
+        assert_eq!(submit_rx.try_pop().unwrap().seq, BLOCK_SEQ_FLAG);
+        run_len(&mut leg, 8);
+        assert_eq!(submit_rx.try_pop().unwrap().seq, BLOCK_SEQ_FLAG | 1);
+        run_len(&mut leg, 1);
+        let seq2 = submit_rx.try_pop().unwrap().seq;
+        assert_eq!(seq2, BLOCK_SEQ_FLAG | 2);
+        complete_frame_output(&leg, &mut result_tx, &staging, seq2, true);
+
+        // At the seq1 horizon seq2 is future ordering evidence and is
+        // held. It starts at frame 16 after the two full-size blocks.
+        run_len(&mut leg, 1);
+        assert_eq!(
+            leg.frame_indexed_completion_state(seq2),
+            Some(FrameCompletionState::Held)
+        );
+        assert!(staging.frame_output.frame_provisional(16));
+        assert!(!staging.frame_output.frame_valid(16));
+
+        // The seq2 horizon extracts the held element before output
+        // resolution; only that strict transition promotes frame 16.
+        run_len(&mut leg, 1);
+        assert_eq!(
+            leg.frame_indexed_completion_state(seq2),
+            Some(FrameCompletionState::Completed)
+        );
+        assert!(staging.frame_output.frame_valid(16));
     }
 
     /// Future completion is ordering evidence only for its own horizon:

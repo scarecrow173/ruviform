@@ -180,6 +180,12 @@ relations:
   - newer wrapped frameが占有する positionへの stale/late writerを ring tagが拒否する。metadata table depthだけに依存しない overwrite safetyを固定する。
 - `frame_indexed_out_of_order_completion_preserves_strict_ordering`
   - future seq completionが current/missing outputの positive evidenceにならず、strict extraction後は自身の source spanに限って positiveになり得ることを固定する。
+- `frame_indexed_late_variable_contributor_never_enters_positive_output`
+  - variable sub-max shapeで block-count horizonを過ぎた late contributor が reader transpose済みでも、strict drainが exact frame tagを invalidateし、後続 tiny output windowへ oracle sampleを混入しないことを output bytes/provenanceで固定する。
+- `frame_indexed_pending_variable_contributor_never_enters_positive_output`
+  - physical-horizon completionが result channelで先に観測され、contributor completionが未分類のまま残る adversarial orderingでも、provisional tagは positive copyを満たさず `Unobservable(Mismatch)` fallbackになることを固定する。
+- `frame_indexed_held_variable_contributor_waits_for_ordering_promotion`
+  - future completionが `Held` の間は reader-transposed frameが non-positive のままであること、strict extractionによる `Completed` 分類後に限り validated tagへ promoteされることを固定する。
 - `frame_indexed_transpose_rejects_channel_shape_mismatch`
   - child-reported frame/channel shapeが host-staged production shapeと一致しない場合、ring publishせず fallbackに倒れる。
 - `frame_indexed_missing_ring_occupant_falls_back`
