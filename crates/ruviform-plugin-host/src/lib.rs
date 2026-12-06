@@ -211,10 +211,10 @@ pub use editor_session::{
     SessionFailCause, Support, pump_notifications,
 };
 pub use endpoint::{
-    EndpointBounds, EndpointDetachFailure, EndpointDetachReceipt, EndpointDetachStatus,
-    EndpointDetachToken, EndpointDetachUnknown, EndpointDetachUnobservability,
-    EndpointProcessOutcome, PluginEndpoint, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
-    ProcessOutcomeUnobservability,
+    EndpointAttachOptions, EndpointBounds, EndpointDetachFailure, EndpointDetachReceipt,
+    EndpointDetachStatus, EndpointDetachToken, EndpointDetachUnknown,
+    EndpointDetachUnobservability, EndpointProcessOutcome, PluginEndpoint,
+    ProcessOutcomeProvenance, ProcessOutcomeSubstitution, ProcessOutcomeUnobservability,
 };
 pub use host::{BusReport, InProcessHost, ReportDrain};
 pub use l1::diag::{DiagRegistry, DiagnosticQuery, DiagnosticRecord, SpawnPhase, StderrSnapshot};

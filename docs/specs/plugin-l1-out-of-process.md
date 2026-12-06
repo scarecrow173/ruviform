@@ -4,7 +4,7 @@ type: "spec"
 status: "proposed"
 title: "プラグイン L1 アウトプロセス分離（plugin-host L1 プロキシ + plugin-export 薄ランナー）"
 created: "2026-10-25"
-updated: "2026-10-29"
+updated: "2026-12-06"
 owners: []
 relations:
   source:
@@ -39,6 +39,7 @@ relations:
     - "docs/designs/plugin-host-l0.md"
     - "docs/designs/ruviform-architecture-design-baseline.md"
   derived-by:
+    - "docs/specs/rf1206-frame-indexed-pcm.md"
     - "docs/designs/plugin-l1-out-of-process.md"
     - "docs/plans/implement-issue-76-plugin-l1-out-of-process.md"
     - "docs/discovery/engine-plugin-host-integration.md"
@@ -62,6 +63,7 @@ relations:
     - "docs/specs/issue-121-diagnostics.md"
   verifies: []
   verified-by:
+    - "docs/test-specs/rf1206-frame-indexed-pcm.md"
     - "docs/test-specs/plugin-l1-wire-codec-tests.md"
     - "docs/test-specs/plugin-l1-proxy-contract-tests.md"
     - "docs/test-specs/plugin-l1-runner-e2e-tests.md"
@@ -164,3 +166,9 @@ Issue #76。#31 分割で L0（#74・CLOSED）の次に位置づけられた実�
 - docs/specs/plugin-host-l0.md / docs/designs/plugin-host-l0.md（#74 spec/design — 本 Issue の基盤となるハンドル + コマンド境界）
 - docs/designs/ruviform-architecture-design-baseline.md（A.2 クレート表 — `ruviform-plugin-export` 行・層構造・依存方向ルール・RT 契約）
 - docs/specs/implement-plugin-foundation.md / docs/specs/plugin-gui-poc.md（plugin 系の兄弟 spec — plugin-core 基盤・GUI PoC 前提）
+
+## rf#1206 frame-indexed PCM contract boundary（impl-s0）
+
+legacy/default PCM delivery contract は本 spec の block-count completion horizon/current-window copy のまま維持する。`l1.frame_indexed_pcm.v1` は `docs/specs/rf1206-frame-indexed-pcm.md` で定義する別個の opt-in/versioned contract であり、本 spec の default semantics を暗黙 upgrade しない。impl-s0 では wire v13 payload、shm slot layout、block-count horizon、pass-through/underrun 意味論、公開 fixed frame latency の計算式 `lookahead_blocks × activated max_frames` を変更しない。
+
+frame-indexed v1 の stream-frame coordinate owner は L1 endpoint/host 側である。impl-s0 の additive API は endpoint attach options を通じて opt-in を表現するが、positive data plane 未実装のため `Err(HostError::Unsupported)` に fail-closed する。この rejection は legacy contract の fallback/pass-through ではなく、positive support としても報告しない。host-owned completion metadata と resource budget で target scope を表現可能という impl-s0 の wire/shm 方針決定は `docs/specs/rf1206-frame-indexed-pcm.md` が正本であり、runner/wire payload の動作変更は後続 slice に委譲する。

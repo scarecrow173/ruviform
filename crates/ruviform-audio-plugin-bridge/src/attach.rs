@@ -19,7 +19,8 @@ use ruviform_plugin_core::{
     contract_from_process_config, stable_state_capture_boundary,
 };
 use ruviform_plugin_host::{
-    BusReport, EndpointBounds, HostCommand, HostError, HostReply, PluginHandle, PluginHost,
+    BusReport, EndpointAttachOptions, EndpointBounds, HostCommand, HostError, HostReply,
+    PluginHandle, PluginHost,
 };
 use ruviform_rt::channel;
 
@@ -743,6 +744,162 @@ fn is_lower_hex_sha256(value: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// The attestation scope identity reserved for positive frame-indexed PCM
+/// delivery evidence. This is deliberately distinct from the rf#1071
+/// `OfflineRenderSupport` baseline scope.
+pub const L1_FRAME_INDEXED_PCM_V1_ATTESTATION_SCOPE: &str = "L1FrameIndexedPcmV1";
+
+/// Non-positive attestation states representable in impl-s0.
+///
+/// There is intentionally no `Verified` variant: the positive frame-indexed
+/// runtime/data-plane evidence does not exist yet, so this scaffold cannot
+/// mint or project a positive verification claim.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FrameIndexedPcmAttestationStatus {
+    /// The contract is declared but implementation/evidence is absent.
+    Declared,
+    /// Required verification has not run.
+    NotRun,
+    /// Positive delivery is unsupported in this implementation slice.
+    Unsupported,
+    /// Verification ran and failed.
+    Failed,
+}
+
+/// Construction failure for [`FrameIndexedPcmAttestation`].
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FrameIndexedPcmAttestationError {
+    /// A non-`Declared` status requires a non-empty reason.
+    MissingDetail,
+}
+
+impl core::fmt::Display for FrameIndexedPcmAttestationError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::MissingDetail => f.write_str("frame-indexed PCM attestation detail is empty"),
+        }
+    }
+}
+
+impl core::error::Error for FrameIndexedPcmAttestationError {}
+
+/// Scoped frame-indexed PCM attestation scaffold.
+///
+/// This type can name the new scope and carry non-positive status only. It
+/// has no `verified` constructor and no projection into
+/// `OfflineRenderSupport`; positive evidence must introduce a separately
+/// reviewed positive path in a later implementation slice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameIndexedPcmAttestation {
+    status: FrameIndexedPcmAttestationStatus,
+    detail: String,
+}
+
+impl FrameIndexedPcmAttestation {
+    fn new(
+        status: FrameIndexedPcmAttestationStatus,
+        detail: impl Into<String>,
+    ) -> Result<Self, FrameIndexedPcmAttestationError> {
+        let detail = detail.into();
+        if !matches!(status, FrameIndexedPcmAttestationStatus::Declared) && detail.is_empty() {
+            return Err(FrameIndexedPcmAttestationError::MissingDetail);
+        }
+        Ok(Self { status, detail })
+    }
+
+    /// Contract declared, without support or evidence.
+    ///
+    /// # Errors
+    ///
+    /// Infallible in impl-s0; returns `Result` for constructor symmetry.
+    pub fn declared() -> Result<Self, FrameIndexedPcmAttestationError> {
+        Self::new(FrameIndexedPcmAttestationStatus::Declared, "")
+    }
+
+    /// Verification has not run.
+    ///
+    /// # Errors
+    ///
+    /// [`FrameIndexedPcmAttestationError::MissingDetail`] when `detail` is empty.
+    pub fn not_run(detail: impl Into<String>) -> Result<Self, FrameIndexedPcmAttestationError> {
+        Self::new(FrameIndexedPcmAttestationStatus::NotRun, detail)
+    }
+
+    /// Positive delivery is unsupported.
+    ///
+    /// # Errors
+    ///
+    /// [`FrameIndexedPcmAttestationError::MissingDetail`] when `detail` is empty.
+    pub fn unsupported(detail: impl Into<String>) -> Result<Self, FrameIndexedPcmAttestationError> {
+        Self::new(FrameIndexedPcmAttestationStatus::Unsupported, detail)
+    }
+
+    /// Verification failed.
+    ///
+    /// # Errors
+    ///
+    /// [`FrameIndexedPcmAttestationError::MissingDetail`] when `detail` is empty.
+    pub fn failed(detail: impl Into<String>) -> Result<Self, FrameIndexedPcmAttestationError> {
+        Self::new(FrameIndexedPcmAttestationStatus::Failed, detail)
+    }
+
+    /// The fixed attestation scope identity.
+    #[must_use]
+    pub const fn scope_identity(&self) -> &'static str {
+        L1_FRAME_INDEXED_PCM_V1_ATTESTATION_SCOPE
+    }
+
+    /// The non-positive attestation status.
+    #[must_use]
+    pub const fn status(&self) -> FrameIndexedPcmAttestationStatus {
+        self.status
+    }
+
+    /// The status rationale.
+    #[must_use]
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+}
+
+/// Additive attach-time options.
+///
+/// The private fields keep this options surface extensible without changing
+/// `AttachConfig` literals or legacy callers. The default is exactly the
+/// legacy endpoint behavior.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AttachOptions {
+    endpoint: EndpointAttachOptions,
+}
+
+impl AttachOptions {
+    /// Legacy block-count PCM delivery — the existing default.
+    #[must_use]
+    pub const fn legacy() -> Self {
+        Self {
+            endpoint: EndpointAttachOptions::legacy(),
+        }
+    }
+
+    /// Requests `l1.frame_indexed_pcm.v1` on the endpoint attach.
+    #[must_use]
+    pub const fn frame_indexed_pcm_v1() -> Self {
+        Self {
+            endpoint: EndpointAttachOptions::frame_indexed_pcm_v1(),
+        }
+    }
+
+    /// The endpoint attach options selected by this bridge attach.
+    #[must_use]
+    pub const fn endpoint_options(self) -> EndpointAttachOptions {
+        self.endpoint
+    }
+}
+
 /// Everything `attach` needs to mint a [`PluginNode`].
 #[derive(Clone, Debug)]
 pub struct AttachConfig {
@@ -836,7 +993,27 @@ pub fn attach(
     handle: PluginHandle,
     cfg: &AttachConfig,
 ) -> Result<Attached, AttachError> {
-    attach_inner(host, handle, cfg, None)
+    attach_inner(host, handle, cfg, None, AttachOptions::legacy())
+}
+
+/// `attach` with additive attach options.
+///
+/// In impl-s0, `AttachOptions::frame_indexed_pcm_v1()` is fail-closed: the
+/// host endpoint rejects it with `HostError::Unsupported` and this function
+/// returns [`AttachError::Host`] without silently degrading to legacy mode.
+///
+/// **RT contract:** non-RT only.
+///
+/// # Errors
+///
+/// Same as [`attach`].
+pub fn attach_with_options(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    cfg: &AttachConfig,
+    options: AttachOptions,
+) -> Result<Attached, AttachError> {
+    attach_inner(host, handle, cfg, None, options)
 }
 
 /// `attach` に scoped offline render attestation を明示入力する additive seam。
@@ -858,7 +1035,33 @@ pub fn attach_with_offline_attestation(
     cfg: &AttachConfig,
     attestation: &OfflineRenderAttestation,
 ) -> Result<Attached, AttachError> {
-    attach_inner(host, handle, cfg, Some(attestation.clone()))
+    attach_inner(
+        host,
+        handle,
+        cfg,
+        Some(attestation.clone()),
+        AttachOptions::legacy(),
+    )
+}
+
+/// `attach_with_offline_attestation` with additive attach options.
+///
+/// The offline attestation projection remains scoped to the rf#1071 baseline.
+/// Frame-indexed attach rejection cannot promote or mutate that baseline.
+///
+/// **RT contract:** non-RT only.
+///
+/// # Errors
+///
+/// Same as [`attach_with_offline_attestation`].
+pub fn attach_with_offline_attestation_and_options(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    cfg: &AttachConfig,
+    attestation: &OfflineRenderAttestation,
+    options: AttachOptions,
+) -> Result<Attached, AttachError> {
+    attach_inner(host, handle, cfg, Some(attestation.clone()), options)
 }
 
 fn artifact_value(artifact: &OfflinePluginArtifact) -> &str {
@@ -960,6 +1163,7 @@ fn attach_inner(
     handle: PluginHandle,
     cfg: &AttachConfig,
     attestation: Option<OfflineRenderAttestation>,
+    options: AttachOptions,
 ) -> Result<Attached, AttachError> {
     validate_buses(&cfg.buses, None).map_err(AttachError::Bus)?;
     // L1 reports `Unavailable` (no wire verb) — unverified, not
@@ -983,7 +1187,7 @@ fn attach_inner(
         .map(|b| bus_to_port_def(b, cfg.port_format))
         .collect();
     let endpoint = host
-        .prepare_endpoint(handle, cfg.bounds)
+        .prepare_endpoint_with_options(handle, cfg.bounds, options.endpoint_options())
         .map_err(AttachError::Host)?;
     let endpoint_detach_token = endpoint.detach_token();
     let endpoint_latency = endpoint.latency_frames();

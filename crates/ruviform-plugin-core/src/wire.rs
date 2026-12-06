@@ -207,6 +207,235 @@ pub const WIRE_CAPABILITY_PROVENANCE: u32 = 0x4;
 /// initial snapshot while refresh answers `Err(HostError::Unsupported)`.
 pub const WIRE_CAPABILITY_PARAMETER_SNAPSHOT: u32 = 0x8;
 
+/// The machine-readable contract identity of the opt-in frame-indexed
+/// PCM delivery contract freeze (rf#1206, implementation slice impl-s0).
+/// This is not a wire payload version and does not enable the positive
+/// data plane by itself.
+pub const L1_FRAME_INDEXED_PCM_V1_CONTRACT: &str = "l1.frame_indexed_pcm.v1";
+
+/// The PCM delivery contract requested for one L1 endpoint attach.
+///
+/// The default remains the legacy block-count horizon contract. The
+/// frame-indexed variant is a distinct opt-in contract; in impl-s0 it is
+/// a frozen API shape whose positive delivery path is deliberately not
+/// implemented.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum L1PcmDeliveryContract {
+    /// The existing block-count horizon/current-window copy contract.
+    /// It remains the default and carries no tiny-edge positive-split
+    /// guarantee.
+    #[default]
+    LegacyBlockCount,
+    /// `l1.frame_indexed_pcm.v1`: contiguous valid production calls are
+    /// indexed by audio stream frame and output is placed at fixed frame
+    /// latency `lookahead_blocks × activated max_frames`.
+    FrameIndexedPcmV1,
+}
+
+impl L1PcmDeliveryContract {
+    /// The stable machine-readable identity of this contract.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LegacyBlockCount => "l1.block_count_pcm.legacy",
+            Self::FrameIndexedPcmV1 => L1_FRAME_INDEXED_PCM_V1_CONTRACT,
+        }
+    }
+}
+
+/// Conservative byte cost reserved for one host-owned completion
+/// metadata entry in the frame-indexed resource budget. The frozen
+/// logical fields are wire sequence, absolute stream start, frame
+/// length, activation generation, cutoff/state, and alignment padding.
+pub const FRAME_INDEXED_PCM_COMPLETION_METADATA_ENTRY_BYTES: u64 = 40;
+
+/// Conservative byte cost reserved for one frame-validity tag in the
+/// frame-addressable output ring.
+pub const FRAME_INDEXED_PCM_FRAME_TAG_BYTES: u64 = 8;
+
+/// Byte cost of one `f32` PCM sample in the output ring.
+pub const FRAME_INDEXED_PCM_SAMPLE_BYTES: u64 = 4;
+
+/// Validation failure for [`FrameIndexedPcmBudget::new`].
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FrameIndexedPcmBudgetError {
+    /// `min_frames`/`max_frames` is zero, inverted, or above the wire cap.
+    InvalidFrameContract,
+    /// `lookahead_blocks` is zero or cannot be represented by the wire
+    /// slot-depth cap.
+    InvalidLookaheadBlocks,
+    /// The endpoint channel budget is zero or above the wire cap.
+    InvalidChannels,
+}
+
+impl fmt::Display for FrameIndexedPcmBudgetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidFrameContract => {
+                f.write_str("invalid frame-indexed activation frame contract")
+            }
+            Self::InvalidLookaheadBlocks => {
+                f.write_str("invalid frame-indexed lookahead block count")
+            }
+            Self::InvalidChannels => f.write_str("invalid frame-indexed channel budget"),
+        }
+    }
+}
+
+impl std::error::Error for FrameIndexedPcmBudgetError {}
+
+/// The bounded resource contract for `l1.frame_indexed_pcm.v1`.
+///
+/// The algebra is frozen in impl-s0 even though the positive data plane
+/// is not implemented yet:
+///
+/// - `D = lookahead_blocks + 1` is the existing shm slot depth and the
+///   maximum number of in-flight blocks (`max_inflight_blocks`).
+/// - `L = lookahead_blocks × max_frames` is the fixed frame latency.
+/// - `C = L + max_frames = D × max_frames` is the frame-addressable
+///   output-ring capacity. It is exactly the span from the oldest source
+///   frame needed by a maximum-size output call through the newest input
+///   frame that may already have been submitted for that call.
+/// - Completion metadata capacity is `D` host-owned entries. No wire or
+///   shm payload field is required for this placement metadata.
+///
+/// All byte accessors are worst-case non-RT budget calculations. They do
+/// not imply that impl-s0 allocates the positive ring.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FrameIndexedPcmBudget {
+    min_frames: u32,
+    max_frames: u32,
+    lookahead_blocks: u32,
+    channels: u32,
+    fixed_latency_frames: u32,
+    ring_frame_capacity: u32,
+    max_inflight_blocks: u32,
+}
+
+impl FrameIndexedPcmBudget {
+    /// Computes the bounded budget for an activated process config, the
+    /// route lookahead and an endpoint channel budget.
+    ///
+    /// Frame-indexed v1 requires `1 ≤ min_frames ≤ max_frames` so every
+    /// valid production call has a positive length and can advance the
+    /// stream cursor.
+    ///
+    /// **RT contract:** non-RT only — activation/attach-time validation.
+    ///
+    /// # Errors
+    ///
+    /// [`FrameIndexedPcmBudgetError`] when any input violates the wire or
+    /// contract bounds.
+    pub fn new(
+        process_config: ProcessConfig,
+        lookahead_blocks: u32,
+        channels: u32,
+    ) -> Result<Self, FrameIndexedPcmBudgetError> {
+        let min_frames = process_config.min_frames();
+        let max_frames = process_config.max_frames();
+        if min_frames == 0
+            || max_frames == 0
+            || min_frames > max_frames
+            || max_frames > WIRE_MAX_FRAMES
+        {
+            return Err(FrameIndexedPcmBudgetError::InvalidFrameContract);
+        }
+        if lookahead_blocks == 0 || lookahead_blocks >= WIRE_MAX_ELEMENTS {
+            return Err(FrameIndexedPcmBudgetError::InvalidLookaheadBlocks);
+        }
+        if channels == 0 || channels > WIRE_MAX_CHANNELS {
+            return Err(FrameIndexedPcmBudgetError::InvalidChannels);
+        }
+        let max_inflight_blocks = lookahead_blocks + 1;
+        let fixed_latency_frames = lookahead_blocks * max_frames;
+        let ring_frame_capacity = fixed_latency_frames + max_frames;
+        Ok(Self {
+            min_frames,
+            max_frames,
+            lookahead_blocks,
+            channels,
+            fixed_latency_frames,
+            ring_frame_capacity,
+            max_inflight_blocks,
+        })
+    }
+
+    /// Activated minimum valid production-call length.
+    #[must_use]
+    pub const fn min_frames(self) -> u32 {
+        self.min_frames
+    }
+
+    /// Activated maximum valid production-call length.
+    #[must_use]
+    pub const fn max_frames(self) -> u32 {
+        self.max_frames
+    }
+
+    /// Configured L1 lookahead depth in blocks.
+    #[must_use]
+    pub const fn lookahead_blocks(self) -> u32 {
+        self.lookahead_blocks
+    }
+
+    /// Endpoint channel budget used for worst-case byte calculations.
+    #[must_use]
+    pub const fn channels(self) -> u32 {
+        self.channels
+    }
+
+    /// Fixed frame latency `lookahead_blocks × max_frames`.
+    #[must_use]
+    pub const fn fixed_latency_frames(self) -> u32 {
+        self.fixed_latency_frames
+    }
+
+    /// Frame-addressable output-ring capacity in frames.
+    #[must_use]
+    pub const fn ring_frame_capacity(self) -> u32 {
+        self.ring_frame_capacity
+    }
+
+    /// Maximum in-flight split blocks, bounded by the existing shm depth.
+    #[must_use]
+    pub const fn max_inflight_blocks(self) -> u32 {
+        self.max_inflight_blocks
+    }
+
+    /// Worst-case PCM sample bytes in the output ring.
+    #[must_use]
+    pub const fn ring_sample_bytes(self) -> u64 {
+        self.ring_frame_capacity as u64 * self.channels as u64 * FRAME_INDEXED_PCM_SAMPLE_BYTES
+    }
+
+    /// Worst-case frame-validity tag bytes in the output ring.
+    #[must_use]
+    pub const fn frame_validity_bytes(self) -> u64 {
+        self.ring_frame_capacity as u64 * FRAME_INDEXED_PCM_FRAME_TAG_BYTES
+    }
+
+    /// Worst-case host-owned completion metadata bytes.
+    #[must_use]
+    pub const fn completion_metadata_bytes(self) -> u64 {
+        self.max_inflight_blocks as u64 * FRAME_INDEXED_PCM_COMPLETION_METADATA_ENTRY_BYTES
+    }
+
+    /// Total conservative worst-case bytes for samples, frame validity
+    /// and completion metadata.
+    #[must_use]
+    pub const fn worst_case_bytes(self) -> u64 {
+        self.ring_sample_bytes() + self.frame_validity_bytes() + self.completion_metadata_bytes()
+    }
+}
+
 /// Every `Hello.capabilities` bit assigned at [`WIRE_VERSION`].
 pub(crate) const WIRE_CAPABILITIES_ASSIGNED: u32 = WIRE_CAPABILITY_GUI_FLOATING
     | WIRE_CAPABILITY_STATE_CAPTURE

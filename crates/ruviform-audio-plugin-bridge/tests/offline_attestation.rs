@@ -8,11 +8,14 @@ use ruviform_audio::render::{PreflightError, PreparedRender, RenderError, TailSp
 use ruviform_audio::typed::{CompilerConfig, DEFAULT_ALIGNMENT, OfflineRenderSupport};
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_audio_plugin_bridge::{
-    AttachConfig, Attached, OfflineCaptureMode, OfflineCaptureProvenance,
+    AttachConfig, AttachError, AttachOptions, Attached, FrameIndexedPcmAttestation,
+    FrameIndexedPcmAttestationError, FrameIndexedPcmAttestationStatus,
+    L1_FRAME_INDEXED_PCM_V1_ATTESTATION_SCOPE, OfflineCaptureMode, OfflineCaptureProvenance,
     OfflineCaptureTokenOutcome, OfflineHostMode, OfflineInitialStateSource, OfflinePluginAbi,
     OfflinePluginArtifact, OfflineRenderAttestation, OfflineRenderAttestationError,
     OfflineRenderCaptureEvidence, OfflineRenderCaptureScope, OfflineRenderEvidenceRef,
     OfflineRenderScope, PluginNodeFactory, attach, attach_with_offline_attestation,
+    attach_with_options,
 };
 use ruviform_graph::{
     Activation, Availability, ConnDef, Direction, EdgeDelay, GraphBuilder, Multiplicity, NodeDef,
@@ -25,7 +28,7 @@ use ruviform_plugin_core::{
     PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
     ProcessResult, StateCaptureAgreementCapability, TransportInfo, erase, erase_sendable,
 };
-use ruviform_plugin_host::{EndpointBounds, HostCommand, HostReply, PluginHost};
+use ruviform_plugin_host::{EndpointBounds, HostCommand, HostError, HostReply, PluginHost};
 
 const DESCRIPTOR: PluginDescriptor = PluginDescriptor {
     id: "org.ruviform.test.offline-attestation",
@@ -669,4 +672,80 @@ fn production_plugin_node_without_attestation_is_rejected_by_preflight() {
         RenderError::Preflight(PreflightError::OfflineUnsupported { node, support })
             if node == processor && support == OfflineRenderSupport::Unknown
     ));
+}
+
+#[test]
+fn frame_indexed_attach_is_fail_closed_and_never_offline_verified() {
+    let mut host = PluginHost::new();
+    host.register_factory(Box::new(PassthroughFactory));
+    let HostReply::Instantiated { handle } = host
+        .execute(HostCommand::Instantiate {
+            plugin_id: DESCRIPTOR.id.to_owned(),
+        })
+        .unwrap()
+    else {
+        panic!("Instantiate")
+    };
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    let cfg = attach_config();
+    host.execute(HostCommand::Activate {
+        handle,
+        config: cfg.process_config,
+    })
+    .unwrap();
+    host.execute(HostCommand::StartProcessing { handle })
+        .unwrap();
+
+    assert!(matches!(
+        attach_with_options(
+            &mut host,
+            handle,
+            &cfg,
+            AttachOptions::frame_indexed_pcm_v1(),
+        ),
+        Err(AttachError::Host(HostError::Unsupported))
+    ));
+
+    let legacy = attach_with_options(&mut host, handle, &cfg, AttachOptions::legacy())
+        .expect("legacy attach remains available");
+    assert_eq!(
+        legacy.node.offline_support(),
+        OfflineRenderSupport::Unknown,
+        "frame-indexed rejection must not create or mutate offline Verified support"
+    );
+}
+
+#[test]
+fn frame_indexed_attestation_scaffold_cannot_construct_verified() {
+    assert_eq!(
+        FrameIndexedPcmAttestation::not_run(""),
+        Err(FrameIndexedPcmAttestationError::MissingDetail)
+    );
+    for (status, make) in [
+        (
+            FrameIndexedPcmAttestationStatus::Declared,
+            FrameIndexedPcmAttestation::declared as fn() -> _,
+        ),
+        (
+            FrameIndexedPcmAttestationStatus::Unsupported,
+            (|| FrameIndexedPcmAttestation::unsupported("impl-s0 positive data plane absent"))
+                as fn() -> _,
+        ),
+        (
+            FrameIndexedPcmAttestationStatus::NotRun,
+            (|| FrameIndexedPcmAttestation::not_run("impl-s6 real ABI oracle not run"))
+                as fn() -> _,
+        ),
+    ] {
+        let attestation = make().unwrap();
+        assert_eq!(
+            attestation.scope_identity(),
+            L1_FRAME_INDEXED_PCM_V1_ATTESTATION_SCOPE
+        );
+        assert_eq!(attestation.status(), status);
+    }
+    assert_ne!(
+        FrameIndexedPcmAttestationStatus::Unsupported,
+        FrameIndexedPcmAttestationStatus::Declared
+    );
 }

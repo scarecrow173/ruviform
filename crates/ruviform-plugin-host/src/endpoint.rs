@@ -48,8 +48,8 @@ use ruviform_audio_core::{
     AudioBuffer, AudioBufferViewMut, BufferSpec, ChannelLayout, SampleRate, SpeakerMask,
 };
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, EventList, HostError, HostInput, HostOutput, LifecycleError,
-    LifecycleEvent, LifecycleState, PrepareError, ProcessResult, TransportInfo,
+    BufferView, BufferViewMut, EventList, HostError, HostInput, HostOutput, L1PcmDeliveryContract,
+    LifecycleError, LifecycleEvent, LifecycleState, PrepareError, ProcessResult, TransportInfo,
 };
 use ruviform_rt::{Consumer, Producer, Retirer, RtContext};
 
@@ -90,6 +90,64 @@ pub struct EndpointBounds {
     ///
     /// [`WIRE_MAX_CHANNELS`]: ruviform_plugin_core::wire::WIRE_MAX_CHANNELS
     pub channels: u32,
+}
+
+/// Opt-in endpoint attach contract selection.
+///
+/// The default is the legacy block-count PCM delivery contract. Selecting
+/// frame-indexed PCM v1 is a distinct request, never an implicit upgrade.
+/// In impl-s0 the positive data plane is intentionally unavailable, so
+/// [`PluginHost::prepare_endpoint_with_options`] rejects that request with
+/// [`HostError::Unsupported`] before detaching or mutating an endpoint leg.
+///
+/// [`PluginHost::prepare_endpoint_with_options`]: crate::PluginHost::prepare_endpoint_with_options
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EndpointAttachOptions {
+    pcm_delivery: L1PcmDeliveryContract,
+}
+
+impl EndpointAttachOptions {
+    /// The legacy default endpoint contract.
+    ///
+    /// **RT contract:** non-RT only — attach-time metadata.
+    #[must_use]
+    pub const fn legacy() -> Self {
+        Self {
+            pcm_delivery: L1PcmDeliveryContract::LegacyBlockCount,
+        }
+    }
+
+    /// Requests `l1.frame_indexed_pcm.v1` for this endpoint attach.
+    ///
+    /// **RT contract:** non-RT only — attach-time metadata.
+    #[must_use]
+    pub const fn frame_indexed_pcm_v1() -> Self {
+        Self {
+            pcm_delivery: L1PcmDeliveryContract::FrameIndexedPcmV1,
+        }
+    }
+
+    /// Constructs attach options for an explicit PCM delivery contract.
+    ///
+    /// **RT contract:** non-RT only — attach-time metadata.
+    #[must_use]
+    pub const fn new(pcm_delivery: L1PcmDeliveryContract) -> Self {
+        Self { pcm_delivery }
+    }
+
+    /// The requested PCM delivery contract.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn pcm_delivery_contract(self) -> L1PcmDeliveryContract {
+        self.pcm_delivery
+    }
+}
+
+impl Default for EndpointAttachOptions {
+    fn default() -> Self {
+        Self::legacy()
+    }
 }
 
 /// The per-instance RT endpoint: `Send`, moved exactly once into

@@ -4,7 +4,7 @@ type: "test-spec"
 status: "approved"
 title: "plugin L1 プロキシ契約（コマンド parity・クラッシュ Failed・pass-through・RT 脚）テスト仕様"
 created: "2026-10-25"
-updated: "2026-10-27"
+updated: "2026-12-06"
 owners: []
 relations:
   source: []
@@ -22,6 +22,7 @@ relations:
   supersedes: []
   superseded-by: []
   related:
+    - "docs/test-specs/rf1206-frame-indexed-pcm.md"
     - "docs/test-specs/plugin-l1-wire-codec-tests.md"
     - "docs/test-specs/plugin-l1-runner-e2e-tests.md"
   refines: []
@@ -127,3 +128,9 @@ spec `docs/specs/plugin-l1-out-of-process.md`（proposed）・approved design `d
 - RT 脚への alloc/blocking 流出（`process` で pipe/shm 直接アクセス・待機）→ `assert_no_alloc` 窓の `rt_l1_process_path_no_alloc` + `rt_` 命名で固定
 - Windows/POSIX の shm 名・unlink 規則差（platform notes どおり CI に委譲 — ローカルは Windows 実証のみ）
 - `command_timeout`/`Instantiate` 失敗での child leak（kill/reap 漏れ）→ handshake 失敗時の kill/reap を固定
+
+## rf#1206 non-regression boundary（impl-s0）
+
+rf#1206 `l1.frame_indexed_pcm.v1` の導入は、本 spec が固定する legacy/default proxy contract を置換・拡張・再量子化しない。特に block-count completion horizon、current-window copy、`expected = seq - lookahead`、pass-through/underrun、`Failed` convergence、wire v13 codec、shm slot strict alternation、RT no-block/no-alloc の oracle は変更しない。impl-s0 で追加される opt-in API は positive delivery path へ接続せず、`HostError::Unsupported`/`AttachError::Host(HostError::Unsupported)` の defined rejection に留める。
+
+したがって本 spec の既存 tests は frame-indexed PCM positive Pass evidence ではなく、legacy non-regression evidence である。`docs/test-specs/rf1206-frame-indexed-pcm.md` に分離された positive runtime/RT/formal/real ABI requirements を実行せずに本 spec の Pass から frame-indexed support を推論してはならない。
