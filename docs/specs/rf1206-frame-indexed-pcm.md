@@ -2,7 +2,7 @@
 id: "SPEC-mCFvdoXhkWkD95ESwRuuu1"
 type: "spec"
 status: "proposed"
-title: "rf#1206 frame-indexed PCM delivery contract v1（impl-s0 freeze）"
+title: "rf#1206 frame-indexed PCM delivery contract v1（impl-s4 bridge/attestation integration）"
 created: "2026-12-06"
 updated: "2026-12-06"
 owners: []
@@ -39,15 +39,15 @@ relations:
   deferred-by: []
 ---
 
-# rf#1206 frame-indexed PCM delivery contract v1（impl-s0 freeze）
+# rf#1206 frame-indexed PCM delivery contract v1（impl-s4 bridge/attestation integration）
 
-> 本書は implementation slice `impl-s0` で freeze された authoritative contract/API である。`impl-s1` では host 内部の stream-frame coordinate / metadata / budget plane を crate-internal gate 付きで実装し、`impl-s2` では wire/shm/runner migration decision を経路A（host-owned metadata 十分・wire v13/shm layout 非変更）として確定した。`impl-s3` では crate-internal explicit gate 下の positive output/copy core を deterministic implementation/test まで実装した。public opt-in、bridge/attestation integration、real ABI oracle、consumer migration は実装済みとして扱わない。実行していない Runtime/Formal/real ABI 検証を Pass とみなしてはならない。
+> 本書は rf#1206 の authoritative contract/API である。`impl-s0` は contract freeze、`impl-s1` は host 内部 metadata plane、`impl-s2` は経路A（host-owned metadata 十分・wire v13/shm layout 非変更）、`impl-s3` は crate-internal positive output/copy core、`impl-s4` は public opt-in propagation・consumer-visible budget/capability・attestation seam・render/PDC latency consistency・fallback provenance integration を実装した。real ABI oracle、tiny-edge production Runtime Verification、formal verification、consumer migration は実装済みとして扱わない。実行していない Runtime/Formal/real ABI 検証を Pass とみなしてはならない。
 
 ## Purpose
 
 out-of-process L1 PCM delivery に、opt-in/versioned な frame-indexed contract `l1.frame_indexed_pcm.v1` を定義する。目的は、sub-`max_frames` positive split（例: `W128/B1`, `W128/B127`）を、physical process-call ordinal ではなく audio stream frame の座標で表現し、fixed frame latency と output placement を consumer-visible に一致させることである。
 
-impl-s0 では authoritative contract、resource algebra、Rust API 形状、fail-closed validation を固定した。public opt-in 要求は impl-s3 完了後も defined `Unsupported` rejection でなければならない。positive delivery path は crate-internal explicit gate と deterministic test に限定され、consumer-visible support ではない。
+impl-s0 では authoritative contract、resource algebra、Rust API 形状、fail-closed validation を固定した。impl-s4 では explicit public opt-in を L1 audio endpoint の positive path へ接続したが、implementation availability は runtime verification、real ABI evidence、consumer migration readiness、`Verified` capability を意味しない。
 
 ## Implementation status
 
@@ -55,7 +55,7 @@ impl-s0 では authoritative contract、resource algebra、Rust API 形状、fai
 - `impl-s1`: `ruviform-plugin-host` 内部に crate-internal explicit gate 付きの metadata plane を実装済み。host/L1 endpoint は activation/reactivation generation ごとの stream frame cursor、bounded submit/completion metadata、generation/cutoff state、slot busy/submit channel full の submit-drop disposition を所有する。wire seq は ordering/correlation key に限定し、stream start frame の導出には使わない。
 - `impl-s1` の metadata storage は direct-indexed fixed-depth (`D`) entry であり、RT path で heap allocation、HashMap/BTreeMap、unbounded scan、shm access、blocking lock を追加しない。entry サイズは impl-s0 budget `40 bytes/entry` を超えないことを compile-time assertion で固定する。ring reuse で上書きされた直前 occupant の completion classification だけは entry 内の bounded state として保持し、late completion と未観測を区別できるようにする。
 - `impl-s2`: 経路Aを確定し、RT leg が書く per-submit metadata と non-RT reader/registry が seq で retrieval する host-owned shared atomic table を単一の authoritative copy として接続した。table allocation は leg mint 時の non-RT setup、RT path は bounded indexed atomic write/read に限定する。submit metadata は doorbell seq が submit channel へ入る前に publish され、slot overwrite は旧 seq tag を先に withdraw して fail-closed にする。`Submit`/`BlockIn`/`BlockDone` payload、shm slot layout、runner read/write は変更しない。
-- public production attach、capability matrix、bridge attach、attestation から frame-indexed positive support は有効化していない。`PluginHost::prepare_endpoint_with_options(..., EndpointAttachOptions::frame_indexed_pcm_v1())` は引き続き `Err(HostError::Unsupported)` であり、`Verified` は存在しない。
+- `impl-s4`: public production opt-in は coherent な L1 audio endpoint で positive mode を選択できる。capability matrix、bridge surface、attestation は implementation/scope を区別し、どれも自動 `Verified` ではない。
 - `impl-s3`: crate-internal explicit gate が有効な場合に限り、host-owned frame-addressable output ring、reader-side staging/transpose、RT output copy `[t-L,t-L+n)` を接続した。legacy/disabled mode の output bytes、current-window copy、latency publication、ProcessOutcome provenance、wire v13 payload、shm layout、runner/child protocol は未切替である。crate-internal deterministic positive testは runtime Pass、real ABI Pass、`Verified` attestation ではない。
 
 ## Contract identity and compatibility
@@ -84,14 +84,14 @@ impl-s0 では authoritative contract、resource algebra、Rust API 形状、fai
 - 未完了、late completion、cutoff、invalid frame、budget exhaustion、submit failure、child stall、reader lag が混ざる frame は positive output に昇格しない。pass-through、直前 output、無音、または defined fallback outcome として provenance を残す。
 - live graph latency publication と offline render fixed `total_latency` subtraction は同じ `L` を使わなければならない。不一致を consumer 側で補正してはならない。
 
-## Opt-in surface and fail-closed implementation boundary
+## Opt-in surface and implementation boundary
 
 - opt-in surface は endpoint attach options と bridge attach options の additive pair とする。
   - host: `EndpointAttachOptions::{legacy,frame_indexed_pcm_v1,new}` と `PluginHost::prepare_endpoint_with_options`
   - bridge: `AttachOptions::{legacy,frame_indexed_pcm_v1}`、`attach_with_options`、`attach_with_offline_attestation_and_options`
 - `EndpointAttachOptions::default()` は legacy であり、既存 `prepare_endpoint`、`attach`、`attach_with_offline_attestation` は legacy と bit-compatible でなければならない。
-- impl-s0 では frame-indexed opt-in を positive path に接続しない。host endpoint attach は `Err(HostError::Unsupported)`、bridge attach は `AttachError::Host(HostError::Unsupported)` を返す。
-- 上記 rejection は endpoint leg checkout や host/bridge state mutation の前に行う。黙って legacy へ降格しない、部分的に有効化しない、support/capability を positive と報告しない。
+- impl-s4 では frame-indexed opt-inを、activated geometry が finite budget を構成する L1 out-of-process audio endpoint に限り positive path へ接続する。L0、video、未知の将来 contract、`min_frames=0` や host latency/budget invariantに矛盾する activation geometry は defined rejection とする。
+- route/contract 不適合の rejection は endpoint leg checkout や host/bridge state mutation の前に行う。黙って legacy へ降格しない、部分的に有効化しない、support/capability を positive verified と報告しない。
 - scaffold は RT path に入れない。compile-time/attach-time の metadata 参照に留め、RT allocation、blocking lock、shm access、unbounded scan、追加 copy を導入しない。
 
 ## Resource algebra and bounded budget
@@ -167,6 +167,14 @@ reused/stale generation、cutoff、production violation、submit drop、slot seq
 
 RT positive copy は output frame/channel 数と activated bounds に bounded な direct indexed copyであり、heap allocation、blocking lock、shm access、pipe access、unbounded scanを行わない。warmup source span は `Substituted(LatencyWarmup)`、submit drop は `Substituted(SubmitDropped)`、missing/stale/invalid/tag mismatch/reader lag は既存の `Unobservable(Missing)` または `Unobservable(Mismatch)` に deterministic に写像する。fallback bytes は pass-through履歴または無音であり、部分的に validな frameを positive outputへ混ぜない。public outcome schema は変更しない。
 
+## impl-s4 public bridge/attestation integration
+
+impl-s4 の public opt-in は production `PluginHost::prepare_endpoint_with_options` から crate-internal metadata gate へ到達する。host は activation geometry、spawn-fixed lookahead、armed staging capacity、endpoint channel bound から `FrameIndexedPcmBudget` を単独で計算し、budget latencyと endpoint publication latencyの一致、および endpoint bounds `max_frames` が armed activation `max_frames` を下回らないことを read-only preflight で検査する。`min_frames=0` などの invalid activation geometry、endpoint-bound geometry mismatch、budget inconsistency、route/contract 不適合は receipt harvest、endpoint channel drain、endpoint leg checkout、host/bridge bookkeeping mutation の前に defined rejection とする。budget は endpoint accessorに乗り、bridgeは latency除算や再計算で lookahead を推論しない。checkout 直前の再検査は defense-in-depth として残す。
+
+attestation付き bridge attach の invariant は bridge 側の呼出し順で担保する。`QueryProvenance` は L1 drain-on-execute を通じて endpoint-channel drain や per-attach bookkeeping を進め得るため、bridge は endpoint validation/attach rejection 境界を通過した後に限り provenance を query する。L1 側で command kind ごとに drain timing を変える代替案は、全 lifecycle/control command に共通する drain-on-execute 契約を分岐させ影響範囲が大きいため採用しない。host preflight を bridge へ複製する代替案も、armed staging/latency の authoritative owner を host から漏らすため採用しない。
+
+bridge integration evidence は次の範囲に限定する: positive L1 attach surface、budget accessor、scoped attestation projectionの fail-closed matching、render compile planの `total_latency` が node/publication latencyと一致すること、 warmup `Substituted(LatencyWarmup)` および deterministic missing `Unobservable(Missing)` fallbackが `Observed` に昇格しないこと。impl-s4 の L1 test worker は load provenance を返さないため、well-formed な synthetic `RuntimeVerified` scope でも attach projection は positive にならない。これは implementation/integration evidence であり、tiny-edge独立 click law、real ABI oracle、formal proof、consumer migration readinessではない。
+
 ## Fallback provenance and positive evidence separation
 
 positive success として扱ってはならないもの:
@@ -182,10 +190,11 @@ positive success として扱ってはならないもの:
 
 ## Capability and attestation scope
 
-- consumer-visible capability matrix は `contract = Declared`、`positive_delivery = Unsupported`、`attestation = Unavailable` を区別する。impl-s0 で `Verified` は存在しない。
+- consumer-visible capability matrix は `contract = Declared`、`positive_delivery = Declared`、`attestation = Declared` を区別する。impl-s4 の implementation availability は runtime verification evidence ではなく、どの row も `Verified` ではない。
 - 新規 attestation scope identity は `L1FrameIndexedPcmV1` とする。rf#1071 baseline `OfflineRenderSupport` scope を silent expansion しない。
-- impl-s0 の `FrameIndexedPcmAttestation` は `Declared`/`NotRun`/`Unsupported`/`Failed` のみを表現し、`Verified` constructor や `OfflineRenderSupport::Verified` への projection を持たない。
-- positive runtime Pass、real ABI oracle、offline render oracle が揃うまで `Verified` を発行しない。
+- `FrameIndexedPcmAttestation::RuntimeVerified` は、plugin identity/version/artifact、ABI、host mode、adapter revision、host-local instance identity、bus/port format/bounds/process config/frame base/policy/schedule budget/live-input presence、contract version、activation min/max frames、lookahead、fixed latency、ring/inflight/byte budget、canonical transport program digest、canonical initial-state digest/capture scope、offline render range/chunk/tail geometry、evidence artifact/oracle lane、fallback-zero 条件を scope に持つ。positive projection には endpoint PCM contract、host-published latency、host-authoritative budget、attach geometry、host provenance、instance identityの exact一致が必要であり、same-geometry の別 plugin/instance へ replay できない。宣言、offline `Verified`、capability row、implementation availability、attach success、test-worker successから昇格しない。constructor は missing scope/evidence field、 malformed digest、latency/budget inconsistency、fallback-zero 非充足を fail-closed rejection とするが、evidence artifact の実在・内容・oracle pass を検査しない。
+- host endpointは selected PCM contractと `Option<FrameIndexedPcmBudget>` を公開し、bridgeは endpointを nodeへ移す前に `FrameIndexedPcmSurface` として contract/latency/budget/attestation/projection結果を consumer-visible に保存する。`budget=None` は unlimited ではなく positive frame-indexed endpointではないことを意味する。
+- positive runtime Pass、real ABI oracle、offline render oracle が揃うまで capability `Verified` や ABI/general support claim を発行しない。
 
 ## Positive scope exclusions and non-regression invariants
 

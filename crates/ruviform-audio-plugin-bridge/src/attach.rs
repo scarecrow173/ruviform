@@ -14,13 +14,14 @@ use ruviform_audio::typed::OfflineRenderSupport;
 use ruviform_audio_core::midi_input::TimedMidiInput;
 use ruviform_media_core::{DeliveryPolicy, InBlockTransportSupport, ScheduleBudget, TimeBase};
 use ruviform_plugin_core::{
-    BusDescriptor, LifecycleState, PluginArtifactIdentity, PluginHostMode, PluginProvenance,
-    ProcessConfig, ProvenanceAuthority, ProvenanceField, StateCaptureAgreementCapability,
-    contract_from_process_config, stable_state_capture_boundary,
+    BusDescriptor, FrameIndexedPcmBudget, L1PcmDeliveryContract, LifecycleState,
+    PluginArtifactIdentity, PluginHostMode, PluginProvenance, ProcessConfig, ProvenanceAuthority,
+    ProvenanceField, StateCaptureAgreementCapability, contract_from_process_config,
+    stable_state_capture_boundary,
 };
 use ruviform_plugin_host::{
     BusReport, EndpointAttachOptions, EndpointBounds, HostCommand, HostError, HostReply,
-    PluginHandle, PluginHost,
+    PluginEndpoint, PluginHandle, PluginHost,
 };
 use ruviform_rt::channel;
 
@@ -749,11 +750,10 @@ fn is_lower_hex_sha256(value: &str) -> bool {
 /// `OfflineRenderSupport` baseline scope.
 pub const L1_FRAME_INDEXED_PCM_V1_ATTESTATION_SCOPE: &str = "L1FrameIndexedPcmV1";
 
-/// Non-positive attestation states representable in impl-s0.
+/// Attestation states representable in impl-s4.
 ///
-/// There is intentionally no `Verified` variant: the positive frame-indexed
-/// runtime/data-plane evidence does not exist yet, so this scaffold cannot
-/// mint or project a positive verification claim.
+/// `RuntimeVerified` is scoped implementation/runtime evidence only. It is
+/// never real ABI evidence and never an rf#1071 offline-equivalence claim.
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API policy.
 #[non_exhaustive]
@@ -767,36 +767,177 @@ pub enum FrameIndexedPcmAttestationStatus {
     Unsupported,
     /// Verification ran and failed.
     Failed,
+    /// Runtime verification measured the exact instance, geometry, evidence
+    /// and provenance scope carried by this attestation.
+    RuntimeVerified,
+}
+
+/// Offline render geometry measured as part of frame-indexed evidence.
+///
+/// `tail` must agree with `FrameIndexedPcmScope::execution.tail`; keeping it
+/// here makes the render geometry self-describing in evidence reports.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FrameIndexedPcmOfflineRenderGeometry {
+    /// First emitted stream frame of the measured range.
+    pub range_start: u64,
+    /// Half-open emitted range end before tail extension.
+    pub range_end: u64,
+    /// Tail classification used by the measured render.
+    pub tail: TailSpec,
+    /// Callback chunk used by the measured render.
+    pub callback_chunk: u32,
+}
+
+/// The instance/geometry scope of one frame-indexed PCM verification run.
+///
+/// `execution` carries the shared measured plugin/ABI/host/attach/transport/
+/// initial-state dimensions without changing the rf#1071 baseline type. The
+/// frame-indexed fields then bind the contract version, host-authoritative
+/// budget, host-local instance token and offline render geometry. A positive
+/// attestation for one instance must not replay onto another instance that
+/// merely has the same latency or budget.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameIndexedPcmScope {
+    /// Measured plugin, ABI, host mode, adapter revision, buses, port format,
+    /// bounds, process config, frame base, policy, schedule budget, live-input
+    /// presence, latency, capture provenance, canonical digests and tail.
+    pub execution: OfflineRenderScope,
+    /// Opaque host-local instance identity token measured by the harness.
+    pub instance_identity: String,
+    /// Frame-indexed contract version inside the fixed scope identity.
+    pub contract_version: String,
+    /// Host-authoritative frame-indexed resource budget measured by the harness.
+    pub frame_budget: FrameIndexedPcmBudget,
+    /// Offline render range/chunk geometry measured for the scoped evidence.
+    pub offline_render: FrameIndexedPcmOfflineRenderGeometry,
+}
+
+/// One artifact/oracle pair identifying an independently measured evidence lane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameIndexedPcmEvidenceLane {
+    /// Immutable evidence artifact path, run id, or URL.
+    pub artifact: String,
+    /// Independent oracle or checker name plus version.
+    pub oracle: String,
+}
+
+/// Fallback-zero conditions required for positive frame-indexed evidence.
+///
+/// Warmup is the contractual excluded interval, not positive output evidence.
+/// Every other fallback/loss class must be absent in the measured run. The
+/// constructor validates these flags as schema claims; it does not inspect or
+/// re-run the evidence artifacts.
+#[expect(clippy::struct_excessive_bools)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FrameIndexedPcmFallbackZero {
+    /// Any warmup outcomes are limited to the contractual lookahead exclusion.
+    pub warmup_limited_to_contract_exclusion: bool,
+    /// No submitted block was dropped.
+    pub submit_dropped_zero: bool,
+    /// No completion was missing.
+    pub missing_zero: bool,
+    /// No completion/ring mismatch occurred.
+    pub mismatch_zero: bool,
+    /// No completion was rejected.
+    pub rejected_zero: bool,
+    /// No plugin/child result failure occurred.
+    pub result_failure_zero: bool,
+    /// No process outcome was lost.
+    pub outcome_loss_zero: bool,
+    /// No detach/return receipt was lost.
+    pub receipt_loss_zero: bool,
+    /// No post-warmup output was pass-through fallback.
+    pub pass_through_after_warmup_zero: bool,
+}
+
+/// Evidence references for one scoped frame-indexed verification run.
+///
+/// The lanes are distinct so a live click-law pass cannot be laundered into a
+/// scheduled/offline/RT/formal pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameIndexedPcmEvidenceRef {
+    /// Live independent click-law evidence.
+    pub live_click_law: FrameIndexedPcmEvidenceLane,
+    /// Scheduled-transport independent click-law evidence.
+    pub scheduled_click_law: FrameIndexedPcmEvidenceLane,
+    /// Offline render oracle evidence.
+    pub offline_render: FrameIndexedPcmEvidenceLane,
+    /// RT/negative hardening evidence.
+    pub rt_negative_hardening: FrameIndexedPcmEvidenceLane,
+    /// Formal/model hardening evidence.
+    pub formal_hardening: FrameIndexedPcmEvidenceLane,
+    /// Fallback-zero conditions measured in those evidence lanes.
+    pub fallback_zero: FrameIndexedPcmFallbackZero,
 }
 
 /// Construction failure for [`FrameIndexedPcmAttestation`].
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FrameIndexedPcmAttestationError {
-    /// A non-`Declared` status requires a non-empty reason.
+    /// A non-`Declared` non-`RuntimeVerified` status requires a non-empty reason.
     MissingDetail,
+    /// A required scope string field is empty.
+    MissingScopeField(&'static str),
+    /// A required evidence string field is empty.
+    MissingEvidenceField(&'static str),
+    /// A SHA-256 scope field is not lowercase 64-character hex.
+    InvalidSha256(&'static str),
+    /// A scope field has a contract-invalid value.
+    InvalidScopeField(&'static str),
+    /// Scope geometry and the host-authoritative budget do not agree.
+    InconsistentBudget(&'static str),
+    /// Positive evidence does not satisfy a required fallback-zero condition.
+    FallbackZeroNotSatisfied(&'static str),
 }
 
 impl core::fmt::Display for FrameIndexedPcmAttestationError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::MissingDetail => f.write_str("frame-indexed PCM attestation detail is empty"),
+            Self::MissingScopeField(field) => {
+                write!(f, "frame-indexed PCM scope field {field} is empty")
+            }
+            Self::MissingEvidenceField(field) => {
+                write!(f, "frame-indexed PCM evidence field {field} is empty")
+            }
+            Self::InvalidSha256(field) => {
+                write!(
+                    f,
+                    "frame-indexed PCM field {field} is not lowercase SHA-256 hex"
+                )
+            }
+            Self::InvalidScopeField(field) => {
+                write!(f, "frame-indexed PCM scope field {field} is invalid")
+            }
+            Self::InconsistentBudget(field) => {
+                write!(f, "frame-indexed PCM budget field {field} is inconsistent")
+            }
+            Self::FallbackZeroNotSatisfied(field) => {
+                write!(
+                    f,
+                    "frame-indexed PCM fallback-zero condition {field} is not satisfied"
+                )
+            }
         }
     }
 }
 
 impl core::error::Error for FrameIndexedPcmAttestationError {}
 
-/// Scoped frame-indexed PCM attestation scaffold.
+/// Scoped frame-indexed PCM attestation.
 ///
-/// This type can name the new scope and carry non-positive status only. It
-/// has no `verified` constructor and no projection into
-/// `OfflineRenderSupport`; positive evidence must introduce a separately
-/// reviewed positive path in a later implementation slice.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The positive form binds evidence to one plugin artifact and one host-local
+/// instance identity, plus the complete attach/runtime/budget geometry. This
+/// type performs schema validation only: it does not inspect evidence files,
+/// re-run an oracle, prove real ABI identity, or project into
+/// `OfflineRenderSupport`. Actual positive issuance remains zero in impl-s4;
+/// synthetic values are useful only for projection plumbing tests.
+#[derive(Clone, Debug, PartialEq)]
 pub struct FrameIndexedPcmAttestation {
     status: FrameIndexedPcmAttestationStatus,
     detail: String,
+    scope: Option<FrameIndexedPcmScope>,
+    evidence: Option<FrameIndexedPcmEvidenceRef>,
 }
 
 impl FrameIndexedPcmAttestation {
@@ -805,19 +946,52 @@ impl FrameIndexedPcmAttestation {
         detail: impl Into<String>,
     ) -> Result<Self, FrameIndexedPcmAttestationError> {
         let detail = detail.into();
-        if !matches!(status, FrameIndexedPcmAttestationStatus::Declared) && detail.is_empty() {
+        if matches!(
+            status,
+            FrameIndexedPcmAttestationStatus::NotRun
+                | FrameIndexedPcmAttestationStatus::Unsupported
+                | FrameIndexedPcmAttestationStatus::Failed
+        ) && detail.is_empty()
+        {
             return Err(FrameIndexedPcmAttestationError::MissingDetail);
         }
-        Ok(Self { status, detail })
+        Ok(Self {
+            status,
+            detail,
+            scope: None,
+            evidence: None,
+        })
     }
 
     /// Contract declared, without support or evidence.
     ///
     /// # Errors
     ///
-    /// Infallible in impl-s0; returns `Result` for constructor symmetry.
+    /// Infallible in this implementation slice; returns `Result` for constructor symmetry.
     pub fn declared() -> Result<Self, FrameIndexedPcmAttestationError> {
         Self::new(FrameIndexedPcmAttestationStatus::Declared, "")
+    }
+
+    /// Runtime verification evidence scoped to one exact plugin instance and
+    /// execution geometry. The constructor validates schema shape and internal
+    /// consistency only. It does not inspect any plugin binary, evidence
+    /// artifact, oracle output, transport program, initial state, or ABI.
+    ///
+    /// # Errors
+    ///
+    /// [`FrameIndexedPcmAttestationError`] when required scope/evidence fields
+    /// are missing, malformed, internally inconsistent, or fallback-zero
+    /// conditions are not satisfied.
+    pub fn runtime_verified(
+        scope: FrameIndexedPcmScope,
+        evidence: FrameIndexedPcmEvidenceRef,
+    ) -> Result<Self, FrameIndexedPcmAttestationError> {
+        validate_frame_indexed_scope(&scope)?;
+        validate_frame_indexed_evidence(&evidence)?;
+        let mut attestation = Self::new(FrameIndexedPcmAttestationStatus::RuntimeVerified, "")?;
+        attestation.scope = Some(scope);
+        attestation.evidence = Some(evidence);
+        Ok(attestation)
     }
 
     /// Verification has not run.
@@ -853,16 +1027,282 @@ impl FrameIndexedPcmAttestation {
         L1_FRAME_INDEXED_PCM_V1_ATTESTATION_SCOPE
     }
 
-    /// The non-positive attestation status.
+    /// The attestation status.
     #[must_use]
     pub const fn status(&self) -> FrameIndexedPcmAttestationStatus {
         self.status
+    }
+
+    /// The full scoped instance/geometry binding, present only for positive.
+    #[must_use]
+    pub fn scope(&self) -> Option<&FrameIndexedPcmScope> {
+        self.scope.as_ref()
+    }
+
+    /// The evidence references, present only for positive. Their presence is
+    /// schema evidence, not proof that the artifacts exist or passed.
+    #[must_use]
+    pub fn evidence(&self) -> Option<&FrameIndexedPcmEvidenceRef> {
+        self.evidence.as_ref()
+    }
+
+    /// The measured endpoint latency scope, present only for positive.
+    #[must_use]
+    pub fn endpoint_latency_frames(&self) -> Option<u32> {
+        self.scope
+            .as_ref()
+            .map(|scope| scope.frame_budget.fixed_latency_frames())
+    }
+
+    /// The measured frame-indexed resource budget scope, present only for positive.
+    #[must_use]
+    pub fn budget(&self) -> Option<FrameIndexedPcmBudget> {
+        self.scope.as_ref().map(|scope| scope.frame_budget)
+    }
+
+    /// Exact runtime scope match against an attached endpoint, attach config
+    /// and host provenance. Only a `RuntimeVerified` attestation can match;
+    /// declaration, non-run, unsupported, failed and every rf#1071 offline
+    /// attestation are not frame-indexed positive evidence.
+    #[must_use]
+    pub fn matches_attach(
+        &self,
+        cfg: &AttachConfig,
+        endpoint: &PluginEndpoint,
+        provenance: &PluginProvenance,
+    ) -> bool {
+        if !matches!(
+            self.status,
+            FrameIndexedPcmAttestationStatus::RuntimeVerified
+        ) || endpoint.pcm_delivery_contract() != L1PcmDeliveryContract::FrameIndexedPcmV1
+            || self.evidence.is_none()
+        {
+            return false;
+        }
+        let Some(scope) = &self.scope else {
+            return false;
+        };
+        let geometry_matches = scope.execution.buses == cfg.buses
+            && scope.execution.port_format == cfg.port_format
+            && scope.execution.bounds == cfg.bounds
+            && scope.execution.process_config == cfg.process_config
+            && scope.execution.frame_base == cfg.frame_base
+            && scope.execution.policy == cfg.policy
+            && scope.execution.budget == cfg.budget
+            && scope.execution.live_input == cfg.input.is_some()
+            && scope.frame_budget.fixed_latency_frames() == endpoint.latency_frames()
+            && Some(scope.frame_budget) == endpoint.frame_indexed_pcm_budget();
+        geometry_matches
+            && provenance_matches(
+                &scope.execution,
+                Some(scope.instance_identity.as_str()),
+                provenance,
+            )
     }
 
     /// The status rationale.
     #[must_use]
     pub fn detail(&self) -> &str {
         &self.detail
+    }
+}
+
+fn validate_frame_indexed_scope(
+    scope: &FrameIndexedPcmScope,
+) -> Result<(), FrameIndexedPcmAttestationError> {
+    validate_scope(&scope.execution).map_err(|error| match error {
+        OfflineRenderAttestationError::MissingScopeField(field) => {
+            FrameIndexedPcmAttestationError::MissingScopeField(field)
+        }
+        OfflineRenderAttestationError::InvalidSha256(field) => {
+            FrameIndexedPcmAttestationError::InvalidSha256(field)
+        }
+        _ => FrameIndexedPcmAttestationError::InvalidScopeField("execution"),
+    })?;
+    if scope.instance_identity.is_empty() {
+        return Err(FrameIndexedPcmAttestationError::MissingScopeField(
+            "instance_identity",
+        ));
+    }
+    if scope.contract_version.is_empty() {
+        return Err(FrameIndexedPcmAttestationError::MissingScopeField(
+            "contract_version",
+        ));
+    }
+    if scope.execution.host_mode != OfflineHostMode::L1 {
+        return Err(FrameIndexedPcmAttestationError::InvalidScopeField(
+            "host_mode",
+        ));
+    }
+    if scope.contract_version != "v1" {
+        return Err(FrameIndexedPcmAttestationError::InvalidScopeField(
+            "contract_version",
+        ));
+    }
+    if scope.execution.process_config.min_frames() != scope.frame_budget.min_frames() {
+        return Err(FrameIndexedPcmAttestationError::InconsistentBudget(
+            "min_frames",
+        ));
+    }
+    if scope.execution.process_config.max_frames() != scope.frame_budget.max_frames() {
+        return Err(FrameIndexedPcmAttestationError::InconsistentBudget(
+            "max_frames",
+        ));
+    }
+    if scope.execution.bounds.channels != scope.frame_budget.channels() {
+        return Err(FrameIndexedPcmAttestationError::InconsistentBudget(
+            "channels",
+        ));
+    }
+    if scope.execution.latency_frames != scope.frame_budget.fixed_latency_frames() {
+        return Err(FrameIndexedPcmAttestationError::InconsistentBudget(
+            "fixed_latency_frames",
+        ));
+    }
+    if scope.offline_render.range_start >= scope.offline_render.range_end
+        || scope.offline_render.callback_chunk == 0
+        || scope.offline_render.tail != scope.execution.tail
+    {
+        return Err(FrameIndexedPcmAttestationError::InvalidScopeField(
+            "offline_render",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_frame_indexed_evidence(
+    evidence: &FrameIndexedPcmEvidenceRef,
+) -> Result<(), FrameIndexedPcmAttestationError> {
+    for (artifact_field, oracle_field, lane) in [
+        (
+            "live_click_law.artifact",
+            "live_click_law.oracle",
+            &evidence.live_click_law,
+        ),
+        (
+            "scheduled_click_law.artifact",
+            "scheduled_click_law.oracle",
+            &evidence.scheduled_click_law,
+        ),
+        (
+            "offline_render.artifact",
+            "offline_render.oracle",
+            &evidence.offline_render,
+        ),
+        (
+            "rt_negative_hardening.artifact",
+            "rt_negative_hardening.oracle",
+            &evidence.rt_negative_hardening,
+        ),
+        (
+            "formal_hardening.artifact",
+            "formal_hardening.oracle",
+            &evidence.formal_hardening,
+        ),
+    ] {
+        if lane.artifact.is_empty() {
+            return Err(FrameIndexedPcmAttestationError::MissingEvidenceField(
+                artifact_field,
+            ));
+        }
+        if lane.oracle.is_empty() {
+            return Err(FrameIndexedPcmAttestationError::MissingEvidenceField(
+                oracle_field,
+            ));
+        }
+    }
+    let zero = evidence.fallback_zero;
+    for (field, satisfied) in [
+        (
+            "warmup_limited_to_contract_exclusion",
+            zero.warmup_limited_to_contract_exclusion,
+        ),
+        ("submit_dropped_zero", zero.submit_dropped_zero),
+        ("missing_zero", zero.missing_zero),
+        ("mismatch_zero", zero.mismatch_zero),
+        ("rejected_zero", zero.rejected_zero),
+        ("result_failure_zero", zero.result_failure_zero),
+        ("outcome_loss_zero", zero.outcome_loss_zero),
+        ("receipt_loss_zero", zero.receipt_loss_zero),
+        (
+            "pass_through_after_warmup_zero",
+            zero.pass_through_after_warmup_zero,
+        ),
+    ] {
+        if !satisfied {
+            return Err(FrameIndexedPcmAttestationError::FallbackZeroNotSatisfied(
+                field,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Consumer-visible frame-indexed attach surface captured before the RT
+/// endpoint moves into the node.
+///
+/// `budget = None` means no positive frame-indexed endpoint was attached; it
+/// never means an unlimited budget. `runtime_verified` is true only when an
+/// exact plugin/instance/provenance/evidence/geometry/budget
+/// [`FrameIndexedPcmAttestationStatus::RuntimeVerified`] scope matched this
+/// endpoint at attach time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameIndexedPcmSurface {
+    pcm_delivery_contract: L1PcmDeliveryContract,
+    endpoint_latency_frames: u32,
+    budget: Option<FrameIndexedPcmBudget>,
+    attestation: Option<FrameIndexedPcmAttestation>,
+    runtime_verified: bool,
+}
+
+impl FrameIndexedPcmSurface {
+    fn new(
+        endpoint: &PluginEndpoint,
+        cfg: &AttachConfig,
+        attestation: Option<FrameIndexedPcmAttestation>,
+        provenance: Option<&PluginProvenance>,
+    ) -> Self {
+        let runtime_verified = attestation
+            .as_ref()
+            .is_some_and(|a| provenance.is_some_and(|p| a.matches_attach(cfg, endpoint, p)));
+        Self {
+            pcm_delivery_contract: endpoint.pcm_delivery_contract(),
+            endpoint_latency_frames: endpoint.latency_frames(),
+            budget: endpoint.frame_indexed_pcm_budget(),
+            attestation,
+            runtime_verified,
+        }
+    }
+
+    /// The endpoint PCM delivery contract selected at attach.
+    #[must_use]
+    pub const fn pcm_delivery_contract(&self) -> L1PcmDeliveryContract {
+        self.pcm_delivery_contract
+    }
+
+    /// The latency the node/render path must use for this endpoint.
+    #[must_use]
+    pub const fn endpoint_latency_frames(&self) -> u32 {
+        self.endpoint_latency_frames
+    }
+
+    /// The finite host-authoritative budget for a positive frame-indexed
+    /// endpoint; `None` for every legacy/non-frame-indexed endpoint.
+    #[must_use]
+    pub const fn budget(&self) -> Option<FrameIndexedPcmBudget> {
+        self.budget
+    }
+
+    /// The scoped frame-indexed attestation supplied at attach, if any.
+    #[must_use]
+    pub fn attestation(&self) -> Option<&FrameIndexedPcmAttestation> {
+        self.attestation.as_ref()
+    }
+
+    /// Whether exact runtime verification scope matched this endpoint.
+    #[must_use]
+    pub const fn runtime_verified(&self) -> bool {
+        self.runtime_verified
     }
 }
 
@@ -946,6 +1386,9 @@ pub struct Attached {
     /// block (or faster) with [`InputTx::pump`] against an open
     /// `MidiInput`.
     pub input_tx: Option<InputTx>,
+    /// Consumer-visible frame-indexed PCM contract/budget/attestation
+    /// surface captured before endpoint ownership moved into the RT node.
+    pub frame_indexed_pcm: FrameIndexedPcmSurface,
 }
 
 /// Defined attach failure.
@@ -993,14 +1436,14 @@ pub fn attach(
     handle: PluginHandle,
     cfg: &AttachConfig,
 ) -> Result<Attached, AttachError> {
-    attach_inner(host, handle, cfg, None, AttachOptions::legacy())
+    attach_inner(host, handle, cfg, None, None, AttachOptions::legacy())
 }
 
 /// `attach` with additive attach options.
 ///
-/// In impl-s0, `AttachOptions::frame_indexed_pcm_v1()` is fail-closed: the
-/// host endpoint rejects it with `HostError::Unsupported` and this function
-/// returns [`AttachError::Host`] without silently degrading to legacy mode.
+/// `AttachOptions::frame_indexed_pcm_v1()` is an explicit opt-in. The host
+/// accepts it only for a coherent L1 audio endpoint; incapable routes return
+/// [`AttachError::Host`] without silently degrading to legacy mode.
 ///
 /// **RT contract:** non-RT only.
 ///
@@ -1013,7 +1456,7 @@ pub fn attach_with_options(
     cfg: &AttachConfig,
     options: AttachOptions,
 ) -> Result<Attached, AttachError> {
-    attach_inner(host, handle, cfg, None, options)
+    attach_inner(host, handle, cfg, None, None, options)
 }
 
 /// `attach` に scoped offline render attestation を明示入力する additive seam。
@@ -1040,6 +1483,7 @@ pub fn attach_with_offline_attestation(
         handle,
         cfg,
         Some(attestation.clone()),
+        None,
         AttachOptions::legacy(),
     )
 }
@@ -1061,7 +1505,33 @@ pub fn attach_with_offline_attestation_and_options(
     attestation: &OfflineRenderAttestation,
     options: AttachOptions,
 ) -> Result<Attached, AttachError> {
-    attach_inner(host, handle, cfg, Some(attestation.clone()), options)
+    attach_inner(host, handle, cfg, Some(attestation.clone()), None, options)
+}
+
+/// `attach` with additive attach options and a scoped frame-indexed PCM
+/// attestation.
+///
+/// The attestation is never promoted by declaration, contract identity,
+/// `rf#1071` offline evidence, implementation availability, attach success,
+/// or test-worker success. Only an exact plugin/instance/provenance/
+/// evidence/geometry/budget scope in a
+/// [`FrameIndexedPcmAttestationStatus::RuntimeVerified`] attestation makes
+/// [`FrameIndexedPcmSurface::runtime_verified`] true. A mismatch leaves the
+/// attach usable but non-positive and auditable.
+///
+/// **RT contract:** non-RT only.
+///
+/// # Errors
+///
+/// Same as [`attach`].
+pub fn attach_with_frame_indexed_attestation_and_options(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    cfg: &AttachConfig,
+    attestation: &FrameIndexedPcmAttestation,
+    options: AttachOptions,
+) -> Result<Attached, AttachError> {
+    attach_inner(host, handle, cfg, None, Some(attestation.clone()), options)
 }
 
 fn artifact_value(artifact: &OfflinePluginArtifact) -> &str {
@@ -1143,18 +1613,10 @@ fn provenance_matches(
         && instance_matches
 }
 
-fn query_provenance_matches(
-    host: &mut PluginHost,
-    handle: PluginHandle,
-    attestation: &OfflineRenderAttestation,
-) -> bool {
+fn query_provenance(host: &mut PluginHost, handle: PluginHandle) -> Option<Box<PluginProvenance>> {
     match host.execute(HostCommand::QueryProvenance { handle }) {
-        Ok(HostReply::Provenance { provenance }) => provenance_matches(
-            attestation.scope(),
-            attestation.instance_identity(),
-            &provenance,
-        ),
-        _ => false,
+        Ok(HostReply::Provenance { provenance }) => Some(provenance),
+        _ => None,
     }
 }
 
@@ -1163,6 +1625,7 @@ fn attach_inner(
     handle: PluginHandle,
     cfg: &AttachConfig,
     attestation: Option<OfflineRenderAttestation>,
+    frame_indexed_attestation: Option<FrameIndexedPcmAttestation>,
     options: AttachOptions,
 ) -> Result<Attached, AttachError> {
     validate_buses(&cfg.buses, None).map_err(AttachError::Bus)?;
@@ -1189,15 +1652,32 @@ fn attach_inner(
     let endpoint = host
         .prepare_endpoint_with_options(handle, cfg.bounds, options.endpoint_options())
         .map_err(AttachError::Host)?;
+    // Query provenance only after endpoint validation/attach rejection ordering.
+    // `QueryProvenance` can drain an L1 endpoint channel; running it before the
+    // host preflight would make even a rejected attestation attach mutate
+    // per-attach bookkeeping. Keeping the query here preserves the host's
+    // pre-mutation rejection boundary without changing drain-on-execute L1
+    // semantics.
+    let provenance = (attestation.is_some() || frame_indexed_attestation.is_some())
+        .then(|| query_provenance(host, handle))
+        .flatten();
     let endpoint_detach_token = endpoint.detach_token();
     let endpoint_latency = endpoint.latency_frames();
+    let frame_indexed_pcm = FrameIndexedPcmSurface::new(
+        &endpoint,
+        cfg,
+        frame_indexed_attestation,
+        provenance.as_deref(),
+    );
     let offline_support = attestation
         .as_ref()
         .map_or(OfflineRenderSupport::Unknown, |a| {
             a.support_for(
                 cfg,
                 endpoint_latency,
-                query_provenance_matches(host, handle, a),
+                provenance
+                    .as_deref()
+                    .is_some_and(|p| provenance_matches(a.scope(), a.instance_identity(), p)),
             )
         });
     let contract =
@@ -1255,5 +1735,6 @@ fn attach_inner(
         control,
         ports,
         input_tx,
+        frame_indexed_pcm,
     })
 }

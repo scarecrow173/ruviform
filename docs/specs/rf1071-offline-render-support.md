@@ -86,6 +86,10 @@ positive verification は independent reference との bit-exact 一致、また
 
 `attach` は attestation なしで従来どおり `Unknown` を維持する。`attach_with_offline_attestation` は positive attestationを受け取っても、attach 時に観測可能な scope が一致しなければ `Verified` に投影しない。`NotRun`/`Unsupported`/`Failed` は `Unknown`、一致した `Declared` は `Declared` に留める。
 
+### FR-3a frame-indexed PCM scope との分離
+
+rf#1206 `L1FrameIndexedPcmV1` は独立 scope identityである。rf#1071 offline `Verified`、capture provenance、render digest、abi/artifact provenanceは frame-indexed PCM runtime positive evidenceへ自動昇格しない。逆に frame-indexed `RuntimeVerified` は PCM delivery implementation/runtime scopeの証拠であって、offline render equivalence、real ABI identity、artifact provenance、initial-state capture provenanceを証明しない。両 scopeが必要な consumerは両方の独立 evidenceを要求する。
+
 ### FR-4 render preflight の非後退
 
 `PreparedRender`/render preflight は、attestation なしの production `PluginNode` を含め、`Verified` 以外の processor を reject し続ける。
