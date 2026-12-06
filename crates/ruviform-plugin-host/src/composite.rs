@@ -1478,12 +1478,45 @@ impl PluginHost {
         self.prepare_endpoint_with_frame_metadata_mode(handle, bounds, FrameMetadataMode::Disabled)
     }
 
+    /// Read-only frame-indexed attach validation. Invalid activation
+    /// geometry or budget/latency inconsistency must be rejected before the
+    /// receipt harvest, endpoint-channel drain, leg checkout, or any other
+    /// host/bridge bookkeeping mutation. The normal prelude still runs after
+    /// the harvest for legacy ordering and defense-in-depth.
+    fn preflight_frame_indexed_attach(
+        &self,
+        handle: PluginHandle,
+        bounds: EndpointBounds,
+    ) -> Result<(), HostError> {
+        let index = handle.slot() as usize;
+        if self.generations.get(index).copied() != Some(handle.generation()) {
+            return Err(HostError::InvalidHandle);
+        }
+        let Some(Slot::OutOfProcess(instance)) = self.instances.get(index).and_then(Option::as_ref)
+        else {
+            return Err(HostError::Unsupported);
+        };
+        instance.check_attachable_state()?;
+        if instance.leg_detached() && !instance.endpoint_return_pending() {
+            return Err(HostError::EndpointUnavailable);
+        }
+        check_uniform_bounds(bounds)?;
+        let budget = instance.frame_indexed_pcm_budget(bounds.channels)?;
+        if instance.armed_latency_frames() != Some(budget.fixed_latency_frames()) {
+            return Err(HostError::Prepare(PrepareError::UnsupportedConfig));
+        }
+        Ok(())
+    }
+
     fn prepare_endpoint_with_frame_metadata_mode(
         &mut self,
         handle: PluginHandle,
         bounds: EndpointBounds,
         frame_metadata_mode: FrameMetadataMode,
     ) -> Result<PluginEndpoint, HostError> {
+        if matches!(frame_metadata_mode, FrameMetadataMode::FrameIndexedPcmV1) {
+            self.preflight_frame_indexed_attach(handle, bounds)?;
+        }
         // Re-attachment must not erase an unharvested leg acceptance: the
         // next attach resets the instance's per-attach bookkeeping, so the
         // non-RT entry point first harvests every returned leg into the
@@ -2921,6 +2954,83 @@ mod tests {
         assert_eq!(
             default_options.frame_metadata_mode(),
             FrameMetadataMode::Disabled
+        );
+    }
+
+    /// A leg already dropped into the bounded return channel is logically
+    /// attachable again. The read-only preflight must not turn that pending
+    /// restore into a false occupancy rejection before the legacy harvest.
+    #[test]
+    fn frame_indexed_preflight_preserves_pending_return_reattach() {
+        let mut host = PluginHost::new();
+        let handle = host.mint(Slot::OutOfProcess(Box::new(L1Instance::test_fixture(
+            LifecycleState::Processing,
+            Some(512),
+        ))));
+        let endpoint = host
+            .prepare_endpoint_with_options(
+                handle,
+                bounds(512, 2),
+                EndpointAttachOptions::frame_indexed_pcm_v1(),
+            )
+            .unwrap();
+        drop(endpoint);
+        let reattached = host
+            .prepare_endpoint_with_options(
+                handle,
+                bounds(512, 2),
+                EndpointAttachOptions::frame_indexed_pcm_v1(),
+            )
+            .unwrap();
+        assert_eq!(
+            reattached.pcm_delivery_contract(),
+            ruviform_plugin_core::L1PcmDeliveryContract::FrameIndexedPcmV1
+        );
+    }
+
+    /// Invalid frame-indexed activation geometry is rejected by the read-only
+    /// preflight. In particular the global receipt harvest must not accept an
+    /// unrelated returned leg before that defined rejection.
+    #[test]
+    fn invalid_frame_indexed_geometry_rejects_before_receipt_harvest() {
+        let mut host = PluginHost::new();
+        let valid = L1Instance::test_fixture(LifecycleState::Processing, Some(512));
+        let valid_handle = host.mint(Slot::OutOfProcess(Box::new(valid)));
+        let endpoint = host
+            .prepare_endpoint_with_options(
+                valid_handle,
+                bounds(512, 2),
+                EndpointAttachOptions::frame_indexed_pcm_v1(),
+            )
+            .unwrap();
+        let returned_token = endpoint.detach_token().expect("L1 detach token");
+        drop(endpoint);
+        assert_eq!(
+            host.detach_receipts.status(returned_token),
+            Some(EndpointDetachStatus::Unobserved(
+                EndpointDetachUnobservability::ReturnPending
+            ))
+        );
+
+        let invalid = L1Instance::test_fixture(LifecycleState::Processing, Some(512));
+        invalid.set_armed_min_frames_for_test(0);
+        let invalid_handle = host.mint(Slot::OutOfProcess(Box::new(invalid)));
+        let sequence_before = host.next_endpoint_attach_sequence;
+        assert!(matches!(
+            host.prepare_endpoint_with_options(
+                invalid_handle,
+                bounds(512, 2),
+                EndpointAttachOptions::frame_indexed_pcm_v1(),
+            ),
+            Err(HostError::Prepare(PrepareError::UnsupportedConfig))
+        ));
+        assert_eq!(host.next_endpoint_attach_sequence, sequence_before);
+        assert_eq!(
+            host.detach_receipts.status(returned_token),
+            Some(EndpointDetachStatus::Unobserved(
+                EndpointDetachUnobservability::ReturnPending
+            )),
+            "the invalid-geometry rejection must happen before harvest rewrites receipt state"
         );
     }
 

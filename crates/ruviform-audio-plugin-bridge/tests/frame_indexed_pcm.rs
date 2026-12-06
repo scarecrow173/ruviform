@@ -7,14 +7,18 @@
 use std::ffi::OsString;
 use std::time::Duration;
 
-use ruviform_audio::render::PreparedRender;
+use ruviform_audio::render::{PreflightError, PreparedRender, RenderError, TailSpec};
 use ruviform_audio::typed::{
-    Compiler, CompilerConfig, DEFAULT_ALIGNMENT, GraphProcessor, GraphRuntime,
+    Compiler, CompilerConfig, DEFAULT_ALIGNMENT, GraphProcessor, GraphRuntime, OfflineRenderSupport,
 };
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_audio_plugin_bridge::{
-    AttachConfig, AttachOptions, Attached, Backend, CapabilityLevel, FrameIndexedPcmAttestation,
-    FrameIndexedPcmAttestationStatus, PluginNodeFactory,
+    AttachConfig, AttachError, AttachOptions, Attached, Backend, CapabilityLevel,
+    FrameIndexedPcmAttestation, FrameIndexedPcmAttestationError, FrameIndexedPcmAttestationStatus,
+    FrameIndexedPcmEvidenceLane, FrameIndexedPcmEvidenceRef, FrameIndexedPcmFallbackZero,
+    FrameIndexedPcmOfflineRenderGeometry, FrameIndexedPcmScope, OfflineCaptureMode,
+    OfflineCaptureProvenance, OfflineHostMode, OfflineInitialStateSource, OfflinePluginAbi,
+    OfflinePluginArtifact, OfflineRenderCaptureScope, OfflineRenderScope, PluginNodeFactory,
     attach_with_frame_indexed_attestation_and_options, attach_with_options,
     frame_indexed_pcm_v1_capability_for,
 };
@@ -25,11 +29,14 @@ use ruviform_graph::{
 use ruviform_media_core::{DeliveryPolicy, ScheduleBudget, TimeBase};
 use ruviform_plugin_core::{
     BusDescriptor, BusDirection, BusRole, FrameIndexedPcmBudget, L1PcmDeliveryContract,
-    PluginDescriptor, ProcessConfig,
+    LifecycleState, OwnedPluginDescriptor, PluginArtifactIdentity, PluginDescriptor,
+    PluginHostMode, PluginInstanceIdentity, PluginProvenance, ProcessConfig, ProvenanceField,
+    StateCaptureAgreementCapability,
 };
 use ruviform_plugin_host::{
-    EndpointBounds, HostCommand, HostReply, OutOfProcessSpec, PluginHandle, PluginHost,
-    ProcessOutcomeProvenance, ProcessOutcomeSubstitution, ProcessOutcomeUnobservability,
+    EndpointAttachOptions, EndpointBounds, HostCommand, HostError, HostReply, OutOfProcessSpec,
+    PluginHandle, PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
+    ProcessOutcomeUnobservability,
 };
 use ruviform_rt::RtContext;
 
@@ -90,7 +97,7 @@ fn audio_format() -> AudioFormat {
 }
 
 fn process_config() -> ProcessConfig {
-    ProcessConfig::new(SampleRate::new(48_000).unwrap(), FRAMES, FRAMES).unwrap()
+    ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, FRAMES).unwrap()
 }
 
 fn attach_config() -> AttachConfig {
@@ -109,7 +116,10 @@ fn attach_config() -> AttachConfig {
     }
 }
 
-fn processing_host(extra_args: &[&str]) -> (PluginHost, PluginHandle) {
+fn processing_host_with_config(
+    extra_args: &[&str],
+    activation: ProcessConfig,
+) -> (PluginHost, PluginHandle) {
     let mut host = PluginHost::new();
     host.register_out_of_process(cargo_worker_spec(extra_args))
         .unwrap();
@@ -124,7 +134,7 @@ fn processing_host(extra_args: &[&str]) -> (PluginHost, PluginHandle) {
     host.execute(HostCommand::Initialize { handle }).unwrap();
     host.execute(HostCommand::Activate {
         handle,
-        config: process_config(),
+        config: activation,
     })
     .unwrap();
     host.execute(HostCommand::StartProcessing { handle })
@@ -132,8 +142,101 @@ fn processing_host(extra_args: &[&str]) -> (PluginHost, PluginHandle) {
     (host, handle)
 }
 
+fn processing_host(extra_args: &[&str]) -> (PluginHost, PluginHandle) {
+    processing_host_with_config(extra_args, process_config())
+}
+
 fn expected_budget() -> FrameIndexedPcmBudget {
     FrameIndexedPcmBudget::new(process_config(), LOOKAHEAD_BLOCKS, 2).unwrap()
+}
+
+fn sha(byte: u8) -> String {
+    char::from(byte).to_string().repeat(64)
+}
+
+fn scoped_frame_attestation(
+    cfg: &AttachConfig,
+    budget: FrameIndexedPcmBudget,
+    instance_identity: &str,
+) -> FrameIndexedPcmAttestation {
+    let execution = OfflineRenderScope {
+        plugin_id: WORKER_DESCRIPTOR.id.to_owned(),
+        plugin_version: WORKER_DESCRIPTOR.version.to_owned(),
+        artifact: OfflinePluginArtifact::FixtureVersion("fixture-v1".to_owned()),
+        abi: OfflinePluginAbi::RuviformNative,
+        host_mode: OfflineHostMode::L1,
+        adapter_revision: sha(b'a'),
+        buses: cfg.buses.clone(),
+        port_format: cfg.port_format,
+        bounds: cfg.bounds,
+        process_config: cfg.process_config,
+        frame_base: cfg.frame_base,
+        policy: cfg.policy,
+        budget: cfg.budget,
+        live_input: cfg.input.is_some(),
+        latency_frames: budget.fixed_latency_frames(),
+        capture: OfflineRenderCaptureScope {
+            capability: StateCaptureAgreementCapability::Declared,
+            mode: OfflineCaptureMode::Agreed,
+            provenance: OfflineCaptureProvenance::VerifiedAgreement,
+            lifecycle_boundary: LifecycleState::Processing,
+            initial_state_source: OfflineInitialStateSource::CoordinatedCapture,
+        },
+        initial_state_sha256: sha(b'b'),
+        transport_program_sha256: sha(b'c'),
+        tail: TailSpec::None,
+    };
+    let scope = FrameIndexedPcmScope {
+        execution,
+        instance_identity: instance_identity.to_owned(),
+        contract_version: "v1".to_owned(),
+        frame_budget: budget,
+        offline_render: FrameIndexedPcmOfflineRenderGeometry {
+            range_start: 0,
+            range_end: 1_024,
+            tail: TailSpec::None,
+            callback_chunk: 128,
+        },
+    };
+    let lane = |name: &str| FrameIndexedPcmEvidenceLane {
+        artifact: format!("synthetic-{name}-artifact"),
+        oracle: format!("synthetic-{name}-oracle-v1"),
+    };
+    let evidence = FrameIndexedPcmEvidenceRef {
+        live_click_law: lane("live-click"),
+        scheduled_click_law: lane("scheduled-click"),
+        offline_render: lane("offline-render"),
+        rt_negative_hardening: lane("rt-negative"),
+        formal_hardening: lane("formal"),
+        fallback_zero: FrameIndexedPcmFallbackZero {
+            warmup_limited_to_contract_exclusion: true,
+            submit_dropped_zero: true,
+            missing_zero: true,
+            mismatch_zero: true,
+            rejected_zero: true,
+            result_failure_zero: true,
+            outcome_loss_zero: true,
+            receipt_loss_zero: true,
+            pass_through_after_warmup_zero: true,
+        },
+    };
+    FrameIndexedPcmAttestation::runtime_verified(scope, evidence)
+        .expect("synthetic attestation schema")
+}
+
+fn provenance_for(instance_identity: &str) -> PluginProvenance {
+    PluginProvenance {
+        descriptor: ProvenanceField::scan_verified(OwnedPluginDescriptor::from(WORKER_DESCRIPTOR)),
+        artifact: ProvenanceField::host_observed(PluginArtifactIdentity::FixtureVersion(
+            "fixture-v1".to_owned(),
+        )),
+        abi: ProvenanceField::host_observed("ruviform-native".to_owned()),
+        host_mode: ProvenanceField::host_observed(PluginHostMode::OutOfProcess),
+        adapter_revision: ProvenanceField::host_observed(sha(b'a')),
+        instance: ProvenanceField::host_observed(PluginInstanceIdentity {
+            token: instance_identity.to_owned(),
+        }),
+    }
 }
 
 fn port(direction: Direction) -> PortDef {
@@ -203,13 +306,11 @@ fn compiler_config() -> CompilerConfig {
 }
 
 #[test]
-fn positive_attach_exposes_budget_and_exact_runtime_attestation_scope() {
+fn frame_indexed_attach_exposes_budget_without_promoting_unbound_provenance() {
     let (mut host, handle) = processing_host(&[]);
     let cfg = attach_config();
     let budget = expected_budget();
-    let attestation =
-        FrameIndexedPcmAttestation::runtime_verified(budget.fixed_latency_frames(), budget)
-            .unwrap();
+    let attestation = scoped_frame_attestation(&cfg, budget, "l1:test:instance");
     let attached = attach_with_frame_indexed_attestation_and_options(
         &mut host,
         handle,
@@ -227,15 +328,24 @@ fn positive_attach_exposes_budget_and_exact_runtime_attestation_scope() {
     assert_eq!(surface.endpoint_latency_frames(), 256);
     let observed_budget = surface.budget().expect("positive budget");
     assert_eq!(observed_budget, budget);
-    assert_eq!(observed_budget.min_frames(), FRAMES);
+    assert_eq!(observed_budget.min_frames(), 1);
     assert_eq!(observed_budget.max_frames(), FRAMES);
     assert_eq!(observed_budget.max_inflight_blocks(), LOOKAHEAD_BLOCKS + 1);
     assert_eq!(
         observed_budget.ring_frame_capacity(),
         (LOOKAHEAD_BLOCKS + 1) * FRAMES
     );
-    assert!(surface.runtime_verified());
-    assert!(attached.control.frame_indexed_pcm().runtime_verified());
+    assert_eq!(observed_budget.fixed_latency_frames(), 256);
+    assert_eq!(observed_budget.ring_frame_capacity(), 384);
+    assert_eq!(observed_budget.max_inflight_blocks(), 3);
+    assert_eq!(observed_budget.ring_sample_bytes(), 3_072);
+    assert_eq!(observed_budget.frame_validity_bytes(), 3_072);
+    assert_eq!(observed_budget.completion_metadata_bytes(), 120);
+    assert_eq!(observed_budget.worst_case_bytes(), 6_264);
+    assert!(
+        !surface.runtime_verified(),
+        "the L1 test fixture reports no load provenance, so even a well-formed synthetic scope must not promote"
+    );
     assert_eq!(
         surface
             .attestation()
@@ -261,12 +371,14 @@ fn mismatched_or_declared_attestation_is_not_promoted() {
     let (mut host, handle) = processing_host(&[]);
     let cfg = attach_config();
     let budget = expected_budget();
+    let wrong_latency_budget =
+        FrameIndexedPcmBudget::new(process_config(), LOOKAHEAD_BLOCKS + 1, 2).unwrap();
     let wrong_budget = FrameIndexedPcmBudget::new(process_config(), LOOKAHEAD_BLOCKS, 1).unwrap();
+    let mut wrong_channel_cfg = cfg.clone();
+    wrong_channel_cfg.bounds.channels = 1;
     for attestation in [
-        FrameIndexedPcmAttestation::runtime_verified(budget.fixed_latency_frames() + 1, budget)
-            .unwrap(),
-        FrameIndexedPcmAttestation::runtime_verified(budget.fixed_latency_frames(), wrong_budget)
-            .unwrap(),
+        scoped_frame_attestation(&cfg, wrong_latency_budget, "l1:test:instance"),
+        scoped_frame_attestation(&wrong_channel_cfg, wrong_budget, "l1:test:instance"),
         FrameIndexedPcmAttestation::declared().unwrap(),
         FrameIndexedPcmAttestation::not_run("runtime oracle not executed").unwrap(),
     ] {
@@ -287,6 +399,115 @@ fn mismatched_or_declared_attestation_is_not_promoted() {
         drop(attached.control);
         assert!(host.try_recv_notification().is_none());
     }
+}
+
+#[test]
+fn runtime_scope_matching_requires_exact_instance_provenance_and_evidence_schema() {
+    let (mut host, handle) = processing_host(&[]);
+    let cfg = attach_config();
+    let budget = expected_budget();
+    let token = "l1:test:instance";
+    let attestation = scoped_frame_attestation(&cfg, budget, token);
+    let endpoint = host
+        .prepare_endpoint_with_options(
+            handle,
+            cfg.bounds,
+            EndpointAttachOptions::frame_indexed_pcm_v1(),
+        )
+        .expect("coherent frame-indexed endpoint");
+    let provenance = provenance_for(token);
+    assert!(attestation.matches_attach(&cfg, &endpoint, &provenance));
+
+    let evidence = attestation.evidence().expect("positive evidence").clone();
+    let scope = attestation.scope().expect("positive scope").clone();
+    for mutate in [
+        (|scope: &mut FrameIndexedPcmScope| scope.instance_identity = "l1:test:other".to_owned())
+            as fn(&mut FrameIndexedPcmScope),
+        |scope: &mut FrameIndexedPcmScope| {
+            scope.execution.plugin_id = "org.example.other".to_owned();
+        },
+        |scope: &mut FrameIndexedPcmScope| {
+            scope.execution.artifact =
+                OfflinePluginArtifact::FixtureVersion("fixture-v2".to_owned());
+        },
+        |scope: &mut FrameIndexedPcmScope| scope.execution.adapter_revision = sha(b'd'),
+    ] {
+        let mut changed = scope.clone();
+        mutate(&mut changed);
+        let changed = FrameIndexedPcmAttestation::runtime_verified(changed, evidence.clone())
+            .expect("mutated scope remains schema-valid");
+        assert!(
+            !changed.matches_attach(&cfg, &endpoint, &provenance),
+            "same latency/budget must not replay across instance, plugin, artifact or adapter revision"
+        );
+    }
+
+    let mut latency_inconsistent = scope.clone();
+    latency_inconsistent.execution.latency_frames += 1;
+    assert!(matches!(
+        FrameIndexedPcmAttestation::runtime_verified(latency_inconsistent, evidence.clone()),
+        Err(FrameIndexedPcmAttestationError::InconsistentBudget(
+            "fixed_latency_frames"
+        ))
+    ));
+
+    let mut missing_evidence = evidence.clone();
+    missing_evidence.live_click_law.artifact.clear();
+    assert!(matches!(
+        FrameIndexedPcmAttestation::runtime_verified(scope.clone(), missing_evidence),
+        Err(FrameIndexedPcmAttestationError::MissingEvidenceField(
+            "live_click_law.artifact"
+        ))
+    ));
+    let mut fallback_not_zero = evidence;
+    fallback_not_zero.fallback_zero.mismatch_zero = false;
+    assert!(matches!(
+        FrameIndexedPcmAttestation::runtime_verified(scope, fallback_not_zero),
+        Err(FrameIndexedPcmAttestationError::FallbackZeroNotSatisfied(
+            "mismatch_zero"
+        ))
+    ));
+}
+
+#[test]
+fn min_frames_zero_activation_rejects_frame_indexed_attach() {
+    let activation = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 0, FRAMES).unwrap();
+    let (mut host, handle) = processing_host_with_config(&[], activation);
+    let cfg = attach_config();
+    assert!(matches!(
+        attach_with_options(
+            &mut host,
+            handle,
+            &cfg,
+            AttachOptions::frame_indexed_pcm_v1(),
+        ),
+        Err(AttachError::Host(HostError::Prepare(
+            ruviform_plugin_core::PrepareError::UnsupportedConfig
+        )))
+    ));
+}
+
+#[test]
+fn frame_indexed_node_without_positive_attestation_fails_offline_preflight() {
+    let (mut host, handle) = processing_host(&[]);
+    let cfg = attach_config();
+    let attached = attach_with_options(
+        &mut host,
+        handle,
+        &cfg,
+        AttachOptions::frame_indexed_pcm_v1(),
+    )
+    .expect("frame-indexed attach");
+    let (graph, processor, _) = build_graph(&attached);
+    let mut factory = PluginNodeFactory::new();
+    factory.insert(processor, attached.node);
+    let prepared = PreparedRender::compile(&graph, &mut factory, compiler_config(), 8, 64).unwrap();
+    let err = prepared.validate_offline_capabilities().unwrap_err();
+    assert!(matches!(
+        err,
+        RenderError::Preflight(PreflightError::OfflineUnsupported { node, support })
+            if node == processor && support == OfflineRenderSupport::Unknown
+    ));
 }
 
 struct LiveRig {

@@ -3958,6 +3958,14 @@ impl L1Instance {
         self.activated_sample_rate
     }
 
+    /// Whether a detached endpoint leg is already visible in the bounded
+    /// return channel. This is a read-only occupancy hint for the frame-indexed
+    /// preflight: inspecting the queue does not restore the leg, mutate receipt
+    /// bookkeeping, or run destructors.
+    pub(crate) fn endpoint_return_pending(&self) -> bool {
+        self.return_rx.as_ref().is_some_and(|rx| !rx.is_empty())
+    }
+
     /// Computes the authoritative frame-indexed resource budget from the
     /// instance's armed activation geometry and spawn-fixed lookahead.
     ///
@@ -3967,6 +3975,29 @@ impl L1Instance {
     /// mutation. Contract-invalid activation geometry — including
     /// `min_frames = 0` — is `Err(Prepare(UnsupportedConfig))`; missing or
     /// internally inconsistent armed state is `Err(Ipc)`.
+    /// Test-only geometry corruption hook used by the composite's
+    /// defined-rejection ordering tests. Production activation writes this
+    /// value through `Staging::new_with_frame_contract`; there is no
+    /// production mutation seam.
+    #[cfg(test)]
+    pub(crate) fn set_armed_min_frames_for_test(&self, min_frames: u32) {
+        let mut inner = self.shared.lock();
+        if let Some(entry) = inner.instances.get_mut(&self.instance)
+            && let InstKind::Audio {
+                staging: Some(staging),
+                ..
+            } = &mut entry.kind
+        {
+            let replacement = data::Staging::new_with_frame_contract(
+                self.depth,
+                min_frames,
+                u32::try_from(staging.frame_capacity).unwrap_or(u32::MAX),
+                staging.generation,
+            );
+            *staging = Arc::new(replacement);
+        }
+    }
+
     pub(crate) fn frame_indexed_pcm_budget(
         &self,
         channels: u32,

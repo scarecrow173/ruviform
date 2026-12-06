@@ -63,15 +63,23 @@ relations:
 - `prepare_endpoint_with_options_rejects_frame_indexed_pcm_v1_on_l0`
   - L0で `Err(HostError::Unsupported)` を返し、legacyへ黙って降格しない。
   - `EndpointAttachOptions::default()` と explicit legacy が既存 latency/bounds semantics を維持する。
+- `invalid_frame_indexed_geometry_rejects_before_receipt_harvest`
+  - `min_frames=0` の armed activation geometryを `Err(Prepare(UnsupportedConfig))` で rejection し、endpoint checkout sequence が進まず、関係しない returned leg の receipt が harvest されないことを固定する。
 - 既存 endpoint/proxy contract tests は変更しない。特に `l1_proxy_e2e.rs`、delivery budget tests、RT leg tests の oracle を弱めない。
 
 ### audio-plugin-bridge
 
-- `positive_attach_exposes_budget_and_exact_runtime_attestation_scope`
-  - production L1 test-worker attachで contract、host-authoritative budget、fixed latencyが `FrameIndexedPcmSurface` と control surfaceへ公開される。
-  - exact `RuntimeVerified` scopeだけが `runtime_verified=true` になり、render compile planの `total_latency` が同じ latencyを使う。
+- `frame_indexed_attach_exposes_budget_without_promoting_unbound_provenance`
+  - production L1 test-worker attachで contract、host-authoritative budget、fixed latencyが `FrameIndexedPcmSurface` へ公開される。representative algebra `m=1,M=128,B=2,H=2` は `L=256`、`C=384`、`D=3`、sample bytes `3072`、frame-validity bytes `3072`、completion metadata bytes `120`、worst-case bytes `6264` を公開する。
+  - L1 test worker は load provenance を返さないため、well-formed synthetic `RuntimeVerified` scope でも `runtime_verified=true` に昇格しない。render compile planの `total_latency` は同じ latencyを使う。
+- `runtime_scope_matching_requires_exact_instance_provenance_and_evidence_schema`
+  - exact instance/provenance/geometry/evidence scope の synthetic match と、instance/plugin/artifact/adapter revision 変更への replay rejection を固定する。latency/budget inconsistency、missing evidence field、fallback-zero 非充足の constructor rejectionも固定する。
 - `mismatched_or_declared_attestation_is_not_promoted`
-  - latency mismatch、Declared、NotRun は positive projectionへ昇格しない。
+  - endpoint latency/budget scope mismatch、Declared、NotRun は positive projectionへ昇格しない。
+- `min_frames_zero_activation_rejects_frame_indexed_attach`
+  - `min_frames=0` activationでは production bridge attachが positive にならず defined rejectionとなる。
+- `frame_indexed_node_without_positive_attestation_fails_offline_preflight`
+  - positive frame-indexed attestationを持たない node は `PreparedRender::validate_offline_capabilities` で rejection される。
 - `warmup_fallback_is_reported_as_substituted_not_observed` / `missing_fallback_is_reported_as_unobservable_not_observed`
   - warmupと deterministic missing が bridge `ProcessOutcomeReport` 上で `Observed` に昇格しない。
 - `frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s4`
@@ -253,7 +261,7 @@ impl-s3 worker slice の必須 canonical laneは `mise run fmt-check`、`mise ru
 
 - production bridge attach への opt-in 伝搬、consumer-visible support matrix、host-authoritative resource budget、fallback provenanceを実装した。
 - render compile planの fixed `total_latency` が node/publication latencyと一致することを integration testで固定した。
-- exact endpoint contract + latency + budget scopeを持つ `RuntimeVerified` だけが positive projectionになる。宣言、offline rf#1071 `Verified`、implementation availabilityは昇格しない。
+- exact plugin/instance/provenance/evidence/geometry/budget scopeを持つ `RuntimeVerified` だけが positive projectionになりうる。宣言、offline rf#1071 `Verified`、implementation availability、attach success、test-worker successは昇格しない。impl-s4 の test worker provenance不足は positive projectionではない。
 - capability rowは `Declared` に留める。positive runtime pass/tiny-edge independent oracle/real ABI evidenceがない間は `Verified` を発行しない。
 
 ### impl-s5 deterministic hardening
