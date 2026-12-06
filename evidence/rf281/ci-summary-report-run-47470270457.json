@@ -1,0 +1,314 @@
+{
+  "schemaVersion": 2,
+  "kind": "ci-summary",
+  "event": "workflow_dispatch",
+  "headSha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+  "eventSha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+  "expectedSha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+  "commonSha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+  "workflowRef": "scarecrow173/ruviform/.github/workflows/ci.yml@refs/heads/main",
+  "workflowSha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+  "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/47470270457",
+  "verdict": "pass",
+  "reasons": [],
+  "jobs": [
+    {
+      "name": "verify",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "verify-macos",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "rt-verify",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "icc-verify",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "compression-verify",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "io-structured-verify",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "observability-verify",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "observability-verify-macos",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "ui-verify",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "ui-verify-macos",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "ui-gpui-verify",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "ui-gpui-verify-macos",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "ui-gpui-offscreen-verify",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "bench",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "l1-real-verify",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "l1-real-verify-macos",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "msrv-verify",
+      "declared": true,
+      "result": "success",
+      "verdict": "Pass",
+      "note": ""
+    }
+  ],
+  "checkoutShas": [
+    {
+      "name": "verify-ubuntu-latest",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "verify-windows-latest",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "verify-macos",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "rt-verify",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "icc-verify",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "compression-verify",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "io-structured-verify",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "observability-verify-ubuntu-latest",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "observability-verify-windows-latest",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "observability-verify-macos",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "ui-verify-ubuntu-latest",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "ui-verify-windows-latest",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "ui-verify-macos",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "ui-gpui-verify-ubuntu-latest",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "ui-gpui-verify-windows-latest",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "ui-gpui-verify-macos",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "ui-gpui-offscreen-verify",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "bench",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "l1-real-verify-ubuntu-latest",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "l1-real-verify-windows-latest",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "l1-real-verify-macos",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    },
+    {
+      "name": "msrv-verify",
+      "declared": true,
+      "sha": "8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677",
+      "attempt": 1,
+      "verdict": "Pass",
+      "note": ""
+    }
+  ],
+  "generatedAt": "2026-12-05T03:04:30.694Z"
+}
