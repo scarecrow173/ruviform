@@ -41,13 +41,13 @@ relations:
 
 # rf#1206 frame-indexed PCM delivery contract v1（impl-s0 freeze）
 
-> 本書は implementation slice `impl-s0` で freeze された authoritative contract/API である。`impl-s1` では host 内部の stream-frame coordinate / metadata / budget plane を crate-internal gate 付きで実装し、`impl-s2` では wire/shm/runner migration decision を経路A（host-owned metadata 十分・wire v13/shm layout 非変更）として確定した。positive output/copy data plane、bridge/attestation integration、real ABI oracle、consumer migration は実装済みとして扱わない。実行していない Runtime/Formal/real ABI 検証を Pass とみなしてはならない。
+> 本書は implementation slice `impl-s0` で freeze された authoritative contract/API である。`impl-s1` では host 内部の stream-frame coordinate / metadata / budget plane を crate-internal gate 付きで実装し、`impl-s2` では wire/shm/runner migration decision を経路A（host-owned metadata 十分・wire v13/shm layout 非変更）として確定した。`impl-s3` では crate-internal explicit gate 下の positive output/copy core を deterministic implementation/test まで実装した。public opt-in、bridge/attestation integration、real ABI oracle、consumer migration は実装済みとして扱わない。実行していない Runtime/Formal/real ABI 検証を Pass とみなしてはならない。
 
 ## Purpose
 
 out-of-process L1 PCM delivery に、opt-in/versioned な frame-indexed contract `l1.frame_indexed_pcm.v1` を定義する。目的は、sub-`max_frames` positive split（例: `W128/B1`, `W128/B127`）を、physical process-call ordinal ではなく audio stream frame の座標で表現し、fixed frame latency と output placement を consumer-visible に一致させることである。
 
-本 slice では authoritative contract、resource algebra、Rust API 形状、fail-closed validation を固定する。positive delivery path は未接続であり、opt-in 要求は defined `Unsupported` rejection でなければならない。
+impl-s0 では authoritative contract、resource algebra、Rust API 形状、fail-closed validation を固定した。public opt-in 要求は impl-s3 完了後も defined `Unsupported` rejection でなければならない。positive delivery path は crate-internal explicit gate と deterministic test に限定され、consumer-visible support ではない。
 
 ## Implementation status
 
@@ -56,7 +56,7 @@ out-of-process L1 PCM delivery に、opt-in/versioned な frame-indexed contract
 - `impl-s1` の metadata storage は direct-indexed fixed-depth (`D`) entry であり、RT path で heap allocation、HashMap/BTreeMap、unbounded scan、shm access、blocking lock を追加しない。entry サイズは impl-s0 budget `40 bytes/entry` を超えないことを compile-time assertion で固定する。ring reuse で上書きされた直前 occupant の completion classification だけは entry 内の bounded state として保持し、late completion と未観測を区別できるようにする。
 - `impl-s2`: 経路Aを確定し、RT leg が書く per-submit metadata と non-RT reader/registry が seq で retrieval する host-owned shared atomic table を単一の authoritative copy として接続した。table allocation は leg mint 時の non-RT setup、RT path は bounded indexed atomic write/read に限定する。submit metadata は doorbell seq が submit channel へ入る前に publish され、slot overwrite は旧 seq tag を先に withdraw して fail-closed にする。`Submit`/`BlockIn`/`BlockDone` payload、shm slot layout、runner read/write は変更しない。
 - public production attach、capability matrix、bridge attach、attestation から frame-indexed positive support は有効化していない。`PluginHost::prepare_endpoint_with_options(..., EndpointAttachOptions::frame_indexed_pcm_v1())` は引き続き `Err(HostError::Unsupported)` であり、`Verified` は存在しない。
-- output copy、current-window placement、public latency publication、ProcessOutcome provenance、wire v13 payload、shm layout、runner/child protocol は `impl-s2` でも未切替である。metadata plane と reader retrieval path は後続 output/copy 切替の内部座標・相関・budget 基盤であり、positive runtime evidence ではない。
+- `impl-s3`: crate-internal explicit gate が有効な場合に限り、host-owned frame-addressable output ring、reader-side staging/transpose、RT output copy `[t-L,t-L+n)` を接続した。legacy/disabled mode の output bytes、current-window copy、latency publication、ProcessOutcome provenance、wire v13 payload、shm layout、runner/child protocol は未切替である。crate-internal deterministic positive testは runtime Pass、real ABI Pass、`Verified` attestation ではない。
 
 ## Contract identity and compatibility
 
@@ -150,9 +150,22 @@ evidence matrix:
 - frame-indexed contract negotiation は public opt-in fail-closedのままであり、child mechanism capability を positive support として必要としない。unknown/unassigned capability rejectionは既存 wire validationが担う。
 - fixed frame latency `L = B × M` と frame-addressable placement は host-owned memory algebraで両立し、shm layout変更を必要としない。
 
-impl-s2 で接続した host-internal mechanism は、wire/shm payloadへ出ない sequence/placement metadata propagation に限定する。`seq` は引き続き ordering/correlation keyであり、absolute stream frameの正本ではない。reader側 retrieval は impl-s3 の staging/transposeが使う内部準備であり、本 slice で output bytes/copy placement を positive frame-indexed delivery へ切り替えない。
+impl-s2 で接続した host-internal mechanism は、wire/shm payloadへ出ない sequence/placement metadata propagation に限定する。`seq` は引き続き ordering/correlation keyであり、absolute stream frameの正本ではない。impl-s3 の reader staging/transpose はこの retrieval path を使うが、child/runner から placement を読まない。
 
 この決定は layout migration が永久に不要という意味ではない。後続 slice で host-owned staging/reader transposeでは contract invariantを満たせない具体的 evidence が確認された場合は、single-latest-version policyに従って wire version bumpと fail-closed decode を別途設計する。旧 revision 共存 decode、translation、fallback、version negotiation は新設しない。
+
+
+## impl-s3 crate-internal positive data plane core
+
+impl-s3 の有効化境界は crate-internal explicit gate のみである。production/default attach は `FrameMetadataMode::Disabled` のままで、public `EndpointAttachOptions::frame_indexed_pcm_v1()`、bridge attach、capability matrix、attestation は positive support を示さない。internal positive mode を持たない endpoint では legacy current-window copy と同一の output bytes、pass-through history、provenance、drop/fallback 条件を維持する。
+
+positive mode の full-duplex stream では、valid production input span `[S,S+n)` に対応する output span も host-owned stream cursor 上の `[S,S+n)` とする。RT output copy は block ordinal ではなく source span `[S-L,S-L+n)` を読む。`S` は activation/reactivation generation ごとの audio stream frame であり、transport musical position や consumer-provided position ではない。
+
+host-owned output ring の logical capacity は `C = D × M` であり、absolute source frame modulo `C` で direct-indexed される。reader thread が単一 writer として、validated contiguous child output block を host-authored `(stream_start_frame, frame_length, generation)` に従って transpose する。writer は bounded overwrite scan、sample plane write、その後の per-frame `Release` tag publication の順に行い、RT reader は exact `Acquire` tag match を要求する。partial transpose、absent/stale/mixed tag は positive outputにせず、span 全体を defined fallback へ落とす。ring の sample storage は conservative に `WIRE_MAX_CHANNELS` stride で non-RT allocate する。これは freeze algebra の logical capacity `C` と channel budget `H` を緩めるものではなく、activation channel countを wire config が直接保持しないための finite implementation upper bound `C × WIRE_MAX_CHANNELS × 4` bytes である。RT lazy allocation は行わない。
+
+late completion、reused/stale generation、cutoff、production violation、submit drop、result failure、slot seq mismatch、child-reported frame/channel shape mismatch、reader lag、overwrite conflict は transpose/publish しない。ring tag は absolute frame + 1 を保持し、wraparound後の newer occupant が存在する位置への stale/duplicate write を拒否する。natural wraparound replacement だけが上書きであり、`C = L + M` の代数により現行 output source window の frame を新規 writer が上書きしない。reactivationでは staging/ring lifetimeを新 generationへ結び付け、旧 generationの内容を引き継がない。
+
+RT positive copy は output frame/channel 数と activated bounds に bounded な direct indexed copyであり、heap allocation、blocking lock、shm access、pipe access、unbounded scanを行わない。warmup source span は `Substituted(LatencyWarmup)`、submit drop は `Substituted(SubmitDropped)`、missing/stale/invalid/tag mismatch/reader lag は既存の `Unobservable(Missing)` または `Unobservable(Mismatch)` に deterministic に写像する。fallback bytes は pass-through履歴または無音であり、部分的に validな frameを positive outputへ混ぜない。public outcome schema は変更しない。
 
 ## Fallback provenance and positive evidence separation
 
