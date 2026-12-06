@@ -38,14 +38,20 @@ mod target;
 mod vault;
 
 pub use attach::{
-    AttachConfig, AttachError, Attached, OfflineAttestationStatus, OfflineCaptureMode,
+    AttachConfig, AttachError, AttachOptions, Attached, FrameIndexedPcmAttestation,
+    FrameIndexedPcmAttestationError, FrameIndexedPcmAttestationStatus,
+    L1_FRAME_INDEXED_PCM_V1_ATTESTATION_SCOPE, OfflineAttestationStatus, OfflineCaptureMode,
     OfflineCaptureProvenance, OfflineCaptureTokenOutcome, OfflineHostMode,
     OfflineInitialStateSource, OfflinePluginAbi, OfflinePluginArtifact, OfflineRenderAttestation,
     OfflineRenderAttestationError, OfflineRenderCaptureEvidence, OfflineRenderCaptureScope,
     OfflineRenderEvidenceRef, OfflineRenderScope, attach, attach_with_offline_attestation,
+    attach_with_offline_attestation_and_options, attach_with_options,
 };
 pub use bus::{BusError, bus_to_port_def, role_to_port_role, validate_buses};
-pub use cap::{AdapterCapability, Backend, CapabilityLevel, capability_for};
+pub use cap::{
+    AdapterCapability, Backend, CapabilityLevel, FrameIndexedPcmCapability, capability_for,
+    frame_indexed_pcm_v1_capability_for,
+};
 pub use control::{
     FrameBaseMismatch, InstallPlanError, NodeControl, NodeReport, NodeReportBatch,
     PluginNodeControl, ProcessOutcomeBatch, ProcessOutcomeReport, QueueFull,

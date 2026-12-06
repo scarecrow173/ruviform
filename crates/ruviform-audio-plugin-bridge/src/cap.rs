@@ -115,6 +115,62 @@ pub struct AdapterCapability {
     pub notes: &'static str,
 }
 
+/// Consumer-visible support state for the frozen
+/// `l1.frame_indexed_pcm.v1` contract.
+///
+/// `contract` records that the contract identity is defined. Positive
+/// delivery and positive attestation are separate dimensions so a defined
+/// contract can never be read as implemented or verified support.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameIndexedPcmCapability {
+    /// Machine-readable PCM delivery contract identity.
+    pub contract_identity: &'static str,
+    /// Machine-readable attestation scope identity.
+    pub attestation_scope_identity: &'static str,
+    /// Contract-definition state.
+    pub contract: CapabilityLevel,
+    /// Positive data-plane implementation state.
+    pub positive_delivery: CapabilityLevel,
+    /// Positive attestation state.
+    pub attestation: CapabilityLevel,
+    /// Free-text caveat attached to the row.
+    pub notes: &'static str,
+}
+
+/// The frame-indexed PCM support row for `backend`.
+///
+/// In impl-s0 the contract is declared for the L1 host contract surface,
+/// while the positive data plane is `Unsupported` and positive attestation is
+/// `Unavailable`. No row is `Verified`.
+///
+/// **RT contract:** non-RT only — declarative metadata.
+#[must_use]
+pub const fn frame_indexed_pcm_v1_capability_for(backend: Backend) -> FrameIndexedPcmCapability {
+    use CapabilityLevel::{Declared, Unavailable, Unsupported};
+    let (contract, positive_delivery, attestation, notes) = match backend {
+        Backend::L1 => (
+            Declared,
+            Unsupported,
+            Unavailable,
+            "l1.frame_indexed_pcm.v1 is frozen as an opt-in contract/API in impl-s0, but its positive data plane is not implemented; no Verified runtime or attestation claim exists",
+        ),
+        _ => (
+            Unavailable,
+            Unsupported,
+            Unavailable,
+            "frame-indexed PCM v1 is an L1 endpoint delivery contract, not an L0 or adapter-standard capability",
+        ),
+    };
+    FrameIndexedPcmCapability {
+        contract_identity: ruviform_plugin_core::L1_FRAME_INDEXED_PCM_V1_CONTRACT,
+        attestation_scope_identity: crate::L1_FRAME_INDEXED_PCM_V1_ATTESTATION_SCOPE,
+        contract,
+        positive_delivery,
+        attestation,
+        notes,
+    }
+}
+
 /// The capability row for `backend` — the matrix's single authority.
 ///
 /// **RT contract:** non-RT only — declarative metadata.
@@ -289,6 +345,30 @@ mod tests {
             );
         }
         assert_offline_render_rows_are_scoped();
+    }
+
+    #[test]
+    fn frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s0() {
+        let row = frame_indexed_pcm_v1_capability_for(Backend::L1);
+        assert_eq!(row.contract, CapabilityLevel::Declared);
+        assert_eq!(row.positive_delivery, CapabilityLevel::Unsupported);
+        assert_eq!(row.attestation, CapabilityLevel::Unavailable);
+        assert_ne!(row.positive_delivery, CapabilityLevel::Verified);
+        assert_ne!(row.attestation, CapabilityLevel::Verified);
+        assert_eq!(
+            row.contract_identity,
+            ruviform_plugin_core::L1_FRAME_INDEXED_PCM_V1_CONTRACT
+        );
+        assert_eq!(
+            row.attestation_scope_identity,
+            crate::L1_FRAME_INDEXED_PCM_V1_ATTESTATION_SCOPE
+        );
+        for backend in [Backend::L0, Backend::Clap, Backend::Vst3] {
+            assert_eq!(
+                frame_indexed_pcm_v1_capability_for(backend).contract,
+                CapabilityLevel::Unavailable
+            );
+        }
     }
 
     fn assert_offline_render_rows_are_scoped() {

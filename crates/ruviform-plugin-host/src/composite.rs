@@ -54,7 +54,9 @@ use ruviform_plugin_core::{
     PrepareError, ProcessResult, ProvenanceField, TransportInfo, VideoProcessConfig,
 };
 
-use crate::endpoint::{EndpointBounds, EndpointInner, L1Endpoint, PluginEndpoint};
+use crate::endpoint::{
+    EndpointAttachOptions, EndpointBounds, EndpointInner, L1Endpoint, PluginEndpoint,
+};
 use crate::l1::data::{
     EndpointDetachFailure, EndpointDetachReceipt, EndpointDetachStatus, EndpointDetachToken,
     EndpointDetachUnknown, EndpointDetachUnobservability,
@@ -1513,6 +1515,38 @@ impl PluginHost {
         self.attach_endpoint(handle, bounds)
     }
 
+    /// Endpoint attach with an explicit PCM delivery contract.
+    ///
+    /// `EndpointAttachOptions::legacy()` is exactly the existing
+    /// [`PluginHost::prepare_endpoint`] behavior. In impl-s0,
+    /// `l1.frame_indexed_pcm.v1` is a frozen contract/API surface without a
+    /// positive data plane, so requesting it is the defined failure
+    /// [`HostError::Unsupported`]. The rejection happens before any endpoint
+    /// leg checkout or host-state mutation; it never silently degrades to the
+    /// legacy contract.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Unsupported`] for the frame-indexed request in this
+    /// implementation slice; otherwise the same errors as
+    /// [`PluginHost::prepare_endpoint`].
+    pub fn prepare_endpoint_with_options(
+        &mut self,
+        handle: PluginHandle,
+        bounds: EndpointBounds,
+        options: EndpointAttachOptions,
+    ) -> Result<PluginEndpoint, HostError> {
+        if !matches!(
+            options.pcm_delivery_contract(),
+            ruviform_plugin_core::L1PcmDeliveryContract::LegacyBlockCount
+        ) {
+            return Err(HostError::Unsupported);
+        }
+        self.prepare_endpoint(handle, bounds)
+    }
+
     /// The inner entry point for endpoint attachment (Issue #113
     /// task 3) — routes the handle to the L0 or L1 attach path.
     /// [`PluginHost::prepare_endpoint`] calls it after the public
@@ -2772,6 +2806,40 @@ mod tests {
         );
         // Freshly attachable — a second attach mints cleanly.
         let _again = host.attach_endpoint(handle, bounds).unwrap();
+    }
+
+    /// impl-s0 fail-closed contract: frame-indexed PCM v1 is a defined
+    /// `Unsupported` attach rejection before the endpoint leg is touched.
+    /// Legacy options remain exactly the existing default path.
+    #[test]
+    fn prepare_endpoint_with_options_fail_closes_frame_indexed_pcm_v1() {
+        let mut host = PluginHost::new();
+        let handle = host.mint(Slot::OutOfProcess(Box::new(L1Instance::test_fixture(
+            LifecycleState::Processing,
+            Some(512),
+        ))));
+        let bounds = bounds(512, 2);
+
+        assert!(matches!(
+            host.prepare_endpoint_with_options(
+                handle,
+                bounds,
+                EndpointAttachOptions::frame_indexed_pcm_v1(),
+            ),
+            Err(HostError::Unsupported)
+        ));
+
+        let endpoint = host
+            .prepare_endpoint_with_options(handle, bounds, EndpointAttachOptions::legacy())
+            .unwrap();
+        assert_eq!(endpoint.bounds(), bounds);
+        assert_eq!(endpoint.latency_frames(), 1024);
+        drop(endpoint);
+        assert!(host.try_recv_notification().is_none());
+        let default_options = host
+            .prepare_endpoint_with_options(handle, bounds, EndpointAttachOptions::default())
+            .unwrap();
+        assert_eq!(default_options.latency_frames(), 1024);
     }
 
     // ---------------------------------------------------------------

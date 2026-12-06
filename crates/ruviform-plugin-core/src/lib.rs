@@ -101,6 +101,12 @@ mod video_plugin;
 
 pub mod wire;
 
+pub use wire::{
+    FRAME_INDEXED_PCM_COMPLETION_METADATA_ENTRY_BYTES, FRAME_INDEXED_PCM_FRAME_TAG_BYTES,
+    FRAME_INDEXED_PCM_SAMPLE_BYTES, FrameIndexedPcmBudget, FrameIndexedPcmBudgetError,
+    L1_FRAME_INDEXED_PCM_V1_CONTRACT, L1PcmDeliveryContract,
+};
+
 pub use boundary::{
     ClearAspects, DirtyNotice, DirtyNoticeQueue, FailureCause, GuiFocusTarget, GuiHandle,
     GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind, GuiRequest, GuiRequestRefusal,
@@ -358,5 +364,67 @@ mod tests {
         assert_eq!(config.max_frames(), 1_024);
         assert_eq!(config.reserved(), [0; 2]);
         assert_eq!(ProcessContext::new().reserved(), [0; 2]);
+    }
+
+    #[test]
+    fn frame_indexed_pcm_contract_identity_and_default_are_explicit() {
+        assert_eq!(L1_FRAME_INDEXED_PCM_V1_CONTRACT, "l1.frame_indexed_pcm.v1");
+        assert_eq!(
+            L1PcmDeliveryContract::default(),
+            L1PcmDeliveryContract::LegacyBlockCount
+        );
+        assert_eq!(
+            L1PcmDeliveryContract::FrameIndexedPcmV1.as_str(),
+            L1_FRAME_INDEXED_PCM_V1_CONTRACT
+        );
+        assert_ne!(
+            L1PcmDeliveryContract::LegacyBlockCount.as_str(),
+            L1_FRAME_INDEXED_PCM_V1_CONTRACT
+        );
+    }
+
+    #[test]
+    fn frame_indexed_pcm_budget_algebra_is_bounded() {
+        let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 128).unwrap();
+        let budget = FrameIndexedPcmBudget::new(config, 2, 2).unwrap();
+        assert_eq!(budget.fixed_latency_frames(), 256);
+        assert_eq!(budget.ring_frame_capacity(), 384);
+        assert_eq!(budget.max_inflight_blocks(), 3);
+        assert_eq!(budget.ring_sample_bytes(), 3_072);
+        assert_eq!(budget.frame_validity_bytes(), 3_072);
+        assert_eq!(budget.completion_metadata_bytes(), 120);
+        assert_eq!(budget.worst_case_bytes(), 6_264);
+
+        let rf1071 = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 8_192).unwrap();
+        let budget = FrameIndexedPcmBudget::new(rf1071, 64, 2).unwrap();
+        assert_eq!(budget.fixed_latency_frames(), 524_288);
+        assert_eq!(budget.ring_frame_capacity(), 532_480);
+        assert_eq!(budget.max_inflight_blocks(), 65);
+        assert_eq!(budget.ring_sample_bytes(), 4_259_840);
+        assert_eq!(budget.frame_validity_bytes(), 4_259_840);
+        assert_eq!(budget.completion_metadata_bytes(), 2_600);
+        assert_eq!(budget.worst_case_bytes(), 8_522_280);
+    }
+
+    #[test]
+    fn frame_indexed_pcm_budget_rejects_invalid_inputs() {
+        let zero_min = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 0, 128).unwrap();
+        assert_eq!(
+            FrameIndexedPcmBudget::new(zero_min, 2, 2),
+            Err(FrameIndexedPcmBudgetError::InvalidFrameContract)
+        );
+        let valid = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 128).unwrap();
+        assert_eq!(
+            FrameIndexedPcmBudget::new(valid, 0, 2),
+            Err(FrameIndexedPcmBudgetError::InvalidLookaheadBlocks)
+        );
+        assert_eq!(
+            FrameIndexedPcmBudget::new(valid, 2, 0),
+            Err(FrameIndexedPcmBudgetError::InvalidChannels)
+        );
+        assert_eq!(
+            FrameIndexedPcmBudget::new(valid, 2, wire::WIRE_MAX_CHANNELS + 1),
+            Err(FrameIndexedPcmBudgetError::InvalidChannels)
+        );
     }
 }
