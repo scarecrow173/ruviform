@@ -2,7 +2,7 @@
 id: "TSPEC-RqP6mKiHI5UyCsGe2ERMAA"
 type: "test-spec"
 status: "proposed"
-title: "rf#1206 frame-indexed PCM v1 impl-s0/impl-s1 テスト仕様"
+title: "rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2 テスト仕様"
 created: "2026-12-06"
 updated: "2026-12-06"
 owners: []
@@ -37,13 +37,13 @@ relations:
   deferred-by: []
 ---
 
-# rf#1206 frame-indexed PCM v1 impl-s0/impl-s1 テスト仕様
+# rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2 テスト仕様
 
-> 本書は `impl-s0` の fail-closed/negative/non-regression test、`impl-s1` で実行する host-internal metadata plane test、および後続 slice へ渡す positive/RT/formal/real ABI verification requirement を分離する。実行していない検証を Pass と書かない。
+> 本書は `impl-s0` の fail-closed/negative/non-regression test、`impl-s1` の host-internal metadata plane test、`impl-s2` の wire/shm/runner migration decision（経路A）test、および後続 slice へ渡す positive/RT/formal/real ABI verification requirement を分離する。実行していない検証を Pass と書かない。
 
 ## Purpose
 
-`docs/specs/rf1206-frame-indexed-pcm.md` の contract freeze が、legacy default を変えず、positive delivery を誤って有効化せず、capability/attestation が `Verified` を発行しないことを検証する。`impl-s1` では crate-internal metadata plane の stream cursor、seq demotion、submit/completion state、generation/cutoff、budget exhaustion、RT no-allocation boundary、output-copy 非切替を deterministic test で固定する。positive frame-indexed output/copy data plane、wire/shm migration、real ABI oracle は本 slice の Pass 対象ではない。
+`docs/specs/rf1206-frame-indexed-pcm.md` の contract freeze が、legacy default を変えず、positive delivery を誤って有効化せず、capability/attestation が `Verified` を発行しないことを検証する。`impl-s1` では crate-internal metadata plane の stream cursor、seq demotion、submit/completion state、generation/cutoff、budget exhaustion、RT no-allocation boundary、output-copy 非切替を deterministic test で固定する。`impl-s2` では経路A（host-owned metadata 十分）の根拠として、wire v13/shm layout 非変更、reader/registry retrieval path、bounded retention、strict validation 非回帰を固定する。positive frame-indexed output/copy data plane、real ABI oracle は本 slice の Pass 対象ではない。
 
 ## impl-s0 で必須の scaffold/negative/non-regression tests
 
@@ -118,6 +118,44 @@ relations:
 - `rt_frame_indexed_metadata_process_no_alloc`
   - metadata mode active の RT process path が heap allocation を追加しないことを補助的に固定する。RT lane 全体の positive data plane Pass evidence ではない。
 
+## impl-s2 wire/shm migration decision tests（経路A）
+
+`impl-s2` で実行する deterministic/contract test。いずれも migration decision と host-internal retrieval path の検証であり、positive output/copy data plane Pass ではない。
+
+### host-internal propagation / retention / publication
+
+- `frame_metadata_table_reaches_reader_registry`
+  - RT leg が所有する `FrameMetadataTable` と reader-side instance registry entry が同一 allocation であること。
+  - valid block submit 後に exact wire seq から `(stream_start_frame, frame_length, generation, submit_disposition, completion_state)` を retrieval できること。
+  - retrieval は host-internal bounded indexed atomics であり、wire payload、shm slot、runner read/write を経由しないこと。
+- `frame_placement_validation_is_fail_closed`
+  - active metadata table で exact seq の valid placement は reader-side validation を通り、absent/reused seq は fail-closed rejection となること。
+  - inactive/legacy table では contiguous legacy path を変えないこと。これは output transpose ではなく strict validation boundary の test である。
+- `frame_indexed_cursor_tracks_valid_variable_lengths`
+  - variable lengths `1,127,1,100,99` について、physical block ordinal と stream frame が分離し、seq correlation から `(stream_start_frame, frame_length, generation)` を復元できる既存 oracle を shared table backing で維持する。
+- impl-s1 の completion/reactivation tests（`Held`/`Completed`/`ResultFailed`/`Late`/`StaleGeneration`/`SubmitDropped`/cutoff）を shared atomic table backing で非回帰する。旧 generation/cutoff completion が新 generation positive evidence にならない oracle は変更しない。
+- metadata publish ordering は実装境界として固定する: slot overwrite は旧 seq tag を withdraw し、placement fields を書いてから新 seq を `Release` publish する。doorbell seq は submit channel へ入る前に metadata が publish される。reader は exact `Acquire` seq match 以外を positive metadata として扱わない。
+
+### wire/shm/runner non-change and strict validation
+
+- 既存 wire codec/layout contract test が固定する事実を経路Aの executable evidence とする:
+  - `WIRE_VERSION == 13`
+  - `Hello.capabilities` の unassigned/unknown bit は malformed rejection
+  - `BlockIn`/`BlockDone` payload field-set は `(seq, instance)` / `(seq, instance, result)` のまま
+  - shm header offset、`SLOT_BYTES`、slot field layout、slot-count algebra は非変更
+  - single-latest-version policy、旧 revision 共存 decode/translation/fallback 非存在は非変更
+- 既存 runner e2e/contract test が固定する事実を経路Aの executable evidence とする: runner は absolute stream frame/ring offset/placement metadata を読まず、contiguous block-local PCM を処理して同じ shape の contiguous output を書く。これは positive frame-indexed output success test ではない。
+- 本 slice では `ruviform-plugin-core/src/wire.rs`、`crates/ruviform-plugin-host/src/l1/shm.rs`、`crates/ruviform-plugin-export/src/{shm.rs,lib.rs}` に product code 差分を入れない。wire/export lanes は非回帰 evidence として記録する。
+
+### boundary / fail-closed / output non-switch
+
+- `frame_indexed_metadata_mode_does_not_switch_output_copy_path`
+  - metadata table propagation後も current-window copy、output bytes、pass-through history、latency_frames、ProcessOutcome provenance を positive output data plane へ切り替えていないことを固定する。
+- `prepare_endpoint_with_options_fail_closes_frame_indexed_pcm_v1`
+  - public opt-in が引き続き `Err(HostError::Unsupported)` であり、legacy/default attach が成功することを既存 test の非回帰で示す。lease 外の `endpoint.rs`/`composite.rs` は変更しない。
+- `rt_frame_indexed_metadata_process_no_alloc`
+  - shared table backing の RT process が heap allocation を追加しないことを固定する。blocking lock、shm access、unbounded scan を RT path に導入しない。
+
 ## Non-regression lanes required for this slice
 
 すべて `mise run` 経由で実行し、失敗・未実行・環境原因を分類する。
@@ -130,24 +168,22 @@ relations:
 - `mise run check ruviform-plugin-host`
 - `mise run lint ruviform-plugin-host`
 - `mise run test ruviform-plugin-host`
-- `mise run check ruviform-audio-plugin-bridge`
-- `mise run lint ruviform-audio-plugin-bridge`
-- `mise run test ruviform-audio-plugin-bridge`
+- `mise run check ruviform-plugin-export`
+- `mise run lint ruviform-plugin-export`
+- `mise run test ruviform-plugin-export`
 - `mise run test-rt`
-- `mise run test-ci-daily`
-- `mise run test-ci-tracker`
 
-`mise run test-rt` は scaffold が RT path を変更しないことの非回帰証拠であり、frame-indexed positive data plane の Pass evidence ではない。`test-ci-daily`/`test-ci-tracker` は workflow/CI contract 面の非回帰として記録する。
+`mise run test ruviform-plugin-host` には `l1_proxy_e2e` 非回帰を含める。`mise run test-rt` は metadata propagation が RT path を悪化させないことの非回帰証拠であり、frame-indexed positive data plane の Pass evidence ではない。経路Aで wire/export product code を変更しなくても、wire/export lanes は strict validation・runner non-change の非回帰 evidence として実行または NotRun+理由を記録する。
 
 ## Deferred positive verification requirements
 
-以下は後続 slice の requirement であり、`impl-s1` では NotRun と明記する。
+以下は後続 slice の requirement であり、`impl-s2` では NotRun と明記する。
 
-### impl-s2 wire/shm migration decision implementation
+### impl-s2 wire/shm migration decision implementation（完了済み・経路A）
 
-- host metadata 十分性が実装で確認されるか、必要な wire v14/capability/payload version/frame-addressable shm layout が実装される。
-- strict validation、malformed/unknown capability rejection、single-latest-version policy が維持される。
-- wire payload 非変更を選ぶ場合は、その根拠が実行可能検証で確認される。
+- host-owned completion/placement metadata 十分性が deterministic test と data-flow evidence で確認され、wire v13/shm layout/runner read/write 非変更が確定した。
+- strict validation、malformed/unknown capability rejection、single-latest-version policy は既存 codec/runner contract testで非回帰する。
+- positive output/copy data plane、public opt-in、capability/attestation、real ABI oracle は impl-s2 の完了条件に含めない。
 
 ### impl-s3 positive data plane
 
