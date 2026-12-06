@@ -3203,8 +3203,9 @@ impl L1Instance {
             // The bumped `generation` lets the driver drop submits
             // queued under the superseded ring — see `data::Submit`.
             self.staging_generation += 1;
-            let staging = Arc::new(data::Staging::new(
+            let staging = Arc::new(data::Staging::new_with_frame_contract(
                 self.depth,
+                config.min_frames(),
                 config.max_frames(),
                 self.staging_generation,
             ));

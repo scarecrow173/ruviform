@@ -59,7 +59,10 @@ pub use crate::l1::data::{
     EndpointDetachUnknown, EndpointDetachUnobservability, EndpointProcessOutcome,
     ProcessOutcomeProvenance, ProcessOutcomeSubstitution, ProcessOutcomeUnobservability,
 };
-use crate::l1::data::{EndpointLegParts, RtLeg, Staging, mirror_decode, mirror_encode};
+use crate::l1::data::{
+    EndpointLegParts, FrameMetadataMode, FrameProductionViolation, RtLeg, Staging, mirror_decode,
+    mirror_encode,
+};
 
 /// The capacity contract an endpoint was attached under — the
 /// `bounds` given at `prepare_endpoint`, recorded for the
@@ -204,6 +207,14 @@ impl PluginEndpoint {
             in_scratch,
             latency_frames,
             detach_token: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_metadata_mode(&self) -> FrameMetadataMode {
+        match &self.inner {
+            EndpointInner::L1(endpoint) => endpoint.frame_metadata_mode(),
+            EndpointInner::L0(_) => FrameMetadataMode::Disabled,
         }
     }
 
@@ -614,6 +625,22 @@ pub(crate) struct L1Endpoint {
 const ARM_DRAIN_MAX: usize = 3;
 
 impl L1Endpoint {
+    /// Selects the crate-internal metadata mode on the detached leg.
+    /// This seam is explicit host setup, never an RT-path or public
+    /// attach-time opt-in success in impl-s1.
+    pub(crate) fn set_frame_metadata_mode(&mut self, mode: FrameMetadataMode) {
+        if let Some(leg) = self.leg.as_mut() {
+            leg.set_frame_metadata_mode(mode);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_metadata_mode(&self) -> FrameMetadataMode {
+        self.leg
+            .as_ref()
+            .map_or(FrameMetadataMode::Disabled, RtLeg::frame_metadata_mode)
+    }
+
     /// The L1 `process` path: arm drain → mirror gate → dims
     /// pre-gate → the shared [`RtLeg::process`] data plane. The
     /// data-plane algorithm is not reimplemented — stage input,
@@ -639,8 +666,9 @@ impl L1Endpoint {
     ///    `Err(Prepare(UnsupportedConfig))` before any staging,
     ///    block-data or IPC can see the bad block. `min_frames`
     ///    is deliberately delegated to the child-side plugin
-    ///    contract (the armed `Staging` carries no `min_frames`)
-    ///    and the `bound`-clip row is `process_audio`'s (T6).
+    ///    contract in the legacy path (the armed `Staging`'s
+    ///    host-owned `min_frames` is metadata-plane input only) and
+    ///    the `bound`-clip row is `process_audio`'s (T6).
     /// 4. the [`RtLeg`] data plane — its `Err(Ipc)` (an
     ///    unrepresentable block the pre-gate should have caught)
     ///    is remapped to `Err(Prepare(UnsupportedConfig))` so a
@@ -710,14 +738,21 @@ impl L1Endpoint {
         // (3) the dims pre-gate — the L0 gate's mirror: `frames`
         // must not exceed the armed ring's capacity (the activated
         // `max_frames`) and `channels` must equal `bound.channels`.
-        // `min_frames` is deliberately absent — the defined-
-        // rejection spec delegates it to the child-side plugin
-        // contract (the armed `Staging` carries no `min_frames`),
-        // and `process_audio` owns the `out.channels()`/
+        // `min_frames` is deliberately absent from the legacy
+        // rejection — the defined-rejection spec delegates it to the
+        // child-side plugin contract; the armed `Staging`'s copy is
+        // host-owned frame-metadata input only — and `process_audio`
+        // owns the `out.channels()`/
         // `frames ≤ bound.max_frames` bound-clip row (T6), not
         // this layer.
         let (frames, channels) = block_dims(inputs, outputs);
         if frames > leg.armed_frame_capacity() || channels != bound.channels as usize {
+            let violation = if frames > leg.armed_frame_capacity() {
+                FrameProductionViolation::AboveMaxFrames
+            } else {
+                FrameProductionViolation::ChannelShape
+            };
+            leg.note_frame_indexed_violation(violation);
             return Err(HostError::Prepare(PrepareError::UnsupportedConfig));
         }
         // (4) the shared data plane — `Err(Ipc)` for dims is
@@ -1184,6 +1219,49 @@ mod tests {
             Err(HostError::Prepare(PrepareError::UnsupportedConfig))
         ));
         assert!(all_eq(&left, 9.0) && all_eq(&right, 9.0));
+    }
+
+    /// With the crate-internal metadata mode explicitly enabled, the
+    /// same pre-gate violations keep their legacy public error and
+    /// are recorded only as bounded frame-metadata violations. No
+    /// stream-frame span is consumed.
+    #[test]
+    fn l1_frame_indexed_pregate_violations_stay_metadata_only() {
+        let bound = EndpointBounds {
+            max_frames: 512,
+            channels: 1,
+        };
+        let (mut endpoint, _ends) = l1_leg(LifecycleState::Processing, 512);
+        endpoint.set_frame_metadata_mode(FrameMetadataMode::FrameIndexedPcmV1);
+        assert_eq!(
+            endpoint.frame_metadata_mode(),
+            FrameMetadataMode::FrameIndexedPcmV1
+        );
+
+        let input_over = [0.5_f32; 1024];
+        let mut output = [9.0_f32; 8];
+        assert!(matches!(
+            run_l1(&mut endpoint, bound, &input_over, &mut output),
+            Err(HostError::Prepare(PrepareError::UnsupportedConfig))
+        ));
+        assert!(all_eq(&output, 9.0));
+
+        let channel_mismatch_bound = EndpointBounds {
+            max_frames: 512,
+            channels: 2,
+        };
+        assert!(matches!(
+            run_l1(&mut endpoint, channel_mismatch_bound, &INPUT, &mut output),
+            Err(HostError::Prepare(PrepareError::UnsupportedConfig))
+        ));
+        assert!(all_eq(&output, 9.0));
+
+        let leg = endpoint.leg.as_ref().unwrap();
+        assert_eq!(
+            leg.frame_indexed_violations(),
+            Some((2, Some(FrameProductionViolation::ChannelShape)))
+        );
+        assert_eq!(leg.frame_indexed_stream_position(), Some((1, 0)));
     }
 
     /// `Err(Ipc)` non-surface: an inputs-only block of 17 channels

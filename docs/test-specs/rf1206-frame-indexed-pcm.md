@@ -2,7 +2,7 @@
 id: "TSPEC-RqP6mKiHI5UyCsGe2ERMAA"
 type: "test-spec"
 status: "proposed"
-title: "rf#1206 frame-indexed PCM v1 impl-s0 fail-closed scaffold テスト仕様"
+title: "rf#1206 frame-indexed PCM v1 impl-s0/impl-s1 テスト仕様"
 created: "2026-12-06"
 updated: "2026-12-06"
 owners: []
@@ -37,13 +37,13 @@ relations:
   deferred-by: []
 ---
 
-# rf#1206 frame-indexed PCM v1 impl-s0 fail-closed scaffold テスト仕様
+# rf#1206 frame-indexed PCM v1 impl-s0/impl-s1 テスト仕様
 
-> 本書は `impl-s0` で実行する fail-closed/negative/non-regression test と、後続 slice へ渡す positive/RT/formal/real ABI verification requirement を分離する。実行していない検証を Pass と書かない。
+> 本書は `impl-s0` の fail-closed/negative/non-regression test、`impl-s1` で実行する host-internal metadata plane test、および後続 slice へ渡す positive/RT/formal/real ABI verification requirement を分離する。実行していない検証を Pass と書かない。
 
 ## Purpose
 
-`docs/specs/rf1206-frame-indexed-pcm.md` の contract freeze が、legacy default を変えず、positive delivery を誤って有効化せず、capability/attestation が `Verified` を発行しないことを検証する。positive frame-indexed data plane、wire/shm migration、real ABI oracle は本 slice の Pass 対象ではない。
+`docs/specs/rf1206-frame-indexed-pcm.md` の contract freeze が、legacy default を変えず、positive delivery を誤って有効化せず、capability/attestation が `Verified` を発行しないことを検証する。`impl-s1` では crate-internal metadata plane の stream cursor、seq demotion、submit/completion state、generation/cutoff、budget exhaustion、RT no-allocation boundary、output-copy 非切替を deterministic test で固定する。positive frame-indexed output/copy data plane、wire/shm migration、real ABI oracle は本 slice の Pass 対象ではない。
 
 ## impl-s0 で必須の scaffold/negative/non-regression tests
 
@@ -77,6 +77,47 @@ relations:
   - L0/CLAP/VST3 rows は contract を `Unavailable` とし、どの row も `Verified` でない。
 - 既存 rf#1071 baseline tests と `callback_chunk_128_probe` negative assertion を変更しない。
 
+## impl-s1 metadata plane tests
+
+`impl-s1` で実行する deterministic test。いずれも host-internal metadata/budget plane の検証であり、positive output/copy data plane や runtime Pass の evidence ではない。
+
+### stream cursor / seq demotion / production boundary
+
+- `frame_indexed_cursor_tracks_valid_variable_lengths`
+  - variable valid production lengths `1,127,1,100,99` について、absolute stream start frame が cumulative half-open span `[0,1)`, `[1,128)`, `[128,129)`, `[129,229)`, `[229,328)` として構成される。
+  - wire seq/block ordinal は monotone correlation key として残り、stream start frame の導出に使われない。
+- `frame_indexed_contract_violations_do_not_advance_cursor`
+  - `min_frames` 未満、zero-length、`max_frames` 超過が positive span を構成せず、後続 valid call が uncompacted cursor から始まる。
+  - legacy error/output semantics は変更しない。
+- `frame_production_violation_covers_generation_shape_and_wire_bounds`
+  - generation mismatch、channel shape violation、wire event capacity 超過を fail-closed violation として分類する。
+- `l1_frame_indexed_pregate_violations_stay_metadata_only`
+  - endpoint の over-`max_frames` / channel mismatch が従来どおり `Err(HostError::Prepare(PrepareError::UnsupportedConfig))` であり、metadata violation は span を消費しない。
+
+### submit/completion metadata、budget exhaustion、generation/cutoff
+
+- `frame_indexed_slot_busy_is_submit_drop_and_cursor_still_advances`
+  - strict alternation の slot busy は `DroppedSlotBusy` / `SubmitDropped` metadata に写像される。host が受け付けた valid production length 分の stream cursor は進み、巻き戻さない。entry storage は fixed depth `D` に bounded である。
+- `frame_indexed_submit_channel_full_is_distinct_submit_drop`
+  - defensive submit-channel-full arm は `DroppedSubmitChannelFull` として区別される。public outcome schema や positive success には写像しない。
+- `frame_indexed_completion_states_track_held_completed_and_failed`
+  - completion seq が host-owned submit metadata に相関し、early completion の `Held`、horizon extraction の `Completed`、`RESULT_FAILED` を分離する。failed/held completion は positive evidence ではない。
+- `frame_indexed_late_completion_is_distinct_and_non_positive`
+  - horizon を過ぎて観測された completion は ring reuse 後も `Late` として区別され、positive evidence に昇格しない。direct-indexed entry は引き続き depth `D` に bounded である。
+- `frame_indexed_reactivation_separates_cursor_generation_and_seq`
+  - reactivation で stream cursor は新 generation の 0 へ戻るが、wire seq/block ordinal は monotone を維持する。旧 generation entry は cutoff となり、late/stale completion は新 generation positive evidence に昇格しない。
+
+### gate / output-copy boundary / RT boundary
+
+- `frame_metadata_internal_gate_is_explicit_and_public_attach_stays_disabled`
+  - metadata mode は crate-internal explicit seam からのみ有効化でき、production attach は `Disabled` のままである。public latency value は変わらない。
+- `prepare_endpoint_with_options_fail_closes_frame_indexed_pcm_v1`
+  - impl-s0 の public fail-closed test を維持し、legacy/default attach では metadata mode が accidental activation されないことも固定する。
+- `frame_indexed_metadata_mode_does_not_switch_output_copy_path`
+  - metadata mode active でも current-window copy、output bytes、pass-through history、ProcessOutcome provenance が legacy path と一致する。これは positive success test ではなく未切替 boundary test である。
+- `rt_frame_indexed_metadata_process_no_alloc`
+  - metadata mode active の RT process path が heap allocation を追加しないことを補助的に固定する。RT lane 全体の positive data plane Pass evidence ではない。
+
 ## Non-regression lanes required for this slice
 
 すべて `mise run` 経由で実行し、失敗・未実行・環境原因を分類する。
@@ -100,13 +141,7 @@ relations:
 
 ## Deferred positive verification requirements
 
-以下は後続 slice の requirement であり、impl-s0 では NotRun と明記する。
-
-### impl-s1 metadata plane
-
-- contiguous valid production call から absolute stream start frame と length が構成される。
-- block seq は ordering/correlation metadata であり、時間座標の正本ではない。
-- reactivation generation、cutoff、max_inflight_blocks、budget exhaustion が strict に分離される。
+以下は後続 slice の requirement であり、`impl-s1` では NotRun と明記する。
 
 ### impl-s2 wire/shm migration decision implementation
 
