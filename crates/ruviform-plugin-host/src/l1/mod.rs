@@ -1247,26 +1247,42 @@ enum Verdict {
     Child,
 }
 
+/// The exact host-authored placement entry the reader may transpose,
+/// or `None` for legacy/inactive metadata mode and for every rejection.
+/// Completion classification is deliberately not required here: the
+/// reader transposes before publishing the completion seq, while the RT
+/// leg separately requires the ordering horizon to classify as
+/// `Completed` before any frame can become positive output.
+fn frame_placement_entry(
+    frame_metadata: Option<&data::FrameMetadataTable>,
+    staging: &data::Staging,
+    seq: u64,
+) -> Option<data::FrameSubmitMetadata> {
+    let table = frame_metadata?;
+    if !table.is_active() {
+        return None;
+    }
+    table.entry(seq).filter(|entry| {
+        entry.generation == staging.generation
+            && entry.submit_disposition == data::FrameSubmitDisposition::Submitted
+            && entry.production_violation.is_none()
+            && !entry.cutoff
+    })
+}
+
 /// Fail-closed reader-side validation for host-authored frame
 /// placement metadata. Inactive/legacy metadata tables accept the
 /// legacy contiguous path unchanged; an active frame-indexed table
 /// must publish the exact seq for the armed generation with no
 /// production violation, cutoff or submit drop before child output may
-/// enter host staging. This is strict validation only, not the impl-s3
-/// frame-addressable output transpose.
+/// enter host staging.
 fn frame_placement_valid(
     frame_metadata: Option<&data::FrameMetadataTable>,
     staging: &data::Staging,
     seq: u64,
 ) -> bool {
     frame_metadata.is_none_or(|table| {
-        !table.is_active()
-            || table.entry(seq).is_some_and(|entry| {
-                entry.generation == staging.generation
-                    && entry.submit_disposition == data::FrameSubmitDisposition::Submitted
-                    && entry.production_violation.is_none()
-                    && !entry.cutoff
-            })
+        !table.is_active() || frame_placement_entry(Some(table), staging, seq).is_some()
     })
 }
 
@@ -1344,15 +1360,16 @@ fn complete_doorbell(
     if let Some(staging) = staging {
         let slot = usize::try_from(seq % u64::from(rview.shm.out_depth))
             .expect("slot index always fits usize");
-        // rf#1206 impl-s2: when the crate-internal frame metadata
+        // rf#1206 impl-s3: when the crate-internal frame metadata
         // mode is active, the reader retrieves the host-authored
         // placement entry before accepting child output into host
-        // staging. This is fail-closed strict validation only — it
-        // does not transpose frames or switch the legacy current-
-        // window copy path. Legacy mode carries an inactive empty
-        // table, so its behavior is bit-for-bit unchanged.
+        // staging, then transposes only that validated contiguous
+        // output into the frame-addressable ring. Legacy mode carries
+        // an inactive empty table, so its behavior is bit-for-bit
+        // unchanged and no transpose/output-copy switch occurs.
+        let placement = frame_placement_entry(frame_metadata.as_deref(), &staging, seq);
         let placement_valid = frame_placement_valid(frame_metadata.as_deref(), &staging, seq);
-        let _published = placement_valid
+        let published = placement_valid
             && data::read_out_slot(
                 rview
                     .view
@@ -1362,7 +1379,24 @@ fn complete_doorbell(
                 staging.frame_capacity,
                 result,
             );
-        // `_published == false` means the child wrote a mismatched
+        if published && let Some(entry) = placement {
+            // impl-s3: host-authored placement is applied only after the
+            // contiguous out-slot validation succeeds. The child still
+            // writes block-local PCM; this host-side transpose is the only
+            // frame-addressable placement authority. Failure to transpose
+            // leaves the ring unpublished for that span, so the RT output
+            // path falls back instead of observing partial positive data.
+            let _transposed = data::transpose_frame_output(
+                &staging.outs[slot],
+                &staging.frame_output,
+                entry.stream_start_frame,
+                entry.frame_length,
+                staging.ins[slot].channels.load(Ordering::Relaxed),
+                staging.frame_capacity,
+                result,
+            );
+        }
+        // `published == false` means the child wrote a mismatched
         // slot seq or frame-indexed validation rejected the metadata
         // — the data is withheld and the RT leg's tag check fails
         // closed; the done still completes the alternation either way.

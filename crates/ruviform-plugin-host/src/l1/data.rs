@@ -539,6 +539,171 @@ pub(crate) struct OutStage {
     pub(crate) samples: Vec<AtomicU32>,
 }
 
+/// Host-owned frame-addressable plugin-output storage for the
+/// crate-internal frame-indexed data plane. The logical ring capacity
+/// is the freeze algebra `C = D × M`; frames are indexed by absolute
+/// source stream frame modulo that capacity, never by physical block
+/// ordinal. Samples are planar with a conservative fixed
+/// `WIRE_MAX_CHANNELS` stride because `ProcessConfig` carries no
+/// activation channel count. The allocation happens with the rest of
+/// [`Staging`] outside the RT path.
+///
+/// Publication is single-writer (the reader thread) and read lock-free
+/// by the RT leg. The writer first rejects a stale/duplicate overwrite
+/// by scanning the bounded frame tags, writes every channel plane for
+/// the block span, and only then publishes each absolute frame tag
+/// with `Release` as provisional occupants. A frame's samples are
+/// immutable while its exact tag is published: wraparound replacement is
+/// the only overwrite and the `C = L + M` algebra places it after the
+/// replaced frame left every possible output source window. The RT
+/// ordering horizon promotes only contributor spans whose completion it
+/// classifies `Completed`; readers require the exact validated `Acquire`
+/// tag, so partially transposed blocks, stale occupants, and
+/// pending/held/late contributor data fail closed instead of becoming
+/// positive output.
+pub(crate) struct FrameOutputRing {
+    /// Logical frame capacity `C = D × M`.
+    pub(crate) capacity_frames: usize,
+    /// Activated maximum block length `M`.
+    pub(crate) max_block_frames: usize,
+    channel_stride: usize,
+    samples: Vec<AtomicU32>,
+    tags: Vec<AtomicU64>,
+}
+
+impl FrameOutputRing {
+    fn new(depth: u32, max_frames: u32) -> Self {
+        let capacity_frames = depth.max(1) as usize * max_frames as usize;
+        let channel_stride = wire::WIRE_MAX_CHANNELS as usize;
+        Self {
+            capacity_frames,
+            max_block_frames: max_frames as usize,
+            channel_stride,
+            samples: (0..capacity_frames * channel_stride)
+                .map(|_| AtomicU32::new(0))
+                .collect(),
+            tags: (0..capacity_frames).map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
+
+    fn offset(&self, absolute_frame: u64) -> usize {
+        usize::try_from(absolute_frame % self.capacity_frames as u64)
+            .expect("ring offset always fits usize")
+    }
+
+    /// Even nonzero provisional tag for one absolute frame. Bit 0 is
+    /// the completion-validation bit; zero remains the empty tag. If the
+    /// stream ever reaches the representational limit the transpose
+    /// fails closed instead of aliasing a wrapped occupant.
+    fn provisional_tag(absolute_frame: u64) -> Option<u64> {
+        absolute_frame.checked_add(1)?.checked_shl(1)
+    }
+
+    fn validated_tag(absolute_frame: u64) -> Option<u64> {
+        Self::provisional_tag(absolute_frame).map(|tag| tag | 1)
+    }
+
+    fn tag_frame(tag: u64) -> Option<u64> {
+        if tag == 0 {
+            return None;
+        }
+        ((tag & !1) >> 1).checked_sub(1)
+    }
+
+    /// Positive validity requires both the exact absolute frame occupant
+    /// and promotion by the RT ordering horizon. A reader-transposed but
+    /// still pending/held/late completion is only provisional and never
+    /// satisfies this predicate.
+    fn frame_valid(&self, absolute_frame: u64) -> bool {
+        let offset = self.offset(absolute_frame);
+        Self::validated_tag(absolute_frame)
+            .is_some_and(|expected| self.tags[offset].load(Ordering::Acquire) == expected)
+    }
+
+    #[cfg(test)]
+    fn frame_provisional(&self, absolute_frame: u64) -> bool {
+        let offset = self.offset(absolute_frame);
+        Self::provisional_tag(absolute_frame)
+            .is_some_and(|expected| self.tags[offset].load(Ordering::Acquire) == expected)
+    }
+
+    fn sample(&self, channel: usize, absolute_frame: u64) -> f32 {
+        let offset = self.offset(absolute_frame);
+        f32::from_bits(
+            self.samples[channel * self.capacity_frames + offset].load(Ordering::Relaxed),
+        )
+    }
+
+    /// Whether publishing `[start, start + len)` would overwrite a
+    /// duplicate or newer occupant. Natural wraparound replacement of
+    /// an older occupant is the only accepted overwrite.
+    fn overwrite_conflict(&self, start: u64, len: usize) -> bool {
+        for frame in start..start + len as u64 {
+            let offset = self.offset(frame);
+            let tag = self.tags[offset].load(Ordering::Acquire);
+            if Self::tag_frame(tag).is_some_and(|occupant| occupant >= frame) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn write_sample(&self, channel: usize, absolute_frame: u64, bits: u32) {
+        let offset = self.offset(absolute_frame);
+        self.samples[channel * self.capacity_frames + offset].store(bits, Ordering::Relaxed);
+    }
+
+    fn publish_frame(&self, absolute_frame: u64) {
+        let offset = self.offset(absolute_frame);
+        if let Some(tag) = Self::provisional_tag(absolute_frame) {
+            self.tags[offset].store(tag, Ordering::Release);
+        }
+    }
+
+    /// Promotes one provisionally published frame after its completion
+    /// is classified `Completed` by the strict RT ordering horizon.
+    fn promote_frame(&self, absolute_frame: u64) {
+        let offset = self.offset(absolute_frame);
+        if let (Some(provisional), Some(validated)) = (
+            Self::provisional_tag(absolute_frame),
+            Self::validated_tag(absolute_frame),
+        ) {
+            let _ = self.tags[offset].compare_exchange(
+                provisional,
+                validated,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    /// Bounded promotion of one metadata-described block span.
+    fn promote_span(&self, start: u64, len: u32) {
+        for frame in 0..len {
+            self.promote_frame(start + u64::from(frame));
+        }
+    }
+
+    /// Invalidates one exact frame occupant without erasing a newer
+    /// wrapped occupant. The RT leg uses this when ordering classification
+    /// proves that an already-transposed completion is non-positive.
+    fn invalidate_frame(&self, absolute_frame: u64) {
+        let offset = self.offset(absolute_frame);
+        let current = self.tags[offset].load(Ordering::Acquire);
+        if Self::tag_frame(current) == Some(absolute_frame) {
+            let _ =
+                self.tags[offset].compare_exchange(current, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
+    /// Bounded invalidation of one metadata-described block span.
+    fn invalidate_span(&self, start: u64, len: u32) {
+        for frame in 0..len {
+            self.invalidate_frame(start + u64::from(frame));
+        }
+    }
+}
+
 /// Crate-internal metadata-plane selection. `Disabled` is the
 /// production legacy path; the frame-indexed mode is an explicit
 /// host-internal gate, never inferred from block shape or test
@@ -966,6 +1131,14 @@ impl FrameMetadataTable {
     }
 }
 
+/// Positive output-call coordinates evaluated after result drain.
+#[derive(Copy, Clone)]
+struct FrameOutputCall {
+    output_start: u64,
+    frames: u32,
+    production_violation: Option<FrameProductionViolation>,
+}
+
 /// Bounded per-generation frame-coordinate state. The per-block
 /// entries live in [`FrameMetadataTable`] so the RT leg and non-RT
 /// reader share one authoritative host-owned copy; this plane keeps
@@ -1019,6 +1192,12 @@ pub(crate) struct Staging {
     pub(crate) generation: u64,
     pub(crate) ins: Vec<InStage>,
     pub(crate) outs: Vec<OutStage>,
+    /// Frame-addressable output storage, allocated with the ring even
+    /// though only the explicit crate-internal frame-indexed mode reads
+    /// it for output. Keeping ownership here ties the ring lifetime to
+    /// the activation generation: a reactivated staging ring cannot
+    /// expose the previous generation's samples or tags.
+    pub(crate) frame_output: FrameOutputRing,
 }
 
 impl Staging {
@@ -1059,6 +1238,7 @@ impl Staging {
             generation,
             ins,
             outs,
+            frame_output: FrameOutputRing::new(depth, max_frames),
         }
     }
 
@@ -1181,6 +1361,72 @@ pub(crate) fn read_out_slot(
     }
     // Publish last — the acquiring side checks this tag first.
     stage.seq.store(slot_seq, Ordering::Release);
+    true
+}
+
+/// Transposes one validated contiguous child output block into the
+/// host-owned frame-addressable ring. `stream_start_frame` and
+/// `frame_length` are host-authored placement metadata; neither the
+/// child nor the wire/shm payload supplies them. The transpose is
+/// fail-closed: result errors, shape mismatches, impossible spans and
+/// stale/duplicate overwrite attempts publish nothing. Channels the
+/// child did not produce are written as silence across the fixed ring
+/// stride so a later positive copy can never observe samples left by
+/// an older wrapped occupant.
+///
+/// This runs on the non-RT reader thread. Its loops are bounded by
+/// the activated frame/channel contract and it performs no allocation.
+pub(crate) fn transpose_frame_output(
+    stage: &OutStage,
+    ring: &FrameOutputRing,
+    stream_start_frame: u64,
+    frame_length: u32,
+    expected_channels: u32,
+    frame_capacity: usize,
+    result: ProcessResult,
+) -> bool {
+    if matches!(result.status, ProcessStatus::Error) {
+        return false;
+    }
+    let frames = stage.frames.load(Ordering::Relaxed);
+    let channels = stage.channels.load(Ordering::Relaxed);
+    let len = frame_length as usize;
+    if frame_length == 0
+        || frames != frame_length
+        || len > frame_capacity
+        || len > ring.max_block_frames
+        || channels == 0
+        || channels != expected_channels
+        || channels as usize > ring.channel_stride
+        || stream_start_frame
+            .checked_add(u64::from(frame_length))
+            .is_none()
+        || FrameOutputRing::provisional_tag(stream_start_frame + u64::from(frame_length) - 1)
+            .is_none()
+        || ring.overwrite_conflict(stream_start_frame, len)
+    {
+        return false;
+    }
+
+    for channel in 0..ring.channel_stride {
+        let copy_channel = channel < channels as usize;
+        let stage_base = channel * frame_capacity;
+        for frame in 0..len {
+            let bits = if copy_channel {
+                stage.samples[stage_base + frame].load(Ordering::Relaxed)
+            } else {
+                0
+            };
+            ring.write_sample(channel, stream_start_frame + frame as u64, bits);
+        }
+    }
+    // Samples for the whole block precede every tag. Each Release tag
+    // is therefore the sole publication edge an RT reader can accept;
+    // a partially transposed block still has unpublished frames and an
+    // output window containing them fails closed as a whole.
+    for frame in 0..len {
+        ring.publish_frame(stream_start_frame + frame as u64);
+    }
     true
 }
 
@@ -1475,6 +1721,25 @@ impl RtLeg {
         };
         self.frame_metadata
             .note_completion(seq, failed, expected, plane.generation);
+        // Reader transpose happens before the completion can pass the
+        // RT ordering horizon, so completion state is part of ring tag
+        // validity. Exact-frame promotion/invalidation is bounded by the
+        // activated `max_frames` in placement metadata and uses CAS so a
+        // newer wrapped occupant is never erased or promoted by stale
+        // completion bookkeeping.
+        if let Some(entry) = self.frame_metadata.entry(seq)
+            && let Some(staging) = &self.staging
+        {
+            match entry.completion_state {
+                FrameCompletionState::Completed => staging
+                    .frame_output
+                    .promote_span(entry.stream_start_frame, entry.frame_length),
+                FrameCompletionState::Late | FrameCompletionState::ResultFailed => staging
+                    .frame_output
+                    .invalidate_span(entry.stream_start_frame, entry.frame_length),
+                _ => {}
+            }
+        }
     }
 
     #[cfg(test)]
@@ -1667,6 +1932,60 @@ impl RtLeg {
     /// The provenance-preserving form of [`RtLeg::process`]. This is the
     /// endpoint-facing implementation; the legacy wrapper above remains
     /// for the host's in-place L1 path.
+    /// Stages and submits one block under strict alternation, recording
+    /// frame-indexed placement metadata before the doorbell can enter the
+    /// submit channel. Returns whether backpressure dropped the block.
+    fn submit_staged_block(
+        &mut self,
+        staging: &Staging,
+        slot: usize,
+        seq: u64,
+        block_data: &BlockData<'_>,
+        production_violation: Option<FrameProductionViolation>,
+    ) -> bool {
+        if self.last_pushed[slot].is_none_or(|p| self.cleared[slot] >= p) {
+            self.record_frame_indexed_submit(
+                seq,
+                staging.generation,
+                block_data.frames,
+                production_violation,
+                FrameSubmitDisposition::Submitted,
+            );
+            self.stage_in(staging, slot, block_data);
+            if self
+                .submit
+                .try_push(Submit {
+                    seq,
+                    generation: staging.generation,
+                })
+                .is_ok()
+            {
+                self.last_pushed[slot] = Some(seq);
+                self.submit_dims[slot] = (block_data.frames, block_data.channels);
+                false
+            } else {
+                self.update_frame_indexed_submit_disposition(
+                    seq,
+                    FrameSubmitDisposition::DroppedSubmitChannelFull,
+                );
+                self.counters.dropped_submits.increment();
+                self.counters.dropped_submits_chan_full.increment();
+                true
+            }
+        } else {
+            self.record_frame_indexed_submit(
+                seq,
+                staging.generation,
+                block_data.frames,
+                production_violation,
+                FrameSubmitDisposition::DroppedSlotBusy,
+            );
+            self.counters.dropped_submits.increment();
+            self.counters.dropped_submits_slot_busy.increment();
+            true
+        }
+    }
+
     pub(crate) fn process_with_provenance(
         &mut self,
         mirror: LifecycleState,
@@ -1718,6 +2037,12 @@ impl RtLeg {
         } else {
             None
         };
+        // The frame-indexed output span is the same half-open stream
+        // span this production call consumes. Capture its start before
+        // `record_frame_indexed_submit` advances the cursor; a call
+        // carrying a production violation never becomes positive
+        // evidence even when the legacy physical submit path continues.
+        let frame_output_start = self.frame_indexed.as_ref().map(|plane| plane.stream_cursor);
         let block_data = Self::block_data(inputs, outputs, events, transport, &staging)?;
 
         // (2) Stage the input into `ins[seq % D]` and submit the
@@ -1732,54 +2057,8 @@ impl RtLeg {
         let seq = block | BLOCK_SEQ_FLAG;
         let slot =
             usize::try_from(seq % u64::from(self.depth)).expect("slot index always fits usize");
-        let submit_dropped = if self.last_pushed[slot].is_none_or(|p| self.cleared[slot] >= p) {
-            // Publish placement metadata before the doorbell can enter
-            // the submit channel. The non-RT driver/reader side may
-            // retrieve it as soon as the seq is published; the seq
-            // atomics in the table are the publication ordering edge.
-            self.record_frame_indexed_submit(
-                seq,
-                staging.generation,
-                block_data.frames,
-                production_violation,
-                FrameSubmitDisposition::Submitted,
-            );
-            self.stage_in(&staging, slot, &block_data);
-            if self
-                .submit
-                .try_push(Submit {
-                    seq,
-                    generation: staging.generation,
-                })
-                .is_ok()
-            {
-                self.last_pushed[slot] = Some(seq);
-                self.submit_dims[slot] = (block_data.frames, block_data.channels);
-                false
-            } else {
-                // Channel full → submission abandoned → pass-through
-                // (the seq is consumed but never doorbell'd).
-                self.update_frame_indexed_submit_disposition(
-                    seq,
-                    FrameSubmitDisposition::DroppedSubmitChannelFull,
-                );
-                self.counters.dropped_submits.increment();
-                self.counters.dropped_submits_chan_full.increment();
-                true
-            }
-        } else {
-            // Slot still busy → this block is dropped → pass-through.
-            self.record_frame_indexed_submit(
-                seq,
-                staging.generation,
-                block_data.frames,
-                production_violation,
-                FrameSubmitDisposition::DroppedSlotBusy,
-            );
-            self.counters.dropped_submits.increment();
-            self.counters.dropped_submits_slot_busy.increment();
-            true
-        };
+        let submit_dropped =
+            self.submit_staged_block(&staging, slot, seq, &block_data, production_violation);
         self.submit_states[slot] = Some((seq, submit_dropped));
 
         // (3) The block this call may output is `block - lookahead`
@@ -1800,7 +2079,193 @@ impl RtLeg {
         // drain is bounded by the channel capacity.
         let resolved = self.drain_to(Some(expected));
 
+        if self.frame_indexed.is_some() {
+            return Ok(self.resolve_frame_indexed_output(
+                &staging,
+                expected,
+                resolved,
+                outputs,
+                FrameOutputCall {
+                    output_start: frame_output_start.unwrap_or(0),
+                    frames: block_data.frames,
+                    production_violation,
+                },
+            ));
+        }
         Ok(self.resolve_output(&staging, expected, resolved, outputs))
+    }
+
+    /// Whether the physical horizon completion is valid positive
+    /// evidence for the currently armed frame-indexed generation.
+    /// The frame ring itself still has to validate every source frame;
+    /// this check only binds the completion ordering horizon to the
+    /// host-authored placement metadata.
+    fn frame_completion_positive(&self, seq: u64, staging_generation: u64) -> bool {
+        let Some(plane) = &self.frame_indexed else {
+            return false;
+        };
+        self.frame_metadata.entry(seq).is_some_and(|entry| {
+            entry.generation == plane.generation
+                && entry.generation == staging_generation
+                && entry.submit_disposition == FrameSubmitDisposition::Submitted
+                && entry.completion_state == FrameCompletionState::Completed
+                && entry.production_violation.is_none()
+                && !entry.cutoff
+        })
+    }
+
+    /// Copies a validated frame-indexed source span out of the
+    /// host-owned ring. The first pass validates every absolute frame
+    /// tag before any output sample is written, so a partial valid
+    /// prefix never leaks into an output that must fall back. The
+    /// loops are bounded by the activated `max_frames` and the output
+    /// channel shape; no allocation, lock, pipe, shm access or scan of
+    /// the ring outside `[start, start + frames)` occurs on the RT
+    /// path.
+    fn copy_frame_indexed_output(
+        &mut self,
+        staging: &Staging,
+        source_start: u64,
+        frames: u32,
+        outputs: &mut [HostOutput<'_>],
+    ) -> bool {
+        let ring = &staging.frame_output;
+        let len = frames as usize;
+        if len == 0 || len > staging.frame_capacity {
+            return false;
+        }
+        for frame in 0..len {
+            if !ring.frame_valid(source_start + frame as u64) {
+                return false;
+            }
+        }
+
+        let mut output_channels = 0_usize;
+        if let Some(output) = outputs.first_mut() {
+            output_channels = output.channels().min(ring.channel_stride);
+            for channel in 0..output.channels() {
+                if let Some(dst) = output.channel_mut(channel) {
+                    for (f, d) in dst.iter_mut().enumerate() {
+                        *d = if f < len && channel < output_channels {
+                            ring.sample(channel, source_start + f as u64)
+                        } else {
+                            0.0
+                        };
+                    }
+                }
+            }
+        }
+
+        self.last_frames = frames;
+        self.last_channels = u32::try_from(output_channels).unwrap_or(u32::MAX);
+        self.have_output = true;
+        for channel in 0..output_channels {
+            let base = channel * self.frame_capacity;
+            for frame in 0..len {
+                self.last_output[base + frame] = ring.sample(channel, source_start + frame as u64);
+            }
+        }
+        true
+    }
+
+    /// Positive-mode output resolution. The full-duplex output span is
+    /// the same stream span `[t, t+n)` as the valid production input
+    /// span; its plugin-output source span is `[t-L, t-L+n)` for the
+    /// fixed frame latency `L = lookahead_blocks × activated max_frames`.
+    /// Every frame in that source span must carry an exact ring tag and
+    /// the physical completion horizon must be positive. Any missing,
+    /// stale, late, dropped, conflicting or otherwise untrustworthy
+    /// evidence converges the whole output window to the existing
+    /// deterministic pass-through fallback — never to a partial
+    /// positive/fallback mix.
+    fn resolve_frame_indexed_output(
+        &mut self,
+        staging: &Staging,
+        expected: u64,
+        resolved: Option<u64>,
+        outputs: &mut [HostOutput<'_>],
+        call: FrameOutputCall,
+    ) -> EndpointProcessOutcome {
+        let latency_frames = u64::from(self.lookahead) * staging.frame_capacity as u64;
+        if call.output_start < latency_frames {
+            self.pass_through(outputs);
+            return EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup),
+            );
+        }
+        if call.production_violation.is_some() {
+            self.pass_through(outputs);
+            return EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing),
+            );
+        }
+
+        let out_slot = usize::try_from(expected % u64::from(self.depth))
+            .expect("slot index always fits usize");
+        let submit_dropped = self
+            .submit_states
+            .get(out_slot)
+            .and_then(|state| *state)
+            .is_some_and(|(seen, dropped)| seen == expected && dropped);
+        let Some(el) = resolved else {
+            self.pass_through(outputs);
+            let provenance = if submit_dropped {
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)
+            } else {
+                ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing)
+            };
+            return EndpointProcessOutcome::new(ProcessResult::CONTINUE, provenance);
+        };
+        if el & RESULT_FAILED != 0 {
+            self.pass_through(outputs);
+            return EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Rejected),
+            );
+        }
+        if submit_dropped {
+            self.pass_through(outputs);
+            return EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped),
+            );
+        }
+        if !self.frame_completion_positive(expected, staging.generation) {
+            self.pass_through(outputs);
+            return EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch),
+            );
+        }
+
+        let stage = &staging.outs[out_slot];
+        if stage.seq.load(Ordering::Acquire) != expected {
+            self.pass_through(outputs);
+            return EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch),
+            );
+        }
+        let result = unpack_result(stage.result.load(Ordering::Relaxed));
+        if matches!(result.status, ProcessStatus::Error) {
+            self.pass_through(outputs);
+            return EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Rejected),
+            );
+        }
+        let source_start = call.output_start - latency_frames;
+        if self.copy_frame_indexed_output(staging, source_start, call.frames, outputs) {
+            EndpointProcessOutcome::observed(result)
+        } else {
+            self.pass_through(outputs);
+            EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch),
+            )
+        }
     }
 
     /// Resolves one expected block completion into either the observed
@@ -2478,11 +2943,11 @@ mod tests {
     /// A leg armed with an explicit activation frame contract and the
     /// crate-internal frame-indexed mode enabled. The mode is selected
     /// after `arm`, the same ordering the composite attach seam uses.
-    fn metadata_leg(
+    fn metadata_leg_staging(
         depth: u32,
         min_frames: u32,
         max_frames: u32,
-    ) -> (RtLeg, Consumer<Submit>, Producer<u64>) {
+    ) -> (RtLeg, Consumer<Submit>, Producer<u64>, Arc<Staging>) {
         let (submit_tx, submit_rx) = ruviform_rt::channel::<Submit>(depth as usize);
         let (result_tx, result_rx) = ruviform_rt::channel::<u64>(depth as usize);
         let mut leg = RtLeg::new(
@@ -2492,10 +2957,21 @@ mod tests {
             result_rx,
             RtLegCounters::fresh(),
         );
-        leg.arm(Arc::new(Staging::new_with_frame_contract(
+        let staging = Arc::new(Staging::new_with_frame_contract(
             depth, min_frames, max_frames, 1,
-        )));
+        ));
+        leg.arm(Arc::clone(&staging));
         leg.set_frame_metadata_mode(FrameMetadataMode::FrameIndexedPcmV1);
+        (leg, submit_rx, result_tx, staging)
+    }
+
+    fn metadata_leg(
+        depth: u32,
+        min_frames: u32,
+        max_frames: u32,
+    ) -> (RtLeg, Consumer<Submit>, Producer<u64>) {
+        let (leg, submit_rx, result_tx, _staging) =
+            metadata_leg_staging(depth, min_frames, max_frames);
         (leg, submit_rx, result_tx)
     }
 
@@ -2777,6 +3253,13 @@ mod tests {
         assert_eq!(leg.frame_indexed_stream_position(), Some((1, 8)));
 
         leg.arm(Arc::new(Staging::new_with_frame_contract(3, 1, 8, 2)));
+        assert!(
+            !leg.staging
+                .as_ref()
+                .expect("rearmed staging")
+                .frame_output
+                .frame_valid(0)
+        );
         assert_eq!(leg.frame_indexed_stream_position(), Some((2, 0)));
         let old = leg.frame_indexed_entry(BLOCK_SEQ_FLAG).unwrap();
         assert!(old.cutoff);
@@ -2853,31 +3336,545 @@ mod tests {
         )
     }
 
-    /// Boundary test, not positive support: the metadata mode does
-    /// not switch output bytes, copy placement, pass-through history
-    /// or provenance onto the future frame-indexed output data plane.
+    /// Legacy disabled mode remains the pre-impl-s3 current-window copy
+    /// path byte-for-byte. This is the non-switch half of the impl-s2
+    /// boundary oracle.
     #[test]
-    fn frame_indexed_metadata_mode_does_not_switch_output_copy_path() {
+    fn legacy_disabled_mode_keeps_current_window_copy_path() {
         let legacy = copy_path_scenario(false);
-        let indexed = copy_path_scenario(true);
-        assert_eq!(legacy.0.result, indexed.0.result);
-        assert_eq!(legacy.0.provenance, indexed.0.provenance);
         assert_eq!(legacy.0.provenance, ProcessOutcomeProvenance::Observed);
-        assert_eq!(
+        assert!(
             legacy
                 .1
                 .iter()
-                .map(|sample| sample.to_bits())
-                .collect::<Vec<_>>(),
-            indexed
-                .1
-                .iter()
-                .map(|sample| sample.to_bits())
-                .collect::<Vec<_>>()
+                .all(|&sample| sample.to_bits() == 0.75_f32.to_bits())
         );
-        assert_eq!(legacy.2, indexed.2);
-        assert_eq!(legacy.3, indexed.3);
-        assert_eq!(legacy.4, indexed.4);
+        let mut expected_history = vec![0.0; legacy.2.len()];
+        expected_history[..8].fill(0.75);
+        assert_eq!(legacy.2, expected_history);
+        assert_eq!(legacy.3, 8);
+        assert_eq!(legacy.4, 1);
+    }
+
+    /// The internal positive gate switches the copy path. With no valid
+    /// ring occupant the same completion is not contiguous positive data.
+    #[test]
+    fn internal_positive_mode_switches_copy_path_and_fails_closed() {
+        let indexed = copy_path_scenario(true);
+        assert_eq!(
+            indexed.0.provenance,
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch)
+        );
+        assert!(indexed.1.iter().all(|&sample| sample == 0.0));
+    }
+
+    /// Unique deterministic identity for one absolute source frame.
+    fn frame_value(frame: u64) -> f32 {
+        f32::from(u16::try_from(frame + 1).expect("test frames fit exact f32 range"))
+    }
+
+    /// Stages one submitted block through the same contiguous slot
+    /// publication and host-authored frame transpose the reader performs
+    /// before completion publication.
+    fn stage_frame_output(leg: &RtLeg, staging: &Staging, seq: u64, transpose: bool) {
+        let entry = leg
+            .frame_indexed_entry(seq)
+            .expect("fresh exact frame metadata");
+        let slot = usize::try_from(seq % u64::from(leg.depth)).unwrap();
+        let stage = &staging.outs[slot];
+        stage.frames.store(entry.frame_length, Ordering::Relaxed);
+        stage.channels.store(1, Ordering::Relaxed);
+        stage
+            .result
+            .store(pack_result(ProcessResult::CONTINUE), Ordering::Relaxed);
+        for frame in 0..entry.frame_length as usize {
+            stage.samples[frame].store(
+                frame_value(entry.stream_start_frame + frame as u64).to_bits(),
+                Ordering::Relaxed,
+            );
+        }
+        stage.seq.store(seq, Ordering::Release);
+        if transpose {
+            assert!(transpose_frame_output(
+                stage,
+                &staging.frame_output,
+                entry.stream_start_frame,
+                entry.frame_length,
+                1,
+                staging.frame_capacity,
+                ProcessResult::CONTINUE,
+            ));
+        }
+    }
+
+    fn complete_frame_output(
+        leg: &RtLeg,
+        result_tx: &mut Producer<u64>,
+        staging: &Staging,
+        seq: u64,
+        transpose: bool,
+    ) {
+        stage_frame_output(leg, staging, seq, transpose);
+        result_tx.try_push(seq).unwrap();
+    }
+
+    fn complete_next_frame_output(
+        leg: &RtLeg,
+        submit_rx: &mut Consumer<Submit>,
+        result_tx: &mut Producer<u64>,
+        staging: &Staging,
+        transpose: bool,
+    ) {
+        let submit = submit_rx.try_pop().expect("one submit per process call");
+        complete_frame_output(leg, result_tx, staging, submit.seq, transpose);
+    }
+
+    /// Drives an in-order variable-shape stream. Every span start is the
+    /// stream cursor before that call, so assertions derive `[t-L,t-L+n)`.
+    fn drive_positive_stream(
+        leg: &mut RtLeg,
+        submit_rx: &mut Consumer<Submit>,
+        result_tx: &mut Producer<u64>,
+        staging: &Staging,
+        lengths: &[usize],
+    ) -> Vec<(u64, ProcessOutcomeProvenance, Vec<f32>)> {
+        let mut records = Vec::new();
+        for &length in lengths {
+            let input = vec![0.25_f32; length];
+            let mut output = vec![0.0_f32; length];
+            let output_start = leg.frame_indexed_stream_position().unwrap().1;
+            let outcome = run_block_len(leg, &input, &mut output).unwrap();
+            complete_next_frame_output(leg, submit_rx, result_tx, staging, true);
+            records.push((output_start, outcome.provenance, output));
+        }
+        records
+    }
+
+    /// Validates every observed sample against its unique absolute frame;
+    /// warmup and fallback records are not positive evidence.
+    fn assert_positive_frame_oracle(
+        records: &[(u64, ProcessOutcomeProvenance, Vec<f32>)],
+        latency: u64,
+    ) -> usize {
+        let mut observed = 0;
+        for &(output_start, provenance, ref samples) in records {
+            if provenance != ProcessOutcomeProvenance::Observed {
+                continue;
+            }
+            observed += 1;
+            let source_start = output_start - latency;
+            for (offset, &sample) in samples.iter().enumerate() {
+                let source_frame = source_start + offset as u64;
+                assert_eq!(sample.to_bits(), frame_value(source_frame).to_bits());
+            }
+        }
+        observed
+    }
+
+    /// Positive control W128/B100: output spans cross input-block
+    /// boundaries and every sample carries its absolute frame identity.
+    #[test]
+    fn frame_indexed_positive_control_w128_b100_crosses_block_slices() {
+        const DEPTH: u32 = 3;
+        const MAX: u32 = 128;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, MAX);
+        let records = drive_positive_stream(
+            &mut leg,
+            &mut submit_rx,
+            &mut result_tx,
+            &staging,
+            &[100, 100, 100, 100, 100, 100],
+        );
+        let latency = u64::from(DEPTH - 1) * u64::from(MAX);
+        assert!(assert_positive_frame_oracle(&records, latency) >= 3);
+        let positive = records
+            .iter()
+            .find(|(_, provenance, _)| *provenance == ProcessOutcomeProvenance::Observed)
+            .unwrap();
+        let source_start = positive.0 - latency;
+        assert!(source_start < 100 && source_start + positive.2.len() as u64 > 100);
+    }
+
+    /// Tiny-edge W128/B127 chains the end of one block and the start of
+    /// the next at the large-edge shape.
+    #[test]
+    fn frame_indexed_tiny_edge_w128_b127_chains_127_1_boundary() {
+        const DEPTH: u32 = 3;
+        const MAX: u32 = 128;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, MAX);
+        let records = drive_positive_stream(
+            &mut leg,
+            &mut submit_rx,
+            &mut result_tx,
+            &staging,
+            &[127, 127, 127, 127],
+        );
+        let latency = u64::from(DEPTH - 1) * u64::from(MAX);
+        assert!(assert_positive_frame_oracle(&records, latency) >= 1);
+        let positive = records
+            .iter()
+            .find(|(_, provenance, _)| *provenance == ProcessOutcomeProvenance::Observed)
+            .unwrap();
+        let source_start = positive.0 - latency;
+        assert!(source_start < 127 && source_start + positive.2.len() as u64 > 127);
+    }
+
+    /// Tiny-edge W128/B1 preserves independent one-frame positions in
+    /// order rather than collapsing them into a block quantum.
+    #[test]
+    fn frame_indexed_tiny_edge_w128_b1_preserves_independent_positions() {
+        const DEPTH: u32 = 3;
+        const MAX: u32 = 128;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, MAX);
+        let lengths = vec![1_usize; 270];
+        let records =
+            drive_positive_stream(&mut leg, &mut submit_rx, &mut result_tx, &staging, &lengths);
+        let latency = u64::from(DEPTH - 1) * u64::from(MAX);
+        assert!(assert_positive_frame_oracle(&records, latency) >= 10);
+        let first = records
+            .iter()
+            .position(|(_, provenance, _)| *provenance == ProcessOutcomeProvenance::Observed)
+            .unwrap();
+        assert_eq!(records[first].2, vec![frame_value(0)]);
+        assert_eq!(records[first + 1].2, vec![frame_value(1)]);
+    }
+
+    /// Alternating one-frame and max-minus-one blocks exercise both the
+    /// `1+127` and `127+1` boundaries without duplicated or missing frames.
+    #[test]
+    fn frame_indexed_alternating_tiny_edges_have_no_duplicate_or_gap() {
+        const DEPTH: u32 = 3;
+        const MAX: u32 = 128;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, MAX);
+        let mut lengths = Vec::new();
+        for _ in 0..150 {
+            lengths.push(1_usize);
+            lengths.push(127_usize);
+        }
+        let records =
+            drive_positive_stream(&mut leg, &mut submit_rx, &mut result_tx, &staging, &lengths);
+        let latency = u64::from(DEPTH - 1) * u64::from(MAX);
+        assert!(assert_positive_frame_oracle(&records, latency) >= 20);
+    }
+
+    /// A small logical ring (`C = D × M`) wraps repeatedly while positive
+    /// output remains tied to absolute frame tags, never physical indices.
+    #[test]
+    fn frame_indexed_ring_wraparound_preserves_absolute_frame_identity() {
+        const DEPTH: u32 = 3;
+        const MAX: u32 = 8;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, MAX);
+        let lengths = vec![1_usize; 61];
+        let records =
+            drive_positive_stream(&mut leg, &mut submit_rx, &mut result_tx, &staging, &lengths);
+        let latency = u64::from(DEPTH - 1) * u64::from(MAX);
+        assert!(assert_positive_frame_oracle(&records, latency) >= 40);
+        assert!(61 > 2 * staging.frame_output.capacity_frames);
+    }
+
+    /// Variable-shape adversarial ordering: a block that completes after
+    /// its physical horizon may already have been transposed by the
+    /// reader, but its frames remain inside the fixed frame latency for
+    /// later tiny output calls. The first drain that classifies it Late
+    /// must invalidate those exact ring tags before the output copy.
+    #[test]
+    fn frame_indexed_late_variable_contributor_never_enters_positive_output() {
+        const DEPTH: u32 = 3;
+        const MAX: u32 = 128;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, MAX);
+        let run_len = |leg: &mut RtLeg, length: usize| {
+            let input = vec![0.25_f32; length];
+            let mut output = vec![0.0_f32; length];
+            run_block_len(leg, &input, &mut output).unwrap();
+        };
+
+        // seq0 consumes frame 0 but is never made available to the block-2
+        // horizon. seq1 completes normally and is held as future evidence.
+        run_len(&mut leg, 1);
+        let seq0 = submit_rx.try_pop().unwrap().seq;
+        assert_eq!(seq0, BLOCK_SEQ_FLAG);
+        run_len(&mut leg, 127);
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        run_len(&mut leg, 127);
+
+        // The reader transposes seq0 before pushing its late completion.
+        // seq2 then completes normally so the next non-warmup call has a
+        // valid physical horizon while frame 0 is the sole source frame.
+        complete_frame_output(&leg, &mut result_tx, &staging, seq0, true);
+        run_len(&mut leg, 1);
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        assert!(staging.frame_output.frame_provisional(0));
+        assert!(!staging.frame_output.frame_valid(0));
+
+        let input = [0.25_f32];
+        let mut output = [0.0_f32];
+        let outcome = run_block_len(&mut leg, &input, &mut output).unwrap();
+        assert_eq!(
+            leg.frame_indexed_completion_state(seq0),
+            Some(FrameCompletionState::Late)
+        );
+        assert!(!staging.frame_output.frame_valid(0));
+        assert_eq!(
+            outcome.provenance,
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch)
+        );
+        assert_ne!(output[0].to_bits(), frame_value(0).to_bits());
+    }
+
+    /// The same variable-shape window must not depend on result-channel
+    /// scan order: when the physical-horizon completion is ahead of a
+    /// still-pending contributor completion, the contributor remains
+    /// provisional and cannot satisfy the output copy.
+    #[test]
+    fn frame_indexed_pending_variable_contributor_never_enters_positive_output() {
+        const DEPTH: u32 = 3;
+        const MAX: u32 = 128;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, MAX);
+        let run_len = |leg: &mut RtLeg, length: usize| {
+            let input = vec![0.25_f32; length];
+            let mut output = vec![0.0_f32; length];
+            run_block_len(leg, &input, &mut output).unwrap();
+        };
+
+        run_len(&mut leg, 1);
+        let seq0 = submit_rx.try_pop().unwrap().seq;
+        assert_eq!(seq0, BLOCK_SEQ_FLAG);
+        run_len(&mut leg, 127);
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        run_len(&mut leg, 127);
+        stage_frame_output(&leg, &staging, seq0, true);
+        run_len(&mut leg, 1);
+
+        // Push the physical-horizon seq2 before the late seq0. The next
+        // drain returns at seq2 without classifying seq0, so frame 0 is
+        // transposed but still completion-pending when it is sourced.
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        result_tx.try_push(seq0).unwrap();
+        assert!(staging.frame_output.frame_provisional(0));
+
+        let input = [0.25_f32];
+        let mut output = [0.0_f32];
+        let outcome = run_block_len(&mut leg, &input, &mut output).unwrap();
+        assert_eq!(
+            leg.frame_indexed_completion_state(seq0),
+            Some(FrameCompletionState::Pending)
+        );
+        assert!(!staging.frame_output.frame_valid(0));
+        assert_eq!(
+            outcome.provenance,
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch)
+        );
+        assert_ne!(output[0].to_bits(), frame_value(0).to_bits());
+    }
+
+    /// A future completion is `Held` before its own ordering horizon. Its
+    /// reader-transposed frames remain non-positive while held and are
+    /// promoted only when strict extraction classifies them `Completed`.
+    #[test]
+    fn frame_indexed_held_variable_contributor_waits_for_ordering_promotion() {
+        const DEPTH: u32 = 3;
+        const MAX: u32 = 8;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, MAX);
+        let run_len = |leg: &mut RtLeg, length: usize| {
+            let input = vec![0.25_f32; length];
+            let mut output = vec![0.0_f32; length];
+            run_block_len(leg, &input, &mut output).unwrap();
+        };
+
+        run_len(&mut leg, 8);
+        assert_eq!(submit_rx.try_pop().unwrap().seq, BLOCK_SEQ_FLAG);
+        run_len(&mut leg, 8);
+        assert_eq!(submit_rx.try_pop().unwrap().seq, BLOCK_SEQ_FLAG | 1);
+        run_len(&mut leg, 1);
+        let seq2 = submit_rx.try_pop().unwrap().seq;
+        assert_eq!(seq2, BLOCK_SEQ_FLAG | 2);
+        complete_frame_output(&leg, &mut result_tx, &staging, seq2, true);
+
+        // At the seq1 horizon seq2 is future ordering evidence and is
+        // held. It starts at frame 16 after the two full-size blocks.
+        run_len(&mut leg, 1);
+        assert_eq!(
+            leg.frame_indexed_completion_state(seq2),
+            Some(FrameCompletionState::Held)
+        );
+        assert!(staging.frame_output.frame_provisional(16));
+        assert!(!staging.frame_output.frame_valid(16));
+
+        // The seq2 horizon extracts the held element before output
+        // resolution; only that strict transition promotes frame 16.
+        run_len(&mut leg, 1);
+        assert_eq!(
+            leg.frame_indexed_completion_state(seq2),
+            Some(FrameCompletionState::Completed)
+        );
+        assert!(staging.frame_output.frame_valid(16));
+    }
+
+    /// Future completion is ordering evidence only for its own horizon:
+    /// it cannot rescue the currently missing output, but once strictly
+    /// extracted and transposed it can serve its own source span.
+    #[test]
+    fn frame_indexed_out_of_order_completion_preserves_strict_ordering() {
+        const DEPTH: u32 = 3;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, 8);
+        let input = [0.25_f32; 8];
+        let mut output = [0.0_f32; 8];
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        let seq0 = submit_rx.try_pop().unwrap().seq;
+        assert_eq!(seq0, BLOCK_SEQ_FLAG);
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+
+        output.fill(-1.0);
+        let missing = run_block_len(&mut leg, &input, &mut output).unwrap();
+        assert_eq!(
+            missing.provenance,
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing)
+        );
+        let observed = run_block_len(&mut leg, &input, &mut output).unwrap();
+        assert_eq!(observed.provenance, ProcessOutcomeProvenance::Observed);
+        assert!(output
+            .iter()
+            .enumerate()
+            .all(|(frame, &sample)| sample.to_bits()
+                == frame_value(8 + frame as u64).to_bits()));
+    }
+
+    /// A child-reported channel shape different from the host-staged
+    /// production shape is a shape mismatch and publishes no ring frame.
+    #[test]
+    fn frame_indexed_transpose_rejects_channel_shape_mismatch() {
+        let staging = Staging::new_with_frame_contract(3, 1, 8, 1);
+        let stage = &staging.outs[0];
+        stage.frames.store(1, Ordering::Relaxed);
+        stage.channels.store(2, Ordering::Relaxed);
+        stage
+            .result
+            .store(pack_result(ProcessResult::CONTINUE), Ordering::Relaxed);
+        assert!(!transpose_frame_output(
+            stage,
+            &staging.frame_output,
+            0,
+            1,
+            1,
+            8,
+            ProcessResult::CONTINUE,
+        ));
+        assert!(!staging.frame_output.frame_valid(0));
+    }
+
+    /// Once a newer absolute frame owns a wrapped physical position, a
+    /// stale/late writer for the older frame cannot overwrite it.
+    #[test]
+    fn frame_indexed_ring_rejects_stale_late_overwrite() {
+        let staging = Staging::new_with_frame_contract(3, 1, 8, 1);
+        let stage = &staging.outs[0];
+        stage.frames.store(1, Ordering::Relaxed);
+        stage.channels.store(1, Ordering::Relaxed);
+        stage
+            .result
+            .store(pack_result(ProcessResult::CONTINUE), Ordering::Relaxed);
+        stage.samples[0].store(frame_value(0).to_bits(), Ordering::Relaxed);
+        assert!(transpose_frame_output(
+            stage,
+            &staging.frame_output,
+            0,
+            1,
+            1,
+            8,
+            ProcessResult::CONTINUE,
+        ));
+        stage.samples[0].store(frame_value(24).to_bits(), Ordering::Relaxed);
+        assert!(transpose_frame_output(
+            stage,
+            &staging.frame_output,
+            24,
+            1,
+            1,
+            8,
+            ProcessResult::CONTINUE,
+        ));
+        stage.samples[0].store(frame_value(0).to_bits(), Ordering::Relaxed);
+        assert!(!transpose_frame_output(
+            stage,
+            &staging.frame_output,
+            0,
+            1,
+            1,
+            8,
+            ProcessResult::CONTINUE,
+        ));
+        assert_eq!(staging.frame_output.sample(0, 24), frame_value(24));
+        assert!(!staging.frame_output.frame_valid(0));
+    }
+
+    /// Completion without a valid ring occupant (reader lag or transpose
+    /// rejection) cannot be laundered into positive output.
+    #[test]
+    fn frame_indexed_missing_ring_occupant_falls_back() {
+        const DEPTH: u32 = 3;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, 8);
+        let input = [0.25_f32; 8];
+        let mut output = [0.0_f32; 8];
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, false);
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        let outcome = run_block_len(&mut leg, &input, &mut output).unwrap();
+        assert_eq!(
+            outcome.provenance,
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch)
+        );
+    }
+
+    /// A missing completion at the positive horizon remains Missing even
+    /// if unrelated ring memory happens to be occupied.
+    #[test]
+    fn frame_indexed_missing_completion_falls_back() {
+        const DEPTH: u32 = 3;
+        let (mut leg, _submit_rx, _result_tx, _staging) = metadata_leg_staging(DEPTH, 1, 8);
+        let input = [0.25_f32; 8];
+        let mut output = [0.0_f32; 8];
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        let outcome = run_block_len(&mut leg, &input, &mut output).unwrap();
+        assert_eq!(
+            outcome.provenance,
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing)
+        );
+    }
+
+    /// Submit drops retain distinct provenance in the positive path.
+    #[test]
+    fn frame_indexed_submit_drop_is_not_positive_output() {
+        const DEPTH: u32 = 2;
+        let (mut submit_tx, _submit_rx_keep) = ruviform_rt::channel::<Submit>(DEPTH as usize);
+        let (_result_tx, result_rx) = ruviform_rt::channel::<u64>(DEPTH as usize);
+        for seq in 0..2 {
+            submit_tx
+                .try_push(Submit {
+                    seq: BLOCK_SEQ_FLAG | seq,
+                    generation: 1,
+                })
+                .unwrap();
+        }
+        let mut leg = RtLeg::new(
+            DEPTH,
+            DEPTH - 1,
+            submit_tx,
+            result_rx,
+            RtLegCounters::fresh(),
+        );
+        leg.arm(Arc::new(Staging::new_with_frame_contract(DEPTH, 1, 8, 1)));
+        leg.set_frame_metadata_mode(FrameMetadataMode::FrameIndexedPcmV1);
+        let input = [0.25_f32; 8];
+        let mut output = [0.0_f32; 8];
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        let outcome = run_block_len(&mut leg, &input, &mut output).unwrap();
+        assert_eq!(
+            outcome.provenance,
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)
+        );
     }
 
     /// Issue #22 lane supplement: enabling the metadata plane adds
@@ -2885,13 +3882,23 @@ mod tests {
     /// warm-up call stay outside the no-allocation window.
     #[test]
     fn rt_frame_indexed_metadata_process_no_alloc() {
-        let (mut leg, _submit_rx, _result_tx) = metadata_leg(3, 1, 8);
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(3, 1, 8);
         let input = [0.5_f32; 8];
         let mut output = [0.0_f32; 8];
         run_block_len(&mut leg, &input, &mut output).unwrap();
-        assert_no_alloc::assert_no_alloc(|| {
-            run_block_len(&mut leg, &input, &mut output).unwrap();
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        let outcome = assert_no_alloc::assert_no_alloc(|| {
+            run_block_len(&mut leg, &input, &mut output).unwrap()
         });
-        assert_eq!(leg.frame_indexed_stream_position(), Some((1, 16)));
+        assert_eq!(outcome.provenance, ProcessOutcomeProvenance::Observed);
+        assert_eq!(leg.frame_indexed_stream_position(), Some((1, 24)));
+        assert!(
+            output
+                .iter()
+                .enumerate()
+                .all(|(frame, &sample)| sample.to_bits() == frame_value(frame as u64).to_bits())
+        );
     }
 }

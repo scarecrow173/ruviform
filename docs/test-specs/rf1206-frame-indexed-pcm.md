@@ -2,7 +2,7 @@
 id: "TSPEC-RqP6mKiHI5UyCsGe2ERMAA"
 type: "test-spec"
 status: "proposed"
-title: "rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2 テスト仕様"
+title: "rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2/impl-s3 テスト仕様"
 created: "2026-12-06"
 updated: "2026-12-06"
 owners: []
@@ -37,13 +37,13 @@ relations:
   deferred-by: []
 ---
 
-# rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2 テスト仕様
+# rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2/impl-s3 テスト仕様
 
-> 本書は `impl-s0` の fail-closed/negative/non-regression test、`impl-s1` の host-internal metadata plane test、`impl-s2` の wire/shm/runner migration decision（経路A）test、および後続 slice へ渡す positive/RT/formal/real ABI verification requirement を分離する。実行していない検証を Pass と書かない。
+> 本書は `impl-s0` の fail-closed/negative/non-regression test、`impl-s1` の host-internal metadata plane test、`impl-s2` の wire/shm/runner migration decision（経路A）test、`impl-s3` の crate-internal positive data plane deterministic test、および後続 slice へ残る runtime/formal/real ABI verification requirement を分離する。実行していない検証を Pass と書かない。
 
 ## Purpose
 
-`docs/specs/rf1206-frame-indexed-pcm.md` の contract freeze が、legacy default を変えず、positive delivery を誤って有効化せず、capability/attestation が `Verified` を発行しないことを検証する。`impl-s1` では crate-internal metadata plane の stream cursor、seq demotion、submit/completion state、generation/cutoff、budget exhaustion、RT no-allocation boundary、output-copy 非切替を deterministic test で固定する。`impl-s2` では経路A（host-owned metadata 十分）の根拠として、wire v13/shm layout 非変更、reader/registry retrieval path、bounded retention、strict validation 非回帰を固定する。positive frame-indexed output/copy data plane、real ABI oracle は本 slice の Pass 対象ではない。
+`docs/specs/rf1206-frame-indexed-pcm.md` の contract freeze が、legacy default を変えず、positive delivery を誤って有効化せず、capability/attestation が `Verified` を発行しないことを検証する。`impl-s1` では crate-internal metadata plane の stream cursor、seq demotion、submit/completion state、generation/cutoff、budget exhaustion、RT no-allocation boundary、output-copy 非切替を deterministic test で固定する。`impl-s2` では経路A（host-owned metadata 十分）の根拠として、wire v13/shm layout 非変更、reader/registry retrieval path、bounded retention、strict validation 非回帰を固定する。impl-s3 の crate-internal positive frame-indexed output/copy deterministic test は実施済み evidence として記録するが、Runtime Verification Pass、real ABI oracle Pass、`Verified` attestation ではない。
 
 ## impl-s0 で必須の scaffold/negative/non-regression tests
 
@@ -113,8 +113,8 @@ relations:
   - metadata mode は crate-internal explicit seam からのみ有効化でき、production attach は `Disabled` のままである。public latency value は変わらない。
 - `prepare_endpoint_with_options_fail_closes_frame_indexed_pcm_v1`
   - impl-s0 の public fail-closed test を維持し、legacy/default attach では metadata mode が accidental activation されないことも固定する。
-- `frame_indexed_metadata_mode_does_not_switch_output_copy_path`
-  - metadata mode active でも current-window copy、output bytes、pass-through history、ProcessOutcome provenance が legacy path と一致する。これは positive success test ではなく未切替 boundary test である。
+- `frame_indexed_metadata_mode_does_not_switch_output_copy_path`（impl-s1/impl-s2 時点の historical boundary）
+  - 当時は metadata mode active でも current-window copy、output bytes、pass-through history、ProcessOutcome provenance が legacy path と一致することを固定した。impl-s3 で internal positive mode は output copy を切り替えるため、この oracle は削除・弱化せず `legacy_disabled_mode_keeps_current_window_copy_path`（legacy disabled mode 非切替）と `internal_positive_mode_switches_copy_path_and_fails_closed`（internal positive mode 切替 + fail-closed fallback）へ分解した。
 - `rt_frame_indexed_metadata_process_no_alloc`
   - metadata mode active の RT process path が heap allocation を追加しないことを補助的に固定する。RT lane 全体の positive data plane Pass evidence ではない。
 
@@ -149,14 +149,66 @@ relations:
 
 ### boundary / fail-closed / output non-switch
 
-- `frame_indexed_metadata_mode_does_not_switch_output_copy_path`
-  - metadata table propagation後も current-window copy、output bytes、pass-through history、latency_frames、ProcessOutcome provenance を positive output data plane へ切り替えていないことを固定する。
+- impl-s2 時点の output non-switch boundary は historical oracle として扱い、impl-s3 では `legacy_disabled_mode_keeps_current_window_copy_path` / `internal_positive_mode_switches_copy_path_and_fails_closed` へ分解する。前者は legacy output bytes/copy placement/pass-through history/provenance の非破壊を固定し、後者は internal positive gate で current-window contiguous copyを positive evidenceとしないことを固定する。
 - `prepare_endpoint_with_options_fail_closes_frame_indexed_pcm_v1`
   - public opt-in が引き続き `Err(HostError::Unsupported)` であり、legacy/default attach が成功することを既存 test の非回帰で示す。lease 外の `endpoint.rs`/`composite.rs` は変更しない。
 - `rt_frame_indexed_metadata_process_no_alloc`
   - shared table backing の RT process が heap allocation を追加しないことを固定する。blocking lock、shm access、unbounded scan を RT path に導入しない。
 
-## Non-regression lanes required for this slice
+
+## impl-s3 positive data plane deterministic tests
+
+`impl-s3` で実行する crate-internal deterministic test。これらは positive output/copy core の host-internal evidence であり、Runtime Verification Pass、real ABI oracle Pass、consumer migration readiness、`Verified` attestation ではない。
+
+### positive placement / slice chaining / tiny edge
+
+- `frame_indexed_positive_control_w128_b100_crosses_block_slices`
+  - positive control `W128/B100` で warmup後の output source span が複数 input block を跨ぎ、各 sample が absolute source frame 一意の oracle値と一致する。
+- `frame_indexed_tiny_edge_w128_b127_chains_127_1_boundary`
+  - tiny-edge `W128/B127` で block 境界を跨ぐ output slice が frame座標で連結される。
+- `frame_indexed_tiny_edge_w128_b1_preserves_independent_positions`
+  - tiny-edge `W128/B1` で独立 1 frame position が順序どおり現れ、block ordinal量子化へ潰れない。
+- `frame_indexed_alternating_tiny_edges_have_no_duplicate_or_gap`
+  - alternating `1/(M-1)` 相当の stream で `1+127` / `127+1` 境界の重複・欠落がない。
+- これらの oracle は warmup `Substituted(LatencyWarmup)` を positive evidenceに混ぜず、`Observed` record のみ absolute frame値で検証する。crate-internal gate testであり real ABI independent click law Pass ではない。
+
+### ring wraparound / overwrite safety / fallback
+
+- `frame_indexed_ring_wraparound_preserves_absolute_frame_identity`
+  - small activation ring `C = D × M` を複数周しても physical indexではなく absolute frame tagに対応する sampleだけが positiveになる。
+- `frame_indexed_ring_rejects_stale_late_overwrite`
+  - newer wrapped frameが占有する positionへの stale/late writerを ring tagが拒否する。metadata table depthだけに依存しない overwrite safetyを固定する。
+- `frame_indexed_out_of_order_completion_preserves_strict_ordering`
+  - future seq completionが current/missing outputの positive evidenceにならず、strict extraction後は自身の source spanに限って positiveになり得ることを固定する。
+- `frame_indexed_late_variable_contributor_never_enters_positive_output`
+  - variable sub-max shapeで block-count horizonを過ぎた late contributor が reader transpose済みでも、strict drainが exact frame tagを invalidateし、後続 tiny output windowへ oracle sampleを混入しないことを output bytes/provenanceで固定する。
+- `frame_indexed_pending_variable_contributor_never_enters_positive_output`
+  - physical-horizon completionが result channelで先に観測され、contributor completionが未分類のまま残る adversarial orderingでも、provisional tagは positive copyを満たさず `Unobservable(Mismatch)` fallbackになることを固定する。
+- `frame_indexed_held_variable_contributor_waits_for_ordering_promotion`
+  - future completionが `Held` の間は reader-transposed frameが non-positive のままであること、strict extractionによる `Completed` 分類後に限り validated tagへ promoteされることを固定する。
+- `frame_indexed_transpose_rejects_channel_shape_mismatch`
+  - child-reported frame/channel shapeが host-staged production shapeと一致しない場合、ring publishせず fallbackに倒れる。
+- `frame_indexed_missing_ring_occupant_falls_back`
+  - valid completionでも ring occupantが無ければ positive化せず `Unobservable(Mismatch)` fallbackになる。reader lag/transpose rejectionを deterministic seamで表す。
+- `frame_indexed_missing_completion_falls_back`
+  - horizon completionが無ければ ring内容から positiveを推測せず `Unobservable(Missing)` になる。
+- `frame_indexed_submit_drop_is_not_positive_output`
+  - submit-channel-full/slot-busy系の dropは `Substituted(SubmitDropped)` に写像され positive outputに昇格しない。
+- impl-s1/impl-s2 の `Held`/`Completed`/`ResultFailed`/`Late`/`StaleGeneration`/cutoff/reactivation testsは非回帰し、旧 generationや late completionを positive evidenceにせず、reactivation後の新 staging ringに旧 generation occupantを引き継がない境界を維持する。
+
+### gate / RT / legacy non-regression
+
+- `legacy_disabled_mode_keeps_current_window_copy_path`
+  - legacy disabled modeで current-window copy bytes、pass-through history、provenanceが維持される。
+- `internal_positive_mode_switches_copy_path_and_fails_closed`
+  - crate-internal positive modeでは contiguous current-window completionだけを positive outputとせず、ring occupant不在で deterministic fallbackになる。
+- `rt_frame_indexed_metadata_process_no_alloc`
+  - positive ring copyを実行する RT process が heap allocationなしで完了する。fixture setup/reader transposeは non-RT window外であり、この testは blocking lock/shm access/unbounded scan非導入の設計 evidenceと併せて扱う。RT lane全体や real ABI Passではない。
+- `prepare_endpoint_with_options_fail_closes_frame_indexed_pcm_v1` と `frame_metadata_internal_gate_is_explicit_and_public_attach_stays_disabled`
+  - public opt-inは引き続き `Err(HostError::Unsupported)`、production/default attachは positive modeを accidental activationしない。
+- `l1_proxy_e2e` / `l1_delivery_budget_e2e` の既存 oracleは弱めない。package laneがこれらを実行したかを verification記録で区別する。
+
+## Non-regression lanes required for impl-s2（historical）
 
 すべて `mise run` 経由で実行し、失敗・未実行・環境原因を分類する。
 
@@ -174,6 +226,10 @@ relations:
 - `mise run test-rt`
 
 `mise run test ruviform-plugin-host` には `l1_proxy_e2e` 非回帰を含める。`mise run test-rt` は metadata propagation が RT path を悪化させないことの非回帰証拠であり、frame-indexed positive data plane の Pass evidence ではない。経路Aで wire/export product code を変更しなくても、wire/export lanes は strict validation・runner non-change の非回帰 evidence として実行または NotRun+理由を記録する。
+
+## impl-s3 canonical lanes
+
+impl-s3 worker slice の必須 canonical laneは `mise run fmt-check`、`mise run check ruviform-plugin-host`、`mise run lint ruviform-plugin-host`、`mise run test ruviform-plugin-host`、`mise run test-rt` である。`mise run test ruviform-plugin-host` では `l1_proxy_e2e` / `l1_delivery_budget_e2e` 非回帰を確認し、package laneが integration testを実行しない構成なら focused mise runまたは NotRun/構成証拠を記録する。実行していない laneを Passと書かない。
 
 ## Deferred positive verification requirements
 
