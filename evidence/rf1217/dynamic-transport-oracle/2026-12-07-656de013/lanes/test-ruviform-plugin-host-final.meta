@@ -1,0 +1,8 @@
+measurement_head=656de01305d1c9b32fc3e1a3ed6f3e447ff13ee8
+os=MINGW64_NT-10.0-26300
+arch=x86_64
+start_utc=2026-12-07T08:18:47Z
+command=mise run test ruviform-plugin-host
+note=second retry after first retry reached the intended child but hit the test-declared pre-Live timeout environment failure
+end_utc=2026-12-07T08:19:15Z
+exit_code=0

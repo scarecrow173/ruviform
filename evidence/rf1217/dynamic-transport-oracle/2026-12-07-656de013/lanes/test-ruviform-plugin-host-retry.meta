@@ -1,0 +1,8 @@
+measurement_head=656de01305d1c9b32fc3e1a3ed6f3e447ff13ee8
+os=MINGW64_NT-10.0-26300
+arch=x86_64
+start_utc=2026-12-07T08:17:23Z
+command=mise run test ruviform-plugin-host
+note=retry after auxiliary cargo build provisioning of ruviform-plugin-l1-runner; initial missing-artifact failure is preserved separately
+end_utc=2026-12-07T08:17:43Z
+exit_code=101

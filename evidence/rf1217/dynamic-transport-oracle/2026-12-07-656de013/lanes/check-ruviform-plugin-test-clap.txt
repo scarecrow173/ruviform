@@ -1,0 +1,5 @@
+[check] $ cargo check --locked --all-targets -p ruviform-plugin-test-clap
+    Checking ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1217-dynamic-oracle\crates\ruviform-plugin-test-clap)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.58s
+mbx[cache]: 0 hits, 8 misses; 0 B downloaded, 0 B uploaded, 538.1 KiB stored locally
+mbx[savings]: 459323 compilations, each compiled once and served warm ever since

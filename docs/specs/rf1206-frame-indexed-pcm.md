@@ -186,6 +186,12 @@ positive row は warmup `Substituted(LatencyWarmup)` を除外し、measurement 
 
 impl-s5 evidence は RuntimeVerified attestation の actual issuance、capability row `Verified`、offline render positive oracle、deterministic negative/RT hardening、formal/model verification、consumer migration readinessへ昇格しない。それらは後続 slice の gate として残る。
 
+## rf#1217 dynamic interior scheduled transport oracle（別 evidence slice）
+
+impl-s5 の static oracle は、manual alternating lengths と separate control request を使う tiny-edge positive copy oracle である。rf#1217 `rf1217-s1-dynamic-transport-oracle` はこれを weakning せず、fixed outer `W` frame callback 内で atomic `Stop+Seek+Play` scheduled control group を arbitrary interior boundary `B` へ適用する dynamic reproduction shape を別途観測する。対象 matrixは `W100/B1`、`W100/B99`、`W128/B1`、`W128/B127`、`W256/B1`、`W256/B255` と positive control `W128/B100` であり、VST3/CLAP を独立に判定する。test-spec と row schema は `docs/test-specs/rf1217-dynamic-transport-oracle.md`、証跡 root は `evidence/rf1217/` とする。
+
+2026-12-07 measurement head `656de013` の oracle verdict は `upstream_not_reproduced` である。これは upstream invariant が観測範囲で保たれたことを示すが、consumer 側欠陥の確定、RuntimeVerified attestation issuance、capability `Verified`、offline render oracle、consumer migration readiness を意味しない。atomic receipt exactness、physical split exactness、Observed outcome、zero fallback/loss、click一致の証拠範囲と consumer-side hypothesis の残りは rf#1217 evidence が正本である。
+
 ## Fallback provenance and positive evidence separation
 
 positive success として扱ってはならないもの:

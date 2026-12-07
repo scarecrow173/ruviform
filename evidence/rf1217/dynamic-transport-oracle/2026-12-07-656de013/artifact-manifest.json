@@ -1,0 +1,25 @@
+{
+  "schema": "rf1217.artifact-manifest.v1",
+  "artifacts": [
+    {
+      "abi": "clap",
+      "fixture_cdylib_path": "G:\\orca\\workspaces\\ruviform\\rf1217-dynamic-oracle\\target\\debug\\ruviform_plugin_test_clap.dll",
+      "fixture_cdylib_sha256": "bfd763781b35222c61b3d51cf319ddbdb327aa7cf2bc1a41c05a23465c8c1c40",
+      "runner_path": "G:\\orca\\workspaces\\ruviform\\rf1217-dynamic-oracle\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+      "runner_sha256": "713ceb343d10e50169d17d50de559701ec2cd1fe46b393cccf9e9f0119698759",
+      "adapter_revision": "0.1.0",
+      "measurement_head_sha": "656de01305d1c9b32fc3e1a3ed6f3e447ff13ee8",
+      "measurement_head_tree_sha": "099835f2da3dcd46977b9e882a7d403d5eed680d"
+    },
+    {
+      "abi": "vst3",
+      "fixture_cdylib_path": "G:\\orca\\workspaces\\ruviform\\rf1217-dynamic-oracle\\target\\debug\\ruviform_plugin_test_vst3.dll",
+      "fixture_cdylib_sha256": "77e06d8b1c038171f4e48ee6812f77374c05b1ac436876ea1020e4ed41bb6377",
+      "runner_path": "G:\\orca\\workspaces\\ruviform\\rf1217-dynamic-oracle\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
+      "runner_sha256": "d63c94d3ad2ab938e660477feb375782b820bea3d089aac84bd00c9883407b2a",
+      "adapter_revision": "0.1.0",
+      "measurement_head_sha": "656de01305d1c9b32fc3e1a3ed6f3e447ff13ee8",
+      "measurement_head_tree_sha": "099835f2da3dcd46977b9e882a7d403d5eed680d"
+    }
+  ]
+}

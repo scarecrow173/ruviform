@@ -275,6 +275,7 @@ impl-s3 worker slice の必須 canonical laneは `mise run fmt-check`、`mise ru
 - click oracle は host/runner の自己申告ではなく independent click law に基づく外部 oracle とする。observed click は sink PCM の stereo一致 0.5 impulse だけである。
 - positive control が Fail の ABI では tiny-edge row を Pass にしない。VST3/CLAP の verdict、artifact identity、raw log は cross-ABI 転用しない。
 - machine-readable row schema `rf1206.real-abi-row.v1` を `--nocapture` canonical logへ出力し、physical rows、provenance、independent/observed click frame、warmup exclusion、counters、fixture/runner hash、base/head SHA、verdict、failure detail を残す。
+- rf#1217 dynamic interior scheduled transport oracle は別 evidence slice であり、impl-s5 static oracle の代替・弱体化ではない。fixed outer callback内の atomic `Stop+Seek+Play`、row schema `rf1217.dynamic-transport-row.v1`、reproduction verdict、exit statusと product verdictの分離は `docs/test-specs/rf1217-dynamic-transport-oracle.md` を正本とする。
 - offline render oracle は本 slice の完了条件に引き上げず、後続 evidence slice で検証する。
 
 ### impl-s5b deterministic hardening（deferred）

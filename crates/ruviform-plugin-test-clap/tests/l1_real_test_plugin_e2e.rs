@@ -1427,7 +1427,8 @@ mod attach_integration {
     };
     use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
     use ruviform_audio_plugin_bridge::{
-        AttachConfig, InputConfig, InputTx, PluginNodeControl, PluginNodeFactory, attach,
+        AttachConfig, InputConfig, InputTx, NodeReport, PluginNodeControl, PluginNodeFactory,
+        ScheduledControlGroup, attach,
     };
     use ruviform_audio_test::backend::MidiFeed;
     use ruviform_audio_test::midi::{MidiCue, MidiScenario};
@@ -1439,11 +1440,11 @@ mod attach_integration {
     use std::sync::Arc;
 
     use ruviform_media_core::{
-        BeatPosition, ClockAnchor, ClockDomainId, ClockEpochId, DeliveryPolicy, EngineFrame,
-        MediaDuration, MediaRange, MediaTime, MidiChannel, MidiController, MidiEvent, MidiGroup,
-        MidiKind, MidiValue, NoteKey, PlanGeneration, Ppqn, ScheduleBudget, TempoEvent,
-        TempoMapBuilder, TempoMapRevision, TimeBase, TimestampProvenance, TransportCommand,
-        TransportPlanBuilder,
+        AppliedReceipt, ApplyStatus, BeatPosition, ClockAnchor, ClockDomainId, ClockEpochId,
+        DeliveryPolicy, EngineFrame, MediaDuration, MediaRange, MediaTime, MidiChannel,
+        MidiController, MidiEvent, MidiGroup, MidiKind, MidiValue, NoteKey, PlanGeneration, Ppqn,
+        ScheduleBudget, ScheduleCorrelationToken, TempoEvent, TempoMapBuilder, TempoMapRevision,
+        TimeBase, TimestampProvenance, TransportCommand, TransportPlanBuilder,
     };
     use ruviform_plugin_core::LifecycleState;
     use ruviform_plugin_core::{BusDescriptor, BusDirection, BusRole, EventKind};
@@ -3158,6 +3159,1023 @@ mod attach_integration {
         assert!(
             failures.is_empty(),
             "frame-indexed real ABI oracle failures: {failures:?}"
+        );
+    }
+
+    const DYNAMIC_MEASUREMENT_CALLBACK_INDEX: u64 = 2;
+    const DYNAMIC_CALLBACK_COUNT: u64 = 5;
+    const DYNAMIC_TOKEN_STOP: u64 = 9_101;
+    const DYNAMIC_TOKEN_SEEK: u64 = 9_102;
+    const DYNAMIC_TOKEN_PLAY: u64 = 9_103;
+    const DYNAMIC_SEEK_MEDIA_FRAME: i64 = 960 * 16;
+    const DYNAMIC_TEMPO_BPM_MILLI: u32 = 3_000_000;
+    const DYNAMIC_PPQN: u16 = 960;
+    const DYNAMIC_LOOKAHEAD_BLOCKS: u32 = 2;
+
+    struct DynamicGroupProof {
+        group_enqueued: bool,
+        group_accepted: bool,
+        atomic_receipt_proof: bool,
+    }
+
+    struct DynamicPhysicalProof {
+        split_proof: bool,
+        outer_return_proof: bool,
+        click_match: bool,
+    }
+
+    struct DynamicSensitivityProof {
+        plus_one_match: bool,
+        minus_one_match: bool,
+    }
+
+    struct DynamicOracleOutcome {
+        verdict: &'static str,
+        failure_kind: Option<&'static str>,
+        failure_detail: String,
+        first_false_layer: &'static str,
+        first_false_confidence: &'static str,
+        group_proof: DynamicGroupProof,
+        group_enqueue_error: Option<String>,
+        group_rejections: Vec<String>,
+        receipt_rows: Vec<AppliedReceipt>,
+        physical_rows: Vec<PhysicalRow>,
+        physical_proof: DynamicPhysicalProof,
+        independent_click_source_frame: u64,
+        expected_click_output_frame: u64,
+        observed_click_frame: Option<u64>,
+        click_positions: Vec<u64>,
+        sensitivity_proof: DynamicSensitivityProof,
+        sensitivity_verdict: &'static str,
+        warmup_exclusions: u64,
+        warmup_range_start: Option<u64>,
+        warmup_range_end: Option<u64>,
+        fixed_latency_frames: u32,
+        lookahead_blocks: u32,
+        measurement_before: ruviform_plugin_host::AudioCounterSnapshot,
+        measurement_after: ruviform_plugin_host::AudioCounterSnapshot,
+        measurement_passthrough_delta: u64,
+        measurement_dropped_delta: u64,
+        measurement_dropped_slot_busy_delta: u64,
+        measurement_dropped_chan_full_delta: u64,
+        measurement_results_failed_delta: u64,
+        measurement_results_dropped_delta: u64,
+        outcome_overflows_before: u64,
+        outcome_overflows_after: u64,
+        outcome_loss_while_draining: u64,
+        report_overflows_before: u64,
+        report_overflows_after: u64,
+        report_loss_while_draining: u64,
+        endpoint_errors: u64,
+        critical_reports: Vec<String>,
+        detach_receipt_status: String,
+        surface_ok: bool,
+    }
+
+    fn dynamic_click_expectation_match(positions: &[u64], expected: u64) -> bool {
+        positions.len() == 1 && positions.first().copied() == Some(expected)
+    }
+
+    fn dynamic_first_false_layer(kind: Option<&'static str>) -> (&'static str, &'static str) {
+        match kind {
+            Some("group_acceptance" | "atomic_receipt") => {
+                ("scheduled transport position delivery", "high")
+            }
+            Some("physical_geometry" | "split_proof" | "outer_return") => {
+                ("bridge multi-span call conversion", "high")
+            }
+            Some("fallback_counter" | "outcome_loss" | "report_loss" | "critical_report") => {
+                ("fallback/provenance confusion", "medium")
+            }
+            Some("opt_in_surface") => ("host frame-indexed copy/placement", "medium"),
+            Some(_) => ("unknown", "low"),
+            None => ("none", "high"),
+        }
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn run_dynamic_frame_indexed_case(
+        case: FrameOracleCase,
+        positive_control_pass: bool,
+    ) -> DynamicOracleOutcome {
+        let mut failures = Vec::<String>::new();
+        let mut failure_kind = None::<&'static str>;
+        let window = case.window;
+        let boundary = case.split;
+        let outer_frames = usize::try_from(window).expect("small window");
+        let measurement_start = DYNAMIC_MEASUREMENT_CALLBACK_INDEX * u64::from(window);
+        let apply_frame = measurement_start + u64::from(boundary);
+        let apply_at = EngineFrame::new(ClockEpochId::new(0), apply_frame);
+        let mut rig = build_frame_indexed_rig(window);
+        if !rig.surface_ok {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "opt_in_surface",
+                "frame-indexed contract/budget surface does not match case geometry".to_owned(),
+            );
+        }
+        install_frame_indexed_transport_plan(&mut rig.base);
+
+        let mut group = ScheduledControlGroup::new();
+        let mut group_enqueue_error = None::<String>;
+        for (command, token) in [
+            (TransportCommand::Stop, DYNAMIC_TOKEN_STOP),
+            (
+                TransportCommand::Seek(MediaTime::new(DYNAMIC_SEEK_MEDIA_FRAME, frame_base())),
+                DYNAMIC_TOKEN_SEEK,
+            ),
+            (TransportCommand::Play, DYNAMIC_TOKEN_PLAY),
+        ] {
+            if let Err(error) =
+                group.push_transport(command, apply_at, ScheduleCorrelationToken::new(token))
+            {
+                group_enqueue_error = Some(format!("push_transport: {error:?}"));
+            }
+        }
+        let mut group_enqueued = false;
+        if group_enqueue_error.is_none() {
+            match rig.base.control.schedule_control_group(group) {
+                Ok(()) => group_enqueued = true,
+                Err(error) => {
+                    group_enqueue_error = Some(format!("schedule_control_group: {error:?}"));
+                }
+            }
+        }
+        if !group_enqueued {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "group_acceptance",
+                format!("atomic group did not enqueue: {group_enqueue_error:?}"),
+            );
+        }
+
+        let mut left_stream = Vec::<f32>::new();
+        let mut right_stream = Vec::<f32>::new();
+        let mut physical_rows = Vec::<PhysicalRow>::new();
+        let mut receipt_rows = Vec::<AppliedReceipt>::new();
+        let mut critical_reports = Vec::<String>::new();
+        let mut group_accepted = false;
+        let mut group_rejections = Vec::<String>::new();
+        let mut outcome_overflows_before = 0_u64;
+        let mut outcome_overflows_after = 0_u64;
+        let mut outcome_loss_while_draining = 0_u64;
+        let mut outcome_bracket_started = false;
+        let mut report_overflows_before = 0_u64;
+        let mut report_overflows_after = 0_u64;
+        let mut report_loss_while_draining = 0_u64;
+        let mut report_bracket_started = false;
+        let mut measurement_before = rig
+            .base
+            .host
+            .audio_counters(rig.base.handle)
+            .expect("audio counters");
+
+        for outer in 0..DYNAMIC_CALLBACK_COUNT {
+            if outer == DYNAMIC_MEASUREMENT_CALLBACK_INDEX {
+                measurement_before = rig
+                    .base
+                    .host
+                    .audio_counters(rig.base.handle)
+                    .expect("audio counters");
+            }
+            feed_source_frames(&mut rig.base.rt, rig.base.src_out, outer_frames);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if let Err(error) = rig.base.rt.process(outer_frames, &RtContext::mint()) {
+                oracle_fail(
+                    &mut failures,
+                    &mut failure_kind,
+                    "process_error",
+                    format!("outer callback {outer}: process failed: {error:?}"),
+                );
+            }
+            let drained = drain_sink(&mut rig.base.rt, rig.base.sink_in);
+            if drained.len() == 2
+                && drained[0].len() == outer_frames
+                && drained[1].len() == outer_frames
+            {
+                left_stream.extend_from_slice(&drained[0]);
+                right_stream.extend_from_slice(&drained[1]);
+            } else {
+                oracle_fail(
+                    &mut failures,
+                    &mut failure_kind,
+                    "sink_shape",
+                    format!("outer callback {outer}: sink shape is not fixed outer W"),
+                );
+            }
+
+            let expected_rows = if outer == DYNAMIC_MEASUREMENT_CALLBACK_INDEX {
+                2
+            } else {
+                1
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+            loop {
+                let batch = rig.base.control.drain_process_outcomes_with_loss();
+                if !outcome_bracket_started {
+                    outcome_overflows_before = batch.outcome_overflows_before;
+                    outcome_bracket_started = true;
+                }
+                outcome_overflows_after = batch.outcome_overflows_after;
+                outcome_loss_while_draining += batch.loss_while_draining();
+                for outcome in batch.outcomes {
+                    physical_rows.push(PhysicalRow {
+                        ordinal: outer,
+                        start: outcome.start,
+                        frames: outcome.frames,
+                        provenance: provenance_name(outcome.provenance),
+                    });
+                }
+                let seen = physical_rows
+                    .iter()
+                    .filter(|row| row.ordinal == outer)
+                    .count();
+                if seen >= expected_rows || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+            loop {
+                let reports = rig.base.control.drain_reports_with_loss();
+                if !report_bracket_started {
+                    report_overflows_before = reports.report_overflows_before;
+                    report_bracket_started = true;
+                }
+                report_overflows_after = reports.report_overflows_after;
+                report_loss_while_draining += reports.loss_while_draining();
+                for report in reports.reports {
+                    match report {
+                        NodeReport::Receipt(receipt) => {
+                            if let Some(correlation) = receipt.correlation
+                                && [DYNAMIC_TOKEN_STOP, DYNAMIC_TOKEN_SEEK, DYNAMIC_TOKEN_PLAY]
+                                    .contains(&correlation.get())
+                            {
+                                receipt_rows.push(receipt);
+                            }
+                        }
+                        NodeReport::ScheduledControlAccepted { .. } => group_accepted = true,
+                        NodeReport::ScheduledControlRejected {
+                            item,
+                            kind,
+                            correlation,
+                            apply_at,
+                            ..
+                        } => group_rejections.push(format!(
+                            "item {item} token {} kind {kind:?} apply_at {}:{}",
+                            correlation.get(),
+                            apply_at.epoch().get(),
+                            apply_at.frame()
+                        )),
+                        other => critical_reports.push(format!("{other:?}")),
+                    }
+                }
+                let requested = receipt_rows
+                    .iter()
+                    .filter(|receipt| receipt.status == ApplyStatus::Requested)
+                    .count();
+                let pending = receipt_rows
+                    .iter()
+                    .filter(|receipt| receipt.status == ApplyStatus::Pending)
+                    .count();
+                let applied = receipt_rows
+                    .iter()
+                    .filter(|receipt| receipt.status == ApplyStatus::Applied)
+                    .count();
+                let enough = if outer == 0 {
+                    group_accepted && requested == 3 && pending == 3
+                } else if outer == DYNAMIC_MEASUREMENT_CALLBACK_INDEX {
+                    applied == 3
+                } else {
+                    true
+                };
+                if enough || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+
+        let measurement_after = rig
+            .base
+            .host
+            .audio_counters(rig.base.handle)
+            .expect("audio counters");
+        let measurement_passthrough_delta = measurement_after
+            .passthrough_submits
+            .saturating_sub(measurement_before.passthrough_submits);
+        let measurement_dropped_delta = measurement_after
+            .dropped_submits
+            .saturating_sub(measurement_before.dropped_submits);
+        let measurement_dropped_slot_busy_delta = measurement_after
+            .dropped_submits_slot_busy
+            .saturating_sub(measurement_before.dropped_submits_slot_busy);
+        let measurement_dropped_chan_full_delta = measurement_after
+            .dropped_submits_chan_full
+            .saturating_sub(measurement_before.dropped_submits_chan_full);
+        let measurement_results_failed_delta = measurement_after
+            .results_failed_observed
+            .saturating_sub(measurement_before.results_failed_observed);
+        let measurement_results_dropped_delta = measurement_after
+            .results_dropped
+            .saturating_sub(measurement_before.results_dropped);
+        let endpoint_errors = rig.base.control.snapshot().endpoint_errors;
+
+        if !group_enqueued || !group_accepted || !group_rejections.is_empty() {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "group_acceptance",
+                format!(
+                    "group enqueued {group_enqueued}, accepted {group_accepted}, rejections {group_rejections:?}, enqueue error {group_enqueue_error:?}"
+                ),
+            );
+        }
+        let expected_tokens = [DYNAMIC_TOKEN_STOP, DYNAMIC_TOKEN_SEEK, DYNAMIC_TOKEN_PLAY];
+        let mut atomic_receipt_proof = true;
+        for status in [
+            ApplyStatus::Requested,
+            ApplyStatus::Pending,
+            ApplyStatus::Applied,
+        ] {
+            let tokens = receipt_rows
+                .iter()
+                .filter(|receipt| receipt.status == status)
+                .filter_map(|receipt| receipt.correlation)
+                .map(ScheduleCorrelationToken::get)
+                .collect::<Vec<_>>();
+            if tokens != expected_tokens {
+                atomic_receipt_proof = false;
+            }
+        }
+        for receipt in &receipt_rows {
+            if receipt.requested_frame.frame() != apply_frame
+                || receipt.requested_frame.epoch().get() != 0
+                || (receipt.status == ApplyStatus::Applied
+                    && receipt.applied_frame.map(EngineFrame::frame) != Some(apply_frame))
+            {
+                atomic_receipt_proof = false;
+            }
+        }
+        if !atomic_receipt_proof {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "atomic_receipt",
+                format!(
+                    "receipt rows do not prove same-frame FIFO Stop/Seek/Play at {apply_frame}: {receipt_rows:?}"
+                ),
+            );
+        }
+
+        let expected_geometry = [
+            (0_u64, 0_u64, window),
+            (1, u64::from(window), window),
+            (2, measurement_start, boundary),
+            (
+                2,
+                measurement_start + u64::from(boundary),
+                window - boundary,
+            ),
+            (3, 3 * u64::from(window), window),
+            (4, 4 * u64::from(window), window),
+        ];
+        if physical_rows.len() != expected_geometry.len() {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "outcome_count",
+                format!(
+                    "expected {} process outcome rows, got {}",
+                    expected_geometry.len(),
+                    physical_rows.len()
+                ),
+            );
+        }
+        for (index, ((expected_callback, expected_start, expected_frames), row)) in
+            expected_geometry
+                .iter()
+                .zip(physical_rows.iter())
+                .enumerate()
+        {
+            if row.ordinal != *expected_callback
+                || row.start != *expected_start
+                || row.frames != *expected_frames
+            {
+                oracle_fail(
+                    &mut failures,
+                    &mut failure_kind,
+                    "physical_geometry",
+                    format!(
+                        "row {index}: expected callback {expected_callback}/start {expected_start}/frames {expected_frames}, got callback {}/start {}/frames {}",
+                        row.ordinal, row.start, row.frames
+                    ),
+                );
+            }
+        }
+        let measurement_rows = physical_rows.get(2..4).unwrap_or(&[]);
+        let split_proof = measurement_rows.len() == 2
+            && measurement_rows[0].frames == boundary
+            && measurement_rows[1].frames == window - boundary
+            && measurement_rows[0].start == measurement_start
+            && measurement_rows[1].start == apply_frame
+            && measurement_rows
+                .iter()
+                .all(|row| row.provenance == "observed");
+        if !split_proof {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "split_proof",
+                format!(
+                    "measurement rows are not observed chained exact B/W-B rows: {measurement_rows:?}"
+                ),
+            );
+        }
+        let post_rows = physical_rows.get(4..6).unwrap_or(&[]);
+        let outer_return_proof = post_rows.len() == 2
+            && post_rows
+                .iter()
+                .all(|row| row.frames == window && row.provenance == "observed");
+        if !outer_return_proof {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "outer_return",
+                format!(
+                    "post-measurement callbacks do not return to observed fixed W rows: {post_rows:?}"
+                ),
+            );
+        }
+
+        let warmup_rows = physical_rows
+            .iter()
+            .filter(|row| row.provenance == "substituted_latency_warmup")
+            .collect::<Vec<_>>();
+        let warmup_exclusions = warmup_rows.len() as u64;
+        let warmup_range_start = warmup_rows.iter().map(|row| row.start).min();
+        let warmup_range_end = warmup_rows
+            .iter()
+            .map(|row| row.start + u64::from(row.frames))
+            .max();
+
+        let click_offsets = independent_click_frames(
+            DYNAMIC_SEEK_MEDIA_FRAME,
+            DYNAMIC_TEMPO_BPM_MILLI,
+            DYNAMIC_PPQN,
+            usize::try_from(window - boundary).expect("small remainder"),
+            48_000,
+        );
+        if click_offsets != [0] {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "independent_click_law",
+                format!("independent click offsets must be [0], got {click_offsets:?}"),
+            );
+        }
+        let independent_click_source_frame = apply_frame;
+        let independent_fixed_latency_frames = DYNAMIC_LOOKAHEAD_BLOCKS * window;
+        let expected_click_output_frame =
+            independent_click_source_frame + u64::from(independent_fixed_latency_frames);
+        let mut click_positions = Vec::<u64>::new();
+        for index in usize::try_from(u64::from(independent_fixed_latency_frames))
+            .expect("small latency")..left_stream.len()
+        {
+            if index < right_stream.len()
+                && left_stream[index].to_bits() == 0.5_f32.to_bits()
+                && right_stream[index].to_bits() == 0.5_f32.to_bits()
+            {
+                click_positions.push(index as u64);
+            }
+        }
+        let observed_click_frame = click_positions.first().copied();
+        let click_match =
+            dynamic_click_expectation_match(&click_positions, expected_click_output_frame);
+        let sensitivity_plus_one_match = dynamic_click_expectation_match(
+            &click_positions,
+            expected_click_output_frame.saturating_add(1),
+        );
+        let sensitivity_minus_one_match = expected_click_output_frame > 0
+            && dynamic_click_expectation_match(&click_positions, expected_click_output_frame - 1);
+        let sensitivity_pass =
+            click_match && !sensitivity_plus_one_match && !sensitivity_minus_one_match;
+        if !click_match {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "click_mismatch",
+                format!(
+                    "expected click output frame {expected_click_output_frame}, observed {observed_click_frame:?}, all {click_positions:?}"
+                ),
+            );
+        }
+        if case.name == "W128/B100" && !sensitivity_pass {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "sensitivity",
+                format!(
+                    "positive-control sensitivity failed: correct {click_match}, plus-one {sensitivity_plus_one_match}, minus-one {sensitivity_minus_one_match}"
+                ),
+            );
+        }
+
+        if measurement_passthrough_delta != 0
+            || measurement_dropped_delta != 0
+            || measurement_results_failed_delta != 0
+            || measurement_results_dropped_delta != 0
+        {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "fallback_counter",
+                format!(
+                    "measurement deltas: passthrough {measurement_passthrough_delta}, dropped {measurement_dropped_delta}, result_failed {measurement_results_failed_delta}, result_dropped {measurement_results_dropped_delta}"
+                ),
+            );
+        }
+        if outcome_loss_while_draining != 0 || outcome_overflows_after != 0 {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "outcome_loss",
+                format!(
+                    "outcome loss while draining {outcome_loss_while_draining}, cumulative {outcome_overflows_after}"
+                ),
+            );
+        }
+        if report_loss_while_draining != 0 || report_overflows_after != 0 {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "report_loss",
+                format!(
+                    "report loss while draining {report_loss_while_draining}, cumulative {report_overflows_after}"
+                ),
+            );
+        }
+        if endpoint_errors != 0 || !critical_reports.is_empty() {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "critical_report",
+                format!("endpoint errors {endpoint_errors}, critical reports {critical_reports:?}"),
+            );
+        }
+        if rig.base.host.lifecycle_state(rig.base.handle) != Some(LifecycleState::Processing) {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "lifecycle",
+                format!(
+                    "instance is not Processing: {:?}",
+                    rig.base.host.lifecycle_state(rig.base.handle)
+                ),
+            );
+        }
+
+        let surface_ok = rig.surface_ok;
+        let fixed_latency_frames = rig.fixed_latency_frames;
+        let lookahead_blocks = rig.lookahead_blocks;
+        let token = rig.base.control.endpoint_detach_token();
+        let base = rig.base;
+        let AttachRig {
+            mut host,
+            handle: _,
+            _runtime: runtime,
+            rt,
+            control,
+            input_tx,
+            src_out: _,
+            sink_in: _,
+        } = base;
+        drop(input_tx);
+        drop(control);
+        drop(rt);
+        drop(runtime);
+        let detach_receipt_status = token.map_or_else(
+            || "missing_token".to_owned(),
+            |token| format!("{:?}", host.endpoint_detach_receipt(token).status),
+        );
+        if detach_receipt_status != "Success" {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "receipt_loss",
+                format!("endpoint detach receipt status is {detach_receipt_status}"),
+            );
+        }
+
+        let raw_pass = failures.is_empty();
+        let verdict = if raw_pass && positive_control_pass {
+            "pass"
+        } else if case.name != "W128/B100" && !positive_control_pass {
+            "invalid"
+        } else {
+            "fail"
+        };
+        let (first_false_layer, first_false_confidence) = dynamic_first_false_layer(failure_kind);
+        DynamicOracleOutcome {
+            verdict,
+            failure_kind,
+            failure_detail: failures.join("; "),
+            first_false_layer,
+            first_false_confidence,
+            group_proof: DynamicGroupProof {
+                group_enqueued,
+                group_accepted,
+                atomic_receipt_proof,
+            },
+            group_enqueue_error,
+            group_rejections,
+            receipt_rows,
+            physical_rows,
+            physical_proof: DynamicPhysicalProof {
+                split_proof,
+                outer_return_proof,
+                click_match,
+            },
+            independent_click_source_frame,
+            expected_click_output_frame,
+            observed_click_frame,
+            click_positions,
+            sensitivity_proof: DynamicSensitivityProof {
+                plus_one_match: sensitivity_plus_one_match,
+                minus_one_match: sensitivity_minus_one_match,
+            },
+            sensitivity_verdict: if sensitivity_pass { "pass" } else { "fail" },
+            warmup_exclusions,
+            warmup_range_start,
+            warmup_range_end,
+            fixed_latency_frames,
+            lookahead_blocks,
+            measurement_before,
+            measurement_after,
+            measurement_passthrough_delta,
+            measurement_dropped_delta,
+            measurement_dropped_slot_busy_delta,
+            measurement_dropped_chan_full_delta,
+            measurement_results_failed_delta,
+            measurement_results_dropped_delta,
+            outcome_overflows_before,
+            outcome_overflows_after,
+            outcome_loss_while_draining,
+            report_overflows_before,
+            report_overflows_after,
+            report_loss_while_draining,
+            endpoint_errors,
+            critical_reports,
+            detach_receipt_status,
+            surface_ok,
+        }
+    }
+
+    fn dynamic_counter_json(snapshot: &ruviform_plugin_host::AudioCounterSnapshot) -> String {
+        format!(
+            "{{\"passthrough_submits\":{},\"dropped_submits\":{},\"dropped_submits_slot_busy\":{},\"dropped_submits_chan_full\":{},\"results_failed_observed\":{},\"results_dropped\":{}}}",
+            snapshot.passthrough_submits,
+            snapshot.dropped_submits,
+            snapshot.dropped_submits_slot_busy,
+            snapshot.dropped_submits_chan_full,
+            snapshot.results_failed_observed,
+            snapshot.results_dropped
+        )
+    }
+
+    fn json_opt_u64(value: Option<u64>) -> String {
+        value.map_or_else(|| "null".to_owned(), |value| value.to_string())
+    }
+
+    fn receipt_status_name(status: ApplyStatus) -> &'static str {
+        match status {
+            ApplyStatus::Requested => "requested",
+            ApplyStatus::Pending => "pending",
+            ApplyStatus::Applied => "applied",
+            ApplyStatus::Rejected => "rejected",
+            _ => "unknown",
+        }
+    }
+
+    fn dynamic_receipts_json(receipts: &[AppliedReceipt]) -> String {
+        receipts
+            .iter()
+            .map(|receipt| {
+                format!(
+                    "{{\"correlation\":{},\"status\":\"{}\",\"requested_frame\":{},\"applied_frame\":{},\"epoch\":{},\"reject_reason\":{},\"degradation\":{}}}",
+                    receipt.correlation.map_or(0, ScheduleCorrelationToken::get),
+                    receipt_status_name(receipt.status),
+                    receipt.requested_frame.frame(),
+                    json_opt_u64(receipt.applied_frame.map(EngineFrame::frame)),
+                    receipt.requested_frame.epoch().get(),
+                    receipt.reason.map_or_else(|| "null".to_owned(), |reason| format!("\"{reason:?}\"")),
+                    receipt.degradation.map_or_else(|| "null".to_owned(), |degradation| format!("\"{degradation:?}\"")),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn dynamic_oracle_row_json(outcome: &DynamicOracleOutcome, case: FrameOracleCase) -> String {
+        let physical = outcome
+            .physical_rows
+            .iter()
+            .enumerate()
+            .map(|(ordinal, row)| {
+                format!(
+                    "{{\"ordinal\":{},\"callback\":{},\"start\":{},\"frames\":{},\"provenance\":\"{}\"}}",
+                    ordinal, row.ordinal, row.start, row.frames, row.provenance
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let fixture = super::fixture_path();
+        let runner = std::path::PathBuf::from(super::runner_program());
+        let apply_frame =
+            DYNAMIC_MEASUREMENT_CALLBACK_INDEX * u64::from(case.window) + u64::from(case.split);
+        let measurement_start = DYNAMIC_MEASUREMENT_CALLBACK_INDEX * u64::from(case.window);
+        let rejections = outcome
+            .group_rejections
+            .iter()
+            .map(|value| format!("\"{}\"", json_escape(value)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let critical = outcome
+            .critical_reports
+            .iter()
+            .map(|value| format!("\"{}\"", json_escape(value)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let clicks = outcome
+            .click_positions
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let failure_kind = outcome.failure_kind.map_or_else(
+            || "null".to_owned(),
+            |kind| format!("\"{}\"", json_escape(kind)),
+        );
+        let enqueue_error = outcome.group_enqueue_error.as_ref().map_or_else(
+            || "null".to_owned(),
+            |value| format!("\"{}\"", json_escape(value)),
+        );
+        format!(
+            "{{\"schema\":\"rf1217.dynamic-transport-row.v1\",\"abi\":\"clap\",\"case\":\"{}\",\"base_sha\":\"{}\",\"measurement_head_sha\":\"{}\",\"measurement_head_tree_sha\":\"{}\",\"adapter_revision\":\"{}\",\"fixture_cdylib_path\":\"{}\",\"fixture_cdylib_sha256\":\"{}\",\"runner_path\":\"{}\",\"runner_sha256\":\"{}\",\"activation_geometry\":{{\"sample_rate\":48000,\"min_frames\":1,\"max_frames\":{},\"channels\":2}},\"endpoint_geometry\":{{\"max_frames\":{},\"channels\":2}},\"compiler_geometry\":{{\"max_frames\":{}}},\"outer_callback_geometry\":{{\"frames\":{},\"callback_count\":{},\"measurement_callback_index\":{},\"measurement_start\":{}}},\"lookahead_blocks\":{},\"fixed_latency_frames\":{},\"window_frames\":{},\"interior_boundary_frames\":{},\"absolute_apply_frame\":{},\"absolute_apply_epoch\":0,\"seek_target\":{{\"media_frame\":{},\"tempo_bpm_milli\":{},\"ppqn\":{},\"projected_position_ticks\":{}}},\"command_order\":[\"stop\",\"seek\",\"play\"],\"correlation_tokens\":{{\"stop\":{},\"seek\":{},\"play\":{}}},\"group\":{{\"enqueued\":{},\"enqueue_error\":{},\"accepted\":{},\"rejections\":[{}]}},\"atomic_receipt_proof\":{},\"receipt_rows\":[{}],\"physical_rows\":[{}],\"split_proof\":{},\"outer_return_proof\":{},\"warmup_exclusions\":{{\"count\":{},\"range_start\":{},\"range_end\":{}}},\"independent_click\":{{\"source_frame\":{},\"output_frame\":{},\"fixed_latency_frames\":{},\"tempo_bpm_milli\":{},\"ppqn\":{},\"sample_rate\":48000}},\"observed_click_frame\":{},\"click_positions\":[{}],\"click_match\":{},\"sensitivity\":{{\"plus_one_match\":{},\"minus_one_match\":{},\"plus_one_verdict\":\"{}\",\"minus_one_verdict\":\"{}\",\"verdict\":\"{}\",\"scope\":\"{}\"}},\"counters\":{{\"before\":{},\"after\":{},\"delta\":{{\"measurement_passthrough\":{},\"measurement_dropped\":{},\"measurement_dropped_slot_busy\":{},\"measurement_dropped_chan_full\":{},\"measurement_results_failed\":{},\"measurement_results_dropped\":{}}}}},\"loss\":{{\"outcome_overflows_before\":{},\"outcome_overflows_after\":{},\"outcome_loss_while_draining\":{},\"report_overflows_before\":{},\"report_overflows_after\":{},\"report_loss_while_draining\":{}}},\"endpoint_errors\":{},\"critical_reports\":[{}],\"detach_receipt_status\":\"{}\",\"opt_in_surface\":{},\"verdict\":\"{}\",\"failure_kind\":{},\"failure_detail\":\"{}\",\"first_false_layer\":\"{}\",\"first_false_confidence\":\"{}\"}}",
+            case.name,
+            json_escape(&git_rev(&["merge-base", "HEAD", "origin/main"])),
+            json_escape(&git_rev(&["rev-parse", "HEAD"])),
+            json_escape(&git_rev(&["rev-parse", "HEAD^{tree}"])),
+            ruviform_plugin_clap::host::ADAPTER_REVISION,
+            json_escape(&fixture.display().to_string()),
+            sha256_file(&fixture),
+            json_escape(&runner.display().to_string()),
+            sha256_file(&runner),
+            case.window,
+            case.window,
+            case.window,
+            case.window,
+            DYNAMIC_CALLBACK_COUNT,
+            DYNAMIC_MEASUREMENT_CALLBACK_INDEX,
+            measurement_start,
+            outcome.lookahead_blocks,
+            outcome.fixed_latency_frames,
+            case.window,
+            case.split,
+            apply_frame,
+            DYNAMIC_SEEK_MEDIA_FRAME,
+            DYNAMIC_TEMPO_BPM_MILLI,
+            DYNAMIC_PPQN,
+            DYNAMIC_SEEK_MEDIA_FRAME,
+            DYNAMIC_TOKEN_STOP,
+            DYNAMIC_TOKEN_SEEK,
+            DYNAMIC_TOKEN_PLAY,
+            outcome.group_proof.group_enqueued,
+            enqueue_error,
+            outcome.group_proof.group_accepted,
+            rejections,
+            outcome.group_proof.atomic_receipt_proof,
+            dynamic_receipts_json(&outcome.receipt_rows),
+            physical,
+            outcome.physical_proof.split_proof,
+            outcome.physical_proof.outer_return_proof,
+            outcome.warmup_exclusions,
+            json_opt_u64(outcome.warmup_range_start),
+            json_opt_u64(outcome.warmup_range_end),
+            outcome.independent_click_source_frame,
+            outcome.expected_click_output_frame,
+            DYNAMIC_LOOKAHEAD_BLOCKS * case.window,
+            DYNAMIC_TEMPO_BPM_MILLI,
+            DYNAMIC_PPQN,
+            json_opt_u64(outcome.observed_click_frame),
+            clicks,
+            outcome.physical_proof.click_match,
+            outcome.sensitivity_proof.plus_one_match,
+            outcome.sensitivity_proof.minus_one_match,
+            if outcome.sensitivity_proof.plus_one_match {
+                "pass"
+            } else {
+                "fail"
+            },
+            if outcome.sensitivity_proof.minus_one_match {
+                "pass"
+            } else {
+                "fail"
+            },
+            outcome.sensitivity_verdict,
+            if case.name == "W128/B100" {
+                "positive_control"
+            } else {
+                "inherited_positive_control"
+            },
+            dynamic_counter_json(&outcome.measurement_before),
+            dynamic_counter_json(&outcome.measurement_after),
+            outcome.measurement_passthrough_delta,
+            outcome.measurement_dropped_delta,
+            outcome.measurement_dropped_slot_busy_delta,
+            outcome.measurement_dropped_chan_full_delta,
+            outcome.measurement_results_failed_delta,
+            outcome.measurement_results_dropped_delta,
+            outcome.outcome_overflows_before,
+            outcome.outcome_overflows_after,
+            outcome.outcome_loss_while_draining,
+            outcome.report_overflows_before,
+            outcome.report_overflows_after,
+            outcome.report_loss_while_draining,
+            outcome.endpoint_errors,
+            critical,
+            json_escape(&outcome.detach_receipt_status),
+            outcome.surface_ok,
+            outcome.verdict,
+            failure_kind,
+            json_escape(&outcome.failure_detail),
+            json_escape(outcome.first_false_layer),
+            json_escape(outcome.first_false_confidence),
+        )
+    }
+
+    fn assert_dynamic_oracle_row_schema(json: &str) {
+        for key in [
+            "schema",
+            "abi",
+            "case",
+            "base_sha",
+            "measurement_head_sha",
+            "measurement_head_tree_sha",
+            "adapter_revision",
+            "fixture_cdylib_path",
+            "fixture_cdylib_sha256",
+            "runner_path",
+            "runner_sha256",
+            "activation_geometry",
+            "endpoint_geometry",
+            "compiler_geometry",
+            "outer_callback_geometry",
+            "lookahead_blocks",
+            "fixed_latency_frames",
+            "window_frames",
+            "interior_boundary_frames",
+            "absolute_apply_frame",
+            "absolute_apply_epoch",
+            "seek_target",
+            "command_order",
+            "correlation_tokens",
+            "group",
+            "atomic_receipt_proof",
+            "receipt_rows",
+            "physical_rows",
+            "split_proof",
+            "outer_return_proof",
+            "warmup_exclusions",
+            "independent_click",
+            "observed_click_frame",
+            "click_positions",
+            "click_match",
+            "sensitivity",
+            "counters",
+            "loss",
+            "endpoint_errors",
+            "critical_reports",
+            "detach_receipt_status",
+            "opt_in_surface",
+            "verdict",
+            "failure_kind",
+            "failure_detail",
+            "first_false_layer",
+            "first_false_confidence",
+        ] {
+            assert!(
+                json.contains(&format!("\"{key}\":")),
+                "rf1217 dynamic row is missing required key {key}: {json}"
+            );
+        }
+    }
+
+    fn dynamic_summary_json(
+        outcomes: &[(FrameOracleCase, DynamicOracleOutcome)],
+        reproduction_verdict: &str,
+        first_false_layer: &str,
+        first_false_confidence: &str,
+    ) -> String {
+        let rows = outcomes
+            .iter()
+            .map(|(case, outcome)| {
+                format!(
+                    "{{\"case\":\"{}\",\"verdict\":\"{}\",\"failure_kind\":{},\"click_match\":{},\"first_false_layer\":\"{}\"}}",
+                    case.name,
+                    outcome.verdict,
+                    outcome.failure_kind.map_or_else(
+                        || "null".to_owned(),
+                        |kind| format!("\"{}\"", json_escape(kind)),
+                    ),
+                    outcome.physical_proof.click_match,
+                    json_escape(outcome.first_false_layer),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"schema\":\"rf1217.dynamic-transport-summary.v1\",\"abi\":\"clap\",\"reproduction_verdict\":\"{}\",\"first_false_layer\":\"{}\",\"first_false_confidence\":\"{}\",\"rows\":[{}]}}",
+            json_escape(reproduction_verdict),
+            json_escape(first_false_layer),
+            json_escape(first_false_confidence),
+            rows
+        )
+    }
+
+    /// rf#1217 dynamic interior scheduled transport reproduction oracle.
+    /// This test gates oracle completeness/non-vacuity. Per-case product
+    /// Pass/Fail/Invalid verdicts remain machine-readable evidence, so a
+    /// reproduced tiny-edge defect is disclosed rather than converted into a
+    /// canonical-lane regression gate before the later fix slice.
+    #[test]
+    #[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+    fn attach_frame_indexed_dynamic_interior_transport_oracle_matrix() {
+        let mut outcomes = Vec::new();
+        let control_case = FRAME_ORACLE_CASES[0];
+        let control = run_dynamic_frame_indexed_case(control_case, true);
+        let positive_control_pass =
+            control.verdict == "pass" && control.sensitivity_verdict == "pass";
+        let control_json = dynamic_oracle_row_json(&control, control_case);
+        assert_dynamic_oracle_row_schema(&control_json);
+        println!("RF1217_DYNAMIC_TRANSPORT_ROW_JSON={control_json}");
+        outcomes.push((control_case, control));
+        for &case in &FRAME_ORACLE_CASES[1..] {
+            let outcome = run_dynamic_frame_indexed_case(case, positive_control_pass);
+            let row_json = dynamic_oracle_row_json(&outcome, case);
+            assert_dynamic_oracle_row_schema(&row_json);
+            println!("RF1217_DYNAMIC_TRANSPORT_ROW_JSON={row_json}");
+            outcomes.push((case, outcome));
+        }
+
+        let reproduction_verdict = if !positive_control_pass {
+            "inconclusive"
+        } else if outcomes.iter().any(|(case, outcome)| {
+            case.name != "W128/B100"
+                && !outcome.physical_proof.click_match
+                && outcome.measurement_passthrough_delta == 0
+                && outcome.measurement_dropped_delta == 0
+                && outcome.measurement_results_failed_delta == 0
+                && outcome.measurement_results_dropped_delta == 0
+                && outcome.outcome_overflows_after == 0
+                && outcome.report_overflows_after == 0
+                && outcome.endpoint_errors == 0
+        }) {
+            "upstream_reproduced"
+        } else if outcomes
+            .iter()
+            .filter(|(case, _)| case.name != "W128/B100")
+            .all(|(_, outcome)| outcome.verdict == "pass")
+        {
+            "upstream_not_reproduced"
+        } else {
+            "inconclusive"
+        };
+        let first_false = outcomes
+            .iter()
+            .find(|(_, outcome)| outcome.verdict == "fail")
+            .map_or(("none", "high"), |(_, outcome)| {
+                (outcome.first_false_layer, outcome.first_false_confidence)
+            });
+        let summary = dynamic_summary_json(
+            &outcomes,
+            reproduction_verdict,
+            first_false.0,
+            first_false.1,
+        );
+        println!("RF1217_DYNAMIC_TRANSPORT_SUMMARY_JSON={summary}");
+        assert!(
+            positive_control_pass,
+            "rf1217 dynamic oracle positive control or sensitivity is invalid; tiny-edge rows are not usable evidence"
+        );
+        assert_eq!(
+            outcomes.len(),
+            FRAME_ORACLE_CASES.len(),
+            "rf1217 dynamic oracle did not emit the complete ABI-local matrix"
         );
     }
 }
