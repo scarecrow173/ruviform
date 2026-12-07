@@ -1,0 +1,178 @@
+$ mise run test ruviform-audio-plugin-bridge
+[test] $ cargo test --locked -p ruviform-audio-plugin-bridge
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio_plugin_bridge-d81065aa63ae30af.exe)
+
+running 10 tests
+test bus::tests::validate_declared_against_report ... ok
+test cap::tests::frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s4 ... ok
+test status::tests::set_input_mirrors_whole_counters_including_unsupported ... ok
+test target::tests::capability_binding_tracks_independent_epochs_and_display_only_refresh ... ok
+test cap::tests::capability_matrix_is_honest ... ok
+test target::tests::removed_unknown_readd_and_rebind_are_distinct ... ok
+test bus::tests::bus_to_port_def_maps_role_layout_activation ... ok
+test target::tests::same_id_readd_old_token_is_generation_mismatch ... ok
+test target::tests::invalidated_failed_scan_unknown_and_unsupported_are_fail_closed ... ok
+test target::tests::plan_validation_accepts_current_and_rejects_stale_before_install ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-5b7c39245992ec27.exe)
+
+running 1 test
+test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.87s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-87418fb5b8ca5c96.exe)
+
+running 8 tests
+test capability_matrix_is_honest ... ok
+test event_offsets_are_process_start_relative ... ok
+test musical_transport_reaches_plugin_with_plan_ppqn_and_tempo ... ok
+test loop_200_partial_delivery_no_violations ... ok
+test multi_bus_audio_routes_and_processes ... ok
+test musical_transport_loop_wrap_is_rederived_per_span ... ok
+test loop_100_min_128_zero_violating_calls ... ok
+test musical_transport_negative_controls_do_not_invent_musical_time ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests\frame_base.rs (target\debug\deps\frame_base-3072897ad9ba3937.exe)
+
+running 6 tests
+test verified_context_round_trips_same_origin ... ok
+test check_frame_base_accepts_and_rejects ... ok
+test verified_base_timed_param_event_lands_at_absolute_frame ... ok
+test foreign_base_plan_install_rejected_nondestructively ... ok
+test install_plan_queue_full_still_typed ... ok
+test device_restart_rebases_epoch_not_frame_base ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\frame_indexed_pcm.rs (target\debug\deps\frame_indexed_pcm-69ac5e5c8163fec5.exe)
+
+running 9 tests
+test frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s4 ... ok
+test min_frames_zero_activation_rejects_frame_indexed_attach ... ok
+test missing_fallback_is_reported_as_unobservable_not_observed ... ok
+test attestation_rejection_does_not_query_provenance_before_host_preflight ... ok
+test runtime_scope_matching_requires_exact_instance_provenance_and_evidence_schema ... ok
+test mismatched_or_declared_attestation_is_not_promoted ... ok
+test warmup_fallback_is_reported_as_substituted_not_observed ... ok
+test frame_indexed_node_without_positive_attestation_fails_offline_preflight ... ok
+test frame_indexed_attach_exposes_budget_without_promoting_unbound_provenance ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.71s
+
+     Running tests\midi_delivery.rs (target\debug\deps\midi_delivery-2b8983a2ba551192.exe)
+
+running 10 tests
+test midi_delivery_anchor_none_pending_waits_then_maps ... ok
+test midi_delivery_anchor_rejection_classification ... ok
+test midi_delivery_note_cc_bend_with_frame_offsets ... ok
+test midi_delivery_anchor_republish_remaps_pending ... ok
+test midi_delivery_block_boundary_and_pending ... ok
+test midi_delivery_rejections_are_observable ... ok
+test midi_delivery_unsupported_is_observable ... ok
+test rt_midi_delivery_collect_and_merge_no_alloc ... ok
+test midi_delivery_zero_frame_block ... ok
+test midi_delivery_anchor_republish_domain_switch ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\midi_wiring.rs (target\debug\deps\midi_wiring-3d776858e9c7231c.exe)
+
+running 16 tests
+test real_midi_device_drives_input_tx_to_stage ... ignored, requires an OS MIDI input device; manual opt-in check
+test input_leg_rejects_zero_capacity ... ok
+test live_input_waits_for_clock_anchor ... ok
+test rt_midi_wiring_no_alloc ... ok
+test stop_releases_sounding_notes ... ok
+test plan_midi_replays_at_scheduled_offsets ... ok
+test loop_refires_midi_events_per_lap ... ok
+test foreign_epoch_set_clock_is_rejected ... ok
+test mock_backend_drives_input_stage_to_plugin ... ok
+test live_input_reaches_plugin_with_frame_offsets ... ok
+test overflow_reports_are_observable ... ok
+test stop_releases_live_notes_too ... ok
+test set_clock_jump_triggers_release_and_chase ... ok
+test seek_releases_and_chases_sounding_notes ... ok
+test ledger_eviction_delivers_synthetic_off ... ok
+test input_leg_is_opt_in ... ok
+
+test result: ok. 15 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests\offline_attestation.rs (target\debug\deps\offline_attestation-cfd686b3f7b550d6.exe)
+
+running 14 tests
+test constructors_reject_invalid_digests_and_missing_detail ... ok
+test runtime_transport_program_digest_match_is_exact_and_fail_closed ... ok
+test positive_attestation_requires_scope_and_evidence_fields ... ok
+test frame_indexed_attestation_scaffold_keeps_non_positive_states_explicit ... ok
+test unstable_or_processing_capture_boundary_never_constructs_verified ... ok
+test no_attestation_never_projects_verified ... ok
+test frame_indexed_attach_is_rejected_on_l0_and_never_offline_verified ... ok
+test capture_unsupported_byte_only_and_provenance_mismatch_never_construct_verified ... ok
+test scope_mismatch_never_projects_verified ... ok
+test matching_verified_attestation_projects_verified_as_plumbing ... ok
+test missing_instance_binding_or_unsupported_provenance_never_projects_verified ... ok
+test unverified_attestation_never_projects_verified ... ok
+test production_plugin_node_without_attestation_is_rejected_by_preflight ... ok
+test provenance_dimension_mismatch_never_projects_verified ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\param_delivery.rs (target\debug\deps\param_delivery-ba7149a856e8f513.exe)
+
+running 13 tests
+test param_write_defined_rejections ... ok
+test ledger_marks_stale_capability_as_defined_outcome ... ok
+test ledger_tracks_stage_distinction ... ok
+test non_processing_endpoint_rejected ... ok
+test rt_param_dispatch_no_alloc ... ok
+test target_binding_rejections ... ok
+test rt_stale_capability_plan_is_filtered_and_reported ... ok
+test beat_to_media_then_delivers_at_exact_frame ... ok
+test async_install_plan_lands_at_due_frame ... ok
+test validated_writes_distinguish_removal_from_same_id_readd ... ok
+test loop_occurrence_refires_event_once_per_lap ... ok
+test param_events_multi_time_multi_target_deliver_in_order ... ok
+test stamped_current_capability_plan_delivers ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\process_result_observability.rs (target\debug\deps\process_result_observability-8ff1b84abe2bb975.exe)
+
+running 2 tests
+test production_bridge_observes_status_tail_and_provenance ... ok
+test process_outcome_loss_is_explicit_not_success ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\scheduled_control.rs (target\debug\deps\scheduled_control-813390f949362f60.exe)
+
+running 9 tests
+test scheduled_mixed_group_drains_fifo_in_one_callback ... ok
+test rt_scheduled_group_drain_stage_apply_report_no_alloc ... ok
+test scheduled_group_capability_stale_rejects_without_partial_install ... ok
+test scheduled_group_apply_in_past_rejects_whole_group ... ok
+test scheduled_mixed_sequence_correlates_by_caller_token ... ok
+test scheduled_group_larger_than_ctrl_drain_max_commits_in_one_callback ... ok
+test scheduled_group_vault_exceeded_rejects_without_partial_install ... ok
+test scheduled_group_rt_failure_rows_have_no_partial_commit ... ok
+test scheduled_group_failures_have_no_partial_effects ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+   Doc-tests ruviform_audio_plugin_bridge
+
+running 2 tests
+test crates\ruviform-audio-plugin-bridge\src\target.rs - target::ParamTargetTable (line 374) ... ok
+test crates\ruviform-audio-plugin-bridge\src\dispatch.rs - dispatch::ParamDispatchLedger (line 138) ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+all doctests ran in 0.93s; merged doctests compilation took 0.68s
+mbx[cache]: 1 hits, 0 misses, 1 bypassed; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: the running total stands at 7d 12h across 14656 builds. nobody is counting except the box.

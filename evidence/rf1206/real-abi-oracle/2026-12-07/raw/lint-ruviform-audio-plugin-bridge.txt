@@ -1,0 +1,4 @@
+$ mise run lint ruviform-audio-plugin-bridge
+[lint] $ if [ "$#" -lt 1 ]; then
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.41s
+mbx[savings]: 1.1 TiB of target/ is an elaborate illusion. the disk is in on it.

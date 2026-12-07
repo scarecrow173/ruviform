@@ -1,0 +1,42 @@
+$ mise run test ruviform-audio-plugin-bridge
+[test] $ cargo test --locked -p ruviform-audio-plugin-bridge
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.30s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio_plugin_bridge-d81065aa63ae30af.exe)
+
+running 10 tests
+test bus::tests::bus_to_port_def_maps_role_layout_activation ... ok
+test status::tests::set_input_mirrors_whole_counters_including_unsupported ... ok
+test bus::tests::validate_declared_against_report ... ok
+test target::tests::capability_binding_tracks_independent_epochs_and_display_only_refresh ... ok
+test target::tests::same_id_readd_old_token_is_generation_mismatch ... ok
+test cap::tests::capability_matrix_is_honest ... ok
+test cap::tests::frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s4 ... ok
+test target::tests::invalidated_failed_scan_unknown_and_unsupported_are_fail_closed ... ok
+test target::tests::plan_validation_accepts_current_and_rejects_stale_before_install ... ok
+test target::tests::removed_unknown_readd_and_rebind_are_distinct ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-5b7c39245992ec27.exe)
+
+running 1 test
+test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... FAILED
+
+failures:
+
+---- production_attach_exposes_l1_detach_token_and_node_drop_completes_it stdout ----
+
+thread 'production_attach_exposes_l1_detach_token_and_node_drop_completes_it' (41688) panicked at crates\ruviform-audio-plugin-bridge\tests\detach_receipt.rs:71:10:
+called `Result::unwrap()` on an `Err` value: SpawnFailed { cause: Transport, diagnostics_id: 1 }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    production_attach_exposes_l1_detach_token_and_node_drop_completes_it
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s
+
+error: test failed, to rerun pass `-p ruviform-audio-plugin-bridge --test detach_receipt`
+mbx[cache]: 1 hits, 0 misses; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 1.1 TiB of target/ is an elaborate illusion. the disk is in on it.
+[test] ERROR task failed

@@ -1435,6 +1435,7 @@ mod attach_integration {
         Activation, Availability, ConnDef, Direction, EdgeDelay, GraphBuilder, Multiplicity,
         NodeDef, NodeKind, PortDef, PortFormat, PortId, PortRef, Validator,
     };
+    use std::fmt::Write as _;
     use std::sync::Arc;
 
     use ruviform_media_core::{
@@ -2294,6 +2295,870 @@ mod attach_integration {
             "fresh matched negative-control evidence missing — silent {silent_verified:?}, deltas {deltas:?}"
         );
         assert_liveness(&rig);
+    }
+    #[derive(Copy, Clone)]
+    struct FrameOracleCase {
+        name: &'static str,
+        window: u32,
+        split: u32,
+    }
+
+    const FRAME_ORACLE_CASES: [FrameOracleCase; 7] = [
+        FrameOracleCase {
+            name: "W128/B100",
+            window: 128,
+            split: 100,
+        },
+        FrameOracleCase {
+            name: "W128/B1",
+            window: 128,
+            split: 1,
+        },
+        FrameOracleCase {
+            name: "W128/B127",
+            window: 128,
+            split: 127,
+        },
+        FrameOracleCase {
+            name: "W100/B1",
+            window: 100,
+            split: 1,
+        },
+        FrameOracleCase {
+            name: "W100/B99",
+            window: 100,
+            split: 99,
+        },
+        FrameOracleCase {
+            name: "W256/B1",
+            window: 256,
+            split: 1,
+        },
+        FrameOracleCase {
+            name: "W256/B255",
+            window: 256,
+            split: 255,
+        },
+    ];
+
+    struct FrameIndexedRig {
+        base: AttachRig,
+        surface_ok: bool,
+        fixed_latency_frames: u32,
+        lookahead_blocks: u32,
+    }
+
+    fn frame_indexed_host(window: u32) -> (PluginHost, PluginHandle) {
+        let expected = super::INSTRUMENT_EXPECTED;
+        let mut host = PluginHost::new();
+        host.register_out_of_process(ruviform_plugin_host::OutOfProcessSpec::new(
+            expected,
+            super::runner_program(),
+        ))
+        .unwrap();
+        let handle = super::instantiate(&mut host, expected.id);
+        host.execute(ruviform_plugin_host::HostCommand::Initialize { handle })
+            .unwrap();
+        host.execute(ruviform_plugin_host::HostCommand::Activate {
+            handle,
+            config: ruviform_plugin_core::ProcessConfig::new(
+                SampleRate::new(48_000).unwrap(),
+                1,
+                window,
+            )
+            .unwrap(),
+        })
+        .unwrap();
+        host.execute(ruviform_plugin_host::HostCommand::StartProcessing { handle })
+            .unwrap();
+        (host, handle)
+    }
+
+    fn frame_indexed_attach_config(window: u32) -> AttachConfig {
+        AttachConfig {
+            buses: BUSES.to_vec(),
+            port_format: fmt(),
+            bounds: EndpointBounds {
+                max_frames: window,
+                channels: 2,
+            },
+            process_config: ruviform_plugin_core::ProcessConfig::new(
+                SampleRate::new(48_000).unwrap(),
+                1,
+                window,
+            )
+            .unwrap(),
+            frame_base: frame_base(),
+            policy: DeliveryPolicy::Exact,
+            budget: ScheduleBudget::default(),
+            input: Some(InputConfig::new(64)),
+        }
+    }
+
+    fn build_frame_indexed_rig(window: u32) -> FrameIndexedRig {
+        assert_fixture_present();
+        let (mut host, handle) = frame_indexed_host(window);
+        let cfg = frame_indexed_attach_config(window);
+        let attached = ruviform_audio_plugin_bridge::attach_with_options(
+            &mut host,
+            handle,
+            &cfg,
+            ruviform_audio_plugin_bridge::AttachOptions::frame_indexed_pcm_v1(),
+        )
+        .expect("frame-indexed attach");
+        let surface = &attached.frame_indexed_pcm;
+        let budget = surface.budget();
+        let surface_ok = surface.pcm_delivery_contract()
+            == ruviform_plugin_core::L1PcmDeliveryContract::FrameIndexedPcmV1
+            && budget.is_some_and(|b| {
+                b.max_frames() == window
+                    && b.fixed_latency_frames() == 2 * window
+                    && b.ring_frame_capacity() == 3 * window
+            });
+        let fixed_latency_frames = budget.map_or(
+            0,
+            ruviform_plugin_core::FrameIndexedPcmBudget::fixed_latency_frames,
+        );
+        let lookahead_blocks = fixed_latency_frames / window;
+
+        let mut b = GraphBuilder::new();
+        let (src, sp) = b.add_node(&NodeDef {
+            kind: NodeKind::Source,
+            ports: vec![port(Direction::Output, PortFormat::Audio(fmt()))],
+        });
+        let (proc, pp) = b.add_node(&NodeDef {
+            kind: NodeKind::Processor,
+            ports: attached.ports.clone(),
+        });
+        let (sink, kp) = b.add_node(&NodeDef {
+            kind: NodeKind::Sink,
+            ports: vec![port(Direction::Input, PortFormat::Audio(fmt()))],
+        });
+        for (from_node, from_port, to_node, to_port) in
+            [(src, sp[0], proc, pp[0]), (proc, pp[1], sink, kp[0])]
+        {
+            b.connect(&ConnDef {
+                from: PortRef {
+                    node: from_node,
+                    port: from_port,
+                },
+                to: PortRef {
+                    node: to_node,
+                    port: to_port,
+                },
+                delay: EdgeDelay::Zero,
+                channel_map: None,
+            });
+        }
+        let g = Validator::validate(&b.build()).expect("graph validates");
+        let compiler_config = CompilerConfig {
+            max_frames: window as usize,
+            alignment: DEFAULT_ALIGNMENT,
+            max_slots: 64,
+            max_channels: 8,
+            max_delay_lines: 16,
+            max_delay_frames: 4096,
+            max_processors: 16,
+        };
+        let mut factory = PluginNodeFactory::new();
+        factory.insert(proc, attached.node);
+        let (mut runtime, rt) = GraphRuntime::new(&compiler_config, 8, 8);
+        let compiled = Compiler::new(compiler_config)
+            .compile(
+                &g,
+                &mut factory,
+                runtime.registry(),
+                runtime.allocator(),
+                runtime.generation() + 1,
+            )
+            .expect("compiles");
+        runtime.publish(compiled).expect("publish");
+        FrameIndexedRig {
+            base: AttachRig {
+                host,
+                handle,
+                _runtime: runtime,
+                rt,
+                control: attached.control,
+                input_tx: attached.input_tx.expect("input leg enabled"),
+                src_out: sp[0],
+                sink_in: kp[0],
+            },
+            surface_ok,
+            fixed_latency_frames,
+            lookahead_blocks,
+        }
+    }
+
+    fn install_frame_indexed_transport_plan(rig: &mut AttachRig) {
+        let mut tempo = TempoMapBuilder::new();
+        tempo.add_tempo_event(TempoEvent::at(BeatPosition::from_int(0), 3_000_000));
+        let builder = TransportPlanBuilder::<EventKind>::new(frame_base(), PlanGeneration::new(1))
+            .with_musical_transport(
+                Arc::new(tempo.build().unwrap()),
+                TempoMapRevision::new(1),
+                Ppqn::new(960).unwrap(),
+            );
+        rig.control
+            .install_plan(Arc::new(builder.build()), 0)
+            .expect("install frame-indexed transport plan");
+    }
+
+    fn provenance_name(provenance: ruviform_plugin_host::ProcessOutcomeProvenance) -> &'static str {
+        use ruviform_plugin_host::{
+            ProcessOutcomeProvenance, ProcessOutcomeSubstitution, ProcessOutcomeUnobservability,
+        };
+        match provenance {
+            ProcessOutcomeProvenance::Observed => "observed",
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup) => {
+                "substituted_latency_warmup"
+            }
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped) => {
+                "substituted_submit_dropped"
+            }
+            ProcessOutcomeProvenance::Substituted(
+                ProcessOutcomeSubstitution::FailedConvergence,
+            ) => "substituted_failed_convergence",
+            ProcessOutcomeProvenance::Substituted(
+                ProcessOutcomeSubstitution::InvalidActivation,
+            ) => "substituted_invalid_activation",
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing) => {
+                "unobservable_missing"
+            }
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Rejected) => {
+                "unobservable_rejected"
+            }
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch) => {
+                "unobservable_mismatch"
+            }
+            _ => "unknown_nonobserved",
+        }
+    }
+
+    fn oracle_fail(
+        failures: &mut Vec<String>,
+        kind: &mut Option<&'static str>,
+        new_kind: &'static str,
+        detail: String,
+    ) {
+        if kind.is_none() {
+            *kind = Some(new_kind);
+        }
+        failures.push(detail);
+    }
+
+    fn json_escape(value: &str) -> String {
+        value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+    }
+
+    fn sha256_file(path: &std::path::Path) -> String {
+        std::fs::read(path).map_or_else(
+            |_| "unreadable".to_owned(),
+            |bytes| ruviform_plugin_core::sha256_hex(&bytes),
+        )
+    }
+
+    fn git_rev(args: &[&str]) -> String {
+        std::process::Command::new("git")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "unknown".to_owned())
+    }
+
+    #[derive(Clone, Debug)]
+    struct PhysicalRow {
+        ordinal: u64,
+        start: u64,
+        frames: u32,
+        provenance: &'static str,
+    }
+
+    struct FrameOracleOutcome {
+        verdict: &'static str,
+        failure_kind: Option<&'static str>,
+        failure_detail: String,
+        physical_rows: Vec<PhysicalRow>,
+        independent_click_frame: u64,
+        expected_click_output_frame: u64,
+        observed_click_frame: Option<u64>,
+        click_positions: Vec<u64>,
+        click_match: bool,
+        warmup_exclusions: u64,
+        fixed_latency_frames: u32,
+        lookahead_blocks: u32,
+        measurement_passthrough_delta: u64,
+        measurement_dropped_delta: u64,
+        measurement_dropped_slot_busy_delta: u64,
+        measurement_dropped_chan_full_delta: u64,
+        measurement_results_failed_delta: u64,
+        measurement_results_dropped_delta: u64,
+        outcome_overflows: u64,
+        outcome_overflows_before: u64,
+        outcome_overflows_after: u64,
+        outcome_loss_while_draining: u64,
+        report_overflows: u64,
+        report_overflows_before: u64,
+        report_overflows_after: u64,
+        report_loss_while_draining: u64,
+        endpoint_errors: u64,
+        receipt_status: String,
+        split_proof: bool,
+        surface_ok: bool,
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn run_frame_indexed_case(
+        case: FrameOracleCase,
+        positive_control_pass: bool,
+    ) -> FrameOracleOutcome {
+        let mut failures = Vec::<String>::new();
+        let mut failure_kind = None::<&'static str>;
+        let window = case.window;
+        let split = case.split;
+        let mut rig = build_frame_indexed_rig(window);
+        if !rig.surface_ok {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "opt_in_surface",
+                "frame-indexed contract/budget surface does not match the case geometry".to_owned(),
+            );
+        }
+        install_frame_indexed_transport_plan(&mut rig.base);
+        rig.base
+            .control
+            .request(TransportCommand::Stop, 0)
+            .expect("initial stop");
+
+        let lengths = [
+            split,
+            window - split,
+            split,
+            window - split,
+            split,
+            window - split,
+        ];
+        let mut stream_start = 0_u64;
+        let mut left_stream = Vec::<f32>::new();
+        let mut right_stream = Vec::<f32>::new();
+        let mut physical_rows = Vec::<PhysicalRow>::new();
+        let mut outcome_overflows = 0_u64;
+        let mut outcome_overflows_before = 0_u64;
+        let mut outcome_overflows_after = 0_u64;
+        let mut outcome_loss_while_draining = 0_u64;
+        let mut outcome_bracket_started = false;
+        let mut report_overflows = 0_u64;
+        let mut report_overflows_before = 0_u64;
+        let mut report_overflows_after = 0_u64;
+        let mut report_loss_while_draining = 0_u64;
+        let mut report_bracket_started = false;
+        let mut measurement_before = rig
+            .base
+            .host
+            .audio_counters(rig.base.handle)
+            .expect("audio counters");
+        for (ordinal, &frames_u32) in lengths.iter().enumerate() {
+            let frames = frames_u32 as usize;
+            match ordinal {
+                1 => {
+                    rig.base
+                        .control
+                        .request(
+                            TransportCommand::Seek(MediaTime::new(960 * 16, frame_base())),
+                            0,
+                        )
+                        .expect("seek click boundary");
+                    rig.base
+                        .control
+                        .request(TransportCommand::Play, 0)
+                        .expect("play click boundary");
+                }
+                2 => rig
+                    .base
+                    .control
+                    .request(TransportCommand::Stop, 0)
+                    .expect("stop after click"),
+                4 => {
+                    measurement_before = rig
+                        .base
+                        .host
+                        .audio_counters(rig.base.handle)
+                        .expect("audio counters");
+                }
+                _ => {}
+            }
+            feed_source_frames(&mut rig.base.rt, rig.base.src_out, frames);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            rig.base
+                .rt
+                .process(frames, &RtContext::mint())
+                .expect("process");
+            let drained = drain_sink(&mut rig.base.rt, rig.base.sink_in);
+            if drained.len() == 2 && drained[0].len() == frames && drained[1].len() == frames {
+                left_stream.extend_from_slice(&drained[0]);
+                right_stream.extend_from_slice(&drained[1]);
+            } else {
+                oracle_fail(
+                    &mut failures,
+                    &mut failure_kind,
+                    "sink_shape",
+                    format!("call {ordinal}: sink shape does not match physical frames {frames}"),
+                );
+            }
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            loop {
+                let batch = rig.base.control.drain_process_outcomes_with_loss();
+                if !outcome_bracket_started {
+                    outcome_overflows_before = batch.outcome_overflows_before;
+                    outcome_bracket_started = true;
+                }
+                outcome_overflows_after = batch.outcome_overflows_after;
+                outcome_loss_while_draining += batch.loss_while_draining();
+                outcome_overflows = outcome_overflows.max(batch.outcome_overflows_after);
+                if batch.loss_while_draining() != 0 {
+                    oracle_fail(
+                        &mut failures,
+                        &mut failure_kind,
+                        "outcome_loss",
+                        format!("call {ordinal}: outcome loss while draining"),
+                    );
+                }
+                for outcome in batch.outcomes {
+                    physical_rows.push(PhysicalRow {
+                        ordinal: ordinal as u64,
+                        start: outcome.start,
+                        frames: outcome.frames,
+                        provenance: provenance_name(outcome.provenance),
+                    });
+                }
+                if physical_rows.iter().any(|row| row.start == stream_start)
+                    || std::time::Instant::now() >= deadline
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let reports = rig.base.control.drain_reports_with_loss();
+            if !report_bracket_started {
+                report_overflows_before = reports.report_overflows_before;
+                report_bracket_started = true;
+            }
+            report_overflows_after = reports.report_overflows_after;
+            report_loss_while_draining += reports.loss_while_draining();
+            report_overflows = report_overflows.max(reports.report_overflows_after);
+            stream_start += u64::from(frames_u32);
+        }
+
+        let measurement_after = rig
+            .base
+            .host
+            .audio_counters(rig.base.handle)
+            .expect("audio counters");
+        let measurement_passthrough_delta = measurement_after
+            .passthrough_submits
+            .saturating_sub(measurement_before.passthrough_submits);
+        let measurement_dropped_delta = measurement_after
+            .dropped_submits
+            .saturating_sub(measurement_before.dropped_submits);
+        let measurement_dropped_slot_busy_delta = measurement_after
+            .dropped_submits_slot_busy
+            .saturating_sub(measurement_before.dropped_submits_slot_busy);
+        let measurement_dropped_chan_full_delta = measurement_after
+            .dropped_submits_chan_full
+            .saturating_sub(measurement_before.dropped_submits_chan_full);
+        let measurement_results_failed_delta = measurement_after
+            .results_failed_observed
+            .saturating_sub(measurement_before.results_failed_observed);
+        let measurement_results_dropped_delta = measurement_after
+            .results_dropped
+            .saturating_sub(measurement_before.results_dropped);
+        let endpoint_errors = rig.base.control.snapshot().endpoint_errors;
+
+        if physical_rows.len() != lengths.len() {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "outcome_count",
+                format!(
+                    "expected 6 process outcome rows, got {}",
+                    physical_rows.len()
+                ),
+            );
+        }
+        let mut expected_start = 0_u64;
+        for (ordinal, row) in physical_rows.iter().enumerate() {
+            if row.start != expected_start || row.frames != lengths[ordinal] {
+                oracle_fail(
+                    &mut failures,
+                    &mut failure_kind,
+                    "physical_geometry",
+                    format!(
+                        "row {ordinal}: expected start {expected_start}/frames {}, got start {}/frames {}",
+                        lengths[ordinal], row.start, row.frames
+                    ),
+                );
+            }
+            expected_start += u64::from(lengths[ordinal]);
+        }
+        let warmup_exclusions = physical_rows
+            .iter()
+            .filter(|row| row.provenance == "substituted_latency_warmup")
+            .count() as u64;
+        let split_rows = physical_rows.get(4..6).unwrap_or(&[]);
+        let split_proof = split_rows.len() == 2
+            && split_rows[0].frames == split
+            && split_rows[1].frames == window - split
+            && split_rows[0].start == u64::from(2 * window)
+            && split_rows[1].start == u64::from(2 * window + split)
+            && split_rows.iter().all(|row| row.provenance == "observed");
+        if !split_proof {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "split_proof",
+                format!("measurement rows are not observed chained split rows: {split_rows:?}"),
+            );
+        }
+
+        let target_call_frames = usize::try_from(lengths[1]).expect("small split");
+        let click_offsets =
+            independent_click_frames(960 * 16, 3_000_000, 960, target_call_frames, 48_000);
+        if click_offsets != [0] {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "independent_click_law",
+                format!("independent click offsets must be [0], got {click_offsets:?}"),
+            );
+        }
+        let independent_click_frame =
+            u64::from(split) + u64::try_from(click_offsets[0]).expect("click offset");
+        let expected_click_output_frame =
+            independent_click_frame + u64::from(rig.fixed_latency_frames);
+        let mut click_positions = Vec::<u64>::new();
+        for index in usize::try_from(u64::from(rig.fixed_latency_frames)).expect("small latency")
+            ..left_stream.len()
+        {
+            if index < right_stream.len()
+                && left_stream[index].to_bits() == 0.5_f32.to_bits()
+                && right_stream[index].to_bits() == 0.5_f32.to_bits()
+            {
+                click_positions.push(index as u64);
+            }
+        }
+        let observed_click_frame = click_positions.first().copied();
+        let click_match =
+            observed_click_frame == Some(expected_click_output_frame) && click_positions.len() == 1;
+        if !click_match {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "click_mismatch",
+                format!(
+                    "expected click output frame {expected_click_output_frame}, observed {observed_click_frame:?}, all {click_positions:?}"
+                ),
+            );
+        }
+        if measurement_passthrough_delta != 0
+            || measurement_dropped_delta != 0
+            || measurement_results_failed_delta != 0
+            || measurement_results_dropped_delta != 0
+        {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "fallback_counter",
+                format!(
+                    "measurement deltas: passthrough {measurement_passthrough_delta}, dropped {measurement_dropped_delta}, result_failed {measurement_results_failed_delta}, result_dropped {measurement_results_dropped_delta}"
+                ),
+            );
+        }
+        if outcome_overflows != 0 || report_overflows != 0 || endpoint_errors != 0 {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "loss_or_endpoint_error",
+                format!(
+                    "outcome overflows {outcome_overflows}, report overflows {report_overflows}, endpoint errors {endpoint_errors}"
+                ),
+            );
+        }
+        if rig.base.host.lifecycle_state(rig.base.handle) != Some(LifecycleState::Processing) {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "lifecycle",
+                format!(
+                    "instance is not Processing: {:?}",
+                    rig.base.host.lifecycle_state(rig.base.handle)
+                ),
+            );
+        }
+
+        let surface_ok = rig.surface_ok;
+        let fixed_latency_frames = rig.fixed_latency_frames;
+        let lookahead_blocks = rig.lookahead_blocks;
+        let token = rig.base.control.endpoint_detach_token();
+        let base = rig.base;
+        let AttachRig {
+            mut host,
+            handle: _,
+            _runtime: runtime,
+            rt,
+            control,
+            input_tx,
+            src_out: _,
+            sink_in: _,
+        } = base;
+        drop(input_tx);
+        drop(control);
+        drop(rt);
+        drop(runtime);
+        let receipt_status = token.map_or_else(
+            || "missing_token".to_owned(),
+            |token| format!("{:?}", host.endpoint_detach_receipt(token).status),
+        );
+        if receipt_status != "Success" {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "receipt_loss",
+                format!("endpoint detach receipt status is {receipt_status}"),
+            );
+        }
+
+        let raw_pass = failures.is_empty();
+        let verdict = if raw_pass && positive_control_pass {
+            "pass"
+        } else if case.name != "W128/B100" && !positive_control_pass {
+            "invalid"
+        } else {
+            "fail"
+        };
+        FrameOracleOutcome {
+            verdict,
+            failure_kind,
+            failure_detail: failures.join("; "),
+            physical_rows,
+            independent_click_frame,
+            expected_click_output_frame,
+            observed_click_frame,
+            click_positions,
+            click_match,
+            warmup_exclusions,
+            fixed_latency_frames,
+            lookahead_blocks,
+            measurement_passthrough_delta,
+            measurement_dropped_delta,
+            measurement_dropped_slot_busy_delta,
+            measurement_dropped_chan_full_delta,
+            measurement_results_failed_delta,
+            measurement_results_dropped_delta,
+            outcome_overflows,
+            outcome_overflows_before,
+            outcome_overflows_after,
+            outcome_loss_while_draining,
+            report_overflows,
+            report_overflows_before,
+            report_overflows_after,
+            report_loss_while_draining,
+            endpoint_errors,
+            receipt_status,
+            split_proof,
+            surface_ok,
+        }
+    }
+
+    fn frame_oracle_row_json(outcome: &FrameOracleOutcome, case: FrameOracleCase) -> String {
+        let fixture = super::fixture_path();
+        let runner = std::path::PathBuf::from(super::runner_program());
+        let physical = outcome
+            .physical_rows
+            .iter()
+            .map(|row| {
+                format!(
+                    "{{\"ordinal\":{},\"start\":{},\"frames\":{},\"provenance\":\"{}\"}}",
+                    row.ordinal, row.start, row.frames, row.provenance
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let clicks = outcome
+            .click_positions
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let observed = outcome
+            .observed_click_frame
+            .map_or_else(|| "null".to_owned(), |frame| frame.to_string());
+        let failure_kind = outcome.failure_kind.map_or_else(
+            || "null".to_owned(),
+            |kind| format!("\"{}\"", json_escape(kind)),
+        );
+        let mut json = String::new();
+        json.push_str("{\"schema\":\"rf1206.real-abi-row.v1\"");
+        let _ = write!(
+            json,
+            ",\"abi\":\"clap\",\"case\":\"{}\",\"base_sha\":\"{}\",\"head_sha\":\"{}\",\"adapter_revision\":\"{}\"",
+            case.name,
+            json_escape(&git_rev(&["merge-base", "HEAD", "origin/main"])),
+            json_escape(&git_rev(&["rev-parse", "HEAD"])),
+            ruviform_plugin_clap::host::ADAPTER_REVISION,
+        );
+        let _ = write!(
+            json,
+            ",\"fixture_cdylib_path\":\"{}\",\"fixture_cdylib_sha256\":\"{}\",\"runner_path\":\"{}\",\"runner_sha256\":\"{}\"",
+            json_escape(&fixture.display().to_string()),
+            sha256_file(&fixture),
+            json_escape(&runner.display().to_string()),
+            sha256_file(&runner),
+        );
+        let _ = write!(
+            json,
+            ",\"activation_geometry\":{{\"sample_rate\":48000,\"min_frames\":1,\"max_frames\":{},\"channels\":2}},\"endpoint_geometry\":{{\"max_frames\":{},\"channels\":2}},\"compiler_geometry\":{{\"max_frames\":{}}}",
+            case.window, case.window, case.window
+        );
+        let _ = write!(
+            json,
+            ",\"lookahead_blocks\":{},\"fixed_latency_frames\":{},\"window_frames\":{},\"split_frames\":{},\"opt_in_surface\":{}",
+            outcome.lookahead_blocks,
+            outcome.fixed_latency_frames,
+            case.window,
+            case.split,
+            outcome.surface_ok,
+        );
+        let _ = write!(
+            json,
+            ",\"physical_calls\":[{}],\"independent_click_frame\":{},\"expected_click_output_frame\":{},\"observed_click_frame\":{},\"click_positions\":[{}],\"click_match\":{},\"warmup_exclusions\":{}",
+            physical,
+            outcome.independent_click_frame,
+            outcome.expected_click_output_frame,
+            observed,
+            clicks,
+            outcome.click_match,
+            outcome.warmup_exclusions,
+        );
+        let _ = write!(
+            json,
+            ",\"counters\":{{\"measurement_passthrough_delta\":{},\"measurement_dropped_delta\":{},\"measurement_dropped_slot_busy_delta\":{},\"measurement_dropped_chan_full_delta\":{},\"measurement_results_failed_delta\":{},\"measurement_results_dropped_delta\":{},\"outcome_overflows\":{},\"outcome_overflows_before\":{},\"outcome_overflows_after\":{},\"outcome_loss_while_draining\":{},\"report_overflows\":{},\"report_overflows_before\":{},\"report_overflows_after\":{},\"report_loss_while_draining\":{},\"endpoint_errors\":{}}}",
+            outcome.measurement_passthrough_delta,
+            outcome.measurement_dropped_delta,
+            outcome.measurement_dropped_slot_busy_delta,
+            outcome.measurement_dropped_chan_full_delta,
+            outcome.measurement_results_failed_delta,
+            outcome.measurement_results_dropped_delta,
+            outcome.outcome_overflows,
+            outcome.outcome_overflows_before,
+            outcome.outcome_overflows_after,
+            outcome.outcome_loss_while_draining,
+            outcome.report_overflows,
+            outcome.report_overflows_before,
+            outcome.report_overflows_after,
+            outcome.report_loss_while_draining,
+            outcome.endpoint_errors,
+        );
+        let _ = write!(
+            json,
+            ",\"receipt_status\":\"{}\",\"split_proof\":{},\"verdict\":\"{}\",\"failure_kind\":{},\"failure_detail\":\"{}\"}}",
+            json_escape(&outcome.receipt_status),
+            outcome.split_proof,
+            outcome.verdict,
+            failure_kind,
+            json_escape(&outcome.failure_detail),
+        );
+        json
+    }
+
+    fn assert_frame_oracle_row_schema(json: &str) {
+        for key in [
+            "schema",
+            "abi",
+            "case",
+            "base_sha",
+            "head_sha",
+            "adapter_revision",
+            "fixture_cdylib_path",
+            "fixture_cdylib_sha256",
+            "runner_path",
+            "runner_sha256",
+            "activation_geometry",
+            "endpoint_geometry",
+            "compiler_geometry",
+            "lookahead_blocks",
+            "fixed_latency_frames",
+            "window_frames",
+            "split_frames",
+            "opt_in_surface",
+            "physical_calls",
+            "independent_click_frame",
+            "expected_click_output_frame",
+            "observed_click_frame",
+            "click_positions",
+            "click_match",
+            "warmup_exclusions",
+            "counters",
+            "outcome_overflows_before",
+            "outcome_overflows_after",
+            "outcome_loss_while_draining",
+            "report_overflows_before",
+            "report_overflows_after",
+            "report_loss_while_draining",
+            "receipt_status",
+            "split_proof",
+            "verdict",
+            "failure_kind",
+            "failure_detail",
+        ] {
+            assert!(
+                json.contains(&format!("\"{key}\":")),
+                "rf1206 row is missing required key {key}: {json}"
+            );
+        }
+    }
+
+    /// rf#1206 impl-s5 production real ABI oracle. Rows are emitted
+    /// before the aggregate assertion so failure remains machine-readable.
+    #[test]
+    #[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+    fn attach_frame_indexed_real_abi_tiny_edge_oracle_matrix() {
+        let mut outcomes = Vec::new();
+        let control_case = FRAME_ORACLE_CASES[0];
+        let control = run_frame_indexed_case(control_case, true);
+        let positive_control_pass = control.verdict == "pass";
+        let control_json = frame_oracle_row_json(&control, control_case);
+        assert_frame_oracle_row_schema(&control_json);
+        println!("RF1206_REAL_ABI_ROW_JSON={control_json}");
+        outcomes.push((control_case, control));
+        for &case in &FRAME_ORACLE_CASES[1..] {
+            let outcome = run_frame_indexed_case(case, positive_control_pass);
+            let row_json = frame_oracle_row_json(&outcome, case);
+            assert_frame_oracle_row_schema(&row_json);
+            println!("RF1206_REAL_ABI_ROW_JSON={row_json}");
+            outcomes.push((case, outcome));
+        }
+        let failures = outcomes
+            .iter()
+            .filter(|(_, outcome)| outcome.verdict != "pass")
+            .map(|(case, outcome)| {
+                format!(
+                    "{}:{}:{}",
+                    case.name, outcome.verdict, outcome.failure_detail
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            failures.is_empty(),
+            "frame-indexed real ABI oracle failures: {failures:?}"
+        );
     }
 }
 

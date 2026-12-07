@@ -2,9 +2,9 @@
 id: "SPEC-mCFvdoXhkWkD95ESwRuuu1"
 type: "spec"
 status: "proposed"
-title: "rf#1206 frame-indexed PCM delivery contract v1（impl-s4 bridge/attestation integration）"
+title: "rf#1206 frame-indexed PCM delivery contract v1（impl-s5 production real ABI oracle）"
 created: "2026-12-06"
-updated: "2026-12-06"
+updated: "2026-12-07"
 owners: []
 relations:
   source:
@@ -39,15 +39,15 @@ relations:
   deferred-by: []
 ---
 
-# rf#1206 frame-indexed PCM delivery contract v1（impl-s4 bridge/attestation integration）
+# rf#1206 frame-indexed PCM delivery contract v1（impl-s5 production real ABI oracle）
 
-> 本書は rf#1206 の authoritative contract/API である。`impl-s0` は contract freeze、`impl-s1` は host 内部 metadata plane、`impl-s2` は経路A（host-owned metadata 十分・wire v13/shm layout 非変更）、`impl-s3` は crate-internal positive output/copy core、`impl-s4` は public opt-in propagation・consumer-visible budget/capability・attestation seam・render/PDC latency consistency・fallback provenance integration を実装した。real ABI oracle、tiny-edge production Runtime Verification、formal verification、consumer migration は実装済みとして扱わない。実行していない Runtime/Formal/real ABI 検証を Pass とみなしてはならない。
+> 本書は rf#1206 の authoritative contract/API である。`impl-s0` は contract freeze、`impl-s1` は host 内部 metadata plane、`impl-s2` は経路A（host-owned metadata 十分・wire v13/shm layout 非変更）、`impl-s3` は crate-internal positive output/copy core、`impl-s4` は public opt-in propagation・consumer-visible budget/capability・attestation seam・render/PDC latency consistency・fallback provenance integration を実装した。impl-s5 の production real ABI tiny-edge oracle は VST3/CLAP で実施済みだが、deterministic hardening 全量、formal verification、offline render oracle、consumer migration は実装済みとして扱わない。実行していない Runtime/Formal/offline 検証を Pass とみなしてはならない。
 
 ## Purpose
 
 out-of-process L1 PCM delivery に、opt-in/versioned な frame-indexed contract `l1.frame_indexed_pcm.v1` を定義する。目的は、sub-`max_frames` positive split（例: `W128/B1`, `W128/B127`）を、physical process-call ordinal ではなく audio stream frame の座標で表現し、fixed frame latency と output placement を consumer-visible に一致させることである。
 
-impl-s0 では authoritative contract、resource algebra、Rust API 形状、fail-closed validation を固定した。impl-s4 では explicit public opt-in を L1 audio endpoint の positive path へ接続したが、implementation availability は runtime verification、real ABI evidence、consumer migration readiness、`Verified` capability を意味しない。
+impl-s0 では authoritative contract、resource algebra、Rust API 形状、fail-closed validation を固定した。impl-s4 では explicit public opt-in を L1 audio endpoint の positive path へ接続した。impl-s5 の real ABI oracle Pass は重要な runtime evidence input であるが、RuntimeVerified attestation issuance、consumer migration readiness、`Verified` capability を意味しない。
 
 ## Implementation status
 
@@ -56,6 +56,7 @@ impl-s0 では authoritative contract、resource algebra、Rust API 形状、fai
 - `impl-s1` の metadata storage は direct-indexed fixed-depth (`D`) entry であり、RT path で heap allocation、HashMap/BTreeMap、unbounded scan、shm access、blocking lock を追加しない。entry サイズは impl-s0 budget `40 bytes/entry` を超えないことを compile-time assertion で固定する。ring reuse で上書きされた直前 occupant の completion classification だけは entry 内の bounded state として保持し、late completion と未観測を区別できるようにする。
 - `impl-s2`: 経路Aを確定し、RT leg が書く per-submit metadata と non-RT reader/registry が seq で retrieval する host-owned shared atomic table を単一の authoritative copy として接続した。table allocation は leg mint 時の non-RT setup、RT path は bounded indexed atomic write/read に限定する。submit metadata は doorbell seq が submit channel へ入る前に publish され、slot overwrite は旧 seq tag を先に withdraw して fail-closed にする。`Submit`/`BlockIn`/`BlockDone` payload、shm slot layout、runner read/write は変更しない。
 - `impl-s4`: public production opt-in は coherent な L1 audio endpoint で positive mode を選択できる。capability matrix、bridge surface、attestation は implementation/scope を区別し、どれも自動 `Verified` ではない。
+- `impl-s5`: production real cdylib、`l1-runner`、bridge attach、typed graph を通る VST3/CLAP tiny-edge oracle matrix を実装し、canonical lane `mise run test-l1-real-plugin` で 7+7 case を検証する。machine-readable row schema は `rf1206.real-abi-row.v1`、証跡 root は `evidence/rf1206/real-abi-oracle/2026-12-07/` とする。この oracle Pass は production defect absence の evidence input であり、attestation mint、capability `Verified`、offline render oracle、deterministic/formal hardening ではない。
 - `impl-s3`: crate-internal explicit gate が有効な場合に限り、host-owned frame-addressable output ring、reader-side staging/transpose、RT output copy `[t-L,t-L+n)` を接続した。legacy/disabled mode の output bytes、current-window copy、latency publication、ProcessOutcome provenance、wire v13 payload、shm layout、runner/child protocol は未切替である。crate-internal deterministic positive testは runtime Pass、real ABI Pass、`Verified` attestation ではない。
 
 ## Contract identity and compatibility
@@ -175,6 +176,16 @@ attestation付き bridge attach の invariant は bridge 側の呼出し順で�
 
 bridge integration evidence は次の範囲に限定する: positive L1 attach surface、budget accessor、scoped attestation projectionの fail-closed matching、render compile planの `total_latency` が node/publication latencyと一致すること、 warmup `Substituted(LatencyWarmup)` および deterministic missing `Unobservable(Missing)` fallbackが `Observed` に昇格しないこと。impl-s4 の L1 test worker は load provenance を返さないため、well-formed な synthetic `RuntimeVerified` scope でも attach projection は positive にならない。これは implementation/integration evidence であり、tiny-edge独立 click law、real ABI oracle、formal proof、consumer migration readinessではない。
 
+## impl-s5 production real ABI tiny-edge oracle
+
+impl-s5 は real ABI verification の最初の evidence slice である。VST3 と CLAP でそれぞれ fresh real plugin instance、real cdylib scan/load/instantiate/activate/start、`AttachOptions::frame_indexed_pcm_v1()`、production bridge `PluginNode`、typed graph source/sink、`l1-runner` child process を使う。matrix は `W128/B1`, `W128/B127`, `W100/B1`, `W100/B99`, `W256/B1`, `W256/B255` と positive control `W128/B100` であり、activation/endpoint/compiler `max_frames` を同じ `W` に揃え、測定区間の physical split を `B` frames + `W-B` frames とする。
+
+click expectation は fixture/adapter/runner implementation を呼ばず、3000 BPM、PPQN 960、48 kHz、exact beat-boundary seek から独立に計算する。3000 BPM/PPQN 960/48 kHz では 1 projected tick が 1 frame なので、boundary 上の seek は対象 physical call の frame 0 に click を置く。observed click は sink PCM の stereo一致 0.5 impulse だけであり、pass-through replay、last output、silence substitution を click evidence にしない。
+
+positive row は warmup `Substituted(LatencyWarmup)` を除外し、measurement split rows が `Observed` production `ProcessOutcomeReport`、連結した `start`/`frames`、independent click frame に fixed frame latency を加えた expected output frame と observed click output frame の一致、pass-through/submit drop/result failure/outcome loss/report overflow/endpoint error/receipt loss zero を同時に満たす場合だけ Pass とする。positive control `W128/B100` が Fail の ABI では tiny-edge row を Pass にせず `Invalid` とする。
+
+impl-s5 evidence は RuntimeVerified attestation の actual issuance、capability row `Verified`、offline render positive oracle、deterministic negative/RT hardening、formal/model verification、consumer migration readinessへ昇格しない。それらは後続 slice の gate として残る。
+
 ## Fallback provenance and positive evidence separation
 
 positive success として扱ってはならないもの:
@@ -203,6 +214,6 @@ positive success として扱ってはならないもの:
 - 既存 consumer に workaround を要求しない。consumer 側で click をずらす、split を再量子化する、Unsupported cell を positive 化する、 invariant を再計算することを契約にしない。
 - ruviform#318 の sample-accurate control delivery 本体は対象外。frame-indexed PCM coordinate ownership は audio stream frame cursor に閉じ、将来の sample-accurate control coordinate が同じ所有権を暗黙共有しないよう、control delivery は別 contract/version で定義する。
 
-## Runtime/real ABI acceptance requirements deferred to later slices
+## Runtime acceptance requirements and remaining verification gates
 
-positive runtime 受入では少なくとも `W128/B1`, `W128/B127`, `W100/B1`, `W100/B99`, `W256/B1`, `W256/B255`, `W128/B100` を independent click law で検証する。warmup `Substituted(LatencyWarmup)` を除外し、`Observed` production `ProcessOutcomeReport` のみを evidence に使う。`SubmitDropped`、fallback、pass-through、result failure、outcome loss、receipt loss は zero を必須とする。VST3/CLAP 両 ABI で個別に Pass を記録する。impl-s0 はこれを実行しない。
+positive runtime 受入では少なくとも `W128/B1`, `W128/B127`, `W100/B1`, `W100/B99`, `W256/B1`, `W256/B255`, `W128/B100` を independent click law で検証する。impl-s5 はこの matrix を production real ABI lane で実行し、warmup `Substituted(LatencyWarmup)` を除外し、`Observed` production `ProcessOutcomeReport` のみを evidence に使う。`SubmitDropped`、fallback、pass-through、result failure、outcome loss、receipt loss は zero を必須とし、VST3/CLAP 両 ABI で個別に Pass を記録する。ただし sustained/adversarial deterministic hardening、formal/model verification、offline render positive oracle、RuntimeVerified attestation issuance、capability `Verified`、consumer migration は引き続き後続 slice である。

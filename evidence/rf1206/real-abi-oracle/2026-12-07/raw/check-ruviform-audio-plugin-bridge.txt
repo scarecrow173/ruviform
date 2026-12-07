@@ -1,0 +1,4 @@
+$ mise run check ruviform-audio-plugin-bridge
+[check] $ cargo check --locked --all-targets -p ruviform-audio-plugin-bridge
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.56s
+mbx[savings]: 24.5 TiB logical of target/ was waiting for checkouts that are never coming back. it has stopped waiting.

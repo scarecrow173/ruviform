@@ -2,9 +2,9 @@
 id: "TSPEC-RqP6mKiHI5UyCsGe2ERMAA"
 type: "test-spec"
 status: "proposed"
-title: "rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2/impl-s3/impl-s4 テスト仕様"
+title: "rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2/impl-s3/impl-s4/impl-s5 テスト仕様"
 created: "2026-12-06"
-updated: "2026-12-06"
+updated: "2026-12-07"
 owners: []
 relations:
   source:
@@ -37,9 +37,9 @@ relations:
   deferred-by: []
 ---
 
-# rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2/impl-s3/impl-s4 テスト仕様
+# rf#1206 frame-indexed PCM v1 impl-s0/impl-s1/impl-s2/impl-s3/impl-s4/impl-s5 テスト仕様
 
-> 本書は `impl-s0` の fail-closed/negative/non-regression test、`impl-s1` の host-internal metadata plane test、`impl-s2` の wire/shm/runner migration decision（経路A）test、`impl-s3` の crate-internal positive data plane deterministic test、`impl-s4` の public bridge/attestation integration test、および後続 slice へ残る runtime/formal/real ABI verification requirement を分離する。実行していない検証を Pass と書かない。
+> 本書は `impl-s0` の fail-closed/negative/non-regression test、`impl-s1` の host-internal metadata plane test、`impl-s2` の wire/shm/runner migration decision（経路A）test、`impl-s3` の crate-internal positive data plane deterministic test、`impl-s4` の public bridge/attestation integration test、`impl-s5` の production real ABI tiny-edge oracle、および後続 slice へ残る deterministic/formal/offline/consumer verification requirement を分離する。実行していない検証を Pass と書かない。
 
 ## Purpose
 
@@ -266,20 +266,26 @@ impl-s3 worker slice の必須 canonical laneは `mise run fmt-check`、`mise ru
 - exact plugin/instance/provenance/evidence/geometry/budget scopeを持つ `RuntimeVerified` だけが positive projectionになりうる。宣言、offline rf#1071 `Verified`、implementation availability、attach success、test-worker successは昇格しない。impl-s4 の test worker provenance不足は positive projectionではない。
 - capability rowは `Declared` に留める。positive runtime pass/tiny-edge independent oracle/real ABI evidenceがない間は `Verified` を発行しない。
 
-### impl-s5 deterministic hardening
+### impl-s5 production real ABI tiny-edge oracle（implemented in this slice）
+
+- 正規 VST3/CLAP ABI test plugin、real cdylib、`l1-runner`、production bridge attach、typed graph を通し、live transport independent click law を検証する。
+- case matrix: `W128/B1`, `W128/B127`, `W100/B1`, `W100/B99`, `W256/B1`, `W256/B255`, positive control `W128/B100`。activation/endpoint/compiler `max_frames` を `W` に揃え、measurement physical split は `B` frames + `W-B` frames とする。
+- warmup `Substituted(LatencyWarmup)` を除外し、`Observed` production `ProcessOutcomeReport` のみを split evidence に使う。
+- `SubmitDropped`、fallback、pass-through、result failure、outcome loss、report overflow、endpoint error、receipt loss zero を必須とする。
+- click oracle は host/runner の自己申告ではなく independent click law に基づく外部 oracle とする。observed click は sink PCM の stereo一致 0.5 impulse だけである。
+- positive control が Fail の ABI では tiny-edge row を Pass にしない。VST3/CLAP の verdict、artifact identity、raw log は cross-ABI 転用しない。
+- machine-readable row schema `rf1206.real-abi-row.v1` を `--nocapture` canonical logへ出力し、physical rows、provenance、independent/observed click frame、warmup exclusion、counters、fixture/runner hash、base/head SHA、verdict、failure detail を残す。
+- offline render oracle は本 slice の完了条件に引き上げず、後続 evidence slice で検証する。
+
+### impl-s5b deterministic hardening（deferred）
 
 - RT/negative/property/model verification。
 - sustained tiny blocks、alternating `1/(M-1)`、budget exhaustion、child stall、late completion、ring wraparound、submit channel full、reader lag。
 - completion ordering/ring reuse/generation/cutoff/sequence monotonicity。
 
-### impl-s6 real ABI oracle
+### impl-s6 consumer migration（deferred）
 
-- 正規 VST3/CLAP ABI test plugin で live/scheduled transport independent click law を検証する。
-- case matrix: `W128/B1`, `W128/B127`, `W100/B1`, `W100/B99`, `W256/B1`, `W256/B255`, positive control `W128/B100`。
-- warmup `Substituted(LatencyWarmup)` を除外し、`Observed` production `ProcessOutcomeReport` のみを split evidence に使う。
-- `SubmitDropped`、fallback、pass-through、result failure、outcome loss、receipt loss zero を必須とする。
-- click oracle は host/runner の自己申告ではなく independent click law に基づく外部 oracle とする。
-- offline render oracle も検証し、VST3/CLAP 両 ABI で個別に Pass を記録する。一方の ABI の Pass を他方へ転用しない。
+- Synvelis pin 更新、TIM-03 S1 の Unsupported cells 再判定、consumer evidence 更新は ruviform 側だけで完了させない。real ABI/formal/offline evidence の後に実施する。
 
 ## Pass laundering prohibition
 

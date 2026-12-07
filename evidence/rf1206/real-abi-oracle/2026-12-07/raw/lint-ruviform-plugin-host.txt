@@ -1,0 +1,4 @@
+$ mise run lint ruviform-plugin-host
+[lint] $ if [ "$#" -lt 1 ]; then
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.65s
+mbx[savings]: found 24.5 TiB logical of target/ whose checkouts left long ago. the estate has been settled.

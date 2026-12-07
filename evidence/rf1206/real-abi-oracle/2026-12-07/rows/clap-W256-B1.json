@@ -1,0 +1,98 @@
+{
+  "schema": "rf1206.real-abi-row.v1",
+  "abi": "clap",
+  "case": "W256/B1",
+  "base_sha": "66f923f520d64e06bdbeda8936a65f181c1d71ee",
+  "head_sha": "80346d4ce8f8388460f1ee874656bdc60b73d411",
+  "adapter_revision": "0.1.0",
+  "fixture_cdylib_path": "G:\\orca\\workspaces\\ruviform\\rf1206-real-abi-oracle\\target\\debug\\ruviform_plugin_test_clap.dll",
+  "fixture_cdylib_sha256": "85f0cc7d44db61675d2f12f5014aaad69a0249490c3c610f4440cad38d7f2e2b",
+  "runner_path": "G:\\orca\\workspaces\\ruviform\\rf1206-real-abi-oracle\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+  "runner_sha256": "1554617b150e8f29491bc012e7fa8d98afb4ca1f5c19c54707981a44505830c2",
+  "activation_geometry": {
+    "sample_rate": 48000,
+    "min_frames": 1,
+    "max_frames": 256,
+    "channels": 2
+  },
+  "endpoint_geometry": {
+    "max_frames": 256,
+    "channels": 2
+  },
+  "compiler_geometry": {
+    "max_frames": 256
+  },
+  "lookahead_blocks": 2,
+  "fixed_latency_frames": 512,
+  "window_frames": 256,
+  "split_frames": 1,
+  "opt_in_surface": true,
+  "physical_calls": [
+    {
+      "ordinal": 0,
+      "start": 0,
+      "frames": 1,
+      "provenance": "substituted_latency_warmup"
+    },
+    {
+      "ordinal": 1,
+      "start": 1,
+      "frames": 255,
+      "provenance": "substituted_latency_warmup"
+    },
+    {
+      "ordinal": 2,
+      "start": 256,
+      "frames": 1,
+      "provenance": "substituted_latency_warmup"
+    },
+    {
+      "ordinal": 3,
+      "start": 257,
+      "frames": 255,
+      "provenance": "substituted_latency_warmup"
+    },
+    {
+      "ordinal": 4,
+      "start": 512,
+      "frames": 1,
+      "provenance": "observed"
+    },
+    {
+      "ordinal": 5,
+      "start": 513,
+      "frames": 255,
+      "provenance": "observed"
+    }
+  ],
+  "independent_click_frame": 1,
+  "expected_click_output_frame": 513,
+  "observed_click_frame": 513,
+  "click_positions": [
+    513
+  ],
+  "click_match": true,
+  "warmup_exclusions": 4,
+  "counters": {
+    "measurement_passthrough_delta": 0,
+    "measurement_dropped_delta": 0,
+    "measurement_dropped_slot_busy_delta": 0,
+    "measurement_dropped_chan_full_delta": 0,
+    "measurement_results_failed_delta": 0,
+    "measurement_results_dropped_delta": 0,
+    "outcome_overflows": 0,
+    "outcome_overflows_before": 0,
+    "outcome_overflows_after": 0,
+    "outcome_loss_while_draining": 0,
+    "report_overflows": 0,
+    "report_overflows_before": 0,
+    "report_overflows_after": 0,
+    "report_loss_while_draining": 0,
+    "endpoint_errors": 0
+  },
+  "receipt_status": "Success",
+  "split_proof": true,
+  "verdict": "pass",
+  "failure_kind": null,
+  "failure_detail": ""
+}
