@@ -1,0 +1,8 @@
+$ cargo build --locked -p ruviform-plugin-export --bin ruviform-plugin-l1-runner
+   Compiling windows-sys v0.61.2
+   Compiling ruviform-plugin-export v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-export)
+mbx[progress]: 15s elapsed; 1 hits, 0 misses, 0 bypassed, 0 not looked up; ~1.13s compiler work saved
+mbx[progress]: 30s elapsed; 1 hits, 1 misses, 0 bypassed, 0 not looked up; ~1.13s compiler work saved
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 37.15s
+mbx[cache]: 1 hits, 2 misses; 0 B downloaded, 0 B uploaded, 25.7 MiB stored locally
+mbx[savings]: has saved 7d 12h across 14597 builds. this line is the only thanks it needs.

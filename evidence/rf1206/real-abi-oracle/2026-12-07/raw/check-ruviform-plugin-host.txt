@@ -1,0 +1,4 @@
+$ mise run check ruviform-plugin-host
+[check] $ cargo check --locked --all-targets -p ruviform-plugin-host
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.60s
+mbx[savings]: lent the same 1.1 TiB to every checkout at once. none of them has checked.

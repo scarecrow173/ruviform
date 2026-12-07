@@ -1,0 +1,170 @@
+{
+  "schema": "rf1206.real-abi-evidence-manifest.v1",
+  "base_sha": "66f923f520d64e06bdbeda8936a65f181c1d71ee",
+  "implementation_head_sha": "80346d4ce8f8388460f1ee874656bdc60b73d411",
+  "implementation_tree_sha": "0245ceab9ea690af8991f34e5439f3e2545b6724",
+  "rows_jsonl_sha256": "ea4780cc0e89b296e4918def09fa23325dbabb5c29d0a2d8a3fc54cf25298217",
+  "matrix_json_sha256": "a66fd88c2acb10a7cd70a8ddc9f3b3bfd8fcd11b24a717875326aae70b87a310",
+  "artifacts": {
+    "clap": {
+      "fixture_cdylib_path": "G:\\orca\\workspaces\\ruviform\\rf1206-real-abi-oracle\\target\\debug\\ruviform_plugin_test_clap.dll",
+      "fixture_cdylib_sha256": "85f0cc7d44db61675d2f12f5014aaad69a0249490c3c610f4440cad38d7f2e2b",
+      "runner_path": "G:\\orca\\workspaces\\ruviform\\rf1206-real-abi-oracle\\target\\debug\\ruviform-plugin-test-clap-l1-runner.exe",
+      "runner_sha256": "1554617b150e8f29491bc012e7fa8d98afb4ca1f5c19c54707981a44505830c2",
+      "adapter_revision": "0.1.0"
+    },
+    "vst3": {
+      "fixture_cdylib_path": "G:\\orca\\workspaces\\ruviform\\rf1206-real-abi-oracle\\target\\debug\\ruviform_plugin_test_vst3.dll",
+      "fixture_cdylib_sha256": "c94528fbcfc9be0ec955cd83d2c041e8382664718f11a98f32e6a6619b20251d",
+      "runner_path": "G:\\orca\\workspaces\\ruviform\\rf1206-real-abi-oracle\\target\\debug\\ruviform-plugin-test-vst3-l1-runner.exe",
+      "runner_sha256": "2c0107cdd67eda388294f50133b7302f130b9570569e129f5e3797692a18adf9",
+      "adapter_revision": "0.1.0"
+    }
+  },
+  "lanes": [
+    {
+      "name": "fmt-check",
+      "command": "mise run fmt-check",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/fmt-check.txt",
+      "log_sha256": "845243e7854e1e87a9378bb045f51e15771386351a3e96f3422a7fbfcf41e109",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    {
+      "name": "check-l1-real-plugin",
+      "command": "mise run check-l1-real-plugin",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/check-l1-real-plugin.txt",
+      "log_sha256": "0c9b8d3bf39b08a5e5fe946717a661b33056afefde166c0a0549040deb7224b4",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    {
+      "name": "lint-l1-real-plugin",
+      "command": "mise run lint-l1-real-plugin",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/lint-l1-real-plugin.txt",
+      "log_sha256": "1996683ab8c136ad065e17d50d36505aaf77042ce396f4f55d6d12211f323240",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    {
+      "name": "test-l1-real-plugin",
+      "command": "mise run test-l1-real-plugin",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/test-l1-real-plugin.txt",
+      "log_sha256": "d1986957cd0ec785c603c16a02cd8f1cc039b38df30506236becea4380c81a18",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    {
+      "name": "check-ruviform-plugin-host",
+      "command": "mise run check ruviform-plugin-host",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/check-ruviform-plugin-host.txt",
+      "log_sha256": "41134a035a33ca826e6ec2c58bb31e0dafb665933f2923c325e87952ff82262c",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    {
+      "name": "lint-ruviform-plugin-host",
+      "command": "mise run lint ruviform-plugin-host",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/lint-ruviform-plugin-host.txt",
+      "log_sha256": "870f140deeb07492fab3a2416166f4834a2ce8cf57287bc323ed0425491946fb",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    {
+      "name": "test-ruviform-plugin-host",
+      "command": "mise run test ruviform-plugin-host",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/test-ruviform-plugin-host-retry-final.txt",
+      "log_sha256": "c918e6ef4965c0fa2996e10d3c025f332a90408e2efc707a07095c19653ab5ed",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    {
+      "name": "check-ruviform-audio-plugin-bridge",
+      "command": "mise run check ruviform-audio-plugin-bridge",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/check-ruviform-audio-plugin-bridge.txt",
+      "log_sha256": "bac0353d171aece36fae92ff4b4c83e2251f702f5730fed1eed8ddc6ecaf6202",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    {
+      "name": "lint-ruviform-audio-plugin-bridge",
+      "command": "mise run lint ruviform-audio-plugin-bridge",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/lint-ruviform-audio-plugin-bridge.txt",
+      "log_sha256": "8f7012df41a949efe271ab8504e0e363ab871f5300ccfc35e3278742e194c1f0",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    {
+      "name": "test-ruviform-audio-plugin-bridge",
+      "command": "mise run test ruviform-audio-plugin-bridge",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/test-ruviform-audio-plugin-bridge-retry-final.txt",
+      "log_sha256": "ec34ca7f504d74b80c42bf12718406479bdf3e80a8cebb454793f813fb1816b8",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    {
+      "name": "test-rt",
+      "command": "mise run test-rt",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/test-rt.txt",
+      "log_sha256": "51d6e998b047ba0959e2c6a904efed19bdb0978ffc8c44fd5234abcd1a94f46e",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    {
+      "name": "test-ci-daily",
+      "command": "mise run test-ci-daily",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/test-ci-daily.txt",
+      "log_sha256": "65244dcca2083e4546214bd75e74e6b8cb175e3a0674c34fa5d50cffe3b8b190",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    {
+      "name": "test-ci-tracker",
+      "command": "mise run test-ci-tracker",
+      "exit": 0,
+      "result": "Pass",
+      "log": "evidence/rf1206/real-abi-oracle/2026-12-07/raw/test-ci-tracker.txt",
+      "log_sha256": "919ffe7a3308917220611ed07b2f721fa23ade3cc2cb742fc7507c36410cc45d",
+      "exit_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    }
+  ],
+  "initial_failure": {
+    "lint-l1-real-plugin": "raw/lint-l1-real-plugin-initial-failure.txt",
+    "exit": 101,
+    "log_sha256": "42acf5cf73d40645fb4c889de5b8fa7f5b111a8cee3d597a530117ae6f7cb262"
+  },
+  "infrastructure_retry": {
+    "test-ruviform-plugin-host": "raw/test-ruviform-plugin-host-initial-infrastructure-failure.txt",
+    "exit": 101,
+    "log_sha256": "a4cf0b96164efb569fc190073a6d22e266aa4d086c40c370b42bddeac3422f73"
+  },
+  "transient_retry": {
+    "test-ruviform-audio-plugin-bridge": "raw/test-ruviform-audio-plugin-bridge-initial-spawnfailure.txt",
+    "exit": 101,
+    "log_sha256": "5f8f16cb292fea69fbed72986c8ccb9e48f032f0c17f48b2bb1971c854726885"
+  },
+  "superseded_aborts": [
+    {
+      "test-rt": "raw/test-rt-aborted-pre-schema-amend.txt",
+      "exit": 130,
+      "log_sha256": "1594119f681aabbf9302c2eb99fab4e99c644a1ec8f28d4817639dca78fd1b2b"
+    },
+    {
+      "test-rt": "raw/test-rt-aborted-pre-adapter-revision-amend.txt",
+      "exit": 130,
+      "log_sha256": "94fd63d05527b36713f14a513a4a21b0d4fa026c1b18f0523c7d9a872c2de2ec"
+    }
+  ]
+}

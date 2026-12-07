@@ -1,0 +1,528 @@
+[lint-l1-real-plugin] $ cargo clippy -p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --all-targets --features ruviform-plugin-clap/host,ruviform-plugin-vst3/host,ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner -- -D warnings
+    Checking ruviform-media-core v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-media-core)
+    Checking ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-io-file)
+    Checking ruviform-rt v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-rt)
+    Checking ruviform-math v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-math)
+    Checking ruviform-audio-core v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-audio-core)
+    Checking ruviform-video-core v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-video-core)
+    Checking ruviform-observability v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-observability)
+    Checking ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-exec)
+    Checking ruviform-graph v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-graph)
+    Checking ruviform-midi-device v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-midi-device)
+    Checking ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-core)
+    Checking ruviform-media-io v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-media-io)
+    Checking ruviform-dsp v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-dsp)
+    Checking ruviform-audio-analysis v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-audio-analysis)
+    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-audio)
+    Checking ruviform-plugin-export v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-export)
+    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-host)
+    Checking ruviform-plugin-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-vst3)
+    Checking ruviform-plugin-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-clap)
+    Checking ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-test-clap)
+    Checking ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-test-vst3)
+    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-audio-plugin-bridge)
+    Checking ruviform-audio-test v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-audio-test)
+error: redundant closure
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:2417:53
+     |
+2417 |         let fixed_latency_frames = budget.map_or(0, |b| b.fixed_latency_frames());
+     |                                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the method itself: `ruviform_plugin_core::FrameIndexedPcmBudget::fixed_latency_frames`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#redundant_closure_for_method_calls
+     = note: `-D clippy::redundant-closure-for-method-calls` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::redundant_closure_for_method_calls)]`
+
+error: this function has too many lines (310/100)
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:2606:5
+     |
+2606 | /     fn run_frame_indexed_case(
+2607 | |         case: FrameOracleCase,
+2608 | |         positive_control_pass: bool,
+2609 | |     ) -> FrameOracleOutcome {
+     | |___________________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#too_many_lines
+     = note: `-D clippy::too-many-lines` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::too_many_lines)]`
+
+error: consider adding a `;` to the last statement for consistent formatting
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:2670:21
+     |
+2670 | /                     measurement_before = rig
+2671 | |                         .base
+2672 | |                         .host
+2673 | |                         .audio_counters(rig.base.handle)
+2674 | |                         .expect("audio counters")
+     | |_________________________________________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#semicolon_if_nothing_returned
+     = note: `-D clippy::semicolon-if-nothing-returned` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::semicolon_if_nothing_returned)]`
+help: add a `;` here
+     |
+2670 |                     measurement_before = rig
+ ...
+2673 |                         .audio_counters(rig.base.handle)
+2674 ~                         .expect("audio counters");
+     |
+
+error: casting `u64` to `usize` may truncate the value on targets with 32-bit wide pointers
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:2804:22
+     |
+2804 |         for index in u64::from(rig.fixed_latency_frames) as usize..left_stream.len() {
+     |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: if this is intentional allow the lint with `#[allow(clippy::cast_possible_truncation)]` ...
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#cast_possible_truncation
+     = note: `-D clippy::cast-possible-truncation` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::cast_possible_truncation)]`
+help: ... or use `try_from` and handle the error accordingly
+     |
+2804 -         for index in u64::from(rig.fixed_latency_frames) as usize..left_stream.len() {
+2804 +         for index in usize::try_from(u64::from(rig.fixed_latency_frames))..left_stream.len() {
+     |
+
+error: used underscore-prefixed binding
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:2879:14
+     |
+2879 |         drop(_runtime);
+     |              ^^^^^^^^
+     |
+note: binding is defined here
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:2869:13
+     |
+2869 |             _runtime,
+     |             ^^^^^^^^
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#used_underscore_binding
+     = note: `-D clippy::used-underscore-binding` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::used_underscore_binding)]`
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:2958:9
+     |
+2958 | / ...   json.push_str(&format!(
+2959 | | ...       ",\"abi\":\"clap\",\"case\":\"{}\",\"base_sha\":\"{}\",\"head_sha\":\"{}\",\"adapter_revision\":\"clack-0.2.0+ruviform...
+2960 | | ...       case.name,
+2961 | | ...       json_escape(&git_rev(&["merge-base", "HEAD", "origin/main"])),
+2962 | | ...       json_escape(&git_rev(&["rev-parse", "HEAD"])),
+2963 | | ...   ));
+     | |________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+     = note: `-D clippy::format-push-string` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::format_push_string)]`
+help: consider using `write!` to avoid the extra allocation
+     |
+2958 ~         let _ = write!(json, ",\"abi\":\"clap\",\"case\":\"{}\",\"base_sha\":\"{}\",\"head_sha\":\"{}\",\"adapter_revision\":\"clack-0.2.0+ruviform-plugin-clap-host\"",
+2959 +             case.name,
+2960 +             json_escape(&git_rev(&["merge-base", "HEAD", "origin/main"])),
+2961 ~             json_escape(&git_rev(&["rev-parse", "HEAD"])));
+     |
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:2964:9
+     |
+2964 | /         json.push_str(&format!(
+2965 | |             ",\"fixture_cdylib_path\":\"{}\",\"fixture_cdylib_sha256\":\"{}\",\"runner_path\":\"{}\",\"runner_sha256\":\"{}\"",
+2966 | |             json_escape(&fixture.display().to_string()),
+2967 | |             sha256_file(&fixture),
+2968 | |             json_escape(&runner.display().to_string()),
+2969 | |             sha256_file(&runner),
+2970 | |         ));
+     | |__________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+help: consider using `write!` to avoid the extra allocation
+     |
+2964 ~         let _ = write!(json, ",\"fixture_cdylib_path\":\"{}\",\"fixture_cdylib_sha256\":\"{}\",\"runner_path\":\"{}\",\"runner_sha256\":\"{}\"",
+2965 +             json_escape(&fixture.display().to_string()),
+2966 +             sha256_file(&fixture),
+2967 +             json_escape(&runner.display().to_string()),
+2968 ~             sha256_file(&runner));
+     |
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:2971:9
+     |
+2971 | / ...   json.push_str(&format!(
+2972 | | ...       ",\"activation_geometry\":{{\"sample_rate\":48000,\"min_frames\":1,\"max_frames\":{}}},\"endpoint_geometry\":{{\"max_f...
+2973 | | ...       case.window, case.window, case.window
+2974 | | ...   ));
+     | |________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+help: consider using `write!` to avoid the extra allocation
+     |
+2971 ~         let _ = write!(json, ",\"activation_geometry\":{{\"sample_rate\":48000,\"min_frames\":1,\"max_frames\":{}}},\"endpoint_geometry\":{{\"max_frames\":{},\"channels\":2}},\"compiler_geometry\":{{\"max_frames\":{}}}",
+2972 ~             case.window, case.window, case.window);
+     |
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:2975:9
+     |
+2975 | /         json.push_str(&format!(
+2976 | |             ",\"lookahead_blocks\":{},\"fixed_latency_frames\":{},\"window_frames\":{},\"split_frames\":{},\"opt_in_surface\":{}",
+2977 | |             outcome.lookahead_blocks,
+2978 | |             outcome.fixed_latency_frames,
+...    |
+2981 | |             outcome.surface_ok,
+2982 | |         ));
+     | |__________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+help: consider using `write!` to avoid the extra allocation
+     |
+2975 ~         let _ = write!(json, ",\"lookahead_blocks\":{},\"fixed_latency_frames\":{},\"window_frames\":{},\"split_frames\":{},\"opt_in_surface\":{}",
+2976 +             outcome.lookahead_blocks,
+2977 +             outcome.fixed_latency_frames,
+2978 +             case.window,
+2979 +             case.split,
+2980 ~             outcome.surface_ok);
+     |
+
+error: redundant closure
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:2433:53
+     |
+2433 |         let fixed_latency_frames = budget.map_or(0, |b| b.fixed_latency_frames());
+     |                                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the method itself: `ruviform_plugin_core::FrameIndexedPcmBudget::fixed_latency_frames`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#redundant_closure_for_method_calls
+     = note: `-D clippy::redundant-closure-for-method-calls` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::redundant_closure_for_method_calls)]`
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:2983:9
+     |
+2983 | / ...   json.push_str(&format!(
+2984 | | ...       ",\"physical_calls\":[{}],\"independent_click_frame\":{},\"expected_click_output_frame\":{},\"observed_click_frame\":{...
+2985 | | ...       physical,
+2986 | | ...       outcome.independent_click_frame,
+...    |
+2991 | | ...       outcome.warmup_exclusions,
+2992 | | ...   ));
+     | |________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+help: consider using `write!` to avoid the extra allocation
+     |
+2983 ~         let _ = write!(json, ",\"physical_calls\":[{}],\"independent_click_frame\":{},\"expected_click_output_frame\":{},\"observed_click_frame\":{},\"click_positions\":[{}],\"click_match\":{},\"warmup_exclusions\":{}",
+2984 +             physical,
+2985 +             outcome.independent_click_frame,
+2986 +             outcome.expected_click_output_frame,
+2987 +             observed,
+2988 +             clicks,
+2989 +             outcome.click_match,
+2990 ~             outcome.warmup_exclusions);
+     |
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:2993:9
+     |
+2993 | / ...   json.push_str(&format!(
+2994 | | ...       ",\"counters\":{{\"measurement_passthrough_delta\":{},\"measurement_dropped_delta\":{},\"measurement_dropped_slot_busy...
+2995 | | ...       outcome.measurement_passthrough_delta,
+2996 | | ...       outcome.measurement_dropped_delta,
+...    |
+3003 | | ...       outcome.endpoint_errors,
+3004 | | ...   ));
+     | |________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+help: consider using `write!` to avoid the extra allocation
+     |
+2993 ~         let _ = write!(json, ",\"counters\":{{\"measurement_passthrough_delta\":{},\"measurement_dropped_delta\":{},\"measurement_dropped_slot_busy_delta\":{},\"measurement_dropped_chan_full_delta\":{},\"measurement_results_failed_delta\":{},\"measurement_results_dropped_delta\":{},\"outcome_overflows\":{},\"report_overflows\":{},\"endpoint_errors\":{}}}",
+2994 +             outcome.measurement_passthrough_delta,
+2995 +             outcome.measurement_dropped_delta,
+2996 +             outcome.measurement_dropped_slot_busy_delta,
+2997 +             outcome.measurement_dropped_chan_full_delta,
+2998 +             outcome.measurement_results_failed_delta,
+2999 +             outcome.measurement_results_dropped_delta,
+3000 +             outcome.outcome_overflows,
+3001 +             outcome.report_overflows,
+3002 ~             outcome.endpoint_errors);
+     |
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:3005:9
+     |
+3005 | /         json.push_str(&format!(
+3006 | |             ",\"receipt_status\":\"{}\",\"split_proof\":{},\"verdict\":\"{}\",\"failure_kind\":{},\"failure_detail\":\"{}\"}}",
+3007 | |             json_escape(&outcome.receipt_status),
+3008 | |             outcome.split_proof,
+...    |
+3011 | |             json_escape(&outcome.failure_detail),
+3012 | |         ));
+     | |__________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+help: consider using `write!` to avoid the extra allocation
+     |
+3005 ~         let _ = write!(json, ",\"receipt_status\":\"{}\",\"split_proof\":{},\"verdict\":\"{}\",\"failure_kind\":{},\"failure_detail\":\"{}\"}}",
+3006 +             json_escape(&outcome.receipt_status),
+3007 +             outcome.split_proof,
+3008 +             outcome.verdict,
+3009 +             failure_kind,
+3010 ~             json_escape(&outcome.failure_detail));
+     |
+
+error: this function has too many lines (310/100)
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:2622:5
+     |
+2622 | /     fn run_frame_indexed_case(
+2623 | |         case: FrameOracleCase,
+2624 | |         positive_control_pass: bool,
+2625 | |     ) -> FrameOracleOutcome {
+     | |___________________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#too_many_lines
+     = note: `-D clippy::too-many-lines` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::too_many_lines)]`
+
+error: consider adding a `;` to the last statement for consistent formatting
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:2686:21
+     |
+2686 | /                     measurement_before = rig
+2687 | |                         .base
+2688 | |                         .host
+2689 | |                         .audio_counters(rig.base.handle)
+2690 | |                         .expect("audio counters")
+     | |_________________________________________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#semicolon_if_nothing_returned
+     = note: `-D clippy::semicolon-if-nothing-returned` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::semicolon_if_nothing_returned)]`
+help: add a `;` here
+     |
+2686 |                     measurement_before = rig
+ ...
+2689 |                         .audio_counters(rig.base.handle)
+2690 ~                         .expect("audio counters");
+     |
+
+error: casting `u64` to `usize` may truncate the value on targets with 32-bit wide pointers
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:2820:22
+     |
+2820 |         for index in u64::from(rig.fixed_latency_frames) as usize..left_stream.len() {
+     |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: if this is intentional allow the lint with `#[allow(clippy::cast_possible_truncation)]` ...
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#cast_possible_truncation
+     = note: `-D clippy::cast-possible-truncation` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::cast_possible_truncation)]`
+help: ... or use `try_from` and handle the error accordingly
+     |
+2820 -         for index in u64::from(rig.fixed_latency_frames) as usize..left_stream.len() {
+2820 +         for index in usize::try_from(u64::from(rig.fixed_latency_frames))..left_stream.len() {
+     |
+
+error: used underscore-prefixed binding
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:2895:14
+     |
+2895 |         drop(_runtime);
+     |              ^^^^^^^^
+     |
+note: binding is defined here
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:2885:13
+     |
+2885 |             _runtime,
+     |             ^^^^^^^^
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#used_underscore_binding
+     = note: `-D clippy::used-underscore-binding` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::used_underscore_binding)]`
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:2974:9
+     |
+2974 | / ...   json.push_str(&format!(
+2975 | | ...       ",\"abi\":\"vst3\",\"case\":\"{}\",\"base_sha\":\"{}\",\"head_sha\":\"{}\",\"adapter_revision\":\"vst3-0.3.0+ruviform-...
+2976 | | ...       case.name,
+2977 | | ...       json_escape(&git_rev(&["merge-base", "HEAD", "origin/main"])),
+2978 | | ...       json_escape(&git_rev(&["rev-parse", "HEAD"])),
+2979 | | ...   ));
+     | |________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+     = note: `-D clippy::format-push-string` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::format_push_string)]`
+help: consider using `write!` to avoid the extra allocation
+     |
+2974 ~         let _ = write!(json, ",\"abi\":\"vst3\",\"case\":\"{}\",\"base_sha\":\"{}\",\"head_sha\":\"{}\",\"adapter_revision\":\"vst3-0.3.0+ruviform-plugin-vst3-host\"",
+2975 +             case.name,
+2976 +             json_escape(&git_rev(&["merge-base", "HEAD", "origin/main"])),
+2977 ~             json_escape(&git_rev(&["rev-parse", "HEAD"])));
+     |
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:2980:9
+     |
+2980 | /         json.push_str(&format!(
+2981 | |             ",\"fixture_cdylib_path\":\"{}\",\"fixture_cdylib_sha256\":\"{}\",\"runner_path\":\"{}\",\"runner_sha256\":\"{}\"",
+2982 | |             json_escape(&fixture.display().to_string()),
+2983 | |             sha256_file(&fixture),
+2984 | |             json_escape(&runner.display().to_string()),
+2985 | |             sha256_file(&runner),
+2986 | |         ));
+     | |__________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+help: consider using `write!` to avoid the extra allocation
+     |
+2980 ~         let _ = write!(json, ",\"fixture_cdylib_path\":\"{}\",\"fixture_cdylib_sha256\":\"{}\",\"runner_path\":\"{}\",\"runner_sha256\":\"{}\"",
+2981 +             json_escape(&fixture.display().to_string()),
+2982 +             sha256_file(&fixture),
+2983 +             json_escape(&runner.display().to_string()),
+2984 ~             sha256_file(&runner));
+     |
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:2987:9
+     |
+2987 | / ...   json.push_str(&format!(
+2988 | | ...       ",\"activation_geometry\":{{\"sample_rate\":48000,\"min_frames\":1,\"max_frames\":{}}},\"endpoint_geometry\":{{\"max_f...
+2989 | | ...       case.window, case.window, case.window
+2990 | | ...   ));
+     | |________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+help: consider using `write!` to avoid the extra allocation
+     |
+2987 ~         let _ = write!(json, ",\"activation_geometry\":{{\"sample_rate\":48000,\"min_frames\":1,\"max_frames\":{}}},\"endpoint_geometry\":{{\"max_frames\":{},\"channels\":2}},\"compiler_geometry\":{{\"max_frames\":{}}}",
+2988 ~             case.window, case.window, case.window);
+     |
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:2991:9
+     |
+2991 | /         json.push_str(&format!(
+2992 | |             ",\"lookahead_blocks\":{},\"fixed_latency_frames\":{},\"window_frames\":{},\"split_frames\":{},\"opt_in_surface\":{}",
+2993 | |             outcome.lookahead_blocks,
+2994 | |             outcome.fixed_latency_frames,
+...    |
+2997 | |             outcome.surface_ok,
+2998 | |         ));
+     | |__________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+help: consider using `write!` to avoid the extra allocation
+     |
+2991 ~         let _ = write!(json, ",\"lookahead_blocks\":{},\"fixed_latency_frames\":{},\"window_frames\":{},\"split_frames\":{},\"opt_in_surface\":{}",
+2992 +             outcome.lookahead_blocks,
+2993 +             outcome.fixed_latency_frames,
+2994 +             case.window,
+2995 +             case.split,
+2996 ~             outcome.surface_ok);
+     |
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:2999:9
+     |
+2999 | / ...   json.push_str(&format!(
+3000 | | ...       ",\"physical_calls\":[{}],\"independent_click_frame\":{},\"expected_click_output_frame\":{},\"observed_click_frame\":{...
+3001 | | ...       physical,
+3002 | | ...       outcome.independent_click_frame,
+...    |
+3007 | | ...       outcome.warmup_exclusions,
+3008 | | ...   ));
+     | |________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+help: consider using `write!` to avoid the extra allocation
+     |
+2999 ~         let _ = write!(json, ",\"physical_calls\":[{}],\"independent_click_frame\":{},\"expected_click_output_frame\":{},\"observed_click_frame\":{},\"click_positions\":[{}],\"click_match\":{},\"warmup_exclusions\":{}",
+3000 +             physical,
+3001 +             outcome.independent_click_frame,
+3002 +             outcome.expected_click_output_frame,
+3003 +             observed,
+3004 +             clicks,
+3005 +             outcome.click_match,
+3006 ~             outcome.warmup_exclusions);
+     |
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:3009:9
+     |
+3009 | / ...   json.push_str(&format!(
+3010 | | ...       ",\"counters\":{{\"measurement_passthrough_delta\":{},\"measurement_dropped_delta\":{},\"measurement_dropped_slot_busy...
+3011 | | ...       outcome.measurement_passthrough_delta,
+3012 | | ...       outcome.measurement_dropped_delta,
+...    |
+3019 | | ...       outcome.endpoint_errors,
+3020 | | ...   ));
+     | |________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+help: consider using `write!` to avoid the extra allocation
+     |
+3009 ~         let _ = write!(json, ",\"counters\":{{\"measurement_passthrough_delta\":{},\"measurement_dropped_delta\":{},\"measurement_dropped_slot_busy_delta\":{},\"measurement_dropped_chan_full_delta\":{},\"measurement_results_failed_delta\":{},\"measurement_results_dropped_delta\":{},\"outcome_overflows\":{},\"report_overflows\":{},\"endpoint_errors\":{}}}",
+3010 +             outcome.measurement_passthrough_delta,
+3011 +             outcome.measurement_dropped_delta,
+3012 +             outcome.measurement_dropped_slot_busy_delta,
+3013 +             outcome.measurement_dropped_chan_full_delta,
+3014 +             outcome.measurement_results_failed_delta,
+3015 +             outcome.measurement_results_dropped_delta,
+3016 +             outcome.outcome_overflows,
+3017 +             outcome.report_overflows,
+3018 ~             outcome.endpoint_errors);
+     |
+
+error: `format!(..)` appended to existing `String`
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:3021:9
+     |
+3021 | /         json.push_str(&format!(
+3022 | |             ",\"receipt_status\":\"{}\",\"split_proof\":{},\"verdict\":\"{}\",\"failure_kind\":{},\"failure_detail\":\"{}\"}}",
+3023 | |             json_escape(&outcome.receipt_status),
+3024 | |             outcome.split_proof,
+...    |
+3027 | |             json_escape(&outcome.failure_detail),
+3028 | |         ));
+     | |__________^
+     |
+     = note: you may need to import the `std::fmt::Write` trait
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#format_push_string
+help: consider using `write!` to avoid the extra allocation
+     |
+3021 ~         let _ = write!(json, ",\"receipt_status\":\"{}\",\"split_proof\":{},\"verdict\":\"{}\",\"failure_kind\":{},\"failure_detail\":\"{}\"}}",
+3022 +             json_escape(&outcome.receipt_status),
+3023 +             outcome.split_proof,
+3024 +             outcome.verdict,
+3025 +             failure_kind,
+3026 ~             json_escape(&outcome.failure_detail));
+     |
+
+error: this lint expectation is unfulfilled
+    --> crates\ruviform-plugin-test-clap\tests\l1_real_test_plugin_e2e.rs:3019:14
+     |
+3019 |     #[expect(clippy::too_many_lines)]
+     |              ^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `-D unfulfilled-lint-expectations` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(unfulfilled_lint_expectations)]`
+
+error: this lint expectation is unfulfilled
+    --> crates\ruviform-plugin-test-vst3\tests\l1_real_test_plugin_e2e.rs:3035:14
+     |
+3035 |     #[expect(clippy::too_many_lines)]
+     |              ^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `-D unfulfilled-lint-expectations` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(unfulfilled_lint_expectations)]`
+
+error: could not compile `ruviform-plugin-test-clap` (test "l1_real_test_plugin_e2e") due to 13 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `ruviform-plugin-test-vst3` (test "l1_real_test_plugin_e2e") due to 13 previous errors
+mbx[cache]: 7 hits, 43 misses; 0 B downloaded, 0 B uploaded, 6.9 MiB stored locally
+mbx[savings]: 1.1 TiB of outputs materialized without a copy. the copy machine stays off.
+[lint-l1-real-plugin] ERROR task failed

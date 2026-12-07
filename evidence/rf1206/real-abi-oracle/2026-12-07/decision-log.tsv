@@ -1,0 +1,6 @@
+ts	phase	decision	why	evidence	result
+2026-12-07T01:44:48Z	implementation	kept oracle test-only	production real ABI matrix passed without an oracle failure; no production invariant fix was justified	rows.jsonl	pass
+2026-12-07T01:44:48Z	evidence	recorded overflow brackets	outcome/report overflow evidence includes before/after/while-draining fields rather than only cumulative scalars	rows.jsonl schema rf1206.real-abi-row.v1	pass
+2026-12-07T01:44:48Z	infrastructure	rebuilt missing reference L1 runner fixture	package-scoped host test requires the export runner helper; mise build prepared the fixture and the canonical test command was rerun unchanged	raw/setup-l1-reference-runner-mise.txt	pass
+2026-12-07T01:44:48Z	evidence	used production adapter revision	row artifact identity now matches the host ADAPTER_REVISION surface instead of an ad-hoc binding string	rows.jsonl	pass
+2026-12-07T01:44:48Z	verification	retried bridge test after transient child spawn transport failure	initial failure was preserved and the unchanged canonical command passed on retry; no production defect was inferred	raw/test-ruviform-audio-plugin-bridge-initial-spawnfailure.txt; raw/test-ruviform-audio-plugin-bridge-retry-final.txt	pass

@@ -1,0 +1,545 @@
+$ mise run test-rt
+[test-rt] $ cargo test --workspace rt_
+   Compiling unicode-ident v1.0.27
+   Compiling log v0.4.35
+   Compiling serde_core v1.0.229
+   Compiling memchr v2.8.3
+   Compiling serde_json v1.0.154
+   Compiling autocfg v1.5.1
+   Compiling zerocopy v0.8.63
+   Compiling windows-sys v0.61.2
+   Compiling serde v1.0.229
+   Compiling smallvec v1.16.5
+   Compiling getrandom v0.4.3
+   Compiling regex-syntax v0.8.11
+   Compiling find-msvc-tools v0.1.15
+   Compiling shlex v2.0.1
+   Compiling ruviform-observability v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-observability)
+   Compiling simd-adler32 v0.3.10
+   Compiling proc-macro2 v1.0.107
+   Compiling crc32fast v1.5.5
+   Compiling adler2 v2.0.1
+   Compiling num-traits v0.2.19
+   Compiling audio_thread_priority v0.38.0
+   Compiling ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-io-file)
+   Compiling core_detect v1.0.0
+   Compiling bytemuck v1.25.2
+   Compiling lazy_static v1.5.1
+   Compiling strength_reduce v0.2.4
+   Compiling quote v1.0.47
+   Compiling rand_core v0.10.1
+   Compiling miniz_oxide v0.9.1
+   Compiling once_cell v1.21.4
+   Compiling regex-lite v0.1.9
+   Compiling pkg-config v0.3.34
+   Compiling fastrand v2.5.0
+   Compiling ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-exec)
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling fnv v1.0.7
+   Compiling wait-timeout v0.2.1
+   Compiling bit-vec v0.10.2
+   Compiling quick-error v1.2.3
+   Compiling cpufeatures v0.3.1
+   Compiling extended v0.1.0
+   Compiling rand_xorshift v0.5.0
+   Compiling unarray v0.1.4
+   Compiling anstyle v1.0.14
+   Compiling serde_derive v1.0.229
+   Compiling fearless_simd_macros v0.1.0
+   Compiling zerocopy-derive v0.8.63
+   Compiling bit-set v0.11.1
+   Compiling once_cell_polyfill v1.70.2
+   Compiling utf8parse v0.2.2
+   Compiling chacha20 v0.10.2
+   Compiling flate2 v1.1.11
+   Compiling ruviform-midi-device v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-midi-device)
+   Compiling num-complex v0.4.6
+   Compiling num-integer v0.1.47
+   Compiling jobserver v0.1.35
+   Compiling anstyle-query v1.1.5
+   Compiling camino v1.2.6
+   Compiling thiserror v2.0.21
+   Compiling anstyle-wincon v3.0.11
+   Compiling ruviform-math v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-math)
+   Compiling anstyle-parse v1.0.0
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling tempfile v3.27.0
+   Compiling rand v0.10.3
+   Compiling colorchoice v1.0.5
+   Compiling cc v1.11.1
+   Compiling primal-check v0.3.4
+   Compiling transpose v0.2.3
+   Compiling thiserror-impl v2.0.21
+   Compiling ruviform-dsp v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-dsp)
+   Compiling ruviform-ui v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-ui)
+   Compiling scopeguard v1.2.0
+   Compiling zstd-safe v8.2.0
+   Compiling rusty-fork v0.3.1
+   Compiling ppv-lite86 v0.2.21
+   Compiling cargo-platform v0.1.9
+   Compiling anstream v1.0.0
+mbx[progress]: 15s elapsed; 84 hits, 1 misses, 1 bypassed, 0 not looked up; ~1m 34s compiler work saved
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling rustfft v6.4.1
+   Compiling semver v1.0.28
+   Compiling ruviform-audio-analysis v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-audio-analysis)
+   Compiling miniz_oxide v0.8.9
+   Compiling fdeflate v0.3.7
+   Compiling proptest v1.12.0
+   Compiling rand_chacha v0.3.1
+   Compiling either v1.19.0
+   Compiling base64 v0.22.1
+   Compiling version_check v0.9.5
+   Compiling windows-interface v0.59.3
+   Compiling windows-implement v0.60.2
+   Compiling symphonia-core v0.6.1
+   Compiling ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-audio)
+   Compiling aho-corasick v1.1.5
+   Compiling windows-strings v0.5.1
+   Compiling cargo_metadata v0.19.2
+   Compiling png v0.18.1
+   Compiling rand v0.8.8
+   Compiling windows-result v0.4.1
+   Compiling heck v0.5.0
+   Compiling clap_lex v1.1.1
+   Compiling strsim v0.11.1
+   Compiling ruviform-io-wav v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-io-wav)
+   Compiling windows-threading v0.2.1
+   Compiling symphonia-metadata v0.6.1
+   Compiling symphonia-codec-adpcm v0.6.1
+   Compiling symphonia-codec-pcm v0.6.1
+   Compiling regex-automata v0.4.18
+   Compiling generic-array v0.14.7
+   Compiling windows-core v0.62.2
+   Compiling shared_memory v0.12.4
+   Compiling clap_derive v4.6.7
+   Compiling tinyvec v1.13.3
+   Compiling typenum v1.20.1
+   Compiling clap_builder v4.6.7
+   Compiling winapi v0.3.9
+   Compiling alloca v0.4.0
+   Compiling symphonia-common v0.6.1
+   Compiling symphonia-format-riff v0.6.1
+   Compiling half v2.7.1
+   Compiling ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-host)
+   Compiling ruviform-plugin-export v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-export)
+   Compiling regex v1.13.1
+   Compiling windows-collections v0.3.2
+   Compiling windows-numerics v0.3.1
+   Compiling windows-future v0.3.2
+   Compiling unicode-normalization v0.1.26
+   Compiling winapi-util v0.1.11
+   Compiling symphonia-bundle-flac v0.6.1
+   Compiling symphonia-format-ogg v0.6.1
+   Compiling symphonia-codec-vorbis v0.6.1
+   Compiling symphonia-format-mkv v0.6.1
+   Compiling ruviform-ui-test v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-ui-test)
+   Compiling clap v4.6.7
+   Compiling windows v0.62.2
+   Compiling ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-audio-plugin-bridge)
+   Compiling encoding_rs v0.8.44
+   Compiling ciborium-io v0.2.2
+   Compiling ruviform-io-archive v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-io-archive)
+   Compiling same-file v1.0.6
+   Compiling symphonia v0.6.1
+   Compiling itertools v0.13.0
+   Compiling ruviform-ui-theme v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-ui-theme)
+   Compiling multiversion_no_op v1.0.0
+   Compiling ciborium-ll v0.2.2
+   Compiling cpal v0.18.2 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\vendor\cpal-0.18.2)
+   Compiling cast v0.3.0
+   Compiling simdutf8 v0.1.5
+   Compiling ruviform-io-symphonia v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-io-symphonia)
+   Compiling ruviform-audio-test v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-audio-test)
+   Compiling walkdir v2.5.0
+   Compiling page_size v0.6.0
+   Compiling ciborium v0.2.2
+   Compiling criterion-plot v0.8.2
+   Compiling block-buffer v0.10.4
+mbx[warning]: build-script result was not stored: build-script stdout is not UTF-8: invalid utf-8 sequence of 1 bytes from index 4873
+mbx[progress]: 30s elapsed; 172 hits, 4 misses, 1 bypassed, 1 not looked up; ~5m 11s compiler work saved
+   Compiling crypto-common v0.1.7
+   Compiling tinytemplate v1.2.1
+   Compiling winnow v1.0.5
+   Compiling anes v0.1.6
+   Compiling dasp_sample v0.11.0
+   Compiling oorandom v11.1.5
+   Compiling arraydeque v0.5.1
+   Compiling unicode-width v0.2.3
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+mbx[warning]: rustc cache bypassed: failed to read Cargo's build-script declarations: stream did not contain valid UTF-8
+   Compiling digest v0.10.7
+   Compiling serde_spanned v1.1.3
+   Compiling csv-core v0.1.13
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling base64 v0.23.1
+   Compiling cpufeatures v0.2.17
+   Compiling toml_parser v1.1.5+spec-1.1.0
+   Compiling criterion v0.8.2
+   Compiling encoding_rs_io v0.1.8
+   Compiling annotate-snippets v0.12.17
+   Compiling granit-parser v2.1.0
+   Compiling nohash-hasher v0.2.0
+   Compiling ryu v1.0.23
+   Compiling quick-xml v0.42.0
+   Compiling ruviform-plugin-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-vst3)
+   Compiling ruviform-io-e2e v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-io-e2e)
+   Compiling luau0-src v0.22.0+luau740
+   Compiling sha2 v0.10.9
+   Compiling csv v1.4.0
+   Compiling parking_lot_core v0.9.12
+   Compiling libc v0.2.189
+   Compiling ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-test-vst3)
+   Compiling mlua-sys v0.13.0
+   Compiling lock_api v0.4.14
+   Compiling toml v1.1.8+spec-1.1.0
+   Compiling ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-test-clap)
+   Compiling bstr v1.13.1
+warning: function `frames_to_duration` is never used
+   --> vendor\cpal-0.18.2\src\host\mod.rs:242:15
+    |
+242 | pub(crate) fn frames_to_duration(
+    |               ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `get_available_frames` is never used
+   --> vendor\cpal-0.18.2\src\host\wasapi\stream.rs:614:4
+    |
+614 | fn get_available_frames(stream: &StreamInner) -> Result<FrameCount, Error> {
+    |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: `cpal` (lib) generated 2 warnings
+   Compiling serde-saphyr v2.0.0
+   Compiling ruviform-audio-device v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-audio-device)
+   Compiling ruviform-script v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-script)
+   Compiling rustc-hash v2.1.3
+   Compiling ruviform-plugin-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-clap)
+   Compiling ruviform-script-luau v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-script-luau)
+   Compiling ruviform-plugin-ofx v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-ofx)
+   Compiling ruviform-io-avi v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-io-avi)
+   Compiling jiff-core v0.1.4
+   Compiling ruviform-io-compression v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-io-compression)
+   Compiling ruviform-io-structured v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-io-structured)
+   Compiling zstd v0.14.3
+   Compiling env_filter v2.0.0
+   Compiling ctrlc v3.5.2
+   Compiling ruviform-plugin-dock-test v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-dock-test)
+   Compiling ruviform-ui-gpui v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-ui-gpui)
+   Compiling ruviform-ffi-poc v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\ffi-poc)
+   Compiling jiff v0.2.42
+   Compiling tracing-core v0.1.36
+   Compiling libm v0.2.16
+   Compiling paste v1.0.15
+   Compiling pulp v0.22.3
+   Compiling parking_lot v0.12.5
+   Compiling ruviform-cli-sample v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-cli-sample)
+   Compiling ruviform-media-reader v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-media-reader)
+   Compiling tracing-log v0.2.0
+   Compiling tracing-serde v0.2.0
+   Compiling pulp-macro v0.1.1
+   Compiling env_logger v0.11.11
+mbx[progress]: 45s elapsed; 237 hits, 14 misses, 6 bypassed, 2 not looked up; ~6m 40s compiler work saved
+   Compiling multiversion-macros v0.9.2
+   Compiling sharded-slab v0.1.7
+   Compiling nu-ansi-term v0.50.3
+   Compiling raw-cpuid v11.6.0
+   Compiling thread_local v1.1.10
+   Compiling pulp-wasm-simd-flag v0.1.1
+   Compiling reborrow v0.5.5
+   Compiling ruviform-numeric v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-numeric)
+   Compiling approx v0.5.1
+   Compiling multiversion v0.9.2
+   Compiling tracing-subscriber v0.3.23
+   Compiling ruviform-viz v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-viz)
+mbx[progress]: 1m elapsed; 262 hits, 25 misses, 7 bypassed, 3 not looked up; ~7m 44s compiler work saved
+mbx[progress]: 1m 15s elapsed; 262 hits, 40 misses, 7 bypassed, 3 not looked up; ~7m 44s compiler work saved
+   Compiling ruviform-rt v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-rt)
+mbx[progress]: 1m 30s elapsed; 262 hits, 52 misses, 7 bypassed, 3 not looked up; ~7m 44s compiler work saved
+mbx[progress]: 1m 45s elapsed; 262 hits, 55 misses, 7 bypassed, 3 not looked up; ~7m 44s compiler work saved
+   Compiling ruviform-poc-native-dock v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-poc-native-dock)
+mbx[progress]: 2m elapsed; 266 hits, 65 misses, 7 bypassed, 3 not looked up; ~7m 58s compiler work saved
+   Compiling mlua v0.12.2
+mbx[progress]: 3m elapsed; 278 hits, 116 misses, 7 bypassed, 3 not looked up; ~8m 48s compiler work saved
+mbx[progress]: 4m elapsed; 287 hits, 155 misses, 7 bypassed, 3 not looked up; ~9m 21s compiler work saved
+   Compiling ruviform-ui-webview v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-ui-webview)
+mbx[progress]: 5m elapsed; 287 hits, 174 misses, 7 bypassed, 3 not looked up; ~9m 21s compiler work saved
+   Compiling ruviform-video v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-video)
+   Compiling ruviform-graph v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-graph)
+   Compiling ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-plugin-core)
+   Compiling ruviform-video-proc v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-video-proc)
+   Compiling ruviform-media-core v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-media-core)
+mbx[warning]: build-script result was not stored: build-script stdout is not UTF-8: invalid utf-8 sequence of 1 bytes from index 7748
+mbx[progress]: 6m elapsed; 305 hits, 196 misses, 8 bypassed, 3 not looked up; ~10m 2s compiler work saved
+mbx[warning]: build-script result was not stored: build-script stdout is not UTF-8: invalid utf-8 sequence of 1 bytes from index 6396
+   Compiling ruviform-media-io v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-media-io)
+   Compiling ruviform-video-core v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-video-core)
+   Compiling ruviform-audio-core v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-audio-core)
+   Compiling ruviform-edit v0.1.0 (G:\orca\workspaces\ruviform\rf1206-real-abi-oracle\crates\ruviform-edit)
+mbx[progress]: 7m elapsed; 310 hits, 211 misses, 17 bypassed, 3 not looked up; ~10m 15s compiler work saved
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7m 23s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio-c4df97cc6971bebd.exe)
+
+running 6 tests
+test tests::rt_denormal_flush_no_alloc ... ok
+test tests::rt_fn_node_pull_no_alloc ... ok
+test tests::rt_callback_path_no_alloc ... ok
+test tests::rt_plan_swap_retire_no_alloc ... ok
+test tests::rt_plan_active_no_alloc ... ok
+test tests::rt_plan_drop_retire_no_alloc ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.04s
+
+     Running tests\alternate_evaluation.rs (target\debug\deps\alternate_evaluation-2c126be224450304.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\legacy_golden.rs (target\debug\deps\legacy_golden-2299294afe281fc6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\render.rs (target\debug\deps\render-54527e7e949be879.exe)
+
+running 1 test
+test of03_events_loop_transport_order ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.04s
+
+     Running tests\typed_activation.rs (target\debug\deps\typed_activation-50a19ea425619bef.exe)
+
+running 1 test
+test g2_04_rt_runtime_is_send_not_sync ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\typed_compiler.rs (target\debug\deps\typed_compiler-bb54616b672d64cc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\typed_probe.rs (target\debug\deps\typed_probe-747be4db6588986d.exe)
+
+running 3 tests
+test capability_report_classifies_and_is_deterministic ... ok
+test capture_restarts_with_fresh_budget_under_restart_policy ... ok
+test rt_probe_process_allocates_nothing ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.02s
+
+     Running tests\typed_probe_source.rs (target\debug\deps\typed_probe_source-d7204b56deea7a0d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\typed_probe_time.rs (target\debug\deps\typed_probe_time-70b054f9c253bc95.exe)
+
+running 1 test
+test set_clock_mark_is_alloc_free_on_rt_path ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.07s
+
+     Running tests\typed_probe_time_align.rs (target\debug\deps\typed_probe_time_align-5f9236d6bd6b140b.exe)
+
+running 1 test
+test rt_capture_process_allocates_nothing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.04s
+
+     Running tests\typed_runtime.rs (target\debug\deps\typed_runtime-ae8ed08f53d94362.exe)
+
+running 1 test
+test rt_typed_process_no_alloc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio_analysis-a70e8b88ab1f0af4.exe)
+
+running 3 tests
+test spectrum::tests::short_input_zero_pads_and_long_input_truncates ... ok
+test level::tests::rt_process_allocates_nothing ... ok
+test spectrum::tests::rt_process_allocates_nothing ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.02s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio_core-4e14bef52dfdf7a5.exe)
+
+running 10 tests
+test buffer::tests::rt_view_mut_try_new_feeds_interleaved_boundary_write ... ok
+test tests::device_contract::mock_backend_walks_the_port_flow ... ok
+test tests::device_contract::port_traits_compose_as_send_boxed_trait_objects ... ok
+test tests::rt_interleaved_roundtrip_via_views ... ok
+test tests::rt_sample_index_media_time_conversion ... ok
+test planar::tests::rt_planar_read_view_construction_and_access ... ok
+test format::tests::integer_encodings_report_width_and_sign ... ok
+test midi_output::tests::port_traits_compose_as_boxed_trait_objects ... ok
+test tests::rt_view_channel_access ... ok
+test planar::tests::rt_planar_write_view_construction_and_access ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio_device-e0b83793a5af1c51.exe)
+
+running 4 tests
+test wasapi_input::tests::timestamp_types_align_with_port_contract ... ok
+test stream::tests::rt_output_callback_path_allocates_nothing ... ok
+test stream::tests::rt_input_callback_path_allocates_nothing ... ok
+test wasapi_input::tests::rt_wasapi_packet_path_allocates_nothing ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 87 filtered out; finished in 0.00s
+
+     Running tests\mock_backend.rs (target\debug\deps\mock_backend-7c57004ae183bccf.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\mock_input_backend.rs (target\debug\deps\mock_input_backend-66a66fbc06f139fe.exe)
+
+running 2 tests
+test rt_input_callback_queue_pressure_stays_bounded ... ok
+test rt_input_callback_handoff_allocates_nothing ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.01s
+
+     Running tests\real_input_e2e.rs (target\debug\deps\real_input_e2e-5ab929d16046388c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\virtual_endpoint.rs (target\debug\deps\virtual_endpoint-7ff7c0c26dd4ee11.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio_plugin_bridge-8097e814c0496485.exe)
+
+running 1 test
+test bus::tests::bus_to_port_def_maps_role_layout_activation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-e55c2f2aa71ac37e.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-ce4f54d57bc0be67.exe)
+
+running 4 tests
+test musical_transport_loop_wrap_is_rederived_per_span ... ok
+test event_offsets_are_process_start_relative ... ok
+test musical_transport_reaches_plugin_with_plan_ppqn_and_tempo ... ok
+test musical_transport_negative_controls_do_not_invent_musical_time ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.02s
+
+     Running tests\frame_base.rs (target\debug\deps\frame_base-613609fb1b0031e5.exe)
+
+running 1 test
+test device_restart_rebases_epoch_not_frame_base ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.01s
+
+     Running tests\frame_indexed_pcm.rs (target\debug\deps\frame_indexed_pcm-c13c1809dfdfad61.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\midi_delivery.rs (target\debug\deps\midi_delivery-7d088df75efcf932.exe)
+
+running 1 test
+test rt_midi_delivery_collect_and_merge_no_alloc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\midi_wiring.rs (target\debug\deps\midi_wiring-a14ed93bc5a82a79.exe)
+
+running 1 test
+test rt_midi_wiring_no_alloc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.01s
+
+     Running tests\offline_attestation.rs (target\debug\deps\offline_attestation-c2117c4fcb1f9204.exe)
+
+running 1 test
+test runtime_transport_program_digest_match_is_exact_and_fail_closed ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests\param_delivery.rs (target\debug\deps\param_delivery-396aaa52616aff6c.exe)
+
+running 2 tests
+test rt_param_dispatch_no_alloc ... ok
+test rt_stale_capability_plan_is_filtered_and_reported ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.01s
+
+     Running tests\process_result_observability.rs (target\debug\deps\process_result_observability-f19bce1eaf6ba938.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\scheduled_control.rs (target\debug\deps\scheduled_control-54ccf34886c65e5c.exe)
+
+running 2 tests
+test rt_scheduled_group_drain_stage_apply_report_no_alloc ... ok
+test scheduled_group_rt_failure_rows_have_no_partial_commit ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.02s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio_test-d79479b86cd7e9f9.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\backend.rs (target\debug\deps\backend-54facbbb246cfd77.exe)
+
+running 1 test
+test start_and_stop_faults ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\backend_faults.rs (target\debug\deps\backend_faults-d1bcac58de58fa7a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+
+     Running tests\clock.rs (target\debug\deps\clock-3c1d04466c764e3f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\cpal_wasapi_clock_probe.rs (target\debug\deps\cpal_wasapi_clock_probe-2c75f991556998bd.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\metadata.rs (target\debug\deps\metadata-c1e13c12c36e0cbf.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests\midi.rs (target\debug\deps\midi-505b8902d11f6621.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\midi_faults.rs (target\debug\deps\midi_faults-1ad7ca7a12502897.exe)
