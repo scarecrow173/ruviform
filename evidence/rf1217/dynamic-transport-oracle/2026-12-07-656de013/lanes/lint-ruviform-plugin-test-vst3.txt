@@ -1,0 +1,5 @@
+[lint] $ if [ "$#" -lt 1 ]; then
+    Checking ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1217-dynamic-oracle\crates\ruviform-plugin-test-vst3)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.81s
+mbx[cache]: 0 hits, 9 misses; 0 B downloaded, 0 B uploaded, 561.2 KiB stored locally
+mbx[savings]: has quietly disposed of 42.9 TiB logical of build leftovers. nobody saw anything.

@@ -1,0 +1,13 @@
+[lint] $ if [ "$#" -lt 1 ]; then
+    Checking ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1217-dynamic-oracle\crates\ruviform-io-file)
+    Checking ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1217-dynamic-oracle\crates\ruviform-exec)
+    Checking ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1217-dynamic-oracle\crates\ruviform-plugin-test-clap)
+    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1217-dynamic-oracle\crates\ruviform-plugin-host)
+    Checking ruviform-plugin-export v0.1.0 (G:\orca\workspaces\ruviform\rf1217-dynamic-oracle\crates\ruviform-plugin-export)
+    Checking ruviform-plugin-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1217-dynamic-oracle\crates\ruviform-plugin-clap)
+    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1217-dynamic-oracle\crates\ruviform-audio)
+    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1217-dynamic-oracle\crates\ruviform-audio-plugin-bridge)
+    Checking ruviform-audio-test v0.1.0 (G:\orca\workspaces\ruviform\rf1217-dynamic-oracle\crates\ruviform-audio-test)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.44s
+mbx[cache]: 0 hits, 16 misses; 0 B downloaded, 0 B uploaded, 4.5 MiB stored locally
+mbx[savings]: 1.1 TiB of outputs, one copy, several very confident checkouts.

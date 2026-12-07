@@ -1,0 +1,5 @@
+[check] $ cargo check --locked --all-targets -p ruviform-plugin-test-vst3
+    Checking ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1217-dynamic-oracle\crates\ruviform-plugin-test-vst3)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.88s
+mbx[cache]: 0 hits, 9 misses; 0 B downloaded, 0 B uploaded, 557.5 KiB stored locally
+mbx[savings]: 459323 compilations, and the box has forgotten none of them.
