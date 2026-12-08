@@ -366,3 +366,4 @@ Directory: `docs/designs`
 | DESIGN-Rf1118InputChunkAttr01 | rf#1118 input chunk attribution と最小修正方向 | proposed | [rf1118-input-chunk-attribution.md](./rf1118-input-chunk-attribution.md) |
 | DESIGN-Rf1118InputCallbackTimestampFix01 | rf#1118 input callback timestamp contract fix 設計 | proposed | [rf1118-input-callback-timestamp-fix.md](./rf1118-input-callback-timestamp-fix.md) |
 | DESIGN-Rf1118InputLiveAttribution01 | rf#1118 input live attribution evidence 設計 | proposed | [rf1118-input-live-attribution.md](./rf1118-input-live-attribution.md) |
+| DESIGN-rf1220-ppqn-musical-transport-precision | rf#1220 PPQN musical transport precision 設計 | draft | [rf1220-ppqn-musical-transport-precision.md](./rf1220-ppqn-musical-transport-precision.md) |

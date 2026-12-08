@@ -358,3 +358,4 @@ Directory: `docs/specs`
 | SPEC-Rf1118InputChunkAttr01 | rf#1118 input chunk timestamp measured attribution | proposed | [rf1118-input-chunk-attribution.md](./rf1118-input-chunk-attribution.md) |
 | SPEC-Rf1118InputCallbackTimestampFix01 | rf#1118 input callback timestamp contract fix | proposed | [rf1118-input-callback-timestamp-fix.md](./rf1118-input-callback-timestamp-fix.md) |
 | SPEC-Rf1118InputLiveAttribution01 | rf#1118 input live attribution evidence | proposed | [rf1118-input-live-attribution.md](./rf1118-input-live-attribution.md) |
+| SPEC-rf1220-ppqn-musical-transport-precision | rf#1220 PPQN musical transport precision 仕様 | draft | [rf1220-ppqn-musical-transport-precision.md](./rf1220-ppqn-musical-transport-precision.md) |
