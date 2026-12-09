@@ -162,6 +162,17 @@ for (const [name, job] of [
       "stale JSONL rows on persistent runners could fabricate pass");
   });
 
+  test(`contract: ${name} lane rows carry execution OS version and architecture`, () => {
+    assert.ok(/RUNNER_ARCH=\$\(uname -m\)/.test(job), "lane path env must capture uname -m");
+    assert.ok(/runner_osver=/.test(job) && /\/etc\/os-release/.test(job) && /RUNNER_OSVER=\$runner_osver/.test(job),
+      "lane path env must capture the execution OS version");
+    const record = job.slice(job.indexOf("Record evidence"), job.indexOf("Upload evidence"));
+    assert.ok(/--os "ubuntu-latest" --arch "\$RUNNER_ARCH" --os-ver "\$RUNNER_OSVER" --outcome/.test(record),
+      "rec() must write os/arch/os_ver on every lane row");
+    assert.ok(!/--os "ubuntu-latest" --outcome/.test(job),
+      "no lane row may omit arch/os_ver");
+  });
+
   test(`contract: ${name} extra-task step outcome is backstop-recorded`, () => {
     const record = job.slice(job.indexOf("Record evidence"));
     assert.ok(/extra tasks \(aggregate\).*"extra dispatch input" "\$\(o '\$\{\{ steps\.extra\.outcome \}\}'\)"/.test(record),
@@ -237,10 +248,10 @@ for (const [name, job] of [
     assert.equal(
       (job.match(/working-directory: \$\{\{ runner\.temp \}\}\/ruviform-candidate/g) ?? []).length >= 2,
       true, "GUI lane steps must run inside the candidate checkout");
-    // task 不在時の not_run 行は owner（RF #390）+ 再実行条件 + 代用禁止を保持
-    assert.ok(/GUI-CONTRACT boundary guard[^\n]*"not_run" "[^"]*RF #390/.test(job),
+    // task 不在時の not_run 行は RF #390 を歴史的 owner と区別し、現行 owner + 再実行条件 + 代用禁止を保持
+    assert.ok(/GUI-CONTRACT boundary guard[^\n]*"not_run" "[^"]*RF #390 は歴史的 owner[^"]*consumer-verify candidate selection/.test(job),
       "task-absent not_run row missing for boundary guard");
-    assert.ok(/GUI-SEMANTIC fake driver contract[^\n]*"not_run" "[^"]*RF #390/.test(job),
+    assert.ok(/GUI-SEMANTIC fake driver contract[^\n]*"not_run" "[^"]*RF #390 は歴史的 owner[^"]*consumer-verify candidate selection/.test(job),
       "task-absent not_run row missing for fake driver contract");
     // Consumer 側通常 View/Domain headless は未接続のまま owner 付き not_run。
     // owner の issue 番号は #629-#631 系の実走で更新され得るため、pin するのは
@@ -547,6 +558,10 @@ test("contract: extra tasks are validated and per-task recorded", () => {
   for (const job of [audiolens, synvelis]) {
     assert.ok(/IFS=',' read -ra tasks/.test(job), "extra task loop missing");
     assert.ok(/extra: mise run \$t/.test(job), "extra task lane record missing");
+    const taskCaseIds = job.split('--case-id "${CONSUMER_NAME}-extra-task-${t}"').length - 1;
+    assert.equal(taskCaseIds, 2, "pass/fail extra task records must both use the stable task-name suffix");
+    assert.ok(!job.includes('--case-id "${CONSUMER_NAME}-extra-task"'),
+      "fixed extra task case_id collides across multi-task input");
     assert.ok(/env\.EXTRA_TASKS != ''/.test(job), "extra step must gate on input presence");
   }
   assert.ok(/\^A-Za-z0-9\]\[A-Za-z0-9_-\]\*\$/.test(preflight) || /A-Za-z0-9_-\]\*\$/.test(preflight));
@@ -558,6 +573,20 @@ test("contract: summary keeps not-run-is-not-pass enforcement + tuple table", ()
   assert.ok(/unsupported/.test(summary), "unknown/unsupported statuses must not pass");
   assert.ok(/resolved_sha/.test(summary), "tuple table lost resolved sha");
   assert.ok(/consumer-verify-tuple\/v2/.test(summary), "contract id missing from summary");
+});
+
+test("contract: summary aggregates both consumer evidence artifacts into case verdict evidence", () => {
+  assert.ok(/actions\/download-artifact@/.test(summary), "summary must download per-consumer evidence artifacts");
+  assert.ok(/pattern: consumer-evidence-\*-attempt-\$\{\{ github\.run_attempt \}\}/.test(summary), "download pattern must select both per-consumer evidence artifacts");
+  assert.ok(/merge-multiple:\s*true/.test(summary), "artifact download must merge both evidence files into one directory");
+  assert.ok(/"\$EV" aggregate/.test(summary), "summary must invoke evidence.mjs aggregate");
+  assert.ok(/--audiolens "\$ARTIFACT_DIR\/consumer-evidence-audiolens\.json"/.test(summary),
+    "aggregate must read the AudioLens artifact");
+  assert.ok(/--synvelis "\$ARTIFACT_DIR\/consumer-evidence-synvelis\.json"/.test(summary),
+    "aggregate must read the Synvelis artifact");
+  assert.ok(/consumer-evidence-cross-consumer-aggregate-attempt-\$\{\{ github\.run_attempt \}\}/.test(summary),
+    "aggregate artifact name must be attempt-unique");
+  assert.ok(/if-no-files-found: error/.test(summary), "missing aggregate artifact must fail closed");
 });
 
 test("contract: evidence.mjs checkout is the dispatch ref (no candidate ref)", () => {
