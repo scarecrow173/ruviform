@@ -1,10 +1,10 @@
 ---
 id: "SPEC-rf1220-ppqn-musical-transport-precision"
 type: "spec"
-status: "draft"
+status: "implemented"
 title: "rf#1220 PPQN musical transport precision 仕様"
 created: "2026-12-08"
-updated: "2026-12-08"
+updated: "2026-12-09"
 owners:
   - "scarecrow173"
 relations:

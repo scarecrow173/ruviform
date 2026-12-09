@@ -1,10 +1,10 @@
 ---
 id: "TESTSPEC-rf1220-ppqn-musical-transport-precision"
 type: "test-spec"
-status: "draft"
+status: "implemented"
 title: "rf#1220 PPQN musical transport precision テスト仕様"
 created: "2026-12-08"
-updated: "2026-12-08"
+updated: "2026-12-09"
 owners:
   - "scarecrow173"
 relations:
@@ -21,7 +21,7 @@ metadata:
 
 ## 目的と前提
 
-rf#1220 実装 slice で追加する oracle テストと diagnostics 検証を定義する。前提条件の数値は synvelis PR 921 evidence（`evidence/rf1220/quantization-trace.md` に抜粋固定）とする。テスト対象は実装 slice の変更であり、本設計 slice では実行しない（NotRun）。
+rf#1220 実装 slice で追加する oracle テストと diagnostics 検証を定義する。前提条件の数値は synvelis PR 921 evidence（`evidence/rf1220/quantization-trace.md` に抜粋固定）とする。テスト対象は実装 slice の変更である。実装 slice では TS-01〜TS-06 を canonical laneで実行し、結果を `evidence/rf1220/verification.md` に記録する。
 
 ## テストマトリクス
 
