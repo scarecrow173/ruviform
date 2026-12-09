@@ -2491,18 +2491,22 @@ mod attach_integration {
         }
     }
 
-    fn install_frame_indexed_transport_plan(rig: &mut AttachRig) {
+    fn install_frame_indexed_transport_plan_with_ppqn(rig: &mut AttachRig, ppqn: u16) {
         let mut tempo = TempoMapBuilder::new();
         tempo.add_tempo_event(TempoEvent::at(BeatPosition::from_int(0), 3_000_000));
         let builder = TransportPlanBuilder::<EventKind>::new(frame_base(), PlanGeneration::new(1))
             .with_musical_transport(
                 Arc::new(tempo.build().unwrap()),
                 TempoMapRevision::new(1),
-                Ppqn::new(960).unwrap(),
+                Ppqn::new(ppqn).unwrap(),
             );
         rig.control
             .install_plan(Arc::new(builder.build()), 0)
             .expect("install frame-indexed transport plan");
+    }
+
+    fn install_frame_indexed_transport_plan(rig: &mut AttachRig) {
+        install_frame_indexed_transport_plan_with_ppqn(rig, 960);
     }
 
     fn provenance_name(provenance: ruviform_plugin_host::ProcessOutcomeProvenance) -> &'static str {
@@ -3257,6 +3261,7 @@ mod attach_integration {
     fn run_dynamic_frame_indexed_case(
         case: FrameOracleCase,
         positive_control_pass: bool,
+        project_ppqn: u16,
     ) -> DynamicOracleOutcome {
         let mut failures = Vec::<String>::new();
         let mut failure_kind = None::<&'static str>;
@@ -3275,7 +3280,7 @@ mod attach_integration {
                 "frame-indexed contract/budget surface does not match case geometry".to_owned(),
             );
         }
-        install_frame_indexed_transport_plan(&mut rig.base);
+        install_frame_indexed_transport_plan_with_ppqn(&mut rig.base, project_ppqn);
 
         let mut group = ScheduledControlGroup::new();
         let mut group_enqueue_error = None::<String>;
@@ -4117,7 +4122,7 @@ mod attach_integration {
     fn attach_frame_indexed_dynamic_interior_transport_oracle_matrix() {
         let mut outcomes = Vec::new();
         let control_case = FRAME_ORACLE_CASES[0];
-        let control = run_dynamic_frame_indexed_case(control_case, true);
+        let control = run_dynamic_frame_indexed_case(control_case, true, DYNAMIC_PPQN);
         let positive_control_pass =
             control.verdict == "pass" && control.sensitivity_verdict == "pass";
         let control_json = dynamic_oracle_row_json(&control, control_case);
@@ -4125,7 +4130,7 @@ mod attach_integration {
         println!("RF1217_DYNAMIC_TRANSPORT_ROW_JSON={control_json}");
         outcomes.push((control_case, control));
         for &case in &FRAME_ORACLE_CASES[1..] {
-            let outcome = run_dynamic_frame_indexed_case(case, positive_control_pass);
+            let outcome = run_dynamic_frame_indexed_case(case, positive_control_pass, DYNAMIC_PPQN);
             let row_json = dynamic_oracle_row_json(&outcome, case);
             assert_dynamic_oracle_row_schema(&row_json);
             println!("RF1217_DYNAMIC_TRANSPORT_ROW_JSON={row_json}");
@@ -4176,6 +4181,52 @@ mod attach_integration {
             outcomes.len(),
             FRAME_ORACLE_CASES.len(),
             "rf1217 dynamic oracle did not emit the complete ABI-local matrix"
+        );
+    }
+
+    /// rf#1220 real-ABI PPQN conversion oracle: project PPQN 480 must
+    /// preserve half-frame phase through the adapter-visible PPQN 960
+    /// continuous musical position. W100/B1 and W100/B99 are the tiny
+    /// interior split rows; W128/B100 remains the positive-control and
+    /// ±1-frame sensitivity gate.
+    #[test]
+    #[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+    fn attach_frame_indexed_ppqn480_conversion_tiny_interior_oracle() {
+        let cases = [
+            FRAME_ORACLE_CASES[0],
+            FRAME_ORACLE_CASES[3],
+            FRAME_ORACLE_CASES[4],
+        ];
+        let mut outcomes = Vec::new();
+        let control = run_dynamic_frame_indexed_case(cases[0], true, 480);
+        let positive_control_pass =
+            control.verdict == "pass" && control.sensitivity_verdict == "pass";
+        let control_json = dynamic_oracle_row_json(&control, cases[0]);
+        println!("RF1220_PPQN_TRANSPORT_ROW_JSON={control_json}");
+        outcomes.push((cases[0], control));
+        for &case in &cases[1..] {
+            let outcome = run_dynamic_frame_indexed_case(case, positive_control_pass, 480);
+            let row_json = dynamic_oracle_row_json(&outcome, case);
+            println!("RF1220_PPQN_TRANSPORT_ROW_JSON={row_json}");
+            outcomes.push((case, outcome));
+        }
+        assert!(
+            positive_control_pass,
+            "rf1220 PPQN conversion oracle positive control or ±1-frame sensitivity is invalid"
+        );
+        let failures = outcomes
+            .iter()
+            .filter(|(case, outcome)| case.name != "W128/B100" && outcome.verdict != "pass")
+            .map(|(case, outcome)| {
+                format!(
+                    "{}:{}:{}",
+                    case.name, outcome.verdict, outcome.failure_detail
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            failures.is_empty(),
+            "rf1220 PPQN480→960 tiny interior split rows are not frame-exact: {failures:?}"
         );
     }
 }

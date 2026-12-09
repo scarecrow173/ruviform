@@ -84,11 +84,12 @@ pub fn call_transport_info(
     }
     if ctx.status == TransportStatus::Playing
         && let (Some(map), Some(ppqn)) = (tempo_map, ppqn)
-        && let Ok(info_musical) = map
-            .media_to_beat(position)
-            .and_then(|beat| map.time_info(beat, ppqn))
+        && let Ok(beat) = map.media_to_beat(position)
+        && let Ok(info_musical) = map.time_info(beat, ppqn)
     {
-        info = info.with_musical(info_musical);
+        info = info
+            .with_musical(info_musical)
+            .with_exact_musical_position(beat);
     }
     info
 }
@@ -577,12 +578,26 @@ mod tests {
         ));
         let map = tempo_builder.build().unwrap();
         let project_ppqn = Ppqn::new(480).unwrap();
-        let adapter_ppqn = i64::from(ruviform_media_core::PPQN.ticks_per_quarter());
+        let adapter_ppqn = ruviform_media_core::PPQN;
+        let expected_legacy = [(7_603, 3_802), (7_605, 3_802), (7_681, 3_840)];
 
-        for frame in [7_603, 7_605, 7_681] {
+        for (frame, legacy_ticks) in expected_legacy {
             let info = call_transport_info(&ctx(frame), 0, Some(&map), Some(project_ppqn));
             let musical = info.musical().expect("complete musical source");
-            let adapter_position = musical.position_ticks * adapter_ppqn / i64::from(musical.ppqn);
+            assert_eq!(musical.position_ticks, legacy_ticks);
+            let exact = info
+                .exact_musical_position()
+                .expect("exact musical position");
+            assert_eq!(
+                exact,
+                ruviform_media_core::BeatPosition::new(
+                    frame,
+                    u32::from(adapter_ppqn.ticks_per_quarter())
+                )
+                .unwrap()
+            );
+            let adapter_position = exact.numerator() * i64::from(adapter_ppqn.ticks_per_quarter())
+                / i64::from(exact.denominator());
             assert_eq!(
                 adapter_position, frame,
                 "half-frame phase must survive project PPQN480 to adapter PPQN960 conversion"

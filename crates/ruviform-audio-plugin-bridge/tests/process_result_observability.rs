@@ -17,7 +17,10 @@ use ruviform_graph::{
     Activation, Availability, ConnDef, Direction, EdgeDelay, GraphBuilder, Multiplicity, NodeDef,
     NodeKind, PortDef, PortFormat, PortRef, Validator,
 };
-use ruviform_media_core::{DeliveryPolicy, ScheduleBudget, TimeBase};
+use ruviform_media_core::{
+    BeatPosition, DeliveryPolicy, MediaTime, PlanGeneration, Ppqn, ScheduleBudget, TempoEvent,
+    TempoMapBuilder, TempoMapRevision, TimeBase, TransportCommand, TransportPlanBuilder,
+};
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ErasedPlugin, EventList,
     ParamInfo, Plugin, PluginDescriptor, PluginFactory, PluginProcessor, PrepareError,
@@ -321,5 +324,76 @@ fn process_outcome_loss_is_explicit_not_success() {
     assert_eq!(
         rig.control.snapshot().outcome_overflows,
         batch.outcome_overflows_after
+    );
+}
+
+fn install_ppqn480_transport(rig: &mut Rig) {
+    let mut tempo = TempoMapBuilder::new();
+    tempo.add_tempo_event(TempoEvent::at(BeatPosition::from_int(0), 3_000_000));
+    let plan = TransportPlanBuilder::new(rig.control.frame_base(), PlanGeneration::new(1))
+        .with_musical_transport(
+            Arc::new(tempo.build().unwrap()),
+            TempoMapRevision::new(1),
+            Ppqn::new(480).unwrap(),
+        )
+        .build();
+    rig.control
+        .install_plan(Arc::new(plan), 0)
+        .expect("install musical plan");
+    rig.control
+        .request(
+            TransportCommand::Seek(MediaTime::new(7_603, rig.control.frame_base())),
+            0,
+        )
+        .expect("seek half-phase position");
+    rig.control
+        .request(TransportCommand::Play, 0)
+        .expect("play");
+}
+
+#[test]
+fn transport_diagnostics_exposes_exact_and_legacy_conversion() {
+    let mut rig = build_rig();
+    install_ppqn480_transport(&mut rig);
+
+    feed_and_process(&mut rig);
+    assert_eq!(rig.control.drain_transport_diagnostics(), []);
+
+    rig.control.set_transport_diagnostics_enabled(true);
+    feed_and_process(&mut rig);
+    let batch = rig.control.drain_transport_diagnostics_with_loss();
+    assert_eq!(batch.transport_diagnostics_overflows_after, 0);
+    let record = batch
+        .records
+        .iter()
+        .last()
+        .copied()
+        .expect("one diagnostics record per physical call");
+    assert_eq!(record.frames, 128);
+    assert_eq!(record.media_position.value(), 7_731);
+    assert_eq!(
+        record.exact_position,
+        Some(BeatPosition::new(7_731, 960).unwrap())
+    );
+    let musical = record.musical.expect("musical snapshot");
+    assert_eq!(musical.position_ticks, 3_866);
+    assert_eq!(musical.ppqn, 480);
+    assert_eq!(record.plan_generation, 1);
+    assert_eq!(record.tempo_revision, 1);
+}
+
+#[test]
+fn transport_diagnostics_loss_is_explicit() {
+    let mut rig = build_rig();
+    rig.control.set_transport_diagnostics_enabled(true);
+    for _ in 0..REPORT_CHANNEL_CAPACITY + 8 {
+        feed_and_process(&mut rig);
+    }
+    let batch = rig.control.drain_transport_diagnostics_with_loss();
+    assert_eq!(batch.records.len(), REPORT_CHANNEL_CAPACITY);
+    assert!(batch.transport_diagnostics_overflows_after >= 8);
+    assert_eq!(
+        rig.control.snapshot().transport_diagnostics_overflows,
+        batch.transport_diagnostics_overflows_after
     );
 }

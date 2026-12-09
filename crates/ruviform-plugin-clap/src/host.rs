@@ -1672,8 +1672,9 @@ fn push_events(
 /// Mapping law: `Playing` → `IS_PLAYING` (every other status →
 /// stopped; CLAP has no paused state). `musical()` present →
 /// `HAS_BEATS_TIMELINE | HAS_TEMPO | HAS_SECONDS_TIMELINE` with
-/// `song_pos_beats = position_ticks / ppqn`, `tempo = bpm_milli /
-/// 1000`, `bar_start` likewise; `sig_num`/`sig_den` nonzero →
+/// `song_pos_beats` taken from the exact rational transport position
+/// when present (falling back to `position_ticks / ppqn`), `tempo =
+/// bpm_milli / 1000`, `bar_start` likewise; `sig_num`/`sig_den` nonzero →
 /// `HAS_TIME_SIGNATURE`. `loop_range()` present → `IS_LOOP_ACTIVE`
 /// with the seconds loop bounds projected through
 /// [`ruviform_media_core::MediaTime::to_seconds_f64`]; beat-domain
@@ -1715,10 +1716,13 @@ fn transport_event(info: &TransportInfo) -> TransportEvent {
             | TransportFlags::HAS_SECONDS_TIMELINE;
         let ppqn = f64::from(u32::from(musical.ppqn).max(1));
         #[expect(clippy::cast_precision_loss)]
-        let (pos_beats, bar_beats) = (
+        let (legacy_pos_beats, bar_beats) = (
             musical.position_ticks as f64 / ppqn,
             musical.bar_start_tick as f64 / ppqn,
         );
+        let pos_beats = info
+            .exact_musical_position()
+            .map_or(legacy_pos_beats, ruviform_media_core::BeatPosition::to_f64);
         event.song_pos_beats = FixedPoint::from_float(pos_beats);
         event.bar_start = FixedPoint::from_float(bar_beats);
         let tempo = f64::from(musical.bpm_milli) / 1000.0;
@@ -3853,6 +3857,41 @@ mod tests {
                     aspects: RescanAspects::OTHER,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn transport_event_prefers_exact_musical_position() {
+        let base = ruviform_media_core::TimeBase::sample_rate(48_000).unwrap();
+        let exact = ruviform_media_core::BeatPosition::new(7_603, 960).unwrap();
+        let transport = TransportInfo::new(
+            TransportStatus::Playing,
+            ruviform_media_core::MediaTime::new(7_603, base),
+        )
+        .with_musical(ruviform_media_core::MusicalTimeInfo {
+            position_ticks: 3_802,
+            bar_start_tick: 0,
+            bpm_milli: 3_000_000,
+            ppqn: 480,
+            sig_num: 4,
+            sig_den: 4,
+        })
+        .with_exact_musical_position(exact);
+        let event = transport_event(&transport);
+        assert_eq!(
+            event.song_pos_beats,
+            FixedPoint::from_float(7_603.0 / 960.0)
+        );
+        let legacy = transport_event(
+            &TransportInfo::new(
+                TransportStatus::Playing,
+                ruviform_media_core::MediaTime::new(7_603, base),
+            )
+            .with_musical(transport.musical().unwrap()),
+        );
+        assert_eq!(
+            legacy.song_pos_beats,
+            FixedPoint::from_float(3_802.0 / 480.0)
         );
     }
 }
