@@ -686,7 +686,7 @@ fn rf1225_frame_exact_positive_control_delivers_exact_frames() {
 }
 
 /// rf#1225 oracle — odd `n/1920` positions are exact half-frame phases.
-/// The single NearestEven conversion rounds adjacent ties alternately down
+/// The single `NearestEven` conversion rounds adjacent ties alternately down
 /// and up before plan construction, and the rounded frame grid is what the
 /// plugin receives.
 #[test]
