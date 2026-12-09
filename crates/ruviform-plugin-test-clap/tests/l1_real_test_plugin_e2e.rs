@@ -2304,11 +2304,14 @@ mod attach_integration {
         split: u32,
     }
 
-    const IMMEDIATE_INTERIOR_B99_CASE: FrameOracleCase = FrameOracleCase {
-        name: "immediate-interior-W100/B99",
-        window: 100,
-        split: 99,
-    };
+    #[derive(Copy, Clone)]
+    struct DynamicFrameOracleRun {
+        case: FrameOracleCase,
+        seek_frame: i64,
+        expected_click_offset: usize,
+        callback_count: u64,
+        project_ppqn: u16,
+    }
 
     const FRAME_ORACLE_CASES: [FrameOracleCase; 7] = [
         FrameOracleCase {
@@ -2347,6 +2350,40 @@ mod attach_integration {
             split: 255,
         },
     ];
+
+    const RF1220_PPQN480_ORACLE_RUNS: [DynamicFrameOracleRun; 3] = [
+        DynamicFrameOracleRun {
+            case: FRAME_ORACLE_CASES[0],
+            seek_frame: 15_360,
+            expected_click_offset: 0,
+            callback_count: DYNAMIC_CALLBACK_COUNT,
+            project_ppqn: 480,
+        },
+        DynamicFrameOracleRun {
+            case: FRAME_ORACLE_CASES[3],
+            seek_frame: 15_359,
+            expected_click_offset: 1,
+            callback_count: DYNAMIC_CALLBACK_COUNT,
+            project_ppqn: 480,
+        },
+        DynamicFrameOracleRun {
+            case: FRAME_ORACLE_CASES[4],
+            seek_frame: 15_360,
+            expected_click_offset: 0,
+            callback_count: DYNAMIC_CALLBACK_COUNT + 1,
+            project_ppqn: 480,
+        },
+    ];
+
+    const fn ppqn960_oracle_run(case: FrameOracleCase) -> DynamicFrameOracleRun {
+        DynamicFrameOracleRun {
+            case,
+            seek_frame: DYNAMIC_SEEK_MEDIA_FRAME,
+            expected_click_offset: 0,
+            callback_count: DYNAMIC_CALLBACK_COUNT,
+            project_ppqn: DYNAMIC_PPQN,
+        }
+    }
 
     struct FrameIndexedRig {
         base: AttachRig,
@@ -3265,12 +3302,13 @@ mod attach_integration {
 
     #[expect(clippy::too_many_lines)]
     fn run_dynamic_frame_indexed_case(
-        case: FrameOracleCase,
+        run: DynamicFrameOracleRun,
         positive_control_pass: bool,
-        project_ppqn: u16,
     ) -> DynamicOracleOutcome {
         let mut failures = Vec::<String>::new();
         let mut failure_kind = None::<&'static str>;
+        let case = run.case;
+        let project_ppqn = run.project_ppqn;
         let window = case.window;
         let boundary = case.split;
         let outer_frames = usize::try_from(window).expect("small window");
@@ -3293,7 +3331,7 @@ mod attach_integration {
         for (command, token) in [
             (TransportCommand::Stop, DYNAMIC_TOKEN_STOP),
             (
-                TransportCommand::Seek(MediaTime::new(DYNAMIC_SEEK_MEDIA_FRAME, frame_base())),
+                TransportCommand::Seek(MediaTime::new(run.seek_frame, frame_base())),
                 DYNAMIC_TOKEN_SEEK,
             ),
             (TransportCommand::Play, DYNAMIC_TOKEN_PLAY),
@@ -3343,7 +3381,7 @@ mod attach_integration {
             .audio_counters(rig.base.handle)
             .expect("audio counters");
 
-        for outer in 0..DYNAMIC_CALLBACK_COUNT {
+        for outer in 0..run.callback_count {
             if outer == DYNAMIC_MEASUREMENT_CALLBACK_INDEX {
                 measurement_before = rig
                     .base
@@ -3542,7 +3580,7 @@ mod attach_integration {
             );
         }
 
-        let expected_geometry = [
+        let mut expected_geometry: Vec<(u64, u64, u32)> = vec![
             (0_u64, 0_u64, window),
             (1, u64::from(window), window),
             (2, measurement_start, boundary),
@@ -3551,9 +3589,10 @@ mod attach_integration {
                 measurement_start + u64::from(boundary),
                 window - boundary,
             ),
-            (3, 3 * u64::from(window), window),
-            (4, 4 * u64::from(window), window),
         ];
+        for outer in 3..run.callback_count {
+            expected_geometry.push((outer, outer * u64::from(window), window));
+        }
         if physical_rows.len() != expected_geometry.len() {
             oracle_fail(
                 &mut failures,
@@ -3606,8 +3645,8 @@ mod attach_integration {
                 ),
             );
         }
-        let post_rows = physical_rows.get(4..6).unwrap_or(&[]);
-        let outer_return_proof = post_rows.len() == 2
+        let post_rows = physical_rows.get(4..).unwrap_or(&[]);
+        let outer_return_proof = post_rows.len() == expected_geometry.len().saturating_sub(4)
             && post_rows
                 .iter()
                 .all(|row| row.frames == window && row.provenance == "observed");
@@ -3634,21 +3673,25 @@ mod attach_integration {
             .max();
 
         let click_offsets = independent_click_frames(
-            DYNAMIC_SEEK_MEDIA_FRAME,
+            run.seek_frame,
             DYNAMIC_TEMPO_BPM_MILLI,
             DYNAMIC_PPQN,
             usize::try_from(window - boundary).expect("small remainder"),
             48_000,
         );
-        if click_offsets != [0] {
+        if click_offsets != [run.expected_click_offset] {
             oracle_fail(
                 &mut failures,
                 &mut failure_kind,
                 "independent_click_law",
-                format!("independent click offsets must be [0], got {click_offsets:?}"),
+                format!(
+                    "independent click offsets must be [{}], got {click_offsets:?}",
+                    run.expected_click_offset
+                ),
             );
         }
-        let independent_click_source_frame = apply_frame;
+        let independent_click_source_frame =
+            apply_frame + u64::try_from(click_offsets[0]).expect("click offset");
         let independent_fixed_latency_frames = DYNAMIC_LOOKAHEAD_BLOCKS * window;
         let expected_click_output_frame =
             independent_click_source_frame + u64::from(independent_fixed_latency_frames);
@@ -3684,7 +3727,7 @@ mod attach_integration {
                 ),
             );
         }
-        if case.name == IMMEDIATE_INTERIOR_B99_CASE.name
+        if run.callback_count > DYNAMIC_CALLBACK_COUNT
             && click_positions.contains(&(expected_click_output_frame + 1))
         {
             oracle_fail(
@@ -3904,7 +3947,11 @@ mod attach_integration {
     }
 
     #[expect(clippy::too_many_lines)]
-    fn dynamic_oracle_row_json(outcome: &DynamicOracleOutcome, case: FrameOracleCase) -> String {
+    fn dynamic_oracle_row_json(
+        outcome: &DynamicOracleOutcome,
+        run: DynamicFrameOracleRun,
+    ) -> String {
+        let case = run.case;
         let physical = outcome
             .physical_rows
             .iter()
@@ -3963,7 +4010,7 @@ mod attach_integration {
             case.window,
             case.window,
             case.window,
-            DYNAMIC_CALLBACK_COUNT,
+            run.callback_count,
             DYNAMIC_MEASUREMENT_CALLBACK_INDEX,
             measurement_start,
             outcome.lookahead_blocks,
@@ -3971,10 +4018,10 @@ mod attach_integration {
             case.window,
             case.split,
             apply_frame,
-            DYNAMIC_SEEK_MEDIA_FRAME,
+            run.seek_frame,
             DYNAMIC_TEMPO_BPM_MILLI,
             DYNAMIC_PPQN,
-            DYNAMIC_SEEK_MEDIA_FRAME,
+            run.seek_frame,
             DYNAMIC_TOKEN_STOP,
             DYNAMIC_TOKEN_SEEK,
             DYNAMIC_TOKEN_PLAY,
@@ -4100,17 +4147,17 @@ mod attach_integration {
     }
 
     fn dynamic_summary_json(
-        outcomes: &[(FrameOracleCase, DynamicOracleOutcome)],
+        outcomes: &[(DynamicFrameOracleRun, DynamicOracleOutcome)],
         reproduction_verdict: &str,
         first_false_layer: &str,
         first_false_confidence: &str,
     ) -> String {
         let rows = outcomes
             .iter()
-            .map(|(case, outcome)| {
+            .map(|(run, outcome)| {
                 format!(
                     "{{\"case\":\"{}\",\"verdict\":\"{}\",\"failure_kind\":{},\"click_match\":{},\"first_false_layer\":\"{}\"}}",
-                    case.name,
+                    run.case.name,
                     outcome.verdict,
                     outcome.failure_kind.map_or_else(
                         || "null".to_owned(),
@@ -4140,26 +4187,27 @@ mod attach_integration {
     #[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
     fn attach_frame_indexed_dynamic_interior_transport_oracle_matrix() {
         let mut outcomes = Vec::new();
-        let control_case = FRAME_ORACLE_CASES[0];
-        let control = run_dynamic_frame_indexed_case(control_case, true, DYNAMIC_PPQN);
+        let control_run = ppqn960_oracle_run(FRAME_ORACLE_CASES[0]);
+        let control = run_dynamic_frame_indexed_case(control_run, true);
         let positive_control_pass =
             control.verdict == "pass" && control.sensitivity_verdict == "pass";
-        let control_json = dynamic_oracle_row_json(&control, control_case);
+        let control_json = dynamic_oracle_row_json(&control, control_run);
         assert_dynamic_oracle_row_schema(&control_json);
         println!("RF1217_DYNAMIC_TRANSPORT_ROW_JSON={control_json}");
-        outcomes.push((control_case, control));
+        outcomes.push((control_run, control));
         for &case in &FRAME_ORACLE_CASES[1..] {
-            let outcome = run_dynamic_frame_indexed_case(case, positive_control_pass, DYNAMIC_PPQN);
-            let row_json = dynamic_oracle_row_json(&outcome, case);
+            let run = ppqn960_oracle_run(case);
+            let outcome = run_dynamic_frame_indexed_case(run, positive_control_pass);
+            let row_json = dynamic_oracle_row_json(&outcome, run);
             assert_dynamic_oracle_row_schema(&row_json);
             println!("RF1217_DYNAMIC_TRANSPORT_ROW_JSON={row_json}");
-            outcomes.push((case, outcome));
+            outcomes.push((run, outcome));
         }
 
         let reproduction_verdict = if !positive_control_pass {
             "inconclusive"
-        } else if outcomes.iter().any(|(case, outcome)| {
-            case.name != "W128/B100"
+        } else if outcomes.iter().any(|(run, outcome)| {
+            run.case.name != "W128/B100"
                 && !outcome.physical_proof.click_match
                 && outcome.measurement_passthrough_delta == 0
                 && outcome.measurement_dropped_delta == 0
@@ -4172,7 +4220,7 @@ mod attach_integration {
             "upstream_reproduced"
         } else if outcomes
             .iter()
-            .filter(|(case, _)| case.name != "W128/B100")
+            .filter(|(run, _)| run.case.name != "W128/B100")
             .all(|(_, outcome)| outcome.verdict == "pass")
         {
             "upstream_not_reproduced"
@@ -4205,30 +4253,29 @@ mod attach_integration {
 
     /// rf#1220 real-ABI PPQN conversion oracle: project PPQN 480 must
     /// preserve half-frame phase through the adapter-visible PPQN 960
-    /// continuous musical position. W100/B1 and W100/B99 are the tiny
-    /// interior split rows; W128/B100 remains the positive-control and
-    /// ±1-frame sensitivity gate.
+    /// continuous musical position. The W100/B1 row seeks one frame before
+    /// a beat, so exact transport clicks at 402 while legacy nearest-even
+    /// rewinds it to 401. The W100/B99 row runs one extra callback so
+    /// legacy immediate-continuation duplication at 500 is observable;
+    /// W128/B100 remains the positive-control and ±1-frame sensitivity gate.
     #[test]
     #[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
     fn attach_frame_indexed_ppqn480_conversion_tiny_interior_oracle() {
-        let cases = [
-            FRAME_ORACLE_CASES[0],
-            FRAME_ORACLE_CASES[3],
-            FRAME_ORACLE_CASES[4],
-            IMMEDIATE_INTERIOR_B99_CASE,
-        ];
         let mut outcomes = Vec::new();
-        let control = run_dynamic_frame_indexed_case(cases[0], true, 480);
+        let control_run = RF1220_PPQN480_ORACLE_RUNS[0];
+        let control = run_dynamic_frame_indexed_case(control_run, true);
         let positive_control_pass =
             control.verdict == "pass" && control.sensitivity_verdict == "pass";
-        let control_json = dynamic_oracle_row_json(&control, cases[0]);
+        let control_json = dynamic_oracle_row_json(&control, control_run);
+        assert_dynamic_oracle_row_schema(&control_json);
         println!("RF1220_PPQN_TRANSPORT_ROW_JSON={control_json}");
-        outcomes.push((cases[0], control));
-        for &case in &cases[1..] {
-            let outcome = run_dynamic_frame_indexed_case(case, positive_control_pass, 480);
-            let row_json = dynamic_oracle_row_json(&outcome, case);
+        outcomes.push((control_run, control));
+        for &run in &RF1220_PPQN480_ORACLE_RUNS[1..] {
+            let outcome = run_dynamic_frame_indexed_case(run, positive_control_pass);
+            let row_json = dynamic_oracle_row_json(&outcome, run);
+            assert_dynamic_oracle_row_schema(&row_json);
             println!("RF1220_PPQN_TRANSPORT_ROW_JSON={row_json}");
-            outcomes.push((case, outcome));
+            outcomes.push((run, outcome));
         }
         assert!(
             positive_control_pass,
@@ -4236,11 +4283,11 @@ mod attach_integration {
         );
         let failures = outcomes
             .iter()
-            .filter(|(case, outcome)| case.name != "W128/B100" && outcome.verdict != "pass")
-            .map(|(case, outcome)| {
+            .filter(|(run, outcome)| run.case.name != "W128/B100" && outcome.verdict != "pass")
+            .map(|(run, outcome)| {
                 format!(
                     "{}:{}:{}",
-                    case.name, outcome.verdict, outcome.failure_detail
+                    run.case.name, outcome.verdict, outcome.failure_detail
                 )
             })
             .collect::<Vec<_>>();
