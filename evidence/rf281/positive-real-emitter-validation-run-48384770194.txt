@@ -1,0 +1,86 @@
+artifact-file: consumer-evidence-audiolens-run-48384770194.json sha256=a6bb13e4779002d55f1d926539c4df002154f4b82232bac176fa47cb4450106d bytes=30461
+artifact-file: consumer-evidence-synvelis-run-48384770194.json sha256=324e54c31e9ed75d972afa2565414cf231b23ec66e3aabf2775720555cc4ba26 bytes=28725
+artifact-file: consumer-evidence-cross-consumer-aggregate-run-48384770194.json sha256=57c8ada89d4357f5150e56cba69d75157cb5325ecd4e35d25b951ea263dcf466 bytes=135497
+PASS: aggregate kind is consumer-verify-cross-consumer-aggregate
+PASS: aggregate schemaVersion is 1
+PASS: aggregate contract is consumer-verify-tuple/v2
+PASS: aggregate run/attempt identity is 48384770194/1
+PASS: aggregate candidate SHA is 2cd871a5e17f0728cd93f59050b5d004e91231bf
+PASS: aggregate tuple is complete
+PASS: audiolens evidence schema/contract valid
+PASS: audiolens evidence run/attempt identity matches
+PASS: audiolens candidate identity matches
+PASS: audiolens requested/expected/resolved SHA exact and shaMatch true
+PASS: aggregate preserves audiolens resolved SHA and shaMatch
+PASS: synvelis evidence schema/contract valid
+PASS: synvelis evidence run/attempt identity matches
+PASS: synvelis candidate identity matches
+PASS: synvelis requested/expected/resolved SHA exact and shaMatch true
+PASS: aggregate preserves synvelis resolved SHA and shaMatch
+PASS: audiolens-obs-logging-oracle lane outcome is pass
+PASS: audiolens-obs-logging-oracle lane-level expected/observed/fixture_version remain null
+PASS: audiolens-obs-logging-oracle carries 13 emitter case_results
+PASS: audiolens-obs-logging-oracle expected/observed are explicit non-null JSON values in every row
+PASS: audiolens-obs-logging-oracle emitter_result is pass in every row
+PASS: audiolens-obs-noninterference-oracle lane outcome is pass
+PASS: audiolens-obs-noninterference-oracle lane-level expected/observed/fixture_version remain null
+PASS: audiolens-obs-noninterference-oracle carries 2 emitter case_results
+PASS: audiolens-obs-noninterference-oracle expected/observed are explicit non-null JSON values in every row
+PASS: audiolens-obs-noninterference-oracle emitter_result is pass in every row
+PASS: synvelis-obs-logging-oracle lane outcome is pass
+PASS: synvelis-obs-logging-oracle lane-level expected/observed/fixture_version remain null
+PASS: synvelis-obs-logging-oracle carries 7 emitter case_results
+PASS: synvelis-obs-logging-oracle expected/observed are explicit non-null JSON values in every row
+PASS: synvelis-obs-logging-oracle emitter_result is pass in every row
+PASS: synvelis-obs-noninterference-oracle lane outcome is pass
+PASS: synvelis-obs-noninterference-oracle lane-level expected/observed/fixture_version remain null
+PASS: synvelis-obs-noninterference-oracle carries 8 emitter case_results
+PASS: synvelis-obs-noninterference-oracle expected/observed are explicit non-null JSON values in every row
+PASS: synvelis-obs-noninterference-oracle emitter_result is pass in every row
+PASS: aggregate obsCases contains 30 real emitter rows
+PASS: aggregate preserves audiolens-obs-logging-oracle row count 13
+PASS: aggregate preserves audiolens-obs-noninterference-oracle row count 2
+PASS: aggregate preserves synvelis-obs-logging-oracle row count 7
+PASS: aggregate preserves synvelis-obs-noninterference-oracle row count 8
+PASS: aggregate preserves 15 non-null fixture_version values
+PASS: aggregate keeps 15 explicit null fixture_version values without inventing them
+PASS: aggregate preserves expected/observed as explicit non-null JSON values in all 30 rows
+PASS: every aggregate obsCases row keeps run/attempt identity
+PASS: every aggregate obsCases row keeps exact tuple identity
+PASS: every aggregate obsCases row keeps consumer owner routing
+PASS: aggregate caseVerdicts remain lane verdict counts without per-case promotion
+PASS: aggregate cases remain the 47 lane rows, separate from obsCases
+PASS: audiolens aggregate row cardinality matches consumer evidence
+PASS: audiolens/audiolens-obs-logging-oracle/emitted-fields-stay-metadata-sized fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-logging-oracle/file-sink-init-failure-degrades-to-stderr fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-logging-oracle/al-log-env-activates-logging-without-flags fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-logging-oracle/file-sink-emits-span-close-events fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-logging-oracle/file-sink-retention-keeps-max-seven-files fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-logging-oracle/file-text-format-switch fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-logging-oracle/inspect-logs-to-stderr-only-and-keeps-stdout-json fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-logging-oracle/flag-overrides-env-and-empty-env-is-off fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-logging-oracle/log-flag-enables-stderr-and-file-sinks fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-logging-oracle/logging-off-creates-no-log-files fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-logging-oracle/malformed-log-options-fail-fast fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-logging-oracle/stderr-json-format-switch fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-logging-oracle/stderr-sink-emits-span-close-events fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-noninterference-oracle/canonical-projection-preserves-semantic-difference fixture_version expected observed emitter_result preserved byte-semantically
+PASS: audiolens/audiolens-obs-noninterference-oracle/logging-state-does-not-interfere-with-analysis-cli-or-export fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis aggregate row cardinality matches consumer evidence
+PASS: synvelis/synvelis-obs-logging-oracle/logging-precedence-cli-over-env fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-logging-oracle/logging-default-disabled-off fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-logging-oracle/logging-observability-source-counters fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-logging-oracle/logging-config-sink-mapping fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-logging-oracle/logging-best-effort-sink-degraded-visible fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-logging-oracle/logging-scoped-dispatch-writes-file-event fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-logging-oracle/logging-global-install-once-and-reports-health fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-noninterference-oracle/pcm-media-bytes-equal fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-noninterference-oracle/journal-bytes-equal fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-noninterference-oracle/project-snapshot-bytes-equal fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-noninterference-oracle/commit-result-equal fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-noninterference-oracle/reload-result-equal fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-noninterference-oracle/degraded-file-sink-continues fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-noninterference-oracle/rt-callback-allocation-drop-nonincrease fixture_version expected observed emitter_result preserved byte-semantically
+PASS: synvelis/synvelis-obs-noninterference-oracle/sentinel-privacy-sink-capture fixture_version expected observed emitter_result preserved byte-semantically
+
+summary: positive real-emitter control PASS — 30 rows total (AL 13+2, SV 7+8), fixture_version non-null 15 / explicit null 15, expected/observed present in all rows, no case verdict promotion

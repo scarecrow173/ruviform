@@ -1,0 +1,969 @@
+{
+  "schemaVersion": 2,
+  "kind": "consumer-verify-evidence",
+  "contract": "consumer-verify-tuple/v2",
+  "run": {
+    "workflow": "consumer-verify",
+    "runId": "48384770194",
+    "runAttempt": "1",
+    "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48384770194",
+    "event": "workflow_dispatch",
+    "repository": "scarecrow173/ruviform"
+  },
+  "candidate": {
+    "ruviformRev": "2cd871a5e17f0728cd93f59050b5d004e91231bf"
+  },
+  "consumer": {
+    "name": "synvelis",
+    "repo": "scarecrow173/synvelis",
+    "requestedRef": "43684a6c2dcfc398f422b19951338224f0b70a43",
+    "resolvedSha": "43684a6c2dcfc398f422b19951338224f0b70a43",
+    "expectedSha": "43684a6c2dcfc398f422b19951338224f0b70a43",
+    "shaMatch": true
+  },
+  "accessMode": "anonymous",
+  "tuple": {
+    "ruviformRev": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+    "consumerResolvedSha": "43684a6c2dcfc398f422b19951338224f0b70a43",
+    "contract": "consumer-verify-tuple/v2"
+  },
+  "lanes": [
+    {
+      "name": "dep access probe (url.insteadOf + ls-remote)",
+      "command": "git config + ls-remote",
+      "feature": "access",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-dep-access",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "manifest rev pin (workspace-aware helper)",
+      "command": "node ci/consumer-verify/pin-ruviform-rev.mjs",
+      "feature": "workspace",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-manifest-pin",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "manifest rev pin + cargo fetch (lockfile re-resolve)",
+      "command": "pin helper + mise exec -- cargo fetch",
+      "feature": "workspace",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-manifest-fetch",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run check-ruviform-rev (lock 単一 SHA)",
+      "command": "mise run check-ruviform-rev",
+      "feature": "workspace",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-rev-check",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run check-full (legacy check fallback)",
+      "command": "mise run check-full || legacy mise run check",
+      "feature": "workspace",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-check-full",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run test-full (legacy test fallback; LFS fixtures)",
+      "command": "git lfs pull && (mise run test-full || legacy mise run test)",
+      "feature": "workspace",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-test-full",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run test-rt (RT no-alloc)",
+      "command": "mise run test-rt",
+      "feature": "rt",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-test-rt",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run check-headless-deps",
+      "command": "mise run check-headless-deps",
+      "feature": "headless",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-headless-deps",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "rf628 oracle (synvelis-recording --test rf628_oracle) @ ruviform 2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "command": "mise run test synvelis-recording --test rf628_oracle",
+      "feature": "consumer oracle",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-rf628-oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": "rf628_oracle",
+      "fixture_version": "ruviform-audio-test-0.1.0@2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "resolved_ruviform_sha": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "rf628 oracle RT-alloc (synvelis-recording --test rf628_oracle_rt_alloc) @ ruviform 2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "command": "mise run test synvelis-recording --test rf628_oracle_rt_alloc",
+      "feature": "consumer oracle",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-rf628-oracle-rt-alloc",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": "rf628_oracle_rt_alloc",
+      "fixture_version": "ruviform-audio-test-0.1.0@2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "resolved_ruviform_sha": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "OBS logging oracle (synvelis-app --test logging) @ ruviform 2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "command": "mise run test synvelis-app --test logging",
+      "feature": "consumer obs oracle",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-obs-logging-oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": "logging",
+      "fixture_version": null,
+      "resolved_ruviform_sha": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS",
+      "case_results": [
+        {
+          "case_id": "logging-precedence-cli-over-env",
+          "oracle": "logging",
+          "fixture_version": null,
+          "expected": {
+            "cli": {
+              "file_dir": "cli-logs",
+              "filter": "debug",
+              "stderr_format": "Text"
+            },
+            "env": {
+              "enabled": true,
+              "file_dir": "env-logs",
+              "filter": "synvelis_app=warn",
+              "stderr_format": "JsonLines"
+            }
+          },
+          "observed": {
+            "cli": {
+              "file_dir": "cli-logs",
+              "filter": "debug",
+              "stderr_format": "Text"
+            },
+            "env": {
+              "enabled": true,
+              "file_dir": "env-logs",
+              "filter": "synvelis_app=warn",
+              "stderr_format": "JsonLines"
+            }
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "logging-default-disabled-off",
+          "oracle": "logging",
+          "fixture_version": null,
+          "expected": {
+            "degraded": 0,
+            "enabled": false,
+            "health": "absent",
+            "install_state": "Off",
+            "logging_config": "absent"
+          },
+          "observed": {
+            "degraded": 0,
+            "enabled": false,
+            "health": "absent",
+            "install_state": "Off",
+            "logging_config": "absent"
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "logging-observability-source-counters",
+          "oracle": "logging",
+          "fixture_version": null,
+          "expected": {
+            "descriptors": "counter/count/snapshot/process",
+            "reads": [
+              [
+                "synvelis.app.intents",
+                2
+              ],
+              [
+                "synvelis.app.intent_errors",
+                1
+              ]
+            ],
+            "sources": 2
+          },
+          "observed": {
+            "descriptors_match": true,
+            "reads": [
+              [
+                "synvelis.app.intents",
+                2
+              ],
+              [
+                "synvelis.app.intent_errors",
+                1
+              ]
+            ],
+            "sources": 2
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "logging-config-sink-mapping",
+          "oracle": "logging",
+          "fixture_version": null,
+          "expected": {
+            "disabled_config": "absent",
+            "file": {
+              "directory": "logs",
+              "failure_mode": "BestEffort",
+              "format": "JsonLines"
+            },
+            "sinks": 2,
+            "stderr": {
+              "failure_mode": "Required",
+              "filter": "synvelis_app=debug",
+              "format": "Text"
+            }
+          },
+          "observed": {
+            "disabled_config": "absent",
+            "file": {
+              "directory_matches": true,
+              "failure_mode": "BestEffort",
+              "format": "JsonLines"
+            },
+            "sinks": 2,
+            "stderr": {
+              "destination": "stderr",
+              "failure_mode": "Required",
+              "filter": "synvelis_app=debug",
+              "format": "Text"
+            }
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "logging-best-effort-sink-degraded-visible",
+          "oracle": "logging",
+          "fixture_version": null,
+          "expected": {
+            "degraded": 1,
+            "kind": "RollingFile",
+            "reason": "nonempty",
+            "sink_index": 1,
+            "surviving_sinks": 1
+          },
+          "observed": {
+            "degraded": 1,
+            "kind": "RollingFile",
+            "reason_len": 29,
+            "sink_index": 1,
+            "surviving_sinks": 1
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "logging-scoped-dispatch-writes-file-event",
+          "oracle": "logging",
+          "fixture_version": null,
+          "expected": {
+            "events_written_min": 1,
+            "marker_present": true
+          },
+          "observed": {
+            "events_written": 1,
+            "marker_present": true
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "logging-global-install-once-and-reports-health",
+          "oracle": "logging",
+          "fixture_version": null,
+          "expected": {
+            "app_state": "installed",
+            "degraded": 0,
+            "events_written_min": 1,
+            "first_sink_kind": "stderr",
+            "initial_state": "Installed",
+            "second_health": "absent",
+            "second_state": "AlreadyInstalled",
+            "sinks": 1
+          },
+          "observed": {
+            "app_state": "installed",
+            "degraded_empty": true,
+            "events_written": 1,
+            "first_sink_kind": "stderr",
+            "initial_state": "Installed",
+            "second_health": "absent",
+            "second_state": "AlreadyInstalled",
+            "sinks": 1
+          },
+          "emitter_result": "pass"
+        }
+      ]
+    },
+    {
+      "name": "OBS non-interference oracle (synvelis-app --test obs_noninterference) @ ruviform 2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "command": "mise run test synvelis-app --test obs_noninterference",
+      "feature": "consumer obs oracle",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-obs-noninterference-oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": "obs_noninterference",
+      "fixture_version": null,
+      "resolved_ruviform_sha": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS",
+      "case_results": [
+        {
+          "case_id": "pcm-media-bytes-equal",
+          "oracle": "obs_noninterference",
+          "fixture_version": null,
+          "expected": {
+            "bytes": 40000,
+            "equal_to_logging_off": true
+          },
+          "observed": {
+            "degraded-file-sink": true,
+            "scoped-on": true
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "journal-bytes-equal",
+          "oracle": "obs_noninterference",
+          "fixture_version": null,
+          "expected": {
+            "bytes": 1361,
+            "equal_to_logging_off": true
+          },
+          "observed": {
+            "degraded-file-sink": true,
+            "scoped-on": true
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "project-snapshot-bytes-equal",
+          "oracle": "obs_noninterference",
+          "fixture_version": null,
+          "expected": {
+            "bytes": 6075,
+            "equal_to_logging_off": true
+          },
+          "observed": {
+            "degraded-file-sink": true,
+            "scoped-on": true
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "commit-result-equal",
+          "oracle": "obs_noninterference",
+          "fixture_version": null,
+          "expected": {
+            "clips": 1,
+            "outcome": "Applied { revision: 8 }",
+            "recoverable": 0,
+            "sources": 1,
+            "takes": 1
+          },
+          "observed": {
+            "degraded-file-sink": {
+              "clips": 1,
+              "outcome": "Applied { revision: 8 }",
+              "recoverable": 0,
+              "sources": 1,
+              "takes": 1
+            },
+            "scoped-on": {
+              "clips": 1,
+              "outcome": "Applied { revision: 8 }",
+              "recoverable": 0,
+              "sources": 1,
+              "takes": 1
+            }
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "reload-result-equal",
+          "oracle": "obs_noninterference",
+          "fixture_version": null,
+          "expected": {
+            "project_matches": true,
+            "revision_matches": true
+          },
+          "observed": {
+            "degraded-file-sink": {
+              "project_matches": true,
+              "revision_matches": true
+            },
+            "scoped-on": {
+              "project_matches": true,
+              "revision_matches": true
+            }
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "degraded-file-sink-continues",
+          "oracle": "obs_noninterference",
+          "fixture_version": null,
+          "expected": {
+            "commit": "Applied",
+            "degraded": 1
+          },
+          "observed": {
+            "commit": "Applied { revision: 8 }",
+            "degraded": 1
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "rt-callback-allocation-drop-nonincrease",
+          "oracle": "obs_noninterference",
+          "fixture_version": null,
+          "expected": {
+            "baseline": {
+              "allocations": 0,
+              "deallocations": 0
+            }
+          },
+          "observed": {
+            "degraded-file-sink": {
+              "allocations": 0,
+              "deallocations": 0
+            },
+            "scoped-on": {
+              "allocations": 0,
+              "deallocations": 0
+            }
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "sentinel-privacy-sink-capture",
+          "oracle": "obs_noninterference",
+          "fixture_version": null,
+          "expected": {
+            "path": "absent",
+            "pcm": "absent",
+            "secret": "absent"
+          },
+          "observed": {
+            "scoped_file_sink": "absent",
+            "stdout_stderr": "absent"
+          },
+          "emitter_result": "pass"
+        }
+      ]
+    },
+    {
+      "name": "mise run sync-ui-deps (vendor 再生成)",
+      "command": "mise run sync-ui-deps",
+      "feature": "ui vendor",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-ui-vendor-sync",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run setup-ui (npm ci)",
+      "command": "mise run setup-ui",
+      "feature": "ui headless",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-ui-setup",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run check-ui (typecheck+vendor)",
+      "command": "mise run check-ui",
+      "feature": "ui headless",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-ui-check",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run test-ui (vitest/happy-dom)",
+      "command": "mise run test-ui",
+      "feature": "ui headless",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-ui-test",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run build-ui (vite+manifest)",
+      "command": "mise run build-ui",
+      "feature": "ui headless",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-ui-build",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "check-ruviform-rev --require-vendor (lock+REV+manifest)",
+      "command": "node tools/check-ruviform-rev.mjs --require-vendor",
+      "feature": "ui vendor",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-rev-full",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "extra tasks (aggregate)",
+      "command": "mise run <synvelis_extra_tasks>",
+      "feature": "extra dispatch input",
+      "os": "ubuntu-latest",
+      "outcome": "skipped",
+      "reason": null,
+      "case_id": "synvelis-extra-aggregate",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "GUI-CONTRACT boundary guard @ ruviform 2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "command": "mise run check-ui-driver-boundary",
+      "feature": "ui contract",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-gui-boundary",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "GUI-SEMANTIC fake driver contract @ ruviform 2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "command": "mise run test-ui-driver-contract",
+      "feature": "ui semantic",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "synvelis-gui-semantic",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "GUI-CONTRACT consumer-side (通常 View/Domain headless)",
+      "command": "-",
+      "feature": "ui contract",
+      "os": "ubuntu-latest",
+      "outcome": "not_run",
+      "reason": "SV #176/#177 が Owner — Consumer 通常 View/Domain headless fixture 未実装。実装後に extra_tasks/専用 lane で再実行",
+      "case_id": "synvelis-gui-consumer-side",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "GUI visual/OS + 実 window lanes",
+      "command": "-",
+      "feature": "real-window host",
+      "os": "ubuntu-latest",
+      "outcome": "unsupported",
+      "reason": "RF #631 + SV #176/#177 — ubuntu headless では capability 不足・実機/別 OS Gate で実施",
+      "case_id": "synvelis-gui-real-window",
+      "level": "GUI-L2",
+      "environment_kind": "real-window",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "PLUGIN-NATIVE-DOCK (実 plugin binary)",
+      "command": "-",
+      "feature": "real-plugin",
+      "os": "ubuntu-latest",
+      "outcome": "unsupported",
+      "reason": "RF #630 + SV #176（RF #388/#389 は歴史的 owner）— Floating/Generic fallback のみの成功は採用 Pass にしない",
+      "case_id": "synvelis-plugin-native-dock",
+      "level": "EXT-L3",
+      "environment_kind": "test-plugin",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "macOS/実 OS lanes",
+      "command": "-",
+      "feature": "os-specific",
+      "os": "ubuntu-latest",
+      "outcome": "unsupported",
+      "reason": "正式受入は対象 revision の macOS 実測が別途必須 — 本 run は ubuntu のみ",
+      "case_id": "synvelis-macos-os",
+      "level": "OS-L1",
+      "environment_kind": "physical-device",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    }
+  ],
+  "status": "pass",
+  "statusReason": null,
+  "coverage": {
+    "pass": 20,
+    "fail": 0,
+    "notRun": 1,
+    "unsupported": 3,
+    "skipped": 1
+  },
+  "generatedAt": "2026-12-09T19:33:32.908Z"
+}

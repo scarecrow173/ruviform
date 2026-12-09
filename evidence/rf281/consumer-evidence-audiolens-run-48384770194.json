@@ -1,0 +1,909 @@
+{
+  "schemaVersion": 2,
+  "kind": "consumer-verify-evidence",
+  "contract": "consumer-verify-tuple/v2",
+  "run": {
+    "workflow": "consumer-verify",
+    "runId": "48384770194",
+    "runAttempt": "1",
+    "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48384770194",
+    "event": "workflow_dispatch",
+    "repository": "scarecrow173/ruviform"
+  },
+  "candidate": {
+    "ruviformRev": "2cd871a5e17f0728cd93f59050b5d004e91231bf"
+  },
+  "consumer": {
+    "name": "audiolens",
+    "repo": "scarecrow173/audio-lens",
+    "requestedRef": "3d117bafbb2d69ddb78baa8f98c59bffa4664ed0",
+    "resolvedSha": "3d117bafbb2d69ddb78baa8f98c59bffa4664ed0",
+    "expectedSha": "3d117bafbb2d69ddb78baa8f98c59bffa4664ed0",
+    "shaMatch": true
+  },
+  "accessMode": "anonymous",
+  "tuple": {
+    "ruviformRev": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+    "consumerResolvedSha": "3d117bafbb2d69ddb78baa8f98c59bffa4664ed0",
+    "contract": "consumer-verify-tuple/v2"
+  },
+  "lanes": [
+    {
+      "name": "dep access probe (url.insteadOf + ls-remote)",
+      "command": "git config + ls-remote",
+      "feature": "access",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-dep-access",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "manifest rev pin (workspace-aware helper)",
+      "command": "node ci/consumer-verify/pin-ruviform-rev.mjs",
+      "feature": "workspace",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-manifest-pin",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "manifest rev pin + cargo fetch (lockfile re-resolve)",
+      "command": "pin helper + mise exec -- cargo fetch",
+      "feature": "workspace",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-manifest-fetch",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run check-ruviform-lock",
+      "command": "mise run check-ruviform-lock",
+      "feature": "workspace",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-lock-check",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run check-full (legacy check-ci fallback)",
+      "command": "mise run check-full || mise run check-ci",
+      "feature": "workspace",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-check-full",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "cargo build -p al-cli --profile ci (smoke)",
+      "command": "cargo build -p al-cli --profile ci",
+      "feature": "al-cli headless",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-cli-smoke-build",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run check-cli-headless (smoke)",
+      "command": "mise run check-cli-headless",
+      "feature": "al-cli headless",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-cli-headless",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run test-full (legacy test-ci fallback; LFS fixtures)",
+      "command": "git lfs pull && (mise run test-full || legacy mise run test-ci)",
+      "feature": "workspace",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-test-full",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "rf628 oracle (al-analysis --test rf628_oracle) @ ruviform 2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "command": "mise run test al-analysis --test rf628_oracle",
+      "feature": "consumer oracle",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-rf628-oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": "rf628_oracle",
+      "fixture_version": "ruviform-audio-test-0.1.0@2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "resolved_ruviform_sha": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "OBS logging oracle (al-cli --test observability) @ ruviform 2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "command": "mise run test al-cli --test observability",
+      "feature": "consumer obs oracle",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-obs-logging-oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": "observability",
+      "fixture_version": null,
+      "resolved_ruviform_sha": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS",
+      "case_results": [
+        {
+          "case_id": "emitted-fields-stay-metadata-sized",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "duration_ms_field_present": true,
+            "oversized_field_count": 0
+          },
+          "observed": {
+            "duration_ms_field_present": true,
+            "oversized_field_count": 0
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "file-sink-init-failure-degrades-to-stderr",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "degrade_warning_present": true,
+            "exit_success": true,
+            "stderr_has_stage_completed": true
+          },
+          "observed": {
+            "degrade_warning_present": true,
+            "exit_success": true,
+            "stderr_has_stage_completed": true
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "al-log-env-activates-logging-without-flags",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "exit_success": true,
+            "file_count": 1
+          },
+          "observed": {
+            "exit_success": true,
+            "file_count": 1
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "file-sink-emits-span-close-events",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "exit_success": true,
+            "file_contains_time_busy": true,
+            "file_count": 1
+          },
+          "observed": {
+            "exit_success": true,
+            "file_contains_time_busy": true,
+            "file_count": 1
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "file-sink-retention-keeps-max-seven-files",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "exit_success": true,
+            "file_count": 7,
+            "fresh_file_survives": true
+          },
+          "observed": {
+            "exit_success": true,
+            "file_count": 7,
+            "fresh_file_survives": true
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "file-text-format-switch",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "exit_success": true,
+            "file_count": 1,
+            "file_has_stage_completed": true,
+            "first_line_not_json": true
+          },
+          "observed": {
+            "exit_success": true,
+            "file_count": 1,
+            "file_has_stage_completed": true,
+            "first_line_not_json": true
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "inspect-logs-to-stderr-only-and-keeps-stdout-json",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "inspect_exit_success": true,
+            "inspect_logs_created": false,
+            "inspect_stdout_valid_json": true
+          },
+          "observed": {
+            "inspect_exit_success": true,
+            "inspect_logs_created": false,
+            "inspect_stdout_valid_json": true
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "flag-overrides-env-and-empty-env-is-off",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "empty_env_exit_success": true,
+            "empty_env_logs_created": false,
+            "flag_file_count": 1,
+            "flag_file_uses_text": true
+          },
+          "observed": {
+            "empty_env_exit_success": true,
+            "empty_env_logs_created": false,
+            "flag_file_count": 1,
+            "flag_file_uses_text": true
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "log-flag-enables-stderr-and-file-sinks",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "exit_success": true,
+            "file_count": 1,
+            "file_has_duration_ms": true,
+            "file_has_stage_json": true,
+            "stderr_has_stage_completed": true,
+            "stderr_mentions_ingest": true
+          },
+          "observed": {
+            "exit_success": true,
+            "file_count": 1,
+            "file_has_duration_ms": true,
+            "file_has_stage_json": true,
+            "stderr_has_stage_completed": true,
+            "stderr_mentions_ingest": true
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "logging-off-creates-no-log-files",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "default_has_job_dir_line": true,
+            "default_has_job_id_line": true,
+            "format_only_exit_success": true,
+            "logs_created_by_default_or_format_only": false
+          },
+          "observed": {
+            "default_has_job_dir_line": true,
+            "default_has_job_id_line": true,
+            "format_only_exit_success": true,
+            "logs_created_by_default_or_format_only": false
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "malformed-log-options-fail-fast",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "rejected_cases": 7,
+            "unknown_subcommand_detected": true,
+            "unknown_subcommand_exit_code": 2
+          },
+          "observed": {
+            "rejected_cases": 7,
+            "unknown_subcommand_detected": true,
+            "unknown_subcommand_exit_code": 2
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "stderr-json-format-switch",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "exit_success": true,
+            "file_count": 1,
+            "has_json_lines": true
+          },
+          "observed": {
+            "exit_success": true,
+            "file_count": 1,
+            "has_json_lines": true
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "stderr-sink-emits-span-close-events",
+          "oracle": "observability",
+          "fixture_version": "al-cli-observability-wav-s16le-mono-48khz-960f@sha256:9d8839460cf2e118e4154f4badec0dc44a5f3e4a4ed5a6bb77cdf31b711daeab",
+          "expected": {
+            "info_contains_time_busy": true,
+            "warn_contains_time_busy": false,
+            "warn_exit_success": true
+          },
+          "observed": {
+            "info_contains_time_busy": true,
+            "warn_contains_time_busy": false,
+            "warn_exit_success": true
+          },
+          "emitter_result": "pass"
+        }
+      ]
+    },
+    {
+      "name": "OBS non-interference oracle (al-cli --test obs_noninterference) @ ruviform 2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "command": "mise run test al-cli --test obs_noninterference",
+      "feature": "consumer obs oracle",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-obs-noninterference-oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": "obs_noninterference",
+      "fixture_version": null,
+      "resolved_ruviform_sha": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS",
+      "case_results": [
+        {
+          "case_id": "canonical-projection-preserves-semantic-difference",
+          "oracle": "obs_noninterference",
+          "fixture_version": "al-cli-obs-noninterference-wav-s16le-mono-48khz-10s@sha256:dcad8817615ce1b56c67247e9dbc72fca36e8ba4f2afddaf17a1b5b3dab3eefb",
+          "expected": {
+            "artifact_differs_from_raw": true,
+            "artifact_uses_canonical_token": true,
+            "duration_ms": "<DURATION_MS>",
+            "value": 1.5
+          },
+          "observed": {
+            "artifact_differs_from_raw": true,
+            "artifact_uses_canonical_token": true,
+            "duration_ms": "<DURATION_MS>",
+            "value": 1.5
+          },
+          "emitter_result": "pass"
+        },
+        {
+          "case_id": "logging-state-does-not-interfere-with-analysis-cli-or-export",
+          "oracle": "obs_noninterference",
+          "fixture_version": "al-cli-obs-noninterference-wav-s16le-mono-48khz-10s@sha256:dcad8817615ce1b56c67247e9dbc72fca36e8ba4f2afddaf17a1b5b3dab3eefb",
+          "expected": {
+            "equality": {
+              "fault": {
+                "export_projection": true,
+                "feature_values": true,
+                "inspect_canonical": true
+              },
+              "on": {
+                "export_projection": true,
+                "feature_values": true,
+                "inspect_canonical": true
+              }
+            },
+            "fixture_sha256": "dcad8817615ce1b56c67247e9dbc72fca36e8ba4f2afddaf17a1b5b3dab3eefb",
+            "reference_state": "off",
+            "state_contracts": {
+              "fault": {
+                "degrade_warning_present": true,
+                "fault_sentinel_file_remains": true,
+                "log_path_exists": true,
+                "privacy_leak_count": 0,
+                "stderr_stage_completed": true
+              },
+              "off": {
+                "log_path_exists": false,
+                "privacy_leak_count": 0
+              },
+              "on": {
+                "file_log_count": 1,
+                "file_log_stage_json": true,
+                "log_path_exists": true,
+                "privacy_leak_count": 0,
+                "stderr_stage_completed": true
+              }
+            }
+          },
+          "observed": {
+            "digests": {
+              "fault": {
+                "export_file_count": 33,
+                "export_projection_sha256": "36c1455ce3ec0660d76f2b223b80ae021f963e42f8f9601da72215cc5a4d8baf",
+                "feature_value_count": 103,
+                "feature_values_sha256": "c9d51c4b4dcdc1de3bef98a2b0f11e74ca045c0b13aea369ca84a3ce6c199b00",
+                "inspect_canonical_sha256": "ff9d70761189f66a0331195395adbb60ca7dfb169dd66e789eb2d805043ae755"
+              },
+              "off": {
+                "export_file_count": 33,
+                "export_projection_sha256": "36c1455ce3ec0660d76f2b223b80ae021f963e42f8f9601da72215cc5a4d8baf",
+                "feature_value_count": 103,
+                "feature_values_sha256": "c9d51c4b4dcdc1de3bef98a2b0f11e74ca045c0b13aea369ca84a3ce6c199b00",
+                "inspect_canonical_sha256": "ff9d70761189f66a0331195395adbb60ca7dfb169dd66e789eb2d805043ae755"
+              },
+              "on": {
+                "export_file_count": 33,
+                "export_projection_sha256": "36c1455ce3ec0660d76f2b223b80ae021f963e42f8f9601da72215cc5a4d8baf",
+                "feature_value_count": 103,
+                "feature_values_sha256": "c9d51c4b4dcdc1de3bef98a2b0f11e74ca045c0b13aea369ca84a3ce6c199b00",
+                "inspect_canonical_sha256": "ff9d70761189f66a0331195395adbb60ca7dfb169dd66e789eb2d805043ae755"
+              }
+            },
+            "equality": {
+              "fault": {
+                "export_projection": true,
+                "feature_values": true,
+                "inspect_canonical": true
+              },
+              "on": {
+                "export_projection": true,
+                "feature_values": true,
+                "inspect_canonical": true
+              }
+            },
+            "fixture_sha256": "dcad8817615ce1b56c67247e9dbc72fca36e8ba4f2afddaf17a1b5b3dab3eefb",
+            "reference_state": "off",
+            "state_contracts": {
+              "fault": {
+                "degrade_warning_present": true,
+                "fault_sentinel_file_remains": true,
+                "log_path_exists": true,
+                "privacy_leak_count": 0,
+                "stderr_stage_completed": true
+              },
+              "off": {
+                "log_path_exists": false,
+                "privacy_leak_count": 0
+              },
+              "on": {
+                "file_log_count": 1,
+                "file_log_stage_json": true,
+                "log_path_exists": true,
+                "privacy_leak_count": 0,
+                "stderr_stage_completed": true
+              }
+            }
+          },
+          "emitter_result": "pass"
+        }
+      ]
+    },
+    {
+      "name": "mise run sync-ui-deps (vendor 再生成)",
+      "command": "mise run sync-ui-deps",
+      "feature": "ui vendor",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-ui-vendor-sync",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "check-ruviform-rev --require-vendor (lock+REV)",
+      "command": "node tools/check-ruviform-rev.mjs --require-vendor",
+      "feature": "ui vendor",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-rev-vendor",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run setup-ui (npm ci)",
+      "command": "mise run setup-ui",
+      "feature": "ui headless",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-ui-setup",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run check-ui (typecheck+vendor)",
+      "command": "mise run check-ui",
+      "feature": "ui headless",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-ui-check",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "mise run test-ui (happy-dom)",
+      "command": "mise run test-ui",
+      "feature": "ui headless",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-ui-test",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "extra tasks (aggregate)",
+      "command": "mise run <audiolens_extra_tasks>",
+      "feature": "extra dispatch input",
+      "os": "ubuntu-latest",
+      "outcome": "skipped",
+      "reason": null,
+      "case_id": "audiolens-extra-aggregate",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "GUI-CONTRACT boundary guard @ ruviform 2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "command": "mise run check-ui-driver-boundary",
+      "feature": "ui contract",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-gui-boundary",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "GUI-SEMANTIC fake driver contract @ ruviform 2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "command": "mise run test-ui-driver-contract",
+      "feature": "ui semantic",
+      "os": "ubuntu-latest",
+      "outcome": "pass",
+      "reason": null,
+      "case_id": "audiolens-gui-semantic",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "GUI-CONTRACT consumer-side (通常 View/Domain headless)",
+      "command": "-",
+      "feature": "ui contract",
+      "os": "ubuntu-latest",
+      "outcome": "not_run",
+      "reason": "AL #127 が Owner — Consumer 通常 View/Domain headless fixture 未実装。実装後に extra_tasks/専用 lane で再実行",
+      "case_id": "audiolens-gui-consumer-side",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "GUI visual/OS + 実 window lanes",
+      "command": "-",
+      "feature": "real-window host",
+      "os": "ubuntu-latest",
+      "outcome": "unsupported",
+      "reason": "RF #631 + AL #127 — ubuntu headless では capability 不足・実機/別 OS Gate で実施",
+      "case_id": "audiolens-gui-real-window",
+      "level": "GUI-L2",
+      "environment_kind": "real-window",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    },
+    {
+      "name": "macOS/実 OS lanes",
+      "command": "-",
+      "feature": "os-specific",
+      "os": "ubuntu-latest",
+      "outcome": "unsupported",
+      "reason": "正式受入は対象 revision の macOS 実測が別途必須 — 本 run は ubuntu のみ",
+      "case_id": "audiolens-macos-os",
+      "level": "OS-L1",
+      "environment_kind": "physical-device",
+      "requirement": "Required",
+      "oracle": null,
+      "fixture_version": null,
+      "resolved_ruviform_sha": null,
+      "expected": null,
+      "observed": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "arch": "X64",
+      "os_ver": "Ubuntu 26.04.1 LTS"
+    }
+  ],
+  "status": "pass",
+  "statusReason": null,
+  "coverage": {
+    "pass": 18,
+    "fail": 0,
+    "notRun": 1,
+    "unsupported": 2,
+    "skipped": 1
+  },
+  "generatedAt": "2026-12-09T19:32:21.075Z"
+}
