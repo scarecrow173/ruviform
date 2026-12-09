@@ -730,29 +730,55 @@ fn rf1225_half_frame_phase_rounds_nearest_even_before_delivery() {
 }
 
 /// rf#1225 oracle — distinct rational positions can collide after rounding.
-/// Their wire order is the plan's `source_sequence` order, not a recovered
-/// ordering of the lost sub-frame phases; for one parameter this is the
-/// documented last-wins order.
+/// Their wire order is the plan's `source_sequence` order, not insertion
+/// order and not a recovered ordering of the lost sub-frame phases; for one
+/// parameter this is the documented last-wins order.
 #[test]
 fn rf1225_rounding_collision_uses_source_sequence_order() {
     let mut rig = build_rig(64, 128);
     let ctx = RtContext::mint();
     let base = TimeBase::sample_rate(48_000).unwrap();
     let map = tempo_map_3000();
-    let later_exact = map.beat_to_media(beat_n1920(129), base).unwrap();
-    let earlier_exact = map.beat_to_media(beat_n1920(127), base).unwrap();
-    assert_eq!(later_exact, MediaTime::new(64, base));
-    assert_eq!(earlier_exact, MediaTime::new(64, base));
+    let later_authored = beat_n1920(129); // ideal 64.5 frames
+    let earlier_authored = beat_n1920(127); // ideal 63.5 frames
+    assert_ne!(
+        later_authored, earlier_authored,
+        "the authored rational positions are distinct before conversion"
+    );
+    let later_rounded = map.beat_to_media(later_authored, base).unwrap();
+    let earlier_rounded = map.beat_to_media(earlier_authored, base).unwrap();
+    assert_eq!(later_rounded, MediaTime::new(64, base));
+    assert_eq!(earlier_rounded, MediaTime::new(64, base));
+    assert_eq!(
+        later_rounded, earlier_rounded,
+        "`beat_to_media` is the point where the distinct half-frame phases collapse"
+    );
 
     let mut builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1225));
     builder
-        .event(later_exact, 0, pe(1, 0.4))
+        .event(earlier_rounded, 1, pe(1, 0.6))
         .unwrap()
-        .event(earlier_exact, 1, pe(1, 0.6))
+        .event(later_rounded, 0, pe(1, 0.4))
         .unwrap();
     let plan = builder.build();
-    assert_eq!(plan.events[0].source_sequence, 0);
-    assert_eq!(plan.events[1].source_sequence, 1);
+    assert_eq!(plan.events[0].position_ticks(), 64);
+    assert_eq!(plan.events[1].position_ticks(), 64);
+    let plan_order: Vec<(u64, u32, f64)> = plan
+        .events
+        .iter()
+        .map(|event| match event.payload {
+            EventKind::ParamValue(param) => {
+                (event.source_sequence, param.param_id.0, param.value.get())
+            }
+            _ => panic!("collision oracle uses ParamValue events"),
+        })
+        .collect();
+    assert_eq!(
+        plan_order,
+        vec![(0, 1, 0.4), (1, 1, 0.6)],
+        "insertion order is seq1 then seq0; plan ordering must reverse it by source_sequence"
+    );
+
     rig.control.install_plan(Arc::new(plan), 0).unwrap();
     rig.control.request(TransportCommand::Play, 0).unwrap();
     feed(&mut rig.rt, rig.src_out, 128);
@@ -761,7 +787,7 @@ fn rf1225_rounding_collision_uses_source_sequence_order() {
     assert_eq!(
         rig.calls.lock().unwrap()[0].events,
         vec![(64, 1, 0.4), (64, 1, 0.6)],
-        "the collision owner is (position_ticks, source_sequence), so sequence 0 remains first"
+        "wire delivery reproduces plan ordering, not insertion order or pre-rounding rational order"
     );
 }
 

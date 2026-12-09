@@ -34,7 +34,7 @@ control event の time conversion contract が、defined rounding、exact-only r
 - Rule: frame-exact positive control は rounding を伴わず、exact engine frame に届く。call boundary 上の event は half-open interval に従って次の physical call に属する。
 - Rule: odd `n` の half-frame phase は single `NearestEven` で丸める。`n=1,3,5,7` はそれぞれ frame `0,2,2,4` になる。隣接 tie が down/up へ分かれることを確認する。
 - Rule: delivery は rounded frame grid を観測し、元の half-frame phase を復元しない。
-- Rule: `n=127` と `n=129` は frame 64 で rounding collision を起こす。wire ordering は `(position_ticks, source_sequence)` に従い、pre-rounding rational order から復元しない。同一 parameter では source-order last-wins の前提を保つ。
+- Rule: `n=127` と `n=129` は distinct な authored rational position だが、`beat_to_media` で frame 64 に rounding collision を起こす。oracle はこの equality を直接確認し、sub-frame phase が conversion 地点で失われることを示す。wire ordering は `(position_ticks, source_sequence)` に従い、insertion order や pre-rounding rational order から復元しない。同一 parameter では source-order last-wins の前提を保つ。
 - Rule: 96 kHz base の 1 tick は 48 kHz frame baseで exact conversion できず、plan builder は reject する。builder は implicit rounding fallback を行わない。現行公開 error は `Error::TimeOverflow` であることを oracle で固定する。
 - Rule: tempo segment change をまたぐ conversion は、各 authored beat が属する segment に従う。constant tempo へ縮退した実装は oracle で検出する。
 - Rule: loop boundary では rounded frame grid が occurrence ごとに同じ位置で再発火する。loop wrap で再丸めや位相修復を行わない。
@@ -44,7 +44,7 @@ control event の time conversion contract が、defined rounding、exact-only r
 
 - Given: 3000 BPM / 48 kHz、`n=128` と `n=256` When: 256 frame render Then: frame 64 と frame 128 に届き、後者は次 call の offset 0 になる。
 - Given: `n=125` と `n=131` When: conversion Then: ideal 62.5/65.5 frame が nearest-even で frame 62/66 になり、その offset で届く。
-- Given: `n=129` seq0、`n=127` seq1 When: どちらも frame 64 へ丸まる Then: wire order は seq0, seq1 のままになる。
+- Given: `n=129` seq0、`n=127` seq1 を seq1, seq0 の順で insert When: どちらも frame 64 へ丸まる Then: plan ordering は seq0, seq1 となり、wire order も同じ順になる。insertion order を写す実装ではこの oracle は Fail する。
 - Given: 96 kHz `MediaTime` 1 tick When: 48 kHz frame baseの plan builder へ渡す Then: event は plan に入らず `Error::TimeOverflow` になる。
 - Given: beat 0.5 で 3000 BPM から 1500 BPM へ変わる tempo map When: beat 0.75 を conversion Then: constant tempo の 720 frame ではなく 960 frame になる。
 - Given: loop `[0,192)` と rounded frame 128/190 の events When: 384 frame render Then: 各 lap の対応する physical call で同じ offset 32/94 が再発火する。

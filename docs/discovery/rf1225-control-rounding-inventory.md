@@ -66,7 +66,7 @@ offline/live identity は、「同じ `TransportPlan`、同じ cursor、同じ b
 
 ## Oracle evidence shape
 
-独立 oracle は rf#1220 の fixture を避け、3000 BPM / 48 kHz を使う。この条件では 1 beat = 960 frame であり、`BeatPosition::new(n, 1920)` は ideal `n/2` frame になる。偶数 `n` は frame-exact、奇数 `n` は exact half-frame tie である。`n=127` と `n=129` はどちらも frame 64 へ丸められるため、rounding collision と `source_sequence` ordering を小さい fixture で観測できる。
+独立 oracle は rf#1220 の fixture を避け、3000 BPM / 48 kHz を使う。この条件では 1 beat = 960 frame であり、`BeatPosition::new(n, 1920)` は ideal `n/2` frame になる。偶数 `n` は frame-exact、奇数 `n` は exact half-frame tie である。`n=127` と `n=129` はどちらも frame 64 へ丸められるため、rounding collision と `source_sequence` ordering を小さい fixture で観測できる。oracle は insertion order を seq1, seq0 にして期待順 seq0, seq1 と逆にし、plan sort の owner と wire delivery の関係を分けて検査する。
 
 ## rf#318 へ引き継ぐ前提
 
