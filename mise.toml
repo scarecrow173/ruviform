@@ -979,8 +979,8 @@ run = "xvfb-run -a -s '-screen 0 1920x1080x24' sh -c 'openbox >/dev/null 2>&1 & 
 # alongside other input or focus changes.
 [tasks.test-ui-real-os-scenario]
 description = "Run the Issue #313 RealOsPointerOrKeyboard OS-injection scenario on the interactive Windows session (manual verification — writes evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json; occupies real cursor/keyboard — run unattended)"
-env = { RUVIFORM_DRIVER_LAB_EVIDENCE = "evidence/issue-314-real-scenario/driver-lab-evidence.jsonl", RUVIFORM_REAL_OS_INPUT_VERDICT = "evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json" }
-run = "cargo test -p ruviform-ui-gpui --features real-scenario --test real_window real_os_input"
+env = { RUVIFORM_DRIVER_LAB_EVIDENCE = "evidence/issue-314-real-scenario/driver-lab-evidence.jsonl", RUVIFORM_REAL_OS_INPUT_VERDICT = "evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json", RUVIFORM_REAL_OS_INPUT_WIDGET_VERDICT = "evidence/rf313-os-capability-matrix/verdict-real-os-input-widget-windows.json" }
+run = "cargo test -p ruviform-ui-gpui --features real-scenario --test real_window real_os_input -- --test-threads=1"
 
 # Issue #313 RF-GT-04 slice S2 windowed uitest lane (manual): spawns
 # the real GPUI `windowed_test_app` AUT and drives the closed
