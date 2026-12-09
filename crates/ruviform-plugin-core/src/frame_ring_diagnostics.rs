@@ -202,6 +202,16 @@ pub struct FrameRingCallObservation {
     pub coverage: FrameRingCoverage,
     /// Completion classification for the physical horizon.
     pub completion: FrameRingCompletionObservation,
+    /// Wire sequence of the latest completion element drained during this
+    /// physical call, or zero when no completion element was drained.
+    /// This is diagnostic ordering evidence only; it is not necessarily the
+    /// physical horizon sequence.
+    pub drained_completion_sequence: u64,
+    /// Classification assigned to `drained_completion_sequence`, or
+    /// `NotApplicable` when no completion element was drained. Unlike
+    /// `completion`, this field can expose a future completion while it is
+    /// still `Held` for strict ordering.
+    pub drained_completion: FrameRingCompletionObservation,
     /// Reader transpose classification for the physical horizon.
     pub transpose: FrameRingTransposeObservation,
     /// Whole-span output classification.
@@ -255,6 +265,13 @@ pub struct FrameRingDiagnosticsRecord {
     /// Host-owned ring observation for this call.
     pub observation: FrameRingCallObservation,
 }
+
+/// Fixed bounded capacity of the RT-to-non-RT diagnostics handoff queue.
+///
+/// The queue is intentionally small enough for RT-side loss to be possible
+/// under a stopped consumer; consumers must use the explicit loss counters
+/// rather than inferring completeness from record contiguity.
+pub const FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY: usize = 256;
 
 /// Fixed maximum number of records returned by one non-RT drain batch.
 pub const FRAME_RING_DIAGNOSTICS_BATCH_CAPACITY: usize = 32;

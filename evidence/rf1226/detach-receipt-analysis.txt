@@ -1,0 +1,36 @@
+# rf1226 detach_receipt child-spawn `Internal` investigation
+
+## 観測
+
+初回の `mise run test ruviform-audio-plugin-bridge` では、
+`production_attach_exposes_l1_detach_token_and_node_drop_completes_it` が 1.18 秒で失敗し、
+`register_out_of_process(...)` は `SpawnFailed { cause: Internal, diagnostics_id: 1 }` を返した。
+このときのテストは `unwrap()` だったため、diagnostics registry 側の phase/stderr/cleanup error は失敗出力に残らなかった。
+
+## 再実行
+
+`register_out_of_process` 失敗時に diagnostics registry の該当 record を表示するようテストを変更し、
+同じテストを 5 回連続で実行した。結果は 5 回とも Pass で、失敗も新しい diagnostics 出力も再現しなかった。
+実行ログは `evidence/rf1226/detach-receipt-rerun.txt` に記録した。
+
+## `Internal` へ到達し得る first-failure 候補
+
+現行コードでは、spawn 直後の `Internal` は次の host-internal 観測で記録される。
+
+- driver/reader/stderr-drain スレッドの作成失敗
+- spawn handoff channel の早期 disconnect
+- child handle install の単一 install  invariant 違反
+- `try_wait` / `wait` syscall 自体の失敗
+- `Hello` wait channel が原因を記録せず disconnect した場合の fallback
+
+reader が EOF、protocol violation、version mismatch、timeout を先に観測した場合は、それぞれ
+`Transport` / `Protocol` / `Handshake` / `Timeout` が first-wins で残る。
+したがって今回の `Internal` は、少なくともこれらの通常の child-side handshake failure が観測される前に、
+host-internal の spawn 経路が失敗したことを意味する。
+
+## 判断
+
+5 回の instrumented rerun で再現せず、失敗時 record が残っていないため、どの host-internal 観測が first failure だったかは確定できない。
+一方で、分類上の候補は OS/thread/process 管理レイヤの transient failure に限定され、frame-indexed PCM ring diagnostics の状態機械とは独立している。
+再発時には失敗テストが diagnostics record を出力するため、phase と record 内容から上記候補のどこで失敗したかを切り分けられる。
+この investigation は再現不能な transient host-spawn failure として記録するが、製品 race の可能性を完全には排除しない。

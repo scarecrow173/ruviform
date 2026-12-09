@@ -14,10 +14,10 @@ use ruviform_audio::typed::OfflineRenderSupport;
 use ruviform_audio_core::midi_input::TimedMidiInput;
 use ruviform_media_core::{DeliveryPolicy, InBlockTransportSupport, ScheduleBudget, TimeBase};
 use ruviform_plugin_core::{
-    BusDescriptor, FrameIndexedPcmBudget, FrameRingDiagnosticsRecord, L1PcmDeliveryContract,
-    LifecycleState, PluginArtifactIdentity, PluginHostMode, PluginProvenance, ProcessConfig,
-    ProvenanceAuthority, ProvenanceField, StateCaptureAgreementCapability,
-    contract_from_process_config, stable_state_capture_boundary,
+    BusDescriptor, FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY, FrameIndexedPcmBudget,
+    FrameRingDiagnosticsRecord, L1PcmDeliveryContract, LifecycleState, PluginArtifactIdentity,
+    PluginHostMode, PluginProvenance, ProcessConfig, ProvenanceAuthority, ProvenanceField,
+    StateCaptureAgreementCapability, contract_from_process_config, stable_state_capture_boundary,
 };
 use ruviform_plugin_host::{
     BusReport, EndpointAttachOptions, EndpointBounds, HostCommand, HostError, HostReply,
@@ -1746,7 +1746,7 @@ fn attach_inner(
         channel::<ProcessOutcomeReport>(REPORT_CHANNEL_CAPACITY);
     let (diag_tx, diag_rx) = transport_diagnostics_channel();
     let (frame_ring_diag_tx, frame_ring_diag_rx) =
-        channel::<FrameRingDiagnosticsRecord>(REPORT_CHANNEL_CAPACITY);
+        channel::<FrameRingDiagnosticsRecord>(FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY);
     let status = Arc::new(NodeStatus::default());
     let epoch = ruviform_media_core::ClockEpochId::new(0);
     let (input_stage, input_rx, input_tx) = input_parts(cfg.input, cfg.frame_base)?;

@@ -1697,6 +1697,10 @@ pub(crate) struct RtLeg {
     frame_ring_invalidations_total: u64,
     frame_ring_submit_drops_total: u64,
     frame_ring_fallbacks_total: u64,
+    /// Latest completion element classified by the bounded result drain in
+    /// this physical call. Reset by every drain so a record can never alias
+    /// ordering evidence from an earlier call.
+    frame_ring_drained_completion: Option<(u64, FrameCompletionState)>,
     /// The leg-side counter writers — `Relaxed` increments only, so
     /// `process`/`pass_through`/`drain_to` stay wait-free and
     /// allocation-free.
@@ -1743,6 +1747,7 @@ impl RtLeg {
             frame_ring_invalidations_total: 0,
             frame_ring_submit_drops_total: 0,
             frame_ring_fallbacks_total: 0,
+            frame_ring_drained_completion: None,
             counters,
         };
         // The encode bound the whole RT path relies on: every codec
@@ -1865,6 +1870,9 @@ impl RtLeg {
             .map(|entry| entry.completion_state);
         self.frame_metadata
             .note_completion(seq, failed, expected, plane.generation);
+        if let Some(entry) = self.frame_metadata.entry(seq) {
+            self.frame_ring_drained_completion = Some((seq, entry.completion_state));
+        }
         // Reader transpose happens before the completion can pass the
         // RT ordering horizon, so completion state is part of ring tag
         // validity. Exact-frame promotion/invalidation is bounded by the
@@ -2111,17 +2119,10 @@ impl RtLeg {
         coverage
     }
 
-    fn frame_ring_completion_observation(
-        &self,
-        expected: Option<u64>,
+    fn frame_ring_completion_state_observation(
+        state: FrameCompletionState,
     ) -> FrameRingCompletionObservation {
-        let Some(expected) = expected else {
-            return FrameRingCompletionObservation::NotApplicable;
-        };
-        let Some(entry) = self.frame_metadata.entry(expected) else {
-            return FrameRingCompletionObservation::Missing;
-        };
-        match entry.completion_state {
+        match state {
             FrameCompletionState::Empty => FrameRingCompletionObservation::Missing,
             FrameCompletionState::Pending => FrameRingCompletionObservation::Pending,
             FrameCompletionState::Held => FrameRingCompletionObservation::Held,
@@ -2133,6 +2134,19 @@ impl RtLeg {
             }
             FrameCompletionState::SubmitDropped => FrameRingCompletionObservation::SubmitDropped,
         }
+    }
+
+    fn frame_ring_completion_observation(
+        &self,
+        expected: Option<u64>,
+    ) -> FrameRingCompletionObservation {
+        let Some(expected) = expected else {
+            return FrameRingCompletionObservation::NotApplicable;
+        };
+        let Some(entry) = self.frame_metadata.entry(expected) else {
+            return FrameRingCompletionObservation::Missing;
+        };
+        Self::frame_ring_completion_state_observation(entry.completion_state)
     }
 
     fn frame_ring_output_observation(
@@ -2220,6 +2234,11 @@ impl RtLeg {
             coverage = FrameRingCoverage::default();
         }
         let completion = self.frame_ring_completion_observation(expected);
+        let (drained_completion_sequence, drained_completion) =
+            self.frame_ring_drained_completion.map_or(
+                (0, FrameRingCompletionObservation::NotApplicable),
+                |(seq, state)| (seq, Self::frame_ring_completion_state_observation(state)),
+            );
         if !matches!(outcome.provenance, ProcessOutcomeProvenance::Observed) {
             self.frame_ring_fallbacks_total = self.frame_ring_fallbacks_total.saturating_add(1);
         }
@@ -2245,6 +2264,8 @@ impl RtLeg {
             expected_sequence: expected.unwrap_or(0),
             coverage,
             completion,
+            drained_completion_sequence,
+            drained_completion,
             transpose: expected.map_or(FrameRingTransposeObservation::NotApplicable, |seq| {
                 match self.frame_metadata.transpose_outcome(seq) {
                     FrameTransposeOutcome::None => FrameRingTransposeObservation::NotApplicable,
@@ -2841,6 +2862,7 @@ impl RtLeg {
     /// matching — the underflow call, where every drained seq is by
     /// definition still future and goes to `held`.
     fn drain_to(&mut self, expected: Option<u64>) -> Option<u64> {
+        self.frame_ring_drained_completion = None;
         if let Some(expected) = expected
             && let Some(pos) = self.held.iter().position(|&el| el & SEQ_MASK == expected)
         {
@@ -3753,6 +3775,44 @@ mod tests {
         f32::from(u16::try_from(frame + 1).expect("test frames fit exact f32 range"))
     }
 
+    /// Test-local ring oracle written directly against the stored tag and
+    /// invalidation words. It deliberately does not call the production
+    /// diagnostics classifier, so the tests compare implementation output
+    /// with independent expected span algebra.
+    fn independent_frame_ring_coverage(
+        ring: &FrameOutputRing,
+        source_start: u64,
+        frames: u32,
+    ) -> FrameRingCoverage {
+        let mut coverage = FrameRingCoverage::default();
+        for frame in 0..frames {
+            let absolute = source_start + u64::from(frame);
+            let offset = usize::try_from(absolute % ring.capacity_frames as u64).unwrap();
+            let tag = ring.tags[offset].load(Ordering::Acquire);
+            let invalidated = ring.diagnostic_invalidated[offset].load(Ordering::Acquire);
+            let provisional = (absolute + 1) << 1;
+            if tag == provisional | 1 {
+                coverage.validated_frames += 1;
+            } else if tag == provisional {
+                coverage.provisional_frames += 1;
+            } else if tag == 0 {
+                if invalidated == absolute + 1 {
+                    coverage.invalidated_frames += 1;
+                } else {
+                    coverage.missing_frames += 1;
+                }
+            } else {
+                let occupant = ((tag & !1) >> 1) - 1;
+                if occupant < absolute {
+                    coverage.stale_frames += 1;
+                } else {
+                    coverage.mismatched_frames += 1;
+                }
+            }
+        }
+        coverage
+    }
+
     /// Stages one submitted block through the same contiguous slot
     /// publication and host-authored frame transpose the reader performs
     /// before completion publication.
@@ -4412,6 +4472,36 @@ mod tests {
         assert_eq!(obs.output, FrameRingOutputObservation::Missing);
     }
 
+    /// Overwrite-conflict publication reaches the fixed record as the
+    /// distinct transpose classification rather than collapsing into missing
+    /// coverage. The independent wrapped-occupant oracle is the following
+    /// newer/stale overwrite test.
+    #[test]
+    fn frame_ring_diagnostics_overwrite_conflict_reports_rejected_transpose() {
+        const DEPTH: u32 = 3;
+        let (mut leg, _submit_rx, _result_tx, _staging) = metadata_leg_staging(DEPTH, 1, 8);
+        leg.frame_ring_diagnostics_control().set_enabled(true);
+        let input = [0.5_f32; 8];
+        let mut output = [0.0_f32; 8];
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+
+        let seq = BLOCK_SEQ_FLAG;
+        assert!(leg.frame_indexed_entry(seq).is_some());
+        leg.frame_metadata
+            .note_transpose(seq, FrameTransposeOutcome::RejectedOverwrite);
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+
+        let obs = leg.frame_ring_observation().expect("enabled observation");
+        assert_eq!(obs.expected_sequence, seq);
+        assert_eq!(
+            obs.transpose,
+            FrameRingTransposeObservation::RejectedOverwrite
+        );
+        assert_eq!(obs.coverage.missing_frames, 8);
+        assert_eq!(obs.output, FrameRingOutputObservation::Missing);
+    }
+
     /// Failed completion invalidation is visible as exact-span coverage and
     /// as an invalidation counter, separate from a merely missing occupant.
     #[test]
@@ -4441,6 +4531,329 @@ mod tests {
         assert_eq!(obs.coverage.invalidated_frames, 8);
         assert_eq!(obs.coverage.validated_frames, 0);
         assert_eq!(obs.invalidations_total, 1);
+    }
+
+    /// A reader-transposed contributor whose completion is still pending
+    /// remains provisional in the exact output source span. The oracle is
+    /// the independent stream algebra `[t-L,t-L+n)`, not the output bytes.
+    #[test]
+    fn frame_ring_diagnostics_pending_contributor_reports_provisional_span() {
+        const DEPTH: u32 = 3;
+        const MAX: u32 = 128;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, MAX);
+        leg.frame_ring_diagnostics_control().set_enabled(true);
+        let run_len = |leg: &mut RtLeg, length: usize| {
+            let input = vec![0.25_f32; length];
+            let mut output = vec![0.0_f32; length];
+            run_block_len(leg, &input, &mut output).unwrap();
+        };
+
+        run_len(&mut leg, 1);
+        let seq0 = submit_rx.try_pop().unwrap().seq;
+        assert_eq!(seq0, BLOCK_SEQ_FLAG);
+        run_len(&mut leg, 127);
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        run_len(&mut leg, 127);
+        stage_frame_output(&leg, &staging, seq0, true);
+        run_len(&mut leg, 1);
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        result_tx.try_push(seq0).unwrap();
+        assert!(staging.frame_output.frame_provisional(0));
+
+        run_len(&mut leg, 1);
+        assert_eq!(
+            leg.frame_indexed_completion_state(seq0),
+            Some(FrameCompletionState::Pending)
+        );
+        let obs = leg.frame_ring_observation().expect("enabled observation");
+        assert_eq!(obs.stream_cursor_before, 256);
+        assert_eq!(obs.production_input_start, 256);
+        assert_eq!(obs.production_input_frames, 1);
+        assert_eq!(obs.fixed_latency_frames, 256);
+        assert_eq!(obs.output_source_start, 0);
+        assert_eq!(obs.output_source_frames, 1);
+        assert_eq!(obs.coverage.provisional_frames, 1);
+        assert_eq!(obs.coverage.validated_frames, 0);
+        assert_eq!(obs.coverage.invalidated_frames, 0);
+        assert_eq!(obs.coverage.classified_frames(), 1);
+        assert_eq!(obs.output, FrameRingOutputObservation::Provisional);
+        assert_eq!(obs.completion, FrameRingCompletionObservation::Completed);
+        assert_eq!(obs.drained_completion_sequence, BLOCK_SEQ_FLAG | 2);
+        assert_eq!(
+            obs.drained_completion,
+            FrameRingCompletionObservation::Completed
+        );
+    }
+
+    /// A future completion is visible as drained `Held` ordering evidence
+    /// before its strict horizon. Its transposed frames are provisional in
+    /// an independent exact-span scan and promote only when the held element
+    /// is extracted as `Completed`.
+    #[test]
+    fn frame_ring_diagnostics_held_completion_tracks_ordering_promotion() {
+        const DEPTH: u32 = 3;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, 8);
+        leg.frame_ring_diagnostics_control().set_enabled(true);
+        let run_len = |leg: &mut RtLeg, length: usize| {
+            let input = vec![0.25_f32; length];
+            let mut output = vec![0.0_f32; length];
+            run_block_len(leg, &input, &mut output).unwrap();
+        };
+
+        run_len(&mut leg, 8);
+        assert_eq!(submit_rx.try_pop().unwrap().seq, BLOCK_SEQ_FLAG);
+        run_len(&mut leg, 8);
+        assert_eq!(submit_rx.try_pop().unwrap().seq, BLOCK_SEQ_FLAG | 1);
+        run_len(&mut leg, 1);
+        let seq2 = submit_rx.try_pop().unwrap().seq;
+        assert_eq!(seq2, BLOCK_SEQ_FLAG | 2);
+        complete_frame_output(&leg, &mut result_tx, &staging, seq2, true);
+
+        run_len(&mut leg, 1);
+        assert_eq!(
+            leg.frame_indexed_completion_state(seq2),
+            Some(FrameCompletionState::Held)
+        );
+        let held_obs = leg.frame_ring_observation().expect("enabled observation");
+        assert_eq!(held_obs.output_source_start, 1);
+        assert_eq!(held_obs.output_source_frames, 1);
+        assert_eq!(held_obs.coverage.missing_frames, 1);
+        assert_eq!(held_obs.completion, FrameRingCompletionObservation::Pending);
+        assert_eq!(held_obs.drained_completion_sequence, seq2);
+        assert_eq!(
+            held_obs.drained_completion,
+            FrameRingCompletionObservation::Held
+        );
+        let held_span = independent_frame_ring_coverage(&staging.frame_output, 16, 1);
+        assert_eq!(held_span.provisional_frames, 1);
+        assert_eq!(held_span.validated_frames, 0);
+
+        run_len(&mut leg, 1);
+        assert_eq!(
+            leg.frame_indexed_completion_state(seq2),
+            Some(FrameCompletionState::Completed)
+        );
+        let completed_obs = leg.frame_ring_observation().expect("enabled observation");
+        assert_eq!(completed_obs.drained_completion_sequence, seq2);
+        assert_eq!(
+            completed_obs.drained_completion,
+            FrameRingCompletionObservation::Completed
+        );
+        let promoted_span = independent_frame_ring_coverage(&staging.frame_output, 16, 1);
+        assert_eq!(promoted_span.validated_frames, 1);
+        assert_eq!(promoted_span.provisional_frames, 0);
+    }
+
+    /// A late contributor can already occupy the ring when strict ordering
+    /// classifies it. The first output call that scans its exact source span
+    /// reports invalidated coverage and the cumulative invalidation count.
+    #[test]
+    fn frame_ring_diagnostics_late_invalidation_reports_exact_invalidated_span() {
+        const DEPTH: u32 = 5;
+        const MAX: u32 = 128;
+        let (submit_tx, mut submit_rx) = ruviform_rt::channel::<Submit>(DEPTH as usize);
+        let (mut result_tx, result_rx) = ruviform_rt::channel::<u64>(DEPTH as usize);
+        let mut leg = RtLeg::new(DEPTH, 2, submit_tx, result_rx, RtLegCounters::fresh());
+        let staging = Arc::new(Staging::new_with_frame_contract(DEPTH, 1, MAX, 1));
+        leg.arm(Arc::clone(&staging));
+        leg.set_frame_metadata_mode(FrameMetadataMode::FrameIndexedPcmV1);
+        leg.frame_ring_diagnostics_control().set_enabled(true);
+        let run_len = |leg: &mut RtLeg, length: usize| {
+            let input = vec![0.25_f32; length];
+            let mut output = vec![0.0_f32; length];
+            run_block_len(leg, &input, &mut output).unwrap();
+        };
+
+        run_len(&mut leg, 1);
+        let seq0 = submit_rx.try_pop().unwrap().seq;
+        assert_eq!(seq0, BLOCK_SEQ_FLAG);
+        run_len(&mut leg, 127);
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        run_len(&mut leg, 127);
+        complete_frame_output(&leg, &mut result_tx, &staging, seq0, true);
+        run_len(&mut leg, 1);
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        assert!(staging.frame_output.frame_provisional(0));
+
+        run_len(&mut leg, 1);
+        assert_eq!(
+            leg.frame_indexed_completion_state(seq0),
+            Some(FrameCompletionState::Late)
+        );
+        let obs = leg.frame_ring_observation().expect("enabled observation");
+        assert_eq!(obs.stream_cursor_before, 256);
+        assert_eq!(obs.fixed_latency_frames, 256);
+        assert_eq!(obs.output_source_start, 0);
+        assert_eq!(obs.output_source_frames, 1);
+        assert_eq!(obs.coverage.invalidated_frames, 1);
+        assert_eq!(obs.coverage.validated_frames, 0);
+        assert_eq!(obs.coverage.provisional_frames, 0);
+        assert_eq!(obs.coverage.classified_frames(), 1);
+        assert_eq!(obs.output, FrameRingOutputObservation::Invalidated);
+        assert_eq!(obs.invalidations_total, 1);
+    }
+
+    /// After the ring wraps, an old exact occupant at the same physical
+    /// position is stale evidence for the newer source span. The oracle is
+    /// `frame 24` aliasing `frame 0` modulo `C = 24`.
+    #[test]
+    fn frame_ring_diagnostics_stale_wrapped_occupant_reports_exact_stale_span() {
+        const DEPTH: u32 = 3;
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(DEPTH, 1, 8);
+        leg.frame_ring_diagnostics_control().set_enabled(true);
+        let input = [0.25_f32; 8];
+        let mut output = [0.0_f32; 8];
+
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        let seq0 = submit_rx.try_pop().unwrap().seq;
+        complete_frame_output(&leg, &mut result_tx, &staging, seq0, true);
+        for _ in 0..5 {
+            run_block_len(&mut leg, &input, &mut output).unwrap();
+        }
+
+        let obs = leg.frame_ring_observation().expect("enabled observation");
+        assert_eq!(obs.stream_cursor_before, 40);
+        assert_eq!(obs.fixed_latency_frames, 16);
+        assert_eq!(obs.ring_capacity_frames, 24);
+        assert_eq!(obs.output_source_start, 24);
+        assert_eq!(obs.output_source_frames, 8);
+        assert_eq!(obs.coverage.stale_frames, 8);
+        assert_eq!(obs.coverage.validated_frames, 0);
+        assert_eq!(obs.coverage.mismatched_frames, 0);
+        assert_eq!(obs.coverage.classified_frames(), 8);
+        assert_eq!(obs.output, FrameRingOutputObservation::StaleOrMismatched);
+    }
+
+    /// A newer wrapped occupant is distinct from an older stale occupant,
+    /// and a stale writer cannot overwrite it. This direct ring oracle uses
+    /// one physical position shared by frames `0` and `24` modulo `C = 24`.
+    #[test]
+    fn frame_ring_diagnostics_newer_wrapped_occupant_and_overwrite_conflict_are_distinct() {
+        let staging = Staging::new_with_frame_contract(3, 1, 8, 1);
+        let stage = &staging.outs[0];
+        stage.frames.store(1, Ordering::Relaxed);
+        stage.channels.store(1, Ordering::Relaxed);
+        stage
+            .result
+            .store(pack_result(ProcessResult::CONTINUE), Ordering::Relaxed);
+
+        stage.samples[0].store(frame_value(0).to_bits(), Ordering::Relaxed);
+        assert!(
+            transpose_frame_output(
+                stage,
+                &staging.frame_output,
+                0,
+                1,
+                1,
+                8,
+                ProcessResult::CONTINUE,
+            )
+            .published()
+        );
+        let initial = independent_frame_ring_coverage(&staging.frame_output, 0, 1);
+        assert_eq!(initial.provisional_frames, 1);
+
+        stage.samples[0].store(frame_value(24).to_bits(), Ordering::Relaxed);
+        assert!(
+            transpose_frame_output(
+                stage,
+                &staging.frame_output,
+                24,
+                1,
+                1,
+                8,
+                ProcessResult::CONTINUE,
+            )
+            .published()
+        );
+        let newer_at_old_query = independent_frame_ring_coverage(&staging.frame_output, 0, 1);
+        assert_eq!(newer_at_old_query.mismatched_frames, 1);
+        assert_eq!(newer_at_old_query.stale_frames, 0);
+        let newer_exact = independent_frame_ring_coverage(&staging.frame_output, 24, 1);
+        assert_eq!(newer_exact.provisional_frames, 1);
+
+        stage.samples[0].store(frame_value(0).to_bits(), Ordering::Relaxed);
+        let rejected = transpose_frame_output(
+            stage,
+            &staging.frame_output,
+            0,
+            1,
+            1,
+            8,
+            ProcessResult::CONTINUE,
+        );
+        assert_eq!(rejected, FrameTransposeOutcome::RejectedOverwrite);
+        let after_reject_old = independent_frame_ring_coverage(&staging.frame_output, 0, 1);
+        assert_eq!(after_reject_old.mismatched_frames, 1);
+        let after_reject_new = independent_frame_ring_coverage(&staging.frame_output, 24, 1);
+        assert_eq!(after_reject_new.provisional_frames, 1);
+        assert_eq!(staging.frame_output.sample(0, 24), frame_value(24));
+    }
+
+    /// A submit that never enters the child queue is reported as a submit
+    /// drop at its physical horizon, with the cumulative drop counter in the
+    /// same fixed record.
+    #[test]
+    fn frame_ring_diagnostics_submit_drop_reports_horizon_and_counter() {
+        const DEPTH: u32 = 2;
+        let (mut submit_tx, mut submit_rx) = ruviform_rt::channel::<Submit>(DEPTH as usize);
+        let (_result_tx, result_rx) = ruviform_rt::channel::<u64>(DEPTH as usize);
+        for seq in 0..2 {
+            submit_tx
+                .try_push(Submit {
+                    seq: BLOCK_SEQ_FLAG | seq,
+                    generation: 1,
+                })
+                .unwrap();
+        }
+        let mut leg = RtLeg::new(
+            DEPTH,
+            DEPTH - 1,
+            submit_tx,
+            result_rx,
+            RtLegCounters::fresh(),
+        );
+        leg.arm(Arc::new(Staging::new_with_frame_contract(DEPTH, 1, 8, 1)));
+        leg.set_frame_metadata_mode(FrameMetadataMode::FrameIndexedPcmV1);
+        leg.frame_ring_diagnostics_control().set_enabled(true);
+        let input = [0.25_f32; 8];
+        let mut output = [0.0_f32; 8];
+
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        while submit_rx.try_pop().is_ok() {}
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+
+        let obs = leg.frame_ring_observation().expect("enabled observation");
+        assert_eq!(obs.expected_sequence, BLOCK_SEQ_FLAG);
+        assert_eq!(
+            obs.completion,
+            FrameRingCompletionObservation::SubmitDropped
+        );
+        assert_eq!(obs.output, FrameRingOutputObservation::SubmitDropped);
+        assert_eq!(obs.submit_drops_total, 1);
+        assert_eq!(obs.coverage.missing_frames, 8);
+        assert_eq!(obs.coverage.validated_frames, 0);
+    }
+
+    /// Enabled diagnostics use the same bounded indexed RT path as the
+    /// metadata plane: the warm positive call performs no allocation.
+    #[test]
+    fn rt_frame_ring_diagnostics_enabled_process_no_alloc() {
+        let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(3, 1, 8);
+        leg.frame_ring_diagnostics_control().set_enabled(true);
+        let input = [0.5_f32; 8];
+        let mut output = [0.0_f32; 8];
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        complete_next_frame_output(&leg, &mut submit_rx, &mut result_tx, &staging, true);
+        let outcome = assert_no_alloc::assert_no_alloc(|| {
+            run_block_len(&mut leg, &input, &mut output).unwrap()
+        });
+        assert_eq!(outcome.provenance, ProcessOutcomeProvenance::Observed);
+        let obs = leg.frame_ring_observation().expect("enabled observation");
+        assert_eq!(obs.output, FrameRingOutputObservation::Validated);
+        assert_eq!(obs.coverage.validated_frames, 8);
     }
 
     /// Issue #22 lane supplement: enabling the metadata plane adds

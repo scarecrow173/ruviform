@@ -733,3 +733,39 @@ fn frame_ring_diagnostics_expose_cursor_spans_coverage_and_identity() {
     ));
     assert_eq!(records[0].observation.coverage.warmup_frames, FRAMES);
 }
+
+/// Queue-full loss is explicit and bounded. After draining the backlog,
+/// newly enqueued records carry the same cumulative drop total instead of
+/// silently restarting loss accounting.
+#[test]
+fn frame_ring_diagnostics_queue_full_reports_loss_and_resumes_with_total() {
+    let mut rig = live_rig(&[]);
+    rig.control.set_frame_ring_diagnostics_enabled(true);
+    for _ in 0..ruviform_plugin_core::FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY + 4 {
+        feed_and_process(&mut rig);
+    }
+
+    let first = rig.control.drain_frame_ring_diagnostics_with_loss();
+    assert_eq!(
+        first.len,
+        ruviform_plugin_core::FRAME_RING_DIAGNOSTICS_BATCH_CAPACITY
+    );
+    assert_eq!(first.dropped_before, 4);
+    assert_eq!(first.dropped_after, 4);
+    assert!(first.had_loss());
+
+    loop {
+        let batch = rig.control.drain_frame_ring_diagnostics_with_loss();
+        assert_eq!(batch.dropped_after, 4);
+        if batch.len == 0 {
+            break;
+        }
+    }
+
+    feed_and_process(&mut rig);
+    let resumed = rig.control.drain_frame_ring_diagnostics_with_loss();
+    assert_eq!(resumed.len, 1);
+    assert_eq!(resumed.dropped_before, 4);
+    assert_eq!(resumed.dropped_after, 4);
+    assert_eq!(resumed.as_slice()[0].diagnostics_dropped_total, 4);
+}

@@ -1,0 +1,51 @@
+=== rerun 1 2026-12-09T15:22:52Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-1eb84fd2f86ab955.exe)
+
+running 1 test
+test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+
+result: PASS
+=== rerun 2 2026-12-09T15:22:53Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.30s
+     Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-1eb84fd2f86ab955.exe)
+
+running 1 test
+test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.81s
+
+result: PASS
+=== rerun 3 2026-12-09T15:22:55Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
+     Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-1eb84fd2f86ab955.exe)
+
+running 1 test
+test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+
+result: PASS
+=== rerun 4 2026-12-09T15:22:57Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
+     Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-1eb84fd2f86ab955.exe)
+
+running 1 test
+test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+
+result: PASS
+=== rerun 5 2026-12-09T15:22:58Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s
+     Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-1eb84fd2f86ab955.exe)
+
+running 1 test
+test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+
+result: PASS
+summary: pass=5 fail=0

@@ -129,10 +129,11 @@ pub use event::{
     merge_call_events, sort_events_by_frame_offset,
 };
 pub use frame_ring_diagnostics::{
-    FRAME_RING_DIAGNOSTICS_BATCH_CAPACITY, FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1,
-    FrameRingCallObservation, FrameRingCompletionObservation, FrameRingCoverage,
-    FrameRingDiagnosticsBatch, FrameRingDiagnosticsControl, FrameRingDiagnosticsRecord,
-    FrameRingEndpointIdentity, FrameRingOutputObservation, FrameRingTransposeObservation,
+    FRAME_RING_DIAGNOSTICS_BATCH_CAPACITY, FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY,
+    FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1, FrameRingCallObservation,
+    FrameRingCompletionObservation, FrameRingCoverage, FrameRingDiagnosticsBatch,
+    FrameRingDiagnosticsControl, FrameRingDiagnosticsRecord, FrameRingEndpointIdentity,
+    FrameRingOutputObservation, FrameRingTransposeObservation,
 };
 pub use lifecycle::{Lifecycle, LifecycleError, LifecycleEvent, LifecycleState};
 pub use param::{ParamFlags, ParamId, ParamInfo, ParamValue};
