@@ -3,8 +3,8 @@
   "issue": 1245,
   "generator": {
     "lane": "cargo test -p ruviform-ui-gpui --features gpui-test --test painted_bounds (headless gpui-test)",
-    "commit": "1c82dfd7a1249f72aa779b26a6c2d0fb33abdf1c",
-    "worktree_dirty_at_generation": true,
+    "commit": "1c90d15ca6d110e2723a53402f6777b1958de725",
+    "worktree_dirty_at_generation": false,
     "os": "windows",
     "arch": "x86_64"
   },
