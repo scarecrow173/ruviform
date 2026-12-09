@@ -1,0 +1,19 @@
+{
+  "schema": "rf1242.docked-capability-boundary.v1",
+  "issue": "ruviform#1242",
+  "recorded_before_commit": true,
+  "verdict": "Unsupported",
+  "positive_docked_open": "NotRun",
+  "reason": "approved L1 isolation design fixes cross-process WS_CHILD docked as unsupported; production artifact runners no longer advertise GUI_DOCKED, so same-stable-instance positive docked open, pixel, focus, input, resize and close lanes were not executed and are not claimed as Pass",
+  "artifact_binding": "runner/fixture SHA-256 binding remains enforced by generic artifact runner tests; no docked artifact execution is claimed",
+  "lanes": {
+    "vst3_docked_open": "NotRun",
+    "clap_docked_open": "NotRun",
+    "pixel": "NotRun",
+    "focus": "NotRun",
+    "input": "NotRun",
+    "resize": "NotRun",
+    "close": "NotRun",
+    "rt_noninterference": "NotRun"
+  }
+}

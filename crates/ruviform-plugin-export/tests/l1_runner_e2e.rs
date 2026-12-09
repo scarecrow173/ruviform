@@ -241,11 +241,10 @@ impl MiniHost {
                 assert_eq!(
                     capabilities,
                     wire::WIRE_CAPABILITY_GUI_FLOATING
-                        | wire::WIRE_CAPABILITY_GUI_DOCKED
                         | wire::WIRE_CAPABILITY_STATE_CAPTURE
                         | wire::WIRE_CAPABILITY_PROVENANCE
                         | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT,
-                    "the audio runner must advertise the floating/docked GUI, capture, provenance, and parameter-snapshot mechanism bits on Windows"
+                    "the audio runner must advertise the floating GUI, capture, provenance, and parameter-snapshot mechanism bits on Windows"
                 );
                 #[cfg(not(windows))]
                 assert_eq!(
@@ -2063,8 +2062,9 @@ fn e2e_gui_defined_rejections_are_window_independent() {
         );
     }
 
-    // `Docked` without a real parent lease payload is the typed
-    // invalid-input refusal — it must not fall back to floating.
+    // `Docked` is a typed capability-unsupported refusal — it must
+    // not fall back to floating or attempt the unapproved cross-process
+    // child-window topology.
     assert_eq!(
         host.command(
             instance,
@@ -2077,7 +2077,7 @@ fn e2e_gui_defined_rejections_are_window_independent() {
                 },
             },
         ),
-        Err(HostError::InvalidValue)
+        Err(HostError::Unsupported)
     );
 
     // The handle check precedes the GUI vocabulary (the shared

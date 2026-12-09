@@ -281,7 +281,7 @@ mod windows {
     const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
 
     /// The advertised path, end to end: the runner's `Hello` claims
-    /// `GUI_FLOATING`/`GUI_DOCKED`, so the negotiated gate admits every floating
+    /// `GUI_FLOATING` only, so the negotiated gate admits every floating
     /// verb and `OpenGui`'s `Opened.capabilities` (`0x82` — `float`
     /// + `close`) becomes the session's `EditorCapabilities`.
     #[test]
@@ -292,11 +292,11 @@ mod windows {
         let mut ops = L1EditorOps::new(&mut host, instance);
 
         // Pre-open: the negotiated advertisement claims the
-        // mechanisms — `float` + `dock` + `close` — and nothing else.
+        // mechanism — `float` + `close` — and nothing else.
         let caps = ops.capabilities(session).unwrap();
         assert_eq!(caps.float, Support::Supported);
         assert_eq!(caps.close, Support::Supported);
-        assert_eq!(caps.dock, Support::Supported);
+        assert_eq!(caps.dock, Support::Unsupported);
         assert_eq!(caps.resize, Support::Unsupported);
 
         // `open` rides `OpenGui{Floating}` to the child's UI thread;

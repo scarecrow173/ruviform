@@ -169,7 +169,6 @@ const EXIT_USAGE: u8 = 2;
 /// provenance legs.
 #[cfg(windows)]
 const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_GUI_FLOATING
-    | wire::WIRE_CAPABILITY_GUI_DOCKED
     | wire::WIRE_CAPABILITY_STATE_CAPTURE
     | wire::WIRE_CAPABILITY_PROVENANCE
     | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT;
@@ -2141,7 +2140,6 @@ mod tests {
         assert_eq!(
             AUDIO_HELLO_CAPABILITIES,
             wire::WIRE_CAPABILITY_GUI_FLOATING
-                | wire::WIRE_CAPABILITY_GUI_DOCKED
                 | wire::WIRE_CAPABILITY_STATE_CAPTURE
                 | wire::WIRE_CAPABILITY_PROVENANCE
                 | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
