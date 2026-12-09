@@ -634,7 +634,7 @@ impl VideoL1Instance {
             rt_state,
             segment,
             config,
-            render_timeout: Duration::from_millis(50),
+            render_timeout: Duration::from_secs(5),
         }
     }
 }

@@ -13,8 +13,8 @@ use ruviform_audio_plugin_bridge::{AttachConfig, attach};
 use ruviform_media_core::{DeliveryPolicy, ScheduleBudget, TimeBase};
 use ruviform_plugin_core::{BusDescriptor, BusDirection, BusRole, PluginDescriptor, ProcessConfig};
 use ruviform_plugin_host::{
-    EndpointBounds, EndpointDetachStatus, EndpointDetachUnobservability, HostCommand, HostReply,
-    OutOfProcessSpec, PluginHandle, PluginHost,
+    EndpointBounds, EndpointDetachStatus, EndpointDetachUnobservability, HostCommand, HostError,
+    HostReply, OutOfProcessSpec, PluginHandle, PluginHost,
 };
 
 const WORKER_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
@@ -63,6 +63,20 @@ fn cargo_worker_spec() -> OutOfProcessSpec {
     spec
 }
 
+fn register_out_of_process_or_report(host: &mut PluginHost) {
+    let Err(error) = host.register_out_of_process(cargo_worker_spec()) else {
+        return;
+    };
+    if let HostError::SpawnFailed { diagnostics_id, .. } = &error {
+        eprintln!(
+            "l1 spawn diagnostics {}: {:?}",
+            diagnostics_id,
+            host.diagnostics_query(*diagnostics_id)
+        );
+    }
+    panic!("register_out_of_process failed: {error:?}");
+}
+
 fn instantiate(host: &mut PluginHost) -> PluginHandle {
     match host
         .execute(HostCommand::Instantiate {
@@ -78,7 +92,7 @@ fn instantiate(host: &mut PluginHost) -> PluginHandle {
 #[test]
 fn production_attach_exposes_l1_detach_token_and_node_drop_completes_it() {
     let mut host = PluginHost::new();
-    host.register_out_of_process(cargo_worker_spec()).unwrap();
+    register_out_of_process_or_report(&mut host);
     let handle = instantiate(&mut host);
     host.execute(HostCommand::Initialize { handle }).unwrap();
     let process_config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 128, 128).unwrap();

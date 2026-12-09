@@ -14,10 +14,10 @@ use ruviform_audio::typed::OfflineRenderSupport;
 use ruviform_audio_core::midi_input::TimedMidiInput;
 use ruviform_media_core::{DeliveryPolicy, InBlockTransportSupport, ScheduleBudget, TimeBase};
 use ruviform_plugin_core::{
-    BusDescriptor, FrameIndexedPcmBudget, L1PcmDeliveryContract, LifecycleState,
-    PluginArtifactIdentity, PluginHostMode, PluginProvenance, ProcessConfig, ProvenanceAuthority,
-    ProvenanceField, StateCaptureAgreementCapability, contract_from_process_config,
-    stable_state_capture_boundary,
+    BusDescriptor, FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY, FrameIndexedPcmBudget,
+    FrameRingDiagnosticsRecord, L1PcmDeliveryContract, LifecycleState, PluginArtifactIdentity,
+    PluginHostMode, PluginProvenance, ProcessConfig, ProvenanceAuthority, ProvenanceField,
+    StateCaptureAgreementCapability, contract_from_process_config, stable_state_capture_boundary,
 };
 use ruviform_plugin_host::{
     BusReport, EndpointAttachOptions, EndpointBounds, HostCommand, HostError, HostReply,
@@ -26,7 +26,9 @@ use ruviform_plugin_host::{
 use ruviform_rt::{Consumer, Producer, channel};
 
 use crate::bus::{BusError, bus_to_port_def, validate_buses};
-use crate::control::{NodeControl, NodeReport, PluginNodeControl, ProcessOutcomeReport};
+use crate::control::{
+    NodeControl, NodeReport, PluginNodeControl, PluginNodeDiagnostics, ProcessOutcomeReport,
+};
 use crate::input::{INPUT_STAGE_CAPACITY, InputConfig, InputStage, InputTx};
 use crate::node::{CONTROL_CHANNEL_CAPACITY, PluginNode, REPORT_CHANNEL_CAPACITY};
 use crate::status::NodeStatus;
@@ -1627,14 +1629,11 @@ fn transport_diagnostics_channel() -> (
     channel(REPORT_CHANNEL_CAPACITY)
 }
 
-fn attach_inner(
+fn validate_attach_buses(
     host: &mut PluginHost,
     handle: PluginHandle,
     cfg: &AttachConfig,
-    attestation: Option<OfflineRenderAttestation>,
-    frame_indexed_attestation: Option<FrameIndexedPcmAttestation>,
-    options: AttachOptions,
-) -> Result<Attached, AttachError> {
+) -> Result<(), AttachError> {
     validate_buses(&cfg.buses, None).map_err(AttachError::Bus)?;
     // L1 reports `Unavailable` (no wire verb) — unverified, not
     // failed; the capability matrix records it and validation
@@ -1651,6 +1650,59 @@ fn attach_inner(
     if cfg.bounds.max_frames < cfg_max || !buses_fit {
         return Err(AttachError::BoundsMismatch);
     }
+    Ok(())
+}
+
+fn offline_support_for(
+    attestation: Option<&OfflineRenderAttestation>,
+    cfg: &AttachConfig,
+    endpoint_latency: u32,
+    provenance: Option<&PluginProvenance>,
+) -> OfflineRenderSupport {
+    attestation.map_or(OfflineRenderSupport::Unknown, |a| {
+        a.support_for(
+            cfg,
+            endpoint_latency,
+            provenance.is_some_and(|p| provenance_matches(a.scope(), a.instance_identity(), p)),
+        )
+    })
+}
+
+type InputParts = (
+    Option<InputStage>,
+    Option<Consumer<TimedMidiInput>>,
+    Option<InputTx>,
+);
+
+fn input_parts(
+    input: Option<InputConfig>,
+    frame_base: TimeBase,
+) -> Result<InputParts, AttachError> {
+    match input {
+        Some(config) => {
+            if config.channel_capacity == 0 || config.channel_capacity > INPUT_STAGE_CAPACITY {
+                return Err(AttachError::InputConfig);
+            }
+            let (tx, rx) = channel::<TimedMidiInput>(config.channel_capacity);
+            Ok((
+                Some(InputStage::new(frame_base)),
+                Some(rx),
+                Some(InputTx::new(tx)),
+            ))
+        }
+        None => Ok((None, None, None)),
+    }
+}
+
+fn attach_inner(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    cfg: &AttachConfig,
+    attestation: Option<OfflineRenderAttestation>,
+    frame_indexed_attestation: Option<FrameIndexedPcmAttestation>,
+    options: AttachOptions,
+) -> Result<Attached, AttachError> {
+    validate_attach_buses(host, handle, cfg)?;
     let ports: Vec<PortDef> = cfg
         .buses
         .iter()
@@ -1669,6 +1721,10 @@ fn attach_inner(
         .then(|| query_provenance(host, handle))
         .flatten();
     let endpoint_detach_token = endpoint.detach_token();
+    let frame_ring_identity = endpoint.frame_ring_endpoint_identity();
+    let frame_ring_diagnostics_control = endpoint
+        .frame_ring_diagnostics_control()
+        .unwrap_or_default();
     let endpoint_latency = endpoint.latency_frames();
     let frame_indexed_pcm = FrameIndexedPcmSurface::new(
         &endpoint,
@@ -1676,17 +1732,12 @@ fn attach_inner(
         frame_indexed_attestation,
         provenance.as_deref(),
     );
-    let offline_support = attestation
-        .as_ref()
-        .map_or(OfflineRenderSupport::Unknown, |a| {
-            a.support_for(
-                cfg,
-                endpoint_latency,
-                provenance
-                    .as_deref()
-                    .is_some_and(|p| provenance_matches(a.scope(), a.instance_identity(), p)),
-            )
-        });
+    let offline_support = offline_support_for(
+        attestation.as_ref(),
+        cfg,
+        endpoint_latency,
+        provenance.as_deref(),
+    );
     let contract =
         contract_from_process_config(&cfg.process_config, InBlockTransportSupport::Unknown);
     let (ctrl_tx, ctrl_rx) = channel::<NodeControl>(CONTROL_CHANNEL_CAPACITY);
@@ -1694,22 +1745,11 @@ fn attach_inner(
     let (outcome_report_tx, outcome_report_rx) =
         channel::<ProcessOutcomeReport>(REPORT_CHANNEL_CAPACITY);
     let (diag_tx, diag_rx) = transport_diagnostics_channel();
+    let (frame_ring_diag_tx, frame_ring_diag_rx) =
+        channel::<FrameRingDiagnosticsRecord>(FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY);
     let status = Arc::new(NodeStatus::default());
     let epoch = ruviform_media_core::ClockEpochId::new(0);
-    let (input_stage, input_rx, input_tx) = match cfg.input {
-        Some(config) => {
-            if config.channel_capacity == 0 || config.channel_capacity > INPUT_STAGE_CAPACITY {
-                return Err(AttachError::InputConfig);
-            }
-            let (tx, rx) = channel::<TimedMidiInput>(config.channel_capacity);
-            (
-                Some(InputStage::new(cfg.frame_base)),
-                Some(rx),
-                Some(InputTx::new(tx)),
-            )
-        }
-        None => (None, None, None),
-    };
+    let (input_stage, input_rx, input_tx) = input_parts(cfg.input, cfg.frame_base)?;
     let node = PluginNode::new(
         endpoint,
         &cfg.buses,
@@ -1722,6 +1762,8 @@ fn attach_inner(
         report_tx,
         outcome_report_tx,
         diag_tx,
+        frame_ring_diag_tx,
+        frame_ring_identity,
         Arc::clone(&status),
         cfg.bounds.max_frames as usize,
         input_stage,
@@ -1731,11 +1773,13 @@ fn attach_inner(
     );
     // Single origin: `cfg.frame_base` feeds both halves, so
     // `control.frame_base()` and `node.frame_base()` can never diverge.
+    let diagnostics =
+        PluginNodeDiagnostics::new(diag_rx, frame_ring_diag_rx, frame_ring_diagnostics_control);
     let control = PluginNodeControl::new(
         ctrl_tx,
         report_rx,
         outcome_report_rx,
-        diag_rx,
+        diagnostics,
         status,
         cfg.frame_base,
         endpoint_detach_token,

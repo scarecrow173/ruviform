@@ -584,13 +584,17 @@ fn live_rig(extra_args: &[&str]) -> LiveRig {
     }
 }
 
-fn feed_and_process(rig: &mut LiveRig) {
+fn feed_and_process_len(rig: &mut LiveRig, frames: usize) {
     {
-        let mut slot = rig.rt.input_writer(rig.src_out, FRAMES as usize).unwrap();
-        slot.data.channel_mut(0).unwrap()[..FRAMES as usize].fill(0.25);
-        slot.data.channel_mut(1).unwrap()[..FRAMES as usize].fill(0.5);
+        let mut slot = rig.rt.input_writer(rig.src_out, frames).unwrap();
+        slot.data.channel_mut(0).unwrap()[..frames].fill(0.25);
+        slot.data.channel_mut(1).unwrap()[..frames].fill(0.5);
     }
-    rig.rt.process(FRAMES as usize, &RtContext::mint()).unwrap();
+    rig.rt.process(frames, &RtContext::mint()).unwrap();
+}
+
+fn feed_and_process(rig: &mut LiveRig) {
+    feed_and_process_len(rig, FRAMES as usize);
 }
 
 #[test]
@@ -650,4 +654,199 @@ fn frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s4() {
         assert_ne!(row.positive_delivery, CapabilityLevel::Verified);
         assert_ne!(row.attestation, CapabilityLevel::Verified);
     }
+}
+
+#[test]
+fn frame_ring_diagnostics_stay_silent_until_opted_in() {
+    let mut rig = live_rig(&[]);
+    feed_and_process(&mut rig);
+    assert!(
+        rig.control.drain_frame_ring_diagnostics().is_empty(),
+        "the observer is disabled by default and must not allocate or enqueue records"
+    );
+}
+
+#[test]
+fn frame_ring_diagnostics_expose_cursor_spans_coverage_and_identity() {
+    let mut rig = live_rig(&[]);
+    rig.control.set_frame_ring_diagnostics_enabled(true);
+    for _ in 0..5 {
+        feed_and_process(&mut rig);
+    }
+
+    let batch = rig.control.drain_frame_ring_diagnostics_with_loss();
+    assert_eq!(batch.len, 5, "one record per physical frame-indexed call");
+    assert!(!batch.had_loss(), "five records fit the bounded handoff");
+    let records = batch.as_slice();
+    assert!(
+        records.iter().all(|record| record.version
+            == ruviform_plugin_core::FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.identity.present && record.identity.endpoint_slot == 0)
+    );
+    assert!(records.iter().all(|record| record.identity.node_id != 0));
+    assert!(records.iter().all(|record| record.physical_epoch == 0));
+    assert!(
+        records
+            .iter()
+            .all(|record| record.physical_frames == FRAMES)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.observation.fixed_latency_frames == 256)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.observation.ring_capacity_frames == 384)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.observation.production_input_frames == FRAMES)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.observation.output_source_frames == FRAMES)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.observation.coverage.classified_frames() == FRAMES)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.observation.stream_cursor_after
+                >= record.observation.stream_cursor_before)
+    );
+    assert!(
+        records
+            .windows(2)
+            .all(|pair| pair[1].observation.physical_block_index
+                > pair[0].observation.physical_block_index)
+    );
+    assert!(matches!(
+        records[0].observation.output,
+        ruviform_plugin_core::FrameRingOutputObservation::Warmup
+    ));
+    assert_eq!(records[0].observation.coverage.warmup_frames, FRAMES);
+}
+
+/// A variable-length production stream can make one fixed-latency output
+/// span straddle a validated older block and a still-missing newer block.
+/// The drain record must expose that real production mixture as `Mixed`.
+#[test]
+fn frame_ring_diagnostics_live_drain_reports_mixed_validated_missing_span() {
+    let mut rig = live_rig(&["--hang-blocks-after=1"]);
+    rig.control.set_frame_ring_diagnostics_enabled(true);
+    feed_and_process_len(&mut rig, 1);
+    // The fixture answers the first `BlockIn`, then answers no later block
+    // doorbells while still servicing control commands. Give the immediate
+    // first completion a bounded non-RT window to reach the host result queue.
+    std::thread::sleep(Duration::from_millis(50));
+    feed_and_process_len(&mut rig, 127);
+    feed_and_process_len(&mut rig, 128);
+    // The first three valid production spans total exactly the 256-frame
+    // fixed latency. This call scans `[0,17)`, straddling the validated
+    // one-frame first block and the still-unanswered second block.
+    feed_and_process_len(&mut rig, 17);
+
+    let batch = rig.control.drain_frame_ring_diagnostics_with_loss();
+    assert!(!batch.had_loss());
+    let mixed = batch
+        .as_slice()
+        .iter()
+        .find(|record| {
+            matches!(
+                record.observation.output,
+                ruviform_plugin_core::FrameRingOutputObservation::Mixed
+            )
+        })
+        .expect("one production drain record exposes mixed coverage");
+    assert_eq!(mixed.observation.output_source_start, 0);
+    assert_eq!(mixed.observation.output_source_frames, 17);
+    assert_eq!(mixed.observation.coverage.validated_frames, 1);
+    assert_eq!(mixed.observation.coverage.missing_frames, 16);
+    assert_eq!(mixed.observation.coverage.classified_frames(), 17);
+}
+
+/// Variable-length production can also straddle negative stream time at
+/// the fixed-latency boundary. The production drain record must split the
+/// warmup prefix from real ring coverage instead of marking the whole call
+/// warmup.
+#[test]
+fn frame_ring_diagnostics_live_drain_splits_warmup_straddle_coverage() {
+    let mut rig = live_rig(&["--hang-blocks-after=3"]);
+    rig.control.set_frame_ring_diagnostics_enabled(true);
+    feed_and_process_len(&mut rig, 1);
+    std::thread::sleep(Duration::from_millis(50));
+    feed_and_process_len(&mut rig, 71);
+    std::thread::sleep(Duration::from_millis(50));
+    feed_and_process_len(&mut rig, 128);
+    // The first three valid production spans total 200 frames. This
+    // 100-frame call has output start 200, so its 256-frame-latency source
+    // is `[-56,44)`: 56 warmup frames plus real coverage `[0,44)`.
+    feed_and_process_len(&mut rig, 100);
+
+    let batch = rig.control.drain_frame_ring_diagnostics_with_loss();
+    assert!(!batch.had_loss());
+    let straddle = batch
+        .as_slice()
+        .iter()
+        .find(|record| {
+            record.observation.stream_cursor_before == 200
+                && record.observation.output_source_frames == 100
+        })
+        .expect("one production drain record exposes the warmup straddle");
+    assert_eq!(straddle.observation.output_source_start, 0);
+    assert_eq!(straddle.observation.coverage.warmup_frames, 56);
+    assert_eq!(straddle.observation.coverage.validated_frames, 44);
+    assert_eq!(straddle.observation.coverage.missing_frames, 0);
+    assert_eq!(straddle.observation.coverage.classified_frames(), 100);
+    assert!(matches!(
+        straddle.observation.output,
+        ruviform_plugin_core::FrameRingOutputObservation::Mixed
+    ));
+}
+
+/// Queue-full loss is explicit and bounded. After draining the backlog,
+/// newly enqueued records carry the same cumulative drop total instead of
+/// silently restarting loss accounting.
+#[test]
+fn frame_ring_diagnostics_queue_full_reports_loss_and_resumes_with_total() {
+    let mut rig = live_rig(&[]);
+    rig.control.set_frame_ring_diagnostics_enabled(true);
+    for _ in 0..ruviform_plugin_core::FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY + 4 {
+        feed_and_process(&mut rig);
+    }
+
+    let first = rig.control.drain_frame_ring_diagnostics_with_loss();
+    assert_eq!(
+        first.len,
+        ruviform_plugin_core::FRAME_RING_DIAGNOSTICS_BATCH_CAPACITY
+    );
+    assert_eq!(first.dropped_before, 4);
+    assert_eq!(first.dropped_after, 4);
+    assert!(first.had_loss());
+
+    loop {
+        let batch = rig.control.drain_frame_ring_diagnostics_with_loss();
+        assert_eq!(batch.dropped_after, 4);
+        if batch.len == 0 {
+            break;
+        }
+    }
+
+    feed_and_process(&mut rig);
+    let resumed = rig.control.drain_frame_ring_diagnostics_with_loss();
+    assert_eq!(resumed.len, 1);
+    assert_eq!(resumed.dropped_before, 4);
+    assert_eq!(resumed.dropped_after, 4);
+    assert_eq!(resumed.as_slice()[0].diagnostics_dropped_total, 4);
 }
