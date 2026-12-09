@@ -522,10 +522,12 @@ impl std::io::Seek for NoSeek {
 fn boundary_seekable_fact_mirrors_source_capability() {
     let demuxer = ruviform_io_symphonia::open_demuxer(Cursor::new(wav_bytes(FRAMES))).unwrap();
     assert_eq!(demuxer.seekable(), Fact::known(()));
+    assert_eq!(demuxer.container_observation(), Fact::NotDeclared);
 
     let unseekable =
         ruviform_io_symphonia::open_demuxer(NoSeek(Cursor::new(wav_bytes(FRAMES)))).unwrap();
     assert_eq!(unseekable.seekable(), Fact::Unsupported);
+    assert_eq!(unseekable.container_observation(), Fact::Unsupported);
 }
 
 #[test]

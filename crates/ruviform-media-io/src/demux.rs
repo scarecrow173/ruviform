@@ -23,6 +23,7 @@
 use ruviform_media_core::{Fact, FrameRate, MediaTime, StreamDescriptor, StreamId};
 
 use crate::codec::CodecDescriptor;
+use crate::container_observation::ContainerObservation;
 use crate::decode::{DecodeMode, Decoder};
 use crate::error::{Error, ErrorKind, Result};
 use crate::packet::Packet;
@@ -312,6 +313,20 @@ pub trait Demuxer: Send {
     /// **RT contract:** non-RT only — borrow over probed state.
     fn container(&self) -> &ContainerInfo;
 
+    /// Persistent container-structure observation for this input.
+    ///
+    /// The returned fact is borrowed from probe-time state. Backends that
+    /// cannot supply structural facts report [`Fact::Unsupported`] (the
+    /// default). A container family outside the implemented observation
+    /// surface reports [`Fact::NotDeclared`]; structurally corrupt or
+    /// inconsistent facts report [`Fact::Malformed`]. The observation is
+    /// informational only and does not change packet or decode semantics.
+    ///
+    /// **RT contract:** non-RT only — borrow over probed state.
+    fn container_observation(&self) -> Fact<&ContainerObservation> {
+        Fact::Unsupported
+    }
+
     /// Identity of the backend implementing this demuxer —
     /// provenance for everything the boundary reports.
     ///
@@ -438,6 +453,10 @@ pub trait Demuxer: Send {
 impl<D: Demuxer + ?Sized> Demuxer for &mut D {
     fn container(&self) -> &ContainerInfo {
         (**self).container()
+    }
+
+    fn container_observation(&self) -> Fact<&ContainerObservation> {
+        (**self).container_observation()
     }
 
     fn backend_info(&self) -> BackendInfo {
