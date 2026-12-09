@@ -100,6 +100,10 @@ Ruviform メディア基盤のプラグインホスト層: ホストアプリケ
   契約（`ruviform-ui::native_slot`、Issue #388）とは opaque lease
   経由で接続し、plugin 系 ↔ ui 系の相互依存は持たない。
 
+## Frame ring diagnostics producer
+
+frame-indexed PCM v1 の L1 RT leg は host-owned ring observation の producer で、record contract の canonical spec は `docs/specs/rf1226-frame-ring-diagnostics.md` である。owner/lifecycle、coverage precedence、RT 制約、loss/non-promotion 規則は spec を正本とし、consumer-facing enable/drain 手順は `ruviform-audio-plugin-bridge` README に従う。
+
 ## 層・許可依存
 
 - 層: 拡張層（Host 層、設計ベースライン）

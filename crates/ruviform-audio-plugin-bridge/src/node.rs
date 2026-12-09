@@ -42,7 +42,9 @@ use ruviform_media_core::{
 };
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, Event, EventKind, EventList,
-    HostInput, HostOutput, ParamEvent, ParamId, ParamValue, TransportInfo,
+    FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1, FrameRingDiagnosticsRecord,
+    FrameRingEndpointIdentity, HostInput, HostOutput, ParamEvent, ParamId, ParamValue,
+    TransportInfo,
 };
 use ruviform_plugin_core::{
     build_call_event_list, call_transport_info, calls_for_span, chase_span_events,
@@ -233,6 +235,8 @@ struct CallSink<'a, 'io> {
     report: &'a mut Producer<NodeReport>,
     outcome_report: &'a mut Producer<ProcessOutcomeReport>,
     transport_diagnostics: &'a mut Producer<TransportDiagnosticsRecord>,
+    frame_ring_diagnostics: &'a mut Producer<FrameRingDiagnosticsRecord>,
+    frame_ring_identity: FrameRingEndpointIdentity,
     status: &'a NodeStatus,
     /// Merge output — the merged list becomes the call's `EventList`.
     scratch: &'a mut [Event],
@@ -332,6 +336,28 @@ impl<'io> CallSink<'_, 'io> {
         };
         if self.transport_diagnostics.try_push(record).is_err() {
             self.status.bump(Counter::TransportDiagnosticsOverflow);
+        }
+    }
+
+    /// Emits one opt-in host frame-ring observation. Disabled mode is
+    /// a fixed `Copy` read that yields `None`; enabled mode performs one
+    /// fixed-size record construction and one bounded non-blocking push.
+    ///
+    /// **RT contract:** RT-suitable — no allocation, no blocking.
+    fn emit_frame_ring_diagnostics(&mut self, call_start: EngineFrame, len_u32: u32) {
+        let Some(observation) = self.endpoint.frame_ring_observation() else {
+            return;
+        };
+        let record = frame_ring_diagnostics_record(
+            self.frame_ring_identity,
+            call_start.epoch().get(),
+            call_start.frame(),
+            len_u32,
+            self.status.frame_ring_diagnostics_overflows(),
+            observation,
+        );
+        if self.frame_ring_diagnostics.try_push(record).is_err() {
+            self.status.bump(Counter::FrameRingDiagnosticsOverflow);
         }
     }
 
@@ -500,6 +526,28 @@ impl SpanSink<EventKind> for CallSink<'_, '_> {
             );
         }
     }
+}
+
+/// Constructs the fixed Copy diagnostics record emitted by the RT node.
+/// Keeping this projection in one place makes the bounded handoff a pure
+/// transport of the host observation rather than a second classifier.
+fn frame_ring_diagnostics_record(
+    identity: FrameRingEndpointIdentity,
+    physical_epoch: u64,
+    physical_start: u64,
+    physical_frames: u32,
+    diagnostics_dropped_total: u64,
+    observation: ruviform_plugin_core::FrameRingCallObservation,
+) -> FrameRingDiagnosticsRecord {
+    let mut record = FrameRingDiagnosticsRecord::default();
+    record.version = FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1;
+    record.identity = identity;
+    record.physical_epoch = physical_epoch;
+    record.physical_start = physical_start;
+    record.physical_frames = physical_frames;
+    record.diagnostics_dropped_total = diagnostics_dropped_total;
+    record.observation = observation;
+    record
 }
 
 impl CallSink<'_, '_> {
@@ -831,6 +879,7 @@ impl CallSink<'_, '_> {
             events,
             Some(transport),
         );
+        self.emit_frame_ring_diagnostics(call_start, len_u32);
         self.emit_transport_diagnostics(span, rel, len_u32, call_start, transport);
         // The `self.in_views`/`out_views` window borrows end with
         // `hins`/`houts` above — self is free again for reports.
@@ -851,6 +900,8 @@ pub struct PluginNode {
     report_tx: Producer<NodeReport>,
     outcome_report_tx: Producer<ProcessOutcomeReport>,
     transport_diagnostics_tx: Producer<TransportDiagnosticsRecord>,
+    frame_ring_diagnostics_tx: Producer<FrameRingDiagnosticsRecord>,
+    frame_ring_identity: FrameRingEndpointIdentity,
     status: std::sync::Arc<NodeStatus>,
     cursor: EngineFrame,
     contract: BlockContract,
@@ -913,6 +964,8 @@ impl PluginNode {
         report_tx: Producer<NodeReport>,
         outcome_report_tx: Producer<ProcessOutcomeReport>,
         transport_diagnostics_tx: Producer<TransportDiagnosticsRecord>,
+        frame_ring_diagnostics_tx: Producer<FrameRingDiagnosticsRecord>,
+        frame_ring_identity: FrameRingEndpointIdentity,
         status: std::sync::Arc<NodeStatus>,
         scratch_frames: usize,
         input_stage: Option<InputStage>,
@@ -956,6 +1009,8 @@ impl PluginNode {
             report_tx,
             outcome_report_tx,
             transport_diagnostics_tx,
+            frame_ring_diagnostics_tx,
+            frame_ring_identity,
             status,
             cursor: EngineFrame::new(epoch, 0),
             contract,
@@ -984,6 +1039,15 @@ impl PluginNode {
             offline_attestation,
             offline_support,
         }
+    }
+
+    /// Binds the stable consumer graph node identifier into future
+    /// frame-ring diagnostics records. Called once by the canonical
+    /// factory insertion boundary before the node enters the RT runtime.
+    ///
+    /// **RT contract:** non-RT — fixed `Copy` write.
+    pub(crate) fn set_frame_ring_node_id(&mut self, node_id: u64) {
+        self.frame_ring_identity.node_id = node_id;
     }
 
     /// attach に渡された scoped attestation。`None` は attestation 未入力で、
@@ -1391,6 +1455,8 @@ impl GraphProcessor for PluginNode {
                 report: &mut self.report_tx,
                 outcome_report: &mut self.outcome_report_tx,
                 transport_diagnostics: &mut self.transport_diagnostics_tx,
+                frame_ring_diagnostics: &mut self.frame_ring_diagnostics_tx,
+                frame_ring_identity: self.frame_ring_identity,
                 status: &self.status,
                 scratch: &mut self.event_scratch,
                 plan_scratch: &mut self.plan_scratch,
@@ -1423,5 +1489,105 @@ impl GraphProcessor for PluginNode {
         }
         self.cursor = start.advance(u64::from(frames));
         self.flush_reports();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ruviform_media_core::TimeBase;
+    use ruviform_plugin_core::{
+        FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY, FrameRingCallObservation, FrameRingCoverage,
+        FrameRingDiagnosticsControl, FrameRingOutputObservation,
+    };
+    use ruviform_rt::channel;
+
+    use super::*;
+    use crate::control::{PluginNodeControl, PluginNodeDiagnostics};
+
+    fn observation(
+        coverage: FrameRingCoverage,
+        output: FrameRingOutputObservation,
+    ) -> FrameRingCallObservation {
+        let mut observation = FrameRingCallObservation::default();
+        observation.output_source_frames = 8;
+        observation.coverage = coverage;
+        observation.output = output;
+        observation
+    }
+
+    fn drain_control() -> (PluginNodeControl, Producer<FrameRingDiagnosticsRecord>) {
+        let (control_tx, control_rx) = channel::<NodeControl>(CONTROL_CHANNEL_CAPACITY);
+        let (report_tx, report_rx) = channel::<NodeReport>(REPORT_CHANNEL_CAPACITY);
+        let (outcome_tx, outcome_rx) = channel::<ProcessOutcomeReport>(REPORT_CHANNEL_CAPACITY);
+        let (transport_tx, transport_rx) = channel::<TransportDiagnosticsRecord>(4);
+        let (frame_ring_tx, frame_ring_rx) =
+            channel::<FrameRingDiagnosticsRecord>(FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY);
+        drop((control_rx, report_tx, outcome_tx, transport_tx));
+        let diagnostics = PluginNodeDiagnostics::new(
+            transport_rx,
+            frame_ring_rx,
+            FrameRingDiagnosticsControl::new(),
+        );
+        let control = PluginNodeControl::new(
+            control_tx,
+            report_rx,
+            outcome_rx,
+            diagnostics,
+            std::sync::Arc::new(NodeStatus::default()),
+            TimeBase::sample_rate(48_000).unwrap(),
+            None,
+        );
+        (control, frame_ring_tx)
+    }
+
+    /// The production record projection and public drain surface preserve
+    /// adversarial coverage counts and whole-span classifications verbatim.
+    /// Host-side production-scan tests construct these states through
+    /// `scan_frame_ring_coverage`; this test proves the bridge handoff does
+    /// not collapse them before a consumer drain.
+    #[test]
+    fn frame_ring_drain_records_preserve_mismatched_and_mixed_coverage() {
+        let (mut control, mut frame_ring_tx) = drain_control();
+        let mut mismatched_coverage = FrameRingCoverage::default();
+        mismatched_coverage.mismatched_frames = 8;
+        let mut mixed_coverage = FrameRingCoverage::default();
+        mixed_coverage.validated_frames = 4;
+        mixed_coverage.missing_frames = 4;
+        let cases = [
+            (
+                mismatched_coverage,
+                FrameRingOutputObservation::StaleOrMismatched,
+            ),
+            (mixed_coverage, FrameRingOutputObservation::Mixed),
+        ];
+        for (index, (coverage, output)) in cases.into_iter().enumerate() {
+            let record = frame_ring_diagnostics_record(
+                FrameRingEndpointIdentity::default(),
+                7,
+                index as u64,
+                8,
+                0,
+                observation(coverage, output),
+            );
+            frame_ring_tx.try_push(record).unwrap();
+        }
+
+        let batch = control.drain_frame_ring_diagnostics_with_loss();
+        assert_eq!(batch.len, 2);
+        assert!(!batch.had_loss());
+        assert_eq!(
+            batch.as_slice()[0].observation.coverage.mismatched_frames,
+            8
+        );
+        assert_eq!(
+            batch.as_slice()[0].observation.output,
+            FrameRingOutputObservation::StaleOrMismatched
+        );
+        assert_eq!(batch.as_slice()[1].observation.coverage.validated_frames, 4);
+        assert_eq!(batch.as_slice()[1].observation.coverage.missing_frames, 4);
+        assert_eq!(
+            batch.as_slice()[1].observation.output,
+            FrameRingOutputObservation::Mixed
+        );
     }
 }

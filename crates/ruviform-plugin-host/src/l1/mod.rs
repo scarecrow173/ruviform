@@ -1380,14 +1380,16 @@ fn complete_doorbell(
                 staging.frame_capacity,
                 result,
             );
-        if published && let Some(entry) = placement {
+        let transpose_outcome = if !published {
+            data::FrameTransposeOutcome::NotPublished
+        } else if let Some(entry) = placement {
             // impl-s3: host-authored placement is applied only after the
             // contiguous out-slot validation succeeds. The child still
             // writes block-local PCM; this host-side transpose is the only
             // frame-addressable placement authority. Failure to transpose
             // leaves the ring unpublished for that span, so the RT output
             // path falls back instead of observing partial positive data.
-            let _transposed = data::transpose_frame_output(
+            data::transpose_frame_output(
                 &staging.outs[slot],
                 &staging.frame_output,
                 entry.stream_start_frame,
@@ -1395,7 +1397,12 @@ fn complete_doorbell(
                 staging.ins[slot].channels.load(Ordering::Relaxed),
                 staging.frame_capacity,
                 result,
-            );
+            )
+        } else {
+            data::FrameTransposeOutcome::NotPublished
+        };
+        if let Some(table) = frame_metadata.as_deref() {
+            table.note_transpose(seq, transpose_outcome);
         }
         // `published == false` means the child wrote a mismatched
         // slot seq or frame-indexed validation rejected the metadata
@@ -3748,6 +3755,12 @@ impl L1Instance {
         if let Some(staging) = seed {
             let _ = arm_tx.try_push(staging);
         }
+        // Endpoint checkout is the attach/session owner boundary for the
+        // frame-ring observer: a reused leg gets a fresh disabled control,
+        // so a stale endpoint or consumer control cannot opt into the next
+        // attach identity. This is non-RT attach setup, so the small Arc
+        // allocation is outside the RT path.
+        leg.reset_frame_ring_diagnostics_session();
         // (6) the `last_output` reserve — see the method docs.
         leg.reserve_last_output(bound_max_frames as usize * wire::WIRE_MAX_CHANNELS as usize);
         // (7) bookkeeping.
