@@ -18,7 +18,7 @@ branch: `wip/1220`
 
 ## Canonical verification
 
-実行ログは `/tmp/rf1220_verify_results.txt` と `/tmp/rf1220_*.log` から抽出。最終結果とL1 machine rowsはこのファイルへ追記する。
+Pass: `fmt-check`; `ruviform-media-core`/`ruviform-plugin-core` の check/lint/test/build; `ruviform-audio-plugin-bridge`/`ruviform-plugin-clap`/`ruviform-plugin-vst3` の check/lint/test; `test-plugin-core`; `lint-plugin-core`; `check-l1-real-plugin`; `lint-l1-real-plugin`; `test-l1-real-plugin`; `test-rt`。GUI-L2はGUI非変更のためNotRun。EXT-L3相当のreal-plugin laneはPass。
 
 ## rf#1220 real-ABI oracle rows
 
