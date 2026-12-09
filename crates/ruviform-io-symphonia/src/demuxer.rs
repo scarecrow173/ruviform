@@ -18,8 +18,9 @@ use ruviform_media_core::{
     Fact, MediaDuration, MediaTime, StreamDescriptor, StreamId, TickTimestamp, TimeBase,
 };
 use ruviform_media_io::{
-    BackendInfo, CodecDescriptor, CodecFormat, ContainerInfo, DecodeMode, Decoder, Demuxer, Error,
-    ErrorKind, Packet, PacketFlags, Result, StreamFacts, StreamInfo, VideoStreamFacts,
+    BackendInfo, CodecDescriptor, CodecFormat, ContainerInfo, ContainerObservation, DecodeMode,
+    Decoder, Demuxer, Error, ErrorKind, Packet, PacketFlags, Result, StreamFacts, StreamInfo,
+    VideoStreamFacts,
 };
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, Track};
@@ -51,6 +52,8 @@ pub struct SymphoniaDemuxer {
     streams: Vec<StreamInfo>,
     /// Container identification from the probed header bytes.
     container: ContainerInfo,
+    /// Persistent structural observation collected before probing.
+    container_observation: Fact<ContainerObservation>,
     /// The construction-time seekability probe of the adapted source —
     /// the declaration behind [`Demuxer::seekable`].
     seekable: bool,
@@ -67,6 +70,7 @@ impl SymphoniaDemuxer {
         reader: Box<dyn FormatReader>,
         container: ContainerInfo,
         seekable: bool,
+        container_observation: Fact<ContainerObservation>,
     ) -> Self {
         let streams = reader
             .tracks()
@@ -78,6 +82,7 @@ impl SymphoniaDemuxer {
             reader,
             streams,
             container,
+            container_observation,
             seekable,
             indices: HashMap::new(),
         }
@@ -160,6 +165,18 @@ impl Demuxer for SymphoniaDemuxer {
     /// **RT contract:** non-RT only.
     fn container(&self) -> &ContainerInfo {
         &self.container
+    }
+
+    /// Structural facts collected by the pre-probe ISOBMFF scanner.
+    ///
+    /// **RT contract:** non-RT only.
+    fn container_observation(&self) -> Fact<&ContainerObservation> {
+        match &self.container_observation {
+            Fact::Known(observation) => Fact::Known(observation),
+            Fact::NotDeclared => Fact::NotDeclared,
+            Fact::Malformed => Fact::Malformed,
+            _ => Fact::Unsupported,
+        }
     }
 
     /// The backend identity behind every reported fact.

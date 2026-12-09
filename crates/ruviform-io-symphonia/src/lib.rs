@@ -75,6 +75,7 @@ mod borrowed;
 mod decoder;
 mod demuxer;
 mod error;
+mod isobmff;
 mod map;
 mod source;
 
@@ -185,6 +186,8 @@ pub fn capabilities() -> Capabilities {
 /// assert!(result.is_err());
 /// ```
 pub fn open_demuxer(source: impl MediaSource + 'static) -> Result<SymphoniaDemuxer> {
+    let mut source = source;
+    let container_observation = isobmff::observe_source(&mut source);
     let sniffed = std::sync::Arc::new(std::sync::Mutex::new(Sniffed::new()));
     let adapter = SourceAdapter::new(Box::new(source));
     // Capture the construction-time seekability probe before the
@@ -207,7 +210,12 @@ pub fn open_demuxer(source: impl MediaSource + 'static) -> Result<SymphoniaDemux
         .lock()
         .map(|sniffed| map::container_info(sniffed.prefix()))
         .unwrap_or_default();
-    Ok(SymphoniaDemuxer::new(reader, container, seekable))
+    Ok(SymphoniaDemuxer::new(
+        reader,
+        container,
+        seekable,
+        container_observation,
+    ))
 }
 
 /// Requests a [`Muxer`] from this backend — always reports unsupported.
