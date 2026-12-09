@@ -5,13 +5,15 @@
 //! only, the same rule as the design baseline's time model. Musical
 //! transport, when the host provides it, rides in the optional
 //! [`MusicalTimeInfo`] field — a `Copy` ABI snapshot at fixed PPQN
-//! resolution. The opaque `reserved` extension field absorbs future
-//! transport extensions without changing this type's shape — the same
-//! policy as `TransportSnapshot`'s `reserved` in `ruviform-media-core`.
+//! resolution — plus an optional exact rational beat position that
+//! preserves sub-tick phase across PPQN conversion. The opaque
+//! `reserved` extension field carries that versioned extension without
+//! changing this type's shape — the same policy as `TransportSnapshot`'s
+//! `reserved` in `ruviform-media-core`.
 //!
 //! [`TimeBase`]: ruviform_media_core::TimeBase
 
-use ruviform_media_core::{MediaRange, MediaTime, MusicalTimeInfo, TransportStatus};
+use ruviform_media_core::{BeatPosition, MediaRange, MediaTime, MusicalTimeInfo, TransportStatus};
 
 /// An immutable, standard-neutral transport snapshot for one
 /// processing call: playback status, position, optional loop range and
@@ -20,8 +22,8 @@ use ruviform_media_core::{MediaRange, MediaTime, MusicalTimeInfo, TransportStatu
 /// `position`/`loop_range` are media times (`TimeBase` + integer
 /// count); `musical` is `None` when the host supplies no musical data —
 /// no implicit 4/4 or tempo is assumed. `reserved` is an opaque
-/// extension field, always `[0; 2]` today; callers must not interpret
-/// its contents.
+/// extension field; callers must not interpret its contents. Use
+/// [`Self::exact_musical_position`] for the typed exact-position view.
 ///
 /// **RT contract:** RT-suitable — `Copy` value type.
 ///
@@ -46,6 +48,40 @@ pub struct TransportInfo {
     loop_range: Option<MediaRange>,
     musical: Option<MusicalTimeInfo>,
     reserved: [u64; 2],
+}
+
+const EXACT_POSITION_VERSION: u32 = 1;
+
+const fn exact_position_payload(position: BeatPosition) -> [u64; 2] {
+    [
+        ((EXACT_POSITION_VERSION as u64) << 32) | position.denominator() as u64,
+        position.numerator().cast_unsigned(),
+    ]
+}
+
+/// Decodes the reserved transport extension. `Ok(None)` is the empty
+/// payload; `Err(())` is nonzero data outside the versioned exact-position
+/// layout or a non-normalized rational.
+pub(crate) fn decode_exact_position_payload(
+    reserved: [u64; 2],
+) -> Result<Option<BeatPosition>, ()> {
+    if reserved == [0; 2] {
+        return Ok(None);
+    }
+    if reserved[0] >> 32 != u64::from(EXACT_POSITION_VERSION) {
+        return Err(());
+    }
+    let den = u32::try_from(reserved[0] & 0xffff_ffff).map_err(|_| ())?;
+    if den == 0 {
+        return Err(());
+    }
+    let num = reserved[1].cast_signed();
+    let position = BeatPosition::new(num, den).map_err(|_| ())?;
+    if position.numerator() == num && position.denominator() == den {
+        Ok(Some(position))
+    } else {
+        Err(())
+    }
 }
 
 impl TransportInfo {
@@ -103,6 +139,20 @@ impl TransportInfo {
         }
     }
 
+    /// Returns a copy of this snapshot carrying the exact rational beat
+    /// position from which the legacy musical tick projection was made.
+    /// The value is stored in the versioned reserved extension and keeps
+    /// sub-tick phase intact across PPQN conversion.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn with_exact_musical_position(self, position: BeatPosition) -> Self {
+        Self {
+            reserved: exact_position_payload(position),
+            ..self
+        }
+    }
+
     /// The playback status.
     ///
     /// **RT contract:** RT-suitable — `const`, pure.
@@ -136,8 +186,30 @@ impl TransportInfo {
         self.musical
     }
 
-    /// Opaque extension reserve (currently always `[0; 2]`). Callers
-    /// must not interpret its contents.
+    /// The exact rational beat position for musical transport, when
+    /// present. Unlike the legacy integer tick projection, this value is
+    /// not quantized to any PPQN grid.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // low 32 bits are the payload denominator by layout
+    pub const fn exact_musical_position(self) -> Option<BeatPosition> {
+        let [meta, num] = self.reserved;
+        if meta >> 32 != EXACT_POSITION_VERSION as u64 {
+            return None;
+        }
+        let den = (meta & 0xffff_ffff) as u32;
+        if den == 0 {
+            return None;
+        }
+        match BeatPosition::new(num.cast_signed(), den) {
+            Ok(position) => Some(position),
+            Err(_) => None,
+        }
+    }
+
+    /// Opaque extension reserve. Callers must not interpret its
+    /// contents; use the typed accessors instead.
     ///
     /// **RT contract:** RT-suitable — `const`, pure.
     #[must_use]

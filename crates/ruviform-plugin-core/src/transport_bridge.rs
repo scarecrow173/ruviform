@@ -84,11 +84,12 @@ pub fn call_transport_info(
     }
     if ctx.status == TransportStatus::Playing
         && let (Some(map), Some(ppqn)) = (tempo_map, ppqn)
-        && let Ok(info_musical) = map
-            .media_to_beat(position)
-            .and_then(|beat| map.time_info(beat, ppqn))
+        && let Ok(beat) = map.media_to_beat(position)
     {
-        info = info.with_musical(info_musical);
+        info = info.with_exact_musical_position(beat);
+        if let Ok(info_musical) = map.time_info(beat, ppqn) {
+            info = info.with_musical(info_musical);
+        }
     }
     info
 }
@@ -566,6 +567,68 @@ mod tests {
         let r = info.loop_range().unwrap();
         assert_eq!(r.start(), MediaTime::new(100, base()));
         assert_eq!(r.end(), MediaTime::new(356, base()));
+    }
+
+    #[test]
+    fn exact_position_survives_legacy_projection_failure() {
+        let mut tempo_builder = ruviform_media_core::TempoMapBuilder::new();
+        tempo_builder.add_tempo_event(ruviform_media_core::TempoEvent::at(
+            ruviform_media_core::BeatPosition::from_int(0),
+            999_999_999,
+        ));
+        let map = tempo_builder.build().unwrap();
+        let ppqn = Ppqn::new(480).unwrap();
+        let mut context = ctx(10_000_000_000_000);
+        context.position_base = TimeBase::new(1, 1).unwrap();
+        let position = context.position();
+
+        let exact = map
+            .media_to_beat(position)
+            .expect("exact media-to-beat conversion succeeds");
+        assert!(
+            map.time_info(exact, ppqn).is_err(),
+            "test requires legacy tick projection overflow"
+        );
+
+        let info = call_transport_info(&context, 0, Some(&map), Some(ppqn));
+        assert_eq!(info.exact_musical_position(), Some(exact));
+        assert_eq!(info.musical(), None);
+    }
+
+    #[test]
+    fn ppqn_conversion_preserves_half_frame_phase() {
+        let mut tempo_builder = ruviform_media_core::TempoMapBuilder::new();
+        tempo_builder.add_tempo_event(ruviform_media_core::TempoEvent::at(
+            ruviform_media_core::BeatPosition::from_int(0),
+            3_000_000,
+        ));
+        let map = tempo_builder.build().unwrap();
+        let project_ppqn = Ppqn::new(480).unwrap();
+        let adapter_ppqn = ruviform_media_core::PPQN;
+        let expected_legacy = [(7_603, 3_802), (7_605, 3_802), (7_681, 3_840)];
+
+        for (frame, legacy_ticks) in expected_legacy {
+            let info = call_transport_info(&ctx(frame), 0, Some(&map), Some(project_ppqn));
+            let musical = info.musical().expect("complete musical source");
+            assert_eq!(musical.position_ticks, legacy_ticks);
+            let exact = info
+                .exact_musical_position()
+                .expect("exact musical position");
+            assert_eq!(
+                exact,
+                ruviform_media_core::BeatPosition::new(
+                    frame,
+                    u32::from(adapter_ppqn.ticks_per_quarter())
+                )
+                .unwrap()
+            );
+            let adapter_position = exact.numerator() * i64::from(adapter_ppqn.ticks_per_quarter())
+                / i64::from(exact.denominator());
+            assert_eq!(
+                adapter_position, frame,
+                "half-frame phase must survive project PPQN480 to adapter PPQN960 conversion"
+            );
+        }
     }
 
     #[test]

@@ -123,9 +123,9 @@ direct conversion oracle では 3000.000 BPM、48 kHz、project PPQN480、adapte
 - exact position 側: beat position が adapter tick 7603/7605/7681 に一致する rational 値を保持する。
 - legacy projection 側: 現在の `NearestEven` ではそれぞれ 7604/7604/7680 へ投影される。legacy field を削除しない限りこの差分は互換契約として固定する。
 
-positive control は head B0 のように project grid に exact に乗る位置で、legacy/exact が一致し click も frame-exact であることを確認する。negative sensitivity は expected click frame を +1 と -1 にずらした評価が Fail になることを同じ validation helper で確認する。correct expectation だけが Pass になることを row evidence へ残す。
+positive control は project grid に exact に乗る `(W128/B100, seek 15360, offset 0)` で、legacy/exact が一致し click も frame-exact であることを確認する。negative sensitivity は expected click frame を +1 と -1 にずらした評価が Fail になることを同じ validation helper で確認する。correct expectation だけが Pass になることを row evidence へ残す。
 
-real ABI oracle では PPQN480 project source を使い、W100/B1 と W100/B99 の delayed interior split を VST3/CLAP 両 ABI で実行する。B1/B99 とも click output frame が independent law と一致し余分な click がないことを Pass 条件とする。rf#1217 の PPQN960 dynamic interior oracle は単一 PPQN direct shape の非回帰として残す。新しい oracle は rf#1217 を置き換えず PPQN conversion axis を追加する。
+real ABI oracle では PPQN480 project source を使い、行を `(case, seek_frame, expected_click_offset)` で駆動する。3000.000 BPM、48 kHz では 1 beat が 960 frame、PPQN960 の 1 tick が 1 frame、PPQN480 の 1 tick が 2 frame である。conversion row は `(W100/B1, seek 15359, offset 1)` とする。15359 frame は project tick exact `7679.5`、adapter tick exact `15359` であり、exact rational では click output frame 402、legacy `NearestEven` では project tick 7680 へ丸められ output frame 401 になる。immediate-continuation row は `(W100/B99, seek 15360, offset 0)` で callback 数を 6 とし、exact では click が `[499]` だけ、legacy では tie-to-even rewind によって `[499,500]` の duplicate が観測できるようにする。click law が `[0]` 固定へ退化しないよう、`independent_click_source_frame = apply_frame + click_offsets[0]` で期待位置を作る。rf#1217 の PPQN960 dynamic interior oracle は単一 PPQN direct shape の非回帰として残す。新しい oracle は rf#1217 を置き換えず PPQN conversion axis を追加する。
 
 ## diagnostics seam 設計
 

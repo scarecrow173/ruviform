@@ -255,6 +255,105 @@ pub struct PcmNonFiniteScanExpectation {
     pub first_sample: Option<NonFiniteSampleLocation>,
 }
 
+/// Independent detailed scan expectation for one planar PCM block.
+///
+/// The locations are ordered conceptually frame-major and include counts by
+/// classification. This oracle does not call the production detailed scan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PcmNonFiniteDetailedScanExpectation {
+    /// Bounded scan expectation.
+    pub scan: PcmNonFiniteScanExpectation,
+    /// Number of NaN samples.
+    pub nan_samples: usize,
+    /// Number of positive-infinity samples.
+    pub positive_infinity_samples: usize,
+    /// Number of negative-infinity samples.
+    pub negative_infinity_samples: usize,
+    /// Every affected frame/channel/kind in frame-major order.
+    pub locations: Vec<NonFiniteSampleLocation>,
+}
+
+fn pcm_nonfinite_kind32(sample: f32) -> Option<NonFiniteSampleKind> {
+    if sample.is_nan() {
+        Some(NonFiniteSampleKind::Nan)
+    } else if sample == f32::INFINITY {
+        Some(NonFiniteSampleKind::PositiveInfinity)
+    } else if sample == f32::NEG_INFINITY {
+        Some(NonFiniteSampleKind::NegativeInfinity)
+    } else {
+        None
+    }
+}
+
+fn pcm_nonfinite_kind64(sample: f64) -> Option<NonFiniteSampleKind> {
+    if sample.is_nan() {
+        Some(NonFiniteSampleKind::Nan)
+    } else if sample == f64::INFINITY {
+        Some(NonFiniteSampleKind::PositiveInfinity)
+    } else if sample == f64::NEG_INFINITY {
+        Some(NonFiniteSampleKind::NegativeInfinity)
+    } else {
+        None
+    }
+}
+
+fn pcm_scan_nonfinite_oracle(
+    len: usize,
+    channels: usize,
+    sample_kind: impl Fn(usize) -> Option<NonFiniteSampleKind>,
+) -> Result<PcmNonFiniteDetailedScanExpectation, String> {
+    if channels == 0 {
+        return Err("channel count must be non-zero".into());
+    }
+    if len == 0 || !len.is_multiple_of(channels) {
+        return Err("non-finite oracle input does not form whole frames".into());
+    }
+    let frames = len / channels;
+    let mut scan = PcmNonFiniteScanExpectation {
+        frames,
+        channels,
+        affected_samples: 0,
+        first_sample: None,
+    };
+    let mut nan_samples = 0usize;
+    let mut positive_infinity_samples = 0usize;
+    let mut negative_infinity_samples = 0usize;
+    let mut locations = Vec::new();
+    for frame in 0..frames {
+        for channel in 0..channels {
+            let index = channel * frames + frame;
+            if let Some(kind) = sample_kind(index) {
+                scan.affected_samples += 1;
+                if kind == NonFiniteSampleKind::Nan {
+                    nan_samples += 1;
+                } else if kind == NonFiniteSampleKind::PositiveInfinity {
+                    positive_infinity_samples += 1;
+                } else if kind == NonFiniteSampleKind::NegativeInfinity {
+                    negative_infinity_samples += 1;
+                } else {
+                    return Err("unsupported non-finite sample kind".into());
+                }
+                let location = NonFiniteSampleLocation {
+                    frame,
+                    channel,
+                    kind,
+                };
+                if scan.first_sample.is_none() {
+                    scan.first_sample = Some(location);
+                }
+                locations.push(location);
+            }
+        }
+    }
+    Ok(PcmNonFiniteDetailedScanExpectation {
+        scan,
+        nan_samples,
+        positive_infinity_samples,
+        negative_infinity_samples,
+        locations,
+    })
+}
+
 /// Computes the independent non-finite scan expectation for channel-major
 /// planar `f32` input.
 ///
@@ -265,44 +364,39 @@ pub fn pcm_expect_nonfinite_scan(
     samples: &[f32],
     channels: usize,
 ) -> Result<PcmNonFiniteScanExpectation, String> {
-    if channels == 0 {
-        return Err("channel count must be non-zero".into());
-    }
-    if samples.is_empty() || !samples.len().is_multiple_of(channels) {
-        return Err("non-finite oracle input does not form whole frames".into());
-    }
-    let frames = samples.len() / channels;
-    let mut affected_samples = 0usize;
-    let mut first_sample = None;
-    for frame in 0..frames {
-        for channel in 0..channels {
-            let sample = samples[channel * frames + frame];
-            let kind = if sample.is_nan() {
-                Some(NonFiniteSampleKind::Nan)
-            } else if sample == f32::INFINITY {
-                Some(NonFiniteSampleKind::PositiveInfinity)
-            } else if sample == f32::NEG_INFINITY {
-                Some(NonFiniteSampleKind::NegativeInfinity)
-            } else {
-                None
-            };
-            if let Some(kind) = kind {
-                affected_samples += 1;
-                if first_sample.is_none() {
-                    first_sample = Some(NonFiniteSampleLocation {
-                        frame,
-                        channel,
-                        kind,
-                    });
-                }
-            }
-        }
-    }
-    Ok(PcmNonFiniteScanExpectation {
-        frames,
-        channels,
-        affected_samples,
-        first_sample,
+    Ok(pcm_scan_nonfinite_oracle(samples.len(), channels, |index| {
+        pcm_nonfinite_kind32(samples[index])
+    })?
+    .scan)
+}
+
+/// Computes the independent detailed non-finite scan expectation for
+/// channel-major planar `f32` input.
+///
+/// # Errors
+///
+/// Returns a diagnostic for empty input, zero channels, or incomplete frames.
+pub fn pcm_expect_nonfinite_detailed_scan_f32(
+    samples: &[f32],
+    channels: usize,
+) -> Result<PcmNonFiniteDetailedScanExpectation, String> {
+    pcm_scan_nonfinite_oracle(samples.len(), channels, |index| {
+        pcm_nonfinite_kind32(samples[index])
+    })
+}
+
+/// Computes the independent detailed non-finite scan expectation for
+/// channel-major planar `f64` input.
+///
+/// # Errors
+///
+/// Returns a diagnostic for empty input, zero channels, or incomplete frames.
+pub fn pcm_expect_nonfinite_detailed_scan_f64(
+    samples: &[f64],
+    channels: usize,
+) -> Result<PcmNonFiniteDetailedScanExpectation, String> {
+    pcm_scan_nonfinite_oracle(samples.len(), channels, |index| {
+        pcm_nonfinite_kind64(samples[index])
     })
 }
 

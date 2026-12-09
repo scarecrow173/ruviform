@@ -14,11 +14,15 @@ use ruviform_audio::{Graph, SessionNonFiniteConfig};
 use ruviform_audio_core::{AudioBufferViewMut, NonFinitePolicy};
 use ruviform_audio_test::backend::ScriptedBackend;
 use ruviform_audio_test::oracle::{
-    pcm_assert_f32_value_classes, pcm_expect_nonfinite_device_output, pcm_expect_nonfinite_input,
-    pcm_reference_fir_block,
+    PcmNonFiniteDetailedScanExpectation, pcm_assert_f32_value_classes,
+    pcm_expect_nonfinite_detailed_scan_f32, pcm_expect_nonfinite_detailed_scan_f64,
+    pcm_expect_nonfinite_device_output, pcm_expect_nonfinite_input, pcm_reference_fir_block,
 };
 use ruviform_audio_test::pipeline::PlaybackPipeline;
-use ruviform_dsp::{FirFilter, NonFiniteApplyError, NonFiniteScan, NonFiniteStageBoundary};
+use ruviform_dsp::{
+    FirFilter, NonFiniteApplyError, NonFiniteScan, NonFiniteScanDetails, NonFiniteStageBoundary,
+    scan_planar_f32_detailed, scan_planar_f64_detailed,
+};
 use ruviform_rt::RtContext;
 
 fn assert_scan_matches_oracle(
@@ -29,6 +33,58 @@ fn assert_scan_matches_oracle(
     assert_eq!(scan.channels, expected.channels);
     assert_eq!(scan.non_finite_samples, expected.affected_samples);
     assert_eq!(scan.first_sample, expected.first_sample);
+}
+
+fn assert_detailed_scan_matches_oracle(
+    details: &NonFiniteScanDetails,
+    expected: &PcmNonFiniteDetailedScanExpectation,
+) {
+    assert_scan_matches_oracle(details.scan, expected.scan);
+    assert_eq!(details.kind_counts.nan, expected.nan_samples);
+    assert_eq!(
+        details.kind_counts.positive_infinity,
+        expected.positive_infinity_samples
+    );
+    assert_eq!(
+        details.kind_counts.negative_infinity,
+        expected.negative_infinity_samples
+    );
+    assert_eq!(details.locations, expected.locations);
+}
+
+#[test]
+fn detailed_scan_matches_independent_oracle_and_feeds_consumer_mapping() {
+    // 4 frames, 2 channels. Planar memory order is [ch0 f0..f3, ch1 f0..f3].
+    let samples32 = [
+        0.25,
+        f32::NAN,
+        -0.0,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::from_bits(1),
+        0.5,
+        f32::from_bits(0x7fc0_0001),
+    ];
+    let details32 = scan_planar_f32_detailed(&samples32, 2).unwrap();
+    let expected32 = pcm_expect_nonfinite_detailed_scan_f32(&samples32, 2).unwrap();
+    assert_detailed_scan_matches_oracle(&details32, &expected32);
+
+    // A consumer artifact can be built from upstream frame/channel/kind
+    // locations without reimplementing IEEE classification or planar indexing.
+    let consumer_affected_positions: Vec<(usize, usize)> = details32
+        .locations
+        .iter()
+        .map(|sample| (sample.frame, sample.channel))
+        .collect();
+    assert_eq!(
+        consumer_affected_positions,
+        [(0, 1), (1, 0), (3, 0), (3, 1)]
+    );
+
+    let samples64 = [f64::from_bits(1), f64::NAN, -0.0, f64::NEG_INFINITY];
+    let details64 = scan_planar_f64_detailed(&samples64, 2).unwrap();
+    let expected64 = pcm_expect_nonfinite_detailed_scan_f64(&samples64, 2).unwrap();
+    assert_detailed_scan_matches_oracle(&details64, &expected64);
 }
 
 #[test]

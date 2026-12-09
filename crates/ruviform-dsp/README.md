@@ -15,6 +15,9 @@
 - `LinearResampler` — ストリーミング線形補間リサンプラ
 - `NonFiniteStageBoundary` — planar f32 入力の有界 scan と
   propagate/reject/replace。stateful DSP の状態更新前に適用する
+- `scan_planar_f32_detailed` / `scan_planar_f64_detailed` — offline consumer 向けに
+  全 non-finite sample の frame/channel/kind、種別ごとの件数、frame-major 順の
+  詳細位置を返す検査 API。NaN の payload・quiet bit は意味論に含めない
 
 低レベル SIMD ディスパッチは `ruviform-math::dsp` に残す
 （raw スライス型・呼び出し側所有 state）。本クレートはドメイン便宜性 —
@@ -32,7 +35,9 @@ I/O・デバイスアクセス・グラフ実行はここに置かない。
 
 `process` 系メソッドと `NonFiniteStageBoundary::inspect` は RT-suitable: `prepare` 時に確保したバッファと状態のみを
 操作し、確保・ブロック・I/O を行わない。`prepare` 系メソッドと係数デザイナは
-非 RT 専用。
+非 RT 専用。`scan_planar_f32_detailed` / `scan_planar_f64_detailed` は詳細位置を
+保持する `Vec` を確保するため offline 専用であり、既存の allocation-free な
+`scan_planar_f32` / `scan_planar_f64` の RT 契約とは分離する。
 
 ## 関連
 

@@ -23,7 +23,7 @@ use ruviform_plugin_host::{
     BusReport, EndpointAttachOptions, EndpointBounds, HostCommand, HostError, HostReply,
     PluginEndpoint, PluginHandle, PluginHost,
 };
-use ruviform_rt::channel;
+use ruviform_rt::{Consumer, Producer, channel};
 
 use crate::bus::{BusError, bus_to_port_def, validate_buses};
 use crate::control::{NodeControl, NodeReport, PluginNodeControl, ProcessOutcomeReport};
@@ -1620,6 +1620,13 @@ fn query_provenance(host: &mut PluginHost, handle: PluginHandle) -> Option<Box<P
     }
 }
 
+fn transport_diagnostics_channel() -> (
+    Producer<crate::TransportDiagnosticsRecord>,
+    Consumer<crate::TransportDiagnosticsRecord>,
+) {
+    channel(REPORT_CHANNEL_CAPACITY)
+}
+
 fn attach_inner(
     host: &mut PluginHost,
     handle: PluginHandle,
@@ -1686,6 +1693,7 @@ fn attach_inner(
     let (report_tx, report_rx) = channel::<NodeReport>(REPORT_CHANNEL_CAPACITY);
     let (outcome_report_tx, outcome_report_rx) =
         channel::<ProcessOutcomeReport>(REPORT_CHANNEL_CAPACITY);
+    let (diag_tx, diag_rx) = transport_diagnostics_channel();
     let status = Arc::new(NodeStatus::default());
     let epoch = ruviform_media_core::ClockEpochId::new(0);
     let (input_stage, input_rx, input_tx) = match cfg.input {
@@ -1713,6 +1721,7 @@ fn attach_inner(
         ctrl_rx,
         report_tx,
         outcome_report_tx,
+        diag_tx,
         Arc::clone(&status),
         cfg.bounds.max_frames as usize,
         input_stage,
@@ -1726,6 +1735,7 @@ fn attach_inner(
         ctrl_tx,
         report_rx,
         outcome_report_rx,
+        diag_rx,
         status,
         cfg.frame_base,
         endpoint_detach_token,

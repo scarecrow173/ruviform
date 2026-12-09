@@ -1,10 +1,10 @@
 ---
 id: "SPEC-rf1220-ppqn-musical-transport-precision"
 type: "spec"
-status: "draft"
+status: "implemented"
 title: "rf#1220 PPQN musical transport precision 仕様"
 created: "2026-12-08"
-updated: "2026-12-08"
+updated: "2026-12-09"
 owners:
   - "scarecrow173"
 relations:
@@ -32,7 +32,7 @@ metadata:
 
 ### C1: exact position の保持
 
-`call_transport_info` は musical transport が完全（tempo map と PPQN が双方存在）なとき、media position から得た exact beat position を破棄せず、`TransportInfo` の optional exact position snapshot へ保持しなければならない。exact position は正規化済み rational `(num: i64, den: u32)` で、`den != 0`、allocation-free の `Copy` 値として表現される。
+`call_transport_info` は musical transport が完全（tempo map と PPQN が双方存在）なとき、media position から得た exact beat position を破棄せず、`TransportInfo` の optional exact position snapshot へ保持しなければならない。この保持は legacy projection の成否に連結しない。exact position は正規化済み rational `(num: i64, den: u32)` で、`den != 0`、allocation-free の `Copy` 値として表現される。
 
 ### C2: legacy projection の併存
 
@@ -44,7 +44,7 @@ exact position は wire transport の versioned extension として encode/decod
 
 ### C4: adapter mapping の優先順位
 
-CLAP/VST3 host adapter は exact position が存在するとき、ABI native の連続 beat/PPQ field（CLAP `song_pos_beats`、VST3 `projectTimeMusic`）を exact position から単回で変換する。exact position がない場合だけ legacy `position_ticks / ppqn` を使う。legacy fallback は exact position を持つ block と混在させない（同一 block 内で矛盾する位置を配信しない）。
+CLAP/VST3 host adapter は exact position と adapter-facing musical context（少なくとも integer legacy projection、tempo、signature/bar 情報を含む `MusicalTimeInfo`）が同じ block に存在するとき、ABI native の連続 beat/PPQ field（CLAP `song_pos_beats`、VST3 `projectTimeMusic`）を exact position から単回で変換する。exact position がない場合だけ legacy `position_ticks / ppqn` を使う。legacy fallback は exact position を持つ block と混在させない（同一 block 内で矛盾する位置を配信しない）。`media_to_beat` は成功したが `time_info` による legacy projection または bar-start 構成が失敗した block では、exact position は transport contract と diagnostics に残るが、tempo/signature を伴う adapter-facing musical context は構成できないため `musical` は absent とする。adapter は exact position だけから tempo/signature を捏造せず、musical timeline flag を立てず、失敗を黙って integer quantization fallback へ戻さない。
 
 ### C5: 精度保証
 

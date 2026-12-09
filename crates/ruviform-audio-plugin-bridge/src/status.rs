@@ -17,6 +17,8 @@ pub struct NodeStatus {
     control_overflows: AtomicU64,
     report_overflows: AtomicU64,
     outcome_overflows: AtomicU64,
+    transport_diagnostics_overflows: AtomicU64,
+    transport_diagnostics_enabled: AtomicU64,
     vault_overflows: AtomicU64,
     physical_calls: AtomicU64,
     /// `NoteOff`s emitted by the delivered-note ledger on transport
@@ -70,6 +72,12 @@ pub struct NodeStatusSnapshot {
     /// was full. A nonzero value means an absence of outcomes is never
     /// evidence of success.
     pub outcome_overflows: u64,
+    /// Transport-diagnostics records dropped because their bounded queue
+    /// was full. A nonzero value means an absence of diagnostics is not
+    /// completeness evidence.
+    pub transport_diagnostics_overflows: u64,
+    /// Whether the opt-in transport-diagnostics observer is enabled.
+    pub transport_diagnostics_enabled: bool,
     /// Plan installs rejected by a full [`crate::PlanVault`].
     pub vault_overflows: u64,
     /// Physical `process` calls issued.
@@ -131,6 +139,21 @@ impl NodeStatus {
             .load(Ordering::Relaxed)
     }
 
+    /// Sets the opt-in transport-diagnostics observer.
+    ///
+    /// **RT-suitable** — `Relaxed` store.
+    pub(crate) fn set_transport_diagnostics_enabled(&self, enabled: bool) {
+        self.transport_diagnostics_enabled
+            .store(u64::from(enabled), Ordering::Relaxed);
+    }
+
+    /// Whether per-call transport diagnostics should be emitted.
+    ///
+    /// **RT-suitable** — `Relaxed` load.
+    pub(crate) fn transport_diagnostics_enabled(&self) -> bool {
+        self.transport_diagnostics_enabled.load(Ordering::Relaxed) != 0
+    }
+
     /// Mirrors the stage's counters into the node status surface —
     /// absolute stores, not deltas (the stage is the authority).
     ///
@@ -158,6 +181,7 @@ impl NodeStatus {
             Counter::ControlOverflow => &self.control_overflows,
             Counter::ReportOverflow => &self.report_overflows,
             Counter::OutcomeOverflow => &self.outcome_overflows,
+            Counter::TransportDiagnosticsOverflow => &self.transport_diagnostics_overflows,
             Counter::VaultOverflow => &self.vault_overflows,
             Counter::PhysicalCall => &self.physical_calls,
             Counter::NotesReleased => &self.notes_released,
@@ -183,6 +207,8 @@ impl NodeStatus {
             control_overflows: load(&self.control_overflows),
             report_overflows: load(&self.report_overflows),
             outcome_overflows: load(&self.outcome_overflows),
+            transport_diagnostics_overflows: load(&self.transport_diagnostics_overflows),
+            transport_diagnostics_enabled: load(&self.transport_diagnostics_enabled) != 0,
             vault_overflows: load(&self.vault_overflows),
             physical_calls: load(&self.physical_calls),
             notes_released: load(&self.notes_released),
@@ -217,6 +243,7 @@ pub(crate) enum Counter {
     ControlOverflow,
     ReportOverflow,
     OutcomeOverflow,
+    TransportDiagnosticsOverflow,
     VaultOverflow,
     PhysicalCall,
     NotesReleased,

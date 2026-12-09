@@ -2961,7 +2961,10 @@ fn map_process_context(
         // precision loss for positions beyond 2^53 ticks is accepted.
         #[expect(clippy::cast_precision_loss)]
         {
-            context.projectTimeMusic = musical.position_ticks as f64 / ppqn;
+            let legacy_pos_beats = musical.position_ticks as f64 / ppqn;
+            context.projectTimeMusic = info
+                .exact_musical_position()
+                .map_or(legacy_pos_beats, ruviform_media_core::BeatPosition::to_f64);
             context.barPositionMusic = musical.bar_start_tick as f64 / ppqn;
         }
         context.tempo = f64::from(musical.bpm_milli) / 1_000.0;
@@ -6715,5 +6718,29 @@ mod tests {
         );
         assert_eq!(drain_params(), vec![rescan(&[RescanAspects::VALUES])]);
         assert_eq!(drain_dirty(), vec![DirtyNotice::StateDirty]);
+    }
+
+    #[test]
+    fn process_context_prefers_exact_musical_position() {
+        let base = TimeBase::sample_rate(48_000).unwrap();
+        let exact = ruviform_media_core::BeatPosition::new(7_603, 960).unwrap();
+        let musical = MusicalTimeInfo {
+            position_ticks: 3_802,
+            bar_start_tick: 0,
+            bpm_milli: 3_000_000,
+            ppqn: 480,
+            sig_num: 4,
+            sig_den: 4,
+        };
+        let transport = TransportInfo::new(TransportStatus::Playing, MediaTime::new(7_603, base))
+            .with_musical(musical)
+            .with_exact_musical_position(exact);
+        let context = map_process_context(Some(transport), 48_000).unwrap();
+        assert_eq!(context.projectTimeMusic, 7_603.0 / 960.0);
+
+        let legacy = TransportInfo::new(TransportStatus::Playing, MediaTime::new(7_603, base))
+            .with_musical(musical);
+        let context = map_process_context(Some(legacy), 48_000).unwrap();
+        assert_eq!(context.projectTimeMusic, 3_802.0 / 480.0);
     }
 }

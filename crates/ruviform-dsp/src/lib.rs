@@ -16,6 +16,8 @@
 //!   delay-line history.
 //! - [`NonFiniteStageBoundary`] — bounded non-finite input inspection and
 //!   propagate/reject/replace application before streaming DSP state updates.
+//! - [`scan_planar_f32_detailed`]/[`scan_planar_f64_detailed`] — offline
+//!   detailed non-finite position and kind-count inspection.
 //! - [`Fft`] — radix-2 complex FFT over planar re/im slices.
 //! - [`LinearResampler`] — streaming linear-interpolation resampler.
 //!
@@ -49,8 +51,9 @@ pub use biquad::{BiquadDesign, BiquadFilter};
 pub use fft::Fft;
 pub use fir::FirFilter;
 pub use nonfinite::{
-    NonFiniteApplyError, NonFiniteInput, NonFiniteScan, NonFiniteStageBoundary,
-    apply_policy_planar_f32, apply_policy_planar_f64, scan_planar_f32, scan_planar_f64,
+    NonFiniteApplyError, NonFiniteInput, NonFiniteSampleKindCounts, NonFiniteScan,
+    NonFiniteScanDetails, NonFiniteStageBoundary, apply_policy_planar_f32, apply_policy_planar_f64,
+    scan_planar_f32, scan_planar_f32_detailed, scan_planar_f64, scan_planar_f64_detailed,
 };
 pub use resample::LinearResampler;
 pub use window::Window;
