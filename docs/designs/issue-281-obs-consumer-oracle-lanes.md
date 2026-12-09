@@ -4,7 +4,7 @@ type: "design"
 status: "approved"
 title: "Issue #281 OBS consumer oracle lanes — 設計"
 created: "2026-11-30"
-updated: "2026-12-05"
+updated: "2026-12-09"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -58,3 +58,47 @@ record は各 lane 3 分岐である。probe output が `1` なら run step の 
 oracle field は consumer 間で重複し得る。これは test target 名を記録する設計であり、一意性は consumer name と case_id が担う。canonical file や target が consumer 側で移動・改名された場合は、probe が file 不在を検出して `not_run` に落ちる。workflow 側で別 target へ推測で追随せず、canonical map を consumer owner と合意して更新する。
 
 workflow_dispatch 実走 artifact がない段階で local contract test green を実 lane Pass と誤認する危険がある。このため spec・evidence・PR 本文で、local 検証は変更範囲の検証、統合検証は merge 後の対象 SHA の CI 証拠と分離する。
+
+## 追記: #294 handoff 形式（2026-12-09）
+
+この追記は設計変更ではなく、fixed tuple `8ed7cd7d` の OBS-06 evidence を後続 candidate tuple gate へ引き渡すための記録形式である。対象 tuple は ruviform `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677`、audio-lens `7e1203765bd9b2f89760f824176c960dc010795d`、synvelis `64116fc51fb1c9dd386b20c26db961ab2792b5ab` に固定する。RF #294 と RF #219 は CLOSED なので、この形式を用意しても formal handoff 完了にはしない。handoff 実行には #294 の reopen または successor gate の明示が必要である。
+
+### handoff unit
+
+1 行 = 1 Case とし、consumer repo、ruviform 共通契約、cross-cutting acceptance row を混ぜない。既存 lane record schema v2 との対応を保つ。
+
+| field | 必須 | 内容 |
+| --- | --- | --- |
+| `case_id` | yes | repo 内一意の Case 識別子。例: `al-obs-logging-oracle` |
+| `evidence_scope` | yes | `ruviform-common` / `audio-lens` / `synvelis` / `cross-cutting` |
+| `repo` / `sha` | yes | 証拠が帰属する repo と 40-hex SHA。consumer-verify 行は consumer SHA、ruviform candidate SHA、必要なら wiring source SHA を別 field に保持する |
+| `os` / `feature` | yes | runner OS と feature/case 範囲。headless 限定を必ず含める |
+| `level` | yes | `OS-L1` / `GUI-L2` / `EXT-L3` |
+| `environment_kind` | yes | schema v2 の5値。headless oracle は `deterministic-backend`、real window/plugin は `real-window` / `test-plugin` |
+| `requirement` | yes | `Required` / `Deferred` / `NotApplicable` |
+| `outcome` | yes | lane/artifact が観測した `pass` / `fail` / `not_run` / `unsupported` / `skipped` |
+| `verdict` | yes | 受入判定の `Pass` / `Fail` / `NotRun` / `Unsupported`。capability-absent の `unsupported` は acceptance では原則 `NotRun` と区別する |
+| `expected` / `observed` | yes or explicit null | 独立 Oracle の期待値と観測値。未接続なら null として ingest gap を記録し、他 lane の値を転用しない |
+| `run_url` / `artifact` | yes | GitHub run/job URL と artifact path。Job Summary だけを正本にしない |
+| `oracle` / `fixture_version` | yes or explicit null | canonical test target と fixture version。未接続なら null |
+| `owner_routing` | yes | Consumer owner（AL #127 / SV #28、GUI は SV #176/#177）、ruviform owner（RF #281/#294、Virtual-first lane は RF #628〜#631）と再検証条件 |
+| `reverification` | yes | 再実行条件。workflow 再 dispatch、consumer-local Full CI、interactive Windows lane、GUI/EXT 実機確認などを区別する |
+
+### 集約規則
+
+- consumer 間で verdict を移譲しない。Synvelis の pass を AudioLens の pass にしない。
+- Ruviform 共通契約の pass を consumer 製品 Oracle の pass にしない。
+- current main reference CI を fixed tuple acceptance の証拠にしない。
+- `status=pass` は workflow 集約値であり、case verdict ではない。case verdict は個別 expected/observed、run URL、requirement/outcome を見て決める。
+- `unsupported` は capability absent の事実記録であり、Required acceptance を満たさない。handoff 表では `verdict` に acceptance 判定を残し、`outcome` に artifact 値を残す。
+- tuple currency は独立 row とする。fixed tuple が current main から古い場合、re-pin は `NotRun`、owner は tuple gate owner、再検証条件は新 tuple の pin と両 consumer resolved SHA の実走である。
+
+### #294 への引き渡し最小 payload
+
+#294 側で再 pin・再実行判定に使う最小 payload は次の3層である。
+
+1. tuple identity: 3 repo の fixed SHA、current main SHA、ahead/behind、workflow wiring source、consumer-verify contract/schemaVersion。
+2. case rows: 上記 handoff unit の配列。少なくとも Ruviform 3OS feature matrix、AL/SV OBS logging/non-interference oracle、consumer-side GUI、real window GUI、plugin/native dock、macOS OS-L1、failure/degradation 分離、consumer-local Full CI を含める。
+3. gap routing: `NotRun` / `Unsupported` ごとの owner、blocking capability、再検証条件、代用禁止の注記。
+
+この payload の fixed tuple 実例は `evidence/rf281/obs06-case-ledger-8ed7cd7d.md` にある。formal ingest schema が #294 後続で確定したら、この Markdown 表を機械可読 JSON/JSONL へ写すが、写像時に evidence source と verdict を再解釈しない。

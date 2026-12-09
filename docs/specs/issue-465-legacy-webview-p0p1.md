@@ -4,7 +4,7 @@ type: "spec"
 status: "proposed"
 title: "Issue #465 Legacy WebView 基盤の段階的廃止 P0/P1 — 文書歴史化と棚卸し"
 created: "2026-11-10"
-updated: "2026-12-05"
+updated: "2026-12-09"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -187,3 +187,25 @@ P0/P1 納品（PR #475・#535）と 2026-12-03 現行化以降の状態変化を
 - **D1/D2 撤去 slice の位置づけ**: package 削除と CI/mise 契約変更を伴うため、
   検証コマンドと結果は `evidence/rf465/d1d2-removal-2026-12-05.json` と PR 本文に記録する。
   本 spec の P0/P1 受入条件 A1〜A5 は変更しない。
+
+## 現行化記録（2026-12-09）
+
+2026-12-09 の非破壊 read-only 再監査を反映する台帳現行化 slice の記録。
+P0/P1 の受入条件と D1/D2 撤去履歴は変更しない。
+
+- **再実測値**: ruviform `origin/main` は `627b2929406210d21d3c0100b5377cf939f08130`、
+  AudioLens HEAD は `0dd5d1b4b8e480d790c099fbb7c3345c8ee93d8d`、
+  Synvelis HEAD は `ec6aca347475669b50b49dbf35e3b31af9c33a19`。
+  consumer lock pin は AL `3fcdc3ed2f6cc7a88cb4614ac769dac3044d4c3d`、
+  SV `437aaa8ab81a23c92915573dcd56c50fbb817899` で分岐し、同一 SHA tuple ではない。
+- **consumer 状態**: AudioLens は webview dep/feature/bin/assets/webview CI が
+  引き続き撤去済みだが、headless TS は vendored `ui/{core,components,binding,viz}`
+  を現役利用する。Synvelis は `ruviform-ui-webview` dep/feature/bin/frontend/
+  vendor/guitest を現役保持する。
+- **現行判定**: D1/D2 は撤去済みを再確認。D3〜D7 と D10/D11 は保留、D8/D9 は
+  削除禁止/保持例外。`rvf.ipc.v1`、Semantic/headless Scenario、独立 Viz、
+  Driver-neutral API、GPUI/Fake/Headless 契約、headless CLI は保護対象。
+- **正本**: [inventory §6](../discovery/issue-465-legacy-webview-inventory.md)、
+  `evidence/rf465/inventory.json`、`evidence/rf465/audit-2026-12-09.json`。
+  本 slice は docs/evidence-only であり、物理削除・feature 無効化・consumer
+  変更・CI 変更を行わない。

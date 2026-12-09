@@ -4,7 +4,7 @@ type: "design"
 status: "approved"
 title: "Issue #465 Legacy WebView P0/P1 — 分類ポリシーと文書歴史化の設計"
 created: "2026-11-10"
-updated: "2026-12-05"
+updated: "2026-12-09"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -185,8 +185,9 @@ provisional/exception）と以下で対応付ける。
 package 丸ごとの一律判定ではなく、依存・fixture・設定行まで条件を
 記録する（例: `ui/browser-test`+`ui/showcase` は `@rvf/showcase` →
 `../showcase/dist` 依存のため原子的撤去が条件と判定され、2026-12-05 の
-D1/D2 slice でその条件どおり撤去済み）。判定結果の正本は
-[inventory §5](../discovery/issue-465-legacy-webview-inventory.md)。
+D1/D2 slice でその条件どおり撤去済み）。判定結果の現行正本は
+[inventory §6](../discovery/issue-465-legacy-webview-inventory.md)
+（2026-12-05 時点の履歴は §5）。
 
 ## File Map
 
@@ -236,3 +237,21 @@ D1/D2 slice でその条件どおり撤去済み）。判定結果の正本は
   原子的に撤去済み。`ui/guitest/fixtures` は削除禁止（移転まで）、
   `poc/{ui,plugin-gui}` は歴史的 PoC として保持、共通部は順序ルール上すべて保留。
   撤去証跡は `evidence/rf465/d1d2-removal-2026-12-05.json` に記録する。
+
+## 現行化記録（2026-12-09）
+
+- 2026-12-09 の非破壊 read-only 再監査で、ruviform main `627b2929`、
+  AL HEAD `0dd5d1b4`、SV HEAD `ec6aca34`、consumer pin AL `3fcdc3ed` /
+  SV `437aaa8a` を再実測した。pin は分岐しており同一 SHA tuple ではない。
+- D1/D2 `ui/browser-test`/`ui/showcase` は撤去済みを再確認し、active
+  reference sweep は 3 repo とも exit 1。それ以外の WebView crate、
+  vendored `ui/*`、旧 API、legacy lane は consumer 依存のため保留。
+- D6 の設計は変更しない。誤削除防止のため、inventory に headless CLI、
+  GPUI/native/uitest、driver-neutral composition 試験、revision guard を
+  `reuse` の保護行として追加し、`rvf.ipc.v1`・`ui/guitest/fixtures`・
+  独立 Viz・Driver-neutral/GPUI/Fake/Headless 契約を撤去対象から明示的に
+  除外した。
+- 現行正本は [inventory §6](../discovery/issue-465-legacy-webview-inventory.md)、
+  `evidence/rf465/inventory.json`、`evidence/rf465/audit-2026-12-09.json`。
+  本 slice は docs/evidence-only であり、コード注記も含む物理・CI・consumer
+  変更は行わない。

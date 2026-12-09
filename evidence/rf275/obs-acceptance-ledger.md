@@ -281,3 +281,45 @@ Issue #275 残受入 item「現行 Virtual-first の Owner/受入整合」
 - Issue #275 の checkbox 更新は Coordinator 側の
   bookkeeping であり、本 ledger では「充足済みの照合根拠」
   の記録に留める。
+
+## 8. 追記: OBS-06 fixed tuple の case-level 照合（Issue #281 slice、2026-12-09）
+
+branch `wip/281-ledger` で、新しい cross-consumer 実測を行わず、fixed tuple（ruviform `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677`、audio-lens `7e1203765bd9b2f89760f824176c960dc010795d`、synvelis `64116fc51fb1c9dd386b20c26db961ab2792b5ab`）と既存 CI/evidence を照合した。本節は §1〜§7 の記録を改変せず追記のみとする。case 単位の正本表は `evidence/rf281/obs06-case-ledger-8ed7cd7d.md`、#294 へ渡す記録形式は `docs/designs/issue-281-obs-consumer-oracle-lanes.md` の 2026-12-09 追記にある。
+
+### 8.1 照合した証拠
+
+| evidence source | 対象 | 主な結果 | 扱い |
+| --- | --- | --- | --- |
+| ruviform exact CI run `47470270457` | ruviform `8ed7cd7d` | observability 3OS、rt-verify、msrv-verify success | Ruviform 共通契約 OS-L1 の fixed tuple 証拠 |
+| consumer-verify run `47486605668` | ruviform candidate `8ed7cd7d` + AL `7e120376` / SV `64116fc5` | OBS logging/non-interference headless oracle は AL/SV とも pass | Consumer 別 headless OS-L1 oracle の fixed tuple 証拠 |
+| AudioLens exact SHA CI search | audio-lens `7e120376` | `ci-issue-tracker-reconcile` のみ。Full CI run なし | AudioLens exact consumer-local Full CI は `NotRun` |
+| Synvelis exact SHA CI run `47486602813` | synvelis `64116fc5` | Full CI success。`verify-macos` と `rt-verify` を含む | Synvelis consumer-local CI の fixed tuple 証拠 |
+| current ruviform CI run `48007921414` | ruviform `627b2929406210d21d3c0100b5377cf939f08130` | observability 3OS を含む summary verdict pass | current main reference。fixed tuple verdict へ混ぜない |
+
+### 8.2 case verdict の要約
+
+| 領域 | verdict | 根拠と限定 |
+| --- | --- | --- |
+| Ruviform 共通契約 OS-L1 feature matrix | Pass | 3OS observability lane success。固定 tuple の ruviform 共通契約に限定し、consumer 製品 Oracle や GUI-L2/EXT-L3 を意味しない |
+| RT/MSRV supporting lane | Pass | job-level evidence。個別 test case artifact ではないため fine-grained case ingest には使わない |
+| AudioLens OBS logging/non-interference oracle | Pass | headless deterministic lane。GUI-L2/EXT-L3、実 Window、macOS consumer-local CI を意味しない |
+| Synvelis OBS logging/non-interference oracle | Pass | 同上 |
+| Synvelis exact consumer-local Full CI | Pass | exact SHA `64116fc5` の consumer repo CI。ruviform tuple acceptance 全体ではない |
+| AudioLens exact consumer-local Full CI | NotRun | exact SHA に対応する Full CI run が見つからない |
+| failure/degradation 独立 oracle 分離 | NotRun | logging test 内で failure/degradation は観測されたが、独立 lane/machine-readable case として分離されていない |
+| consumer-side GUI fixture | NotRun | AL/SV とも consumer-verify artifact 上 `not_run` |
+| Windows GUI-L2 / EXT-L3 | NotRun | artifact lane は ubuntu headless 等の capability で `unsupported`。この evidence slice で Windows interactive lane は実行していない |
+| per-case expected/observed ingest | NotRun | schema v2 field はあるが OBS lane の machine-readable expected/observed/fixture ingest は未接続 |
+| formal #294 handoff | NotRun | RF #294 と RF #219 は CLOSED。handoff 形式を docs に用意したが、reopen または successor gate 指定まで formal handoff は完了しない |
+| OBS-06 overall acceptance | NotRun | Required の Windows L2/L3、AL exact Full CI、ingest、formal handoff、tuple re-pin が残る |
+
+### 8.3 tuple currency
+
+2026-12-09 時点で fixed tuple は current main から古い。ruviform `8ed7cd7d` は `origin/main` `627b2929` の ancestor で 38 commits behind、audio-lens `7e120376` は main `0dd5d1b4` の ancestor で ahead 16、synvelis `64116fc5` は main `ec6aca34` の ancestor で ahead 87 だった。`crates/ruviform-observability`、`crates/ruviform-rt`、`crates/ruviform-audio-test` は `8ed7cd7d..627b2929` で diff ゼロだが、tuple acceptance は candidate repo/SHA、consumer resolved SHA、run、artifact の同一性を要求するため、current main 受入には re-pin が必要である。本 slice では re-pin しない。
+
+### 8.4 正直さの記録
+
+- 本 slice は evidence/docs のみであり、CI workflow、production code、consumer repo を変更していない。
+- Windows GUI-L2/EXT-L3、実 device、real ABI plugin/native dock、外部 provider の evidence は新規取得していない。capability absent の `unsupported` や workflow 未実行の `not_run` を Pass へ置き換えていない。
+- current main reference artifact は `evidence/rf281/` に保存したが、fixed tuple の verdict 集計からは分離した。
+- この追記は Issue #281 の部分対応であり、Issue close や overall acceptance を意味しない。
