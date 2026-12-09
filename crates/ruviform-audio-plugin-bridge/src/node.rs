@@ -348,15 +348,14 @@ impl<'io> CallSink<'_, 'io> {
         let Some(observation) = self.endpoint.frame_ring_observation() else {
             return;
         };
-        let record = FrameRingDiagnosticsRecord {
-            version: FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1,
-            identity: self.frame_ring_identity,
-            physical_epoch: call_start.epoch().get(),
-            physical_start: call_start.frame(),
-            physical_frames: len_u32,
-            diagnostics_dropped_total: self.status.frame_ring_diagnostics_overflows(),
-            observation,
-        };
+        let mut record = FrameRingDiagnosticsRecord::default();
+        record.version = FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1;
+        record.identity = self.frame_ring_identity;
+        record.physical_epoch = call_start.epoch().get();
+        record.physical_start = call_start.frame();
+        record.physical_frames = len_u32;
+        record.diagnostics_dropped_total = self.status.frame_ring_diagnostics_overflows();
+        record.observation = observation;
         if self.frame_ring_diagnostics.try_push(record).is_err() {
             self.status.bump(Counter::FrameRingDiagnosticsOverflow);
         }

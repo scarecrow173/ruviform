@@ -29,13 +29,17 @@ metadata:
 - public record contract owner は `ruviform-plugin-core` の `frame_ring_diagnostics` module である。
 - host-owned ring observation owner は `ruviform-plugin-host` の L1 RT leg である。RT leg は activation/reactivation generation、host audio-stream frame cursor、completion metadata、ring tag をもとに固定長 observation を作る。
 - consumer-facing queue owner は `ruviform-audio-plugin-bridge` の `PluginNode` / `PluginNodeControl` である。bridge は endpoint identity に graph node identityを付し、RT callback から bounded queue へ record を handoff する。
+- observer session owner は endpoint attach 境界である。L1 RT leg は reattach で再利用されるが、endpoint checkout ごとに fresh な disabled control を受け取る。前の endpoint/consumer が保持する control clone は reused leg に対して永久に inert であり、後続 attach/node identity を有効化できない。consumer は reattach 後に新しい `PluginNodeControl` / endpoint control を取得し直し、必要なら再度 enable する。
 - observer は default disabled の opt-in である。`set_frame_ring_diagnostics_enabled` は attach/prepare/session 境界などの非 RT control plane から設定する。環境変数、global subscriber、ログ設定による暗黙有効化はない。
 - observer disable 後は新しい observation を構築しない。RT leg 内部の latest observation は次の endpoint dispatch 開始時にクリアされ、already queued record は disable によって取り消されない。再度 enable すると以後の physical call から record が再開する。過去分の補填はしない。
+- attach 境界では latest observation、drained completion state、diagnostics cumulative counter を reset する。したがって v1 record の counter は同一 endpoint attach identity 内の累计であり、reattach 前後で加算を続けない。already queued record は旧 identity のまま drain できる。
 - activation/reactivation では ring lifetime が新 generation に結び付く。`activation_generation` が変わった record を旧 generation の evidence と混ぜてはならない。
 
 ## record version と互換方針
 
 `FrameRingDiagnosticsRecord::version` は `FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1 = 1` である。v1 の変更は additive に限る。既存 field の意味変更、field の削除、enum variant の意味変更、queue loss の成功扱いはしない。将来 version は field または variant を追加できるが、consumer は未知 version/variant を positive evidence と解釈せず、理解できる field だけを diagnostics として扱う。
+
+additive policy を Rust type system 上で成立させるため、`FrameRingCoverage`、`FrameRingCallObservation`、`FrameRingEndpointIdentity`、`FrameRingDiagnosticsRecord`、`FrameRingDiagnosticsBatch` は `#[non_exhaustive]` public struct である。downstream consumer は struct literal や exhaustive pattern に依存できず、field append は consumer の compile を壊さない。consumer は通常 producer が返す record を read-only に使う。test double が必要な場合は `Default::default()` から必要 field へ明示代入し、未知 future field は default に委ねる。
 
 `FrameRingCompletionObservation`、`FrameRingTransposeObservation`、`FrameRingOutputObservation` は `#[non_exhaustive]` である。consumer は wildcard arm を持ち、未知 variant を fail-closed に扱う。
 
@@ -59,7 +63,7 @@ metadata:
 | drained completion | `drained_completion_sequence`, `drained_completion` | この physical call の bounded result drain で最後に分類した completion。horizon とは限らない。future completion が strict ordering により `Held` となる状態を観測するための field であり、positive output 判定根拠ではない。 |
 | transpose | `transpose` | physical horizon に対応する reader transpose publication 状態。 |
 | output | `output` | source span 全体の diagnostics 分類。 |
-| cumulative counters | `promotions_total`, `invalidations_total`, `submit_drops_total`, `fallbacks_total` | host RT leg が観測した累计。saturating。 |
+| cumulative counters | `promotions_total`, `invalidations_total`, `submit_drops_total`, `fallbacks_total` | 同一 endpoint attach session で host RT leg が観測した累计。saturating。reattach で 0 に戻る。 |
 
 ## coverage semantics
 
@@ -104,8 +108,8 @@ consumer は diagnostics coverage を root cause analysis と fallback attributi
 ## consumer の最小利用手順（synvelis#127 向け）
 
 1. synvelis 側の ruviform git 依存を、本 contract を含む merge commit または immutable commit SHA に pin する。branch 追従や未 pin lockfile のまま migration evidence を取らない。lockfile 内の ruviform source fragment が単一 SHA に一致することを確認する。
-2. frame-indexed PCM v1 endpoint/node を通常どおり attach し、返された `PluginNodeControl` を consumer の非 RT control plane に保持する。
-3. 観測 session 開始前に `control.set_frame_ring_diagnostics_enabled(true)` を呼ぶ。RT callback 中や offline analysis 内で毎回 toggle しない。観測しない通常運用では default disabled のままにする。
+2. frame-indexed PCM v1 endpoint/node を通常どおり attach し、返された `PluginNodeControl` を consumer の非 RT control plane に保持する。reattach 後は旧 control が inert になるため、新しい node/control を取得し直す。
+3. 観測 session 開始前に `control.set_frame_ring_diagnostics_enabled(true)` を呼ぶ。RT callback 中や offline analysis 内で毎回 toggle しない。観測しない通常運用では default disabled のままにする。reattach ごとに disabled へ戻るため、観測継続が必要なら新しい control で再度 opt-in する。
 4. 非 RT diagnostics pump から定期的に `control.drain_frame_ring_diagnostics_with_loss()` を呼ぶ。batch ごとに `len`、`dropped_before`、`dropped_after`、`had_loss()` を記録する。`len == 32` の場合は queue に残りがある可能性があるため、空になるか consumer の bounded budget に達するまで drain を続ける。
 5. record ごとに `version == FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1`、endpoint/node identity、`activation_generation`、physical call geometry を確認する。consumer 側で production input span `[S,S+n)` から独立に `source = [S-L,S-L+n)` を計算し、record の `output_source_start/output_source_frames` と照合する。
 6. fallback attribution では `output` を第一分類、`coverage` を frame 数 oracle、`completion`/`drained_completion` を ordering evidence、`transpose` を reader publication evidence として読む。validated coverage が見えても positive output proof として扱わない。
@@ -132,6 +136,7 @@ consumer は diagnostics coverage を root cause analysis と fallback attributi
 | queue-full drop counter/resume accounting | `frame_ring_diagnostics_queue_full_reports_loss_and_resumes_with_total` |
 | observer on RT no-alloc | `rt_frame_ring_diagnostics_enabled_process_no_alloc` |
 | observer off RT no-alloc | `rt_frame_indexed_metadata_process_no_alloc` |
+| reattach lifecycle / stale control non-leak | `frame_ring_diagnostics_session_is_attach_scoped_across_leg_reuse` |
 | non-promotion/capability boundary | `frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s4` |
 
 OS-L1 3OS、GUI-L2、EXT-L3 のうち local lane で実行できないものは、実行した SHA・理由・人手確認手順を PR Verification と `evidence/rf1226/verification.md` に記録する。未実施を Pass と書かない。

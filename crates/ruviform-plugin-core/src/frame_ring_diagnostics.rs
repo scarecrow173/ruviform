@@ -5,7 +5,9 @@
 //! classification and counters only. It deliberately carries neither PCM
 //! sample contents nor positive-output/capability/attestation promotion
 //! rationale. Version `1` is additive: later versions may append fields or
-//! variants, never reinterpret existing ones.
+//! variants, never reinterpret existing ones. Public data structs in this
+//! module are `#[non_exhaustive]`, so downstream consumers cannot depend on
+//! exhaustive struct literals or patterns when fields are appended.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -17,7 +19,10 @@ pub const FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1: u16 = 1;
 ///
 /// Cloning the control shares the same atomic flag. Configure it at an
 /// attach/prepare/session boundary; the RT side performs one relaxed load
-/// per processing call and constructs no observation while disabled.
+/// per processing call and constructs no observation while disabled. The
+/// host mints a fresh disabled control at every endpoint attach checkout,
+/// so clones retained from a prior attach cannot enable a reused RT leg
+/// under a later endpoint identity.
 #[derive(Clone, Debug)]
 pub struct FrameRingDiagnosticsControl {
     enabled: Arc<AtomicU8>,
@@ -60,6 +65,7 @@ impl FrameRingDiagnosticsControl {
 /// The categories are mutually exclusive for a classified span, so their
 /// sum is at most `output_source_frames`. `warmup_frames` is used when the
 /// fixed-latency source span does not yet exist in stream coordinates.
+#[non_exhaustive]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FrameRingCoverage {
     /// Frames carrying the exact validated ring tag.
@@ -173,6 +179,7 @@ pub enum FrameRingOutputObservation {
 ///
 /// All fields use the host-owned audio-stream frame coordinate of the
 /// activation generation; none is a musical transport position.
+#[non_exhaustive]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FrameRingCallObservation {
     /// Activation/reactivation generation of the armed ring.
@@ -227,6 +234,7 @@ pub struct FrameRingCallObservation {
 }
 
 /// Endpoint/instance identity copied from the host detach token.
+#[non_exhaustive]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FrameRingEndpointIdentity {
     /// Whether the identity fields name a retained endpoint attach.
@@ -246,6 +254,7 @@ pub struct FrameRingEndpointIdentity {
 }
 
 /// One versioned frame-ring diagnostics record.
+#[non_exhaustive]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FrameRingDiagnosticsRecord {
     /// Contract version — currently
@@ -277,6 +286,7 @@ pub const FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY: usize = 256;
 pub const FRAME_RING_DIAGNOSTICS_BATCH_CAPACITY: usize = 32;
 
 /// Bounded non-RT drain result for frame-ring diagnostics.
+#[non_exhaustive]
 #[derive(Copy, Clone, Debug, Default)]
 pub struct FrameRingDiagnosticsBatch {
     /// Records drained in FIFO order.

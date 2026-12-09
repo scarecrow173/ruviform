@@ -73,8 +73,10 @@
 // Public names deliberately echo their modules
 // (`lifecycle::LifecycleState`, `param::ParamInfo`, …) while being
 // re-exported flat at the crate root, and as a `publish = false`
-// workspace-internal value-type crate this API relies on literal
-// construction for structs. Every public enum carries enum-level
+// workspace-internal value-type crate this API generally relies on
+// literal construction for structs. Additive observability contracts may
+// instead mark individual structs `#[non_exhaustive]` when field append
+// must remain downstream-compatible. Every public enum carries enum-level
 // `#[non_exhaustive]`: exhaustive matching is reserved for
 // crate-internal code while external users (sibling crates included)
 // get forward compatibility — see

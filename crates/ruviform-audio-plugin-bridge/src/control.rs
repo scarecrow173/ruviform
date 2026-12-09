@@ -1118,7 +1118,8 @@ impl PluginNodeControl {
     /// This control is separate from the rf#1220 musical-transport seam.
     /// Configure it at a non-RT attach/session boundary. The RT leg performs
     /// one relaxed atomic load while disabled and does not scan ring tags or
-    /// construct an observation.
+    /// construct an observation. Controls are attach-scoped: after endpoint
+    /// reattach, reacquire the new node control and opt in again.
     pub fn set_frame_ring_diagnostics_enabled(&self, enabled: bool) {
         self.diagnostics.frame_ring_control.set_enabled(enabled);
     }

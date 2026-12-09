@@ -314,14 +314,13 @@ impl PluginEndpoint {
     pub fn frame_ring_endpoint_identity(&self) -> FrameRingEndpointIdentity {
         self.detach_token
             .map_or_else(FrameRingEndpointIdentity::default, |token| {
-                FrameRingEndpointIdentity {
-                    present: true,
-                    host_run: token.host_run(),
-                    endpoint_slot: token.slot(),
-                    instance_generation: token.instance_generation(),
-                    attach_sequence: token.attach_sequence(),
-                    node_id: 0,
-                }
+                let mut identity = FrameRingEndpointIdentity::default();
+                identity.present = true;
+                identity.host_run = token.host_run();
+                identity.endpoint_slot = token.slot();
+                identity.instance_generation = token.instance_generation();
+                identity.attach_sequence = token.attach_sequence();
+                identity
             })
     }
 

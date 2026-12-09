@@ -3755,6 +3755,12 @@ impl L1Instance {
         if let Some(staging) = seed {
             let _ = arm_tx.try_push(staging);
         }
+        // Endpoint checkout is the attach/session owner boundary for the
+        // frame-ring observer: a reused leg gets a fresh disabled control,
+        // so a stale endpoint or consumer control cannot opt into the next
+        // attach identity. This is non-RT attach setup, so the small Arc
+        // allocation is outside the RT path.
+        leg.reset_frame_ring_diagnostics_session();
         // (6) the `last_output` reserve — see the method docs.
         leg.reserve_last_output(bound_max_frames as usize * wire::WIRE_MAX_CHANNELS as usize);
         // (7) bookkeeping.

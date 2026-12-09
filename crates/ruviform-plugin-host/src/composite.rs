@@ -2991,6 +2991,65 @@ mod tests {
         );
     }
 
+    /// A reused RT leg must not carry a previous attach's observer session
+    /// into the next endpoint identity. The old control clone is inert, the
+    /// new attach starts disabled, and the retained observation is cleared.
+    #[test]
+    fn frame_ring_diagnostics_session_is_attach_scoped_across_leg_reuse() {
+        let (mut host, handle) = l1_instance(LifecycleState::Processing, Some(512));
+        let mut first = host
+            .prepare_endpoint_with_options(
+                handle,
+                bounds(512, 1),
+                EndpointAttachOptions::frame_indexed_pcm_v1(),
+            )
+            .unwrap();
+        let first_control = first
+            .frame_ring_diagnostics_control()
+            .expect("L1 frame-ring diagnostics control");
+        first_control.set_enabled(true);
+        run_endpoint(&mut first).unwrap();
+        assert!(
+            first.frame_ring_observation().is_some(),
+            "the first enabled attach must produce an observation before the leg is returned"
+        );
+        let first_identity = first.frame_ring_endpoint_identity();
+        drop(first);
+
+        let mut second = host
+            .prepare_endpoint_with_options(
+                handle,
+                bounds(512, 1),
+                EndpointAttachOptions::frame_indexed_pcm_v1(),
+            )
+            .unwrap();
+        let second_control = second
+            .frame_ring_diagnostics_control()
+            .expect("L1 frame-ring diagnostics control");
+        assert!(
+            second.frame_ring_observation().is_none(),
+            "reattach must not inherit the previous endpoint identity's observation"
+        );
+        assert!(
+            !second_control.enabled(),
+            "every endpoint attach starts with diagnostics disabled"
+        );
+        first_control.set_enabled(true);
+        assert!(
+            !second_control.enabled(),
+            "a stale control clone must not control the reused leg's new attach"
+        );
+        run_endpoint(&mut second).unwrap();
+        assert!(
+            second.frame_ring_observation().is_none(),
+            "the stale control must not make the second attach emit observations"
+        );
+        assert_ne!(
+            first_identity.attach_sequence,
+            second.frame_ring_endpoint_identity().attach_sequence
+        );
+    }
+
     /// Invalid frame-indexed activation geometry is rejected by the read-only
     /// preflight. In particular the global receipt harvest must not accept an
     /// unrelated returned leg before that defined rejection.

@@ -2076,6 +2076,24 @@ impl RtLeg {
         self.frame_ring_diagnostics_control.clone()
     }
 
+    /// Starts a fresh attach-scoped observer session at endpoint checkout.
+    /// Replacing the shared control — rather than only clearing its flag —
+    /// makes every control clone held by a previous endpoint or consumer
+    /// permanently inert for this reused leg. Observation and diagnostics
+    /// counters are attach-session state so they cannot cross endpoint or
+    /// graph-node identity.
+    ///
+    /// **RT contract:** non-RT only — allocates the fresh shared atomic.
+    pub(crate) fn reset_frame_ring_diagnostics_session(&mut self) {
+        self.frame_ring_diagnostics_control = FrameRingDiagnosticsControl::new();
+        self.last_frame_ring_observation = None;
+        self.frame_ring_promotions_total = 0;
+        self.frame_ring_invalidations_total = 0;
+        self.frame_ring_submit_drops_total = 0;
+        self.frame_ring_fallbacks_total = 0;
+        self.frame_ring_drained_completion = None;
+    }
+
     /// Latest enabled-mode frame-ring observation for this leg.
     ///
     /// **RT contract:** RT-suitable — fixed `Copy` read.
@@ -2223,10 +2241,9 @@ impl RtLeg {
         let warmup = call.output_start < latency_frames;
         let output_source_start = call.output_start.saturating_sub(latency_frames);
         let mut coverage = if warmup {
-            FrameRingCoverage {
-                warmup_frames: call.frames,
-                ..FrameRingCoverage::default()
-            }
+            let mut coverage = FrameRingCoverage::default();
+            coverage.warmup_frames = call.frames;
+            coverage
         } else {
             Self::scan_frame_ring_coverage(&staging.frame_output, output_source_start, call.frames)
         };
@@ -2250,49 +2267,46 @@ impl RtLeg {
             completion,
             outcome,
         );
-        self.last_frame_ring_observation = Some(FrameRingCallObservation {
-            activation_generation: plane.generation,
-            physical_block_index: call.block_index,
-            stream_cursor_before: call.output_start,
-            stream_cursor_after: plane.stream_cursor,
-            production_input_start: call.output_start,
-            production_input_frames: call.frames,
-            output_source_start,
-            output_source_frames: call.frames,
-            fixed_latency_frames: latency_frames,
-            ring_capacity_frames: staging.frame_output.capacity_frames as u64,
-            expected_sequence: expected.unwrap_or(0),
-            coverage,
-            completion,
-            drained_completion_sequence,
-            drained_completion,
-            transpose: expected.map_or(FrameRingTransposeObservation::NotApplicable, |seq| {
-                match self.frame_metadata.transpose_outcome(seq) {
-                    FrameTransposeOutcome::None => FrameRingTransposeObservation::NotApplicable,
-                    FrameTransposeOutcome::Published => FrameRingTransposeObservation::Published,
-                    FrameTransposeOutcome::NotPublished => {
-                        FrameRingTransposeObservation::NotPublished
-                    }
-                    FrameTransposeOutcome::RejectedShape => {
-                        FrameRingTransposeObservation::RejectedShape
-                    }
-                    FrameTransposeOutcome::RejectedOverwrite => {
-                        FrameRingTransposeObservation::RejectedOverwrite
-                    }
-                    FrameTransposeOutcome::RejectedResult => {
-                        FrameRingTransposeObservation::RejectedResult
-                    }
-                    FrameTransposeOutcome::RejectedSpan => {
-                        FrameRingTransposeObservation::RejectedSpan
-                    }
+        let mut observation = FrameRingCallObservation::default();
+        observation.activation_generation = plane.generation;
+        observation.physical_block_index = call.block_index;
+        observation.stream_cursor_before = call.output_start;
+        observation.stream_cursor_after = plane.stream_cursor;
+        observation.production_input_start = call.output_start;
+        observation.production_input_frames = call.frames;
+        observation.output_source_start = output_source_start;
+        observation.output_source_frames = call.frames;
+        observation.fixed_latency_frames = latency_frames;
+        observation.ring_capacity_frames = staging.frame_output.capacity_frames as u64;
+        observation.expected_sequence = expected.unwrap_or(0);
+        observation.coverage = coverage;
+        observation.completion = completion;
+        observation.drained_completion_sequence = drained_completion_sequence;
+        observation.drained_completion = drained_completion;
+        observation.transpose = expected.map_or(
+            FrameRingTransposeObservation::NotApplicable,
+            |seq| match self.frame_metadata.transpose_outcome(seq) {
+                FrameTransposeOutcome::None => FrameRingTransposeObservation::NotApplicable,
+                FrameTransposeOutcome::Published => FrameRingTransposeObservation::Published,
+                FrameTransposeOutcome::NotPublished => FrameRingTransposeObservation::NotPublished,
+                FrameTransposeOutcome::RejectedShape => {
+                    FrameRingTransposeObservation::RejectedShape
                 }
-            }),
-            output,
-            promotions_total: self.frame_ring_promotions_total,
-            invalidations_total: self.frame_ring_invalidations_total,
-            submit_drops_total: self.frame_ring_submit_drops_total,
-            fallbacks_total: self.frame_ring_fallbacks_total,
-        });
+                FrameTransposeOutcome::RejectedOverwrite => {
+                    FrameRingTransposeObservation::RejectedOverwrite
+                }
+                FrameTransposeOutcome::RejectedResult => {
+                    FrameRingTransposeObservation::RejectedResult
+                }
+                FrameTransposeOutcome::RejectedSpan => FrameRingTransposeObservation::RejectedSpan,
+            },
+        );
+        observation.output = output;
+        observation.promotions_total = self.frame_ring_promotions_total;
+        observation.invalidations_total = self.frame_ring_invalidations_total;
+        observation.submit_drops_total = self.frame_ring_submit_drops_total;
+        observation.fallbacks_total = self.frame_ring_fallbacks_total;
+        self.last_frame_ring_observation = Some(observation);
     }
 
     /// The `process` equivalent — RT-suitable: bounded atomic
