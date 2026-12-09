@@ -81,6 +81,26 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// the docked family and IME are out of the wire-v6 design scope.
 const OPENED_CAPABILITIES: u32 = 0x82;
 
+/// The `Opened.capabilities` bitfield a docked attach reports —
+/// `dock` (bit 0) + `close` (bit 7) = `0x81`. This is the runner
+/// mechanism fact only: the parent supplies the real container HWND,
+/// the plugin owns whether resize/input/focus verbs succeed, and no
+/// floating container or host-controlled hide/show surface exists on
+/// this path.
+const DOCKED_OPENED_CAPABILITIES: u32 = 0x81;
+
+/// One live GUI surface. Floating mode owns the runner-created
+/// container toplevel; docked mode owns no runner HWND at all — the
+/// plugin attached directly under the host-supplied parent and only
+/// the open/closed bookkeeping lives here.
+#[derive(Copy, Clone)]
+enum Surface {
+    /// The child-owned floating container HWND.
+    Floating(HWND),
+    /// A cross-process docked attach under the host container.
+    Docked,
+}
+
 /// The thread-queue message that wakes the UI thread's pump to drain
 /// the marshal channel — `WM_APP`-range (app-private, never a window
 /// message).
@@ -270,7 +290,7 @@ fn ui_thread_main(rx: mpsc::Receiver<GuiRequest>, ready: mpsc::Sender<u32>) {
     let tid = unsafe { GetCurrentThreadId() };
     let _ = ready.send(tid);
 
-    let mut surfaces: HashMap<u32, HWND> = HashMap::new();
+    let mut surfaces: HashMap<u32, Surface> = HashMap::new();
     loop {
         // SAFETY: `msg` is a valid out-pointer; NULL hwnd receives
         // this thread's window and thread-queue messages.
@@ -327,7 +347,7 @@ fn ui_thread_main(rx: mpsc::Receiver<GuiRequest>, ready: mpsc::Sender<u32>) {
 /// the scoped permit.
 #[expect(clippy::needless_pass_by_value)]
 fn run_verb(
-    surfaces: &mut HashMap<u32, HWND>,
+    surfaces: &mut HashMap<u32, Surface>,
     instance: u32,
     plugin: SendPluginPtr,
     command: WireCommand,
@@ -343,6 +363,11 @@ fn run_verb(
             parent,
             size,
         } => open_floating(surfaces, instance, plugin, parent, size),
+        WireCommand::OpenGui {
+            mode: wire::OpenGuiMode::Docked,
+            parent,
+            size,
+        } => open_docked(surfaces, instance, plugin, parent, size),
         WireCommand::CloseGui => {
             // The command thread only marshals a close with a live
             // surface; a missing map entry is the same defined
@@ -351,7 +376,7 @@ fn run_verb(
                 return Err(HostError::InvalidValue);
             }
             crate::guarded(plugin, ErasedPlugin::close_gui).and_then(|inner| inner)?;
-            if let Some(hwnd) = surfaces.remove(&instance) {
+            if let Some(Surface::Floating(hwnd)) = surfaces.remove(&instance) {
                 destroy_container(hwnd);
             }
             Ok(WireReply::Ok)
@@ -366,8 +391,8 @@ fn run_verb(
             // final geometry on its own view, so the runner sizes
             // the container to the requested logical size (the same
             // unit≈pixel deviation the attach path documents).
-            if let Some(&hwnd) = surfaces.get(&instance) {
-                resize_container(hwnd, size);
+            if let Some(Surface::Floating(hwnd)) = surfaces.get(&instance) {
+                resize_container(*hwnd, size);
             }
             Ok(WireReply::Ok)
         }
@@ -376,10 +401,16 @@ fn run_verb(
             // `set_gui_visibility` hook is deliberately not called:
             // `Hidden`/`Shown` is a container state, not a view
             // detach (D-verbs).
-            let Some(&hwnd) = surfaces.get(&instance) else {
+            let Some(surface) = surfaces.get(&instance) else {
                 return Err(HostError::InvalidValue);
             };
-            set_container_visible(hwnd, visible != 0);
+            let Surface::Floating(hwnd) = surface else {
+                // Docked visibility belongs to the host-owned parent
+                // container; the child has no surface it could honestly
+                // show or hide.
+                return Err(HostError::Unsupported);
+            };
+            set_container_visible(*hwnd, visible != 0);
             Ok(WireReply::Ok)
         }
         WireCommand::SetGuiFocus { focused } => {
@@ -433,20 +464,26 @@ fn run_verb(
 /// `SetParent`/`WS_CHILD` never happens). The wire `parent` is
 /// consumed only as the owner hint and never reaches the plugin.
 fn open_floating(
-    surfaces: &mut HashMap<u32, HWND>,
+    surfaces: &mut HashMap<u32, Surface>,
     instance: u32,
     plugin: &mut dyn ErasedPlugin,
     parent: ParentLease,
     size: GuiSize,
 ) -> Result<WireReply, HostError> {
-    if let Some(&hwnd) = surfaces.get(&instance) {
+    if let Some(surface) = surfaces.get(&instance).copied() {
         // A second `OpenGui` on a live surface gets the plugin's own
         // decline — the ≤1-surface rule lives in the hook contract
         // (the VST3 `view.is_some()` → `PluginFailed` precedent),
-        // never in a runner-side gate. The hook is still called, with
-        // the live container's lease.
+        // never in a runner-side gate. The hook is still called; a
+        // floating surface supplies its live container lease, while a
+        // docked surface has no runner HWND and receives the host
+        // parent lease verbatim.
+        let payload = match surface {
+            Surface::Floating(hwnd) => hwnd as u64,
+            Surface::Docked => parent.payload(),
+        };
         return crate::guarded(plugin, |plugin| {
-            plugin.open_gui(ParentLease::new(parent.generation(), hwnd as u64))
+            plugin.open_gui(ParentLease::new(parent.generation(), payload))
         })
         .and_then(|inner| inner)
         .map(|gui| WireReply::Opened {
@@ -472,7 +509,7 @@ fn open_floating(
     .and_then(|inner| inner)
     {
         Ok(gui) => {
-            surfaces.insert(instance, hwnd);
+            surfaces.insert(instance, Surface::Floating(hwnd));
             Ok(WireReply::Opened {
                 gui,
                 capabilities: OPENED_CAPABILITIES,
@@ -487,10 +524,60 @@ fn open_floating(
     }
 }
 
+/// `OpenGui` with `mode = Docked`: pass the host-redeemed parent lease
+/// verbatim to `plugin.open_gui`. Unlike floating, the runner creates no
+/// container: the plugin is explicitly asked to attach under the host-owned
+/// native container in the parent process. That topology is the risky
+/// cross-process `WS_CHILD` shape Issue #115 rejected as a general design;
+/// rf#1242 exposes it only behind the negotiated `GUI_DOCKED` capability so
+/// support can be measured honestly instead of silently substituting a
+/// floating fallback. A null lease payload is a defined `InvalidValue` —
+/// docking with no native parent cannot succeed.
+fn open_docked(
+    surfaces: &mut HashMap<u32, Surface>,
+    instance: u32,
+    plugin: &mut dyn ErasedPlugin,
+    parent: ParentLease,
+    size: GuiSize,
+) -> Result<WireReply, HostError> {
+    if parent.payload() == 0 {
+        return Err(HostError::InvalidValue);
+    }
+    // A second open still reaches the plugin hook, mirroring the floating
+    // path: the ≤1-surface rule is the plugin contract's defined decline,
+    // not runner-side invented bookkeeping.
+    let gui = crate::guarded(plugin, |plugin| plugin.open_gui(parent)).and_then(|inner| inner)?;
+    if surfaces.contains_key(&instance) {
+        // The hook incorrectly accepted a second surface. Close it rather
+        // than overwriting the live bookkeeping, and surface the protocol
+        // failure honestly.
+        let _ = crate::guarded(plugin, ErasedPlugin::close_gui);
+        return Err(HostError::PluginFailed);
+    }
+    if size.width > 0.0 && size.height > 0.0 {
+        // Docked open has no runner container to size, so the requested
+        // initial extent is delivered as the first explicit resize. A
+        // declined resize folds the just-opened surface rather than
+        // pretending the requested geometry was accepted.
+        if let Err(error) =
+            crate::guarded(plugin, |plugin| plugin.set_gui_size(size)).and_then(|inner| inner)
+        {
+            let _ = crate::guarded(plugin, ErasedPlugin::close_gui);
+            return Err(error);
+        }
+    }
+    surfaces.insert(instance, Surface::Docked);
+    Ok(WireReply::Opened {
+        gui,
+        capabilities: DOCKED_OPENED_CAPABILITIES,
+    })
+}
+
 /// `CloseSurface`/`Shutdown` workhorse — best-effort: the plugin's
 /// `close_gui` runs (its `Err` is advisory here, the surface folds
-/// regardless), the container is destroyed, the map entry clears.
-fn close_surface(surfaces: &mut HashMap<u32, HWND>, instance: u32, plugin: SendPluginPtr) {
+/// regardless), the container is destroyed when one exists, the map entry
+/// clears.
+fn close_surface(surfaces: &mut HashMap<u32, Surface>, instance: u32, plugin: SendPluginPtr) {
     if !surfaces.contains_key(&instance) {
         return;
     }
@@ -498,7 +585,7 @@ fn close_surface(surfaces: &mut HashMap<u32, HWND>, instance: u32, plugin: SendP
     // `run_verb` — scoped to this call only.
     let plugin = unsafe { &mut *plugin.0 };
     let _ = crate::guarded(plugin, ErasedPlugin::close_gui);
-    if let Some(hwnd) = surfaces.remove(&instance) {
+    if let Some(Surface::Floating(hwnd)) = surfaces.remove(&instance) {
         destroy_container(hwnd);
     }
 }
@@ -506,9 +593,11 @@ fn close_surface(surfaces: &mut HashMap<u32, HWND>, instance: u32, plugin: SendP
 /// Destroys every live container — `Shutdown`/abnormal pump exit.
 /// Plugin hooks are never called here: they only ever run inside a
 /// request that hand-carries the plugin pointer.
-fn destroy_all(surfaces: &mut HashMap<u32, HWND>) {
-    for (_instance, hwnd) in surfaces.drain() {
-        destroy_container(hwnd);
+fn destroy_all(surfaces: &mut HashMap<u32, Surface>) {
+    for (_instance, surface) in surfaces.drain() {
+        if let Surface::Floating(hwnd) = surface {
+            destroy_container(hwnd);
+        }
     }
 }
 

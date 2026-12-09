@@ -459,6 +459,19 @@ impl InProcessHost {
             // plugin's `open_gui` has no size vocabulary, so L0
             // opens at the plugin's preferred size.
             HostCommand::OpenGui { handle, parent, .. } => self.open_gui(handle, parent),
+            HostCommand::OpenGuiWithMode {
+                handle,
+                mode,
+                parent,
+                ..
+            } => match mode {
+                // L0 has no host-owned floating mechanism. A docked explicit
+                // open is the same plain in-process attach the legacy variant
+                // already carries; anything else is refused rather than
+                // silently reinterpreted.
+                ruviform_plugin_core::wire::OpenGuiMode::Docked => self.open_gui(handle, parent),
+                _ => Err(HostError::Unsupported),
+            },
             HostCommand::CloseGui { handle } => self.close_gui(handle),
             HostCommand::SetGuiSize { handle, size } => self.set_gui_size(handle, size),
             HostCommand::SetGuiVisibility { handle, visible } => {

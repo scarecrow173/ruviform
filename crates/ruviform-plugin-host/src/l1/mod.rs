@@ -3195,12 +3195,12 @@ impl L1Instance {
         // verb family requires the child's `Hello` —
         // `GUI_FLOATING` bit. An unadvertised child gets the defined
         // `Err(Unsupported)` before the command reaches the wire.
-        if gui_family(&cmd)
-            && self.shared.negotiated_capabilities.load(Ordering::Acquire)
-                & wire::WIRE_CAPABILITY_GUI_FLOATING
-                == 0
-        {
-            return Err(HostError::Unsupported);
+        if gui_family(&cmd) {
+            let negotiated = self.shared.negotiated_capabilities.load(Ordering::Acquire);
+            let required = gui_required_capabilities(&cmd);
+            if negotiated & required == 0 {
+                return Err(HostError::Unsupported);
+            }
         }
         // Wire v11: the capture-agreement family has its own negotiated
         // bit. An unadvertised child (including the production runner in
@@ -4160,6 +4160,26 @@ fn gui_family(cmd: &wire::Command) -> bool {
             | wire::Command::SetGuiFocusTarget { .. }
             | wire::Command::SetGuiPopup { .. }
     )
+}
+
+/// The capability mask that can satisfy one GUI command. `OpenGui` is
+/// mode-specific — docking is never satisfied by the floating bit or vice
+/// versa. The post-open verb family is satisfied by either mechanism bit
+/// because close/resize/focus/input delivery is shared once a surface of
+/// either topology exists; per-plugin and per-topology refusals still come
+/// back as typed replies rather than being pre-claimed here.
+fn gui_required_capabilities(cmd: &wire::Command) -> u32 {
+    match cmd {
+        wire::Command::OpenGui {
+            mode: wire::OpenGuiMode::Floating,
+            ..
+        } => wire::WIRE_CAPABILITY_GUI_FLOATING,
+        wire::Command::OpenGui {
+            mode: wire::OpenGuiMode::Docked,
+            ..
+        } => wire::WIRE_CAPABILITY_GUI_DOCKED,
+        _ => wire::WIRE_CAPABILITY_GUI_FLOATING | wire::WIRE_CAPABILITY_GUI_DOCKED,
+    }
 }
 
 fn state_capture_family(cmd: &wire::Command) -> bool {
@@ -7680,6 +7700,58 @@ mod tests {
         assert_eq!(
             instance.negotiated_capabilities(),
             wire::WIRE_CAPABILITY_GUI_FLOATING
+        );
+    }
+    /// Wire v15's docked mechanism bit is mode-specific: a floating-only
+    /// child must not silently satisfy a docked open, while a docked-only
+    /// child still serves the shared post-open verb family. The fixture has
+    /// no driver, so `Err(Ipc)` proves the command cleared the negotiated
+    /// gate and was headed for the wire.
+    #[test]
+    fn gui_gate_keeps_docked_and_floating_capabilities_distinct() {
+        let open_docked = wire::Command::OpenGui {
+            mode: wire::OpenGuiMode::Docked,
+            parent: ruviform_plugin_core::ParentLease::new(1, 42),
+            size: ruviform_plugin_core::GuiSize {
+                width: 320.0,
+                height: 240.0,
+            },
+        };
+        let open_floating = wire::Command::OpenGui {
+            mode: wire::OpenGuiMode::Floating,
+            parent: ruviform_plugin_core::ParentLease::new(0, 0),
+            size: ruviform_plugin_core::GuiSize {
+                width: 320.0,
+                height: 240.0,
+            },
+        };
+
+        let mut floating_only = L1Instance::test_fixture(LifecycleState::Initialized, None);
+        floating_only
+            .child()
+            .test_set_hello_capabilities(wire::WIRE_CAPABILITY_GUI_FLOATING);
+        assert_eq!(
+            floating_only.execute(open_docked.clone()),
+            Err(HostError::Unsupported)
+        );
+        assert_eq!(
+            floating_only.execute(open_floating.clone()),
+            Err(HostError::Ipc)
+        );
+
+        let mut docked_only = L1Instance::test_fixture(LifecycleState::Initialized, None);
+        docked_only
+            .child()
+            .test_set_hello_capabilities(wire::WIRE_CAPABILITY_GUI_DOCKED);
+        assert_eq!(docked_only.execute(open_docked), Err(HostError::Ipc));
+        assert_eq!(
+            docked_only.execute(open_floating),
+            Err(HostError::Unsupported)
+        );
+        assert_eq!(
+            docked_only.execute(wire::Command::CloseGui),
+            Err(HostError::Ipc),
+            "post-open verbs are shared once either GUI mechanism exists"
         );
     }
 }

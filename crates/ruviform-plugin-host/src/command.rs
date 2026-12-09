@@ -17,7 +17,7 @@
 //!
 //! [`PluginProcessor`]: ruviform_plugin_core::PluginProcessor
 
-use ruviform_plugin_core::{PluginDescriptor, ProcessConfig, StateCaptureMode};
+use ruviform_plugin_core::{PluginDescriptor, ProcessConfig, StateCaptureMode, wire};
 
 pub use ruviform_plugin_core::{
     FailureCause, GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
@@ -107,6 +107,25 @@ pub enum HostCommand {
     OpenGui {
         /// Target instance.
         handle: PluginHandle,
+        /// Generation-bound parent-window lease.
+        parent: ParentLease,
+        /// Requested initial logical size — `GuiSize { 0, 0 }`
+        /// asks the surface for the plugin's preferred size.
+        size: GuiSize,
+    },
+    /// Open the plugin GUI with an explicit attach mode.
+    ///
+    /// The legacy [`HostCommand::OpenGui`] keeps its L0 plain-docked and
+    /// L1 floating-era meanings unchanged; this additive variant carries the
+    /// typed mode a caller negotiated. `Floating` requires the child's
+    /// `WIRE_CAPABILITY_GUI_FLOATING`, `Docked` requires
+    /// `WIRE_CAPABILITY_GUI_DOCKED`; neither mode silently substitutes the
+    /// other.
+    OpenGuiWithMode {
+        /// Target instance.
+        handle: PluginHandle,
+        /// Requested attach mode.
+        mode: wire::OpenGuiMode,
         /// Generation-bound parent-window lease.
         parent: ParentLease,
         /// Requested initial logical size — `GuiSize { 0, 0 }`

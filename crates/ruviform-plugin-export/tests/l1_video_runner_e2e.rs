@@ -210,7 +210,8 @@ impl MiniHost {
     /// `WIRE_CAPABILITY_STATE_CAPTURE`, wire v12's
     /// `WIRE_CAPABILITY_PROVENANCE`, and wire v13's
     /// `WIRE_CAPABILITY_PARAMETER_SNAPSHOT`, and adds wire v6's
-    /// `WIRE_CAPABILITY_GUI_FLOATING` on Windows.
+    /// `WIRE_CAPABILITY_GUI_FLOATING` plus wire v15's
+    /// `WIRE_CAPABILITY_GUI_DOCKED` on Windows.
     fn expect_hello_caps(&self, expected: u32) {
         match self.recv() {
             Message::Hello {
@@ -777,6 +778,7 @@ fn cross_kind_create_is_a_defined_rejection() {
     // everywhere and adds wire-v6 GUI floating on Windows.
     audio.expect_hello_caps(if cfg!(windows) {
         wire::WIRE_CAPABILITY_GUI_FLOATING
+            | wire::WIRE_CAPABILITY_GUI_DOCKED
             | wire::WIRE_CAPABILITY_STATE_CAPTURE
             | wire::WIRE_CAPABILITY_PROVENANCE
             | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT

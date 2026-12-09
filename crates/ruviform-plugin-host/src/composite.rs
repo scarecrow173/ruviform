@@ -2313,6 +2313,7 @@ fn command_handle(command: &HostCommand) -> PluginHandle {
         | HostCommand::GetParameterSnapshot { handle }
         | HostCommand::ReenumerateParameters { handle }
         | HostCommand::OpenGui { handle, .. }
+        | HostCommand::OpenGuiWithMode { handle, .. }
         | HostCommand::CloseGui { handle }
         | HostCommand::SetGuiSize { handle, .. }
         | HostCommand::SetGuiVisibility { handle, .. }
@@ -2347,6 +2348,14 @@ fn retarget(command: HostCommand, handle: PluginHandle) -> HostCommand {
         HostCommand::ReenumerateParameters { .. } => HostCommand::ReenumerateParameters { handle },
         HostCommand::OpenGui { parent, size, .. } => HostCommand::OpenGui {
             handle,
+            parent,
+            size,
+        },
+        HostCommand::OpenGuiWithMode {
+            mode, parent, size, ..
+        } => HostCommand::OpenGuiWithMode {
+            handle,
+            mode,
             parent,
             size,
         },
@@ -2402,12 +2411,15 @@ fn to_wire(command: HostCommand) -> wire::Command {
         HostCommand::GetParameterSnapshot { .. } => wire::Command::GetParameterSnapshot,
         HostCommand::ReenumerateParameters { .. } => wire::Command::ReenumerateParameters,
         HostCommand::OpenGui { parent, size, .. } => wire::Command::OpenGui {
-            // Floating is the only v6 mode — `Docked` is refused
-            // upstream (the ops layer / runner gate, Issue #115).
+            // The legacy command keeps its wire-v6 meaning: floating only.
+            // Typed docking rides `OpenGuiWithMode` below.
             mode: wire::OpenGuiMode::Floating,
             parent,
             size,
         },
+        HostCommand::OpenGuiWithMode {
+            mode, parent, size, ..
+        } => wire::Command::OpenGui { mode, parent, size },
         HostCommand::CloseGui { .. } => wire::Command::CloseGui,
         HostCommand::SetGuiSize { size, .. } => wire::Command::SetGuiSize { size },
         HostCommand::SetGuiVisibility { visible, .. } => wire::Command::SetGuiVisibility {

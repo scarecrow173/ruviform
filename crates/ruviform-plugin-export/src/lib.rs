@@ -169,6 +169,7 @@ const EXIT_USAGE: u8 = 2;
 /// provenance legs.
 #[cfg(windows)]
 const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_GUI_FLOATING
+    | wire::WIRE_CAPABILITY_GUI_DOCKED
     | wire::WIRE_CAPABILITY_STATE_CAPTURE
     | wire::WIRE_CAPABILITY_PROVENANCE
     | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT;
@@ -697,15 +698,6 @@ impl Runner {
         let Some(entry) = self.instances.get_mut(&instance) else {
             return Err(HostError::InvalidHandle);
         };
-        if matches!(
-            command,
-            WireCommand::OpenGui {
-                mode: wire::OpenGuiMode::Docked,
-                ..
-            }
-        ) {
-            return Err(HostError::Unsupported);
-        }
         if entry.gui_handle.is_none() && !matches!(command, WireCommand::OpenGui { .. }) {
             return Err(HostError::InvalidValue);
         }
@@ -2149,6 +2141,7 @@ mod tests {
         assert_eq!(
             AUDIO_HELLO_CAPABILITIES,
             wire::WIRE_CAPABILITY_GUI_FLOATING
+                | wire::WIRE_CAPABILITY_GUI_DOCKED
                 | wire::WIRE_CAPABILITY_STATE_CAPTURE
                 | wire::WIRE_CAPABILITY_PROVENANCE
                 | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
