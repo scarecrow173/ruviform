@@ -62,6 +62,15 @@ struct Track {
     stsc: Vec<(u32, u32, u32)>,
     /// `stss` sync sample indices (1-based); `None` = all sync.
     stss: Option<Vec<u32>>,
+    /// `ctts` runs (`sample_count`, unsigned offset).
+    ctts: Option<Vec<(u32, u32)>>,
+    /// `elst` entries (`segment_duration`, signed media time).
+    elst: Option<Vec<(u32, i32)>>,
+    /// Emit `co64` instead of `stco`.
+    wide_offsets: bool,
+    /// Emit unknown boxes for skipped-path observation coverage.
+    skip_in_trak: bool,
+    skip_in_stbl: bool,
     /// Chunk payloads in mdat order.
     chunks: Vec<Vec<u8>>,
     /// `stsz` per-sample sizes.
@@ -208,6 +217,20 @@ fn write_mp4(spec: &Spec) -> Vec<u8> {
         }
         put_box(&mut stbl, b"stts", &stts);
 
+        if let Some(ctts) = &t.ctts {
+            let mut body = full_body(0, &[]);
+            body.extend_from_slice(&(ctts.len() as u32).to_be_bytes());
+            for &(count, offset) in ctts {
+                body.extend_from_slice(&count.to_be_bytes());
+                body.extend_from_slice(&offset.to_be_bytes());
+            }
+            put_box(&mut stbl, b"ctts", &body);
+        }
+
+        if t.skip_in_stbl {
+            put_box(&mut stbl, b"zzst", b"stbl-skip");
+        }
+
         let mut stsc = full_body(0, &[]);
         stsc.extend_from_slice(&(t.stsc.len() as u32).to_be_bytes());
         for &(first, spc, sd) in &t.stsc {
@@ -234,12 +257,17 @@ fn write_mp4(spec: &Spec) -> Vec<u8> {
         }
         put_box(&mut stbl, b"stsz", &stsz);
 
+        let offsets_tag = if t.wide_offsets { b"co64" } else { b"stco" };
         let mut stco = full_body(0, &[]);
         stco.extend_from_slice(&(chunk_offsets[ti].len() as u32).to_be_bytes());
         for &o in &chunk_offsets[ti] {
-            stco.extend_from_slice(&(o as u32).to_be_bytes());
+            if t.wide_offsets {
+                stco.extend_from_slice(&o.to_be_bytes());
+            } else {
+                stco.extend_from_slice(&(o as u32).to_be_bytes());
+            }
         }
-        put_box(&mut stbl, b"stco", &stco);
+        put_box(&mut stbl, offsets_tag, &stco);
 
         put_box(&mut minf, b"stbl", &stbl);
         let mut mdia = Vec::new();
@@ -248,6 +276,22 @@ fn write_mp4(spec: &Spec) -> Vec<u8> {
         put_box(&mut mdia, b"minf", &minf);
         let mut trak = Vec::new();
         put_box(&mut trak, b"tkhd", &tkhd);
+        if let Some(entries) = &t.elst {
+            let mut elst = full_body(0, &[]);
+            elst.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+            for &(segment_duration, media_time) in entries {
+                elst.extend_from_slice(&segment_duration.to_be_bytes());
+                elst.extend_from_slice(&media_time.to_be_bytes());
+                elst.extend_from_slice(&1i16.to_be_bytes());
+                elst.extend_from_slice(&0u16.to_be_bytes());
+            }
+            let mut edts = Vec::new();
+            put_box(&mut edts, b"elst", &elst);
+            put_box(&mut trak, b"edts", &edts);
+        }
+        if t.skip_in_trak {
+            put_box(&mut trak, b"zztr", b"trak-skip");
+        }
         put_box(&mut trak, b"mdia", &mdia);
         put_box(&mut moov, b"trak", &trak);
     }
@@ -282,6 +326,11 @@ fn pcm_mp4() -> Vec<u8> {
             stts: vec![(4, 250)],
             stsc: vec![(1, 4, 1)],
             stss: None,
+            ctts: None,
+            elst: None,
+            wide_offsets: false,
+            skip_in_trak: false,
+            skip_in_stbl: false,
             chunks: vec![chunk],
             sizes: vec![4; 4],
         }],
@@ -307,6 +356,11 @@ fn av_mp4() -> Vec<u8> {
                 stts: vec![(4, 250)],
                 stsc: vec![(1, 4, 1)],
                 stss: None,
+                ctts: None,
+                elst: None,
+                wide_offsets: false,
+                skip_in_trak: false,
+                skip_in_stbl: false,
                 chunks: vec![vec![0u8; 8]],
                 sizes: vec![2; 4],
             },
@@ -323,10 +377,46 @@ fn av_mp4() -> Vec<u8> {
                 stts: vec![(2, 3000)],
                 stsc: vec![(1, 2, 1)],
                 stss: Some(vec![1]),
+                ctts: None,
+                elst: None,
+                wide_offsets: false,
+                skip_in_trak: false,
+                skip_in_stbl: false,
                 chunks: vec![vec![0xAAu8; 8]],
                 sizes: vec![4; 2],
             },
         ],
+    })
+}
+
+/// Six PCM samples spread over four chunks and two `stsc` runs, with
+/// optional edit/sync declarations. Payloads are zeroes because these
+/// tests observe structure rather than decode sample content.
+#[cfg(feature = "mp4")]
+fn rich_mp4(elst: Option<Vec<(u32, i32)>>, stss: Option<Vec<u32>>) -> Vec<u8> {
+    write_mp4(&Spec {
+        tracks: vec![Track {
+            id: 7,
+            handler: *b"soun",
+            timescale: 48000,
+            duration: 6,
+            entry: Entry::Sound {
+                codec: *b"sowt",
+                channels: 1,
+                bits: 16,
+                rate: 48000,
+            },
+            stts: vec![(6, 100)],
+            stsc: vec![(1, 2, 1), (3, 1, 1)],
+            stss,
+            ctts: Some(vec![(6, 0)]),
+            elst,
+            wide_offsets: true,
+            skip_in_trak: true,
+            skip_in_stbl: true,
+            chunks: vec![vec![0; 4], vec![0; 4], vec![0; 2], vec![0; 2]],
+            sizes: vec![2; 6],
+        }],
     })
 }
 
@@ -453,5 +543,213 @@ mod mp4 {
             }
         }
         assert_eq!(video_packets, 2);
+    }
+
+    fn isobmff_observation(demuxer: &impl Demuxer) -> &ruviform_media_io::IsobmffObservation {
+        let Fact::Known(ruviform_media_io::ContainerObservation::Isobmff(observation)) =
+            demuxer.container_observation()
+        else {
+            panic!("expected a known ISOBMFF observation");
+        };
+        observation
+    }
+
+    #[test]
+    fn observation_exposes_lossless_tables_chunks_and_skipped_paths() {
+        use ruviform_media_io as mio;
+        let demuxer = io_symphonia::open_demuxer(std::io::Cursor::new(rich_mp4(
+            Some(vec![(4, 2)]),
+            Some(vec![1, 5]),
+        )))
+        .unwrap();
+        let observation = isobmff_observation(&demuxer);
+        assert_eq!(observation.semantics_version, 1);
+        assert_eq!(
+            observation.brands,
+            Fact::Known(mio::IsobmffBrands {
+                major_brand: *b"isom",
+                minor_version: 0,
+                compatible_brands: vec![*b"isom"],
+            })
+        );
+        assert_eq!(
+            observation.movie,
+            Fact::Known(mio::IsobmffMovieFacts {
+                version: 0,
+                timescale: 1000,
+                duration: 0,
+            })
+        );
+        assert_eq!(observation.tracks.len(), 1);
+        let track = &observation.tracks[0];
+        assert_eq!(track.track_id, Fact::Known(7));
+        assert_eq!(track.handler, Fact::Known(*b"soun"));
+        assert_eq!(
+            track.media,
+            Fact::Known(mio::IsobmffMediaHeaderFacts {
+                version: 0,
+                timescale: 48000,
+                duration: 6,
+                language_packed: 0,
+                language: "und".into(),
+            })
+        );
+        assert_eq!(track.codec, Fact::Known(*b"sowt"));
+        assert_eq!(track.sample_count, Fact::Known(6));
+        assert_eq!(
+            track.edit_list,
+            Fact::Known(mio::IsobmffEditList {
+                version: 0,
+                entries: vec![mio::IsobmffEditListEntry {
+                    segment_duration: 4,
+                    media_time: 2,
+                    media_rate_integer: 1,
+                    media_rate_fraction: 0,
+                }],
+            })
+        );
+        assert_eq!(
+            track.sync_samples,
+            Fact::Known(mio::IsobmffSyncSamples::Indices(vec![1, 5]))
+        );
+        let Fact::Known(entries) = &track.sample_entries else {
+            panic!("sample entries must be known");
+        };
+        assert_eq!(
+            entries,
+            &vec![mio::IsobmffSampleEntry::Sound(
+                mio::IsobmffSoundSampleEntry {
+                    format: *b"sowt",
+                    channels: 1,
+                    bits_per_sample: 16,
+                    sample_rate: 48000,
+                }
+            )]
+        );
+        let Fact::Known(table) = &track.sample_table else {
+            panic!("sample table must be known");
+        };
+        assert_eq!(
+            table.time_to_sample,
+            vec![mio::IsobmffTimeToSampleEntry {
+                sample_count: 6,
+                sample_delta: 100,
+            }]
+        );
+        assert_eq!(
+            table.sample_to_chunk,
+            vec![
+                mio::IsobmffSampleToChunkEntry {
+                    first_chunk: 1,
+                    samples_per_chunk: 2,
+                    sample_description_index: 1,
+                },
+                mio::IsobmffSampleToChunkEntry {
+                    first_chunk: 3,
+                    samples_per_chunk: 1,
+                    sample_description_index: 1,
+                },
+            ]
+        );
+        let mio::IsobmffChunkOffsets::Offset64(offsets) = &table.chunk_offsets else {
+            panic!("fixture must use co64");
+        };
+        assert_eq!(offsets.len(), 4);
+        assert_eq!(
+            table
+                .chunk_map
+                .chunks
+                .iter()
+                .map(|chunk| chunk.sample_count)
+                .collect::<Vec<_>>(),
+            vec![2, 2, 1, 1]
+        );
+        assert_eq!(
+            table
+                .chunk_map
+                .chunks
+                .iter()
+                .map(|chunk| chunk.first_sample)
+                .collect::<Vec<_>>(),
+            vec![0, 2, 4, 5]
+        );
+        assert_eq!(
+            table
+                .chunk_map
+                .chunks
+                .iter()
+                .map(|chunk| chunk.byte_len)
+                .collect::<Vec<_>>(),
+            vec![4, 4, 2, 2]
+        );
+        let Fact::Known(skipped) = &observation.skipped_boxes else {
+            panic!("skipped boxes must be known");
+        };
+        assert!(skipped.iter().any(|item| item.path == vec![*b"mdat"]));
+        assert!(
+            skipped
+                .iter()
+                .any(|item| item.path == vec![*b"moov", *b"trak", *b"zztr"])
+        );
+        assert!(
+            skipped.iter().any(|item| item.path
+                == vec![*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"zzst"])
+        );
+    }
+
+    #[test]
+    fn observation_distinguishes_absent_and_empty_edit_and_sync_lists() {
+        use ruviform_media_io as mio;
+        let demuxer =
+            io_symphonia::open_demuxer(std::io::Cursor::new(rich_mp4(None, None))).unwrap();
+        let track = &isobmff_observation(&demuxer).tracks[0];
+        assert_eq!(track.edit_list, Fact::NotDeclared);
+        assert_eq!(
+            track.sync_samples,
+            Fact::Known(mio::IsobmffSyncSamples::All)
+        );
+
+        let demuxer =
+            io_symphonia::open_demuxer(std::io::Cursor::new(rich_mp4(Some(vec![]), Some(vec![]))))
+                .unwrap();
+        let track = &isobmff_observation(&demuxer).tracks[0];
+        assert_eq!(
+            track.edit_list,
+            Fact::Known(mio::IsobmffEditList {
+                version: 0,
+                entries: vec![],
+            })
+        );
+        assert_eq!(
+            track.sync_samples,
+            Fact::Known(mio::IsobmffSyncSamples::Indices(vec![]))
+        );
+    }
+
+    fn patch_u32_after_tag(bytes: &mut [u8], tag: &[u8; 4], body_offset: usize, value: u32) {
+        let position = bytes
+            .windows(4)
+            .position(|window| window == tag)
+            .expect("tag must exist");
+        let at = position + 4 + body_offset;
+        bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+
+    fn malformed_sample_table(mut bytes: Vec<u8>, tag: &[u8; 4], body_offset: usize, value: u32) {
+        patch_u32_after_tag(&mut bytes, tag, body_offset, value);
+        let demuxer = io_symphonia::open_demuxer(std::io::Cursor::new(bytes)).unwrap();
+        let track = &isobmff_observation(&demuxer).tracks[0];
+        assert_eq!(track.sample_table, Fact::Malformed);
+        assert_eq!(track.sample_count, Fact::Malformed);
+    }
+
+    #[test]
+    fn observation_reports_table_truncation_overlong_and_count_mismatch_as_malformed() {
+        // co64 declares two entries while the box body contains one (truncated table).
+        malformed_sample_table(rich_mp4(None, None), b"co64", 4, 2);
+        // stts expands to seven samples while stsz declares six (count mismatch).
+        malformed_sample_table(rich_mp4(None, None), b"stts", 8, 7);
+        // stsc coverage expands beyond the declared sample sizes (overlong table).
+        malformed_sample_table(rich_mp4(None, None), b"stsc", 12, 3);
     }
 }
