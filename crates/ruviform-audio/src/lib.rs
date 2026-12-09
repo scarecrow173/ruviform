@@ -17,7 +17,7 @@
 //!
 //! ## Allowed dependency layers
 //!
-//! Domain foundations (`ruviform-audio-core`) + Primitives
+//! Domain foundations (`ruviform-audio-core`, `ruviform-dsp`) + Primitives
 //! (`ruviform-rt`). `ruviform-audio-device` is an adapter — the engine
 //! never names its types; the session speaks only the port traits.
 //!
@@ -40,7 +40,10 @@ pub use denormal::DenormalFlush;
 pub use graph::{AudioNode, Graph};
 pub use mixer::Mixer;
 pub use plan::{GraphPlan, PlanSwap, RtPlan};
-pub use session::{Session, SessionError};
+pub use session::{
+    DEFAULT_NONFINITE_NOTIFICATION_CAPACITY, Session, SessionError, SessionNonFiniteConfig,
+    SessionNonFiniteStats,
+};
 
 #[cfg(test)]
 mod tests {
@@ -52,7 +55,8 @@ mod tests {
         OutputStreamConfig, OutputTimestamp,
     };
     use ruviform_audio_core::{
-        AudioBufferViewMut, AudioFormat, ChannelLayout, SampleFormat, SampleRate,
+        AudioBufferViewMut, AudioFormat, ChannelLayout, NonFiniteOutcome, NonFinitePolicy,
+        NonFiniteSampleKind, SampleFormat, SampleRate,
     };
     use ruviform_media_core::MediaTime;
     use ruviform_rt::RtContext;
@@ -612,5 +616,160 @@ mod tests {
         assert!(!flag_b.load(Ordering::SeqCst));
         drop(session);
         assert!(flag_b.load(Ordering::SeqCst));
+    }
+
+    fn nonfinite_plan() -> GraphPlan {
+        let mut g = Graph::new();
+        g.push(Box::new(
+            |out: &mut AudioBufferViewMut<'_, f32>, _ctx: &RtContext| {
+                for plane_index in 0..out.channels() {
+                    if let Some(plane) = out.channel_mut(plane_index) {
+                        plane.fill(0.5);
+                    }
+                }
+                // Stereo, four frames: +Inf at ch0/frame2, NaN at ch1/frame1.
+                out.channel_mut(0).unwrap()[2] = f32::INFINITY;
+                out.channel_mut(1).unwrap()[1] = f32::NAN;
+            },
+        ));
+        GraphPlan::new(g)
+    }
+
+    fn nonfinite_session_config(
+        policy: NonFinitePolicy,
+        capacity: usize,
+    ) -> SessionNonFiniteConfig {
+        SessionNonFiniteConfig {
+            policy,
+            replacement: 0.0,
+            notification_capacity: capacity,
+        }
+    }
+
+    fn open_nonfinite_session(
+        policy: NonFinitePolicy,
+        capacity: usize,
+    ) -> (Session, OutputDataCallback) {
+        let (device, slot) = MockDevice::new();
+        let session = Session::open_with_non_finite_policy(
+            &device,
+            config(),
+            nonfinite_plan(),
+            nonfinite_session_config(policy, capacity),
+        )
+        .unwrap();
+        let cb = slot.lock().unwrap().take().unwrap();
+        (session, cb)
+    }
+
+    fn fire_nonfinite_callback(cb: &mut OutputDataCallback) -> [f32; 8] {
+        let mut buf = [0.0f32; 8];
+        cb(AudioBufferViewMut::try_new(&mut buf, 2, 4).unwrap(), info());
+        buf
+    }
+
+    #[test]
+    fn session_nonfinite_replace_substitutes_only_affected_samples() {
+        let (session, mut cb) = open_nonfinite_session(NonFinitePolicy::Replace, 4);
+        let buf = fire_nonfinite_callback(&mut cb);
+
+        assert!(buf.iter().all(|s| s.is_finite()));
+        assert_eq!(buf[2].to_bits(), 0.0f32.to_bits());
+        assert_eq!(buf[5].to_bits(), 0.0f32.to_bits());
+        assert_eq!(buf[0], 0.5);
+        assert_eq!(buf[4], 0.5);
+
+        let events = session.drain_non_finite_events();
+        assert_eq!(events.len(), 1);
+        let event = events[0];
+        assert_eq!(event.first_frame, 0);
+        assert_eq!(event.frames, 4);
+        assert_eq!(event.channels, 2);
+        assert_eq!(event.affected_samples, 2);
+        assert_eq!(event.outcome, NonFiniteOutcome::Replaced);
+        let first = event.first_sample.unwrap();
+        assert_eq!((first.frame, first.channel), (1, 1));
+        assert_eq!(first.kind, NonFiniteSampleKind::Nan);
+        let stats = session.non_finite_stats();
+        assert_eq!(stats.affected_blocks, 1);
+        assert_eq!(stats.affected_samples, 2);
+        assert_eq!(stats.dropped_notifications, 0);
+    }
+
+    #[test]
+    fn session_nonfinite_propagate_preserves_samples_and_position() {
+        let (session, mut cb) = open_nonfinite_session(NonFinitePolicy::Propagate, 4);
+        let first = fire_nonfinite_callback(&mut cb);
+        assert!(first[5].is_nan());
+        assert_eq!(first[2], f32::INFINITY);
+        assert_eq!(first[0], 0.5);
+        let _second = fire_nonfinite_callback(&mut cb);
+
+        let events = session.drain_non_finite_events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].first_frame, 0);
+        assert_eq!(events[1].first_frame, 4);
+        assert_eq!(events[0].outcome, NonFiniteOutcome::Propagated);
+    }
+
+    #[test]
+    fn session_nonfinite_reject_outputs_silence_for_whole_block() {
+        let (session, mut cb) = open_nonfinite_session(NonFinitePolicy::Reject, 4);
+        let buf = fire_nonfinite_callback(&mut cb);
+
+        assert_eq!(buf, [0.0; 8]);
+        assert!(buf.iter().all(|s| s.to_bits() == 0.0f32.to_bits()));
+        let events = session.drain_non_finite_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].outcome, NonFiniteOutcome::Rejected);
+        assert_eq!(events[0].frames, 4);
+    }
+
+    #[test]
+    fn session_nonfinite_event_ring_is_bounded_and_drops_are_counted() {
+        let (session, mut cb) = open_nonfinite_session(NonFinitePolicy::Replace, 1);
+        for _ in 0..3 {
+            let _ = fire_nonfinite_callback(&mut cb);
+        }
+
+        let events = session.drain_non_finite_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].first_frame, 0);
+        let stats = session.non_finite_stats();
+        assert_eq!(stats.affected_blocks, 3);
+        assert_eq!(stats.affected_samples, 6);
+        assert_eq!(stats.dropped_notifications, 2);
+    }
+
+    #[test]
+    fn session_nonfinite_config_validation_happens_before_open() {
+        let (device, _slot) = MockDevice::new();
+        let mut cfg = nonfinite_session_config(NonFinitePolicy::Replace, 1);
+        cfg.replacement = f32::NAN;
+        assert!(matches!(
+            Session::open_with_non_finite_policy(&device, config(), nonfinite_plan(), cfg),
+            Err(SessionError::InvalidNonFiniteReplacement)
+        ));
+        cfg.replacement = 0.0;
+        cfg.notification_capacity = 0;
+        assert!(matches!(
+            Session::open_with_non_finite_policy(&device, config(), nonfinite_plan(), cfg),
+            Err(SessionError::InvalidNotificationCapacity)
+        ));
+    }
+
+    /// RT contract: the session callback's non-finite scan, substitution,
+    /// counter update, and bounded event push allocate nothing after warm-up.
+    #[test]
+    fn rt_session_nonfinite_output_path_no_alloc() {
+        let (session, mut cb) = open_nonfinite_session(NonFinitePolicy::Replace, 4);
+        let _ = fire_nonfinite_callback(&mut cb);
+        let _ = session.drain_non_finite_events();
+
+        assert_no_alloc::assert_no_alloc(|| {
+            let buf = fire_nonfinite_callback(&mut cb);
+            assert!(buf.iter().all(|s| s.is_finite()));
+        });
+        assert_eq!(session.non_finite_stats().affected_blocks, 2);
     }
 }

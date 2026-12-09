@@ -11,6 +11,7 @@
 //! Fixed literal vectors live in `tests/` — they pin both the
 //! generators and these oracle implementations against known values.
 
+use ruviform_audio_core::{NonFinitePolicy, NonFiniteSampleKind, NonFiniteSampleLocation};
 use ruviform_media_core::{
     ClockEpochId, EngineFrame, LoopOccurrence, MediaTime, MidiEvent, TimeBase,
 };
@@ -236,6 +237,259 @@ fn pcm_word(bytes: &[u8], order: PcmByteOrder) -> u64 {
         PcmByteOrder::Little => bytes.iter().rev().fold(0, append_byte),
         PcmByteOrder::Big => bytes.iter().fold(0, append_byte),
     }
+}
+
+/// Independent scan expectation for one planar PCM block.
+///
+/// This oracle scans in conceptual frame-major order directly from the test
+/// input. It does not call the production scan implementation.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PcmNonFiniteScanExpectation {
+    /// Frames in the block.
+    pub frames: usize,
+    /// Channels in the block.
+    pub channels: usize,
+    /// Number of NaN or signed-infinity samples.
+    pub affected_samples: usize,
+    /// First affected sample in frame-major order.
+    pub first_sample: Option<NonFiniteSampleLocation>,
+}
+
+/// Computes the independent non-finite scan expectation for channel-major
+/// planar `f32` input.
+///
+/// # Errors
+///
+/// Returns a diagnostic for empty input, zero channels, or incomplete frames.
+pub fn pcm_expect_nonfinite_scan(
+    samples: &[f32],
+    channels: usize,
+) -> Result<PcmNonFiniteScanExpectation, String> {
+    if channels == 0 {
+        return Err("channel count must be non-zero".into());
+    }
+    if samples.is_empty() || !samples.len().is_multiple_of(channels) {
+        return Err("non-finite oracle input does not form whole frames".into());
+    }
+    let frames = samples.len() / channels;
+    let mut affected_samples = 0usize;
+    let mut first_sample = None;
+    for frame in 0..frames {
+        for channel in 0..channels {
+            let sample = samples[channel * frames + frame];
+            let kind = if sample.is_nan() {
+                Some(NonFiniteSampleKind::Nan)
+            } else if sample == f32::INFINITY {
+                Some(NonFiniteSampleKind::PositiveInfinity)
+            } else if sample == f32::NEG_INFINITY {
+                Some(NonFiniteSampleKind::NegativeInfinity)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                affected_samples += 1;
+                if first_sample.is_none() {
+                    first_sample = Some(NonFiniteSampleLocation {
+                        frame,
+                        channel,
+                        kind,
+                    });
+                }
+            }
+        }
+    }
+    Ok(PcmNonFiniteScanExpectation {
+        frames,
+        channels,
+        affected_samples,
+        first_sample,
+    })
+}
+
+/// Independent expectation for a pre-DSP non-finite input boundary.
+///
+/// `samples` is `None` when `reject` suppresses the processing unit. When it
+/// is `Some`, those are the input samples a stateful DSP kernel may consume.
+#[derive(Clone, Debug)]
+pub struct PcmNonFiniteInputExpectation {
+    /// Independent scan of the original input.
+    pub scan: PcmNonFiniteScanExpectation,
+    /// Samples approved for stateful processing, or `None` for a rejected
+    /// non-finite block.
+    pub samples: Option<Vec<f32>>,
+}
+
+/// Computes the independent input-boundary expectation without using the
+/// production boundary implementation.
+///
+/// # Errors
+///
+/// Returns a diagnostic for invalid shape, invalid replacement, or a policy
+/// variant this oracle slice does not model.
+pub fn pcm_expect_nonfinite_input(
+    input: &[f32],
+    channels: usize,
+    policy: NonFinitePolicy,
+    replacement: f32,
+) -> Result<PcmNonFiniteInputExpectation, String> {
+    let scan = pcm_expect_nonfinite_scan(input, channels)?;
+    let samples = match policy {
+        NonFinitePolicy::Propagate => Some(input.to_vec()),
+        NonFinitePolicy::Reject => {
+            if scan.affected_samples == 0 {
+                Some(input.to_vec())
+            } else {
+                None
+            }
+        }
+        NonFinitePolicy::Replace => {
+            if !replacement.is_finite() {
+                return Err("replacement must be finite".into());
+            }
+            Some(
+                input
+                    .iter()
+                    .map(|sample| {
+                        if sample.is_finite() {
+                            *sample
+                        } else {
+                            replacement
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        _ => return Err("unsupported non-finite policy".into()),
+    };
+    Ok(PcmNonFiniteInputExpectation { scan, samples })
+}
+
+/// Computes the independent terminal device-output expectation.
+///
+/// Unlike the pre-DSP input boundary, device output must always occupy the
+/// callback frame count. A rejected affected block is therefore predetermined
+/// positive-zero silence.
+///
+/// # Errors
+///
+/// Returns a diagnostic for invalid shape, invalid replacement, or a policy
+/// variant this oracle slice does not model.
+pub fn pcm_expect_nonfinite_device_output(
+    input: &[f32],
+    channels: usize,
+    policy: NonFinitePolicy,
+    replacement: f32,
+) -> Result<Vec<f32>, String> {
+    let scan = pcm_expect_nonfinite_scan(input, channels)?;
+    if scan.affected_samples == 0 {
+        return Ok(input.to_vec());
+    }
+    match policy {
+        NonFinitePolicy::Propagate => Ok(input.to_vec()),
+        NonFinitePolicy::Reject => Ok(vec![0.0; input.len()]),
+        NonFinitePolicy::Replace => {
+            if !replacement.is_finite() {
+                return Err("replacement must be finite".into());
+            }
+            Ok(input
+                .iter()
+                .map(|sample| {
+                    if sample.is_finite() {
+                        *sample
+                    } else {
+                        replacement
+                    }
+                })
+                .collect())
+        }
+        _ => Err("unsupported non-finite policy".into()),
+    }
+}
+
+/// Scalar streaming-FIR reference for one block.
+///
+/// `history` is ordered oldest-to-newest and must have `taps.len() - 1`
+/// entries. The returned history is the input tail that the next block must
+/// use. This direct convolution is intentionally separate from the dispatched
+/// production kernel.
+///
+/// # Errors
+///
+/// Returns a diagnostic for empty taps or a mismatched history length.
+pub fn pcm_reference_fir_block(
+    taps: &[f32],
+    history: &[f32],
+    input: &[f32],
+) -> Result<(Vec<f32>, Vec<f32>), String> {
+    if taps.is_empty() {
+        return Err("FIR taps must be non-empty".into());
+    }
+    let delay = taps.len() - 1;
+    if history.len() != delay {
+        return Err(format!(
+            "FIR history length mismatch: got {}, want {delay}",
+            history.len()
+        ));
+    }
+    let mut output = Vec::with_capacity(input.len());
+    for n in 0..input.len() {
+        let mut acc = 0.0f32;
+        for (k, tap) in taps.iter().enumerate() {
+            let x = if n >= k {
+                input[n - k]
+            } else {
+                let back = k - n;
+                if back <= history.len() {
+                    history[history.len() - back]
+                } else {
+                    0.0
+                }
+            };
+            acc += tap * x;
+        }
+        output.push(acc);
+    }
+    let mut next_history = history.to_vec();
+    next_history.extend_from_slice(input);
+    if next_history.len() > delay {
+        next_history.drain(..next_history.len() - delay);
+    }
+    Ok((output, next_history))
+}
+
+/// Compares finite values bit-exactly while comparing NaN and infinities by
+/// IEEE class rather than NaN payload.
+///
+/// # Errors
+///
+/// Returns the first mismatching index and values.
+pub fn pcm_assert_f32_value_classes(observed: &[f32], expected: &[f32]) -> Result<(), String> {
+    if observed.len() != expected.len() {
+        return Err(format!(
+            "length mismatch: observed {}, expected {}",
+            observed.len(),
+            expected.len()
+        ));
+    }
+    for (index, (&got, &want)) in observed.iter().zip(expected).enumerate() {
+        let matches = if got.is_nan() || want.is_nan() {
+            got.is_nan() && want.is_nan()
+        } else if got.is_infinite() || want.is_infinite() {
+            got.is_infinite()
+                && want.is_infinite()
+                && got.is_sign_positive() == want.is_sign_positive()
+        } else {
+            got.to_bits() == want.to_bits()
+        };
+        if !matches {
+            return Err(format!(
+                "sample {index}: observed {got:?} ({:#x}), expected {want:?} ({:#x})",
+                got.to_bits(),
+                want.to_bits()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Witness vocabulary for the fixed float-to-integer conversion policy.

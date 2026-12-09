@@ -6,7 +6,9 @@
 //! format description ([`AudioFormat`], [`SampleFormat`]) and the
 //! channel-major contiguous planar [`AudioBuffer`] with its borrowed
 //! views ([`AudioBufferView`], [`AudioBufferViewMut`], [`BufferSpec`]),
-//! and the device boundary ports ([`device`]), plus independent per-channel
+//! non-finite PCM policy value types ([`NonFinitePolicy`],
+//! [`NonFiniteBlockReport`]), and the device boundary ports ([`device`]),
+//! plus independent per-channel
 //! planar borrowed views ([`PlanarBufferView`], [`PlanarBufferViewMut`]) for
 //! disjoint channel slice lists at processing boundaries (plugin APIs, device
 //! callbacks).
@@ -73,6 +75,7 @@ mod format;
 mod layout;
 pub mod midi_input;
 pub mod midi_output;
+mod nonfinite;
 mod planar;
 mod sample;
 mod time;
@@ -80,6 +83,10 @@ mod time;
 pub use buffer::{AudioBuffer, AudioBufferView, AudioBufferViewMut, BufferSpec};
 pub use format::{AudioFormat, SampleFormat};
 pub use layout::{ChannelLayout, SpeakerMask, SpeakerMaskSet};
+pub use nonfinite::{
+    NonFiniteBlockReport, NonFiniteOutcome, NonFinitePolicy, NonFiniteSampleKind,
+    NonFiniteSampleLocation,
+};
 pub use planar::{PlanarBufferView, PlanarBufferViewMut};
 pub use sample::Sample;
 pub use time::{SampleIndex, SampleRate};

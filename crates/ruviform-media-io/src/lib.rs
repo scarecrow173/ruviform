@@ -84,6 +84,7 @@
 
 mod capability;
 mod codec;
+mod container_observation;
 mod decode;
 mod demux;
 mod encode;
@@ -96,6 +97,15 @@ mod source;
 
 pub use capability::{Capabilities, Features};
 pub use codec::{CodecDescriptor, CodecFormat, CodecId};
+pub use container_observation::{
+    CONTAINER_OBSERVATION_SEMANTICS_VERSION, ContainerFactProvenance, ContainerObservation,
+    IsobmffBrands, IsobmffChunkFact, IsobmffChunkMap, IsobmffChunkOffsets,
+    IsobmffCompositionOffsetEntry, IsobmffCompositionOffsets, IsobmffEditList,
+    IsobmffEditListEntry, IsobmffMediaHeaderFacts, IsobmffMovieFacts, IsobmffObservation,
+    IsobmffSampleEntry, IsobmffSampleSizes, IsobmffSampleTable, IsobmffSampleToChunkEntry,
+    IsobmffSkippedBox, IsobmffSoundSampleEntry, IsobmffSyncSamples, IsobmffTimeToSampleEntry,
+    IsobmffTrackFacts, IsobmffVideoSampleEntry,
+};
 pub use decode::{DecodeMode, Decoder};
 pub use demux::{
     BackendInfo, CodecTag, ContainerDetail, ContainerFormat, ContainerInfo, Demuxer, StreamFacts,
@@ -148,6 +158,7 @@ mod tests {
         check_send::<StreamInfo>();
         check_send::<StreamFacts>();
         check_send::<ContainerInfo>();
+        check_send::<ContainerObservation>();
         check_send::<CodecTag>();
         check_send::<BackendInfo>();
         check_send::<VideoStreamFacts>();
