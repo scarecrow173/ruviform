@@ -1234,7 +1234,6 @@ fn write_widget_input_verdict(
 /// test window can race the lane's first injected keystroke. If the OS
 /// refuses activation this returns the measured non-target state; the
 /// caller classifies it as `not_run` rather than retrying.
-#[cfg(windows)]
 fn acquire_os_foreground(
     gui: &mut RealOsGuiTest,
     window: WindowId,
