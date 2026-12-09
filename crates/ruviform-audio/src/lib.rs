@@ -14,6 +14,9 @@
 //! - [`Session`] — owns the `OutputStream`; the device callback mints
 //!   [`RtContext`](ruviform_rt::RtContext) per block and drives the
 //!   active plan
+//! - [`TerminalNonFiniteBoundary`] — reusable terminal output policy,
+//!   accounting, and bounded event handoff composed by `Session` or embedded
+//!   in a typed consumer graph through [`TerminalNonFiniteProcessor`]
 //!
 //! ## Allowed dependency layers
 //!
@@ -31,6 +34,7 @@
 mod denormal;
 mod graph;
 mod mixer;
+mod nonfinite_output;
 mod plan;
 pub mod render;
 mod session;
@@ -39,11 +43,13 @@ pub mod typed;
 pub use denormal::DenormalFlush;
 pub use graph::{AudioNode, Graph};
 pub use mixer::Mixer;
-pub use plan::{GraphPlan, PlanSwap, RtPlan};
-pub use session::{
-    DEFAULT_NONFINITE_NOTIFICATION_CAPACITY, Session, SessionError, SessionNonFiniteConfig,
-    SessionNonFiniteStats,
+pub use nonfinite_output::{
+    DEFAULT_NONFINITE_NOTIFICATION_CAPACITY, TerminalNonFiniteBoundary, TerminalNonFiniteConfig,
+    TerminalNonFiniteError, TerminalNonFiniteOutput, TerminalNonFiniteProcessor,
+    TerminalNonFiniteStats,
 };
+pub use plan::{GraphPlan, PlanSwap, RtPlan};
+pub use session::{Session, SessionError, SessionNonFiniteConfig, SessionNonFiniteStats};
 
 #[cfg(test)]
 mod tests {
