@@ -26,6 +26,7 @@ use super::compile::{
     CompiledPlan, CompilerConfig, Install, InstalledInfo, PreparedPlan, ScheduledNode,
     SlotAllocator,
 };
+use super::geometry::ProcessorIoGeometry;
 use super::io::NodeIo;
 use super::probe::{ProbeDeck, TapKind};
 
@@ -39,6 +40,15 @@ pub trait GraphProcessor: Send {
     /// pass. Non-RT only (called at compile, cached in the registry).
     fn latency(&self) -> u32 {
         0
+    }
+
+    /// Exact I/O geometry required by this processor. Non-RT only
+    /// (consulted at compile/publish and cached in the registry).
+    /// The default is intentionally unspecified: dynamic processors keep
+    /// the existing typed-graph contract, while exact processors let the
+    /// compiler reject incompatible node formats before activation.
+    fn io_geometry(&self) -> ProcessorIoGeometry {
+        ProcessorIoGeometry::Unspecified
     }
 
     /// Called once after install, before the first `process`.
@@ -574,7 +584,7 @@ impl GraphRuntime {
     /// channel cannot hold the whole delta.
     pub fn publish(&mut self, compiled: CompiledPlan) -> Result<(), ActivationError> {
         let generation = compiled.plan.generation;
-        let mut registry_new: Vec<(NodeId, usize, u32)> =
+        let mut registry_new: Vec<(NodeId, usize, u32, ProcessorIoGeometry)> =
             Vec::with_capacity(compiled.installs.len().min(1024));
         for install in compiled.installs {
             let Install {
@@ -582,8 +592,9 @@ impl GraphRuntime {
                 node,
                 processor,
                 latency,
+                io_geometry,
             } = install;
-            registry_new.push((node, pslot, latency));
+            registry_new.push((node, pslot, latency, io_geometry));
             self.commands
                 .try_push(RuntimeCommand::Install {
                     generation,
@@ -604,8 +615,15 @@ impl GraphRuntime {
         for (node, _) in &compiled.removes {
             self.registry.remove(node);
         }
-        for (node, pslot, latency) in registry_new {
-            self.registry.insert(node, InstalledInfo { pslot, latency });
+        for (node, pslot, latency, io_geometry) in registry_new {
+            self.registry.insert(
+                node,
+                InstalledInfo {
+                    pslot,
+                    latency,
+                    io_geometry,
+                },
+            );
         }
         self.alloc = compiled.alloc_after;
         let plan = Arc::new(compiled.plan);

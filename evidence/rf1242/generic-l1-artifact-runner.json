@@ -1,0 +1,198 @@
+{
+  "schema": "rf1242.generic-l1-artifact-runner.v2",
+  "issue": "ruviform#1242",
+  "merge_grade_evidence": true,
+  "revision": {
+    "implementation_commit_sha": "b91e748a2749ebc53e54dc01fbdd6952d8b3d266",
+    "verification_commit_sha": "b91e748a2749ebc53e54dc01fbdd6952d8b3d266",
+    "base_pr_commit_sha": "a6e87ba55e421617f83ea1bb75db94ab7e0a30ea",
+    "note": "Verification ran with the exact implementation commit checked out. This evidence file and its raw logs are committed as a child evidence-only commit because a commit cannot contain its own hash."
+  },
+  "environment": {
+    "os": "windows",
+    "arch": "x86_64",
+    "host_triple": "x86_64-pc-windows-msvc",
+    "rustc": "1.99.1 (58cf8f9c3 2026-10-13)",
+    "date": "2026-12-10"
+  },
+  "artifact_hashes_sha256": {
+    "vst3_fixture": "a1f771b4af12d5c6c1e4959a6d0c26db8be1d7c584215f077025765ccd36a7e9",
+    "clap_fixture": "dfde33b59a971529e6046d6595dba1cf11c6ae247476888185fab064507e2fea",
+    "vst3_artifact_runner": "6346f446531bf7ebd4133847d90c4aa4f7f10289f4552506c284b37b4b997285",
+    "clap_artifact_runner": "3d97203a09deac5aabc607f3d7932a4da7997d1fa81550d60d8b0590a1dc2a92"
+  },
+  "raw_artifacts": {
+    "design": "docs/designs/rf1242-generic-l1-artifact-runner.md",
+    "logs": {
+      "generic_runner_raw_log": {
+        "path": "evidence/rf1242/raw/generic-artifact-runner-tests.txt",
+        "sha256": "39294826436c0bfb7f52f3fa36c6f6bd0e8ffaf580f51e903ff1fa0cd54a3b7f"
+      },
+      "l1_lane_summary_log": {
+        "path": "evidence/rf1242/raw/test-l1-real-plugin-summary.txt",
+        "sha256": "023fd82568c137e8bb2dd89feb720349b0558e088a65a902770cb50955a0b9fb"
+      }
+    }
+  },
+  "contract": {
+    "runner_shape": "per-adapter production artifact runner binaries",
+    "runners": [
+      "ruviform-plugin-vst3-artifact-runner",
+      "ruviform-plugin-clap-artifact-runner"
+    ],
+    "argv": [
+      "--ruviform-plugin-artifact <path>",
+      "--ruviform-plugin-artifact-sha256 <64 lowercase hex chars>",
+      "--ruviform-plugin-adapter-identity <adapter-token>"
+    ],
+    "wire_version": 14,
+    "wire_version_policy": "exact single version; no negotiated range",
+    "frame_indexed_pcm_contract": "l1.frame_indexed_pcm.v1",
+    "gui_capability_source": "child Hello.capabilities only; no launcher inference and no Docked promotion",
+    "fallbacks": [],
+    "digest_validation_order": [
+      "parse canonical argv and adapter identity",
+      "read artifact path bytes and compare SHA-256 before module load",
+      "only then enter adapter loader/module entry/factory scan",
+      "validate adapter load provenance again after scan",
+      "emit Hello only after all validation"
+    ]
+  },
+  "positive_controls": [
+    {
+      "abi": "vst3",
+      "test": "generic_artifact_runner_serves_vst3_from_arbitrary_staging_path",
+      "result": "pass",
+      "observed": [
+        "arbitrary temp staging path outside runner directory",
+        "out-of-process child spawn",
+        "scan descriptor handshake",
+        "instance resolution",
+        "activation",
+        "frame-indexed PCM endpoint attach/process",
+        "artifact/abi/host_mode provenance match"
+      ]
+    },
+    {
+      "abi": "clap",
+      "test": "generic_artifact_runner_serves_clap_from_arbitrary_staging_path",
+      "result": "pass",
+      "observed": [
+        "arbitrary temp staging path outside runner directory",
+        "out-of-process child spawn",
+        "scan descriptor handshake",
+        "instance resolution",
+        "activation",
+        "frame-indexed PCM endpoint attach/process",
+        "artifact/abi/host_mode provenance match"
+      ]
+    }
+  ],
+  "negative_controls": [
+    {
+      "test": "generic_artifact_runner_digest_mismatch_rejects_before_module_entry",
+      "abis": [
+        "vst3",
+        "clap"
+      ],
+      "deterministic_oracle": "fixture entry probe writes RUVIFORM_RF1242_ENTRY_MARKER if module entry/factory scan executes; both runs exited nonzero before Hello with \"artifact identity mismatch before load\" and the marker remained absent",
+      "result": "pass"
+    },
+    {
+      "test": "generic_artifact_runner_rejects_artifact_digest_mismatch",
+      "abis": [
+        "vst3",
+        "clap"
+      ],
+      "result": "pass"
+    },
+    {
+      "test": "generic_artifact_runner_rejects_descriptor_identity_mismatch",
+      "abis": [
+        "vst3",
+        "clap"
+      ],
+      "result": "pass"
+    },
+    {
+      "test": "generic_artifact_runner_rejects_adapter_identity_mismatch",
+      "abis": [
+        "vst3",
+        "clap"
+      ],
+      "result": "pass"
+    },
+    {
+      "test": "generic_artifact_runner_rejects_missing_artifact_path",
+      "abis": [
+        "vst3",
+        "clap"
+      ],
+      "result": "pass"
+    },
+    {
+      "test": "generic_artifact_runner_rejects_unsupported_artifact",
+      "abis": [
+        "vst3",
+        "clap"
+      ],
+      "result": "pass"
+    }
+  ],
+  "verification": [
+    {
+      "command": "mise run fmt-check",
+      "result": "pass"
+    },
+    {
+      "command": "mise run check-l1-real-plugin",
+      "result": "pass"
+    },
+    {
+      "command": "mise run lint-l1-real-plugin",
+      "result": "pass"
+    },
+    {
+      "command": "mise run test ruviform-plugin-export",
+      "result": "pass",
+      "detail": "11 unit + 29 audio runner E2E + 20 video runner E2E + doctests passed"
+    },
+    {
+      "command": "mise run test ruviform-plugin-core l1_artifact --lib",
+      "result": "pass",
+      "detail": "6/6 launch-contract tests passed"
+    },
+    {
+      "command": "mise run test ruviform-plugin-host artifact_launch --lib",
+      "result": "pass",
+      "detail": "2/2 launcher lowering/protocol tests passed"
+    },
+    {
+      "command": "mise run test-l1-real-plugin",
+      "result": "pass",
+      "detail": "entire lane passed; generic artifact runner coverage was VST3 7/7 and CLAP 7/7",
+      "raw_log": "evidence/rf1242/raw/test-l1-real-plugin-summary.txt"
+    },
+    {
+      "command": "mise exec -- prek run --all-files",
+      "result": "pass"
+    },
+    {
+      "command": "mise run test-rt",
+      "result": "not-run",
+      "rationale": "no ruviform-rt or RT scheduling/allocation code changed"
+    }
+  ],
+  "residual_threat_model": {
+    "status": "explicitly deferred and documented in design",
+    "summary": "The runner now measures artifact bytes before module load. A narrow path TOCTOU remains because portable VST3/CLAP loaders reopen by path rather than accepting the already verified file handle; an active local writer could replace the artifact after measurement and before the OS loader maps it. Post-load provenance still detects that mismatch but may be too late for executed entry code. The current contract therefore requires a stable protected staging location during spawn.",
+    "non_solutions": "A hidden canonical copy is not used because copying a plugin away from its artifact directory can break plugin-adjacent resource resolution and would be an implicit semantic fallback."
+  },
+  "out_of_scope": [
+    "OpenGuiMode::Docked implementation",
+    "native docked editor attach",
+    "GUI capability promotion",
+    "production runner packaging/discovery",
+    "strong immutable artifact-store or signed-package enforcement"
+  ]
+}

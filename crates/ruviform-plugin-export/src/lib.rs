@@ -128,6 +128,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{Ordering, fence};
 
@@ -136,14 +137,14 @@ use ruviform_media_core::MediaTime;
 use ruviform_plugin_core::GuiHandle;
 use ruviform_plugin_core::wire::{self, Command as WireCommand, Message, Reply as WireReply};
 use ruviform_plugin_core::{
-    AdapterLoadProvenance, BufferView, BufferViewMut, DirtyNotice, ErasedPlugin, ErasedVideoPlugin,
-    Event, EventList, HostError, HostInput, HostOutput, Lifecycle, LifecycleEvent, LifecycleState,
-    OwnedPluginDescriptor, ParamId, ParamInfoOwned, ParamNotice, ParameterGenerationTracker,
-    ParameterInvalidationReason, ParameterScanResult, PlainParamValue, PluginFactory,
-    PluginProvenance, PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProvenanceField,
-    RescanAspects, StateCaptureAgreementCapability, StateCaptureIssuer, StateCaptureMode,
-    StateCaptureOutcome, StateCaptureProvenance, VideoPluginFactory, VideoProcessConfig,
-    stable_state_capture_boundary,
+    AdapterIdentity, AdapterLoadProvenance, BufferView, BufferViewMut, DirtyNotice, ErasedPlugin,
+    ErasedVideoPlugin, Event, EventList, HostError, HostInput, HostOutput, L1ArtifactLaunch,
+    Lifecycle, LifecycleEvent, LifecycleState, OwnedPluginDescriptor, ParamId, ParamInfoOwned,
+    ParamNotice, ParameterGenerationTracker, ParameterInvalidationReason, ParameterScanResult,
+    PlainParamValue, PluginFactory, PluginProvenance, PrepareError, ProcessConfig, ProcessContext,
+    ProcessResult, ProvenanceField, RescanAspects, StateCaptureAgreementCapability,
+    StateCaptureIssuer, StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance,
+    VideoPluginFactory, VideoProcessConfig, stable_state_capture_boundary,
 };
 use ruviform_video_core::VideoFrame;
 
@@ -206,7 +207,153 @@ pub fn run(factories: Vec<Box<dyn PluginFactory>>) -> ExitCode {
         Ok(scratch) => scratch,
         Err(code) => return code,
     };
+    run_audio(factories, &mut output, &mut encode_buf)
+}
 
+/// The production arbitrary-artifact child-process entry point.
+///
+/// Unlike [`run`], which is for compile-time embedded plugin binaries and
+/// rejects every argv entry, this entry point accepts exactly the canonical
+/// [`L1ArtifactLaunch`] argv shape. `adapter_identity` is the compile-time
+/// identity of the adapter-specific runner binary. The launch is fail-closed:
+/// malformed argv or an adapter mismatch exits with usage status, and an
+/// artifact load failure, an empty scan, missing adapter provenance, an ABI
+/// mismatch exits before `Hello` is
+/// emitted. The artifact bytes are measured before module load, and the
+/// adapter-reported loaded-artifact SHA-256 is checked again after scan. There is no executable-directory lookup, environment override or
+/// other fallback.
+///
+/// `load` receives only the explicit artifact path and must return every
+/// factory scanned from that artifact. Returning an empty vector is an
+/// unsupported-artifact failure for this runner contract.
+#[must_use]
+pub fn run_artifact<E>(
+    adapter_identity: &AdapterIdentity,
+    load: impl FnOnce(&Path) -> Result<Vec<Box<dyn PluginFactory>>, E>,
+) -> ExitCode
+where
+    E: std::fmt::Display,
+{
+    let launch = match L1ArtifactLaunch::parse_runner_args(std::env::args_os().skip(1)) {
+        Ok(launch) => launch,
+        Err(error) => {
+            eprintln!(
+                "ruviform-plugin-export: {error}
+{}",
+                artifact_usage()
+            );
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    if launch.adapter_identity() != adapter_identity {
+        eprintln!(
+            "ruviform-plugin-export: adapter identity mismatch: launch expects {}, runner is {}
+{}",
+            launch.adapter_identity(),
+            adapter_identity,
+            artifact_usage()
+        );
+        return ExitCode::from(EXIT_USAGE);
+    }
+    if let Err(reason) = validate_artifact_bytes_before_load(&launch) {
+        eprintln!("ruviform-plugin-export: {reason}");
+        return ExitCode::FAILURE;
+    }
+    let factories = match load(launch.artifact_path()) {
+        Ok(factories) => factories,
+        Err(error) => {
+            eprintln!(
+                "ruviform-plugin-export: cannot load artifact {}: {error}",
+                launch.artifact_path().display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(reason) = validate_artifact_factories(&factories, &launch) {
+        eprintln!("ruviform-plugin-export: {reason}");
+        return ExitCode::FAILURE;
+    }
+
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+    let mut encode_buf = match boot_validated(&mut output, AUDIO_HELLO_CAPABILITIES) {
+        Ok(scratch) => scratch,
+        Err(code) => return code,
+    };
+    run_audio(factories, &mut output, &mut encode_buf)
+}
+
+fn artifact_usage() -> String {
+    format!(
+        "usage: <runner> {} <path> {} <sha256> {} <adapter>",
+        ruviform_plugin_core::L1_ARTIFACT_PATH_ARG,
+        ruviform_plugin_core::L1_ARTIFACT_SHA256_ARG,
+        ruviform_plugin_core::L1_ADAPTER_IDENTITY_ARG
+    )
+}
+
+fn validate_artifact_bytes_before_load(launch: &L1ArtifactLaunch) -> Result<(), String> {
+    let bytes = std::fs::read(launch.artifact_path()).map_err(|error| {
+        format!(
+            "cannot read artifact {} before load: {error}",
+            launch.artifact_path().display()
+        )
+    })?;
+    let measured = ruviform_plugin_core::sha256_hex(&bytes);
+    if measured != launch.artifact_sha256().as_str() {
+        return Err(format!(
+            "artifact identity mismatch before load: launch digest {}, measured {measured}",
+            launch.artifact_sha256()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_artifact_factories(
+    factories: &[Box<dyn PluginFactory>],
+    launch: &L1ArtifactLaunch,
+) -> Result<(), String> {
+    if factories.is_empty() {
+        return Err(format!(
+            "unsupported artifact {}: adapter scanned no plugins",
+            launch.artifact_path().display()
+        ));
+    }
+    for factory in factories {
+        let Some(load) = factory.adapter_load_provenance() else {
+            return Err(format!(
+                "artifact identity unavailable: adapter reported no load provenance for {}",
+                factory.descriptor().id
+            ));
+        };
+        if load.abi != launch.adapter_identity().as_str() {
+            return Err(format!(
+                "adapter identity mismatch: launch expects {}, loaded factory reports {}",
+                launch.adapter_identity(),
+                load.abi
+            ));
+        }
+        let artifact_matches = matches!(
+            &load.artifact,
+            Some(ruviform_plugin_core::PluginArtifactIdentity::BinarySha256(digest))
+                if digest == launch.artifact_sha256().as_str()
+        );
+        if !artifact_matches {
+            return Err(format!(
+                "artifact identity mismatch for {}: launch digest {} was not observed",
+                factory.descriptor().id,
+                launch.artifact_sha256()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn run_audio(
+    factories: Vec<Box<dyn PluginFactory>>,
+    output: &mut impl Write,
+    encode_buf: &mut Vec<u8>,
+) -> ExitCode {
     let mut runner = Runner {
         factories,
         instances: HashMap::new(),
@@ -217,7 +364,7 @@ pub fn run(factories: Vec<Box<dyn PluginFactory>>) -> ExitCode {
 
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    serve(&mut runner, &mut input, &mut output, &mut encode_buf)
+    serve(&mut runner, &mut input, output, encode_buf)
 }
 
 /// The child-process entry point of the **video** runner — the
@@ -276,9 +423,16 @@ pub fn run_video(factories: Vec<Box<dyn VideoPluginFactory>>) -> ExitCode {
 /// on failure the early process exit code.
 fn boot(output: &mut impl Write, capabilities: u32) -> Result<Vec<u8>, ExitCode> {
     if std::env::args_os().nth(1).is_some() {
-        eprintln!("ruviform-plugin-export: unexpected arguments\n{USAGE}");
+        eprintln!(
+            "ruviform-plugin-export: unexpected arguments
+{USAGE}"
+        );
         return Err(ExitCode::from(EXIT_USAGE));
     }
+    boot_validated(output, capabilities)
+}
+
+fn boot_validated(output: &mut impl Write, capabilities: u32) -> Result<Vec<u8>, ExitCode> {
     let mut encode_buf = Vec::new();
     if wire::write_message(
         output,

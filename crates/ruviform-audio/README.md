@@ -17,6 +17,12 @@ planar-f32 ミキサー、デバイスセッション調停。
   `RtContext` を mint してアクティブプランを駆動する。stream 準備時に確定した
   非有限 PCM policy を terminal device output へ適用し、atomic counter と
   bounded fixed-size event ring で非 RT 側へ通知する
+- `TerminalNonFiniteBoundary` / `TerminalNonFiniteProcessor` — `Session` が
+  compose する terminal non-finite output seam の再利用形。typed consumer graph
+  では prepare-time scratch を持つ processor を device sink 直前へ挿入し、
+  scan/apply・frame accounting・bounded notification を共通機構として使う。
+  非 RT reconfiguration の次 generation は branch prepare で cumulative
+  counter と output-frame cursor を引き継ぐ
 
 ## 層・許可依存
 

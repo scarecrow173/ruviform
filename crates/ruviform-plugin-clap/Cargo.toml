@@ -14,7 +14,8 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-# The CLAP-specific L1 child-process runner (Issue #114, task
+# The compile-time fixed-fixture CLAP L1 child-process runner (test/compatibility fixture only,
+# not the production arbitrary-artifact runner) (Issue #114, task
 # `docs/evidence/plugin-l1-evidence.md`): dlopens the fixture cdylib
 # through the `host` bridge and hands the scanned factories to
 # `ruviform_plugin_export::run`. `required-features` keeps the binary
@@ -22,6 +23,11 @@ crate-type = ["cdylib", "rlib"]
 [[bin]]
 name = "ruviform-plugin-clap-l1-runner"
 path = "src/bin/ruviform-plugin-clap-l1-runner.rs"
+required-features = ["host"]
+
+[[bin]]
+name = "ruviform-plugin-clap-artifact-runner"
+path = "src/bin/ruviform-plugin-clap-artifact-runner.rs"
 required-features = ["host"]
 
 [features]

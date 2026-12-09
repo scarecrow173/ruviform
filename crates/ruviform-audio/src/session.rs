@@ -1,19 +1,17 @@
 //! Device session: owns the `OutputStream` and wires the RT data
 //! callback to the active [`GraphPlan`].
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-
 use ruviform_audio_core::device::{
     Device, DeviceError, OutputErrorCallback, OutputStream, OutputStreamConfig,
 };
-use ruviform_audio_core::{NonFiniteBlockReport, NonFiniteOutcome, NonFinitePolicy};
-use ruviform_rt::{Consumer, Producer, RtContext, channel};
+use ruviform_audio_core::{NonFiniteBlockReport, NonFinitePolicy};
+use ruviform_rt::RtContext;
 
+use crate::nonfinite_output::{
+    DEFAULT_NONFINITE_NOTIFICATION_CAPACITY, TerminalNonFiniteBoundary, TerminalNonFiniteConfig,
+    TerminalNonFiniteError,
+};
 use crate::plan::PlanSwap;
-
-/// Default capacity of the bounded RT → non-RT non-finite event ring.
-pub const DEFAULT_NONFINITE_NOTIFICATION_CAPACITY: usize = 64;
 
 /// Stream preparation-time non-finite output policy.
 ///
@@ -58,77 +56,14 @@ pub struct SessionNonFiniteStats {
     pub dropped_notifications: u64,
 }
 
-#[derive(Debug, Default)]
-struct SharedNonFiniteTelemetry {
-    affected_blocks: AtomicU64,
-    affected_samples: AtomicU64,
-    dropped_notifications: AtomicU64,
-}
-
-struct RtNonFiniteOutput {
-    policy: NonFinitePolicy,
-    replacement: f32,
-    producer: Producer<NonFiniteBlockReport>,
-    telemetry: Arc<SharedNonFiniteTelemetry>,
-    next_frame: u64,
-}
-
-impl RtNonFiniteOutput {
-    /// Applies the terminal output policy after graph processing.
-    ///
-    /// This scan is bounded by frames × channels. It performs no allocation,
-    /// lock wait, I/O, or string formatting. A full event ring drops the new
-    /// record and increments the drop counter.
-    fn apply(&mut self, out: &mut ruviform_audio_core::AudioBufferViewMut<'_, f32>) {
-        let first_frame = self.next_frame;
-        let frames = out.frames();
-        self.next_frame = self.next_frame.wrapping_add(frames as u64);
-
-        let Ok(scan) = ruviform_dsp::scan_planar_f32(out.data(), out.channels()) else {
-            return;
-        };
-        if scan.non_finite_samples == 0 {
-            return;
+fn map_terminal_non_finite_error(error: TerminalNonFiniteError) -> SessionError {
+    match error {
+        TerminalNonFiniteError::InvalidReplacement => SessionError::InvalidNonFiniteReplacement,
+        TerminalNonFiniteError::InvalidNotificationCapacity => {
+            SessionError::InvalidNotificationCapacity
         }
-
-        let outcome = match self.policy {
-            NonFinitePolicy::Propagate => NonFiniteOutcome::Propagated,
-            NonFinitePolicy::Replace => {
-                for sample in out.data_mut() {
-                    if !sample.is_finite() {
-                        *sample = self.replacement;
-                    }
-                }
-                NonFiniteOutcome::Replaced
-            }
-            // `Reject` is the intentional silence case. Future variants cannot
-            // be constructed by this build, but the non-exhaustive enum requires
-            // a total match; silence is the conservative device-output fallback
-            // and avoids panicking in RT.
-            _ => {
-                out.data_mut().fill(0.0);
-                NonFiniteOutcome::Rejected
-            }
-        };
-
-        self.telemetry
-            .affected_blocks
-            .fetch_add(1, Ordering::Relaxed);
-        self.telemetry
-            .affected_samples
-            .fetch_add(scan.non_finite_samples as u64, Ordering::Relaxed);
-        let report = NonFiniteBlockReport {
-            first_frame,
-            frames,
-            channels: out.channels(),
-            affected_samples: scan.non_finite_samples,
-            outcome,
-            first_sample: scan.first_sample,
-        };
-        if self.producer.try_push(report).is_err() {
-            self.telemetry
-                .dropped_notifications
-                .fetch_add(1, Ordering::Relaxed);
+        TerminalNonFiniteError::InvalidGeometry => {
+            unreachable!("contiguous output preparation has no processor geometry")
         }
     }
 }
@@ -187,8 +122,7 @@ impl std::error::Error for SessionError {}
 pub struct Session {
     stream: Box<dyn OutputStream>,
     swap: PlanSwap,
-    notifications: Mutex<Consumer<NonFiniteBlockReport>>,
-    telemetry: Arc<SharedNonFiniteTelemetry>,
+    non_finite: TerminalNonFiniteBoundary,
 }
 
 impl Session {
@@ -229,24 +163,18 @@ impl Session {
         plan: crate::plan::GraphPlan,
         non_finite: SessionNonFiniteConfig,
     ) -> Result<Self, SessionError> {
-        if !non_finite.replacement.is_finite() {
-            return Err(SessionError::InvalidNonFiniteReplacement);
-        }
-        if non_finite.notification_capacity == 0 {
-            return Err(SessionError::InvalidNotificationCapacity);
-        }
+        let terminal_config = TerminalNonFiniteConfig {
+            policy: non_finite.policy,
+            replacement: non_finite.replacement,
+            notification_capacity: non_finite.notification_capacity,
+        };
+        let (non_finite_boundary, rt_non_finite) =
+            TerminalNonFiniteBoundary::prepare_output(terminal_config)
+                .map_err(map_terminal_non_finite_error)?;
+        let mut rt_non_finite = Some(rt_non_finite);
 
         let (swap, rt_plan) = PlanSwap::new(plan);
         let mut rt_plan = Some(rt_plan);
-        let (producer, consumer) = channel(non_finite.notification_capacity);
-        let telemetry = Arc::new(SharedNonFiniteTelemetry::default());
-        let mut rt_non_finite = Some(RtNonFiniteOutput {
-            policy: non_finite.policy,
-            replacement: non_finite.replacement,
-            producer,
-            telemetry: Arc::clone(&telemetry),
-            next_frame: 0,
-        });
         let callback = Box::new(
             move |mut out: ruviform_audio_core::AudioBufferViewMut<'_, f32>,
                   _info: ruviform_audio_core::device::OutputCallbackInfo| {
@@ -257,7 +185,7 @@ impl Session {
                 let ctx = RtContext::mint();
                 plan.drive(&mut out, &ctx);
                 if let Some(non_finite) = rt_non_finite.as_mut() {
-                    non_finite.apply(&mut out);
+                    non_finite.process_output(&mut out, &ctx);
                 }
             },
         );
@@ -268,8 +196,7 @@ impl Session {
         Ok(Self {
             stream,
             swap,
-            notifications: Mutex::new(consumer),
-            telemetry,
+            non_finite: non_finite_boundary,
         })
     }
 
@@ -317,15 +244,7 @@ impl Session {
     /// the non-RT consumer mutex.
     #[allow(clippy::must_use_candidate)]
     pub fn drain_non_finite_events(&self) -> Vec<NonFiniteBlockReport> {
-        let mut consumer = self
-            .notifications
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut reports = Vec::new();
-        while let Ok(report) = consumer.try_pop() {
-            reports.push(report);
-        }
-        reports
+        self.non_finite.drain_events()
     }
 
     /// Reads the cumulative non-finite output counters.
@@ -333,10 +252,11 @@ impl Session {
     /// **RT contract:** non-RT only — monitoring accessor.
     #[must_use]
     pub fn non_finite_stats(&self) -> SessionNonFiniteStats {
+        let stats = self.non_finite.stats();
         SessionNonFiniteStats {
-            affected_blocks: self.telemetry.affected_blocks.load(Ordering::Relaxed),
-            affected_samples: self.telemetry.affected_samples.load(Ordering::Relaxed),
-            dropped_notifications: self.telemetry.dropped_notifications.load(Ordering::Relaxed),
+            affected_blocks: stats.affected_blocks,
+            affected_samples: stats.affected_samples,
+            dropped_notifications: stats.dropped_notifications,
         }
     }
 

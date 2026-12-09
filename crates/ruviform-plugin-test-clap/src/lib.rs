@@ -125,6 +125,21 @@ use plugin::TestGainClapPlugin;
 use preset::TestPresetDiscoveryFactory;
 use stateful::TestStatefulClapPlugin;
 
+/// rf#1242 negative-control probe: when the harness deliberately supplies a
+/// wrong artifact digest, executing the module entry path writes this marker.
+/// The production runner must reject before load, so absence of the marker is
+/// the deterministic no-code-execution oracle. This probe is inert unless the
+/// test process explicitly sets the env var.
+fn record_rf1242_entry_probe() {
+    if let Ok(path) = std::env::var("RUVIFORM_RF1242_ENTRY_MARKER") {
+        let _ = std::fs::write(
+            path,
+            b"entry executed
+",
+        );
+    }
+}
+
 /// The suite's CLAP entry — one factory exposing all test plugins.
 ///
 /// `SinglePluginEntry` can only expose one plugin, so the suite uses
@@ -138,6 +153,7 @@ struct TestSuiteEntry {
 
 impl Entry for TestSuiteEntry {
     fn new(_bundle_path: Option<&CStr>) -> Result<Self, EntryLoadError> {
+        record_rf1242_entry_probe();
         Ok(Self {
             plugin_factory: PluginFactoryWrapper::new(TestSuiteFactory::new()),
             preset_factory: PresetDiscoveryFactoryWrapper::new(TestPresetDiscoveryFactory::new()),

@@ -1,0 +1,26 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s
+     Running tests\l1_generic_artifact_runner_e2e.rs (target\debug\deps\l1_generic_artifact_runner_e2e-a06010bd2fae65e3.exe)
+
+running 7 tests
+test generic_artifact_runner_rejects_unsupported_artifact ... ok
+test generic_artifact_runner_rejects_missing_artifact_path ... ok
+test generic_artifact_runner_digest_mismatch_rejects_before_module_entry ... ok
+test generic_artifact_runner_rejects_adapter_identity_mismatch ... ok
+test generic_artifact_runner_rejects_artifact_digest_mismatch ... ok
+test generic_artifact_runner_rejects_descriptor_identity_mismatch ... ok
+test generic_artifact_runner_serves_clap_from_arbitrary_staging_path ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+
+     Running tests\l1_generic_artifact_runner_e2e.rs (target\debug\deps\l1_generic_artifact_runner_e2e-15e897b958f54524.exe)
+
+running 7 tests
+test generic_artifact_runner_rejects_unsupported_artifact ... ok
+test generic_artifact_runner_digest_mismatch_rejects_before_module_entry ... ok
+test generic_artifact_runner_rejects_adapter_identity_mismatch ... ok
+test generic_artifact_runner_rejects_missing_artifact_path ... ok
+test generic_artifact_runner_rejects_artifact_digest_mismatch ... ok
+test generic_artifact_runner_rejects_descriptor_identity_mismatch ... ok
+test generic_artifact_runner_serves_vst3_from_arbitrary_staging_path ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s

@@ -89,6 +89,7 @@ mod bus;
 mod descriptor;
 mod event;
 mod frame_ring_diagnostics;
+mod l1_artifact;
 mod lifecycle;
 mod param;
 mod param_snapshot;
@@ -136,6 +137,11 @@ pub use frame_ring_diagnostics::{
     FrameRingCompletionObservation, FrameRingCoverage, FrameRingDiagnosticsBatch,
     FrameRingDiagnosticsControl, FrameRingDiagnosticsRecord, FrameRingEndpointIdentity,
     FrameRingOutputObservation, FrameRingTransposeObservation,
+};
+pub use l1_artifact::{
+    AdapterIdentity, AdapterIdentityError, ArtifactSha256, ArtifactSha256Error,
+    L1_ADAPTER_IDENTITY_ARG, L1_ARTIFACT_PATH_ARG, L1_ARTIFACT_SHA256_ARG, L1ArtifactLaunch,
+    L1ArtifactLaunchParseError, L1GuiCapabilitySource, L1RunnerProtocolContract,
 };
 pub use lifecycle::{Lifecycle, LifecycleError, LifecycleEvent, LifecycleState};
 pub use param::{ParamFlags, ParamId, ParamInfo, ParamValue};

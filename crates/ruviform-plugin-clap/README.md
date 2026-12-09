@@ -92,6 +92,17 @@ exit 1 pre-Hello → 親 spawn `Err(HostError::Ipc)`）。factory 選択は
 `CreateInstance` の `plugin_id` のみ — 同一 id の factory を 1 binary に 2 つ
 内蔵するのは authoring error。
 
+
+production arbitrary artifact 経路は別 bin の
+`ruviform-plugin-clap-artifact-runner`（`[[bin]] required-features = ["host"]`）である。
+この runner は `ruviform_plugin_export::run_artifact` を通じ、canonical argv で
+explicit artifact path、host 測定 SHA-256、adapter identity を受け取る。path/
+digest/adapter mismatch、empty scan、load 失敗は `Hello` 送出前に失敗し、runner
+同居 path・env override・別 artifact への fallback はない。typed host 側 binding は
+`ruviform_plugin_host::L1ArtifactLauncher` で、`OutOfProcessSpec::args` へ exact argv を
+lowering する。wire/protocol/PCM/GUI capability の versioned contract は
+`docs/designs/rf1242-generic-l1-artifact-runner.md` を正本とする。
+
 検証入口は opt-in lane のみ: `mise run test-l1-real-plugin` が
 `cargo build --features host`（fixture + runner 生成）→ `cargo test --lib
 --bins`（in-process bridge 契約層 + runner bin の fixture 解決 unit test）

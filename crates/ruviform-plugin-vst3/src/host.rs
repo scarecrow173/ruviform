@@ -2011,6 +2011,9 @@ fn map_param_flags(flags: i32, step_count: i32) -> ParamFlags {
 // Adapter provenance
 // ---------------------------------------------------------------------------
 
+/// Standard-neutral ABI identity this adapter reports through load provenance.
+pub const ADAPTER_ABI: &str = "vst3";
+
 /// Adapter implementation revision reported through the rf#1071 provenance
 /// query. rf#1071 defines this as this adapter crate's `CARGO_PKG_VERSION`,
 /// not the caller's git checkout revision.
@@ -2046,7 +2049,7 @@ impl PluginFactory for Vst3PluginFactory {
                 .artifact_sha256
                 .clone()
                 .map(PluginArtifactIdentity::BinarySha256),
-            abi: "vst3".to_owned(),
+            abi: ADAPTER_ABI.to_owned(),
             adapter_revision: ADAPTER_REVISION.to_owned(),
         })
     }

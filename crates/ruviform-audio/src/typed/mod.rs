@@ -15,6 +15,7 @@
 
 mod buffer;
 mod compile;
+mod geometry;
 mod io;
 pub mod probe;
 mod runtime;
@@ -25,6 +26,7 @@ pub use compile::{
     InputBinding, Install, InstalledInfo, NodeFactory, PrepareOutcome, PreparedPlan, ScheduledNode,
     SlotAllocator,
 };
+pub use geometry::ProcessorIoGeometry;
 pub use io::{InputView, NodeIo, OutputView};
 pub use runtime::{
     ActivationError, GraphProcessor, GraphRuntime, NodeEvent, OfflineRenderSupport, ProcessError,

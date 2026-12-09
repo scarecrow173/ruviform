@@ -1,0 +1,2363 @@
+{
+  "schemaVersion": 1,
+  "kind": "consumer-verify-cross-consumer-aggregate",
+  "contract": "consumer-verify-tuple/v2",
+  "run": {
+    "workflow": "consumer-verify",
+    "runId": "48317121569",
+    "runAttempt": "1",
+    "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569",
+    "event": "workflow_dispatch",
+    "repository": "scarecrow173/ruviform"
+  },
+  "tuple": {
+    "ruviformRev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+    "contract": "consumer-verify-tuple/v2",
+    "complete": true,
+    "consumers": {
+      "audiolens": {
+        "repo": "scarecrow173/audio-lens",
+        "requestedRef": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+        "expectedSha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+        "resolvedSha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+        "shaMatch": true,
+        "workflowStatus": "pass",
+        "workflowStatusReason": null,
+        "evidenceArtifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "synvelis": {
+        "repo": "scarecrow173/synvelis",
+        "requestedRef": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+        "expectedSha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+        "resolvedSha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+        "shaMatch": true,
+        "workflowStatus": "pass",
+        "workflowStatusReason": null,
+        "evidenceArtifact": "consumer-evidence-synvelis-attempt-1"
+      }
+    }
+  },
+  "ownerRouting": {
+    "historicalOwners": [
+      {
+        "ref": "scarecrow173/ruviform#294",
+        "closedAs": "COVERED",
+        "role": "historical candidate-tuple implementation owner",
+        "successor": ".github/workflows/consumer-verify.yml + .github/workflows/daily-ci.yml decide-consumer-verify"
+      },
+      {
+        "ref": "scarecrow173/ruviform#219",
+        "closedAs": "COVERED",
+        "role": "historical cross-repo contract tracker",
+        "successor": ".github/workflows/consumer-verify.yml + .github/workflows/daily-ci.yml decide-consumer-verify"
+      }
+    ],
+    "current": {
+      "tupleMechanism": ".github/workflows/consumer-verify.yml",
+      "schedulingMechanism": ".github/workflows/daily-ci.yml decide-consumer-verify",
+      "aggregationMechanism": "ci/consumer-verify/evidence.mjs aggregate"
+    },
+    "obsEvidenceContext": "scarecrow173/ruviform#281",
+    "consumerOwners": {
+      "audiolens": {
+        "product": "scarecrow173/audio-lens#127",
+        "recordingOracle": "scarecrow173/audio-lens#127",
+        "gui": "scarecrow173/audio-lens#127"
+      },
+      "synvelis": {
+        "product": "scarecrow173/synvelis#28",
+        "recordingOracle": "scarecrow173/synvelis#115",
+        "gui": "scarecrow173/synvelis#176 / scarecrow173/synvelis#177"
+      }
+    },
+    "notes": [
+      "The closed ruviform issues #294/#219 are provenance, not current owners.",
+      "A consumer Pass is never copied to the other consumer or to overall acceptance."
+    ]
+  },
+  "caseVerdicts": {
+    "audiolens": {
+      "Pass": 18,
+      "Fail": 0,
+      "NotRun": 2,
+      "Unsupported": 2
+    },
+    "synvelis": {
+      "Pass": 20,
+      "Fail": 0,
+      "NotRun": 2,
+      "Unsupported": 3
+    }
+  },
+  "cases": [
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-dep-access",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "dep access probe (url.insteadOf + ls-remote)",
+      "command": "git config + ls-remote",
+      "feature": "access",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": ".github/workflows/consumer-verify.yml + .github/workflows/daily-ci.yml decide-consumer-verify",
+        "ownerType": "mechanism",
+        "additionalOwners": [],
+        "responsibility": "candidate tuple wiring and evidence transport",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-manifest-pin",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "manifest rev pin (workspace-aware helper)",
+      "command": "node ci/consumer-verify/pin-ruviform-rev.mjs",
+      "feature": "workspace",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": ".github/workflows/consumer-verify.yml + .github/workflows/daily-ci.yml decide-consumer-verify",
+        "ownerType": "mechanism",
+        "additionalOwners": [],
+        "responsibility": "candidate tuple wiring and evidence transport",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-manifest-fetch",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "manifest rev pin + cargo fetch (lockfile re-resolve)",
+      "command": "pin helper + mise exec -- cargo fetch",
+      "feature": "workspace",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": ".github/workflows/consumer-verify.yml + .github/workflows/daily-ci.yml decide-consumer-verify",
+        "ownerType": "mechanism",
+        "additionalOwners": [],
+        "responsibility": "candidate tuple wiring and evidence transport",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-lock-check",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run check-ruviform-lock",
+      "command": "mise run check-ruviform-lock",
+      "feature": "workspace",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": ".github/workflows/consumer-verify.yml + .github/workflows/daily-ci.yml decide-consumer-verify",
+        "ownerType": "mechanism",
+        "additionalOwners": [],
+        "responsibility": "candidate tuple wiring and evidence transport",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-check-full",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run check-full (legacy check-ci fallback)",
+      "command": "mise run check-full || mise run check-ci",
+      "feature": "workspace",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-cli-smoke-build",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "cargo build -p al-cli --profile ci (smoke)",
+      "command": "cargo build -p al-cli --profile ci",
+      "feature": "al-cli headless",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-cli-headless",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run check-cli-headless (smoke)",
+      "command": "mise run check-cli-headless",
+      "feature": "al-cli headless",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-test-full",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run test-full (legacy test-ci fallback; LFS fixtures)",
+      "command": "git lfs pull && (mise run test-full || legacy mise run test-ci)",
+      "feature": "workspace",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-rf628-oracle",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": "ruviform-audio-test-0.1.0@2eb693451e7237fe3d5599b1957ea596349705e9",
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "rf628 oracle (al-analysis --test rf628_oracle) @ ruviform 2eb693451e7237fe3d5599b1957ea596349705e9",
+      "command": "mise run test al-analysis --test rf628_oracle",
+      "feature": "consumer oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": "rf628_oracle",
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": "2eb693451e7237fe3d5599b1957ea596349705e9",
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [
+          "scarecrow173/ruviform#628"
+        ],
+        "responsibility": "consumer deterministic recording oracle",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands; the consumer ref must contain the canonical rf628 oracle file"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-obs-logging-oracle",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "OBS logging oracle (al-cli --test observability) @ ruviform 2eb693451e7237fe3d5599b1957ea596349705e9",
+      "command": "mise run test al-cli --test observability",
+      "feature": "consumer obs oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": "observability",
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": "2eb693451e7237fe3d5599b1957ea596349705e9",
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer OBS oracle",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands; the consumer ref must contain the canonical OBS oracle file"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-obs-noninterference-oracle",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "OBS non-interference oracle (al-cli --test obs_noninterference) @ ruviform 2eb693451e7237fe3d5599b1957ea596349705e9",
+      "command": "mise run test al-cli --test obs_noninterference",
+      "feature": "consumer obs oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": "obs_noninterference",
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": "2eb693451e7237fe3d5599b1957ea596349705e9",
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer OBS oracle",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands; the consumer ref must contain the canonical OBS oracle file"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-ui-vendor-sync",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run sync-ui-deps (vendor 再生成)",
+      "command": "mise run sync-ui-deps",
+      "feature": "ui vendor",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-rev-vendor",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "check-ruviform-rev --require-vendor (lock+REV)",
+      "command": "node tools/check-ruviform-rev.mjs --require-vendor",
+      "feature": "ui vendor",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-ui-setup",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run setup-ui (npm ci)",
+      "command": "mise run setup-ui",
+      "feature": "ui headless",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-ui-check",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run check-ui (typecheck+vendor)",
+      "command": "mise run check-ui",
+      "feature": "ui headless",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-ui-test",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run test-ui (happy-dom)",
+      "command": "mise run test-ui",
+      "feature": "ui headless",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-extra-aggregate",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "extra tasks (aggregate)",
+      "command": "mise run <audiolens_extra_tasks>",
+      "feature": "extra dispatch input",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "skipped",
+      "verdict": "NotRun",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-gui-boundary",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "GUI-CONTRACT boundary guard @ ruviform 2eb693451e7237fe3d5599b1957ea596349705e9",
+      "command": "mise run check-ui-driver-boundary",
+      "feature": "ui contract",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": "2eb693451e7237fe3d5599b1957ea596349705e9",
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": ".github/workflows/consumer-verify.yml candidate GUI contract lane",
+        "ownerType": "mechanism",
+        "additionalOwners": [],
+        "responsibility": "ruviform candidate GUI driver contract",
+        "reverification": "fix the ruviform candidate GUI contract or the consumer wiring, then re-dispatch consumer-verify for the candidate tuple"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-gui-semantic",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "GUI-SEMANTIC fake driver contract @ ruviform 2eb693451e7237fe3d5599b1957ea596349705e9",
+      "command": "mise run test-ui-driver-contract",
+      "feature": "ui semantic",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": "2eb693451e7237fe3d5599b1957ea596349705e9",
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": ".github/workflows/consumer-verify.yml candidate GUI contract lane",
+        "ownerType": "mechanism",
+        "additionalOwners": [],
+        "responsibility": "ruviform candidate GUI driver contract",
+        "reverification": "fix the ruviform candidate GUI contract or the consumer wiring, then re-dispatch consumer-verify for the candidate tuple"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-gui-consumer-side",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "GUI-CONTRACT consumer-side (通常 View/Domain headless)",
+      "command": "-",
+      "feature": "ui contract",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "not_run",
+      "verdict": "NotRun",
+      "reason": "AL #127 が Owner — Consumer 通常 View/Domain headless fixture 未実装。実装後に extra_tasks/専用 lane で再実行",
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer GUI headless acceptance",
+        "reverification": "implement or fix the consumer GUI headless fixture, then re-dispatch consumer-verify for the candidate tuple"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-gui-real-window",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "GUI visual/OS + 実 window lanes",
+      "command": "-",
+      "feature": "real-window host",
+      "level": "GUI-L2",
+      "environment_kind": "real-window",
+      "requirement": "Required",
+      "outcome": "unsupported",
+      "verdict": "Unsupported",
+      "reason": "RF #631 + AL #127 — ubuntu headless では capability 不足・実機/別 OS Gate で実施",
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [
+          "scarecrow173/ruviform#631"
+        ],
+        "responsibility": "consumer GUI real-window acceptance",
+        "reverification": "run the owning consumer GUI real-window acceptance lane with the ruviform real-window runner, then re-dispatch consumer-verify for the candidate tuple"
+      }
+    },
+    {
+      "key": {
+        "consumer": "audiolens",
+        "case_id": "audiolens-macos-os",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "e9f211a36c5c7f997cbf654f77b772a379d5d91c",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "macOS/実 OS lanes",
+      "command": "-",
+      "feature": "os-specific",
+      "level": "OS-L1",
+      "environment_kind": "physical-device",
+      "requirement": "Required",
+      "outcome": "unsupported",
+      "verdict": "Unsupported",
+      "reason": "正式受入は対象 revision の macOS 実測が別途必須 — 本 run は ubuntu のみ",
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-audiolens-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/audio-lens#127",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer macOS OS-L1 acceptance",
+        "reverification": "run the consumer-owned macOS CI lane for the exact consumer SHA, then re-dispatch consumer-verify if the tuple changes"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-dep-access",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "dep access probe (url.insteadOf + ls-remote)",
+      "command": "git config + ls-remote",
+      "feature": "access",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": ".github/workflows/consumer-verify.yml + .github/workflows/daily-ci.yml decide-consumer-verify",
+        "ownerType": "mechanism",
+        "additionalOwners": [],
+        "responsibility": "candidate tuple wiring and evidence transport",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-manifest-pin",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "manifest rev pin (workspace-aware helper)",
+      "command": "node ci/consumer-verify/pin-ruviform-rev.mjs",
+      "feature": "workspace",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": ".github/workflows/consumer-verify.yml + .github/workflows/daily-ci.yml decide-consumer-verify",
+        "ownerType": "mechanism",
+        "additionalOwners": [],
+        "responsibility": "candidate tuple wiring and evidence transport",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-manifest-fetch",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "manifest rev pin + cargo fetch (lockfile re-resolve)",
+      "command": "pin helper + mise exec -- cargo fetch",
+      "feature": "workspace",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": ".github/workflows/consumer-verify.yml + .github/workflows/daily-ci.yml decide-consumer-verify",
+        "ownerType": "mechanism",
+        "additionalOwners": [],
+        "responsibility": "candidate tuple wiring and evidence transport",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-rev-check",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run check-ruviform-rev (lock 単一 SHA)",
+      "command": "mise run check-ruviform-rev",
+      "feature": "workspace",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-check-full",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run check-full (legacy check fallback)",
+      "command": "mise run check-full || legacy mise run check",
+      "feature": "workspace",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-test-full",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run test-full (legacy test fallback; LFS fixtures)",
+      "command": "git lfs pull && (mise run test-full || legacy mise run test)",
+      "feature": "workspace",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-test-rt",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run test-rt (RT no-alloc)",
+      "command": "mise run test-rt",
+      "feature": "rt",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-headless-deps",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run check-headless-deps",
+      "command": "mise run check-headless-deps",
+      "feature": "headless",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-rf628-oracle",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": "ruviform-audio-test-0.1.0@2eb693451e7237fe3d5599b1957ea596349705e9",
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "rf628 oracle (synvelis-recording --test rf628_oracle) @ ruviform 2eb693451e7237fe3d5599b1957ea596349705e9",
+      "command": "mise run test synvelis-recording --test rf628_oracle",
+      "feature": "consumer oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": "rf628_oracle",
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": "2eb693451e7237fe3d5599b1957ea596349705e9",
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#115",
+        "ownerType": "issue",
+        "additionalOwners": [
+          "scarecrow173/ruviform#628"
+        ],
+        "responsibility": "consumer deterministic recording oracle",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands; the consumer ref must contain the canonical rf628 oracle file"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-rf628-oracle-rt-alloc",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": "ruviform-audio-test-0.1.0@2eb693451e7237fe3d5599b1957ea596349705e9",
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "rf628 oracle RT-alloc (synvelis-recording --test rf628_oracle_rt_alloc) @ ruviform 2eb693451e7237fe3d5599b1957ea596349705e9",
+      "command": "mise run test synvelis-recording --test rf628_oracle_rt_alloc",
+      "feature": "consumer oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": "rf628_oracle_rt_alloc",
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": "2eb693451e7237fe3d5599b1957ea596349705e9",
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#115",
+        "ownerType": "issue",
+        "additionalOwners": [
+          "scarecrow173/ruviform#628"
+        ],
+        "responsibility": "consumer deterministic recording oracle",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands; the consumer ref must contain the canonical rf628 oracle file"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-obs-logging-oracle",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "OBS logging oracle (synvelis-app --test logging) @ ruviform 2eb693451e7237fe3d5599b1957ea596349705e9",
+      "command": "mise run test synvelis-app --test logging",
+      "feature": "consumer obs oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": "logging",
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": "2eb693451e7237fe3d5599b1957ea596349705e9",
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer OBS oracle",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands; the consumer ref must contain the canonical OBS oracle file"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-obs-noninterference-oracle",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "OBS non-interference oracle (synvelis-app --test obs_noninterference) @ ruviform 2eb693451e7237fe3d5599b1957ea596349705e9",
+      "command": "mise run test synvelis-app --test obs_noninterference",
+      "feature": "consumer obs oracle",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": "obs_noninterference",
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": "2eb693451e7237fe3d5599b1957ea596349705e9",
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer OBS oracle",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands; the consumer ref must contain the canonical OBS oracle file"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-ui-vendor-sync",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run sync-ui-deps (vendor 再生成)",
+      "command": "mise run sync-ui-deps",
+      "feature": "ui vendor",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-ui-setup",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run setup-ui (npm ci)",
+      "command": "mise run setup-ui",
+      "feature": "ui headless",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-ui-check",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run check-ui (typecheck+vendor)",
+      "command": "mise run check-ui",
+      "feature": "ui headless",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-ui-test",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run test-ui (vitest/happy-dom)",
+      "command": "mise run test-ui",
+      "feature": "ui headless",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-ui-build",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "mise run build-ui (vite+manifest)",
+      "command": "mise run build-ui",
+      "feature": "ui headless",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-rev-full",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "check-ruviform-rev --require-vendor (lock+REV+manifest)",
+      "command": "node tools/check-ruviform-rev.mjs --require-vendor",
+      "feature": "ui vendor",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-extra-aggregate",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "extra tasks (aggregate)",
+      "command": "mise run <synvelis_extra_tasks>",
+      "feature": "extra dispatch input",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "skipped",
+      "verdict": "NotRun",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer compatibility lane",
+        "reverification": "re-dispatch consumer-verify with the same candidate tuple after the owning consumer or ruviform change lands"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-gui-boundary",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "GUI-CONTRACT boundary guard @ ruviform 2eb693451e7237fe3d5599b1957ea596349705e9",
+      "command": "mise run check-ui-driver-boundary",
+      "feature": "ui contract",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": "2eb693451e7237fe3d5599b1957ea596349705e9",
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": ".github/workflows/consumer-verify.yml candidate GUI contract lane",
+        "ownerType": "mechanism",
+        "additionalOwners": [],
+        "responsibility": "ruviform candidate GUI driver contract",
+        "reverification": "fix the ruviform candidate GUI contract or the consumer wiring, then re-dispatch consumer-verify for the candidate tuple"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-gui-semantic",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "GUI-SEMANTIC fake driver contract @ ruviform 2eb693451e7237fe3d5599b1957ea596349705e9",
+      "command": "mise run test-ui-driver-contract",
+      "feature": "ui semantic",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "pass",
+      "verdict": "Pass",
+      "reason": null,
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": "2eb693451e7237fe3d5599b1957ea596349705e9",
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": ".github/workflows/consumer-verify.yml candidate GUI contract lane",
+        "ownerType": "mechanism",
+        "additionalOwners": [],
+        "responsibility": "ruviform candidate GUI driver contract",
+        "reverification": "fix the ruviform candidate GUI contract or the consumer wiring, then re-dispatch consumer-verify for the candidate tuple"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-gui-consumer-side",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "GUI-CONTRACT consumer-side (通常 View/Domain headless)",
+      "command": "-",
+      "feature": "ui contract",
+      "level": "OS-L1",
+      "environment_kind": "deterministic-backend",
+      "requirement": "Required",
+      "outcome": "not_run",
+      "verdict": "NotRun",
+      "reason": "SV #176/#177 が Owner — Consumer 通常 View/Domain headless fixture 未実装。実装後に extra_tasks/専用 lane で再実行",
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#176 / scarecrow173/synvelis#177",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer GUI headless acceptance",
+        "reverification": "implement or fix the consumer GUI headless fixture, then re-dispatch consumer-verify for the candidate tuple"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-gui-real-window",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "GUI visual/OS + 実 window lanes",
+      "command": "-",
+      "feature": "real-window host",
+      "level": "GUI-L2",
+      "environment_kind": "real-window",
+      "requirement": "Required",
+      "outcome": "unsupported",
+      "verdict": "Unsupported",
+      "reason": "RF #631 + SV #176/#177 — ubuntu headless では capability 不足・実機/別 OS Gate で実施",
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#176 / scarecrow173/synvelis#177",
+        "ownerType": "issue",
+        "additionalOwners": [
+          "scarecrow173/ruviform#631"
+        ],
+        "responsibility": "consumer GUI real-window acceptance",
+        "reverification": "run the owning consumer GUI real-window acceptance lane with the ruviform real-window runner, then re-dispatch consumer-verify for the candidate tuple"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-plugin-native-dock",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "PLUGIN-NATIVE-DOCK (実 plugin binary)",
+      "command": "-",
+      "feature": "real-plugin",
+      "level": "EXT-L3",
+      "environment_kind": "test-plugin",
+      "requirement": "Required",
+      "outcome": "unsupported",
+      "verdict": "Unsupported",
+      "reason": "RF #630 + SV #176（RF #388/#389 は歴史的 owner）— Floating/Generic fallback のみの成功は採用 Pass にしない",
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#176 / scarecrow173/synvelis#177",
+        "ownerType": "issue",
+        "additionalOwners": [
+          "scarecrow173/ruviform#630"
+        ],
+        "responsibility": "consumer plugin/native-dock acceptance",
+        "reverification": "run the owning consumer plugin/native-dock acceptance lane with the ruviform ABI plugin lane, then re-dispatch consumer-verify for the candidate tuple"
+      }
+    },
+    {
+      "key": {
+        "consumer": "synvelis",
+        "case_id": "synvelis-macos-os",
+        "candidate_tuple": {
+          "ruviform_rev": "2eb693451e7237fe3d5599b1957ea596349705e9",
+          "consumer_resolved_sha": "1ace6465a5605fac327481e7a149a1a3fc2dcc7b",
+          "contract": "consumer-verify-tuple/v2"
+        },
+        "fixture_version": null,
+        "os": "ubuntu-latest",
+        "arch": "X64",
+        "os_ver": "Ubuntu 26.04.1 LTS"
+      },
+      "name": "macOS/実 OS lanes",
+      "command": "-",
+      "feature": "os-specific",
+      "level": "OS-L1",
+      "environment_kind": "physical-device",
+      "requirement": "Required",
+      "outcome": "unsupported",
+      "verdict": "Unsupported",
+      "reason": "正式受入は対象 revision の macOS 実測が別途必須 — 本 run は ubuntu のみ",
+      "oracle": null,
+      "expected": null,
+      "observed": null,
+      "resolved_ruviform_sha": null,
+      "device": null,
+      "endpoint": null,
+      "plugin": null,
+      "abi": null,
+      "sdk": null,
+      "run": {
+        "runId": "48317121569",
+        "runAttempt": "1",
+        "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48317121569"
+      },
+      "evidence": {
+        "artifact": "consumer-evidence-synvelis-attempt-1"
+      },
+      "owner_routing": {
+        "owner": "scarecrow173/synvelis#28",
+        "ownerType": "issue",
+        "additionalOwners": [],
+        "responsibility": "consumer macOS OS-L1 acceptance",
+        "reverification": "run the consumer-owned macOS CI lane for the exact consumer SHA, then re-dispatch consumer-verify if the tuple changes"
+      }
+    }
+  ],
+  "generatedAt": "2026-12-09T14:05:09.830Z"
+}

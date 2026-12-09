@@ -9,12 +9,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ruviform_audio_core::SampleFormat;
 use ruviform_graph::{
     ConnectionId, Direction, EdgeDelay, GraphSpec, NodeId, NodeKind, NodeSpec, PortFormat, PortId,
     PortSpec, ValidatedGraph,
 };
 
 use super::buffer::SlotSpec;
+use super::geometry::ProcessorIoGeometry;
 use super::runtime::GraphProcessor;
 
 /// Compile-time bounds and buffer budget. The runtime arena is built
@@ -64,6 +66,8 @@ pub struct InstalledInfo {
     pub pslot: usize,
     /// Last reported processing latency in frames.
     pub latency: u32,
+    /// Compile-time I/O geometry declared by the installed processor.
+    pub io_geometry: ProcessorIoGeometry,
 }
 
 /// Deterministic processor-slot allocator mirrored on the non-RT
@@ -289,6 +293,8 @@ pub struct Install {
     pub processor: Box<dyn GraphProcessor>,
     /// Captured latency for the non-RT registry mirror.
     pub latency: u32,
+    /// Compile-time I/O geometry declared by the processor.
+    pub io_geometry: ProcessorIoGeometry,
 }
 
 /// Everything the non-RT side needs to activate a compile result:
@@ -320,6 +326,48 @@ pub enum CompileError {
     MissingProcessor {
         /// Rejected node.
         node: NodeId,
+    },
+    /// The processor's declared input channel geometry does not match the
+    /// typed audio input port format.
+    InputChannelMismatch {
+        /// Processor node with the mismatch.
+        node: NodeId,
+        /// Typed input port inspected by the compiler.
+        port: PortId,
+        /// Channel count required by the processor.
+        required: usize,
+        /// Channel count present in the typed port format.
+        actual: usize,
+    },
+    /// The processor's declared output channel geometry does not match the
+    /// typed audio output port format.
+    OutputChannelMismatch {
+        /// Processor node with the mismatch.
+        node: NodeId,
+        /// Typed output port inspected by the compiler.
+        port: PortId,
+        /// Channel count required by the processor.
+        required: usize,
+        /// Channel count present in the typed port format.
+        actual: usize,
+    },
+    /// The compiler's callback frame bound exceeds the processor's prepared
+    /// frame capacity.
+    FramesBoundMismatch {
+        /// Processor node with the mismatch.
+        node: NodeId,
+        /// Maximum frames the processor was prepared to accept.
+        processor_max: usize,
+        /// Maximum frames the compiler may schedule.
+        compiler_max: usize,
+    },
+    /// The processor declares exact geometry but the typed node does not
+    /// expose the required port shape or stream format.
+    ProcessorGeometryMismatch {
+        /// Processor node with the mismatch.
+        node: NodeId,
+        /// Human-readable structural reason.
+        reason: &'static str,
     },
     /// A node's input and output slot sets intersect.
     BufferAlias {
@@ -378,6 +426,35 @@ impl core::fmt::Display for CompileError {
             }
             Self::MissingProcessor { node } => {
                 write!(f, "processor node {node} produced no processor")
+            }
+            Self::InputChannelMismatch {
+                node,
+                port,
+                required,
+                actual,
+            } => write!(
+                f,
+                "processor node {node} input port {port} has {actual} channels, expected {required}"
+            ),
+            Self::OutputChannelMismatch {
+                node,
+                port,
+                required,
+                actual,
+            } => write!(
+                f,
+                "processor node {node} output port {port} has {actual} channels, expected {required}"
+            ),
+            Self::FramesBoundMismatch {
+                node,
+                processor_max,
+                compiler_max,
+            } => write!(
+                f,
+                "processor node {node} accepts at most {processor_max} frames, compiler schedules up to {compiler_max}"
+            ),
+            Self::ProcessorGeometryMismatch { node, reason } => {
+                write!(f, "processor node {node} geometry mismatch: {reason}")
             }
             Self::BufferAlias { node } => {
                 write!(f, "node {node} input/output buffer sets alias")
@@ -448,7 +525,14 @@ impl Compiler {
         let mut scratch_alloc = alloc.clone();
 
         // Pass A — per-node factory + pslot assignment + own latency.
-        let assigned = Self::assign_processors(spec, order, factory, registry, &mut scratch_alloc)?;
+        let assigned = Self::assign_processors(
+            spec,
+            order,
+            factory,
+            registry,
+            &mut scratch_alloc,
+            self.config.max_frames,
+        )?;
 
         // Removes — installed nodes absent from (or boundary in) the
         // new spec.
@@ -511,6 +595,95 @@ impl Compiler {
         })
     }
 
+    /// Validates an exact processor geometry declaration against the typed
+    /// node and compiler callback bound. This is compile/publish contract
+    /// work only; nothing here runs on the RT path.
+    fn validate_processor_io_geometry(
+        node: &NodeSpec,
+        geometry: ProcessorIoGeometry,
+        compiler_max_frames: usize,
+    ) -> Result<(), CompileError> {
+        let ProcessorIoGeometry::PlanarF32SingleInputSingleOutput {
+            input_channels,
+            output_channels,
+            max_frames,
+        } = geometry
+        else {
+            return Ok(());
+        };
+        if compiler_max_frames > max_frames {
+            return Err(CompileError::FramesBoundMismatch {
+                node: node.id(),
+                processor_max: max_frames,
+                compiler_max: compiler_max_frames,
+            });
+        }
+
+        let audio_ports = |direction| {
+            node.ports()
+                .iter()
+                .filter(|port| {
+                    port.direction() == direction && matches!(port.format(), PortFormat::Audio(_))
+                })
+                .collect::<Vec<&PortSpec>>()
+        };
+        let input_ports = audio_ports(Direction::Input);
+        let output_ports = audio_ports(Direction::Output);
+        let ([input_port], [output_port]) = (input_ports.as_slice(), output_ports.as_slice())
+        else {
+            return Err(CompileError::ProcessorGeometryMismatch {
+                node: node.id(),
+                reason: "exact planar-f32 single-input/single-output processor requires one audio input and one audio output port",
+            });
+        };
+        let (PortFormat::Audio(input_format), PortFormat::Audio(output_format)) =
+            (input_port.format(), output_port.format())
+        else {
+            return Err(CompileError::Inconsistent {
+                reason: "audio port filter accepted a non-audio port",
+            });
+        };
+        if input_format.sample_format != SampleFormat::F32
+            || output_format.sample_format != SampleFormat::F32
+        {
+            return Err(CompileError::ProcessorGeometryMismatch {
+                node: node.id(),
+                reason: "exact planar-f32 processor requires f32 input and output formats",
+            });
+        }
+        if input_format.sample_rate != output_format.sample_rate {
+            return Err(CompileError::ProcessorGeometryMismatch {
+                node: node.id(),
+                reason: "exact planar-f32 processor requires matching input and output sample rates",
+            });
+        }
+
+        for (port, format, required, is_input) in [
+            (input_port, input_format, input_channels, true),
+            (output_port, output_format, output_channels, false),
+        ] {
+            let actual = format.layout.channels() as usize;
+            if actual != required {
+                return if is_input {
+                    Err(CompileError::InputChannelMismatch {
+                        node: node.id(),
+                        port: port.id(),
+                        required,
+                        actual,
+                    })
+                } else {
+                    Err(CompileError::OutputChannelMismatch {
+                        node: node.id(),
+                        port: port.id(),
+                        required,
+                        actual,
+                    })
+                };
+            }
+        }
+        Ok(())
+    }
+
     /// Pass A — walks the runtime order, asks the factory for every
     /// node, assigns registry slots, and records each node's own
     /// latency. Mutates only `scratch_alloc` (the scratch allocator —
@@ -521,6 +694,7 @@ impl Compiler {
         factory: &mut dyn NodeFactory,
         registry: &BTreeMap<NodeId, InstalledInfo>,
         scratch_alloc: &mut SlotAllocator,
+        compiler_max_frames: usize,
     ) -> Result<ProcessAssignments, CompileError> {
         let mut pslots: BTreeMap<NodeId, Option<usize>> = BTreeMap::new();
         let mut own_latency: BTreeMap<NodeId, u32> = BTreeMap::new();
@@ -539,8 +713,17 @@ impl Compiler {
                         source,
                     })?;
             let (pslot, latency, install) = match (outcome, existing) {
-                (PrepareOutcome::Reuse, Some(info)) => (Some(info.pslot), info.latency, None),
+                (PrepareOutcome::Reuse, Some(info)) => {
+                    Self::validate_processor_io_geometry(
+                        node,
+                        info.io_geometry,
+                        compiler_max_frames,
+                    )?;
+                    (Some(info.pslot), info.latency, None)
+                }
                 (PrepareOutcome::New(processor), _) => {
+                    let io_geometry = processor.io_geometry();
+                    Self::validate_processor_io_geometry(node, io_geometry, compiler_max_frames)?;
                     let pslot = existing.map_or_else(
                         || {
                             scratch_alloc.take().ok_or(CompileError::ProcessorOverflow {
@@ -558,6 +741,7 @@ impl Compiler {
                             node: *node_id,
                             processor,
                             latency,
+                            io_geometry,
                         }),
                     )
                 }

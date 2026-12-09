@@ -174,6 +174,7 @@
 
 #![allow(clippy::module_name_repetitions)]
 
+mod artifact_launch;
 mod command;
 mod composite;
 mod editor_session;
@@ -190,6 +191,7 @@ mod plugin;
 mod supervisor;
 mod video;
 
+pub use artifact_launch::L1ArtifactLauncher;
 pub use command::{
     FailureCause, GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
     GuiPopupKind, HostCommand, HostError, HostReply, ParentLease, ParentSlotLease,
