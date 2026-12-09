@@ -13,3 +13,6 @@ ts	phase	decision	why	evidence	result
 2026-12-05T08:22:00Z	removal	mise.toml の showcase/browser-test 専用 task と ci.yml の browser/showcase step・artifact・PLAYWRIGHT_BROWSERS_PATH を除去し、job/lane ID と checkout SHA leg を維持した	consumer 非依存 leaf の撤去であり、ui-verify の lane 契約を消すと統合 CI の証拠系列が切れるため	evidence/rf465/d1d2-removal-2026-12-05.json	open
 2026-12-05T08:22:00Z	contract	ci-yml-contract.test.mjs に post-removal assertion を追加し、summary/metrics は lane ID 保持のため no-op と判断した	ID を残す戦略では REQUIRED_JOBS/REQUIRED_CHECKOUT_LEGS/metrics classifier の変更は不要であり、無編集の判断も証拠化が必要だった	ci/daily/tests/ci-yml-contract.test.mjs	open
 2026-12-05T08:22:00Z	docs	inventory/spec/design/ADR と evidence/rf465 を撤去実施済みの現行値へ更新した	条件付き削除可のままでは次 slice が台帳を誤読するため	evidence/rf465/inventory.json	open
+2026-12-09T07:02:50Z	start	wip/465-audit で rf#465 の非破壊再監査を開始した	2026-12-05 以降に consumer pin と main が進み台帳値が古くなったため	orca_session_id:f66ad0a0-14af-40fb-b189-2f1d14587d64	open
+2026-12-09T07:02:50Z	audit	現行 main と両 consumer checkout/pin/参照/Issue 状態を read-only で再実測した	破壊的誤削除防止の台帳を古い pin や撤去状態へ結び付けないため	evidence/rf465/audit-2026-12-09.json	open
+2026-12-09T07:02:50Z	docs	inventory/evidence/spec/design/discovery/ADR を 2026-12-09 の現行値へ更新した	D1/D2 以外は撤去せず保護対象と保留行を次 slice へ明示するため	evidence/rf465/inventory.json	open
