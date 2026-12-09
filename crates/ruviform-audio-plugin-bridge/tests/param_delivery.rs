@@ -20,7 +20,7 @@ use ruviform_graph::{
 };
 use ruviform_media_core::{
     BeatPosition, ClockEpochId, DeliveryPolicy, EngineFrame, LoopOccurrence, MediaDuration,
-    MediaRange, MediaTime, PlanGeneration, ScheduleBudget, SpanContext, TempoEvent,
+    MediaRange, MediaTime, PlanGeneration, ScheduleBudget, SpanContext, TempoEvent, TempoMap,
     TempoMapBuilder, TempoMapRevision, TimeBase, TransportCommand, TransportGeneration,
     TransportPlanBuilder, TransportSpan, TransportStatus,
 };
@@ -636,6 +636,259 @@ fn async_install_plan_lands_at_due_frame() {
             .iter()
             .any(|r| matches!(r, ruviform_audio_plugin_bridge::NodeReport::Receipt(_))),
         "install must surface an applied receipt: {reports:?}"
+    );
+}
+
+fn beat_n1920(numerator: i64) -> BeatPosition {
+    BeatPosition::new(numerator, 1920).unwrap()
+}
+
+fn tempo_map_3000() -> TempoMap {
+    let mut builder = TempoMapBuilder::new();
+    builder.add_tempo_event(TempoEvent::at(BeatPosition::ZERO, 3_000_000));
+    builder.build().unwrap()
+}
+
+/// rf#1225 oracle — frame-exact positions in the independent 3000 BPM /
+/// 48 kHz fixture are not rounded and land on their exact engine frames.
+#[test]
+fn rf1225_frame_exact_positive_control_delivers_exact_frames() {
+    let mut rig = build_rig(64, 128);
+    let ctx = RtContext::mint();
+    let base = TimeBase::sample_rate(48_000).unwrap();
+    let map = tempo_map_3000();
+    let first = map.beat_to_media(beat_n1920(128), base).unwrap();
+    let second = map.beat_to_media(beat_n1920(256), base).unwrap();
+    assert_eq!(first, MediaTime::new(64, base));
+    assert_eq!(second, MediaTime::new(128, base));
+
+    let mut builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1225));
+    builder
+        .event(first, 0, pe(1, 0.5))
+        .unwrap()
+        .event(second, 1, pe(7, 0.75))
+        .unwrap();
+    rig.control
+        .install_plan(Arc::new(builder.build()), 0)
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 256);
+    rig.rt.process(256, &ctx).expect("process");
+
+    let calls = rig.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].events, vec![(64, 1, 0.5)]);
+    assert_eq!(
+        calls[1].events,
+        vec![(0, 7, 0.75)],
+        "an exact position on a call boundary belongs to the following half-open call"
+    );
+}
+
+/// rf#1225 oracle — odd `n/1920` positions are exact half-frame phases.
+/// The single NearestEven conversion rounds adjacent ties alternately down
+/// and up before plan construction, and the rounded frame grid is what the
+/// plugin receives.
+#[test]
+fn rf1225_half_frame_phase_rounds_nearest_even_before_delivery() {
+    let mut rig = build_rig(64, 128);
+    let ctx = RtContext::mint();
+    let base = TimeBase::sample_rate(48_000).unwrap();
+    let map = tempo_map_3000();
+
+    for (n, expected_frame) in [(1, 0), (3, 2), (5, 2), (7, 4)] {
+        assert_eq!(
+            map.beat_to_media(beat_n1920(n), base).unwrap(),
+            MediaTime::new(expected_frame, base),
+            "n={n} is exactly n/2 frames and must use nearest-even"
+        );
+    }
+
+    let down = map.beat_to_media(beat_n1920(125), base).unwrap();
+    let up = map.beat_to_media(beat_n1920(131), base).unwrap();
+    assert_eq!(down, MediaTime::new(62, base));
+    assert_eq!(up, MediaTime::new(66, base));
+
+    let mut builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1225));
+    builder
+        .event(down, 0, pe(1, 0.25))
+        .unwrap()
+        .event(up, 1, pe(7, 0.75))
+        .unwrap();
+    rig.control
+        .install_plan(Arc::new(builder.build()), 0)
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &ctx).expect("process");
+
+    assert_eq!(
+        rig.calls.lock().unwrap()[0].events,
+        vec![(62, 1, 0.25), (66, 7, 0.75)],
+        "delivery observes only the rounded frame, not the original half-frame phase"
+    );
+}
+
+/// rf#1225 oracle — distinct rational positions can collide after rounding.
+/// Their wire order is the plan's `source_sequence` order, not a recovered
+/// ordering of the lost sub-frame phases; for one parameter this is the
+/// documented last-wins order.
+#[test]
+fn rf1225_rounding_collision_uses_source_sequence_order() {
+    let mut rig = build_rig(64, 128);
+    let ctx = RtContext::mint();
+    let base = TimeBase::sample_rate(48_000).unwrap();
+    let map = tempo_map_3000();
+    let later_exact = map.beat_to_media(beat_n1920(129), base).unwrap();
+    let earlier_exact = map.beat_to_media(beat_n1920(127), base).unwrap();
+    assert_eq!(later_exact, MediaTime::new(64, base));
+    assert_eq!(earlier_exact, MediaTime::new(64, base));
+
+    let mut builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1225));
+    builder
+        .event(later_exact, 0, pe(1, 0.4))
+        .unwrap()
+        .event(earlier_exact, 1, pe(1, 0.6))
+        .unwrap();
+    let plan = builder.build();
+    assert_eq!(plan.events[0].source_sequence, 0);
+    assert_eq!(plan.events[1].source_sequence, 1);
+    rig.control.install_plan(Arc::new(plan), 0).unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &ctx).expect("process");
+
+    assert_eq!(
+        rig.calls.lock().unwrap()[0].events,
+        vec![(64, 1, 0.4), (64, 1, 0.6)],
+        "the collision owner is (position_ticks, source_sequence), so sequence 0 remains first"
+    );
+}
+
+/// rf#1225 oracle — direct fine-base `MediaTime` is exact-only at the plan
+/// builder. A 96 kHz tick is half of a 48 kHz frame and is rejected instead
+/// of being rounded by the builder.
+#[test]
+fn rf1225_fine_base_media_time_is_rejected_exact_only() {
+    let base = TimeBase::sample_rate(48_000).unwrap();
+    let fine_base = TimeBase::sample_rate(96_000).unwrap();
+    let half_frame = MediaTime::new(1, fine_base);
+    assert_eq!(half_frame.convert_exact(base), None);
+
+    let mut builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1225));
+    assert!(
+        matches!(
+            builder.event(half_frame, 0, pe(1, 0.5)),
+            Err(ruviform_media_core::Error::TimeOverflow)
+        ),
+        "current builder vocabulary reports exact conversion failure as TimeOverflow"
+    );
+    assert!(
+        builder.build().events.is_empty(),
+        "rejected positions must not enter the plan as an implicit fallback"
+    );
+}
+
+/// rf#1225 oracle — conversion across an internal tempo change uses the
+/// tempo segment active at each authored beat. The frame positions are fixed
+/// when the consumer converts beats before installing the immutable plan.
+#[test]
+fn rf1225_tempo_change_conversion_uses_segment_owner() {
+    let mut rig = build_rig(64, 128);
+    let ctx = RtContext::mint();
+    let base = TimeBase::sample_rate(48_000).unwrap();
+    let mut map_builder = TempoMapBuilder::new();
+    map_builder
+        .add_tempo_event(TempoEvent::at(BeatPosition::ZERO, 3_000_000))
+        .add_tempo_event(TempoEvent::at(beat_n1920(960), 1_500_000));
+    let map = map_builder.build().unwrap();
+
+    let before = map.beat_to_media(beat_n1920(480), base).unwrap();
+    let after = map.beat_to_media(beat_n1920(1440), base).unwrap();
+    assert_eq!(before, MediaTime::new(240, base));
+    assert_eq!(
+        after,
+        MediaTime::new(960, base),
+        "0.5 beats at 3000 BPM plus 0.25 beats at 1500 BPM is 480+480 frames"
+    );
+
+    let mut builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1225));
+    builder
+        .event(before, 0, pe(1, 0.25))
+        .unwrap()
+        .event(after, 1, pe(7, 0.75))
+        .unwrap();
+    rig.control
+        .install_plan(Arc::new(builder.build()), 0)
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    for _ in 0..2 {
+        feed(&mut rig.rt, rig.src_out, 512);
+        rig.rt.process(512, &ctx).expect("process");
+    }
+
+    let calls = rig.calls.lock().unwrap();
+    let delivered: Vec<(usize, u32, u32, f64)> = calls
+        .iter()
+        .enumerate()
+        .flat_map(|(call_index, call)| {
+            call.events
+                .iter()
+                .map(move |&(offset, param, value)| (call_index, offset, param, value))
+        })
+        .collect();
+    assert_eq!(
+        delivered,
+        vec![(1, 112, 1, 0.25), (7, 64, 7, 0.75)],
+        "the second event must not remain on the constant-tempo 720-frame grid"
+    );
+}
+
+/// rf#1225 oracle — positions rounded inside the loop range are refired on
+/// every loop occurrence. The loop boundary does not re-round or repair the
+/// lost half-frame phase.
+#[test]
+fn rf1225_loop_boundary_repeats_rounded_frame_grid() {
+    let mut rig = build_rig(64, 128);
+    let ctx = RtContext::mint();
+    let base = TimeBase::sample_rate(48_000).unwrap();
+    let map = tempo_map_3000();
+    let first = map.beat_to_media(beat_n1920(257), base).unwrap();
+    let second = map.beat_to_media(beat_n1920(381), base).unwrap();
+    assert_eq!(first, MediaTime::new(128, base));
+    assert_eq!(second, MediaTime::new(190, base));
+
+    let mut builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1225));
+    builder
+        .event(first, 0, pe(1, 0.4))
+        .unwrap()
+        .event(second, 1, pe(7, 0.8))
+        .unwrap();
+    rig.control
+        .install_plan(Arc::new(builder.build()), 0)
+        .unwrap();
+    rig.control
+        .request(
+            TransportCommand::SetLoop(MediaRange::new(
+                MediaTime::new(0, base),
+                MediaDuration::new(192, base),
+            )),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 384);
+    rig.rt.process(384, &ctx).expect("process");
+
+    let calls = rig.calls.lock().unwrap();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0].events, Vec::new());
+    assert_eq!(calls[1].events, vec![(32, 1, 0.4), (94, 7, 0.8)]);
+    assert_eq!(calls[2].events, Vec::new());
+    assert_eq!(
+        calls[3].events,
+        vec![(32, 1, 0.4), (94, 7, 0.8)],
+        "the same rounded frame grid must repeat identically on the next loop occurrence"
     );
 }
 
