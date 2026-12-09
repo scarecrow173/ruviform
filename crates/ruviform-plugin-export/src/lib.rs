@@ -218,8 +218,9 @@ pub fn run(factories: Vec<Box<dyn PluginFactory>>) -> ExitCode {
 /// identity of the adapter-specific runner binary. The launch is fail-closed:
 /// malformed argv or an adapter mismatch exits with usage status, and an
 /// artifact load failure, an empty scan, missing adapter provenance, an ABI
-/// mismatch or a loaded-artifact SHA-256 mismatch exits before `Hello` is
-/// emitted. There is no executable-directory lookup, environment override or
+/// mismatch exits before `Hello` is
+/// emitted. The artifact bytes are measured before module load, and the
+/// adapter-reported loaded-artifact SHA-256 is checked again after scan. There is no executable-directory lookup, environment override or
 /// other fallback.
 ///
 /// `load` receives only the explicit artifact path and must return every
@@ -254,6 +255,10 @@ where
         );
         return ExitCode::from(EXIT_USAGE);
     }
+    if let Err(reason) = validate_artifact_bytes_before_load(&launch) {
+        eprintln!("ruviform-plugin-export: {reason}");
+        return ExitCode::FAILURE;
+    }
     let factories = match load(launch.artifact_path()) {
         Ok(factories) => factories,
         Err(error) => {
@@ -285,6 +290,23 @@ fn artifact_usage() -> String {
         ruviform_plugin_core::L1_ARTIFACT_SHA256_ARG,
         ruviform_plugin_core::L1_ADAPTER_IDENTITY_ARG
     )
+}
+
+fn validate_artifact_bytes_before_load(launch: &L1ArtifactLaunch) -> Result<(), String> {
+    let bytes = std::fs::read(launch.artifact_path()).map_err(|error| {
+        format!(
+            "cannot read artifact {} before load: {error}",
+            launch.artifact_path().display()
+        )
+    })?;
+    let measured = ruviform_plugin_core::sha256_hex(&bytes);
+    if measured != launch.artifact_sha256().as_str() {
+        return Err(format!(
+            "artifact identity mismatch before load: launch digest {}, measured {measured}",
+            launch.artifact_sha256()
+        ));
+    }
+    Ok(())
 }
 
 fn validate_artifact_factories(

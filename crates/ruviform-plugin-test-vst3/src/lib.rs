@@ -131,6 +131,21 @@ use vst3::Steinberg::IPluginFactory;
 /// needed. Every constant the SDK ships fits `i32`, so `try_from`
 /// cannot fail in practice; the `unwrap_or` arm exists only to keep
 /// the path defined for a hypothetical out-of-range future constant.
+/// rf#1242 negative-control probe: when the harness deliberately supplies a
+/// wrong artifact digest, executing the module entry/factory path writes this
+/// marker. The production runner must reject before load, so absence of the
+/// marker is the deterministic no-code-execution oracle. This probe is inert
+/// unless the test process explicitly sets the env var.
+fn record_rf1242_entry_probe() {
+    if let Ok(path) = std::env::var("RUVIFORM_RF1242_ENTRY_MARKER") {
+        let _ = std::fs::write(
+            path,
+            b"entry executed
+",
+        );
+    }
+}
+
 fn sdk_enum_i32(value: impl Into<i64>) -> i32 {
     i32::try_from(value.into()).unwrap_or(i32::MAX)
 }
@@ -144,6 +159,7 @@ fn sdk_enum_i32(value: impl Into<i64>) -> i32 {
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
+    record_rf1242_entry_probe();
     let wrapper = ComWrapper::new(TestGainFactory::new());
     match wrapper.to_com_ptr::<IPluginFactory>() {
         Some(ptr) => ptr.into_raw(),

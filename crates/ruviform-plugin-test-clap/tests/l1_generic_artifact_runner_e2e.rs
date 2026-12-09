@@ -12,15 +12,16 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
 use ruviform_plugin_core::{
-    AdapterIdentity, EventList, FailureCause, HostError, HostInput, HostOutput, L1ArtifactLaunch,
-    L1PcmDeliveryContract, PluginDescriptor, PluginHostMode, ProcessConfig, ProcessResult,
-    ProvenanceField, wire,
+    AdapterIdentity, ArtifactSha256, EventList, FailureCause, HostError, HostInput, HostOutput,
+    L1ArtifactLaunch, L1PcmDeliveryContract, PluginDescriptor, PluginHostMode, ProcessConfig,
+    ProcessResult, ProvenanceField, wire,
 };
 use ruviform_plugin_host::{
     EndpointAttachOptions, EndpointBounds, HostCommand, HostReply, L1ArtifactLauncher,
@@ -326,4 +327,37 @@ fn generic_artifact_runner_rejects_unsupported_artifact() {
     let descriptor = expected_descriptor();
     let launcher = measured_launcher(descriptor, &artifact_path);
     assert_pre_mint_failure(spawn_failure(&launcher, descriptor.id));
+}
+
+#[test]
+#[ignore = "requires the workspace-built fixture and generic artifact runner — run through mise run test-l1-real-plugin"]
+fn generic_artifact_runner_digest_mismatch_rejects_before_module_entry() {
+    let (staging, artifact_path) = stage_artifact("digest-entry-oracle");
+    let wrong_launch = L1ArtifactLaunch::new(
+        artifact_path,
+        ArtifactSha256::new("0".repeat(64)).unwrap(),
+        adapter_identity(ABI),
+    );
+    let marker = staging.0.join("module-entry-was-executed");
+    let output = Command::new(artifact_runner_program())
+        .args(wrong_launch.runner_args())
+        .env("RUVIFORM_RF1242_ENTRY_MARKER", &marker)
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(
+        output.stdout.is_empty(),
+        "digest mismatch must fail before the Hello byte stream: {:?}",
+        output.stdout
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("artifact identity mismatch before load"),
+        "expected deterministic pre-load rejection, got stderr: {stderr}"
+    );
+    assert!(
+        !marker.exists(),
+        "mismatched clap artifact executed its module entry/scan path"
+    );
 }
