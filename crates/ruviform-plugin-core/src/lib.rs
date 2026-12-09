@@ -86,6 +86,7 @@ mod boundary;
 mod bus;
 mod descriptor;
 mod event;
+mod l1_artifact;
 mod lifecycle;
 mod param;
 mod param_snapshot;
@@ -126,6 +127,11 @@ pub use descriptor::{
 pub use event::{
     Event, EventKind, EventList, MAX_MERGE_SOURCES, MergeError, MergeOutcome, ParamEvent,
     merge_call_events, sort_events_by_frame_offset,
+};
+pub use l1_artifact::{
+    AdapterIdentity, AdapterIdentityError, ArtifactSha256, ArtifactSha256Error,
+    L1_ADAPTER_IDENTITY_ARG, L1_ARTIFACT_PATH_ARG, L1_ARTIFACT_SHA256_ARG, L1ArtifactLaunch,
+    L1ArtifactLaunchParseError, L1GuiCapabilitySource, L1RunnerProtocolContract,
 };
 pub use lifecycle::{Lifecycle, LifecycleError, LifecycleEvent, LifecycleState};
 pub use param::{ParamFlags, ParamId, ParamInfo, ParamValue};

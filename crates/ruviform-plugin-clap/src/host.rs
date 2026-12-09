@@ -1079,6 +1079,9 @@ fn enumerate_bus_table(handle: PluginMainThreadHandle<'_>) -> Option<Vec<BusDesc
 // Adapter provenance
 // ---------------------------------------------------------------------------
 
+/// Standard-neutral ABI identity this adapter reports through load provenance.
+pub const ADAPTER_ABI: &str = "clap";
+
 /// Adapter implementation revision reported through the rf#1071 provenance
 /// query. rf#1071 defines this as this adapter crate's `CARGO_PKG_VERSION`,
 /// not the caller's git checkout revision.
@@ -1115,7 +1118,7 @@ impl PluginFactory for ClapPluginFactory {
                 .artifact_sha256
                 .clone()
                 .map(PluginArtifactIdentity::BinarySha256),
-            abi: "clap".to_owned(),
+            abi: ADAPTER_ABI.to_owned(),
             adapter_revision: ADAPTER_REVISION.to_owned(),
         })
     }
