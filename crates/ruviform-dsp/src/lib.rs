@@ -14,6 +14,8 @@
 //!   `math::dsp::biquad` kernel.
 //! - [`FirFilter`] — streaming FIR on `math::dsp::fir` with carried
 //!   delay-line history.
+//! - [`NonFiniteStageBoundary`] — bounded non-finite input inspection and
+//!   propagate/reject/replace application before streaming DSP state updates.
 //! - [`Fft`] — radix-2 complex FFT over planar re/im slices.
 //! - [`LinearResampler`] — streaming linear-interpolation resampler.
 //!
@@ -39,12 +41,17 @@
 pub mod biquad;
 pub mod fft;
 pub mod fir;
+pub mod nonfinite;
 pub mod resample;
 pub mod window;
 
 pub use biquad::{BiquadDesign, BiquadFilter};
 pub use fft::Fft;
 pub use fir::FirFilter;
+pub use nonfinite::{
+    NonFiniteApplyError, NonFiniteInput, NonFiniteScan, NonFiniteStageBoundary,
+    apply_policy_planar_f32, apply_policy_planar_f64, scan_planar_f32, scan_planar_f64,
+};
 pub use resample::LinearResampler;
 pub use window::Window;
 

@@ -1,11 +1,11 @@
 ---
 id: "ADR-0346tWqXR2F0HquURucLu3R"
 type: "adr"
-status: "proposed"
+status: "accepted"
 title: "Issue #1171 非有限 PCM policy seam の配置"
 created: "2026-12-05"
-updated: "2026-12-05"
-owners: []
+updated: "2026-12-09"
+owners: ["scarecrow173"]
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/1171"
@@ -46,7 +46,7 @@ relations:
   deferred-by: []
 metadata:
   adr:
-    decision-makers: []
+    decision-makers: ["scarecrow173"]
     consulted: []
     informed: []
 ---
@@ -97,6 +97,18 @@ io-wav slice が固定した float→integer policy は、WAV encoder が所有�
 
 `replace` の代替値は policy 選択時に確定する必要があるが、数値を policy 型へ含めるか、boundary ごとの設定へ置くかは未決定である。`missing` は AudioLens の欠測意味に近いが、Ruviform が Validity や Provenance の意味を決めることはできない。
 
+## Decision outcome
+
+owner は **Option D layered composition** を採用する。2026-12-09 時点の決定と実装分担は次のとおりである。
+
+1. `ruviform-audio-core` は policy と観測結果の値型だけを所有する。`NonFinitePolicy::{Propagate, Reject, Replace}`、`NonFiniteOutcome`、`NonFiniteSampleKind`、`NonFiniteSampleLocation`、`NonFiniteBlockReport` を置き、走査・置換などの処理は置かない。`missing` は realtime frame output の共通語彙に含めず、offline analysis の欠測意味と Validity/Provenance 写像は consumer に残す。
+2. `ruviform-dsp` は reusable な bounded scan/apply helper と `NonFiniteStageBoundary` を所有する。DSP stage は構築時に policy と有限 replacement を確定し、`inspect` を stateful DSP 呼び出しの前に実行する。`Reject` は非有限 block を stateful processing へ渡さないため、当該呼び出しの通常出力を公開せず履歴を進めない。`Replace` は置換後の有限値で履歴を進める。
+3. `ruviform-audio` の `Session` は terminal device-output seam を所有する。stream 準備時に `SessionNonFiniteConfig` で policy、replacement、notification capacity を確定し、callback 内で frames × channels に有界な scan を行う。`Propagate` は出力を変えず、`Replace` は非有限 sample だけを置き換え、`Reject` は affected block 全体を事前に定めた正のゼロ無音へ置き換える。いずれも device callback の frame 数を維持し、session 内の出力 frame position を進める。
+4. DSP state protection と terminal output sanitation は別層の責務である。`Session` はすでに実行された graph node の内部状態を巻き戻せない。RT playback で `Reject` の履歴保持まで必要な経路は、stateful DSP の前に `ruviform-dsp` の boundary を組み、terminal seamを device-output 契約として重ねる。transport、xrun、underrun の製品解釈は consumer が決める。
+5. replacement 値は policy enum に埋め込まず、boundary ごとの preparation-time config に置く。現行 slice では NaN・正無限大・負無限大に同じ policy を適用し、kind ごとの個別 policy は採用しない。RT zero substitution の replacement は正のゼロとする。
+6. observability は atomic cumulative counter と fixed-size event record の両方とする。event record は `NonFiniteBlockReport`（block position、frames/channels、affected count、outcome、最初の frame/channel/kind）を bounded SPSC ring で RT から非 RT へ渡す。ring full では新しい record を drop し、drop 件数を counter で観測する。counter-only では最初の位置と単位を失うため、counter-only は採用しない。
+7. 代表ケースは `ruviform-audio-test` の independent oracle で検証する。DSP NaN propagation、複数 ±Inf の block rejection、replacement 後の FIR history、device-boundary zero substitution を対象とする。AudioLens/Synvelis への consumer adoption と製品 oracle 接続は `audio-lens#388` / `synvelis#928` の責務であり、この ADR の implementation evidence に含めない。
+
 ## Considered options
 
 ### Option A: shared policy type / pure helper を `ruviform-audio-core` に置く
@@ -134,15 +146,15 @@ consumer-only は製品意味を consumer が所有する点に忠実である�
 | 検証負荷 | helper の単体検証は容易。ただし配置自体が責務違反なら検証しても設計問題は残る | DSP propagation/reject/replace を低い層で検証できる。RT/output は別検証が必要 | RT state と device output を実際の seam で検証できる。consumer-only は同種検証が散る | 層ごとの単体検証と、縦断の代表ケースを分けられる。統合検証の設計は増える |
 | 移行コスト | 値型追加は低い。helper を core へ入れた後で移す場合は公開 API 移行が大きい | DSP 利用者への導入は容易。非 DSP 経路で別設計が必要になり、二度移行することがある | consumer-only は初期コストが低いが、共通化へ移すとき重複実装を抱える | 初期の設計合意コストは高いが、additive に段階導入でき、rollback 範囲を層ごとに限定できる |
 
-## Recommendation（owner decision pending）
+## Recommendation rationale
 
-推奨は **Option D の layered composition** である。ただし、これは owner decision を先取りした最終決定ではない。owner が採用条件と open questions を判断するための推奨として提示する。
+検討時点の推奨は **Option D の layered composition** であり、owner は上記 `Decision outcome` の refinement を加えてこれを採用した。以下は採用時の分担根拠である。
 
 推奨する分担は次のとおりである。
 
 1. `ruviform-audio-core` は、policy 選択を表す値型と境界横断の outcome 語彙だけを持つ。sample を走査する処理は置かない。
 2. `ruviform-dsp` は、planar sample 列に対する bounded な検査・置換 helper と、DSP stage 構築時に policy を受ける統合点を持つ。`propagate` / `reject` / `replace` の DSP 代表ケースはここで検証する。
-3. `ruviform-audio` / session / output 境界は、RT playback で policy を stream 準備時に確定し、callback 内で substitute output と DSP state 更新可否を制御する seam を持つ。frame 数の維持、無音 block の供給、事前確保された notification はこの層が担当する。
+3. `ruviform-audio` / session / output 境界は、RT playback で policy を stream 準備時に確定し、callback 内で terminal substitute output、frame 数維持、事前確保 notification を担う。DSP state 更新可否は stateful DSP の前にある `ruviform-dsp` boundary が担い、両者を layered composition として使う。
 4. AudioLens と Synvelis は、選択する policy と結果の製品意味を所有する。Ruviform は Validity、Provenance、transport 状態、xrun の製品解釈を決めない。
 
 採用条件は次のとおりである。
@@ -161,8 +173,8 @@ consumer-only は製品意味を consumer が所有する点に忠実である�
 | --- | --- | --- | --- |
 | AudioLens の f64 解析と container 接続 | NaN を missing とみなすか、algorithm ごとの NaN 伝播として残すか、どの欠測が support count と Validity を下げるか、Provenance にどう記録するか。f64 精度と container 接続の製品意味 | `NativeAudioFrame` による非破壊 f64 観測、f32↔f64 precision oracle、policy 語彙、offline analysis に再利用できる bounded な検査機構。Validity / Provenance の意味は提供しない | consumer 接続は未実装で Required / NotRun。AudioLens が製品 oracle と artifact 意味を所有する。Ruviform 側 oracle の Pass を転用しない |
 | Synvelis の RT playback graph と device output | 再生グラフの状態遷移、transport 位置、underrun/xrun 解釈、NaN/±Inf を device boundary でゼロ置換するか block reject するか、substituted block を成功した音声と区別する方法 | device boundary port、RT playback seam 候補、事前確保 substitute block、bounded counter/record、`ruviform-audio-test` の deterministic playback pipeline と PCM oracle | consumer 接続は未実装で Required / NotRun。Synvelis が製品状態遷移と実機/仮想 endpoint 検証を所有する。Ruviform 側 seam の contract test とは分ける |
-| `ruviform-audio` / session / output boundary | 製品意味ではなく、RT callback で必要な frame を供給し、policy に従って substitute output と DSP state 更新可否を制御する共通機構 | stream/session 準備時の policy 受け口、prepared silence/substitution buffer、RT-safe notification、非 RT での診断整形 | Ruviform が共通 seam の owner 候補。最終 owner は open question。実装と代表検証は Required / NotRun |
-| `ruviform-dsp` stage | 演算前の非有限値をどう扱うかの共通機械的契約。製品の警告表示や解析意味は持たない | pure helper、stage integration、propagation/rejection/replacement の低層検証 | Ruviform が実施できるが、配置は owner decision 待ち。実装は Required / NotRun |
+| `ruviform-audio` / session / output boundary | 製品意味ではなく、RT callback で必要な frame を供給し、policy に従って terminal substitute output と frame/position accounting を保証する共通機構 | stream/session 準備時の policy 受け口、prepared silence/substitution、RT-safe notification、非 RT での診断整形 | Ruviform が terminal output seam owner。実装済み。consumer の transport/xrun 解釈は対象外 |
+| `ruviform-dsp` stage | 演算前の非有限値をどう扱うかの共通機械的契約。製品の警告表示や解析意味は持たない | pure helper、stage integration、propagation/rejection/replacement の低層検証 | Ruviform が owner。実装済み。代表検証は `ruviform-audio-test` |
 
 AudioLens の公開 evidence では、gap を NaN として展開し、window 単位の NaN 伝播、support count、Validity、record の Provenance stamp を照合する consumer 側 oracle が存在する。これは Ruviform が同じ意味を規定したことを示さない。Synvelis の公開 evidence では、production playback の RT measured window、clip input feeding、RoutingEngine process pump、allocation-free/non-blocking contract、underrun/silence accounting が個別に記録されている。実 OS device backend と実機 audio device は NotRun と記録されており、device output の非有限値 policy が接続済みとは読めない。
 
@@ -192,22 +204,22 @@ io-wav slice の deterministic float→integer policy は変えない。それ�
 
 段階移行の判断点は、実装計画ではなく owner が選ぶべき分岐として残る。第1段階は語彙と低層 helper の採否、第2段階は DSP 代表ケース、第3段階は RT playback seam、第4段階は AudioLens/Synvelis の consumer 接続である。途中で不採用になった場合、既存 io-wav oracle と transparent/precision oracle はそのまま残る。consumer は現状どおり製品側で非有限値を扱うが、共通機構と共通検証語彙は得られない。採用後に rollback する場合、consumer 未接続のうちは additive API の撤去または未使用化で済む。consumer 接続後は pin 更新と製品側 policy の後退を伴うため、Ruviform 側だけの rollback では完結しない。
 
-## Open questions
+## Open questions resolved by owner decision
 
-owner が決める必要がある未確定事項は次のとおりである。本 ADR はこれらを断定しない。
+検討時点の open questions は次のとおり確定した。
 
-1. policy 値型の所有クレートを `ruviform-audio-core` とするか。値型を `ruviform-media-core` や新しい小さな contract crate に置く代替を取るか。
-2. pure helper と DSP stage integration を `ruviform-dsp` に置くか。helper だけを別クレートへ分けるか。
-3. RT playback seam の owner を `ruviform-audio` の session/output 境界とするか、consumer 側の playback owner に留めるか。device adapter 自体は owner としない前提を確認する必要がある。
-4. policy に substitute value を含めるか、boundary ごとの設定に分けるか。NaN と ±Inf を別々に選べる粒度にするか。
-5. block reject 時の transport 位置を進める意味を共通 seam が保証するか、consumer state machine に完全に委ねるか。
-6. consumer 接続の検証 owner は誰か。AudioLens/Synvelis 側の製品 oracle と、Ruviform 側共通 seam の contract test をどの slice で結び付けるか。
-7. DSP NaN propagation/rejection、AudioLens NaN-as-missing、Synvelis device-boundary zero substitution の代表ケースを、それぞれどの後続 slice で実装検証するか。
-8. observability を counter のみで始めるか、fixed-size event record まで必要とするか。notification 欠落時の製品表示を誰が決めるか。
+1. policy 値型は `ruviform-audio-core` に置く。`ruviform-media-core` や新規 contract crate は採用しない。
+2. pure helper と DSP stage integration は `ruviform-dsp` に置く。helper 専用クレートは採用しない。
+3. terminal device-output seam の owner は `ruviform-audio` の `Session` とする。device adapter owner 化は採用しない。DSP state protection は `ruviform-dsp` boundary の責務とし、consumer playback owner は製品状態遷移だけを持つ。
+4. substitute value は policy enum に含めず、boundary ごとの preparation-time config に置く。NaN と ±Inf の個別 policy 化は現行 slice では採用しない。
+5. 連続再生を謳う terminal seam は frame 数と session 内出力位置を進める。transport 位置や xrun/underrun の製品意味は consumer state machine に委ねる。
+6. Ruviform 側代表検証はこの slice の `ruviform-audio-test` independent oracle に置く。AudioLens/Synvelis consumer 接続と製品 oracle 接続は `audio-lens#388` / `synvelis#928` が owner。
+7. DSP NaN propagation/rejection/replacement と device-boundary zero substitution は Ruviform 側で検証する。AudioLens NaN-as-missing と Synvelis 製品状態遷移は consumer slice に残る。
+8. observability は atomic counter と fixed-size event record の両方で始める。ring full の新規 record drop は counter で観測し、欠落をどう製品表示するかは consumer が決める。
 
 ## Consequences of recommendation
 
-推奨を採用すると、policy 語彙を consumer 間で共有しつつ、製品意味を Ruviform へ移さずに済む。DSP の代表ケースは低い層で検証でき、RT playback seam は frame 数、substitute output、state 更新可否を実際の callback 境界で検証できる。consumer は共通機構を使いながら、AudioLens の欠測/Validity/Provenance と Synvelis の transport/RT/device output の意味を独立に決められる。
+推奨を採用すると、policy 語彙を consumer 間で共有しつつ、製品意味を Ruviform へ移さずに済む。DSP の代表ケースは低い層で検証でき、terminal output seam は frame 数、substitute output、位置と通知を実際の callback 境界で検証できる。state 更新可否は DSP boundary の代表検証が保証し、consumer は共通機構を使いながら AudioLens の欠測/Validity/Provenance と Synvelis の transport/RT/device output の意味を独立に決められる。
 
 代償として、複数クレートへ小さな API が増え、owner が語彙・helper・seam の配置を個別に承認する必要がある。API を additive に分割しても、consumer が接続するまでは重複した製品側処理が残る。層をまたぐ代表ケースの検証設計は単独案より複雑になる。owner が `ruviform-audio-core` に値型だけ置くことを認めない場合は、推奨構成の第1段階から再検討が必要である。
 
@@ -215,11 +227,11 @@ owner が決める必要がある未確定事項は次のとおりである。�
 
 ## Verification / evidence
 
-本 ADR は design-only slice の成果物であり、production/test コード、crate manifest、consumer repository を変更しない。Runtime Verification は実行対象の runtime change がないため NotApplicable、Formal Verification は proof/model を追加しないため NotApplicable とする。Markdown/front matter/relative-link 検査、prek、`git diff --check`、lease-only diff の確認は review quality evidence であり、Runtime/Formal Verification Pass と混同しない。
+本 ADR は owner decision と implementation slice を記録する。Runtime Verification は `ruviform-audio-core`、`ruviform-dsp`、`ruviform-audio`、`ruviform-audio-test` の正規 `mise run check/lint/test`、RT 契約へ触れる `mise run test-rt`、および代表ケース test を対象とする。Formal Verification は proof/model を追加しないため NotApplicable とする。Windows で実行できない OS-L1 / EXT-L3 と consumer 製品検証は Pass とみなさず NotRun とする。
 
-検証証跡は [evidence/rf1171/nonfinite-pcm-policy-seam-adr/README.md](../../evidence/rf1171/nonfinite-pcm-policy-seam-adr/README.md) に記録する。既存 oracle の検証済み範囲は [evidence/rf1171/pcm-transfer-precision-oracle/README.md](../../evidence/rf1171/pcm-transfer-precision-oracle/README.md) を参照し、本 ADR はその結果を弱めない。
+検証証跡は [evidence/rf1171/nonfinite-pcm-policy-seam/README.md](../../evidence/rf1171/nonfinite-pcm-policy-seam/README.md) に記録する。design-only slice の証跡は [evidence/rf1171/nonfinite-pcm-policy-seam-adr/README.md](../../evidence/rf1171/nonfinite-pcm-policy-seam-adr/README.md)、既存 oracle の検証済み範囲は [evidence/rf1171/pcm-transfer-precision-oracle/README.md](../../evidence/rf1171/pcm-transfer-precision-oracle/README.md) を参照し、本 slice はそれらの結果を弱めない。
 
-本 slice が直接満たすのは、Issue #1171 受入条件のうち「方針の指定場所、出力値と状態の事後条件、RT 上の制約」を owner が決定できる粒度で整理する部分である。採用 policy の代表ケース検証、AudioLens/Synvelis consumer 検証、3OS CI、merge 後 main SHA の統合検証は Required / NotRun のまま残る。
+本 slice が直接満たすのは、Issue #1171 受入条件のうち Ruviform 側の owner decision、policy 語彙、DSP boundary、terminal device-output seam、bounded notification、代表ケースの independent oracle 検証である。AudioLens/Synvelis consumer 検証、3OS CI、merge 後 main SHA の統合検証は Required / NotRun のまま残る。
 
 ## More Information
 
