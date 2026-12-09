@@ -1,5 +1,20 @@
-=== rerun 1 2026-12-09T15:22:52Z ===
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+detach_receipt rerun log
+target_head_sha: 8fe8dc687eb5e3664adea02878de1c133544be11
+os_arch: windows x86_64
+command: cargo test --locked -p ruviform-audio-plugin-bridge --test detach_receipt production_attach_exposes_l1_detach_token_and_node_drop_completes_it
+runs: 5
+=== rerun 1 2026-12-09T18:39:37Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.30s
+     Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-1eb84fd2f86ab955.exe)
+
+running 1 test
+test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.33s
+
+result: PASS
+=== rerun 2 2026-12-09T18:39:40Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
      Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-1eb84fd2f86ab955.exe)
 
 running 1 test
@@ -8,44 +23,35 @@ test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... ok
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
 
 result: PASS
-=== rerun 2 2026-12-09T15:22:53Z ===
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.30s
+=== rerun 3 2026-12-09T18:39:41Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s
      Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-1eb84fd2f86ab955.exe)
 
 running 1 test
 test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.81s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
 
 result: PASS
-=== rerun 3 2026-12-09T15:22:55Z ===
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
+=== rerun 4 2026-12-09T18:39:42Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
      Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-1eb84fd2f86ab955.exe)
 
 running 1 test
 test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
 
 result: PASS
-=== rerun 4 2026-12-09T15:22:57Z ===
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
+=== rerun 5 2026-12-09T18:39:44Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
      Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-1eb84fd2f86ab955.exe)
 
 running 1 test
 test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
-
-result: PASS
-=== rerun 5 2026-12-09T15:22:58Z ===
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s
-     Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-1eb84fd2f86ab955.exe)
-
-running 1 test
-test production_attach_exposes_l1_detach_token_and_node_drop_completes_it ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
 
 result: PASS
 summary: pass=5 fail=0
+finished_utc: 2026-12-09T18:39:45Z
