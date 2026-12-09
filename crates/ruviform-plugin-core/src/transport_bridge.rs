@@ -569,6 +569,28 @@ mod tests {
     }
 
     #[test]
+    fn ppqn_conversion_preserves_half_frame_phase() {
+        let mut tempo_builder = ruviform_media_core::TempoMapBuilder::new();
+        tempo_builder.add_tempo_event(ruviform_media_core::TempoEvent::at(
+            ruviform_media_core::BeatPosition::from_int(0),
+            3_000_000,
+        ));
+        let map = tempo_builder.build().unwrap();
+        let project_ppqn = Ppqn::new(480).unwrap();
+        let adapter_ppqn = i64::from(ruviform_media_core::PPQN.ticks_per_quarter());
+
+        for frame in [7_603, 7_605, 7_681] {
+            let info = call_transport_info(&ctx(frame), 0, Some(&map), Some(project_ppqn));
+            let musical = info.musical().expect("complete musical source");
+            let adapter_position = musical.position_ticks * adapter_ppqn / i64::from(musical.ppqn);
+            assert_eq!(
+                adapter_position, frame,
+                "half-frame phase must survive project PPQN480 to adapter PPQN960 conversion"
+            );
+        }
+    }
+
+    #[test]
     fn event_list_offsets_are_process_relative() {
         // Span [100,256): event at engine frame 120 lands at offset 20
         // in a call starting at 100; event at 100 lands at 0.
