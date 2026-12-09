@@ -95,7 +95,7 @@ sample table は compressed declaration を authoritative として保持する�
 
 ### Skipped boxes
 
-解釈しない box は `IsobmffSkippedBox` に raw fourcc path、header offset、総 size を記録する。path は ancestor-to-leaf で、`moov/trak/...` の文字列変換を consumer へ強いない。`mdat`、sample entry 内の codec-specific box、unknown metadata box、構造上辿った known container 内の unknown child が対象である。解釈した `elst` などは skipped に含めない。上限超過時のみ `skipped_boxes` fact を `Unsupported` にする。
+解釈しない box は `IsobmffSkippedBox` に raw fourcc path、header offset、総 size を記録する。path は ancestor-to-leaf で、`moov/trak/...` の文字列変換を consumer へ強いない。`mdat`、sample entry 内の codec-specific box、unknown metadata box、構造上辿った known container 内の unknown child が対象である。sound/video sample entry では base field 後の child box を走査し、`stsd/<sample-entry>/<child>` を記録する。codec-private layout を推測せず、container と分かる QuickTime `wave` だけを深さ 8 まで再帰走査する。解釈した `elst` などは skipped に含めない。上限超過時のみ `skipped_boxes` fact を `Unsupported` にする。
 
 ### WAV/AVI residual status
 

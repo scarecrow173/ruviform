@@ -442,7 +442,49 @@ fn parse_video_entry(body: &[u8], format: [u8; 4]) -> ScanResult<IsobmffSampleEn
     }))
 }
 
-fn parse_stsd(body: &[u8], handler: Option<[u8; 4]>) -> ScanResult<Vec<IsobmffSampleEntry>> {
+fn record_sample_entry_children(
+    body: &[u8],
+    start: usize,
+    end: usize,
+    base: u64,
+    path: &[[u8; 4]],
+    skipped: &mut Skipped,
+    depth: usize,
+) -> ScanResult<()> {
+    if depth > 8 {
+        return Err(ScanError::Unsupported);
+    }
+    let mut at = start;
+    while let Some(child) = next_mem_box(body, at, end)? {
+        let absolute = base + child.offset as u64;
+        let child_path = child_path(path, child.tag);
+        skipped.push(child_path.clone(), absolute, child.size as u64);
+        // QuickTime `wave` is a container wrapper inside sound sample
+        // entries. Other codec-specific boxes have codec-private layouts,
+        // so only `wave` is traversed further.
+        if &child.tag == b"wave" {
+            record_sample_entry_children(
+                body,
+                child.body_start,
+                child.body_end,
+                base,
+                &child_path,
+                skipped,
+                depth + 1,
+            )?;
+        }
+        at = child.next;
+    }
+    Ok(())
+}
+
+fn parse_stsd(
+    body: &[u8],
+    handler: Option<[u8; 4]>,
+    base: u64,
+    stbl_path: &[[u8; 4]],
+    skipped: &mut Skipped,
+) -> ScanResult<Vec<IsobmffSampleEntry>> {
     if body.len() < 8 {
         return Err(ScanError::Malformed);
     }
@@ -450,6 +492,7 @@ fn parse_stsd(body: &[u8], handler: Option<[u8; 4]>) -> ScanResult<Vec<IsobmffSa
     if count > MAX_TABLE_ENTRIES {
         return Err(ScanError::Unsupported);
     }
+    let stsd_path = child_path(stbl_path, *b"stsd");
     let mut entries = Vec::with_capacity(count);
     let mut at = 8;
     while let Some(child) = next_mem_box(body, at, body.len())? {
@@ -459,6 +502,25 @@ fn parse_stsd(body: &[u8], handler: Option<[u8; 4]>) -> ScanResult<Vec<IsobmffSa
             Some(tag) if tag == *b"vide" => parse_video_entry(entry_body, child.tag)?,
             _ => IsobmffSampleEntry::Other { format: child.tag },
         };
+        let children_at = match (handler, entry) {
+            (Some(tag), IsobmffSampleEntry::Sound(_)) if tag == *b"soun" => {
+                Some(if be_u16(entry_body, 8)? == 0 { 28 } else { 44 })
+            }
+            (Some(tag), IsobmffSampleEntry::Video(_)) if tag == *b"vide" => Some(78),
+            _ => None,
+        };
+        if let Some(children_at) = children_at {
+            let entry_path = child_path(&stsd_path, child.tag);
+            record_sample_entry_children(
+                entry_body,
+                children_at,
+                entry_body.len(),
+                base + child.body_start as u64,
+                &entry_path,
+                skipped,
+                0,
+            )?;
+        }
         entries.push(entry);
         at = child.next;
     }
@@ -808,7 +870,15 @@ fn parse_stbl(
         let absolute = base + child.offset as u64;
         match &child.tag {
             b"stsd" => {
-                duplicate |= stsd.replace(parse_stsd(child_body, handler)).is_some();
+                duplicate |= stsd
+                    .replace(parse_stsd(
+                        child_body,
+                        handler,
+                        base + child.body_start as u64,
+                        &path,
+                        skipped,
+                    ))
+                    .is_some();
             }
             b"stts" => {
                 duplicate |= stts.replace(parse_stts(child_body)).is_some();
@@ -986,11 +1056,12 @@ fn parse_mdia(
                 let mut minf_at = 0;
                 while let Some(minf_child) = next_mem_box(child_body, minf_at, child_body.len())? {
                     let minf_body = &child_body[minf_child.body_start..minf_child.body_end];
-                    let minf_absolute = absolute + minf_child.offset as u64;
+                    let minf_base = base + child.body_start as u64;
+                    let minf_absolute = minf_base + minf_child.offset as u64;
                     if &minf_child.tag == b"stbl" {
                         stbl = Some(parse_stbl(
                             minf_body,
-                            absolute + minf_child.body_start as u64,
+                            minf_base + minf_child.body_start as u64,
                             handler_value,
                             file_len,
                             skipped,
@@ -1047,7 +1118,7 @@ fn parse_trak(
                 let mut edts_at = 0;
                 while let Some(edts_child) = next_mem_box(child_body, edts_at, child_body.len())? {
                     let edts_body = &child_body[edts_child.body_start..edts_child.body_end];
-                    let edts_base = absolute + 8;
+                    let edts_base = base + child.body_start as u64;
                     let edts_absolute = edts_base + edts_child.offset as u64;
                     if &edts_child.tag == b"elst" {
                         edit_list = fact(parse_elst(edts_body));

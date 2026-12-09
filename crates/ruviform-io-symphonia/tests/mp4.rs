@@ -50,6 +50,9 @@ enum Entry {
     },
 }
 
+// Fixture switches mirror independent box-emission choices; a state machine would
+// make mutually compatible combinations harder to express.
+#[allow(clippy::struct_excessive_bools)]
 struct Track {
     id: u32,
     handler: [u8; 4],
@@ -71,6 +74,7 @@ struct Track {
     /// Emit unknown boxes for skipped-path observation coverage.
     skip_in_trak: bool,
     skip_in_stbl: bool,
+    skip_in_sample_entry: bool,
     /// Chunk payloads in mdat order.
     chunks: Vec<Vec<u8>>,
     /// `stsz` per-sample sizes.
@@ -192,7 +196,7 @@ fn write_mp4(spec: &Spec) -> Vec<u8> {
         let mut stbl = Vec::new();
         let mut stsd = full_body(0, &[]);
         stsd.extend_from_slice(&1u32.to_be_bytes());
-        let (etag, ebody) = match &t.entry {
+        let (etag, mut ebody) = match &t.entry {
             Entry::Sound {
                 codec,
                 channels,
@@ -206,6 +210,20 @@ fn write_mp4(spec: &Spec) -> Vec<u8> {
                 height,
             } => (codec, video_body(*width, *height)),
         };
+        if t.skip_in_sample_entry && matches!(t.entry, Entry::Sound { .. }) {
+            // Codec-specific child boxes are part of the sample-entry
+            // byte layout even though the observer does not interpret them.
+            let esds = [
+                0, 0, 0, 0, // full-box header
+                0x03, 0x15, 0, 1, 0, // ES descriptor, length 21
+                0x04, 0x0d, 0, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x06, 0x01,
+                0x02, // SL config, predefined MP4
+            ];
+            put_box(&mut ebody, b"esds", &esds);
+            let mut wave = Vec::new();
+            put_box(&mut wave, b"zzwv", b"nested-unknown");
+            put_box(&mut ebody, b"wave", &wave);
+        }
         put_box(&mut stsd, etag, &ebody);
         put_box(&mut stbl, b"stsd", &stsd);
 
@@ -331,6 +349,7 @@ fn pcm_mp4() -> Vec<u8> {
             wide_offsets: false,
             skip_in_trak: false,
             skip_in_stbl: false,
+            skip_in_sample_entry: false,
             chunks: vec![chunk],
             sizes: vec![4; 4],
         }],
@@ -361,6 +380,7 @@ fn av_mp4() -> Vec<u8> {
                 wide_offsets: false,
                 skip_in_trak: false,
                 skip_in_stbl: false,
+                skip_in_sample_entry: false,
                 chunks: vec![vec![0u8; 8]],
                 sizes: vec![2; 4],
             },
@@ -382,6 +402,7 @@ fn av_mp4() -> Vec<u8> {
                 wide_offsets: false,
                 skip_in_trak: false,
                 skip_in_stbl: false,
+                skip_in_sample_entry: false,
                 chunks: vec![vec![0xAAu8; 8]],
                 sizes: vec![4; 2],
             },
@@ -414,6 +435,7 @@ fn rich_mp4(elst: Option<Vec<(u32, i32)>>, stss: Option<Vec<u32>>) -> Vec<u8> {
             wide_offsets: true,
             skip_in_trak: true,
             skip_in_stbl: true,
+            skip_in_sample_entry: true,
             chunks: vec![vec![0; 4], vec![0; 4], vec![0; 2], vec![0; 2]],
             sizes: vec![2; 6],
         }],
@@ -554,14 +576,29 @@ mod mp4 {
         observation
     }
 
+    fn box_header_offset(bytes: &[u8], tag: &[u8; 4]) -> u64 {
+        let tag_at = bytes
+            .windows(4)
+            .position(|window| window == tag)
+            .expect("box tag must exist");
+        u64::try_from(tag_at - 4).unwrap()
+    }
+
+    fn skipped_box<'a>(
+        skipped: &'a [ruviform_media_io::IsobmffSkippedBox],
+        path: &[[u8; 4]],
+    ) -> &'a ruviform_media_io::IsobmffSkippedBox {
+        skipped
+            .iter()
+            .find(|item| item.path == path)
+            .unwrap_or_else(|| panic!("missing skipped box path {path:?}"))
+    }
+
     #[test]
     fn observation_exposes_lossless_tables_chunks_and_skipped_paths() {
         use ruviform_media_io as mio;
-        let demuxer = io_symphonia::open_demuxer(std::io::Cursor::new(rich_mp4(
-            Some(vec![(4, 2)]),
-            Some(vec![1, 5]),
-        )))
-        .unwrap();
+        let bytes = rich_mp4(Some(vec![(4, 2)]), Some(vec![1, 5]));
+        let demuxer = io_symphonia::open_demuxer(std::io::Cursor::new(bytes.clone())).unwrap();
         let observation = isobmff_observation(&demuxer);
         assert_eq!(observation.semantics_version, 1);
         assert_eq!(
@@ -691,10 +728,45 @@ mod mp4 {
                 .iter()
                 .any(|item| item.path == vec![*b"moov", *b"trak", *b"zztr"])
         );
-        assert!(
-            skipped.iter().any(|item| item.path
-                == vec![*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"zzst"])
+
+        let minf_child = skipped_box(skipped, &[*b"moov", *b"trak", *b"mdia", *b"minf", *b"smhd"]);
+        assert_eq!(minf_child.offset, box_header_offset(&bytes, b"smhd"));
+        assert_eq!(minf_child.size, 16);
+
+        let stbl_child = skipped_box(
+            skipped,
+            &[*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"zzst"],
         );
+        assert_eq!(stbl_child.offset, box_header_offset(&bytes, b"zzst"));
+        assert_eq!(stbl_child.size, 17);
+
+        let esds = skipped_box(
+            skipped,
+            &[
+                *b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"stsd", *b"sowt", *b"esds",
+            ],
+        );
+        assert_eq!(esds.offset, box_header_offset(&bytes, b"esds"));
+        assert_eq!(esds.size, 35);
+
+        let wave = skipped_box(
+            skipped,
+            &[
+                *b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"stsd", *b"sowt", *b"wave",
+            ],
+        );
+        assert_eq!(wave.offset, box_header_offset(&bytes, b"wave"));
+        assert_eq!(wave.size, 30);
+
+        let nested = skipped_box(
+            skipped,
+            &[
+                *b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"stsd", *b"sowt", *b"wave",
+                *b"zzwv",
+            ],
+        );
+        assert_eq!(nested.offset, box_header_offset(&bytes, b"zzwv"));
+        assert_eq!(nested.size, 22);
     }
 
     #[test]
