@@ -1,0 +1,132 @@
+{
+  "schema": "rf1242.generic-l1-artifact-runner.v1",
+  "issue": "ruviform#1242",
+  "slice": "first-slice-generic-l1-artifact-runner",
+  "design": "docs/designs/rf1242-generic-l1-artifact-runner.md",
+  "contract": {
+    "runner_shape": "per-adapter production artifact runner binaries",
+    "runners": [
+      "ruviform-plugin-vst3-artifact-runner",
+      "ruviform-plugin-clap-artifact-runner"
+    ],
+    "argv": [
+      "--ruviform-plugin-artifact <path>",
+      "--ruviform-plugin-artifact-sha256 <64 lowercase hex chars>",
+      "--ruviform-plugin-adapter-identity <adapter-token>"
+    ],
+    "wire_version": 14,
+    "wire_version_policy": "exact single version; no negotiated range",
+    "frame_indexed_pcm_contract": "l1.frame_indexed_pcm.v1",
+    "default_pcm_delivery_contract": "legacy block-count contract",
+    "gui_capability_source": "child Hello.capabilities only; no launcher inference and no Docked promotion",
+    "fallbacks": []
+  },
+  "positive_controls": [
+    {
+      "abi": "vst3",
+      "test": "generic_artifact_runner_serves_vst3_from_arbitrary_staging_path",
+      "artifact_sha256": "86bc0a509b7859bd2430524e49bd87e50d9bd0f30f886478ef142fce7ac2948f",
+      "artifact_staging": "per-test temporary directory outside the runner executable directory",
+      "runner_sha256_at_measurement": "343844e9d3467a05e8fd2a89580605178a7e1bc7432626242286d1750ac5d0d8",
+      "observed": [
+        "out-of-process child spawn",
+        "Scan descriptor handshake",
+        "instance resolution by plugin id",
+        "Initialize/Activate/StartProcessing",
+        "frame-indexed PCM endpoint attach",
+        "three endpoint process submissions",
+        "provenance artifact/abi/host_mode match",
+        "controlled StopProcessing/Deactivate/Destroy"
+      ],
+      "result": "pass"
+    },
+    {
+      "abi": "clap",
+      "test": "generic_artifact_runner_serves_clap_from_arbitrary_staging_path",
+      "artifact_sha256": "5637a77bfbd5c05d2158d8679d4ebee4b8764fe5d0c596ded0d168389f31c235",
+      "artifact_staging": "per-test temporary directory outside the runner executable directory",
+      "runner_sha256_at_measurement": "09aad797f769f9882f02d01a6680c6039be64a891c1b629d89d0141e1709a359",
+      "observed": [
+        "out-of-process child spawn",
+        "Scan descriptor handshake",
+        "instance resolution by plugin id",
+        "Initialize/Activate/StartProcessing",
+        "frame-indexed PCM endpoint attach",
+        "three endpoint process submissions",
+        "provenance artifact/abi/host_mode match",
+        "controlled StopProcessing/Deactivate/Destroy"
+      ],
+      "result": "pass"
+    }
+  ],
+  "negative_controls": [
+    {
+      "test": "generic_artifact_runner_rejects_descriptor_identity_mismatch",
+      "abis": ["vst3", "clap"],
+      "expected_boundary": "child scan handshake",
+      "result": "pass"
+    },
+    {
+      "test": "generic_artifact_runner_rejects_adapter_identity_mismatch",
+      "abis": ["vst3", "clap"],
+      "expected_boundary": "pre-Hello child launch validation",
+      "result": "pass"
+    },
+    {
+      "test": "generic_artifact_runner_rejects_artifact_digest_mismatch",
+      "abis": ["vst3", "clap"],
+      "expected_boundary": "pre-Hello child load-provenance validation",
+      "result": "pass"
+    },
+    {
+      "test": "generic_artifact_runner_rejects_missing_artifact_path",
+      "abis": ["vst3", "clap"],
+      "expected_boundary": "child artifact load failure",
+      "result": "pass"
+    },
+    {
+      "test": "generic_artifact_runner_rejects_unsupported_artifact",
+      "abis": ["vst3", "clap"],
+      "expected_boundary": "child adapter load/scan failure",
+      "result": "pass"
+    }
+  ],
+  "verification": [
+    {
+      "command": "mise run test-l1-real-plugin",
+      "result": "pass",
+      "generic_artifact_runner_tests": {
+        "vst3": {"passed": 6, "failed": 0},
+        "clap": {"passed": 6, "failed": 0}
+      }
+    },
+    {
+      "command": "mise run fmt-check",
+      "result": "pass"
+    },
+    {
+      "command": "mise run check-l1-real-plugin",
+      "result": "pass"
+    },
+    {
+      "command": "mise run lint-l1-real-plugin",
+      "result": "pass"
+    },
+    {
+      "command": "mise run check/lint/test for ruviform-plugin-core, ruviform-plugin-export and ruviform-plugin-host",
+      "result": "pass",
+      "detail": "plugin-core full tests passed; plugin-export full tests passed; plugin-host library tests passed (290 passed, 0 failed)"
+    },
+    {
+      "command": "mise run test-rt",
+      "result": "not-run",
+      "rationale": "this slice changes plugin-core/host/export/adapter L1 process-boundary code and does not change ruviform-rt or RT scheduling/allocation code"
+    }
+  ],
+  "out_of_scope": [
+    "OpenGuiMode::Docked implementation",
+    "native docked editor attach",
+    "floating/generic GUI capability promotion",
+    "production packaging/install discovery of adapter runners"
+  ]
+}
