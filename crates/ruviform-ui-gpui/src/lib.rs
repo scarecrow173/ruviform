@@ -245,7 +245,7 @@ mod gpui_driver {
         /// into it and [`GpuiDriver::component_bounds`] reads it for
         /// real-OS input targeting (Issue #313). `None` for windows
         /// opened without a mounted view.
-        component_bounds: Option<crate::render::ComponentBounds>,
+        component_bounds: Option<crate::painted::ComponentBounds>,
         ready: bool,
         pending_focus: Option<bool>,
         scale_factor: f32,
@@ -586,18 +586,36 @@ mod gpui_driver {
             self.inner.borrow().exited
         }
 
-        /// The last-painted bounds of every recorded component in
-        /// `window`, in window-client logical pixels — the same map
-        /// the pointer hit-test path uses, exposed for real-OS input
-        /// targeting (Issue #313: an OS-level click must be aimed at
-        /// measured geometry, never a hard-coded position).
+        fn paint_store(
+            &self,
+            window: WindowId,
+        ) -> Result<(crate::painted::ComponentBounds, f64), UiError> {
+            let (store, scale_factor) = {
+                let inner = self.inner.borrow();
+                let Some(slot) = inner.windows.get(&window) else {
+                    return Err(UiError::host(format!("no window {window}")));
+                };
+                (slot.component_bounds.clone(), f64::from(slot.scale_factor))
+            };
+            let Some(store) = store else {
+                return Err(UiError::host(format!(
+                    "window {window} has no mounted view — no component bounds"
+                )));
+            };
+            Ok((store, scale_factor))
+        }
+
+        /// The last-painted logical bounds of every component recorded in
+        /// the current frame, in window-client logical pixels. This legacy
+        /// compatibility map intentionally carries geometry only; new
+        /// real-input consumers must use [`Self::painted_component`] or
+        /// [`Self::painted_input_target`], which expose the mounted/hidden/
+        /// disabled distinction this map cannot represent.
         ///
-        /// Only components that paint a recorded canvas (controls,
-        /// viz surfaces) appear; entries refresh on each paint, so a
-        /// query before the first frame or after a spec change that
-        /// removed the component returns a stale-free but possibly
-        /// empty/incomplete map — callers must treat a missing key as
-        /// "not yet laid out", not as a zero-size component.
+        /// Entries are invalidated at each render-frame boundary, so a key
+        /// absent here means absent, hidden, not yet painted in the current
+        /// frame, or a component kind without a recording path — callers
+        /// must not treat a missing key as a successful zero-size target.
         ///
         /// # Errors
         /// [`UiError::Host`] when `window` is unknown or was opened
@@ -607,23 +625,129 @@ mod gpui_driver {
             &self,
             window: WindowId,
         ) -> Result<BTreeMap<ComponentKey, LogicalRect>, UiError> {
-            let store = {
-                let inner = self.inner.borrow();
-                let Some(slot) = inner.windows.get(&window) else {
-                    return Err(UiError::host(format!("no window {window}")));
-                };
-                slot.component_bounds.clone()
-            };
-            let Some(store) = store else {
-                return Err(UiError::host(format!(
-                    "window {window} has no mounted view — no component bounds"
-                )));
-            };
+            let (store, _) = self.paint_store(window)?;
             Ok(store
                 .borrow()
-                .iter()
-                .map(|(key, bounds)| (key.clone(), crate::render::logical_rect_of(*bounds)))
+                .entries()
+                .filter_map(|(key, entry)| {
+                    entry
+                        .bounds
+                        .map(|bounds| (key.clone(), crate::render::logical_rect_of(bounds)))
+                })
                 .collect())
+        }
+
+        /// Machine-readable paint/input state for every mounted component
+        /// in `window`, keyed by stable component identity. The record
+        /// carries the window identity, scale factor, logical bounds,
+        /// capture-coordinate conversion, visible/enabled bits, and a
+        /// fail-closed status. `visible` is renderer visibility in the
+        /// active tree, not an OS-occlusion claim.
+        ///
+        /// Coordinates: `window_logical` has the window client origin;
+        /// `capture_physical` is the same rectangle multiplied by
+        /// `scale_factor` and is the coordinate space of
+        /// [`Self::capture_window`]'s client-area pixels. OS screen input
+        /// additionally needs the physical client origin from
+        /// [`Self::window_geometry`].
+        ///
+        /// # Errors
+        /// [`UiError::Host`] when `window` is unknown or has no mounted view.
+        pub fn painted_components(
+            &self,
+            window: WindowId,
+        ) -> Result<BTreeMap<ComponentKey, crate::painted::PaintedComponent>, UiError> {
+            let (store, scale_factor) = self.paint_store(window)?;
+            let store = store.borrow();
+            let frame = store.frame();
+            Ok(store
+                .entries()
+                .map(|(key, entry)| {
+                    (
+                        key.clone(),
+                        crate::painted::painted_component_of(
+                            window,
+                            key,
+                            Some(entry),
+                            scale_factor,
+                            frame,
+                        ),
+                    )
+                })
+                .collect())
+        }
+
+        /// Machine-readable paint/input state for one stable component key.
+        /// Unlike [`Self::component_bounds`], a nonexistent key returns a
+        /// structured [`crate::painted::PaintedComponentStatus::NotMounted`]
+        /// record rather than looking like an empty-map pass.
+        ///
+        /// Tab keys are mounted addressable identities (host-level aliases
+        /// of their child component), so they return a structured
+        /// `not_targetable` record — never `not_mounted`. The ledger records
+        /// geometry only under canonical component keys; query the child's
+        /// canonical key for a tab's content geometry.
+        ///
+        /// # Errors
+        /// [`UiError::Host`] when `window` is unknown or has no mounted view.
+        pub fn painted_component(
+            &self,
+            window: WindowId,
+            component: &ComponentKey,
+        ) -> Result<crate::painted::PaintedComponent, UiError> {
+            let (store, scale_factor) = self.paint_store(window)?;
+            let store = store.borrow();
+            Ok(crate::painted::painted_component_of(
+                window,
+                component,
+                store.entry(component),
+                scale_factor,
+                store.frame(),
+            ))
+        }
+
+        /// Resolves `component` in `window` to a same-run real-input target
+        /// without requiring semantic knowledge of the component. Only a
+        /// current, nonzero, enabled [`crate::painted::PaintedComponentStatus::Ready`]
+        /// record succeeds. Hidden, not-yet-painted, disabled, degenerate,
+        /// unsupported-kind, and nonexistent components are distinct errors,
+        /// never an empty/default rectangle.
+        ///
+        /// The returned bounds are not OS screen coordinates: use
+        /// `window_logical` with [`Self::window_geometry`] for input
+        /// injection, or `capture_physical` for same-window capture pixels.
+        ///
+        /// # Errors
+        /// [`crate::painted::PaintedInputTargetError::Window`] when the
+        /// window oracle is unavailable, or
+        /// [`crate::painted::PaintedInputTargetError::Component`] when the
+        /// component is not a current enabled target.
+        pub fn painted_input_target(
+            &self,
+            window: WindowId,
+            component: &ComponentKey,
+        ) -> Result<crate::painted::PaintedComponent, crate::painted::PaintedInputTargetError>
+        {
+            let painted = self.painted_component(window, component).map_err(|error| {
+                crate::painted::PaintedInputTargetError::Window {
+                    window,
+                    detail: error.to_string(),
+                }
+            })?;
+            if painted.status == crate::painted::PaintedComponentStatus::Ready {
+                return Ok(painted);
+            }
+            Err(crate::painted::PaintedInputTargetError::Component {
+                component: component.clone(),
+                status: painted.status,
+                detail: format!(
+                    "painted input target is {}; visible={} enabled={} bounds_present={}",
+                    painted.status.as_str(),
+                    painted.visible,
+                    painted.enabled,
+                    painted.bounds.is_some()
+                ),
+            })
         }
 
         /// Runs the GPUI application event loop, delivering
@@ -1144,7 +1268,7 @@ mod gpui_driver {
         cx: &mut App,
     ) -> (
         Entity<crate::render::RvfView>,
-        crate::render::ComponentBounds,
+        crate::painted::ComponentBounds,
     ) {
         let sink = IntentSink {
             inner: inner.clone(),
@@ -1159,7 +1283,8 @@ mod gpui_driver {
                 .map(|s| s.surface_bindings.clone())
                 .unwrap_or_default(),
         };
-        let bounds: crate::render::ComponentBounds = Rc::new(RefCell::new(BTreeMap::new()));
+        let bounds: crate::painted::ComponentBounds =
+            Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default()));
         let view_bounds = bounds.clone();
         let view = cx.new(|cx| {
             crate::render::RvfView::mounted(
@@ -1596,6 +1721,18 @@ pub use gpui_driver::surface::{GpuiSurfaceAdapter, SharedSurface};
 pub use gpui_driver::windowed_io::{UiSide, WindowedIo};
 #[cfg(feature = "gpui")]
 pub use gpui_driver::{GpuiDriver, IntentSink, ViewMount};
+
+/// Issue #1245 painted-component oracle shared by the renderer and the
+/// public driver surface. The module is private so GPUI types never leak;
+/// its driver-neutral DTOs are re-exported below.
+#[cfg(feature = "gpui")]
+mod painted;
+
+#[cfg(feature = "gpui")]
+pub use painted::{
+    CaptureCoordinateSpace, CaptureRect, PaintedComponent, PaintedComponentBounds,
+    PaintedComponentStatus, PaintedCoordinateSpace, PaintedInputTargetError,
+};
 
 /// Issue #387 — GPUI Controls/Viz renderer: `ViewSpec` → element
 /// projection, pointer/key → `ControlInput` normalization, and

@@ -41,6 +41,7 @@ use ruviform_ui_theme::ResolvedTheme;
 
 use crate::IntentSink;
 use crate::gpui_driver::surface::SharedSurface;
+use crate::painted::ComponentBounds;
 
 /// `op` carried on the [`Intent`] envelope for every projected
 /// [`ruviform_ui::behavior::CommandIntent`] — the Action-channel
@@ -232,11 +233,6 @@ pub(crate) struct SlotMount {
     /// live by the consumer, read each frame by the renderer.
     pub bindings: Rc<RefCell<BTreeMap<ComponentKey, SurfaceSlotId>>>,
 }
-
-/// `ComponentKey → last-painted bounds` store shared between the
-/// mounted view (writer, during paint) and the driver (reader, for
-/// real-OS input targeting — Issue #313).
-pub(crate) type ComponentBounds = Rc<RefCell<BTreeMap<ComponentKey, Bounds<Pixels>>>>;
 
 /// Driver-owned channels a mounted view needs beyond its spec:
 /// the `post_event` inbox, the native-slot mount, and the
@@ -507,6 +503,76 @@ fn input_plan(spec: &InputSpec, editor: Option<&InputEditor>) -> InputPlan {
     }
 }
 
+/// Whether this component kind records painted bounds for the real-input
+/// oracle. `Toggle` is intentionally absent: its legacy renderer never had
+/// the Issue #313 canvas contract, and this issue does not widen that scope.
+fn painted_bounds_targetable(spec: &ComponentSpec) -> bool {
+    matches!(
+        spec,
+        ComponentSpec::Fader(_)
+            | ComponentSpec::Seek(_)
+            | ComponentSpec::Knob(_)
+            | ComponentSpec::Waveform(_)
+            | ComponentSpec::Meter(_)
+            | ComponentSpec::TimeAxis(_)
+            | ComponentSpec::Table(_)
+            | ComponentSpec::Button(_)
+            | ComponentSpec::Input(_)
+            | ComponentSpec::Spectrogram(_)
+            | ComponentSpec::NativeSlot(_)
+    )
+}
+
+/// Stable mounted-component registry for the paint ledger. The traversal
+/// covers inactive tab children too: mounted-but-hidden is a distinct
+/// oracle state from not-mounted. Tab keys are registered as
+/// non-targetable entries because the view host mounts them as aliases of
+/// their child component — they are addressable mounted identities, so the
+/// oracle must answer `not_targetable` rather than `not_mounted`; geometry
+/// is recorded only under canonical component keys. `enabled` is the host
+/// authority sampled here for every key, including ones that end up hidden.
+fn painted_bounds_registry(
+    host: &ViewHost,
+) -> BTreeMap<ComponentKey, crate::painted::MountedPaintProfile> {
+    fn profile(
+        host: &ViewHost,
+        key: &ComponentKey,
+        targetable: bool,
+    ) -> crate::painted::MountedPaintProfile {
+        crate::painted::MountedPaintProfile {
+            targetable,
+            enabled: host.input_enabled(key).unwrap_or(false),
+        }
+    }
+    fn walk(
+        host: &ViewHost,
+        spec: &ComponentSpec,
+        out: &mut BTreeMap<ComponentKey, crate::painted::MountedPaintProfile>,
+    ) {
+        let targetable = painted_bounds_targetable(spec);
+        out.insert(spec.key().clone(), profile(host, spec.key(), targetable));
+        match spec {
+            ComponentSpec::Panel(panel) => {
+                for child in &panel.children {
+                    walk(host, child, out);
+                }
+            }
+            ComponentSpec::Tabs(tabs) => {
+                for tab in &tabs.tabs {
+                    out.insert(tab.key.clone(), profile(host, &tab.key, false));
+                    walk(host, &tab.child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = BTreeMap::new();
+    if let Some(spec) = host.spec() {
+        walk(host, &spec.root, &mut out);
+    }
+    out
+}
+
 pub struct RvfView {
     host: ViewHost,
     palette: ViewPalette,
@@ -537,6 +603,15 @@ pub struct RvfView {
 }
 
 impl RvfView {
+    /// Initializes the mounted-component ledger without claiming any paint
+    /// measurement. `render` repeats this at every frame boundary; calling it
+    /// on mount/update is what lets an early query distinguish mounted but
+    /// not-yet-painted from a nonexistent key.
+    fn prime_bounds_registry(&self) {
+        let registry = painted_bounds_registry(&self.host);
+        self.bounds.borrow_mut().prime_spec(&registry);
+    }
+
     /// Replaces the mounted spec at the current generation and repaints —
     /// the driver's [`crate::GpuiDriver::update_view`] apply step. A
     /// rejected spec leaves the mounted tree untouched.
@@ -547,6 +622,9 @@ impl RvfView {
     ) -> Result<(), ViewError> {
         let generation = self.host.generation();
         let result = self.host.update(spec, generation).map(|_| ());
+        if result.is_ok() {
+            self.prime_bounds_registry();
+        }
         self.flush_events(cx);
         result
     }
@@ -560,11 +638,11 @@ impl RvfView {
         palette: ViewPalette,
         intent_handler: impl FnMut(Intent) + 'static,
     ) -> Self {
-        Self {
+        let view = Self {
             host,
             palette,
             intent_handler: Box::new(intent_handler),
-            bounds: Rc::new(RefCell::new(BTreeMap::new())),
+            bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
             drags: BTreeMap::new(),
             next_gesture: 0,
             inbox: None,
@@ -573,7 +651,9 @@ impl RvfView {
             control_focus: BTreeMap::new(),
             inputs: BTreeMap::new(),
             _subscriptions: Vec::new(),
-        }
+        };
+        view.prime_bounds_registry();
+        view
     }
 
     /// Mounts a consumer view inside a driver window — called by
@@ -595,7 +675,7 @@ impl RvfView {
     ) -> Self {
         let palette = theme.map_or_else(ViewPalette::fallback, ViewPalette::from_theme);
         let sink = sink.clone();
-        Self {
+        let view = Self {
             host,
             palette,
             intent_handler: Box::new(move |intent| sink.send(intent)),
@@ -622,7 +702,9 @@ impl RvfView {
                     }
                 }
             })],
-        }
+        };
+        view.prime_bounds_registry();
+        view
     }
 
     fn mint_gesture(&mut self) -> GestureId {
@@ -851,7 +933,7 @@ impl RvfView {
         position: Point<Pixels>,
     ) -> f64 {
         let b = self.bounds.borrow();
-        let Some(bounds) = b.get(key) else {
+        let Some(bounds) = b.bounds_of(key) else {
             return 0.0;
         };
         match orientation {
@@ -896,7 +978,7 @@ impl RvfView {
     ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
         let store = self.bounds.clone();
         move |bounds, _window, _cx| {
-            store.borrow_mut().insert(key, bounds);
+            store.borrow_mut().record(&key, bounds);
         }
     }
 
@@ -1250,7 +1332,7 @@ impl RvfView {
             move |bounds: Bounds<Pixels>, window: &mut Window, _cx: &mut App| {
                 // Same record as `record_bounds`: pointer mapping and
                 // the drawn-size audit read the canvas bounds.
-                bounds_store.borrow_mut().insert(key, bounds);
+                bounds_store.borrow_mut().record(&key, bounds);
                 shape_axis_labels(bounds, &prepaint_marks, &prepaint_palette, window)
             },
             move |bounds, labels, window, _cx| {
@@ -1308,6 +1390,41 @@ impl RvfView {
         div()
             .text_color(self.palette.text_primary)
             .child(spec.text.clone())
+    }
+
+    /// Measures an element whose renderer is a `div` tree rather than a
+    /// paint canvas. The wrapper adds no padding, border, size constraint,
+    /// or event handling, so its layout box is the child component's layout
+    /// box; the transparent prepaint canvas only observes that box.
+    fn measured_element(&self, key: ComponentKey, element: gpui::AnyElement) -> gpui::AnyElement {
+        let measure = canvas(self.record_bounds(key), |_, (), _, _| {})
+            .absolute()
+            .size_full();
+        div()
+            .relative()
+            .child(measure)
+            .child(element)
+            .into_any_element()
+    }
+
+    fn measured_table_element(
+        &mut self,
+        spec: &TableSpec,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let key = spec.key.clone();
+        let element = self.table_element(spec, cx).into_any_element();
+        self.measured_element(key, element)
+    }
+
+    fn measured_button_element(
+        &mut self,
+        spec: &ButtonSpec,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let key = spec.key.clone();
+        let element = self.button_element(spec, cx).into_any_element();
+        self.measured_element(key, element)
     }
 
     /// Header row in the dim text color, then data rows. A missing cell
@@ -1573,6 +1690,11 @@ impl RvfView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        // Presence in the active tree only: targetability and the enabled
+        // bit are host authority primed at the frame boundary, so hidden
+        // components keep truthful state and rendered ones only add their
+        // presence bit here.
+        self.bounds.borrow_mut().note_rendered(spec.key());
         match spec {
             ComponentSpec::Panel(p) => {
                 let mut el = div()
@@ -1658,8 +1780,8 @@ impl RvfView {
             ComponentSpec::Meter(m) => self.meter_element(m).into_any_element(),
             ComponentSpec::TimeAxis(t) => self.time_axis_element(t).into_any_element(),
             ComponentSpec::Label(l) => self.label_element(l).into_any_element(),
-            ComponentSpec::Table(t) => self.table_element(t, cx).into_any_element(),
-            ComponentSpec::Button(b) => self.button_element(b, cx).into_any_element(),
+            ComponentSpec::Table(t) => self.measured_table_element(t, cx),
+            ComponentSpec::Button(b) => self.measured_button_element(b, cx),
             ComponentSpec::Input(i) => self.input_element(i, window, cx).into_any_element(),
             ComponentSpec::Spectrogram(s) => self.spectrogram_element(s).into_any_element(),
             ComponentSpec::NativeSlot(n) => self.native_slot_element(n),
@@ -1783,6 +1905,12 @@ impl Render for RvfView {
         // since the last paint project into the host before the
         // element tree is built from it.
         self.drain_inbox();
+        // Painted-bounds frame boundary: entries for components absent
+        // from this active render tree become Hidden rather than serving
+        // stale geometry. The registry still covers inactive tab children
+        // because they remain mounted in the host spec.
+        let registry = painted_bounds_registry(&self.host);
+        self.bounds.borrow_mut().begin_frame(&registry);
         // Slot projection frame boundary: `placeable` is repopulated
         // as `element_for` builds bound `NativeSlot` elements; slots
         // absent from the set after the tree is built are suppressed.
@@ -2657,7 +2785,7 @@ mod tests {
                 ViewChannels {
                     inbox: Rc::new(RefCell::new(Vec::new())),
                     slots: SlotMount { adapter, bindings },
-                    bounds: Rc::new(RefCell::new(BTreeMap::new())),
+                    bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
                 },
                 window,
                 cx,
@@ -3322,7 +3450,7 @@ mod tests {
             let bounds = v.bounds.borrow();
             for key in ["seek", "fader"] {
                 let b = bounds
-                    .get(&ComponentKey(key.to_string()))
+                    .bounds_of(&ComponentKey(key.to_string()))
                     .unwrap_or_else(|| panic!("{key} canvas painted"));
                 assert!(
                     f32::from(b.size.width) > 0.0 && f32::from(b.size.height) > 0.0,
@@ -3357,7 +3485,7 @@ mod tests {
     /// lists the whole measured table.
     fn assert_canvas_bounds_nonzero(v: &RvfView, keys: &[&str]) {
         let bounds = v.bounds.borrow();
-        let measured = |k: &str| bounds.get(&ComponentKey(k.to_string())).copied();
+        let measured = |k: &str| bounds.bounds_of(&ComponentKey(k.to_string()));
         let table: Vec<String> = keys
             .iter()
             .map(|k| format!("{k}: {:?}", measured(k)))
@@ -3411,7 +3539,7 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |v, _cx| {
             assert_canvas_bounds_nonzero(v, &["knob", "meter", "ruler", "spectrogram"]);
-            let ruler = v.bounds.borrow()[&ComponentKey("ruler".to_string())];
+            let ruler = v.bounds.borrow().bounds_of(&ComponentKey("ruler".to_string())).expect("ruler canvas painted");
             assert_eq!(
                 f32::from(ruler.size.height),
                 24.0,
@@ -3445,7 +3573,7 @@ mod tests {
     fn canvas_height_px(v: &RvfView, key: &str) -> f32 {
         let bounds = v.bounds.borrow();
         let b = bounds
-            .get(&ComponentKey(key.to_string()))
+            .bounds_of(&ComponentKey(key.to_string()))
             .unwrap_or_else(|| panic!("{key} canvas painted"));
         f32::from(b.size.height)
     }
@@ -4087,9 +4215,9 @@ mod tests {
 
         // The knob's bounds are recorded at prepaint; drag up through its center.
         let knob = view.update(cx, |v, _cx| {
-            *v.bounds
+            v.bounds
                 .borrow()
-                .get(&ComponentKey("knob".to_string()))
+                .bounds_of(&ComponentKey("knob".to_string()))
                 .expect("knob bounds")
         });
         let c = knob.center();
@@ -4276,7 +4404,7 @@ mod tests {
                         adapter: mount_adapter,
                         bindings,
                     },
-                    bounds: Rc::new(RefCell::new(BTreeMap::new())),
+                    bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
                 },
                 window,
                 cx,
@@ -4362,7 +4490,7 @@ mod tests {
                 ViewChannels {
                     inbox: inbox_view,
                     slots: SlotMount { adapter, bindings },
-                    bounds: Rc::new(RefCell::new(BTreeMap::new())),
+                    bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
                 },
                 window,
                 cx,
@@ -4770,7 +4898,7 @@ mod tests {
                         adapter: mount_adapter,
                         bindings,
                     },
-                    bounds: Rc::new(RefCell::new(BTreeMap::new())),
+                    bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
                 },
                 window,
                 cx,
@@ -4852,7 +4980,7 @@ mod tests {
                         adapter: mount_adapter,
                         bindings,
                     },
-                    bounds: Rc::new(RefCell::new(BTreeMap::new())),
+                    bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
                 },
                 window,
                 cx,
@@ -5019,7 +5147,7 @@ mod tests {
                         adapter: mount_adapter,
                         bindings,
                     },
-                    bounds: Rc::new(RefCell::new(BTreeMap::new())),
+                    bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
                 },
                 window,
                 cx,
@@ -5094,7 +5222,7 @@ mod tests {
                         adapter: mount_adapter,
                         bindings,
                     },
-                    bounds: Rc::new(RefCell::new(BTreeMap::new())),
+                    bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
                 },
                 window,
                 cx,

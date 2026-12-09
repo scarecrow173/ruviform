@@ -17,7 +17,7 @@
     "gpu": "NVIDIA GeForce RTX 4070 SUPER",
     "scale_factor": 1.0,
     "revision": "0.1.0",
-    "timestamp_unix": 1794380933
+    "timestamp_unix": 1796842549
   },
   "preflight": {
     "effective": true,
@@ -25,7 +25,7 @@
       {
         "family": "pointer",
         "effective": true,
-        "detail": "cursor (2111, 243) -> (2127, 259) confirmed by read-back Some((2126, 258))"
+        "detail": "cursor (2450, 796) -> (2466, 812) confirmed by read-back Some((2465, 811))"
       },
       {
         "family": "keyboard",
@@ -212,12 +212,14 @@
     "capabilities": [
       "SemanticAction",
       "RealOsPointerOrKeyboard",
+      "Ime",
       "VisualCapture",
-      "MultiWindow"
+      "MultiWindow",
+      "NativePluginDock"
     ],
     "timeout": {
       "budget_ms": 60000,
-      "elapsed_ms": 1928,
+      "elapsed_ms": 1998,
       "timed_out": false
     }
   }
