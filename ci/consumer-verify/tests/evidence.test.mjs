@@ -842,6 +842,7 @@ test("cli: OBS emitter malformed or identity-mismatched artifact fails closed", 
     ["schema incompatibility", (rows) => { rows[0].schemaVersion = 2; }, /schemaVersion/],
     ["duplicate case identity", (rows) => { rows[1].case_id = rows[0].case_id; }, /duplicate case_id/],
     ["unknown emitter field", (rows) => { rows[0].extra = true; }, /unexpected field/],
+    ["unknown run metadata field", (rows) => { rows[0].run.extra = true; }, /unexpected run field/],
     ["missing expected value", (rows) => { delete rows[0].expected; }, /missing expected/],
   ];
   for (const [label, variant, pattern] of variants) {
