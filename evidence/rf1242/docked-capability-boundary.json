@@ -1,10 +1,11 @@
 {
-  "schema": "rf1242.docked-capability-boundary.v2",
+  "schema": "rf1242.docked-capability-boundary.v3",
   "issue": "ruviform#1242",
   "revision": {
-    "implementation_commit_sha": "1ce20c74c942920ff63f37dc9ac0dfc07fd9d2c3",
-    "verification_commit_sha": "1ce20c74c942920ff63f37dc9ac0dfc07fd9d2c3",
-    "note": "Verification ran on the implementation commit before this evidence-only amendment; the evidence file cannot contain its own commit hash."
+    "verified_commit_sha": "a0f042c7060237d988f7f8f4fb1fd585afa296a0",
+    "implementation_commit_sha": "a0f042c7060237d988f7f8f4fb1fd585afa296a0",
+    "evidence_commit_sha": null,
+    "evidence_commit_note": "The following commit is evidence-only. A committed file cannot contain its own commit hash; the raw logs bind verification to verified_commit_sha, and the PR body binds the final evidence-only head externally."
   },
   "environment": {
     "os": "windows",
@@ -12,19 +13,19 @@
     "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
   },
   "artifact_hashes_sha256": {
-    "vst3_fixture": "9f2fab35d30d941e6e15ead15310f907bb23eb8cb3afae5b58f31045b0f71014",
-    "clap_fixture": "f266c4ec9b2f1e3465a7460e62d705133a88586e712273f18a6eba966e2b24af",
-    "vst3_artifact_runner": "f8e1550688285bb03daf4e2d2d344ca7a2e85d7b44f30e130e8c6b477668088a",
-    "clap_artifact_runner": "94719cbc10fdea2e12988a407c28fe38a68b1358b55f56b00ef430a0d9a475f2"
+    "vst3_fixture": "e3ea049e68b4f63f59ee6f6e02dd573efac181af50c157462bb43ac8e1d74cb6",
+    "clap_fixture": "d03fb5a6999321d031e32c057b089ece72fce23578eab0aaca3d068f651f030e",
+    "vst3_artifact_runner": "5424c92f0bade40bfdcc607ffa367fd4006befd6a7ee12f9f0240e220163d4a8",
+    "clap_artifact_runner": "fa64b1e96473b6f4b3087fc05aaa9a5ee3d05d092a33c94dc24eeedd464beba5"
   },
   "raw_artifacts": {
     "canonical_verify": {
       "path": "evidence/rf1242/raw/canonical-verify-final.txt",
-      "sha256": "5d8fc61d75fdade38066b0665a51a05cf20992e952d938812a8524ed7d100f40"
+      "sha256": "accc06af499d7138b0f949b18fe63a8d38c2fcd14683643b1c0bff4473a2939c"
     },
     "l1_real_plugin_lane": {
       "path": "evidence/rf1242/raw/test-l1-real-plugin-final.txt",
-      "sha256": "9033af50a072df1ba3886f117bab1f41befe9697a7a40f8790ca3ae75d3e5ccf"
+      "sha256": "64fe1dbb621bec52579d2b2462101de33e431e06a5f07828ef8666ae1992ea27"
     }
   },
   "capability_verdict": {
@@ -35,6 +36,7 @@
   "positive_controls": [
     {
       "lane": "mise run test-l1-real-plugin",
+      "verified_commit_sha": "a0f042c7060237d988f7f8f4fb1fd585afa296a0",
       "result": "Pass",
       "evidence": "VST3 and CLAP generic artifact runner positive tests each passed 7/7 from arbitrary SHA-bound staging paths; both assert negotiated GUI capability mask has WIRE_CAPABILITY_GUI_DOCKED clear.",
       "same_stable_instance_routing_activation": "Pass for generic artifact runner audio activation/frame-indexed PCM lanes; these are not docked-open passes."
@@ -79,6 +81,7 @@
     }
   },
   "canonical_verification": {
+    "verified_commit_sha": "a0f042c7060237d988f7f8f4fb1fd585afa296a0",
     "fmt_check": "Pass",
     "plugin_core": "Pass — 179 unit + 11 param_snapshot + 14 transport_scheduler + 8 video_contract + 37/2 doctests",
     "plugin_host": "Pass — 311 unit; editor_session 58; driver 18; L1 editor 5; gui_request 8; delivery 5; detach 6; proxy 238; scale 162 (6 ignored); supervisor 23; video 36; graph 15; doctests 3",
