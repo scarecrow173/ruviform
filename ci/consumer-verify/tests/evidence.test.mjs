@@ -16,10 +16,15 @@ import {
   makeLaneRecord,
   deriveStatus,
   buildEvidence,
+  buildCrossConsumerAggregate,
   markdownSummary,
+  crossConsumerMarkdownSummary,
+  verdictFromOutcome,
+  ownerRoutingForCase,
   coverage,
   CONTRACT,
   SCHEMA_VERSION,
+  AGGREGATE_SCHEMA_VERSION,
   LEVELS,
   ENVIRONMENT_KINDS,
   REQUIREMENTS,
@@ -371,6 +376,187 @@ test("evidence: secret-shaped env values are not copied into output", () => {
 });
 
 // ---------------------------------------------------------------------------
+// cross-consumer aggregate (Issue #281 / OBS-06)
+// ---------------------------------------------------------------------------
+
+function crossConsumerFixture() {
+  const runEnv = {
+    GITHUB_RUN_ID: "12345",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_REPOSITORY: "scarecrow173/ruviform",
+    GITHUB_SERVER_URL: "https://github.com",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+  };
+  const audiolens = buildEvidence({
+    env: baseEnv({
+      ...runEnv,
+      CONSUMER_NAME: "audiolens",
+      CONSUMER_REPO: "scarecrow173/audio-lens",
+      RESOLVED_SHA: SHA_B,
+      EXPECTED_SHA: SHA_B,
+    }),
+    lanes: [
+      lane("pass", {
+        caseId: "audiolens-obs-logging-oracle",
+        oracle: "observability",
+        fixtureVersion: null,
+        resolvedRuviformSha: SHA_A,
+        os: "ubuntu-latest",
+        arch: "x86_64",
+        osVer: "Ubuntu 24.04",
+      }),
+      lane("unsupported", {
+        caseId: "audiolens-gui-real-window",
+        level: "GUI-L2",
+        environmentKind: "real-window",
+        reason: "ubuntu headless capability absent",
+      }),
+    ],
+    now: "2026-12-09T00:00:00Z",
+  });
+  const synvelis = buildEvidence({
+    env: baseEnv({
+      ...runEnv,
+      CONSUMER_NAME: "synvelis",
+      CONSUMER_REPO: "scarecrow173/synvelis",
+      RESOLVED_SHA: SHA_C,
+      EXPECTED_SHA: SHA_C,
+    }),
+    lanes: [
+      lane("pass", {
+        caseId: "synvelis-obs-noninterference-oracle",
+        oracle: "obs_noninterference",
+        fixtureVersion: "ruviform-audio-test-0.1.0@" + SHA_A,
+        resolvedRuviformSha: SHA_A,
+        os: "ubuntu-latest",
+        arch: "x86_64",
+        osVer: "Ubuntu 24.04",
+      }),
+      lane("not_run", {
+        caseId: "synvelis-gui-consumer-side",
+        reason: "consumer fixture missing",
+      }),
+    ],
+    now: "2026-12-09T00:00:01Z",
+  });
+  return { audiolens, synvelis };
+}
+
+test("aggregate verdict: outcome vocabulary maps without laundering skipped rows", () => {
+  assert.equal(verdictFromOutcome("pass"), "Pass");
+  assert.equal(verdictFromOutcome("fail"), "Fail");
+  assert.equal(verdictFromOutcome("not_run"), "NotRun");
+  assert.equal(verdictFromOutcome("skipped"), "NotRun");
+  assert.equal(verdictFromOutcome("unsupported"), "Unsupported");
+  assert.throws(() => verdictFromOutcome("green"), /outcome/);
+});
+
+test("aggregate owner routing: closed #294/#219 are historical, not current tuple owners", () => {
+  const obs = ownerRoutingForCase("audiolens", "audiolens-obs-logging-oracle");
+  assert.equal(obs.owner, "scarecrow173/audio-lens#127");
+  assert.equal(obs.ownerType, "issue");
+  const infra = ownerRoutingForCase("synvelis", "synvelis-manifest-pin");
+  assert.equal(infra.ownerType, "mechanism");
+  assert.match(infra.owner, /consumer-verify\.yml/);
+  assert.match(infra.reverification, /re-dispatch/);
+  const realWindow = ownerRoutingForCase("synvelis", "synvelis-gui-real-window");
+  assert.deepEqual(realWindow.additionalOwners, ["scarecrow173/ruviform#631"]);
+  const nativeDock = ownerRoutingForCase("synvelis", "synvelis-plugin-native-dock");
+  assert.deepEqual(nativeDock.additionalOwners, ["scarecrow173/ruviform#630"]);
+});
+
+test("aggregate evidence: candidate tuple, fixture, OS/arch, case verdicts stay consumer-separated", () => {
+  const { audiolens, synvelis } = crossConsumerFixture();
+  const agg = buildCrossConsumerAggregate({ audiolens, synvelis, now: "2026-12-09T00:00:02Z" });
+  assert.equal(agg.schemaVersion, AGGREGATE_SCHEMA_VERSION);
+  assert.equal(agg.kind, "consumer-verify-cross-consumer-aggregate");
+  assert.equal(agg.contract, CONTRACT);
+  assert.equal(agg.tuple.ruviformRev, SHA_A);
+  assert.equal(agg.tuple.complete, true);
+  assert.equal(agg.tuple.consumers.audiolens.resolvedSha, SHA_B);
+  assert.equal(agg.tuple.consumers.synvelis.resolvedSha, SHA_C);
+  assert.deepEqual(agg.caseVerdicts.audiolens, { Pass: 1, Fail: 0, NotRun: 0, Unsupported: 1 });
+  assert.deepEqual(agg.caseVerdicts.synvelis, { Pass: 1, Fail: 0, NotRun: 1, Unsupported: 0 });
+  assert.equal(agg.cases.length, 4);
+
+  const alObs = agg.cases.find((c) => c.key.case_id === "audiolens-obs-logging-oracle");
+  assert.equal(alObs.key.candidate_tuple.ruviform_rev, SHA_A);
+  assert.equal(alObs.key.candidate_tuple.consumer_resolved_sha, SHA_B);
+  assert.equal(alObs.key.fixture_version, null);
+  assert.equal(alObs.key.os, "ubuntu-latest");
+  assert.equal(alObs.key.arch, "x86_64");
+  assert.equal(alObs.key.os_ver, "Ubuntu 24.04");
+  assert.equal(alObs.verdict, "Pass");
+  assert.equal(alObs.owner_routing.owner, "scarecrow173/audio-lens#127");
+
+  const svObs = agg.cases.find((c) => c.key.case_id === "synvelis-obs-noninterference-oracle");
+  assert.equal(svObs.key.fixture_version, "ruviform-audio-test-0.1.0@" + SHA_A);
+  assert.equal(svObs.owner_routing.owner, "scarecrow173/synvelis#28");
+  assert.equal(svObs.run.runUrl, "https://github.com/scarecrow173/ruviform/actions/runs/12345");
+
+  assert.deepEqual(
+    agg.ownerRouting.historicalOwners.map((o) => o.ref),
+    ["scarecrow173/ruviform#294", "scarecrow173/ruviform#219"],
+  );
+  assert.match(agg.ownerRouting.current.tupleMechanism, /consumer-verify\.yml/);
+  assert.match(agg.ownerRouting.current.schedulingMechanism, /daily-ci\.yml/);
+});
+
+test("aggregate evidence: rejects mixed runs, mixed candidates, and duplicate case ids", () => {
+  const { audiolens, synvelis } = crossConsumerFixture();
+  const wrongCandidate = structuredClone(synvelis);
+  wrongCandidate.tuple.ruviformRev = SHA_C;
+  assert.throws(
+    () => buildCrossConsumerAggregate({ audiolens, synvelis: wrongCandidate, now: "t" }),
+    /same ruviform candidate/,
+  );
+  const wrongRun = structuredClone(synvelis);
+  wrongRun.run.runId = "99999";
+  assert.throws(
+    () => buildCrossConsumerAggregate({ audiolens, synvelis: wrongRun, now: "t" }),
+    /same workflow run/,
+  );
+  const wrongContract = structuredClone(synvelis);
+  wrongContract.contract = "consumer-verify-tuple/v1";
+  assert.throws(
+    () => buildCrossConsumerAggregate({ audiolens, synvelis: wrongContract, now: "t" }),
+    /contract/,
+  );
+  const duplicate = structuredClone(synvelis);
+  duplicate.lanes.push(duplicate.lanes[0]);
+  assert.throws(
+    () => buildCrossConsumerAggregate({ audiolens, synvelis: duplicate, now: "t" }),
+    /duplicate case_id/,
+  );
+});
+
+test("aggregate evidence: missing fixture/os metadata stays explicit null and incomplete tuple stays visible", () => {
+  const { audiolens, synvelis } = crossConsumerFixture();
+  const incomplete = structuredClone(synvelis);
+  incomplete.consumer.resolvedSha = null;
+  incomplete.consumer.shaMatch = false;
+  incomplete.tuple.consumerResolvedSha = null;
+  const agg = buildCrossConsumerAggregate({ audiolens, synvelis: incomplete, now: "t" });
+  assert.equal(agg.tuple.complete, false);
+  assert.equal(agg.tuple.consumers.synvelis.resolvedSha, null);
+  const gui = agg.cases.find((c) => c.key.case_id === "synvelis-gui-consumer-side");
+  assert.equal(gui.key.fixture_version, null);
+  assert.equal(gui.key.arch, null);
+  assert.equal(gui.verdict, "NotRun");
+});
+
+test("aggregate markdown: counts are per consumer and status=pass is not called a case Pass", () => {
+  const { audiolens, synvelis } = crossConsumerFixture();
+  const agg = buildCrossConsumerAggregate({ audiolens, synvelis, now: "t" });
+  const md = crossConsumerMarkdownSummary(agg);
+  assert.match(md, /Cross-consumer case verdict aggregate/);
+  assert.match(md, /\| audiolens \| 1 \| 0 \| 0 \| 1 \|/);
+  assert.match(md, /\| synvelis \| 1 \| 0 \| 1 \| 0 \|/);
+  assert.match(md, /workflow status は job 集約値であり case verdict ではない/);
+  assert.match(md, /synvelis-gui-consumer-side/);
+});
+
+// ---------------------------------------------------------------------------
 // markdown summary
 // ---------------------------------------------------------------------------
 
@@ -445,6 +631,57 @@ test("cli: lane appends JSONL and finalize emits JSON/summary/status", () => {
     const md = readFileSync(summary, "utf8");
     assert.match(md, /mise run check/);
     assert.match(md, /unsupported \(real-window host\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cli: aggregate reads both consumer artifacts and emits JSON plus summary", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cv-aggregate-"));
+  try {
+    const { audiolens, synvelis } = crossConsumerFixture();
+    const alFile = join(dir, "consumer-evidence-audiolens.json");
+    const svFile = join(dir, "consumer-evidence-synvelis.json");
+    const out = join(dir, "consumer-evidence-cross-consumer-aggregate.json");
+    const summary = join(dir, "summary.md");
+    writeFileSync(alFile, JSON.stringify(audiolens));
+    writeFileSync(svFile, JSON.stringify(synvelis));
+    execFileSync(process.execPath, [
+      SCRIPT, "aggregate",
+      "--audiolens", alFile,
+      "--synvelis", svFile,
+      "--out", out,
+      "--summary", summary,
+    ]);
+    const agg = JSON.parse(readFileSync(out, "utf8"));
+    assert.equal(agg.kind, "consumer-verify-cross-consumer-aggregate");
+    assert.equal(agg.cases.length, 4);
+    assert.equal(agg.caseVerdicts.audiolens.Pass, 1);
+    assert.equal(agg.caseVerdicts.synvelis.NotRun, 1);
+    const md = readFileSync(summary, "utf8");
+    assert.match(md, /Cross-consumer case verdict aggregate/);
+    assert.match(md, /scarecrow173\/ruviform#294/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cli: aggregate fails closed on forged or mixed input artifacts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cv-aggregate-"));
+  try {
+    const { audiolens, synvelis } = crossConsumerFixture();
+    const alFile = join(dir, "al.json");
+    const svFile = join(dir, "sv.json");
+    writeFileSync(alFile, JSON.stringify(audiolens));
+    const forged = structuredClone(synvelis);
+    forged.lanes[0].outcome = "green";
+    writeFileSync(svFile, JSON.stringify(forged));
+    assert.throws(() =>
+      execFileSync(process.execPath, [
+        SCRIPT, "aggregate", "--audiolens", alFile, "--synvelis", svFile, "--out", join(dir, "out.json"),
+      ]),
+      /lane record schema|outcome/,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

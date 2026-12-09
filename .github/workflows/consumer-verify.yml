@@ -247,10 +247,14 @@ jobs:
       # 必要になるため無条件の先頭 step。
       - name: Lane path env
         run: |
+          runner_osver="$(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-}")"
+          [ -z "$runner_osver" ] && runner_osver="$(uname -sr)"
           {
             echo "CONSUMER_DIR=$RUNNER_TEMP/audio-lens"
             echo "LANES_FILE=$RUNNER_TEMP/audiolens-lanes.jsonl"
             echo "EVIDENCE_FILE=$RUNNER_TEMP/consumer-evidence-audiolens.json"
+            echo "RUNNER_ARCH=$(uname -m)"
+            echo "RUNNER_OSVER=$runner_osver"
           } >> "$GITHUB_ENV"
           # self-hosted/persistent temp 上の残留 lane 行が pass を捏造しないよう必ず初期化
           : > "$RUNNER_TEMP/audiolens-lanes.jsonl"
@@ -357,7 +361,7 @@ jobs:
               --case-id "${CONSUMER_NAME}-tuple-clone" --level "OS-L1" \
               --environment-kind "deterministic-backend" --requirement "Required" \
               --name "consumer clone + rev-parse" --command "git fetch --depth 1 + checkout FETCH_HEAD" \
-              --feature "candidate tuple" --os "ubuntu-latest" --outcome fail \
+              --feature "candidate tuple" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome fail \
               --reason "$reason"
             echo "tuple_ok=false" >> "$GITHUB_OUTPUT"
           elif [ -n "$EXPECTED_SHA" ] && [ "$resolved" != "$EXPECTED_SHA" ]; then
@@ -365,7 +369,7 @@ jobs:
               --case-id "${CONSUMER_NAME}-tuple-guard" --level "OS-L1" \
               --environment-kind "deterministic-backend" --requirement "Required" \
               --name "tuple guard" --command "resolved SHA vs expected SHA 照合" \
-              --feature "candidate tuple" --os "ubuntu-latest" --outcome fail \
+              --feature "candidate tuple" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome fail \
               --reason "tuple_mismatch: expected $EXPECTED_SHA, resolved $resolved"
             echo "tuple_ok=false" >> "$GITHUB_OUTPUT"
           else
@@ -619,13 +623,13 @@ jobs:
                 --case-id "${CONSUMER_NAME}-extra-task" --level "OS-L1" \
                 --environment-kind "deterministic-backend" --requirement "Required" \
                 --name "extra: mise run $t" --command "mise run $t" \
-                --feature "extra dispatch input" --os "ubuntu-latest" --outcome pass
+                --feature "extra dispatch input" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome pass
             else
               node "$EV" lane --file "$LANES_FILE" \
                 --case-id "${CONSUMER_NAME}-extra-task" --level "OS-L1" \
                 --environment-kind "deterministic-backend" --requirement "Required" \
                 --name "extra: mise run $t" --command "mise run $t" \
-                --feature "extra dispatch input" --os "ubuntu-latest" --outcome fail \
+                --feature "extra dispatch input" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome fail \
                 --reason "exit code $?"
               fail=1
             fi
@@ -665,11 +669,11 @@ jobs:
             if [ -n "${5:-}" ]; then
               node "$EV" lane --file "$LANES_FILE" --case-id "$case_id" --level "$level" \
                 --environment-kind "$env_kind" --requirement "$requirement" "${rf[@]}" "${of[@]}" "${ff[@]}" \
-                --name "$1" --command "$2" --feature "$3" --os "ubuntu-latest" --outcome "$4" --reason "$5"
+                --name "$1" --command "$2" --feature "$3" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome "$4" --reason "$5"
             else
               node "$EV" lane --file "$LANES_FILE" --case-id "$case_id" --level "$level" \
                 --environment-kind "$env_kind" --requirement "$requirement" "${rf[@]}" "${of[@]}" "${ff[@]}" \
-                --name "$1" --command "$2" --feature "$3" --os "ubuntu-latest" --outcome "$4"
+                --name "$1" --command "$2" --feature "$3" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome "$4"
             fi
           }
           o() { case "$1" in success) echo pass;; failure|cancelled) echo fail;; skipped) echo skipped;; *) echo not_run;; esac }
@@ -734,14 +738,14 @@ jobs:
             if [ "${{ steps.gui_candidate.outputs.boundary }}" = "1" ]; then
               rec "${CONSUMER_NAME}-gui-boundary|$DEF|$RUVIFORM_REV" "GUI-CONTRACT boundary guard @ ruviform $RUVIFORM_REV" "mise run check-ui-driver-boundary" "ui contract" "$(o '${{ steps.gui_boundary.outcome }}')"
             elif [ "${{ steps.gui_candidate.outputs.boundary }}" = "0" ]; then
-              rec "${CONSUMER_NAME}-gui-boundary|$DEF|$RUVIFORM_REV" "GUI-CONTRACT boundary guard @ ruviform $RUVIFORM_REV" "mise run check-ui-driver-boundary" "ui contract" "not_run" "candidate に task 未定義（RF #390 Owner — task を含む候補 SHA で再実行。dispatch ref 代用の偽 pass 禁止）"
+              rec "${CONSUMER_NAME}-gui-boundary|$DEF|$RUVIFORM_REV" "GUI-CONTRACT boundary guard @ ruviform $RUVIFORM_REV" "mise run check-ui-driver-boundary" "ui contract" "not_run" "candidate に task 未定義（RF #390 は歴史的 owner。現行 owner は consumer-verify candidate selection — task を含む候補 SHA で再実行。dispatch ref 代用の偽 pass 禁止）"
             else
               rec "${CONSUMER_NAME}-gui-boundary|$DEF|$RUVIFORM_REV" "GUI-CONTRACT boundary guard @ ruviform $RUVIFORM_REV" "mise run check-ui-driver-boundary" "ui contract" "$(o '${{ steps.gui_candidate.outcome }}')" "candidate checkout/probe/toolchain/依存取得 未完了"
             fi
             if [ "${{ steps.gui_candidate.outputs.contract }}" = "1" ]; then
               rec "${CONSUMER_NAME}-gui-semantic|$DEF|$RUVIFORM_REV" "GUI-SEMANTIC fake driver contract @ ruviform $RUVIFORM_REV" "mise run test-ui-driver-contract" "ui semantic" "$(o '${{ steps.gui_semantic.outcome }}')"
             elif [ "${{ steps.gui_candidate.outputs.contract }}" = "0" ]; then
-              rec "${CONSUMER_NAME}-gui-semantic|$DEF|$RUVIFORM_REV" "GUI-SEMANTIC fake driver contract @ ruviform $RUVIFORM_REV" "mise run test-ui-driver-contract" "ui semantic" "not_run" "candidate に task 未定義（RF #390 Owner — task を含む候補 SHA で再実行。dispatch ref 代用の偽 pass 禁止）"
+              rec "${CONSUMER_NAME}-gui-semantic|$DEF|$RUVIFORM_REV" "GUI-SEMANTIC fake driver contract @ ruviform $RUVIFORM_REV" "mise run test-ui-driver-contract" "ui semantic" "not_run" "candidate に task 未定義（RF #390 は歴史的 owner。現行 owner は consumer-verify candidate selection — task を含む候補 SHA で再実行。dispatch ref 代用の偽 pass 禁止）"
             else
               rec "${CONSUMER_NAME}-gui-semantic|$DEF|$RUVIFORM_REV" "GUI-SEMANTIC fake driver contract @ ruviform $RUVIFORM_REV" "mise run test-ui-driver-contract" "ui semantic" "$(o '${{ steps.gui_candidate.outcome }}')" "candidate checkout/probe/toolchain/依存取得 未完了"
             fi
@@ -802,10 +806,14 @@ jobs:
     steps:
       - name: Lane path env
         run: |
+          runner_osver="$(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-}")"
+          [ -z "$runner_osver" ] && runner_osver="$(uname -sr)"
           {
             echo "CONSUMER_DIR=$RUNNER_TEMP/synvelis"
             echo "LANES_FILE=$RUNNER_TEMP/synvelis-lanes.jsonl"
             echo "EVIDENCE_FILE=$RUNNER_TEMP/consumer-evidence-synvelis.json"
+            echo "RUNNER_ARCH=$(uname -m)"
+            echo "RUNNER_OSVER=$runner_osver"
           } >> "$GITHUB_ENV"
           # self-hosted/persistent temp 上の残留 lane 行が pass を捏造しないよう必ず初期化
           : > "$RUNNER_TEMP/synvelis-lanes.jsonl"
@@ -912,7 +920,7 @@ jobs:
               --case-id "${CONSUMER_NAME}-tuple-clone" --level "OS-L1" \
               --environment-kind "deterministic-backend" --requirement "Required" \
               --name "consumer clone + rev-parse" --command "git fetch --depth 1 + checkout FETCH_HEAD" \
-              --feature "candidate tuple" --os "ubuntu-latest" --outcome fail \
+              --feature "candidate tuple" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome fail \
               --reason "$reason"
             echo "tuple_ok=false" >> "$GITHUB_OUTPUT"
           elif [ -n "$EXPECTED_SHA" ] && [ "$resolved" != "$EXPECTED_SHA" ]; then
@@ -920,7 +928,7 @@ jobs:
               --case-id "${CONSUMER_NAME}-tuple-guard" --level "OS-L1" \
               --environment-kind "deterministic-backend" --requirement "Required" \
               --name "tuple guard" --command "resolved SHA vs expected SHA 照合" \
-              --feature "candidate tuple" --os "ubuntu-latest" --outcome fail \
+              --feature "candidate tuple" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome fail \
               --reason "tuple_mismatch: expected $EXPECTED_SHA, resolved $resolved"
             echo "tuple_ok=false" >> "$GITHUB_OUTPUT"
           else
@@ -1189,13 +1197,13 @@ jobs:
                 --case-id "${CONSUMER_NAME}-extra-task" --level "OS-L1" \
                 --environment-kind "deterministic-backend" --requirement "Required" \
                 --name "extra: mise run $t" --command "mise run $t" \
-                --feature "extra dispatch input" --os "ubuntu-latest" --outcome pass
+                --feature "extra dispatch input" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome pass
             else
               node "$EV" lane --file "$LANES_FILE" \
                 --case-id "${CONSUMER_NAME}-extra-task" --level "OS-L1" \
                 --environment-kind "deterministic-backend" --requirement "Required" \
                 --name "extra: mise run $t" --command "mise run $t" \
-                --feature "extra dispatch input" --os "ubuntu-latest" --outcome fail \
+                --feature "extra dispatch input" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome fail \
                 --reason "exit code $?"
               fail=1
             fi
@@ -1235,11 +1243,11 @@ jobs:
             if [ -n "${5:-}" ]; then
               node "$EV" lane --file "$LANES_FILE" --case-id "$case_id" --level "$level" \
                 --environment-kind "$env_kind" --requirement "$requirement" "${rf[@]}" "${of[@]}" "${ff[@]}" \
-                --name "$1" --command "$2" --feature "$3" --os "ubuntu-latest" --outcome "$4" --reason "$5"
+                --name "$1" --command "$2" --feature "$3" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome "$4" --reason "$5"
             else
               node "$EV" lane --file "$LANES_FILE" --case-id "$case_id" --level "$level" \
                 --environment-kind "$env_kind" --requirement "$requirement" "${rf[@]}" "${of[@]}" "${ff[@]}" \
-                --name "$1" --command "$2" --feature "$3" --os "ubuntu-latest" --outcome "$4"
+                --name "$1" --command "$2" --feature "$3" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome "$4"
             fi
           }
           o() { case "$1" in success) echo pass;; failure|cancelled) echo fail;; skipped) echo skipped;; *) echo not_run;; esac }
@@ -1314,14 +1322,14 @@ jobs:
             if [ "${{ steps.gui_candidate.outputs.boundary }}" = "1" ]; then
               rec "${CONSUMER_NAME}-gui-boundary|$DEF|$RUVIFORM_REV" "GUI-CONTRACT boundary guard @ ruviform $RUVIFORM_REV" "mise run check-ui-driver-boundary" "ui contract" "$(o '${{ steps.gui_boundary.outcome }}')"
             elif [ "${{ steps.gui_candidate.outputs.boundary }}" = "0" ]; then
-              rec "${CONSUMER_NAME}-gui-boundary|$DEF|$RUVIFORM_REV" "GUI-CONTRACT boundary guard @ ruviform $RUVIFORM_REV" "mise run check-ui-driver-boundary" "ui contract" "not_run" "candidate に task 未定義（RF #390 Owner — task を含む候補 SHA で再実行。dispatch ref 代用の偽 pass 禁止）"
+              rec "${CONSUMER_NAME}-gui-boundary|$DEF|$RUVIFORM_REV" "GUI-CONTRACT boundary guard @ ruviform $RUVIFORM_REV" "mise run check-ui-driver-boundary" "ui contract" "not_run" "candidate に task 未定義（RF #390 は歴史的 owner。現行 owner は consumer-verify candidate selection — task を含む候補 SHA で再実行。dispatch ref 代用の偽 pass 禁止）"
             else
               rec "${CONSUMER_NAME}-gui-boundary|$DEF|$RUVIFORM_REV" "GUI-CONTRACT boundary guard @ ruviform $RUVIFORM_REV" "mise run check-ui-driver-boundary" "ui contract" "$(o '${{ steps.gui_candidate.outcome }}')" "candidate checkout/probe/toolchain/依存取得 未完了"
             fi
             if [ "${{ steps.gui_candidate.outputs.contract }}" = "1" ]; then
               rec "${CONSUMER_NAME}-gui-semantic|$DEF|$RUVIFORM_REV" "GUI-SEMANTIC fake driver contract @ ruviform $RUVIFORM_REV" "mise run test-ui-driver-contract" "ui semantic" "$(o '${{ steps.gui_semantic.outcome }}')"
             elif [ "${{ steps.gui_candidate.outputs.contract }}" = "0" ]; then
-              rec "${CONSUMER_NAME}-gui-semantic|$DEF|$RUVIFORM_REV" "GUI-SEMANTIC fake driver contract @ ruviform $RUVIFORM_REV" "mise run test-ui-driver-contract" "ui semantic" "not_run" "candidate に task 未定義（RF #390 Owner — task を含む候補 SHA で再実行。dispatch ref 代用の偽 pass 禁止）"
+              rec "${CONSUMER_NAME}-gui-semantic|$DEF|$RUVIFORM_REV" "GUI-SEMANTIC fake driver contract @ ruviform $RUVIFORM_REV" "mise run test-ui-driver-contract" "ui semantic" "not_run" "candidate に task 未定義（RF #390 は歴史的 owner。現行 owner は consumer-verify candidate selection — task を含む候補 SHA で再実行。dispatch ref 代用の偽 pass 禁止）"
             else
               rec "${CONSUMER_NAME}-gui-semantic|$DEF|$RUVIFORM_REV" "GUI-SEMANTIC fake driver contract @ ruviform $RUVIFORM_REV" "mise run test-ui-driver-contract" "ui semantic" "$(o '${{ steps.gui_candidate.outcome }}')" "candidate checkout/probe/toolchain/依存取得 未完了"
             fi
@@ -1330,7 +1338,7 @@ jobs:
             rec "${CONSUMER_NAME}-gui-consumer-side|$DEF" "GUI-CONTRACT consumer-side (通常 View/Domain headless)" "-" "ui contract" "not_run" "SV #176/#177 が Owner — Consumer 通常 View/Domain headless fixture 未実装。実装後に extra_tasks/専用 lane で再実行"
             # capability-absent 固定行（実行しない — skip=pass にしない正直記録）
             rec "${CONSUMER_NAME}-gui-real-window|GUI-L2|real-window|Required" "GUI visual/OS + 実 window lanes" "-" "real-window host" "unsupported" "RF #631 + SV #176/#177 — ubuntu headless では capability 不足・実機/別 OS Gate で実施"
-            rec "${CONSUMER_NAME}-plugin-native-dock|EXT-L3|test-plugin|Required" "PLUGIN-NATIVE-DOCK (実 plugin binary)" "-" "real-plugin" "unsupported" "RF #388/#389 + RF #630 + SV #176 — Floating/Generic fallback のみの成功は採用 Pass にしない"
+            rec "${CONSUMER_NAME}-plugin-native-dock|EXT-L3|test-plugin|Required" "PLUGIN-NATIVE-DOCK (実 plugin binary)" "-" "real-plugin" "unsupported" "RF #630 + SV #176（RF #388/#389 は歴史的 owner）— Floating/Generic fallback のみの成功は採用 Pass にしない"
             rec "${CONSUMER_NAME}-macos-os|OS-L1|physical-device|Required" "macOS/実 OS lanes" "-" "os-specific" "unsupported" "正式受入は対象 revision の macOS 実測が別途必須 — 本 run は ubuntu のみ"
             # 解決 SHA 記録後に consumer task が HEAD を動かしていないか再照合
             drift=$(git -C "$CONSUMER_DIR" rev-parse HEAD 2>/dev/null || echo "")
@@ -1366,6 +1374,37 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Checkout ruviform (dispatch ref — evidence.mjs source)
+        uses: actions/checkout@v7.0.1
+      - name: Set up mise
+        uses: jdx/mise-action@v5.2.0
+      - name: Install node (ruviform toolchain — evidence.mjs)
+        run: |
+          mise trust
+          mise install --locked node
+      - name: Download consumer evidence artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: consumer-evidence-*-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/consumer-evidence
+          merge-multiple: true
+      - name: Aggregate cross-consumer case verdicts
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/consumer-evidence
+        run: |
+          set -euo pipefail
+          EV="$GITHUB_WORKSPACE/ci/consumer-verify/evidence.mjs"
+          node "$EV" aggregate \
+            --audiolens "$ARTIFACT_DIR/consumer-evidence-audiolens.json" \
+            --synvelis "$ARTIFACT_DIR/consumer-evidence-synvelis.json" \
+            --out "$RUNNER_TEMP/consumer-evidence-cross-consumer-aggregate.json" \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload cross-consumer aggregate artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: consumer-evidence-cross-consumer-aggregate-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/consumer-evidence-cross-consumer-aggregate.json
+          if-no-files-found: error
       - name: Aggregate evidence table
         env:
           EXPECTED_AL: ${{ inputs.audiolens_expected_sha }}
