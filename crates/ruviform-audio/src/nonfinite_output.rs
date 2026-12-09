@@ -1,10 +1,10 @@
 //! Reusable terminal device-output boundary for non-finite PCM.
 //!
 //! The boundary is mechanism only: scan/apply the configured
-//! [`NonFinitePolicy`], preserve output frame count and position, update
-//! atomic cumulative counters, and hand fixed-size reports to the non-RT
-//! side through a bounded ring. Product meanings such as transport state,
-//! xrun policy, or device recovery stay with consumers.
+//! [`NonFinitePolicy`], advance the device-timeline output cursor for every
+//! presented block, update atomic cumulative counters, and hand fixed-size
+//! reports to the non-RT side through a bounded ring. Product meanings such
+//! as transport state, xrun policy, or device recovery stay with consumers.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,7 +14,7 @@ use ruviform_audio_core::{
 };
 use ruviform_rt::{Consumer, Producer, RtContext, channel};
 
-use crate::typed::{GraphProcessor, NodeIo};
+use crate::typed::{GraphProcessor, NodeIo, ProcessorIoGeometry};
 
 /// Default capacity of the bounded RT → non-RT non-finite event ring.
 pub const DEFAULT_NONFINITE_NOTIFICATION_CAPACITY: usize = 64;
@@ -105,11 +105,46 @@ pub struct TerminalNonFiniteStats {
     pub dropped_notifications: u64,
 }
 
+/// Point-in-time terminal geometry accounting counters.
+///
+/// `output_frames` on the boundary is the device-timeline cursor and
+/// advances for every callback, including a bounded geometry fault. This
+/// separate accounting makes the fallback distinguishable: valid frames
+/// count only blocks that matched the prepared geometry and passed through
+/// the non-finite mechanics, while fault counters count callbacks whose
+/// output was positive-zero silence because the RT geometry was invalid.
+/// Compile-time validation should reject such embeddings before activation;
+/// these counters are the bounded last-resort observation path, not a
+/// substitute for compile-time rejection.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct TerminalNonFiniteGeometryStats {
+    /// Frames that matched the prepared geometry and were processed by the
+    /// terminal non-finite mechanics.
+    pub valid_output_frames: u64,
+    /// Number of blocks written as positive-zero silence because geometry
+    /// validation failed at runtime.
+    pub fault_blocks: u64,
+    /// Total device-timeline frames covered by geometry-fault blocks.
+    pub fault_frames: u64,
+    /// Fault blocks whose input port was missing or had the wrong channel count.
+    pub input_mismatch_blocks: u64,
+    /// Fault blocks whose output port was missing or had the wrong channel count.
+    pub output_mismatch_blocks: u64,
+    /// Fault blocks whose callback frame count exceeded prepared scratch.
+    pub frames_bound_mismatch_blocks: u64,
+}
+
 #[derive(Debug, Default)]
 struct SharedTerminalNonFiniteTelemetry {
     affected_blocks: AtomicU64,
     affected_samples: AtomicU64,
     dropped_notifications: AtomicU64,
+    valid_output_frames: AtomicU64,
+    fault_blocks: AtomicU64,
+    fault_frames: AtomicU64,
+    input_mismatch_blocks: AtomicU64,
+    output_mismatch_blocks: AtomicU64,
+    frames_bound_mismatch_blocks: AtomicU64,
 }
 
 impl SharedTerminalNonFiniteTelemetry {
@@ -118,6 +153,44 @@ impl SharedTerminalNonFiniteTelemetry {
             affected_blocks: self.affected_blocks.load(Ordering::Relaxed),
             affected_samples: self.affected_samples.load(Ordering::Relaxed),
             dropped_notifications: self.dropped_notifications.load(Ordering::Relaxed),
+        }
+    }
+
+    fn geometry_snapshot(&self) -> TerminalNonFiniteGeometryStats {
+        TerminalNonFiniteGeometryStats {
+            valid_output_frames: self.valid_output_frames.load(Ordering::Relaxed),
+            fault_blocks: self.fault_blocks.load(Ordering::Relaxed),
+            fault_frames: self.fault_frames.load(Ordering::Relaxed),
+            input_mismatch_blocks: self.input_mismatch_blocks.load(Ordering::Relaxed),
+            output_mismatch_blocks: self.output_mismatch_blocks.load(Ordering::Relaxed),
+            frames_bound_mismatch_blocks: self.frames_bound_mismatch_blocks.load(Ordering::Relaxed),
+        }
+    }
+
+    fn record_valid_frames(&self, frames: usize) {
+        self.valid_output_frames
+            .fetch_add(frames as u64, Ordering::Relaxed);
+    }
+
+    fn record_geometry_fault(
+        &self,
+        frames: usize,
+        input_mismatch: bool,
+        output_mismatch: bool,
+        frames_bound_mismatch: bool,
+    ) {
+        self.fault_blocks.fetch_add(1, Ordering::Relaxed);
+        self.fault_frames
+            .fetch_add(frames as u64, Ordering::Relaxed);
+        if input_mismatch {
+            self.input_mismatch_blocks.fetch_add(1, Ordering::Relaxed);
+        }
+        if output_mismatch {
+            self.output_mismatch_blocks.fetch_add(1, Ordering::Relaxed);
+        }
+        if frames_bound_mismatch {
+            self.frames_bound_mismatch_blocks
+                .fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -235,7 +308,10 @@ impl TerminalNonFiniteBoundary {
     /// for blocks of at most `max_frames` frames.
     ///
     /// `channels` and `max_frames` bound every RT processing pass. They are
-    /// preparation geometry, not mutable callback state.
+    /// preparation geometry, not mutable callback state. The processor
+    /// exposes this exact geometry to the typed compiler; a typed node with
+    /// a different input or output channel count, or a compiler frame bound
+    /// above `max_frames`, is rejected before activation.
     ///
     /// # Errors
     ///
@@ -308,12 +384,26 @@ impl TerminalNonFiniteBoundary {
         self.telemetry.snapshot()
     }
 
-    /// Reads the cumulative number of terminal output frames accounted by
-    /// this boundary, including finite blocks and rejected blocks.
+    /// Reads cumulative geometry accounting counters.
     ///
-    /// The value is an observation-time snapshot of the atomic stream
-    /// cursor. Reported block positions remain exact because the RT side
-    /// reserves each block's range before scanning it.
+    /// These counters distinguish frames accepted by the terminal mechanics
+    /// from positive-zero fallback frames caused by runtime geometry faults.
+    ///
+    /// **RT contract:** non-RT only — monitoring accessor.
+    #[must_use]
+    pub fn geometry_stats(&self) -> TerminalNonFiniteGeometryStats {
+        self.telemetry.geometry_snapshot()
+    }
+
+    /// Reads the cumulative number of terminal output frames reserved on
+    /// the device timeline, including finite blocks, policy-rejected blocks,
+    /// and bounded geometry-fault fallback blocks.
+    ///
+    /// This is a stream position cursor, not a count of valid processed
+    /// frames. Use [`geometry_stats`](Self::geometry_stats) for the valid
+    /// versus faulted frame accounting. Reported block positions remain
+    /// exact because the RT side reserves each block's range before
+    /// scanning it.
     ///
     /// **RT contract:** non-RT only — monitoring accessor.
     #[must_use]
@@ -348,6 +438,7 @@ impl TerminalNonFiniteOutput {
 
     fn process_planar(&mut self, data: &mut [f32], channels: usize, frames: usize) {
         let first_frame = self.begin_block(frames);
+        self.telemetry.record_valid_frames(frames);
         let Ok(scan) = ruviform_dsp::scan_planar_f32(data, channels) else {
             return;
         };
@@ -403,8 +494,8 @@ impl TerminalNonFiniteOutput {
     /// cursor before scanning. `Propagate` leaves samples unchanged,
     /// `Replace` substitutes every non-finite sample with the configured
     /// finite replacement, and `Reject` writes positive-zero silence for
-    /// the whole affected block. All three preserve the output frame count
-    /// and position.
+    /// the whole affected block. All three count as valid terminal output
+    /// frames and advance the shared device-timeline cursor.
     pub fn process_output(&mut self, out: &mut AudioBufferViewMut<'_, f32>, _ctx: &RtContext) {
         let channels = out.channels();
         let frames = out.frames();
@@ -458,14 +549,10 @@ impl TerminalNonFiniteProcessor {
 
     fn write_scratch_output(&self, io: &mut NodeIo<'_>, frames: usize) {
         if let Some(mut output) = io.output(0) {
-            for channel in 0..output.channels() {
+            for channel in 0..self.channels {
                 if let Some(dst) = output.channel_mut(channel) {
-                    if channel < self.channels {
-                        let start = channel * frames;
-                        dst[..frames].copy_from_slice(&self.scratch[start..start + frames]);
-                    } else {
-                        dst[..frames].fill(0.0);
-                    }
+                    let start = channel * frames;
+                    dst[..frames].copy_from_slice(&self.scratch[start..start + frames]);
                 }
             }
         }
@@ -483,38 +570,52 @@ impl TerminalNonFiniteProcessor {
 }
 
 impl GraphProcessor for TerminalNonFiniteProcessor {
+    fn io_geometry(&self) -> ProcessorIoGeometry {
+        ProcessorIoGeometry::PlanarF32SingleInputSingleOutput {
+            input_channels: self.channels,
+            output_channels: self.channels,
+            max_frames: self.max_frames,
+        }
+    }
+
     fn process(&mut self, io: &mut NodeIo<'_>, _ctx: &RtContext) {
         let frames = io.frames();
         if frames == 0 {
             return;
         }
-        if frames > self.max_frames {
+
+        let input = io.input(0);
+        let input_matches = io.inputs() == 1
+            && input
+                .as_ref()
+                .is_some_and(|input| input.channels() == self.channels);
+        let output_matches = io.outputs() == 1
+            && io
+                .output(0)
+                .is_some_and(|output| output.channels() == self.channels);
+        let frames_bound_mismatch = frames > self.max_frames;
+        if !input_matches || !output_matches || frames_bound_mismatch {
             self.output.begin_block(frames);
+            self.output.telemetry.record_geometry_fault(
+                frames,
+                !input_matches,
+                !output_matches,
+                frames_bound_mismatch,
+            );
             Self::write_zero_output(io, frames);
             return;
         }
+
         let len = frames * self.channels;
-        let input_copied = if let Some(input) = io.input(0) {
-            if input.channels() == self.channels {
-                for channel in 0..self.channels {
-                    let start = channel * frames;
-                    if let Some(src) = input.channel(channel) {
-                        self.scratch[start..start + frames].copy_from_slice(&src[..frames]);
-                    } else {
-                        self.scratch[start..start + frames].fill(0.0);
-                    }
+        if let Some(input) = input {
+            for channel in 0..self.channels {
+                let start = channel * frames;
+                if let Some(src) = input.channel(channel) {
+                    self.scratch[start..start + frames].copy_from_slice(&src[..frames]);
+                } else {
+                    self.scratch[start..start + frames].fill(0.0);
                 }
-                true
-            } else {
-                false
             }
-        } else {
-            false
-        };
-        if !input_copied {
-            self.output.begin_block(frames);
-            Self::write_zero_output(io, frames);
-            return;
         }
 
         self.output
@@ -586,6 +687,9 @@ mod tests {
         assert_eq!(stats.affected_blocks, 1);
         assert_eq!(stats.affected_samples, 2);
         assert_eq!(stats.dropped_notifications, 0);
+        let geometry = boundary.geometry_stats();
+        assert_eq!(geometry.valid_output_frames, 7);
+        assert_eq!(geometry.fault_blocks, 0);
     }
 
     #[test]

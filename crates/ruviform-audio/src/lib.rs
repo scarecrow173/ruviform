@@ -45,8 +45,8 @@ pub use graph::{AudioNode, Graph};
 pub use mixer::Mixer;
 pub use nonfinite_output::{
     DEFAULT_NONFINITE_NOTIFICATION_CAPACITY, TerminalNonFiniteBoundary, TerminalNonFiniteConfig,
-    TerminalNonFiniteError, TerminalNonFiniteOutput, TerminalNonFiniteProcessor,
-    TerminalNonFiniteStats,
+    TerminalNonFiniteError, TerminalNonFiniteGeometryStats, TerminalNonFiniteOutput,
+    TerminalNonFiniteProcessor, TerminalNonFiniteStats,
 };
 pub use plan::{GraphPlan, PlanSwap, RtPlan};
 pub use session::{Session, SessionError, SessionNonFiniteConfig, SessionNonFiniteStats};

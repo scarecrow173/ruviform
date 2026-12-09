@@ -1,0 +1,147 @@
+# rf1241 verification log (excerpts)
+# environment: Windows x86_64 / MSYS2 bash / x86_64-pc-windows-msvc / rustc 1.99.1
+
+## reproduction before the fix
+
+Temporary focused repro (removed after use): stereo terminal processor prepared with
+`max_frames=4` was embedded under `CompilerConfig::max_frames=8`. Before the fix the
+chain compiled, processing 8 frames wrote zero output, and `boundary.output_frames()==8`.
+There was no fault/valid-output distinction.
+
+```
+test repro_frames_bound_mismatch_zeroes_output_and_advances_cursor ... ok
+```
+
+## fmt/check/lint/test ruviform-audio (final run, after all edits)
+
+```
+== fmt-check
+[fmt-check] $ cargo fmt --all -- --check
+PASS
+
+== check ruviform-audio
+[check] $ cargo check --locked --all-targets -p ruviform-audio
+Finished `dev` profile
+PASS
+
+== lint ruviform-audio
+[lint] cargo clippy -D warnings
+Finished `dev` profile
+PASS
+
+== test ruviform-audio
+[test] $ cargo test --locked -p ruviform-audio
+running 28 tests ... ok
+running 7 tests ... ok
+running 5 tests ... ok
+running 8 tests ... ok
+running 9 tests ... ok
+running 12 tests ... ok
+running 11 tests ... ok
+running 18 tests ... ok
+running 8 tests ... ok
+running 23 tests ... ok
+running 11 tests ... ok
+running 7 tests ... ok
+running 3 doctests ... ok
+PASS
+```
+
+`tests/terminal_nonfinite.rs` final count: 11 tests passed, including:
+
+```
+terminal_processor_positive_geometry_compiles
+terminal_processor_input_channel_mismatch_is_rejected_at_compile
+terminal_processor_output_channel_mismatch_is_rejected_at_compile
+terminal_processor_sample_rate_mismatch_is_rejected_at_compile
+terminal_processor_non_f32_format_is_rejected_at_compile
+terminal_processor_frames_bound_mismatch_is_rejected_at_compile
+terminal_processor_reuse_revalidates_stored_geometry
+terminal_processor_runtime_geometry_fault_is_observable_and_not_valid_output
+terminal_nonfinite_processor_embeds_in_consumer_graph
+terminal_nonfinite_processor_reconfigures_through_non_rt_republish
+rt_terminal_nonfinite_processor_no_alloc
+```
+
+## downstream packages
+
+Final canonical command per package, all exit 0:
+
+```
+mise run check ruviform-audio-plugin-bridge
+mise run lint ruviform-audio-plugin-bridge
+mise run test ruviform-audio-plugin-bridge
+mise run check ruviform-audio-test
+mise run lint ruviform-audio-test
+mise run test ruviform-audio-test
+mise run check ruviform-plugin-host
+mise run lint ruviform-plugin-host
+mise run test ruviform-plugin-host
+mise run check ruviform-plugin-test-clap
+mise run lint ruviform-plugin-test-clap
+mise run test ruviform-plugin-test-clap
+mise run check ruviform-plugin-test-vst3
+mise run lint ruviform-plugin-test-vst3
+mise run test ruviform-plugin-test-vst3
+```
+
+Note: the first `mise run test ruviform-plugin-host` attempt in this fresh worktree
+failed because the cross-package `ruviform-plugin-l1-runner.exe` artifact had not
+been built. After the fixture-directed local artifact build
+`cargo build --locked -p ruviform-plugin-export --bins`, the final canonical
+`mise run test ruviform-plugin-host` passed all suites. The failure was missing
+test fixture setup, not a product regression.
+
+Selected final pass counts:
+
+```
+ruviform-plugin-host unit: 288 passed, 0 failed
+editor_session_l1: 5 passed, 0 failed
+l1_proxy_e2e: 219 passed, 0 failed
+ruviform-plugin-test-clap unit: 91 passed, 0 failed, 1 ignored
+ruviform-plugin-test-vst3 unit: 122 passed, 0 failed, 2 ignored
+```
+
+## test-rt (workspace-wide rt_ filter)
+
+```
+mise run test-rt
+exit 0
+test rt_terminal_nonfinite_processor_no_alloc ... ok
+```
+
+The full workspace output contained no `FAILED` line and no nonzero failed count.
+Because the captured workspace output compacted repeated passing lines, the three
+terminal/session RT tests were additionally selected through the same canonical
+package test entry point:
+
+```
+mise run test ruviform-audio rt_terminal_nonfinite
+test nonfinite_output::tests::rt_terminal_nonfinite_output_no_alloc ... ok
+test rt_terminal_nonfinite_processor_no_alloc ... ok
+
+mise run test ruviform-audio rt_session_nonfinite_output_path_no_alloc
+test tests::rt_session_nonfinite_output_path_no_alloc ... ok
+```
+
+## prek
+
+```
+mise exec -- prek run --all-files
+trim trailing whitespace ... Passed
+fix end of files ... Passed
+check yaml ... Passed
+check toml ... Passed
+mixed line ending ... Passed
+fix utf-8 byte order marker ... Passed
+detect private key ... Passed
+check illegal windows names ... Skipped (no files to check)
+actionlint (changed workflows) ... Passed
+```
+
+## OS-L1 evidence boundary
+
+`.github/workflows/ci.yml` is Full CI with ubuntu-latest, windows-latest, and a
+separate macOS verify job. It is workflow_dispatch-only; creating or updating a
+PR starts no CI. No ubuntu/macOS run exists for this branch SHA in the local
+worker environment, so those lanes remain Required / NotRun rather than Pass.
