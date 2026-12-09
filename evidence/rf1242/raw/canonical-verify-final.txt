@@ -1,0 +1,1413 @@
+verified_head=a0f042c7060237d988f7f8f4fb1fd585afa296a0
+branch=scarecrow173/rf1242-docked-editor
+date=2026-12-09T21:53:40Z
+prerequisite=cargo build --locked -p ruviform-plugin-export --bins
+[fmt-check] $ cargo fmt --all -- --check
+[check] $ cargo check --locked --all-targets -p ruviform-plugin-core
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.06s
+mbx[savings]: 1.2 TiB of outputs materialized without a copy. the copy machine stays off.
+[lint] $ if [ "$#" -lt 1 ]; then
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.81s
+mbx[savings]: 8d 3h unspent across 16051 builds. compounding, in a sense.
+[test] $ cargo test --locked -p ruviform-plugin-core
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.20s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-c8bf4106c045bb81.exe)
+
+running 179 tests
+test boundary::tests::enqueued_dropped_edits_folds_into_pending ... ok
+test boundary::tests::clean_edge_delivers_state_clean ... ok
+test boundary::tests::edit_overflow_drops_oldest_and_counts ... ok
+test boundary::tests::param_notices_drain_in_occurrence_order ... ok
+test boundary::tests::state_capture_token_is_single_use_and_generation_bound ... ok
+test descriptor::tests::descriptor_holds_literal_fields ... ok
+test descriptor::tests::sha256_hex_uses_canonical_lowercase_digest ... ok
+test boundary::tests::edits_fifo_then_flag_edge_and_edit_implies_dirty ... ok
+test boundary::tests::aspect_bitsets_retain_and_test ... ok
+test boundary::tests::flag_edges_coalesce_to_last_declaration ... ok
+test boundary::tests::enqueued_dropped_folds_into_pending ... ok
+test boundary::tests::edit_then_clean_reports_backlog_then_clean_edge ... ok
+test boundary::tests::param_notice_overflow_drops_oldest_and_counts ... ok
+test event::tests::empty_list_and_event_reserved ... ok
+test bus::tests::channels_comes_from_layout ... ok
+test boundary::tests::state_capture_token_rejects_mismatch_and_processing_fail_closed ... ok
+test event::tests::merge_call_events_rejects_too_many_sources ... ok
+test event::tests::merge_call_events_stable_plan_before_live ... ok
+test event::tests::offsets_are_bounded_by_block_frames ... ok
+test event::tests::rt_merge_call_events_no_alloc ... ok
+test event::tests::merge_call_events_truncates_to_scratch_and_reports ... ok
+test event::tests::merge_call_events_note_off_priority_same_key ... ok
+test event::tests::merge_off_priority_still_normalizes_cross_source ... ok
+test event::tests::merge_preserves_authored_same_source_on_off_order ... ok
+test event::tests::unsorted_input_is_rejected ... ok
+test event::tests::merge_call_events_truncation_uses_min_scratch ... ok
+test event::tests::merge_call_events_zero_capacity_truncates_all ... ok
+test event::tests::sorted_bounded_list_is_accepted ... ok
+test event::tests::merge_call_events_truncation_precedes_note_off_priority ... ok
+test event::tests::sort_events_undersized_scratch_falls_back_to_insertion ... ok
+test event::tests::rt_sort_worst_case_moves_stay_n_log_n ... ok
+test event::tests::sort_events_is_stable_and_alloc_free ... ok
+test event::tests::zero_frame_block_flushes_only_offset_zero ... ok
+test l1_artifact::tests::parse_rejects_reordered_flags_fail_closed ... ok
+test l1_artifact::tests::runner_args_roundtrip_preserves_the_typed_launch ... ok
+test lifecycle::tests::forward_chain_is_legal ... ok
+test lifecycle::tests::protocol_violations_are_rejected ... ok
+test lifecycle::tests::destroy_requires_prior_deactivate ... ok
+test lifecycle::tests::reactivation_cycles_are_legal ... ok
+test lifecycle::tests::stop_processing_lands_in_activated_not_initialized ... ok
+test lifecycle::tests::display_formats_illegal_transition ... ok
+test param::tests::out_of_range_clamps_and_non_finite_rejected ... ok
+test param_snapshot::tests::fingerprint_changes_for_capability_metadata ... ok
+test param_snapshot::tests::fingerprint_is_order_independent_and_display_independent ... ok
+test param_snapshot::tests::generation_overflow_is_rejected_without_wrapping ... ok
+test l1_artifact::tests::adapter_identity_validation_rejects_non_machine_tokens ... ok
+test l1_artifact::tests::current_protocol_names_exact_versions_and_gui_source ... ok
+test lifecycle::tests::failed_is_reachable_from_every_live_state ... ok
+test lifecycle::tests::failed_is_terminal_and_only_destroy_escapes ... ok
+test param::tests::default_normalized_uses_plain_default ... ok
+test param::tests::degenerate_range_normalizes_to_zero ... ok
+test param_write::tests::coalesce_collapses_contiguous_same_param_run ... ok
+test param_snapshot::tests::owned_row_uses_param_info_mapping_rules ... ok
+test param_snapshot::tests::validation_rejects_invalid_tables ... ok
+test param_write::tests::immediate_and_per_note_are_unsupported_means ... ok
+test param_write::tests::coalesce_keeps_latest_of_contiguous_run ... ok
+test param_write::tests::removal_and_generation_mismatch_are_distinct_display_tokens ... ok
+test param_write::tests::capability_write_validation_orders_identity_before_flags ... ok
+test param_write::tests::check_for_unknown_param_rejected ... ok
+test l1_artifact::tests::digest_validation_is_canonical_lowercase_sha256 ... ok
+test l1_artifact::tests::parse_rejects_extra_arguments_fail_closed ... ok
+test lifecycle::tests::failed_reports_via_state_queries ... ok
+test processor::tests::audio_buffer_view_satisfies_buffer_view_channel_major ... ok
+test lifecycle::tests::failure_destinations_stay_put ... ok
+test plugin::tests::send_erased_plugin_drives_the_erased_surface ... ok
+test plugin::tests::create_sendable_returns_send_erased_plugin ... ok
+test processor::tests::audio_buffer_view_mut_writes_reach_the_slab ... ok
+test param::tests::flags_bitmask_ops ... ok
+test param::tests::normalize_denormalize_round_trip ... ok
+test param_write::tests::block_boundary_allows_non_automatable_but_not_readonly ... ok
+test param_write::tests::timed_event_requires_automatable_and_writable ... ok
+test plugin::tests::create_sendable_defaults_to_none ... ok
+test processor::tests::process_config_validates_bounds ... ok
+test plugin::tests::erase_sendable_boxes_a_send_erased_plugin ... ok
+test tests::frame_indexed_pcm_budget_rejects_invalid_inputs ... ok
+test tests::frame_indexed_pcm_contract_identity_and_default_are_explicit ... ok
+test tests::process_config_and_context_reserved ... ok
+test tests::rt_event_list_validation ... ok
+test transport_bridge::tests::call_transport_carries_loop_range ... ok
+test tests::rt_lifecycle_transition_table ... ok
+test tests::rt_param_value_mapping ... ok
+test transport_bridge::tests::call_transport_reports_position_at_offset ... ok
+test transport_bridge::tests::chase_empty_when_not_playing ... ok
+test tests::version_is_not_empty ... ok
+test transport::tests::snapshot_carries_status_position_and_loop ... ok
+test transport_bridge::tests::call_transport_musical_requires_playing_and_both_sources ... ok
+test transport_bridge::tests::chase_respects_scan_budget ... ok
+test transport_bridge::tests::chase_refires_only_still_sounding_keys ... ok
+test transport_bridge::tests::chase_reports_scratch_truncation ... ok
+test transport_bridge::tests::ppqn_conversion_preserves_half_frame_phase ... ok
+test transport_bridge::tests::chase_skips_completed_notes_and_uses_latest_retrigger ... ok
+test transport_bridge::tests::contract_maps_process_config ... ok
+test transport_bridge::tests::event_list_offsets_are_process_relative ... ok
+test video_plugin::tests::erase_video_passes_through_healthy_hooks ... ok
+test video_plugin::tests::obligation_b_non_finite_double_value_is_plugin_failed ... ok
+test param_write::tests::capability_write_validation_distinguishes_removed_id ... ok
+test processor::tests::process_copies_through_views_zero_copy ... ok
+test video_plugin::tests::obligation_c_contract_violating_info_is_plugin_failed ... ok
+test video_plugin::tests::obligation_c_over_limit_id_list_is_plugin_failed ... ok
+test video_plugin::tests::erase_video_normalizes_plugin_errors_to_plugin_failed ... ok
+test tests::frame_indexed_pcm_budget_algebra_is_bounded ... ok
+test video_plugin::tests::obligation_d_finite_display_hints_pass_through ... ok
+test transport_bridge::tests::chase_excludes_on_at_exact_position ... ok
+test transport_bridge::tests::chase_ignores_stale_plan_generation ... ok
+test transport_bridge::tests::exact_position_survives_legacy_projection_failure ... ok
+test video_plugin::tests::obligation_c_over_limit_info_is_plugin_failed ... ok
+test tests::rt_process_call_with_borrowed_views ... ok
+test transport_bridge::tests::events_outside_call_window_are_skipped ... ok
+test video_plugin::tests::obligation_d_extreme_finite_domain_keeps_f64_max ... ok
+test tests::rt_transport_snapshot_accessors ... ok
+test video_plugin::tests::obligation_d_non_finite_display_hints_are_clamped ... ok
+test wire::tests::boundary_tokens_roundtrip ... ok
+test wire::tests::capture_codecs_reject_unassigned_discriminants_fail_closed ... ok
+test wire::tests::color_info_codec_roundtrip_and_strict_presence ... ok
+test video_plugin::tests::obligation_d_nan_display_hint_folds_to_the_bound ... ok
+test wire::tests::create_instance_payload_bounds_are_enforced ... ok
+test wire::tests::decode_rejects_bad_tags_and_invariant_violations ... ok
+test wire::tests::command_roundtrip_covers_every_verb ... ok
+test wire::tests::command_roundtrip_covers_the_v8_editor_verbs ... ok
+test wire::tests::descriptor_field_codec_roundtrip_and_bounds ... ok
+test wire::tests::descriptor_from_static_and_field_equivalence ... ok
+test wire::tests::encode_rejects_spawn_failed_and_restores_out ... ok
+test wire::tests::event_and_event_list_roundtrip ... ok
+test wire::tests::decode_rejects_declared_lengths_over_wire_max ... ok
+test wire::tests::decode_rejects_impossible_counts_without_allocating ... ok
+test wire::tests::dirty_notices_reply_decode_is_bounded ... ok
+test wire::tests::dirty_notice_codec ... ok
+test wire::tests::decode_rejects_length_mismatch ... ok
+test wire::tests::doorbells_roundtrip ... ok
+test wire::tests::decode_rejects_nonzero_reserved_and_bad_utf8 ... ok
+test wire::tests::doorbells_require_a_live_instance ... ok
+test wire::tests::event_rejects_nan_and_unknown_kind ... ok
+test wire::tests::frame_layout_is_little_endian_and_length_prefixed ... ok
+test wire::tests::gui_focus_target_codec ... ok
+test wire::tests::decode_rejects_short_and_truncated_frames ... ok
+test wire::tests::decode_rejects_unknown_kind_and_trailing_payload ... ok
+test wire::tests::encode_appends_one_frame_per_call ... ok
+test wire::tests::gui_key_event_codec ... ok
+test wire::tests::encode_rejects_endpoint_unavailable_and_restores_out ... ok
+test wire::tests::hello_keeps_version_verbatim_and_gates_capability_bits ... ok
+test wire::tests::hello_roundtrip_and_version_is_carried_verbatim ... ok
+test wire::tests::instance_envelope_rejects_out_of_range_values ... ok
+test wire::tests::host_error_field_roundtrip ... ok
+test wire::tests::invalid_value_roundtrips_as_wire_tag_10 ... ok
+test wire::tests::media_time_roundtrip_and_bad_base_rejected ... ok
+test wire::tests::plain_param_info_owned_codec_roundtrip_and_contract ... ok
+test wire::tests::param_notice_codec ... ok
+test wire::tests::param_notices_reply_decode_is_bounded ... ok
+test wire::tests::parameter_snapshot_codec_is_strict_and_fail_closed ... ok
+test wire::tests::plain_param_info_owned_decode_enforces_the_contract ... ok
+test wire::tests::permission_denied_roundtrips_as_wire_tag_11 ... ok
+test wire::tests::reports_reply_is_bounded_and_strict ... ok
+test wire::tests::scan_is_the_only_child_scoped_verb ... ok
+test wire::tests::provenance_codec_roundtrip_and_fail_closed_boundaries ... ok
+test wire::tests::read_frame_distinguishes_clean_eof_from_error_kinds ... ok
+test wire::tests::reply_roundtrip_carries_every_host_error ... ok
+test wire::tests::gui_popup_kind_and_open_flag_vocabulary ... ok
+test wire::tests::gui_size_codec_roundtrip_and_finite_rule ... ok
+test wire::tests::open_gui_mode_vocabulary ... ok
+test wire::tests::process_config_and_result_roundtrip ... ok
+test wire::tests::set_gui_focus_target_frame_vocabulary ... ok
+test wire::tests::transport_rejects_malformed_exact_position_payloads ... ok
+test wire::tests::transport_roundtrip_minimal_and_full ... ok
+test wire::tests::reply_roundtrip_covers_every_payload ... ok
+test wire::tests::video_decode_is_bounded_against_adversarial_payloads ... ok
+test wire::tests::plain_param_value_codec_roundtrip_and_rejections ... ok
+test wire::tests::video_process_config_codec_roundtrip_and_bounds ... ok
+test wire::tests::video_replies_roundtrip ... ok
+test wire::tests::shm_layout_offsets_are_self_consistent ... ok
+test wire::tests::video_verbs_roundtrip ... ok
+test wire::tests::video_frame_desc_codec_roundtrip_and_bounds ... ok
+test wire::tests::midi_event_wire_roundtrip_and_rejections ... ok
+test wire::tests::vshm_frame_bytes_and_segment_len_math ... ok
+test wire::tests::wire_error_display_is_observable ... ok
+test wire::tests::vshm_header_write_and_validate ... ok
+test wire::tests::vshm_header_layout_is_self_consistent ... ok
+test wire::tests::wire_version_is_v15 ... ok
+test wire::tests::video_reply_tags_and_presence_are_strict ... ok
+test wire::tests::video_verbs_are_instance_scoped ... ok
+
+test result: ok. 179 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+
+     Running tests\param_snapshot.rs (target\debug\deps\param_snapshot-18c1b7a7eb33fb02.exe)
+
+running 11 tests
+test invalidation_itself_and_failed_scan_do_not_publish_or_advance_generation ... ok
+test display_only_refresh_separates_enumeration_revision_from_generation ... ok
+test fingerprint_identical_publication_after_structural_invalidation_advances_generation ... ok
+test tombstone_lineage_distinguishes_removed_current_and_never_enumerated_ids ... ok
+test removal_and_generation_mismatch_rejections_are_independent_tokens ... ok
+test query_failed_scan_and_partial_scan_do_not_advance_generation ... ok
+test unsupported_unknown_and_invalidated_statuses_are_distinct ... ok
+test capability_relevant_fingerprint_change_advances_generation ... ok
+test initial_publication_assigns_generation_one ... ok
+test invalid_input_is_not_published ... ok
+test lineage_bound_overflow_rejects_publication_without_dropping_tombstones ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests\transport_scheduler.rs (target\debug\deps\transport_scheduler-e71b0f1bd570256a.exe)
+
+running 14 tests
+test tt008_command_receipt_lifecycle ... ok
+test stale_plan_generation_event_not_delivered ... ok
+test tt027_in_block_unproven_not_treated_as_supported ... ok
+test tt028_event_process_relative_offsets ... ok
+test tt026_degraded_defers_to_legal_boundary ... ok
+test tt026_min_frames_exact_never_calls_under_min ... ok
+test tt009_restart_vs_seek_epoch_generation ... ok
+test tt029_loop_occurrence_distinguishes_deliveries ... ok
+test tt029_l0_l1_min_frames_difference ... ok
+test tt010_same_frame_source_order ... ok
+test tt029_zero_frame_flush_contract ... ok
+test tt025_loop_wrap_splits_and_transports ... ok
+test tt030_offline_exact_vs_live_degraded ... ok
+test tt012_span_budget_overflow_faults ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests\video_contract.rs (target\debug\deps\video_contract-2f4a81dde52804e9.exe)
+
+running 8 tests
+test descriptor_view_borrows_all_fields ... ok
+test generic_consumer_compiles_without_ofx_types ... ok
+test descriptor_view_borrows_owned_strings ... ok
+test video_process_config_validates_nonzero_dims ... ok
+test video_process_config_accepts_neutral_formats ... ok
+test plain_param_value_stable_copy_variants ... ok
+test plain_param_info_choice_metadata_contract ... ok
+test plain_param_info_double_metadata_contract ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+   Doc-tests ruviform_plugin_core
+mbx[progress]: 15s elapsed; 0 hits, 0 misses, 1 bypassed, 0 not looked up; ~0s compiler work saved
+
+running 37 tests
+test crates\ruviform-plugin-core\src\boundary.rs - boundary::StateCaptureCapability (line 1268) ... ok
+test crates\ruviform-plugin-core\src\event.rs - event::ParamEvent (line 49) ... ok
+test crates\ruviform-plugin-core\src\param.rs - param::ParamId (line 33) ... ok
+test crates\ruviform-plugin-core\src\event.rs - event::merge_call_events (line 558) ... ok
+test crates\ruviform-plugin-core\src\descriptor.rs - descriptor::PluginDescriptor (line 20) ... ok
+test crates\ruviform-plugin-core\src\descriptor.rs - descriptor::PluginDescriptorView (line 54) ... ok
+test crates\ruviform-plugin-core\src\lifecycle.rs - lifecycle::Lifecycle (line 273) ... ok
+test crates\ruviform-plugin-core\src\lifecycle.rs - lifecycle::LifecycleError (line 219) ... ok
+test crates\ruviform-plugin-core\src\boundary.rs - boundary::StateCaptureMode (line 1229) ... ok
+test crates\ruviform-plugin-core\src\bus.rs - bus::BusDescriptor (line 66) ... ok
+test crates\ruviform-plugin-core\src\event.rs - event::sort_events_by_frame_offset (line 320) ... ok
+test crates\ruviform-plugin-core\src\lib.rs - version (line 183) ... ok
+test crates\ruviform-plugin-core\src\param.rs - param::ParamFlags::from_bits (line 125) ... ok
+test crates\ruviform-plugin-core\src\event.rs - event::Event (line 101) ... ok
+test crates\ruviform-plugin-core\src\param.rs - param::ParamFlags (line 48) ... ok
+test crates\ruviform-plugin-core\src\plain_param.rs - plain_param::PlainParamInfoOwned::as_view (line 118) ... ok
+test crates\ruviform-plugin-core\src\param.rs - param::ParamInfo (line 212) ... ok
+test crates\ruviform-plugin-core\src\processor.rs - processor::ProcessConfig (line 169) ... ok
+test crates\ruviform-plugin-core\src\processor.rs - processor::ProcessContext (line 254) ... ok
+test crates\ruviform-plugin-core\src\processor.rs - processor::BufferViewMut (line 117) ... ok
+test crates\ruviform-plugin-core\src\param_write.rs - param_write::check_param_write (line 157) ... ok
+test crates\ruviform-plugin-core\src\event.rs - event::EventList (line 176) ... ok
+test crates\ruviform-plugin-core\src\param_write.rs - param_write::coalesce_param_events_latest (line 340) ... ok
+test crates\ruviform-plugin-core\src\param.rs - param::ParamValue (line 155) ... ok
+test crates\ruviform-plugin-core\src\processor.rs - processor::BufferView (line 67) ... ok
+test crates\ruviform-plugin-core\src\transport.rs - transport::TransportInfo (line 32) ... ok
+test crates\ruviform-plugin-core\src\wire.rs - wire::decode (line 1988) ... ok
+test crates\ruviform-plugin-core\src\wire.rs - wire::Descriptor::matches (line 1507) ... ok
+test crates\ruviform-plugin-core\src\wire.rs - wire::Message (line 944) ... ok
+test crates\ruviform-plugin-core\src\wire.rs - wire::Reader (line 1694) ... ok
+test crates\ruviform-plugin-core\src\processor.rs - processor::ProcessResult (line 346) ... ok
+test crates\ruviform-plugin-core\src\wire.rs - wire::encode (line 1879) ... ok
+test crates\ruviform-plugin-core\src\wire.rs - wire::write_message (line 4806) ... ok
+test crates\ruviform-plugin-core\src\param_write.rs - param_write::check_param_write_for (line 277) ... ok
+test crates\ruviform-plugin-core\src\wire.rs - wire::read_message (line 4751) ... ok
+test crates\ruviform-plugin-core\src\wire.rs - wire::read_frame (line 4682) ... ok
+test crates\ruviform-plugin-core\src\transport.rs - transport::TransportInfo::with_loop_range (line 109) ... ok
+
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.98s
+
+
+running 2 tests
+test crates\ruviform-plugin-core\src\video.rs - video::VideoPluginInstance (line 79) - compile fail ... ok
+test crates\ruviform-plugin-core\src\descriptor.rs - descriptor::PluginDescriptorView (line 72) - compile fail ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+
+all doctests ran in 8.78s; merged doctests compilation took 5.84s
+mbx[cache]: 0 hits, 0 misses, 1 bypassed; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: worktrees come and go. their 26.7 TiB logical now goes with them.
+[check] $ cargo check --locked --all-targets -p ruviform-plugin-host
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.66s
+mbx[savings]: 26.7 TiB logical of target/ was waiting for checkouts that are never coming back. it has stopped waiting.
+[lint] $ if [ "$#" -lt 1 ]; then
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.43s
+mbx[savings]: 8d 3h of compilation avoided across 16054 builds. imagine the fan noise. now stop.
+[test] $ cargo test --locked -p ruviform-plugin-host
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.49s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_host-8f56884f24a4c445.exe)
+
+running 311 tests
+test artifact_launch::tests::protocol_is_the_current_exact_l1_contract ... ok
+test artifact_launch::tests::lowering_carries_the_exact_runner_program_and_launch_args ... ok
+test composite::tests::attach_endpoint_routes_l0_slots_to_inprocess ... ok
+test composite::tests::cross_kind_instantiate_is_unknown_plugin_id ... ok
+test composite::tests::duplicate_plugin_id_rejected_across_kinds ... ok
+test composite::tests::audio_counter_snapshot_maps_each_reader_to_its_own_field ... ok
+test composite::tests::dedicated_destroy_is_capacity_1 ... ok
+test composite::tests::cross_kind_commands_are_unsupported ... ok
+test composite::tests::isolation_defaults_to_bundled ... ok
+test composite::tests::host_reply_opened_carries_capabilities ... ok
+test composite::tests::endpoint_unavailable_stays_local ... ok
+test composite::tests::instantiate_rejects_bad_spec_before_pooling ... ok
+test composite::tests::l0_only_guard_keeps_only_set_gui_parent ... ok
+test composite::tests::attach_endpoint_routes_l1_slots_to_the_leg ... ok
+test composite::tests::frame_indexed_preflight_preserves_pending_return_reattach ... ok
+test composite::tests::bundled_destroy_tears_down_only_when_empty ... ok
+test composite::tests::frame_metadata_internal_gate_is_explicit_and_public_attach_stays_disabled ... ok
+test composite::tests::bundled_child_death_fans_out_to_siblings ... ok
+test composite::tests::drain_dirty_notices_routes_by_slot_kind ... ok
+test composite::tests::frame_ring_diagnostics_session_is_attach_scoped_across_leg_reuse ... ok
+test composite::tests::drain_param_notices_routes_by_slot_kind ... ok
+test composite::tests::parameter_snapshot_mapping_and_reply_kind_are_strict ... ok
+test composite::tests::prepare_endpoint_observes_poisoned_cell_as_failed ... ok
+test composite::tests::provenance_query_overlays_public_l0_handle_binding ... ok
+test composite::tests::scans_filter_by_registration_kind ... ok
+test composite::tests::register_out_of_process_builds_the_struct_variant ... ok
+test composite::tests::drain_output_reports_routes_by_slot_kind ... ok
+test composite::tests::plugin_mut_none_for_shared_and_l1 ... ok
+test composite::tests::prepare_endpoint_mints_both_routes ... ok
+test composite::tests::negotiated_gui_capabilities_reports_the_slot_mask ... ok
+test composite::tests::registrar_attach_state_and_failed_mint_registers_nothing ... ok
+test composite::tests::prepare_endpoint_with_options_rejects_frame_indexed_pcm_v1_on_l0 ... ok
+test composite::tests::video_instantiate_rejects_out_of_bounds_configs ... ok
+test composite::tests::to_wire_maps_the_gui_verb_family ... ok
+test endpoint::tests::endpoint_types_are_send ... ok
+test composite::tests::prepare_endpoint_rejects_failed ... ok
+test composite::tests::video_failure_notification_uses_the_unified_handle ... ok
+test composite::tests::video_set_param_rejects_non_finite_values ... ok
+test composite::tests::video_slot_answers_the_audio_only_surfaces ... ok
+test composite::tests::prepare_endpoint_pins_the_rejection_order ... ok
+test endpoint::tests::l1_endpoint_arm_anomaly_passthrough_counts ... ok
+test endpoint::tests::l1_endpoint_non_processing_rejects ... ok
+test composite::tests::invalid_frame_indexed_geometry_rejects_before_receipt_harvest ... ok
+test endpoint::tests::l1_endpoint_drop_returns_leg ... ok
+test composite::tests::latency_frames_reports_per_route ... ok
+test endpoint::tests::l1_endpoint_matched_result_is_observed ... ok
+test endpoint::tests::l1_endpoint_arm_drain_generation_gate ... ok
+test composite::tests::video_destroy_works_through_both_surfaces ... ok
+test composite::tests::latency_frames_gates_l1_on_the_mirror ... ok
+test endpoint::tests::l1_endpoint_failed_converges ... ok
+test endpoint::tests::l1_endpoint_process_passes_through ... ok
+test endpoint::tests::process_audio_bound_clip_rejects_with_out_unchanged ... ok
+test endpoint::tests::process_audio_err_leaves_out_unchanged ... ok
+test endpoint::tests::l1_frame_indexed_pregate_violations_stay_metadata_only ... ok
+test endpoint::tests::process_audio_config_rejection_clears_frame_ring_observation ... ok
+test endpoint::tests::l1_endpoint_over_bound_arm_passes_through ... ok
+test host::tests::attach_epoch_drop_and_stale_endpoint ... ok
+test host::tests::attach_rejects_in_pinned_order ... ok
+test host::tests::buses_distinguish_unavailable_and_declared_empty_plain_slot ... ok
+test host::tests::buses_distinguish_unavailable_and_declared_empty_shared_slot ... ok
+test host::tests::busy_cell_bypasses_endpoint_and_host_process ... ok
+test endpoint::tests::l1_endpoint_wire_unrepresentable_maps_to_prepare ... ok
+test endpoint::tests::process_audio_stages_and_writes_back ... ok
+test host::tests::drain_output_reports_error_surface ... ok
+test endpoint::tests::rt_endpoint_arm_apply_no_alloc ... ok
+test endpoint::tests::l1_endpoint_drop_full_recovers_on_thread ... ok
+test host::tests::drain_output_reports_plain_slot ... ok
+test endpoint::tests::rt_l1_endpoint_process_no_alloc ... ok
+test endpoint::tests::l1_endpoint_dims_gate_never_surfaces_ipc ... ok
+test host::tests::drain_output_reports_shared_slot_while_endpoint_attached ... ok
+test endpoint::tests::l1_endpoint_warmup_is_substituted_not_observed_success ... ok
+test host::tests::drain_param_notices_plain_and_shared_slots ... ok
+test composite::tests::prepare_endpoint_bounds_matrix ... ok
+test host::tests::capability_relevant_refresh_advances_generation_and_failure_does_not_publish ... ok
+test host::tests::endpoint_outlives_instance_teardown ... ok
+test host::tests::endpoint_panic_converges_failed_silences_output ... ok
+test host::tests::l0_capture_adhoc_reports_boundary_without_promoting_and_default_plugin_is_unsupported ... ok
+test host::tests::l0_capture_agreement_positive_and_single_use_negative ... ok
+test host::tests::l0_capture_agreement_rejects_mismatch_restore_invalidation_and_processing ... ok
+test host::tests::l0_capture_wrong_echo_is_plugin_failed_without_delivering_bytes ... ok
+test host::tests::query_does_not_scan_and_display_only_refresh_keeps_generation ... ok
+test host::tests::rt_endpoint_busy_bypass ... ok
+test host::tests::rt_endpoint_busy_bypass_no_alloc ... ok
+test host::tests::reactivate_bound_gate ... ok
+test host::tests::lifecycle_state_reads_mirror_while_core_held ... ok
+test host::tests::plain_slot_keeps_direct_path ... ok
+test host::tests::rt_endpoint_l0_process_no_alloc ... ok
+test host::tests::shared_plugin_mut_is_none ... ok
+test host::tests::rt_endpoint_process_no_alloc ... ok
+test host::tests::shared_start_failure_rolls_back_to_activated ... ok
+test host::tests::shared_verbs_reach_plugin_while_attached ... ok
+test host::tests::shared_prepare_failure_keeps_initialized ... ok
+test host::tests::snapshot_registries_are_instance_local_and_destroyed_handles_fail ... ok
+test host::tests::static_only_plugin_gets_generation_one_and_refresh_is_unsupported ... ok
+test endpoint::tests::rt_endpoint_l1_process_no_alloc ... ok
+test l1::data::tests::chan_full_drops_count_their_own_counter ... ok
+test composite::tests::prepare_endpoint_with_options_opens_frame_indexed_pcm_v1_on_l1 ... ok
+test l1::data::tests::frame_indexed_completion_states_track_held_completed_and_failed ... ok
+test l1::data::tests::counters_accumulate_across_leg_instances ... ok
+test host::tests::instantiate_selects_slot_by_create_sendable ... ok
+test endpoint::tests::rt_l1_endpoint_arm_drain_no_alloc ... ok
+test host::tests::endpoint_process_applies_gain_and_gates_blocks ... ok
+test host::tests::poisoned_verb_converges_and_destroy_tears_down ... ok
+test host::tests::shared_cell_types_are_send ... ok
+test host::tests::structural_notice_invalidates_and_identical_republishing_advances_generation ... ok
+test host::tests::provenance_query_is_instance_scoped_and_honest_for_static_l0_plugins ... ok
+test host::tests::shared_deactivate_commits_only_after_the_hook_succeeds ... ok
+test l1::data::tests::frame_indexed_late_variable_contributor_never_enters_positive_output ... ok
+test l1::data::tests::frame_indexed_missing_ring_occupant_falls_back ... ok
+test l1::data::tests::frame_indexed_contract_violations_do_not_advance_cursor ... ok
+test l1::data::tests::frame_indexed_missing_completion_falls_back ... ok
+test composite::tests::bundled_scan_selects_evicts_and_spawns ... ok
+test l1::data::tests::frame_indexed_out_of_order_completion_preserves_strict_ordering ... ok
+test l1::data::tests::frame_indexed_ring_wraparound_preserves_absolute_frame_identity ... ok
+test l1::data::tests::frame_indexed_submit_channel_full_is_distinct_submit_drop ... ok
+test l1::data::tests::frame_indexed_submit_drop_is_not_positive_output ... ok
+test l1::data::tests::frame_indexed_slot_busy_is_submit_drop_and_cursor_still_advances ... ok
+test l1::data::tests::frame_indexed_cursor_tracks_valid_variable_lengths ... ok
+test l1::data::tests::frame_ring_diagnostics_held_completion_tracks_ordering_promotion ... ok
+test l1::data::tests::frame_ring_diagnostics_disabled_produces_no_observation ... ok
+test l1::data::tests::frame_indexed_pending_variable_contributor_never_enters_positive_output ... ok
+test l1::data::tests::frame_ring_diagnostics_failed_completion_reports_invalidated_span ... ok
+test l1::data::tests::frame_indexed_held_variable_contributor_waits_for_ordering_promotion ... ok
+test l1::data::tests::frame_indexed_alternating_tiny_edges_have_no_duplicate_or_gap ... ok
+test l1::data::tests::frame_indexed_late_completion_is_distinct_and_non_positive ... ok
+test l1::data::tests::arm_apply_swaps_ring_and_keeps_seq_bookkeeping ... ok
+test l1::data::tests::frame_indexed_positive_control_w128_b100_crosses_block_slices ... ok
+test l1::data::tests::frame_indexed_transpose_rejects_channel_shape_mismatch ... ok
+test l1::data::tests::frame_indexed_tiny_edge_w128_b127_chains_127_1_boundary ... ok
+test l1::data::tests::frame_indexed_ring_rejects_stale_late_overwrite ... ok
+test l1::data::tests::frame_production_violation_covers_generation_shape_and_wire_bounds ... ok
+test l1::data::tests::frame_indexed_reactivation_separates_cursor_generation_and_seq ... ok
+test l1::data::tests::frame_ring_diagnostics_late_invalidation_reports_exact_invalidated_span ... ok
+test l1::data::tests::frame_ring_diagnostics_missing_completion_reports_missing_coverage ... ok
+test l1::data::tests::frame_ring_diagnostics_output_priority_truth_table ... ok
+test l1::data::tests::frame_indexed_tiny_edge_w128_b1_preserves_independent_positions ... ok
+test l1::data::tests::frame_ring_diagnostics_newer_wrapped_occupant_and_overwrite_conflict_are_distinct ... ok
+test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mismatched_newer_occupant ... ok
+test l1::data::tests::frame_ring_diagnostics_shape_rejection_is_distinct_from_coverage ... ok
+test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mixed_validated_missing_span ... ok
+test l1::data::tests::frame_ring_diagnostics_submit_drop_reports_horizon_and_counter ... ok
+test l1::data::tests::frame_ring_diagnostics_overwrite_conflict_reports_rejected_transpose ... ok
+test l1::data::tests::frame_ring_diagnostics_warmup_records_stream_geometry ... ok
+test l1::data::tests::internal_positive_mode_switches_copy_path_and_fails_closed ... ok
+test l1::data::tests::held_result_failed_reextraction_adds_nothing ... ok
+test l1::data::tests::frame_ring_diagnostics_positive_span_reports_validated_coverage ... ok
+test l1::data::tests::frame_ring_diagnostics_warmup_straddle_scans_real_portion ... ok
+test l1::data::tests::frame_ring_diagnostics_stale_wrapped_occupant_reports_exact_stale_span ... ok
+test l1::data::tests::legacy_disabled_mode_keeps_current_window_copy_path ... ok
+test l1::data::tests::frame_ring_diagnostics_pending_contributor_reports_provisional_span ... ok
+test l1::data::tests::slot_busy_drops_count_once_per_block ... ok
+test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
+test l1::data::tests::result_failed_first_pop_counts ... ok
+test l1::data::tests::warmup_passthrough_blocks_each_count ... ok
+test l1::data::tests::same_block_multiple_failures_count_max_once ... ok
+test l1::diag::tests::freeze_bounded_without_drain_does_not_wait ... ok
+test l1::diag::tests::dropped_bytes_counts_only_unretained ... ok
+test l1::diag::tests::first_observed_cause_wins ... ok
+test l1::diag::tests::freeze_unbounded_drain_does_not_wait ... ok
+test l1::diag::tests::freeze_waits_for_bounded_drain_done ... ok
+test l1::diag::tests::registry_eviction_does_not_count_as_dropped_bytes ... ok
+test l1::diag::tests::bounded_landing_before_spawn_still_bounds_drain ... ok
+test l1::diag::tests::handle_index_resolves_minted_failures ... ok
+test l1::diag::tests::registry_mints_contiguous_ids_and_evicts_fifo ... ok
+test l1::diag::tests::phase_advances_and_freeze_captures ... ok
+test l1::diag::tests::concurrent_registration_mints_gap_free_ids ... ok
+test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
+test l1::diag::tests::watermark_boundaries_resolve_three_way ... ok
+test l1::sources::tests::capacity_exceeded_refuses_additional_sources ... ok
+test l1::diag::tests::stderr_payload_cap_evicts_beyond_count_bound ... ok
+test l1::sources::tests::dropped_lease_abandons_observably ... ok
+test l1::diag::tests::ring_invariant_holds_across_varied_pushes ... ok
+test l1::diag::tests::ring_push_larger_than_capacity_keeps_only_tail ... ok
+test l1::sources::tests::unattached_slots_never_touch_the_registrar ... ok
+test l1::sources::tests::refused_slots_degrade_only_their_own_counter ... ok
+test l1::diag::tests::ring_retains_newest_tail_at_capacity ... ok
+test l1::sources::tests::retire_turns_registered_leases_into_tickets ... ok
+test l1::sources::tests::source_identities_distinguish_same_key_across_mints ... ok
+test l1::tests::converge_cause_is_first_observed_per_instance ... ok
+test l1::diag::tests::snapshot_is_frozen_at_one_instant ... ok
+test l1::tests::converge_child_fans_out_per_minted_instance ... ok
+test l1::tests::converge_instance_resolves_only_that_instance ... ok
+test l1::sources::tests::register_accepts_six_counter_sources_with_instance_scope ... ok
+test l1::tests::creating_gate_accepts_create_video_instance ... ok
+test l1::tests::demux_blockdone_out_of_range_instance_is_child_scope ... ok
+test l1::tests::demux_delivers_per_command_error_rejection ... ok
+test l1::tests::demux_delivers_reply_on_creating_entry ... ok
+test l1::tests::demux_delivers_waiter_correlated_reply ... ok
+test l1::tests::demux_destroying_window_vs_failed_inert ... ok
+test l1::tests::demux_flagged_reply_completes_doorbell_failed ... ok
+test l1::tests::demux_frames_inert_by_phase_and_removal ... ok
+test l1::tests::demux_post_shutdown_frames_are_nonevents ... ok
+test l1::tests::demux_post_terminal_frames_are_nonevents ... ok
+test l1::tests::demux_reply_instance_mismatch_is_child_scope ... ok
+test l1::tests::demux_second_hello_and_parent_kinds_are_child_scope ... ok
+test l1::tests::demux_unknown_blockdone_converges_one_instance ... ok
+test l1::tests::demux_unknown_flagged_reply_converges_one_instance ... ok
+test l1::tests::demux_waiterless_reply_none_stamp_is_child_scope ... ok
+test l1::data::tests::rt_l1_arm_apply_no_alloc ... ok
+test l1::tests::demux_waiterless_reply_out_of_range_is_child_scope ... ok
+test l1::tests::demux_waiterless_reply_scope_by_instance_phase ... ok
+test l1::tests::create_instance_registers_counter_sources_after_live_flip ... ok
+test l1::tests::create_instance_on_full_child_is_instance_limit ... ok
+test l1::tests::create_instance_without_registrar_leaves_slots_unattached ... ok
+test l1::tests::create_instance_failure_registers_nothing ... ok
+test l1::tests::create_video_instance_on_full_child_is_instance_limit ... ok
+test l1::tests::driver_command_destroy_flips_destroying_then_gates ... ok
+test l1::tests::audio_counters_outlive_legs_remint_at_zero ... ok
+test l1::tests::first_observed_cause_survives_converge_and_reap ... ok
+test l1::tests::create_instance_registration_refusal_degrades_only_its_slot ... ok
+test l1::tests::destroy_with_a_live_endpoint_does_not_block ... ok
+test l1::tests::create_video_instance_ok_flips_live ... ok
+test l1::tests::create_video_instance_ok_then_converge_rolls_back ... ok
+test l1::tests::create_instance_ok_then_converge_rolls_back ... ok
+test l1::tests::instance_depth_gates_the_spec ... ok
+test l1::tests::dropped_submit_result_frees_alternation_slot ... ok
+test l1::tests::live_count_counts_registered_until_reclaimed ... ok
+test l1::tests::mint_instance_lowest_free_and_capacity ... ok
+test l1::tests::driver_reap_observation_classifies_exit_observed ... ok
+test l1::tests::activate_above_attach_bound_is_rejected_while_detached ... ok
+test l1::tests::gui_gate_passes_the_family_on_an_advertised_child ... ok
+test l1::tests::detached_process_returns_endpoint_unavailable_then_restores ... ok
+test l1::tests::pool_eligible_covers_every_rejection_reason ... ok
+test l1::tests::frame_placement_validation_is_fail_closed ... ok
+test l1::tests::destroy_retires_source_leases_after_removal ... ok
+test l1::tests::frame_metadata_table_reaches_reader_registry ... ok
+test l1::tests::gui_gate_refuses_the_family_on_an_unadvertised_child ... ok
+test l1::tests::push_result_counts_only_enqueue_failures ... ok
+test l1::tests::complete_doorbell_reattaches_view_on_handle_reuse ... ok
+test l1::tests::reap_without_child_classifies_internal ... ok
+test l1::tests::leg_returned_after_destroy_is_not_restored ... ok
+test l1::tests::remove_instance_frees_the_lowest_handle ... ok
+test l1::tests::drain_submits_rings_doorbells_and_gates_dead ... ok
+test l1::tests::remove_instance_completes_residual_doorbells ... ok
+test l1::tests::remove_instance_flushes_pending_notification ... ok
+test l1::tests::gui_gate_keeps_docked_and_floating_capabilities_distinct ... ok
+test l1::video::tests::diagnostics_pending_freezes_the_shared_capture ... ok
+test l1::tests::create_video_instance_reply_error_surfaces ... ok
+test l1::tests::create_instance_reply_error_surfaces ... ok
+test l1::tests::reap_deadline_records_timeout_before_kill ... ok
+test l1::tests::prepare_endpoint_takes_leg_and_blocks_reattach ... ok
+test l1::tests::parameter_snapshot_gate_uses_the_advertised_capability_bit ... ok
+test l1::tests::request_reply_timeout_classifies_timeout ... ok
+test l1::tests::pending_arm_is_latest_wins_and_retries ... ok
+test l1::tests::rt_l1_detached_process_no_alloc ... ok
+test l1::video::tests::execute_err_reply_leaves_mirror ... ok
+test l1::video::tests::execute_lifecycle_err_is_precommit ... ok
+test l1::video::tests::validate_rendered_desc_accepts_canonical ... ok
+test l1::video::tests::validate_rendered_desc_rejects_semantic_violations ... ok
+test l1::vshm::tests::create_named_refuses_an_unbounded_config ... ok
+test l1::video::tests::render_rejects_non_processing_mirror ... ok
+test l1::video::tests::execute_err_reply_commits_advisory_verbs ... ok
+test l1::video::tests::render_rejects_input_config_mismatch ... ok
+test supervisor::tests::adopt_zero_max_attempts_gives_up ... ok
+test supervisor::tests::cleanup_unwinds_by_mirror_state ... ok
+test l1::tests::restored_leg_rearms_to_the_newer_staging ... ok
+test l1::video::tests::render_and_execute_reject_failed_mirror ... ok
+test supervisor::tests::clear_checkpoint_reports_presence ... ok
+test supervisor::tests::current_handle_prefers_current_then_residue ... ok
+test supervisor::tests::delay_grows_exponentially_and_clamps ... ok
+test l1::tests::request_timed_honors_the_explicit_timeout ... ok
+test supervisor::tests::drain_gave_up_lingering_reemits ... ok
+test supervisor::tests::drain_lingering_match_clears_residue_only ... ok
+test supervisor::tests::drain_current_death_destroys_and_pends ... ok
+test supervisor::tests::drain_failed_match_preserves_pending ... ok
+test l1::video::tests::render_malformed_output_converges_instance ... ok
+test supervisor::tests::drain_resets_stable_window_before_give_up ... ok
+test supervisor::tests::drain_unwatched_passes_through ... ok
+test supervisor::tests::drain_zero_max_attempts_gives_up ... ok
+test supervisor::tests::poll_backoff_gates_attempt_timing ... ok
+test supervisor::tests::policy_validation_and_defaults ... ok
+test supervisor::tests::host_binding_rejects_foreign_host ... ok
+test supervisor::tests::find_watched_distinguishes_match_set ... ok
+test supervisor::tests::poll_binds_host_on_first_call ... ok
+test supervisor::tests::poll_restarts_pending_entry ... ok
+test supervisor::tests::poll_restart_checkpoint_outcomes ... ok
+test supervisor::tests::poll_restart_replays_recipe ... ok
+test supervisor::tests::poll_restore_rejection_burns_attempts ... ok
+test supervisor::tests::poll_l0_host_is_inert ... ok
+test supervisor::tests::poll_retries_lingering_cleanup ... ok
+test supervisor::tests::poll_window_reset_sweeps_live_entries ... ok
+test supervisor::tests::store_lingering_retries_occupied_slot ... ok
+test supervisor::tests::watch_registers_live_handle ... ok
+test supervisor::tests::unwatch_returns_handle_by_state ... ok
+test supervisor::tests::watch_rejects_duplicate_match_set ... ok
+test l1::video::tests::video_entry_carries_no_audio_data_plane ... ok
+test l1::vshm::tests::create_writes_the_canonical_header ... ok
+test l1::vshm::tests::regions_slice_to_frame_bytes ... ok
+test supervisor::tests::poll_caps_attempts_and_orders_ready ... ok
+test l1::video::tests::render_round_trips_valid_output ... ok
+test supervisor::tests::watch_rejects_stale_handle ... ok
+test supervisor::tests::watch_rejects_unregistered_plugin_id ... ok
+test supervisor::tests::set_recipe_replaces_and_validates ... ok
+test tests::lifecycle_command_chain ... ok
+test tests::process_requires_processing_state ... ok
+test tests::reused_slot_generations_do_not_alias ... ok
+test tests::rt_process_no_alloc ... ok
+test tests::activate_failure_reports_activate_failed ... ok
+test l1::vshm::tests::create_keyed_retries_a_stale_name_collision ... ok
+test tests::gui_unsupported_by_default ... ok
+test tests::illegal_transitions_rejected ... ok
+test tests::instantiate_unknown_id_rejected ... ok
+test tests::state_roundtrip ... ok
+test tests::stale_handle_rejected ... ok
+test tests::scan_lists_registered_factories ... ok
+test l1::tests::latency_frames_gate_vs_armed_read ... ok
+test supervisor::tests::set_checkpoint_wire_bound ... ok
+test l1::tests::prepare_endpoint_rejections_leave_leg_home ... ok
+test l1::tests::reader_first_frame_eof_classifies_transport ... ok
+test l1::tests::reader_non_hello_first_frame_classifies_handshake ... ok
+test l1::tests::reader_undecodable_frame_classifies_protocol ... ok
+
+test result: ok. 311 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.39s
+
+     Running unittests src\bin\l1-test-video-worker.rs (target\debug\deps\l1_test_video_worker-ae7b2258154e84b8.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\l1-test-worker.rs (target\debug\deps\l1_test_worker-bdeffd64c8519613.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\editor_session.rs (target\debug\deps\editor_session-7004908d4fce7f94.exe)
+
+running 58 tests
+test double_open_is_rejected ... ok
+test close_is_terminal_and_idempotent_double_close_rejected ... ok
+test l0_floating_open_is_explicitly_unsupported_not_faked ... ok
+test l0_focus_and_key_verbs_require_an_attached_editor ... ok
+test detach_and_reattach_roundtrip ... ok
+test failed_session_recovers_to_attached ... ok
+test hide_show_cycles_between_attached_and_hidden ... ok
+test l0_advertises_no_capability_before_an_accepted_open ... ok
+test l0_redeemer_refusal_blocks_open_and_never_issues_opengui ... ok
+test l0_editor_verbs_reach_the_plugin_through_the_v8_commands ... ok
+test l0_redeemer_refusal_blocks_reattach_before_setguiparent ... ok
+test l0_reattach_redeems_lease_and_reaches_set_gui_parent ... ok
+test l0_redeemer_token_reaches_plugin_open_gui ... ok
+test l0_send_key_reaches_plugin_through_sendguikey ... ok
+test l0_refused_open_leaves_dsp_processing_untouched ... ok
+test l0_set_focus_reaches_plugin_through_setguifocus ... ok
+test l0_set_size_reaches_plugin_through_setguisize ... ok
+test l0_set_visibility_cycles_hidden_shown_through_host ... ok
+test l0_unsupported_open_gui_maps_to_failed_not_pass ... ok
+test notify_terminated_fires_once_and_late_callbacks_ignored ... ok
+test open_attaches_and_emits_attached ... ok
+test ops_lease_rejected_maps_to_lease_invalid ... ok
+test failed_reattach_keeps_live_editor_and_closes_through_adapter ... ok
+test ops_timeout_maps_to_timeout_cause ... ok
+test ops_unsupported_maps_to_failed_cause ... ok
+test refused_open_closes_without_adapter_op_and_frees_instance ... ok
+test l0_inprocess_ops_opens_and_closes_real_gui_path ... ok
+test l0_plugin_verb_refusal_maps_to_unsupported_non_fatally ... ok
+test resize_rejection_is_non_fatal_and_observable ... ok
+test l0_session_abnormal_termination_leaves_dsp_processing_untouched ... ok
+test l0_session_open_close_leaves_dsp_processing_untouched ... ok
+test sh01_open_request_times_out_to_failed_timeout ... ok
+test sh04_close_request_timeout_keeps_adapter_close_path ... ok
+test end_session_refuses_live_sessions_and_retires_closed_ones ... ok
+test sh03_disarmed_policy_leaves_requests_unbounded ... ok
+test notify_terminated_on_registry_converges_instance_sessions ... ok
+test sh06_recover_request_timeout_refails_with_timeout ... ok
+test sh02_tick_before_deadline_is_a_noop ... ok
+test second_live_session_on_instance_is_session_busy ... ok
+test sh05_detach_request_timeout_emits_no_detached ... ok
+test sh10_preferred_supported_never_retries ... ok
+test sh13_equal_modes_degenerate_to_plain_open ... ok
+test sh11_non_unsupported_preferred_error_never_retries ... ok
+test sh09_preferred_unsupported_degrades_to_floating_explicitly ... ok
+test sh12_fallback_failure_terminates_failed ... ok
+test terminate_during_inflight_open_fires_once_and_rejects_late_completion ... ok
+test sh07_post_detach_reattach_request_times_out ... ok
+test sh14_async_degrade_lands_degraded_not_recovered ... ok
+test sh17_notify_terminated_graphics_lost_fires_once ... ok
+test stale_completion_request_is_ignored ... ok
+test session_surface_names_no_gui_toolkit_or_os_window_handle ... ok
+test sh08_tick_all_times_out_only_expired_sessions ... ok
+test terminate_during_inflight_recover_fires_once_and_rejects_late_completion ... ok
+test visibility_noop_emits_no_event ... ok
+test terminate_on_never_opened_session_poisons_it ... ok
+test sh16_graphics_lost_maps_to_distinct_fail_cause ... ok
+test sh15_failed_degrade_does_not_poison_later_recover ... ok
+test l1_editor_ops_refuses_every_op_on_an_unadvertised_child ... ok
+
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests\editor_session_driver.rs (target\debug\deps\editor_session_driver-41b44d56c71351a4.exe)
+
+running 18 tests
+test sm08_hung_close_times_out_then_retry_converges ... ok
+test sm09a_hung_detach_times_out_without_detached_event ... ok
+test sm15_recreate_after_close_mints_new_generation ... ok
+test sm01_driver_lifecycle_open_hide_show_resize_reparent_close ... ok
+test sm02_reparent_detach_abort_fails_then_recovers ... ok
+test sm16_resize_refusal_is_non_fatal_and_observable ... ok
+test sm03_reparent_reattach_abort_fails_then_closes ... ok
+test sm09b_hung_reattach_times_out_the_reattach_request ... ok
+test sm10_unsupported_preferred_mode_degrades_explicitly_to_floating ... ok
+test sm06_double_close_is_rejected_with_single_terminal ... ok
+test sm17_close_refusal_is_withheld_then_timeout_and_retry_converges ... ok
+test sm07_hung_open_times_out_and_late_completion_is_stale ... ok
+test sm13_gpu_host_crash_during_open_terminates_once ... ok
+test sm14_window_close_and_instance_destroy_are_distinct_terminals ... ok
+test sm04_stale_session_id_delivery_is_dropped_after_generation_recycle ... ok
+test sm05_stale_request_completion_is_rejected ... ok
+test sm11_all_unsupported_adapter_fails_defined_without_fake_success ... ok
+test sm12_host_crash_terminates_once_and_late_completion_is_stale ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests\editor_session_l1.rs (target\debug\deps\editor_session_l1-5d742120e85d0972.exe)
+mbx[progress]: 15s elapsed; 0 hits, 0 misses, 0 bypassed, 0 not looked up; ~0s compiler work saved
+
+running 5 tests
+test l1_editor_ops_keeps_the_request_channel_refused ... ok
+test windows::composite_set_gui_parent_refuses_on_l1_without_wire_traffic ... ok
+test windows::pump_notifications_converges_the_session_on_child_death ... ok
+test windows::pump_notifications_reports_the_failed_handle ... ok
+test windows::l1_editor_ops_drives_the_floating_session_over_the_wire ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running tests\gui_request.rs (target\debug\deps\gui_request-2319dd00e7158321.exe)
+
+running 8 tests
+test l0_close_detaches_the_request_route ... ok
+test l0_accepted_resize_roundtrips_through_session_reply ... ok
+test l0_sink_refusal_maps_arbiter_verdict ... ok
+test l0_dispatch_drains_queue_and_adjudicates_in_order ... ok
+test l0_open_installs_sink_and_delivers_resize_to_arbiter ... ok
+test l0_open_without_arbiter_installs_no_sink ... ok
+test l0_refused_request_notifies_nothing ... ok
+test l1_ops_refuse_the_whole_request_channel ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests\l1_delivery_budget_e2e.rs (target\debug\deps\l1_delivery_budget_e2e-0be8dc4fde4bfc97.exe)
+
+running 5 tests
+test corrected_report_start_subtracts_lookahead_in_fixed_block_units ... ok
+test delivery_budget_oracle_distinguishes_backpressure_late_discard_and_starvation ... ok
+test delivery_budget_controlled_service_time_still_matches_pcm_oracle ... ok
+test delivery_budget_hung_child_is_starvation_not_backpressure ... ok
+test delivery_budget_observed_pcm_matches_independent_oracle ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests\l1_detach_receipt.rs (target\debug\deps\l1_detach_receipt-8dd061727ee6987f.exe)
+
+running 6 tests
+test success_requires_exact_leg_return_before_destroy ... ok
+test destroy_before_return_is_failure_and_post_destroy_return_is_not_success ... ok
+test bounded_retention_evicts_to_expired ... ok
+test wrong_instance_wrong_generation_foreign_and_forged_tokens_are_not_success ... ok
+test same_generation_reattach_has_distinct_receipts ... ok
+test finalize_before_return_closes_the_observation_window ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests\l1_proxy_e2e.rs (target\debug\deps\l1_proxy_e2e-f0cd4533c730a72d.exe)
+
+running 238 tests
+test activate_over_wire_limit_rejected ... ok
+test command_parity_lifecycle_and_state ... ok
+test composite_e2e::bundled_mid_destroy_death_ok_and_sibling_failed ... ok
+test composite_e2e::audio_counters_track_rejected_blocks ... ok
+test bundled_mid_destroy_death_keeps_notification ... ok
+test bundled_last_facade_teardown_keeps_siblings_alive ... ok
+test composite_e2e::bundled_mid_create_death_notifies_only_minted ... ok
+test composite_e2e::composite_l1_state_capture_agreement_roundtrip_and_fail_closed ... ok
+test composite_e2e::audio_counters_track_the_detached_endpoint ... ok
+test composite_e2e::invalid_lookahead_is_ipc_not_spawn_failed ... ok
+test composite_e2e::bundled_route_shares_one_child_across_instances ... ok
+test bundled_child_hosts_independent_instances ... ok
+test composite_e2e::audio_counters_track_the_in_place_leg ... ok
+test composite_e2e::duplicate_plugin_id_is_a_defined_rejection ... ok
+test bundled_failed_instance_destroy_recovers_handle ... ok
+test composite_e2e::bundled_last_destroy_shuts_down_child_and_respawns ... ok
+test composite_e2e::minted_failure_registers_handle_correlated_record ... ok
+test composite_e2e::l1_stop_processing_advisory_err_still_reports_activated ... ok
+test composite_e2e::l1_destroy_honours_lifecycle_legality ... ok
+test composite_e2e::dedicated_route_isolates_instances_per_child ... ok
+test composite_e2e::l1_kill_reports_failed_once ... ok
+test composite_e2e::mixed_routes_full_series ... ok
+test composite_e2e::shadowed_factory_registration_keeps_first_claimant ... ok
+test composite_e2e::command_timeout_converges_failed_with_timeout_cause ... ok
+test composite_e2e::runner_bin_serves_bundled_gain_instances ... ok
+test composite_e2e::stale_handles_never_cross_route ... ok
+test composite_e2e::runner_bin_serves_real_gain_plugin ... ok
+test composite_e2e::hello_version_mismatch_fails_instantiate ... ok
+test composite_e2e::heir_stderr_after_drain_stop_is_never_read ... ok
+test composite_e2e::heir_stderr_inside_grace_lands_in_record ... ok
+test composite_e2e::bundled_fresh_create_death_leaves_pool_unpoisoned ... ok
+test composite_e2e::stderr_overflow_retains_exact_tail ... ok
+test crash_transitions_failed_and_notifies ... ok
+test destroy_detaches_reader_when_heir_holds_stdout ... ok
+test handshake_version_mismatch ... ok
+test handshake_descriptor_mismatch ... ok
+test composite_e2e::leave_heir_yields_exit_observed_and_bounded_drain ... ok
+test l1::data::tests::arm_apply_swaps_ring_and_keeps_seq_bookkeeping ... ok
+test l1::data::tests::chan_full_drops_count_their_own_counter ... ok
+test l1::data::tests::counters_accumulate_across_leg_instances ... ok
+test composite_e2e::spawn_os_failure_registers_spawn_phase ... ok
+test destroy_is_clean_teardown ... ok
+test l1::data::tests::frame_indexed_completion_states_track_held_completed_and_failed ... ok
+spawn_failed_attempt trace: attempt=0 cause=Timeout diagnostics_id=1 phase=Some(Live) record_cause=Some(Timeout)
+test gui_defined_rejection ... ok
+test drain_output_reports_pulls_worker_reports ... ok
+test kill_transitions_failed_and_notifies ... ok
+test drain_output_reports_failed_instance_is_failed ... ok
+test illegal_transitions_match_l0_semantics ... ok
+test drain_output_reports_chunks_over_wire_max_events ... ok
+test l1::data::tests::frame_indexed_cursor_tracks_valid_variable_lengths ... ok
+test l1::data::tests::frame_indexed_contract_violations_do_not_advance_cursor ... ok
+test l1::data::tests::frame_indexed_out_of_order_completion_preserves_strict_ordering ... ok
+test l1::data::tests::frame_indexed_alternating_tiny_edges_have_no_duplicate_or_gap ... ok
+test l1::data::tests::frame_indexed_pending_variable_contributor_never_enters_positive_output ... ok
+test l1::data::tests::frame_indexed_held_variable_contributor_waits_for_ordering_promotion ... ok
+test l1::data::tests::frame_indexed_late_completion_is_distinct_and_non_positive ... ok
+test drop_reaps_live_child ... ok
+test l1::data::tests::frame_indexed_positive_control_w128_b100_crosses_block_slices ... ok
+test l1::data::tests::frame_indexed_reactivation_separates_cursor_generation_and_seq ... ok
+test l1::data::tests::frame_indexed_missing_completion_falls_back ... ok
+test l1::data::tests::frame_indexed_missing_ring_occupant_falls_back ... ok
+test l1::data::tests::frame_indexed_late_variable_contributor_never_enters_positive_output ... ok
+test l1::data::tests::frame_indexed_ring_rejects_stale_late_overwrite ... ok
+test l1::data::tests::frame_indexed_slot_busy_is_submit_drop_and_cursor_still_advances ... ok
+test l1::data::tests::frame_indexed_ring_wraparound_preserves_absolute_frame_identity ... ok
+test l1::data::tests::frame_indexed_submit_drop_is_not_positive_output ... ok
+test l1::data::tests::frame_indexed_tiny_edge_w128_b127_chains_127_1_boundary ... ok
+test l1::data::tests::frame_indexed_submit_channel_full_is_distinct_submit_drop ... ok
+test l1::data::tests::frame_indexed_transpose_rejects_channel_shape_mismatch ... ok
+test l1::data::tests::frame_ring_diagnostics_disabled_produces_no_observation ... ok
+test l1::data::tests::frame_production_violation_covers_generation_shape_and_wire_bounds ... ok
+test l1::data::tests::frame_indexed_tiny_edge_w128_b1_preserves_independent_positions ... ok
+test l1::data::tests::frame_ring_diagnostics_failed_completion_reports_invalidated_span ... ok
+test l1::data::tests::frame_ring_diagnostics_newer_wrapped_occupant_and_overwrite_conflict_are_distinct ... ok
+test l1::data::tests::frame_ring_diagnostics_late_invalidation_reports_exact_invalidated_span ... ok
+test l1::data::tests::frame_ring_diagnostics_missing_completion_reports_missing_coverage ... ok
+test l1::data::tests::frame_ring_diagnostics_output_priority_truth_table ... ok
+test l1::data::tests::frame_ring_diagnostics_overwrite_conflict_reports_rejected_transpose ... ok
+test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mixed_validated_missing_span ... ok
+test l1::data::tests::frame_ring_diagnostics_submit_drop_reports_horizon_and_counter ... ok
+test l1::data::tests::frame_ring_diagnostics_shape_rejection_is_distinct_from_coverage ... ok
+test l1::data::tests::frame_ring_diagnostics_stale_wrapped_occupant_reports_exact_stale_span ... ok
+test l1::data::tests::frame_ring_diagnostics_warmup_records_stream_geometry ... ok
+test l1::data::tests::frame_ring_diagnostics_pending_contributor_reports_provisional_span ... ok
+test l1::data::tests::frame_ring_diagnostics_warmup_straddle_scans_real_portion ... ok
+test l1::data::tests::frame_ring_diagnostics_held_completion_tracks_ordering_promotion ... ok
+test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
+test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
+test l1::data::tests::same_block_multiple_failures_count_max_once ... ok
+test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mismatched_newer_occupant ... ok
+test l1::data::tests::result_failed_first_pop_counts ... ok
+test l1::data::tests::held_result_failed_reextraction_adds_nothing ... ok
+test l1::data::tests::internal_positive_mode_switches_copy_path_and_fails_closed ... ok
+test l1::data::tests::rt_l1_arm_apply_no_alloc ... ok
+test l1::data::tests::legacy_disabled_mode_keeps_current_window_copy_path ... ok
+test l1::data::tests::frame_ring_diagnostics_positive_span_reports_validated_coverage ... ok
+test l1::diag::tests::freeze_bounded_without_drain_does_not_wait ... ok
+test l1::diag::tests::handle_index_resolves_minted_failures ... ok
+test l1::diag::tests::phase_advances_and_freeze_captures ... ok
+test l1::data::tests::slot_busy_drops_count_once_per_block ... ok
+test l1::data::tests::warmup_passthrough_blocks_each_count ... ok
+test l1::diag::tests::bounded_landing_before_spawn_still_bounds_drain ... ok
+test l1::diag::tests::ring_invariant_holds_across_varied_pushes ... ok
+test l1::diag::tests::registry_mints_contiguous_ids_and_evicts_fifo ... ok
+test l1::diag::tests::freeze_unbounded_drain_does_not_wait ... ok
+test l1::diag::tests::registry_eviction_does_not_count_as_dropped_bytes ... ok
+test l1::diag::tests::dropped_bytes_counts_only_unretained ... ok
+test l1::diag::tests::first_observed_cause_wins ... ok
+test l1::diag::tests::ring_retains_newest_tail_at_capacity ... ok
+test l1::diag::tests::snapshot_is_frozen_at_one_instant ... ok
+test l1::diag::tests::concurrent_registration_mints_gap_free_ids ... ok
+test l1::diag::tests::watermark_boundaries_resolve_three_way ... ok
+test l1::sources::tests::retire_turns_registered_leases_into_tickets ... ok
+test l1::sources::tests::register_accepts_six_counter_sources_with_instance_scope ... ok
+test l1::sources::tests::capacity_exceeded_refuses_additional_sources ... ok
+test l1::diag::tests::freeze_waits_for_bounded_drain_done ... ok
+test l1::diag::tests::stderr_payload_cap_evicts_beyond_count_bound ... ok
+test l1::sources::tests::unattached_slots_never_touch_the_registrar ... ok
+test l1::sources::tests::source_identities_distinguish_same_key_across_mints ... ok
+test l1::diag::tests::ring_push_larger_than_capacity_keeps_only_tail ... ok
+test l1::sources::tests::dropped_lease_abandons_observably ... ok
+test l1::sources::tests::refused_slots_degrade_only_their_own_counter ... ok
+test l1::tests::converge_cause_is_first_observed_per_instance ... ok
+test l1::tests::converge_child_fans_out_per_minted_instance ... ok
+test l1::tests::converge_instance_resolves_only_that_instance ... ok
+test l1::tests::create_instance_on_full_child_is_instance_limit ... ok
+test l1::tests::create_instance_registers_counter_sources_after_live_flip ... ok
+test l1::tests::create_instance_registration_refusal_degrades_only_its_slot ... ok
+test l1::tests::create_instance_ok_then_converge_rolls_back ... ok
+test l1::tests::create_video_instance_ok_flips_live ... ok
+test l1::tests::creating_gate_accepts_create_video_instance ... ok
+test l1::tests::demux_blockdone_out_of_range_instance_is_child_scope ... ok
+test l1::tests::demux_delivers_per_command_error_rejection ... ok
+test l1::tests::demux_delivers_reply_on_creating_entry ... ok
+test l1::tests::audio_counters_outlive_legs_remint_at_zero ... ok
+test l1::tests::create_instance_without_registrar_leaves_slots_unattached ... ok
+test l1::tests::demux_delivers_waiter_correlated_reply ... ok
+test l1::tests::create_instance_failure_registers_nothing ... ok
+test l1::tests::demux_frames_inert_by_phase_and_removal ... ok
+test l1::tests::demux_post_shutdown_frames_are_nonevents ... ok
+test l1::tests::demux_destroying_window_vs_failed_inert ... ok
+test l1::tests::demux_second_hello_and_parent_kinds_are_child_scope ... ok
+test l1::tests::demux_post_terminal_frames_are_nonevents ... ok
+test l1::tests::demux_flagged_reply_completes_doorbell_failed ... ok
+test l1::tests::demux_unknown_blockdone_converges_one_instance ... ok
+test l1::tests::demux_reply_instance_mismatch_is_child_scope ... ok
+test l1::tests::demux_unknown_flagged_reply_converges_one_instance ... ok
+test l1::tests::demux_waiterless_reply_none_stamp_is_child_scope ... ok
+test l1::tests::demux_waiterless_reply_out_of_range_is_child_scope ... ok
+test l1::tests::demux_waiterless_reply_scope_by_instance_phase ... ok
+test l1::tests::create_video_instance_on_full_child_is_instance_limit ... ok
+test l1::tests::complete_doorbell_reattaches_view_on_handle_reuse ... ok
+test l1::tests::create_video_instance_ok_then_converge_rolls_back ... ok
+test l1::tests::activate_above_attach_bound_is_rejected_while_detached ... ok
+test l1::tests::first_observed_cause_survives_converge_and_reap ... ok
+test l1::tests::driver_command_destroy_flips_destroying_then_gates ... ok
+test l1::tests::dropped_submit_result_frees_alternation_slot ... ok
+test composite_e2e::spawn_failed_attempt_record_captures_stderr ... ok
+test handshake_scan_timeout ... ok
+test l1::tests::drain_submits_rings_doorbells_and_gates_dead ... ok
+test l1::tests::instance_depth_gates_the_spec ... ok
+test l1::tests::destroy_with_a_live_endpoint_does_not_block ... ok
+test l1::tests::driver_reap_observation_classifies_exit_observed ... ok
+test l1::tests::live_count_counts_registered_until_reclaimed ... ok
+test hang_converges_on_command_timeout ... ok
+test l1::tests::detached_process_returns_endpoint_unavailable_then_restores ... ok
+test l1::tests::frame_metadata_table_reaches_reader_registry ... ok
+test l1::tests::gui_gate_refuses_the_family_on_an_unadvertised_child ... ok
+test l1::tests::pool_eligible_covers_every_rejection_reason ... ok
+test l1::tests::gui_gate_passes_the_family_on_an_advertised_child ... ok
+test l1::tests::frame_placement_validation_is_fail_closed ... ok
+test l1::tests::push_result_counts_only_enqueue_failures ... ok
+test l1::tests::destroy_retires_source_leases_after_removal ... ok
+test l1::tests::leg_returned_after_destroy_is_not_restored ... ok
+test l1::tests::gui_gate_keeps_docked_and_floating_capabilities_distinct ... ok
+test l1::tests::prepare_endpoint_takes_leg_and_blocks_reattach ... ok
+test l1::tests::pending_arm_is_latest_wins_and_retries ... ok
+test l1::tests::mint_instance_lowest_free_and_capacity ... ok
+test l1::tests::parameter_snapshot_gate_uses_the_advertised_capability_bit ... ok
+test l1::tests::create_instance_reply_error_surfaces ... ok
+test l1::tests::reap_without_child_classifies_internal ... ok
+test l1::tests::remove_instance_completes_residual_doorbells ... ok
+test l1::tests::create_video_instance_reply_error_surfaces ... ok
+test l1::tests::reap_deadline_records_timeout_before_kill ... ok
+test l1::tests::latency_frames_gate_vs_armed_read ... ok
+test l1::tests::remove_instance_frees_the_lowest_handle ... ok
+test l1::tests::prepare_endpoint_rejections_leave_leg_home ... ok
+test l1::tests::remove_instance_flushes_pending_notification ... ok
+test l1::tests::request_reply_timeout_classifies_timeout ... ok
+test l1::tests::request_timed_honors_the_explicit_timeout ... ok
+test l1::tests::restored_leg_rearms_to_the_newer_staging ... ok
+test l1::tests::rt_l1_detached_process_no_alloc ... ok
+test l1::video::tests::diagnostics_pending_freezes_the_shared_capture ... ok
+test l1::video::tests::execute_err_reply_commits_advisory_verbs ... ok
+test l1::video::tests::validate_rendered_desc_accepts_canonical ... ok
+test l1::video::tests::validate_rendered_desc_rejects_semantic_violations ... ok
+test l1::vshm::tests::create_named_refuses_an_unbounded_config ... ok
+test l1::video::tests::execute_err_reply_leaves_mirror ... ok
+test l1::video::tests::render_and_execute_reject_failed_mirror ... ok
+test l1::video::tests::execute_lifecycle_err_is_precommit ... ok
+test l1::video::tests::render_round_trips_valid_output ... ok
+test lookahead_over_wire_depth_cap_is_rejected ... ok
+test lookahead_zero_is_rejected ... ok
+test l1::video::tests::render_rejects_non_processing_mirror ... ok
+test l1::video::tests::video_entry_carries_no_audio_data_plane ... ok
+test l1::vshm::tests::regions_slice_to_frame_bytes ... ok
+test l1::video::tests::render_rejects_input_config_mismatch ... ok
+test l1::video::tests::render_malformed_output_converges_instance ... ok
+test l1::vshm::tests::create_writes_the_canonical_header ... ok
+test l1::vshm::tests::create_keyed_retries_a_stale_name_collision ... ok
+test read_out_slot_rejects_dims_over_activated_contract ... ok
+test rt_l1_process_path_no_alloc ... ok
+test rt_l1_result_leg_try_ops ... ok
+test process_requires_processing_state ... ok
+test process_over_capacity_block_is_ipc_error ... ok
+test process_after_crash_passes_through_then_silences ... ok
+test process_underrun_passes_through_defined_output ... ok
+test shm_unique_keys_fit_the_macos_name_limit ... ok
+test shm_unique_keys_never_repeat ... ok
+test composite_e2e::diagnostics_retention_evicts_oldest_records ... ok
+test stage_in_zero_fills_planes_without_a_source ... ok
+test submit_carries_staging_generation_and_stale_is_dropped ... ok
+test process_roundtrip_gain_and_lookahead_delay ... ok
+test spawn_failure_is_spawn_failed ... ok
+test shm_header_roundtrip_matches_wire_layout ... ok
+test shm_create_retries_past_stale_name ... ok
+test bundled_create_past_capacity_is_instance_limit ... ok
+test voluntary_exit_zero_is_failure ... ok
+test rejected_block_replies_resolve_pass_through ... ok
+test rt_l1_bundled_process_no_alloc ... ok
+test shm_create_gives_up_on_persistent_collision ... ok
+test wedged_child_write_converges_and_teardown_is_bounded ... ok
+test reactivation_cycle_never_publishes_stale_blocks ... ok
+test composite_e2e::bundled_pool_overflow_spawns_a_second_child ... ok
+mbx[progress]: 30s elapsed; 0 hits, 0 misses, 0 bypassed, 0 not looked up; ~0s compiler work saved
+test l1::tests::reader_first_frame_eof_classifies_transport ... ok
+test l1::tests::reader_non_hello_first_frame_classifies_handshake ... ok
+test l1::tests::reader_undecodable_frame_classifies_protocol ... ok
+test process_hung_child_passes_through_without_blocking ... ok
+
+test result: ok. 238 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.00s
+
+     Running tests\l1_scale_probe.rs (target\debug\deps\l1_scale_probe-fcf78d2455d66d63.exe)
+
+running 168 tests
+test l1::data::tests::frame_indexed_missing_ring_occupant_falls_back ... ok
+test l1::data::tests::frame_indexed_completion_states_track_held_completed_and_failed ... ok
+test l1::data::tests::chan_full_drops_count_their_own_counter ... ok
+test l1::data::tests::frame_indexed_out_of_order_completion_preserves_strict_ordering ... ok
+test l1::data::tests::frame_indexed_late_variable_contributor_never_enters_positive_output ... ok
+test l1::data::tests::counters_accumulate_across_leg_instances ... ok
+test l1::data::tests::frame_indexed_ring_rejects_stale_late_overwrite ... ok
+test l1::data::tests::frame_indexed_submit_channel_full_is_distinct_submit_drop ... ok
+test l1::data::tests::frame_indexed_missing_completion_falls_back ... ok
+test l1::data::tests::frame_indexed_slot_busy_is_submit_drop_and_cursor_still_advances ... ok
+test l1::data::tests::frame_indexed_contract_violations_do_not_advance_cursor ... ok
+test l1::data::tests::frame_indexed_alternating_tiny_edges_have_no_duplicate_or_gap ... ok
+test l1::data::tests::frame_indexed_ring_wraparound_preserves_absolute_frame_identity ... ok
+test l1::data::tests::frame_production_violation_covers_generation_shape_and_wire_bounds ... ok
+test l1::data::tests::frame_indexed_pending_variable_contributor_never_enters_positive_output ... ok
+test l1::data::tests::frame_ring_diagnostics_failed_completion_reports_invalidated_span ... ok
+test l1::data::tests::frame_indexed_positive_control_w128_b100_crosses_block_slices ... ok
+test l1::data::tests::frame_ring_diagnostics_disabled_produces_no_observation ... ok
+test l1::data::tests::frame_indexed_submit_drop_is_not_positive_output ... ok
+test l1::data::tests::frame_ring_diagnostics_held_completion_tracks_ordering_promotion ... ok
+test l1::data::tests::frame_ring_diagnostics_positive_span_reports_validated_coverage ... ok
+test l1::data::tests::frame_ring_diagnostics_pending_contributor_reports_provisional_span ... ok
+test l1::data::tests::frame_ring_diagnostics_overwrite_conflict_reports_rejected_transpose ... ok
+test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mismatched_newer_occupant ... ok
+test l1::data::tests::frame_indexed_held_variable_contributor_waits_for_ordering_promotion ... ok
+test l1::data::tests::frame_ring_diagnostics_warmup_records_stream_geometry ... ok
+test l1::data::tests::frame_indexed_cursor_tracks_valid_variable_lengths ... ok
+test l1::data::tests::frame_indexed_tiny_edge_w128_b127_chains_127_1_boundary ... ok
+test l1::data::tests::frame_indexed_late_completion_is_distinct_and_non_positive ... ok
+test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mixed_validated_missing_span ... ok
+test l1::data::tests::frame_ring_diagnostics_missing_completion_reports_missing_coverage ... ok
+test l1::data::tests::frame_ring_diagnostics_late_invalidation_reports_exact_invalidated_span ... ok
+test l1::data::tests::frame_ring_diagnostics_shape_rejection_is_distinct_from_coverage ... ok
+test l1::data::tests::frame_ring_diagnostics_output_priority_truth_table ... ok
+test l1::data::tests::frame_indexed_transpose_rejects_channel_shape_mismatch ... ok
+test l1::data::tests::frame_ring_diagnostics_newer_wrapped_occupant_and_overwrite_conflict_are_distinct ... ok
+test l1::data::tests::frame_ring_diagnostics_submit_drop_reports_horizon_and_counter ... ok
+test l1::data::tests::frame_indexed_tiny_edge_w128_b1_preserves_independent_positions ... ok
+test l1::data::tests::frame_ring_diagnostics_stale_wrapped_occupant_reports_exact_stale_span ... ok
+test l1::data::tests::arm_apply_swaps_ring_and_keeps_seq_bookkeeping ... ok
+test l1::data::tests::frame_indexed_reactivation_separates_cursor_generation_and_seq ... ok
+test l1::data::tests::frame_ring_diagnostics_warmup_straddle_scans_real_portion ... ok
+test l1::data::tests::held_result_failed_reextraction_adds_nothing ... ok
+test l1::data::tests::internal_positive_mode_switches_copy_path_and_fails_closed ... ok
+test l1::data::tests::result_failed_first_pop_counts ... ok
+test l1::data::tests::same_block_multiple_failures_count_max_once ... ok
+test l1::diag::tests::freeze_bounded_without_drain_does_not_wait ... ok
+test l1::diag::tests::freeze_unbounded_drain_does_not_wait ... ok
+test l1::diag::tests::dropped_bytes_counts_only_unretained ... ok
+test l1::diag::tests::first_observed_cause_wins ... ok
+test l1::data::tests::legacy_disabled_mode_keeps_current_window_copy_path ... ok
+test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
+test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
+test l1::diag::tests::phase_advances_and_freeze_captures ... ok
+test l1::diag::tests::ring_retains_newest_tail_at_capacity ... ok
+test l1::data::tests::rt_l1_arm_apply_no_alloc ... ok
+test l1::diag::tests::bounded_landing_before_spawn_still_bounds_drain ... ok
+test l1::data::tests::slot_busy_drops_count_once_per_block ... ok
+test l1::diag::tests::handle_index_resolves_minted_failures ... ok
+test l1::diag::tests::ring_invariant_holds_across_varied_pushes ... ok
+test l1::diag::tests::ring_push_larger_than_capacity_keeps_only_tail ... ok
+test l1::diag::tests::concurrent_registration_mints_gap_free_ids ... ok
+test l1::diag::tests::freeze_waits_for_bounded_drain_done ... ok
+test l1::data::tests::warmup_passthrough_blocks_each_count ... ok
+test l1::diag::tests::registry_mints_contiguous_ids_and_evicts_fifo ... ok
+test l1::diag::tests::registry_eviction_does_not_count_as_dropped_bytes ... ok
+test l1::diag::tests::snapshot_is_frozen_at_one_instant ... ok
+test l1::diag::tests::stderr_payload_cap_evicts_beyond_count_bound ... ok
+test l1::diag::tests::watermark_boundaries_resolve_three_way ... ok
+test l1::sources::tests::capacity_exceeded_refuses_additional_sources ... ok
+test l1::sources::tests::dropped_lease_abandons_observably ... ok
+test l1::sources::tests::register_accepts_six_counter_sources_with_instance_scope ... ok
+test l1::sources::tests::source_identities_distinguish_same_key_across_mints ... ok
+test l1::sources::tests::retire_turns_registered_leases_into_tickets ... ok
+test l1::sources::tests::refused_slots_degrade_only_their_own_counter ... ok
+test l1::sources::tests::unattached_slots_never_touch_the_registrar ... ok
+test l1::tests::audio_counters_outlive_legs_remint_at_zero ... ok
+test l1::tests::activate_above_attach_bound_is_rejected_while_detached ... ok
+test l1::tests::converge_child_fans_out_per_minted_instance ... ok
+test l1::tests::converge_instance_resolves_only_that_instance ... ok
+test l1::tests::create_instance_failure_registers_nothing ... ok
+test l1::tests::create_instance_ok_then_converge_rolls_back ... ok
+test l1::tests::converge_cause_is_first_observed_per_instance ... ok
+test l1::tests::create_instance_without_registrar_leaves_slots_unattached ... ok
+test l1::tests::create_instance_registration_refusal_degrades_only_its_slot ... ok
+test l1::tests::demux_delivers_waiter_correlated_reply ... ok
+test l1::tests::create_instance_registers_counter_sources_after_live_flip ... ok
+test l1::tests::demux_delivers_reply_on_creating_entry ... ok
+test l1::tests::demux_delivers_per_command_error_rejection ... ok
+test l1::tests::create_video_instance_ok_flips_live ... ok
+test l1::tests::demux_blockdone_out_of_range_instance_is_child_scope ... ok
+test l1::tests::create_instance_on_full_child_is_instance_limit ... ok
+test l1::tests::create_video_instance_ok_then_converge_rolls_back ... ok
+test l1::tests::demux_destroying_window_vs_failed_inert ... ok
+test l1::tests::demux_flagged_reply_completes_doorbell_failed ... ok
+test l1::tests::create_instance_reply_error_surfaces ... ok
+test l1::tests::create_video_instance_on_full_child_is_instance_limit ... ok
+test l1::tests::demux_frames_inert_by_phase_and_removal ... ok
+test l1::tests::demux_post_terminal_frames_are_nonevents ... ok
+test l1::tests::demux_post_shutdown_frames_are_nonevents ... ok
+test l1::tests::creating_gate_accepts_create_video_instance ... ok
+test l1::tests::demux_reply_instance_mismatch_is_child_scope ... ok
+test l1::tests::demux_second_hello_and_parent_kinds_are_child_scope ... ok
+test l1::tests::demux_waiterless_reply_none_stamp_is_child_scope ... ok
+test l1::tests::demux_waiterless_reply_out_of_range_is_child_scope ... ok
+test l1::tests::demux_waiterless_reply_scope_by_instance_phase ... ok
+test l1::tests::demux_unknown_flagged_reply_converges_one_instance ... ok
+test l1::tests::demux_unknown_blockdone_converges_one_instance ... ok
+test l1::tests::complete_doorbell_reattaches_view_on_handle_reuse ... ok
+test l1::tests::driver_command_destroy_flips_destroying_then_gates ... ok
+test l1::tests::create_video_instance_reply_error_surfaces ... ok
+test l1::tests::destroy_retires_source_leases_after_removal ... ok
+test l1::tests::first_observed_cause_survives_converge_and_reap ... ok
+test l1::tests::destroy_with_a_live_endpoint_does_not_block ... ok
+test l1::tests::drain_submits_rings_doorbells_and_gates_dead ... ok
+test l1::tests::dropped_submit_result_frees_alternation_slot ... ok
+test l1::tests::gui_gate_refuses_the_family_on_an_unadvertised_child ... ok
+test l1::tests::gui_gate_passes_the_family_on_an_advertised_child ... ok
+test l1::tests::detached_process_returns_endpoint_unavailable_then_restores ... ok
+test l1::tests::gui_gate_keeps_docked_and_floating_capabilities_distinct ... ok
+test l1::tests::driver_reap_observation_classifies_exit_observed ... ok
+test l1::tests::instance_depth_gates_the_spec ... ok
+test l1::tests::pool_eligible_covers_every_rejection_reason ... ok
+test l1::tests::push_result_counts_only_enqueue_failures ... ok
+test l1::tests::leg_returned_after_destroy_is_not_restored ... ok
+test l1::tests::prepare_endpoint_takes_leg_and_blocks_reattach ... ok
+test l1::tests::parameter_snapshot_gate_uses_the_advertised_capability_bit ... ok
+test l1::tests::pending_arm_is_latest_wins_and_retries ... ok
+test l1::tests::frame_metadata_table_reaches_reader_registry ... ok
+test l1::tests::live_count_counts_registered_until_reclaimed ... ok
+test l1::tests::mint_instance_lowest_free_and_capacity ... ok
+test l1::tests::reap_without_child_classifies_internal ... ok
+test l1::tests::remove_instance_completes_residual_doorbells ... ok
+test l1::tests::remove_instance_flushes_pending_notification ... ok
+test l1::tests::prepare_endpoint_rejections_leave_leg_home ... ok
+test l1::tests::frame_placement_validation_is_fail_closed ... ok
+test l1::tests::remove_instance_frees_the_lowest_handle ... ok
+test l1::tests::latency_frames_gate_vs_armed_read ... ok
+test l1::tests::rt_l1_detached_process_no_alloc ... ok
+test l1::tests::restored_leg_rearms_to_the_newer_staging ... ok
+test l1::video::tests::diagnostics_pending_freezes_the_shared_capture ... ok
+test l1::video::tests::execute_err_reply_commits_advisory_verbs ... ok
+test l1::video::tests::execute_err_reply_leaves_mirror ... ok
+test l1::tests::request_reply_timeout_classifies_timeout ... ok
+test l1::tests::request_timed_honors_the_explicit_timeout ... ok
+test l1::video::tests::render_rejects_input_config_mismatch ... ok
+test l1::video::tests::render_malformed_output_converges_instance ... ok
+test l1::tests::reap_deadline_records_timeout_before_kill ... ok
+test l1::video::tests::render_and_execute_reject_failed_mirror ... ok
+test l1::video::tests::execute_lifecycle_err_is_precommit ... ok
+test l1::video::tests::video_entry_carries_no_audio_data_plane ... ok
+test l1::video::tests::render_rejects_non_processing_mirror ... ok
+test l1::vshm::tests::create_keyed_retries_a_stale_name_collision ... ok
+test l1::video::tests::render_round_trips_valid_output ... ok
+test l1::video::tests::validate_rendered_desc_accepts_canonical ... ok
+test l1::video::tests::validate_rendered_desc_rejects_semantic_violations ... ok
+test l1::vshm::tests::create_named_refuses_an_unbounded_config ... ok
+test l1::vshm::tests::create_writes_the_canonical_header ... ok
+test probe_block_rate ... ignored, manual Issue #120 measurement — run explicitly
+test probe_bundled_block_rate ... ignored, manual Issue #120 measurement — run explicitly
+test probe_command_rtt ... ignored, manual Issue #120 measurement — run explicitly
+test probe_crash_latency ... ignored, manual Issue #120 measurement — run explicitly
+test probe_recv_timeout_cadence ... ignored, manual Issue #120 measurement — run explicitly
+test probe_scale_idle ... ignored, manual Issue #120 measurement — run explicitly
+test l1::vshm::tests::regions_slice_to_frame_bytes ... ok
+test l1::tests::reader_first_frame_eof_classifies_transport ... ok
+test l1::tests::reader_non_hello_first_frame_classifies_handshake ... ok
+mbx[progress]: 45s elapsed; 0 hits, 0 misses, 0 bypassed, 0 not looked up; ~0s compiler work saved
+test l1::tests::reader_undecodable_frame_classifies_protocol ... ok
+
+test result: ok. 162 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 13.17s
+
+     Running tests\l1_supervisor_e2e.rs (target\debug\deps\l1_supervisor_e2e-64443d5c46940085.exe)
+
+running 23 tests
+test inert_policy_rejected ... ok
+test checkpoint_applied_roundtrips_state ... ok
+test plain_host_reports_failed_no_autorestart ... ok
+test checkpoint_unsupported_skips_without_attempt ... ok
+test activate_over_limit_attempt_fails_prepare ... ok
+test lingering_residue_external_destroy_clears ... ok
+test lingering_residue_retry_destroy_clears ... ok
+test lingering_residue_unwatch_returns_handle ... ok
+test fail_initialize_attempt_cleans_created ... ok
+test crash_loop_bounded_gaveup ... ok
+test restarted_bundled_reaches_each_recipe_state ... ok
+test checkpoint_pluginfailed_burns_attempts_to_gaveup ... ok
+test supervised_drain_registers_handle_correlated_record ... ok
+test restarted_dedicated_replays_recipe_and_rewires ... ok
+test fail_start_processing_attempt_unwinds_activated ... ok
+test zero_max_attempts_adopt_gives_up_immediately ... ok
+test rt_l1_supervised_process_no_alloc ... ok
+test adopt_failed_handle_recovers ... ok
+test wrong_host_rejected_without_drain ... ok
+test gaveup_lingering_late_death_reemits ... ok
+test bundle_burst_cap_defers_and_unsupervised ... ok
+test stable_window_crash_starts_fresh_episode ... ok
+test mid_create_death_attempt_failed_without_mint ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.28s
+
+     Running tests\l1_video_e2e.rs (target\debug\deps\l1_video_e2e-95499835dad2efd9.exe)
+
+running 36 tests
+test cross_kind_scan_and_instantiate ... ok
+test duplicate_plugin_id_both_directions ... ok
+test instantiate_config_bound_rejections ... ok
+test fail_stop_processing_commits_activated ... ok
+test fail_deactivate_commits_initialized ... ok
+test fail_start_processing_stays_activated ... ok
+test cross_kind_verbs_unsupported_and_shared_destroy ... ok
+test audio_counters_absent_on_the_video_route ... ok
+test hello_version_mismatch_fails_instantiate ... ok
+test fail_initialize_keeps_created ... ok
+test fail_param_value_known_id_only ... ok
+test fail_render_mirror_invariant ... ok
+test mid_create_child_death_no_handle_no_notification ... ok
+test param_values_round_trip_and_unknown_ids ... ok
+test render_gates_and_config_match ... ok
+test render_content_and_metadata_passthrough ... ok
+test happy_path_lifecycle_and_scan ... ok
+test kill_child_converges_failed_and_notifies_once ... ok
+test mid_destroy_child_death_frees_slot ... ok
+test direct_plugin_host_methods_on_video_handle ... ok
+test params_ids_and_metadata ... ok
+test minted_failure_registers_handle_correlated_record ... ok
+test mid_verb_child_death_notifies ... ok
+test overlimit_params_plugin_failed_child_alive ... ok
+test mid_render_child_death ... ok
+test runner_lane_fail_render_via_param ... ok
+test set_param_value_non_finite_rejected_without_wire ... ok
+test runner_lane_fail_deactivate_commits_initialized ... ok
+test noncanonical_output_converges_that_instance_only ... ok
+test runner_lane_overlimit_params_plugin_failed_child_alive ... ok
+test runner_lane_panic_initialize_plugin_failed ... ok
+test runner_lane_invert_happy_path ... ok
+test command_wedge_uses_command_timeout ... ok
+test handshake_wedge_uses_spawn_timeout ... ok
+test render_wedge_uses_render_timeout ... ok
+test spawn_failed_attempt_record_captures_stderr ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.28s
+
+     Running tests\plugin_graph_e2e.rs (target\debug\deps\plugin_graph_e2e-62a64fc84919f3e2.exe)
+
+running 15 tests
+test l0_endpoint_node_drives_gain_through_session ... ok
+test endpoint_capturing_closure_is_send ... ok
+test l0_panic_converges_failed_with_silence ... ok
+test l0_reports_drain_through_host_while_endpoint_attached ... ok
+test session_teardown_collects_retired_plan ... ok
+test l0_graph_attached_verbs_answer ... ok
+test l0_lifecycle_while_attached ... ok
+test plan_swap_retires_endpoint_node_on_drain ... ok
+test rt_endpoint_graph_pull_no_alloc ... ok
+test source_position_err_yields_silence_not_stale ... ok
+test bound_clip_err_leaves_out_unchanged ... ok
+test l1_reports_drain_through_host_while_endpoint_attached ... ok
+test l1_kill_child_converges_failed_once_then_silence ... ok
+test l1_leg_returns_through_retired_plan_drain ... ok
+test l1_endpoint_node_drives_worker_gain_through_session ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+   Doc-tests ruviform_plugin_host
+mbx[progress]: 1m elapsed; 0 hits, 0 misses, 0 bypassed, 0 not looked up; ~0s compiler work saved
+
+running 3 tests
+test crates\ruviform-plugin-host\src\composite.rs - composite::PluginHost::video (line 728) ... ok
+test crates\ruviform-plugin-host\src\lib.rs - version (line 238) ... ok
+test crates\ruviform-plugin-host\src\composite.rs - composite::PluginHost::prepare_endpoint (line 1368) ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+all doctests ran in 3.85s; merged doctests compilation took 3.07s
+mbx[cache]: 0 hits, 0 misses, 1 bypassed; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 1.2 TiB of outputs materialized without a copy. the copy machine stays off.
+[check] $ cargo check --locked --all-targets -p ruviform-plugin-export
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.47s
+mbx[savings]: 1.2 TiB on loan to every checkout simultaneously. the paperwork is an inode.
+[lint] $ if [ "$#" -lt 1 ]; then
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.92s
+mbx[savings]: 1.2 TiB on loan to every checkout simultaneously. the paperwork is an inode.
+[test] $ cargo test --locked -p ruviform-plugin-export
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.19s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_export-858b5ebd22a21a1b.exe)
+
+running 11 tests
+test tests::audio_hello_capabilities_advertise_audio_mechanisms ... ok
+test tests::check_input_desc_accepts_the_canonical_descriptor ... ok
+test tests::check_input_desc_rejects_region_overflow_as_ipc ... ok
+test tests::output_desc_reports_canonical_placement_and_frame_metadata ... ok
+test tests::check_input_desc_rejects_config_mismatch_as_unsupported_config ... ok
+test vshm::tests::attach_rejects_a_missing_segment ... ok
+test tests::check_input_desc_rejects_non_canonical_placement_as_ipc ... ok
+test vshm::tests::attach_accepts_a_matching_segment ... ok
+test gui::tests::gwlp_owner_association_reads_back ... ok
+test vshm::tests::attach_rechecks_the_frame_size_bound ... ok
+test vshm::tests::attach_rejects_every_structural_mismatch ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running unittests src\bin\ruviform-plugin-l1-runner.rs (target\debug\deps\ruviform_plugin_l1_runner-46fd7e88455abbfa.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\ruviform-plugin-l1-video-runner.rs (target\debug\deps\ruviform_plugin_l1_video_runner-3305b145e79a7995.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\l1_runner_e2e.rs (target\debug\deps\l1_runner_e2e-ba3b30715f574b0f.exe)
+
+running 29 tests
+test e2e_happy_path ... ok
+test e2e_create_panic_is_plugin_failed_and_handle_stays_free ... ok
+test e2e_drain_output_reports ... ok
+test e2e_create_instance_unknown_plugin_id ... ok
+test e2e_blockin_requires_processing ... ok
+test e2e_descriptor_panic_at_scan_is_plugin_failed ... ok
+test e2e_gui_surface_folds_on_eof ... ok
+test e2e_descriptor_panic_at_create_is_plugin_failed_and_child_survives ... ok
+test e2e_bundle_instances_are_independent ... ok
+test e2e_gui_defined_rejections_are_window_independent ... ok
+test e2e_plugin_panic_is_plugin_failed_and_child_survives ... ok
+test e2e_gui_floating_open_and_verb_round_trip ... ok
+test e2e_destroyed_handle_is_invalid_and_remintable ... ok
+test e2e_duplicate_instance_is_ipc_rejection ... ok
+test e2e_parameter_snapshot_roundtrip_and_refresh ... ok
+test e2e_shm_header_mismatch_is_ipc_reply ... ok
+test e2e_shm_attach_failure_is_ipc_reply_and_child_survives ... ok
+test e2e_shm_declared_depth_mismatch_is_ipc_reply ... ok
+test e2e_shm_header_wire_version_mismatch_is_ipc_reply ... ok
+test e2e_unregistered_handle_is_invalid_handle ... ok
+test e2e_stdin_eof_exits_zero ... ok
+test e2e_shutdown_normalizes_all_instances ... ok
+test e2e_state_capture_positive_adhoc_and_negative_matrix ... ok
+test e2e_underwritten_channels_are_zero_filled ... ok
+test e2e_version_mismatch_is_a_parent_side_handshake_failure ... ok
+test e2e_state_capture_wrong_echo_is_plugin_failed_without_bytes ... ok
+test e2e_argv_rejections ... ok
+test e2e_instance_limit ... ok
+test e2e_gui_wedged_hook_stalls_the_command_loop ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.44s
+
+     Running tests\l1_video_runner_e2e.rs (target\debug\deps\l1_video_runner_e2e-1d6c9f604358a86e.exe)
+mbx[progress]: 15s elapsed; 0 hits, 0 misses, 0 bypassed, 0 not looked up; ~0s compiler work saved
+
+running 20 tests
+test lifecycle_transitions_and_stash_replay ... ok
+test panic_initialize_is_plugin_failed_and_child_survives ... ok
+test duplicate_handle_is_ipc ... ok
+test missing_segment_is_ipc_and_leaves_no_entry ... ok
+test deactivate_error_is_commit_then_advisory ... ok
+test inbound_block_in_is_dropped_silently ... ok
+test parameter_dispatch_prechecks_membership ... ok
+test argv_is_a_usage_rejection ... ok
+test over_limit_and_non_finite_reports_are_normalized ... ok
+test render_descriptor_semantics_are_checked ... ok
+test unknown_plugin_id_is_a_defined_rejection ... ok
+test unregistered_handles_are_invalid_handle ... ok
+test factory_panics_are_plugin_failed ... ok
+test shutdown_and_eof_exit_cleanly ... ok
+test render_failures_leave_output_uncommitted_and_the_child_alive ... ok
+test direction_illegal_inbound_messages_kill_the_child ... ok
+test attach_rejections_are_ipc_and_keep_the_child_alive ... ok
+test happy_path_scan_create_render_destroy ... ok
+test cross_kind_create_is_a_defined_rejection ... ok
+test instance_limit_is_a_defined_rejection ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.86s
+
+   Doc-tests ruviform_plugin_export
+
+running 2 tests
+test crates\ruviform-plugin-export\src\lib.rs - run (line 196) - compile ... ok
+test crates\ruviform-plugin-export\src\lib.rs - run_video (line 386) - compile ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+all doctests ran in 7.69s; merged doctests compilation took 6.90s
+mbx[cache]: 0 hits, 0 misses, 1 bypassed; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: lent the same 1.2 TiB to every checkout at once. none of them has checked.

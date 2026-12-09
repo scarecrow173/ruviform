@@ -281,7 +281,7 @@ mod windows {
     const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
 
     /// The advertised path, end to end: the runner's `Hello` claims
-    /// `GUI_FLOATING`, so the negotiated gate admits every floating
+    /// `GUI_FLOATING` only, so the negotiated gate admits every floating
     /// verb and `OpenGui`'s `Opened.capabilities` (`0x82` — `float`
     /// + `close`) becomes the session's `EditorCapabilities`.
     #[test]

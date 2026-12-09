@@ -244,7 +244,7 @@ impl MiniHost {
                         | wire::WIRE_CAPABILITY_STATE_CAPTURE
                         | wire::WIRE_CAPABILITY_PROVENANCE
                         | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT,
-                    "the audio runner must advertise the GUI, capture, provenance, and parameter-snapshot mechanism bits on Windows"
+                    "the audio runner must advertise the floating GUI, capture, provenance, and parameter-snapshot mechanism bits on Windows"
                 );
                 #[cfg(not(windows))]
                 assert_eq!(
@@ -2062,7 +2062,9 @@ fn e2e_gui_defined_rejections_are_window_independent() {
         );
     }
 
-    // `Docked` is the defined refusal — no container work at all.
+    // `Docked` is a typed capability-unsupported refusal — it must
+    // not fall back to floating or attempt the unapproved cross-process
+    // child-window topology.
     assert_eq!(
         host.command(
             instance,

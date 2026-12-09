@@ -697,15 +697,6 @@ impl Runner {
         let Some(entry) = self.instances.get_mut(&instance) else {
             return Err(HostError::InvalidHandle);
         };
-        if matches!(
-            command,
-            WireCommand::OpenGui {
-                mode: wire::OpenGuiMode::Docked,
-                ..
-            }
-        ) {
-            return Err(HostError::Unsupported);
-        }
         if entry.gui_handle.is_none() && !matches!(command, WireCommand::OpenGui { .. }) {
             return Err(HostError::InvalidValue);
         }

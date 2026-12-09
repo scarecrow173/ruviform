@@ -186,6 +186,20 @@ L1 の docked（越境 `SetParent`/`WS_CHILD` 系）attach は Defined
 `Unsupported` とする。crash/hang lane は `OutOfProcessIsolation::
 Dedicated` の child を使う。**
 
+**rf#1242 addendum (wire v15 capability boundary):** wire v15 /
+`OpenGuiWithMode` は docked を表現できる wire 語彙として残してよいが、
+これは topology 承認ではない。production generic artifact runner は
+cross-process `WS_CHILD` docked を実証済みの責務境界として実装していない
+ため、`WIRE_CAPABILITY_GUI_DOCKED` を広告せず、host 側 pre-open
+capability は typed `Unsupported` でなければならない。host の責務は opaque
+lease の発行・検証と host-owned container lifetime、child/runner の責務は
+自分が所有する window 内への editor attach までである。host-owned HWND を
+別 process の child window parent として直接消費する設計を復活させるには、
+input-queue coupling、UIPI/integrity、lifetime/race、focus/input 所有、
+RT 非干渉、crash/hang 分離を壊さない代替 topology（例: compositing/proxy）
+を別 ADR で承認し、real VST3/CLAP evidence で実証する必要がある。それ
+まで floating への fallback を docked pass とみなしてはならない。
+
 根拠:
 
 1. **失敗ドメインの同一性** — crash/hang lane が観測したいのは

@@ -57,7 +57,7 @@
 //! versions — and a bump means host and runner ship the same
 //! revision together. `Hello.capabilities` carries the assigned
 //! capability bits — bit 0 ([`WIRE_CAPABILITY_GUI_FLOATING`],
-//! assigned at `WIRE_VERSION` `6`) remains the only one defined,
+//! assigned at `WIRE_VERSION` `6`) and the later assigned extension bits are defined,
 //! and decode rejects any other bit as [`WireError::Malformed`];
 //! enabling a capability is itself designed as a protocol change.
 //! The full policy is recorded in
@@ -171,7 +171,12 @@ use crate::{
 /// [`TransportInfo`] reserved words may carry the versioned exact rational
 /// beat payload. All v13 tags and the reserved-zero empty payload are
 /// unchanged.
-pub const WIRE_VERSION: u16 = 14;
+/// `15` is the rf#1242 docked-GUI capability revision —
+/// `Hello.capabilities` bit 4 ([`WIRE_CAPABILITY_GUI_DOCKED`]) becomes
+/// defined. Every command tag and payload is unchanged: `OpenGuiMode::Docked`
+/// was already wire vocabulary; the bit negotiates whether the child
+/// implements it.
+pub const WIRE_VERSION: u16 = 15;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
 /// the GUI floating verb family ([`Command::OpenGui`],
@@ -210,6 +215,14 @@ pub const WIRE_CAPABILITY_PROVENANCE: u32 = 0x4;
 /// dynamic live re-enumeration. A static-only plugin can still publish an
 /// initial snapshot while refresh answers `Err(HostError::Unsupported)`.
 pub const WIRE_CAPABILITY_PARAMETER_SNAPSHOT: u32 = 0x8;
+
+/// `Hello.capabilities` bit 4 — the child advertises that it implements
+/// [`OpenGuiMode::Docked`] attach for [`Command::OpenGui`]. This is a
+/// mechanism capability only: a plugin can still decline the attach through
+/// the ordinary `Err(HostError::Unsupported)`/`PluginFailed` reply contract,
+/// and `Reply::Opened.capabilities` remains the post-open evidence surface.
+/// The bit never upgrades a floating or generic fallback into a docked pass.
+pub const WIRE_CAPABILITY_GUI_DOCKED: u32 = 0x10;
 
 /// The machine-readable contract identity of the opt-in frame-indexed
 /// PCM delivery contract (rf#1206, implementation slice impl-s4).
@@ -444,7 +457,8 @@ impl FrameIndexedPcmBudget {
 pub(crate) const WIRE_CAPABILITIES_ASSIGNED: u32 = WIRE_CAPABILITY_GUI_FLOATING
     | WIRE_CAPABILITY_STATE_CAPTURE
     | WIRE_CAPABILITY_PROVENANCE
-    | WIRE_CAPABILITY_PARAMETER_SNAPSHOT;
+    | WIRE_CAPABILITY_PARAMETER_SNAPSHOT
+    | WIRE_CAPABILITY_GUI_DOCKED;
 
 /// Maximum frames per processing block carried on the wire
 /// (`Activate` configs and shm block payloads share this bound).
@@ -4935,10 +4949,10 @@ mod tests {
                 capabilities: 0,
             }
         );
-        // Under v6 `capabilities` is a mask with one assigned bit —
-        // `WIRE_CAPABILITY_GUI_FLOATING` decodes; every unassigned
-        // bit stays the defined rejection the v5 reserved rule
-        // applied.
+        // `capabilities` is a mask of the bits assigned through wire v15 —
+        // GUI floating/docking plus the mechanism bits decode; every
+        // unassigned bit stays the defined rejection the v5 reserved
+        // rule applied.
         assert_eq!(
             roundtrip(&Message::Hello {
                 version: WIRE_VERSION,
@@ -4959,7 +4973,17 @@ mod tests {
                 capabilities: WIRE_CAPABILITY_STATE_CAPTURE,
             }
         );
-        for capabilities in [0b1_0000_u32, 0xFFFF_FFF0] {
+        assert_eq!(
+            roundtrip(&Message::Hello {
+                version: WIRE_VERSION,
+                capabilities: WIRE_CAPABILITY_GUI_DOCKED,
+            }),
+            Message::Hello {
+                version: WIRE_VERSION,
+                capabilities: WIRE_CAPABILITY_GUI_DOCKED,
+            }
+        );
+        for capabilities in [0b10_0000_u32, 0xFFFF_FFE0] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {
@@ -6585,8 +6609,8 @@ mod tests {
     }
 
     #[test]
-    fn wire_version_is_v14() {
-        assert_eq!(WIRE_VERSION, 14);
+    fn wire_version_is_v15() {
+        assert_eq!(WIRE_VERSION, 15);
     }
 
     #[test]
@@ -7430,10 +7454,10 @@ mod tests {
                 capabilities: 0
             }
         );
-        // Bits 0/1/2/3 are assigned (GUI floating/state capture/provenance/
-        // parameter snapshot); every unassigned bit stays the defined
-        // reserved rejection.
-        for capabilities in [0b1_0000_u32, 0xFFFF_FFF0] {
+        // Bits 0/1/2/3/4 are assigned (GUI floating/state capture/provenance/
+        // parameter snapshot/GUI docking); every unassigned bit stays the
+        // defined reserved rejection.
+        for capabilities in [0b10_0000_u32, 0xFFFF_FFE0] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {

@@ -366,8 +366,8 @@ fn run_verb(
             // final geometry on its own view, so the runner sizes
             // the container to the requested logical size (the same
             // unit≈pixel deviation the attach path documents).
-            if let Some(&hwnd) = surfaces.get(&instance) {
-                resize_container(hwnd, size);
+            if let Some(hwnd) = surfaces.get(&instance) {
+                resize_container(*hwnd, size);
             }
             Ok(WireReply::Ok)
         }
@@ -376,10 +376,10 @@ fn run_verb(
             // `set_gui_visibility` hook is deliberately not called:
             // `Hidden`/`Shown` is a container state, not a view
             // detach (D-verbs).
-            let Some(&hwnd) = surfaces.get(&instance) else {
+            let Some(surface) = surfaces.get(&instance) else {
                 return Err(HostError::InvalidValue);
             };
-            set_container_visible(hwnd, visible != 0);
+            set_container_visible(*surface, visible != 0);
             Ok(WireReply::Ok)
         }
         WireCommand::SetGuiFocus { focused } => {
@@ -439,14 +439,15 @@ fn open_floating(
     parent: ParentLease,
     size: GuiSize,
 ) -> Result<WireReply, HostError> {
-    if let Some(&hwnd) = surfaces.get(&instance) {
+    if let Some(surface) = surfaces.get(&instance).copied() {
         // A second `OpenGui` on a live surface gets the plugin's own
         // decline — the ≤1-surface rule lives in the hook contract
         // (the VST3 `view.is_some()` → `PluginFailed` precedent),
-        // never in a runner-side gate. The hook is still called, with
-        // the live container's lease.
+        // never in a runner-side gate. The hook is still called; a
+        // floating surface supplies its live container lease.
+        let payload = surface as u64;
         return crate::guarded(plugin, |plugin| {
-            plugin.open_gui(ParentLease::new(parent.generation(), hwnd as u64))
+            plugin.open_gui(ParentLease::new(parent.generation(), payload))
         })
         .and_then(|inner| inner)
         .map(|gui| WireReply::Opened {
@@ -489,7 +490,8 @@ fn open_floating(
 
 /// `CloseSurface`/`Shutdown` workhorse — best-effort: the plugin's
 /// `close_gui` runs (its `Err` is advisory here, the surface folds
-/// regardless), the container is destroyed, the map entry clears.
+/// regardless), the container is destroyed when one exists, the map entry
+/// clears.
 fn close_surface(surfaces: &mut HashMap<u32, HWND>, instance: u32, plugin: SendPluginPtr) {
     if !surfaces.contains_key(&instance) {
         return;
