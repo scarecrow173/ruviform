@@ -42,7 +42,9 @@ use ruviform_media_core::{
 };
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, Event, EventKind, EventList,
-    HostInput, HostOutput, ParamEvent, ParamId, ParamValue, TransportInfo,
+    FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1, FrameRingDiagnosticsRecord,
+    FrameRingEndpointIdentity, HostInput, HostOutput, ParamEvent, ParamId, ParamValue,
+    TransportInfo,
 };
 use ruviform_plugin_core::{
     build_call_event_list, call_transport_info, calls_for_span, chase_span_events,
@@ -233,6 +235,8 @@ struct CallSink<'a, 'io> {
     report: &'a mut Producer<NodeReport>,
     outcome_report: &'a mut Producer<ProcessOutcomeReport>,
     transport_diagnostics: &'a mut Producer<TransportDiagnosticsRecord>,
+    frame_ring_diagnostics: &'a mut Producer<FrameRingDiagnosticsRecord>,
+    frame_ring_identity: FrameRingEndpointIdentity,
     status: &'a NodeStatus,
     /// Merge output — the merged list becomes the call's `EventList`.
     scratch: &'a mut [Event],
@@ -332,6 +336,29 @@ impl<'io> CallSink<'_, 'io> {
         };
         if self.transport_diagnostics.try_push(record).is_err() {
             self.status.bump(Counter::TransportDiagnosticsOverflow);
+        }
+    }
+
+    /// Emits one opt-in host frame-ring observation. Disabled mode is
+    /// a fixed `Copy` read that yields `None`; enabled mode performs one
+    /// fixed-size record construction and one bounded non-blocking push.
+    ///
+    /// **RT contract:** RT-suitable — no allocation, no blocking.
+    fn emit_frame_ring_diagnostics(&mut self, call_start: EngineFrame, len_u32: u32) {
+        let Some(observation) = self.endpoint.frame_ring_observation() else {
+            return;
+        };
+        let record = FrameRingDiagnosticsRecord {
+            version: FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1,
+            identity: self.frame_ring_identity,
+            physical_epoch: call_start.epoch().get(),
+            physical_start: call_start.frame(),
+            physical_frames: len_u32,
+            diagnostics_dropped_total: self.status.frame_ring_diagnostics_overflows(),
+            observation,
+        };
+        if self.frame_ring_diagnostics.try_push(record).is_err() {
+            self.status.bump(Counter::FrameRingDiagnosticsOverflow);
         }
     }
 
@@ -831,6 +858,7 @@ impl CallSink<'_, '_> {
             events,
             Some(transport),
         );
+        self.emit_frame_ring_diagnostics(call_start, len_u32);
         self.emit_transport_diagnostics(span, rel, len_u32, call_start, transport);
         // The `self.in_views`/`out_views` window borrows end with
         // `hins`/`houts` above — self is free again for reports.
@@ -851,6 +879,8 @@ pub struct PluginNode {
     report_tx: Producer<NodeReport>,
     outcome_report_tx: Producer<ProcessOutcomeReport>,
     transport_diagnostics_tx: Producer<TransportDiagnosticsRecord>,
+    frame_ring_diagnostics_tx: Producer<FrameRingDiagnosticsRecord>,
+    frame_ring_identity: FrameRingEndpointIdentity,
     status: std::sync::Arc<NodeStatus>,
     cursor: EngineFrame,
     contract: BlockContract,
@@ -913,6 +943,8 @@ impl PluginNode {
         report_tx: Producer<NodeReport>,
         outcome_report_tx: Producer<ProcessOutcomeReport>,
         transport_diagnostics_tx: Producer<TransportDiagnosticsRecord>,
+        frame_ring_diagnostics_tx: Producer<FrameRingDiagnosticsRecord>,
+        frame_ring_identity: FrameRingEndpointIdentity,
         status: std::sync::Arc<NodeStatus>,
         scratch_frames: usize,
         input_stage: Option<InputStage>,
@@ -956,6 +988,8 @@ impl PluginNode {
             report_tx,
             outcome_report_tx,
             transport_diagnostics_tx,
+            frame_ring_diagnostics_tx,
+            frame_ring_identity,
             status,
             cursor: EngineFrame::new(epoch, 0),
             contract,
@@ -984,6 +1018,15 @@ impl PluginNode {
             offline_attestation,
             offline_support,
         }
+    }
+
+    /// Binds the stable consumer graph node identifier into future
+    /// frame-ring diagnostics records. Called once by the canonical
+    /// factory insertion boundary before the node enters the RT runtime.
+    ///
+    /// **RT contract:** non-RT — fixed `Copy` write.
+    pub(crate) fn set_frame_ring_node_id(&mut self, node_id: u64) {
+        self.frame_ring_identity.node_id = node_id;
     }
 
     /// attach に渡された scoped attestation。`None` は attestation 未入力で、
@@ -1391,6 +1434,8 @@ impl GraphProcessor for PluginNode {
                 report: &mut self.report_tx,
                 outcome_report: &mut self.outcome_report_tx,
                 transport_diagnostics: &mut self.transport_diagnostics_tx,
+                frame_ring_diagnostics: &mut self.frame_ring_diagnostics_tx,
+                frame_ring_identity: self.frame_ring_identity,
                 status: &self.status,
                 scratch: &mut self.event_scratch,
                 plan_scratch: &mut self.plan_scratch,

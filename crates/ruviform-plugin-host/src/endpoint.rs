@@ -48,7 +48,8 @@ use ruviform_audio_core::{
     AudioBuffer, AudioBufferViewMut, BufferSpec, ChannelLayout, SampleRate, SpeakerMask,
 };
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, EventList, FrameIndexedPcmBudget, HostError, HostInput, HostOutput,
+    BufferView, BufferViewMut, EventList, FrameIndexedPcmBudget, FrameRingCallObservation,
+    FrameRingDiagnosticsControl, FrameRingEndpointIdentity, HostError, HostInput, HostOutput,
     L1PcmDeliveryContract, LifecycleError, LifecycleEvent, LifecycleState, PrepareError,
     ProcessResult, TransportInfo,
 };
@@ -248,6 +249,32 @@ impl PluginEndpoint {
         self
     }
 
+    /// The opt-in frame-indexed PCM ring diagnostics control, present
+    /// only for an L1 endpoint. Configure it at a non-RT attach/session
+    /// boundary; it is shared atomically with the RT leg.
+    ///
+    /// **RT contract:** non-RT — cloning the control bumps an `Arc` count.
+    #[must_use]
+    pub fn frame_ring_diagnostics_control(&self) -> Option<FrameRingDiagnosticsControl> {
+        match &self.inner {
+            EndpointInner::L1(endpoint) => Some(endpoint.frame_ring_diagnostics_control()),
+            EndpointInner::L0(_) => None,
+        }
+    }
+
+    /// Latest host-observed frame-indexed ring state for this endpoint.
+    /// The value is rewritten only while the opt-in observer is enabled
+    /// and the endpoint runs in frame-indexed PCM mode.
+    ///
+    /// **RT contract:** RT-suitable — fixed `Copy` read.
+    #[must_use]
+    pub fn frame_ring_observation(&self) -> Option<FrameRingCallObservation> {
+        match &self.inner {
+            EndpointInner::L1(endpoint) => endpoint.frame_ring_observation(),
+            EndpointInner::L0(_) => None,
+        }
+    }
+
     /// The capacity contract this endpoint was attached under.
     ///
     /// **RT contract:** RT-suitable — `const`, pure.
@@ -276,6 +303,26 @@ impl PluginEndpoint {
     #[must_use]
     pub const fn detach_token(&self) -> Option<EndpointDetachToken> {
         self.detach_token
+    }
+
+    /// Frame-ring diagnostics identity derived from the retained endpoint
+    /// attach token. `present` is false when the endpoint has no L1 detach
+    /// observability token (for example an in-process endpoint).
+    ///
+    /// **RT contract:** non-RT — fixed `Copy` read.
+    #[must_use]
+    pub fn frame_ring_endpoint_identity(&self) -> FrameRingEndpointIdentity {
+        self.detach_token
+            .map_or_else(FrameRingEndpointIdentity::default, |token| {
+                FrameRingEndpointIdentity {
+                    present: true,
+                    host_run: token.host_run(),
+                    endpoint_slot: token.slot(),
+                    instance_generation: token.instance_generation(),
+                    attach_sequence: token.attach_sequence(),
+                    node_id: 0,
+                }
+            })
     }
 
     /// The PCM delivery contract selected at attach time. Legacy endpoints
@@ -366,6 +413,7 @@ impl PluginEndpoint {
         events: EventList<'_>,
         transport: Option<TransportInfo>,
     ) -> Result<EndpointProcessOutcome, HostError> {
+        self.inner.clear_frame_ring_observation();
         self.inner
             .process(self.bound, inputs, outputs, events, transport)
     }
@@ -490,6 +538,12 @@ impl EndpointInner {
     /// endpoint owns it); the activated contract itself is checked
     /// per variant (L0 = `SendCore.activated` under the lock, L1 =
     /// the armed ring's `frame_capacity`).
+    fn clear_frame_ring_observation(&mut self) {
+        if let Self::L1(endpoint) = self {
+            endpoint.clear_frame_ring_observation();
+        }
+    }
+
     fn process(
         &mut self,
         bound: EndpointBounds,
@@ -681,6 +735,23 @@ impl L1Endpoint {
         self.leg
             .as_ref()
             .map_or(FrameMetadataMode::Disabled, RtLeg::frame_metadata_mode)
+    }
+
+    fn frame_ring_diagnostics_control(&self) -> FrameRingDiagnosticsControl {
+        self.leg.as_ref().map_or_else(
+            FrameRingDiagnosticsControl::new,
+            RtLeg::frame_ring_diagnostics_control,
+        )
+    }
+
+    fn frame_ring_observation(&self) -> Option<FrameRingCallObservation> {
+        self.leg.as_ref().and_then(RtLeg::frame_ring_observation)
+    }
+
+    fn clear_frame_ring_observation(&mut self) {
+        if let Some(leg) = self.leg.as_mut() {
+            leg.clear_frame_ring_observation();
+        }
     }
 
     /// The L1 `process` path: arm drain → mirror gate → dims

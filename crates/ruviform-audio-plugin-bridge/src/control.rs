@@ -13,7 +13,10 @@ use ruviform_media_core::{
     MusicalTimeInfo, PlanGeneration, RejectReason, ScheduleCorrelationToken, ScheduleFault,
     TimeBase, TransportCommand, TransportPlan, TransportPlanBuilder,
 };
-use ruviform_plugin_core::{CapabilityGeneration, EventKind, ProcessResult};
+use ruviform_plugin_core::{
+    CapabilityGeneration, EventKind, FrameRingDiagnosticsBatch, FrameRingDiagnosticsControl,
+    FrameRingDiagnosticsRecord, ProcessResult,
+};
 use ruviform_plugin_host::{EndpointDetachToken, ProcessOutcomeProvenance};
 use ruviform_rt::{Consumer, Producer};
 
@@ -706,6 +709,28 @@ impl NodeReportBatch {
     }
 }
 
+/// Control-plane diagnostics handoffs owned by one node control handle.
+#[derive(Debug)]
+pub(crate) struct PluginNodeDiagnostics {
+    transport_rx: Consumer<TransportDiagnosticsRecord>,
+    frame_ring_rx: Consumer<FrameRingDiagnosticsRecord>,
+    frame_ring_control: FrameRingDiagnosticsControl,
+}
+
+impl PluginNodeDiagnostics {
+    pub(crate) const fn new(
+        transport_rx: Consumer<TransportDiagnosticsRecord>,
+        frame_ring_rx: Consumer<FrameRingDiagnosticsRecord>,
+        frame_ring_control: FrameRingDiagnosticsControl,
+    ) -> Self {
+        Self {
+            transport_rx,
+            frame_ring_rx,
+            frame_ring_control,
+        }
+    }
+}
+
 /// The non-RT handle of a [`crate::PluginNode`]: stage transport
 /// control, drain reports, read fault counters.
 ///
@@ -716,7 +741,7 @@ pub struct PluginNodeControl {
     tx: Producer<NodeControl>,
     rx: Consumer<NodeReport>,
     outcome_rx: Consumer<ProcessOutcomeReport>,
-    transport_diagnostics_rx: Consumer<TransportDiagnosticsRecord>,
+    diagnostics: PluginNodeDiagnostics,
     status: Arc<NodeStatus>,
     frame_base: TimeBase,
     endpoint_detach_token: Option<EndpointDetachToken>,
@@ -729,7 +754,7 @@ impl PluginNodeControl {
         tx: Producer<NodeControl>,
         rx: Consumer<NodeReport>,
         outcome_rx: Consumer<ProcessOutcomeReport>,
-        transport_diagnostics_rx: Consumer<TransportDiagnosticsRecord>,
+        diagnostics: PluginNodeDiagnostics,
         status: Arc<NodeStatus>,
         frame_base: TimeBase,
         endpoint_detach_token: Option<EndpointDetachToken>,
@@ -738,7 +763,7 @@ impl PluginNodeControl {
             tx,
             rx,
             outcome_rx,
-            transport_diagnostics_rx,
+            diagnostics,
             status,
             frame_base,
             endpoint_detach_token,
@@ -1069,7 +1094,7 @@ impl PluginNodeControl {
     pub fn drain_transport_diagnostics_with_loss(&mut self) -> TransportDiagnosticsBatch {
         let before = self.status.snapshot().transport_diagnostics_overflows;
         let mut records = Vec::new();
-        while let Ok(record) = self.transport_diagnostics_rx.try_pop() {
+        while let Ok(record) = self.diagnostics.transport_rx.try_pop() {
             records.push(record);
         }
         let after = self.status.snapshot().transport_diagnostics_overflows;
@@ -1086,6 +1111,43 @@ impl PluginNodeControl {
     #[must_use]
     pub fn drain_transport_diagnostics(&mut self) -> Vec<TransportDiagnosticsRecord> {
         self.drain_transport_diagnostics_with_loss().records
+    }
+
+    /// Enables or disables the frame-indexed PCM ring diagnostics observer.
+    ///
+    /// This control is separate from the rf#1220 musical-transport seam.
+    /// Configure it at a non-RT attach/session boundary. The RT leg performs
+    /// one relaxed atomic load while disabled and does not scan ring tags or
+    /// construct an observation.
+    pub fn set_frame_ring_diagnostics_enabled(&self, enabled: bool) {
+        self.diagnostics.frame_ring_control.set_enabled(enabled);
+    }
+
+    /// Drains up to one bounded batch of frame-ring diagnostics records and
+    /// exposes handoff-drop counters bracketing the drain — non-RT.
+    pub fn drain_frame_ring_diagnostics_with_loss(&mut self) -> FrameRingDiagnosticsBatch {
+        let dropped_before = self.status.snapshot().frame_ring_diagnostics_overflows;
+        let mut batch = FrameRingDiagnosticsBatch::default();
+        while batch.len < batch.records.len() {
+            let Ok(record) = self.diagnostics.frame_ring_rx.try_pop() else {
+                break;
+            };
+            batch.records[batch.len] = record;
+            batch.len += 1;
+        }
+        batch.dropped_before = dropped_before;
+        batch.dropped_after = self.status.snapshot().frame_ring_diagnostics_overflows;
+        batch
+    }
+
+    /// Drains up to one bounded batch of frame-ring diagnostics records —
+    /// non-RT. Completeness-sensitive consumers use
+    /// [`Self::drain_frame_ring_diagnostics_with_loss`].
+    #[must_use]
+    pub fn drain_frame_ring_diagnostics(&mut self) -> Vec<FrameRingDiagnosticsRecord> {
+        self.drain_frame_ring_diagnostics_with_loss()
+            .as_slice()
+            .to_vec()
     }
 
     fn queue_full(&self) -> QueueFull {

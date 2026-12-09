@@ -651,3 +651,85 @@ fn frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s4() {
         assert_ne!(row.attestation, CapabilityLevel::Verified);
     }
 }
+
+#[test]
+fn frame_ring_diagnostics_stay_silent_until_opted_in() {
+    let mut rig = live_rig(&[]);
+    feed_and_process(&mut rig);
+    assert!(
+        rig.control.drain_frame_ring_diagnostics().is_empty(),
+        "the observer is disabled by default and must not allocate or enqueue records"
+    );
+}
+
+#[test]
+fn frame_ring_diagnostics_expose_cursor_spans_coverage_and_identity() {
+    let mut rig = live_rig(&[]);
+    rig.control.set_frame_ring_diagnostics_enabled(true);
+    for _ in 0..5 {
+        feed_and_process(&mut rig);
+    }
+
+    let batch = rig.control.drain_frame_ring_diagnostics_with_loss();
+    assert_eq!(batch.len, 5, "one record per physical frame-indexed call");
+    assert!(!batch.had_loss(), "five records fit the bounded handoff");
+    let records = batch.as_slice();
+    assert!(
+        records.iter().all(|record| record.version
+            == ruviform_plugin_core::FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.identity.present && record.identity.endpoint_slot == 0)
+    );
+    assert!(records.iter().all(|record| record.identity.node_id != 0));
+    assert!(records.iter().all(|record| record.physical_epoch == 0));
+    assert!(
+        records
+            .iter()
+            .all(|record| record.physical_frames == FRAMES)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.observation.fixed_latency_frames == 256)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.observation.ring_capacity_frames == 384)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.observation.production_input_frames == FRAMES)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.observation.output_source_frames == FRAMES)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.observation.coverage.classified_frames() == FRAMES)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.observation.stream_cursor_after
+                >= record.observation.stream_cursor_before)
+    );
+    assert!(
+        records
+            .windows(2)
+            .all(|pair| pair[1].observation.physical_block_index
+                > pair[0].observation.physical_block_index)
+    );
+    assert!(matches!(
+        records[0].observation.output,
+        ruviform_plugin_core::FrameRingOutputObservation::Warmup
+    ));
+    assert_eq!(records[0].observation.coverage.warmup_frames, FRAMES);
+}

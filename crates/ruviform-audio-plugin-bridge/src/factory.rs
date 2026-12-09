@@ -34,7 +34,8 @@ impl PluginNodeFactory {
     /// endpoint and plan vault).
     ///
     /// **RT contract:** non-RT only.
-    pub fn insert(&mut self, id: NodeId, node: PluginNode) {
+    pub fn insert(&mut self, id: NodeId, mut node: PluginNode) {
+        node.set_frame_ring_node_id(id.get());
         self.pending.insert(id, node);
     }
 

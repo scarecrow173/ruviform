@@ -18,6 +18,7 @@ pub struct NodeStatus {
     report_overflows: AtomicU64,
     outcome_overflows: AtomicU64,
     transport_diagnostics_overflows: AtomicU64,
+    frame_ring_diagnostics_overflows: AtomicU64,
     transport_diagnostics_enabled: AtomicU64,
     vault_overflows: AtomicU64,
     physical_calls: AtomicU64,
@@ -78,6 +79,10 @@ pub struct NodeStatusSnapshot {
     pub transport_diagnostics_overflows: u64,
     /// Whether the opt-in transport-diagnostics observer is enabled.
     pub transport_diagnostics_enabled: bool,
+    /// Frame-ring diagnostics records dropped because their bounded queue
+    /// was full. A nonzero value means an absence of records is not
+    /// completeness evidence.
+    pub frame_ring_diagnostics_overflows: u64,
     /// Plan installs rejected by a full [`crate::PlanVault`].
     pub vault_overflows: u64,
     /// Physical `process` calls issued.
@@ -154,6 +159,14 @@ impl NodeStatus {
         self.transport_diagnostics_enabled.load(Ordering::Relaxed) != 0
     }
 
+    /// Cumulative frame-ring diagnostics handoff drops.
+    ///
+    /// **RT-suitable** — `Relaxed` load.
+    pub(crate) fn frame_ring_diagnostics_overflows(&self) -> u64 {
+        self.frame_ring_diagnostics_overflows
+            .load(Ordering::Relaxed)
+    }
+
     /// Mirrors the stage's counters into the node status surface —
     /// absolute stores, not deltas (the stage is the authority).
     ///
@@ -182,6 +195,7 @@ impl NodeStatus {
             Counter::ReportOverflow => &self.report_overflows,
             Counter::OutcomeOverflow => &self.outcome_overflows,
             Counter::TransportDiagnosticsOverflow => &self.transport_diagnostics_overflows,
+            Counter::FrameRingDiagnosticsOverflow => &self.frame_ring_diagnostics_overflows,
             Counter::VaultOverflow => &self.vault_overflows,
             Counter::PhysicalCall => &self.physical_calls,
             Counter::NotesReleased => &self.notes_released,
@@ -209,6 +223,7 @@ impl NodeStatus {
             outcome_overflows: load(&self.outcome_overflows),
             transport_diagnostics_overflows: load(&self.transport_diagnostics_overflows),
             transport_diagnostics_enabled: load(&self.transport_diagnostics_enabled) != 0,
+            frame_ring_diagnostics_overflows: load(&self.frame_ring_diagnostics_overflows),
             vault_overflows: load(&self.vault_overflows),
             physical_calls: load(&self.physical_calls),
             notes_released: load(&self.notes_released),
@@ -244,6 +259,7 @@ pub(crate) enum Counter {
     ReportOverflow,
     OutcomeOverflow,
     TransportDiagnosticsOverflow,
+    FrameRingDiagnosticsOverflow,
     VaultOverflow,
     PhysicalCall,
     NotesReleased,
