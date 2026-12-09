@@ -1289,7 +1289,7 @@ run = [
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e -- --ignored",
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_real_abi_tiny_edge_oracle_matrix -- --ignored --nocapture",
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_dynamic_interior_transport_oracle_matrix -- --ignored --nocapture",
-  "cargo test -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_ppqn480_conversion_tiny_interior_oracle -- --ignored --nocapture",
+  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_ppqn480_conversion_tiny_interior_oracle -- --ignored --nocapture",
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_fault_test_plugin_e2e -- --ignored",
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_stateful_test_plugin_e2e -- --ignored",
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_offline_render_test_plugin_e2e -- --ignored --nocapture",
