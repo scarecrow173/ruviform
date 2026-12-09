@@ -550,7 +550,7 @@ fn lab_story_al_waveform_seek_real_window() {
 // Chain proven on Windows: open real window → `request_focus` →
 // observed `Focused(true)` → `os_press_key` (Tab/Right/Tab/Left) →
 // `os_pointer_move_to`/`os_mouse_down`/`os_mouse_up` (measured
-// `component_bounds` × `window_geometry` aim + cursor read-back) →
+// `painted_input_target` × `window_geometry` aim + cursor read-back) →
 // IPC intents minted by the real bindings → receipt posted back →
 // `observe` `CommandPhase::Applied` → teardown. `run_scenario`
 // supplies capability pre-flight + report assembly.
@@ -658,7 +658,76 @@ fn os_input_host_env() -> Value {
     json!({"os_version": "unavailable", "gpu": "unavailable"})
 }
 
-/// Writes the `rf313-real-os-input-scenario/v1` verdict JSON when
+fn git_output(args: &[&str]) -> String {
+    std::process::Command::new("git")
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Generation provenance for the real-OS verdict. The evidence outputs are
+/// excluded from the dirty bit for the same reason as the rf1245 artifact:
+/// regenerating them always dirties the worktree without saying anything
+/// about the code under test.
+fn real_os_generation_provenance() -> Value {
+    let commit = git_output(&["rev-parse", "HEAD"]);
+    let root = git_output(&["rev-parse", "--show-toplevel"]);
+    let dirty = if root == "unknown" {
+        true
+    } else {
+        !git_output(&[
+            "-C",
+            &root,
+            "status",
+            "--porcelain",
+            "--",
+            ".",
+            ":(exclude)evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json",
+            ":(exclude)evidence/issue-314-real-scenario/driver-lab-evidence.jsonl",
+        ])
+        .is_empty()
+    };
+    json!({
+        "lane": OS_INPUT_MECHANISM,
+        "test": "real_os_input_scenario",
+        "scope": "this artifact covers only real_os_input_scenario; it does not aggregate other tests matched by the lane's real_os_input filter",
+        "api_under_test": "GpuiDriver::painted_input_target",
+        "commit": commit,
+        "worktree_dirty_at_generation": dirty,
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+    })
+}
+
+/// Whether this run directly exercised the aim path at a non-1.0 window
+/// scale factor. A measured 1.0 host is honest `not_run`, never a pass.
+fn non_1_scale_coverage(environment: &Value) -> Value {
+    let Some(scale) = environment["scale_factor"].as_f64() else {
+        return json!({
+            "verdict": "not_run",
+            "observed_scale_factor": null,
+            "reason": "no scale factor was measured before the lane stopped",
+        });
+    };
+    if (scale - 1.0).abs() < f64::EPSILON {
+        json!({
+            "verdict": "not_run",
+            "observed_scale_factor": scale,
+            "reason": "the host window measured scale_factor 1.0; rerun on a non-1.0 DPI monitor for real-OS non-1 coverage",
+        })
+    } else {
+        json!({
+            "verdict": "pass",
+            "observed_scale_factor": scale,
+            "reason": "the same run measured a non-1.0 scale factor through window_geometry",
+        })
+    }
+}
+
+/// Writes the `rf313-real-os-input-scenario/v2` verdict JSON when
 /// the env gate names a path. `verdict` uses the task vocabulary
 /// (`pass`/`fail`/`not_run`/`unsupported`/`environment_blocked`).
 fn write_os_input_verdict(
@@ -673,13 +742,34 @@ fn write_os_input_verdict(
         return;
     };
     let doc = json!({
-        "schema": "rf313-real-os-input-scenario/v1",
+        "schema": "rf313-real-os-input-scenario/v2",
         "issue": 313,
+        "hardening_issue": 1248,
         "lane": "windows-sendinput-scenario",
         "driver": "real-os",
         "capability": "real-os-pointer-or-keyboard",
         "input_method": "win32-SendInput",
         "input_method_note": "OS automation injection through the real foreground path — not physical manual input; distinct from GPUI dispatch_keystroke/simulate_* and from ViewHost semantic dispatch",
+        "generator": real_os_generation_provenance(),
+        "target_oracle_provenance": {
+            "aim_api": "GpuiDriver::painted_input_target",
+            "coordinate_path": "painted window_logical bounds + window_geometry physical client origin/scale factor -> Win32 SendInput physical screen pixels",
+            "capture_physical_used": false,
+            "capture_physical_note": "this lane does not validate capture_physical; the headless rf1245 artifact records a derived conversion check with an independent scale oracle, not OS pixel readback",
+            "aimed_components": [
+                {"component": "gain", "kind": "fader"},
+                {"component": "seek", "kind": "seek"}
+            ],
+            "button_table_aim": {
+                "verdict": "not_run",
+                "reason": "this fixture mounts no Button or Table component",
+            },
+            "scale_factor_non_1": non_1_scale_coverage(environment),
+            "transport_oracle": "cursor position read-back verifies SendInput effectiveness only; it shares the computed target coordinate and is not independent component-geometry evidence",
+            "independent_effect_oracles": [
+                "IPC command intents and receipt phase produced by the real bindings"
+            ],
+        },
         "verdict": verdict,
         "reasons": reasons,
         "environment": environment,
@@ -706,7 +796,10 @@ fn write_os_input_verdict(
     }
     std::fs::write(
         &path,
-        serde_json::to_string_pretty(&doc).expect("verdict json"),
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&doc).expect("verdict json")
+        ),
     )
     .unwrap_or_else(|e| panic!("write verdict {}: {e}", path.display()));
 }
