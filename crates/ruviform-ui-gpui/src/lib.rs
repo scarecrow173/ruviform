@@ -658,8 +658,9 @@ mod gpui_driver {
             window: WindowId,
         ) -> Result<BTreeMap<ComponentKey, crate::painted::PaintedComponent>, UiError> {
             let (store, scale_factor) = self.paint_store(window)?;
+            let store = store.borrow();
+            let frame = store.frame();
             Ok(store
-                .borrow()
                 .entries()
                 .map(|(key, entry)| {
                     (
@@ -669,6 +670,7 @@ mod gpui_driver {
                             key,
                             Some(entry),
                             scale_factor,
+                            frame,
                         ),
                     )
                 })
@@ -679,6 +681,12 @@ mod gpui_driver {
         /// Unlike [`Self::component_bounds`], a nonexistent key returns a
         /// structured [`crate::painted::PaintedComponentStatus::NotMounted`]
         /// record rather than looking like an empty-map pass.
+        ///
+        /// Tab keys are mounted addressable identities (host-level aliases
+        /// of their child component), so they return a structured
+        /// `not_targetable` record — never `not_mounted`. The ledger records
+        /// geometry only under canonical component keys; query the child's
+        /// canonical key for a tab's content geometry.
         ///
         /// # Errors
         /// [`UiError::Host`] when `window` is unknown or has no mounted view.
@@ -694,6 +702,7 @@ mod gpui_driver {
                 component,
                 store.entry(component),
                 scale_factor,
+                store.frame(),
             ))
         }
 

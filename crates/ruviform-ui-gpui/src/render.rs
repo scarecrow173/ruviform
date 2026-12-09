@@ -525,19 +525,42 @@ fn painted_bounds_targetable(spec: &ComponentSpec) -> bool {
 
 /// Stable mounted-component registry for the paint ledger. The traversal
 /// covers inactive tab children too: mounted-but-hidden is a distinct
-/// oracle state from not-mounted.
-fn painted_bounds_registry(host: &ViewHost) -> BTreeMap<ComponentKey, bool> {
-    fn walk(spec: &ComponentSpec, out: &mut BTreeMap<ComponentKey, bool>) {
-        out.insert(spec.key().clone(), painted_bounds_targetable(spec));
+/// oracle state from not-mounted. Tab keys are registered as
+/// non-targetable entries because the view host mounts them as aliases of
+/// their child component — they are addressable mounted identities, so the
+/// oracle must answer `not_targetable` rather than `not_mounted`; geometry
+/// is recorded only under canonical component keys. `enabled` is the host
+/// authority sampled here for every key, including ones that end up hidden.
+fn painted_bounds_registry(
+    host: &ViewHost,
+) -> BTreeMap<ComponentKey, crate::painted::MountedPaintProfile> {
+    fn profile(
+        host: &ViewHost,
+        key: &ComponentKey,
+        targetable: bool,
+    ) -> crate::painted::MountedPaintProfile {
+        crate::painted::MountedPaintProfile {
+            targetable,
+            enabled: host.input_enabled(key).unwrap_or(false),
+        }
+    }
+    fn walk(
+        host: &ViewHost,
+        spec: &ComponentSpec,
+        out: &mut BTreeMap<ComponentKey, crate::painted::MountedPaintProfile>,
+    ) {
+        let targetable = painted_bounds_targetable(spec);
+        out.insert(spec.key().clone(), profile(host, spec.key(), targetable));
         match spec {
             ComponentSpec::Panel(panel) => {
                 for child in &panel.children {
-                    walk(child, out);
+                    walk(host, child, out);
                 }
             }
             ComponentSpec::Tabs(tabs) => {
                 for tab in &tabs.tabs {
-                    walk(&tab.child, out);
+                    out.insert(tab.key.clone(), profile(host, &tab.key, false));
+                    walk(host, &tab.child, out);
                 }
             }
             _ => {}
@@ -545,7 +568,7 @@ fn painted_bounds_registry(host: &ViewHost) -> BTreeMap<ComponentKey, bool> {
     }
     let mut out = BTreeMap::new();
     if let Some(spec) = host.spec() {
-        walk(&spec.root, &mut out);
+        walk(host, &spec.root, &mut out);
     }
     out
 }
@@ -1667,12 +1690,11 @@ impl RvfView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let key = spec.key().clone();
-        let targetable = painted_bounds_targetable(spec);
-        let enabled = self.host.input_enabled(&key).unwrap_or(false);
-        self.bounds
-            .borrow_mut()
-            .note_rendered(&key, targetable, enabled);
+        // Presence in the active tree only: targetability and the enabled
+        // bit are host authority primed at the frame boundary, so hidden
+        // components keep truthful state and rendered ones only add their
+        // presence bit here.
+        self.bounds.borrow_mut().note_rendered(spec.key());
         match spec {
             ComponentSpec::Panel(p) => {
                 let mut el = div()

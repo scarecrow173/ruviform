@@ -37,8 +37,24 @@ pub(crate) struct ComponentPaintEntry {
     pub bounds_frame: u64,
 }
 
+/// Mounted-component paint-oracle profile: whether the component kind has
+/// a painted-bounds recording path, and the host-authoritative
+/// primary-input bit. `enabled` is sampled from [`ViewHost::input_enabled`]
+/// at every prime (mount, spec update, and frame boundary) so even hidden
+/// entries carry the true host authority; target failure for hidden
+/// components is reported through the status, never through a falsified
+/// enabled bit.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MountedPaintProfile {
+    pub targetable: bool,
+    pub enabled: bool,
+}
+
 /// Frame-aware paint-state ledger. Bounds from an older frame are never
-/// served as current input targets.
+/// served as current input targets: `begin_frame` invalidates every entry
+/// before the tree is rebuilt, and readers additionally reject any bounds
+/// whose `bounds_frame` is not the current frame, so even a future caller
+/// that skipped the frame boundary could not serve stale geometry.
 #[derive(Debug, Default)]
 pub(crate) struct PaintedBoundsStore {
     entries: BTreeMap<ComponentKey, ComponentPaintEntry>,
@@ -49,13 +65,13 @@ impl PaintedBoundsStore {
     /// Synchronizes the mounted component set without inventing paint
     /// measurements. Existing current-frame state is invalidated because a
     /// spec change can move every layout position.
-    pub(crate) fn prime_spec(&mut self, targetable: &BTreeMap<ComponentKey, bool>) {
-        self.entries.retain(|key, _| targetable.contains_key(key));
-        for (key, targetable) in targetable {
+    pub(crate) fn prime_spec(&mut self, registry: &BTreeMap<ComponentKey, MountedPaintProfile>) {
+        self.entries.retain(|key, _| registry.contains_key(key));
+        for (key, profile) in registry {
             let entry = self.entries.entry(key.clone()).or_default();
-            entry.targetable = *targetable;
+            entry.targetable = profile.targetable;
+            entry.enabled = profile.enabled;
             entry.rendered = false;
-            entry.enabled = false;
             entry.bounds = None;
             entry.bounds_frame = 0;
         }
@@ -63,17 +79,15 @@ impl PaintedBoundsStore {
 
     /// Starts one render pass. Entries absent from the active tree are
     /// hidden unless a later element-builder call marks them rendered.
-    pub(crate) fn begin_frame(&mut self, targetable: &BTreeMap<ComponentKey, bool>) {
+    pub(crate) fn begin_frame(&mut self, registry: &BTreeMap<ComponentKey, MountedPaintProfile>) {
         self.frame = self.frame.checked_add(1).expect("paint frame exhausted");
-        self.prime_spec(targetable);
+        self.prime_spec(registry);
     }
 
     /// Marks a component element as present in the active render tree.
-    pub(crate) fn note_rendered(&mut self, key: &ComponentKey, targetable: bool, enabled: bool) {
+    pub(crate) fn note_rendered(&mut self, key: &ComponentKey) {
         let entry = self.entries.entry(key.clone()).or_default();
         entry.rendered = true;
-        entry.targetable = targetable;
-        entry.enabled = enabled;
     }
 
     /// Records laid-out bounds measured by the paint pass.
@@ -97,6 +111,11 @@ impl PaintedBoundsStore {
     /// Iterates the mounted component entries in stable key order.
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&ComponentKey, &ComponentPaintEntry)> {
         self.entries.iter()
+    }
+
+    /// The current render-frame generation.
+    pub(crate) fn frame(&self) -> u64 {
+        self.frame
     }
 }
 
@@ -205,7 +224,19 @@ pub struct PaintedComponentBounds {
 
 /// Machine-readable paint/input state for one stable component identity.
 /// `visible` means rendered and nonzero in the current frame; it is not an
-/// OS occlusion claim. `enabled` is the view host's primary-input authority.
+/// OS occlusion claim. `enabled` is the host-authoritative primary-input
+/// bit sampled from [`ruviform_ui::view::ViewHost::input_enabled`] at the
+/// latest registry prime — it is reported truthfully even for hidden
+/// components, so a hidden but enabled component reads `enabled=true` with
+/// `status=hidden`; target failure for hidden components is carried by the
+/// status alone.
+///
+/// Tab keys: [`crate::GpuiDriver::painted_component`] accepts any mounted
+/// key, including tab keys, which are host-level aliases of their child
+/// component in the view host. The paint ledger records geometry only under
+/// canonical component keys, so a tab key always resolves to
+/// `not_targetable` — query the child component's canonical key for
+/// geometry.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PaintedComponent {
@@ -282,6 +313,7 @@ pub(crate) fn painted_component_of(
     component: &ComponentKey,
     entry: Option<&ComponentPaintEntry>,
     scale_factor: f64,
+    current_frame: u64,
 ) -> PaintedComponent {
     let Some(entry) = entry else {
         return PaintedComponent {
@@ -296,7 +328,11 @@ pub(crate) fn painted_component_of(
             capture_coordinate_space: CaptureCoordinateSpace::ClientPhysicalPixels,
         };
     };
-    let bounds = entry.bounds.map(|bounds| {
+    // Generation check: even though `begin_frame` invalidates every entry,
+    // bounds from any frame other than the current one are rejected here as
+    // a structural invariant, so stale geometry can never be served.
+    let current_bounds = entry.bounds.filter(|_| entry.bounds_frame == current_frame);
+    let bounds = current_bounds.map(|bounds| {
         let logical = crate::render::logical_rect_of(bounds);
         PaintedComponentBounds {
             window_logical: logical,
@@ -329,5 +365,131 @@ pub(crate) fn painted_component_of(
         scale_factor,
         coordinate_space: PaintedCoordinateSpace::WindowClientLogical,
         capture_coordinate_space: CaptureCoordinateSpace::ClientPhysicalPixels,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size};
+
+    fn key(name: &str) -> ComponentKey {
+        ComponentKey(name.to_string())
+    }
+
+    fn profile(targetable: bool, enabled: bool) -> MountedPaintProfile {
+        MountedPaintProfile {
+            targetable,
+            enabled,
+        }
+    }
+
+    fn registry(entries: &[(&str, bool, bool)]) -> BTreeMap<ComponentKey, MountedPaintProfile> {
+        entries
+            .iter()
+            .map(|(name, targetable, enabled)| (key(name), profile(*targetable, *enabled)))
+            .collect()
+    }
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(w), px(h)),
+        }
+    }
+
+    fn window() -> WindowId {
+        WindowId::new(7).expect("nonzero")
+    }
+
+    fn read(store: &PaintedBoundsStore, name: &str) -> PaintedComponent {
+        painted_component_of(
+            window(),
+            &key(name),
+            store.entry(&key(name)),
+            2.0,
+            store.frame(),
+        )
+    }
+
+    /// Zero-width and zero-height paint measurements are degenerate, never
+    /// ready: the status is distinct and input resolution must fail closed.
+    #[test]
+    fn degenerate_bounds_are_distinct_and_fail_closed() {
+        for (w, h, label) in [(0.0, 20.0, "zero width"), (20.0, 0.0, "zero height")] {
+            let mut store = PaintedBoundsStore::default();
+            store.begin_frame(&registry(&[("button", true, true)]));
+            store.note_rendered(&key("button"));
+            store.record(&key("button"), rect(0.0, 0.0, w, h));
+
+            let painted = read(&store, "button");
+            assert_eq!(
+                painted.status,
+                PaintedComponentStatus::DegenerateBounds,
+                "{label}"
+            );
+            assert!(painted.bounds.is_some(), "{label} keeps measured rect");
+            assert!(!painted.visible, "{label} is not visibly targetable");
+            assert!(painted.enabled, "{label} keeps host authority bit");
+        }
+    }
+
+    /// Bounds from an older frame are never served: `begin_frame`
+    /// invalidates the measurement, and the generation check in the reader
+    /// rejects anything the invalidation somehow missed.
+    #[test]
+    fn stale_frame_bounds_are_never_served() {
+        let mut store = PaintedBoundsStore::default();
+        store.begin_frame(&registry(&[("button", true, true)]));
+        store.note_rendered(&key("button"));
+        store.record(&key("button"), rect(0.0, 0.0, 100.0, 30.0));
+        assert_eq!(read(&store, "button").status, PaintedComponentStatus::Ready);
+
+        // A moved/hidden/removed component re-renders without re-recording:
+        // the new frame must not serve the old rectangle.
+        store.begin_frame(&registry(&[("button", true, true)]));
+        let painted = read(&store, "button");
+        assert_eq!(painted.status, PaintedComponentStatus::Hidden);
+        assert!(painted.bounds.is_none(), "old bounds invalidated");
+
+        // Structural generation check: even bounds written under an older
+        // frame number are rejected by the reader independent of clearing.
+        store.note_rendered(&key("button"));
+        store.record(&key("button"), rect(0.0, 0.0, 100.0, 30.0));
+        let stale_frame = store.frame() - 1;
+        if let Some(entry) = store.entries.get_mut(&key("button")) {
+            entry.bounds_frame = stale_frame;
+        }
+        let painted = read(&store, "button");
+        assert_eq!(
+            painted.status,
+            PaintedComponentStatus::NotYetPainted,
+            "stale-generation bounds fail closed"
+        );
+        assert!(painted.bounds.is_none());
+    }
+
+    /// Hidden entries keep the host-authoritative enabled bit; only the
+    /// status carries the target failure.
+    #[test]
+    fn hidden_entries_keep_host_enabled_authority() {
+        let mut store = PaintedBoundsStore::default();
+        store.begin_frame(&registry(&[("button", true, true)]));
+        let painted = read(&store, "button");
+        assert_eq!(painted.status, PaintedComponentStatus::Hidden);
+        assert!(painted.enabled, "host authority survives hidden state");
+        assert!(!painted.visible);
+    }
+
+    /// A mounted but not-yet-painted component is distinct from ready and
+    /// never exposes bounds.
+    #[test]
+    fn rendered_without_paint_is_not_yet_painted() {
+        let mut store = PaintedBoundsStore::default();
+        store.begin_frame(&registry(&[("button", true, true)]));
+        store.note_rendered(&key("button"));
+        let painted = read(&store, "button");
+        assert_eq!(painted.status, PaintedComponentStatus::NotYetPainted);
+        assert!(painted.bounds.is_none());
     }
 }

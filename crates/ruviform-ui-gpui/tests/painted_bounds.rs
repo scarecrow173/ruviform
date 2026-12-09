@@ -214,14 +214,50 @@ fn rf1245_evidence_path() -> Option<std::path::PathBuf> {
     })
 }
 
+fn git_output(args: &[&str]) -> String {
+    std::process::Command::new("git")
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
 fn write_positive_evidence(window: WindowId, records: &[Value]) {
     let Some(path) = rf1245_evidence_path() else {
         return;
     };
+    let commit = git_output(&["rev-parse", "HEAD"]);
+    // Dirty means "the code under test differed from `commit`". The
+    // evidence artifact itself is excluded: regenerating it always dirties
+    // the worktree without saying anything about the tested code.
+    let root = git_output(&["rev-parse", "--show-toplevel"]);
+    let dirty = if root == "unknown" {
+        true
+    } else {
+        !git_output(&[
+            "-C",
+            &root,
+            "status",
+            "--porcelain",
+            "--",
+            ".",
+            ":(exclude)evidence/rf1245/painted-bounds-oracle.json",
+        ])
+        .is_empty()
+    };
     let document = json!({
         "schema": "rf1245-painted-bounds/v1",
         "issue": 1245,
-        "lane": "cargo test -p ruviform-ui-gpui --features gpui-test --test painted_bounds",
+        "generator": {
+            "lane": "cargo test -p ruviform-ui-gpui --features gpui-test --test painted_bounds (headless gpui-test)",
+            "commit": commit,
+            "worktree_dirty_at_generation": dirty,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+        },
+        "coverage_note": "Button/Table positive oracle coverage is the headless gpui-test lane only. The real-OS input evidence (evidence/rf313-os-capability-matrix, evidence/issue-314-real-scenario) exercises the shared painted_input_target aim path end-to-end through Win32 SendInput but targets fader/seek continuous controls — Button/Table real-OS input coverage is NotRun.",
         "window": window.get(),
         "coordinate_contract": {
             "window_logical": "origin at the window client area top-left; logical pixels",
@@ -342,6 +378,8 @@ fn negative_states_are_distinct_and_fail_closed() {
         ("hidden.table", PaintedComponentStatus::Hidden),
         ("readonly.table", PaintedComponentStatus::Disabled),
         ("unbound.slot", PaintedComponentStatus::NotYetPainted),
+        ("tab.edit", PaintedComponentStatus::NotTargetable),
+        ("tab.empty", PaintedComponentStatus::NotTargetable),
     ] {
         let component = key(name);
         let painted = observer
@@ -369,6 +407,184 @@ fn negative_states_are_distinct_and_fail_closed() {
     );
     assert!(!readonly.enabled);
     assert!(readonly.bounds.is_some());
+
+    // Hidden entries keep the host-authoritative enabled bit: a mounted
+    // button is input-enabled while hidden, and only `status=hidden`
+    // carries the target failure. Tab keys are mounted aliases, so the
+    // oracle answers not_targetable — never not_mounted.
+    let hidden = observer
+        .driver()
+        .painted_component(window, &key("hidden.button"))
+        .expect("hidden button record");
+    assert!(hidden.enabled, "hidden button keeps host input authority");
+    assert!(!hidden.visible);
+    assert!(hidden.bounds.is_none());
+    let tab = observer
+        .driver()
+        .painted_component(window, &key("tab.edit"))
+        .expect("tab key record");
+    assert_eq!(tab.status, PaintedComponentStatus::NotTargetable);
+    assert!(
+        observer
+            .driver()
+            .painted_input_target(window, &key("tab.edit"))
+            .expect_err("tab key target")
+            .to_string()
+            .contains("not_targetable")
+    );
+}
+
+fn dyn_tabs_spec(active: usize) -> ViewSpec {
+    panel(vec![ComponentSpec::Tabs(TabsSpec {
+        key: key("dyn.tabs"),
+        active,
+        tabs: vec![
+            TabSpec {
+                key: key("dyn.tab.main"),
+                title: "Main".to_string(),
+                child: Box::new(ComponentSpec::Panel(PanelSpec {
+                    key: key("dyn.main.panel"),
+                    title: None,
+                    children: vec![button("dyn.button")],
+                    visual: visual(),
+                    a11y: A11ySpec::default(),
+                })),
+            },
+            TabSpec {
+                key: key("dyn.tab.empty"),
+                title: "Empty".to_string(),
+                child: Box::new(ComponentSpec::Panel(PanelSpec {
+                    key: key("dyn.empty.panel"),
+                    title: None,
+                    children: vec![],
+                    visual: visual(),
+                    a11y: A11ySpec::default(),
+                })),
+            },
+        ],
+        selection: None,
+        visual: visual(),
+        a11y: A11ySpec::default(),
+    })])
+}
+
+fn status_of(observer: &GpuiObserver, window: WindowId, name: &str) -> PaintedComponent {
+    observer
+        .driver()
+        .painted_component(window, &key(name))
+        .expect("painted component record")
+}
+
+/// Visible→hidden and removal transitions must never serve the previous
+/// frame's geometry: the frame boundary invalidates every measurement and
+/// the reader's generation check is the structural backstop.
+#[test]
+fn hidden_and_removed_transitions_never_serve_stale_bounds() {
+    let mut observer = GpuiObserver::new();
+    let window = mount_spec(&mut observer, dyn_tabs_spec(0), 1250);
+
+    let visible = status_of(&observer, window, "dyn.button");
+    assert_eq!(visible.status, PaintedComponentStatus::Ready);
+    assert!(visible.bounds.is_some());
+
+    // Visible → hidden: the active tab unmounts the button from the render
+    // tree; the stale rectangle must not survive the frame boundary.
+    observer
+        .driver_mut()
+        .update_view(window, dyn_tabs_spec(1))
+        .expect("hide button tab");
+    observer.settle(|_, _| {});
+    let hidden = status_of(&observer, window, "dyn.button");
+    assert_eq!(hidden.status, PaintedComponentStatus::Hidden);
+    assert!(hidden.bounds.is_none(), "hidden serves no stale bounds");
+    assert!(hidden.enabled, "host authority bit survives hidden");
+    assert!(
+        observer
+            .driver()
+            .painted_input_target(window, &key("dyn.button"))
+            .expect_err("hidden target")
+            .to_string()
+            .contains("hidden")
+    );
+
+    // Hidden → visible again: the component repaints and becomes ready.
+    observer
+        .driver_mut()
+        .update_view(window, dyn_tabs_spec(0))
+        .expect("show button tab");
+    observer.settle(|_, _| {});
+    let reshown = status_of(&observer, window, "dyn.button");
+    assert_eq!(reshown.status, PaintedComponentStatus::Ready);
+    assert!(reshown.bounds.is_some());
+
+    // Removal: the key leaves the mounted registry entirely.
+    observer
+        .driver_mut()
+        .update_view(window, panel(vec![button("other.button")]))
+        .expect("remove button");
+    observer.settle(|_, _| {});
+    let removed = status_of(&observer, window, "dyn.button");
+    assert_eq!(removed.status, PaintedComponentStatus::NotMounted);
+    assert!(removed.bounds.is_none(), "removed serves no stale bounds");
+}
+
+/// Moving a component must report the new frame's geometry — the previous
+/// position is invalidated at the frame boundary, so a query after the
+/// move either reports the updated rectangle or nothing.
+#[test]
+fn moved_components_report_current_frame_bounds() {
+    let mut observer = GpuiObserver::new();
+    let window = mount_spec(
+        &mut observer,
+        panel(vec![button("move.a"), button("move.b")]),
+        1251,
+    );
+
+    let a_before = status_of(&observer, window, "move.a")
+        .bounds
+        .expect("a bounds before")
+        .window_logical;
+    let b_before = status_of(&observer, window, "move.b")
+        .bounds
+        .expect("b bounds before")
+        .window_logical;
+    assert!(
+        b_before.y > a_before.y,
+        "layout sanity: b below a ({a_before:?} vs {b_before:?})"
+    );
+
+    observer
+        .driver_mut()
+        .update_view(window, panel(vec![button("move.b"), button("move.a")]))
+        .expect("swap order");
+    observer.settle(|_, _| {});
+
+    let a_after = status_of(&observer, window, "move.a")
+        .bounds
+        .expect("a bounds after")
+        .window_logical;
+    let b_after = status_of(&observer, window, "move.b")
+        .bounds
+        .expect("b bounds after")
+        .window_logical;
+    assert!(
+        (a_after.y - b_before.y).abs() < 1.0,
+        "a moved to b's old row: {} vs {}",
+        a_after.y,
+        b_before.y
+    );
+    assert!(
+        (b_after.y - a_before.y).abs() < 1.0,
+        "b moved to a's old row: {} vs {}",
+        b_after.y,
+        a_before.y
+    );
+    assert!(
+        (a_after.y - a_before.y).abs() > 1.0,
+        "stale position would fail: {} vs {}",
+        a_after.y,
+        a_before.y
+    );
 }
 
 #[test]
