@@ -47,6 +47,7 @@
 #![cfg(all(any(windows, target_os = "linux"), feature = "real-scenario"))]
 
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::sync::{Mutex, MutexGuard};
 
 use ruviform_ui::behavior::{
@@ -675,7 +676,7 @@ fn git_output(args: &[&str]) -> String {
 /// excluded from the dirty bit for the same reason as the rf1245 artifact:
 /// regenerating them always dirties the worktree without saying anything
 /// about the code under test.
-fn real_os_generation_provenance() -> Value {
+fn real_os_generation_provenance(test: &str, scope: &str) -> Value {
     let commit = git_output(&["rev-parse", "HEAD"]);
     let root = git_output(&["rev-parse", "--show-toplevel"]);
     let dirty = if root == "unknown" {
@@ -688,15 +689,15 @@ fn real_os_generation_provenance() -> Value {
             "--porcelain",
             "--",
             ".",
-            ":(exclude)evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json",
+            ":(exclude)evidence/rf313-os-capability-matrix/",
             ":(exclude)evidence/issue-314-real-scenario/driver-lab-evidence.jsonl",
         ])
         .is_empty()
     };
     json!({
         "lane": OS_INPUT_MECHANISM,
-        "test": "real_os_input_scenario",
-        "scope": "this artifact covers only real_os_input_scenario; it does not aggregate other tests matched by the lane's real_os_input filter",
+        "test": test,
+        "scope": scope,
         "api_under_test": "GpuiDriver::painted_input_target",
         "commit": commit,
         "worktree_dirty_at_generation": dirty,
@@ -753,7 +754,10 @@ fn write_os_input_verdict(
         "capability": "real-os-pointer-or-keyboard",
         "input_method": "win32-SendInput",
         "input_method_note": "OS automation injection through the real foreground path — not physical manual input; distinct from GPUI dispatch_keystroke/simulate_* and from ViewHost semantic dispatch",
-        "generator": real_os_generation_provenance(),
+        "generator": real_os_generation_provenance(
+            "real_os_input_scenario",
+            "this artifact covers only real_os_input_scenario; it does not aggregate other tests matched by the lane's real_os_input filter",
+        ),
         "target_oracle_provenance": {
             "aim_api": "GpuiDriver::painted_input_target",
             "coordinate_path": "painted window_logical bounds + window_geometry physical client origin/scale factor -> Win32 SendInput physical screen pixels",
@@ -904,17 +908,23 @@ fn real_os_input_scenario() {
     }
 }
 
-/// Same-process exclusion for all real OS input tests. Cargo's default
-/// parallel test threads otherwise let two foreground-targeted windows
-/// race each other; the canonical mise lane also passes
+/// Same-process exclusion for real OS input tests on Windows. Cargo's
+/// default parallel test threads otherwise let two foreground-targeted
+/// windows race each other; the canonical lane also passes
 /// `--test-threads=1` so the serialization is visible at the command
-/// line, not only implicit in this guard.
+/// line, not only implicit in this guard. Non-Windows builds use a
+/// zero-sized guard because the keyboard/pointer injection widget lane
+/// is Windows-only and the scenario lane honestly reports unsupported
+/// or environment-blocked there rather than competing for foreground.
 #[cfg(windows)]
 fn real_os_input_lock() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
+
+#[cfg(not(windows))]
+fn real_os_input_lock() {}
 
 #[cfg(windows)]
 #[test]
@@ -1191,6 +1201,10 @@ fn write_widget_input_verdict(
         "lane": "windows-sendinput-input-widget",
         "driver": "real-os",
         "input_method": "win32-SendInput",
+        "generator": real_os_generation_provenance(
+            "real_os_input_widget",
+            "this artifact covers only real_os_input_widget; the scenario verdict remains in verdict-real-os-input-windows.json",
+        ),
         "verdict": verdict,
         "failure_cause": failure_cause,
         "reasons": reasons,
