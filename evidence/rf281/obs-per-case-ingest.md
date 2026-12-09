@@ -27,7 +27,7 @@
 
 positive control は `ci/consumer-verify/tests/fixtures/obs-case-results-positive.jsonl` を使う CLI 端末間 test である。`synvelis-obs-noninterference-oracle` lane artifact 内の 2 case について、`fixture_version`、structured JSON の `expected` / `observed`、run/attempt、tuple identity が consumer evidence の `case_results` と cross-consumer aggregate の `obsCases` まで保持されることを確認した。同時に lane-level `expected` / `observed` / `fixture_version` は null のままで、`caseVerdicts` の Pass/Fail 件数が変わらないことを確認した。
 
-negative control は同じ lane に対し、malformed JSON、tuple identity mismatch、run identity mismatch、lane case identity mismatch、consumer identity mismatch、schemaVersion incompatibility の 6 種で finalize が非ゼロ終了することを確認した。artifact 不在の control では lane outcome `pass` から値を推測せず、lane-level 値が null、`case_results` なしに留まることを確認した。
+negative control は同じ lane に対し、malformed JSON、tuple identity mismatch、run identity mismatch、lane case identity mismatch、consumer identity mismatch、schemaVersion incompatibility、case_id 重複、未知 field、`expected` 欠落で finalize が非ゼロ終了することを確認した。artifact 不在の control では lane outcome `pass` から値を推測せず、lane-level 値が null、`case_results` なしに留まることを確認した。
 
 ## workflow_dispatch 実走
 

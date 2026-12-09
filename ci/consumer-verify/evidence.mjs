@@ -363,10 +363,16 @@ export function parseObsCaseResults(text, identity) {
     if (row.fixture_version !== null && (typeof row.fixture_version !== "string" || row.fixture_version === "")) bad("fixture_version");
     if (row.result !== undefined && !OBS_CASE_EMITTER_RESULTS.includes(row.result)) bad("result");
     if (row.run === null || typeof row.run !== "object" || Array.isArray(row.run)) bad("run");
+    for (const key of Object.keys(row.run)) {
+      if (!["runId", "runAttempt"].includes(key)) bad(`unexpected run field ${key}`);
+    }
     if (row.run.runId !== identity.runId || row.run.runAttempt !== identity.runAttempt) {
       bad("run/attempt identity mismatch");
     }
     if (row.tuple === null || typeof row.tuple !== "object" || Array.isArray(row.tuple)) bad("tuple");
+    for (const key of Object.keys(row.tuple)) {
+      if (!["ruviformRev", "consumerResolvedSha", "contract"].includes(key)) bad(`unexpected tuple field ${key}`);
+    }
     if (
       row.tuple.ruviformRev !== identity.ruviformRev ||
       row.tuple.consumerResolvedSha !== identity.consumerResolvedSha ||
@@ -826,9 +832,12 @@ function parseArgs(argv) {
       if (next === undefined || next.startsWith("--")) {
         args[key] = true;
       } else {
-        if (args[key] === undefined) args[key] = next;
-        else if (Array.isArray(args[key])) args[key].push(next);
-        else args[key] = [args[key], next];
+        if (key === "obs-cases" && args[key] !== undefined) {
+          if (Array.isArray(args[key])) args[key].push(next);
+          else args[key] = [args[key], next];
+        } else {
+          args[key] = next;
+        }
         i += 1;
       }
     } else {

@@ -840,6 +840,9 @@ test("cli: OBS emitter malformed or identity-mismatched artifact fails closed", 
     ["case identity mismatch", (rows) => { rows[0].lane_case_id = "synvelis-obs-logging-oracle"; }, /lane case identity/],
     ["consumer identity mismatch", (rows) => { rows[0].consumer = "audiolens"; }, /consumer identity/],
     ["schema incompatibility", (rows) => { rows[0].schemaVersion = 2; }, /schemaVersion/],
+    ["duplicate case identity", (rows) => { rows[1].case_id = rows[0].case_id; }, /duplicate case_id/],
+    ["unknown emitter field", (rows) => { rows[0].extra = true; }, /unexpected field/],
+    ["missing expected value", (rows) => { delete rows[0].expected; }, /missing expected/],
   ];
   for (const [label, variant, pattern] of variants) {
     const dir = mkdtempSync(join(tmpdir(), "cv-obs-ingest-"));
