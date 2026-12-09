@@ -260,7 +260,14 @@ fn g2_02_reuse_keeps_slot_and_skips_install() {
     // Second compile with the instance live + reuse policy → Reuse,
     // same pslot, no install.
     let mut registry = BTreeMap::new();
-    registry.insert(c.proc, InstalledInfo { pslot, latency: 0 });
+    registry.insert(
+        c.proc,
+        InstalledInfo {
+            pslot,
+            latency: 0,
+            io_geometry: ruviform_audio::typed::ProcessorIoGeometry::Unspecified,
+        },
+    );
     let mut factory = MockFactory {
         reuse: true,
         ..Default::default()
@@ -304,6 +311,7 @@ fn g2_02_removed_node_is_scheduled_for_removal() {
             InstalledInfo {
                 pslot: inst.pslot,
                 latency: inst.latency,
+                io_geometry: ruviform_audio::typed::ProcessorIoGeometry::Unspecified,
             },
         );
     }
