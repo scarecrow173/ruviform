@@ -167,7 +167,11 @@ use crate::{
 /// [`Reply::ParameterSnapshot`] (tag 14) and `Hello.capabilities` bit 3
 /// ([`WIRE_CAPABILITY_PARAMETER_SNAPSHOT`]) are additive on top of the v12
 /// tags, which are unchanged.
-pub const WIRE_VERSION: u16 = 13;
+/// `14` is the rf#1220 exact-musical-position revision — the two
+/// [`TransportInfo`] reserved words may carry the versioned exact rational
+/// beat payload. All v13 tags and the reserved-zero empty payload are
+/// unchanged.
+pub const WIRE_VERSION: u16 = 14;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
 /// the GUI floating verb family ([`Command::OpenGui`],
@@ -3337,7 +3341,7 @@ fn decode_musical_time_info(reader: &mut Reader<'_>) -> Result<MusicalTimeInfo, 
 
 /// Appends a [`TransportInfo`] (`u8` status tag, [`MediaTime`]
 /// position, `u8` presence tag + [`MediaRange`] loop, `u8` presence
-/// tag + [`MusicalTimeInfo`] musical, `u64` reserved ×2).
+/// tag + [`MusicalTimeInfo`] musical, `u64` extension words ×2).
 ///
 /// # Errors
 ///
@@ -3374,8 +3378,9 @@ pub fn encode_transport(info: &TransportInfo, out: &mut Vec<u8>) -> Result<(), W
     Ok(())
 }
 
-/// Reads a [`TransportInfo`] — unassigned status/presence tags and
-/// non-zero reserved words are rejected.
+/// Reads a [`TransportInfo`] — unassigned status/presence tags,
+/// unknown extension versions and malformed exact-position payloads are
+/// rejected.
 ///
 /// # Errors
 ///
@@ -3399,15 +3404,17 @@ pub fn decode_transport(reader: &mut Reader<'_>) -> Result<TransportInfo, WireEr
         _ => return Err(WireError::Malformed),
     };
     let reserved = [reader.read_u64()?, reader.read_u64()?];
-    if reserved != [0; 2] {
-        return Err(WireError::Malformed);
-    }
+    let exact_position = crate::transport::decode_exact_position_payload(reserved)
+        .map_err(|()| WireError::Malformed)?;
     let mut info = TransportInfo::new(status, position);
     if let Some(range) = loop_range {
         info = info.with_loop_range(range);
     }
     if let Some(musical) = musical {
         info = info.with_musical(musical);
+    }
+    if let Some(exact) = exact_position {
+        info = info.with_exact_musical_position(exact);
     }
     Ok(info)
 }
@@ -6281,12 +6288,33 @@ mod tests {
                 MediaTime::new(0, base),
                 MediaDuration::new(96_000, base),
             ))
-            .with_musical(musical);
+            .with_musical(musical)
+            .with_exact_musical_position(
+                ruviform_media_core::BeatPosition::new(7_603, 960).unwrap(),
+            );
         let mut payload = Vec::new();
         encode_transport(&full, &mut payload).unwrap();
         let mut reader = Reader::new(&payload);
         assert_eq!(decode_transport(&mut reader).unwrap(), full);
         assert!(reader.is_empty());
+    }
+
+    #[test]
+    fn transport_rejects_malformed_exact_position_payloads() {
+        let minimal = TransportInfo::new(TransportStatus::Stopped, MediaTime::ZERO);
+        for (meta, num) in [
+            (2_u64 << 32, 0_u64),       // unknown extension version
+            (1_u64 << 32, 0_u64),       // zero denominator
+            ((1_u64 << 32) | 2, 2_u64), // non-normalized 2/2
+        ] {
+            let mut payload = Vec::new();
+            encode_transport(&minimal, &mut payload).unwrap();
+            payload.truncate(payload.len() - 16);
+            push_u64(&mut payload, meta);
+            push_u64(&mut payload, num);
+            let mut reader = Reader::new(&payload);
+            assert_eq!(decode_transport(&mut reader), Err(WireError::Malformed));
+        }
     }
 
     #[test]
@@ -6557,8 +6585,8 @@ mod tests {
     }
 
     #[test]
-    fn wire_version_is_v13() {
-        assert_eq!(WIRE_VERSION, 13);
+    fn wire_version_is_v14() {
+        assert_eq!(WIRE_VERSION, 14);
     }
 
     #[test]

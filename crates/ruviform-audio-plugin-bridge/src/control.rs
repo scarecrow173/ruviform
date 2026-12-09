@@ -9,9 +9,9 @@
 use std::sync::Arc;
 
 use ruviform_media_core::{
-    AppliedReceipt, ClockAnchor, ClockEpochId, EngineFrame, PlanGeneration, RejectReason,
-    ScheduleCorrelationToken, ScheduleFault, TimeBase, TransportCommand, TransportPlan,
-    TransportPlanBuilder,
+    AppliedReceipt, BeatPosition, ClockAnchor, ClockEpochId, EngineFrame, MediaTime,
+    MusicalTimeInfo, PlanGeneration, RejectReason, ScheduleCorrelationToken, ScheduleFault,
+    TimeBase, TransportCommand, TransportPlan, TransportPlanBuilder,
 };
 use ruviform_plugin_core::{CapabilityGeneration, EventKind, ProcessResult};
 use ruviform_plugin_host::{EndpointDetachToken, ProcessOutcomeProvenance};
@@ -601,6 +601,61 @@ pub struct ProcessOutcomeReport {
     pub provenance: ProcessOutcomeProvenance,
 }
 
+/// One bounded RT → non-RT musical-transport conversion observation.
+///
+/// The record is fixed-size and `Copy`: the RT path can only construct it
+/// from values already present in the physical call and push it into the
+/// bounded diagnostics channel. `musical` is the legacy PPQN-projected
+/// snapshot; `exact_position` is the unquantized rational source carried
+/// with the transport. Generation fields identify the scheduler context
+/// that produced the call.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TransportDiagnosticsRecord {
+    /// Physical call start frame in the node's engine-frame space.
+    pub start: u64,
+    /// Physical call length in frames.
+    pub frames: u32,
+    /// Start offset inside the logical transport span.
+    pub span_relative_start: u32,
+    /// Media position passed to musical conversion.
+    pub media_position: MediaTime,
+    /// Exact rational beat position, when musical conversion was available.
+    pub exact_position: Option<BeatPosition>,
+    /// Legacy integer PPQN snapshot preserved for compatibility.
+    pub musical: Option<MusicalTimeInfo>,
+    /// Transport generation active for the physical call.
+    pub transport_generation: u64,
+    /// Plan generation active for the physical call.
+    pub plan_generation: u64,
+    /// Tempo-map revision active for the physical call.
+    pub tempo_revision: u64,
+}
+
+/// One drained batch of transport diagnostics plus the loss counters
+/// bracketing the drain. The counters are cumulative; nonzero
+/// `transport_diagnostics_overflows_after` means diagnostics loss exists
+/// in the node's history.
+#[derive(Debug)]
+#[must_use]
+pub struct TransportDiagnosticsBatch {
+    /// Diagnostics records popped before the bounded channel emptied.
+    pub records: Vec<TransportDiagnosticsRecord>,
+    /// Cumulative dropped-diagnostics count immediately before draining.
+    pub transport_diagnostics_overflows_before: u64,
+    /// Cumulative dropped-diagnostics count immediately after draining.
+    pub transport_diagnostics_overflows_after: u64,
+}
+
+impl TransportDiagnosticsBatch {
+    /// Diagnostics records dropped while this drain was in progress.
+    #[must_use]
+    pub const fn loss_while_draining(&self) -> u64 {
+        self.transport_diagnostics_overflows_after - self.transport_diagnostics_overflows_before
+    }
+}
+
 /// One drained batch of process outcomes plus the outcome-loss counters
 /// bracketing the drain. The counters are cumulative; a nonzero
 /// `outcome_overflows_after` means outcome loss exists in the node's
@@ -661,6 +716,7 @@ pub struct PluginNodeControl {
     tx: Producer<NodeControl>,
     rx: Consumer<NodeReport>,
     outcome_rx: Consumer<ProcessOutcomeReport>,
+    transport_diagnostics_rx: Consumer<TransportDiagnosticsRecord>,
     status: Arc<NodeStatus>,
     frame_base: TimeBase,
     endpoint_detach_token: Option<EndpointDetachToken>,
@@ -673,6 +729,7 @@ impl PluginNodeControl {
         tx: Producer<NodeControl>,
         rx: Consumer<NodeReport>,
         outcome_rx: Consumer<ProcessOutcomeReport>,
+        transport_diagnostics_rx: Consumer<TransportDiagnosticsRecord>,
         status: Arc<NodeStatus>,
         frame_base: TimeBase,
         endpoint_detach_token: Option<EndpointDetachToken>,
@@ -681,6 +738,7 @@ impl PluginNodeControl {
             tx,
             rx,
             outcome_rx,
+            transport_diagnostics_rx,
             status,
             frame_base,
             endpoint_detach_token,
@@ -994,6 +1052,40 @@ impl PluginNodeControl {
             outcome_overflows_before,
             outcome_overflows_after,
         }
+    }
+
+    /// Enables or disables per-call musical-transport diagnostics.
+    ///
+    /// The observer is opt-in. When disabled the RT path performs no
+    /// diagnostics record construction or queue operation beyond one
+    /// relaxed atomic load; the bounded handoff itself is allocated at
+    /// attach time, never in the audio callback.
+    pub fn set_transport_diagnostics_enabled(&self, enabled: bool) {
+        self.status.set_transport_diagnostics_enabled(enabled);
+    }
+
+    /// Drains every pending transport-diagnostics record and exposes the
+    /// diagnostics-overflow counters bracketing the drain — non-RT.
+    pub fn drain_transport_diagnostics_with_loss(&mut self) -> TransportDiagnosticsBatch {
+        let before = self.status.snapshot().transport_diagnostics_overflows;
+        let mut records = Vec::new();
+        while let Ok(record) = self.transport_diagnostics_rx.try_pop() {
+            records.push(record);
+        }
+        let after = self.status.snapshot().transport_diagnostics_overflows;
+        TransportDiagnosticsBatch {
+            records,
+            transport_diagnostics_overflows_before: before,
+            transport_diagnostics_overflows_after: after,
+        }
+    }
+
+    /// Drains every pending transport-diagnostics record — non-RT.
+    /// Completeness-sensitive consumers use
+    /// [`Self::drain_transport_diagnostics_with_loss`].
+    #[must_use]
+    pub fn drain_transport_diagnostics(&mut self) -> Vec<TransportDiagnosticsRecord> {
+        self.drain_transport_diagnostics_with_loss().records
     }
 
     fn queue_full(&self) -> QueueFull {

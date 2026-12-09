@@ -60,6 +60,7 @@ pub use control::{
     PluginNodeControl, ProcessOutcomeBatch, ProcessOutcomeReport, QueueFull,
     SCHEDULED_GROUP_MAX_ITEMS, SCHEDULED_PLAN_RETENTION_CAPACITY, ScheduledControlError,
     ScheduledControlGroup, ScheduledControlItem, ScheduledControlRejectionKind,
+    TransportDiagnosticsBatch, TransportDiagnosticsRecord,
 };
 pub use dispatch::{DispatchStage, DropReason, ParamDispatchLedger, ParamValueObservation};
 pub use factory::PluginNodeFactory;

@@ -42,7 +42,7 @@ use ruviform_media_core::{
 };
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, Event, EventKind, EventList,
-    HostInput, HostOutput, ParamEvent, ParamId, ParamValue,
+    HostInput, HostOutput, ParamEvent, ParamId, ParamValue, TransportInfo,
 };
 use ruviform_plugin_core::{
     build_call_event_list, call_transport_info, calls_for_span, chase_span_events,
@@ -56,6 +56,7 @@ use crate::attach::OfflineRenderAttestation;
 use crate::control::{
     NodeControl, NodeReport, ProcessOutcomeReport, SCHEDULED_GROUP_MAX_ITEMS,
     ScheduledControlGroup, ScheduledControlItem, ScheduledControlRejectionKind,
+    TransportDiagnosticsRecord,
 };
 use crate::input::InputStage;
 use crate::status::{Counter, NodeStatus};
@@ -231,6 +232,7 @@ struct CallSink<'a, 'io> {
     endpoint: &'a mut PluginEndpoint,
     report: &'a mut Producer<NodeReport>,
     outcome_report: &'a mut Producer<ProcessOutcomeReport>,
+    transport_diagnostics: &'a mut Producer<TransportDiagnosticsRecord>,
     status: &'a NodeStatus,
     /// Merge output — the merged list becomes the call's `EventList`.
     scratch: &'a mut [Event],
@@ -297,6 +299,39 @@ impl<'io> CallSink<'_, 'io> {
     fn emit_process_outcome(&mut self, report: ProcessOutcomeReport) {
         if self.outcome_report.try_push(report).is_err() {
             self.status.bump(Counter::OutcomeOverflow);
+        }
+    }
+
+    /// Emits one opt-in transport conversion observation. Disabled mode is
+    /// one relaxed atomic load; enabled mode performs only a fixed-size
+    /// `Copy` record construction and one bounded non-blocking push.
+    ///
+    /// **RT contract:** RT-suitable — no allocation, no blocking.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_transport_diagnostics(
+        &mut self,
+        span: &TransportSpan,
+        rel: u32,
+        len_u32: u32,
+        call_start: EngineFrame,
+        transport: TransportInfo,
+    ) {
+        if !self.status.transport_diagnostics_enabled() {
+            return;
+        }
+        let record = TransportDiagnosticsRecord {
+            start: call_start.frame(),
+            frames: len_u32,
+            span_relative_start: rel,
+            media_position: transport.position(),
+            exact_position: transport.exact_musical_position(),
+            musical: transport.musical(),
+            transport_generation: span.ctx.transport_generation.get(),
+            plan_generation: span.ctx.plan_generation.get(),
+            tempo_revision: span.ctx.tempo_revision.get(),
+        };
+        if self.transport_diagnostics.try_push(record).is_err() {
+            self.status.bump(Counter::TransportDiagnosticsOverflow);
         }
     }
 
@@ -796,6 +831,7 @@ impl CallSink<'_, '_> {
             events,
             Some(transport),
         );
+        self.emit_transport_diagnostics(span, rel, len_u32, call_start, transport);
         // The `self.in_views`/`out_views` window borrows end with
         // `hins`/`houts` above — self is free again for reports.
         self.emit_delivery_reports(span, stale_params, overflow, ledger_overflow);
@@ -814,6 +850,7 @@ pub struct PluginNode {
     ctrl_rx: Consumer<NodeControl>,
     report_tx: Producer<NodeReport>,
     outcome_report_tx: Producer<ProcessOutcomeReport>,
+    transport_diagnostics_tx: Producer<TransportDiagnosticsRecord>,
     status: std::sync::Arc<NodeStatus>,
     cursor: EngineFrame,
     contract: BlockContract,
@@ -875,6 +912,7 @@ impl PluginNode {
         ctrl_rx: Consumer<NodeControl>,
         report_tx: Producer<NodeReport>,
         outcome_report_tx: Producer<ProcessOutcomeReport>,
+        transport_diagnostics_tx: Producer<TransportDiagnosticsRecord>,
         status: std::sync::Arc<NodeStatus>,
         scratch_frames: usize,
         input_stage: Option<InputStage>,
@@ -917,6 +955,7 @@ impl PluginNode {
             ctrl_rx,
             report_tx,
             outcome_report_tx,
+            transport_diagnostics_tx,
             status,
             cursor: EngineFrame::new(epoch, 0),
             contract,
@@ -1351,6 +1390,7 @@ impl GraphProcessor for PluginNode {
                 endpoint: &mut self.endpoint,
                 report: &mut self.report_tx,
                 outcome_report: &mut self.outcome_report_tx,
+                transport_diagnostics: &mut self.transport_diagnostics_tx,
                 status: &self.status,
                 scratch: &mut self.event_scratch,
                 plan_scratch: &mut self.plan_scratch,
