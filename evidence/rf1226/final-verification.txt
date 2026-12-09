@@ -1,14 +1,13 @@
-# curated verification log for rf1226 warmup-straddle rework
+# curated verification log for rf1226 post-merge freshness verification
 # Full raw output: final-verification-raw.txt (same directory, same verification run).
 #
 # Durable binding:
-#   verification target head SHA: 8fe8dc687eb5e3664adea02878de1c133544be11
-#     (commit "fix(plugin-host): split warmup straddle ring coverage" — the exact
-#      code-under-test tree for every lane below; only evidence files under
-#      evidence/rf1226/ are added on top of it in the follow-up evidence commit,
-#      because a commit cannot embed its own hash)
+#   verification target head SHA: 8be229c54780a7489edc56d0320c362bdbab55bb
+#     (merge commit "merge: main generic L1 artifact runner into wip/1226" — the exact
+#      code-under-test tree for every lane below; it merges main d0c685ab incl. PR #1246
+#      l1_artifact / artifact runner contract with the rf1226 diagnostics branch, both kept)
 #   OS/arch: Windows 11 10.0.26300 AMD64 (x86_64)
-#   executed UTC: 2026-12-09T18:36:00Z .. 2026-12-09T18:39:31Z
+#   executed UTC: 2026-12-09T19:09:37Z .. 2026-12-09T19:13:58Z
 #   lane commands (exact invocations):
 #     setup: cargo build --locked -p ruviform-plugin-export
 #            (builds the ruviform-plugin-l1-runner / ruviform-plugin-l1-video-runner
@@ -20,9 +19,9 @@
 #     mise run test-rt
 #   detach_receipt reruns: 5/5 PASS at the same target SHA, see detach-receipt-rerun.txt
 #
-verification_target_head_sha: 8fe8dc687eb5e3664adea02878de1c133544be11
+verification_target_head_sha: 8be229c54780a7489edc56d0320c362bdbab55bb
 os_arch: windows x86_64
-started_utc: 2026-12-09T18:36:00Z
+started_utc: 2026-12-09T19:09:37Z
 === setup-runner-bins ===
 result: PASS
 === fmt-check ===
@@ -36,12 +35,12 @@ result: PASS
 result: PASS
 === test-core ===
 [test] $ cargo test --locked -p ruviform-plugin-core
-test result: ok. 173 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 179 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
 test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
 result: PASS
 === check-host ===
 [check] $ cargo check --locked --all-targets -p ruviform-plugin-host
@@ -58,29 +57,29 @@ test l1::data::tests::frame_ring_diagnostics_disabled_produces_no_observation ..
 test l1::data::tests::frame_ring_diagnostics_failed_completion_reports_invalidated_span ... ok
 test l1::data::tests::frame_ring_diagnostics_held_completion_tracks_ordering_promotion ... ok
 test l1::data::tests::frame_ring_diagnostics_missing_completion_reports_missing_coverage ... ok
-test l1::data::tests::frame_ring_diagnostics_overwrite_conflict_reports_rejected_transpose ... ok
 test l1::data::tests::frame_ring_diagnostics_newer_wrapped_occupant_and_overwrite_conflict_are_distinct ... ok
 test l1::data::tests::frame_ring_diagnostics_submit_drop_reports_horizon_and_counter ... ok
+test l1::data::tests::frame_ring_diagnostics_overwrite_conflict_reports_rejected_transpose ... ok
 test l1::data::tests::frame_ring_diagnostics_positive_span_reports_validated_coverage ... ok
 test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mismatched_newer_occupant ... ok
 test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mixed_validated_missing_span ... ok
 test l1::data::tests::frame_ring_diagnostics_shape_rejection_is_distinct_from_coverage ... ok
 test l1::data::tests::frame_ring_diagnostics_stale_wrapped_occupant_reports_exact_stale_span ... ok
-test l1::data::tests::frame_ring_diagnostics_warmup_records_stream_geometry ... ok
-test l1::data::tests::frame_ring_diagnostics_late_invalidation_reports_exact_invalidated_span ... ok
-test l1::data::tests::frame_ring_diagnostics_warmup_straddle_scans_real_portion ... ok
 test l1::data::tests::frame_ring_diagnostics_pending_contributor_reports_provisional_span ... ok
+test l1::data::tests::frame_ring_diagnostics_late_invalidation_reports_exact_invalidated_span ... ok
+test l1::data::tests::frame_ring_diagnostics_warmup_records_stream_geometry ... ok
+test l1::data::tests::frame_ring_diagnostics_warmup_straddle_scans_real_portion ... ok
 test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
 test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
-test result: ok. 308 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.74s
+test result: ok. 310 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.70s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
 test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
-test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
-test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
 test l1::data::tests::frame_ring_diagnostics_disabled_produces_no_observation ... ok
 test l1::data::tests::frame_ring_diagnostics_failed_completion_reports_invalidated_span ... ok
 test l1::data::tests::frame_ring_diagnostics_held_completion_tracks_ordering_promotion ... ok
@@ -89,41 +88,41 @@ test l1::data::tests::frame_ring_diagnostics_missing_completion_reports_missing_
 test l1::data::tests::frame_ring_diagnostics_newer_wrapped_occupant_and_overwrite_conflict_are_distinct ... ok
 test l1::data::tests::frame_ring_diagnostics_overwrite_conflict_reports_rejected_transpose ... ok
 test l1::data::tests::frame_ring_diagnostics_late_invalidation_reports_exact_invalidated_span ... ok
+test l1::data::tests::frame_ring_diagnostics_pending_contributor_reports_provisional_span ... ok
+test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mixed_validated_missing_span ... ok
 test l1::data::tests::frame_ring_diagnostics_positive_span_reports_validated_coverage ... ok
 test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mismatched_newer_occupant ... ok
-test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mixed_validated_missing_span ... ok
-test l1::data::tests::frame_ring_diagnostics_pending_contributor_reports_provisional_span ... ok
+test l1::data::tests::frame_ring_diagnostics_stale_wrapped_occupant_reports_exact_stale_span ... ok
+test l1::data::tests::frame_ring_diagnostics_shape_rejection_is_distinct_from_coverage ... ok
 test l1::data::tests::frame_ring_diagnostics_submit_drop_reports_horizon_and_counter ... ok
 test l1::data::tests::frame_ring_diagnostics_warmup_records_stream_geometry ... ok
-test l1::data::tests::frame_ring_diagnostics_shape_rejection_is_distinct_from_coverage ... ok
-test l1::data::tests::frame_ring_diagnostics_stale_wrapped_occupant_reports_exact_stale_span ... ok
 test l1::data::tests::frame_ring_diagnostics_warmup_straddle_scans_real_portion ... ok
 test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
 test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
 test result: ok. 237 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.76s
-test l1::data::tests::frame_ring_diagnostics_output_priority_truth_table ... ok
 test l1::data::tests::frame_ring_diagnostics_disabled_produces_no_observation ... ok
-test l1::data::tests::frame_ring_diagnostics_failed_completion_reports_invalidated_span ... ok
+test l1::data::tests::frame_ring_diagnostics_output_priority_truth_table ... ok
 test l1::data::tests::frame_ring_diagnostics_held_completion_tracks_ordering_promotion ... ok
+test l1::data::tests::frame_ring_diagnostics_failed_completion_reports_invalidated_span ... ok
 test l1::data::tests::frame_ring_diagnostics_newer_wrapped_occupant_and_overwrite_conflict_are_distinct ... ok
 test l1::data::tests::frame_ring_diagnostics_missing_completion_reports_missing_coverage ... ok
-test l1::data::tests::frame_ring_diagnostics_positive_span_reports_validated_coverage ... ok
 test l1::data::tests::frame_ring_diagnostics_overwrite_conflict_reports_rejected_transpose ... ok
-test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mixed_validated_missing_span ... ok
-test l1::data::tests::frame_ring_diagnostics_pending_contributor_reports_provisional_span ... ok
-test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mismatched_newer_occupant ... ok
+test l1::data::tests::frame_ring_diagnostics_positive_span_reports_validated_coverage ... ok
 test l1::data::tests::frame_ring_diagnostics_submit_drop_reports_horizon_and_counter ... ok
+test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mismatched_newer_occupant ... ok
+test l1::data::tests::frame_ring_diagnostics_production_scan_reports_mixed_validated_missing_span ... ok
 test l1::data::tests::frame_ring_diagnostics_shape_rejection_is_distinct_from_coverage ... ok
 test l1::data::tests::frame_ring_diagnostics_stale_wrapped_occupant_reports_exact_stale_span ... ok
+test l1::data::tests::frame_ring_diagnostics_pending_contributor_reports_provisional_span ... ok
 test l1::data::tests::frame_ring_diagnostics_warmup_records_stream_geometry ... ok
 test l1::data::tests::frame_ring_diagnostics_late_invalidation_reports_exact_invalidated_span ... ok
 test l1::data::tests::frame_ring_diagnostics_warmup_straddle_scans_real_portion ... ok
 test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
 test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
-test result: ok. 161 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 1.61s
+test result: ok. 161 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 2.20s
 test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.36s
-test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.24s
-test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.46s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 result: PASS
 === check-bridge ===
@@ -136,15 +135,15 @@ result: PASS
 [test] $ cargo test --locked -p ruviform-audio-plugin-bridge
 test node::tests::frame_ring_drain_records_preserve_mismatched_and_mixed_coverage ... ok
 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.16s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.56s
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
-test frame_ring_diagnostics_stay_silent_until_opted_in ... ok
-test frame_ring_diagnostics_expose_cursor_spans_coverage_and_identity ... ok
 test frame_ring_diagnostics_live_drain_reports_mixed_validated_missing_span ... ok
-test frame_ring_diagnostics_queue_full_reports_loss_and_resumes_with_total ... ok
+test frame_ring_diagnostics_expose_cursor_spans_coverage_and_identity ... ok
 test frame_ring_diagnostics_live_drain_splits_warmup_straddle_coverage ... ok
-test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.45s
+test frame_ring_diagnostics_queue_full_reports_loss_and_resumes_with_total ... ok
+test frame_ring_diagnostics_stay_silent_until_opted_in ... ok
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.64s
 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 15 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s
 test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
@@ -155,19 +154,20 @@ test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 result: PASS
 === test-rt ===
 [test-rt] $ cargo test --workspace rt_
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.01s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.01s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.00s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.02s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.04s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.03s
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 0.00s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 0.16s
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 87 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
@@ -203,7 +203,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; fin
 test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.72s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.83s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.00s
 test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.00s
@@ -248,8 +248,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; fini
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 0.00s
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 0.01s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.04s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
@@ -272,18 +272,19 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; fini
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 114 filtered out; finished in 0.00s
-test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 164 filtered out; finished in 0.00s
+test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 164 filtered out; finished in 0.01s
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
-test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 72 filtered out; finished in 0.04s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 72 filtered out; finished in 0.05s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
-test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 146 filtered out; finished in 0.00s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 152 filtered out; finished in 0.01s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
@@ -297,9 +298,9 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.00s
-test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
 test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
-test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 291 filtered out; finished in 0.01s
+test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 293 filtered out; finished in 0.04s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 58 filtered out; finished in 0.00s
@@ -308,14 +309,14 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; fini
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
-test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
-test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 229 filtered out; finished in 0.10s
 test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
 test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
-test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 162 filtered out; finished in 0.01s
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.09s
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.67s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 229 filtered out; finished in 0.14s
+test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
+test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 162 filtered out; finished in 0.04s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.27s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.75s
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
@@ -329,15 +330,18 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 115 filtered out; finished in 0.00s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.06s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 115 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.07s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 0.03s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 0.04s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
@@ -374,7 +378,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; fin
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.15s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.23s
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
@@ -397,4 +401,4 @@ test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; f
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out; finished in 0.00s
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
 result: PASS
-finished_utc: 2026-12-09T18:39:31Z
+finished_utc: 2026-12-09T19:13:58Z
