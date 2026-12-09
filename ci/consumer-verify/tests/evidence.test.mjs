@@ -735,6 +735,165 @@ test("cli: aggregate fails closed on forged or mixed input artifacts", () => {
   }
 });
 
+test("cli: OBS emitter artifact positive control reaches evidence and aggregate without verdict promotion", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cv-obs-ingest-"));
+  try {
+    const lanesFile = join(dir, "lanes.jsonl");
+    const artifact = fileURLToPath(new URL("./fixtures/obs-case-results-positive.jsonl", import.meta.url));
+    const svOut = join(dir, "consumer-evidence-synvelis.json");
+    const alOut = join(dir, "consumer-evidence-audiolens.json");
+    const aggregateOut = join(dir, "aggregate.json");
+    execFileSync(process.execPath, [
+      SCRIPT, "lane", "--file", lanesFile, "--name", "mise run test synvelis-app --test obs_noninterference",
+      "--command", "mise run test synvelis-app --test obs_noninterference", "--outcome", "pass",
+      "--case-id", "synvelis-obs-noninterference-oracle", "--level", "OS-L1",
+      "--environment-kind", "deterministic-backend", "--requirement", "Required",
+      "--oracle", "obs_noninterference", "--resolved-ruviform-sha", SHA_A,
+      "--os", "ubuntu-latest", "--arch", "x86_64", "--os-ver", "Ubuntu 24.04",
+    ]);
+    const env = baseEnv({
+      RESOLVED_SHA: SHA_C,
+      EXPECTED_SHA: SHA_C,
+      GITHUB_RUN_ID: "12345",
+      GITHUB_RUN_ATTEMPT: "1",
+    });
+    execFileSync(process.execPath, [
+      SCRIPT, "finalize", "--file", lanesFile, "--out", svOut,
+      "--obs-cases", `synvelis-obs-noninterference-oracle=${artifact}`,
+    ], { env: { ...process.env, ...env } });
+    const sv = JSON.parse(readFileSync(svOut, "utf8"));
+    assert.equal(sv.status, "pass");
+    assert.equal(sv.lanes[0].outcome, "pass");
+    assert.equal(sv.lanes[0].expected, null);
+    assert.equal(sv.lanes[0].observed, null);
+    assert.equal(sv.lanes[0].fixture_version, null);
+    assert.equal(sv.lanes[0].case_results.length, 2);
+    assert.deepEqual(sv.lanes[0].case_results[0], {
+      case_id: "pcm-media-bytes-equal",
+      oracle: "obs_noninterference",
+      fixture_version: "ruviform-audio-test-0.1.0@" + SHA_A,
+      expected: { equal_to_logging_off: true, bytes_sha256: "aa11" },
+      observed: { "scoped-on": true, "degraded-file-sink": true, bytes_sha256: "aa11" },
+      emitter_result: "pass",
+    });
+
+    const { audiolens } = crossConsumerFixture();
+    writeFileSync(alOut, JSON.stringify(audiolens));
+    execFileSync(process.execPath, [
+      SCRIPT, "aggregate", "--audiolens", alOut, "--synvelis", svOut, "--out", aggregateOut,
+    ]);
+    const agg = JSON.parse(readFileSync(aggregateOut, "utf8"));
+    assert.equal(agg.obsCases.length, 2);
+    const pcm = agg.obsCases.find((c) => c.key.case_id === "pcm-media-bytes-equal");
+    assert.equal(pcm.key.consumer, "synvelis");
+    assert.equal(pcm.key.lane_case_id, "synvelis-obs-noninterference-oracle");
+    assert.equal(pcm.key.fixture_version, "ruviform-audio-test-0.1.0@" + SHA_A);
+    assert.deepEqual(pcm.expected, { equal_to_logging_off: true, bytes_sha256: "aa11" });
+    assert.deepEqual(pcm.observed, { "scoped-on": true, "degraded-file-sink": true, bytes_sha256: "aa11" });
+    assert.equal(pcm.run.runId, "12345");
+    assert.equal(pcm.run.runAttempt, "1");
+    // Per-case rows are evidence, not acceptance verdicts: lane counts remain unchanged.
+    assert.equal(agg.caseVerdicts.synvelis.Pass, 1);
+    assert.equal(agg.caseVerdicts.synvelis.Fail, 0);
+    assert.equal(agg.cases.filter((c) => c.key.consumer === "synvelis").length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cli: OBS emitter artifact absent leaves values null instead of inferring from lane outcome", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cv-obs-ingest-"));
+  try {
+    const lanesFile = join(dir, "lanes.jsonl");
+    const out = join(dir, "evidence.json");
+    writeFileSync(lanesFile, JSON.stringify(makeLaneRecord({
+      name: "obs lane",
+      outcome: "pass",
+      caseId: "synvelis-obs-logging-oracle",
+      level: "OS-L1",
+      environmentKind: "deterministic-backend",
+      requirement: "Required",
+      oracle: "logging",
+    })) + "\n");
+    execFileSync(process.execPath, [
+      SCRIPT, "finalize", "--file", lanesFile, "--out", out,
+      "--obs-cases", `synvelis-obs-logging-oracle=${join(dir, "missing.jsonl")}`,
+    ], { env: { ...process.env, ...baseEnv() } });
+    const ev = JSON.parse(readFileSync(out, "utf8"));
+    assert.equal(ev.lanes[0].outcome, "pass");
+    assert.equal(ev.lanes[0].expected, null);
+    assert.equal(ev.lanes[0].observed, null);
+    assert.equal(ev.lanes[0].fixture_version, null);
+    assert.equal(ev.lanes[0].case_results, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cli: OBS emitter malformed or identity-mismatched artifact fails closed", () => {
+  const positive = readFileSync(fileURLToPath(new URL("./fixtures/obs-case-results-positive.jsonl", import.meta.url)), "utf8")
+    .trim().split("\n").map((line) => JSON.parse(line));
+  const variants = [
+    ["malformed emitter output", "not-json\n", /not valid JSON/],
+    ["tuple identity mismatch", (rows) => { rows[0].tuple.ruviformRev = SHA_B; }, /tuple identity/],
+    ["run identity mismatch", (rows) => { rows[0].run.runId = "99999"; }, /run\/attempt identity/],
+    ["case identity mismatch", (rows) => { rows[0].lane_case_id = "synvelis-obs-logging-oracle"; }, /lane case identity/],
+    ["consumer identity mismatch", (rows) => { rows[0].consumer = "audiolens"; }, /consumer identity/],
+    ["schema incompatibility", (rows) => { rows[0].schemaVersion = 2; }, /schemaVersion/],
+    ["duplicate case identity", (rows) => { rows[1].case_id = rows[0].case_id; }, /duplicate case_id/],
+    ["unknown emitter field", (rows) => { rows[0].extra = true; }, /unexpected field/],
+    ["unknown run metadata field", (rows) => { rows[0].run.extra = true; }, /unexpected run field/],
+    ["missing expected value", (rows) => { delete rows[0].expected; }, /missing expected/],
+  ];
+  for (const [label, variant, pattern] of variants) {
+    const dir = mkdtempSync(join(tmpdir(), "cv-obs-ingest-"));
+    try {
+      const artifact = join(dir, "cases.jsonl");
+      const text = typeof variant === "string"
+        ? variant
+        : (() => {
+            const rows = structuredClone(positive);
+            variant(rows);
+            return rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
+          })();
+      writeFileSync(artifact, text);
+      const lanesFile = join(dir, "lanes.jsonl");
+      writeFileSync(lanesFile, JSON.stringify(makeLaneRecord({
+        name: "obs lane",
+        outcome: "pass",
+        caseId: "synvelis-obs-noninterference-oracle",
+        level: "OS-L1",
+        environmentKind: "deterministic-backend",
+        requirement: "Required",
+        oracle: "obs_noninterference",
+      })) + "\n");
+      assert.throws(() =>
+        execFileSync(process.execPath, [
+          SCRIPT, "finalize", "--file", lanesFile, "--out", join(dir, "evidence.json"),
+          "--obs-cases", `synvelis-obs-noninterference-oracle=${artifact}`,
+        ], {
+          env: {
+            ...process.env,
+            ...baseEnv({
+              RESOLVED_SHA: SHA_C,
+              EXPECTED_SHA: SHA_C,
+              GITHUB_RUN_ID: "12345",
+              GITHUB_RUN_ATTEMPT: "1",
+            }),
+          },
+        }),
+        (error) => {
+          assert.match(String(error.stderr ?? ""), pattern, label);
+          return true;
+        },
+        label,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 test("cli: classify-ref prints the class", () => {
   const out = execFileSync(process.execPath, [SCRIPT, "classify-ref", SHA_A]).toString().trim();
   assert.equal(out, "sha");

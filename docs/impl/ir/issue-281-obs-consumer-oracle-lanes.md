@@ -34,3 +34,7 @@ local contract test green は実 lane Pass ではない。workflow_dispatch 実�
 ## 検証記録
 
 実行した検証・exit code・未実施項目の正本は `evidence/rf281/obs-consumer-oracle-lanes.md` に記録する。
+
+## 2026-12-09 follow-on: per-case ingest
+
+後続 slice で `.github/workflows/consumer-verify.yml` と `ci/consumer-verify/evidence.mjs` に strict JSONL emitter artifact の ingest を追加した。lane-level `expected` / `observed` / `fixture_version` は従来どおり推測せず、emitter 供給値だけを additive `case_results` に保存し、aggregate では `obsCases` に flatten する。本ファイルの初回実装記録は lane wiring slice の履歴であり、現在の ingest contract の正本は `docs/specs/issue-281-obs-consumer-oracle-lanes.md` の per-case contract 節と `evidence/rf281/obs-per-case-ingest.md` とする。

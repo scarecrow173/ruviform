@@ -44,7 +44,7 @@ run step は tuple 確立と fetch 成功、probe output を条件にする。Sy
 
 ### Rule: evidence optional field は正直に記録する
 
-`resolved_ruviform_sha` と `oracle` を記録し、`expected` / `observed` は記録しない。`fixture_version` は記録しない。consumer-verify の per-case ingest・fixture/case/version 意味論は未接続であり、workflow は lane outcome のみを記録する。これらは schema v2 で表現でき、schema 変更を必要としない。
+lane 行は `resolved_ruviform_sha` と `oracle` を記録し、lane-level `expected` / `observed` / `fixture_version` を lane outcome・通常 stdout・rf628 版情報から推測しない。consumer emitter の strict JSONL artifact がある場合だけ、finalize が consumer/case/oracle/run/attempt/tuple identity と schema version を fail-closed 照合して additive `case_results` に保存する。aggregate は `obsCases` に flatten し、`cases` / `caseVerdicts` / overall acceptance へ昇格しない。artifact がない場合は null/未接続のままである。これらは evidence schema v2 / tuple contract v2 の additive extension で表現し、emitter artifact は独立 schemaVersion 1 とする。
 
 - Example: OBS rows の Case spec は `|$RUVIFORM_REV|<oracle>` で終わり、`$FIXTURE_VER` を持たない。
 - Example: rf628 rows は従来どおり `|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER` 系を保持する。
