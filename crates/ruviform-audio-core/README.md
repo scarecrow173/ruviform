@@ -17,6 +17,9 @@ Issue #18 で確定・実装済みのデータモデル API とデバイス境�
   `AudioBufferView`, `AudioBufferViewMut`, `BufferSpec`
 - チャネル独立プレーナ借用ビュー `PlanarBufferView` / `PlanarBufferViewMut` —
   プラグイン API・デバイスコールバック等の処理境界での非連結チャネルスライスリスト用
+- 非有限 PCM policy の値語彙: `NonFinitePolicy`, `NonFiniteOutcome`,
+  `NonFiniteSampleKind`, `NonFiniteSampleLocation`, `NonFiniteBlockReport`。
+  走査・置換などの処理は持たず、処理層が共有する値型だけを置く
 - デバイス境界ポート `device` モジュール — `ruviform-audio`（エンジン）と
   `ruviform-audio-device`（アダプタ）はこのポート経由で接続し、
   engine ↔ adapter の直接依存を構造的に排除する。ポートは
