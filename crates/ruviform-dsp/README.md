@@ -13,6 +13,8 @@
 - `FirFilter` — `math::dsp::fir` 上のストリーミング FIR（遅延線履歴を保持）
 - `Fft` — プレーナ re/im スライス上の radix-2 複素 FFT
 - `LinearResampler` — ストリーミング線形補間リサンプラ
+- `NonFiniteStageBoundary` — planar f32 入力の有界 scan と
+  propagate/reject/replace。stateful DSP の状態更新前に適用する
 
 低レベル SIMD ディスパッチは `ruviform-math::dsp` に残す
 （raw スライス型・呼び出し側所有 state）。本クレートはドメイン便宜性 —
@@ -28,7 +30,7 @@ I/O・デバイスアクセス・グラフ実行はここに置かない。
 
 ## RT 契約
 
-`process` 系メソッドは RT-suitable: `prepare` 時に確保したバッファと状態のみを
+`process` 系メソッドと `NonFiniteStageBoundary::inspect` は RT-suitable: `prepare` 時に確保したバッファと状態のみを
 操作し、確保・ブロック・I/O を行わない。`prepare` 系メソッドと係数デザイナは
 非 RT 専用。
 

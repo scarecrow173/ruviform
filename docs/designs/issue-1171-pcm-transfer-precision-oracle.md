@@ -100,7 +100,7 @@ witness は `RF1171_WITNESS_SHA` または `GITHUB_SHA` があるとき stdout �
 | 無変換転送 oracle と f32↔f64 precision oracle | 前の slice の 3OS CI で Pass。今回の差分は既存 oracle を弱めない |
 | float → 整数 oracle | `ruviform-audio-test` に追加済み。U8/S16/S24/S32、binary32/binary64、frame/channel 順序、NaN payload 非依存、零振幅、subnormal、丸め、clip、full scale、±Inf、mutation 検出を固定 witness と native witness で検査する。Windows ローカルでは Pass。macOS/Linux を含む 3OS CI は対象 SHA で Required / NotRun |
 | io-wav / container byte encoding 接続 | `crates/ruviform-io-wav` の round-trip テストへ独立 oracle を接続済み。F32 wire transparent transfer、test-local endian repacking、native f32→f64 widening、harness f64→f32 narrowing、U8/S16/S24/S32 integer wire conversion と mutation 検出を固定 witness で照合する。Windows ローカルでは Pass。macOS/Linux を含む 3OS CI は対象 SHA で Required / NotRun |
-| 非有限値処理の policy seam | この slice では WAV ADR の deterministic policy を float → 整数変換の代表ケースとして固定した。caller-selectable seam の配置分析は [ADR](../adr/issue-1171-nonfinite-pcm-policy-seam.md) に記録済み。owner decision、DSP・解析・RT 再生の実装、製品状態遷移の検証は Required / NotRun |
+| 非有限値処理の policy seam | owner decision は ADR Option D layered composition として確定し、Ruviform 側の policy 語彙、DSP boundary、terminal device-output seam、bounded notification、代表 oracle を実装した。offline analysis の missing/Validity/Provenance と AudioLens/Synvelis の製品状態遷移・consumer 接続は consumer issue の責務で Required / NotRun |
 | AudioLens / Synvelis consumer 接続 | Required / NotRun。Ruviform 側 oracle の Pass を consumer 互換の証拠に転用しない |
 
 ## 非有限値処理を指定する接点
@@ -112,7 +112,7 @@ DSP、解析、再生の境界で、入力の NaN と正負の無限大に対す
 この slice が固定した WAV ADR の deterministic policy は、オフライン PCM 整数化の代表ケースである。
 それは DSP・解析・RT 再生へ公開する caller-selectable policy seam ではなく、各製品境界の状態遷移を決めるものでもない。
 caller-selectable seam の配置選択肢、推奨、RT 制約、consumer ownership matrix は [Issue #1171 非有限 PCM policy seam の配置](../adr/issue-1171-nonfinite-pcm-policy-seam.md) に整理した。
-配置分析は ADR に記録済みだが、owner decision、implementation、代表検証、consumer 接続は Required / NotRun のままである。
+配置分析と owner decision は ADR に記録済みである。Ruviform 側の implementation と代表検証はこの slice で実装した。consumer 接続と製品意味の検証は Required / NotRun のままである。
 
 | 適用境界 | 指定する場所 | 出力と状態の事後条件 |
 | --- | --- | --- |
@@ -120,7 +120,7 @@ caller-selectable seam の配置選択肢、推奨、RT 制約、consumer owners
 | オフライン解析 | 解析ジョブの設定でサンプルの有効性と集計の方針を指定 | 欠測にする場合は欠測位置と理由を記録し、有効サンプル数と集計から除外する。拒否する場合は失敗を返し、その単位の部分結果を公開しない。置換する場合は置換値の由来を記録する |
 | RT 再生・デバイスへの出力 | ストリームの準備時に方針を確定し、コールバック開始前に渡す | ゼロ置換の場合は対象サンプルを正のゼロに置き換え、フレーム数と再生位置を維持する。異常ブロックを拒否する方針なら、事前に決めた無音ブロックを出力し、当該ブロックで DSP の内部状態を更新しない。どちらも処理結果を有界のカウンタなどで非 RT 側へ伝える |
 
-これらは後続実装で選択する候補である。拒否の単位と変更を確定する位置は実装前に各境界で決める。
+Ruviform 側の実装では、DSP state を持つ演算の前に `ruviform-dsp` の boundary を置き、terminal device output は `ruviform-audio` の `Session` seam が担う。`Session` の terminal `reject` は実行済み graph node の内部状態を巻き戻せないため、履歴保持が必要な RT playback では両者を layered composition として使う。
 RT 側でブロック拒否を選ぶ場合は、状態更新前の有界な走査で拒否を確定する。
 結果の通知領域とバッファは開始前に確保する。コールバックでは割り当て、ロック待ち、
 I/O、文字列整形を行わない。サンプル数とチャネル数から処理量の上限を定める。
@@ -134,10 +134,10 @@ Ruviform は境界での PCM 契約と検証支援を提供する。
 
 | 代表ケース | 採用した場合に照合する結果 | 状態 |
 | --- | --- | --- |
-| DSP 履歴に続く NaN を伝播 | 選択した演算仕様に従う出力分類と、次の入力に対する履歴の影響 | Required / NotRun |
-| DSP の複数サンプル中で ±∞ を検出しブロック拒否 | 出力の非公開、元の履歴を使った次ブロックの結果 | Required / NotRun |
-| AudioLens で NaN を欠測扱い | 欠測インデックス、集計値と有効サンプル数、Validity、Provenance | Required / NotRun |
-| Synvelis のデバイス境界で NaN と ±∞ をゼロ置換 | 対象位置の正のゼロ、隣接サンプル、フレーム数と再生位置、異常件数、有界なコールバック | Required / NotRun |
+| DSP 履歴に続く NaN を伝播 | 選択した演算仕様に従う出力分類と、次の入力に対する履歴の影響 | Implemented。`ruviform-audio-test/tests/nonfinite_policy.rs` で独立 scalar FIR oracle と照合 |
+| DSP の複数サンプル中で ±∞ を検出しブロック拒否 | 出力の非公開、元の履歴を使った次ブロックの結果 | Implemented。同上。複数 ±Inf の block を拒否し、fresh history と同じ次ブロック結果を独立 oracle で照合 |
+| AudioLens で NaN を欠測扱い | 欠測インデックス、集計値と有効サンプル数、Validity、Provenance | Required / NotRun。`audio-lens#388` の consumer 責務 |
+| Ruviform device boundaryで NaN と ±∞ をゼロ置換 | 対象位置の正のゼロ、隣接サンプル、フレーム数と再生位置、異常件数、有界なコールバック | Implemented。deterministic playback pipeline と独立 device-output oracle で照合。Synvelis 製品接続は `synvelis#928` で Required / NotRun |
 
 採用する方針の代表ケースを製品接続で検証する。テスト専用の PCM oracle と native
 witness の実行条件は証跡に記録する。 [検証証跡](../../evidence/rf1171/pcm-transfer-precision-oracle/README.md)

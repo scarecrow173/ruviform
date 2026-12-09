@@ -55,6 +55,12 @@ serde_json = "1"
 #   （先例: crates/ruviform-audio-device/tests/mock_input_backend.rs）。
 #   test-only crate の dev-dependency で本番 graph に波及しない。
 assert_no_alloc = "1.1"
+# - ruviform-dsp: Issue #1171 representative integration tests drive the
+#   production `NonFiniteStageBoundary` + streaming FIR contract while
+#   comparing them with this crate's independent scalar oracle. dev-only:
+#   the test-support library itself does not implement DSP and this edge
+#   must not enter the lib compile graph.
+ruviform-dsp = { path = "../ruviform-dsp" }
 # - ruviform-audio-device / ruviform-midi-device: Issue #629 AC3
 #   Test Runtime 結線（`tests/os_endpoint.rs`）が deterministic
 #   signal/Event を供給する被試験側として本番 device adapter 入口

@@ -11,6 +11,10 @@ publish.workspace = true
 ruviform-rt = { path = "../ruviform-rt" }
 ruviform-audio-core = { path = "../ruviform-audio-core" }
 ruviform-media-core = { path = "../ruviform-media-core" }
+# Issue #1171: bounded non-finite scan/policy mechanism shared by the
+# terminal device-output seam. The session owns RT wiring; DSP owns the
+# reusable scan implementation.
+ruviform-dsp = { path = "../ruviform-dsp" }
 # M2 (Issue #195): typed Graph IR is the compile input — the engine
 # depends downward on the IR crate, never the reverse.
 ruviform-graph = { path = "../ruviform-graph" }

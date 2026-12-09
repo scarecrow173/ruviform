@@ -37,7 +37,7 @@
 
 use std::sync::Arc;
 
-use ruviform_audio::{Graph, GraphPlan, Session};
+use ruviform_audio::{Graph, GraphPlan, Session, SessionNonFiniteConfig};
 use ruviform_audio_core::AudioBufferViewMut;
 use ruviform_audio_core::device::OutputStreamConfig;
 use ruviform_rt::RtContext;
@@ -73,7 +73,28 @@ impl PlaybackPipeline {
         config: OutputStreamConfig,
         graph: Graph,
     ) -> Result<Self, PipelineError> {
-        let session = Session::open(handle, config, GraphPlan::new(graph))?;
+        Self::open_with_non_finite_policy(handle, config, graph, SessionNonFiniteConfig::default())
+    }
+
+    /// Opens the production session with an explicit non-finite output
+    /// policy fixed before the first callback.
+    ///
+    /// # Errors
+    ///
+    /// [`PipelineError::Session`] when the device refuses the open or
+    /// `start` — scripted open faults surface here unchanged.
+    pub fn open_with_non_finite_policy(
+        handle: &ScriptedDeviceHandle,
+        config: OutputStreamConfig,
+        graph: Graph,
+        non_finite: SessionNonFiniteConfig,
+    ) -> Result<Self, PipelineError> {
+        let session = Session::open_with_non_finite_policy(
+            handle,
+            config,
+            GraphPlan::new(graph),
+            non_finite,
+        )?;
         session.start()?;
         Ok(Self {
             session,

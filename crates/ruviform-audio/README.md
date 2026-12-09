@@ -14,12 +14,14 @@ planar-f32 ミキサー、デバイスセッション調停。
 - `GraphPlan` / `PlanSwap` / `RtPlan` — 不変スナップショット +
   `RwLock`/`try_read` スワップ
 - `Session` — `OutputStream` を所有。デバイスコールバックがブロックごとに
-  `RtContext` を mint してアクティブプランを駆動する
+  `RtContext` を mint してアクティブプランを駆動する。stream 準備時に確定した
+  非有限 PCM policy を terminal device output へ適用し、atomic counter と
+  bounded fixed-size event ring で非 RT 側へ通知する
 
 ## 層・許可依存
 
 - 層: Engines（設計ベースライン）
-- 許可依存: Domain foundations（`ruviform-audio-core`）+ Primitives
+- 許可依存: Domain foundations（`ruviform-audio-core`, `ruviform-dsp`）+ Primitives
   （`ruviform-rt`, `ruviform-media-core`）。`ruviform-audio-device` はアダプタ —
   エンジンはその型を名指さず、セッションはポート trait のみで会話する。
 
