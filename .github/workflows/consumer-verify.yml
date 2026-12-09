@@ -17,7 +17,8 @@ name: consumer-verify
 #   候補 PR head 等の SHA 検証・RF #305/#306 系の Consumer 候補連携用）。
 # - `*_extra_tasks` は Consumer 別の追加 mise task 接続点（RF #306 等が定義
 #   する Consumer 側 test command を workflow 編集なしで lane 化する）。
-#   preflight が pattern/件数を検証する。
+#   preflight が pattern/件数を検証し、case_id は task 名を suffix にした
+#   `<consumer>-extra-task-<task>` で複数 task を一意かつ安定に区別する。
 # - lane 結果語彙は pass/fail/not_run/unsupported/skipped、Consumer status は
 #   pass/fail/not_run/unsupported。実窓 host・macOS/実 OS lane は実行せず
 #   `unsupported` 固定行として理由付きで記録する（skip=pass にしない）。
@@ -620,13 +621,13 @@ jobs:
             [ -z "$t" ] && continue
             if mise run "$t"; then
               node "$EV" lane --file "$LANES_FILE" \
-                --case-id "${CONSUMER_NAME}-extra-task" --level "OS-L1" \
+                --case-id "${CONSUMER_NAME}-extra-task-${t}" --level "OS-L1" \
                 --environment-kind "deterministic-backend" --requirement "Required" \
                 --name "extra: mise run $t" --command "mise run $t" \
                 --feature "extra dispatch input" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome pass
             else
               node "$EV" lane --file "$LANES_FILE" \
-                --case-id "${CONSUMER_NAME}-extra-task" --level "OS-L1" \
+                --case-id "${CONSUMER_NAME}-extra-task-${t}" --level "OS-L1" \
                 --environment-kind "deterministic-backend" --requirement "Required" \
                 --name "extra: mise run $t" --command "mise run $t" \
                 --feature "extra dispatch input" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome fail \
@@ -1194,13 +1195,13 @@ jobs:
             [ -z "$t" ] && continue
             if mise run "$t"; then
               node "$EV" lane --file "$LANES_FILE" \
-                --case-id "${CONSUMER_NAME}-extra-task" --level "OS-L1" \
+                --case-id "${CONSUMER_NAME}-extra-task-${t}" --level "OS-L1" \
                 --environment-kind "deterministic-backend" --requirement "Required" \
                 --name "extra: mise run $t" --command "mise run $t" \
                 --feature "extra dispatch input" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome pass
             else
               node "$EV" lane --file "$LANES_FILE" \
-                --case-id "${CONSUMER_NAME}-extra-task" --level "OS-L1" \
+                --case-id "${CONSUMER_NAME}-extra-task-${t}" --level "OS-L1" \
                 --environment-kind "deterministic-backend" --requirement "Required" \
                 --name "extra: mise run $t" --command "mise run $t" \
                 --feature "extra dispatch input" --os "ubuntu-latest" --arch "$RUNNER_ARCH" --os-ver "$RUNNER_OSVER" --outcome fail \

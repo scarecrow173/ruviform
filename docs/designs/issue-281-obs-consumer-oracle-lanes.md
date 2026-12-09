@@ -115,7 +115,7 @@ RF #294 と RF #219 は CLOSED である。両者は candidate tuple wiring と 
 
 consumer 製品 owner は従来どおり AL `scarecrow173/audio-lens#127`、SV `scarecrow173/synvelis#28`、Synvelis GUI/native dock は `scarecrow173/synvelis#176` / `#177` とする。case ごとの owner routing は aggregate JSON の `cases[].owner_routing` に入れ、consumer owner が primary owner、共有基盤 lane が `additionalOwners` に残る。closed issue 番号を現行 owner へ再利用しない。
 
-`aggregate` artifact は `schemaVersion: 1`、`kind: consumer-verify-cross-consumer-aggregate` とする。入力は AudioLens/Synvelis 両方の schema v2 evidence であり、同一 `runId`・同一 `runAttempt`・同一 ruviform candidate・同一 contract を満たさない場合は fail-closed にする。consumer 内の `case_id` 重複も拒否する。
+`aggregate` artifact は `schemaVersion: 1`、`kind: consumer-verify-cross-consumer-aggregate` とする。入力は AudioLens/Synvelis 両方の schema v2 evidence であり、同一 `runId`・同一 `runAttempt`・同一 ruviform candidate・同一 contract を満たさない場合は fail-closed にする。consumer 内の `case_id` 重複も拒否する。workflow が複数の extra task を記録する場合、case_id は `<consumer>-extra-task-<task>` とし、task 名をそのまま suffix に使って一意かつ安定に区別する。同一 task が同じ evidence 内で重複した場合は区別せず、従来どおり真正の `case_id` 重複として拒否する。
 
 `cases[].key` は次の境界で verdict を一意に帰属させる。
 

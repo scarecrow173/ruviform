@@ -530,6 +530,54 @@ test("aggregate evidence: rejects mixed runs, mixed candidates, and duplicate ca
   );
 });
 
+test("aggregate evidence: multi extra task input passes with distinct stable case ids", () => {
+  const { audiolens, synvelis } = crossConsumerFixture();
+  const multiTask = structuredClone(synvelis);
+  multiTask.lanes = [
+    lane("pass", {
+      caseId: "synvelis-extra-task-test-core",
+      name: "extra: mise run test-core",
+      command: "mise run test-core",
+    }),
+    lane("fail", {
+      caseId: "synvelis-extra-task-smoke_ui",
+      name: "extra: mise run smoke_ui",
+      command: "mise run smoke_ui",
+      reason: "exit code 1",
+    }),
+  ];
+  const agg = buildCrossConsumerAggregate({ audiolens, synvelis: multiTask, now: "t" });
+  const extraRows = agg.cases.filter((row) => row.key.case_id.startsWith("synvelis-extra-task-"));
+  assert.deepEqual(
+    extraRows.map((row) => row.key.case_id),
+    ["synvelis-extra-task-test-core", "synvelis-extra-task-smoke_ui"],
+  );
+  assert.deepEqual(extraRows.map((row) => row.verdict), ["Pass", "Fail"]);
+  assert.equal(agg.caseVerdicts.synvelis.Pass, 1);
+  assert.equal(agg.caseVerdicts.synvelis.Fail, 1);
+});
+
+test("aggregate evidence: repeated extra task case id remains a true duplicate", () => {
+  const { audiolens, synvelis } = crossConsumerFixture();
+  const repeatedTask = structuredClone(synvelis);
+  repeatedTask.lanes = [
+    lane("pass", {
+      caseId: "synvelis-extra-task-test-core",
+      name: "extra: mise run test-core",
+      command: "mise run test-core",
+    }),
+    lane("pass", {
+      caseId: "synvelis-extra-task-test-core",
+      name: "extra: mise run test-core",
+      command: "mise run test-core",
+    }),
+  ];
+  assert.throws(
+    () => buildCrossConsumerAggregate({ audiolens, synvelis: repeatedTask, now: "t" }),
+    /duplicate case_id synvelis-extra-task-test-core/,
+  );
+});
+
 test("aggregate evidence: missing fixture/os metadata stays explicit null and incomplete tuple stays visible", () => {
   const { audiolens, synvelis } = crossConsumerFixture();
   const incomplete = structuredClone(synvelis);

@@ -558,6 +558,10 @@ test("contract: extra tasks are validated and per-task recorded", () => {
   for (const job of [audiolens, synvelis]) {
     assert.ok(/IFS=',' read -ra tasks/.test(job), "extra task loop missing");
     assert.ok(/extra: mise run \$t/.test(job), "extra task lane record missing");
+    const taskCaseIds = job.split('--case-id "${CONSUMER_NAME}-extra-task-${t}"').length - 1;
+    assert.equal(taskCaseIds, 2, "pass/fail extra task records must both use the stable task-name suffix");
+    assert.ok(!job.includes('--case-id "${CONSUMER_NAME}-extra-task"'),
+      "fixed extra task case_id collides across multi-task input");
     assert.ok(/env\.EXTRA_TASKS != ''/.test(job), "extra step must gate on input presence");
   }
   assert.ok(/\^A-Za-z0-9\]\[A-Za-z0-9_-\]\*\$/.test(preflight) || /A-Za-z0-9_-\]\*\$/.test(preflight));
