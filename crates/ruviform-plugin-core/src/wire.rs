@@ -4949,10 +4949,10 @@ mod tests {
                 capabilities: 0,
             }
         );
-        // Under v6 `capabilities` is a mask with one assigned bit —
-        // `WIRE_CAPABILITY_GUI_FLOATING` decodes; every unassigned
-        // bit stays the defined rejection the v5 reserved rule
-        // applied.
+        // `capabilities` is a mask of the bits assigned through wire v15 —
+        // GUI floating/docking plus the mechanism bits decode; every
+        // unassigned bit stays the defined rejection the v5 reserved
+        // rule applied.
         assert_eq!(
             roundtrip(&Message::Hello {
                 version: WIRE_VERSION,
@@ -4973,7 +4973,17 @@ mod tests {
                 capabilities: WIRE_CAPABILITY_STATE_CAPTURE,
             }
         );
-        for capabilities in [0b1_0000_u32, 0xFFFF_FFF0] {
+        assert_eq!(
+            roundtrip(&Message::Hello {
+                version: WIRE_VERSION,
+                capabilities: WIRE_CAPABILITY_GUI_DOCKED,
+            }),
+            Message::Hello {
+                version: WIRE_VERSION,
+                capabilities: WIRE_CAPABILITY_GUI_DOCKED,
+            }
+        );
+        for capabilities in [0b10_0000_u32, 0xFFFF_FFE0] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {
@@ -6599,8 +6609,8 @@ mod tests {
     }
 
     #[test]
-    fn wire_version_is_v14() {
-        assert_eq!(WIRE_VERSION, 14);
+    fn wire_version_is_v15() {
+        assert_eq!(WIRE_VERSION, 15);
     }
 
     #[test]
@@ -7444,10 +7454,10 @@ mod tests {
                 capabilities: 0
             }
         );
-        // Bits 0/1/2/3 are assigned (GUI floating/state capture/provenance/
-        // parameter snapshot); every unassigned bit stays the defined
-        // reserved rejection.
-        for capabilities in [0b1_0000_u32, 0xFFFF_FFF0] {
+        // Bits 0/1/2/3/4 are assigned (GUI floating/state capture/provenance/
+        // parameter snapshot/GUI docking); every unassigned bit stays the
+        // defined reserved rejection.
+        for capabilities in [0b10_0000_u32, 0xFFFF_FFE0] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {
