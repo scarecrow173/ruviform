@@ -77,13 +77,13 @@ coverage は bit pattern の露出ではなく、独立に計算した output so
 | `stale_frames` | occupant は存在するが、その absolute frame は queried frame より古い。natural wraparound 後に残った旧 occupantを示す。 |
 | `mismatched_frames` | occupant は存在するが、newer/wrapped など queried frame と異なる absolute frame を名乗る。 |
 | `invalidated_frames` | late または failed completion classification により exact span が invalidate された。 |
-| `warmup_frames` | fixed latency source span が stream coordinate 上にまだ存在しない。 |
+| `warmup_frames` | fixed latency source span が negative stream time にある。variable frame split で source span が negative time と実在 frame にまたがる場合は、negative portion だけを warmup とし、実在 portion は absolute frame 0 から scan する。 |
 
 `output` は whole-span 分類である。`Provisional`、`Invalidated`、`Missing`、`StaleOrMismatched`、`Warmup`、`SubmitDropped`、`ProductionRejected`、`Mixed` は fallback 側の診断であり、positive output や capability を意味しない。v1 の exact precedence は次のとおりであり、先に現れた行が後の行より優先する。
 
 | priority | `output` | 成立条件 |
 | --- | --- | --- |
-| 1 | `Warmup` | output source span が fixed-latency warmup 内にある。 |
+| 1 | `Warmup` | source span が空でなく、全 frame が negative stream time の warmup portion。部分 straddle では real portion の coverage を残すため、この行は適用しない。 |
 | 2 | `ProductionRejected` | production input violation により authoritative placement が拒否された。 |
 | 3 | `SubmitDropped` | physical horizon の submit が child queue に入らなかった。 |
 | 4 | `Validated` | source span が空でなく、全 frame が validated で、host outcome が `Observed`。 |
@@ -94,7 +94,7 @@ coverage は bit pattern の露出ではなく、独立に計算した output so
 | 9 | `NotApplicable` | source span が空、または分類対象 frame を持たない。 |
 | 10 | `Mixed` | 上記以外。representative case は validated と missing の混合である。 |
 
-したがって invalidated は provisional より優先し、provisional は stale/mismatched より優先し、stale/mismatched は missing との混合でも `StaleOrMismatched` を返す。`Mixed` は単一 dominant hazard がない混合状態を示し、詳細な内訳は必ず `coverage` の frame count から読む。全 frame validated でも host outcome が `Observed` でない場合は `Validated` にならず、v1 では最終 fallback として `Mixed` に分類される。`completion` は physical horizon の状態、`drained_completion` は drain で実際に観測した ordering event の状態である。future completion が `Held` の間は `drained_completion = Held` で ordering evidence を観測する。その contributor の ring frame は ordering promotion まで provisional である。ただし fixed latency `L = B × M` の代数では、future block の frame はその block の ordering horizon より前の output source span に入らないため、held frame 自体が現在 record の output-source coverage に現れるとは限らない。consumer は same-record coverage と `drained_completion` を独立 evidence として読み、held frame を無理に現在 span へ対応づけない。horizon に到達して strict extraction が済むと、同じ completion は `Completed` として扱われる。
+したがって invalidated は provisional より優先し、provisional は stale/mismatched より優先し、stale/mismatched は missing との混合でも `StaleOrMismatched` を返す。partial warmup straddle では `warmup_frames` と real coverage を併記し、validated/missing/warmup のように dominant hazard のない混合は `Mixed` とする。`Mixed` は単一 dominant hazard がない混合状態を示し、詳細な内訳は必ず `coverage` の frame count から読む。全 frame validated でも host outcome が `Observed` でない場合は `Validated` にならず、v1 では最終 fallback として `Mixed` に分類される。`completion` は physical horizon の状態、`drained_completion` は drain で実際に観測した ordering event の状態である。future completion が `Held` の間は `drained_completion = Held` で ordering evidence を観測する。その contributor の ring frame は ordering promotion まで provisional である。ただし fixed latency `L = B × M` の代数では、future block の frame はその block の ordering horizon より前の output source span に入らないため、held frame 自体が現在 record の output-source coverage に現れるとは限らない。consumer は same-record coverage と `drained_completion` を独立 evidence として読み、held frame を無理に現在 span へ対応づけない。horizon に到達して strict extraction が済むと、同じ completion は `Completed` として扱われる。
 
 ## RT contract と handoff loss
 
@@ -139,6 +139,7 @@ consumer は diagnostics coverage を root cause analysis と fallback attributi
 | --- | --- |
 | observer off silent/no observation | `frame_ring_diagnostics_disabled_produces_no_observation`, `frame_ring_diagnostics_stay_silent_until_opted_in` |
 | warmup geometry/coverage | `frame_ring_diagnostics_warmup_records_stream_geometry`, `frame_ring_diagnostics_expose_cursor_spans_coverage_and_identity` |
+| warmup straddle splits negative/real coverage | `frame_ring_diagnostics_warmup_straddle_scans_real_portion`, `frame_ring_diagnostics_live_drain_splits_warmup_straddle_coverage` |
 | normal positive validated span | `frame_ring_diagnostics_positive_span_reports_validated_coverage` |
 | missing completion/occupant | `frame_ring_diagnostics_missing_completion_reports_missing_coverage` |
 | pending completion/provisional exact span | `frame_ring_diagnostics_pending_contributor_reports_provisional_span` |

@@ -2170,12 +2170,11 @@ impl RtLeg {
     fn frame_ring_output_observation(
         coverage: FrameRingCoverage,
         frames: u32,
-        warmup: bool,
         production_violation: bool,
         completion: FrameRingCompletionObservation,
         outcome: EndpointProcessOutcome,
     ) -> FrameRingOutputObservation {
-        if warmup {
+        if frames != 0 && coverage.warmup_frames == frames {
             return FrameRingOutputObservation::Warmup;
         }
         if production_violation {
@@ -2234,15 +2233,24 @@ impl RtLeg {
             return;
         };
         let latency_frames = u64::from(self.lookahead) * staging.frame_capacity as u64;
-        let warmup = call.output_start < latency_frames;
         let output_source_start = call.output_start.saturating_sub(latency_frames);
-        let mut coverage = if warmup {
-            let mut coverage = FrameRingCoverage::default();
-            coverage.warmup_frames = call.frames;
-            coverage
+        let warmup_frames = if call.output_start < latency_frames {
+            u32::try_from((latency_frames - call.output_start).min(u64::from(call.frames)))
+                .unwrap_or(call.frames)
         } else {
-            Self::scan_frame_ring_coverage(&staging.frame_output, output_source_start, call.frames)
+            0
         };
+        let real_frames = call.frames - warmup_frames;
+        let mut coverage = if real_frames == 0 {
+            FrameRingCoverage::default()
+        } else if warmup_frames == 0 {
+            Self::scan_frame_ring_coverage(&staging.frame_output, output_source_start, real_frames)
+        } else {
+            // A straddling span starts in negative stream time. Its real
+            // portion always begins at absolute frame zero.
+            Self::scan_frame_ring_coverage(&staging.frame_output, 0, real_frames)
+        };
+        coverage.warmup_frames = warmup_frames;
         if call.frames == 0 {
             coverage = FrameRingCoverage::default();
         }
@@ -2258,7 +2266,6 @@ impl RtLeg {
         let output = Self::frame_ring_output_observation(
             coverage,
             call.frames,
-            warmup,
             call.production_violation.is_some(),
             completion,
             outcome,
@@ -4390,6 +4397,36 @@ mod tests {
         assert_eq!(obs.fallbacks_total, 1);
     }
 
+    /// A variable-length call can straddle negative stream time and real
+    /// ring coverage. Only the negative portion is warmup; the real portion
+    /// is scanned from absolute frame zero.
+    #[test]
+    fn frame_ring_diagnostics_warmup_straddle_scans_real_portion() {
+        let (mut leg, _submit_rx, _result_tx, staging) = metadata_leg_staging(3, 1, 8);
+        leg.frame_ring_diagnostics_control().set_enabled(true);
+        for absolute in 0..4 {
+            write_ring_tag(&staging.frame_output, absolute, true);
+        }
+        let input = [0.5_f32; 8];
+        let mut output = [0.0_f32; 8];
+        run_block_len(&mut leg, &input[..4], &mut output[..4]).unwrap();
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+        run_block_len(&mut leg, &input, &mut output).unwrap();
+
+        let scan = RtLeg::scan_frame_ring_coverage(&staging.frame_output, 0, 4);
+        assert_eq!(scan.validated_frames, 4);
+        let obs = leg.frame_ring_observation().expect("enabled observation");
+        assert_eq!(obs.stream_cursor_before, 12);
+        assert_eq!(obs.output_source_start, 0);
+        assert_eq!(obs.output_source_frames, 8);
+        assert_eq!(obs.fixed_latency_frames, 16);
+        assert_eq!(obs.coverage.warmup_frames, 4);
+        assert_eq!(obs.coverage.validated_frames, 4);
+        assert_eq!(obs.coverage.missing_frames, 0);
+        assert_eq!(obs.coverage.classified_frames(), 8);
+        assert_eq!(obs.output, FrameRingOutputObservation::Mixed);
+    }
+
     /// A positive validated span reports exact validated coverage and the
     /// ordering/transpose classifications independently from sample values.
     #[test]
@@ -4836,7 +4873,6 @@ mod tests {
                 coverage,
                 4,
                 false,
-                false,
                 FrameRingCompletionObservation::Completed,
                 outcome,
             )
@@ -4857,6 +4893,13 @@ mod tests {
             classify(coverage(2, 0, 2, 0, 0)),
             FrameRingOutputObservation::Mixed
         );
+        let mut full_warmup = FrameRingCoverage::default();
+        full_warmup.warmup_frames = 4;
+        assert_eq!(classify(full_warmup), FrameRingOutputObservation::Warmup);
+        let mut straddled = FrameRingCoverage::default();
+        straddled.warmup_frames = 2;
+        straddled.validated_frames = 2;
+        assert_eq!(classify(straddled), FrameRingOutputObservation::Mixed);
     }
 
     /// The production scanner and enabled observation expose a newer wrapped

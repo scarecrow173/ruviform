@@ -776,6 +776,45 @@ fn frame_ring_diagnostics_live_drain_reports_mixed_validated_missing_span() {
     assert_eq!(mixed.observation.coverage.classified_frames(), 17);
 }
 
+/// Variable-length production can also straddle negative stream time at
+/// the fixed-latency boundary. The production drain record must split the
+/// warmup prefix from real ring coverage instead of marking the whole call
+/// warmup.
+#[test]
+fn frame_ring_diagnostics_live_drain_splits_warmup_straddle_coverage() {
+    let mut rig = live_rig(&["--hang-blocks-after=3"]);
+    rig.control.set_frame_ring_diagnostics_enabled(true);
+    feed_and_process_len(&mut rig, 1);
+    std::thread::sleep(Duration::from_millis(50));
+    feed_and_process_len(&mut rig, 71);
+    std::thread::sleep(Duration::from_millis(50));
+    feed_and_process_len(&mut rig, 128);
+    // The first three valid production spans total 200 frames. This
+    // 100-frame call has output start 200, so its 256-frame-latency source
+    // is `[-56,44)`: 56 warmup frames plus real coverage `[0,44)`.
+    feed_and_process_len(&mut rig, 100);
+
+    let batch = rig.control.drain_frame_ring_diagnostics_with_loss();
+    assert!(!batch.had_loss());
+    let straddle = batch
+        .as_slice()
+        .iter()
+        .find(|record| {
+            record.observation.stream_cursor_before == 200
+                && record.observation.output_source_frames == 100
+        })
+        .expect("one production drain record exposes the warmup straddle");
+    assert_eq!(straddle.observation.output_source_start, 0);
+    assert_eq!(straddle.observation.coverage.warmup_frames, 56);
+    assert_eq!(straddle.observation.coverage.validated_frames, 44);
+    assert_eq!(straddle.observation.coverage.missing_frames, 0);
+    assert_eq!(straddle.observation.coverage.classified_frames(), 100);
+    assert!(matches!(
+        straddle.observation.output,
+        ruviform_plugin_core::FrameRingOutputObservation::Mixed
+    ));
+}
+
 /// Queue-full loss is explicit and bounded. After draining the backlog,
 /// newly enqueued records carry the same cumulative drop total instead of
 /// silently restarting loss accounting.
