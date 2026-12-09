@@ -12,13 +12,13 @@
 | `mise run test ruviform-plugin-core` | Pass | `final-verification.txt` |
 | `mise run check ruviform-plugin-host` | Pass | `final-verification.txt` |
 | `mise run lint ruviform-plugin-host` | Pass | `final-verification.txt` |
-| `mise run test ruviform-plugin-host` | Pass。unit test 303 passed を含む | `final-verification.txt` の `test-host-rerun` |
+| `mise run test ruviform-plugin-host` | Pass。unit test 307 passed を含む | `final-verification.txt` |
 | `mise run check ruviform-audio-plugin-bridge` | Pass | `final-verification.txt` |
 | `mise run lint ruviform-audio-plugin-bridge` | Pass | `final-verification.txt` |
-| `mise run test ruviform-audio-plugin-bridge` | Pass。frame-indexed integration 12 passed を含む | `final-verification.txt` |
+| `mise run test ruviform-audio-plugin-bridge` | Pass。frame-indexed integration 13 passed を含む | `final-verification.txt` |
 | `mise run test-rt` | Pass | `final-verification.txt` |
 
-初回の host package test は、cross-package fixture `ruviform-plugin-l1-runner` が `target/debug` から消えていたため test harness setup で失敗した。`cargo build --locked -p ruviform-plugin-export --bins` で fixture を再構築し、同一 source tree のまま `test-host-rerun` と後続 lane を実行して Pass した。この setup failure は製品 test failure ではない。
+今回の最終検証では前回観測した cross-package fixture setup failure は再発しなかった。
 
 ## diagnostics evidence
 
@@ -26,7 +26,20 @@ canonical state matrix は `docs/specs/rf1226-frame-ring-diagnostics.md` の ver
 
 代表 test は pending/held completion、late invalidation、stale/newer wrapped occupant、overwrite conflict、submit drop、shape mismatch、normal positive span、warmup、missing completion を含む。queue-full drop counter は `frame_ring_diagnostics_queue_full_reports_loss_and_resumes_with_total`、observer on/off RT no-alloc は `rt_frame_ring_diagnostics_enabled_process_no_alloc` / `rt_frame_indexed_metadata_process_no_alloc` がカバーする。
 
-lifecycle rework では `frame_ring_diagnostics_session_is_attach_scoped_across_leg_reuse` が、reused RT leg の reattach で旧 control clone が新 attach identity を有効化できないこと、新 attach が disabled で始まること、旧 observation が残らないことを直接確認する。versioning rework では v1 additive diagnostics data struct を `#[non_exhaustive]` にし、host/bridge producer が `Default` + explicit field assignment で構築することを sibling-crate compile/lint laneで確認した。
+今回の rework で追加した direct evidence:
+
+- `process_audio_config_rejection_clears_frame_ring_observation`: public `PluginEndpoint::process_audio` が早期 config rejection で終わるとき、直前の accepted call が残した observation を consumer へ見せない。
+- `frame_ring_diagnostics_output_priority_truth_table`: spec に定義した exact precedence どおり、Invalidated > Provisional > StaleOrMismatched > Missing/Mixed の priority interaction を classifier 直結で確認する。
+- `frame_ring_diagnostics_production_scan_reports_mismatched_newer_occupant`: test-local oracle ではなく production `scan_frame_ring_coverage` と enabled `frame_ring_observation` が newer/wrapped occupant を `mismatched_frames = 8` と `StaleOrMismatched` として露出する。
+- `frame_ring_diagnostics_production_scan_reports_mixed_validated_missing_span`: production scan/observation が validated 4 + missing 4 を `Mixed` として露出する。
+- `frame_ring_drain_records_preserve_mismatched_and_mixed_coverage`: bridge の production record projection と public drain batch が adversarial coverage count と output classification を落とさない。newer/wrapped mismatch は正しい geometry の in-order child timing では自然発生しない corruption/adversarial occupant 状態なので、ring occupant の構成は host unit test が担い、bridge test は drain projection の保存性を担う。
+- `frame_ring_diagnostics_live_drain_reports_mixed_validated_missing_span`: 実 child / production bridge path で variable-length production span `[0,17)` が validated 1 + missing 16 となり、drain record が `Mixed` を露出する。test worker の `--hang-blocks-after=1` は後続 block completion だけを止め、control command/shutdown は止めない test-only knob である。
+
+lifecycle rework の `frame_ring_diagnostics_session_is_attach_scoped_across_leg_reuse`、versioning rework の `#[non_exhaustive]` additive policy、queue loss evidence は前回どおり維持されている。
+
+## consumer documentation
+
+`crates/ruviform-audio-plugin-bridge/README.md` に enable/drain/loss/reattach/versioning/non-promotion の最小手順を追加した。`crates/ruviform-plugin-core/README.md` と `crates/ruviform-plugin-host/README.md` は canonical spec `docs/specs/rf1226-frame-ring-diagnostics.md` へリンクする。
 
 ## 検証中に観測した flaky failure
 

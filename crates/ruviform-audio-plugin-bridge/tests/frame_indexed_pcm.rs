@@ -584,13 +584,17 @@ fn live_rig(extra_args: &[&str]) -> LiveRig {
     }
 }
 
-fn feed_and_process(rig: &mut LiveRig) {
+fn feed_and_process_len(rig: &mut LiveRig, frames: usize) {
     {
-        let mut slot = rig.rt.input_writer(rig.src_out, FRAMES as usize).unwrap();
-        slot.data.channel_mut(0).unwrap()[..FRAMES as usize].fill(0.25);
-        slot.data.channel_mut(1).unwrap()[..FRAMES as usize].fill(0.5);
+        let mut slot = rig.rt.input_writer(rig.src_out, frames).unwrap();
+        slot.data.channel_mut(0).unwrap()[..frames].fill(0.25);
+        slot.data.channel_mut(1).unwrap()[..frames].fill(0.5);
     }
-    rig.rt.process(FRAMES as usize, &RtContext::mint()).unwrap();
+    rig.rt.process(frames, &RtContext::mint()).unwrap();
+}
+
+fn feed_and_process(rig: &mut LiveRig) {
+    feed_and_process_len(rig, FRAMES as usize);
 }
 
 #[test]
@@ -732,6 +736,44 @@ fn frame_ring_diagnostics_expose_cursor_spans_coverage_and_identity() {
         ruviform_plugin_core::FrameRingOutputObservation::Warmup
     ));
     assert_eq!(records[0].observation.coverage.warmup_frames, FRAMES);
+}
+
+/// A variable-length production stream can make one fixed-latency output
+/// span straddle a validated older block and a still-missing newer block.
+/// The drain record must expose that real production mixture as `Mixed`.
+#[test]
+fn frame_ring_diagnostics_live_drain_reports_mixed_validated_missing_span() {
+    let mut rig = live_rig(&["--hang-blocks-after=1"]);
+    rig.control.set_frame_ring_diagnostics_enabled(true);
+    feed_and_process_len(&mut rig, 1);
+    // The fixture answers the first `BlockIn`, then answers no later block
+    // doorbells while still servicing control commands. Give the immediate
+    // first completion a bounded non-RT window to reach the host result queue.
+    std::thread::sleep(Duration::from_millis(50));
+    feed_and_process_len(&mut rig, 127);
+    feed_and_process_len(&mut rig, 128);
+    // The first three valid production spans total exactly the 256-frame
+    // fixed latency. This call scans `[0,17)`, straddling the validated
+    // one-frame first block and the still-unanswered second block.
+    feed_and_process_len(&mut rig, 17);
+
+    let batch = rig.control.drain_frame_ring_diagnostics_with_loss();
+    assert!(!batch.had_loss());
+    let mixed = batch
+        .as_slice()
+        .iter()
+        .find(|record| {
+            matches!(
+                record.observation.output,
+                ruviform_plugin_core::FrameRingOutputObservation::Mixed
+            )
+        })
+        .expect("one production drain record exposes mixed coverage");
+    assert_eq!(mixed.observation.output_source_start, 0);
+    assert_eq!(mixed.observation.output_source_frames, 17);
+    assert_eq!(mixed.observation.coverage.validated_frames, 1);
+    assert_eq!(mixed.observation.coverage.missing_frames, 16);
+    assert_eq!(mixed.observation.coverage.classified_frames(), 17);
 }
 
 /// Queue-full loss is explicit and bounded. After draining the backlog,

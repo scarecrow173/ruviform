@@ -30,6 +30,17 @@ graph（`ruviform-audio`/`ruviform-graph`）へ接続する。3 つの継ぎ目�
 `MAX_BUSES`/`MAX_CHANNELS` の固定配列、event scratch・silent slab は
 attach 時の `ScheduleBudget`/`EndpointBounds` で事前確保。
 
+## Frame ring diagnostics（rf#1226）
+
+frame-indexed PCM v1 の host-owned ring に対する opt-in observer は、rf#1220 の musical transport diagnostics とは別 surface である。canonical spec は `docs/specs/rf1226-frame-ring-diagnostics.md`。consumer の最小手順:
+
+1. attach 後の非 RT control plane で `PluginNodeControl::set_frame_ring_diagnostics_enabled(true)` を呼ぶ。通常運用では default disabled のままにする。
+2. 非 RT diagnostics pump から `drain_frame_ring_diagnostics_with_loss()` を定期実行し、`len`、`dropped_before`、`dropped_after`、`had_loss()` を記録する。loss counter が進んだ区間は欠損 evidence であり、record 列の連続性だけで complete とみなさない。
+3. record の `version`、endpoint/node identity、`activation_generation`、physical geometry、stream cursor、production/output source span、coverage、completion/transpose/output を diagnostics として読む。PCM sample 本体は record に含まれない。
+4. endpoint reattach では observer session が reset され、旧 control は reused leg を有効化できない。reattach 後は新しい `PluginNodeControl` を取得して再度 opt-in し、counter は新しい attach session の累计として読む。
+5. contract v1 は additive で、public data struct/enum は将来の field/variant 追加に備えて `#[non_exhaustive]`。未知 version/variant は positive evidence にせず、理解できる field だけを診断に使う。
+6. diagnostics は positive output、capability `Verified`、attestation、real ABI exactness の根拠へ昇格しない。fallback attribution と root cause analysis に限定し、positive evidence は独立 oracle/attestation lane から取る。
+
 ## Capability matrix
 
 `capability_for(Backend)` が L0/L1/CLAP/VST3 各行の

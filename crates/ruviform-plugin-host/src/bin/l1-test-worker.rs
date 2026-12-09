@@ -35,6 +35,7 @@
 //! | `--heir-stderr-bytes=N` / `--heir-stderr-delay-ms=M` | heir mode: emit `N` stderr bytes after `M` ms — forwarded into the heir's argv by the parent's `--leave-heir-after-msgs` spawn, exercising the drain's deadline flags |
 //! | `--reports-per-block=N` | queue `N` deterministic canonical `Event` reports per processed `BlockIn` (even indices `ParamValue`, odd `Midi`, content a pure function of a running index) — the wire-v4 `DrainOutputReports` fixture; `0` (default) queues nothing |
 //! | `--block-service-ms=N` | spend `N` ms inside each accepted `BlockIn` before touching the shared-memory slots — a test-only controlled child-service-time knob for delivery-budget load fixtures; `0` (default) keeps the immediate transform |
+//! | `--hang-blocks-after=N` | answer the first `N` `BlockIn` doorbells normally, then answer no later block doorbells while continuing to answer control commands — a test-only missing-completion knob that does not wedge lifecycle teardown |
 //!
 //! Wire v2 retired the `--ruviform-plugin-id`/`--ruviform-shm-key`
 //! bootstrap flags — the `CreateInstance` payload now carries the
@@ -157,6 +158,9 @@ struct Flags {
     /// accepted `BlockIn` 内で shared-memory transform 前に費やす
     /// controlled child service time。`0` なら従来どおり即時 transform する。
     block_service_ms: u64,
+    /// 最初の N 件の block だけ応答し、後続 block には応答しない。
+    /// control command と Shutdown は通常どおり応答する。
+    hang_blocks_after: Option<u64>,
 }
 
 /// Writes `n` bytes to stderr in bounded chunks — the drain-capture
@@ -195,6 +199,7 @@ fn parse_flags() -> Flags {
         heir_stderr_delay_ms: None,
         reports_per_block: 0,
         block_service_ms: 0,
+        hang_blocks_after: None,
     };
     for arg in std::env::args_os().skip(1) {
         let arg = arg.to_string_lossy();
@@ -242,6 +247,8 @@ fn parse_flags() -> Flags {
             flags.reports_per_block = value.parse().unwrap_or(0);
         } else if let Some(value) = arg.strip_prefix("--block-service-ms=") {
             flags.block_service_ms = value.parse().unwrap_or(0);
+        } else if let Some(value) = arg.strip_prefix("--hang-blocks-after=") {
+            flags.hang_blocks_after = value.parse().ok();
         }
     }
     flags
@@ -855,7 +862,10 @@ fn block_in_dispatch(
     flags: &Flags,
     stdout: &mut impl Write,
 ) -> io::Result<()> {
-    if hung {
+    let block_hung = flags
+        .hang_blocks_after
+        .is_some_and(|limit| blocks_received > limit);
+    if hung || block_hung {
         // A wedged data plane answers nothing — the proxy's RT leg
         // must pass through, never block.
         return Ok(());

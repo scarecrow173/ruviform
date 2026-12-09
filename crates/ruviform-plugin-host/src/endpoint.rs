@@ -479,6 +479,11 @@ impl PluginEndpoint {
         transport: Option<TransportInfo>,
         _ctx: &RtContext,
     ) -> Result<ProcessResult, HostError> {
+        // `process_audio` is a public endpoint dispatch just like
+        // `process_with_provenance`: clear the previous observation before
+        // every early rejection gate so lifecycle/config errors cannot alias
+        // state from an earlier accepted call.
+        self.inner.clear_frame_ring_observation();
         // Disjoint field borrows — `inner` dispatches while
         // `in_scratch` hosts the staged input view.
         let Self {
@@ -1658,6 +1663,39 @@ mod tests {
             Err(HostError::Prepare(PrepareError::UnsupportedConfig))
         ));
         assert!(all_eq(&oversized, 9.0));
+    }
+
+    /// The public `process_audio` shell is also a diagnostics dispatch:
+    /// an early bound/config rejection must not leave the previous accepted
+    /// call's observation visible to consumers.
+    #[test]
+    fn process_audio_config_rejection_clears_frame_ring_observation() {
+        let ctx = RtContext::mint();
+        let (mut endpoint, _ends) = l1_plugin_endpoint(LifecycleState::Processing, 512);
+        if let EndpointInner::L1(l1) = &mut endpoint.inner {
+            l1.set_frame_metadata_mode(FrameMetadataMode::FrameIndexedPcmV1);
+        }
+        endpoint
+            .frame_ring_diagnostics_control()
+            .expect("L1 diagnostics control")
+            .set_enabled(true);
+        let mut slab = [0.5_f32; 8];
+        run_audio(&mut endpoint, &mut slab, &ctx).unwrap();
+        assert!(
+            endpoint.frame_ring_observation().is_some(),
+            "the enabled accepted call must publish an observation"
+        );
+
+        let mut stereo = [9.0_f32; 16];
+        let mut out = AudioBufferViewMut::try_new(&mut stereo, 2, 8).unwrap();
+        assert!(matches!(
+            endpoint.process_audio(&mut out, EventList::empty(8), None, &ctx),
+            Err(HostError::Prepare(PrepareError::UnsupportedConfig))
+        ));
+        assert!(
+            endpoint.frame_ring_observation().is_none(),
+            "the public process_audio rejection must clear the prior observation"
+        );
     }
 
     /// `Err` from the leg (non-`Processing` mirror) leaves `out`

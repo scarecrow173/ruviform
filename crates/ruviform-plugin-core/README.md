@@ -66,6 +66,10 @@ CLAP・VST3・binding クレート（`clack`, `vst3`, `clap-sys` 等）由来の
 アロケーションは観測できない — Issue #22 RT 検証レーンが来るまで no-alloc は
 文書化契約 + レビュー対象。
 
+## Frame ring diagnostics contract
+
+frame-indexed PCM ring observer v1 の public record contract は `frame_ring_diagnostics` モジュールにあり、canonical spec は `docs/specs/rf1226-frame-ring-diagnostics.md` である。version/additive policy、field 意味、coverage precedence、RT/loss/non-promotion 規則は spec を正本とする。
+
 ## 関連
 
 - 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 A.2、「プラグインアーキテクチャ」）

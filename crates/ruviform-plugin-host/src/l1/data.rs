@@ -2199,11 +2199,7 @@ impl RtLeg {
             return FrameRingOutputObservation::Invalidated;
         }
         if coverage.provisional_frames != 0 {
-            return if coverage.provisional_frames == frames {
-                FrameRingOutputObservation::Provisional
-            } else {
-                FrameRingOutputObservation::Mixed
-            };
+            return FrameRingOutputObservation::Provisional;
         }
         if coverage.stale_frames != 0 || coverage.mismatched_frames != 0 {
             return FrameRingOutputObservation::StaleOrMismatched;
@@ -3827,6 +3823,15 @@ mod tests {
         coverage
     }
 
+    /// Writes one ring tag directly for a production-scan fixture. This is
+    /// not the oracle classifier; it only arranges occupant state that the
+    /// production scanner must classify.
+    fn write_ring_tag(ring: &FrameOutputRing, absolute: u64, validated: bool) {
+        let offset = usize::try_from(absolute % ring.capacity_frames as u64).unwrap();
+        let provisional = (absolute + 1) << 1;
+        ring.tags[offset].store(provisional | u64::from(validated), Ordering::Release);
+    }
+
     /// Stages one submitted block through the same contiguous slot
     /// publication and host-authored frame transpose the reader performs
     /// before completion publication.
@@ -4802,6 +4807,104 @@ mod tests {
         let after_reject_new = independent_frame_ring_coverage(&staging.frame_output, 24, 1);
         assert_eq!(after_reject_new.provisional_frames, 1);
         assert_eq!(staging.frame_output.sample(0, 24), frame_value(24));
+    }
+
+    /// The output precedence is explicit: invalidation dominates ordering
+    /// provisional evidence, provisional evidence dominates occupant
+    /// conflicts, occupant conflicts dominate missing evidence, and a
+    /// validated/missing mixture is `Mixed`.
+    #[test]
+    fn frame_ring_diagnostics_output_priority_truth_table() {
+        fn coverage(
+            validated: u32,
+            provisional: u32,
+            missing: u32,
+            mismatched: u32,
+            invalidated: u32,
+        ) -> FrameRingCoverage {
+            let mut coverage = FrameRingCoverage::default();
+            coverage.validated_frames = validated;
+            coverage.provisional_frames = provisional;
+            coverage.missing_frames = missing;
+            coverage.mismatched_frames = mismatched;
+            coverage.invalidated_frames = invalidated;
+            coverage
+        }
+        let outcome = EndpointProcessOutcome::observed(ProcessResult::CONTINUE);
+        let classify = |coverage| {
+            RtLeg::frame_ring_output_observation(
+                coverage,
+                4,
+                false,
+                false,
+                FrameRingCompletionObservation::Completed,
+                outcome,
+            )
+        };
+        assert_eq!(
+            classify(coverage(0, 1, 0, 0, 3)),
+            FrameRingOutputObservation::Invalidated
+        );
+        assert_eq!(
+            classify(coverage(0, 2, 0, 2, 0)),
+            FrameRingOutputObservation::Provisional
+        );
+        assert_eq!(
+            classify(coverage(0, 0, 2, 2, 0)),
+            FrameRingOutputObservation::StaleOrMismatched
+        );
+        assert_eq!(
+            classify(coverage(2, 0, 2, 0, 0)),
+            FrameRingOutputObservation::Mixed
+        );
+    }
+
+    /// The production scanner and enabled observation expose a newer wrapped
+    /// occupant as `mismatched_frames`, not only the test-local oracle.
+    #[test]
+    fn frame_ring_diagnostics_production_scan_reports_mismatched_newer_occupant() {
+        let (mut leg, _submit_rx, _result_tx, staging) = metadata_leg_staging(3, 1, 8);
+        leg.frame_ring_diagnostics_control().set_enabled(true);
+        for absolute in 24..32 {
+            write_ring_tag(&staging.frame_output, absolute, true);
+        }
+        let input = [0.25_f32; 8];
+        let mut output = [0.0_f32; 8];
+        for _ in 0..3 {
+            run_block_len(&mut leg, &input, &mut output).unwrap();
+        }
+
+        let scan = RtLeg::scan_frame_ring_coverage(&staging.frame_output, 0, 8);
+        assert_eq!(scan.mismatched_frames, 8);
+        let obs = leg.frame_ring_observation().expect("enabled observation");
+        assert_eq!(obs.output_source_start, 0);
+        assert_eq!(obs.coverage.mismatched_frames, 8);
+        assert_eq!(obs.output, FrameRingOutputObservation::StaleOrMismatched);
+    }
+
+    /// The production scanner and enabled observation expose mixed validated
+    /// and missing evidence as `Mixed` with exact per-category counts.
+    #[test]
+    fn frame_ring_diagnostics_production_scan_reports_mixed_validated_missing_span() {
+        let (mut leg, _submit_rx, _result_tx, staging) = metadata_leg_staging(3, 1, 8);
+        leg.frame_ring_diagnostics_control().set_enabled(true);
+        for absolute in 0..4 {
+            write_ring_tag(&staging.frame_output, absolute, true);
+        }
+        let input = [0.25_f32; 8];
+        let mut output = [0.0_f32; 8];
+        for _ in 0..3 {
+            run_block_len(&mut leg, &input, &mut output).unwrap();
+        }
+
+        let scan = RtLeg::scan_frame_ring_coverage(&staging.frame_output, 0, 8);
+        assert_eq!(scan.validated_frames, 4);
+        assert_eq!(scan.missing_frames, 4);
+        let obs = leg.frame_ring_observation().expect("enabled observation");
+        assert_eq!(obs.output_source_start, 0);
+        assert_eq!(obs.coverage.validated_frames, 4);
+        assert_eq!(obs.coverage.missing_frames, 4);
+        assert_eq!(obs.output, FrameRingOutputObservation::Mixed);
     }
 
     /// A submit that never enters the child queue is reported as a submit

@@ -79,7 +79,22 @@ coverage は bit pattern の露出ではなく、独立に計算した output so
 | `invalidated_frames` | late または failed completion classification により exact span が invalidate された。 |
 | `warmup_frames` | fixed latency source span が stream coordinate 上にまだ存在しない。 |
 
-`output` は whole-span 分類である。全 frame validated かつ host outcome が `Observed` のときだけ `Validated` になる。`Provisional`、`Invalidated`、`Missing`、`StaleOrMismatched`、`Warmup`、`SubmitDropped`、`ProductionRejected`、`Mixed` は fallback 側の診断であり、positive output や capability を意味しない。`completion` は physical horizon の状態、`drained_completion` は drain で実際に観測した ordering event の状態である。future completion が `Held` の間は `drained_completion = Held` で ordering evidence を観測する。その contributor の ring frame は ordering promotion まで provisional である。ただし fixed latency `L = B × M` の代数では、future block の frame はその block の ordering horizon より前の output source span に入らないため、held frame 自体が現在 record の output-source coverage に現れるとは限らない。consumer は same-record coverage と `drained_completion` を独立 evidence として読み、held frame を無理に現在 span へ対応づけない。horizon に到達して strict extraction が済むと、同じ completion は `Completed` として扱われる。
+`output` は whole-span 分類である。`Provisional`、`Invalidated`、`Missing`、`StaleOrMismatched`、`Warmup`、`SubmitDropped`、`ProductionRejected`、`Mixed` は fallback 側の診断であり、positive output や capability を意味しない。v1 の exact precedence は次のとおりであり、先に現れた行が後の行より優先する。
+
+| priority | `output` | 成立条件 |
+| --- | --- | --- |
+| 1 | `Warmup` | output source span が fixed-latency warmup 内にある。 |
+| 2 | `ProductionRejected` | production input violation により authoritative placement が拒否された。 |
+| 3 | `SubmitDropped` | physical horizon の submit が child queue に入らなかった。 |
+| 4 | `Validated` | source span が空でなく、全 frame が validated で、host outcome が `Observed`。 |
+| 5 | `Invalidated` | span 内に 1 frame 以上の invalidated evidence がある。 |
+| 6 | `Provisional` | invalidated がなく、span 内に 1 frame 以上の provisional evidence がある。 |
+| 7 | `StaleOrMismatched` | invalidated/provisional がなく、span 内に 1 frame 以上の stale または mismatched/newer occupant がある。 |
+| 8 | `Missing` | span が空でなく、全 frame が missing。 |
+| 9 | `NotApplicable` | source span が空、または分類対象 frame を持たない。 |
+| 10 | `Mixed` | 上記以外。representative case は validated と missing の混合である。 |
+
+したがって invalidated は provisional より優先し、provisional は stale/mismatched より優先し、stale/mismatched は missing との混合でも `StaleOrMismatched` を返す。`Mixed` は単一 dominant hazard がない混合状態を示し、詳細な内訳は必ず `coverage` の frame count から読む。全 frame validated でも host outcome が `Observed` でない場合は `Validated` にならず、v1 では最終 fallback として `Mixed` に分類される。`completion` は physical horizon の状態、`drained_completion` は drain で実際に観測した ordering event の状態である。future completion が `Held` の間は `drained_completion = Held` で ordering evidence を観測する。その contributor の ring frame は ordering promotion まで provisional である。ただし fixed latency `L = B × M` の代数では、future block の frame はその block の ordering horizon より前の output source span に入らないため、held frame 自体が現在 record の output-source coverage に現れるとは限らない。consumer は same-record coverage と `drained_completion` を独立 evidence として読み、held frame を無理に現在 span へ対応づけない。horizon に到達して strict extraction が済むと、同じ completion は `Completed` として扱われる。
 
 ## RT contract と handoff loss
 
@@ -130,6 +145,12 @@ consumer は diagnostics coverage を root cause analysis と fallback attributi
 | held completion ordering/provisional span | `frame_ring_diagnostics_held_completion_tracks_ordering_promotion` |
 | late invalidation exact span | `frame_ring_diagnostics_late_invalidation_reports_exact_invalidated_span` |
 | stale wrapped occupant | `frame_ring_diagnostics_stale_wrapped_occupant_reports_exact_stale_span` |
+| output precedence truth table | `frame_ring_diagnostics_output_priority_truth_table` |
+| production scan mismatched/newer occupant | `frame_ring_diagnostics_production_scan_reports_mismatched_newer_occupant` |
+| production scan mixed validated/missing span | `frame_ring_diagnostics_production_scan_reports_mixed_validated_missing_span` |
+| bridge drain projection of mismatched/Mixed | `frame_ring_drain_records_preserve_mismatched_and_mixed_coverage` |
+| live bridge drain mixed validated/missing span | `frame_ring_diagnostics_live_drain_reports_mixed_validated_missing_span` |
+| public `process_audio` rejection clears observation | `process_audio_config_rejection_clears_frame_ring_observation` |
 | newer wrapped occupant/rejected overwrite | `frame_ring_diagnostics_overwrite_conflict_reports_rejected_transpose`, `frame_ring_diagnostics_newer_wrapped_occupant_and_overwrite_conflict_are_distinct` |
 | shape mismatch transpose rejection | `frame_ring_diagnostics_shape_rejection_is_distinct_from_coverage` |
 | submit drop and cumulative drop counter | `frame_ring_diagnostics_submit_drop_reports_horizon_and_counter` |

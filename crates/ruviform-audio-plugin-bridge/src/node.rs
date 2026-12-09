@@ -348,14 +348,14 @@ impl<'io> CallSink<'_, 'io> {
         let Some(observation) = self.endpoint.frame_ring_observation() else {
             return;
         };
-        let mut record = FrameRingDiagnosticsRecord::default();
-        record.version = FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1;
-        record.identity = self.frame_ring_identity;
-        record.physical_epoch = call_start.epoch().get();
-        record.physical_start = call_start.frame();
-        record.physical_frames = len_u32;
-        record.diagnostics_dropped_total = self.status.frame_ring_diagnostics_overflows();
-        record.observation = observation;
+        let record = frame_ring_diagnostics_record(
+            self.frame_ring_identity,
+            call_start.epoch().get(),
+            call_start.frame(),
+            len_u32,
+            self.status.frame_ring_diagnostics_overflows(),
+            observation,
+        );
         if self.frame_ring_diagnostics.try_push(record).is_err() {
             self.status.bump(Counter::FrameRingDiagnosticsOverflow);
         }
@@ -526,6 +526,28 @@ impl SpanSink<EventKind> for CallSink<'_, '_> {
             );
         }
     }
+}
+
+/// Constructs the fixed Copy diagnostics record emitted by the RT node.
+/// Keeping this projection in one place makes the bounded handoff a pure
+/// transport of the host observation rather than a second classifier.
+fn frame_ring_diagnostics_record(
+    identity: FrameRingEndpointIdentity,
+    physical_epoch: u64,
+    physical_start: u64,
+    physical_frames: u32,
+    diagnostics_dropped_total: u64,
+    observation: ruviform_plugin_core::FrameRingCallObservation,
+) -> FrameRingDiagnosticsRecord {
+    let mut record = FrameRingDiagnosticsRecord::default();
+    record.version = FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1;
+    record.identity = identity;
+    record.physical_epoch = physical_epoch;
+    record.physical_start = physical_start;
+    record.physical_frames = physical_frames;
+    record.diagnostics_dropped_total = diagnostics_dropped_total;
+    record.observation = observation;
+    record
 }
 
 impl CallSink<'_, '_> {
@@ -1467,5 +1489,105 @@ impl GraphProcessor for PluginNode {
         }
         self.cursor = start.advance(u64::from(frames));
         self.flush_reports();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ruviform_media_core::TimeBase;
+    use ruviform_plugin_core::{
+        FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY, FrameRingCallObservation, FrameRingCoverage,
+        FrameRingDiagnosticsControl, FrameRingOutputObservation,
+    };
+    use ruviform_rt::channel;
+
+    use super::*;
+    use crate::control::{PluginNodeControl, PluginNodeDiagnostics};
+
+    fn observation(
+        coverage: FrameRingCoverage,
+        output: FrameRingOutputObservation,
+    ) -> FrameRingCallObservation {
+        let mut observation = FrameRingCallObservation::default();
+        observation.output_source_frames = 8;
+        observation.coverage = coverage;
+        observation.output = output;
+        observation
+    }
+
+    fn drain_control() -> (PluginNodeControl, Producer<FrameRingDiagnosticsRecord>) {
+        let (control_tx, control_rx) = channel::<NodeControl>(CONTROL_CHANNEL_CAPACITY);
+        let (report_tx, report_rx) = channel::<NodeReport>(REPORT_CHANNEL_CAPACITY);
+        let (outcome_tx, outcome_rx) = channel::<ProcessOutcomeReport>(REPORT_CHANNEL_CAPACITY);
+        let (transport_tx, transport_rx) = channel::<TransportDiagnosticsRecord>(4);
+        let (frame_ring_tx, frame_ring_rx) =
+            channel::<FrameRingDiagnosticsRecord>(FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY);
+        drop((control_rx, report_tx, outcome_tx, transport_tx));
+        let diagnostics = PluginNodeDiagnostics::new(
+            transport_rx,
+            frame_ring_rx,
+            FrameRingDiagnosticsControl::new(),
+        );
+        let control = PluginNodeControl::new(
+            control_tx,
+            report_rx,
+            outcome_rx,
+            diagnostics,
+            std::sync::Arc::new(NodeStatus::default()),
+            TimeBase::sample_rate(48_000).unwrap(),
+            None,
+        );
+        (control, frame_ring_tx)
+    }
+
+    /// The production record projection and public drain surface preserve
+    /// adversarial coverage counts and whole-span classifications verbatim.
+    /// Host-side production-scan tests construct these states through
+    /// `scan_frame_ring_coverage`; this test proves the bridge handoff does
+    /// not collapse them before a consumer drain.
+    #[test]
+    fn frame_ring_drain_records_preserve_mismatched_and_mixed_coverage() {
+        let (mut control, mut frame_ring_tx) = drain_control();
+        let mut mismatched_coverage = FrameRingCoverage::default();
+        mismatched_coverage.mismatched_frames = 8;
+        let mut mixed_coverage = FrameRingCoverage::default();
+        mixed_coverage.validated_frames = 4;
+        mixed_coverage.missing_frames = 4;
+        let cases = [
+            (
+                mismatched_coverage,
+                FrameRingOutputObservation::StaleOrMismatched,
+            ),
+            (mixed_coverage, FrameRingOutputObservation::Mixed),
+        ];
+        for (index, (coverage, output)) in cases.into_iter().enumerate() {
+            let record = frame_ring_diagnostics_record(
+                FrameRingEndpointIdentity::default(),
+                7,
+                index as u64,
+                8,
+                0,
+                observation(coverage, output),
+            );
+            frame_ring_tx.try_push(record).unwrap();
+        }
+
+        let batch = control.drain_frame_ring_diagnostics_with_loss();
+        assert_eq!(batch.len, 2);
+        assert!(!batch.had_loss());
+        assert_eq!(
+            batch.as_slice()[0].observation.coverage.mismatched_frames,
+            8
+        );
+        assert_eq!(
+            batch.as_slice()[0].observation.output,
+            FrameRingOutputObservation::StaleOrMismatched
+        );
+        assert_eq!(batch.as_slice()[1].observation.coverage.validated_frames, 4);
+        assert_eq!(batch.as_slice()[1].observation.coverage.missing_frames, 4);
+        assert_eq!(
+            batch.as_slice()[1].observation.output,
+            FrameRingOutputObservation::Mixed
+        );
     }
 }
