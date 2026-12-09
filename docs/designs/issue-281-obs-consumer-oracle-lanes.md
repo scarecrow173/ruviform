@@ -61,7 +61,7 @@ workflow_dispatch 実走 artifact がない段階で local contract test green �
 
 ## 追記: #294 handoff 形式（2026-12-09）
 
-この追記は設計変更ではなく、fixed tuple `8ed7cd7d` の OBS-06 evidence を後続 candidate tuple gate へ引き渡すための記録形式である。対象 tuple は ruviform `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677`、audio-lens `7e1203765bd9b2f89760f824176c960dc010795d`、synvelis `64116fc51fb1c9dd386b20c26db961ab2792b5ab` に固定する。RF #294 と RF #219 は CLOSED なので、この形式を用意しても formal handoff 完了にはしない。handoff 実行には #294 の reopen または successor gate の明示が必要である。
+この追記は設計変更ではなく、fixed tuple `8ed7cd7d` の OBS-06 evidence を後続 candidate tuple gate へ引き渡すための記録形式である。対象 tuple は ruviform `8ed7cd7dd8e5e42eb43fe9bc280ed77f1eabd677`、audio-lens `7e1203765bd9b2f89760f824176c960dc010795d`、synvelis `64116fc51fb1c9dd386b20c26db961ab2792b5ab` に固定する。RF #294 と RF #219 は CLOSED なので、この形式を用意しても formal handoff 完了にはしない。後述の successor routing では、両 issue を歴史的 owner として記録し、現行 owner は closed issue に戻さない。
 
 ### handoff unit
 
@@ -81,7 +81,7 @@ workflow_dispatch 実走 artifact がない段階で local contract test green �
 | `expected` / `observed` | yes or explicit null | 独立 Oracle の期待値と観測値。未接続なら null として ingest gap を記録し、他 lane の値を転用しない |
 | `run_url` / `artifact` | yes | GitHub run/job URL と artifact path。Job Summary だけを正本にしない |
 | `oracle` / `fixture_version` | yes or explicit null | canonical test target と fixture version。未接続なら null |
-| `owner_routing` | yes | Consumer owner（AL #127 / SV #28、GUI は SV #176/#177）、ruviform owner（RF #281/#294、Virtual-first lane は RF #628〜#631）と再検証条件 |
+| `owner_routing` | yes | Consumer owner（AL #127 / SV #28、GUI は SV #176/#177）、ruviform 側の現行 mechanism owner（candidate tuple wiring は consumer-verify workflow、scheduling は daily-ci、Virtual-first lane は RF #628〜#631）と再検証条件。CLOSED の RF #294/#219 は歴史的 owner としてのみ記録する |
 | `reverification` | yes | 再実行条件。workflow 再 dispatch、consumer-local Full CI、interactive Windows lane、GUI/EXT 実機確認などを区別する |
 
 ### 集約規則
@@ -101,4 +101,29 @@ workflow_dispatch 実走 artifact がない段階で local contract test green �
 2. case rows: 上記 handoff unit の配列。少なくとも Ruviform 3OS feature matrix、AL/SV OBS logging/non-interference oracle、consumer-side GUI、real window GUI、plugin/native dock、macOS OS-L1、failure/degradation 分離、consumer-local Full CI を含める。
 3. gap routing: `NotRun` / `Unsupported` ごとの owner、blocking capability、再検証条件、代用禁止の注記。
 
-この payload の fixed tuple 実例は `evidence/rf281/obs06-case-ledger-8ed7cd7d.md` にある。formal ingest schema が #294 後続で確定したら、この Markdown 表を機械可読 JSON/JSONL へ写すが、写像時に evidence source と verdict を再解釈しない。
+この payload の fixed tuple 実例は `evidence/rf281/obs06-case-ledger-8ed7cd7d.md` にある。cross-consumer lane evidence の機械可読集約は `evidence/rf281/consumer-evidence-cross-consumer-aggregate-run-47486605668.json` にある。これは handoff 表全体の formal ingest schema ではなく、同一 consumer-verify run の lane evidence を写した aggregate である。写像時に evidence source と verdict を再解釈しない。
+
+## 追記: successor routing と cross-consumer aggregate schema v1（2026-12-09）
+
+RF #294 と RF #219 は CLOSED である。両者は candidate tuple wiring と cross-repo contract の歴史的 owner であり、現行の再実行先ではない。現行 routing は次の3層に固定する。
+
+| 責務 | 現行 owner |
+| --- | --- |
+| candidate tuple の dispatch・pin・per-consumer evidence 生成 | `.github/workflows/consumer-verify.yml` |
+| daily 候補の scheduling / dispatch 判定 | `.github/workflows/daily-ci.yml` の `decide-consumer-verify` |
+| 両 consumer evidence の集約と successor routing の記録 | `ci/consumer-verify/evidence.mjs aggregate` |
+
+consumer 製品 owner は従来どおり AL `scarecrow173/audio-lens#127`、SV `scarecrow173/synvelis#28`、Synvelis GUI/native dock は `scarecrow173/synvelis#176` / `#177` とする。case ごとの owner routing は aggregate JSON の `cases[].owner_routing` に入れ、consumer owner が primary owner、共有基盤 lane が `additionalOwners` に残る。closed issue 番号を現行 owner へ再利用しない。
+
+`aggregate` artifact は `schemaVersion: 1`、`kind: consumer-verify-cross-consumer-aggregate` とする。入力は AudioLens/Synvelis 両方の schema v2 evidence であり、同一 `runId`・同一 `runAttempt`・同一 ruviform candidate・同一 contract を満たさない場合は fail-closed にする。consumer 内の `case_id` 重複も拒否する。
+
+`cases[].key` は次の境界で verdict を一意に帰属させる。
+
+- `consumer` / `case_id`
+- `candidate_tuple`（ruviform candidate SHA、consumer resolved SHA、contract）
+- `fixture_version`
+- `os` / `arch` / `os_ver`
+
+`verdict` の写像は evidence outcome をそのまま case verdict 語彙へ移すだけであり、意味を書き換えない。`pass` は `Pass`、`fail` は `Fail`、`unsupported` は `Unsupported`、`not_run` と lane-derived `skipped` は `NotRun` とする。これは最終 acceptance 判定ではなく、overall acceptance では capability-absent `Unsupported` を別途 `NotRun` と区別して扱う。workflow 集約の `status=pass` を個別 case の `Pass` に使わず、一方の consumer の verdict を他方へ移譲しない。fixture/OS metadata が入力 artifact に無い場合は推測せず explicit null にする。workflow は今後の run で `arch` と `os_ver` を lane row へ記録するが、既存 run 47486605668 の artifact には `arch` / `os_ver` がないため、fixed tuple aggregate では null が残る。
+
+`caseVerdicts` は consumer 別の `Pass` / `Fail` / `NotRun` / `Unsupported` 件数だけを数える。overall acceptance や cross-consumer tuple acceptance の Pass はここで導出しない。summary job は両 consumer artifact を download し、`aggregate` JSON を attempt-unique artifact `consumer-evidence-cross-consumer-aggregate-attempt-N` として upload する。download や validation が失敗した run は aggregate artifact を出さず、成功扱いにしない。
