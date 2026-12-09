@@ -272,7 +272,10 @@ fn write_positive_evidence(window: WindowId, records: &[Value]) {
     }
     std::fs::write(
         &path,
-        format!("{}\n", serde_json::to_string_pretty(&document).expect("json")),
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&document).expect("json")
+        ),
     )
     .unwrap_or_else(|error| panic!("write evidence {}: {error}", path.display()));
 }
