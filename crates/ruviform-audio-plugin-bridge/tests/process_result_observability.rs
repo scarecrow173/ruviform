@@ -31,6 +31,10 @@ use ruviform_plugin_host::{
 };
 use ruviform_rt::RtContext;
 
+#[cfg(debug_assertions)]
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
 const DESCRIPTOR: PluginDescriptor = PluginDescriptor {
     id: "org.ruviform.test.process-outcome",
     name: "Process Outcome Fixture",
@@ -380,6 +384,24 @@ fn transport_diagnostics_exposes_exact_and_legacy_conversion() {
     assert_eq!(musical.ppqn, 480);
     assert_eq!(record.plan_generation, 1);
     assert_eq!(record.tempo_revision, 1);
+}
+
+#[test]
+fn rt_transport_diagnostics_disabled_process_does_not_alloc() {
+    let mut rig = build_rig();
+    install_ppqn480_transport(&mut rig);
+    rig.control.set_transport_diagnostics_enabled(false);
+    feed_and_process(&mut rig);
+    assert_no_alloc::assert_no_alloc(|| feed_and_process(&mut rig));
+}
+
+#[test]
+fn rt_transport_diagnostics_enabled_process_does_not_alloc() {
+    let mut rig = build_rig();
+    install_ppqn480_transport(&mut rig);
+    rig.control.set_transport_diagnostics_enabled(true);
+    feed_and_process(&mut rig);
+    assert_no_alloc::assert_no_alloc(|| feed_and_process(&mut rig));
 }
 
 #[test]

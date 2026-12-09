@@ -31,11 +31,11 @@ rf#1220 実装 slice で追加する oracle テストと diagnostics 検証を�
 | TS-02 | unit | wire codec round-trip | exact position 付き/なし transport | encode/decode round-trip が一致。未知 version、`den == 0`、非正規化は malformed |
 | TS-03 | integration | transport scheduler | PPQN480 musical plan で physical split を跨ぐ call | per-call exact position が連続し、half-frame phase が integer tick に量子化されない |
 | TS-04 | real ABI (EXT-L3 相当) | VST3/CLAP oracle | PPQN480→960 tiny interior split W100/B1、W100/B99（delayed） | B1/B99 とも click output frame が independent law と一致、余分な click なし |
-| TS-05 | real ABI | VST3/CLAP oracle | immediate interior W100/B99 | click duplicate が発生しない |
+| TS-05 | real ABI | VST3/CLAP oracle | immediate interior W100/B99（row 名 `immediate-interior-W100/B99`） | 期待 click の +1 output frame に duplicate click が発生しない |
 | TS-06 | positive control | direct + ABI | grid 上 exact 位置（head B0 相当） | legacy/exact 一致、click frame-exact |
 | TS-07 | negative sensitivity | oracle validation | 期待 click frame ±1 の評価 | 両方向で Fail。correct expectation のみ Pass |
 | TS-08 | diagnostics | seam drain | observer 有効で production call を走行 | per-call exact/legacy 両値を drain できる。queue full 時 drop count が増える |
-| TS-09 | RT contract | allocation 検証 | diagnostics on/off 両方 | RT path で allocation なし（`rt_` レーン規約に従う） |
+| TS-09 | RT contract | allocation 検証 | diagnostics on/off 両方 | `rt_transport_diagnostics_disabled_process_does_not_alloc` / `rt_transport_diagnostics_enabled_process_does_not_alloc` が canonical `mise run test-rt` で検出され、RT path で allocation なし |
 | TS-10 | 非回帰 | rf#1217 PPQN960 oracle | 単一 PPQN direct shape | 従来どおり Pass |
 
 ## oracle 設計の詳細

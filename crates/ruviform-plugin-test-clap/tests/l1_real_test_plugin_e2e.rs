@@ -2304,6 +2304,12 @@ mod attach_integration {
         split: u32,
     }
 
+    const IMMEDIATE_INTERIOR_B99_CASE: FrameOracleCase = FrameOracleCase {
+        name: "immediate-interior-W100/B99",
+        window: 100,
+        split: 99,
+    };
+
     const FRAME_ORACLE_CASES: [FrameOracleCase; 7] = [
         FrameOracleCase {
             name: "W128/B100",
@@ -3678,6 +3684,19 @@ mod attach_integration {
                 ),
             );
         }
+        if case.name == IMMEDIATE_INTERIOR_B99_CASE.name
+            && click_positions.contains(&(expected_click_output_frame + 1))
+        {
+            oracle_fail(
+                &mut failures,
+                &mut failure_kind,
+                "immediate_continuation_duplicate",
+                format!(
+                    "immediate interior continuation duplicated the click at output frame {}",
+                    expected_click_output_frame + 1
+                ),
+            );
+        }
         if case.name == "W128/B100" && !sensitivity_pass {
             oracle_fail(
                 &mut failures,
@@ -4196,6 +4215,7 @@ mod attach_integration {
             FRAME_ORACLE_CASES[0],
             FRAME_ORACLE_CASES[3],
             FRAME_ORACLE_CASES[4],
+            IMMEDIATE_INTERIOR_B99_CASE,
         ];
         let mut outcomes = Vec::new();
         let control = run_dynamic_frame_indexed_case(cases[0], true, 480);

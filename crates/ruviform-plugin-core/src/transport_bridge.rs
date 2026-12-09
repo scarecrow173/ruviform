@@ -85,11 +85,11 @@ pub fn call_transport_info(
     if ctx.status == TransportStatus::Playing
         && let (Some(map), Some(ppqn)) = (tempo_map, ppqn)
         && let Ok(beat) = map.media_to_beat(position)
-        && let Ok(info_musical) = map.time_info(beat, ppqn)
     {
-        info = info
-            .with_musical(info_musical)
-            .with_exact_musical_position(beat);
+        info = info.with_exact_musical_position(beat);
+        if let Ok(info_musical) = map.time_info(beat, ppqn) {
+            info = info.with_musical(info_musical);
+        }
     }
     info
 }
@@ -567,6 +567,32 @@ mod tests {
         let r = info.loop_range().unwrap();
         assert_eq!(r.start(), MediaTime::new(100, base()));
         assert_eq!(r.end(), MediaTime::new(356, base()));
+    }
+
+    #[test]
+    fn exact_position_survives_legacy_projection_failure() {
+        let mut tempo_builder = ruviform_media_core::TempoMapBuilder::new();
+        tempo_builder.add_tempo_event(ruviform_media_core::TempoEvent::at(
+            ruviform_media_core::BeatPosition::from_int(0),
+            999_999_999,
+        ));
+        let map = tempo_builder.build().unwrap();
+        let ppqn = Ppqn::new(480).unwrap();
+        let mut context = ctx(10_000_000_000_000);
+        context.position_base = TimeBase::new(1, 1).unwrap();
+        let position = context.position();
+
+        let exact = map
+            .media_to_beat(position)
+            .expect("exact media-to-beat conversion succeeds");
+        assert!(
+            map.time_info(exact, ppqn).is_err(),
+            "test requires legacy tick projection overflow"
+        );
+
+        let info = call_transport_info(&context, 0, Some(&map), Some(ppqn));
+        assert_eq!(info.exact_musical_position(), Some(exact));
+        assert_eq!(info.musical(), None);
     }
 
     #[test]

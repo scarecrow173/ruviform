@@ -9,6 +9,7 @@ branch: `wip/1220`
 - wire: `WIRE_VERSION` 14。exact position payloadを round-tripし、未知version・`den == 0`・非正規化 rationalを malformed として拒否する。
 - CLAP/VST3 host adapter: continuous musical position（`song_pos_beats` / `projectTimeMusic`）は exact positionを優先し、absent時だけ legacy `position_ticks / ppqn` を使う。
 - diagnostics: bridgeのopt-in bounded non-blocking handoffが per-call media position・exact position・legacy musical snapshot・plan generation・tempo revision・transport generation・physical geometryを返す。disabled時はRT callbackで record construction/queue操作を行わず、full時は drop countを明示する。
+- failure separation: exact position retentionはlegacy projection/bar-start構成の成否に連結しない。`time_info` が overflow する条件でも exact rationalは `TransportInfo` に残り、adapter-facing musical contextは absentとなる。adapterはtempo/signatureを捏造せず、musical timeline flagを立てず、integer quantization fallbackへ戻らない。
 
 ## Focused oracle結果
 
@@ -18,7 +19,7 @@ branch: `wip/1220`
 
 ## Canonical verification
 
-Pass: `fmt-check`; `ruviform-media-core`/`ruviform-plugin-core` の check/lint/test/build; `ruviform-audio-plugin-bridge`/`ruviform-plugin-clap`/`ruviform-plugin-vst3` の check/lint/test; `test-plugin-core`; `lint-plugin-core`; `check-l1-real-plugin`; `lint-l1-real-plugin`; `test-l1-real-plugin`; `test-rt`。GUI-L2はGUI非変更のためNotRun。EXT-L3相当のreal-plugin laneはPass。
+Pass: `fmt-check`; `ruviform-media-core`/`ruviform-plugin-core` の check/lint/test/build; `ruviform-audio-plugin-bridge`/`ruviform-plugin-clap`/`ruviform-plugin-vst3` の check/lint/test; `test-plugin-core`; `lint-plugin-core`; `check-l1-real-plugin`; `lint-l1-real-plugin`; `test-l1-real-plugin`; `test-rt`; `prek run --all-files`。GUI-L2はGUI非変更のためNotRun。EXT-L3相当のreal-plugin laneはPass。diagnostics on/offのallocation testsは `rt_transport_diagnostics_disabled_process_does_not_alloc` / `rt_transport_diagnostics_enabled_process_does_not_alloc` であり、canonical `cargo test --workspace rt_` laneで検出される。
 
 ## rf#1220 real-ABI oracle rows
 
@@ -27,9 +28,11 @@ Pass: `fmt-check`; `ruviform-media-core`/`ruviform-plugin-core` の check/lint/t
 | clap | W128/B100 | pass | True | 612/612 | +1 fail, -1 fail |
 | clap | W100/B1 | pass | True | 401/401 | +1 fail, -1 fail |
 | clap | W100/B99 | pass | True | 499/499 | +1 fail, -1 fail |
+| clap | immediate-interior-W100/B99 | pass | True | 499/499、+1 duplicateなし | +1 fail, -1 fail |
 | vst3 | W128/B100 | pass | True | 612/612 | +1 fail, -1 fail |
 | vst3 | W100/B1 | pass | True | 401/401 | +1 fail, -1 fail |
 | vst3 | W100/B99 | pass | True | 499/499 | +1 fail, -1 fail |
+| vst3 | immediate-interior-W100/B99 | pass | True | 499/499、+1 duplicateなし | +1 fail, -1 fail |
 
 ## synvelis#127 再検証
 
