@@ -4299,7 +4299,10 @@ mod attach_integration {
         );
         let failures = outcomes
             .iter()
-            .filter(|(run, outcome)| run.case.name != "W128/B100" && outcome.verdict != "pass")
+            .filter(|(run, outcome)| {
+                run.case.name != "W128/B100"
+                    && (outcome.verdict != "pass" || outcome.sensitivity_verdict != "pass")
+            })
             .map(|(run, outcome)| {
                 format!(
                     "{}:{}:{}",
