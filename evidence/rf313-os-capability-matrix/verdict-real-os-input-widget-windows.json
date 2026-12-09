@@ -7,6 +7,16 @@
   "lane": "windows-sendinput-input-widget",
   "driver": "real-os",
   "input_method": "win32-SendInput",
+  "generator": {
+    "lane": "mise-task:test-ui-real-os-scenario",
+    "test": "real_os_input_widget",
+    "scope": "this artifact covers only real_os_input_widget; the scenario verdict remains in verdict-real-os-input-windows.json",
+    "api_under_test": "GpuiDriver::painted_input_target",
+    "commit": "bc7e2b5bf21008ecb28a7f308e7383e80fcf75ab",
+    "worktree_dirty_at_generation": false,
+    "os": "windows",
+    "arch": "x86_64"
+  },
   "verdict": "pass",
   "failure_cause": "none",
   "reasons": [],
@@ -21,28 +31,28 @@
     "gpu": "NVIDIA GeForce RTX 4070 SUPER",
     "scale_factor": null,
     "revision": "0.1.0",
-    "timestamp_unix": 1796854386
+    "timestamp_unix": 1796857614
   },
   "foreground": {
     "initial": {
       "window": "w1",
-      "target_os_handle": 12717810,
-      "foreground_os_handle": 12717810,
-      "foreground_process_id": 41036,
+      "target_os_handle": 1638526,
+      "foreground_os_handle": 1638526,
+      "foreground_process_id": 21016,
       "is_target": true
     },
     "acquired": {
       "window": "w1",
-      "target_os_handle": 12717810,
-      "foreground_os_handle": 12717810,
-      "foreground_process_id": 41036,
+      "target_os_handle": 1638526,
+      "foreground_os_handle": 1638526,
+      "foreground_process_id": 21016,
       "is_target": true
     },
     "final": {
       "window": "w1",
-      "target_os_handle": 12717810,
-      "foreground_os_handle": 12717810,
-      "foreground_process_id": 41036,
+      "target_os_handle": 1638526,
+      "foreground_os_handle": 1638526,
+      "foreground_process_id": 21016,
       "is_target": true
     }
   },
