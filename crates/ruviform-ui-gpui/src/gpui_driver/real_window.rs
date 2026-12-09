@@ -807,7 +807,7 @@ impl RealOsGuiTest {
 
     /// Aims the OS cursor at the measured center-relative point
     /// `frac` inside `component`'s painted bounds — logical
-    /// `component_bounds` + `window_geometry` converted to physical
+    /// `painted_input_target` + `window_geometry` converted to physical
     /// screen pixels, never a hard-coded coordinate — then injects
     /// the absolute move and reads the cursor back for the
     /// [`OsInputOutcome::Injected`] evidence. `frac` is the

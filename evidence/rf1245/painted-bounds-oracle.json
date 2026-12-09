@@ -1,14 +1,49 @@
 {
-  "schema": "rf1245-painted-bounds/v1",
+  "schema": "rf1245-painted-bounds/v2",
   "issue": 1245,
+  "hardening_issue": 1248,
   "generator": {
     "lane": "cargo test -p ruviform-ui-gpui --features gpui-test --test painted_bounds (headless gpui-test)",
-    "commit": "1c90d15ca6d110e2723a53402f6777b1958de725",
-    "worktree_dirty_at_generation": false,
+    "api_under_test": "GpuiDriver::painted_input_target",
+    "environment_kind": "headless-gpui-test",
+    "commit": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
+    "worktree_dirty_at_generation": true,
     "os": "windows",
     "arch": "x86_64"
   },
-  "coverage_note": "Button/Table positive oracle coverage is the headless gpui-test lane only. The real-OS input evidence (evidence/rf313-os-capability-matrix, evidence/issue-314-real-scenario) exercises the shared painted_input_target aim path end-to-end through Win32 SendInput but targets fader/seek continuous controls — Button/Table real-OS input coverage is NotRun.",
+  "coverage_note": "Button/Table positive oracle coverage is direct headless gpui-test evidence at the fixed non-1.0 test-platform scale factor 2.0. The scale-factor expectation comes from gpui's TestWindow implementation, not from PaintedComponent.scale_factor. This lane has no OS window and proves no real-OS input. The current real-OS input artifact is evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json, which carries its own generation provenance, measured scale factor, and coverage limits. Button/Table real-OS aim coverage is NotRun.",
+  "oracle_provenance": {
+    "scale_factor": {
+      "verdict": "pass",
+      "kind": "independent_oracle",
+      "expected": 2.0,
+      "source": "gpui-0.2.2 src/platform/test/window.rs TestWindow::scale_factor() == 2.0",
+      "observed": "each record's scale_factor field"
+    },
+    "capture_physical_conversion": {
+      "verdict": "pass",
+      "kind": "derived_check_with_independent_scale_oracle",
+      "formula": "capture_physical == window_logical * GPUI_TEST_SCALE_FACTOR",
+      "not_independent_pixel_evidence": "gpui-test has no OS pixel capture or physical-pixel readback"
+    },
+    "circular_consistency_check": {
+      "used_as_evidence": false,
+      "formula": "capture_physical == window_logical * PaintedComponent.scale_factor",
+      "reason": "both values come from the same record, so that formula cannot detect wrong scale-factor handling"
+    }
+  },
+  "coverage_limitations": [
+    {
+      "lane": "real_os_button_table_aim",
+      "verdict": "not_run",
+      "reason": "the real-OS input fixture aims only the gain and seek continuous controls"
+    },
+    {
+      "lane": "real_os_capture_physical_conversion",
+      "verdict": "not_run",
+      "reason": "the real-OS aim path consumes window_logical plus window_geometry, not capture_physical"
+    }
+  ],
   "window": 1,
   "coordinate_contract": {
     "window_logical": "origin at the window client area top-left; logical pixels",

@@ -77,19 +77,28 @@ mise run example-ui-gpui-real-os-pointer-smoke
 mise run example-ui-gpui-real-os-multiwindow-smoke
 ```
 
-## verdict JSON（`rf313-real-os-input-scenario/v1`）
+## verdict JSON（`rf313-real-os-input-scenario/v2`）
 
 `evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json`:
 
-- `schema` `rf313-real-os-input-scenario/v1`、`issue` 313、
-  `lane` `windows-sendinput-scenario`、
+- `schema` `rf313-real-os-input-scenario/v2`、`issue` 313、
+  `hardening_issue` 1248、`lane` `windows-sendinput-scenario`、
   `input_method` `win32-SendInput`（`input_method_note` で OS
   automation injection ≠ 物理手動入力を明記）、
   `driver` `real-os`、`capability` `real-os-pointer-or-keyboard`。
+- `generator`: lane、test（`real_os_input_scenario`）と scope（lane の
+  filter が拾う他 test を集計しない）、対象 API
+  （`GpuiDriver::painted_input_target`）、生成時 commit、worktree dirty
+  （evidence 出力自身は除外）、OS/arch。
+- `target_oracle_provenance`: aim 座標系（painted window_logical +
+  `window_geometry`）、`capture_physical` を使わないこと、aim 対象が
+  `gain`/`seek` に限られること、Button/Table aim が `not_run` であること、
+  measured `scale_factor` が 1.0 なら非 1.0 real-OS coverage が `not_run`
+  であることを機械可読に保持する。
 - `verdict`: `pass` / `fail` / `not_run` / `unsupported` /
   `environment_blocked`。
-- `environment`: `environment_snapshot()`（OS/arch/kernel/GPU/
-  monitors/scale_factor/revision/timestamp）。
+- `environment`: OS/arch/os_version/GPU/scale_factor/revision/timestamp
+  （capture 完了前に停止した場合 scale_factor は null）。
 - `preflight`: `PreflightReport`（受理 vs 実効の区別）。
 - `run`: `channel: "os-injection"` の入力系列（key/pointer op、
   commanded/cursor 計測、geometry/bounds）と観測 intent・receipt
