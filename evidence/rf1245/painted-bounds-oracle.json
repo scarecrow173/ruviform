@@ -1,0 +1,62 @@
+{
+  "schema": "rf1245-painted-bounds/v1",
+  "issue": 1245,
+  "lane": "cargo test -p ruviform-ui-gpui --features gpui-test --test painted_bounds",
+  "window": 1,
+  "coordinate_contract": {
+    "window_logical": "origin at the window client area top-left; logical pixels",
+    "capture_physical": "origin at the captured client-area image top-left; physical pixels; equals window_logical * scale_factor",
+    "os_screen_input": "add the physical client origin from GpuiDriver::window_geometry to window_logical * scale_factor",
+    "visible": "rendered in the active tree with nonzero current-frame bounds; not an OS occlusion claim"
+  },
+  "records": [
+    {
+      "component": "project.save",
+      "window": 1,
+      "status": "ready",
+      "visible": true,
+      "enabled": true,
+      "scale_factor": 2.0,
+      "coordinate_space": "window_client_logical",
+      "capture_coordinate_space": "client_physical_pixels",
+      "bounds": {
+        "window_logical": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 1280.0,
+          "height": 36.0
+        },
+        "capture_physical": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 2560.0,
+          "height": 72.0
+        }
+      }
+    },
+    {
+      "component": "arrangement.table",
+      "window": 1,
+      "status": "ready",
+      "visible": true,
+      "enabled": true,
+      "scale_factor": 2.0,
+      "coordinate_space": "window_client_logical",
+      "capture_coordinate_space": "client_physical_pixels",
+      "bounds": {
+        "window_logical": {
+          "x": 0.0,
+          "y": 36.0,
+          "width": 1280.0,
+          "height": 53.5
+        },
+        "capture_physical": {
+          "x": 0.0,
+          "y": 72.0,
+          "width": 2560.0,
+          "height": 107.0
+        }
+      }
+    }
+  ]
+}

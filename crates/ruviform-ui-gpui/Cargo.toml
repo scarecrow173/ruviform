@@ -185,6 +185,13 @@ name = "scenario_contract"
 required-features = ["gpui-test"]
 
 [[test]]
+name = "painted_bounds"
+# Issue #1245 consumer-side painted-bounds oracle test — external crate,
+# binds only the public `GpuiDriver`/`GpuiObserver` seam. Requires gpui
+# test-support (`gpui-test`).
+required-features = ["gpui-test"]
+
+[[test]]
 name = "real_window"
 # Issue #314 slice 4 real-window adapter test — `RealOsGuiTest`
 # needs `real-scenario` (real OS capture; `gpui-test` deliberately

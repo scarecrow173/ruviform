@@ -1584,6 +1584,14 @@ impl InteractionControl {
         events
     }
 
+    /// Whether mutating user input is currently accepted — the
+    /// descriptor and runtime availability overrides reduced to one
+    /// authoritative input-enabled bit.
+    #[must_use]
+    pub fn is_available(&self) -> bool {
+        self.availability == Availability::Available
+    }
+
     fn next_sequence(&mut self) -> SequenceNumber {
         self.sequence = self
             .sequence

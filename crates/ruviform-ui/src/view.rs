@@ -2427,6 +2427,36 @@ impl ViewHost {
         Ok(events)
     }
 
+    /// Whether the component's primary user input is currently enabled.
+    ///
+    /// This is the host-side authority renderers and input-target oracles
+    /// must use instead of re-deriving availability from individual spec
+    /// fields: value controls include runtime `set_availability`
+    /// overrides, command/input surfaces (`Button`/`Input`/`NativeSlot`)
+    /// are enabled while mounted, and `Table`/`Tabs` are input-enabled only when their
+    /// selection contract exists. Non-interactive components return
+    /// `Some(false)`; an unmounted key returns `None`.
+    #[must_use]
+    pub fn input_enabled(&self, key: &ComponentKey) -> Option<bool> {
+        let m = self.mounted.get(key)?;
+        Some(match &m.spec {
+            ComponentSpec::Button(_) | ComponentSpec::Input(_) | ComponentSpec::NativeSlot(_) => {
+                true
+            }
+            ComponentSpec::Table(t) => t.selection.is_some(),
+            ComponentSpec::Tabs(t) => t.selection.is_some(),
+            ComponentSpec::Fader(_)
+            | ComponentSpec::Seek(_)
+            | ComponentSpec::Knob(_)
+            | ComponentSpec::Toggle(_) => m
+                .control
+                .as_ref()
+                .and_then(|meta| self.dispatcher.control(&meta.control_id))
+                .is_some_and(crate::behavior::InteractionControl::is_available),
+            _ => false,
+        })
+    }
+
     /// Current display snapshot for a mounted component.
     #[must_use]
     pub fn observe(&self, key: &ComponentKey) -> Option<ComponentSnapshot> {

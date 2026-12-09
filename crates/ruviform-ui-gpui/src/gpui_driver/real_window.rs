@@ -85,8 +85,8 @@ use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::ipc::Event;
 use ruviform_ui::view::{AttachEpoch, ComponentKey, ComponentSnapshot, ViewSpec};
 use ruviform_ui::{
-    CloseDecision, DriverEvent, Intent, LeaseInfo, LogicalRect, SlotError, SlotLease, SlotSpec,
-    SlotState, SurfaceSlotId, UiError, WindowDriver, WindowId, WindowLifecycle, WindowSpec,
+    CloseDecision, DriverEvent, Intent, LeaseInfo, SlotError, SlotLease, SlotSpec, SlotState,
+    SurfaceSlotId, UiError, WindowDriver, WindowId, WindowLifecycle, WindowSpec,
 };
 use ruviform_ui_test::golden::RgbaImage;
 use ruviform_ui_test::scenario::visual::{CaptureOutcome, VisualGuiTest};
@@ -1491,11 +1491,12 @@ fn exec_check_os_target(
 }
 
 /// Job body for [`RealOsGuiTest::os_pointer_move_to`] — resolves the
-/// pin-checked mounted view, then converts the component's measured
-/// [`LogicalRect`] into a physical-px screen point through
-/// [`GpuiDriver::window_geometry`]. A mounted-but-unpainted
-/// component or a degenerate rect reports [`Aim::NotRun`]; missing
-/// geometry/OS handles stay honest `Err` (`fail`), never a zero.
+/// pin-checked mounted view, then converts the public painted-input-target
+/// window-logical rect into a physical-px screen point through
+/// [`GpuiDriver::window_geometry`]. Hidden, disabled, unpainted,
+/// degenerate, unsupported, and nonexistent components report distinct
+/// [`Aim::NotRun`] states; missing geometry/OS handles stay honest `Err`
+/// (`fail`), never a zero.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "screen coordinates are bounded by the OS virtual screen (thousands of px), far inside i32"
@@ -1511,19 +1512,24 @@ fn exec_resolve_os_aim(
     let mounted = mounted_view(inner, driver, cx, target.window, target.view)?;
     check_pins(&mounted, target)?;
     component(&mounted, key)?;
-    let bounds = driver
-        .component_bounds(target.window)
-        .map_err(ScenarioError::from)?;
-    let Some(rect): Option<LogicalRect> = bounds.get(key).copied() else {
+    let painted = match driver.painted_input_target(target.window, key) {
+        Ok(painted) => painted,
+        Err(crate::PaintedInputTargetError::Window { detail, .. }) => {
+            return Err(ScenarioError::Driver(detail));
+        }
+        Err(crate::PaintedInputTargetError::Component { status, detail, .. }) => {
+            return Ok(Aim::NotRun(format!(
+                "component {key} input target is {}: {detail}",
+                status.as_str()
+            )));
+        }
+    };
+    let Some(bounds) = painted.bounds else {
         return Ok(Aim::NotRun(format!(
-            "component {key} has no painted bounds yet"
+            "component {key} input target is ready without bounds (oracle invariant violation)"
         )));
     };
-    if rect.width <= 0.0 || rect.height <= 0.0 {
-        return Ok(Aim::NotRun(format!(
-            "component {key} has degenerate bounds {rect:?}"
-        )));
-    }
+    let rect = bounds.window_logical;
     let OsWindowGeometry {
         origin_x,
         origin_y,
