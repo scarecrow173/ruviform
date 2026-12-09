@@ -35,7 +35,7 @@ Synvelis job でも `obs_oracle_probe` が 2 つの file presence output（`obs_
 
 record step の Case spec は `${CONSUMER_NAME}-<slug>|OS-L1|deterministic-backend|Required|$RUVIFORM_REV|<oracle>` とする。workflow 内では既定分類 `$DEF` を使う。`$RUVIFORM_REV` は tuple guard 済みの候補 SHA であり、declared/expected 値を resolved と偽らない。
 
-`oracle` には canonical test target 名を入れる。`expected`・`observed` は consumer-verify の per-case ingest が未接続なので記録しない。`fixture_version` も fixture/case/version 意味論が exact tuple acceptance 側の後続 gate なので記録しない。これらの省略は情報欠落を隠すためではなく、workflow が値を捏造・転用しないための境界である。Synvelis oracle は stdout JSONL で case ごとの expected/observed を emit し、`ruviform_audio_test` を利用するが、この slice では workflow へ ingest しないため lane outcome だけを記録する。
+`oracle` には canonical test target 名を入れる。lane-level `expected`・`observed`・`fixture_version` は lane outcome や通常 stdout、rf628 の Cargo.lock 版情報から推測して埋めない。2026-12-09 の follow-on では、consumer emitter が `RUVIFORM_OBS_CASE_RESULTS_OUT` に書く strict JSONL artifact だけを finalize が ingest し、検証済み値を lane の additive `case_results` に保持する。emitter artifact がない場合は lane-level 値を null、`case_results` なしのままにする。malformed output、schema version 不一致、consumer/lane/oracle/run/attempt/tuple identity 不一致、case_id 重複は finalize 失敗である。aggregate は `case_results` を `obsCases` に flatten するが、`cases`・`caseVerdicts`・overall acceptance へ昇格しない。
 
 record は各 lane 3 分岐である。probe output が `1` なら run step の outcome、`0` なら owner・canonical file・再実行条件・代用禁止を含む `not_run`、それ以外なら probe outcome を写す。file 不在、probe 未完了、test 失敗を同一の事象として潰さない。
 
@@ -45,7 +45,7 @@ record は各 lane 3 分岐である。probe output が `1` なら run step の 
 
 - canonical file path・canonical command・step id・probe output。
 - 実行 lane が fetch+probe にのみ依存し、check/test に依存しないこと。
-- 3 分岐 record が resolved SHA と oracle を持ち、fixture_version を持たないこと。
+- 3 分岐 record が resolved SHA と oracle を持ち、rf628 由来 fixture_version を継承しないこと。
 - AL `#127`・SV `#28` の owner、再実行条件、代用禁止。
 - SV non-interference が static row ではなく probe→run→record に接続されたこと。
 - doc chain の canonical map と workflow の対応。

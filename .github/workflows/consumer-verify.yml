@@ -78,10 +78,12 @@ name: consumer-verify
 #   file 単位 probe→run→record する。canonical file 不在は owner 付き
 #   not_run、probe 未完了はその outcome を写し、check/test 等の広い lane
 #   へ依存しない。
-# - lane 行は resolved_ruviform_sha と oracle を記録する。consumer-verify
-#   側の per-case ingest・fixture/case/version 意味論は exact tuple
-#   acceptance 側の後続 gate なので、fixture_version と lane 行の
-#   expected/observed は記録せず、値を捏造・転用しない。
+# - lane 行は resolved_ruviform_sha と oracle を記録する。per-case の
+#   fixture_version/expected/observed は consumer emitter が strict JSONL
+#   artifact に出した値だけを finalize が fail-closed ingest し、additive
+#   case_results と aggregate obsCases に保存する。emitter artifact がない
+#   場合は lane-level 値を null、case_results なしのままにし、lane outcome
+#   や通常 stdout、rf628 の fixture version から推測・転用しない。
 
 on:
   workflow_dispatch:
@@ -259,7 +261,9 @@ jobs:
           } >> "$GITHUB_ENV"
           # self-hosted/persistent temp 上の残留 lane 行が pass を捏造しないよう必ず初期化
           : > "$RUNNER_TEMP/audiolens-lanes.jsonl"
-          rm -f "$RUNNER_TEMP/consumer-evidence-audiolens.json"
+          rm -f "$RUNNER_TEMP/consumer-evidence-audiolens.json" \
+            "$RUNNER_TEMP/audiolens-obs-logging-oracle-cases.jsonl" \
+            "$RUNNER_TEMP/audiolens-obs-noninterference-oracle-cases.jsonl"
       # 証拠器を全終端経路（gate=blocked/not_run 含む）で使えるよう先頭に置く。
       - name: Checkout ruviform (dispatch ref — evidence.mjs source)
         uses: actions/checkout@v7.0.1
@@ -506,11 +510,31 @@ jobs:
         id: obs_al_logging
         if: steps.gate.outputs.gate == 'run' && steps.resolution.outputs.tuple_ok == 'true' && steps.fetch.outcome == 'success' && steps.obs_oracle_probe.outputs.obs_logging == '1'
         working-directory: ${{ runner.temp }}/audio-lens
+        env:
+          RUVIFORM_OBS_CASE_RESULTS_OUT: ${{ runner.temp }}/audiolens-obs-logging-oracle-cases.jsonl
+          RUVIFORM_OBS_CONSUMER_NAME: audiolens
+          RUVIFORM_OBS_LANE_CASE_ID: audiolens-obs-logging-oracle
+          RUVIFORM_OBS_ORACLE: observability
+          RUVIFORM_OBS_CONSUMER_RESOLVED_SHA: ${{ steps.resolution.outputs.resolved_sha }}
+          RUVIFORM_OBS_RUVIFORM_REV: ${{ inputs.ruviform_rev || github.sha }}
+          RUVIFORM_OBS_TUPLE_CONTRACT: consumer-verify-tuple/v2
+          RUVIFORM_OBS_RUN_ID: ${{ github.run_id }}
+          RUVIFORM_OBS_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: mise run test al-cli --test observability
       - name: OBS non-interference oracle lane (al-cli --test obs_noninterference)
         id: obs_al_noninterference
         if: steps.gate.outputs.gate == 'run' && steps.resolution.outputs.tuple_ok == 'true' && steps.fetch.outcome == 'success' && steps.obs_oracle_probe.outputs.obs_noninterference == '1'
         working-directory: ${{ runner.temp }}/audio-lens
+        env:
+          RUVIFORM_OBS_CASE_RESULTS_OUT: ${{ runner.temp }}/audiolens-obs-noninterference-oracle-cases.jsonl
+          RUVIFORM_OBS_CONSUMER_NAME: audiolens
+          RUVIFORM_OBS_LANE_CASE_ID: audiolens-obs-noninterference-oracle
+          RUVIFORM_OBS_ORACLE: obs_noninterference
+          RUVIFORM_OBS_CONSUMER_RESOLVED_SHA: ${{ steps.resolution.outputs.resolved_sha }}
+          RUVIFORM_OBS_RUVIFORM_REV: ${{ inputs.ruviform_rev || github.sha }}
+          RUVIFORM_OBS_TUPLE_CONTRACT: consumer-verify-tuple/v2
+          RUVIFORM_OBS_RUN_ID: ${{ github.run_id }}
+          RUVIFORM_OBS_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: mise run test al-cli --test obs_noninterference
       # UI headless lane 群は rust lane と独立に証拠を採る（fetch 成功のみ依存）。
       # sync-ui-deps は内部で ruviform へ git fetch するため credential cleanup より前。
@@ -708,10 +732,11 @@ jobs:
             else
               rec "${CONSUMER_NAME}-rf628-oracle|$DEF|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER" "rf628 oracle (al-analysis --test rf628_oracle) @ ruviform $RUVIFORM_REV" "mise run test al-analysis --test rf628_oracle" "consumer oracle" "$(o '${{ steps.oracle_probe.outcome }}')" "oracle probe 未完了（consumer checkout/tuple 未確立）"
             fi
-            # OBS consumer oracle lane（Issue #281 / OBS-06）— consumer-verify 側の
-            # per-case ingest・fixture/case/version 意味論は exact tuple acceptance 側の
-            # 後続 gate。値を捏造・転用しないため、fixture_version と lane 行の
-            # expected/observed は記録せず lane outcome のみを残す。
+            # OBS consumer oracle lane（Issue #281 / OBS-06）— lane 行は実行 outcome を
+            # 記録し、per-case の fixture_version/expected/observed は consumer emitter が
+            # strict JSONL artifact に出した値だけを finalize が fail-closed ingest する。
+            # lane outcome や通常 stdout から値を推測・転用しない。emitter 未接続なら
+            # lane 行の値は null、case_results は付かない。
             if [ "${{ steps.obs_oracle_probe.outputs.obs_logging }}" = "1" ]; then
               rec "${CONSUMER_NAME}-obs-logging-oracle|$DEF|$RUVIFORM_REV|observability" "OBS logging oracle (al-cli --test observability) @ ruviform $RUVIFORM_REV" "mise run test al-cli --test observability" "consumer obs oracle" "$(o '${{ steps.obs_al_logging.outcome }}')"
             elif [ "${{ steps.obs_oracle_probe.outputs.obs_logging }}" = "0" ]; then
@@ -763,6 +788,8 @@ jobs:
             fi
           fi
           if ! node "$EV" finalize --file "$LANES_FILE" --out "$EVIDENCE_FILE" \
+            --obs-cases "audiolens-obs-logging-oracle=$RUNNER_TEMP/audiolens-obs-logging-oracle-cases.jsonl" \
+            --obs-cases "audiolens-obs-noninterference-oracle=$RUNNER_TEMP/audiolens-obs-noninterference-oracle-cases.jsonl" \
             --summary "$GITHUB_STEP_SUMMARY" --status-out "$GITHUB_OUTPUT"; then
             # finalize 自身の失敗でも最小証拠を残す（artifact 全終端経路の保証）
             printf '{"schemaVersion":2,"kind":"consumer-verify-evidence","contract":"consumer-verify-tuple/v2","consumer":{"name":"audiolens"},"status":"fail","statusReason":"evidence_finalize_error"}\n' > "$EVIDENCE_FILE"
@@ -818,7 +845,9 @@ jobs:
           } >> "$GITHUB_ENV"
           # self-hosted/persistent temp 上の残留 lane 行が pass を捏造しないよう必ず初期化
           : > "$RUNNER_TEMP/synvelis-lanes.jsonl"
-          rm -f "$RUNNER_TEMP/consumer-evidence-synvelis.json"
+          rm -f "$RUNNER_TEMP/consumer-evidence-synvelis.json" \
+            "$RUNNER_TEMP/synvelis-obs-logging-oracle-cases.jsonl" \
+            "$RUNNER_TEMP/synvelis-obs-noninterference-oracle-cases.jsonl"
       - name: Checkout ruviform (dispatch ref — evidence.mjs source)
         uses: actions/checkout@v7.0.1
       - name: Gate on preflight result
@@ -1075,11 +1104,31 @@ jobs:
         id: obs_sv_logging
         if: steps.gate.outputs.gate == 'run' && steps.resolution.outputs.tuple_ok == 'true' && steps.presence.outputs.presence == 'present' && steps.fetch.outcome == 'success' && steps.obs_oracle_probe.outputs.obs_logging == '1'
         working-directory: ${{ runner.temp }}/synvelis
+        env:
+          RUVIFORM_OBS_CASE_RESULTS_OUT: ${{ runner.temp }}/synvelis-obs-logging-oracle-cases.jsonl
+          RUVIFORM_OBS_CONSUMER_NAME: synvelis
+          RUVIFORM_OBS_LANE_CASE_ID: synvelis-obs-logging-oracle
+          RUVIFORM_OBS_ORACLE: logging
+          RUVIFORM_OBS_CONSUMER_RESOLVED_SHA: ${{ steps.resolution.outputs.resolved_sha }}
+          RUVIFORM_OBS_RUVIFORM_REV: ${{ inputs.ruviform_rev || github.sha }}
+          RUVIFORM_OBS_TUPLE_CONTRACT: consumer-verify-tuple/v2
+          RUVIFORM_OBS_RUN_ID: ${{ github.run_id }}
+          RUVIFORM_OBS_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: mise run test synvelis-app --test logging
       - name: OBS non-interference oracle lane (synvelis-app --test obs_noninterference)
         id: obs_sv_noninterference
         if: steps.gate.outputs.gate == 'run' && steps.resolution.outputs.tuple_ok == 'true' && steps.presence.outputs.presence == 'present' && steps.fetch.outcome == 'success' && steps.obs_oracle_probe.outputs.obs_noninterference == '1'
         working-directory: ${{ runner.temp }}/synvelis
+        env:
+          RUVIFORM_OBS_CASE_RESULTS_OUT: ${{ runner.temp }}/synvelis-obs-noninterference-oracle-cases.jsonl
+          RUVIFORM_OBS_CONSUMER_NAME: synvelis
+          RUVIFORM_OBS_LANE_CASE_ID: synvelis-obs-noninterference-oracle
+          RUVIFORM_OBS_ORACLE: obs_noninterference
+          RUVIFORM_OBS_CONSUMER_RESOLVED_SHA: ${{ steps.resolution.outputs.resolved_sha }}
+          RUVIFORM_OBS_RUVIFORM_REV: ${{ inputs.ruviform_rev || github.sha }}
+          RUVIFORM_OBS_TUPLE_CONTRACT: consumer-verify-tuple/v2
+          RUVIFORM_OBS_RUN_ID: ${{ github.run_id }}
+          RUVIFORM_OBS_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: mise run test synvelis-app --test obs_noninterference
       # UI headless lane 群（sync-ui-deps は内部 git fetch — cleanup より前）。
       - name: sync-ui-deps (vendor を候補 SHA で再生成)
@@ -1291,10 +1340,11 @@ jobs:
             else
               rec "${CONSUMER_NAME}-rf628-oracle-rt-alloc|$DEF|$RUVIFORM_REV|rf628_oracle_rt_alloc|$FIXTURE_VER" "rf628 oracle RT-alloc (synvelis-recording --test rf628_oracle_rt_alloc) @ ruviform $RUVIFORM_REV" "mise run test synvelis-recording --test rf628_oracle_rt_alloc" "consumer oracle" "$(o '${{ steps.oracle_probe.outcome }}')" "oracle probe 未完了（consumer checkout/tuple 未確立）"
             fi
-            # OBS consumer oracle lane（Issue #281 / OBS-06）— consumer-verify 側の
-            # per-case ingest・fixture/case/version 意味論は exact tuple acceptance 側の
-            # 後続 gate。値を捏造・転用しないため、fixture_version と lane 行の
-            # expected/observed は記録せず lane outcome のみを残す。
+            # OBS consumer oracle lane（Issue #281 / OBS-06）— lane 行は実行 outcome を
+            # 記録し、per-case の fixture_version/expected/observed は consumer emitter が
+            # strict JSONL artifact に出した値だけを finalize が fail-closed ingest する。
+            # lane outcome や通常 stdout から値を推測・転用しない。emitter 未接続なら
+            # lane 行の値は null、case_results は付かない。
             if [ "${{ steps.obs_oracle_probe.outputs.obs_logging }}" = "1" ]; then
               rec "${CONSUMER_NAME}-obs-logging-oracle|$DEF|$RUVIFORM_REV|logging" "OBS logging oracle (synvelis-app --test logging) @ ruviform $RUVIFORM_REV" "mise run test synvelis-app --test logging" "consumer obs oracle" "$(o '${{ steps.obs_sv_logging.outcome }}')"
             elif [ "${{ steps.obs_oracle_probe.outputs.obs_logging }}" = "0" ]; then
@@ -1348,6 +1398,8 @@ jobs:
             fi
           fi
           if ! node "$EV" finalize --file "$LANES_FILE" --out "$EVIDENCE_FILE" \
+            --obs-cases "synvelis-obs-logging-oracle=$RUNNER_TEMP/synvelis-obs-logging-oracle-cases.jsonl" \
+            --obs-cases "synvelis-obs-noninterference-oracle=$RUNNER_TEMP/synvelis-obs-noninterference-oracle-cases.jsonl" \
             --summary "$GITHUB_STEP_SUMMARY" --status-out "$GITHUB_OUTPUT"; then
             # finalize 自身の失敗でも最小証拠を残す（artifact 全終端経路の保証）
             printf '{"schemaVersion":2,"kind":"consumer-verify-evidence","contract":"consumer-verify-tuple/v2","consumer":{"name":"synvelis"},"status":"fail","statusReason":"evidence_finalize_error"}\n' > "$EVIDENCE_FILE"

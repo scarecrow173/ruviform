@@ -443,7 +443,23 @@ for (const [name, job] of [
         `${lane.runId} outcome must map to a lane row`);
       const specTail = `-${lane.slug}|$DEF|$RUVIFORM_REV|${lane.oracle}`;
       assert.equal(record.split(specTail).length - 1, 3,
-        `${lane.slug} must have probe-run-record 3 branches with resolved sha + oracle and no fixture_version`);
+        `${lane.slug} must have probe-run-record 3 branches with resolved sha + oracle and no inherited fixture_version`);
+      const consumer = name === "verify-audiolens" ? "audiolens" : "synvelis";
+      const artifact = `${consumer}-${lane.slug}-cases.jsonl`;
+      assert.ok(job.includes(`RUVIFORM_OBS_CASE_RESULTS_OUT: \${{ runner.temp }}/${artifact}`),
+        `${lane.runId} must expose the machine-readable emitter artifact path`);
+      assert.ok(job.includes(`RUVIFORM_OBS_CONSUMER_NAME: ${consumer}`),
+        `${lane.runId} must pin consumer identity for the emitter`);
+      assert.ok(job.includes(`RUVIFORM_OBS_LANE_CASE_ID: ${consumer}-${lane.slug}`),
+        `${lane.runId} must pin lane case identity for the emitter`);
+      assert.ok(job.includes(`RUVIFORM_OBS_ORACLE: ${lane.oracle}`),
+        `${lane.runId} must pin oracle identity for the emitter`);
+      assert.ok(job.includes("RUVIFORM_OBS_TUPLE_CONTRACT: consumer-verify-tuple/v2"),
+        `${lane.runId} must pin tuple contract identity for the emitter`);
+      assert.ok(job.includes("RUVIFORM_OBS_RUN_ID: ${{ github.run_id }}"),
+        `${lane.runId} must pin workflow run identity for the emitter`);
+      assert.ok(record.includes(`--obs-cases "${consumer}-${lane.slug}=$RUNNER_TEMP/${artifact}"`),
+        `finalize must ingest only the strict artifact for ${lane.slug}`);
       assert.ok(record.includes(`（${lane.owner} Owner`),
         `${lane.slug} target-absent row must keep owner ${lane.owner}`);
       const absentRows = record.split("\n").filter((line) =>
@@ -485,10 +501,10 @@ test("contract: OBS canonical map matches doc chain and honest evidence boundary
     assert.ok(spec.includes(text), `OBS spec canonical map missing: ${text}`);
   }
   for (const text of [
-    "`expected` / `observed` は記録しない",
-    "`fixture_version` は記録しない",
+    "lane outcome や通常 stdout から推測して埋めない",
+    "consumer Cargo.lock の rf628 版情報から転用しない",
+    "`obsCases` は `cases` / `caseVerdicts` / workflow status / overall acceptance に昇格しない",
     "local contract test green は実 lane Pass ではない",
-    "workflow_dispatch 実走と exact tuple 採取は merge 後の Coordinator gate",
   ]) {
     assert.ok(spec.includes(text), `OBS spec honest-evidence boundary missing: ${text}`);
   }

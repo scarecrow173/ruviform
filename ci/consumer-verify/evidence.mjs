@@ -75,6 +75,12 @@ export const OUTCOMES = ["pass", "fail", "not_run", "unsupported", "skipped"];
 export const CONTRACT = "consumer-verify-tuple/v2";
 export const SCHEMA_VERSION = 2;
 export const AGGREGATE_SCHEMA_VERSION = 1;
+// OBS per-case emitter artifact schema (Issue #281 follow-on slice). This is
+// versioned independently from consumer evidence schema v2: validated additive
+// `case_results` keep existing tuple/v2 readers compatible while malformed or
+// identity-mismatched emitter input is rejected fail-closed at finalize.
+export const OBS_CASE_RESULT_KIND = "consumer-obs-case-result";
+export const OBS_CASE_RESULT_SCHEMA_VERSION = 1;
 // Case schema v2 (Issue #294 first slice / #627 contract §2): the result
 // axis stays `outcome` (requirement is orthogonal — never folded into one
 // field). `skipped` remains a lane-vocabulary-only derived outcome.
@@ -295,6 +301,106 @@ export function buildEvidence({ env, lanes, now }) {
     coverage: coverage(lanes),
     generatedAt: now,
   };
+}
+
+// ---------------------------------------------------------------------------
+// OBS per-case emitter artifact ingest (pure)
+// ---------------------------------------------------------------------------
+
+const OBS_CASE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const OBS_CASE_RESULT_KEYS = new Set([
+  "kind", "schemaVersion", "consumer", "lane_case_id", "case_id", "oracle",
+  "fixture_version", "expected", "observed", "result", "run", "tuple",
+]);
+const OBS_CASE_EMITTER_RESULTS = ["pass", "fail", "not_run", "unsupported"];
+
+function own(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function assertObsIdentity(identity) {
+  for (const key of ["consumer", "laneCaseId", "oracle", "ruviformRev", "consumerResolvedSha", "runId", "runAttempt"]) {
+    if (typeof identity?.[key] !== "string" || identity[key] === "") {
+      throw new Error(`OBS case result identity environment is incomplete (${key})`);
+    }
+  }
+}
+
+// Parse one JSONL artifact written by a consumer-owned OBS oracle emitter. The
+// workflow never treats arbitrary stdout as evidence: only this strict artifact
+// shape is ingested. Every line carries the full identity tuple so a stale file,
+// wrong lane, wrong consumer, wrong run/attempt, or wrong candidate tuple cannot
+// contaminate evidence.
+export function parseObsCaseResults(text, identity) {
+  assertObsIdentity(identity);
+  if (typeof text !== "string") throw new Error("OBS case artifact must be text");
+  const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  if (lines.length === 0) throw new Error("OBS case artifact has no case result lines");
+  const seen = new Set();
+  return lines.map((line, index) => {
+    const bad = (what) => {
+      throw new Error(`OBS case artifact line ${index + 1} fails schema (${what})`);
+    };
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      bad("not valid JSON");
+    }
+    if (row === null || typeof row !== "object" || Array.isArray(row)) bad("not an object");
+    for (const key of Object.keys(row)) {
+      if (!OBS_CASE_RESULT_KEYS.has(key)) bad(`unexpected field ${key}`);
+    }
+    for (const key of ["kind", "schemaVersion", "consumer", "lane_case_id", "case_id", "oracle", "fixture_version", "expected", "observed", "run", "tuple"]) {
+      if (!own(row, key)) bad(`missing ${key}`);
+    }
+    if (row.kind !== OBS_CASE_RESULT_KIND) bad("kind");
+    if (row.schemaVersion !== OBS_CASE_RESULT_SCHEMA_VERSION) bad("schemaVersion");
+    if (row.consumer !== identity.consumer) bad("consumer identity mismatch");
+    if (row.lane_case_id !== identity.laneCaseId) bad("lane case identity mismatch");
+    if (!OBS_CASE_ID_RE.test(row.case_id ?? "")) bad("case_id");
+    if (row.oracle !== identity.oracle) bad("oracle identity mismatch");
+    if (row.fixture_version !== null && (typeof row.fixture_version !== "string" || row.fixture_version === "")) bad("fixture_version");
+    if (row.result !== undefined && !OBS_CASE_EMITTER_RESULTS.includes(row.result)) bad("result");
+    if (row.run === null || typeof row.run !== "object" || Array.isArray(row.run)) bad("run");
+    if (row.run.runId !== identity.runId || row.run.runAttempt !== identity.runAttempt) {
+      bad("run/attempt identity mismatch");
+    }
+    if (row.tuple === null || typeof row.tuple !== "object" || Array.isArray(row.tuple)) bad("tuple");
+    if (
+      row.tuple.ruviformRev !== identity.ruviformRev ||
+      row.tuple.consumerResolvedSha !== identity.consumerResolvedSha ||
+      row.tuple.contract !== CONTRACT
+    ) {
+      bad("tuple identity mismatch");
+    }
+    if (seen.has(row.case_id)) bad(`duplicate case_id ${row.case_id}`);
+    seen.add(row.case_id);
+    return {
+      case_id: row.case_id,
+      oracle: row.oracle,
+      fixture_version: row.fixture_version,
+      expected: row.expected,
+      observed: row.observed,
+      emitter_result: row.result ?? null,
+    };
+  });
+}
+
+// Attach validated emitter rows to their one canonical lane. This additive
+// extension leaves lane outcome and lane-level expected/observed/fixture_version
+// untouched, so ingest cannot promote lane, consumer, or overall acceptance.
+export function attachObsCaseResults({ lanes, artifacts, identity }) {
+  const out = lanes.map((lane) => ({ ...lane }));
+  for (const [laneCaseId, text] of artifacts.entries()) {
+    const matches = out.filter((lane) => lane.case_id === laneCaseId);
+    if (matches.length !== 1) {
+      throw new Error(`OBS case artifact lane case identity mismatch (${laneCaseId})`);
+    }
+    const lane = matches[0];
+    lane.case_results = parseObsCaseResults(text, { ...identity, laneCaseId, oracle: lane.oracle ?? "" });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -556,12 +662,46 @@ function consumerTupleSummary(ev) {
   };
 }
 
+function obsCaseRows(ev, lane) {
+  return (lane.case_results ?? []).map((row) => ({
+    key: {
+      consumer: ev.consumer.name,
+      lane_case_id: lane.case_id,
+      case_id: row.case_id,
+      candidate_tuple: {
+        ruviform_rev: ev.tuple.ruviformRev,
+        consumer_resolved_sha: ev.consumer.resolvedSha ?? null,
+        contract: ev.contract,
+      },
+      fixture_version: row.fixture_version ?? null,
+      os: lane.os ?? null,
+      arch: lane.arch ?? null,
+      os_ver: lane.os_ver ?? null,
+    },
+    oracle: row.oracle,
+    expected: row.expected,
+    observed: row.observed,
+    emitter_result: row.emitter_result ?? null,
+    run: {
+      runId: ev.run?.runId ?? null,
+      runAttempt: ev.run?.runAttempt ?? null,
+      runUrl: ev.run?.runUrl ?? null,
+    },
+    evidence: { artifact: artifactName(ev) },
+    owner_routing: ownerRoutingForCase(ev.consumer.name, lane.case_id),
+  }));
+}
+
 export function buildCrossConsumerAggregate({ audiolens, synvelis, now }) {
   assertAggregateInput(audiolens, "audiolens", "audiolens evidence");
   assertAggregateInput(synvelis, "synvelis", "synvelis evidence");
   assertSameRunAndCandidate(audiolens, synvelis);
   const alRows = audiolens.lanes.map((lane) => caseRow(audiolens, lane));
   const svRows = synvelis.lanes.map((lane) => caseRow(synvelis, lane));
+  const obsRows = [
+    ...audiolens.lanes.flatMap((lane) => obsCaseRows(audiolens, lane)),
+    ...synvelis.lanes.flatMap((lane) => obsCaseRows(synvelis, lane)),
+  ];
   return {
     schemaVersion: AGGREGATE_SCHEMA_VERSION,
     kind: "consumer-verify-cross-consumer-aggregate",
@@ -589,6 +729,9 @@ export function buildCrossConsumerAggregate({ audiolens, synvelis, now }) {
       synvelis: verdictCounts(svRows),
     },
     cases: [...alRows, ...svRows],
+    // Machine-readable OBS case rows are evidence only. They stay outside
+    // `cases`/`caseVerdicts` so emitter ingest cannot promote acceptance.
+    obsCases: obsRows,
     generatedAt: now,
   };
 }
@@ -619,6 +762,10 @@ export function crossConsumerMarkdownSummary(aggregate) {
   }
   if (gaps.length === 0) lines.push("| - | - | - | - |");
   lines.push(
+    "",
+    "### OBS per-case emitter rows",
+    "",
+    `machine-readable rows: ${aggregate.obsCases?.length ?? 0}（evidence rows only。case verdict / overall acceptance には昇格しない）`,
     "",
     "### Successor routing",
     "",
@@ -679,7 +826,9 @@ function parseArgs(argv) {
       if (next === undefined || next.startsWith("--")) {
         args[key] = true;
       } else {
-        args[key] = next;
+        if (args[key] === undefined) args[key] = next;
+        else if (Array.isArray(args[key])) args[key].push(next);
+        else args[key] = [args[key], next];
         i += 1;
       }
     } else {
@@ -710,6 +859,28 @@ function assertLaneRecord(rec, ctx) {
     if (v !== undefined && v !== null && typeof v !== "string") bad(snake);
     if (snake === "resolved_ruviform_sha" && typeof v === "string" && !SHA_RE.test(v)) {
       bad("resolved_ruviform_sha");
+    }
+  }
+  if (rec.case_results !== undefined) {
+    if (!Array.isArray(rec.case_results)) bad("case_results");
+    const seenCases = new Set();
+    for (const [caseIndex, row] of rec.case_results.entries()) {
+      const rowCtx = `case_results[${caseIndex}]`;
+      if (row === null || typeof row !== "object" || Array.isArray(row)) bad(`${rowCtx} not an object`);
+      for (const key of Object.keys(row)) {
+        if (!["case_id", "oracle", "fixture_version", "expected", "observed", "emitter_result"].includes(key)) {
+          bad(`${rowCtx} unexpected field ${key}`);
+        }
+      }
+      for (const key of ["case_id", "oracle", "fixture_version", "expected", "observed", "emitter_result"]) {
+        if (!own(row, key)) bad(`${rowCtx} missing ${key}`);
+      }
+      if (!OBS_CASE_ID_RE.test(row.case_id ?? "")) bad(`${rowCtx} case_id`);
+      if (row.oracle !== rec.oracle) bad(`${rowCtx} oracle`);
+      if (row.fixture_version !== null && typeof row.fixture_version !== "string") bad(`${rowCtx} fixture_version`);
+      if (row.emitter_result !== null && !OBS_CASE_EMITTER_RESULTS.includes(row.emitter_result)) bad(`${rowCtx} emitter_result`);
+      if (seenCases.has(row.case_id)) bad(`${rowCtx} duplicate case_id ${row.case_id}`);
+      seenCases.add(row.case_id);
     }
   }
 }
@@ -743,6 +914,33 @@ function readConsumerEvidence(file) {
     throw new Error(`consumer evidence ${file} is not valid JSON: ${e.message}`);
   }
   return parsed;
+}
+
+function parseObsCaseArgs(raw) {
+  if (raw === undefined) return [];
+  const values = Array.isArray(raw) ? raw : [raw];
+  return values.map((value) => {
+    const eq = typeof value === "string" ? value.indexOf("=") : -1;
+    if (eq <= 0) throw new Error("--obs-cases must be <lane-case-id>=<jsonl-path>");
+    return { laneCaseId: value.slice(0, eq), file: value.slice(eq + 1) };
+  });
+}
+
+function readObsCaseArtifacts(entries) {
+  const artifacts = new Map();
+  for (const { laneCaseId, file } of entries) {
+    if (!OBS_CASE_ID_RE.test(laneCaseId)) {
+      throw new Error(`--obs-cases lane case id is invalid (${laneCaseId})`);
+    }
+    if (artifacts.has(laneCaseId)) {
+      throw new Error(`duplicate --obs-cases lane case id (${laneCaseId})`);
+    }
+    // Absence is not an error: current consumer emitters may not implement the
+    // artifact yet. Only an existing artifact is authoritative input, and it is
+    // then validated strictly below.
+    if (existsSync(file)) artifacts.set(laneCaseId, readFileSync(file, "utf8"));
+  }
+  return artifacts;
 }
 
 async function main() {
@@ -822,11 +1020,25 @@ async function main() {
 
   if (cmd === "finalize") {
     if (!args.file || !args.out) {
-      console.error("usage: finalize --file <jsonl> --out <json> [--summary md] [--status-out f]");
+      console.error("usage: finalize --file <jsonl> --out <json> [--obs-cases <case>=<jsonl>]... [--summary md] [--status-out f]");
       process.exit(2);
     }
     try {
-      const lanes = readLanes(args.file);
+      let lanes = readLanes(args.file);
+      const artifacts = readObsCaseArtifacts(parseObsCaseArgs(args["obs-cases"]));
+      if (artifacts.size > 0) {
+        lanes = attachObsCaseResults({
+          lanes,
+          artifacts,
+          identity: {
+            consumer: process.env.CONSUMER_NAME ?? "",
+            ruviformRev: process.env.RUVIFORM_REV ?? "",
+            consumerResolvedSha: process.env.RESOLVED_SHA ?? "",
+            runId: process.env.GITHUB_RUN_ID ?? "",
+            runAttempt: process.env.GITHUB_RUN_ATTEMPT ?? "",
+          },
+        });
+      }
       const evidence = buildEvidence({ env: process.env, lanes, now: new Date().toISOString() });
       writeFileSync(args.out, JSON.stringify(evidence, null, 2) + "\n");
       if (args.summary) appendFileSync(args.summary, markdownSummary(evidence));
