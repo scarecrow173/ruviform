@@ -1,7 +1,14 @@
 {
   "schema": "rf1245-painted-bounds/v1",
   "issue": 1245,
-  "lane": "cargo test -p ruviform-ui-gpui --features gpui-test --test painted_bounds",
+  "generator": {
+    "lane": "cargo test -p ruviform-ui-gpui --features gpui-test --test painted_bounds (headless gpui-test)",
+    "commit": "1c82dfd7a1249f72aa779b26a6c2d0fb33abdf1c",
+    "worktree_dirty_at_generation": true,
+    "os": "windows",
+    "arch": "x86_64"
+  },
+  "coverage_note": "Button/Table positive oracle coverage is the headless gpui-test lane only. The real-OS input evidence (evidence/rf313-os-capability-matrix, evidence/issue-314-real-scenario) exercises the shared painted_input_target aim path end-to-end through Win32 SendInput but targets fader/seek continuous controls — Button/Table real-OS input coverage is NotRun.",
   "window": 1,
   "coordinate_contract": {
     "window_logical": "origin at the window client area top-left; logical pixels",
