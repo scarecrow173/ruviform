@@ -1711,7 +1711,8 @@ pub use gpui_driver::os_ime;
 pub use gpui_driver::os_input;
 #[cfg(feature = "real-scenario")]
 pub use gpui_driver::real_window::{
-    CaptureMeta, RealOsGuiTest, RealWindowMount, RealWindowOptions, WindowLifecycleEvent,
+    CaptureMeta, OsForegroundState, RealOsGuiTest, RealWindowMount, RealWindowOptions,
+    WindowLifecycleEvent,
 };
 #[cfg(feature = "gpui-test")]
 pub use gpui_driver::scenario::GpuiGuiTest;

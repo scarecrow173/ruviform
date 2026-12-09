@@ -1,0 +1,7 @@
+# rf1252 real_os_input_widget verification
+
+- Diagnosis: the harness treated Win32 thread-local active state as foreground and unconditionally queued `activate_window`. When the window was already foreground, that asynchronous activation path could race the first injected keystroke; `Focused(false)` and external foreground measurements showed input focus returning to explorer/Orca.
+- Fix: OS-input injection is now gated by an independent `GetForegroundWindow` comparison against the captured top-level HWND, foreground acquisition issues at most one activation request only when the oracle is false, and both real-input tests are serialized by a same-process mutex plus `--test-threads=1` in the canonical lane.
+- Typed classification: initial foreground refusal, foreground loss, preflight ineffectiveness, and unsupported backends are recorded as `not_run`/`unsupported` in `verdict-real-os-input-widget-windows.json`; they are not reported as passes. The rf313/rf1248 scenario artifact schema and scope were not changed.
+- Canonical lane: `mise run test-ui-real-os-scenario` passed with both `real_os_input_scenario` and `real_os_input_widget` under `--test-threads=1`.
+- Isolated reruns: three consecutive `cargo test -p ruviform-ui-gpui --features real-scenario --test real_window real_os_input_widget -- --exact` runs all exited 0 and passed. Per-run verdict copies are `verdict-real-os-input-widget-windows-run1.json` through `run3.json`; each records `is_target=true` for initial/acquired/final foreground.

@@ -1,0 +1,50 @@
+{
+  "schema": "rf1252-real-os-input-widget/v1",
+  "issue": 1252,
+  "scope": [
+    "real_os_input_widget"
+  ],
+  "lane": "windows-sendinput-input-widget",
+  "driver": "real-os",
+  "input_method": "win32-SendInput",
+  "verdict": "pass",
+  "failure_cause": "none",
+  "reasons": [],
+  "serialization": {
+    "same_process": "static mutex in real_window.rs",
+    "cargo_lane": "--test-threads=1"
+  },
+  "environment": {
+    "os": "windows",
+    "arch": "x86_64",
+    "os_version": "Microsoft Windows 11 Pro",
+    "gpu": "NVIDIA GeForce RTX 4070 SUPER",
+    "scale_factor": null,
+    "revision": "0.1.0",
+    "timestamp_unix": 1796854380
+  },
+  "foreground": {
+    "initial": {
+      "window": "w1",
+      "target_os_handle": 5771086,
+      "foreground_os_handle": 5771086,
+      "foreground_process_id": 6596,
+      "is_target": true
+    },
+    "acquired": {
+      "window": "w1",
+      "target_os_handle": 5771086,
+      "foreground_os_handle": 5771086,
+      "foreground_process_id": 6596,
+      "is_target": true
+    },
+    "final": {
+      "window": "w1",
+      "target_os_handle": 5771086,
+      "foreground_os_handle": 5771086,
+      "foreground_process_id": 6596,
+      "is_target": true
+    }
+  },
+  "cases_completed": 3
+}
