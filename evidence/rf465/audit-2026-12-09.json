@@ -1,0 +1,167 @@
+{
+  "schema": "rf465-line-removal-audit/1",
+  "generated": "2026-12-09",
+  "issue": "https://github.com/scarecrow173/ruviform/issues/465",
+  "slice": "non-destructive latest inventory refresh; no physical removal",
+  "target_sha": {
+    "ruviform": "627b2929406210d21d3c0100b5377cf939f08130",
+    "audio-lens": "0dd5d1b4b8e480d790c099fbb7c3345c8ee93d8d",
+    "synvelis": "ec6aca347475669b50b49dbf35e3b31af9c33a19"
+  },
+  "target_sha_notes": {
+    "ruviform": "origin/main HEAD 627b2929 (2026-12-08T11:47:29+09:00); audit worktree started clean",
+    "audio-lens": "origin/main HEAD 0dd5d1b4; clean checkout; read-only",
+    "synvelis": "origin/main HEAD ec6aca34; clean checkout; read-only"
+  },
+  "consumer_pins": {
+    "audio-lens": {
+      "pin": "3fcdc3ed2f6cc7a88cb4614ac769dac3044d4c3d",
+      "unique_ruviform_pin": true,
+      "ruviform_package_count": 25,
+      "includes_ruviform_ui_webview": false,
+      "relation": "ruviform HEAD の ancestor（30 commits behind）。synvelis pin の ancestor。D1/D2 撤去 commit 16844674 を含む"
+    },
+    "synvelis": {
+      "pin": "437aaa8ab81a23c92915573dcd56c50fbb817899",
+      "unique_ruviform_pin": true,
+      "ruviform_package_count": 36,
+      "includes_ruviform_ui_webview": true,
+      "relation": "ruviform HEAD の ancestor（28 commits behind）。audio-lens pin の descendant。D1/D2 撤去 commit 16844674 を含む"
+    },
+    "tuple": "AL/SV で pin が分岐しており同一 SHA tuple ではない。両 pin は現行 ruviform main の ancestor"
+  },
+  "issue_states": {
+    "ruviform#419": "CLOSED — GPUI 後継 ADR 採用判定",
+    "ruviform#262": "CLOSED",
+    "ruviform#388": "CLOSED",
+    "ruviform#389": "CLOSED",
+    "ruviform#532": "CLOSED",
+    "ruviform#294": "CLOSED",
+    "ruviform#464": "CLOSED",
+    "audio-lens#127": "OPEN — consumer 追従・回帰",
+    "audio-lens#189": "OPEN — webview surface は撤去済み、撤去後検証が残る",
+    "synvelis#114": "OPEN — 製品 Native GUI 受入",
+    "synvelis#176": "OPEN — Plugin Native Dock 受入",
+    "synvelis#232": "OPEN — ruviform-ui-webview dep/feature/bin/frontend は現役"
+  },
+  "audit_commands": [
+    {
+      "id": "rf-paths",
+      "command": "test -e and fd over ruviform paths",
+      "result": "crates/ruviform-ui-webview、ui/{core,components,viz,binding,guitest}、ui/guitest/fixtures、poc/{ui,plugin-gui}、crates/ruviform-ui-{gpui,test}、crates/ruviform-viz、crates/ruviform-cli-sample は present。ui/showcase と ui/browser-test は absent"
+    },
+    {
+      "id": "pins",
+      "command": "parse Cargo.lock package sources in both consumer checkouts",
+      "result": "AL pin 3fcdc3ed（25 packages, ruviform-ui-webview 0件）; SV pin 437aaa8a（36 packages, ruviform-ui-webview 1件）。各 repo 内で単一 SHA"
+    },
+    {
+      "id": "al-state",
+      "command": "test -e and rg in audio-lens checkout",
+      "result": "al-gui.rs、crates/al-gui/assets、.github/actions/webview-verify、ui/vendor/ruviform は absent。al-desktop.rs は present。Cargo.toml/Cargo.lock に ruviform-ui-webview なし。mise/CI の webview lane なし（gpui action 内の歴史 comment のみ）。ui/src は vendor 生成物を import し、sync PACKAGES は ui/core,components,binding,viz"
+    },
+    {
+      "id": "sv-state",
+      "command": "test -e and rg in synvelis checkout",
+      "result": "synvelis.rs、synvelis-native.rs、assets.rs、ui/src、ui/vendor/ruviform、synvelis-workspace は present。ruviform-ui-webview optional dep/feature/bin/EmbedAssets/run_multi/detect_backend が現役。mise に check/lint/test-app-webview と webview dev/build task があり、GitHub workflows には webview 文字列なし。ui-verify job は frontend headless TS lane として残る"
+    },
+    {
+      "id": "zero-candidates",
+      "command": "rg ui/(showcase|browser-test) in active source/config surfaces",
+      "result": "ruviform/AudioLens/Synvelis すべて exit 1（active reference なし）。docs/evidence の歴史記述は依存とみなさない"
+    },
+    {
+      "id": "fixture-sharing",
+      "command": "rg guitest/fixtures in crates and ui",
+      "result": "crates/ruviform-ui/tests/ipc_conformance.rs:24 と crates/ruviform-ui-webview/src/scheme.rs:308 が直接読む。SV ui/test/conformance.test.ts は @ruviform/ui-guitest を import"
+    },
+    {
+      "id": "alternative-oracles",
+      "command": "parse [tasks.*] in mise.toml and job names in ci.yml",
+      "result": "driver-neutral/headless/GPUI/plugin-dock oracle tasks、legacy webview lane tasks、5 package ui/* npm lane tasks はすべて存在。CI jobs verify/ui-verify/ui-verify-macos/ui-gpui-verify/ui-gpui-verify-macos/ui-gpui-offscreen-verify も存在。browser/showcase/PLAYWRIGHT_BROWSERS_PATH は ci.yml にない"
+    }
+  ],
+  "line_decisions": [
+    {
+      "id": "D1",
+      "path": "ui/browser-test",
+      "decision": "撤去済み（再確認）",
+      "reason": "2026-12-05 の原子撤去が現行 main に存在し、active reference sweep は 3 repo とも exit 1"
+    },
+    {
+      "id": "D2",
+      "path": "ui/showcase",
+      "decision": "撤去済み（再確認）",
+      "reason": "D1 と同じ原子撤去が現行 main に存在し、active reference sweep は 3 repo とも exit 1"
+    },
+    {
+      "id": "D3",
+      "path": "crates/ruviform-ui-webview",
+      "decision": "保留",
+      "reason": "Synvelis が optional dep/feature/bin/assets で現役利用。SV #232/#114/#176 と AL #189/#127 が OPEN"
+    },
+    {
+      "id": "D4",
+      "path": "ui/core ui/components ui/viz ui/binding",
+      "decision": "保留",
+      "reason": "AL/SV の vendor 対象で現役利用。AL ui/vendor は gitignore 生成物で checkout には未展開だが sync 契約と source import は現役"
+    },
+    {
+      "id": "D5",
+      "path": "ui/guitest/src",
+      "decision": "保留",
+      "reason": "SV vendor と ui/test/conformance.test.ts が現役利用"
+    },
+    {
+      "id": "D6",
+      "path": "crates/ruviform-ui 旧 API 面",
+      "decision": "保留",
+      "reason": "SV host/workspace、AL desktop.rs、ruviform-ui-test、crate tests が現役利用"
+    },
+    {
+      "id": "D7",
+      "path": "legacy ui-* mise lanes / ui-verify CI / consumer-verify consumer tasks",
+      "decision": "保留",
+      "reason": "vendored package と WebView adapter の現行検証に使用。browser/showcase 専用分のみ撤去済み"
+    },
+    {
+      "id": "D8",
+      "path": "ui/guitest/fixtures",
+      "decision": "例外（削除禁止）",
+      "reason": "rvf.ipc.v1/rvf://data の共用正本 corpus。現行 ruviform-ui ipc_conformance が直接依存"
+    },
+    {
+      "id": "D9",
+      "path": "poc/ui poc/plugin-gui",
+      "decision": "例外（保持）",
+      "reason": "歴史的 PoC。独立 workspace で root members 外。Issue の保管方針に従いコードごと保持"
+    },
+    {
+      "id": "D10",
+      "path": "audio-lens legacy WebView surface",
+      "decision": "保留（consumer repo・surface 撤去済み）",
+      "reason": "webview dep/feature/bin/assets/webview CI は撤去済み。AL #189/#127 は OPEN。ui/ headless TS と vendored ui/{core,components,binding,viz} は現役"
+    },
+    {
+      "id": "D11",
+      "path": "synvelis legacy WebView surface",
+      "decision": "保留（consumer repo）",
+      "reason": "ruviform-ui-webview dep/feature/bin/frontend/vendor/guitest が現役。SV #232/#114/#176 が OPEN"
+    }
+  ],
+  "protected_assets": [
+    "crates/ruviform-ui/src/ipc.rs の rvf.ipc.v1 schema と ui/guitest/fixtures の versioned corpus",
+    "crates/ruviform-ui/src/{driver,view,behavior,dock,native_slot,service,runtime}.rs の Driver-neutral 契約",
+    "crates/ruviform-ui-gpui・crates/ruviform-ui-test・Semantic/headless Scenario・rvf.uitest.v1・golden/windowed/real-scenario lanes",
+    "crates/ruviform-viz の独立可視化プリミティブ（ui/viz の DOM renderer とは別）",
+    "crates/ruviform-cli-sample と両 consumer の headless CLI（al-cli/synvelis-cli）",
+    "AudioLens al-desktop/GPUI lanes、Synvelis synvelis-native/syn-ctl/uitest、両 consumer の driver-neutral service/workspace 契約",
+    "Synvelis build.rs/tools/check-ruviform-rev.mjs の単一 revision guard"
+  ],
+  "notes": [
+    "本 audit は非破壊。物理削除、feature 無効化、consumer repo 変更、CI 変更を行っていない",
+    "consumer pin は単一 tuple ではなく AL 3fcdc3ed / SV 437aaa8a に分岐している",
+    "crates/ruviform-ui-webview には既に legacy/preview 注記があるが、lib.rs の consumer 例は AL 撤去以前の記述を残す。本 audit ではコード注記を変更せず、台帳側で現行状態を正本化する",
+    "P2 全体は NotRun。D1/D2 以外の撤去可能宣言はしない"
+  ]
+}
