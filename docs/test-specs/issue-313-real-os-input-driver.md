@@ -94,7 +94,12 @@ mise run example-ui-gpui-real-os-multiwindow-smoke
   `window_geometry`）、`capture_physical` を使わないこと、aim 対象が
   `gain`/`seek` に限られること、Button/Table aim が `not_run` であること、
   measured `scale_factor` が 1.0 なら非 1.0 real-OS coverage が `not_run`
-  であることを機械可読に保持する。
+  であることを機械可読に保持する。本 artifact の `button_table_aim`
+  `not_run` はこの fixture が Button/Table を mount しないことを示す
+  だけで、Button/Table の real-OS aim 自体は別 lane
+  `evidence/rf1248/verdict-real-os-input-button-table-windows.json`
+  （`rf1248-real-os-button-table-aim/v1`、measured `scale_factor` 1.0
+  で pass、非 1.0 scale は `scale_factor_non_1` = `not_run`）が記録する。
 - `verdict`: `pass` / `fail` / `not_run` / `unsupported` /
   `environment_blocked`。
 - `environment`: OS/arch/os_version/GPU/scale_factor/revision/timestamp

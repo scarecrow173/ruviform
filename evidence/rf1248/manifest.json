@@ -58,6 +58,15 @@
       "schema": "rvf.driver-lab.evidence/v1",
       "verdict": "mixed",
       "scope": "driver-lab JSONL emitted by the same lane run across all three tests"
+    },
+    {
+      "path": "evidence/rf1245/painted-bounds-oracle.json",
+      "sha256": "ade83747eded5aaee65d6bea5978205212c6a9c2a40258272da2d635c96462d6",
+      "schema": "rf1245-painted-bounds/v2",
+      "verdict": "pass",
+      "test": "painted_bounds (headless gpui-test)",
+      "generated_at_commit": "4f625e23925f75a4d55731ff5d9a9b9b12a23f38",
+      "scope": "Button/Table painted_input_target oracle at gpui-test scale_factor 2.0; coverage note rebound to the real-OS button-table artifact by the provenance-rebind commit — a descendant of code_under_test.commit that leaves the real-OS lane code untouched, so the artifacts above still bind 74ea5046"
     }
   ],
   "oracles": {

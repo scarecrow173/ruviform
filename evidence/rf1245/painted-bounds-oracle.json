@@ -6,12 +6,12 @@
     "lane": "cargo test -p ruviform-ui-gpui --features gpui-test --test painted_bounds (headless gpui-test)",
     "api_under_test": "GpuiDriver::painted_input_target",
     "environment_kind": "headless-gpui-test",
-    "commit": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
-    "worktree_dirty_at_generation": true,
+    "commit": "4f625e23925f75a4d55731ff5d9a9b9b12a23f38",
+    "worktree_dirty_at_generation": false,
     "os": "windows",
     "arch": "x86_64"
   },
-  "coverage_note": "Button/Table positive oracle coverage is direct headless gpui-test evidence at the fixed non-1.0 test-platform scale factor 2.0. The scale-factor expectation comes from gpui's TestWindow implementation, not from PaintedComponent.scale_factor. This lane has no OS window and proves no real-OS input. The current real-OS input artifact is evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json, which carries its own generation provenance, measured scale factor, and coverage limits. Button/Table real-OS aim coverage is NotRun.",
+  "coverage_note": "Button/Table positive oracle coverage is direct headless gpui-test evidence at the fixed non-1.0 test-platform scale factor 2.0. The scale-factor expectation comes from gpui's TestWindow implementation, not from PaintedComponent.scale_factor. This lane has no OS window and proves no real-OS input and no OS pixel readback. Real-OS coverage lives in separate artifacts bound to GpuiDriver::painted_input_target: evidence/rf1248/verdict-real-os-input-button-table-windows.json records Button/Table painted-bounds aim passing through window_geometry + Win32 SendInput at the measured scale_factor 1.0 (its scale_factor_non_1 field is not_run — non-1.0 scale aim needs a >100% DPI display), and evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json covers the same aim path for the gain/seek controls. Neither real-OS artifact validates capture_physical.",
   "oracle_provenance": {
     "scale_factor": {
       "verdict": "pass",
@@ -34,9 +34,9 @@
   },
   "coverage_limitations": [
     {
-      "lane": "real_os_button_table_aim",
+      "lane": "real_os_non_1_scale_input_aim",
       "verdict": "not_run",
-      "reason": "the real-OS input fixture aims only the gain and seek continuous controls"
+      "reason": "both real-OS aim artifacts measured window scale_factor 1.0 on this host; non-1.0 scale aim coverage requires a >100% DPI display — see scale_factor_non_1 in the verdict JSONs and evidence/rf1248/manifest.json"
     },
     {
       "lane": "real_os_capture_physical_conversion",
