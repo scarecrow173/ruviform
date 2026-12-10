@@ -3,7 +3,7 @@
   "issue": "ruviform#1242",
   "supersedes": "rf1242.docked-capability-boundary.v3",
   "revision": {
-    "verified_commit_sha": "fb1307d277933004d5b8500803f504650b45ac8c",
+    "verified_commit_sha": "494bc678a68978580750a48c541d9d579cedd6cf",
     "implementation_commit_sha": "ead093feff39ab1038187a907de4084d57b57d05",
     "evidence_commit_sha": null,
     "evidence_commit_note": "The commit carrying this file is evidence-only on top of verified_commit_sha. A committed file cannot contain its own commit hash; the raw logs bind verification to verified_commit_sha, and the PR body binds the final evidence-only head externally."
@@ -14,14 +14,14 @@
     "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
   },
   "artifact_hashes_sha256": {
-    "l1_runner": "7252c0382a734a9ba38c336940a577e883c53d7b7975fb7cccf2ab2afad951de",
-    "l1_video_runner": "6846b0368b53ad1a6469f62d01acf72e06de74510857ecb4bb5b2c1399599876",
+    "l1_runner": "e346a1ba1706d06207e3d449e188c7c9652aa4c4cfa5278beee13bfc3efdaa3a",
+    "l1_video_runner": "3c0f756e602e90eeebcfe839becc01e8016c581c95bd0254a4c6fd3ec5e89e7b",
     "test_vst3_l1_runner": "7269dc06c1a0946214de1e230110f72a010fbccd03729a8c18012b219d63c65e"
   },
   "raw_artifacts": {
     "canonical_verify": {
       "path": "evidence/rf1242/raw/canonical-verify-docked-capability.txt",
-      "sha256": "73c41560a810bc23db14e10261ca44b0a66ff82b3a17643f874aa8e030722a3a"
+      "sha256": "b9d1a68a06ead5f24bec2849a1f4eb4e1e6ea0dc184a5613893b8c905af1800f"
     }
   },
   "verdict_vocabulary": {
@@ -57,7 +57,8 @@
       "crates/ruviform-plugin-host/tests/editor_session_l1.rs::l1_docked_open_degrades_to_floating_only_explicitly",
       "crates/ruviform-plugin-export/tests/l1_runner_e2e.rs::e2e_gui_defined_rejections_are_window_independent",
       "crates/ruviform-plugin-test-vst3/tests/l1_generic_artifact_runner_e2e.rs::generic_artifact_runner_serves_*_from_arbitrary_staging_path (GUI_DOCKED bit asserted clear)",
-      "crates/ruviform-plugin-host/src/l1/mod.rs::gui_gate_keeps_docked_and_floating_capabilities_distinct"
+      "crates/ruviform-plugin-host/src/l1/mod.rs::gui_gate_keeps_docked_and_floating_capabilities_distinct",
+      "crates/ruviform-plugin-host/tests/l1_proxy_e2e.rs::gui_defined_rejection (capabilities:0 child refuses OpenGui{Floating}, OpenGui{Docked} and the post-open family pre-wire)"
     ]
   },
   "lanes": {
@@ -143,17 +144,21 @@
     }
   },
   "canonical_verification": {
-    "verified_commit_sha": "fb1307d277933004d5b8500803f504650b45ac8c",
+    "verified_commit_sha": "494bc678a68978580750a48c541d9d579cedd6cf",
     "fmt_check": "Pass — exit_code 0",
-    "check": "Pass — cargo check --locked --all-targets for ruviform-plugin-core, ruviform-plugin-export, ruviform-plugin-host; each exit_code 0",
-    "lint": "Pass — cargo clippy for the same three packages; each exit_code 0 (clippy::match_same_arms on the run_verb docked backstop was caught and fixed in fb1307d2 before this run)",
-    "plugin_core": "Pass — 179 unit + 11 param_snapshot + 14 transport_scheduler + 8 video_contract + 37 unit-integration + 2 doctests; exit_code 0",
-    "plugin_export": "Pass — 11 unit; l1_runner_e2e 29; l1_video_runner_e2e 20; doctests 2; exit_code 0",
-    "plugin_host": "Pass — 311 unit; editor_session 58; driver 18; editor_session_l1 7; gui_request 8; delivery 5; detach 6; proxy 238; scale 162 (6 ignored); supervisor 23; video 36; graph 15; doctests 3; exit_code 0. The two rf#1242 pins ran by name in the same log: windows::l1_docked_attach_is_a_typed_fail_closed_verdict and windows::l1_docked_open_degrades_to_floating_only_explicitly, both ok",
-    "not_run": "mise run test-rt — no RT-path files touched; ui-gpui check/lint/test — no UI capability files touched",
-    "raw_log": "evidence/rf1242/raw/canonical-verify-docked-capability.txt"
+    "check": "Pass — cargo check --locked --all-targets for ruviform-plugin-core, ruviform-plugin-export, ruviform-plugin-host, ruviform-plugin-vst3, ruviform-plugin-test-vst3, ruviform-plugin-clap, ruviform-plugin-test-clap; each exit_code 0",
+    "lint": "Pass — cargo clippy for the same seven packages; each exit_code 0",
+    "plugin_core": "Pass — 179 lib unit + 11 param_snapshot + 14 transport_scheduler + 8 video_contract integration + 39 doctests (37 + 2 compile-fail, two rustdoc result lines under one Doc-tests section); exit_code 0",
+    "plugin_export": "Pass — 11 unit; l1-runner/l1-video-runner bins 0; l1_runner_e2e 29; l1_video_runner_e2e 20; doctests 2; exit_code 0",
+    "plugin_host": "Pass — 311 unit; editor_session 58; editor_session_driver 18; editor_session_l1 7; gui_request 8; l1_delivery_budget_e2e 5; l1_detach_receipt 6; l1_proxy_e2e 238; l1_scale_probe 162 (6 ignored); l1_supervisor_e2e 23; l1_video_e2e 36; plugin_graph_e2e 15; worker bins 0; doctests 3; exit_code 0. The two rf#1242 pins ran by name in the same log via filter l1_docked (windows::l1_docked_attach_is_a_typed_fail_closed_verdict, windows::l1_docked_open_degrades_to_floating_only_explicitly, both ok), plus l1_proxy_e2e::gui_defined_rejection ok — it now pins OpenGui{Docked} refusal on a capabilities:0 child alongside the floating verb and post-open family",
+    "not_run": "mise run test-rt — no RT-path files touched; ui-gpui check/lint/test — no UI capability files touched; real-plugin adapter e2e lanes (#[ignore]d, require built fixture cdylibs + dedicated mise lanes) not executed — their changed files are comment/oracle-only and covered by check/lint/test compile lanes",
+    "raw_log": "evidence/rf1242/raw/canonical-verify-docked-capability.txt",
+    "plugin_vst3": "Pass — 44 lib unit; l1_real_adapter_e2e compiled, all cases #[ignore]d real-plugin lanes (0 run); doctests 0; exit_code 0. assert_gui_refusals oracle updated to the v15 either-GUI-bit rule (comment + mask check only — the ignored lane itself is unchanged in scope)",
+    "plugin_test_vst3": "Pass — 122 lib unit (2 ignored); host_path 31 (1 ignored); 8 real-plugin e2e targets compiled with all cases #[ignore]d (0 run); doctests 0; exit_code 0",
+    "plugin_clap": "Pass — 55 lib unit; l1_real_adapter_e2e compiled, all cases #[ignore]d (0 run); doctests 3; exit_code 0. Same assert_gui_refusals oracle update as plugin-vst3",
+    "plugin_test_clap": "Pass — 91 lib unit (1 ignored); host_path 31 (2 ignored); 8 real-plugin e2e targets compiled with all cases #[ignore]d (0 run); doctests 0; exit_code 0"
   },
-  "artifact_binding": "runner binary SHA-256 recorded under artifact_hashes_sha256 for the artifacts this slice's verification built and exercised (l1-runner is the binary editor_session_l1 spawns; test-vst3 l1-runner is the generic artifact runner whose GUI_DOCKED-clear advertisement the pinned tests assert). Fixture cdylib hashes from the v3 record are unchanged — this slice did not rebuild or re-run the real-plugin fixture lanes",
+  "artifact_binding": "runner binary SHA-256 recorded under artifact_hashes_sha256 for the artifacts this verification built and exercised: l1-runner and l1-video-runner were rebuilt under 494bc678 (hashes updated to the current build outputs); test-vst3 l1-runner binding carries over unchanged from the earlier dedicated-lane build — this slice touched no runner/plugin source, only host/core docs, test comments and test oracles. Fixture cdylib hashes from the v3 record are unchanged — this slice did not rebuild or re-run the real-plugin fixture lanes",
   "out_of_scope": [
     "cross-process WS_CHILD/SetParent docked attach implementation (Issue #115 banned topology; needs a separate approved ADR)",
     "in-process create_sendable factory semantics",
