@@ -140,8 +140,8 @@ consumer は diagnostics coverage を root cause analysis と fallback attributi
 | observer off silent/no observation | `frame_ring_diagnostics_disabled_produces_no_observation`, `frame_ring_diagnostics_stay_silent_until_opted_in` |
 | warmup geometry/coverage | `frame_ring_diagnostics_warmup_records_stream_geometry`, `frame_ring_diagnostics_expose_cursor_spans_coverage_and_identity` |
 | warmup straddle splits negative/real coverage | `frame_ring_diagnostics_warmup_straddle_scans_real_portion`, `frame_ring_diagnostics_live_drain_splits_warmup_straddle_coverage` |
-| normal positive validated span | `frame_ring_diagnostics_positive_span_reports_validated_coverage` |
-| missing completion/occupant | `frame_ring_diagnostics_missing_completion_reports_missing_coverage` |
+| normal positive validated span | `frame_ring_diagnostics_positive_span_reports_validated_coverage`, `frame_ring_diagnostics_live_drain_reports_validated_positive_span` |
+| missing completion/occupant | `frame_ring_diagnostics_missing_completion_reports_missing_coverage`, `frame_ring_diagnostics_live_drain_reports_missing_completion_coverage` |
 | pending completion/provisional exact span | `frame_ring_diagnostics_pending_contributor_reports_provisional_span` |
 | held completion ordering/provisional span | `frame_ring_diagnostics_held_completion_tracks_ordering_promotion` |
 | late invalidation exact span | `frame_ring_diagnostics_late_invalidation_reports_exact_invalidated_span` |
@@ -159,6 +159,6 @@ consumer は diagnostics coverage を root cause analysis と fallback attributi
 | observer on RT no-alloc | `rt_frame_ring_diagnostics_enabled_process_no_alloc` |
 | observer off RT no-alloc | `rt_frame_indexed_metadata_process_no_alloc` |
 | reattach lifecycle / stale control non-leak | `frame_ring_diagnostics_session_is_attach_scoped_across_leg_reuse` |
-| non-promotion/capability boundary | `frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s4` |
+| non-promotion/capability boundary | `frame_indexed_pcm_v1_is_declared_but_never_positive_in_impl_s4`, `frame_ring_diagnostics_live_drain_reports_validated_positive_span`（drained validated record が surface を昇格させないことも同 test が確認） |
 
 OS-L1 3OS、GUI-L2、EXT-L3 のうち local lane で実行できないものは、実行した SHA・理由・人手確認手順を PR Verification と `evidence/rf1226/verification.md` に記録する。未実施を Pass と書かない。
