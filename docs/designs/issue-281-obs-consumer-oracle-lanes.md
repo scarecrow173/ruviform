@@ -4,7 +4,7 @@ type: "design"
 status: "approved"
 title: "Issue #281 OBS consumer oracle lanes — 設計"
 created: "2026-11-30"
-updated: "2026-12-10"
+updated: "2026-12-12"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -133,3 +133,28 @@ consumer 製品 owner は従来どおり AL `scarecrow173/audio-lens#127`、SV `
 2026-12-10 の immutable reference snapshot 照合では、PR #1250 の positive real emitter evidence（consumer-verify run `48384770194`、ruviform `2cd871a5e17f0728cd93f59050b5d004e91231bf`、audio-lens `3d117bafbb2d69ddb78baa8f98c59bffa4664ed0`、synvelis `43684a6c2dcfc398f422b19951338224f0b70a43`）を上記 handoff unit へ正規化した。正本は `evidence/rf281/obs06-acceptance-handoff-2cd871a5.json` の `handoffCases`（47 lane rows + 7 acceptance gap rows）であり、人向け索引は `evidence/rf281/obs06-acceptance-handoff-2cd871a5.md`、case-level 台帳は `evidence/rf281/obs06-case-ledger-2cd871a5.md` とする。
 
 この payload は formal handoff の routing input であり、handoff completion や overall acceptance Pass ではない。`obsEmitterEvidence` は evidence-only rows であり、`handoffCases` / lane verdict / overall acceptance へ昇格しない。fixed tuple は 2026-12-10T07:00:26Z snapshot の両 consumer lock pin `f72495a5`、ruviform main `e1fea42a`、AudioLens main `20926460`、Synvelis main `72beaecd` から古いため、reference-snapshot acceptance は `NotRun` のままである。この snapshot は immutable provenance であり、後続 main/lock 更新で書き換えない。再検証は新しい ruviform candidate と両 consumer resolved SHA を同一 run/attempt に固定した consumer-verify 再 dispatch を必要とする。
+
+## 追記: provenance 契約（2026-12-12）
+
+本 Issue の検証証跡は、検証対象（Verification Subject）と証跡保存 Commit（Evidence Commit）を分離する。Commit 自身の確定 SHA を当該 Commit 内へ埋め込むことは要求しない。これは Git の構造上成立せず、証跡追記のたびに要求が再発するためである。
+
+```text
+Immutable Verification Subject
+    |  Execute verification
+    v
+Verification Result
+    |  Persist evidence
+    v
+Evidence Commit
+    |  Verify equivalence / delta externally
+    v
+Final-head Attestation
+```
+
+- **Verification Subject**: 検証時点で固定された対象。`evidence/rf281/final-head-validation/verification-manifest.json` の `verificationSubject` が repository、commit SHA、tree SHA、検証 scope、検証器、検証入力の識別情報を保持する。
+- **Verification Result**: `verificationResult` が実行コマンド、exit code、CI run id/attempt、case 別結果、Artifact SHA-256、git blob SHA、検証環境、未実施範囲を保持する。
+- **Evidence Commit**: Verification Result を永続化する Commit。manifest を含む Commit の SHA は内部に記録せず、`git log -1 --format=%H -- evidence/rf281/final-head-validation/verification-manifest.json` または PR head で外部から識別する（`evidence/rf1248/manifest.json` と同じ方式）。
+- **Final-head Attestation**: Subject と最終 HEAD の関係は Commit 外部で確定する。第一の根拠は `evidence/rf281/verify-provenance.mjs` が実行する再計算可能な検証記録（subject の祖先関係、scope 交差、Artifact digest を機械検査する）。第二は Evidence Head に対する `ci.yml` workflow_dispatch run であり、GitHub Check Run / Artifact として外部に残る。PR 本文は人間向け参照に留め、機械的契約の唯一の根拠にしない。Attestation のためだけの Commit 連鎖は作らない。
+- **Verification Equivalence**: Subject 検証後の Commit は `verificationSubject.verificationInputs` との交差で判定する。対象には production code、build config、Cargo dependency resolution、workflow、検証 script、fixture、期待値、入力 Artifact、集約・判定ロジックを含む。`evidence/**` 配下でも strict-ingest の入力 Artifact（両 consumer evidence JSON・保存済み aggregate）や `verify-provenance.mjs` 自身は検証対象であり、ledger・説明文・検証出力のみが非対象である。交差が空なら `EquivalentToVerifiedSubject`、HEAD が Subject と一致すれば `ExactHeadVerified` と区別して記録し、交差があれば等価としない。
+
+negative control は既存の `ci/consumer-verify` contract test（`mise run test-ci-consumer-verify`）と `verify-provenance.mjs` の digest/scope 検査で担保する。検証対象 SHA の不一致、入力 Artifact 改変、検証器・Oracle 変更（`ci/consumer-verify/**`・`verify-provenance.mjs` は verificationInputs）、Case identity 不一致、必須 Artifact 欠落、古い結果の誤転用（run/attempt・tuple identity の fail-closed 照合）を検出できる。
