@@ -74,3 +74,28 @@ rows, `run` button, selectable tabs; tabs mounted but unexercised).
   only when `window_geometry` actually measures a non-1.0 factor.
 - `capture_physical` conversion stays covered by the headless `painted_bounds`
   lane (`evidence/rf1245/painted-bounds-oracle.json`), not claimed here.
+
+## Provenance rebind addendum (2026-12-10, `wip/1248-scale-provenance`)
+
+Issue #1248 follow-up: the rf1245 headless oracle artifact's coverage note
+still claimed Button/Table real-OS aim was `NotRun` — stale after the
+`real_os_input_button_table` lane landed above.
+`tests/painted_bounds.rs` (`write_positive_evidence`) now binds the note to
+`verdict-real-os-input-button-table-windows.json` (pass at measured
+`scale_factor` 1.0) and lists only the genuine remaining gaps under
+`coverage_limitations`: `real_os_non_1_scale_input_aim` and
+`real_os_capture_physical_conversion`, both `not_run`. The rf313 test-spec
+(`docs/test-specs/issue-313-real-os-input-driver.md`) now points at the
+rf1248 artifact so its `button_table_aim` `not_run` is not misread as
+missing coverage.
+
+`evidence/rf1245/painted-bounds-oracle.json` was regenerated at code commit
+`4f625e23` (`worktree_dirty_at_generation=false`); its measured records are
+unchanged — only provenance fields differ. The real-OS artifacts above are
+unchanged: this rebind touches only the headless evidence generator and
+docs, so the `real_window.rs`/`src/` code under test is identical to
+`74ea5046` and the real-OS lane was not re-run for it.
+
+Re-verified on this head: `mise run fmt-check`, `check`/`lint`/`test
+ruviform-ui`, `check-ui-gpui`/`lint-ui-gpui`/`test-ui-gpui` — all Pass;
+`painted_bounds` 7/7 including the evidence-writing test.
