@@ -1448,15 +1448,17 @@ pub enum Reply {
 }
 
 /// The `mode` vocabulary of [`Command::OpenGui`] — how the child
-/// attaches the plugin editor (wire v6, Issue #872/#882).
+/// attaches the plugin editor (wire v6, Issue #872/#882; the
+/// docked negotiation bit landed at wire v15, rf#1242).
 ///
-/// `Floating` is the only implemented value: the child opens the GUI
-/// in a runner-owned floating window. `Docked` is defined but
-/// unimplemented — the wire assigns it a value now so a future
-/// docked design lands without a payload change; decode accepts it
-/// and the child answers `Err(HostError::Unsupported)` — a defined
-/// reply, not a decode rejection. Any other wire byte is
-/// [`WireError::Malformed`].
+/// `Floating` is the mechanism the production runners implement:
+/// the child opens the GUI in a runner-owned floating window.
+/// `Docked` is defined vocabulary whose implementation is
+/// negotiated per child — only a child advertising
+/// [`WIRE_CAPABILITY_GUI_DOCKED`] may accept it; every other child
+/// answers `Err(HostError::Unsupported)`, a defined reply rather
+/// than a decode rejection or a silent floating substitution. Any
+/// other wire byte is [`WireError::Malformed`].
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API
 /// policy — new modes arrive only with a [`WIRE_VERSION`] bump.
@@ -1467,7 +1469,8 @@ pub enum Reply {
 pub enum OpenGuiMode {
     /// Floating window owned by the runner (the v6 implementation).
     Floating,
-    /// Docked inside the host layout — defined, unimplemented.
+    /// Docked inside the host layout — defined; implemented only by
+    /// children advertising [`WIRE_CAPABILITY_GUI_DOCKED`].
     Docked,
 }
 

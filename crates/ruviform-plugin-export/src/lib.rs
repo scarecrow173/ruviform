@@ -681,13 +681,16 @@ impl Runner {
     /// resolve precedes everything (the shared dispatch order), then
     /// the defined rejections that need no UI mechanism — `Docked`
     /// mode (the cross-process `WS_CHILD`/`SetParent` topology Issue
-    /// #115 banned) and every verb but `OpenGui` against a
-    /// surface-less instance (`CloseGui`'s settled no-surface
-    /// vocabulary, `InvalidValue`, generalized to the family) — then
-    /// the marshal boundary: spawn the UI thread lazily and hand the
-    /// verb over. The `gui_handle` bookkeeping is command-thread
-    /// state: set on an `Opened` reply, cleared on a successful
-    /// `CloseGui`, so `gui_handle.is_some()` ⟹ `self.gui.is_some()`.
+    /// #115 banned; this runner never advertises
+    /// [`wire::WIRE_CAPABILITY_GUI_DOCKED`], so the mode is refused
+    /// here before the lazy spawn/marshal — rf#1242) and every verb
+    /// but `OpenGui` against a surface-less instance (`CloseGui`'s
+    /// settled no-surface vocabulary, `InvalidValue`, generalized to
+    /// the family) — then the marshal boundary: spawn the UI thread
+    /// lazily and hand the verb over. The `gui_handle` bookkeeping is
+    /// command-thread state: set on an `Opened` reply, cleared on a
+    /// successful `CloseGui`, so `gui_handle.is_some()` ⟹
+    /// `self.gui.is_some()`.
     #[cfg(windows)]
     fn dispatch_gui(
         &mut self,
@@ -699,6 +702,19 @@ impl Runner {
         };
         if entry.gui_handle.is_none() && !matches!(command, WireCommand::OpenGui { .. }) {
             return Err(HostError::InvalidValue);
+        }
+        // rf#1242: `OpenGui{Docked}` is a defined refusal that needs
+        // no UI mechanism — reject it before the lazy UI-thread spawn
+        // so a doomed verb never starts the GUI machinery. `run_verb`
+        // keeps the identical verdict as its totality backstop.
+        if matches!(
+            &command,
+            WireCommand::OpenGui {
+                mode: wire::OpenGuiMode::Docked,
+                ..
+            }
+        ) {
+            return Err(HostError::Unsupported);
         }
         let ui = match self.gui.as_mut() {
             Some(ui) => ui,

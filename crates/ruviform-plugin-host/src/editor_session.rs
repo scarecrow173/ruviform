@@ -2214,22 +2214,28 @@ impl EditorSessionOps for InProcessEditorOps<'_> {
 /// L1 editor-session ops: drives the out-of-process GUI path for
 /// one instance through the composite [`PluginHost`].
 ///
-/// The child's `Hello` carries the negotiated `GUI_FLOATING` bit —
-/// one mechanism bit covering the whole GUI verb family (the v6
-/// floating verbs plus the v8 editor verbs of Issue #630 — no new
-/// bit was assigned). Every op that produces wire traffic passes
-/// the `L1Instance::execute` gate: an unadvertised child answers
-/// the defined `Err(EditorOpError::Unsupported)` before a frame is
+/// The child's `Hello` carries the negotiated GUI mechanism bits —
+/// `GUI_FLOATING` (bit 0) and, since wire v15, `GUI_DOCKED` (bit 4)
+/// — plus the v8 editor verbs of Issue #630 riding the same family
+/// with no new bit. Every op that produces wire traffic passes
+/// the `L1Instance::execute` gate: `OpenGui` is mode-specific
+/// (`Floating` needs bit 0, `Docked` needs bit 4) while the
+/// post-open verb family is satisfied by either bit; an
+/// unadvertised child answers the defined
+/// `Err(EditorOpError::Unsupported)` before a frame is
 /// written. [`PluginHost::negotiated_gui_capabilities`] exposes
 /// the same mask to `capabilities`/`open` so a doomed `open` never
 /// spends a lease.
 ///
-/// Defined refusals that stay refused by design: `Docked` attach and
-/// `reattach` (Issue #115 owns the docked/reparent scope — the wire
-/// ships no `SetGuiParent` verb), and the plugin→host request channel
-/// (`drain_gui_requests`/`adjudicate_gui_request` — the wire has no
-/// request verbs, Issue #873's channel is L0-local). The ops never
-/// silently degrades to L0.
+/// Defined refusals that stay refused by design: `Docked` attach
+/// *unless the child advertises `GUI_DOCKED`* — the production
+/// artifact runners never do, so the negotiated check answers the
+/// typed `Unsupported` and no floating surface is substituted —
+/// and `reattach` (Issue #115 owns the docked/reparent scope — the
+/// wire ships no `SetGuiParent` verb), plus the plugin→host request
+/// channel (`drain_gui_requests`/`adjudicate_gui_request` — the wire
+/// has no request verbs, Issue #873's channel is L0-local). The ops
+/// never silently degrades to L0.
 ///
 /// **RT contract:** non-RT only — UI-thread only.
 pub struct L1EditorOps<'a> {
@@ -2266,9 +2272,10 @@ impl<'a> L1EditorOps<'a> {
 
     /// [`Self::new`] plus a lease redeemer — `open` redeems the
     /// session's opaque [`ParentSlotLease`] into the [`ParentLease`]
-    /// the wire `OpenGui` payload carries as the owner hint (not
-    /// child-window embedding — Issue #115's banned `SetParent`
-    /// topology stays refused).
+    /// the wire `OpenGui` payload carries (the floating owner hint,
+    /// or the dock parent for a `GUI_DOCKED`-advertising child —
+    /// Issue #115's banned `SetParent` topology stays refused
+    /// wherever the bit is unadvertised).
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     #[must_use]

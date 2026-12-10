@@ -965,10 +965,14 @@ impl PluginHost {
 
     /// The instance's negotiated capability mask — the `Hello`
     /// advertisement its L1 child carried (wire v6; `0` when the
-    /// child advertised nothing). The GUI verb family gates on
-    /// [`WIRE_CAPABILITY_GUI_FLOATING`](ruviform_plugin_core::wire::WIRE_CAPABILITY_GUI_FLOATING):
+    /// child advertised nothing). The GUI verb family gates per
+    /// mode on the two mechanism bits: `OpenGui{Floating}` needs
+    /// [`WIRE_CAPABILITY_GUI_FLOATING`](ruviform_plugin_core::wire::WIRE_CAPABILITY_GUI_FLOATING),
+    /// `OpenGui{Docked}` needs
+    /// [`WIRE_CAPABILITY_GUI_DOCKED`](ruviform_plugin_core::wire::WIRE_CAPABILITY_GUI_DOCKED)
+    /// (wire v15), and the post-open verbs are satisfied by either —
     /// an unadvertised instance answers the defined
-    /// `Err(HostError::Unsupported)` for the whole family before
+    /// `Err(HostError::Unsupported)` for the gated verb before
     /// any wire traffic.
     ///
     /// `Err(InvalidHandle)` for a stale/unknown handle;
