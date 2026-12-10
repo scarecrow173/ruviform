@@ -1012,7 +1012,7 @@ fn frame_ring_diagnostics_live_drain_reports_missing_completion_coverage() {
         assert_ne!(obs.expected_sequence, 0);
         assert_eq!(
             obs.output_source_start,
-            u64::from(index as u32) * u64::from(FRAMES)
+            u64::try_from(index).expect("record index fits u64") * u64::from(FRAMES)
         );
         assert_eq!(obs.output_source_frames, FRAMES);
         assert_eq!(
