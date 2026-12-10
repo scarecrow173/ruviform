@@ -4,7 +4,7 @@ type: "design"
 status: "approved"
 title: "Issue #465 Legacy WebView P0/P1 — 分類ポリシーと文書歴史化の設計"
 created: "2026-11-10"
-updated: "2026-12-09"
+updated: "2026-12-11"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -254,4 +254,28 @@ D1/D2 slice でその条件どおり撤去済み）。判定結果の現行正�
 - 現行正本は [inventory §6](../discovery/issue-465-legacy-webview-inventory.md)、
   `evidence/rf465/inventory.json`、`evidence/rf465/audit-2026-12-09.json`。
   本 slice は docs/evidence-only であり、コード注記も含む物理・CI・consumer
+  変更は行わない。
+
+## 現行化記録（2026-12-11）
+
+- 2026-12-11 の非破壊 read-only 再監査で、ruviform main `a06f0c0c`、
+  両 consumer の origin/main（AL `69ead2ea` / SV `2f86aba4`、git object
+  read-only。local checkout は両者 behind だが clean で webview 関連面に
+  差分なし）、consumer pin を再実測した。pin は AL/SV で**再収束**
+  （origin/main `41b54ecc` / checkout `b2526842`）し同一 tuple 状態。
+- D1/D2 `ui/browser-test`/`ui/showcase` は撤去済みを再確認。それ以外の
+  WebView crate、vendored `ui/*`、旧 API、legacy lane は consumer 依存の
+  ため保留。AL #189 は 2026-12-09 に COMPLETED close、SV #232/#114/#176・
+  AL #127 は OPEN のまま。
+- D6 の設計は変更しない。誤削除防止の保護行（headless CLI、
+  GPUI/native/uitest、driver-neutral composition 試験、revision guard、
+  SV `ruviform-midi-device` test-only dep）を維持し、`rvf.ipc.v1`・
+  `ui/guitest/fixtures`・独立 Viz・Driver-neutral/GPUI/Fake/Headless
+  契約を撤去対象から明示的に除外した。
+- `crates/ruviform-ui-webview/src/lib.rs` の stale な consumer 例を
+  doc comment で現行値へ修正（AL webview surface は PR #270 で撤去済み、
+  現行 consumer は Synvelis `synvelis` webview bin のみ）。
+- 現行正本は [inventory §7](../discovery/issue-465-legacy-webview-inventory.md)、
+  `evidence/rf465/inventory.json`、`evidence/rf465/audit-2026-12-11.json`。
+  本 slice は docs/evidence + doc comment であり、物理・CI・consumer
   変更は行わない。

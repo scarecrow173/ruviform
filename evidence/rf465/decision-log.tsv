@@ -16,3 +16,6 @@ ts	phase	decision	why	evidence	result
 2026-12-09T07:02:50Z	start	wip/465-audit で rf#465 の非破壊再監査を開始した	2026-12-05 以降に consumer pin と main が進み台帳値が古くなったため	orca_session_id:f66ad0a0-14af-40fb-b189-2f1d14587d64	open
 2026-12-09T07:02:50Z	audit	現行 main と両 consumer checkout/pin/参照/Issue 状態を read-only で再実測した	破壊的誤削除防止の台帳を古い pin や撤去状態へ結び付けないため	evidence/rf465/audit-2026-12-09.json	open
 2026-12-09T07:02:50Z	docs	inventory/evidence/spec/design/discovery/ADR を 2026-12-09 の現行値へ更新した	D1/D2 以外は撤去せず保護対象と保留行を次 slice へ明示するため	evidence/rf465/inventory.json	open
+2026-12-10T23:11:22Z	start	scarecrow173/rf465-webview-audit-2 で rf#465 の非破壊再監査を開始した	2026-12-09 以降に consumer pin が再収束し AL #189 が close したため台帳値が古くなった	orca_session_id:228126a6-ba9b-4a78-b8a2-cf7bf89b792f	open
+2026-12-10T23:11:22Z	audit	現行 main a06f0c0c と両 consumer origin/main（git object read-only）/pin/参照/Issue 状態を再実測した	破壊的誤削除防止の台帳を古い pin や撤去状態・checkout lag へ結び付けないため。local checkout は両 repo とも behind だが webview 関連面に差分なし	evidence/rf465/audit-2026-12-11.json	open
+2026-12-10T23:11:22Z	docs	inventory/evidence/spec/design/discovery/ADR を 2026-12-11 の現行値へ更新し lib.rs の stale consumer 例を修正した	D1/D2 以外は撤去せず、pin 再収束・AL #189 close・保護対象を次 slice へ明示するため	evidence/rf465/inventory.json	open
