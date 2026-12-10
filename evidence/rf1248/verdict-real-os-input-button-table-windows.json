@@ -1,0 +1,566 @@
+{
+  "schema": "rf1248-real-os-button-table-aim/v1",
+  "issue": 1248,
+  "scope": [
+    "real_os_input_button_table"
+  ],
+  "lane": "windows-sendinput-button-table-aim",
+  "driver": "real-os",
+  "input_method": "win32-SendInput",
+  "input_method_note": "OS automation injection through the real foreground path — not physical manual input; distinct from GPUI simulate_* and ViewHost semantic dispatch",
+  "fixture": {
+    "manifest": "rvf.driver-lab.parity/v1",
+    "file": "crates/ruviform-ui-test/fixtures/driver-lab/parity/selection-command.json",
+    "note": "canonical Fake/GPUI-simulated parity view (Issue #448): selectable jobs table with 3 data rows, run button, selectable tabs. This lane clicks only the table and button — the tabs strip stays mounted but unexercised."
+  },
+  "generator": {
+    "lane": "mise-task:test-ui-real-os-scenario",
+    "test": "real_os_input_button_table",
+    "scope": "this artifact covers only real_os_input_button_table; it does not aggregate other tests matched by the lane's real_os_input filter",
+    "api_under_test": "GpuiDriver::painted_input_target",
+    "commit": "74ea504640c683d1ced3a68b30264da97fa552f5",
+    "worktree_dirty_at_generation": false,
+    "os": "windows",
+    "arch": "x86_64"
+  },
+  "target_oracle_provenance": {
+    "aim_api": "GpuiDriver::painted_input_target",
+    "observation_api": "RealOsGuiTest::painted_component + RealOsGuiTest::window_geometry",
+    "coordinate_path": "painted window_logical bounds + window_geometry physical client origin/scale factor -> Win32 SendInput physical screen pixels",
+    "capture_physical_used": false,
+    "aimed_components": [
+      {
+        "component": "run",
+        "kind": "button",
+        "frac": [
+          0.5,
+          0.5
+        ]
+      },
+      {
+        "component": "jobs",
+        "kind": "table",
+        "frac": [
+          0.5,
+          0.125
+        ],
+        "aim": "header band — negative control, must mint no intent"
+      },
+      {
+        "component": "jobs",
+        "kind": "table",
+        "frac": [
+          0.5,
+          0.375
+        ],
+        "aim": "data row 0"
+      },
+      {
+        "component": "jobs",
+        "kind": "table",
+        "frac": [
+          0.5,
+          0.875
+        ],
+        "aim": "data row 2"
+      }
+    ],
+    "table_row_model": "header + 3 data rows share one borderless-gap flex column of equal row heights; band centers sit at frac y = 0.125/0.375/0.625/0.875. params.row in the minted intent is the component's own hit-test oracle — independent of the computed aim point.",
+    "independent_effect_oracles": [
+      "Action intents minted by the real OS click path (button target/action/params; table select row index)",
+      "ComponentSnapshot.selected observed through the semantic port after each row click",
+      "header-band click minting zero intents inside the same painted bounds"
+    ],
+    "transport_oracle": "cursor position read-back verifies SendInput effectiveness only; it shares the computed target coordinate and is not independent component-geometry evidence",
+    "scale_factor_non_1": {
+      "verdict": "not_run",
+      "observed_scale_factor": 1.0,
+      "reason": "the host window measured scale_factor 1.0; rerun on a non-1.0 DPI monitor for real-OS non-1 coverage"
+    }
+  },
+  "verdict": "pass",
+  "failure_cause": "none",
+  "reasons": [],
+  "environment": {
+    "os": "windows",
+    "arch": "x86_64",
+    "os_version": "Microsoft Windows 11 Pro",
+    "gpu": "NVIDIA GeForce RTX 4070 SUPER",
+    "scale_factor": 1.0,
+    "revision": "0.1.0",
+    "timestamp_unix": 1796886798
+  },
+  "foreground": {
+    "initial": {
+      "window": "w1",
+      "target_os_handle": 4788860,
+      "foreground_os_handle": 4788860,
+      "foreground_process_id": 47412,
+      "is_target": true
+    },
+    "acquired": {
+      "window": "w1",
+      "target_os_handle": 4788860,
+      "foreground_os_handle": 4788860,
+      "foreground_process_id": 47412,
+      "is_target": true
+    },
+    "final": {
+      "window": "w1",
+      "target_os_handle": 4788860,
+      "foreground_os_handle": 4788860,
+      "foreground_process_id": 47412,
+      "is_target": true
+    }
+  },
+  "legs": [
+    {
+      "leg": "button-run",
+      "component": "run",
+      "frac": [
+        0.5,
+        0.5
+      ],
+      "painted": {
+        "component": "run",
+        "window": 1,
+        "status": "ready",
+        "visible": true,
+        "enabled": true,
+        "scale_factor": 1.0,
+        "coordinate_space": "window_client_logical",
+        "capture_coordinate_space": "client_physical_pixels",
+        "bounds": {
+          "window_logical": {
+            "x": 0.0,
+            "y": 108.0,
+            "width": 1280.0,
+            "height": 35.0
+          },
+          "capture_physical": {
+            "x": 0.0,
+            "y": 108.0,
+            "width": 1280.0,
+            "height": 35.0
+          }
+        }
+      },
+      "geometry": {
+        "origin_x": 320,
+        "origin_y": 152,
+        "width": 1280,
+        "height": 800,
+        "scale_factor": 1.0
+      },
+      "move_attempts": [
+        {
+          "attempt": 1,
+          "commanded": [
+            960,
+            278
+          ],
+          "cursor": [
+            959,
+            277
+          ],
+          "on_target": true
+        }
+      ],
+      "aim_recompute": {
+        "expected": [
+          960.0,
+          277.5
+        ],
+        "commanded": [
+          960,
+          278
+        ],
+        "delta_px": [
+          0.0,
+          0.5
+        ],
+        "consistent": true
+      },
+      "down": {
+        "op": "down",
+        "outcome": "injected",
+        "action": "mouse-down",
+        "commanded": null,
+        "cursor": null,
+        "detail": "left button down at current cursor position via win32-SendInput"
+      },
+      "up": {
+        "op": "up",
+        "outcome": "injected",
+        "action": "mouse-up",
+        "commanded": null,
+        "cursor": null,
+        "detail": "left button up at current cursor position via win32-SendInput"
+      },
+      "post_click_cursor": [
+        959,
+        277
+      ],
+      "intents": [
+        {
+          "command_id": "view-1248:a1:m1:run:1",
+          "expect_receipt": true,
+          "kind": "action",
+          "target": "run.start",
+          "control_id": "run",
+          "action": "start",
+          "params": {
+            "dataset": "ds-1"
+          }
+        }
+      ],
+      "effect": {
+        "action_intents": [
+          {
+            "kind": "action",
+            "target": "run.start",
+            "control_id": "run",
+            "action": "start",
+            "params": {
+              "dataset": "ds-1"
+            }
+          }
+        ],
+        "selected": null,
+        "phase": "Pending"
+      },
+      "leg_verdict": "pass",
+      "problems": []
+    },
+    {
+      "leg": "table-header",
+      "component": "jobs",
+      "frac": [
+        0.5,
+        0.125
+      ],
+      "painted": {
+        "component": "jobs",
+        "window": 1,
+        "status": "ready",
+        "visible": true,
+        "enabled": true,
+        "scale_factor": 1.0,
+        "coordinate_space": "window_client_logical",
+        "capture_coordinate_space": "client_physical_pixels",
+        "bounds": {
+          "window_logical": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 1280.0,
+            "height": 108.0
+          },
+          "capture_physical": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 1280.0,
+            "height": 108.0
+          }
+        }
+      },
+      "geometry": {
+        "origin_x": 320,
+        "origin_y": 152,
+        "width": 1280,
+        "height": 800,
+        "scale_factor": 1.0
+      },
+      "move_attempts": [
+        {
+          "attempt": 1,
+          "commanded": [
+            960,
+            166
+          ],
+          "cursor": [
+            959,
+            165
+          ],
+          "on_target": true
+        }
+      ],
+      "aim_recompute": {
+        "expected": [
+          960.0,
+          165.5
+        ],
+        "commanded": [
+          960,
+          166
+        ],
+        "delta_px": [
+          0.0,
+          0.5
+        ],
+        "consistent": true
+      },
+      "down": {
+        "op": "down",
+        "outcome": "injected",
+        "action": "mouse-down",
+        "commanded": null,
+        "cursor": null,
+        "detail": "left button down at current cursor position via win32-SendInput"
+      },
+      "up": {
+        "op": "up",
+        "outcome": "injected",
+        "action": "mouse-up",
+        "commanded": null,
+        "cursor": null,
+        "detail": "left button up at current cursor position via win32-SendInput"
+      },
+      "post_click_cursor": [
+        959,
+        165
+      ],
+      "intents": [],
+      "effect": {
+        "action_intents": []
+      },
+      "leg_verdict": "pass",
+      "problems": []
+    },
+    {
+      "leg": "table-row0",
+      "component": "jobs",
+      "frac": [
+        0.5,
+        0.375
+      ],
+      "painted": {
+        "component": "jobs",
+        "window": 1,
+        "status": "ready",
+        "visible": true,
+        "enabled": true,
+        "scale_factor": 1.0,
+        "coordinate_space": "window_client_logical",
+        "capture_coordinate_space": "client_physical_pixels",
+        "bounds": {
+          "window_logical": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 1280.0,
+            "height": 108.0
+          },
+          "capture_physical": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 1280.0,
+            "height": 108.0
+          }
+        }
+      },
+      "geometry": {
+        "origin_x": 320,
+        "origin_y": 152,
+        "width": 1280,
+        "height": 800,
+        "scale_factor": 1.0
+      },
+      "move_attempts": [
+        {
+          "attempt": 1,
+          "commanded": [
+            960,
+            193
+          ],
+          "cursor": [
+            959,
+            192
+          ],
+          "on_target": true
+        }
+      ],
+      "aim_recompute": {
+        "expected": [
+          960.0,
+          192.5
+        ],
+        "commanded": [
+          960,
+          193
+        ],
+        "delta_px": [
+          0.0,
+          0.5
+        ],
+        "consistent": true
+      },
+      "down": {
+        "op": "down",
+        "outcome": "injected",
+        "action": "mouse-down",
+        "commanded": null,
+        "cursor": null,
+        "detail": "left button down at current cursor position via win32-SendInput"
+      },
+      "up": {
+        "op": "up",
+        "outcome": "injected",
+        "action": "mouse-up",
+        "commanded": null,
+        "cursor": null,
+        "detail": "left button up at current cursor position via win32-SendInput"
+      },
+      "post_click_cursor": [
+        959,
+        192
+      ],
+      "intents": [
+        {
+          "command_id": "view-1248:a1:m1:jobs:1",
+          "expect_receipt": true,
+          "kind": "action",
+          "target": "jobs.select",
+          "control_id": "jobs",
+          "action": "select",
+          "params": {
+            "row": 0
+          }
+        }
+      ],
+      "effect": {
+        "action_intents": [
+          {
+            "kind": "action",
+            "target": "jobs.select",
+            "control_id": "jobs",
+            "action": "select",
+            "params": {
+              "row": 0
+            }
+          }
+        ],
+        "selected": 0,
+        "phase": "Pending"
+      },
+      "leg_verdict": "pass",
+      "problems": []
+    },
+    {
+      "leg": "table-row2",
+      "component": "jobs",
+      "frac": [
+        0.5,
+        0.875
+      ],
+      "painted": {
+        "component": "jobs",
+        "window": 1,
+        "status": "ready",
+        "visible": true,
+        "enabled": true,
+        "scale_factor": 1.0,
+        "coordinate_space": "window_client_logical",
+        "capture_coordinate_space": "client_physical_pixels",
+        "bounds": {
+          "window_logical": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 1280.0,
+            "height": 108.0
+          },
+          "capture_physical": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 1280.0,
+            "height": 108.0
+          }
+        }
+      },
+      "geometry": {
+        "origin_x": 320,
+        "origin_y": 152,
+        "width": 1280,
+        "height": 800,
+        "scale_factor": 1.0
+      },
+      "move_attempts": [
+        {
+          "attempt": 1,
+          "commanded": [
+            960,
+            247
+          ],
+          "cursor": [
+            959,
+            246
+          ],
+          "on_target": true
+        }
+      ],
+      "aim_recompute": {
+        "expected": [
+          960.0,
+          246.5
+        ],
+        "commanded": [
+          960,
+          247
+        ],
+        "delta_px": [
+          0.0,
+          0.5
+        ],
+        "consistent": true
+      },
+      "down": {
+        "op": "down",
+        "outcome": "injected",
+        "action": "mouse-down",
+        "commanded": null,
+        "cursor": null,
+        "detail": "left button down at current cursor position via win32-SendInput"
+      },
+      "up": {
+        "op": "up",
+        "outcome": "injected",
+        "action": "mouse-up",
+        "commanded": null,
+        "cursor": null,
+        "detail": "left button up at current cursor position via win32-SendInput"
+      },
+      "post_click_cursor": [
+        959,
+        246
+      ],
+      "intents": [
+        {
+          "command_id": "view-1248:a1:m1:jobs:2",
+          "expect_receipt": true,
+          "kind": "action",
+          "target": "jobs.select",
+          "control_id": "jobs",
+          "action": "select",
+          "params": {
+            "row": 2
+          }
+        }
+      ],
+      "effect": {
+        "action_intents": [
+          {
+            "kind": "action",
+            "target": "jobs.select",
+            "control_id": "jobs",
+            "action": "select",
+            "params": {
+              "row": 2
+            }
+          }
+        ],
+        "selected": 2,
+        "phase": "Pending"
+      },
+      "leg_verdict": "pass",
+      "problems": []
+    }
+  ]
+}
