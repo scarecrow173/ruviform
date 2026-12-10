@@ -21,6 +21,7 @@ Directory: `docs/adr`
 | ADR-034Qb8Lg3MqZx1SuVcEj6k | L1 bundle 子の `Failed` 粒度・`InstanceFailed` fan-out・隔離選択面（Issue #117） | accepted | [issue-117-bundle-child-failed-granularity.md](./issue-117-bundle-child-failed-granularity.md) |
 | ADR-0346tWqXR2F0HquURucLu3R | Issue #1171 非有限 PCM policy seam の配置 | proposed | [issue-1171-nonfinite-pcm-policy-seam.md](./issue-1171-nonfinite-pcm-policy-seam.md) |
 | ADR-1241-terminal-nonfinite-geometry | Issue #1241 terminal non-finite boundary の typed graph geometry 所有境界 | accepted | [issue-1241-terminal-nonfinite-graph-geometry.md](./issue-1241-terminal-nonfinite-graph-geometry.md) |
+| ADR-1242-native-dock-architecture | L1 Native Dock アーキテクチャ — cross-process editor attach 方式の比較と推奨 | proposed | [issue-1242-native-dock-architecture.md](./issue-1242-native-dock-architecture.md) |
 | ADR-034NVCYbbmwSxZnvHYNkAx | video/NONRT プラグイン L1 の create-path・segment sizing（CreateVideoInstance に VideoProcessConfig を載せる形）（Issue #118） | accepted | [issue-118-video-l1-create-path-segment.md](./issue-118-video-l1-create-path-segment.md) |
 | ADR-034NVCXBHjsHlfixAwUSHE | video/NONRT プラグイン L1 の別立て host 表面・plugin_id 名前空間・Dedicated 固定（Issue #118） | accepted | [issue-118-video-l1-host-surface.md](./issue-118-video-l1-host-surface.md) |
 | ADR-034O9Rrn3iBoq4HxT07eVQ | issue-121-l1-diagnostics-policy | accepted | [issue-121-l1-diagnostics-policy.md](./issue-121-l1-diagnostics-policy.md) |
