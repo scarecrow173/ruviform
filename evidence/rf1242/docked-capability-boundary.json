@@ -3,7 +3,7 @@
   "issue": "ruviform#1242",
   "supersedes": "rf1242.docked-capability-boundary.v3",
   "revision": {
-    "verified_commit_sha": "494bc678a68978580750a48c541d9d579cedd6cf",
+    "verified_commit_sha": "8dad2bce42b7a00008073294dc378d8737594f24",
     "implementation_commit_sha": "ead093feff39ab1038187a907de4084d57b57d05",
     "evidence_commit_sha": null,
     "evidence_commit_note": "The commit carrying this file is evidence-only on top of verified_commit_sha. A committed file cannot contain its own commit hash; the raw logs bind verification to verified_commit_sha, and the PR body binds the final evidence-only head externally."
@@ -21,7 +21,7 @@
   "raw_artifacts": {
     "canonical_verify": {
       "path": "evidence/rf1242/raw/canonical-verify-docked-capability.txt",
-      "sha256": "b9d1a68a06ead5f24bec2849a1f4eb4e1e6ea0dc184a5613893b8c905af1800f"
+      "sha256": "aa29fb17cc7ba166e9d7ad3445145c12af034fcfca446a116dd41ef19e172f95"
     }
   },
   "verdict_vocabulary": {
@@ -144,7 +144,7 @@
     }
   },
   "canonical_verification": {
-    "verified_commit_sha": "494bc678a68978580750a48c541d9d579cedd6cf",
+    "verified_commit_sha": "8dad2bce42b7a00008073294dc378d8737594f24",
     "fmt_check": "Pass — exit_code 0",
     "check": "Pass — cargo check --locked --all-targets for ruviform-plugin-core, ruviform-plugin-export, ruviform-plugin-host, ruviform-plugin-vst3, ruviform-plugin-test-vst3, ruviform-plugin-clap, ruviform-plugin-test-clap; each exit_code 0",
     "lint": "Pass — cargo clippy for the same seven packages; each exit_code 0",
@@ -158,7 +158,7 @@
     "plugin_clap": "Pass — 55 lib unit; l1_real_adapter_e2e compiled, all cases #[ignore]d (0 run); doctests 3; exit_code 0. Same assert_gui_refusals oracle update as plugin-vst3",
     "plugin_test_clap": "Pass — 91 lib unit (1 ignored); host_path 31 (2 ignored); 8 real-plugin e2e targets compiled with all cases #[ignore]d (0 run); doctests 0; exit_code 0"
   },
-  "artifact_binding": "runner binary SHA-256 recorded under artifact_hashes_sha256 for the artifacts this verification built and exercised: l1-runner and l1-video-runner were rebuilt under 494bc678 (hashes updated to the current build outputs); test-vst3 l1-runner binding carries over unchanged from the earlier dedicated-lane build — this slice touched no runner/plugin source, only host/core docs, test comments and test oracles. Fixture cdylib hashes from the v3 record are unchanged — this slice did not rebuild or re-run the real-plugin fixture lanes",
+  "artifact_binding": "runner binary SHA-256 recorded under artifact_hashes_sha256 for the artifacts this verification built and exercised: l1-runner and l1-video-runner hashes carry over byte-identical from the 494bc678 record — this slice is docs-only (rf630 design-doc capability annotations), no runner/plugin source touched, and the on-disk binaries exercised by this run hash to the same values; test-vst3 l1-runner binding carries over unchanged from the earlier dedicated-lane build. Fixture cdylib hashes from the v3 record are unchanged — this slice did not rebuild or re-run the real-plugin fixture lanes",
   "out_of_scope": [
     "cross-process WS_CHILD/SetParent docked attach implementation (Issue #115 banned topology; needs a separate approved ADR)",
     "in-process create_sendable factory semantics",
