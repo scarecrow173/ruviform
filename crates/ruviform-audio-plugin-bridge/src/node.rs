@@ -1590,4 +1590,50 @@ mod tests {
             FrameRingOutputObservation::Mixed
         );
     }
+
+    /// Every `FrameRingOutputObservation` classification must survive the
+    /// RT→non-RT handoff verbatim. Host-side production-scan tests own
+    /// constructing each state; this proves the drain surface never
+    /// collapses or rewrites any of them for a consumer oracle.
+    #[test]
+    fn frame_ring_drain_records_preserve_every_output_observation() {
+        let (mut control, mut frame_ring_tx) = drain_control();
+        let outputs = [
+            FrameRingOutputObservation::NotApplicable,
+            FrameRingOutputObservation::Validated,
+            FrameRingOutputObservation::Warmup,
+            FrameRingOutputObservation::SubmitDropped,
+            FrameRingOutputObservation::ProductionRejected,
+            FrameRingOutputObservation::Provisional,
+            FrameRingOutputObservation::Invalidated,
+            FrameRingOutputObservation::Missing,
+            FrameRingOutputObservation::StaleOrMismatched,
+            FrameRingOutputObservation::Mixed,
+        ];
+        let mut expected = Vec::with_capacity(outputs.len());
+        for (index, output) in outputs.iter().copied().enumerate() {
+            let mut obs = observation(FrameRingCoverage::default(), output);
+            obs.activation_generation = index as u64;
+            obs.physical_block_index = index as u64;
+            obs.promotions_total = index as u64;
+            obs.fallbacks_total = index as u64;
+            expected.push(obs);
+            let record = frame_ring_diagnostics_record(
+                FrameRingEndpointIdentity::default(),
+                7,
+                index as u64,
+                8,
+                0,
+                obs,
+            );
+            frame_ring_tx.try_push(record).unwrap();
+        }
+
+        let batch = control.drain_frame_ring_diagnostics_with_loss();
+        assert_eq!(batch.len, outputs.len());
+        assert!(!batch.had_loss());
+        for (drained, want) in batch.as_slice().iter().zip(expected.iter()) {
+            assert_eq!(drained.observation, *want);
+        }
+    }
 }

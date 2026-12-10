@@ -149,7 +149,7 @@ consumer は diagnostics coverage を root cause analysis と fallback attributi
 | output precedence truth table | `frame_ring_diagnostics_output_priority_truth_table` |
 | production scan mismatched/newer occupant | `frame_ring_diagnostics_production_scan_reports_mismatched_newer_occupant` |
 | production scan mixed validated/missing span | `frame_ring_diagnostics_production_scan_reports_mixed_validated_missing_span` |
-| bridge drain projection of mismatched/Mixed | `frame_ring_drain_records_preserve_mismatched_and_mixed_coverage` |
+| bridge drain projection of adversarial coverage/output | `frame_ring_drain_records_preserve_mismatched_and_mixed_coverage`, `frame_ring_drain_records_preserve_every_output_observation` |
 | live bridge drain mixed validated/missing span | `frame_ring_diagnostics_live_drain_reports_mixed_validated_missing_span` |
 | public `process_audio` rejection clears observation | `process_audio_config_rejection_clears_frame_ring_observation` |
 | newer wrapped occupant/rejected overwrite | `frame_ring_diagnostics_overwrite_conflict_reports_rejected_transpose`, `frame_ring_diagnostics_newer_wrapped_occupant_and_overwrite_conflict_are_distinct` |
