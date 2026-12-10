@@ -37,13 +37,16 @@
 //! Quarter-note (`TQuarterNotes`) positions convert to PPQN-960
 //! ticks by `round(ppq * 960)`; the signature maps only with
 //! `kTimeSigValid`, and `bar_start_tick` only when
-//! `kBarPositionValid` accompanies a valid signature. Loop/cycle
-//! fields are not consumed by this fixture (the click oracle derives
-//! entirely from position + tempo + ppqn).
+//! `kBarPositionValid` accompanies a valid signature. The f64
+//! `projectTimeMusic` value also converts to a [`BeatPosition`] at
+//! [`EXACT_BEAT_DEN`]⁻¹-beat resolution — the sub-tick phase the tick
+//! projection drops — carried on `TransportInfo::exact_musical_position`.
+//! Loop/cycle fields are not consumed by this fixture (the click
+//! oracle derives entirely from position + tempo + ppqn).
 
 use ruviform_media_core::{
-    MediaTime, MidiChannel, MidiController, MidiEvent, MidiGroup, MidiKind, MidiProgram, MidiValue,
-    MusicalTimeInfo, NoteKey, PPQN, TimeBase, TransportStatus,
+    BeatPosition, MediaTime, MidiChannel, MidiController, MidiEvent, MidiGroup, MidiKind,
+    MidiProgram, MidiValue, MusicalTimeInfo, NoteKey, PPQN, TimeBase, TransportStatus,
 };
 use ruviform_plugin_core::{Event, EventKind, TransportInfo};
 use vst3::ComRef;
@@ -275,6 +278,11 @@ pub(crate) unsafe fn collect_midi_events(
     }
 }
 
+/// Denominator of the exact beat position this fixture carries —
+/// 2³¹ per beat, the CLAP `BeatTime` wire resolution, so both
+/// fixtures schedule clicks at the same sub-tick precision.
+const EXACT_BEAT_DEN: u32 = 1 << 31;
+
 /// Converts a VST3 PPQ (`TQuarterNotes`) position to PPQN-960 ticks:
 /// `ppq × 960`, rounded to nearest. Saturates to the `i64` range.
 ///
@@ -286,6 +294,24 @@ fn ppq_to_ticks(ppq: f64) -> i64 {
     {
         ticks as i64
     }
+}
+
+/// Converts an f64 quarter-note position to the exact [`BeatPosition`]
+/// the click scheduler prefers — quantized to [`EXACT_BEAT_DEN`]⁻¹
+/// beats, matching the resolution the CLAP `song_pos_beats` wire
+/// carries. `None` when the input is non-finite; the caller gates on
+/// the `kProjectTimeMusicValid` flag via [`musical_from_context`].
+///
+/// **RT contract:** RT-suitable — pure math, allocation-free.
+fn exact_position_from_beats(beats: f64) -> Option<BeatPosition> {
+    if !beats.is_finite() {
+        return None;
+    }
+    // `as` on a finite f64 saturates at i64 bounds — same policy as
+    // `ppq_to_ticks`.
+    #[expect(clippy::cast_possible_truncation)]
+    let scaled = (beats * f64::from(EXACT_BEAT_DEN)).round() as i64;
+    BeatPosition::new(scaled, EXACT_BEAT_DEN).ok()
 }
 
 /// Maps a VST3 `ProcessContext`'s musical fields to a neutral
@@ -367,8 +393,40 @@ pub(crate) unsafe fn transport_from_context(
     TimeBase::sample_rate(sample_rate).ok().map(|base| {
         let info = TransportInfo::new(status, MediaTime::new(ctx.projectTimeSamples, base));
         match musical {
-            Some(m) => info.with_musical(m),
+            Some(musical) => {
+                let info = info.with_musical(musical);
+                match exact_position_from_beats(ctx.projectTimeMusic) {
+                    Some(position) => info.with_exact_musical_position(position),
+                    None => info,
+                }
+            }
             None => info,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The f64 `projectTimeMusic` the host writes for a sub-tick
+    /// position keeps its phase through the 2⁻³¹-beat quantization —
+    /// error far below the PPQN-960 tick the `position_ticks`
+    /// projection rounds to.
+    #[test]
+    fn exact_position_from_beats_keeps_sub_tick_phase() {
+        // 12283/1536 beats ≈ 7.996745 — 3.125 PPQN-960 ticks before
+        // beat 8; the tick projection rounds it to 7677.
+        let beats = 12_283.0 / 1_536.0;
+        let position = exact_position_from_beats(beats).unwrap();
+        assert!((position.to_f64() - beats).abs() < 1e-9);
+        assert!((position.to_f64() * 960.0 - 7_676.875).abs() < 1e-4);
+    }
+
+    #[test]
+    fn exact_position_from_beats_rejects_non_finite() {
+        assert_eq!(exact_position_from_beats(f64::NAN), None);
+        assert_eq!(exact_position_from_beats(f64::INFINITY), None);
+        assert_eq!(exact_position_from_beats(f64::NEG_INFINITY), None);
+    }
 }

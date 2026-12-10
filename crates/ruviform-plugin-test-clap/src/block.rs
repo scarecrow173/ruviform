@@ -37,8 +37,9 @@ use clack_plugin::process::{PluginAudioConfiguration, ProcessStatus as ClapProce
 
 use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
 use ruviform_media_core::{
-    MediaDuration, MediaRange, MediaTime, MidiChannel, MidiController, MidiEvent, MidiGroup,
-    MidiKind, MidiProgram, MidiValue, MusicalTimeInfo, NoteKey, TimeBase, TransportStatus,
+    BeatPosition, MediaDuration, MediaRange, MediaTime, MidiChannel, MidiController, MidiEvent,
+    MidiGroup, MidiKind, MidiProgram, MidiValue, MusicalTimeInfo, NoteKey, TimeBase,
+    TransportStatus,
 };
 use ruviform_plugin_core::{
     Event, EventKind, EventList, LifecycleError, LifecycleEvent, LifecycleState, ParamEvent,
@@ -614,6 +615,11 @@ pub(crate) fn translate_param_event(unknown: &UnknownEvent, param: &ParamInfo) -
 /// (`position_ticks = round(song_pos_beats * CLAP_PPQN)`).
 pub(crate) const CLAP_PPQN: u16 = 960;
 
+/// `song_pos_beats` fixed-point denominator as a [`BeatPosition`]
+/// denominator — `BeatTime::FACTOR` (2³¹) fits the `u32` field.
+#[expect(clippy::cast_possible_truncation)]
+const BEAT_TIME_DEN: u32 = clack_common::utils::BeatTime::FACTOR as u32;
+
 /// Maps a CLAP `[0.0, 1.0]` velocity/pressure to the neutral
 /// canonical `u32` scale-to-max domain — `round(v * u32::MAX)` after
 /// clamping non-finite/out-of-range input to the defined endpoints.
@@ -775,10 +781,14 @@ pub(crate) fn translate_instrument_event(
 /// musical info is present only when the host supplies both the
 /// beats timeline and a positive tempo — `position_ticks =
 /// round(song_pos_beats * CLAP_PPQN)`, `bpm_milli = round(tempo *
-/// 1000)`. An active loop maps to a [`MediaRange`] over the seconds
-/// loop bounds. Missing/invalid fields degrade to `None` fields —
-/// the fixture's click oracle then stays silent, matching the VST3
-/// fixture's missing-musical-info law.
+/// 1000)`. The i64 fixed-point `song_pos_beats` also converts to an
+/// exact [`BeatPosition`] losslessly — the sub-tick phase the tick
+/// projection drops — carried on
+/// `TransportInfo::exact_musical_position`. An active loop maps to a
+/// [`MediaRange`] over the seconds loop bounds. Missing/invalid
+/// fields degrade to `None` fields — the fixture's click oracle then
+/// stays silent, matching the VST3 fixture's missing-musical-info
+/// law.
 ///
 /// **RT contract:** RT-suitable — bounded arithmetic, no allocation.
 pub(crate) fn transport_info(
@@ -856,6 +866,13 @@ pub(crate) fn transport_info(
             sig_num,
             sig_den,
         });
+        // `song_pos_beats` is i64 fixed-point at `BeatTime::FACTOR` —
+        // the wire value is already an exact rational beat position;
+        // `BeatPosition::new` only fails on a zero denominator, which
+        // `BEAT_TIME_DEN` never is.
+        if let Ok(position) = BeatPosition::new(event.song_pos_beats.to_bits(), BEAT_TIME_DEN) {
+            info = info.with_exact_musical_position(position);
+        }
     }
     Some(info)
 }
@@ -962,9 +979,10 @@ pub(crate) fn map_process_status(result: ProcessResult) -> Result<ClapProcessSta
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clack_common::events::Pckn;
     use clack_common::events::event_types::{NoteOffEvent, NoteOnEvent};
     use clack_common::events::io::EventBuffer;
+    use clack_common::events::{EventFlags, EventHeader, Pckn};
+    use clack_common::utils::{BeatTime, SecondsTime};
 
     fn pckn() -> Pckn {
         Pckn::new(
@@ -1027,6 +1045,42 @@ mod tests {
         };
         let config = to_process_config(&audio_config).unwrap();
         assert_eq!(config.sample_rate().get(), 1235);
+    }
+
+    /// `song_pos_beats` fixed-point converts to the exact rational
+    /// beat position losslessly — the sub-tick phase the PPQN-960
+    /// `position_ticks` projection rounds away.
+    #[test]
+    fn transport_info_carries_exact_song_pos_beats() {
+        let beats = 12_283.0 / 1_536.0;
+        let song_pos_beats = BeatTime::from_float(beats);
+        let event = TransportEvent {
+            header: EventHeader::new_core(0, EventFlags::empty()),
+            flags: TransportFlags::HAS_BEATS_TIMELINE
+                | TransportFlags::HAS_SECONDS_TIMELINE
+                | TransportFlags::HAS_TEMPO
+                | TransportFlags::IS_PLAYING,
+            song_pos_beats,
+            song_pos_seconds: SecondsTime::from_float(0.0),
+            tempo: 93.75,
+            tempo_inc: 0.0,
+            loop_start_beats: BeatTime::from_int(0),
+            loop_end_beats: BeatTime::from_int(0),
+            loop_start_seconds: SecondsTime::from_int(0),
+            loop_end_seconds: SecondsTime::from_int(0),
+            bar_start: BeatTime::from_int(0),
+            bar_number: 0,
+            time_signature_numerator: 0,
+            time_signature_denominator: 0,
+        };
+        let info = transport_info(Some(&event), 48_000).unwrap();
+        // Lossless: the exact position is the wire fixed-point value.
+        assert_eq!(
+            info.exact_musical_position(),
+            Some(BeatPosition::new(song_pos_beats.to_bits(), BEAT_TIME_DEN).unwrap())
+        );
+        // The legacy tick projection still rounds to PPQN-960.
+        assert_eq!(info.musical().unwrap().position_ticks, 7_677);
     }
 
     /// Dense note streams above the old 256-event bound must still
