@@ -48,24 +48,14 @@
       "audiolens": "3d117bafbb2d69ddb78baa8f98c59bffa4664ed0",
       "synvelis": "43684a6c2dcfc398f422b19951338224f0b70a43"
     },
-    "currentRuviformMain": "e1fea42ac38632cf3ee6bf7286bbe53fa1f4ffb9",
-    "currentConsumerMain": {
-      "audiolens": "209264601e027353fcf3c7684e7a7520996237ab",
-      "synvelis": "533b2225bb95efcaff9c85f9682bcb6081554113"
-    },
     "distance": {
-      "ruviformCandidateToAudioLensPinCommits": 11,
-      "ruviformCandidateToSynvelisPinCommits": 4,
-      "ruviformCandidateToCurrentMainCommits": 16,
+      "ruviformCandidateToEitherConsumerLockPinCommits": 11,
+      "ruviformCandidateToRuviformMainCommits": 16,
       "audioLensMainAheadOfEvidenceCommits": 15,
-      "synvelisMainAheadOfEvidenceCommits": 11
+      "synvelisMainAheadOfEvidenceCommits": 13
     },
-    "status": "stale-for-current-references",
-    "reverification": "pin a current ruviform candidate and both current consumer resolved SHAs, then re-dispatch consumer-verify for that exact tuple; do not transfer this fixed-tuple evidence to either current consumer lock pin or current main",
-    "currentConsumerRuviformPins": {
-      "audiolens": "f72495a52476ce70d12b40291a17817b1de78215",
-      "synvelis": "0dc3314e21a7fab398ca3c5ae9a3383eb91d4f56"
-    }
+    "status": "stale-for-reference-snapshot",
+    "reverification": "pin a new ruviform candidate and both consumer resolved SHAs for one exact tuple, then re-dispatch consumer-verify for that tuple; do not transfer this fixed-tuple evidence to the reference snapshot or any later main"
   },
   "contractCompatibility": {
     "contract": "consumer-verify-tuple/v2",
@@ -73,8 +63,8 @@
     "crossConsumerAggregateSchemaVersion": 1,
     "obsCaseResultKind": "consumer-obs-case-result",
     "obsCaseResultSchemaVersion": 1,
-    "currentMainContractDiff": "none for .github/workflows/consumer-verify.yml and ci/consumer-verify between candidate 2cd871a5 and current main e1fea42a (therefore also none at consumer lock pins f72495a5/0dc3314e within that range); docs as a whole are not claimed identical",
-    "relevantCrateDiff": "none for crates/ruviform-observability, crates/ruviform-rt, and crates/ruviform-audio-test over the same ranges"
+    "relevantCrateDiff": "none for crates/ruviform-observability, crates/ruviform-rt, and crates/ruviform-audio-test over the same ranges",
+    "referenceSnapshotContractDiff": "none for .github/workflows/consumer-verify.yml and ci/consumer-verify between candidate 2cd871a5 and reference snapshot ruviform main e1fea42a; consumer lock pin f72495a5 is within that range. docs as a whole are not claimed identical"
   },
   "laneCases": [
     {
@@ -2701,7 +2691,7 @@
       "case_id": "ruviform-obs-feature-matrix-3os",
       "verdict": "NotRun",
       "owner": "scarecrow173/ruviform#281 + ci.yml/daily-ci",
-      "evidence": "no ci.yml/full-CI run for exact candidate 2cd871a5; no runs for consumer lock pins f72495a5/0dc3314e or current main e1fea42a as of 2026-12-10 API inspection",
+      "evidence": "no ci.yml/full-CI run for exact candidate 2cd871a5 or lock pin f72495a5; reference snapshot ruviform main e1fea42a had only ci-issue-tracker run 48463131290, not full CI",
       "reverification": "run exact-SHA ruviform ci.yml/full CI and record observability 3OS jobs"
     },
     {
@@ -2744,12 +2734,12 @@
       "verdict": "NotRun",
       "owner": "scarecrow173/ruviform#281 gate owner",
       "evidence": "RF #219/#294 are closed historical owners; this file is a routing payload, not completion of the formal handoff",
-      "reverification": "the gate owner must consume the payload, decide successor routing, and re-evaluate after current-reference tuple evidence exists"
+      "reverification": "the gate owner must consume the payload, decide successor routing, and re-evaluate after reference-snapshot tuple evidence exists"
     }
   ],
   "formalAcceptance": {
     "verdict": "NotRun",
-    "reason": "headless positive emitter transport is proven for the fixed historical tuple, but current-reference tuple evidence, exact 3OS/consumer CI, Windows GUI-L2/EXT-L3, and formal handoff completion remain missing"
+    "reason": "headless positive emitter transport is proven for the fixed historical tuple, but reference-snapshot tuple evidence, exact 3OS/consumer CI, Windows GUI-L2/EXT-L3, and formal handoff completion remain missing"
   },
   "handoffCases": [
     {
@@ -4191,7 +4181,7 @@
       "verdict": "NotRun",
       "expected": null,
       "observed": null,
-      "evidence": "no ci.yml/full-CI run for exact candidate 2cd871a5; no runs for consumer lock pins f72495a5/0dc3314e or current main e1fea42a as of 2026-12-10 API inspection",
+      "evidence": "no ci.yml/full-CI run for exact candidate 2cd871a5 or lock pin f72495a5; reference snapshot ruviform main e1fea42a had only ci-issue-tracker run 48463131290, not full CI",
       "run_url": null,
       "artifact": null,
       "oracle": null,
@@ -4387,14 +4377,70 @@
         "ownerType": "acceptance-gap",
         "additionalOwners": [],
         "responsibility": "close the acceptance gap without transferring stale fixed-tuple evidence",
-        "reverification": "the gate owner must consume the payload, decide successor routing, and re-evaluate after current-reference tuple evidence exists"
+        "reverification": "the gate owner must consume the payload, decide successor routing, and re-evaluate after reference-snapshot tuple evidence exists"
       },
-      "reverification": "the gate owner must consume the payload, decide successor routing, and re-evaluate after current-reference tuple evidence exists"
+      "reverification": "the gate owner must consume the payload, decide successor routing, and re-evaluate after reference-snapshot tuple evidence exists"
     }
   ],
   "handoffFormat": {
     "source": "docs/designs/issue-281-obs-consumer-oracle-lanes.md #294 handoff unit",
     "rowCount": 54,
     "note": "handoffCases normalizes lane rows and acceptance gaps into the handoff unit; laneCases/obsEmitterEvidence preserve source detail. Consumer lane artifact fields point at the committed consumer evidence files. Cross-cutting rows use explicit null repo/sha/run/artifact where no single owning evidence object exists rather than inventing identity. Emitter rows remain evidence-only and are not case verdict rows."
+  },
+  "referenceSnapshot": {
+    "observedAt": "2026-12-10T07:00:26Z",
+    "runLookupCompletedAt": "2026-12-10T07:01:45Z",
+    "ruviformMainSha": "e1fea42ac38632cf3ee6bf7286bbe53fa1f4ffb9",
+    "consumerMainSha": {
+      "audiolens": "209264601e027353fcf3c7684e7a7520996237ab",
+      "synvelis": "72beaecd94ad1a2bfb82fe32721d680b3a15619a"
+    },
+    "consumerRuviformLockPins": {
+      "audiolens": "f72495a52476ce70d12b40291a17817b1de78215",
+      "synvelis": "f72495a52476ce70d12b40291a17817b1de78215"
+    },
+    "distances": {
+      "ruviformCandidateToEitherConsumerLockPinCommits": 11,
+      "ruviformCandidateToRuviformMainCommits": 16,
+      "audioLensMainAheadOfEvidenceCommits": 15,
+      "synvelisMainAheadOfEvidenceCommits": 13
+    },
+    "observedRuns": {
+      "ruviformMain": [
+        {
+          "id": 48463131290,
+          "workflow": "ci-issue-tracker-reconcile",
+          "conclusion": "success",
+          "url": "https://github.com/scarecrow173/ruviform/actions/runs/48463131290",
+          "acceptanceUse": "not full CI"
+        }
+      ],
+      "ruviformConsumerLockPinF72495a5": [],
+      "audioLensMain": [
+        {
+          "id": 48463647415,
+          "workflow": "ci-issue-tracker-reconcile",
+          "conclusion": "success",
+          "url": "https://github.com/scarecrow173/audio-lens/actions/runs/48463647415",
+          "acceptanceUse": "not full CI"
+        }
+      ],
+      "synvelisMain": [],
+      "synvelisEvidenceSha": [
+        {
+          "id": 48383058495,
+          "workflow": "ci",
+          "conclusion": "failure",
+          "url": "https://github.com/scarecrow173/synvelis/actions/runs/48383058495",
+          "acceptanceUse": "consumer-local Full CI failure evidence"
+        }
+      ]
+    },
+    "immutability": "point-in-time exact SHA/pin/run snapshot; later main or lock updates do not rewrite this provenance and require a new snapshot"
+  },
+  "verificationBinding": {
+    "model": "validated-head then evidence-head chain",
+    "note": "validation logs are stored under evidence/rf281/final-head-validation/ and bind the exact validated commit/tree externally; a commit cannot embed its own hash, so the final PR body records the final evidence head while the in-repo manifest records the exact validated head and the evidence-only delta",
+    "referenceSnapshotObservedAt": "2026-12-10T07:00:26Z"
   }
 }

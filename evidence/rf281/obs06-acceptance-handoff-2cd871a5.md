@@ -1,27 +1,32 @@
-# OBS-06 acceptance handoff ledger — fixed tuple 2cd871a5 / current-reference reconciliation
+# OBS-06 acceptance handoff ledger — fixed tuple 2cd871a5 / immutable reference snapshot
 
-2026-12-10 の照合台帳。PR #1250 で保存された positive real emitter evidence（consumer-verify run 48384770194）を、現行 main の ingest/emitter contract と照合した。新しい cross-consumer 実測、workflow_dispatch、consumer repo の変更は行っていない。positive fixture provenance と negative ingest control は混ぜない。
+2026-12-10 の照合台帳。PR #1250 で保存された positive real emitter evidence（consumer-verify run 48384770194）を、検証時点の `ci/consumer-verify` contract と照合した。新しい cross-consumer 実測、workflow_dispatch、consumer repo の変更は行っていない。positive fixture provenance と negative ingest control は混ぜない。
 
 正本の機械可読 payload は [`obs06-acceptance-handoff-2cd871a5.json`](obs06-acceptance-handoff-2cd871a5.json) とし、lane verdict row 47 件、emitter evidence row 30 件の full expected/observed JSON、および handoff unit へ正規化した `handoffCases` 54 件を保持する。この Markdown は人が追うための索引であり、digest 表示にした expected/observed の完全な値は JSON payload と元 aggregate artifact を参照する。
 
-## 1. Tuple currency と現行 reference
+## 1. Immutable reference snapshot
 
-| item | evidence tuple | current reference | 判定 |
+mutable な `current` を provenance には使わない。以下は 2026-12-10T07:00:26Z に観測した exact snapshot であり、後続 main/lock 更新によって書き換えない。将来の acceptance は新しい snapshot を採り直す。
+
+| item | fixed evidence tuple | immutable observed reference | snapshot 判定 |
 | --- | --- | --- | --- |
-| ruviform | `2cd871a5e17f0728cd93f59050b5d004e91231bf` | consumer lock pins は AL `f72495a52476ce70d12b40291a17817b1de78215`（candidate から 11 commits ahead）/ SV `0dc3314e21a7fab398ca3c5ae9a3383eb91d4f56`（candidate から 4 commits ahead）、current main `e1fea42ac38632cf3ee6bf7286bbe53fa1f4ffb9`（candidate から 16 commits ahead） | stale for current references |
-| audio-lens | `3d117bafbb2d69ddb78baa8f98c59bffa4664ed0` | current main `209264601e027353fcf3c7684e7a7520996237ab`（evidence SHA から 15 commits ahead） | stale for current consumer main |
-| synvelis | `43684a6c2dcfc398f422b19951338224f0b70a43` | current main `533b2225bb95efcaff9c85f9682bcb6081554113`（evidence SHA から 11 commits ahead） | stale for current consumer main |
+| ruviform | `2cd871a5e17f0728cd93f59050b5d004e91231bf` | AL/SV 両方の Cargo.lock pin `f72495a52476ce70d12b40291a17817b1de78215`（candidate から 11 commits ahead）、ruviform main `e1fea42ac38632cf3ee6bf7286bbe53fa1f4ffb9`（candidate から 16 commits ahead） | stale for the observed snapshot |
+| audio-lens | `3d117bafbb2d69ddb78baa8f98c59bffa4664ed0` | main `209264601e027353fcf3c7684e7a7520996237ab`（evidence SHA から 15 commits ahead） | stale for the observed snapshot |
+| synvelis | `43684a6c2dcfc398f422b19951338224f0b70a43` | main `72beaecd94ad1a2bfb82fe32721d680b3a15619a`（evidence SHA から 13 commits ahead） | stale for the observed snapshot |
 
-contract compatibility は限定的に確認できた。candidate `2cd871a5` と current main `e1fea42a` の間で、`.github/workflows/consumer-verify.yml` と `ci/consumer-verify/` に diff はない（consumer lock pins `f72495a5` / `0dc3314e` はこの範囲内）。`crates/ruviform-observability`、`crates/ruviform-rt`、`crates/ruviform-audio-test` にも同じ範囲で diff はない。`docs/designs/issue-872-l1-oos-plugin-editor-host.md` には unrelated diff があるため、docs 全体の同一性は主張しない。したがって artifact は current ingest/aggregate contract で再読できるが、exact tuple 受入の current-reference evidence ではない。current consumer lock pins または updated tuple で両 consumer resolved SHA を固定し、consumer-verify を再 dispatch するまで、current acceptance は `NotRun` である。
+contract compatibility は限定的に確認できた。candidate `2cd871a5` と snapshot ruviform main `e1fea42a` の間で、`.github/workflows/consumer-verify.yml` と `ci/consumer-verify/` に diff はない。両 consumer lock pin `f72495a5` はこの範囲内である。`crates/ruviform-observability`、`crates/ruviform-rt`、`crates/ruviform-audio-test` にも同じ範囲で diff はない。`docs/designs/issue-872-l1-oos-plugin-editor-host.md` には unrelated diff があるため、docs 全体の同一性は主張しない。したがって artifact は検証時点の ingest/aggregate contract で再読できるが、exact tuple 受入の reference-snapshot evidence ではない。新しい tuple では両 consumer resolved SHA を固定し、consumer-verify を再 dispatch するまで、その tuple の acceptance は `NotRun` である。
 
-## 2. Live evidence lookup（2026-12-10、read-only）
+## 2. Snapshot run lookup（run lookup completed 2026-12-10T07:01:45Z、read-only）
 
-| target | result | acceptance effect |
+| target | exact observed result | acceptance effect |
 | --- | --- | --- |
 | ruviform exact candidate `2cd871a5` | run 48384770194（consumer-verify success）と ci-issue-tracker のみ。full CI / `ci.yml` run なし | ruviform exact 3OS OS-L1 は `NotRun` |
-| ruviform consumer lock pins `f72495a5` / `0dc3314e` / current main `e1fea42a` | GitHub Actions run なし | current consumer lock pins の CI evidence は `NotRun` |
-| audio-lens exact `3d117baf` | GitHub Actions run なし | AudioLens consumer-local Full CI は `NotRun` |
-| synvelis exact `43684a6c` | run [48383058495](https://github.com/scarecrow173/synvelis/actions/runs/48383058495) completed/failure。`verify-macos`、`gw10-verify-macos`、`ui-verify-macos` が cancelled、ci-summary が fail-closed | Synvelis consumer-local Full CI は `Fail`。製品 defect と断定せず、required CI lane failure として owner routing する |
+| ruviform lock pin `f72495a5` | GitHub Actions run なし | pin exact CI evidence は `NotRun` |
+| ruviform snapshot main `e1fea42a` | ci-issue-tracker-reconcile run [48463131290](https://github.com/scarecrow173/ruviform/actions/runs/48463131290) success のみ。Full CI ではない | ruviform snapshot main の 3OS OS-L1 evidence は `NotRun` |
+| audio-lens exact evidence SHA `3d117baf` | GitHub Actions run なし | AudioLens consumer-local Full CI は `NotRun` |
+| audio-lens snapshot main `20926460` | ci-issue-tracker-reconcile run [48463647415](https://github.com/scarecrow173/audio-lens/actions/runs/48463647415) success のみ。Full CI ではない | consumer-local Full CI evidence には使わない |
+| synvelis snapshot main `72beaecd` | GitHub Actions run なし | snapshot main の consumer-local Full CI evidence は `NotRun` |
+| synvelis exact evidence SHA `43684a6c` | run [48383058495](https://github.com/scarecrow173/synvelis/actions/runs/48383058495) completed/failure。`verify-macos`、`gw10-verify-macos`、`ui-verify-macos` が cancelled、ci-summary が fail-closed | Synvelis consumer-local Full CI は `Fail`。製品 defect と断定せず、required CI lane failure として owner routing する |
 
 ## 3. Lane case verdict ledger（aggregate row を転記）
 
@@ -118,14 +123,14 @@ contract compatibility は限定的に確認できた。candidate `2cd871a5` と
 
 | case | verdict | evidence / observed | owner routing / 再検証条件 |
 | --- | --- | --- | --- |
-| positive per-case emitter ingest transport | Pass（historical fixed tuple に限定） | run 48384770194 の 30 emitter rows が current contract でも schema-compatible に再読できる。negative ingest control は別途 `mise run test-ci-consumer-verify` で確認 | consumer-verify workflow + evidence.mjs。tuple 更新後は同 tuple で再 dispatch |
-| ruviform observability 3OS OS-L1 | NotRun | exact candidate 2cd、consumer lock pins f724/0dc、current main e1fea の full CI evidence なし | RF #281 + ci/daily owner。exact SHA で ci/full CI を完了し run URL を採取 |
+| positive per-case emitter ingest transport | Pass（historical fixed tuple に限定） | run 48384770194 の 30 emitter rows が検証時点の contract でも schema-compatible に再読できる。negative ingest control は別途 `mise run test-ci-consumer-verify` で確認 | consumer-verify workflow + evidence.mjs。tuple 更新後は同 tuple で再 dispatch |
+| ruviform observability 3OS OS-L1 | NotRun | exact candidate 2cd、lock pin f724、snapshot main e1fea の full CI evidence なし | RF #281 + ci/daily owner。exact SHA で ci/full CI を完了し run URL を採取 |
 | AudioLens consumer-local Full CI | NotRun | exact SHA 3d117baf の run なし | AL #127。exact または updated SHA で consumer-local Full CI を完了 |
 | Synvelis consumer-local Full CI | Fail | exact SHA 43684a6c run 48383058495 は macOS 3 lane cancelled で failure | SV #28。cancelled lane を含め exact/updated SHA で Full CI を完走 |
 | Windows GUI-L2 final | NotRun | real-window rows は ubuntu headless capability-absent Unsupported。interactive exact tuple evidence なし | AL #127、SV #176/#177、RF #631 harness。interactive Windows lane後に consumer-verify 再 dispatch |
 | Synvelis plugin/native dock EXT-L3 | NotRun | native-dock row は capability-absent Unsupported。real ABI/native dock exact tuple evidence なし | SV #176/#177、RF #630 harness。Windows real ABI/native dock lane |
 | virtual OS endpoint EXT-L3 | NotRun | consumer-verify run に endpoint case なし | RF #629 harness + SV owner。provisioned Windows endpoint lane。AL は非提供機能なら NotApplicable |
-| current-reference tuple acceptance | NotRun | evidence tuple は current consumer lock pins/current consumer main から古い | tuple gate owner。current consumer lock pins または更新候補と両 consumer resolved SHA を固定して再 dispatch |
-| formal acceptance overall | NotRun | headless positive transport はあるが、current-reference evidence、exact CI、Windows GUI-L2/EXT-L3、formal handoff completion が残る | RF #281 gate owner。本 payload を routing input として後続 gate で再評価。Issue #281 は close しない |
+| reference-snapshot tuple acceptance | NotRun | evidence tuple は immutable snapshot の lock pin/main から古い | tuple gate owner。新しい ruviform candidate と両 consumer resolved SHA を固定して再 dispatch |
+| formal acceptance overall | NotRun | headless positive transport はあるが、reference-snapshot tuple evidence、exact CI、Windows GUI-L2/EXT-L3、formal handoff completion が残る | RF #281 gate owner。本 payload を routing input として後続 gate で再評価。Issue #281 は close しない |
 
 RF #219/#294 は CLOSED の歴史的 owner である。本文件は successor routing payload であり、formal handoff の完了、overall acceptance Pass、Issue close を意味しない。
