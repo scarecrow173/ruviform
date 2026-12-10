@@ -1,0 +1,6 @@
+command: mise run fmt-check
+started: 2026-12-10T07:07:40Z
+[fmt-check] $ cargo fmt --all -- --check
+
+exit_code: 0
+finished: 2026-12-10T07:07:53Z

@@ -34,6 +34,7 @@
   ],
   "contractValidationTranscript": "evidence/rf281/snapshot-contract-validation-run-48384770194.txt",
   "referenceSnapshotObservedAt": "2026-12-10T07:00:26Z",
-  "selfReferenceBoundary": "the validated head cannot embed its own commit hash; this manifest is added by the immediately following evidence commit. The final PR body binds the final evidence head, while this manifest binds the exact validated head/tree and the delta is limited to validation/binding evidence.",
+  "selfReferenceBoundary": "the validated head cannot embed its own commit hash; this manifest and logs are added by immediately following evidence commits. The final PR body binds the final evidence head, while this manifest binds the exact validated head/tree and the delta is limited to validation/binding evidence.",
+  "logNormalization": "commit hooks normalized trailing whitespace and line endings in setup.log; command text, exit codes, output ordering, and test counts are preserved",
   "overallAcceptance": "NotRun"
 }

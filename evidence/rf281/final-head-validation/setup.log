@@ -1,0 +1,71 @@
+command: mise run setup
+started: 2026-12-10T07:07:31Z
+[setup] $ apm install
+[>] Installing dependencies from apm.yml...
+WARNING apm_cli.policy.discovery Policy repo scarecrow173/.github-private not found (or [REDACTED] private-repo read scope). If your org publishes policy in .github-private, ensure the token has Contents:read permission on that repo.
+[i] Targets: claude, codex, copilot, cursor, windsurf  (source: apm.yml)
+  [+] github.com/scarecrow173/apm-packages/packages/basic-dev-foundation#main
+#main @b887dde0 (cached)
+  [+] github.com/scarecrow173/apm-packages/packages/japanese-tech-writing#main
+#main @b887dde0 (cached)
+  [+] github.com/scarecrow173/apm-packages/packages/pstack-devin#main #main
+@b887dde0 (cached)
+  [+]
+github.com/cursor/plugins/cursor-team-kit/skills/control-cli#b4a4f6151b8e77f8d7
+1045f09f553a733cf0ed37 #b4a4f6151b8e77f8d71045f09f553a733cf0ed37 @b4a4f615
+(cached)
+  [+]
+github.com/cursor/plugins/cursor-team-kit/skills/control-ui#b4a4f6151b8e77f8d71
+045f09f553a733cf0ed37 #b4a4f6151b8e77f8d71045f09f553a733cf0ed37 @b4a4f615
+(cached)
+  [+]
+github.com/cursor/plugins/cursor-team-kit/skills/deslop#b4a4f6151b8e77f8d71045f
+09f553a733cf0ed37 #b4a4f6151b8e77f8d71045f09f553a733cf0ed37 @b4a4f615 (cached)
+  [+] k16shikano/fd287c3133457c4fd8f5601d34aa817d @8f2d5761 (cached)
+  [+] github.com/github/awesome-copilot/skills/commit-message-storyteller#main
+#main @1683f50e (cached)
+  [+] github.com/github/awesome-copilot/skills/conventional-branch#main #main
+@1683f50e (cached)
+  [+] github.com/github/awesome-copilot/skills/editorconfig#main #main
+@1683f50e (cached)
+  [+] github.com/github/awesome-copilot/skills/git-commit#main #main @1683f50e
+(cached)
+  [+] github.com/github/awesome-copilot/skills/repo-story-time#main #main
+@1683f50e (cached)
+  [+] github.com/microsoft/apm/packages/apm-guide#main #main @fec774db (cached)
+  |-- (files unchanged)
+  |-- (files unchanged)
+  |-- 1 skill(s) integrated -> .agents/skills/, .claude/skills/
+  |-- (files unchanged)
+  |-- (files unchanged)
+  |-- (files unchanged)
+  |-- (files unchanged)
+  |-- (files unchanged)
+  |-- (files unchanged)
+  |-- (files unchanged)
+  |-- (files unchanged)
+  |-- (files unchanged)
+  |-- 4 agents integrated -> 4 targets
+  |-- 1 skill(s) integrated -> .agents/skills/, .claude/skills/
+WARNING apm_cli.policy.discovery Policy repo scarecrow173/.github-private not found (or [REDACTED] private-repo read scope). If your org publishes policy in .github-private, ensure the token has Contents:read permission on that repo.
++- MCP Servers (2)
+[i] Targeting declared targets from apm.yml: copilot, codex, claude, cursor,
+windsurf
+|  [+] serena (already configured)
+|  [+] mise (already configured)
+[*] All servers up to date
+  [!] 1 dependency unpinned: k16shikano/fd287c3133457c4fd8f5601d34aa817d -- add
+#tag or #sha to prevent drift
+  [i] Skipped inactive experimental resolver for target 'copilot-cowork' during
+lockfile reconciliation.
+  [i] Skipped inactive experimental resolver for target 'copilot-app' during
+lockfile reconciliation.
+[*] Installed 2 APM dependencies in 6.4s.
+[setup] $ prek install
+Installed Git hook at `G:/repositry/audio-products/ruviform/.git/hooks\pre-commit`
+[setup] $ git lfs install --local
+Updated Git hooks.
+Git LFS initialized.
+
+exit_code: 0
+finished: 2026-12-10T07:07:40Z
