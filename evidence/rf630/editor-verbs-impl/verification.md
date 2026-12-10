@@ -8,6 +8,16 @@ wire → child まで defined refusal 語彙で往復できることを headless
 plugin 側の実 seam（fixture-private extension / private IID）は slice 3/4 の
 占有範囲であり、本 slice 完了時点の正しい着地点は defined `Unsupported`。
 
+> 注記（2026-12-11 追記）: 本記録は wire v8 時点の検証記録である。
+> capability gate の記述（`GUI_FLOATING` bit が post-open verb
+> family を atomically に充足・唯一の割当 bit）は wire-v8 当時の
+> 契約 —— wire v15（rf#1242）で `OpenGui` は mode 別 bit
+> （`Floating`→`GUI_FLOATING`・`Docked`→`GUI_DOCKED`）に分かれ、
+> post-open verb family はいずれの mechanism bit でも充足される
+> per-command gate に再定義された。現行契約の正本は `wire.rs` の
+> `WIRE_CAPABILITY_GUI_FLOATING`/`GUI_DOCKED` rustdoc と
+> `docs/designs/rf1242-docked-attach-boundary.md`。
+
 ## 実行環境
 
 | 項目 | 値 |
