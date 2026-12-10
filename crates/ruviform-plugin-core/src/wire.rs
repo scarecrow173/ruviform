@@ -179,13 +179,17 @@ use crate::{
 pub const WIRE_VERSION: u16 = 15;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
-/// the GUI floating verb family ([`Command::OpenGui`],
-/// [`Command::CloseGui`], [`Command::SetGuiSize`],
+/// the floating GUI mechanism: [`OpenGuiMode::Floating`] attach for
+/// [`Command::OpenGui`] plus the post-open verb family
+/// ([`Command::CloseGui`], [`Command::SetGuiSize`],
 /// [`Command::SetGuiVisibility`], [`Command::SetGuiFocus`],
 /// [`Command::SendGuiKey`], [`Command::SetGuiFocusTarget`] and
-/// [`Command::SetGuiPopup`]). One bit covers the family atomically —
-/// a mechanism fact, not a per-verb grant: the wire-v8 additions
-/// (tags 29/30) join the same family with no new bit, and
+/// [`Command::SetGuiPopup`]). Wire v15 split `OpenGui` by mode —
+/// `Floating` is gated by this bit alone, `Docked` by
+/// [`WIRE_CAPABILITY_GUI_DOCKED`] alone, and the post-open verbs are
+/// satisfied by *either* GUI mechanism bit (close/resize/focus/input
+/// delivery is shared once a surface of either topology exists). The
+/// advertisement is mechanism capability, not a per-verb grant:
 /// verb-level refusals stay in the reply vocabulary
 /// (`Err(HostError::Unsupported)` and [`Reply::Opened`]'s
 /// `capabilities`). The advertisement is child→parent only —
@@ -222,6 +226,9 @@ pub const WIRE_CAPABILITY_PARAMETER_SNAPSHOT: u32 = 0x8;
 /// the ordinary `Err(HostError::Unsupported)`/`PluginFailed` reply contract,
 /// and `Reply::Opened.capabilities` remains the post-open evidence surface.
 /// The bit never upgrades a floating or generic fallback into a docked pass.
+/// Like [`WIRE_CAPABILITY_GUI_FLOATING`] it also satisfies the shared
+/// post-open verb family — either GUI mechanism bit is enough once a
+/// surface exists; only the `OpenGui` mode split is bit-exclusive.
 pub const WIRE_CAPABILITY_GUI_DOCKED: u32 = 0x10;
 
 /// The machine-readable contract identity of the opt-in frame-indexed

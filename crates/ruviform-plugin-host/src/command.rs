@@ -140,9 +140,11 @@ pub enum HostCommand {
     /// Resize the plugin GUI to `size`.
     ///
     /// L1-reachable since wire v6 (`SetGuiSize`, tag 24): an
-    /// `OutOfProcess` slot forwards it through the negotiated
-    /// `GUI_FLOATING` gate — an unadvertised child answers the
-    /// defined `HostError::Unsupported` before the wire.
+    /// `OutOfProcess` slot forwards it through the negotiated GUI
+    /// mechanism gate — either `GUI_FLOATING` or `GUI_DOCKED`
+    /// satisfies the post-open verb family; a child advertising
+    /// neither answers the defined `HostError::Unsupported` before
+    /// the wire.
     SetGuiSize {
         /// Target instance.
         handle: PluginHandle,

@@ -2389,8 +2389,8 @@ fn retarget(command: HostCommand, handle: PluginHandle) -> HostCommand {
 /// an `OutOfProcess` slot answers the defined `Unsupported`
 /// instead of reaching `to_wire` (which would panic on it). The
 /// rest of the family rides the wire (v6 floating verbs; the v8
-/// editor verbs of Issue #630) through the L1 negotiated
-/// `GUI_FLOATING` gate.
+/// editor verbs of Issue #630) through the L1 negotiated GUI
+/// mechanism gate — per-command bits since wire v15.
 fn l0_only_gui_verb(command: &HostCommand) -> bool {
     matches!(command, HostCommand::SetGuiParent { .. })
 }

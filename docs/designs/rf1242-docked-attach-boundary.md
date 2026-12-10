@@ -51,7 +51,9 @@ defined refusal（契約が提供しない）であり、`NotRun`（環境/ topo
 
 `evidence/rf1242/docked-capability-boundary.json`（schema
 `rf1242.docked-attach-boundary.v2`）が lane 別 verdict の正本。
-verdict 語彙は `Pass`/`Fail`/`NotRun`/`Unsupported` の 4 値で、
+verdict 語彙は `Pass`/`Fail`/`NotRun`/`Unsupported`/`Degraded`
+の 5 値で、`Degraded` は `open_or_degrade` が明示的に選んだ
+`Degraded{Floating}` 経路だけを指し docked PASS には数えない。
 各 lane は `reason`（なぜ走らないか）・`required_evidence`
 （Pass に必要な証拠項目）・`unblock`（何が揃えば走れるか）を持つ。
 

@@ -13,14 +13,19 @@
 //! consumes.
 //!
 //! Current-reality note (audit `docs/discovery/
-//! issue-388-389-native-dock-current-state.md`): L1 GUI rides wire v6 —
-//! [`L1EditorOps`] drives the floating verb family through the
+//! issue-388-389-native-dock-current-state.md`): L1 GUI rides wire
+//! v6/v15 — [`L1EditorOps`] drives the GUI verb family through the
 //! composite [`crate::PluginHost`] under the child's negotiated
-//! `GUI_FLOATING` bit; an unadvertised instance gets the defined
-//! `Err(EditorOpError::Unsupported)` before any wire traffic, `Docked`
-//! and `reattach` stay refused (Issue #115 owns the docked/reparent
-//! scope), and the plugin→host request channel keeps its refusal (no
-//! wire verbs exist). It never silently degrades to L0. L0 dispatch
+//! mechanism bits (`GUI_FLOATING` bit 0, `GUI_DOCKED` bit 4):
+//! `OpenGui` is mode-specific while the post-open verbs accept
+//! either bit, and an unadvertised instance gets the defined
+//! `Err(EditorOpError::Unsupported)` before any wire traffic.
+//! `Docked` stays refused unless the child advertises
+//! `GUI_DOCKED` — the production artifact runners never do — and
+//! `reattach` stays refused outright (Issue #115 owns the
+//! docked/reparent scope); the plugin→host request channel keeps
+//! its refusal (no wire verbs exist). It never silently degrades
+//! to L0. L0 dispatch
 //! lives through [`InProcessEditorOps`], which drives the existing
 //! [`crate::InProcessHost`] `OpenGui`/`CloseGui` command path; a plugin
 //! whose `open_gui` is still the default `Unsupported` surfaces as
@@ -2292,11 +2297,11 @@ impl<'a> L1EditorOps<'a> {
         }
     }
 
-    /// `true` while the instance's child advertises
-    /// `GUI_FLOATING` — the negotiated mechanism bit the
-    /// `L1Instance::execute` gate applies to the whole verb family.
-    /// Host-side query errors surface mapped like the ops' own
-    /// commands.
+    /// `true` while the instance's child advertises `bit` — the
+    /// negotiated mechanism bits the `L1Instance::execute` gate
+    /// applies per command (`OpenGui` mode-specific; the post-open
+    /// verb family accepts either GUI bit). Host-side query errors
+    /// surface mapped like the ops' own commands.
     fn gui_bit_advertised(&self, bit: u32) -> Result<bool, EditorOpError> {
         self.host
             .negotiated_gui_capabilities(self.instance)

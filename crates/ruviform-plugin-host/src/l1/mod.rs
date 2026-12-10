@@ -3148,8 +3148,9 @@ impl L1Instance {
 
     /// The instance's negotiated capability mask — its child's
     /// `Hello` advertisement (child-scope, shared by every
-    /// co-resident sibling; the GUI verb family gates on
-    /// [`wire::WIRE_CAPABILITY_GUI_FLOATING`]).
+    /// co-resident sibling; the GUI verb family gates per command
+    /// on [`gui_required_capabilities`] — `OpenGui` is mode-specific
+    /// while the post-open verbs accept either GUI mechanism bit).
     ///
     /// **RT contract:** `&self`, lock-free — an atomic load.
     pub(crate) fn negotiated_capabilities(&self) -> u32 {
@@ -3161,9 +3162,11 @@ impl L1Instance {
     ///
     /// Defined rejections resolved without touching the wire:
     /// `Failed` instance → `Err(HostError::Failed)`; the GUI verb
-    /// family → `Err(HostError::Unsupported)` when the child never
-    /// advertised `GUI_FLOATING` in its `Hello` (the negotiated
-    /// gate); an `Activate` config over [`wire::WIRE_MAX_FRAMES`]
+    /// family → `Err(HostError::Unsupported)` when the child's `Hello`
+    /// lacks the capability bits the command requires
+    /// ([`gui_required_capabilities`] — `OpenGui{Floating}` needs
+    /// `GUI_FLOATING`, `OpenGui{Docked}` needs `GUI_DOCKED`, the
+    /// post-open verbs either); an `Activate` config over [`wire::WIRE_MAX_FRAMES`]
     /// → `Err(HostError::Prepare(PrepareError::UnsupportedConfig))`.
     /// A reply that never arrives inside `command_timeout` is
     /// `Err(HostError::Ipc)` — the timeout is unattributable, so
@@ -3198,10 +3201,11 @@ impl L1Instance {
                 _ => return Err(HostError::Ipc),
             }
         }
-        // The negotiated-capability gate (wire v6): the whole GUI
-        // verb family requires the child's `Hello` —
-        // `GUI_FLOATING` bit. An unadvertised child gets the defined
-        // `Err(Unsupported)` before the command reaches the wire.
+        // The negotiated-capability gate (wire v6, mode-split at
+        // wire v15): each GUI verb requires the capability bits
+        // `gui_required_capabilities` assigns it. An unadvertised
+        // child gets the defined `Err(Unsupported)` before the
+        // command reaches the wire.
         if gui_family(&cmd) {
             let negotiated = self.shared.negotiated_capabilities.load(Ordering::Acquire);
             let required = gui_required_capabilities(&cmd);
@@ -4153,14 +4157,15 @@ fn err_committed_state(cmd: &wire::Command) -> Option<LifecycleState> {
     }
 }
 
-/// The GUI verb family — one negotiated mechanism bit
-/// (`WIRE_CAPABILITY_GUI_FLOATING` in the child's `Hello`) covers
-/// all of them atomically: `OpenGui`/`CloseGui`/`SetGuiSize`/
+/// The GUI verb family — `OpenGui`/`CloseGui`/`SetGuiSize`/
 /// `SetGuiVisibility`/`SetGuiFocus`/`SendGuiKey` (wire v6, tags
 /// 8/9/24-27) plus `SetGuiFocusTarget`/`SetGuiPopup` (wire v8,
 /// tags 29/30, Issue #630 — the family grew without a new bit).
-/// `SetGuiParent` has no wire verb — docked reparenting stays
-/// L0-only (Issue #115).
+/// Membership is one set, but the negotiated satisfaction is
+/// per-command: [`gui_required_capabilities`] assigns `OpenGui` by
+/// mode (wire v15's two GUI mechanism bits) and lets the post-open
+/// verbs ride either bit. `SetGuiParent` has no wire verb —
+/// docked reparenting stays L0-only (Issue #115).
 fn gui_family(cmd: &wire::Command) -> bool {
     matches!(
         cmd,
