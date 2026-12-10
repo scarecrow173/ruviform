@@ -1,24 +1,26 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "kind": "obs06-validation-artifact-digests",
-  "runId": "rf281-final-e4a82c8b-20261210T104900Z",
-  "validatedHead": "e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8",
-  "validatedTree": "cf324703673611b98353f244d161d6e145d0b593",
+  "runId": "rf281-final-29b05679-20261210T203307Z",
+  "verificationSubject": {
+    "commitSha": "29b0567963f6bb12d96f96377454f27a92718b74",
+    "treeSha": "389d51cd5d0db1d09e2c69266999be3fe33a345f"
+  },
   "digestAlgorithm": "sha256",
   "gitBlobAlgorithm": "git blob sha1",
   "digestBasis": "digests are computed over the staged blob bytes, i.e. the exact content committed at the evidence head; text artifacts are LF-normalized and trailing-whitespace-stripped per the repository prek hooks",
   "artifacts": [
     {
       "path": "docs/designs/issue-281-obs-consumer-oracle-lanes.md",
-      "sha256": "2d4196236e9a0f62cedb261df6906dd2a9456fbdcb79f82ed6f0eadfcab9d3db",
-      "gitBlobSha1": "370ed51422f42d5426bc42ae7d06753369de1507",
-      "bytes": 15236
+      "sha256": "1b729d84354176537b1b7a6bdf992957e3eba6b183ec6ecc526139de5dd26aab",
+      "gitBlobSha1": "7a2f7f7e59c697f41a4201dfafd19d4e3e47d888",
+      "bytes": 18426
     },
     {
       "path": "evidence/rf275/obs-acceptance-ledger.md",
-      "sha256": "709cb9b6ef70105c49ef7790fe3ee2b227650b8ea00fea11bbd1671d4342fd91",
-      "gitBlobSha1": "008a8624158f273aebc915fdfb1df52240ead0ee",
-      "bytes": 47303
+      "sha256": "da0a34d9d7c0f487c4c07074c25689d3364af18aac3b0a2712108ce79da782f0",
+      "gitBlobSha1": "bcdd94f63bb16eef0a2b9dfddc65dc0147edc6c3",
+      "bytes": 47604
     },
     {
       "path": "evidence/rf281/checkout-sha-bench-run-48497165341.txt",
@@ -202,8 +204,8 @@
     },
     {
       "path": "evidence/rf281/final-head-validation/run-id.txt",
-      "sha256": "6f388a5867b4c46bde7a52bd71581f79340751b55578b3640c44525734f95702",
-      "gitBlobSha1": "7d81398d8ee4e494323735e7d2a619fcbffb3c7b",
+      "sha256": "e337721c847255ec7859706dd91a8123cd463066517998367357f790dfd51ad1",
+      "gitBlobSha1": "ff116f540ac3efe73514d0fbec72c7e4c9cddf19",
       "bytes": 38
     },
     {
@@ -214,9 +216,9 @@
     },
     {
       "path": "evidence/rf281/final-head-validation/setup.log",
-      "sha256": "900e5022577315963bb0f7b7f108b9b235ed3b8eeafe204df048aba413158bba",
-      "gitBlobSha1": "e680e34b557271ad8ade4d1b2abd6ad10cf79f02",
-      "bytes": 3204
+      "sha256": "1c2b0240ed43c74ad7b84028116b8ce2b925e8382c8ecf5941951e91456a67df",
+      "gitBlobSha1": "32c1355507d89790c510933b142149c02c078135",
+      "bytes": 3205
     },
     {
       "path": "evidence/rf281/final-head-validation/strict-aggregate-compare.exit",
@@ -226,9 +228,9 @@
     },
     {
       "path": "evidence/rf281/final-head-validation/strict-aggregate-compare.log",
-      "sha256": "103ac59e2504f095c7f10904807df4e6813346ff525edacf910c95a42eff83f1",
-      "gitBlobSha1": "6adebe9deb8ff614734b1adc095437a771104304",
-      "bytes": 788
+      "sha256": "b4e0233790b9e04d3dfaff493b16cf22e64b6d8d3fd664a3c9fbe517b58d64a1",
+      "gitBlobSha1": "19b19080a2b2a96a99a4a9618d792b3e3f168bb4",
+      "bytes": 796
     },
     {
       "path": "evidence/rf281/final-head-validation/strict-ingest.exit",
@@ -238,9 +240,9 @@
     },
     {
       "path": "evidence/rf281/final-head-validation/strict-ingest.log",
-      "sha256": "400c647cbbb4434a6a5fb5fe68b97a5c66d295ae0a4820714afcbbe8fabb0570",
-      "gitBlobSha1": "b9306061368c07941cce9ede958e748ff30431b9",
-      "bytes": 1312
+      "sha256": "f4a4cc1f2beaa0a87a176c817167f29d3b78fcc2799d83e6234e49b91b45372d",
+      "gitBlobSha1": "992fda29c78a778e0f8fb29159400be3263f1e98",
+      "bytes": 1321
     },
     {
       "path": "evidence/rf281/final-head-validation/test-ci-consumer-verify.exit",
@@ -250,21 +252,21 @@
     },
     {
       "path": "evidence/rf281/final-head-validation/test-ci-consumer-verify.log",
-      "sha256": "3bf4b576e51f2c8e209de37a35e515aaea0c355462c9c6ea584b9ef893408032",
-      "gitBlobSha1": "7c9df07b9c1fb16413e050de7fb625efcff35891",
-      "bytes": 11647
+      "sha256": "81412c6aff84b94828abab427fc7ac9f8e00cc975656a02a7d5b2ca4dc7d131a",
+      "gitBlobSha1": "f10d9b4584f6dc7660b068180818c126e2e33fe2",
+      "bytes": 11677
     },
     {
       "path": "evidence/rf281/final-head-validation/verification-manifest.json",
-      "sha256": "deccda2048873bd507d095fcb248b7967339fd4e5128ea4e174b8e2956d05ec8",
-      "gitBlobSha1": "faa4f4507b41499d3f45b520d186affacd33a3bc",
-      "bytes": 8730
+      "sha256": "2d3f598348941a8d467e7bad6df6f26229dbf6c2fcdfcb1734c6f14a46c75d16",
+      "gitBlobSha1": "b766c2a8009b63a480bb8a622976e888873d641d",
+      "bytes": 14163
     },
     {
       "path": "evidence/rf281/obs06-acceptance-handoff-2cd871a5.json",
-      "sha256": "2a2848e5cc8228f7677f1a43ad49b724ff3d568b69b57a3cfa92e1d32179795f",
-      "gitBlobSha1": "5e7d2c90087c22fe3d89a9b7de4a8c60eadf15cc",
-      "bytes": 195732
+      "sha256": "e2164e1b48663c225bbb732e021dd1c0c7feb9be1868e82aeb5d439258bf4e31",
+      "gitBlobSha1": "72797cfd2472a046e79082ae0c822bcf465c83f1",
+      "bytes": 197165
     },
     {
       "path": "evidence/rf281/obs06-acceptance-handoff-2cd871a5.md",
@@ -274,15 +276,21 @@
     },
     {
       "path": "evidence/rf281/obs06-case-ledger-2cd871a5.md",
-      "sha256": "23c20d0f601c61da88e849cd6ce4f0e94a234b193f1a34dd9c2a41570bd9438c",
-      "gitBlobSha1": "5cca9cc6f1480352894744bece3cf196b2e2ce6b",
-      "bytes": 34873
+      "sha256": "9324521e424278febe78c386d123ce0448b42e30af5a1b4284365a26b7d53564",
+      "gitBlobSha1": "9165135fb743fefff1be24168a218daf57aa3900",
+      "bytes": 35256
     },
     {
       "path": "evidence/rf281/snapshot-contract-validation-run-48384770194.txt",
-      "sha256": "a4b44f22a084d0aeb862999c78b7cbe9c09ceac905afb94f5bc9365d7c6ae365",
-      "gitBlobSha1": "002c62bb9134a13efe6281e76b514e4b4442c8e0",
-      "bytes": 4808
+      "sha256": "fd4923aab557361c26738e5f160e357260a2178dd2d1cbca1f94604878b79c0d",
+      "gitBlobSha1": "5b87becddacf1ecf76496d672ffa544475f4620a",
+      "bytes": 5184
+    },
+    {
+      "path": "evidence/rf281/verify-provenance.mjs",
+      "sha256": "4a861e7985ce1d578d31a163fec166815e3437609ea1f253ca3784a099e52f6d",
+      "gitBlobSha1": "1d1923e6058d9f276e2900a46dcea8a72c45767c",
+      "bytes": 10082
     }
   ],
   "notes": "artifact-digests.json intentionally does not embed its own digest; its git blob identity is fixed when committed. The regenerated aggregate stable digest excluding generatedAt is recorded in strict-aggregate-compare.log. GitHub-side artifact zip digests for CI run 48497165341 are recorded in verification-manifest.json ciRunBinding.githubArtifactDigests."

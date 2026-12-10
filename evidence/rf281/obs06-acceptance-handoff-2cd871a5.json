@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "kind": "obs06-cross-consumer-acceptance-handoff",
   "issue": "scarecrow173/ruviform#281",
   "generatedEvidenceAt": "2026-12-10",
@@ -4439,48 +4439,65 @@
     "immutability": "point-in-time exact SHA/pin/run snapshot; later main or lock updates do not rewrite this provenance and require a new snapshot"
   },
   "verificationBinding": {
-    "model": "validated-head then evidence-head chain",
-    "note": "validation logs are stored under evidence/rf281/final-head-validation/ and bind the exact validated commit/tree; validated head e4a82c8b is itself bound to committed CI run 48497165341 artifacts under evidence/rf281/, and the evidence commit storing this payload touches only evidence/** paths relative to the validated head (diff-verifiable). A commit cannot embed its own hash, so the final PR body records the final evidence head while the in-repo manifest records the exact validated head, the committed CI-run binding, and the evidence-only delta",
+    "model": "verification-subject / verification-result / evidence-commit / final-head-attestation",
+    "contract": "docs/designs/issue-281-obs-consumer-oracle-lanes.md (provenance contract section, 2026-12-12)",
+    "note": "a commit cannot embed its own hash; the evidence commit storing this payload records the exact verified subject commit/tree and the verification results, the subject-to-head relation is recomputed by evidence/rf281/verify-provenance.mjs, and the final head is attested externally by the ci.yml run dispatched on the evidence head. Attestation-only commit chains are prohibited",
     "referenceSnapshotObservedAt": "2026-12-10T07:00:26Z",
-    "validatedHead": "e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8",
-    "validatedTree": "cf324703673611b98353f244d161d6e145d0b593",
-    "validatedAt": "2026-12-10T10:56:54Z",
-    "priorValidatedHead": "81cd37fe5ee2e5b939bfab931284984f67a935af",
-    "priorToCurrentDelta": "evidence-only: git diff --name-only 81cd37fe5ee2e5b939bfab931284984f67a935af..e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8 lists only evidence/** paths",
-    "ciRunBinding": {
-      "runId": "48497165341",
-      "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48497165341",
-      "workflow": "ci",
-      "headSha": "e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8",
-      "conclusion": "success",
-      "ciSummaryVerdict": "pass",
-      "committedArtifacts": {
-        "summaryReport": "evidence/rf281/ci-summary-report-run-48497165341.json",
-        "checkoutShaLanes": "evidence/rf281/checkout-sha-<lane>-run-48497165341.txt"
-      }
+    "verificationSubject": {
+      "repository": "scarecrow173/ruviform",
+      "commitSha": "29b0567963f6bb12d96f96377454f27a92718b74",
+      "treeSha": "389d51cd5d0db1d09e2c69266999be3fe33a345f",
+      "role": "commit carrying the provenance contract machinery (evidence/rf281/verify-provenance.mjs + design contract section); the evidence commit storing this payload is its git child"
     },
-    "strictIngestInputArtifacts": {
-      "audiolens": {
-        "path": "evidence/rf281/consumer-evidence-audiolens-run-48384770194.json",
-        "sha256": "a6bb13e4779002d55f1d926539c4df002154f4b82232bac176fa47cb4450106d",
-        "gitBlobSha1": "4ff6efaf3ca042d5c8e29772130809cac810254f"
+    "verificationResult": {
+      "runId": "rf281-final-29b05679-20261210T203307Z",
+      "validatedAt": "2026-12-10T20:33:42Z",
+      "manifest": "evidence/rf281/final-head-validation/verification-manifest.json",
+      "commandLogs": {
+        "setup": "evidence/rf281/final-head-validation/setup.log",
+        "fmtCheck": "evidence/rf281/final-head-validation/fmt-check.log",
+        "testCiConsumerVerify": "evidence/rf281/final-head-validation/test-ci-consumer-verify.log",
+        "strictIngest": "evidence/rf281/final-head-validation/strict-ingest.log",
+        "strictAggregateCompare": "evidence/rf281/final-head-validation/strict-aggregate-compare.log",
+        "prek": "evidence/rf281/final-head-validation/prek.log"
       },
-      "synvelis": {
-        "path": "evidence/rf281/consumer-evidence-synvelis-run-48384770194.json",
-        "sha256": "324e54c31e9ed75d972afa2565414cf231b23ec66e3aabf2775720555cc4ba26",
-        "gitBlobSha1": "e0f0913f4e79311c1547be0470f4e599d9a191a4"
-      }
+      "strictIngestInputArtifacts": {
+        "audiolens": {
+          "path": "evidence/rf281/consumer-evidence-audiolens-run-48384770194.json",
+          "sha256": "a6bb13e4779002d55f1d926539c4df002154f4b82232bac176fa47cb4450106d",
+          "gitBlobSha1": "4ff6efaf3ca042d5c8e29772130809cac810254f"
+        },
+        "synvelis": {
+          "path": "evidence/rf281/consumer-evidence-synvelis-run-48384770194.json",
+          "sha256": "324e54c31e9ed75d972afa2565414cf231b23ec66e3aabf2775720555cc4ba26",
+          "gitBlobSha1": "e0f0913f4e79311c1547be0470f4e599d9a191a4"
+        }
+      },
+      "artifactDigests": "evidence/rf281/final-head-validation/artifact-digests.json"
     },
-    "manifest": "evidence/rf281/final-head-validation/verification-manifest.json",
-    "commandLogs": {
-      "setup": "evidence/rf281/final-head-validation/setup.log",
-      "fmtCheck": "evidence/rf281/final-head-validation/fmt-check.log",
-      "testCiConsumerVerify": "evidence/rf281/final-head-validation/test-ci-consumer-verify.log",
-      "strictIngest": "evidence/rf281/final-head-validation/strict-ingest.log",
-      "strictAggregateCompare": "evidence/rf281/final-head-validation/strict-aggregate-compare.log",
-      "prek": "evidence/rf281/final-head-validation/prek.log"
+    "evidenceCommit": {
+      "identification": "git log -1 --format=%H -- evidence/rf281/final-head-validation/verification-manifest.json (equivalently the PR head at review time)",
+      "expectedDelta": "verificationSubject..evidenceHead touches only non-input paths (recomputed by verify-provenance.mjs scope-equivalence)"
     },
-    "validationRunId": "rf281-final-e4a82c8b-20261210T104900Z",
-    "artifactDigests": "evidence/rf281/final-head-validation/artifact-digests.json"
+    "verificationEquivalence": {
+      "rule": "git diff --name-only <subject>..<head> must not intersect verificationSubject.verificationInputs; evidence/** paths that feed the verifier are inputs",
+      "classification": "EquivalentToVerifiedSubject",
+      "recompute": "node evidence/rf281/verify-provenance.mjs [--head <sha>]"
+    },
+    "finalHeadAttestation": {
+      "recomputableRecord": "node evidence/rf281/verify-provenance.mjs --head <evidence-head-sha>",
+      "externalCi": "ci.yml workflow_dispatch on the evidence head; run id recorded on the PR (human reference, not sole machine-verifiable basis)"
+    },
+    "priorBinding": {
+      "validatedHead": "e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8",
+      "validatedTree": "cf324703673611b98353f244d161d6e145d0b593",
+      "validatedAt": "2026-12-10T10:56:54Z",
+      "runId": "rf281-final-e4a82c8b-20261210T104900Z",
+      "evidenceHead": "471a8d28f93f6d0e116b4932d363fe8cf70465fd",
+      "ciRunId": "48497165341",
+      "status": "superseded: the origin/main merge brought verification-input changes (crates/, mise.toml), so e4a82c8b is not verification-equivalent to the current head and the subject was revalidated at 29b05679; prior CI artifacts remain committed under evidence/rf281/ as history",
+      "priorValidatedHead": "81cd37fe5ee2e5b939bfab931284984f67a935af",
+      "priorToCurrentDelta": "evidence-only: git diff --name-only 81cd37fe5ee2e5b939bfab931284984f67a935af..e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8 lists only evidence/** paths"
+    }
   }
 }

@@ -13,10 +13,11 @@ immutable reference snapshot:
   synvelis_cargo_lock_ruviform_pin: f72495a52476ce70d12b40291a17817b1de78215
 
 final-head validation binding:
-  validation_run_id: rf281-final-e4a82c8b-20261210T104900Z
-  validated_head: e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8
-  validated_tree: cf324703673611b98353f244d161d6e145d0b593
-  ci_run_binding: GitHub Actions ci run 48497165341 on head e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8, verdict pass; committed artifacts evidence/rf281/ci-summary-report-run-48497165341.json and evidence/rf281/checkout-sha-*-run-48497165341.txt
+  validation_run_id: rf281-final-29b05679-20261210T203307Z
+  validated_head: 29b0567963f6bb12d96f96377454f27a92718b74
+  validated_tree: 389d51cd5d0db1d09e2c69266999be3fe33a345f
+  provenance_model: verification-subject / verification-result / evidence-commit / final-head-attestation; subject-to-head relation is recomputed by evidence/rf281/verify-provenance.mjs and attested externally by the ci.yml run on the evidence head (see verification-manifest.json)
+  prior_binding: validated_head e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8 / run rf281-final-e4a82c8b-202610T104900Z superseded — the origin/main merge brought verification-input changes (crates/, mise.toml), so the subject was revalidated at 29b05679; prior CI run 48497165341 artifacts remain committed under evidence/rf281/ as history
   strict_ingest_input_audiolens_sha256: a6bb13e4779002d55f1d926539c4df002154f4b82232bac176fa47cb4450106d
   strict_ingest_input_synvelis_sha256: 324e54c31e9ed75d972afa2565414cf231b23ec66e3aabf2775720555cc4ba26
   strict_aggregate_compare_log: evidence/rf281/final-head-validation/strict-aggregate-compare.log

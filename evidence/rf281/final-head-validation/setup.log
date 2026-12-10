@@ -58,7 +58,7 @@ windsurf
 lockfile reconciliation.
   [i] Skipped inactive experimental resolver for target 'copilot-app' during
 lockfile reconciliation.
-[*] Installed 2 APM dependencies in 6.8s.
+[*] Installed 2 APM dependencies in 17.8s.
 [setup] $ prek install
 Installed Git hook at `G:/repositry/audio-products/ruviform/.git/hooks\pre-commit`
 [setup] $ git lfs install --local
