@@ -963,11 +963,14 @@ pub enum Message {
     Hello {
         /// Protocol version — [`WIRE_VERSION`] on a live handshake.
         version: u16,
-        /// Capability bitmask for protocol extensions. Bit 0
-        /// ([`WIRE_CAPABILITY_GUI_FLOATING`], assigned at
-        /// [`WIRE_VERSION`] `6`) remains the only assigned bit —
-        /// decode rejects any other bit as [`WireError::Malformed`],
-        /// like any other nonzero reserved field.
+        /// Capability bitmask for protocol extensions — bits 0-4 are
+        /// assigned ([`WIRE_CAPABILITY_GUI_FLOATING`] at
+        /// [`WIRE_VERSION`] `6`, [`WIRE_CAPABILITY_STATE_CAPTURE`] at
+        /// `11`, [`WIRE_CAPABILITY_PROVENANCE`] at `12`,
+        /// [`WIRE_CAPABILITY_PARAMETER_SNAPSHOT`] at `13`,
+        /// [`WIRE_CAPABILITY_GUI_DOCKED`] at `15`); decode rejects
+        /// any other bit as [`WireError::Malformed`], like any other
+        /// nonzero reserved field.
         capabilities: u32,
     },
     /// Parent → child: one serialized command, correlated by `seq`.
@@ -1037,8 +1040,9 @@ pub enum Message {
 /// [`Command::SetGuiFocus`] and [`Command::SendGuiKey`]. Tags 29/30
 /// are the wire-v8 (Issue #630) editor verbs —
 /// [`Command::SetGuiFocusTarget`] and [`Command::SetGuiPopup`] — the
-/// same floating family under the one negotiated
-/// [`WIRE_CAPABILITY_GUI_FLOATING`] bit. Every GUI
+/// same post-open family the two negotiated GUI mechanism bits
+/// ([`WIRE_CAPABILITY_GUI_FLOATING`], [`WIRE_CAPABILITY_GUI_DOCKED`])
+/// satisfy either of. Every GUI
 /// verb is instance-scoped: the envelope `instance` alone names the
 /// surface (≤1 surface per instance), so no [`GuiHandle`] rides a
 /// command payload — it stays [`Reply::Opened`]'s proof vocabulary.

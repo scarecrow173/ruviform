@@ -663,8 +663,8 @@ fn gui_defined_rejection() {
     let mut instance = spawn_instance(&spec(&[]));
     instance.execute(wire::Command::Initialize).unwrap();
 
-    // One mechanism bit covers the family atomically — every verb
-    // hits the same pre-wire gate.
+    // Every GUI verb requires at least one negotiated mechanism bit
+    // — a `capabilities: 0` child refuses the whole family pre-wire.
     for command in [
         wire::Command::OpenGui {
             mode: wire::OpenGuiMode::Floating,
