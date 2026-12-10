@@ -1,0 +1,60 @@
+# current-contract validation for fixed tuple 2cd871a5 / run 48384770194
+# date: 2026-12-10
+# branch: wip/281-acceptance-ledger-current
+# scope: strict ingest/schema/negative-control validation only; no new cross-consumer measurement
+
+reference snapshot:
+  ruviform current origin/main: e1fea42ac38632cf3ee6bf7286bbe53fa1f4ffb9
+  audio-lens current main: 209264601e027353fcf3c7684e7a7520996237ab
+  synvelis current main: 533b2225bb95efcaff9c85f9682bcb6081554113
+  audio-lens Cargo.lock ruviform pin: f72495a52476ce70d12b40291a17817b1de78215
+  synvelis Cargo.lock ruviform pin: 0dc3314e21a7fab398ca3c5ae9a3383eb91d4f56
+
+command: node ci/consumer-verify/evidence.mjs aggregate --audiolens evidence/rf281/consumer-evidence-audiolens-run-48384770194.json --synvelis evidence/rf281/consumer-evidence-synvelis-run-48384770194.json --out evidence/rf281/.tmp-current-aggregate.json
+output: cases=47
+result: PASS
+
+command: compare saved aggregate with regenerated aggregate after removing only generatedAt
+output: stable_equal_except_generatedAt=true
+output: saved_cases=47 regenerated_cases=47
+output: saved_obsCases=30 regenerated_obsCases=30
+output: lane_null_expected=47/47
+output: lane_null_observed=47/47
+result: PASS
+
+command: git diff --quiet 2cd871a5e17f0728cd93f59050b5d004e91231bf..e1fea42ac38632cf3ee6bf7286bbe53fa1f4ffb9 -- .github/workflows/consumer-verify.yml ci/consumer-verify
+output: no diff
+result: PASS
+
+command: git diff --quiet 2cd871a5e17f0728cd93f59050b5d004e91231bf..f72495a52476ce70d12b40291a17817b1de78215 -- .github/workflows/consumer-verify.yml ci/consumer-verify
+output: no diff
+result: PASS
+
+command: git diff --quiet 2cd871a5e17f0728cd93f59050b5d004e91231bf..0dc3314e21a7fab398ca3c5ae9a3383eb91d4f56 -- .github/workflows/consumer-verify.yml ci/consumer-verify
+output: no diff
+result: PASS
+
+command: git diff --quiet 2cd871a5e17f0728cd93f59050b5d004e91231bf..e1fea42ac38632cf3ee6bf7286bbe53fa1f4ffb9 -- crates/ruviform-observability crates/ruviform-rt crates/ruviform-audio-test
+output: no diff
+result: PASS
+
+command: tuple distance check
+output: rf_candidate_to_al_pin=11
+output: rf_candidate_to_sv_pin=4
+output: rf_candidate_to_current_main=16
+output: al_main_ahead_of_evidence=15
+output: sv_main_ahead_of_evidence=11
+result: PASS
+
+note: docs as a whole are not byte-identical across the range; docs/designs/issue-872-l1-oos-plugin-editor-host.md has an unrelated diff and is not used as OBS contract evidence.
+
+command: node -e "const j=require('./evidence/rf281/obs06-acceptance-handoff-2cd871a5.json');console.log(JSON.stringify({formal:j.formalAcceptance.verdict,kind:j.kind,laneCases:j.laneCases.length,obs:j.obsEmitterEvidence.length,handoffCases:j.handoffCases.length}))"
+output: {"formal":"NotRun","kind":"obs06-cross-consumer-acceptance-handoff","laneCases":47,"obs":30,"handoffCases":54}
+result: PASS
+
+command: mise run test-ci-consumer-verify
+output: tests 114 / pass 114 / fail 0
+covered-negative-controls: malformed OBS JSON, tuple identity mismatch, run/attempt identity mismatch, lane case identity mismatch, consumer identity mismatch, schemaVersion mismatch, duplicate case_id, unexpected row/run fields, missing expected, artifact absence leaves lane-level values null, forged lane rows, schema-v1 missing case fields, invalid case enums/options
+result: PASS
+
+summary: PASS — current ci/consumer-verify strict schema and aggregate code re-reads the fixed-tuple positive real-emitter evidence without contract drift through origin/main e1fea42a; negative controls remain fail-closed; emitter rows remain evidence-only and do not promote to acceptance verdicts. The fixed tuple remains stale for both consumer lock pins and current main, so current-reference acceptance remains NotRun.

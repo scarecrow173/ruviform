@@ -4,7 +4,7 @@ type: "design"
 status: "approved"
 title: "Issue #281 OBS consumer oracle lanes — 設計"
 created: "2026-11-30"
-updated: "2026-12-09"
+updated: "2026-12-10"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -127,3 +127,9 @@ consumer 製品 owner は従来どおり AL `scarecrow173/audio-lens#127`、SV `
 `verdict` の写像は evidence outcome をそのまま case verdict 語彙へ移すだけであり、意味を書き換えない。`pass` は `Pass`、`fail` は `Fail`、`unsupported` は `Unsupported`、`not_run` と lane-derived `skipped` は `NotRun` とする。これは最終 acceptance 判定ではなく、overall acceptance では capability-absent `Unsupported` を別途 `NotRun` と区別して扱う。workflow 集約の `status=pass` を個別 case の `Pass` に使わず、一方の consumer の verdict を他方へ移譲しない。fixture/OS metadata が入力 artifact に無い場合は推測せず explicit null にする。workflow は今後の run で `arch` と `os_ver` を lane row へ記録するが、既存 run 47486605668 の artifact には `arch` / `os_ver` がないため、fixed tuple aggregate では null が残る。
 
 `caseVerdicts` は consumer 別の `Pass` / `Fail` / `NotRun` / `Unsupported` 件数だけを数える。overall acceptance や cross-consumer tuple acceptance の Pass はここで導出しない。summary job は両 consumer artifact を download し、`aggregate` JSON を attempt-unique artifact `consumer-evidence-cross-consumer-aggregate-attempt-N` として upload する。download や validation が失敗した run は aggregate artifact を出さず、成功扱いにしない。
+
+## 追記: fixed tuple 2cd871a5 の handoff payload（2026-12-10）
+
+2026-12-10 の current-reference 照合では、PR #1250 の positive real emitter evidence（consumer-verify run `48384770194`、ruviform `2cd871a5e17f0728cd93f59050b5d004e91231bf`、audio-lens `3d117bafbb2d69ddb78baa8f98c59bffa4664ed0`、synvelis `43684a6c2dcfc398f422b19951338224f0b70a43`）を上記 handoff unit へ正規化した。正本は `evidence/rf281/obs06-acceptance-handoff-2cd871a5.json` の `handoffCases`（47 lane rows + 7 acceptance gap rows）であり、人向け索引は `evidence/rf281/obs06-acceptance-handoff-2cd871a5.md`、case-level 台帳は `evidence/rf281/obs06-case-ledger-2cd871a5.md` とする。
+
+この payload は formal handoff の routing input であり、handoff completion や overall acceptance Pass ではない。`obsEmitterEvidence` は evidence-only rows であり、`handoffCases` / lane verdict / overall acceptance へ昇格しない。fixed tuple は両 consumer lock pins（AL `f72495a5` / SV `0dc3314e`）と両 consumer current main から古いため、current acceptance は `NotRun` のままである。再検証は current consumer lock pins または更新候補の ruviform SHA と両 consumer resolved SHA を同一 run/attempt に固定した consumer-verify 再 dispatch を必要とする。
