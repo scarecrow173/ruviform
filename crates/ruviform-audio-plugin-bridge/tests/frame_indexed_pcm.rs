@@ -934,9 +934,15 @@ fn frame_ring_diagnostics_live_drain_reports_validated_positive_span() {
         assert!(obs.promotions_total >= 1);
         assert!(obs.fallbacks_total >= 2);
         if index > 0 {
-            assert!(
-                obs.stream_cursor_before > validated[index - 1].observation.stream_cursor_before
-            );
+            let previous = validated[index - 1].observation;
+            assert!(obs.stream_cursor_before > previous.stream_cursor_before);
+            // The counters are cumulative per attach session and records
+            // drain in observation order, so each must be non-decreasing
+            // along the validated subsequence.
+            assert!(obs.promotions_total >= previous.promotions_total);
+            assert!(obs.invalidations_total >= previous.invalidations_total);
+            assert!(obs.submit_drops_total >= previous.submit_drops_total);
+            assert!(obs.fallbacks_total >= previous.fallbacks_total);
         }
     }
 
@@ -951,14 +957,18 @@ fn frame_ring_diagnostics_live_drain_reports_validated_positive_span() {
     );
 }
 
-/// With the child parked, every post-warmup call observes a pending
-/// completion horizon over a fully missing source span, and the submit
-/// slot gate drops later blocks deterministically. The drained records
-/// must agree with the independent span algebra and the cumulative
-/// submit-drop counter.
+/// With the child deterministically refusing every `BlockIn` doorbell
+/// (`--hang-blocks-after=0` — control commands stay answered, teardown
+/// included), every post-warmup call observes a pending completion
+/// horizon over a fully missing source span, and the submit slot gate
+/// drops later blocks. No wall-clock window stands between the fixture
+/// and the oracle: completions can never arrive, so host stalls cannot
+/// flip the expected record sequence without a product defect. The
+/// drained records must agree with the independent span algebra and the
+/// cumulative submit-drop counter.
 #[test]
 fn frame_ring_diagnostics_live_drain_reports_missing_completion_coverage() {
-    let mut rig = live_rig(&["--block-service-ms=250"]);
+    let mut rig = live_rig(&["--hang-blocks-after=0"]);
     rig.control.set_frame_ring_diagnostics_enabled(true);
     for _ in 0..5 {
         feed_and_process(&mut rig);
