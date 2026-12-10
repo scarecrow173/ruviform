@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
   "kind": "obs06-final-head-verification",
-  "provenanceContract": "docs/designs/issue-281-obs-consumer-oracle-lanes.md (追記: provenance 契約, 2026-12-12)",
+  "provenanceContract": "docs/designs/issue-281-obs-consumer-oracle-lanes.md (追記: provenance 契約, 2026-12-11)",
   "runId": "rf281-final-29b05679-20261210T203307Z",
   "validatedAt": "2026-12-10T20:33:42Z",
   "verificationSubject": {

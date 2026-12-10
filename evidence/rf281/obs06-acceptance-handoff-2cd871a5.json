@@ -4440,7 +4440,7 @@
   },
   "verificationBinding": {
     "model": "verification-subject / verification-result / evidence-commit / final-head-attestation",
-    "contract": "docs/designs/issue-281-obs-consumer-oracle-lanes.md (provenance contract section, 2026-12-12)",
+    "contract": "docs/designs/issue-281-obs-consumer-oracle-lanes.md (provenance contract section, 2026-12-11)",
     "note": "a commit cannot embed its own hash; the evidence commit storing this payload records the exact verified subject commit/tree and the verification results, the subject-to-head relation is recomputed by evidence/rf281/verify-provenance.mjs, and the final head is attested externally by the ci.yml run dispatched on the evidence head. Attestation-only commit chains are prohibited",
     "referenceSnapshotObservedAt": "2026-12-10T07:00:26Z",
     "verificationSubject": {

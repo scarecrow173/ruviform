@@ -4,7 +4,7 @@ type: "design"
 status: "approved"
 title: "Issue #281 OBS consumer oracle lanes — 設計"
 created: "2026-11-30"
-updated: "2026-12-12"
+updated: "2026-12-11"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -134,7 +134,7 @@ consumer 製品 owner は従来どおり AL `scarecrow173/audio-lens#127`、SV `
 
 この payload は formal handoff の routing input であり、handoff completion や overall acceptance Pass ではない。`obsEmitterEvidence` は evidence-only rows であり、`handoffCases` / lane verdict / overall acceptance へ昇格しない。fixed tuple は 2026-12-10T07:00:26Z snapshot の両 consumer lock pin `f72495a5`、ruviform main `e1fea42a`、AudioLens main `20926460`、Synvelis main `72beaecd` から古いため、reference-snapshot acceptance は `NotRun` のままである。この snapshot は immutable provenance であり、後続 main/lock 更新で書き換えない。再検証は新しい ruviform candidate と両 consumer resolved SHA を同一 run/attempt に固定した consumer-verify 再 dispatch を必要とする。
 
-## 追記: provenance 契約（2026-12-12）
+## 追記: provenance 契約（2026-12-11）
 
 本 Issue の検証証跡は、検証対象（Verification Subject）と証跡保存 Commit（Evidence Commit）を分離する。Commit 自身の確定 SHA を当該 Commit 内へ埋め込むことは要求しない。これは Git の構造上成立せず、証跡追記のたびに要求が再発するためである。
 

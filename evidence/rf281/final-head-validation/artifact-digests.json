@@ -12,8 +12,8 @@
   "artifacts": [
     {
       "path": "docs/designs/issue-281-obs-consumer-oracle-lanes.md",
-      "sha256": "1b729d84354176537b1b7a6bdf992957e3eba6b183ec6ecc526139de5dd26aab",
-      "gitBlobSha1": "7a2f7f7e59c697f41a4201dfafd19d4e3e47d888",
+      "sha256": "0784a37af0f61096e0d079eea42fa8cfe8123ff9cb8e34ca27fbbc9f7a55fed1",
+      "gitBlobSha1": "705a0d862e4fb38e1587d7c1185f08fa9eb5939a",
       "bytes": 18426
     },
     {
@@ -258,14 +258,14 @@
     },
     {
       "path": "evidence/rf281/final-head-validation/verification-manifest.json",
-      "sha256": "2d3f598348941a8d467e7bad6df6f26229dbf6c2fcdfcb1734c6f14a46c75d16",
-      "gitBlobSha1": "b766c2a8009b63a480bb8a622976e888873d641d",
+      "sha256": "905b4fb5d5bf9970585455a03c1fc0ccc209f020b9982e697c16a4565f29a671",
+      "gitBlobSha1": "93b31e99232a4c97c4fb601a1fab50fae490c8e2",
       "bytes": 14163
     },
     {
       "path": "evidence/rf281/obs06-acceptance-handoff-2cd871a5.json",
-      "sha256": "e2164e1b48663c225bbb732e021dd1c0c7feb9be1868e82aeb5d439258bf4e31",
-      "gitBlobSha1": "72797cfd2472a046e79082ae0c822bcf465c83f1",
+      "sha256": "b8cc04e48533e6620da607ad9db04b4ee2a44238611534a3a792cba4d82e356f",
+      "gitBlobSha1": "37c720fdd5cdfac3143d1f82c2859b08423dd11d",
       "bytes": 197165
     },
     {
