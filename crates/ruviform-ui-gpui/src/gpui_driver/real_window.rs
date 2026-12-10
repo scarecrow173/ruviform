@@ -1192,6 +1192,34 @@ impl RealOsGuiTest {
             })
         })
     }
+
+    /// Machine-readable paint/input record for `key` in `target`'s
+    /// window — the same [`GpuiDriver::painted_component`] oracle
+    /// [`os_pointer_move_to`](Self::os_pointer_move_to) resolves aims
+    /// through, exposed read-only so evidence can bind the exact
+    /// painted bounds, scale factor, and status the injection path
+    /// consumed. Unlike [`GpuiDriver::painted_input_target`] this
+    /// returns the record for every mounted key, including non-`ready`
+    /// statuses — it observes, it never fails a target closed.
+    ///
+    /// # Errors
+    /// [`ScenarioError::Driver`] when `window`/`view` is unknown, the
+    /// session is gone, or the driver reports no paint oracle for the
+    /// window; stale pins surface as
+    /// [`ScenarioError::StaleEpoch`]/[`ScenarioError::StaleGeneration`].
+    pub fn painted_component(
+        &self,
+        target: &ScenarioTarget,
+        key: &ComponentKey,
+    ) -> Result<crate::PaintedComponent, ScenarioError> {
+        let target = target.clone();
+        let key = key.clone();
+        self.call(move |reply| {
+            Box::new(move |inner, driver, cx| {
+                let _ = reply.send(exec_painted_component(inner, driver, cx, &target, &key));
+            })
+        })
+    }
 }
 
 /// How long `os_pointer_move_to` waits before the cursor read-back —
@@ -1524,6 +1552,25 @@ fn exec_observe(
 ) -> Result<ComponentSnapshot, ScenarioError> {
     let mounted = checked_view(inner, driver, cx, target, key)?;
     Ok(component(&mounted, key)?.clone())
+}
+
+/// Job body for [`RealOsGuiTest::painted_component`] — resolves the
+/// pin-checked mounted view, verifies `key` is mounted, then reads
+/// the driver's paint oracle. Read-only: no view or paint state is
+/// mutated.
+fn exec_painted_component(
+    inner: &Rc<RefCell<Inner>>,
+    driver: &GpuiDriver,
+    cx: &mut App,
+    target: &ScenarioTarget,
+    key: &ComponentKey,
+) -> Result<crate::PaintedComponent, ScenarioError> {
+    let mounted = mounted_view(inner, driver, cx, target.window, target.view)?;
+    check_pins(&mounted, target)?;
+    component(&mounted, key)?;
+    driver
+        .painted_component(target.window, key)
+        .map_err(ScenarioError::from)
 }
 
 /// Job body for [`SemanticGuiTest::post_event`] — re-checks the
