@@ -4,7 +4,7 @@ type: "spec"
 status: "proposed"
 title: "Issue #465 Legacy WebView 基盤の段階的廃止 P0/P1 — 文書歴史化と棚卸し"
 created: "2026-11-10"
-updated: "2026-12-09"
+updated: "2026-12-11"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -209,3 +209,36 @@ P0/P1 の受入条件と D1/D2 撤去履歴は変更しない。
   `evidence/rf465/inventory.json`、`evidence/rf465/audit-2026-12-09.json`。
   本 slice は docs/evidence-only であり、物理削除・feature 無効化・consumer
   変更・CI 変更を行わない。
+
+## 現行化記録（2026-12-11）
+
+2026-12-11 の非破壊 read-only 再監査を反映する台帳現行化 slice の記録。
+P0/P1 の受入条件と D1/D2 撤去履歴は変更しない。
+
+- **再実測値**: ruviform `origin/main` は `a06f0c0c026c3be08275b460540e0a5898f0426d`。
+  両 consumer の local checkout は clean だが origin/main より behind
+  （AL `7453e9c0` は 11 commits、SV `6b06a95d` は 13 commits）であり、
+  監査は両 repo の origin/main git object で実施した
+  （AL `69ead2ea3f91011dfbfafb583e18dce0ec222eb6`、
+  SV `2f86aba4da033f96dc5ccc1195beff18801640d3`）。
+  consumer lock pin は AL/SV とも origin/main で `41b54eccc860dd2b91ed1620d6b8272464b9391b`、
+  checkout で `b252684211675b7bcc1f5cfd0a0611f7858d9165` に**再収束**し、
+  同一 SHA tuple 状態へ復帰した（2026-12-09 の分岐から変化）。
+- **consumer 状態**: AudioLens の webview dep/feature/bin/assets/webview CI
+  撤去は不変で、owner issue **AL #189 が 2026-12-09T13:42:47Z に
+  COMPLETED close**（前回 audit 生成後の変化）。AL #127 は OPEN。
+  Synvelis は `ruviform-ui-webview` dep/feature/bin/frontend/vendor/guitest
+  を origin/main pin で現役保持する（ruviform package 37件、
+  +`ruviform-midi-device` は TIM-02 の test-only 追加）。SV #618/#619 は
+  Issue ではなく MERGED PR、SV #230 は CLOSED。
+- **現行判定**: D1/D2 は撤去済みを再確認。D3〜D7 と D10/D11 は保留、
+  D8/D9 は削除禁止/保持例外。`rvf.ipc.v1`、Semantic/headless Scenario、
+  独立 Viz、Driver-neutral API、GPUI/Fake/Headless 契約、headless CLI、
+  SV `ruviform-midi-device` test-only dep は保護対象。
+- **コード注記**: `crates/ruviform-ui-webview/src/lib.rs` の stale な
+  consumer 例（AL `al-gui` webview feature）を現行値へ修正した。
+  doc comment のみで feature・依存・API は不変。
+- **正本**: [inventory §7](../discovery/issue-465-legacy-webview-inventory.md)、
+  `evidence/rf465/inventory.json`、`evidence/rf465/audit-2026-12-11.json`。
+  本 slice は docs/evidence + doc comment のみであり、物理削除・feature
+  無効化・consumer 変更・CI 変更を行わない。
