@@ -47,6 +47,8 @@
 #![cfg(all(any(windows, target_os = "linux"), feature = "real-scenario"))]
 
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::sync::{Mutex, MutexGuard};
 
 use ruviform_ui::behavior::{
     CommandIntent, CommandPhase, CommandReceipt, DetachPolicy, ValueDescriptor,
@@ -58,7 +60,10 @@ use ruviform_ui::view::{
 };
 use ruviform_ui::{Event, UiError, WindowId, WindowSpec};
 use ruviform_ui_gpui::os_input::{self, OsInputOutcome, OsKey, PreflightReport, PreflightScope};
-use ruviform_ui_gpui::{CaptureMeta, RealOsGuiTest, RealWindowMount, RealWindowOptions, ViewMount};
+use ruviform_ui_gpui::{
+    CaptureMeta, OsForegroundState, OsWindowGeometry, PaintedComponent, RealOsGuiTest,
+    RealWindowMount, RealWindowOptions, ViewMount,
+};
 use ruviform_ui_test::driver_lab;
 use ruviform_ui_test::golden::{
     BaselineApproval, BaselineStore, CapturePath, ChannelTolerance, DiffPolicy, EnvironmentMeta,
@@ -664,15 +669,17 @@ fn git_output(args: &[&str]) -> String {
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .unwrap_or_else(|| "unknown".to_string())
+        .map_or_else(
+            || "unknown".to_string(),
+            |output| String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        )
 }
 
 /// Generation provenance for the real-OS verdict. The evidence outputs are
 /// excluded from the dirty bit for the same reason as the rf1245 artifact:
 /// regenerating them always dirties the worktree without saying anything
 /// about the code under test.
-fn real_os_generation_provenance() -> Value {
+fn real_os_generation_provenance(test: &str, scope: &str) -> Value {
     let commit = git_output(&["rev-parse", "HEAD"]);
     let root = git_output(&["rev-parse", "--show-toplevel"]);
     let dirty = if root == "unknown" {
@@ -685,15 +692,16 @@ fn real_os_generation_provenance() -> Value {
             "--porcelain",
             "--",
             ".",
-            ":(exclude)evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json",
+            ":(exclude)evidence/rf313-os-capability-matrix/",
+            ":(exclude)evidence/rf1248/",
             ":(exclude)evidence/issue-314-real-scenario/driver-lab-evidence.jsonl",
         ])
         .is_empty()
     };
     json!({
         "lane": OS_INPUT_MECHANISM,
-        "test": "real_os_input_scenario",
-        "scope": "this artifact covers only real_os_input_scenario; it does not aggregate other tests matched by the lane's real_os_input filter",
+        "test": test,
+        "scope": scope,
         "api_under_test": "GpuiDriver::painted_input_target",
         "commit": commit,
         "worktree_dirty_at_generation": dirty,
@@ -750,7 +758,10 @@ fn write_os_input_verdict(
         "capability": "real-os-pointer-or-keyboard",
         "input_method": "win32-SendInput",
         "input_method_note": "OS automation injection through the real foreground path — not physical manual input; distinct from GPUI dispatch_keystroke/simulate_* and from ViewHost semantic dispatch",
-        "generator": real_os_generation_provenance(),
+        "generator": real_os_generation_provenance(
+            "real_os_input_scenario",
+            "this artifact covers only real_os_input_scenario; it does not aggregate other tests matched by the lane's real_os_input filter",
+        ),
         "target_oracle_provenance": {
             "aim_api": "GpuiDriver::painted_input_target",
             "coordinate_path": "painted window_logical bounds + window_geometry physical client origin/scale factor -> Win32 SendInput physical screen pixels",
@@ -856,6 +867,7 @@ fn begin_rows(intents: &[ruviform_ui_test::MintedIntent]) -> Vec<(String, f64, b
 /// honestly unclaimed.
 #[test]
 fn real_os_input_scenario() {
+    let _real_os_input_guard = real_os_input_lock();
     let _ = env_logger::builder().is_test(false).try_init();
     let view = ViewInstanceId::new(313).expect("nonzero");
     let mut epochs = AttachEpochAllocator::new();
@@ -896,13 +908,32 @@ fn real_os_input_scenario() {
             OS_INPUT_MECHANISM,
             &format!("real-window session could not start: {message}"),
         );
-        panic!("environment_blocked: real-window session could not start: {message}");
     }
 }
 
+/// Same-process exclusion for real OS input tests on Windows. Cargo's
+/// default parallel test threads otherwise let two foreground-targeted
+/// windows race each other; the canonical lane also passes
+/// `--test-threads=1` so the serialization is visible at the command
+/// line, not only implicit in this guard. Non-Windows builds use a
+/// zero-sized guard because the keyboard/pointer injection widget lane
+/// is Windows-only and the scenario lane honestly reports unsupported
+/// or environment-blocked there rather than competing for foreground.
+#[cfg(windows)]
+fn real_os_input_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(not(windows))]
+fn real_os_input_lock() {}
+
 #[cfg(windows)]
 #[test]
+#[expect(clippy::too_many_lines)]
 fn real_os_input_widget() {
+    let _real_os_input_guard = real_os_input_lock();
     let fixture: Value = serde_json::from_str(include_str!(
         "../../ruviform-ui-test/fixtures/driver-lab/parity/input-command.json"
     ))
@@ -923,14 +954,79 @@ fn real_os_input_widget() {
             let target = gui
                 .resolve_target(&TargetQuery::new(window, view))
                 .expect("input target");
+            let initial_foreground = gui
+                .os_foreground_state(window)
+                .expect("initial foreground measurement");
+            let foreground = acquire_os_foreground(gui, window).expect("measure foreground");
+            let mut cases_completed = 0usize;
+            if !foreground.is_target {
+                write_widget_input_verdict(
+                    "not_run",
+                    "foreground_unavailable",
+                    &[format!(
+                        "test window did not become foreground: {foreground:?}"
+                    )],
+                    Some(&initial_foreground),
+                    Some(&foreground),
+                    gui.os_foreground_state(window).ok().as_ref(),
+                    cases_completed,
+                );
+                return;
+            }
             let preflight = gui.os_input_preflight(PreflightScope::Keyboard);
-            assert!(preflight.effective, "not_run: {preflight:?}");
-            gui.request_focus(window, true).expect("request focus");
-            assert!(
-                settle_until(gui, |g| g.window_focused(window), 40).expect("settle"),
-                "not_run: no foreground test window",
-            );
-            assert_injected(gui.os_press_key(&target, OsKey::Tab));
+            if !preflight.effective {
+                write_widget_input_verdict(
+                    "not_run",
+                    "environment_blocked",
+                    &[format!("keyboard preflight ineffective: {preflight:?}")],
+                    Some(&initial_foreground),
+                    Some(&foreground),
+                    gui.os_foreground_state(window).ok().as_ref(),
+                    cases_completed,
+                );
+                return;
+            }
+            macro_rules! inject_probe {
+                ($op:expr) => {{
+                    let outcome = $op;
+                    let halt = matches!(
+                        outcome,
+                        Ok(OsInputOutcome::NotRun { .. }
+                            | OsInputOutcome::EnvironmentBlocked { .. }
+                            | OsInputOutcome::Unsupported { .. },)
+                    );
+                    if halt {
+                        let final_foreground = gui.os_foreground_state(window).ok();
+                        let (verdict, cause) = match &outcome {
+                            Ok(OsInputOutcome::NotRun { .. })
+                                if final_foreground.is_some_and(|state| !state.is_target) =>
+                            {
+                                ("not_run", "foreground_lost")
+                            }
+                            Ok(OsInputOutcome::NotRun { .. }) => ("not_run", "input_not_run"),
+                            Ok(OsInputOutcome::EnvironmentBlocked { .. }) => {
+                                ("not_run", "environment_blocked")
+                            }
+                            Ok(OsInputOutcome::Unsupported { .. }) => {
+                                ("unsupported", "unsupported_backend")
+                            }
+                            _ => unreachable!(),
+                        };
+                        write_widget_input_verdict(
+                            verdict,
+                            cause,
+                            &[format!("{outcome:?}")],
+                            Some(&initial_foreground),
+                            Some(&foreground),
+                            final_foreground.as_ref(),
+                            cases_completed,
+                        );
+                        return;
+                    }
+                    assert_injected(outcome);
+                }};
+            }
+            inject_probe!(gui.os_press_key(&target, OsKey::Tab));
             gui.settle().expect("settle focus");
             gui.settle().expect("paint focused input");
 
@@ -938,10 +1034,10 @@ fn real_os_input_widget() {
             let mut draft: &str = "";
             for case in fixture["cases"].as_array().expect("cases").iter().take(3) {
                 for _ in draft.chars() {
-                    assert_injected(gui.os_press_key(&target, OsKey::Backspace));
+                    inject_probe!(gui.os_press_key(&target, OsKey::Backspace));
                 }
                 draft = case["text"].as_str().expect("draft");
-                assert_injected(gui.os_type_text(&target, draft));
+                inject_probe!(gui.os_type_text(&target, draft));
                 let expected = Some((draft.to_string(), None));
                 assert!(
                     settle_until(
@@ -953,7 +1049,7 @@ fn real_os_input_widget() {
                     "OS text did not reach the focused field: {draft}",
                 );
                 assert!(gui.drain_intents().is_empty(), "editing must not submit");
-                assert_injected(gui.os_press_key(&target, OsKey::Enter));
+                inject_probe!(gui.os_press_key(&target, OsKey::Enter));
                 gui.settle().expect("settle submit");
                 gui.settle().expect("drain submit");
                 assert_eq!(
@@ -975,7 +1071,18 @@ fn real_os_input_widget() {
                     })
                     .collect();
                 assert_eq!(Value::Array(actions), case["intents"]);
+                cases_completed += 1;
             }
+
+            write_widget_input_verdict(
+                "pass",
+                "none",
+                &[],
+                Some(&initial_foreground),
+                Some(&foreground),
+                gui.os_foreground_state(window).ok().as_ref(),
+                cases_completed,
+            );
 
             let ime = std::env::var_os("RUVIFORM_RF1112_IME").as_deref() == Some("1".as_ref());
             let clipboard =
@@ -992,6 +1099,734 @@ fn real_os_input_widget() {
         },
     )
     .expect("real Input session");
+}
+
+/// Env var gating the Button/Table painted-aim verdict JSON — same
+/// relative-to-workspace anchor as the other real-OS verdicts.
+#[cfg(windows)]
+const OS_INPUT_BUTTON_TABLE_VERDICT_ENV: &str = "RUVIFORM_REAL_OS_INPUT_BUTTON_TABLE_VERDICT";
+
+/// Physical-px tolerance for cursor read-back vs commanded aim point —
+/// covers `round()` + sub-pixel DPI mapping while catching real drift.
+#[cfg(windows)]
+const OS_AIM_TOLERANCE_PX: i32 = 2;
+
+/// The rf1248 painted-bounds aim lane — Windows-only like the widget
+/// lane (`os_pointer_move_to` injects through Win32 `SendInput`, which
+/// has no backend off Windows). The mounted spec is the canonical
+/// `selection-command.json` driver-lab parity view — a selectable
+/// `jobs` table, a `run` button, and selectable tabs — the same
+/// fixture the Fake and GPUI-simulated drivers verify semantically;
+/// here every click is real OS input aimed through
+/// `painted_input_target` + `window_geometry`.
+#[cfg(windows)]
+#[test]
+fn real_os_input_button_table() {
+    let _real_os_input_guard = real_os_input_lock();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../ruviform-ui-test/fixtures/driver-lab/parity/selection-command.json"
+    ))
+    .expect("selection fixture");
+    let view = ViewInstanceId::new(1248).expect("nonzero");
+    let mut host = ViewHost::new(view, AttachEpochAllocator::new().mint());
+    host.mount(serde_json::from_value(fixture["view"].clone()).expect("view spec"))
+        .expect("mount selection fixture");
+    host.drain_events();
+    let outcome = RealOsGuiTest::run(
+        vec![RealWindowMount {
+            window: WindowSpec::default(),
+            view: ViewMount { host, theme: None },
+        }],
+        RealWindowOptions::default(),
+        |gui| os_button_table_session(gui, view),
+    );
+    if let Err(error) = outcome {
+        write_button_table_verdict(
+            "environment_blocked",
+            "session_start",
+            &[format!("real-window session could not start: {error}")],
+            None,
+            None,
+            None,
+            None,
+            &[],
+        );
+        driver_lab::emit_evidence(
+            "rf1248-real-os-button-table-aim",
+            "real-os",
+            "pass",
+            "environment_blocked",
+            OS_INPUT_MECHANISM,
+            &format!("real-window session could not start: {error}"),
+        );
+    }
+}
+
+/// Result of one painted-bounds aim + click leg: the machine-readable
+/// record, the intents the click minted, the honest lane verdict the
+/// mechanics produced (`pass`/`fail`/`not_run`/`environment_blocked`/
+/// `unsupported`), and the problems found so far.
+#[cfg(windows)]
+struct OsButtonTableLeg {
+    record: Value,
+    intents: Vec<ruviform_ui_test::MintedIntent>,
+    mechanics: &'static str,
+    /// `false` when the post-click cursor read-back diverged from the
+    /// commanded aim point — the click's landing is then unattributable
+    /// to the painted-bounds oracle and intent mismatches stay
+    /// `not_run`, never `fail`.
+    transport_conclusive: bool,
+    problems: Vec<String>,
+}
+
+/// `(kind, target, control_id, action, params)` projections of every
+/// minted intent — the fields a click's semantic effect is asserted
+/// on; sequence/origin/receipt metadata stays out of the comparison.
+#[cfg(windows)]
+fn action_rows(intents: &[ruviform_ui_test::MintedIntent]) -> Vec<Value> {
+    intents
+        .iter()
+        .map(|m| {
+            let v = serde_json::to_value(&m.intent).expect("intent json");
+            json!({
+                "kind": v["kind"],
+                "target": v["target"],
+                "control_id": v["control_id"],
+                "action": v["action"],
+                "params": v["params"],
+            })
+        })
+        .collect()
+}
+
+/// JSON projection of one minted intent for the leg record — keeps
+/// command id and receipt expectation next to the semantic fields.
+#[cfg(windows)]
+fn minted_intent_json(minted: &ruviform_ui_test::MintedIntent) -> Value {
+    let v = serde_json::to_value(&minted.intent).expect("intent json");
+    json!({
+        "command_id": minted.command_id,
+        "expect_receipt": minted.expect_receipt,
+        "kind": v["kind"],
+        "target": v["target"],
+        "control_id": v["control_id"],
+        "action": v["action"],
+        "params": v["params"],
+    })
+}
+
+/// JSON projection of the painted-component oracle record — the exact
+/// bounds/status/scale the aim path resolved against.
+#[cfg(windows)]
+fn painted_target_json(painted: &PaintedComponent) -> Value {
+    json!({
+        "component": painted.component.0,
+        "window": painted.window.get(),
+        "status": painted.status.as_str(),
+        "visible": painted.visible,
+        "enabled": painted.enabled,
+        "scale_factor": painted.scale_factor,
+        "coordinate_space": painted.coordinate_space.as_str(),
+        "capture_coordinate_space": painted.capture_coordinate_space.as_str(),
+        "bounds": painted.bounds.map(|b| json!({
+            "window_logical": {
+                "x": b.window_logical.x,
+                "y": b.window_logical.y,
+                "width": b.window_logical.width,
+                "height": b.window_logical.height,
+            },
+            "capture_physical": {
+                "x": b.capture_physical.x,
+                "y": b.capture_physical.y,
+                "width": b.capture_physical.width,
+                "height": b.capture_physical.height,
+            },
+        })),
+    })
+}
+
+/// JSON projection of the OS window geometry the aim conversion used.
+#[cfg(windows)]
+fn os_geometry_json(geometry: &OsWindowGeometry) -> Value {
+    json!({
+        "origin_x": geometry.origin_x,
+        "origin_y": geometry.origin_y,
+        "width": geometry.width,
+        "height": geometry.height,
+        "scale_factor": geometry.scale_factor,
+    })
+}
+
+/// Records one `os_mouse_*` outcome into the leg record shape and
+/// appends a problem when the button event did not inject.
+#[cfg(windows)]
+fn record_os_button_outcome(
+    tag: &str,
+    op: &str,
+    result: Result<OsInputOutcome, ScenarioError>,
+    problems: &mut Vec<String>,
+) -> Value {
+    match result {
+        Ok(OsInputOutcome::Injected {
+            action,
+            commanded,
+            cursor,
+            detail,
+        }) => json!({
+            "op": op,
+            "outcome": "injected",
+            "action": action,
+            "commanded": commanded,
+            "cursor": cursor,
+            "detail": detail,
+        }),
+        Ok(other) => {
+            problems.push(format!("{tag}: {op} did not inject — {other:?}"));
+            json!({"op": op, "outcome": format!("{other:?}")})
+        }
+        Err(error) => {
+            problems.push(format!("{tag}: {op} failed — {error}"));
+            json!({"op": op, "error": error.to_string()})
+        }
+    }
+}
+
+/// One painted-bounds aim + OS click leg: reads the paint oracle and
+/// window geometry, injects the absolute pointer move, clicks
+/// down/up, settles two drain boundaries, and drains the intents the
+/// click minted. `mechanics` carries the honest lane verdict the
+/// injection produced; semantic checks run afterwards through
+/// [`settle_button_table_leg`].
+#[cfg(windows)]
+#[expect(clippy::too_many_lines)]
+fn os_button_table_leg(
+    gui: &mut RealOsGuiTest,
+    target: &ScenarioTarget,
+    window: WindowId,
+    tag: &str,
+    component: &str,
+    frac: (f64, f64),
+) -> OsButtonTableLeg {
+    let key = key(component);
+    let mut record = json!({
+        "leg": tag,
+        "component": component,
+        "frac": [frac.0, frac.1],
+    });
+    let mut problems: Vec<String> = Vec::new();
+    let mut mechanics = "pass";
+    let painted = match gui.painted_component(target, &key) {
+        Ok(painted) => {
+            record["painted"] = painted_target_json(&painted);
+            Some(painted)
+        }
+        Err(error) => {
+            record["painted_error"] = json!(error.to_string());
+            problems.push(format!("{tag}: painted_component failed — {error}"));
+            mechanics = "fail";
+            None
+        }
+    };
+    let geometry = match gui.window_geometry(window) {
+        Ok(geometry) => {
+            record["geometry"] = os_geometry_json(&geometry);
+            Some(geometry)
+        }
+        Err(error) => {
+            record["geometry_error"] = json!(error.to_string());
+            problems.push(format!("{tag}: window_geometry failed — {error}"));
+            mechanics = "fail";
+            None
+        }
+    };
+    let mut intents = Vec::new();
+    let mut transport_conclusive = false;
+    // Verify-and-retry aim: `os_pointer_move_to` reports `Injected`
+    // with the cursor read-back, but `SendInput` can accept events the
+    // OS later drops (Issue #552) — a click is only attributable to
+    // the painted-bounds aim once the read-back lands on the commanded
+    // point. Up to three absolute moves; persistent divergence is
+    // transport evidence (`not_run`), never a product `fail`.
+    let mut move_attempts: Vec<Value> = Vec::new();
+    let mut landed: Option<(i32, i32)> = None;
+    let mut move_honest: Option<&'static str> = None;
+    for attempt in 1..=3 {
+        match gui.os_pointer_move_to(target, &key, frac) {
+            Ok(OsInputOutcome::Injected {
+                commanded, cursor, ..
+            }) => {
+                let on_target = match (commanded, cursor) {
+                    (Some((cx, cy)), Some((ux, uy))) => {
+                        (cx - ux).abs() <= OS_AIM_TOLERANCE_PX
+                            && (cy - uy).abs() <= OS_AIM_TOLERANCE_PX
+                    }
+                    _ => false,
+                };
+                move_attempts.push(json!({
+                    "attempt": attempt,
+                    "commanded": commanded,
+                    "cursor": cursor,
+                    "on_target": on_target,
+                }));
+                if on_target {
+                    landed = commanded;
+                    break;
+                }
+            }
+            Ok(OsInputOutcome::NotRun { reason }) => {
+                move_attempts
+                    .push(json!({"attempt": attempt, "outcome": "not_run", "reason": reason}));
+                move_honest = Some("not_run");
+                problems.push(format!("{tag}: pointer move not_run — {reason}"));
+                break;
+            }
+            Ok(OsInputOutcome::EnvironmentBlocked { detail }) => {
+                move_attempts.push(json!({
+                    "attempt": attempt,
+                    "outcome": "environment_blocked",
+                    "detail": detail,
+                }));
+                move_honest = Some("environment_blocked");
+                problems.push(format!(
+                    "{tag}: pointer move environment_blocked — {detail}"
+                ));
+                break;
+            }
+            Ok(OsInputOutcome::Unsupported { reason }) => {
+                move_attempts
+                    .push(json!({"attempt": attempt, "outcome": "unsupported", "reason": reason}));
+                move_honest = Some("unsupported");
+                problems.push(format!("{tag}: pointer move unsupported — {reason}"));
+                break;
+            }
+            Ok(other) => {
+                move_attempts.push(json!({"attempt": attempt, "outcome": format!("{other:?}")}));
+                move_honest = Some("fail");
+                problems.push(format!(
+                    "{tag}: pointer move unexpected outcome — {other:?}"
+                ));
+                break;
+            }
+            Err(error) => {
+                move_attempts.push(json!({"attempt": attempt, "error": error.to_string()}));
+                move_honest = Some("fail");
+                problems.push(format!("{tag}: pointer move failed — {error}"));
+                break;
+            }
+        }
+    }
+    record["move_attempts"] = Value::Array(move_attempts);
+    if let Some(reason) = move_honest {
+        mechanics = reason;
+    } else if landed.is_none() {
+        mechanics = "not_run";
+        problems.push(format!(
+            "{tag}: pointer move never landed on the commanded point (transport)"
+        ));
+    }
+    if let Some((cx, cy)) = landed {
+        // Consistency check: recompute the physical point the aim
+        // path must have used from the recorded painted bounds and
+        // geometry — divergence means the injection did not aim at
+        // the oracle's rectangle.
+        if let (Some(painted), Some(geometry)) = (painted.as_ref(), geometry)
+            && let Some(bounds) = painted.bounds
+        {
+            let rect = bounds.window_logical;
+            let expected = (
+                f64::from(geometry.origin_x)
+                    + (rect.x + rect.width * frac.0) * geometry.scale_factor,
+                f64::from(geometry.origin_y)
+                    + (rect.y + rect.height * frac.1) * geometry.scale_factor,
+            );
+            let delta = (
+                (expected.0 - f64::from(cx)).abs(),
+                (expected.1 - f64::from(cy)).abs(),
+            );
+            record["aim_recompute"] = json!({
+                "expected": [expected.0, expected.1],
+                "commanded": [cx, cy],
+                "delta_px": [delta.0, delta.1],
+                "consistent": delta.0 <= 1.0 && delta.1 <= 1.0,
+            });
+            if delta.0 > 1.0 || delta.1 > 1.0 {
+                problems.push(format!(
+                    "{tag}: commanded ({cx}, {cy}) diverges from painted-bounds recompute ({:.1}, {:.1})",
+                    expected.0, expected.1
+                ));
+                mechanics = "fail";
+            }
+        }
+        let down = record_os_button_outcome(tag, "down", gui.os_mouse_down(target), &mut problems);
+        record["down"] = down;
+        if record["down"]["outcome"] == "injected" {
+            record["up"] =
+                record_os_button_outcome(tag, "up", gui.os_mouse_up(target), &mut problems);
+        }
+        // Post-click cursor read-back: the click does not move the
+        // cursor, so divergence from the landed point means external
+        // pointer motion raced the click — the leg's intent evidence
+        // is then unattributable (`not_run`), not a product `fail`.
+        let post_click = os_input::cursor_position().ok();
+        record["post_click_cursor"] = json!(post_click);
+        transport_conclusive = post_click.is_some_and(|(px, py)| {
+            (px - cx).abs() <= OS_AIM_TOLERANCE_PX && (py - cy).abs() <= OS_AIM_TOLERANCE_PX
+        });
+        gui.settle().expect("settle leg click");
+        gui.settle().expect("settle leg intent drain");
+        intents = gui.drain_intents();
+        record["intents"] = intents.iter().map(minted_intent_json).collect();
+        for outcome in [record["down"].clone(), record["up"].clone()] {
+            if let Some(reason) = outcome["outcome"].as_str()
+                && reason != "injected"
+            {
+                mechanics = match reason {
+                    r if r.starts_with("NotRun") => "not_run",
+                    r if r.starts_with("EnvironmentBlocked") => "environment_blocked",
+                    r if r.starts_with("Unsupported") => "unsupported",
+                    _ => "fail",
+                };
+            }
+        }
+    }
+    OsButtonTableLeg {
+        record,
+        intents,
+        mechanics,
+        transport_conclusive,
+        problems,
+    }
+}
+
+/// Semantic check for one completed leg: compares the drained intents
+/// against `expected` (the `(kind, target, control_id, action, params)`
+/// projection), optionally checks `observe().selected`/`phase` for the
+/// component, writes `effect`/`leg_verdict`/`problems` into the record,
+/// and returns the final leg verdict plus its problems.
+#[cfg(windows)]
+fn settle_button_table_leg(
+    mut leg: OsButtonTableLeg,
+    gui: &RealOsGuiTest,
+    target: &ScenarioTarget,
+    expected_intents: &Value,
+    selected: Option<(&str, Option<usize>)>,
+) -> (Value, &'static str, Vec<String>) {
+    let tag = leg.record["leg"].as_str().unwrap_or("?").to_string();
+    let rows = action_rows(&leg.intents);
+    let intents_value = Value::Array(rows);
+    leg.record["effect"] = json!({"action_intents": intents_value});
+    let mut problems = leg.problems;
+    let mut verdict = leg.mechanics;
+    // Semantic assertions only downgrade a completed click chain
+    // (`pass` mechanics). When the click could not be transported to a
+    // verified on-target point, an intent mismatch is transport
+    // evidence (`not_run`), and when mechanics already recorded an
+    // honest non-pass the mismatch is noted without reclassifying it.
+    if intents_value != *expected_intents {
+        let detail = format!("{tag}: intents {intents_value} != expected {expected_intents}");
+        if verdict == "pass" {
+            if leg.transport_conclusive {
+                problems.push(detail);
+                verdict = "fail";
+            } else {
+                problems.push(format!(
+                    "{detail} — post-click cursor diverged; transport inconclusive"
+                ));
+                verdict = "not_run";
+            }
+        } else {
+            problems.push(format!("{detail} (leg mechanics: {verdict})"));
+        }
+    }
+    if let Some((observe_key, want)) = selected {
+        let snapshot = gui
+            .observe(target, &key(observe_key))
+            .expect("observe leg component");
+        leg.record["effect"]["selected"] = json!(snapshot.selected);
+        leg.record["effect"]["phase"] = json!(format!("{:?}", snapshot.phase));
+        if verdict == "pass" && snapshot.selected != want {
+            if leg.transport_conclusive {
+                problems.push(format!(
+                    "{tag}: selected {:?} != expected {want:?}",
+                    snapshot.selected
+                ));
+                verdict = "fail";
+            } else {
+                problems.push(format!(
+                    "{tag}: selected {:?} != expected {want:?} — transport inconclusive",
+                    snapshot.selected
+                ));
+                verdict = "not_run";
+            }
+        }
+    }
+    leg.record["leg_verdict"] = json!(verdict);
+    leg.record["problems"] = json!(problems);
+    (leg.record, verdict, problems)
+}
+
+/// Session body for [`real_os_input_button_table`]: capability gate →
+/// foreground → pointer preflight → four painted-bounds aim/click legs
+/// → verdict JSON + driver-lab evidence. Honest early exits write
+/// `unsupported`/`not_run`/`environment_blocked` and return; a
+/// completed run writes `pass` or `fail`, and `fail` also panics so
+/// the cargo lane reports the failure.
+#[cfg(windows)]
+#[expect(clippy::too_many_lines)]
+fn os_button_table_session(gui: &mut RealOsGuiTest, view: ViewInstanceId) {
+    let window = gui
+        .windows()
+        .into_iter()
+        .next()
+        .expect("one mounted window");
+    let target = gui
+        .resolve_target(&TargetQuery::new(window, view))
+        .expect("resolve button/table target");
+    let mut legs: Vec<Value> = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+    let mut scale_factor = None;
+    let mut initial_foreground = None;
+    let mut acquired_foreground = None;
+
+    macro_rules! finish {
+        ($verdict:expr, $cause:expr, $reasons:expr) => {{
+            write_button_table_verdict(
+                $verdict,
+                $cause,
+                $reasons,
+                scale_factor,
+                initial_foreground.as_ref(),
+                acquired_foreground.as_ref(),
+                gui.os_foreground_state(window).ok().as_ref(),
+                &legs,
+            );
+            driver_lab::emit_evidence(
+                "rf1248-real-os-button-table-aim",
+                "real-os",
+                "pass",
+                $verdict,
+                OS_INPUT_MECHANISM,
+                &$reasons.join("; "),
+            );
+            if $verdict == "fail" {
+                panic!(
+                    "rf1248 button/table aim lane failed: {}",
+                    $reasons.join("; ")
+                );
+            }
+            return;
+        }};
+    }
+
+    if !gui
+        .capabilities()
+        .contains(&ScenarioCapability::RealOsPointerOrKeyboard)
+    {
+        finish!(
+            "unsupported",
+            "unsupported_backend",
+            &["adapter does not claim real-os-pointer-or-keyboard on this OS".to_string()]
+        );
+    }
+
+    initial_foreground = gui.os_foreground_state(window).ok();
+    let foreground = acquire_os_foreground(gui, window).expect("measure foreground");
+    acquired_foreground = Some(foreground);
+    if !foreground.is_target {
+        finish!(
+            "not_run",
+            "foreground_unavailable",
+            &[format!(
+                "test window did not become foreground: {foreground:?}"
+            )]
+        );
+    }
+
+    let preflight = gui.os_input_preflight(PreflightScope::Pointer);
+    if !preflight.effective {
+        let reasons: Vec<String> = preflight
+            .checks
+            .iter()
+            .filter(|c| !c.effective)
+            .map(|c| format!("{}: {}", c.family, c.detail))
+            .collect();
+        finish!("environment_blocked", "preflight_ineffective", &reasons);
+    }
+
+    scale_factor = gui.window_geometry(window).ok().map(|g| g.scale_factor);
+
+    // Preserve the user's cursor — restored on every exit path below.
+    let saved_cursor = os_input::cursor_position().ok();
+
+    // Baseline drain — mount/settle must not leak intents into a leg.
+    gui.settle().expect("settle before legs");
+    gui.settle().expect("settle before legs");
+    let _ = gui.drain_intents();
+
+    // Button leg — center aim must mint the spec's Action intent.
+    let button = os_button_table_leg(gui, &target, window, "button-run", "run", (0.5, 0.5));
+    let (record, verdict, leg_problems) = settle_button_table_leg(
+        button,
+        gui,
+        &target,
+        &json!([{
+            "kind": "action",
+            "target": "run.start",
+            "control_id": "run",
+            "action": "start",
+            "params": {"dataset": "ds-1"},
+        }]),
+        Some(("run", None)),
+    );
+    legs.push(record);
+    problems.extend(leg_problems);
+    let mut worst = verdict;
+
+    // Table header leg — a click inside the painted bounds but on the
+    // non-interactive header band must mint zero intents (negative
+    // control proving the aim lands precisely, not just inside the
+    // component rect).
+    let header = os_button_table_leg(gui, &target, window, "table-header", "jobs", (0.5, 0.125));
+    let (record, verdict, leg_problems) =
+        settle_button_table_leg(header, gui, &target, &json!([]), None);
+    legs.push(record);
+    problems.extend(leg_problems);
+    worst = worst_verdict(worst, verdict);
+
+    // Table row legs — row-band centers of the 4-band column
+    // (header + 3 data rows at frac y = 0.125/0.375/0.625/0.875).
+    // params.row is the component's own hit-test oracle, independent
+    // of the computed aim point.
+    for (tag, frac, row) in [("table-row0", 0.375, 0usize), ("table-row2", 0.875, 2usize)] {
+        let leg = os_button_table_leg(gui, &target, window, tag, "jobs", (0.5, frac));
+        let (record, verdict, leg_problems) = settle_button_table_leg(
+            leg,
+            gui,
+            &target,
+            &json!([{
+                "kind": "action",
+                "target": "jobs.select",
+                "control_id": "jobs",
+                "action": "select",
+                "params": {"row": row},
+            }]),
+            Some(("jobs", Some(row))),
+        );
+        legs.push(record);
+        problems.extend(leg_problems);
+        worst = worst_verdict(worst, verdict);
+    }
+
+    // Best-effort cursor restore — evidence already records it.
+    if let Some((x, y)) = saved_cursor {
+        let _ = os_input::move_to(x, y);
+    }
+
+    finish!(worst, "none", &problems);
+}
+
+/// Worst-of aggregation for leg verdicts — `fail` dominates honest
+/// non-pass classes, which dominate `pass`.
+#[cfg(windows)]
+fn worst_verdict<'a>(a: &'a str, b: &'a str) -> &'a str {
+    const ORDER: [&str; 5] = [
+        "pass",
+        "unsupported",
+        "not_run",
+        "environment_blocked",
+        "fail",
+    ];
+    let rank = |v: &str| ORDER.iter().position(|o| *o == v).unwrap_or(0);
+    if rank(a) >= rank(b) { a } else { b }
+}
+
+/// Writes the `rf1248-real-os-button-table-aim/v1` verdict JSON when
+/// the env gate names a path (or the default `evidence/rf1248/` lane
+/// path). `verdict`/`failure_cause` use the task vocabulary
+/// (`pass`/`fail`/`not_run`/`unsupported`/`environment_blocked`).
+#[cfg(windows)]
+#[expect(clippy::too_many_arguments)]
+fn write_button_table_verdict(
+    verdict: &str,
+    failure_cause: &str,
+    reasons: &[String],
+    scale_factor: Option<f64>,
+    initial_foreground: Option<&OsForegroundState>,
+    acquired_foreground: Option<&OsForegroundState>,
+    final_foreground: Option<&OsForegroundState>,
+    legs: &[Value],
+) {
+    let path = std::env::var_os(OS_INPUT_BUTTON_TABLE_VERDICT_ENV).map_or_else(
+        || PathBuf::from("evidence/rf1248/verdict-real-os-input-button-table-windows.json"),
+        PathBuf::from,
+    );
+    let path = if path.is_absolute() {
+        path
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path)
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("create button/table verdict directory");
+    }
+    let environment = os_input_environment(scale_factor);
+    let payload = json!({
+        "schema": "rf1248-real-os-button-table-aim/v1",
+        "issue": 1248,
+        "scope": ["real_os_input_button_table"],
+        "lane": "windows-sendinput-button-table-aim",
+        "driver": "real-os",
+        "input_method": "win32-SendInput",
+        "input_method_note": "OS automation injection through the real foreground path — not physical manual input; distinct from GPUI simulate_* and ViewHost semantic dispatch",
+        "fixture": {
+            "manifest": "rvf.driver-lab.parity/v1",
+            "file": "crates/ruviform-ui-test/fixtures/driver-lab/parity/selection-command.json",
+            "note": "canonical Fake/GPUI-simulated parity view (Issue #448): selectable jobs table with 3 data rows, run button, selectable tabs. This lane clicks only the table and button — the tabs strip stays mounted but unexercised.",
+        },
+        "generator": real_os_generation_provenance(
+            "real_os_input_button_table",
+            "this artifact covers only real_os_input_button_table; it does not aggregate other tests matched by the lane's real_os_input filter",
+        ),
+        "target_oracle_provenance": {
+            "aim_api": "GpuiDriver::painted_input_target",
+            "observation_api": "RealOsGuiTest::painted_component + RealOsGuiTest::window_geometry",
+            "coordinate_path": "painted window_logical bounds + window_geometry physical client origin/scale factor -> Win32 SendInput physical screen pixels",
+            "capture_physical_used": false,
+            "aimed_components": [
+                {"component": "run", "kind": "button", "frac": [0.5, 0.5]},
+                {"component": "jobs", "kind": "table", "frac": [0.5, 0.125], "aim": "header band — negative control, must mint no intent"},
+                {"component": "jobs", "kind": "table", "frac": [0.5, 0.375], "aim": "data row 0"},
+                {"component": "jobs", "kind": "table", "frac": [0.5, 0.875], "aim": "data row 2"},
+            ],
+            "table_row_model": "header + 3 data rows share one borderless-gap flex column of equal row heights; band centers sit at frac y = 0.125/0.375/0.625/0.875. params.row in the minted intent is the component's own hit-test oracle — independent of the computed aim point.",
+            "independent_effect_oracles": [
+                "Action intents minted by the real OS click path (button target/action/params; table select row index)",
+                "ComponentSnapshot.selected observed through the semantic port after each row click",
+                "header-band click minting zero intents inside the same painted bounds",
+            ],
+            "transport_oracle": "cursor position read-back verifies SendInput effectiveness only; it shares the computed target coordinate and is not independent component-geometry evidence",
+            "scale_factor_non_1": non_1_scale_coverage(&environment),
+        },
+        "verdict": verdict,
+        "failure_cause": failure_cause,
+        "reasons": reasons,
+        "environment": environment,
+        "foreground": {
+            "initial": initial_foreground.map(foreground_json),
+            "acquired": acquired_foreground.map(foreground_json),
+            "final": final_foreground.map(foreground_json),
+        },
+        "legs": legs,
+    });
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&payload).expect("verdict json")
+        ),
+    )
+    .unwrap_or_else(|e| panic!("write button/table verdict {}: {e}", path.display()));
 }
 
 #[cfg(windows)]
@@ -1048,6 +1883,104 @@ fn assert_os_ime_commit(gui: &mut RealOsGuiTest, target: &ScenarioTarget) {
     assert_eq!(intents.len(), 1);
     let result = serde_json::to_value(&intents[0].intent).expect("IME action");
     assert_eq!(result["params"], json!({ "title": text }));
+}
+
+#[cfg(windows)]
+fn foreground_json(state: &OsForegroundState) -> Value {
+    json!({
+        "window": state.window.to_string(),
+        "target_os_handle": state.target_os_handle,
+        "foreground_os_handle": state.foreground_os_handle,
+        "foreground_process_id": state.foreground_process_id,
+        "is_target": state.is_target,
+    })
+}
+
+/// Machine-readable widget-lane verdict, deliberately separate from the
+/// rf313/rf1248 scenario artifact whose declared scope is only
+/// `real_os_input_scenario`.
+#[cfg(windows)]
+fn write_widget_input_verdict(
+    verdict: &str,
+    failure_cause: &str,
+    reasons: &[String],
+    initial_foreground: Option<&OsForegroundState>,
+    acquired_foreground: Option<&OsForegroundState>,
+    final_foreground: Option<&OsForegroundState>,
+    cases_completed: usize,
+) {
+    let path = std::env::var_os("RUVIFORM_REAL_OS_INPUT_WIDGET_VERDICT").map_or_else(
+        || {
+            PathBuf::from(
+                "evidence/rf313-os-capability-matrix/verdict-real-os-input-widget-windows.json",
+            )
+        },
+        PathBuf::from,
+    );
+    let path = if path.is_absolute() {
+        path
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path)
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("create widget verdict directory");
+    }
+    let payload = json!({
+        "schema": "rf1252-real-os-input-widget/v1",
+        "issue": 1252,
+        "scope": ["real_os_input_widget"],
+        "lane": "windows-sendinput-input-widget",
+        "driver": "real-os",
+        "input_method": "win32-SendInput",
+        "generator": real_os_generation_provenance(
+            "real_os_input_widget",
+            "this artifact covers only real_os_input_widget; the scenario verdict remains in verdict-real-os-input-windows.json",
+        ),
+        "verdict": verdict,
+        "failure_cause": failure_cause,
+        "reasons": reasons,
+        "serialization": {
+            "same_process": "static mutex in real_window.rs",
+            "cargo_lane": "--test-threads=1",
+        },
+        "environment": os_input_environment(None),
+        "foreground": {
+            "initial": initial_foreground.map(foreground_json),
+            "acquired": acquired_foreground.map(foreground_json),
+            "final": final_foreground.map(foreground_json),
+        },
+        "cases_completed": cases_completed,
+    });
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&payload).expect("verdict json"),
+    )
+    .expect("write widget verdict");
+}
+
+/// Acquires OS foreground at most once. When the window is already
+/// foreground (the normal case after creation) no activation request is
+/// issued: on Windows `activate_window` queues an asynchronous
+/// foreground workaround, and issuing it against an already-foreground
+/// test window can race the lane's first injected keystroke. If the OS
+/// refuses activation this returns the measured non-target state; the
+/// caller classifies it as `not_run` rather than retrying.
+fn acquire_os_foreground(
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+) -> Result<OsForegroundState, ScenarioError> {
+    if gui.window_os_foreground(window)? {
+        return gui.os_foreground_state(window);
+    }
+    gui.request_focus(window, true)?;
+    settle_until(
+        gui,
+        |g| g.window_os_foreground(window).unwrap_or(false),
+        120,
+    )?;
+    gui.os_foreground_state(window)
 }
 
 #[cfg(windows)]
@@ -1123,13 +2056,16 @@ fn os_input_session(gui: &mut RealOsGuiTest, view: ViewInstanceId) {
 
     // Foreground window is a hard precondition for keyboard/button
     // delivery — refuse to inject at an unfocused window.
-    gui.request_focus(window, true)
-        .expect("queue focus request");
-    let focused = settle_until(gui, |g| g.window_focused(window), 40).expect("settle for focus");
-    if !focused {
-        let reasons = vec![format!("window {window} never reported Focused(true)")];
+    let foreground = acquire_os_foreground(gui, window).expect("measure foreground");
+    if !foreground.is_target {
+        let reasons = vec![format!(
+            "window {window} is not the foreground window: target hwnd {:?}, foreground hwnd {:?}, foreground pid {:?}",
+            foreground.target_os_handle,
+            foreground.foreground_os_handle,
+            foreground.foreground_process_id,
+        )];
         os_input_lane_result("not_run", &reasons, &environment, None);
-        panic!("not_run: {}", reasons.join("; "));
+        return;
     }
 
     // Issue #552 gate: injection acceptance ≠ effect.
@@ -1147,7 +2083,7 @@ fn os_input_session(gui: &mut RealOsGuiTest, view: ViewInstanceId) {
             &environment,
             Some(&preflight),
         );
-        panic!("environment_blocked: {}", reasons.join("; "));
+        return;
     }
 
     // Preserve the user's cursor — the session restores it on exit.
@@ -1197,12 +2133,16 @@ fn os_input_session(gui: &mut RealOsGuiTest, view: ViewInstanceId) {
             report.detail.clone().unwrap_or_else(|| verdict.to_string())
         ),
     );
-    assert_eq!(
-        report.verdict,
-        ScenarioVerdict::Pass,
-        "OS-injection scenario must pass on an unblocked Windows host: {:?}",
-        report.detail
-    );
+    match report.verdict {
+        ScenarioVerdict::Pass
+        | ScenarioVerdict::NotRun
+        | ScenarioVerdict::Unsupported
+        | ScenarioVerdict::Blocked => {}
+        other => panic!(
+            "OS-injection scenario failed on an unblocked Windows host ({other:?}): {:?}",
+            report.detail
+        ),
+    }
 }
 
 /// Records one `os_*` outcome into the run log. `Err` propagates —

@@ -12,8 +12,8 @@
     "test": "real_os_input_scenario",
     "scope": "this artifact covers only real_os_input_scenario; it does not aggregate other tests matched by the lane's real_os_input filter",
     "api_under_test": "GpuiDriver::painted_input_target",
-    "commit": "2cd871a5e17f0728cd93f59050b5d004e91231bf",
-    "worktree_dirty_at_generation": true,
+    "commit": "74ea504640c683d1ced3a68b30264da97fa552f5",
+    "worktree_dirty_at_generation": false,
     "os": "windows",
     "arch": "x86_64"
   },
@@ -57,7 +57,7 @@
     "gpu": "NVIDIA GeForce RTX 4070 SUPER",
     "scale_factor": 1.0,
     "revision": "0.1.0",
-    "timestamp_unix": 1796847719
+    "timestamp_unix": 1796886803
   },
   "preflight": {
     "effective": true,
@@ -65,7 +65,7 @@
       {
         "family": "pointer",
         "effective": true,
-        "detail": "cursor (2442, 788) -> (2458, 804) confirmed by read-back Some((2457, 803))"
+        "detail": "cursor (359, 413) -> (375, 429) confirmed by read-back Some((374, 428))"
       },
       {
         "family": "keyboard",
@@ -226,13 +226,8 @@
         },
         {
           "command_id": "view-313:a1:m1:seek:4",
-          "expect_receipt": false,
-          "intent": "Preview { target: \"mixer.seek\", control_id: \"seek\", sequence: 4, gesture_id: \"gpui-2\", origin_view: Some(\"view-313\"), atomic: false, value: ControlValue { plain: 0.8, normalized: 0.8 } }"
-        },
-        {
-          "command_id": "view-313:a1:m1:seek:5",
           "expect_receipt": true,
-          "intent": "Commit { target: \"mixer.seek\", control_id: \"seek\", sequence: 5, gesture_id: \"gpui-2\", origin_view: Some(\"view-313\"), atomic: false, value: ControlValue { plain: 0.8, normalized: 0.8 } }"
+          "intent": "Commit { target: \"mixer.seek\", control_id: \"seek\", sequence: 4, gesture_id: \"gpui-2\", origin_view: Some(\"view-313\"), atomic: false, value: ControlValue { plain: 0.8, normalized: 0.8 } }"
         }
       ]
     },
@@ -264,7 +259,7 @@
     ],
     "timeout": {
       "budget_ms": 60000,
-      "elapsed_ms": 1995,
+      "elapsed_ms": 2262,
       "timed_out": false
     }
   }

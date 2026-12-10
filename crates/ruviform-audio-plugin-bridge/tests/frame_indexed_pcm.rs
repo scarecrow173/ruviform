@@ -547,6 +547,7 @@ struct LiveRig {
     _runtime: GraphRuntime,
     rt: ruviform_audio::typed::RtRuntime,
     control: ruviform_audio_plugin_bridge::PluginNodeControl,
+    frame_indexed_pcm: ruviform_audio_plugin_bridge::FrameIndexedPcmSurface,
     src_out: ruviform_graph::PortId,
 }
 
@@ -580,6 +581,7 @@ fn live_rig(extra_args: &[&str]) -> LiveRig {
         _runtime: runtime,
         rt,
         control: attached.control,
+        frame_indexed_pcm: attached.frame_indexed_pcm,
         src_out,
     }
 }
@@ -849,4 +851,183 @@ fn frame_ring_diagnostics_queue_full_reports_loss_and_resumes_with_total() {
     assert_eq!(resumed.dropped_before, 4);
     assert_eq!(resumed.dropped_after, 4);
     assert_eq!(resumed.as_slice()[0].diagnostics_dropped_total, 4);
+}
+
+/// Once the child pipeline is warm, a fully validated output source span
+/// must surface as a `Validated` record whose coverage, completion,
+/// transpose and span algebra all match an independent oracle. Drained
+/// positive coverage is diagnostic evidence only: it must not promote
+/// the consumer-facing capability surface (rf#1226 non-promotion rule).
+#[test]
+fn frame_ring_diagnostics_live_drain_reports_validated_positive_span() {
+    let mut rig = live_rig(&[]);
+    rig.control.set_frame_ring_diagnostics_enabled(true);
+    let mut validated = Vec::new();
+    for _ in 0..64 {
+        feed_and_process(&mut rig);
+        // A block's completion must reach the host inside its
+        // `lookahead`-call output horizon; pace the calls so the real
+        // child/reader pipeline is never the thing under test.
+        std::thread::sleep(Duration::from_millis(10));
+        let batch = rig.control.drain_frame_ring_diagnostics_with_loss();
+        assert!(!batch.had_loss());
+        validated.extend(batch.as_slice().iter().copied().filter(|record| {
+            matches!(
+                record.observation.output,
+                ruviform_plugin_core::FrameRingOutputObservation::Validated
+            )
+        }));
+        if validated.len() >= 2 {
+            break;
+        }
+    }
+    assert!(
+        validated.len() >= 2,
+        "a warm child pipeline must produce validated positive records"
+    );
+
+    for (index, record) in validated.iter().enumerate() {
+        assert_eq!(
+            record.version,
+            ruviform_plugin_core::FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1
+        );
+        assert!(record.identity.present);
+        assert!(record.identity.node_id != 0);
+        assert_eq!(record.physical_frames, FRAMES);
+        assert_eq!(record.diagnostics_dropped_total, 0);
+        let obs = record.observation;
+        assert_ne!(obs.expected_sequence, 0);
+        assert_eq!(obs.drained_completion_sequence, obs.expected_sequence);
+        assert_eq!(
+            obs.completion,
+            ruviform_plugin_core::FrameRingCompletionObservation::Completed
+        );
+        assert_eq!(
+            obs.drained_completion,
+            ruviform_plugin_core::FrameRingCompletionObservation::Completed
+        );
+        assert_eq!(
+            obs.transpose,
+            ruviform_plugin_core::FrameRingTransposeObservation::Published
+        );
+        assert_eq!(
+            obs.output,
+            ruviform_plugin_core::FrameRingOutputObservation::Validated
+        );
+        // Independent span algebra: the output source span is exactly the
+        // ring coverage of the block submitted `lookahead` calls earlier.
+        assert_eq!(obs.production_input_start, obs.stream_cursor_before);
+        assert_eq!(obs.production_input_frames, FRAMES);
+        assert_eq!(
+            obs.stream_cursor_after,
+            obs.stream_cursor_before + u64::from(FRAMES)
+        );
+        assert_eq!(obs.fixed_latency_frames, 256);
+        assert_eq!(obs.ring_capacity_frames, 384);
+        assert_eq!(obs.output_source_frames, FRAMES);
+        assert_eq!(
+            obs.output_source_start,
+            obs.stream_cursor_before - obs.fixed_latency_frames
+        );
+        assert_eq!(obs.coverage.validated_frames, FRAMES);
+        assert_eq!(obs.coverage.classified_frames(), FRAMES);
+        assert!(obs.promotions_total >= 1);
+        assert!(obs.fallbacks_total >= 2);
+        if index > 0 {
+            let previous = validated[index - 1].observation;
+            assert!(obs.stream_cursor_before > previous.stream_cursor_before);
+            // The counters are cumulative per attach session and records
+            // drain in observation order, so each must be non-decreasing
+            // along the validated subsequence.
+            assert!(obs.promotions_total >= previous.promotions_total);
+            assert!(obs.invalidations_total >= previous.invalidations_total);
+            assert!(obs.submit_drops_total >= previous.submit_drops_total);
+            assert!(obs.fallbacks_total >= previous.fallbacks_total);
+        }
+    }
+
+    assert_eq!(
+        rig.frame_indexed_pcm.pcm_delivery_contract(),
+        L1PcmDeliveryContract::FrameIndexedPcmV1
+    );
+    assert!(rig.frame_indexed_pcm.attestation().is_none());
+    assert!(
+        !rig.frame_indexed_pcm.runtime_verified(),
+        "drained validated coverage must not promote runtime verification"
+    );
+}
+
+/// With the child deterministically refusing every `BlockIn` doorbell
+/// (`--hang-blocks-after=0` — control commands stay answered, teardown
+/// included), every post-warmup call observes a pending completion
+/// horizon over a fully missing source span, and the submit slot gate
+/// drops later blocks. No wall-clock window stands between the fixture
+/// and the oracle: completions can never arrive, so host stalls cannot
+/// flip the expected record sequence without a product defect. The
+/// drained records must agree with the independent span algebra and the
+/// cumulative submit-drop counter.
+#[test]
+fn frame_ring_diagnostics_live_drain_reports_missing_completion_coverage() {
+    let mut rig = live_rig(&["--hang-blocks-after=0"]);
+    rig.control.set_frame_ring_diagnostics_enabled(true);
+    for _ in 0..5 {
+        feed_and_process(&mut rig);
+    }
+
+    let batch = rig.control.drain_frame_ring_diagnostics_with_loss();
+    assert_eq!(batch.len, 5, "one record per physical frame-indexed call");
+    assert!(!batch.had_loss());
+    let records = batch.as_slice();
+    for record in &records[..2] {
+        let obs = record.observation;
+        assert!(matches!(
+            obs.output,
+            ruviform_plugin_core::FrameRingOutputObservation::Warmup
+        ));
+        assert_eq!(obs.coverage.warmup_frames, FRAMES);
+        assert_eq!(obs.coverage.classified_frames(), FRAMES);
+        assert_eq!(
+            obs.completion,
+            ruviform_plugin_core::FrameRingCompletionObservation::NotApplicable
+        );
+        assert_eq!(obs.expected_sequence, 0);
+        assert_eq!(
+            obs.stream_cursor_after,
+            obs.stream_cursor_before + u64::from(FRAMES)
+        );
+    }
+    for (index, record) in records[2..].iter().enumerate() {
+        let obs = record.observation;
+        assert_eq!(
+            obs.completion,
+            ruviform_plugin_core::FrameRingCompletionObservation::Pending
+        );
+        assert_eq!(obs.coverage.missing_frames, FRAMES);
+        assert_eq!(obs.coverage.validated_frames, 0);
+        assert_eq!(obs.coverage.provisional_frames, 0);
+        assert_eq!(obs.coverage.invalidated_frames, 0);
+        assert_eq!(obs.coverage.stale_frames, 0);
+        assert_eq!(obs.coverage.mismatched_frames, 0);
+        assert_eq!(obs.coverage.classified_frames(), FRAMES);
+        assert!(matches!(
+            obs.output,
+            ruviform_plugin_core::FrameRingOutputObservation::Missing
+        ));
+        assert_eq!(
+            obs.transpose,
+            ruviform_plugin_core::FrameRingTransposeObservation::NotApplicable
+        );
+        assert_eq!(obs.drained_completion_sequence, 0);
+        assert_eq!(obs.submit_drops_total, index as u64);
+        assert_ne!(obs.expected_sequence, 0);
+        assert_eq!(
+            obs.output_source_start,
+            u64::try_from(index).expect("record index fits u64") * u64::from(FRAMES)
+        );
+        assert_eq!(obs.output_source_frames, FRAMES);
+        assert_eq!(
+            obs.stream_cursor_after,
+            obs.stream_cursor_before + u64::from(FRAMES)
+        );
+    }
 }

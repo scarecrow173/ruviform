@@ -104,6 +104,26 @@ use super::surface;
 use super::{GpuiDriver, Inner, UiJob, ViewMount, minted_from_ipc};
 use crate::render::RvfView;
 
+/// Independent measurement of the OS foreground window for one test
+/// window. `window`/`target_os_handle` identify the harness window;
+/// `foreground_os_handle` and `foreground_process_id` identify whatever
+/// Win32 currently reports as foreground. On non-Windows hosts the OS
+/// handle fields are `None` and `is_target` falls back to the driver's
+/// observed activation state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OsForegroundState {
+    /// Harness window being measured.
+    pub window: WindowId,
+    /// Native OS handle of the harness window, when the backend exposes one.
+    pub target_os_handle: Option<u64>,
+    /// Native OS handle currently foreground at the OS input layer.
+    pub foreground_os_handle: Option<u64>,
+    /// Process id owning `foreground_os_handle`, when the OS exposes it.
+    pub foreground_process_id: Option<u32>,
+    /// Whether the OS foreground handle is exactly the harness window.
+    pub is_target: bool,
+}
+
 /// Measured metadata of the most recent successful
 /// [`VisualGuiTest::capture_frame`] — the values a consumer records
 /// into `GoldenKey::scale_factor` and `EnvironmentMeta`
@@ -621,10 +641,72 @@ impl RealOsGuiTest {
             .unwrap_or(false)
     }
 
+    /// Measures the OS foreground window independently of GPUI's
+    /// thread-local activation state. Win32 `GetActiveWindow` is scoped
+    /// to the calling thread and can report a harness window active even
+    /// when another process owns foreground input; the OS-injection lane
+    /// must not use that weaker signal. On Windows this compares the
+    /// captured top-level HWND with `GetForegroundWindow`. On other
+    /// platforms the handle fields are absent and the result falls back
+    /// to the driver's observed activation state; real OS injection is
+    /// not claimed there in this slice.
+    ///
+    /// # Errors
+    /// [`ScenarioError::NoSuchWindow`] when `window` is unknown, or
+    /// [`ScenarioError::Driver`] when the session is gone.
+    pub fn os_foreground_state(
+        &self,
+        window: WindowId,
+    ) -> Result<OsForegroundState, ScenarioError> {
+        #[cfg(windows)]
+        {
+            self.call(move |reply| {
+                Box::new(move |inner, _driver, _cx| {
+                    let target_os_handle = {
+                        let guard = inner.borrow();
+                        let Some(slot) = guard.windows.get(&window) else {
+                            let _ = reply.send(Err(ScenarioError::NoSuchWindow { window }));
+                            return;
+                        };
+                        slot.raw_parent.map(|raw| raw as u64)
+                    };
+                    let (foreground_os_handle, foreground_process_id) = foreground_os_window();
+                    let _ = reply.send(Ok(OsForegroundState {
+                        window,
+                        target_os_handle,
+                        foreground_os_handle,
+                        foreground_process_id,
+                        is_target: target_os_handle.is_some()
+                            && target_os_handle == foreground_os_handle,
+                    }));
+                })
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(OsForegroundState {
+                window,
+                target_os_handle: None,
+                foreground_os_handle: None,
+                foreground_process_id: None,
+                is_target: self.window_focused(window),
+            })
+        }
+    }
+
+    /// Whether the OS currently routes foreground input to `window`.
+    ///
+    /// # Errors
+    /// Same as [`os_foreground_state`](Self::os_foreground_state).
+    pub fn window_os_foreground(&self, window: WindowId) -> Result<bool, ScenarioError> {
+        self.os_foreground_state(window)
+            .map(|state| state.is_target)
+    }
+
     /// Queues a window focus request through the driver's own
     /// `Op::Focus` path — the honest `activate_window` request the
     /// OS applies (or ignores) before the next [`Focused`] event.
-    /// Callers then wait on [`window_focused`](Self::window_focused).
+    /// Callers then wait on [`window_os_foreground`](Self::window_os_foreground).
     /// `focused: false` reports the driver's honest `Unsupported`
     /// (gpui cannot release focus) — it never silently no-ops.
     ///
@@ -698,9 +780,16 @@ impl RealOsGuiTest {
         if let Err(outcome) = self.os_gate("keyboard") {
             return Ok(outcome);
         }
-        if !self.window_focused(target.window) {
+        let foreground = self.os_foreground_state(target.window)?;
+        if !foreground.is_target {
             return Ok(OsInputOutcome::NotRun {
-                reason: format!("window {} is not the focused window", target.window),
+                reason: format!(
+                    "window {} is not the foreground window (target hwnd {:?}, foreground hwnd {:?}, foreground pid {:?})",
+                    target.window,
+                    foreground.target_os_handle,
+                    foreground.foreground_os_handle,
+                    foreground.foreground_process_id,
+                ),
             });
         }
         let target = target.clone();
@@ -755,9 +844,16 @@ impl RealOsGuiTest {
                 reason: "no OS IME injection backend".into(),
             });
         }
-        if !self.window_focused(target.window) {
+        let foreground = self.os_foreground_state(target.window)?;
+        if !foreground.is_target {
             return no_delivery(os_ime::OsImeOutcome::NotRun {
-                reason: format!("window {} is not the focused window", target.window),
+                reason: format!(
+                    "window {} is not the foreground window (target hwnd {:?}, foreground hwnd {:?}, foreground pid {:?})",
+                    target.window,
+                    foreground.target_os_handle,
+                    foreground.foreground_os_handle,
+                    foreground.foreground_process_id,
+                ),
             });
         }
         let (target, text) = (target.clone(), text.to_string());
@@ -898,9 +994,16 @@ impl RealOsGuiTest {
         if let Err(outcome) = self.os_gate("pointer") {
             return Ok(outcome);
         }
-        if !self.window_focused(target.window) {
+        let foreground = self.os_foreground_state(target.window)?;
+        if !foreground.is_target {
             return Ok(OsInputOutcome::NotRun {
-                reason: format!("window {} is not the focused window", target.window),
+                reason: format!(
+                    "window {} is not the foreground window (target hwnd {:?}, foreground hwnd {:?}, foreground pid {:?})",
+                    target.window,
+                    foreground.target_os_handle,
+                    foreground.foreground_os_handle,
+                    foreground.foreground_process_id,
+                ),
             });
         }
         let target = target.clone();
@@ -924,6 +1027,28 @@ impl RealOsGuiTest {
             ),
         })
     }
+}
+
+/// Win32 foreground window plus its owning process id. `None` means the
+/// OS currently reports no foreground window.
+#[cfg(windows)]
+#[expect(unsafe_code)]
+fn foreground_os_window() -> (Option<u64>, Option<u32>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+
+    // SAFETY: both calls are query-only and accept the returned HWND as an
+    // opaque handle; `pid` is a valid out-param.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return (None, None);
+    }
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &raw mut pid);
+    }
+    (Some(hwnd as usize as u64), (pid != 0).then_some(pid))
 }
 
 // -----------------------------------------------------------------
@@ -1064,6 +1189,34 @@ impl RealOsGuiTest {
         self.call(move |reply| {
             Box::new(move |_inner, driver, _cx| {
                 let _ = reply.send(driver.window_geometry(window).map_err(ScenarioError::from));
+            })
+        })
+    }
+
+    /// Machine-readable paint/input record for `key` in `target`'s
+    /// window — the same [`GpuiDriver::painted_component`] oracle
+    /// [`os_pointer_move_to`](Self::os_pointer_move_to) resolves aims
+    /// through, exposed read-only so evidence can bind the exact
+    /// painted bounds, scale factor, and status the injection path
+    /// consumed. Unlike [`GpuiDriver::painted_input_target`] this
+    /// returns the record for every mounted key, including non-`ready`
+    /// statuses — it observes, it never fails a target closed.
+    ///
+    /// # Errors
+    /// [`ScenarioError::Driver`] when `window`/`view` is unknown, the
+    /// session is gone, or the driver reports no paint oracle for the
+    /// window; stale pins surface as
+    /// [`ScenarioError::StaleEpoch`]/[`ScenarioError::StaleGeneration`].
+    pub fn painted_component(
+        &self,
+        target: &ScenarioTarget,
+        key: &ComponentKey,
+    ) -> Result<crate::PaintedComponent, ScenarioError> {
+        let target = target.clone();
+        let key = key.clone();
+        self.call(move |reply| {
+            Box::new(move |inner, driver, cx| {
+                let _ = reply.send(exec_painted_component(inner, driver, cx, &target, &key));
             })
         })
     }
@@ -1399,6 +1552,25 @@ fn exec_observe(
 ) -> Result<ComponentSnapshot, ScenarioError> {
     let mounted = checked_view(inner, driver, cx, target, key)?;
     Ok(component(&mounted, key)?.clone())
+}
+
+/// Job body for [`RealOsGuiTest::painted_component`] — resolves the
+/// pin-checked mounted view, verifies `key` is mounted, then reads
+/// the driver's paint oracle. Read-only: no view or paint state is
+/// mutated.
+fn exec_painted_component(
+    inner: &Rc<RefCell<Inner>>,
+    driver: &GpuiDriver,
+    cx: &mut App,
+    target: &ScenarioTarget,
+    key: &ComponentKey,
+) -> Result<crate::PaintedComponent, ScenarioError> {
+    let mounted = mounted_view(inner, driver, cx, target.window, target.view)?;
+    check_pins(&mounted, target)?;
+    component(&mounted, key)?;
+    driver
+        .painted_component(target.window, key)
+        .map_err(ScenarioError::from)
 }
 
 /// Job body for [`SemanticGuiTest::post_event`] — re-checks the

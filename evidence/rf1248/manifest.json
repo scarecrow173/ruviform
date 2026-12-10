@@ -1,0 +1,95 @@
+{
+  "schema": "rf1248-evidence-manifest/v1",
+  "issue": 1248,
+  "generated": "2026-12-10",
+  "code_under_test": {
+    "commit": "74ea504640c683d1ced3a68b30264da97fa552f5",
+    "branch": "wip/1248-painted-realos",
+    "worktree_dirty_at_generation": false,
+    "note": "evidence-only commit containing this manifest is the git child of code_under_test.commit; resolve it via `git log --follow evidence/rf1248/manifest.json`"
+  },
+  "environment": {
+    "os": "Microsoft Windows 11 Pro",
+    "arch": "x86_64",
+    "session": "interactive console session (real desktop, SESSIONNAME=Console)",
+    "scale_factor": 1.0,
+    "effective_dpi": 96,
+    "gpu": "NVIDIA GeForce RTX 4070 SUPER"
+  },
+  "lane": "mise run test-ui-real-os-scenario",
+  "canonical_verification": {
+    "fmt-check": "pass",
+    "check ruviform-ui": "pass",
+    "lint ruviform-ui": "pass",
+    "test ruviform-ui": "pass",
+    "check-ui-gpui": "pass",
+    "lint-ui-gpui": "pass",
+    "test-ui-gpui": "pass",
+    "clippy -p ruviform-ui-gpui --all-targets --features real-scenario -D warnings": "pass"
+  },
+  "artifacts": [
+    {
+      "path": "evidence/rf1248/verdict-real-os-input-button-table-windows.json",
+      "sha256": "5f55b4704b924f2ca4cd9a3c54de58cb7e30c81dfc4b260639b10778c6714bac",
+      "schema": "rf1248-real-os-button-table-aim/v1",
+      "verdict": "pass",
+      "test": "real_os_input_button_table",
+      "scope": "Button + selectable Table painted-bounds aim via painted_input_target + window_geometry -> Win32 SendInput; four legs (button center, table header negative control, table row 0, table row 2)"
+    },
+    {
+      "path": "evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json",
+      "sha256": "e4c8f4c9d767533afd1d7fc8c64afd05aeab25ca3228aa95c93c1828d1113efc",
+      "schema": "rf313-real-os-input-scenario/v2",
+      "verdict": "pass",
+      "test": "real_os_input_scenario",
+      "scope": "gain/seek fader+seekbar OS-injection scenario (regenerated on the same lane run)"
+    },
+    {
+      "path": "evidence/rf313-os-capability-matrix/verdict-real-os-input-widget-windows.json",
+      "sha256": "bb9881c502c895dca9d972869808c93c5d486116fa93e40ce13dff3ec7be1b37",
+      "schema": "rf1252-real-os-input-widget/v1",
+      "verdict": "pass",
+      "test": "real_os_input_widget",
+      "scope": "input-command widget keyboard/pointer lane (regenerated on the same lane run; foreground fix from merged PR #1253)"
+    },
+    {
+      "path": "evidence/issue-314-real-scenario/driver-lab-evidence.jsonl",
+      "sha256": "c6829f63e05b58facbf295125d67d53ed17d1d5ab3ed5bb484f1b78316b38f71",
+      "schema": "rvf.driver-lab.evidence/v1",
+      "verdict": "mixed",
+      "scope": "driver-lab JSONL emitted by the same lane run across all three tests"
+    },
+    {
+      "path": "evidence/rf1245/painted-bounds-oracle.json",
+      "sha256": "ade83747eded5aaee65d6bea5978205212c6a9c2a40258272da2d635c96462d6",
+      "schema": "rf1245-painted-bounds/v2",
+      "verdict": "pass",
+      "test": "painted_bounds (headless gpui-test)",
+      "generated_at_commit": "4f625e23925f75a4d55731ff5d9a9b9b12a23f38",
+      "scope": "Button/Table painted_input_target oracle at gpui-test scale_factor 2.0; coverage note rebound to the real-OS button-table artifact by the provenance-rebind commit — a descendant of code_under_test.commit that leaves the real-OS lane code untouched, so the artifacts above still bind 74ea5046"
+    }
+  ],
+  "oracles": {
+    "aim_api": "GpuiDriver::painted_input_target (logical painted bounds) + RealOsGuiTest::window_geometry (physical client origin + scale factor)",
+    "observation_api": "RealOsGuiTest::painted_component — read-only accessor added for this lane; each leg record carries the exact status/bounds/scale the aim path consumed",
+    "foreground_oracle": "OsForegroundState initial/acquired/final recorded inside each verdict JSON; acquire_os_foreground from merged PR #1253 reused, not reimplemented",
+    "independent_effect_oracles": [
+      "Action intents minted by the real OS click path (button run.start; table jobs.select row index)",
+      "ComponentSnapshot.selected observed through the semantic port after each row click",
+      "header-band click inside the same painted bounds minting zero intents (negative control)"
+    ],
+    "transport_oracle": "per-attempt cursor read-back plus post_click_cursor; verifies SendInput landing only — explicitly not an independent component-geometry oracle; divergence downgrades intent mismatches to not_run",
+    "aim_consistency": "each leg recomputes the physical aim point from recorded painted bounds + window geometry and compares with the commanded injection point (<=1px)"
+  },
+  "not_run": [
+    {
+      "item": "non-1.0 scale factor real-OS input aim",
+      "reason": "host measured window_geometry scale_factor = 1.0 (96 DPI, 100%); non-1.0 coverage requires a >100% DPI display",
+      "repro": "set Windows display scaling to 125% or 150%, log into the interactive session, then run `mise run test-ui-real-os-scenario`; target_oracle_provenance.scale_factor_non_1.verdict becomes pass when a non-1.0 factor is measured"
+    },
+    {
+      "item": "capture_physical painted-bounds conversion on real OS",
+      "reason": "the real-OS aim path consumes window_logical bounds + window_geometry only; capture_physical is exercised by the headless painted_bounds lane, not this one"
+    }
+  ]
+}
