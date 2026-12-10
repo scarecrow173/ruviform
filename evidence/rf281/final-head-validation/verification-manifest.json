@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "kind": "obs06-final-head-verification",
+  "validatedAt": "2026-12-10T07:08:38Z",
+  "validatedHead": "05103c18e49034d4903ff5cc463cdb22d4c1b197",
+  "validatedTree": "387e0e63e765d976478d95e4466af8afd1c9b57f",
+  "validatedWorktreeStatus": "clean immediately after validation (git status --porcelain count 0)",
+  "validationCommands": [
+    {
+      "name": "setup",
+      "command": "mise run setup",
+      "exitCode": 0,
+      "log": "setup.log"
+    },
+    {
+      "name": "fmt-check",
+      "command": "mise run fmt-check",
+      "exitCode": 0,
+      "log": "fmt-check.log"
+    },
+    {
+      "name": "test-ci-consumer-verify",
+      "command": "mise run test-ci-consumer-verify",
+      "exitCode": 0,
+      "log": "test-ci-consumer-verify.log",
+      "summary": "tests 114 / pass 114 / fail 0"
+    },
+    {
+      "name": "prek",
+      "command": "mise exec -- prek run --all-files",
+      "exitCode": 0,
+      "log": "prek.log"
+    }
+  ],
+  "contractValidationTranscript": "evidence/rf281/snapshot-contract-validation-run-48384770194.txt",
+  "referenceSnapshotObservedAt": "2026-12-10T07:00:26Z",
+  "selfReferenceBoundary": "the validated head cannot embed its own commit hash; this manifest is added by the immediately following evidence commit. The final PR body binds the final evidence head, while this manifest binds the exact validated head/tree and the delta is limited to validation/binding evidence.",
+  "overallAcceptance": "NotRun"
+}
