@@ -1108,9 +1108,13 @@ pub enum Command {
     /// #872/#882) extends the v5 `{parent}` payload with the leading
     /// `mode` and trailing `size` fields; verb tag 8 is unchanged.
     OpenGui {
-        /// Attach mode — `Floating` is the only implemented value;
-        /// `Docked` is defined vocabulary the child answers
-        /// `Err(HostError::Unsupported)` until a docked design lands.
+        /// Attach mode — wire v15 satisfaction is capability-gated:
+        /// `Floating` needs `Hello.capabilities` bit0
+        /// ([`WIRE_CAPABILITY_GUI_FLOATING`]), `Docked` needs bit4
+        /// ([`WIRE_CAPABILITY_GUI_DOCKED`]). An unadvertised mode is
+        /// refused `Err(HostError::Unsupported)` at the negotiated
+        /// gate before any frame is written; no production runner
+        /// advertises `GUI_DOCKED` today.
         mode: OpenGuiMode,
         /// Generation-bound parent-window lease — the floating
         /// mode's owner hint.
@@ -2323,9 +2327,11 @@ fn decode_command(verb: u8, reader: &mut Reader<'_>) -> Result<Command, WireErro
         }),
         8 => {
             // `mode` leads the v6 payload — `0`/`1` are the assigned
-            // vocabulary (`Docked` decodes: the child layer's defined
-            // `Err(HostError::Unsupported)` reply refuses it, not the
-            // codec); any other byte is the typed-field rejection.
+            // vocabulary; `Docked` decodes like `Floating` — the
+            // negotiated `GUI_DOCKED` gate (wire v15 bit4) and the
+            // child runner's defined `Err(HostError::Unsupported)`
+            // backstop refuse it, not the codec. Any other byte is
+            // the typed-field rejection.
             let mode = match reader.read_u8()? {
                 0 => OpenGuiMode::Floating,
                 1 => OpenGuiMode::Docked,
@@ -5057,8 +5063,9 @@ mod tests {
                 0,
             ),
             // `Docked` is assigned vocabulary — it encodes and
-            // decodes; the child layer's defined `Unsupported`
-            // reply refuses it, not the codec.
+            // decodes; satisfaction is the negotiated `GUI_DOCKED`
+            // bit (wire v15), with the child layer's defined
+            // `Unsupported` reply as backstop — not the codec.
             (
                 Command::OpenGui {
                     mode: OpenGuiMode::Docked,
@@ -7622,8 +7629,9 @@ mod tests {
     #[test]
     fn open_gui_mode_vocabulary() {
         // `mode` leads the tag-8 payload: 0/1 are the assigned
-        // vocabulary — `Docked` (1) decodes so the child layer can
-        // answer the defined `Err(HostError::Unsupported)` reply;
+        // vocabulary — `Docked` (1) decodes so the negotiated
+        // `GUI_DOCKED` gate and the child layer's defined
+        // `Err(HostError::Unsupported)` backstop can refuse it;
         // only unassigned bytes fail at the codec.
         for (byte, expected) in [(0_u8, OpenGuiMode::Floating), (1, OpenGuiMode::Docked)] {
             let Ok(Message::Command { cmd, .. }) = decode(&open_gui_frame(byte)) else {

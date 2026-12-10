@@ -927,8 +927,12 @@ impl PluginHost {
     /// `Lifecycle` for an illegal transition (the child's own
     /// `Lifecycle` decides on L1), `Failed` for any command but
     /// `Destroy` on a failed L1 instance, `Unsupported` for L1 GUI
-    /// verbs, `Ipc` for spawn/handshake/timeout failures and
-    /// `DuplicatePluginId` is the registration-time rejection.
+    /// verbs the negotiated capability gate refuses (wire v15:
+    /// `OpenGui{Floating}` needs `GUI_FLOATING`, `OpenGui{Docked}`
+    /// needs `GUI_DOCKED`, the post-open family needs either bit)
+    /// and for other defined refusals, `Ipc` for
+    /// spawn/handshake/timeout failures and `DuplicatePluginId` is
+    /// the registration-time rejection.
     pub fn execute(&mut self, command: HostCommand) -> Result<HostReply, HostError> {
         match command {
             HostCommand::Scan => Ok(HostReply::Scanned(

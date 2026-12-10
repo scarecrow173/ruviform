@@ -244,8 +244,8 @@ fn l1_editor_ops_holds_the_gate_where_the_mechanism_is_absent() {
             ops.send_key(session, key()),
             Err(EditorOpError::Unsupported)
         );
-        // The wire-v8 editor verbs ride the same `GUI_FLOATING`
-        // bit — the gate refuses them before the wire too.
+        // The wire-v8 editor verbs ride the same negotiated GUI
+        // mechanism bits — the gate refuses them before the wire too.
         assert_eq!(
             ops.set_focus_target(session, GuiFocusTarget::Editor),
             Err(EditorOpError::Unsupported)

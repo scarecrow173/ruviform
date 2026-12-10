@@ -346,18 +346,20 @@ fn wait_host_notification(host: &mut PluginHost) -> (PluginHandle, ChildExit) {
 }
 
 /// The `OpenGui`/`CloseGui` refusals a GUI-less fixture instance
-/// gives under the negotiated `WIRE_CAPABILITY_GUI_FLOATING` bit
-/// (wire v6): a child that never advertised it — every non-Windows
-/// runner today — is refused `Err(Unsupported)` host-side before
-/// the wire; an advertising child carries the verb over the wire,
-/// where `OpenGui` still returns `Err(Unsupported)` (the fixture's
-/// `open_gui` hook declines — no GUI surface) and `CloseGui` on a
-/// surfaceless instance answers the defined `Err(InvalidValue)`
-/// (wire.rs `CloseGui` doc).
+/// gives under the negotiated GUI mechanism bits (wire v15 — the
+/// legacy `OpenGui` command maps to `Floating` and needs bit0
+/// `WIRE_CAPABILITY_GUI_FLOATING`; `CloseGui` is post-open family
+/// satisfied by either GUI bit): a child that advertised neither —
+/// every non-Windows runner today — is refused `Err(Unsupported)`
+/// host-side before the wire; an advertising child carries the
+/// verb over the wire, where `OpenGui` still returns
+/// `Err(Unsupported)` (the fixture's `open_gui` hook declines — no
+/// GUI surface) and `CloseGui` on a surfaceless instance answers
+/// the defined `Err(InvalidValue)` (wire.rs `CloseGui` doc).
 fn assert_gui_refusals(host: &mut PluginHost, handle: PluginHandle) {
-    let gui_floating_advertised = host
-        .negotiated_gui_capabilities(handle)
-        .is_ok_and(|mask| mask & wire::WIRE_CAPABILITY_GUI_FLOATING != 0);
+    let gui_mechanism_advertised = host.negotiated_gui_capabilities(handle).is_ok_and(|mask| {
+        mask & (wire::WIRE_CAPABILITY_GUI_FLOATING | wire::WIRE_CAPABILITY_GUI_DOCKED) != 0
+    });
     assert_eq!(
         host.execute(HostCommand::OpenGui {
             handle,
@@ -371,7 +373,7 @@ fn assert_gui_refusals(host: &mut PluginHost, handle: PluginHandle) {
     );
     assert_eq!(
         host.execute(HostCommand::CloseGui { handle }),
-        Err(if gui_floating_advertised {
+        Err(if gui_mechanism_advertised {
             HostError::InvalidValue
         } else {
             HostError::Unsupported
@@ -385,7 +387,7 @@ fn assert_gui_refusals(host: &mut PluginHost, handle: PluginHandle) {
 /// → `Activate` → `StartProcessing` → N stereo blocks through shm
 /// with a `ParamValue` event → `SaveState`/`RestoreState` defined
 /// `Err(Unsupported)` wire replies + `OpenGui`/`CloseGui` defined
-/// refusals under the negotiated `GUI_FLOATING` gate →
+/// refusals under the negotiated GUI mechanism gate →
 /// `StopProcessing` → `Deactivate` → `Destroy` → clean child exit.
 #[test]
 #[ignore = "requires the workspace-built fixture cdylib and the `host`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
@@ -516,7 +518,7 @@ fn real_adapter_l1_full_series() {
         }),
         Err(HostError::Unsupported)
     );
-    // `OpenGui`/`CloseGui` follow the negotiated `GUI_FLOATING`
+    // `OpenGui`/`CloseGui` follow the negotiated GUI mechanism
     // gate — the refusal vocabulary lives in `assert_gui_refusals`.
     assert_gui_refusals(&mut host, handle);
 
