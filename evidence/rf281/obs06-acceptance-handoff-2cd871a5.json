@@ -4442,15 +4442,19 @@
     "model": "validated-head then evidence-head chain",
     "note": "validation logs are stored under evidence/rf281/final-head-validation/ and bind the exact validated commit/tree externally; a commit cannot embed its own hash, so the final PR body records the final evidence head while the in-repo manifest records the exact validated head and the evidence-only delta",
     "referenceSnapshotObservedAt": "2026-12-10T07:00:26Z",
-    "validatedHead": "05103c18e49034d4903ff5cc463cdb22d4c1b197",
-    "validatedTree": "387e0e63e765d976478d95e4466af8afd1c9b57f",
-    "validatedAt": "2026-12-10T07:08:38Z",
+    "validatedHead": "81cd37fe5ee2e5b939bfab931284984f67a935af",
+    "validatedTree": "a9000bc2418a781aa220311bc28faa8a48f1e0ea",
+    "validatedAt": "2026-12-10T07:33:59Z",
     "manifest": "evidence/rf281/final-head-validation/verification-manifest.json",
     "commandLogs": {
       "setup": "evidence/rf281/final-head-validation/setup.log",
       "fmtCheck": "evidence/rf281/final-head-validation/fmt-check.log",
       "testCiConsumerVerify": "evidence/rf281/final-head-validation/test-ci-consumer-verify.log",
+      "strictIngest": "evidence/rf281/final-head-validation/strict-ingest.log",
+      "strictAggregateCompare": "evidence/rf281/final-head-validation/strict-aggregate-compare.log",
       "prek": "evidence/rf281/final-head-validation/prek.log"
-    }
+    },
+    "validationRunId": "rf281-final-81cd37fe-20261210T073135Z",
+    "artifactDigests": "evidence/rf281/final-head-validation/artifact-digests.json"
   }
 }

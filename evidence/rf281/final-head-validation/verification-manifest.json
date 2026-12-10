@@ -1,9 +1,10 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "kind": "obs06-final-head-verification",
-  "validatedAt": "2026-12-10T07:08:38Z",
-  "validatedHead": "05103c18e49034d4903ff5cc463cdb22d4c1b197",
-  "validatedTree": "387e0e63e765d976478d95e4466af8afd1c9b57f",
+  "runId": "rf281-final-81cd37fe-20261210T073135Z",
+  "validatedAt": "2026-12-10T07:33:59Z",
+  "validatedHead": "81cd37fe5ee2e5b939bfab931284984f67a935af",
+  "validatedTree": "a9000bc2418a781aa220311bc28faa8a48f1e0ea",
   "validatedWorktreeStatus": "clean immediately after validation (git status --porcelain count 0)",
   "validationCommands": [
     {
@@ -26,15 +27,29 @@
       "summary": "tests 114 / pass 114 / fail 0"
     },
     {
+      "name": "strict-ingest",
+      "command": "node ci/consumer-verify/evidence.mjs aggregate --audiolens evidence/rf281/consumer-evidence-audiolens-run-48384770194.json --synvelis evidence/rf281/consumer-evidence-synvelis-run-48384770194.json --out <temporary aggregate>",
+      "exitCode": 0,
+      "log": "strict-ingest.log"
+    },
+    {
+      "name": "strict-aggregate-compare",
+      "command": "node saved/regenerated aggregate comparison and stable digest script",
+      "exitCode": 0,
+      "log": "strict-aggregate-compare.log",
+      "summary": "stable equality except generatedAt; regenerated stable sha256 64327cfafd0aa05d291bd5a15188bd92ac3ac2b1164a48e45292482ca09dc48c"
+    },
+    {
       "name": "prek",
       "command": "mise exec -- prek run --all-files",
       "exitCode": 0,
       "log": "prek.log"
     }
   ],
+  "artifactDigests": "evidence/rf281/final-head-validation/artifact-digests.json",
   "contractValidationTranscript": "evidence/rf281/snapshot-contract-validation-run-48384770194.txt",
   "referenceSnapshotObservedAt": "2026-12-10T07:00:26Z",
-  "selfReferenceBoundary": "the validated head cannot embed its own commit hash; this manifest and logs are added by immediately following evidence commits. The final PR body binds the final evidence head, while this manifest binds the exact validated head/tree and the delta is limited to validation/binding evidence.",
-  "logNormalization": "commit hooks normalized trailing whitespace and line endings in setup.log; command text, exit codes, output ordering, and test counts are preserved",
+  "selfReferenceBoundary": "the validated head cannot embed the hash of the later evidence commit that stores this manifest; this manifest therefore binds the exact validated head/tree, run id, exit codes, artifact SHA-256 values, and git blob SHA values. The final PR body binds the resulting evidence head, and the evidence-only delta is explicit.",
+  "logNormalization": "commit-hook-compatible copies normalize trailing whitespace and line endings; command text, run id, validated head/tree, exit codes, output ordering, and test counts are preserved",
   "overallAcceptance": "NotRun"
 }

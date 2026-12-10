@@ -12,6 +12,14 @@ immutable reference snapshot:
   audio-lens_cargo_lock_ruviform_pin: f72495a52476ce70d12b40291a17817b1de78215
   synvelis_cargo_lock_ruviform_pin: f72495a52476ce70d12b40291a17817b1de78215
 
+final-head validation binding:
+  validation_run_id: rf281-final-81cd37fe-20261210T073135Z
+  validated_head: 81cd37fe5ee2e5b939bfab931284984f67a935af
+  validated_tree: a9000bc2418a781aa220311bc28faa8a48f1e0ea
+  strict_aggregate_compare_log: evidence/rf281/final-head-validation/strict-aggregate-compare.log
+  artifact_digests: evidence/rf281/final-head-validation/artifact-digests.json
+  regenerated_stable_except_generatedAt_sha256: 64327cfafd0aa05d291bd5a15188bd92ac3ac2b1164a48e45292482ca09dc48c
+
 command: node ci/consumer-verify/evidence.mjs aggregate --audiolens evidence/rf281/consumer-evidence-audiolens-run-48384770194.json --synvelis evidence/rf281/consumer-evidence-synvelis-run-48384770194.json --out evidence/rf281/.tmp-current-aggregate.json
 output: cases=47
 result: PASS

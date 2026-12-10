@@ -1,6 +1,9 @@
+run_id: rf281-final-81cd37fe-20261210T073135Z
+validated_head: 81cd37fe5ee2e5b939bfab931284984f67a935af
+validated_tree: a9000bc2418a781aa220311bc28faa8a48f1e0ea
 command: mise run fmt-check
-started: 2026-12-10T07:07:40Z
+started_utc: 2026-12-10T07:31:49Z
 [fmt-check] $ cargo fmt --all -- --check
 
 exit_code: 0
-finished: 2026-12-10T07:07:53Z
+finished_utc: 2026-12-10T07:32:08Z

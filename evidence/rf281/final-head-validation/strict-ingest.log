@@ -1,0 +1,9 @@
+run_id: rf281-final-81cd37fe-20261210T073135Z
+validated_head: 81cd37fe5ee2e5b939bfab931284984f67a935af
+validated_tree: a9000bc2418a781aa220311bc28faa8a48f1e0ea
+command: node ci/consumer-verify/evidence.mjs aggregate --audiolens evidence/rf281/consumer-evidence-audiolens-run-48384770194.json --synvelis evidence/rf281/consumer-evidence-synvelis-run-48384770194.json --out /tmp/rf281-validation-81cd37fe-aggregate.json
+started_utc: 2026-12-10T07:32:14Z
+cases=47
+
+exit_code: 0
+finished_utc: 2026-12-10T07:32:19Z
