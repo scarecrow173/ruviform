@@ -37,7 +37,7 @@
       "checkout_ruviform_pin": "b252684211675b7bcc1f5cfd0a0611f7858d9165",
       "removal_owner_issue": "https://github.com/scarecrow173/synvelis/issues/232",
       "removal_owner_issue_state": "OPEN",
-      "enumeration": "origin/main HEAD 2f86aba4 を git object 経由で read-only 監査（local checkout 6b06a95d は origin/main より 13 commits behind・clean）。ruviform-ui-webview dep/feature/bin/assets と vendored ui including guitest remain active（origin/main で ruviform package 37件・+ruviform-midi-device test-only）。ui/showcase/ui/browser-test への active reference なし",
+      "enumeration": "監査時点の origin/main HEAD 2f86aba4 を git object 経由で read-only 監査（local checkout 6b06a95d は監査 rev より 13 commits behind・clean）。監査後 origin/main は 9898ac0e へ進行したが、2f86aba4..9898ac0e の diff は evidence/sv659・docs・synvelis-gateway test のみで webview 非関連 — 本台帳の consumer 行参照はすべて監査 rev 2f86aba4 基準。ruviform-ui-webview dep/feature/bin/assets と vendored ui including guitest remain active（監査 rev の Cargo.lock で ruviform package 37件・+ruviform-midi-device test-only）。ui/showcase/ui/browser-test への active reference なし",
       "webview_dependency_present": true
     }
   },
@@ -467,7 +467,7 @@
         "CI 自己検査",
         "consumer-verify metrics"
       ],
-      "evidence": "ci-yml-contract.test.mjs:269 [\"ui-verify\",\"ui-verify-macos\",\"lint-ui-webview\"]",
+      "evidence": "ci-yml-contract.test.mjs:271 [\"ui-verify\",\"ui-verify-macos\",\"lint-ui-webview\"]",
       "owner": "RF #465 P2",
       "retirement_trigger": "ui-verify job 撤去時に contract test を同時更新",
       "diff_vs_p0p1": "新規分類（P0/P1 は ci/ contract 層を個別記録していなかった）",
@@ -940,7 +940,7 @@
       "classification": "provisional",
       "webview_specific": true,
       "consumers": [],
-      "evidence": "synvelis Cargo.toml:90; synvelis-app/Cargo.toml:39,71-73,104; Cargo.lock pin 41b54ecc（origin/main）/ b2526842（checkout）",
+      "evidence": "synvelis Cargo.toml:90; synvelis-app/Cargo.toml:41,77-79,112; Cargo.lock pin 41b54ecc（origin/main）/ b2526842（checkout）",
       "owner": "SV #232（OPEN）",
       "retirement_trigger": "SV #232 の撤去 PR",
       "diff_vs_p0p1": "pin 79d1db0a→fd1d4d5f→c6d87d19→29ee7958→8ed7cd7d→437aaa8a→b2526842(checkout)/41b54ecc(origin/main)。webview bin/dep は現役（origin/main で ruviform package 37件・+ruviform-midi-device test-only）。SV #618/#619 は headless PluginDock 基盤の MERGED PR であって webview 撤去ではない",
@@ -956,9 +956,9 @@
       "classification": "remove_candidate",
       "webview_specific": true,
       "consumers": [
-        "local mise dev-ui/build-app/run-app-webview 系 task（CI lane なし）"
+        "local mise dev-ui/build-app 系 task（CI lane なし）"
       ],
-      "evidence": "synvelis.rs imports; mise.toml dev-ui/build-app が --features webview --bin synvelis を build/run",
+      "evidence": "synvelis.rs:39,100,157-173 が ruviform_ui_webview の SessionConfig/WebViewWindowConfig/run_multi/detect_backend を使用; mise.toml dev-ui:526（cargo run --features webview --bin synvelis）/ build-app:535（cargo build --features webview --release）",
       "owner": "SV #232",
       "retirement_trigger": "SV #232。synvelis-native（gpui）が Native 代替",
       "diff_vs_p0p1": "2026-12-05 再監査でも synvelis bin/assets.rs/run_multi/rvf://app は現役。SV #618/#619 は headless 基盤であって webview 撤去ではない",
@@ -977,7 +977,7 @@
         "ci.yml verify/verify-macos の check-app-native/lint-app-native/build-app-native + check/lint/test-app-gpui",
         "run-app-native manual lane"
       ],
-      "evidence": "synvelis-native.rs; ci.yml:211-249,400-426",
+      "evidence": "synvelis-native.rs; ci.yml verify:213-251,318-320 / verify-macos:545-575",
       "owner": "SV（現行 Native 経路）",
       "retirement_trigger": "なし",
       "diff_vs_p0p1": "P0/P1 と同等（native bin 存続・CI で build 検証）",
@@ -1027,13 +1027,13 @@
       "area": "mise-lane+ci",
       "path": "mise.toml + .github/workflows/ci.yml",
       "kind": "tasks+workflow",
-      "summary": "check-app-webview/lint-app-webview/test-app-webview + dev-ui/build-app/run（webview bin）task は mise.toml に存在する。ci.yml/daily-ci.yml に webview 参照はないが、ui-verify/ui-verify-macos の frontend headless TS lane は残る",
+      "summary": "check-app-webview/lint-app-webview/test-app-webview + dev-ui/build-app task は mise.toml に存在する。ci.yml/daily-ci.yml に webview 参照はないが、ui-verify/ui-verify-macos の frontend headless TS lane は残る",
       "classification": "provisional",
       "webview_specific": true,
       "consumers": [
         "local 開発のみ"
       ],
-      "evidence": "mise.toml:213-226,265-282; grep -ri webview .github/ → 0 件",
+      "evidence": "mise.toml:425-435（check/lint/test-app-webview）,520-536（dev-ui/build-app）; grep -ri webview .github/ → 0 件",
       "owner": "SV #232",
       "retirement_trigger": "SV #232。CI 未収載のため撤去影響は local のみ",
       "diff_vs_p0p1": "2026-12-05 再監査でも mise webview task は存在し、.github workflows に webview lane はない。native/gpui CI は現役",
