@@ -1,8 +1,3 @@
-run_id: rf281-final-81cd37fe-20261210T073135Z
-validated_head: 81cd37fe5ee2e5b939bfab931284984f67a935af
-validated_tree: a9000bc2418a781aa220311bc28faa8a48f1e0ea
-command: mise exec -- prek run --all-files
-started_utc: 2026-12-10T07:32:19Z
 trim trailing whitespace.................................................Passed
 fix end of files.........................................................Passed
 check yaml...............................................................Passed
@@ -12,6 +7,3 @@ fix utf-8 byte order marker..............................................Passed
 detect private key.......................................................Passed
 check illegal windows names..........................(no files to check)Skipped
 actionlint (changed workflows)...........................................Passed
-
-exit_code: 0
-finished_utc: 2026-12-10T07:32:38Z

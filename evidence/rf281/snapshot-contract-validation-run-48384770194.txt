@@ -13,14 +13,18 @@ immutable reference snapshot:
   synvelis_cargo_lock_ruviform_pin: f72495a52476ce70d12b40291a17817b1de78215
 
 final-head validation binding:
-  validation_run_id: rf281-final-81cd37fe-20261210T073135Z
-  validated_head: 81cd37fe5ee2e5b939bfab931284984f67a935af
-  validated_tree: a9000bc2418a781aa220311bc28faa8a48f1e0ea
+  validation_run_id: rf281-final-e4a82c8b-20261210T104900Z
+  validated_head: e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8
+  validated_tree: cf324703673611b98353f244d161d6e145d0b593
+  ci_run_binding: GitHub Actions ci run 48497165341 on head e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8, verdict pass; committed artifacts evidence/rf281/ci-summary-report-run-48497165341.json and evidence/rf281/checkout-sha-*-run-48497165341.txt
+  strict_ingest_input_audiolens_sha256: a6bb13e4779002d55f1d926539c4df002154f4b82232bac176fa47cb4450106d
+  strict_ingest_input_synvelis_sha256: 324e54c31e9ed75d972afa2565414cf231b23ec66e3aabf2775720555cc4ba26
   strict_aggregate_compare_log: evidence/rf281/final-head-validation/strict-aggregate-compare.log
   artifact_digests: evidence/rf281/final-head-validation/artifact-digests.json
   regenerated_stable_except_generatedAt_sha256: 64327cfafd0aa05d291bd5a15188bd92ac3ac2b1164a48e45292482ca09dc48c
 
 command: node ci/consumer-verify/evidence.mjs aggregate --audiolens evidence/rf281/consumer-evidence-audiolens-run-48384770194.json --synvelis evidence/rf281/consumer-evidence-synvelis-run-48384770194.json --out evidence/rf281/.tmp-current-aggregate.json
+input_artifact_sha256: audiolens=a6bb13e4779002d55f1d926539c4df002154f4b82232bac176fa47cb4450106d synvelis=324e54c31e9ed75d972afa2565414cf231b23ec66e3aabf2775720555cc4ba26
 output: cases=47
 result: PASS
 

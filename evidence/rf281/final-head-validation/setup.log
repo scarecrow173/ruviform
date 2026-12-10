@@ -1,8 +1,3 @@
-run_id: rf281-final-81cd37fe-20261210T073135Z
-validated_head: 81cd37fe5ee2e5b939bfab931284984f67a935af
-validated_tree: a9000bc2418a781aa220311bc28faa8a48f1e0ea
-command: mise run setup
-started_utc: 2026-12-10T07:31:35Z
 [setup] $ apm install
 [>] Installing dependencies from apm.yml...
 WARNING apm_cli.policy.discovery Policy repo scarecrow173/.github-private not found (or [REDACTED] private-repo read scope). If your org publishes policy in .github-private, ensure the token has Contents:read permission on that repo.
@@ -63,12 +58,9 @@ windsurf
 lockfile reconciliation.
   [i] Skipped inactive experimental resolver for target 'copilot-app' during
 lockfile reconciliation.
-[*] Installed 2 APM dependencies in 10.5s.
+[*] Installed 2 APM dependencies in 6.8s.
 [setup] $ prek install
 Installed Git hook at `G:/repositry/audio-products/ruviform/.git/hooks\pre-commit`
 [setup] $ git lfs install --local
 Updated Git hooks.
 Git LFS initialized.
-
-exit_code: 0
-finished_utc: 2026-12-10T07:31:49Z

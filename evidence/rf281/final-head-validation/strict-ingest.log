@@ -1,9 +1,22 @@
-run_id: rf281-final-81cd37fe-20261210T073135Z
-validated_head: 81cd37fe5ee2e5b939bfab931284984f67a935af
-validated_tree: a9000bc2418a781aa220311bc28faa8a48f1e0ea
-command: node ci/consumer-verify/evidence.mjs aggregate --audiolens evidence/rf281/consumer-evidence-audiolens-run-48384770194.json --synvelis evidence/rf281/consumer-evidence-synvelis-run-48384770194.json --out /tmp/rf281-validation-81cd37fe-aggregate.json
-started_utc: 2026-12-10T07:32:14Z
+run_id: rf281-final-e4a82c8b-20261210T104900Z
+validated_head: e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8
+validated_tree: cf324703673611b98353f244d161d6e145d0b593
+command: node ci/consumer-verify/evidence.mjs aggregate --audiolens evidence/rf281/consumer-evidence-audiolens-run-48384770194.json --synvelis evidence/rf281/consumer-evidence-synvelis-run-48384770194.json --out tmp/rf281-validation-e4a82c8b/regenerated-aggregate.json
+input_artifacts:
+  - path: evidence/rf281/consumer-evidence-audiolens-run-48384770194.json
+    sha256: a6bb13e4779002d55f1d926539c4df002154f4b82232bac176fa47cb4450106d
+    git_blob_sha1: 4ff6efaf3ca042d5c8e29772130809cac810254f
+    bytes: 30461
+  - path: evidence/rf281/consumer-evidence-synvelis-run-48384770194.json
+    sha256: 324e54c31e9ed75d972afa2565414cf231b23ec66e3aabf2775720555cc4ba26
+    git_blob_sha1: e0f0913f4e79311c1547be0470f4e599d9a191a4
+    bytes: 28725
+output_artifact:
+  path: tmp/rf281-validation-e4a82c8b/regenerated-aggregate.json
+  committed_reference: evidence/rf281/consumer-evidence-cross-consumer-aggregate-run-48384770194.json
+  note: regenerated output is uncommitted scratch; strict-aggregate-compare.log binds it to the committed aggregate except generatedAt
+started_utc: 2026-12-10T10:56:07Z
 cases=47
 
 exit_code: 0
-finished_utc: 2026-12-10T07:32:19Z
+finished_utc: 2026-12-10T10:56:10Z
