@@ -13,14 +13,19 @@
 //! consumes.
 //!
 //! Current-reality note (audit `docs/discovery/
-//! issue-388-389-native-dock-current-state.md`): L1 GUI rides wire v6 —
-//! [`L1EditorOps`] drives the floating verb family through the
+//! issue-388-389-native-dock-current-state.md`): L1 GUI rides wire
+//! v6/v15 — [`L1EditorOps`] drives the GUI verb family through the
 //! composite [`crate::PluginHost`] under the child's negotiated
-//! `GUI_FLOATING` bit; an unadvertised instance gets the defined
-//! `Err(EditorOpError::Unsupported)` before any wire traffic, `Docked`
-//! and `reattach` stay refused (Issue #115 owns the docked/reparent
-//! scope), and the plugin→host request channel keeps its refusal (no
-//! wire verbs exist). It never silently degrades to L0. L0 dispatch
+//! mechanism bits (`GUI_FLOATING` bit 0, `GUI_DOCKED` bit 4):
+//! `OpenGui` is mode-specific while the post-open verbs accept
+//! either bit, and an unadvertised instance gets the defined
+//! `Err(EditorOpError::Unsupported)` before any wire traffic.
+//! `Docked` stays refused unless the child advertises
+//! `GUI_DOCKED` — the production artifact runners never do — and
+//! `reattach` stays refused outright (Issue #115 owns the
+//! docked/reparent scope); the plugin→host request channel keeps
+//! its refusal (no wire verbs exist). It never silently degrades
+//! to L0. L0 dispatch
 //! lives through [`InProcessEditorOps`], which drives the existing
 //! [`crate::InProcessHost`] `OpenGui`/`CloseGui` command path; a plugin
 //! whose `open_gui` is still the default `Unsupported` surfaces as
@@ -2214,22 +2219,28 @@ impl EditorSessionOps for InProcessEditorOps<'_> {
 /// L1 editor-session ops: drives the out-of-process GUI path for
 /// one instance through the composite [`PluginHost`].
 ///
-/// The child's `Hello` carries the negotiated `GUI_FLOATING` bit —
-/// one mechanism bit covering the whole GUI verb family (the v6
-/// floating verbs plus the v8 editor verbs of Issue #630 — no new
-/// bit was assigned). Every op that produces wire traffic passes
-/// the `L1Instance::execute` gate: an unadvertised child answers
-/// the defined `Err(EditorOpError::Unsupported)` before a frame is
+/// The child's `Hello` carries the negotiated GUI mechanism bits —
+/// `GUI_FLOATING` (bit 0) and, since wire v15, `GUI_DOCKED` (bit 4)
+/// — plus the v8 editor verbs of Issue #630 riding the same family
+/// with no new bit. Every op that produces wire traffic passes
+/// the `L1Instance::execute` gate: `OpenGui` is mode-specific
+/// (`Floating` needs bit 0, `Docked` needs bit 4) while the
+/// post-open verb family is satisfied by either bit; an
+/// unadvertised child answers the defined
+/// `Err(EditorOpError::Unsupported)` before a frame is
 /// written. [`PluginHost::negotiated_gui_capabilities`] exposes
 /// the same mask to `capabilities`/`open` so a doomed `open` never
 /// spends a lease.
 ///
-/// Defined refusals that stay refused by design: `Docked` attach and
-/// `reattach` (Issue #115 owns the docked/reparent scope — the wire
-/// ships no `SetGuiParent` verb), and the plugin→host request channel
-/// (`drain_gui_requests`/`adjudicate_gui_request` — the wire has no
-/// request verbs, Issue #873's channel is L0-local). The ops never
-/// silently degrades to L0.
+/// Defined refusals that stay refused by design: `Docked` attach
+/// *unless the child advertises `GUI_DOCKED`* — the production
+/// artifact runners never do, so the negotiated check answers the
+/// typed `Unsupported` and no floating surface is substituted —
+/// and `reattach` (Issue #115 owns the docked/reparent scope — the
+/// wire ships no `SetGuiParent` verb), plus the plugin→host request
+/// channel (`drain_gui_requests`/`adjudicate_gui_request` — the wire
+/// has no request verbs, Issue #873's channel is L0-local). The ops
+/// never silently degrades to L0.
 ///
 /// **RT contract:** non-RT only — UI-thread only.
 pub struct L1EditorOps<'a> {
@@ -2266,9 +2277,10 @@ impl<'a> L1EditorOps<'a> {
 
     /// [`Self::new`] plus a lease redeemer — `open` redeems the
     /// session's opaque [`ParentSlotLease`] into the [`ParentLease`]
-    /// the wire `OpenGui` payload carries as the owner hint (not
-    /// child-window embedding — Issue #115's banned `SetParent`
-    /// topology stays refused).
+    /// the wire `OpenGui` payload carries (the floating owner hint,
+    /// or the dock parent for a `GUI_DOCKED`-advertising child —
+    /// Issue #115's banned `SetParent` topology stays refused
+    /// wherever the bit is unadvertised).
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     #[must_use]
@@ -2285,11 +2297,11 @@ impl<'a> L1EditorOps<'a> {
         }
     }
 
-    /// `true` while the instance's child advertises
-    /// `GUI_FLOATING` — the negotiated mechanism bit the
-    /// `L1Instance::execute` gate applies to the whole verb family.
-    /// Host-side query errors surface mapped like the ops' own
-    /// commands.
+    /// `true` while the instance's child advertises `bit` — the
+    /// negotiated mechanism bits the `L1Instance::execute` gate
+    /// applies per command (`OpenGui` mode-specific; the post-open
+    /// verb family accepts either GUI bit). Host-side query errors
+    /// surface mapped like the ops' own commands.
     fn gui_bit_advertised(&self, bit: u32) -> Result<bool, EditorOpError> {
         self.host
             .negotiated_gui_capabilities(self.instance)

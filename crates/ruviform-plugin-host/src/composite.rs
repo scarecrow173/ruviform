@@ -927,8 +927,12 @@ impl PluginHost {
     /// `Lifecycle` for an illegal transition (the child's own
     /// `Lifecycle` decides on L1), `Failed` for any command but
     /// `Destroy` on a failed L1 instance, `Unsupported` for L1 GUI
-    /// verbs, `Ipc` for spawn/handshake/timeout failures and
-    /// `DuplicatePluginId` is the registration-time rejection.
+    /// verbs the negotiated capability gate refuses (wire v15:
+    /// `OpenGui{Floating}` needs `GUI_FLOATING`, `OpenGui{Docked}`
+    /// needs `GUI_DOCKED`, the post-open family needs either bit)
+    /// and for other defined refusals, `Ipc` for
+    /// spawn/handshake/timeout failures and `DuplicatePluginId` is
+    /// the registration-time rejection.
     pub fn execute(&mut self, command: HostCommand) -> Result<HostReply, HostError> {
         match command {
             HostCommand::Scan => Ok(HostReply::Scanned(
@@ -965,10 +969,14 @@ impl PluginHost {
 
     /// The instance's negotiated capability mask — the `Hello`
     /// advertisement its L1 child carried (wire v6; `0` when the
-    /// child advertised nothing). The GUI verb family gates on
-    /// [`WIRE_CAPABILITY_GUI_FLOATING`](ruviform_plugin_core::wire::WIRE_CAPABILITY_GUI_FLOATING):
+    /// child advertised nothing). The GUI verb family gates per
+    /// mode on the two mechanism bits: `OpenGui{Floating}` needs
+    /// [`WIRE_CAPABILITY_GUI_FLOATING`](ruviform_plugin_core::wire::WIRE_CAPABILITY_GUI_FLOATING),
+    /// `OpenGui{Docked}` needs
+    /// [`WIRE_CAPABILITY_GUI_DOCKED`](ruviform_plugin_core::wire::WIRE_CAPABILITY_GUI_DOCKED)
+    /// (wire v15), and the post-open verbs are satisfied by either —
     /// an unadvertised instance answers the defined
-    /// `Err(HostError::Unsupported)` for the whole family before
+    /// `Err(HostError::Unsupported)` for the gated verb before
     /// any wire traffic.
     ///
     /// `Err(InvalidHandle)` for a stale/unknown handle;
@@ -2385,8 +2393,8 @@ fn retarget(command: HostCommand, handle: PluginHandle) -> HostCommand {
 /// an `OutOfProcess` slot answers the defined `Unsupported`
 /// instead of reaching `to_wire` (which would panic on it). The
 /// rest of the family rides the wire (v6 floating verbs; the v8
-/// editor verbs of Issue #630) through the L1 negotiated
-/// `GUI_FLOATING` gate.
+/// editor verbs of Issue #630) through the L1 negotiated GUI
+/// mechanism gate — per-command bits since wire v15.
 fn l0_only_gui_verb(command: &HostCommand) -> bool {
     matches!(command, HostCommand::SetGuiParent { .. })
 }

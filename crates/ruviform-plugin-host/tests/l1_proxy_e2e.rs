@@ -663,11 +663,20 @@ fn gui_defined_rejection() {
     let mut instance = spawn_instance(&spec(&[]));
     instance.execute(wire::Command::Initialize).unwrap();
 
-    // One mechanism bit covers the family atomically — every verb
-    // hits the same pre-wire gate.
+    // `OpenGui` is mode-specific (Floating→bit0, Docked→bit4) and
+    // the post-open family needs either GUI bit — a
+    // `capabilities: 0` child refuses all of them pre-wire.
     for command in [
         wire::Command::OpenGui {
             mode: wire::OpenGuiMode::Floating,
+            parent: ParentLease::new(0, 0),
+            size: GuiSize {
+                width: 0.0,
+                height: 0.0,
+            },
+        },
+        wire::Command::OpenGui {
+            mode: wire::OpenGuiMode::Docked,
             parent: ParentLease::new(0, 0),
             size: GuiSize {
                 width: 0.0,
@@ -2597,8 +2606,9 @@ mod composite_e2e {
 
     /// GUI on either route is the defined `Unsupported` rejection —
     /// L1 via the negotiated gate (the `l1-test-worker` child
-    /// advertises no `GUI_FLOATING`), the L0 fixture via its default
-    /// hook — for `CloseGui` as much as `OpenGui`.
+    /// advertises `capabilities: 0` — neither GUI mechanism bit),
+    /// the L0 fixture via its default hook — for `CloseGui` as much
+    /// as `OpenGui`.
     fn assert_gui_unsupported(host: &mut PluginHost, handles: [PluginHandle; 2]) {
         for handle in handles {
             assert_eq!(

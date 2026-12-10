@@ -4,7 +4,7 @@ type: "design"
 status: "draft"
 title: "Issue #630 editor verb 設計提案 — send_gui_key / set_gui_focus / popup の unsupported 行を実現する GUI 動詞 API"
 created: "2026-11-24"
-updated: "2026-11-24"
+updated: "2026-12-11"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -468,7 +468,13 @@ InvalidValue,HostLost,Io}` に写像し、session は `Attached`|`Hidden` 以外
   `u32` として全値を verbatim 通す。`WIRE_VERSION` は 8 に bump 済み。
 - capability bit の open question は保守的に解消: tag 29/30 は
   `WIRE_CAPABILITY_GUI_FLOATING`（bit 0）の family に atomically に属し、新
-  bit は割らない（`gui_family` に tag 29/30 を追加済み）。`EditorCapabilities`
+  bit は割らない（`gui_family` に tag 29/30 を追加済み）—— wire-v8
+  時点の記録。wire v15（rf#1242）で GUI capability は `OpenGui` mode
+  別の per-command gate に再定義され、post-open verb family（tag 29/30
+  を含む）は `GUI_FLOATING`/`GUI_DOCKED` いずれの mechanism bit でも
+  充足される（`gui_required_capabilities`。現行契約の正本は `wire.rs`
+  の `WIRE_CAPABILITY_GUI_FLOATING`/`GUI_DOCKED` rustdoc と
+  `docs/designs/rf1242-docked-attach-boundary.md`）。`EditorCapabilities`
   の claim 規則は「受理の実績 or open で証明できた mechanism fact のみ」 —
   本 slice では `popup`/`input`/`focus` の新規 claim を行わない。
 - `HostCommand::{SetGuiFocusTarget,SetGuiPopup}`・`EditorSessionOps` の
@@ -731,5 +737,8 @@ slice 番号体系外の補完 slice で、slice 6（実 GUI 受入）とは別�
 - 非対象（本 slice 範囲外）: slice 6 の実 GUI 受入、AC7 の
   consumer oracle 実走 legs（external owner）、capability bit
   新設・`WIRE_VERSION` bump・`EditorCapabilities` claim 規則の
-  変更（`Opened.capabilities` は `0x82` のまま —— tag 29/30 は
-  `GUI_FLOATING` family に原子所属）。
+  変更（wire-v8 時点の記録 —— `Opened.capabilities` は `0x82`
+  のまま、tag 29/30 は `GUI_FLOATING` family に原子所属。
+  wire v15/rf#1242 で `GUI_DOCKED` bit・`WIRE_VERSION` 15・
+  `OpenGui` mode 別の per-command gate が導入され、post-open
+  verb family はいずれの GUI mechanism bit でも充足される）。

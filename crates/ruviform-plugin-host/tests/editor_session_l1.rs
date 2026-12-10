@@ -244,8 +244,8 @@ fn l1_editor_ops_holds_the_gate_where_the_mechanism_is_absent() {
             ops.send_key(session, key()),
             Err(EditorOpError::Unsupported)
         );
-        // The wire-v8 editor verbs ride the same `GUI_FLOATING`
-        // bit — the gate refuses them before the wire too.
+        // The wire-v8 editor verbs ride the same negotiated GUI
+        // mechanism bits — the gate refuses them before the wire too.
         assert_eq!(
             ops.set_focus_target(session, GuiFocusTarget::Editor),
             Err(EditorOpError::Unsupported)
@@ -270,10 +270,10 @@ mod windows {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use ruviform_plugin_core::ParentLease;
+    use ruviform_plugin_core::{GuiSize, ParentLease, wire::OpenGuiMode};
     use ruviform_plugin_host::{
-        EditorSessionEvent, EditorSessionState, HostNotification, SessionFailCause, Support,
-        pump_notifications,
+        EditorSessionError, EditorSessionEvent, EditorSessionState, HostNotification, OpenOutcome,
+        SessionFailCause, Support, pump_notifications,
     };
 
     use super::*;
@@ -354,6 +354,139 @@ mod windows {
         ] {
             assert_eq!(result, Err(EditorOpError::InvalidValue));
         }
+    }
+
+    /// rf#1242: the production runner advertises `GUI_FLOATING` but
+    /// never `GUI_DOCKED`, so a docked attach is the typed
+    /// capability-unsupported verdict at every layer — the composite
+    /// gate refuses `OpenGuiWithMode{Docked}` before the wire, the
+    /// ops layer answers `EditorOpError::Unsupported` before
+    /// redeem/wire, and the session lands `Failed{Unsupported}` —
+    /// never `Attached{Docked}` and never a silent floating
+    /// substitution. The refused open leaves no surface behind: a
+    /// following floating open succeeds on the same instance.
+    #[test]
+    fn l1_docked_attach_is_a_typed_fail_closed_verdict() {
+        let (mut host, instance) = gui_host();
+
+        // The composite gate: `OpenGuiWithMode{Docked}` needs the
+        // unadvertised `GUI_DOCKED` bit — refused before the wire.
+        assert_eq!(
+            host.execute(HostCommand::OpenGuiWithMode {
+                handle: instance,
+                mode: OpenGuiMode::Docked,
+                parent: ParentLease::new(0, 0),
+                size: GuiSize {
+                    width: SIZE.width,
+                    height: SIZE.height,
+                },
+            }),
+            Err(HostError::Unsupported)
+        );
+
+        let mut sessions = PluginEditorSessions::new();
+        let session = sessions.begin_session(instance).unwrap();
+        let mut ops = L1EditorOps::new(&mut host, instance);
+
+        // Pre-open capability reporting is honest: the mechanism
+        // mask claims `float` and never `dock`.
+        let caps = ops.capabilities(session).unwrap();
+        assert_eq!(caps.float, Support::Supported);
+        assert_eq!(caps.dock, Support::Unsupported);
+
+        // Ops layer: the negotiated check precedes the redeem and
+        // the wire — the defined refusal, not an `Opened` reply.
+        assert_eq!(
+            ops.open(session, &lease(), SIZE, AttachMode::Docked),
+            Err(EditorOpError::Unsupported)
+        );
+
+        // Session layer: the same refusal converges the session to
+        // `Failed{Unsupported}` — the events carry `Failed`, never
+        // `Attached{Docked}`/`Degraded`.
+        {
+            let session_ref = sessions.session_mut(session).unwrap();
+            assert_eq!(
+                session_ref.open(&mut ops, &lease(), SIZE, AttachMode::Docked),
+                Err(EditorSessionError::Ops(EditorOpError::Unsupported))
+            );
+            assert_eq!(
+                session_ref.state(),
+                EditorSessionState::Failed {
+                    cause: SessionFailCause::Unsupported
+                }
+            );
+            let events = session_ref.drain_events();
+            assert!(events.contains(&EditorSessionEvent::Failed {
+                cause: SessionFailCause::Unsupported
+            }));
+            assert!(!events.iter().any(|event| matches!(
+                event,
+                EditorSessionEvent::Attached { .. }
+                    | EditorSessionEvent::Degraded { .. }
+                    | EditorSessionEvent::Reattached { .. }
+                    | EditorSessionEvent::Recovered { .. }
+            )));
+        }
+
+        // The refused docked open spent no surface: the floating open
+        // on the same instance still succeeds (a leaked docked
+        // surface would make the plugin decline this second open).
+        let caps = ops
+            .open(session, &lease(), SIZE, AttachMode::Floating)
+            .unwrap();
+        assert_eq!(caps.float, Support::Supported);
+        assert_eq!(caps.dock, Support::Unsupported);
+        ops.close(session).unwrap();
+    }
+
+    /// rf#1242: `open_or_degrade` is the only honest fallback path —
+    /// a refused `Docked` open retries `Floating` *explicitly* and
+    /// the session reports `Degraded{Floating}` +
+    /// `OpenOutcome::Degraded`, never `Attached{Docked}`. The landed
+    /// capabilities still report `dock: Unsupported` — a degrade is
+    /// not a requested-mode (Native Dock) pass.
+    #[test]
+    fn l1_docked_open_degrades_to_floating_only_explicitly() {
+        let (mut host, instance) = gui_host();
+        let mut sessions = PluginEditorSessions::new();
+        let session = sessions.begin_session(instance).unwrap();
+        let mut ops = L1EditorOps::new(&mut host, instance);
+
+        let outcome = sessions
+            .session_mut(session)
+            .unwrap()
+            .open_or_degrade(
+                &mut ops,
+                &lease(),
+                SIZE,
+                AttachMode::Docked,
+                AttachMode::Floating,
+            )
+            .unwrap();
+        let OpenOutcome::Degraded { mode, capabilities } = outcome else {
+            panic!("docked→floating must degrade explicitly, got {outcome:?}");
+        };
+        assert_eq!(mode, AttachMode::Floating);
+        assert_eq!(capabilities.float, Support::Supported);
+        assert_eq!(capabilities.dock, Support::Unsupported);
+
+        let session_ref = sessions.session_mut(session).unwrap();
+        assert_eq!(
+            session_ref.state(),
+            EditorSessionState::Attached {
+                mode: AttachMode::Floating
+            }
+        );
+        let events = session_ref.drain_events();
+        assert!(events.contains(&EditorSessionEvent::Degraded {
+            mode: AttachMode::Floating
+        }));
+        assert!(!events.contains(&EditorSessionEvent::Attached {
+            mode: AttachMode::Docked
+        }));
+
+        ops.close(session).unwrap();
     }
 
     /// `SetGuiParent` has no wire verb — the composite refuses it

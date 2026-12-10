@@ -337,6 +337,21 @@ fn run_verb(
     // SAFETY contract licenses. The reference lives only inside this
     // call and is never stored.
     let plugin = unsafe { &mut *plugin.0 };
+    // rf#1242: `OpenGui{Docked}` is refused on the command thread
+    // before marshal — keep the identical defined verdict here as a
+    // totality backstop if the dispatch order ever changes. The
+    // cross-process `WS_CHILD`/`SetParent` topology Issue #115
+    // banned is never attempted, and no floating surface is
+    // substituted.
+    if matches!(
+        &command,
+        WireCommand::OpenGui {
+            mode: wire::OpenGuiMode::Docked,
+            ..
+        }
+    ) {
+        return Err(HostError::Unsupported);
+    }
     match command {
         WireCommand::OpenGui {
             mode: wire::OpenGuiMode::Floating,

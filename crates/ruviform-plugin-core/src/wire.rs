@@ -179,13 +179,17 @@ use crate::{
 pub const WIRE_VERSION: u16 = 15;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
-/// the GUI floating verb family ([`Command::OpenGui`],
-/// [`Command::CloseGui`], [`Command::SetGuiSize`],
+/// the floating GUI mechanism: [`OpenGuiMode::Floating`] attach for
+/// [`Command::OpenGui`] plus the post-open verb family
+/// ([`Command::CloseGui`], [`Command::SetGuiSize`],
 /// [`Command::SetGuiVisibility`], [`Command::SetGuiFocus`],
 /// [`Command::SendGuiKey`], [`Command::SetGuiFocusTarget`] and
-/// [`Command::SetGuiPopup`]). One bit covers the family atomically —
-/// a mechanism fact, not a per-verb grant: the wire-v8 additions
-/// (tags 29/30) join the same family with no new bit, and
+/// [`Command::SetGuiPopup`]). Wire v15 split `OpenGui` by mode —
+/// `Floating` is gated by this bit alone, `Docked` by
+/// [`WIRE_CAPABILITY_GUI_DOCKED`] alone, and the post-open verbs are
+/// satisfied by *either* GUI mechanism bit (close/resize/focus/input
+/// delivery is shared once a surface of either topology exists). The
+/// advertisement is mechanism capability, not a per-verb grant:
 /// verb-level refusals stay in the reply vocabulary
 /// (`Err(HostError::Unsupported)` and [`Reply::Opened`]'s
 /// `capabilities`). The advertisement is child→parent only —
@@ -222,6 +226,9 @@ pub const WIRE_CAPABILITY_PARAMETER_SNAPSHOT: u32 = 0x8;
 /// the ordinary `Err(HostError::Unsupported)`/`PluginFailed` reply contract,
 /// and `Reply::Opened.capabilities` remains the post-open evidence surface.
 /// The bit never upgrades a floating or generic fallback into a docked pass.
+/// Like [`WIRE_CAPABILITY_GUI_FLOATING`] it also satisfies the shared
+/// post-open verb family — either GUI mechanism bit is enough once a
+/// surface exists; only the `OpenGui` mode split is bit-exclusive.
 pub const WIRE_CAPABILITY_GUI_DOCKED: u32 = 0x10;
 
 /// The machine-readable contract identity of the opt-in frame-indexed
@@ -956,11 +963,14 @@ pub enum Message {
     Hello {
         /// Protocol version — [`WIRE_VERSION`] on a live handshake.
         version: u16,
-        /// Capability bitmask for protocol extensions. Bit 0
-        /// ([`WIRE_CAPABILITY_GUI_FLOATING`], assigned at
-        /// [`WIRE_VERSION`] `6`) remains the only assigned bit —
-        /// decode rejects any other bit as [`WireError::Malformed`],
-        /// like any other nonzero reserved field.
+        /// Capability bitmask for protocol extensions — bits 0-4 are
+        /// assigned ([`WIRE_CAPABILITY_GUI_FLOATING`] at
+        /// [`WIRE_VERSION`] `6`, [`WIRE_CAPABILITY_STATE_CAPTURE`] at
+        /// `11`, [`WIRE_CAPABILITY_PROVENANCE`] at `12`,
+        /// [`WIRE_CAPABILITY_PARAMETER_SNAPSHOT`] at `13`,
+        /// [`WIRE_CAPABILITY_GUI_DOCKED`] at `15`); decode rejects
+        /// any other bit as [`WireError::Malformed`], like any other
+        /// nonzero reserved field.
         capabilities: u32,
     },
     /// Parent → child: one serialized command, correlated by `seq`.
@@ -1030,8 +1040,9 @@ pub enum Message {
 /// [`Command::SetGuiFocus`] and [`Command::SendGuiKey`]. Tags 29/30
 /// are the wire-v8 (Issue #630) editor verbs —
 /// [`Command::SetGuiFocusTarget`] and [`Command::SetGuiPopup`] — the
-/// same floating family under the one negotiated
-/// [`WIRE_CAPABILITY_GUI_FLOATING`] bit. Every GUI
+/// same post-open family the two negotiated GUI mechanism bits
+/// ([`WIRE_CAPABILITY_GUI_FLOATING`], [`WIRE_CAPABILITY_GUI_DOCKED`])
+/// satisfy either of. Every GUI
 /// verb is instance-scoped: the envelope `instance` alone names the
 /// surface (≤1 surface per instance), so no [`GuiHandle`] rides a
 /// command payload — it stays [`Reply::Opened`]'s proof vocabulary.
@@ -1097,9 +1108,13 @@ pub enum Command {
     /// #872/#882) extends the v5 `{parent}` payload with the leading
     /// `mode` and trailing `size` fields; verb tag 8 is unchanged.
     OpenGui {
-        /// Attach mode — `Floating` is the only implemented value;
-        /// `Docked` is defined vocabulary the child answers
-        /// `Err(HostError::Unsupported)` until a docked design lands.
+        /// Attach mode — wire v15 satisfaction is capability-gated:
+        /// `Floating` needs `Hello.capabilities` bit0
+        /// ([`WIRE_CAPABILITY_GUI_FLOATING`]), `Docked` needs bit4
+        /// ([`WIRE_CAPABILITY_GUI_DOCKED`]). An unadvertised mode is
+        /// refused `Err(HostError::Unsupported)` at the negotiated
+        /// gate before any frame is written; no production runner
+        /// advertises `GUI_DOCKED` today.
         mode: OpenGuiMode,
         /// Generation-bound parent-window lease — the floating
         /// mode's owner hint.
@@ -1448,15 +1463,17 @@ pub enum Reply {
 }
 
 /// The `mode` vocabulary of [`Command::OpenGui`] — how the child
-/// attaches the plugin editor (wire v6, Issue #872/#882).
+/// attaches the plugin editor (wire v6, Issue #872/#882; the
+/// docked negotiation bit landed at wire v15, rf#1242).
 ///
-/// `Floating` is the only implemented value: the child opens the GUI
-/// in a runner-owned floating window. `Docked` is defined but
-/// unimplemented — the wire assigns it a value now so a future
-/// docked design lands without a payload change; decode accepts it
-/// and the child answers `Err(HostError::Unsupported)` — a defined
-/// reply, not a decode rejection. Any other wire byte is
-/// [`WireError::Malformed`].
+/// `Floating` is the mechanism the production runners implement:
+/// the child opens the GUI in a runner-owned floating window.
+/// `Docked` is defined vocabulary whose implementation is
+/// negotiated per child — only a child advertising
+/// [`WIRE_CAPABILITY_GUI_DOCKED`] may accept it; every other child
+/// answers `Err(HostError::Unsupported)`, a defined reply rather
+/// than a decode rejection or a silent floating substitution. Any
+/// other wire byte is [`WireError::Malformed`].
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API
 /// policy — new modes arrive only with a [`WIRE_VERSION`] bump.
@@ -1467,7 +1484,8 @@ pub enum Reply {
 pub enum OpenGuiMode {
     /// Floating window owned by the runner (the v6 implementation).
     Floating,
-    /// Docked inside the host layout — defined, unimplemented.
+    /// Docked inside the host layout — defined; implemented only by
+    /// children advertising [`WIRE_CAPABILITY_GUI_DOCKED`].
     Docked,
 }
 
@@ -2309,9 +2327,11 @@ fn decode_command(verb: u8, reader: &mut Reader<'_>) -> Result<Command, WireErro
         }),
         8 => {
             // `mode` leads the v6 payload — `0`/`1` are the assigned
-            // vocabulary (`Docked` decodes: the child layer's defined
-            // `Err(HostError::Unsupported)` reply refuses it, not the
-            // codec); any other byte is the typed-field rejection.
+            // vocabulary; `Docked` decodes like `Floating` — the
+            // negotiated `GUI_DOCKED` gate (wire v15 bit4) and the
+            // child runner's defined `Err(HostError::Unsupported)`
+            // backstop refuse it, not the codec. Any other byte is
+            // the typed-field rejection.
             let mode = match reader.read_u8()? {
                 0 => OpenGuiMode::Floating,
                 1 => OpenGuiMode::Docked,
@@ -5043,8 +5063,9 @@ mod tests {
                 0,
             ),
             // `Docked` is assigned vocabulary — it encodes and
-            // decodes; the child layer's defined `Unsupported`
-            // reply refuses it, not the codec.
+            // decodes; satisfaction is the negotiated `GUI_DOCKED`
+            // bit (wire v15), with the child layer's defined
+            // `Unsupported` reply as backstop — not the codec.
             (
                 Command::OpenGui {
                     mode: OpenGuiMode::Docked,
@@ -7608,8 +7629,9 @@ mod tests {
     #[test]
     fn open_gui_mode_vocabulary() {
         // `mode` leads the tag-8 payload: 0/1 are the assigned
-        // vocabulary — `Docked` (1) decodes so the child layer can
-        // answer the defined `Err(HostError::Unsupported)` reply;
+        // vocabulary — `Docked` (1) decodes so the negotiated
+        // `GUI_DOCKED` gate and the child layer's defined
+        // `Err(HostError::Unsupported)` backstop can refuse it;
         // only unassigned bytes fail at the codec.
         for (byte, expected) in [(0_u8, OpenGuiMode::Floating), (1, OpenGuiMode::Docked)] {
             let Ok(Message::Command { cmd, .. }) = decode(&open_gui_frame(byte)) else {

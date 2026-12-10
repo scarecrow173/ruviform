@@ -6,9 +6,10 @@
 //! invariants; the L0 `InProcessEditorOps` tests drive the real
 //! `InProcessHost` `OpenGui`/`CloseGui` path behind a stub plugin. These
 //! are contract-level results — **not** a real Dock PASS (no GPUI
-//! window, OS parent or real plugin). The L1 adapter routes the
-//! floating verb family under the child's negotiated `GUI_FLOATING`
-//! bit — an unadvertised child keeps the defined `Unsupported` and
+//! window, OS parent or real plugin). The L1 adapter routes the GUI
+//! verb family under the child's negotiated mechanism bits
+//! (`GUI_FLOATING`/`GUI_DOCKED`, wire v15 per-command satisfaction)
+//! — an unadvertised child keeps the defined `Unsupported` and
 //! the ops never degrades to L0.
 
 use std::cell::{Cell, RefCell};
@@ -1596,8 +1597,8 @@ fn l1_editor_ops_refuses_every_op_on_an_unadvertised_child() {
         ops.send_key(session_id, key_a(GuiKeyDirection::Down)),
         Err(EditorOpError::Unsupported)
     );
-    // The wire-v8 editor verbs sit under the same `GUI_FLOATING`
-    // bit — the gate refuses them identically.
+    // The wire-v8 editor verbs sit under the same negotiated GUI
+    // mechanism bits — the gate refuses them identically.
     assert_eq!(
         ops.set_focus_target(session_id, GuiFocusTarget::Editor),
         Err(EditorOpError::Unsupported)
