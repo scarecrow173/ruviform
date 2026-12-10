@@ -1,0 +1,144 @@
+=== canonical verify rf1242 docked-capability ===
+date: 2026-12-10T09:39:59Z
+head: 00f59f04601dbeb3acb1676379ab683c0bcd70b8
+
+--- mise run fmt-check ---
+[fmt-check] $ cargo fmt --all -- --check
+fmt-check exit: 0
+
+--- mise run check ruviform-plugin-core ---
+    Checking ruviform-video-core v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-video-core)
+    Checking ruviform-audio-core v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-audio-core)
+    Checking ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-plugin-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.92s
+mbx[cache]: 4 hits, 2 misses, 3 not looked up, 5 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 1.2 TiB in every checkout, 1.2 TiB on disk. arithmetic declined to comment.
+check ruviform-plugin-core exit: 0
+
+--- mise run lint ruviform-plugin-core ---
+    Checking ruviform-video-core v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-video-core)
+    Checking ruviform-audio-core v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-audio-core)
+    Checking ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-plugin-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.06s
+mbx[cache]: 3 hits, 2 misses, 3 not looked up, 5 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 1.2 TiB in every checkout, 1.2 TiB on disk. arithmetic declined to comment.
+lint ruviform-plugin-core exit: 0
+
+--- mise run test ruviform-plugin-core ---
+test video_plugin::tests::erase_video_normalizes_plugin_errors_to_plugin_failed ... ok
+test wire::tests::host_error_field_roundtrip ... ok
+test wire::tests::read_frame_distinguishes_clean_eof_from_error_kinds ... ok
+test wire::tests::reply_roundtrip_carries_every_host_error ... ok
+test wire::tests::wire_error_display_is_observable ... ok
+test result: ok. 179 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test ruviform-plugin-core exit: 0
+
+--- mise run check ruviform-plugin-export ---
+    Checking win-sys v0.3.1
+    Checking shared_memory v0.12.4
+    Checking ruviform-plugin-export v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-plugin-export)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.15s
+mbx[cache]: 17 hits, 0 misses, 8 not looked up, 8 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 1.2 TiB of outputs exist once and appear everywhere. do not tell the checkouts.
+check ruviform-plugin-export exit: 0
+
+--- mise run lint ruviform-plugin-export ---
+error: could not compile `ruviform-plugin-export` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `ruviform-plugin-export` (lib test) due to 1 previous error
+mbx[cache]: 0 hits, 0 misses, 2 not looked up, 2 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 500475 compilations. rustc did each once; mbx did the rest of the showing up.
+[lint] ERROR task failed
+lint ruviform-plugin-export exit: 101
+
+--- mise run test ruviform-plugin-export ---
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.18s
+test deactivate_error_is_commit_then_advisory ... ok
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test ruviform-plugin-export exit: 0
+
+--- mise run check ruviform-plugin-host ---
+    Checking ruviform-dsp v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-dsp)
+    Checking ruviform-audio-analysis v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-audio-analysis)
+    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-audio)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.48s
+mbx[cache]: 29 hits, 0 misses, 17 not looked up, 17 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: the checkouts are gone. their 27.2 TiB logical has gone to join them.
+check ruviform-plugin-host exit: 0
+
+--- mise run lint ruviform-plugin-host ---
+    Checking ruviform-audio-analysis v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-audio-analysis)
+    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-plugin-host)
+    Checking ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1242-docked-capability\crates\ruviform-audio)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.87s
+mbx[cache]: 10 hits, 0 misses, 17 not looked up, 17 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
+mbx[savings]: 1.2 TiB in every checkout, 1.2 TiB on disk. arithmetic declined to comment.
+lint ruviform-plugin-host exit: 0
+
+--- mise run test ruviform-plugin-host ---
+test host::tests::drain_output_reports_error_surface ... ok
+test l1::tests::demux_delivers_per_command_error_rejection ... ok
+test l1::tests::create_instance_reply_error_surfaces ... ok
+test l1::tests::create_video_instance_reply_error_surfaces ... ok
+test result: ok. 311 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test sh11_non_unsupported_preferred_error_never_retries ... ok
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test l1::tests::demux_delivers_per_command_error_rejection ... ok
+test l1::tests::create_instance_reply_error_surfaces ... ok
+test l1::tests::create_video_instance_reply_error_surfaces ... ok
+test process_over_capacity_block_is_ipc_error ... ok
+test result: ok. 238 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.69s
+test l1::tests::demux_delivers_per_command_error_rejection ... ok
+test l1::tests::create_instance_reply_error_surfaces ... ok
+test l1::tests::create_video_instance_reply_error_surfaces ... ok
+test result: ok. 162 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.49s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.26s
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.18s
+test l1_endpoint_node_drives_worker_gain_through_session ... FAILED
+thread 'l1_endpoint_node_drives_worker_gain_through_session' (45736) panicked at crates\ruviform-plugin-host\tests\plugin_graph_e2e.rs:1294:5:
+test result: FAILED. 14 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+error: test failed, to rerun pass `-p ruviform-plugin-host --test plugin_graph_e2e`
+test ruviform-plugin-host exit: 101
+
+=== rerun: mise run test ruviform-plugin-host (after flaky plugin_graph_e2e lookahead starvation) ===
+test result: ok. 311 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 238 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.70s
+test result: ok. 162 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.53s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.34s
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.16s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+rerun test ruviform-plugin-host exit: 0
+
+=== docked pins rerun ===
+     Running tests\editor_session_l1.rs (target\debug\deps\editor_session_l1-5d742120e85d0972.exe)
+
+running 2 tests
+test windows::l1_docked_open_degrades_to_floating_only_explicitly ... ok
+test windows::l1_docked_attach_is_a_typed_fail_closed_verdict ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.04s

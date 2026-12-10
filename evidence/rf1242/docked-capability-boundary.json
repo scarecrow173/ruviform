@@ -1,17 +1,39 @@
 {
   "schema": "rf1242.docked-attach-boundary.v2",
   "issue": "ruviform#1242",
-  "recorded_before_commit": true,
-  "supersedes": "rf1242.docked-capability-boundary.v1",
+  "supersedes": "rf1242.docked-capability-boundary.v3",
+  "revision": {
+    "verified_commit_sha": "00f59f04601dbeb3acb1676379ab683c0bcd70b8",
+    "implementation_commit_sha": "ead093feff39ab1038187a907de4084d57b57d05",
+    "evidence_commit_sha": null,
+    "evidence_commit_note": "The commit carrying this file is evidence-only on top of verified_commit_sha. A committed file cannot contain its own commit hash; the raw logs bind verification to verified_commit_sha, and the PR body binds the final evidence-only head externally."
+  },
+  "environment": {
+    "os": "windows",
+    "arch": "x86_64",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+  },
+  "artifact_hashes_sha256": {
+    "l1_runner": "ada8ed9918333a4bf5b3805b25565ad500a1be08c4c68b42ee27bd44774f4298",
+    "l1_video_runner": "4aa61d744ccc33eb4ae22d1558598cd4ec2850cc535cfcc80adb9f68718cf381",
+    "test_vst3_l1_runner": "51558d3c69559e8b1e33094fb17359ba5afee22cc705ec15a8f0b2aa5fe5d787"
+  },
+  "raw_artifacts": {
+    "canonical_verify": {
+      "path": "evidence/rf1242/raw/canonical-verify-docked-capability.txt",
+      "sha256": "c0870fd646108d559cfd4cab0b712d2e191e9100f0e6010737df8f7dec452ccc"
+    }
+  },
   "verdict_vocabulary": {
     "Pass": "the lane executed on the real path and every required evidence item was observed",
     "Fail": "the lane executed and an oracle contradicted the contract",
     "NotRun": "the lane could not execute under the approved topology or environment — never counts as Pass",
-    "Unsupported": "the capability is refused by contract before any attach attempt — a defined verdict distinct from NotRun"
+    "Unsupported": "the capability is refused by contract before any attach attempt — a defined verdict distinct from NotRun",
+    "Degraded": "the caller explicitly opted into a reduced attach (OpenOutcome::Degraded / OpenGuiWithMode fallback) — recorded honestly and never counted as a docked Pass"
   },
   "capability_contract": {
     "attach_mode": "wire::OpenGuiMode::{Floating=0,Docked=1} — wire v15 vocabulary",
-    "negotiation": "child Hello.capabilities only: bit0 WIRE_CAPABILITY_GUI_FLOATING=0x1, bit4 WIRE_CAPABILITY_GUI_DOCKED=0x10; the launcher/host never infers or promotes (L1GuiCapabilitySource::ChildHello)",
+    "negotiation": "child Hello.capabilities only: bit0 WIRE_CAPABILITY_GUI_FLOATING=0x1, bit4 WIRE_CAPABILITY_GUI_DOCKED=0x10; the launcher/host never infers or promotes (L1GuiCapabilitySource::ChildHello). Wire v15 satisfaction is per-command: OpenGui{Floating} requires bit0, OpenGui{Docked} requires bit4, and the post-open verb family (CloseGui/SetGuiSize/SetGuiVisibility/SetGuiFocus/SendGuiKey/SetGuiFocusTarget/SetGuiPopup) is satisfied by either GUI mechanism bit",
     "production_artifact_runners_advertise": [
       "GUI_FLOATING",
       "STATE_CAPTURE",
@@ -28,6 +50,8 @@
     ],
     "session_verdict": "session.open(Docked) lands Failed{SessionFailCause::Unsupported}; open_or_degrade emits Degraded{Floating} + OpenOutcome::Degraded only on explicit caller request — Attached{Docked} is unreachable while bit4 is unadvertised",
     "floating_is_never_a_docked_pass": true,
+    "degraded_is_never_a_docked_pass": true,
+    "issue_115_banned_topology_not_bypassed": "no WS_CHILD/SetParent cross-process dock is attempted at any layer; L0 OpenGuiWithMode{Docked} keeps its native in-process attach semantics unchanged",
     "pinned_by": [
       "crates/ruviform-plugin-host/tests/editor_session_l1.rs::l1_docked_attach_is_a_typed_fail_closed_verdict",
       "crates/ruviform-plugin-host/tests/editor_session_l1.rs::l1_docked_open_degrades_to_floating_only_explicitly",
@@ -118,7 +142,18 @@
       "unblock": "any docked lane unblocked"
     }
   },
-  "artifact_binding": "runner/fixture SHA-256 binding remains enforced by the generic artifact runner tests; no docked artifact execution is claimed",
+  "canonical_verification": {
+    "verified_commit_sha": "00f59f04601dbeb3acb1676379ab683c0bcd70b8",
+    "fmt_check": "Pass",
+    "check": "Pass — cargo check --locked --all-targets for ruviform-plugin-core, ruviform-plugin-export, ruviform-plugin-host",
+    "lint": "Pass — cargo clippy for the same three packages",
+    "plugin_core": "Pass — 179 unit + 11 param_snapshot + 14 transport_scheduler + 8 video_contract + 37 unit-integration + 2 doctests",
+    "plugin_export": "Pass — 11 unit; l1_runner_e2e 29; l1_video_runner_e2e 20; doctests 2",
+    "plugin_host": "Pass — 311 unit; editor_session 58; driver 18; editor_session_l1 7 (incl. 2 docked pins re-verified by name); gui_request 8; delivery 5; detach 6; proxy 238; scale 162 (6 ignored); supervisor 23; video 36; graph 15; doctests 3. Note: plugin_graph_e2e::l1_endpoint_node_drives_worker_gain_through_session flaked once on lookahead-pipeline starvation under parallel load (assert matched >= 16); it passed in isolation, in the suite re-run, and in the final full-package re-run — timing flake unrelated to this docs/evidence slice",
+    "not_run": "mise run test-rt — no RT-path files touched; ui-gpui check/lint/test — no UI capability files touched",
+    "raw_log": "evidence/rf1242/raw/canonical-verify-docked-capability.txt"
+  },
+  "artifact_binding": "runner binary SHA-256 recorded under artifact_hashes_sha256 for the artifacts this slice's verification built and exercised (l1-runner is the binary editor_session_l1 spawns; test-vst3 l1-runner is the generic artifact runner whose GUI_DOCKED-clear advertisement the pinned tests assert). Fixture cdylib hashes from the v3 record are unchanged — this slice did not rebuild or re-run the real-plugin fixture lanes",
   "out_of_scope": [
     "cross-process WS_CHILD/SetParent docked attach implementation (Issue #115 banned topology; needs a separate approved ADR)",
     "in-process create_sendable factory semantics",
