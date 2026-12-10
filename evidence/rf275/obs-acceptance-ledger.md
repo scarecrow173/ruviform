@@ -323,3 +323,52 @@ branch `wip/281-ledger` で、新しい cross-consumer 実測を行わず、fixe
 - Windows GUI-L2/EXT-L3、実 device、real ABI plugin/native dock、外部 provider の evidence は新規取得していない。capability absent の `unsupported` や workflow 未実行の `not_run` を Pass へ置き換えていない。
 - current main reference artifact は `evidence/rf281/` に保存したが、fixed tuple の verdict 集計からは分離した。
 - この追記は Issue #281 の部分対応であり、Issue close や overall acceptance を意味しない。
+
+
+## 9. 追記: OBS-06 positive real emitter tuple と immutable reference snapshot（Issue #281 slice、2026-12-10）
+
+branch `wip/281-acceptance-ledger-current` で、新しい cross-consumer 実測を行わず、PR #1250 が保存した positive real emitter evidence（consumer-verify run `48384770194` attempt `1`、ruviform candidate `2cd871a5e17f0728cd93f59050b5d004e91231bf`、audio-lens resolved `3d117bafbb2d69ddb78baa8f98c59bffa4664ed0`、synvelis resolved `43684a6c2dcfc398f422b19951338224f0b70a43`、contract `consumer-verify-tuple/v2`）を検証時点の contract と照合した。§8 の旧 fixed tuple（`8ed7cd7d` / AL `7e120376` / SV `64116fc5`）の履歴は書き換えず、本節を別 slice として追記する。
+
+case-level 正本は `evidence/rf281/obs06-case-ledger-2cd871a5.md`、formal handoff payload は `evidence/rf281/obs06-acceptance-handoff-2cd871a5.json`（`handoffCases` 54 rows）、人向け handoff は `evidence/rf281/obs06-acceptance-handoff-2cd871a5.md`、snapshot contract transcript は `evidence/rf281/snapshot-contract-validation-run-48384770194.txt`、final-head verification logs は `evidence/rf281/final-head-validation/` とする。
+
+### 9.1 immutable reference snapshot
+
+mutable な `current` を provenance には使わない。reference snapshot は 2026-12-10T07:00:26Z に観測した exact values であり、後続 main/lock 更新で書き換えない。
+
+| item | exact snapshot value |
+| --- | --- |
+| ruviform main | `e1fea42ac38632cf3ee6bf7286bbe53fa1f4ffb9` |
+| audio-lens main | `209264601e027353fcf3c7684e7a7520996237ab` |
+| synvelis main | `72beaecd94ad1a2bfb82fe32721d680b3a15619a` |
+| audio-lens Cargo.lock ruviform pin | `f72495a52476ce70d12b40291a17817b1de78215` |
+| synvelis Cargo.lock ruviform pin | `f72495a52476ce70d12b40291a17817b1de78215` |
+| run lookup completed | 2026-12-10T07:01:45Z |
+
+### 9.2 contract との整合
+
+| 照合 item | result | acceptance effect |
+| --- | --- | --- |
+| 検証時点 `evidence.mjs` aggregate 再生成 | 保存済み AL/SV consumer evidence から 47 lane rows / 30 obsCases を再生成。`generatedAt` を除く stable content は structured JSON comparison で一致 | positive per-case emitter ingest transport は検証時点 contract でも再読可能 |
+| `.github/workflows/consumer-verify.yml` / `ci/consumer-verify/` | candidate `2cd871a5` と snapshot ruviform main `e1fea42a` の間で diff なし。両 consumer lock pin `f72495a5` はこの範囲内 | ingest/emitter contract drift は確認されない |
+| relevant crates `ruviform-observability` / `ruviform-rt` / `ruviform-audio-test` | 同じ範囲で diff なし | candidate drift による contract 再解釈は不要 |
+| strict ingest / schema / negative control | `mise run test-ci-consumer-verify` が 114/114 pass。malformed JSON、identity mismatch、schema mismatch、duplicate case、unknown field、missing expected、artifact absent no-infer を含む | positive fixture provenance と negative control を混ぜず、negative control は fail-closed 維持 |
+
+### 9.3 fixed tuple の case verdict 要約
+
+| case / lane group | verdict | repo / SHA / OS / run | expected / observed | owner routing / 再検証条件 |
+| --- | --- | --- | --- | --- |
+| consumer-verify lane rows | 47 rows: AL `Pass 18 / Fail 0 / NotRun 2 / Unsupported 2`、SV `Pass 20 / Fail 0 / NotRun 2 / Unsupported 3` | ruviform `2cd871a5`、AL `3d117baf`、SV `43684a6c`、ubuntu-latest/X64/Ubuntu 26.04.1 LTS、[run 48384770194](https://github.com/scarecrow173/ruviform/actions/runs/48384770194) | lane-level `expected` / `observed` / `fixture_version` は 47 行とも explicit null。stdout や lane outcome から推測しない | case ごとの owner routing は handoff payload と case ledger §8 に転記。tuple 変更時は同 tuple で再 dispatch |
+| positive OBS emitter ingest transport | Pass（historical fixed tuple に限定） | 同上 | 30 emitter rows に non-null structured `expected` / `observed`。AL 15 rows は non-null fixture、SV 15 rows は explicit null fixture。14 rows は raw shape が異なるが consumer emitter verdict は全件 `pass` | consumer-verify workflow + `ci/consumer-verify/evidence.mjs`。emitter owner は AL #127 / SV #28。ruviform は consumer oracle verdict を再判定しない |
+| formal acceptance overall | NotRun | fixed tuple evidence は reference snapshot の lock pin/main ではない。headless transport Pass は overall acceptance に昇格しない | formal handoff payload に gap rows を保持 | RF #281 gate owner。新しい tuple、exact CI、GUI-L2/EXT-L3、formal handoff の完了後に再評価。Issue #281 は close しない |
+
+### 9.4 tuple currency と snapshot run lookup
+
+fixed tuple は snapshot reference から古い。ruviform `2cd871a5` は両 consumer lock pin `f72495a5` から 11 commits behind、snapshot ruviform main `e1fea42a` から 16 commits behind。AudioLens `3d117baf` は snapshot main `20926460` から 15 commits behind、Synvelis `43684a6c` は snapshot main `72beaecd` から 13 commits behind。旧 tuple の Pass を snapshot reference や後続 main に転用しない。
+
+read-only lookup の結果、ruviform exact candidate と lock pin `f72495a5` には Full CI evidence がなく、snapshot ruviform main `e1fea42a` には Full CI ではない ci-issue-tracker-reconcile run [48463131290](https://github.com/scarecrow173/ruviform/actions/runs/48463131290) があった。AudioLens exact evidence SHA には Full CI run がなく、snapshot main `20926460` には Full CI ではない ci-issue-tracker-reconcile run [48463647415](https://github.com/scarecrow173/audio-lens/actions/runs/48463647415) があった。Synvelis snapshot main `72beaecd` には run がなく、exact evidence SHA `43684a6c` では run [48383058495](https://github.com/scarecrow173/synvelis/actions/runs/48383058495) が completed/failure になり、`verify-macos` / `gw10-verify-macos` / `ui-verify-macos` の cancelled を ci-summary が fail-closed で検出した。これを製品 defect と断定せず、consumer-local exact Full CI acceptance row は `Fail` として SV #28 に route する。AL exact consumer-local Full CI は `NotRun`、ruviform exact 3OS OS-L1 も `NotRun` である。
+
+### 9.5 formal acceptance handoff・verification binding・残件
+
+formal handoff payload は routing input であり、handoff completion ではない。RF #219/#294 は CLOSED の歴史的 owner のままとし、reopen や successor gate の決定を evidence から推測しない。残件は reference-snapshot tuple acceptance、ruviform exact 3OS OS-L1、AL/SV consumer-local exact Full CI、Windows GUI-L2 final、SV real ABI plugin/native dock EXT-L3、virtual OS endpoint EXT-L3、formal acceptance overall である。不足分は `NotRun`、capability absent は `Unsupported`、確認された CI failure は `Fail` の語彙を維持する。
+
+final-head verification は provenance 契約に従い verified subject と evidence commit を分離する。`evidence/rf281/final-head-validation/verification-manifest.json`（schemaVersion 3）が verified subject `29b0567963f6bb12d96f96377454f27a92718b74` / tree `389d51cd5d0db1d09e2c69266999be3fe33a345f` / run `rf281-final-29b05679-20261210T203307Z`、command log、exit code、strict ingest input artifact の SHA-256/git blob SHA、scope-equivalence 規則を保持する。subject→head が verification input に触れないことは `evidence/rf281/verify-provenance.mjs` が再計算し、evidence head への ci.yml dispatch が外部 attestation となる。attestation 専用の commit 連鎖は作らない。前回 binding（`e4a82c8b` / run `rf281-final-e4a82c8b-20261210T104900Z` / CI 48497165341 / evidence head `471a8d28`）は merge による verification-input 変更のため superseded であり、その artifact は履歴として残る。Pass の主語を branch 名や可変 reference ではなく exact commit/tree に固定する。

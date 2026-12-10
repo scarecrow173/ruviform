@@ -1,0 +1,240 @@
+{
+  "schemaVersion": 3,
+  "kind": "obs06-final-head-verification",
+  "provenanceContract": "docs/designs/issue-281-obs-consumer-oracle-lanes.md (追記: provenance 契約, 2026-12-11)",
+  "runId": "rf281-final-29b05679-20261210T203307Z",
+  "validatedAt": "2026-12-10T20:33:42Z",
+  "verificationSubject": {
+    "repository": "scarecrow173/ruviform",
+    "commitSha": "29b0567963f6bb12d96f96377454f27a92718b74",
+    "treeSha": "389d51cd5d0db1d09e2c69266999be3fe33a345f",
+    "role": "commit carrying the provenance contract machinery (evidence/rf281/verify-provenance.mjs + design contract section); the evidence commit storing this manifest is its git child",
+    "validatedWorktreeStatus": "clean immediately after validation (git status --porcelain count 0)",
+    "scope": {
+      "os": "Windows (local worker)",
+      "lanes": [
+        "setup",
+        "fmt-check",
+        "test-ci-consumer-verify",
+        "strict-ingest",
+        "strict-aggregate-compare",
+        "prek"
+      ]
+    },
+    "verifier": {
+      "evidenceTool": "ci/consumer-verify/evidence.mjs (contract consumer-verify-tuple/v2, evidence schemaVersion 2, aggregate schema 1)",
+      "provenanceChecker": "evidence/rf281/verify-provenance.mjs (manifest schemaVersion 3)",
+      "node": "v26.12.1 (mise-managed)"
+    },
+    "verificationInputs": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "crates/",
+      "ui/",
+      "tools/",
+      "drivers/",
+      "docker/",
+      "poc/",
+      "ffi-poc/",
+      "vendor/",
+      "mise.toml",
+      "mise.ci.toml",
+      "mise.lock",
+      "mise.ci.lock",
+      "apm.yml",
+      "apm.lock.yaml",
+      ".github/",
+      "ci/",
+      ".pre-commit-config.yaml",
+      ".gitattributes",
+      ".gitignore",
+      "evidence/rf281/verify-provenance.mjs",
+      "evidence/rf281/consumer-evidence-audiolens-run-48384770194.json",
+      "evidence/rf281/consumer-evidence-synvelis-run-48384770194.json",
+      "evidence/rf281/consumer-evidence-cross-consumer-aggregate-run-48384770194.json"
+    ],
+    "nonInputEvidence": "all other tracked paths — evidence ledgers/payloads, validation outputs under evidence/rf281/final-head-validation/, docs/**, agent configs — may change without invalidating verification; verificationInputs is the authoritative input set and evidence/** paths that feed the verifier are inputs"
+  },
+  "verificationResult": {
+    "runId": "rf281-final-29b05679-20261210T203307Z",
+    "validatedAt": "2026-12-10T20:33:42Z",
+    "commands": [
+      {
+        "name": "setup",
+        "command": "mise run setup",
+        "exitCode": 0,
+        "log": "setup.log"
+      },
+      {
+        "name": "fmt-check",
+        "command": "mise run fmt-check",
+        "exitCode": 0,
+        "log": "fmt-check.log"
+      },
+      {
+        "name": "test-ci-consumer-verify",
+        "command": "mise run test-ci-consumer-verify",
+        "exitCode": 0,
+        "log": "test-ci-consumer-verify.log",
+        "summary": "tests 114 / pass 114 / fail 0"
+      },
+      {
+        "name": "strict-ingest",
+        "command": "node ci/consumer-verify/evidence.mjs aggregate --audiolens evidence/rf281/consumer-evidence-audiolens-run-48384770194.json --synvelis evidence/rf281/consumer-evidence-synvelis-run-48384770194.json --out tmp/rf281-validation-29b05679/regenerated-aggregate.json",
+        "exitCode": 0,
+        "log": "strict-ingest.log",
+        "inputArtifacts": [
+          {
+            "path": "evidence/rf281/consumer-evidence-audiolens-run-48384770194.json",
+            "sha256": "a6bb13e4779002d55f1d926539c4df002154f4b82232bac176fa47cb4450106d",
+            "gitBlobSha1": "4ff6efaf3ca042d5c8e29772130809cac810254f"
+          },
+          {
+            "path": "evidence/rf281/consumer-evidence-synvelis-run-48384770194.json",
+            "sha256": "324e54c31e9ed75d972afa2565414cf231b23ec66e3aabf2775720555cc4ba26",
+            "gitBlobSha1": "e0f0913f4e79311c1547be0470f4e599d9a191a4"
+          }
+        ],
+        "summary": "cases=47; input artifact sha256/git blob sha1 recorded in strict-ingest.log, verificationResult.strictIngestInputs and artifact-digests.json"
+      },
+      {
+        "name": "strict-aggregate-compare",
+        "command": "node <aggregate comparison script> --saved evidence/rf281/consumer-evidence-cross-consumer-aggregate-run-48384770194.json --regenerated tmp/rf281-validation-29b05679/regenerated-aggregate.json (stable sha256 = sha256 of JSON.stringify with generatedAt removed)",
+        "exitCode": 0,
+        "log": "strict-aggregate-compare.log",
+        "summary": "stable equality except generatedAt; regenerated stable sha256 64327cfafd0aa05d291bd5a15188bd92ac3ac2b1164a48e45292482ca09dc48c"
+      },
+      {
+        "name": "prek",
+        "command": "prek run --all-files",
+        "exitCode": 0,
+        "log": "prek.log"
+      }
+    ],
+    "strictIngestInputs": {
+      "audiolens": {
+        "path": "evidence/rf281/consumer-evidence-audiolens-run-48384770194.json",
+        "sha256": "a6bb13e4779002d55f1d926539c4df002154f4b82232bac176fa47cb4450106d",
+        "gitBlobSha1": "4ff6efaf3ca042d5c8e29772130809cac810254f"
+      },
+      "synvelis": {
+        "path": "evidence/rf281/consumer-evidence-synvelis-run-48384770194.json",
+        "sha256": "324e54c31e9ed75d972afa2565414cf231b23ec66e3aabf2775720555cc4ba26",
+        "gitBlobSha1": "e0f0913f4e79311c1547be0470f4e599d9a191a4"
+      }
+    },
+    "overallAcceptance": "NotRun"
+  },
+  "evidenceCommit": {
+    "role": "persists verificationResult; never embeds its own SHA",
+    "identification": "git log -1 --format=%H -- evidence/rf281/final-head-validation/verification-manifest.json (equivalently the PR head at review time)",
+    "expectedDelta": "verificationSubject..evidenceHead touches only non-input paths (recomputed by verify-provenance.mjs scope-equivalence)"
+  },
+  "verificationEquivalence": {
+    "subjectToHeadRule": "git diff --name-only <subject>..<head> must not intersect verificationSubject.verificationInputs",
+    "classes": [
+      "ExactHeadVerified",
+      "EquivalentToVerifiedSubject",
+      "NOT-EQUIVALENT"
+    ],
+    "recordedClassification": "EquivalentToVerifiedSubject",
+    "recompute": "node evidence/rf281/verify-provenance.mjs [--head <sha>]"
+  },
+  "finalHeadAttestation": {
+    "recomputableRecord": "node evidence/rf281/verify-provenance.mjs --head <evidence-head-sha>",
+    "externalCi": "ci.yml workflow_dispatch on the evidence head; run id recorded on the PR as human reference, not the sole machine-verifiable basis",
+    "prohibited": "no commit chain created solely to carry attestation"
+  },
+  "priorVerification": {
+    "note": "superseded by this run; retained as history",
+    "validatedHead": "e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8",
+    "validatedTree": "cf324703673611b98353f244d161d6e145d0b593",
+    "validatedAt": "2026-12-10T10:56:54Z",
+    "runId": "rf281-final-e4a82c8b-20261210T104900Z",
+    "evidenceHead": "471a8d28f93f6d0e116b4932d363fe8cf70465fd",
+    "ciRun": {
+      "runId": "48497165341",
+      "runUrl": "https://github.com/scarecrow173/ruviform/actions/runs/48497165341",
+      "workflow": "ci",
+      "event": "workflow_dispatch",
+      "headSha": "e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8",
+      "conclusion": "success",
+      "ciSummaryVerdict": "pass",
+      "jobs": {
+        "total": 17,
+        "success": 17
+      },
+      "committedArtifacts": {
+        "summaryReport": "evidence/rf281/ci-summary-report-run-48497165341.json",
+        "checkoutShaLanes": "evidence/rf281/checkout-sha-<lane>-run-48497165341.txt (22 lanes; each file content is the exact head SHA recorded by that CI lane's checkout step)"
+      },
+      "uncommittedArtifacts": [
+        "offscreen-evidence-attempt-1: UI offscreen lane png/jsonl evidence, recorded here by GitHub artifact digest only; it is lane detail, not part of the head-provenance chain"
+      ],
+      "githubArtifactDigests": {
+        "ci-summary-report-attempt-1": "sha256:261822392ba0d61d8e26c180a3cd6f8baea9d4f7d3b8992b9ae2505eaf5347bb",
+        "checkout-sha-icc-verify-attempt-1": "sha256:9a07ca27983ac2a821376de5c91b9ee6b7057ebb8ff01a6bf39d04f76cae7a82",
+        "checkout-sha-l1-real-verify-macos-attempt-1": "sha256:107672fe41c73ab519cee5fe3fb125d1d2814557d5a4997470e52c34e47b03cd",
+        "checkout-sha-observability-verify-windows-latest-attempt-1": "sha256:59e868d27186730e64fb6d219ad826c898653962f8562a326ba3319fc6acad13",
+        "checkout-sha-ui-gpui-verify-ubuntu-latest-attempt-1": "sha256:68b66da261a81b182da330cf5de202798709b7366566bc9e20a6ffc378c81c6e",
+        "checkout-sha-ui-gpui-offscreen-verify-attempt-1": "sha256:2b2e10be1f92c43905ab241047c895b4a5ac6d6e3a4e9ddc0aba81c3fede7dce",
+        "checkout-sha-compression-verify-attempt-1": "sha256:89a692f7feebae0f30892ead448c439ddd32a97c3344ee874b5049e39f907b35",
+        "checkout-sha-observability-verify-ubuntu-latest-attempt-1": "sha256:3f389f73ebefb53d191aaa2b19748b87a04754e38cb82d2b66da2a5af2a1931f",
+        "checkout-sha-l1-real-verify-windows-latest-attempt-1": "sha256:65f04a66e236688dcaea3ec04845f129919d2a68495d375af323fa49cc3d94e6",
+        "checkout-sha-verify-macos-attempt-1": "sha256:e67a7e5d6cdff344fb543347a53529442ce955b9047e14609d5bb93d17245abb",
+        "checkout-sha-ui-gpui-verify-macos-attempt-1": "sha256:4cd3479e41b408aff22ba816614ae0cc141f0e13f3da05eb58df0de8dee75b51",
+        "offscreen-evidence-attempt-1": "sha256:c82e51964dd5852f67b0f78b7a9217e8527624ec1d4dd985bf347feb9655b783",
+        "checkout-sha-msrv-verify-attempt-1": "sha256:f09d53d1d776ac14715c35ebde4bfe0395e30ace1f337ef5b48c6428a9f54d37",
+        "checkout-sha-ui-gpui-verify-windows-latest-attempt-1": "sha256:8598d9693b7950445fed4bbc66039c9360c557d73ea943de026dfc66bdd7f118",
+        "checkout-sha-io-structured-verify-attempt-1": "sha256:930dead710bd1057ee887a47d13bcb15b774f5adc90378527dc0d1f8361621d2",
+        "checkout-sha-ui-verify-macos-attempt-1": "sha256:90fd9d40d688f3e96b626dc245378ceec0169ea5260b813996062bda6feead18",
+        "checkout-sha-bench-attempt-1": "sha256:e545448169f5f7982a764adc9e79cee17cf174a76d2eac18706ce6e1911207e3",
+        "checkout-sha-observability-verify-macos-attempt-1": "sha256:660192fa8b9a3c8293434ccb663eba08ebd6ad51756a0b09d29d13d61e538b48",
+        "checkout-sha-l1-real-verify-ubuntu-latest-attempt-1": "sha256:da9d1061599aa6318e947e7146bce9ca6cfab6c68dbc7e35c9099d56985383c4",
+        "checkout-sha-verify-windows-latest-attempt-1": "sha256:81162dbb41676bb31a4ff9de20a084d724afbd6b3386fd946dd118d9f3ecb136",
+        "checkout-sha-ui-verify-ubuntu-latest-attempt-1": "sha256:d3c1533ce2a7b51f3e9d87c70f8ccf417eee44dc1d723f7d08222bb47e0ebd92",
+        "checkout-sha-ui-verify-windows-latest-attempt-1": "sha256:c83ebea89d89706c59f0990f7731868197553bc8f277135cd0a6a974416bc57a",
+        "checkout-sha-rt-verify-attempt-1": "sha256:2b0a2df990c3990b2b4ae50a759e64cc7463d47e80817e66092b5d514316441d",
+        "checkout-sha-verify-ubuntu-latest-attempt-1": "sha256:23c2240650ed55c82055749bed0ca8b2870bbfc12ca70728023ff02bdcd159d8"
+      },
+      "note": "ci-summary-report records headSha/expectedSha/commonSha = validatedHead and verdict=pass; every committed checkout-sha-* file content equals validatedHead. These files are committed under evidence/rf281/ so the final-head CI binding is auditable from the repository alone."
+    },
+    "priorValidatedHead": "81cd37fe5ee2e5b939bfab931284984f67a935af",
+    "priorToCurrentDelta": "evidence-only: git diff --name-only 81cd37fe5ee2e5b939bfab931284984f67a935af..e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8 lists only evidence/** paths",
+    "whySuperseded": "origin/main advanced 18 commits past the merge-base; the merge brought verification-input changes (crates/, mise.toml), so e4a82c8b is NOT verification-equivalent to the current head — revalidation was required, not a procedural retry"
+  },
+  "negativeControls": {
+    "mechanisms": [
+      {
+        "anomaly": "verification subject SHA mismatch",
+        "detection": "verify-provenance subject-sha/subject-ancestry checks; evidence.mjs shaMatch=false -> tuple_mismatch; aggregate assertSameRunAndCandidate"
+      },
+      {
+        "anomaly": "input artifact tampering",
+        "detection": "artifact-digests.json + verificationResult.strictIngestInputs sha256/gitBlobSha1 recomputed by verify-provenance against head blobs; aggregate fails closed on forged artifacts"
+      },
+      {
+        "anomaly": "verifier/oracle change",
+        "detection": "ci/consumer-verify/**, .github/**, verify-provenance.mjs are verificationInputs — scope-equivalence FAIL; contract/schemaVersion checks in evidence.mjs"
+      },
+      {
+        "anomaly": "case identity mismatch",
+        "detection": "evidence.mjs duplicate case_id / lane case identity / tuple identity rejections (tests)"
+      },
+      {
+        "anomaly": "required artifact missing",
+        "detection": "verify-provenance missing-blob FAIL; evidence.mjs artifact-absent leaves values null (no inference)"
+      },
+      {
+        "anomaly": "stale result reuse",
+        "detection": "run/attempt + tuple identity fail-closed in aggregate; tests reject mixed runs/candidates"
+      }
+    ]
+  },
+  "artifactDigests": "evidence/rf281/final-head-validation/artifact-digests.json",
+  "contractValidationTranscript": "evidence/rf281/snapshot-contract-validation-run-48384770194.txt",
+  "referenceSnapshotObservedAt": "2026-12-10T07:00:26Z",
+  "selfReferenceBoundary": "the evidence commit cannot embed its own hash; this manifest binds the exact verified subject commit/tree, the verification results, the input artifact SHA-256/git blob SHA values, and the scope-equivalence rule. The evidence commit is identified externally via git log on this path or the PR head; the subject-to-head relation is recomputed by verify-provenance.mjs and attested externally by the ci.yml run on the evidence head",
+  "logNormalization": "commit-hook-compatible copies normalize trailing whitespace and line endings to LF; digests in artifact-digests.json are computed over the committed blob bytes. Command text, run id, verified subject/tree, exit codes, output ordering, and test counts are preserved",
+  "overallAcceptance": "NotRun"
+}

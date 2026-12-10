@@ -1,0 +1,70 @@
+# snapshot contract validation for fixed tuple 2cd871a5 / run 48384770194
+# date: 2026-12-10
+# branch: wip/281-acceptance-ledger-current
+# scope: strict ingest/schema/negative-control validation only; no new cross-consumer measurement
+
+immutable reference snapshot:
+  observed_at: 2026-12-10T07:00:26Z
+  run_lookup_completed_at: 2026-12-10T07:01:45Z
+  ruviform_main: e1fea42ac38632cf3ee6bf7286bbe53fa1f4ffb9
+  audio-lens_main: 209264601e027353fcf3c7684e7a7520996237ab
+  synvelis_main: 72beaecd94ad1a2bfb82fe32721d680b3a15619a
+  audio-lens_cargo_lock_ruviform_pin: f72495a52476ce70d12b40291a17817b1de78215
+  synvelis_cargo_lock_ruviform_pin: f72495a52476ce70d12b40291a17817b1de78215
+
+final-head validation binding:
+  validation_run_id: rf281-final-29b05679-20261210T203307Z
+  validated_head: 29b0567963f6bb12d96f96377454f27a92718b74
+  validated_tree: 389d51cd5d0db1d09e2c69266999be3fe33a345f
+  provenance_model: verification-subject / verification-result / evidence-commit / final-head-attestation; subject-to-head relation is recomputed by evidence/rf281/verify-provenance.mjs and attested externally by the ci.yml run on the evidence head (see verification-manifest.json)
+  prior_binding: validated_head e4a82c8b4a67e860a9e2e169f49d0b1599cd8ef8 / run rf281-final-e4a82c8b-202610T104900Z superseded — the origin/main merge brought verification-input changes (crates/, mise.toml), so the subject was revalidated at 29b05679; prior CI run 48497165341 artifacts remain committed under evidence/rf281/ as history
+  strict_ingest_input_audiolens_sha256: a6bb13e4779002d55f1d926539c4df002154f4b82232bac176fa47cb4450106d
+  strict_ingest_input_synvelis_sha256: 324e54c31e9ed75d972afa2565414cf231b23ec66e3aabf2775720555cc4ba26
+  strict_aggregate_compare_log: evidence/rf281/final-head-validation/strict-aggregate-compare.log
+  artifact_digests: evidence/rf281/final-head-validation/artifact-digests.json
+  regenerated_stable_except_generatedAt_sha256: 64327cfafd0aa05d291bd5a15188bd92ac3ac2b1164a48e45292482ca09dc48c
+
+command: node ci/consumer-verify/evidence.mjs aggregate --audiolens evidence/rf281/consumer-evidence-audiolens-run-48384770194.json --synvelis evidence/rf281/consumer-evidence-synvelis-run-48384770194.json --out evidence/rf281/.tmp-current-aggregate.json
+input_artifact_sha256: audiolens=a6bb13e4779002d55f1d926539c4df002154f4b82232bac176fa47cb4450106d synvelis=324e54c31e9ed75d972afa2565414cf231b23ec66e3aabf2775720555cc4ba26
+output: cases=47
+result: PASS
+
+command: compare saved aggregate with regenerated aggregate after removing only generatedAt
+output: stable_equal_except_generatedAt=true
+output: saved_cases=47 regenerated_cases=47
+output: saved_obsCases=30 regenerated_obsCases=30
+output: lane_null_expected=47/47
+output: lane_null_observed=47/47
+result: PASS
+
+command: git diff --quiet 2cd871a5e17f0728cd93f59050b5d004e91231bf..e1fea42ac38632cf3ee6bf7286bbe53fa1f4ffb9 -- .github/workflows/consumer-verify.yml ci/consumer-verify
+output: no diff
+result: PASS
+
+command: git diff --quiet 2cd871a5e17f0728cd93f59050b5d004e91231bf..f72495a52476ce70d12b40291a17817b1de78215 -- .github/workflows/consumer-verify.yml ci/consumer-verify
+output: no diff
+result: PASS
+
+command: git diff --quiet 2cd871a5e17f0728cd93f59050b5d004e91231bf..e1fea42ac38632cf3ee6bf7286bbe53fa1f4ffb9 -- crates/ruviform-observability crates/ruviform-rt crates/ruviform-audio-test
+output: no diff
+result: PASS
+
+command: tuple distance check
+output: rf_candidate_to_either_consumer_lock_pin=11
+output: rf_candidate_to_snapshot_ruviform_main=16
+output: al_snapshot_main_ahead_of_evidence=15
+output: sv_snapshot_main_ahead_of_evidence=13
+result: PASS
+
+note: docs as a whole are not byte-identical across the range; docs/designs/issue-872-l1-oos-plugin-editor-host.md has an unrelated diff and is not used as OBS contract evidence.
+
+command: node -e "const j=require('./evidence/rf281/obs06-acceptance-handoff-2cd871a5.json');console.log(JSON.stringify({formal:j.formalAcceptance.verdict,kind:j.kind,laneCases:j.laneCases.length,obs:j.obsEmitterEvidence.length,handoffCases:j.handoffCases.length,snapshot:j.referenceSnapshot.observedAt}))"
+output: {"formal":"NotRun","kind":"obs06-cross-consumer-acceptance-handoff","laneCases":47,"obs":30,"handoffCases":54,"snapshot":"2026-12-10T07:00:26Z"}
+result: PASS
+
+command: mise run test-ci-consumer-verify
+output: tests 114 / pass 114 / fail 0
+covered-negative-controls: malformed OBS JSON, tuple identity mismatch, run/attempt identity mismatch, lane case identity mismatch, consumer identity mismatch, schemaVersion mismatch, duplicate case_id, unexpected row/run fields, missing expected, artifact absence leaves lane-level values null, forged lane rows, schema-v1 missing case fields, invalid case enums/options
+result: PASS
+
+summary: PASS — the strict schema and aggregate code at the validation head re-reads the fixed-tuple positive real-emitter evidence without contract drift through snapshot ruviform main e1fea42a; negative controls remain fail-closed; emitter rows remain evidence-only and do not promote to acceptance verdicts. The fixed tuple remains stale for the immutable reference snapshot, so reference-snapshot acceptance remains NotRun.

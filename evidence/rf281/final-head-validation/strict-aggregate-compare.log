@@ -1,0 +1,13 @@
+run_id: rf281-final-29b05679-20261210T203307Z
+validated_head: 29b0567963f6bb12d96f96377454f27a92718b74
+validated_tree: 389d51cd5d0db1d09e2c69266999be3fe33a345f
+command: node <aggregate comparison script> --saved evidence/rf281/consumer-evidence-cross-consumer-aggregate-run-48384770194.json --regenerated tmp/rf281-validation-29b05679/regenerated-aggregate.json (stable sha256 = sha256 of JSON.stringify with generatedAt removed)
+started_utc: 2026-12-10T20:33:17.749Z
+stable_equal_except_generatedAt=true
+saved_cases=47 regenerated_cases=47
+saved_obsCases=30 regenerated_obsCases=30
+lane_null_expected=47/47 lane_null_observed=47/47
+regenerated_stable_except_generatedAt_sha256=64327cfafd0aa05d291bd5a15188bd92ac3ac2b1164a48e45292482ca09dc48c
+
+exit_code: 0
+finished_utc: 2026-12-10T20:33:17.750Z
