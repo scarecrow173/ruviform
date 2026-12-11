@@ -119,7 +119,7 @@ pub enum ClockRelation {
 | `SameDomain` | 両 stream が同一非 `UNKNOWN` domain id を報告 | `Carried`（同一性は backend 報告の事実） |
 | `AnchorCorrespondence` | 両 domain の `ClockAnchor` が共通 engine frame を指す測定済み対応 | anchor.calibration に従う |
 | `BackendDeclaration` | backend が cross-device 同期を宣言（測定なし） | `Derived` 上限 — 測定済みと偽らない |
-| `Measurement` | `observe_timing` 等による timestamp 列の実測窓 | 観測方法に従う（`Estimated` を超えない） |
+| `Measurement` | `observe_timing` 等による timestamp 列の実測窓 | 観測方法が正当化する範囲（`Carried`〜`Estimated`） |
 
 `Aligned` は「検証済みの整列」ではなく **domain の同一性**を表す — `same_clock_domain` と同じ正直さの規則（`UNKNOWN` 同士は `Aligned` を名乗れない）。異 domain で物理的に同期していても、model+evidence がなければ `Incomparable` であり、`Estimated` は必ず誤差上限を伴う。
 
