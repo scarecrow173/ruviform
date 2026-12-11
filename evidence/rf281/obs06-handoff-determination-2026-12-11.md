@@ -198,3 +198,44 @@ payload が既に正しい routing（AL #127 系、SV #28 compat 系、SV #115 r
 - 運用 Gate の生存確認: `daily-ci.yml` の直近 run（decide / decide-consumer-verify）と `consumer-verify.yml` の直近 run（48384770194）を `gh run list` / artifact download で確認。`decide-consumer-verify` の最新判定 `budget-exhausted` を tuple report artifact（run 48516546262 / 48238544320）で確認。`ci.yml` 直近 run 48516606948 は attempt 別 conclusion と job 一覧を `gh api`/`gh run view` で確認し、RF #1259 の tracker state と照合。
 - payload 54 行の verdict/owner は `obs06-acceptance-handoff-2cd871a5.json` を機械的に再読して転記（本表は payload の case_id・requirement・verdict をそのまま使用）。
 - 文書衛生: `mise run fmt-check`（docs-only 変更のため Rust build/test は対象外、verify-workspace 準拠）。
+
+## 12. DoD4 再評価と Close 実施（2026-12-11 追記）
+
+§8 の Close 不可条件は「§3.3〜§3.4 hardening slice が merge され negative control が記録されること」だった。PR #1266（branch head `5056ddf8`、merge commit `184df04fd221821f8b51dfecea1ee2f8226fae64`）が main に merge されたため、DoD4 を再評価する。
+
+### hardened verifier の確認
+
+`evidence/rf281/verify-provenance.mjs` は directive §3.3 A〜F・§3.4 を実装する fail-closed 検証器であることを確認した。
+
+- 必須 Schema: `verificationInputs` の非空・必須 coverage（契約文書を含む）・重複/矛盾 pattern・SHA/path 形式を検証し、欠落を既定値で補完しない。
+- Artifact 完全性: 必須集合は検証器内の固定 `REQUIRED_COMMANDS` lane 表と `REQUIRED_CONTRACT_ARTIFACTS`（契約文書 `docs/designs/issue-281-obs-consumer-oracle-lanes.md` と verifier 自身）から導出され、manifest の command record 削除では縮まない。47 artifact の sha256 / git blob sha1 を head blob から再計算する。
+- Strict-ingest: `strictIngestInputs` が audiolens / synvelis の両 consumer を名指すこと、各 digest の再計算、command record との整合、重複・未裏付け path の Reject を検証する。
+- Git Object Binding: 既定モードは `--head` の Git object から manifest / digests を読み、working tree を証跡として扱わない。`--external` は非 authoritative の診断モードと明示する。
+- Merge 方式: squash・rebase・cherry-pick・同一 tree 異 commit を merge-base と tree diff で分類し、`recordedClassification` と再計算 class の一致を要求する。`ExactHeadVerified` / `EquivalentToVerifiedSubject` / `NOT-EQUIVALENT` を区別する。
+- 検証範囲: `docs/**` を一律非入力とせず、契約文書は必須 `verificationInputs` かつ必須 artifact である。
+
+### 検証実行記録（2026-12-11、head `184df04f`）
+
+- `mise run test-rf281-provenance`: **Pass**（`node --test evidence/rf281/tests/`、36 tests / 36 pass / 0 fail。fixture git repo 上の positive + negative control。§3.4 の 12 受入条件を網羅: 必須 field 欠落・空入力集合・必須 Artifact 欠落・consumer 入力欠落・Artifact 改変・Git object 不一致・Scope 欠落/変更・Merge 方式・Exact/Equivalent 区別を各 negative control が Reject し、対応 positive control が Pass）
+- `mise run fmt-check`: **Pass**
+- `node evidence/rf281/verify-provenance.mjs --head 184df04f`（repository-bound、実 manifest 対象）: manifest-schema / subject-sha / subject-tree / subject-relation / artifact-digests(4) / strict-ingest(2) は **PASS**。scope-equivalence と recorded-classification は **FAIL（NOT-EQUIVALENT）**。subject `29b05679` 以降に main へ merge された変更（hardening による `verify-provenance.mjs`・契約文書自身の変更、plugin-host 系 crates、`mise.toml` 等 24 verification-input hit）を正しく検出した結果であり、fail-closed が意図通り機能している証拠である。evidence commit は `5056ddf8`（manifest 最終 touch commit）と外部識別される。
+- この NOT-EQUIVALENT は契約の欠陥ではない。Verification Subject `29b05679` の 2026-12-10 検証証跡は固定 tuple の point-in-time 記録であり、§3.4「既存の正常な証跡を無条件に再生成しない」に従い再生成しない。現行 main との差分を等価と偽ることはせず、将来 tuple の再検証は consumer-verify / daily-ci / ci.yml の運用 Gate が担う（§4・§6・§10 を維持）。
+
+### DoD 最終評価（directive §3.6 全 8 項目）
+
+| # | DoD 項目 | 最終判定 | 根拠 |
+| --- | --- | --- | --- |
+| 1 | OBS-06 固有の Case Matrix が確定している | 成立 | §3 表 54 行（変更なし） |
+| 2 | 固定代表 tuple で両 Consumer の独立 Evidence が確認されている | 成立 | run 48384770194 の commit 済み evidence（変更なし） |
+| 3 | 実 emitter から Cross-Consumer aggregate への伝達が実証されている | 成立 | `obs-positive-real-emitter.md`（変更なし） |
+| 4 | Provenance 契約と必要な negative control が成立している | **成立** | PR #1266 merge + 本節の検証記録。§3.4 受入条件を hardened verifier と 36 contract tests が充足 |
+| 5 | OBS-06 固有の未完了実装・検証が特定されている | 成立 | §3 表非 Pass 16 行 + §9 残件表（変更なし） |
+| 6 | 未達 Case の引受 Owner が確定している | 成立 | 全参照先 OPEN を 2026-12-11 に再確認（AL #127、SV #28/#114/#115/#176/#177、SV #976、RF #1259） |
+| 7 | 継続検証が既存 CI・Consumer Gate へ引き渡されている | 成立 | consumer-verify / daily-ci / ci.yml は現行で稼働中（daily-ci run 48768195901・ci run 48768242707 が 2026-12-11 success）。`decide-consumer-verify` の `budget-exhausted` は §6 の通り運用状態であり構造的 Handoff 不足ではない。新 POLICIES §4 により Daily CI 待ちは Close 条件でない |
+| 8 | Issue 本文に現行の完了条件と残存保証範囲が反映されている | 成立 | 本追記と同期して Issue #281 本文を最終状態へ更新 |
+
+consumer 側の未達 case（Windows GUI-L2 / EXT-L3 / consumer-local Full CI / macOS OS-L1 / extra aggregate 等）は directive §3.6 と新 POLICIES §1・§4 が定める通り各 Owner（AL #127、SV #28/#114/#115/#176）の継続管理事項であり、本 Issue の Close を妨げない。OBS-06 自身が所有する必須 Property（Case Matrix・tuple evidence・emitter 伝達・provenance 契約と negative control・handoff・有限 DoD）は全て成立した。
+
+### Close 実施
+
+上記により §8 の条件付き不可は解消し、全 8 DoD 項目が成立した。Issue #281 を Close する。判定根拠は Issue コメントに記録し、consumer 未達 case の Owner・Trigger・影響は §3 表・§9 残件表が引き続き正本として保持する。
