@@ -29,7 +29,8 @@ pub use compile::{
 };
 pub use feedback::{
     ClipKind, ClippingPolicy, FeedbackContract, FeedbackResourceBudget, GainBound, LoopAssessment,
-    LoopDecisionReason, LoopLatency, LoopReport, StabilityClaim, StabilityScope,
+    LoopAssessmentOutcome, LoopAssessor, LoopDecisionReason, LoopLatency, LoopReport,
+    StabilityClaim, StabilityScope,
 };
 pub use geometry::ProcessorIoGeometry;
 pub use io::{InputView, NodeIo, OutputView};
