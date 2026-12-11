@@ -298,14 +298,18 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   capability 認定。
 - ~~held-value priming（seek/loop/activation 直後の再充填）~~ —
   `materialize_control_chunk_priming`（plugin-core、additive）で
-  契約層を実装済み。call 開始より厳密に前の被覆 grid point で
-  最後に被覆する segment の則を、offset-0 `ParamValue` event と
-  して target 毎に 1 件再充填する — chunk stream と同一の
-  resolved-order last-wins・量子化・`i128` progress 評価なので
-  連続配送が生成した値と bitwise 一致する。seek 等価 oracle
-  （連続配送軌跡との per-frame 全値比較、grid 非整列 call start・
-  segment 境界・島の開始/終了またぎを含む）を integration test
-  で固定し、no-alloc lane にも追加済み。残るのは
+  契約層を実装済み。call 開始より厳密に前で materializable な
+  被覆 segment が存在する最新の grid point（＝連続配送が最後に
+  chunk を emit した点）を基準に、そこでの resolved-order
+  last-materializable-wins の値を offset-0 `ParamValue` event と
+  して target 毎に 1 件再充填する — 評価は
+  `materialize_control_chunks` と共有の `materialized_value_at`
+  経由なので、被覆 segment が materialize 不能でもその segment
+  だけを skip し、連続配送が保持する値と bitwise 一致する。
+  seek 等価 oracle（連続配送軌跡との per-frame 全値比較、grid
+  非整列 call start・segment 境界・島の開始/終了またぎ・
+  materializable/unmaterializable 被覆重なりを含む）を
+  integration test で固定し、no-alloc lane にも追加済み。残るのは
   `build_call_event_list` への merge 結線（priming source を
   chunk source より前に置く順序契約は関数 doc に明記）のみ。
 - 実 ABI Test Plugin（`ruviform-plugin-test-clap`/`vst3`）への
