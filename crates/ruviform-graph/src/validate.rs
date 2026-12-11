@@ -12,10 +12,11 @@ use std::fmt;
 
 use ruviform_audio_core::AudioFormat;
 
+use crate::feedback::{FeedbackCapabilities, FeedbackClass, canonical_feedback_class};
 use crate::graph::{Connection, EdgeDelay, GraphSpec, PortRef, PortSpec};
 use crate::ids::{ConnectionId, NodeId, PortId};
 use crate::mapping::StableHandleMap;
-use crate::port::{Activation, Availability, Direction, PortFormat};
+use crate::port::{Activation, Availability, Direction, PortFormat, SignalDomain};
 
 /// One validation failure — the variant identifies the violated rule.
 #[non_exhaustive]
@@ -104,13 +105,26 @@ pub enum ValidationError {
         /// Nodes forming the cyclic SCC (sorted by ID).
         nodes: Vec<NodeId>,
     },
-    /// A cyclic SCC containing at least one `EdgeDelay::Declared`
-    /// edge — delayed feedback cycles are unsupported in M1.
+    /// A cyclic SCC containing at least one non-`Zero` edge delay
+    /// (`Declared` or `Explicit`) under the M1 [`Validator`] — every
+    /// cycle is rejected there regardless of quantity.
     DelayedCycleUnsupported {
         /// Nodes forming the cyclic SCC (sorted by ID).
         nodes: Vec<NodeId>,
         /// Why the cycle is rejected.
         reason: &'static str,
+    },
+    /// A delay-legal feedback SCC (every directed cycle in its domain
+    /// projection carries at least one `EdgeDelay::Explicit` quantum
+    /// and no `Declared` edge) whose `(domain, FeedbackClass)` pair is
+    /// not in the [`FeedbackValidator`]'s [`FeedbackCapabilities`].
+    FeedbackNotPermitted {
+        /// Nodes forming the admissible SCC (sorted by ID).
+        nodes: Vec<NodeId>,
+        /// Domain the cycle was judged in.
+        domain: SignalDomain,
+        /// Canonical class the cycle was judged under.
+        class: FeedbackClass,
     },
 }
 
@@ -170,6 +184,14 @@ impl fmt::Display for ValidationError {
             Self::DelayedCycleUnsupported { nodes, reason } => {
                 write!(f, "delayed cycle over nodes {nodes:?}: {reason}")
             }
+            Self::FeedbackNotPermitted {
+                nodes,
+                domain,
+                class,
+            } => write!(
+                f,
+                "feedback cycle over nodes {nodes:?} in domain {domain:?} class {class:?} is not permitted"
+            ),
         }
     }
 }
@@ -238,33 +260,118 @@ impl Validator {
     /// except that per-connection checks are skipped once an
     /// endpoint cannot be resolved (its port attributes are unknown).
     ///
+    /// This is the frozen M1 contract: the cycle check is node-level
+    /// and rejects **every** cycle — `EdgeDelay::Zero`, `Declared`,
+    /// and `Explicit` alike — so the returned graph is always a DAG.
+    /// Quantified-delay feedback cycles are judged per domain by
+    /// [`FeedbackValidator`] instead.
+    ///
     /// # Errors
     /// Returns [`ValidationErrors`] containing all detected failures.
     pub fn validate(spec: &GraphSpec) -> Result<ValidatedGraph, ValidationErrors> {
-        let mut errors = ValidationErrors::default();
+        validate_inner(spec, &CyclePolicy::Legacy)
+    }
 
-        // Per-endpoint resolution + structural checks.
-        let mut resolved: Vec<(&Connection, &PortSpec, &PortSpec)> = Vec::new();
-        for conn in spec.connections() {
-            let from = resolve_endpoint(spec, conn, conn.from(), &mut errors);
-            let to = resolve_endpoint(spec, conn, conn.to(), &mut errors);
-            if let (Some(from), Some(to)) = (from, to) {
-                check_structure(conn, from, to, &mut errors);
-                resolved.push((conn, from, to));
-            }
+    /// Builds a [`FeedbackValidator`] over `capabilities` — the
+    /// Issue #316 entry point for quantified-delay feedback cycles.
+    /// The returned validator shares every non-cycle rule with
+    /// [`Validator::validate`]; only cycle judgment differs.
+    #[must_use]
+    pub fn with_capabilities(capabilities: FeedbackCapabilities) -> FeedbackValidator {
+        FeedbackValidator { capabilities }
+    }
+}
+
+/// The Issue #316 validator: identical structural rules to
+/// [`Validator`], but cycles are judged per [`SignalDomain`]
+/// projection with quantified-delay legality and
+/// `(domain, FeedbackClass)` capability gating (design doc
+/// `docs/designs/issue-316-explicit-delay-feedback-graph-design.md`
+/// D3/D4).
+///
+/// A successfully validated graph may contain *admissible* feedback
+/// SCCs — strongly connected components in which every directed cycle
+/// carries at least one [`crate::DelayAmount`] quantum and no
+/// `Declared` edge, and whose canonical `(domain, class)` pair is
+/// permitted. Such a [`ValidatedGraph`] is **not** a DAG; its
+/// [`StableHandleMap`] order is deterministic but is not a valid
+/// execution schedule — consumers needing schedule order must reject
+/// cyclic specs themselves (the typed audio compiler does, with a
+/// defined `UnsupportedEdgeDelay` failure, until bounded feedback
+/// scheduling lands).
+#[derive(Clone, Debug)]
+pub struct FeedbackValidator {
+    capabilities: FeedbackCapabilities,
+}
+
+impl FeedbackValidator {
+    /// Builds a validator over `capabilities`.
+    #[must_use]
+    pub const fn new(capabilities: FeedbackCapabilities) -> Self {
+        Self { capabilities }
+    }
+
+    /// The permitted `(domain, class)` pairs.
+    #[must_use]
+    pub const fn capabilities(&self) -> &FeedbackCapabilities {
+        &self.capabilities
+    }
+
+    /// Runs every rule over `spec` with per-domain cycle judgment.
+    ///
+    /// # Errors
+    /// Returns [`ValidationErrors`] containing all detected failures.
+    pub fn validate(&self, spec: &GraphSpec) -> Result<ValidatedGraph, ValidationErrors> {
+        validate_inner(
+            spec,
+            &CyclePolicy::Feedback {
+                capabilities: &self.capabilities,
+            },
+        )
+    }
+}
+
+/// How [`check_cycles`] judges strongly connected components.
+enum CyclePolicy<'a> {
+    /// M1 frozen contract — node-level SCC, every cycle rejected.
+    Legacy,
+    /// Issue #316 contract — per-domain projection, quantified-delay
+    /// legality, capability-gated admissibility.
+    Feedback {
+        /// Permitted `(domain, class)` pairs.
+        capabilities: &'a FeedbackCapabilities,
+    },
+}
+
+/// Shared validation pipeline: per-endpoint resolution, structural
+/// checks, multiplicity, then cycle judgment per `policy`.
+fn validate_inner(
+    spec: &GraphSpec,
+    policy: &CyclePolicy<'_>,
+) -> Result<ValidatedGraph, ValidationErrors> {
+    let mut errors = ValidationErrors::default();
+
+    // Per-endpoint resolution + structural checks.
+    let mut resolved: Vec<(&Connection, &PortSpec, &PortSpec)> = Vec::new();
+    for conn in spec.connections() {
+        let from = resolve_endpoint(spec, conn, conn.from(), &mut errors);
+        let to = resolve_endpoint(spec, conn, conn.to(), &mut errors);
+        if let (Some(from), Some(to)) = (from, to) {
+            check_structure(conn, from, to, &mut errors);
+            resolved.push((conn, from, to));
         }
+    }
 
-        // Capacity + required checks count resolved connections only.
-        check_multiplicity(spec, &resolved, &mut errors);
+    // Capacity + required checks count resolved connections only.
+    check_multiplicity(spec, &resolved, &mut errors);
 
-        // Cycle check over resolvable node-level edges (all delays).
-        check_cycles(spec, &resolved, &mut errors);
+    // Cycle check over resolvable edges (delay semantics per policy).
+    check_cycles(spec, &resolved, &mut errors, policy);
 
-        if errors.is_empty() {
-            Ok(ValidatedGraph::new(spec.clone()))
-        } else {
-            Err(errors)
-        }
+    if errors.is_empty() {
+        Ok(ValidatedGraph::new(spec.clone()))
+    } else {
+        Err(errors)
     }
 }
 
@@ -442,11 +549,26 @@ fn check_multiplicity(
     }
 }
 
-/// Full-graph SCC analysis. Every cyclic SCC is rejected: all-zero
-/// edges → `ZeroDelayCycle`; any declared-delay edge →
-/// `DelayedCycleUnsupported`. A validated graph is therefore always
-/// a DAG.
+/// Dispatches cycle judgment to the policy's implementation.
 fn check_cycles(
+    spec: &GraphSpec,
+    resolved: &[(&Connection, &PortSpec, &PortSpec)],
+    errors: &mut ValidationErrors,
+    policy: &CyclePolicy<'_>,
+) {
+    match policy {
+        CyclePolicy::Legacy => check_cycles_legacy(spec, resolved, errors),
+        CyclePolicy::Feedback { capabilities } => {
+            check_cycles_feedback(spec, resolved, capabilities, errors);
+        }
+    }
+}
+
+/// M1 frozen contract — full-graph node-level SCC analysis. Every
+/// cyclic SCC is rejected: any non-`Zero` edge (`Declared` or
+/// `Explicit`) → `DelayedCycleUnsupported`; all-zero edges →
+/// `ZeroDelayCycle`. A validated graph is therefore always a DAG.
+fn check_cycles_legacy(
     spec: &GraphSpec,
     resolved: &[(&Connection, &PortSpec, &PortSpec)],
     errors: &mut ValidationErrors,
@@ -474,13 +596,13 @@ fn check_cycles(
         let member: BTreeSet<NodeId> = component.iter().copied().collect();
         let mut nodes: Vec<NodeId> = component;
         nodes.sort_unstable();
-        let has_declared = adjacency.iter().any(|(src, edges)| {
+        let has_delayed = adjacency.iter().any(|(src, edges)| {
             member.contains(src)
                 && edges
                     .iter()
-                    .any(|(dst, delay)| member.contains(dst) && *delay == EdgeDelay::Declared)
+                    .any(|(dst, delay)| member.contains(dst) && *delay != EdgeDelay::Zero)
         });
-        if has_declared {
+        if has_delayed {
             errors.push(ValidationError::DelayedCycleUnsupported {
                 nodes,
                 reason: "delayed feedback cycles are unsupported in M1",
@@ -488,6 +610,156 @@ fn check_cycles(
         } else {
             errors.push(ValidationError::ZeroDelayCycle { nodes });
         }
+    }
+}
+
+/// Issue #316 contract — per-`SignalDomain` SCC projection. Each
+/// domain's subgraph keeps only edges whose endpoints agree on that
+/// domain (domain-mismatched edges already failed structural checks
+/// and carry no valid projection). Every cyclic SCC is then judged
+/// by [`judge_feedback_scc`].
+fn check_cycles_feedback(
+    spec: &GraphSpec,
+    resolved: &[(&Connection, &PortSpec, &PortSpec)],
+    capabilities: &FeedbackCapabilities,
+    errors: &mut ValidationErrors,
+) {
+    for domain in [
+        SignalDomain::Audio,
+        SignalDomain::TimedEvent,
+        SignalDomain::Control,
+    ] {
+        let mut adjacency: BTreeMap<NodeId, Vec<(NodeId, EdgeDelay)>> = BTreeMap::new();
+        for (conn, from, to) in resolved {
+            if from.format().domain() == domain && to.format().domain() == domain {
+                adjacency
+                    .entry(from.owner())
+                    .or_default()
+                    .push((to.owner(), conn.delay()));
+            }
+        }
+        for component in tarjan(spec, &adjacency) {
+            let is_cycle = component.len() > 1
+                || component.iter().any(|n| {
+                    adjacency
+                        .get(n)
+                        .is_some_and(|edges| edges.iter().any(|(dst, _)| dst == n))
+                });
+            if is_cycle {
+                judge_feedback_scc(spec, &adjacency, &component, domain, capabilities, errors);
+            }
+        }
+    }
+}
+
+/// Judges one cyclic SCC of a domain projection (design doc D3):
+///
+/// 1. Drop `Explicit` edges — the remainder (`Zero` + `Declared`)
+///    must be acyclic, else each cyclic remainder SCC is a
+///    zero-total-delay (`ZeroDelayCycle`) or unquantified-delay
+///    (`DelayedCycleUnsupported`) cycle.
+/// 2. A `Declared` edge that lies only on cycles also carrying
+///    `Explicit` edges makes the SCC's total delay unprovable →
+///    `DelayedCycleUnsupported` (the mixed-cycle hole).
+/// 3. Otherwise every directed cycle carries at least one
+///    `Explicit(>=1)` quantum — delay-legal. Admissibility then
+///    requires the canonical `(domain, FeedbackClass)` pair in
+///    `capabilities`, else `FeedbackNotPermitted`.
+fn judge_feedback_scc(
+    spec: &GraphSpec,
+    adjacency: &BTreeMap<NodeId, Vec<(NodeId, EdgeDelay)>>,
+    component: &[NodeId],
+    domain: SignalDomain,
+    capabilities: &FeedbackCapabilities,
+    errors: &mut ValidationErrors,
+) {
+    let member: BTreeSet<NodeId> = component.iter().copied().collect();
+    let mut nodes: Vec<NodeId> = component.to_vec();
+    nodes.sort_unstable();
+
+    // Remainder adjacency: SCC-internal edges minus `Explicit`.
+    let mut remainder: BTreeMap<NodeId, Vec<(NodeId, EdgeDelay)>> = BTreeMap::new();
+    for (src, edges) in adjacency {
+        if !member.contains(src) {
+            continue;
+        }
+        for &(dst, delay) in edges {
+            if member.contains(&dst) && !matches!(delay, EdgeDelay::Explicit(_)) {
+                remainder.entry(*src).or_default().push((dst, delay));
+            }
+        }
+    }
+
+    // Cyclic remainder SCCs — zero/declared cycles that survive
+    // without any quantified delay.
+    let mut reported = false;
+    let mut cyclic_remainder: Vec<BTreeSet<NodeId>> = Vec::new();
+    for sub in tarjan(spec, &remainder) {
+        let sub_cycle = sub.len() > 1
+            || sub.iter().any(|n| {
+                remainder
+                    .get(n)
+                    .is_some_and(|edges| edges.iter().any(|(dst, _)| dst == n))
+            });
+        if !sub_cycle {
+            continue;
+        }
+        let sub_member: BTreeSet<NodeId> = sub.iter().copied().collect();
+        let has_declared = remainder.iter().any(|(src, edges)| {
+            sub_member.contains(src)
+                && edges
+                    .iter()
+                    .any(|(dst, delay)| sub_member.contains(dst) && *delay == EdgeDelay::Declared)
+        });
+        let mut sub_nodes = sub;
+        sub_nodes.sort_unstable();
+        if has_declared {
+            errors.push(ValidationError::DelayedCycleUnsupported {
+                nodes: sub_nodes,
+                reason: "cycle contains unquantified declared delay",
+            });
+        } else {
+            errors.push(ValidationError::ZeroDelayCycle { nodes: sub_nodes });
+        }
+        reported = true;
+        cyclic_remainder.push(sub_member);
+    }
+
+    // Mixed Explicit+Declared cycles: every edge of an SCC lies on
+    // some cycle, so a `Declared` edge whose endpoints are not inside
+    // the same cyclic remainder SCC can only close cycles that also
+    // carry `Explicit` — its total delay is unprovable.
+    let mixed = adjacency.iter().any(|(src, edges)| {
+        member.contains(src)
+            && edges.iter().any(|(dst, delay)| {
+                member.contains(dst)
+                    && *delay == EdgeDelay::Declared
+                    && !cyclic_remainder
+                        .iter()
+                        .any(|c| c.contains(src) && c.contains(dst))
+            })
+    });
+    if mixed {
+        errors.push(ValidationError::DelayedCycleUnsupported {
+            nodes: nodes.clone(),
+            reason: "cycle mixes quantified and unquantified delay",
+        });
+        reported = true;
+    }
+
+    if reported {
+        return;
+    }
+
+    // Delay-legal candidate — admissibility is capability-gated on
+    // the canonical (domain, class) pair.
+    let class = canonical_feedback_class(domain);
+    if !capabilities.is_permitted(domain, class) {
+        errors.push(ValidationError::FeedbackNotPermitted {
+            nodes,
+            domain,
+            class,
+        });
     }
 }
 
@@ -560,8 +832,12 @@ fn tarjan(
 }
 
 /// Immutable validated snapshot: the spec plus the deterministic
-/// stable↔runtime mapping. Only produced by [`Validator::validate`]
-/// on a clean pass — always a DAG.
+/// stable↔runtime mapping. Only produced by a validator on a clean
+/// pass. [`Validator::validate`] guarantees a DAG; a
+/// [`FeedbackValidator`] pass may admit quantified-delay feedback
+/// SCCs, in which case [`Self::mapping`]'s node order is
+/// deterministic but not an execution schedule (see
+/// [`FeedbackValidator`]).
 #[derive(Clone, Debug)]
 pub struct ValidatedGraph {
     spec: GraphSpec,

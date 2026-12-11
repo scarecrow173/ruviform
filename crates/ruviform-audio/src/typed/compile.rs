@@ -316,8 +316,9 @@ pub struct CompiledPlan {
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum CompileError {
-    /// `EdgeDelay::Declared` carries no quantity in M1; acyclic
-    /// declared-delay edges have no execution semantics in M2.
+    /// `EdgeDelay::Declared`/`EdgeDelay::Explicit` carry no execution
+    /// semantics until bounded feedback scheduling lands (Issue #316);
+    /// every non-zero-delay edge is rejected.
     UnsupportedEdgeDelay {
         /// Rejected connection.
         connection: ConnectionId,
@@ -421,7 +422,7 @@ impl core::fmt::Display for CompileError {
             Self::UnsupportedEdgeDelay { connection } => {
                 write!(
                     f,
-                    "declared-delay edge {connection} has no M2 execution semantics"
+                    "non-zero-delay edge {connection} has no execution semantics"
                 )
             }
             Self::MissingProcessor { node } => {
@@ -523,6 +524,20 @@ impl Compiler {
         let spec = graph.spec();
         let order = graph.mapping().node_order();
         let mut scratch_alloc = alloc.clone();
+
+        // Non-zero edge delays (`Declared`/`Explicit`) have no
+        // execution semantics until bounded feedback scheduling
+        // lands (Issue #316) — reject up front so a
+        // FeedbackValidator-admitted cyclic spec fails with the
+        // defined delay error rather than an order-dependent
+        // scheduling inconsistency.
+        for conn in spec.connections() {
+            if conn.delay() != EdgeDelay::Zero {
+                return Err(CompileError::UnsupportedEdgeDelay {
+                    connection: conn.id(),
+                });
+            }
+        }
 
         // Pass A — per-node factory + pslot assignment + own latency.
         let assigned = Self::assign_processors(
@@ -819,7 +834,7 @@ impl Compiler {
                             .iter()
                             .filter(|c| c.to().port == port.id())
                             .map(|conn| {
-                                if conn.delay() == EdgeDelay::Declared {
+                                if conn.delay() != EdgeDelay::Zero {
                                     return Err(CompileError::UnsupportedEdgeDelay {
                                         connection: conn.id(),
                                     });
