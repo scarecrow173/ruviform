@@ -67,6 +67,11 @@ pub(crate) struct FrameSink {
     pub frames: AtomicU64,
     /// First-frame arrival timestamp (latency oracle).
     pub first_frame_at: Mutex<Option<Instant>>,
+    /// Per-frame arrival `Instant`s, oldest-first, capped — the
+    /// frame-interval (fps distribution) oracle the C1.3/C1.4/C1.7
+    /// delivery measurements read. Drained oldest-half past the cap;
+    /// `PoC` rates never approach it.
+    arrivals: Mutex<Vec<Instant>>,
     /// Set to request capture shutdown from `on_frame_arrived`.
     stop_requested: AtomicBool,
     /// The capture thread's id — recorded so the orchestrator can
@@ -77,12 +82,17 @@ pub(crate) struct FrameSink {
     pub error: Mutex<Option<String>>,
 }
 
+/// `arrivals` retention cap — far above any measurement window this
+/// lane records (a 3 s @60 fps sample is ~180 entries).
+const ARRIVALS_CAP: usize = 16_384;
+
 impl FrameSink {
     fn new() -> Self {
         Self {
             latest: Mutex::new(None),
             frames: AtomicU64::new(0),
             first_frame_at: Mutex::new(None),
+            arrivals: Mutex::new(Vec::new()),
             stop_requested: AtomicBool::new(false),
             thread_id: Mutex::new(None),
             error: Mutex::new(None),
@@ -98,6 +108,12 @@ impl FrameSink {
     /// Frame count so far.
     pub(crate) fn frame_count(&self) -> u64 {
         self.frames.load(Ordering::Relaxed)
+    }
+
+    /// Arrival `Instant`s, oldest-first — the fps interval oracle.
+    /// Callers filter to their measurement window.
+    pub(crate) fn arrival_times(&self) -> Vec<Instant> {
+        self.arrivals.lock().map(|v| v.clone()).unwrap_or_default()
     }
 
     /// Requests shutdown; the next `on_frame_arrived` calls
@@ -145,6 +161,13 @@ impl GraphicsCaptureApiHandler for WgcHandler {
             let mut first = self.sink.first_frame_at.lock().unwrap();
             if first.is_none() {
                 *first = Some(Instant::now());
+            }
+        }
+        {
+            let mut arrivals = self.sink.arrivals.lock().unwrap();
+            arrivals.push(Instant::now());
+            if arrivals.len() > ARRIVALS_CAP {
+                arrivals.drain(..ARRIVALS_CAP / 2);
             }
         }
         let width = frame.width();

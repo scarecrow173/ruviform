@@ -37,7 +37,8 @@ use std::time::{Duration, Instant};
 
 use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
 use ruviform_plugin_core::{
-    EventList, GuiSize, HostError, HostInput, HostOutput, ParentLease, ProcessConfig, wire,
+    EventList, GuiHandle, GuiSize, HostError, HostInput, HostOutput, ParentLease, ProcessConfig,
+    wire,
 };
 use ruviform_plugin_host::{
     HostCommand, HostReply, OutOfProcessIsolation, OutOfProcessSpec, PluginHandle, PluginHost,
@@ -403,6 +404,20 @@ impl Dock {
             )?
         };
         win32::show_window(window.hwnd, win32::SHOW_SHOW);
+        // Topmost measurement surface — the dock-pixel oracle reads
+        // the screen rect, which any overlapping user window would
+        // occlude. `HWND_TOPMOST` keeps the test-only surface above
+        // normal windows for the lane's duration; the owned container
+        // still parks behind it during concealment.
+        let _ = win32::set_window_pos(
+            window.hwnd,
+            0,
+            0,
+            0,
+            0,
+            win32::SWP_NOMOVE | win32::SWP_NOSIZE | win32::SWP_NOACTIVATE,
+            u64::MAX, // HWND_TOPMOST
+        );
         Ok(Self { window, shared })
     }
 
@@ -525,6 +540,135 @@ fn settle(ms: u64) {
         win32::pump_messages();
         std::thread::sleep(Duration::from_millis(4));
     }
+}
+
+// ---------------------------------------------------------------------
+// delivery measurement — separates "no drawing updates" from "WGC
+// delivery stopped" via controlled repaint/geometry triggers
+// ---------------------------------------------------------------------
+
+/// Frame-interval fps distribution inside `[t0, t0+window)` — the
+/// §10.2 capture-frame-rate oracle shape (per-interval fps
+/// percentiles). Intervals are between consecutive frame arrivals;
+/// sub-4 ms intervals are timer noise and capped out.
+fn fps_interval_stats(
+    sink: &capture::FrameSink,
+    t0: Instant,
+    window: Duration,
+) -> serde_json::Value {
+    let end = t0 + window;
+    let mut fps: Vec<f64> = sink
+        .arrival_times()
+        .windows(2)
+        .filter(|w| w[0] >= t0 && w[1] <= end)
+        .filter_map(|w| {
+            let dt = w[1].duration_since(w[0]).as_secs_f64();
+            (dt > 0.0).then(|| 1.0 / dt)
+        })
+        .filter(|f| f.is_finite() && *f <= 240.0)
+        .collect();
+    fps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let pct = |p: usize| fps.get(fps.len() * p / 100).copied().unwrap_or(0.0);
+    serde_json::json!({
+        "intervals": fps.len(),
+        "fps_mean": if fps.is_empty() {
+            0.0
+        } else {
+            fps.iter().sum::<f64>() / fps.len() as f64
+        },
+        "fps_p50": pct(50),
+        "fps_p5": pct(5),
+        "fps_min": fps.first().copied().unwrap_or(0.0),
+        "fps_max": fps.last().copied().unwrap_or(0.0),
+    })
+}
+
+/// Runs `RedrawWindow` on `hwnd` at ~60 Hz for `window`, pumping
+/// messages; returns `(frames_delivered, window_start, elapsed)`.
+/// The controlled repaint trigger — forces `WM_PAINT` through the
+/// target and its children without changing geometry.
+fn repaint_burst(
+    sink: &Arc<capture::FrameSink>,
+    hwnd: u64,
+    window: Duration,
+) -> (u64, Instant, Duration) {
+    let t0 = Instant::now();
+    let before = sink.frame_count();
+    while t0.elapsed() < window {
+        win32::pump_messages();
+        win32::redraw_window(hwnd);
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    (sink.frame_count() - before, t0, t0.elapsed())
+}
+
+/// One delivery-measurement pass — static (no trigger) → repaint
+/// burst → optional `SetGuiSize` geometry nudge + restore. Separates
+/// the three states a bare frame count conflates:
+///   `static_frames`   — spontaneous delivery, no content change
+///   `repaint_frames`  — delivery under forced repaint (content-only
+///                       update; proves the surface path is live)
+///   `geometry_frames` — delivery under a real size change
+/// Returns the metrics object; callers attach verdict/detail.
+fn measure_delivery(
+    sink: &Arc<capture::FrameSink>,
+    container: u64,
+    host: Option<(&mut PluginHost, PluginHandle)>,
+    repaint_window: Duration,
+) -> serde_json::Value {
+    let before_static = sink.frame_count();
+    settle(500);
+    let static_frames = sink.frame_count() - before_static;
+
+    let (repaint_frames, rt0, rel) = repaint_burst(sink, container, repaint_window);
+    let fps = fps_interval_stats(sink, rt0, rel);
+
+    let mut geometry = serde_json::Value::Null;
+    if let Some((host, handle)) = host {
+        // The pre-nudge size is the container WINDOW extent —
+        // `SetGuiSize` drives the window to ≈ the requested dims
+        // (C1.6's requested_client→container_rect agreement). Frame
+        // dims are NOT a valid restore target: they lag the window
+        // and would drift the GUI size on every call.
+        let (w, h) = win32::window_rect(container)
+            .ok()
+            .map_or((640.0, 480.0), |r| {
+                (f64::from(r.width()), f64::from(r.height()))
+            });
+        let _ = host.execute(HostCommand::SetGuiSize {
+            handle,
+            size: GuiSize {
+                width: w + 2.0,
+                height: h + 2.0,
+            },
+        });
+        settle(250);
+        let g0 = sink.frame_count();
+        settle(500);
+        let geometry_frames = sink.frame_count() - g0;
+        let _ = host.execute(HostCommand::SetGuiSize {
+            handle,
+            size: GuiSize {
+                width: w,
+                height: h,
+            },
+        });
+        settle(250);
+        geometry = serde_json::json!({
+            "trigger": "SetGuiSize(+2px) then restore",
+            "frames_in_750ms": geometry_frames,
+        });
+    }
+
+    serde_json::json!({
+        "static_window_ms": 500,
+        "static_frames": static_frames,
+        "repaint_hz": 60,
+        "repaint_window_ms": rel.as_millis(),
+        "repaint_frames": repaint_frames,
+        "fps": fps,
+        "geometry": geometry,
+    })
 }
 
 // ---------------------------------------------------------------------
@@ -807,7 +951,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         if base_ok >= 7 { "Pass" } else { "Fail" },
         Some("Attached"),
         serde_json::json!({"blocks": 8, "matched": base_ok}),
-        "audio oracle passes before the editor surface exists — baseline for the docked comparison",
+        "audio oracle passes before the editor surface exists — floating-attach baseline (no docked attach exists on this wire)",
     );
 
     // -- open editor GUI (floating — the wire's only advertised mode)
@@ -819,8 +963,8 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
             height: 480.0,
         },
     });
-    let capabilities = match open {
-        Ok(HostReply::Opened { capabilities, .. }) => capabilities,
+    let (capabilities, gui_handle) = match open {
+        Ok(HostReply::Opened { gui, capabilities }) => (capabilities, gui),
         other => {
             bail_all(&mut rec, "Fail", &format!("OpenGui: {other:?}"));
             return Ok(0);
@@ -840,6 +984,38 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
             "docked_advertised": gui_mask & wire::WIRE_CAPABILITY_GUI_DOCKED != 0,
         }),
         "OpenGui(Floating) accepted; production runner does not advertise GUI_DOCKED",
+    );
+
+    // Docked-attach boundary probe — `OpenGuiWithMode{Docked}` must
+    // be the defined `Unsupported` refusal (the child advertises no
+    // `GUI_DOCKED`; the wire gate rejects before any GUI spawn).
+    // This row is the evidence that C1.1's "docked" scope is honestly
+    // bounded to floating attach — the only attach mode that exists
+    // on this wire.
+    let docked_probe = host.execute(HostCommand::OpenGuiWithMode {
+        handle,
+        mode: wire::OpenGuiMode::Docked,
+        parent: ParentLease::new(0, dock.hwnd()),
+        size: GuiSize {
+            width: 640.0,
+            height: 480.0,
+        },
+    });
+    rec.row_json(
+        "gui-open",
+        "docked-attach-probe",
+        "Required",
+        if matches!(docked_probe, Err(HostError::Unsupported)) {
+            "Pass"
+        } else {
+            "Fail"
+        },
+        None,
+        serde_json::json!({
+            "result": format!("{docked_probe:?}"),
+            "docked_advertised": gui_mask & wire::WIRE_CAPABILITY_GUI_DOCKED != 0,
+        }),
+        "OpenGuiWithMode(Docked) → defined Unsupported refusal (GUI_DOCKED unadvertised, wire v15 gate); no docked-attach path exists — C1.1 same-instance claims cover floating attach only",
     );
 
     // -- locate container + editor child HWNDs -------------------------
@@ -888,14 +1064,31 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
             "container_title": win32::window_text(container),
             "editor_title": win32::window_text(editor),
             "container_pid": win32::window_pid(container),
+            "container_rect": win32::window_rect(container).ok().map(|r| [r.left, r.top, r.right, r.bottom]),
         }),
-        "container + editor HWNDs discovered; title carries attach-generation token",
+        "container + editor HWNDs discovered; editor title carries the fixture attach-generation token (advancement across reopen is measured in C1.5)",
     );
 
     if !win32::is_visible(container) {
         win32::show_window(container, win32::SHOW_SHOW);
         settle(200);
     }
+    // Known-clear placement — the runner's `CW_USEDEFAULT` cascade can
+    // land the container on top of the dock (an owned window always
+    // stacks above its owner), which occludes the dock-pixel oracle
+    // that C1.2/C1.3 read through `capture_screen_rect`. Move it to a
+    // spot clear of the dock rect on the primary monitor; concealment
+    // re-parks it behind the dock later.
+    let _ = win32::set_window_pos(
+        container,
+        1030,
+        80,
+        0,
+        0,
+        win32::SWP_NOSIZE | win32::SWP_NOACTIVATE,
+        0,
+    );
+    settle(200);
 
     // ================= C1.1 — audio routing ===========================
     case_c1_1(&mut host, handle, descriptor.id, &mut rec);
@@ -925,20 +1118,87 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         return Ok(0);
     }
 
+    // C1.3 reference row — steady-state delivery on a *visible*
+    // container under controlled repaint + geometry triggers, i.e.
+    // the §10.2 unconcealed baseline that the concealed-state number
+    // in `live-update-latency` is compared against. Runs BEFORE
+    // concealment while the container is still user-visible.
+    if let Some(cap) = capture.as_ref() {
+        // Known-visible placement — clear of the dock rect on the
+        // primary monitor — so the "visible" claim is measured, not
+        // assumed.
+        let _ = win32::set_window_pos(
+            container,
+            1030,
+            80,
+            0,
+            0,
+            win32::SWP_NOSIZE | win32::SWP_NOACTIVATE,
+            0,
+        );
+        settle(300);
+        let facts = exposure_facts(container);
+        let visible_delivery = measure_delivery(
+            cap.sink(),
+            container,
+            Some((&mut host, handle)),
+            Duration::from_millis(1200),
+        );
+        let fps = &visible_delivery["fps"];
+        let p50 = fps["fps_p50"].as_f64().unwrap_or(0.0);
+        let p5 = fps["fps_p5"].as_f64().unwrap_or(0.0);
+        rec.row_json(
+            "C1.3",
+            "steady-fps-visible",
+            "Required",
+            if facts.visible && !facts.iconic && p50 >= 30.0 && p5 >= 24.0 {
+                "Pass"
+            } else {
+                "Fail"
+            },
+            Some("Attached"),
+            serde_json::json!({
+                "exposure": {
+                    "visible": facts.visible,
+                    "iconic": facts.iconic,
+                    "toolwindow": facts.exstyle_toolwindow,
+                    "on_screen": facts.on_screen,
+                    "rect": facts.rect.map(|r| [r.left, r.top, r.right, r.bottom]),
+                },
+                "delivery": visible_delivery,
+            }),
+            "visible-state steady delivery under 60Hz repaint + SetGuiSize nudge — §10.2 p50>=30/p5>=24fps reference measured before concealment",
+        );
+    }
+
     // ================= concealment ====================================
-    conceal_container(container, &dock, capture.as_ref(), &mut rec);
+    conceal_container(
+        container,
+        &dock,
+        capture.as_ref(),
+        &mut host,
+        handle,
+        &mut rec,
+    );
 
     // ================= C1.3 — live update + latency ===================
     capture = case_c1_3(&mut host, handle, &dock, capture, &mut rec);
 
     // ================= C1.4 — non-exposure ============================
-    case_c1_4(&dock, container, capture.as_ref(), &mut rec);
+    case_c1_4(
+        &dock,
+        container,
+        capture.as_ref(),
+        &mut host,
+        handle,
+        &mut rec,
+    );
 
     // ================= C1.5 — identity + stale ========================
     if let Some(cap) = capture.take() {
         cap.stop();
     }
-    let capture = case_c1_5(&mut host, handle, &dock, &mut rec);
+    let capture = case_c1_5(&mut host, handle, &dock, gui_handle, &mut rec);
     let container = win32::find_window_by_class(CONTAINER_CLASS).unwrap_or(container);
 
     // ================= C1.6 — resize ==================================
@@ -953,7 +1213,14 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
     );
 
     // ================= C1.7 — monitor/DPI =============================
-    case_c1_7(&dock, container, capture.as_ref(), &mut rec);
+    case_c1_7(
+        &dock,
+        container,
+        capture.as_ref(),
+        &mut host,
+        handle,
+        &mut rec,
+    );
 
     // Wire-verb probe (evidence only, end-of-lane): `SetGuiVisibility`
     // on the OOS L1 route — observed to fail and collapse the GUI
@@ -1106,7 +1373,9 @@ fn case_c1_1(host: &mut PluginHost, handle: PluginHandle, plugin_id: &str, rec: 
             "latency_p95_us": p95.as_micros(),
             "latency_max_us": max.as_micros(),
         }),
-        "24 blocks through the editor-open instance: counter-delta classification (matched/substituted/dropped/failed) + bit-exact pass-through oracle",
+        &format!(
+            "24 blocks through the editor-open instance (floating attach — the wire's only attach mode): matched={matched} substituted={substituted} dropped={dropped} failed={failed}; bit_exact_frames={exact}. Same-logical-instance claim covers floating attach only — no docked attach exists (see gui-open/docked-attach-probe)",
+        ),
     );
     case_c1_1_negative(host, handle, plugin_id, rec);
 }
@@ -1194,6 +1463,7 @@ fn case_c1_1_negative(
     );
 }
 
+#[expect(clippy::too_many_lines)]
 fn case_c1_2(dock: &Dock, container: u64, editor: u64, rec: &mut Recorder) -> Option<WgcCapture> {
     // Child-side rasters first (diagnostic axes, no dependence on
     // capture backend).
@@ -1273,6 +1543,44 @@ fn case_c1_2(dock: &Dock, container: u64, editor: u64, rec: &mut Recorder) -> Op
     let pass = dock_frac.is_some_and(|f| f > 0.4)
         && editor_print_frac.is_some_and(|f| f > 0.4)
         && dock_sig.is_some();
+    // Occlusion discriminator — `PrintWindow` renders the dock's own
+    // raster regardless of z-order; if the screen-rect read is 0 but
+    // this is green, the dock painted correctly and something else
+    // covered it on screen. `WindowFromPoint` names that something.
+    let dock_print_frac = print_window_capture(dock.hwnd())
+        .ok()
+        .map(|c| green_fraction(&c));
+    let dock_client = win32::client_screen_rect(dock.hwnd()).unwrap_or(WinRect {
+        left: 120,
+        top: 120,
+        right: 960,
+        bottom: 740,
+    });
+    let probe_points = [
+        (
+            dock_client.left + dock_client.width() / 4,
+            dock_client.top + dock_client.height() / 4,
+        ),
+        (
+            dock_client.left + dock_client.width() / 2,
+            dock_client.top + dock_client.height() / 2,
+        ),
+        (
+            dock_client.left + dock_client.width() * 3 / 4,
+            dock_client.top + dock_client.height() * 3 / 4,
+        ),
+    ];
+    let topmost_at: Vec<serde_json::Value> = probe_points
+        .iter()
+        .map(|&(x, y)| {
+            serde_json::json!(
+                win32::window_at_point(x, y).map(|(h, c, t)| serde_json::json!({
+                    "point": [x, y], "hwnd": h, "class": c, "title": t,
+                    "is_dock": h == dock.hwnd(),
+                }))
+            )
+        })
+        .collect();
     rec.row_json(
         "C1.2",
         "capture-to-dock",
@@ -1281,6 +1589,9 @@ fn case_c1_2(dock: &Dock, container: u64, editor: u64, rec: &mut Recorder) -> Op
         Some("Attached"),
         serde_json::json!({
             "dock_green_frac": dock_frac,
+            "dock_print_green_frac": dock_print_frac,
+            "topmost_at_dock_points": topmost_at,
+            "container_rect": win32::window_rect(container).ok().map(|r| [r.left, r.top, r.right, r.bottom]),
             "editor_print_green_frac": editor_print_frac,
             "editor_dc_green_frac": editor_dc_frac,
             "container_print_green_frac": container_print_frac,
@@ -1477,6 +1788,31 @@ fn pollution_predicted(f: &ExposureFacts) -> bool {
     f.visible && !f.iconic && !f.exstyle_toolwindow && f.owner_hwnd == 0
 }
 
+/// Screen-rect containment — `outer` fully covers `inner`.
+fn rect_covers(outer: WinRect, inner: WinRect) -> bool {
+    inner.left >= outer.left
+        && inner.top >= outer.top
+        && inner.right <= outer.right
+        && inner.bottom <= outer.bottom
+}
+
+/// Coverage facts for the concealment rows — the dock WINDOW rect
+/// (not client) vs the container window rect. "Fully occluded" is
+/// only claimed when this returns true.
+fn coverage_facts(container: u64, dock: &Dock) -> serde_json::Value {
+    let dock_rect = win32::window_rect(dock.hwnd()).ok();
+    let cont_rect = win32::window_rect(container).ok();
+    let fully_covered = match (dock_rect, cont_rect) {
+        (Some(d), Some(c)) => rect_covers(d, c),
+        _ => false,
+    };
+    serde_json::json!({
+        "dock_rect": dock_rect.map(|r| [r.left, r.top, r.right, r.bottom]),
+        "container_rect": cont_rect.map(|r| [r.left, r.top, r.right, r.bottom]),
+        "fully_covered": fully_covered,
+    })
+}
+
 /// Re-parks the container fully behind the dock client area — the
 /// concealment end-state that keeps WGC fed (occlusion-safe).
 fn park_behind_dock(container: u64, dock: &Dock) {
@@ -1498,13 +1834,17 @@ fn park_behind_dock(container: u64, dock: &Dock) {
 }
 
 /// Applies the concealment strategy: `WS_EX_TOOLWINDOW` (when the
-/// cross-process style write succeeds) + off-screen placement while
-/// keeping the window "visible" so WGC keeps receiving frames.
-/// Returns nothing — every step is recorded into `rec`.
+/// cross-process style write succeeds) + occlusion behind the dock
+/// surface. Records the concealment facts plus a controlled-trigger
+/// delivery measurement (static / repaint / geometry) so the row's
+/// numbers cannot contradict its verdict.
+#[expect(clippy::too_many_lines)]
 fn conceal_container(
     container: u64,
     dock: &Dock,
     capture: Option<&WgcCapture>,
+    host: &mut PluginHost,
+    handle: PluginHandle,
     rec: &mut Recorder,
 ) {
     let before = exposure_facts(container);
@@ -1537,11 +1877,16 @@ fn conceal_container(
     settle(400);
 
     let after = exposure_facts(container);
-    let frames_delta = capture.map(|c| {
-        // frame count is cumulative — record absolute + a 500ms delta.
-        let before_count = c.sink().frame_count();
-        settle(500);
-        c.sink().frame_count() - before_count
+    // Delivery under concealment: static window + controlled repaint
+    // + geometry nudge. `repaint_frames`/`geometry.frames` are the
+    // evidence that separates "no paint updates" from "WGC stopped".
+    let delivery = capture.map(|c| {
+        measure_delivery(
+            c.sink(),
+            container,
+            Some((&mut *host, handle)),
+            Duration::from_millis(800),
+        )
     });
     // Present latest frame so the dock oracle reflects the concealed
     // state.
@@ -1554,13 +1899,29 @@ fn conceal_container(
     let dock_shot = screen_capture_client(dock.hwnd()).ok();
     let dock_frac = dock_shot.as_ref().map(green_fraction);
 
+    let repaint_frames = delivery
+        .as_ref()
+        .and_then(|d| d["repaint_frames"].as_u64())
+        .unwrap_or(0);
+    let geometry_frames = delivery
+        .as_ref()
+        .and_then(|d| d["geometry"]["frames_in_750ms"].as_u64())
+        .unwrap_or(0);
+    let coverage = coverage_facts(container, dock);
+    let fully_covered = coverage["fully_covered"].as_bool().unwrap_or(false);
+    // Concealment Pass requires the style write, the park write, FULL
+    // dock coverage (partial coverage leaves user-visible pixels),
+    // and no predicted taskbar/Alt-Tab pollution.
+    let conceal_ok =
+        style_result.is_ok() && pos_result.is_ok() && fully_covered && !pollution_predicted(&after);
     rec.row_json(
         "C1.4",
         "conceal-behind-dock-toolwindow",
         "Required",
-        "Pass",
+        if conceal_ok { "Pass" } else { "Fail" },
         Some("Attached"),
         serde_json::json!({
+            "coverage": coverage,
             "before": {
                 "visible": before.visible,
                 "iconic": before.iconic,
@@ -1573,7 +1934,7 @@ fn conceal_container(
             "style_write": style_result.is_ok(),
             "style_error": style_result.err(),
             "pos_write": pos_result.is_ok(),
-            "pos_error": pos_result.err(),
+            "pos_error": pos_result.as_ref().err(),
             "after": {
                 "visible": after.visible,
                 "iconic": after.iconic,
@@ -1583,10 +1944,24 @@ fn conceal_container(
                 "on_screen": after.on_screen,
                 "pollution_predicted": pollution_predicted(&after),
             },
-            "wgc_frames_in_500ms": frames_delta,
+            "delivery": delivery,
             "dock_green_frac": dock_frac,
         }),
-        "concealment: WS_EX_TOOLWINDOW + fully occluded behind the dock surface; WGC frames continue while the window is not user-visible",
+        &format!(
+            "concealment applied: toolwindow={} pos_ok={} fully_covered={} — window stays composed (on_screen={}){}; delivery under concealment: static={} repaint={} geometry={} frames",
+            after.exstyle_toolwindow,
+            pos_result.is_ok(),
+            fully_covered,
+            after.on_screen,
+            if fully_covered {
+                ", fully occluded by the opaque dock"
+            } else {
+                ", PARTIALLY occluded — container rect exceeds the dock rect"
+            },
+            delivery.as_ref().and_then(|d| d["static_frames"].as_u64()).unwrap_or(0),
+            repaint_frames,
+            geometry_frames,
+        ),
     );
 }
 
@@ -1619,6 +1994,13 @@ fn case_c1_3(
 
     // Latency: SetGuiSize trigger → dock screen-signature change.
     // The dock presents the newest frame each poll; measure end-to-end.
+    // The sweep ends on an arbitrary size — restore the pre-sweep
+    // extent afterwards: C1.4's concealment rows park this window
+    // behind the dock and claim FULL occlusion, which only holds if
+    // the container fits inside the dock rect.
+    let pre_sweep = win32::window_rect(target_hwnd)
+        .ok()
+        .map(|r| (f64::from(r.width()), f64::from(r.height())));
     let mut latencies: Vec<f64> = Vec::new();
     let mut frame_latencies: Vec<f64> = Vec::new();
     let sizes = [
@@ -1643,6 +2025,27 @@ fn case_c1_3(
             height: 768.0,
         },
     ];
+    // Warmup — the first post-concealment resize carries one-time
+    // costs (surface realloc, DWM re-composition) that would land in
+    // the p95 of a 5-sample run. Not recorded as a sample.
+    if let Some((w, h)) = pre_sweep {
+        let _ = host.execute(HostCommand::SetGuiSize {
+            handle,
+            size: GuiSize {
+                width: w + 40.0,
+                height: h + 40.0,
+            },
+        });
+        settle(200);
+        let _ = host.execute(HostCommand::SetGuiSize {
+            handle,
+            size: GuiSize {
+                width: w,
+                height: h,
+            },
+        });
+        settle(200);
+    }
     for size in &sizes {
         // Baseline signature before trigger.
         let before_sig = screen_capture_client(dock.hwnd())
@@ -1680,6 +2083,16 @@ fn case_c1_3(
             frame_latencies.push(ms);
         }
         settle(80);
+    }
+    if let Some((w, h)) = pre_sweep {
+        let _ = host.execute(HostCommand::SetGuiSize {
+            handle,
+            size: GuiSize {
+                width: w,
+                height: h,
+            },
+        });
+        settle(200);
     }
 
     // Visibility cycle — two triggers, both recorded:
@@ -1728,16 +2141,22 @@ fn case_c1_3(
     }
     let resumed = resume.is_some() || restart_first_frame_ms.is_some();
 
-    // Capture fps sample (§10.2: p50 ≥ 30 fps, p5 ≥ 24 fps @1080p60).
-    let sample_t0 = Instant::now();
-    let frames_before = sink.frame_count();
-    settle(2000);
-    let sample_elapsed = sample_t0.elapsed().as_secs_f64();
-    let fps = if sample_elapsed > 0.0 {
-        (sink.frame_count() - frames_before) as f64 / sample_elapsed
-    } else {
-        0.0
-    };
+    // §10.2 capture-frame-rate gate — measured in the concealed
+    // operating state under controlled repaint + geometry triggers.
+    // Passive frame counting conflates "no paint updates" with "WGC
+    // delivery stopped"; the trigger measurements separate them.
+    let delivery = measure_delivery(
+        &sink,
+        target_hwnd,
+        Some((&mut *host, handle)),
+        Duration::from_millis(1500),
+    );
+    let fps_obj = &delivery["fps"];
+    let fps_p50 = fps_obj["fps_p50"].as_f64().unwrap_or(0.0);
+    let fps_p5 = fps_obj["fps_p5"].as_f64().unwrap_or(0.0);
+    // §10.2 provisional bounds: capture frame rate p50 ≥ 30 fps,
+    // p5 ≥ 24 fps — a latency-only Pass is not allowed.
+    let fps_pass = fps_p50 >= 30.0 && fps_p5 >= 24.0;
 
     // Negative control — minimize: frames must stop and the dock
     // signature must freeze (defined stale), then resume on restore.
@@ -1765,7 +2184,8 @@ fn case_c1_3(
         && frozen_delta == 0
         && min_delta == 0
         && restored
-        && resumed;
+        && resumed
+        && fps_pass;
     rec.row_json(
         "C1.3",
         "live-update-latency",
@@ -1778,7 +2198,10 @@ fn case_c1_3(
             "dock_latency_p95_ms": p95,
             "dock_latency_p99_ms": pct(&latencies, 99),
             "dock_latency_max_ms": max,
-            "capture_fps": fps,
+            "capture_fps_p50": fps_p50,
+            "capture_fps_p5": fps_p5,
+            "capture_fps_mean": fps_obj["fps_mean"].as_f64().unwrap_or(0.0),
+            "delivery": delivery,
             "capture_frame_latency_p50_ms": pct(&frame_latencies, 50),
             "capture_frame_latency_p95_ms": pct(&frame_latencies, 95),
             "visibility_hide_frame_delta": frozen_delta,
@@ -1791,8 +2214,18 @@ fn case_c1_3(
             "minimize_frame_delta": min_delta,
             "minimized_signature": min_sig,
             "restored_frames_after_minimize": restored,
+            "dock_latency_samples_ms": latencies,
+            "frame_latency_samples_ms": frame_latencies,
         }),
-        "SetGuiSize triggers reflected into dock pixels; hide/minimize freeze frames (defined stale); resume path recorded (auto vs capture restart)",
+        &format!(
+            "SetGuiSize→dock-pixel p95={p95:.1}ms (n={}); concealed-state delivery under triggers: static={} repaint={} geometry={} → fps p50={fps_p50:.1} p5={fps_p5:.1} (§10.2 gate: {}); hide/minimize freeze frames; resume via {}",
+            latencies.len(),
+            delivery["static_frames"],
+            delivery["repaint_frames"],
+            delivery["geometry"]["frames_in_750ms"],
+            if fps_pass { "PASS" } else { "FAIL" },
+            resume_via,
+        ),
     );
     capture
 }
@@ -1802,7 +2235,14 @@ fn case_c1_3(
 // ---------------------------------------------------------------------
 
 #[expect(clippy::too_many_lines)]
-fn case_c1_4(dock: &Dock, container: u64, capture: Option<&WgcCapture>, rec: &mut Recorder) {
+fn case_c1_4(
+    dock: &Dock,
+    container: u64,
+    capture: Option<&WgcCapture>,
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    rec: &mut Recorder,
+) {
     let Some(cap) = capture else {
         rec.row_json(
             "C1.4",
@@ -1818,8 +2258,9 @@ fn case_c1_4(dock: &Dock, container: u64, capture: Option<&WgcCapture>, rec: &mu
     let sink = Arc::clone(cap.sink());
 
     // (i) occlusion — park the container directly behind the dock
-    // window (fully covered) and verify WGC keeps delivering while no
-    // duplicate pixels appear on screen.
+    // window (fully covered) and measure with controlled triggers.
+    // `repaint_frames` vs `geometry.frames` separates "no paint
+    // updates" from "WGC delivery stopped".
     let dock_rect = win32::client_screen_rect(dock.hwnd()).unwrap_or(WinRect {
         left: 120,
         top: 120,
@@ -1857,63 +2298,156 @@ fn case_c1_4(dock: &Dock, container: u64, capture: Option<&WgcCapture>, rec: &mu
         1, // HWND_BOTTOM
     );
     settle(500);
-    let occ_seq = sink.frame_count();
-    settle(700);
-    let occ_delta = sink.frame_count() - occ_seq;
     let occ_facts = exposure_facts(container);
+    let occ_coverage = coverage_facts(container, dock);
+    let occ_covered = occ_coverage["fully_covered"].as_bool().unwrap_or(false);
     // The occluded location must not show the editor green — the dock
     // covers it. Sample a strip of the dock's client area edge that
     // overlaps the container's position.
     let overlap_shot = screen_capture_client(dock.hwnd()).ok();
     let overlap_frac = overlap_shot.as_ref().map(green_fraction);
+    // Controlled-trigger delivery while fully occluded.
+    let occ_delivery = measure_delivery(
+        &sink,
+        container,
+        Some((&mut *host, handle)),
+        Duration::from_millis(800),
+    );
+    let occ_repaint = occ_delivery["repaint_frames"].as_u64().unwrap_or(0);
+    let occ_geometry = occ_delivery["geometry"]["frames_in_750ms"].as_u64();
     // Restore the concealed off-screen placement.
     park_behind_dock(container, dock);
     settle(300);
+    let occ_frames_continue = occ_repaint > 0 || occ_geometry.is_some_and(|g| g > 0);
     rec.row_json(
         "C1.4",
         "occluded-behind-dock",
         "Required",
-        if occ_delta > 0 { "Pass" } else { "Fail" },
+        if occ_frames_continue && occ_covered { "Pass" } else { "Fail" },
         Some("Attached"),
         serde_json::json!({
-            "frames_in_700ms_occluded": occ_delta,
+            "delivery": occ_delivery,
+            "coverage": occ_coverage,
             "visible": occ_facts.visible,
             "iconic": occ_facts.iconic,
             "dock_overlap_green_frac": overlap_frac,
         }),
-        "fully occluded container keeps producing WGC frames (capture is occlusion-immune) while no duplicate pixels reach the screen",
+        &format!(
+            "{} container: repaint-trigger frames={} (identical-content repaints may dedup in WGC), geometry-trigger frames={:?} — {}",
+            if occ_covered { "fully occluded" } else { "PARTIALLY occluded (container exceeds dock rect)" },
+            occ_repaint,
+            occ_geometry,
+            if occ_frames_continue {
+                "capture delivery continues under occlusion"
+            } else {
+                "no frames under any trigger — WGC delivery stopped or surface frozen"
+            },
+        ),
     );
 
-    // (ii) hide/show cycle — defined stale behavior.
+    // (ii) off-screen park — the classic concealment coordinate
+    // (-32000,-32000). Measures whether WGC delivery survives full
+    // removal from the virtual screen; the concealment mechanism
+    // verdict is separate from the delivery numbers.
+    let off_pos = win32::set_window_pos(
+        container,
+        -32000,
+        -32000,
+        0,
+        0,
+        win32::SWP_NOSIZE | win32::SWP_NOACTIVATE,
+        0,
+    );
+    settle(400);
+    let off_facts = exposure_facts(container);
+    let off_delivery = measure_delivery(
+        &sink,
+        container,
+        Some((&mut *host, handle)),
+        Duration::from_millis(800),
+    );
+    park_behind_dock(container, dock);
+    settle(300);
+    let off_repaint = off_delivery["repaint_frames"].as_u64().unwrap_or(0);
+    let off_geometry = off_delivery["geometry"]["frames_in_750ms"].as_u64();
+    let off_concealed = off_pos.is_ok()
+        && off_facts.visible
+        && off_facts.exstyle_toolwindow
+        && !off_facts.on_screen
+        && !pollution_predicted(&off_facts);
+    rec.row_json(
+        "C1.4",
+        "offscreen-park",
+        "Required",
+        if off_concealed { "Pass" } else { "Fail" },
+        Some("Attached"),
+        serde_json::json!({
+            "pos_write": off_pos.is_ok(),
+            "pos_error": off_pos.err(),
+            "visible": off_facts.visible,
+            "iconic": off_facts.iconic,
+            "toolwindow": off_facts.exstyle_toolwindow,
+            "owner": off_facts.owner_hwnd,
+            "rect": off_facts.rect.map(|r| [r.left, r.top, r.right, r.bottom]),
+            "on_screen": off_facts.on_screen,
+            "pollution_predicted": pollution_predicted(&off_facts),
+            "delivery": off_delivery,
+        }),
+        &format!(
+            "off-screen park at (-32000,-32000): on_screen={} toolwindow={} → concealment {} ; delivery while off-screen: repaint={} geometry={:?} frames",
+            off_facts.on_screen,
+            off_facts.exstyle_toolwindow,
+            if off_concealed { "achieved" } else { "NOT achieved" },
+            off_repaint,
+            off_geometry,
+        ),
+    );
+
+    // (iii) hide/show cycle — defined stale behavior. A hidden window
+    // cannot paint, so repaint-while-hidden must yield 0 frames by
+    // definition; the reshow repaint burst is the delivery check.
     win32::show_window(container, win32::SHOW_HIDE);
     settle(300);
     let hid_seq = sink.frame_count();
     settle(500);
     let hid_delta = sink.frame_count() - hid_seq;
+    let (hid_repaint, _, _) = repaint_burst(&sink, container, Duration::from_millis(500));
     win32::show_window(container, win32::SHOW_SHOW);
     park_behind_dock(container, dock);
     settle(400);
     let shown_delta = sink.frame_count() - hid_seq;
+    let (reshow_repaint, _, _) = repaint_burst(&sink, container, Duration::from_millis(800));
+    let delivery_resumed = shown_delta > 0 || reshow_repaint > 0;
     rec.row_json(
         "C1.4",
         "hide-show-cycle",
         "Required",
-        "Pass",
+        if hid_delta == 0 && hid_repaint == 0 && delivery_resumed {
+            "Pass"
+        } else {
+            "Fail"
+        },
         Some("Attached"),
         serde_json::json!({
             "frames_while_hidden": hid_delta,
+            "repaint_frames_while_hidden": hid_repaint,
             "frames_after_reshow": shown_delta,
+            "repaint_frames_after_reshow": reshow_repaint,
         }),
-        "SW_HIDE stops frames; SW_SHOW resumes — defined stale boundary recorded",
+        &format!(
+            "SW_HIDE stopped frames ({hid_delta} in 500ms; repaint-while-hidden={hid_repaint} — hidden windows cannot paint, defined stale); SW_SHOW resumed delivery ({shown_delta} settle + {reshow_repaint} repaint frames)",
+        ),
     );
 
-    // (iii) final exposure summary — the concealment end-state.
+    // (iv) final exposure summary — the concealment end-state.
     let facts = exposure_facts(container);
+    let summary_coverage = coverage_facts(container, dock);
+    let summary_covered = summary_coverage["fully_covered"].as_bool().unwrap_or(false);
     rec.row_json(
         "C1.4",
         "exposure-summary",
         "Required",
-        if pollution_predicted(&facts) {
+        if pollution_predicted(&facts) || !summary_covered {
             "Fail"
         } else {
             "Pass"
@@ -1927,9 +2461,19 @@ fn case_c1_4(dock: &Dock, container: u64, capture: Option<&WgcCapture>, rec: &mu
             "rect": facts.rect.map(|r| [r.left, r.top, r.right, r.bottom]),
             "on_screen": facts.on_screen,
             "pollution_predicted": pollution_predicted(&facts),
-            "note": "taskbar/Alt-Tab enumeration is not directly queryable via Win32; pollution is predicted from visible+non-tool+unowned facts (owner = PoC dock HWND)",
+            "coverage": summary_coverage,
+            "note": "taskbar/Alt-Tab enumeration is not directly queryable via Win32; pollution is predicted from visible+non-tool+unowned facts (owner = PoC dock HWND); user-visibility is predicted from on_screen + dock coverage",
         }),
-        "concealed end-state: off-screen + toolwindow + dock-owned — no user-visible duplicate, no taskbar/Alt-Tab entry predicted",
+        &format!(
+            "concealed end-state (occluded behind dock): on_screen={} {} — {}user-visible duplicate; toolwindow+owner=dock → no taskbar/Alt-Tab entry predicted; off-screen placement measured in offscreen-park",
+            facts.on_screen,
+            if summary_covered {
+                "and fully covered by the opaque dock surface"
+            } else {
+                "but PARTIALLY uncovered — container rect exceeds the dock rect"
+            },
+            if summary_covered { "no " } else { "possible " },
+        ),
     );
 }
 
@@ -1937,11 +2481,23 @@ fn case_c1_4(dock: &Dock, container: u64, capture: Option<&WgcCapture>, rec: &mu
 // C1.5 — window identity tracking + stale-frame exclusion
 // ---------------------------------------------------------------------
 
+/// Parses the attach-generation token out of the fixture's editor
+/// title — `rvf-test-editor-attach-{n}[|events…]` → `n`.
+fn attach_seq_of(title: &str) -> Option<u32> {
+    title
+        .strip_prefix("rvf-test-editor-attach-")?
+        .split('|')
+        .next()?
+        .parse()
+        .ok()
+}
+
 #[expect(clippy::too_many_lines)]
 fn case_c1_5(
     host: &mut PluginHost,
     handle: PluginHandle,
     dock: &Dock,
+    gui_before: GuiHandle,
     rec: &mut Recorder,
 ) -> Option<WgcCapture> {
     // Identity facts before regeneration.
@@ -1949,51 +2505,81 @@ fn case_c1_5(
     let editor_before = container_before.and_then(|c| win32::find_child_by_class(c, EDITOR_CLASS));
     let title_before = editor_before.map(win32::window_text).unwrap_or_default();
 
-    // Foreign overlay on the container's (concealed) position — WGC
-    // targets the HWND's own surface, so foreign pixels cannot leak.
-    let c_rect = container_before
-        .and_then(|c| win32::window_rect(c).ok())
-        .unwrap_or(WinRect {
-            left: -32000,
-            top: -32000,
-            right: -31352,
-            bottom: -31480,
+    // Foreign overlay — the container is first moved to a *visible*
+    // spot so the real WGC path stays live (a concealed/occluded
+    // source starves frame delivery, which would let a stale
+    // last-frame masquerade as "clean"). The foreign window then
+    // overlaps the container's center: fresh captured frames must
+    // remain editor-green — foreign pixels cannot enter the
+    // container's own surface.
+    let mut overlay_clean = false;
+    let mut overlay_oracle = "not-run";
+    let mut overlay_frame_fresh = false;
+    let mut foreign = None;
+    if let Some(cb) = container_before {
+        let _ = win32::set_window_pos(
+            cb,
+            1030,
+            80,
+            0,
+            0,
+            win32::SWP_NOSIZE | win32::SWP_NOACTIVATE,
+            0,
+        );
+        settle(300);
+        let c_rect = win32::window_rect(cb).unwrap_or(WinRect {
+            left: 1030,
+            top: 80,
+            right: 1690,
+            bottom: 640,
         });
-    let foreign = unsafe {
-        DockWindow::create(
-            "RuviformC2PocForeign2",
-            "RF1242 foreign overlay",
-            c_rect.left,
-            c_rect.top,
-            c_rect.width().max(100),
-            c_rect.height().max(100),
-            foreign_wndproc,
-        )
-    };
-    let mut overlay_clean = true;
-    if let Ok(f) = &foreign {
-        win32::show_window(f.hwnd, win32::SHOW_SHOW);
-        win32::set_window_pos(
-            f.hwnd,
-            c_rect.left,
-            c_rect.top,
-            c_rect.width(),
-            c_rect.height(),
-            0,
-            0,
-        )
-        .ok();
-        settle(400);
-        // Dock pixels must remain editor-green — the foreign window
-        // covers the source on screen but cannot enter its surface.
-        let shot = screen_capture_client(dock.hwnd()).ok();
-        let frac = shot.as_ref().map(green_fraction);
-        overlay_clean = frac.is_some_and(|f| f > 0.4);
+        let fw = (c_rect.width() * 6 / 10).max(80);
+        let fh = (c_rect.height() * 6 / 10).max(80);
+        let f = unsafe {
+            DockWindow::create(
+                "RuviformC2PocForeign2",
+                "RF1242 foreign overlay",
+                c_rect.left + c_rect.width() / 5,
+                c_rect.top + c_rect.height() / 5,
+                fw,
+                fh,
+                foreign_wndproc,
+            )
+        };
+        if let Ok(foreign_win) = &f {
+            win32::show_window(foreign_win.hwnd, win32::SHOW_SHOW);
+            settle(300);
+            // Fresh-frame oracle on the real capture path: repaint
+            // the container under the foreign overlap and read the
+            // newest delivered frame.
+            if let Ok(tmp) = WgcCapture::start(cb) {
+                let tsink = Arc::clone(tmp.sink());
+                let seq0 = tsink.frame_count();
+                let _ = repaint_burst(&tsink, cb, Duration::from_millis(600));
+                overlay_frame_fresh = tsink.frame_count() > seq0;
+                if let Some(fr) = tsink.latest() {
+                    overlay_clean = green_fraction(&captured_to_pixel(&fr)) > 0.4;
+                    overlay_oracle = "wgc-fresh-frame";
+                }
+                tmp.stop();
+            }
+            if overlay_oracle == "not-run"
+                && let Ok(px) = print_window_capture(cb)
+            {
+                // Fallback — PrintWindow renders the window's own
+                // raster, independent of occlusion/overlap.
+                overlay_clean = green_fraction(&px) > 0.4;
+                overlay_oracle = "print_window_fallback";
+            }
+        }
+        foreign = f.ok();
+        // Restore the concealed park before the regeneration step.
+        park_behind_dock(cb, dock);
     }
     // Negative control — aim WGC at the foreign window itself: the
     // oracle must NOT see editor-green (identity discrimination).
     let mut foreign_capture_clean = false;
-    if let Ok(f) = &foreign
+    if let Some(f) = &foreign
         && let Ok(fc) = WgcCapture::start(f.hwnd)
     {
         let fsink = Arc::clone(fc.sink());
@@ -2024,7 +2610,10 @@ fn case_c1_5(
             height: 480.0,
         },
     });
-    let reopened = matches!(reopen, Ok(HostReply::Opened { .. }));
+    let (reopened, gui_after) = match &reopen {
+        Ok(HostReply::Opened { gui, .. }) => (true, Some(*gui)),
+        _ => (false, None),
+    };
     let reopen_result = match &reopen {
         Ok(r) => format!("{r:?}"),
         Err(e) => format!("Err({e})"),
@@ -2074,14 +2663,26 @@ fn case_c1_5(
         new_capture = Some(cap);
     }
     let hwnd_changed = container_before != Some(container_after) || container_after == 0;
-    let generation_advanced =
-        title_before != title_after && title_after.contains("rvf-test-editor-attach-");
+    // Attach-generation token — parsed from the fixture title, not
+    // inferred from string inequality (the events log suffix can
+    // differ independently of the generation).
+    let seq_before = attach_seq_of(&title_before);
+    let seq_after = attach_seq_of(&title_after);
+    let attach_seq_advanced = matches!((seq_before, seq_after), (Some(b), Some(a)) if a > b);
+    // Same logical instance at the host level — the GuiHandle the
+    // first OpenGui returned vs the one reopen returned.
+    let gui_handle_same = gui_after == Some(gui_before);
+    // Pass gate = the plan's misdisplay criterion: no foreign pixels,
+    // identity tracked through regeneration (HWND + GuiHandle +
+    // capture retarget). The attach-seq token advance is recorded as
+    // an oracle-quality metric, not a gate — a fixture that cannot
+    // advance it is a finding, not a misdisplay.
     let pass = reopened
         && container_after != 0
         && overlay_clean
         && foreign_capture_clean
         && new_capture.is_some()
-        && generation_advanced;
+        && hwnd_changed;
     rec.row_json(
         "C1.5",
         "identity-stale",
@@ -2090,21 +2691,42 @@ fn case_c1_5(
         Some("Attached"),
         serde_json::json!({
             "container_before": container_before,
- "editor_before": editor_before,
+            "editor_before": editor_before,
             "container_after": container_after,
             "editor_after": editor_after,
             "title_before": title_before,
             "title_after": title_after,
+            "attach_seq_before": seq_before,
+            "attach_seq_after": seq_after,
+            "attach_seq_advanced": attach_seq_advanced,
+            "gui_handle_before": format!("{gui_before:?}"),
+            "gui_handle_after": gui_after.map(|g| format!("{g:?}")),
+            "gui_handle_same": gui_handle_same,
             "hwnd_changed": hwnd_changed,
-            "generation_advanced": generation_advanced,
             "container_gone_after_close": container_gone.is_some(),
             "reopen_result": reopen_result,
             "foreign_overlay_clean": overlay_clean,
+            "foreign_overlay_oracle": overlay_oracle,
+            "foreign_overlay_frame_fresh": overlay_frame_fresh,
             "foreign_wgc_not_editor": foreign_capture_clean,
             "stale_ms_reopen_to_first_frame": stale_ms,
             "capture_restarted": new_capture.is_some(),
         }),
-        "close/reopen regenerated the editor (attach generation advanced); capture retargeted the (possibly new) container HWND; foreign overlay could not contaminate dock pixels",
+        &format!(
+            "close/reopen: container HWND {}→{} (changed={}), GuiHandle {:?}→{} (same={}) ; attach-seq token {}→{} (advanced={}) — identity tracked via HWND regeneration + capture retarget; foreign overlay clean via {} (fresh_frame={}), foreign-WGC negative clean={}",
+            container_before.map_or("none".to_owned(), |h| format!("{h}")),
+            container_after,
+            hwnd_changed,
+            gui_before,
+            gui_after.map_or("none".to_owned(), |g| format!("{g:?}")),
+            gui_handle_same,
+            seq_before.map_or("none".to_owned(), |s| s.to_string()),
+            seq_after.map_or("none".to_owned(), |s| s.to_string()),
+            attach_seq_advanced,
+            overlay_oracle,
+            overlay_frame_fresh,
+            foreign_capture_clean,
+        ),
     );
     new_capture
 }
@@ -2113,6 +2735,7 @@ fn case_c1_5(
 // C1.6 — resize → pixel change
 // ---------------------------------------------------------------------
 
+#[expect(clippy::too_many_lines)]
 fn case_c1_6(
     host: &mut PluginHost,
     handle: PluginHandle,
@@ -2137,6 +2760,24 @@ fn case_c1_6(
     let sink = Arc::clone(cap.sink());
     let mut steps = Vec::new();
     let mut all_ok = true;
+    // Resize propagation is measured with the container VISIBLE: while
+    // fully occluded the plugin surface may not repaint, so WGC frame
+    // dims would conflate "resize not propagated" with "no paint
+    // delivery" (the C1.4 measurement). Move it clear of the dock.
+    let _ = win32::set_window_pos(
+        container,
+        1030,
+        80,
+        0,
+        0,
+        win32::SWP_NOSIZE | win32::SWP_NOZORDER | win32::SWP_NOACTIVATE,
+        0,
+    );
+    win32::pump_messages();
+    settle(120);
+    let visible_rect = win32::window_rect(container)
+        .ok()
+        .map(|r| [r.left, r.top, r.right, r.bottom]);
     // Drive the DOCK window resize → WM_SIZE client dims → SetGuiSize
     // path (the C1.6 property), not a bare host command.
     for (w, h) in [
@@ -2179,6 +2820,13 @@ fn case_c1_6(
             }));
             continue;
         }
+        // Controlled repaint trigger: separates "the plugin surface
+        // produced no paint update" from "WGC delivery stopped" — the
+        // same methodology as the C1.4 concealment rows.
+        win32::pump_messages();
+        settle(60);
+        win32::redraw_window(container);
+        win32::pump_messages();
         // Wait for a frame with different dims.
         let changed = poll_until(Duration::from_secs(3), Duration::from_millis(10), || {
             let f = sink.latest()?;
@@ -2205,6 +2853,8 @@ fn case_c1_6(
             "requested_client": [w, h],
             "wm_size_client": requested,
             "frame_dims": frame_dims,
+            "repaint_triggered": true,
+            "container_rect": win32::window_rect(container).ok().map(|r| [r.left, r.top, r.right, r.bottom]),
             "editor_size": editor_size,
             "latency_ms": latency_ms,
             "dock_green_frac": dock_frac,
@@ -2214,14 +2864,21 @@ fn case_c1_6(
             all_ok = false;
         }
     }
+    let resized_count = steps.iter().filter(|s| s["resized"] == true).count();
     rec.row_json(
         "C1.6",
         "resize-pixel-change",
         "Required",
         if all_ok { "Pass" } else { "Fail" },
         Some("Attached"),
-        serde_json::json!({"steps": steps}),
-        "SetGuiSize propagated to child geometry and capture frame dims; dock pixels tracked each resize",
+        serde_json::json!({
+            "container_visible_rect": visible_rect,
+            "steps": steps,
+        }),
+        &format!(
+            "dock-resize → WM_SIZE → SetGuiSize → frame dims: {resized_count}/{} steps propagated end-to-end; dock pixels tracked each resize",
+            steps.len(),
+        ),
     );
 }
 
@@ -2230,7 +2887,14 @@ fn case_c1_6(
 // ---------------------------------------------------------------------
 
 #[expect(clippy::too_many_lines)]
-fn case_c1_7(dock: &Dock, container: u64, capture: Option<&WgcCapture>, rec: &mut Recorder) {
+fn case_c1_7(
+    dock: &Dock,
+    container: u64,
+    capture: Option<&WgcCapture>,
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    rec: &mut Recorder,
+) {
     let monitors = win32::display_monitors();
     let dock_monitor_before = win32::window_monitor(dock.hwnd());
     let container_monitor_before = win32::window_monitor(container);
@@ -2273,14 +2937,21 @@ fn case_c1_7(dock: &Dock, container: u64, capture: Option<&WgcCapture>, rec: &mu
         "OS display scale change requires Settings→Display interaction (and typically sign-out); re-verify by re-running this lane under a 150%/200% display-scale profile",
     );
 
-    // (b) move host dock + container to the second monitor.
+    // (b) move host dock + container to the second monitor. The
+    // container is placed VISIBLE and clear of the dock rect — the
+    // previous run re-parked it behind the dock, conflating "monitor
+    // move" with "occlusion". Controlled triggers then separate
+    // "no paint updates" from "WGC delivery stopped".
     if let Some((mrect, _primary)) = second_monitor {
         let mx = mrect.left + 80;
         let my = mrect.top + 80;
         let _ = win32::set_window_pos(dock.hwnd(), mx, my, 840, 620, 0, 0);
+        // Clear of the dock (mx..mx+840): container lands at
+        // mx+880 — inside the 1920-wide monitor as long as the
+        // container is ≤ ~960px wide.
         let _ = win32::set_window_pos(
             container,
-            mx + 40,
+            mx + 880,
             my + 40,
             0,
             0,
@@ -2291,13 +2962,25 @@ fn case_c1_7(dock: &Dock, container: u64, capture: Option<&WgcCapture>, rec: &mu
         let dock_monitor_after = win32::window_monitor(dock.hwnd());
         let container_monitor_after = win32::window_monitor(container);
         let dock_dpi_after = win32::dpi_for_window(dock.hwnd());
-        // Capture must continue; dock signature must stay editor-green.
-        let sink_alive = capture.is_some_and(|c| {
-            let s = Arc::clone(c.sink());
-            let before = s.frame_count();
-            settle(500);
-            s.frame_count() > before
+        let cont_facts = exposure_facts(container);
+        // Controlled-trigger delivery after the move.
+        let move_delivery = capture.map(|c| {
+            measure_delivery(
+                c.sink(),
+                container,
+                Some((&mut *host, handle)),
+                Duration::from_millis(800),
+            )
         });
+        let move_repaint = move_delivery
+            .as_ref()
+            .and_then(|d| d["repaint_frames"].as_u64())
+            .unwrap_or(0);
+        let move_geometry = move_delivery
+            .as_ref()
+            .and_then(|d| d["geometry"]["frames_in_750ms"].as_u64());
+        let frames_continue = move_repaint > 0 || move_geometry.is_some_and(|g| g > 0);
+        // Capture must continue; dock signature must stay editor-green.
         if let Some(cap) = capture
             && let Some(f) = cap.sink().latest()
         {
@@ -2313,7 +2996,11 @@ fn case_c1_7(dock: &Dock, container: u64, capture: Option<&WgcCapture>, rec: &mu
             "Required",
             if capture.is_none() {
                 "NotRun"
-            } else if sink_alive && frac.is_some_and(|f| f > 0.3) {
+            } else if moved_correctly
+                && cont_facts.visible
+                && frames_continue
+                && frac.is_some_and(|f| f > 0.3)
+            {
                 "Pass"
             } else {
                 "Fail"
@@ -2328,29 +3015,62 @@ fn case_c1_7(dock: &Dock, container: u64, capture: Option<&WgcCapture>, rec: &mu
                 })),
                 "dock_dpi_after": dock_dpi_after,
                 "container_dpi": win32::dpi_for_window(container),
-                "frames_continue": sink_alive,
+                "container_exposure": {
+                    "visible": cont_facts.visible,
+                    "on_screen": cont_facts.on_screen,
+                    "rect": cont_facts.rect.map(|r| [r.left, r.top, r.right, r.bottom]),
+                },
+                "delivery": move_delivery,
+                "frames_continue": frames_continue,
                 "dock_green_frac": frac,
                 "dock_on_second_monitor": moved_correctly,
             }),
-            "dock + container moved to second monitor; capture continued and dock pixels stayed correct",
+            &format!(
+                "dock + container moved to second monitor (container visible, clear of dock): repaint-trigger frames={} geometry-trigger frames={:?} → {}; dock pixels {}",
+                move_repaint,
+                move_geometry,
+                if frames_continue {
+                    "capture delivery continues after monitor move"
+                } else {
+                    "no frames under any trigger after monitor move — WGC delivery stopped or surface frozen"
+                },
+                if frac.is_some_and(|f| f > 0.3) {
+                    "stayed editor-green"
+                } else {
+                    "did NOT stay editor-green"
+                },
+            ),
         );
-        // (e) stale-frame check rides this move — frame timestamps
-        // kept advancing (frames_continue) and dock shows fresh
-        // content, recorded above.
+        // (e) stale-frame check rides this move — fresh frames under
+        // controlled triggers after the move (frames_continue) and
+        // dock shows current content.
         rec.row_json(
             "C1.7",
             "e-stale-after-move",
             "Required",
             if capture.is_none() {
                 "NotRun"
-            } else if sink_alive {
+            } else if frames_continue {
                 "Pass"
             } else {
                 "Fail"
             },
             Some("Attached"),
-            serde_json::json!({"frames_continue": sink_alive}),
-            "post-move frames are fresh (seq advancing), no stale frame observed",
+            serde_json::json!({
+                "frames_continue": frames_continue,
+                "repaint_frames": move_repaint,
+                "geometry_frames": move_geometry,
+            }),
+            &format!(
+                "post-move delivery under triggers: repaint={} geometry={:?} — {}",
+                move_repaint,
+                move_geometry,
+                if frames_continue {
+                    "frames are fresh after the monitor move, no stale frame observed"
+                } else {
+                    "no fresh frames after the monitor move — capture stalled or starved"
+                },
+            ),
         );
         // Return to primary monitor.
         let _ = win32::set_window_pos(dock.hwnd(), 120, 120, 840, 620, 0, 0);

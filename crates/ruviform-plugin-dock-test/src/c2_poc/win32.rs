@@ -211,6 +211,29 @@ pub(crate) fn invalidate_now(hwnd: u64) {
     }
 }
 
+/// `RedrawWindow(hwnd, NULL, NULL,
+/// RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW)` — the
+/// controlled repaint trigger: forces `WM_PAINT`/`WM_ERASEBKGND`
+/// through the target window *and* its descendants (the plugin's
+/// editor child lives under the runner's container), synchronously
+/// draining the update region. Cross-process safe — the owning
+/// thread's message loop performs the actual paint.
+pub(crate) fn redraw_window(hwnd: u64) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+    };
+    // SAFETY: null update-rect/region = whole window; the flags are
+    // the documented invalidate+erase+children+update-now contract.
+    unsafe {
+        let _ = RedrawWindow(
+            hwnd as HWND,
+            ptr::null(),
+            ptr::null_mut(),
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+    }
+}
+
 /// `MonitorFromWindow` + `GetMonitorInfoW` — the monitor a window
 /// currently sits on (rect + primary flag).
 pub(crate) fn window_monitor(hwnd: u64) -> Option<(WinRect, bool)> {
@@ -318,6 +341,29 @@ pub(crate) fn window_pid(hwnd: u64) -> u32 {
         GetWindowThreadProcessId(hwnd as HWND, &raw mut pid);
     }
     pid
+}
+
+/// `WindowFromPoint` → `(hwnd, class, title)` — which window is
+/// topmost at a screen point. The occlusion diagnostic: names the
+/// window actually covering a measurement rect.
+pub(crate) fn window_at_point(x: i32, y: i32) -> Option<(u64, String, String)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::WindowFromPoint;
+    // SAFETY: read-only point query; null result maps to None.
+    let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
+    if hwnd.is_null() {
+        return None;
+    }
+    let h = hwnd as u64;
+    let mut buf = [0u16; 256];
+    // SAFETY: `buf` is a valid writable out-buffer.
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    let class = if n > 0 {
+        String::from_utf16_lossy(&buf[..n as usize])
+    } else {
+        String::new()
+    };
+    Some((h, class, window_text(h)))
 }
 
 /// `PostThreadMessageW(WM_QUIT)` — ends a thread's message loop
