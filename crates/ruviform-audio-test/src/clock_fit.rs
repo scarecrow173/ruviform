@@ -563,14 +563,11 @@ mod tests {
         );
     }
 
-    /// `PoC` finding (recorded for the ADR): the fixed-gain alpha-beta
-    /// servo does *not* settle — quantized tick timestamps inject a
-    /// sawtooth residual that random-walks `vel`, so the drift
-    /// estimate wanders by tens of ppm at long horizons regardless of
-    /// gain. Batch/windowed least squares is the recommended
-    /// streaming candidate for this stamp regime; alpha-beta would
-    /// need adaptive gains or a proper PLL redesign and finer
-    /// (sub-tick) timestamp resolution to be viable.
+    /// Windowed LSQ recovers drift on a *clean* series — this test
+    /// covers the clean regime only. The jitter regime is measured
+    /// separately by `windowed_window_sweep_report`, which showed
+    /// windowed error is non-monotonic in window length under periodic
+    /// jitter (no threshold rule) — jitter robustness is unresolved.
     #[test]
     fn windowed_recovers_drift_with_sufficient_window() {
         let run = run_scenario(&drift_scenario());
@@ -668,6 +665,54 @@ mod tests {
                             );
                         }
                         None => println!("{:>16} d{} {:>10} <no fit>", scenario.name, index, name),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Window-length sweep for [`EstimatorKind::Windowed`] on the
+    /// jittered and stress scenarios — the measurement behind the
+    /// ADR's "windowed jitter error is non-monotonic, no threshold"
+    /// finding. Prints the table (`--nocapture`); asserts only that
+    /// every fit is finite.
+    #[test]
+    fn windowed_window_sweep_report() {
+        let windows = [256_usize, 512, 1024, 2048, 4096];
+        for scenario in [
+            crate::clock_sync::jitter_pair(),
+            crate::clock_sync::overload(),
+            crate::clock_sync::drift_stress(),
+            crate::clock_sync::drift_pair(),
+        ] {
+            let run = run_scenario(&scenario);
+            for (index, series) in run.series.iter().enumerate() {
+                for window in windows {
+                    if window >= series.samples.len() {
+                        continue;
+                    }
+                    match fit_samples(
+                        &series.samples,
+                        series.sample_rate,
+                        series.domain,
+                        run.reference_rate,
+                        EstimatorKind::Windowed { window },
+                    ) {
+                        Some(fit) => {
+                            assert!(fit.drift_ppm_est.is_finite());
+                            println!(
+                                "{:>16} d{} w{:<5} drift_ppm={:>10.2} max_res={:>8.3} rmse={:>8.3} frames",
+                                scenario.name,
+                                index,
+                                window,
+                                fit.drift_ppm_est,
+                                fit.max_residual_frames,
+                                fit.rmse_frames,
+                            );
+                        }
+                        None => {
+                            println!("{:>16} d{} w{:<5} <no fit>", scenario.name, index, window);
+                        }
                     }
                 }
             }

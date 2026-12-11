@@ -333,11 +333,11 @@ pub enum SyncDegradationPolicy {
 | 論点 | 本設計での扱い | 移管先 / 解除条件 | リスク |
 | --- | --- | --- | --- |
 | 採用 Backend（cross-device clock evidence を報告できる backend） | **未決・要実測** — capability は型で表現・実装済み（`clock_sync_capability()`）だが、どの backend が `domain_identification`/`timestamp_reporting`/`drift_observability`/`cross_clock_evidence` を実際に報告できるかは未計測 | 実 2-Device scenario（改訂後 Issue 詳細）で OS/Backend を測定・決裁 | capability が常に `Unsupported`/`Unknown` に留まり `Incomparable` が既定になる |
-| PLL/drift 推定アルゴリズム | **Slice 1 で計測済み → ADR D1 で決定（proposed）** — Windowed LSQ（streaming・window≥~2048）と Batch LSQ（offline 較正）を採用、Endpoint/固定 gain AlphaBeta は計測で棄却 | ADR 批准 + 実 drift 特性での再評価 | model が実 drift を捉えられず `error_budget` が過大または無効 |
+| PLL/drift 推定アルゴリズム | **Slice 1 で計測済み → ADR D1 で決定（proposed）** — Batch LSQ（offline 較正・jitter 耐性実証済み）採用、Windowed LSQ は clean/低 jitter の streaming 候補に限定（jitter 下は window 長非単調で閾値無し・未解決）、Endpoint/固定 gain AlphaBeta は計測で棄却 | ADR 批准 + jitter 耐性推定器の設計 + 実 drift 特性での再評価 | model が実 drift を捉えられず `error_budget` が過大または無効 |
 | Resampler アルゴリズム選択 | **Slice 1 で計測済み → ADR D2 で決定（proposed）** — 静的有理比は f64 `ResamplePlan`（−116 dBFS）採用・`LinearResampler`（f32, −31 dBFS）は derived path から除外。drift 時変動比は現行候補で不可能と確定 → 次 Slice で variable-step/2 段構成を設計 | drift resampler 設計 Slice | RT budget 超過または品質不足 |
-| 最大 Drift（ppm）対応範囲 | **Slice 1 で計測済み → ADR D6 で 2000 ppm を提案（proposed）** — LSQ/Windowed は ±2000 ppm を <0.5 ppm で捕捉。超過は `Incomparable`/degrade | 実 2-Device scenario での再評価 | range 外で `FailStop` 多発または `Incomparable` 既定 |
+| 最大 Drift（ppm）対応範囲 | **Slice 1 で計測済み → ADR D6 で 2000 ppm を提案（proposed）** — LSQ/Windowed は ±2000 ppm を clean で <0.75 ppm で捕捉。超過は `Incomparable`/degrade | 実 2-Device scenario での再評価 | range 外で `FailStop` 多発または `Incomparable` 既定 |
 | Time Domain / FP 精度 | **Slice 1 で決定（ADR D3/D4、proposed）** — 参照グリッド上 engine frame 権威・`ClockRateModel` 厳密有理数・f64 は非 RT 計測と f64 resampler のみ | ADR 批准 | 精度不足または過剰設計（f64 依存の混入）— 契約型は既に厳密有理数で実装済み |
-| Latency/Buffer Budget 数値 | **一部決定（ADR D5、proposed）** — `max_buffer_frames ≥ 2048` を提案。実 backend の timestamp 分解能・delivery ジッタ・真の latency は未計測 | 実 2-Device scenario + ADR 確定 | jitter 吸収不足で `CoverageGap`/`drop_candidates` 多発 |
+| Latency/Buffer Budget 数値 | **未確定・要実測** — windowed の jitter 耐性が未解決のため推定器由来の buffer 下限を現時点で導けない。実 backend の timestamp 分解能・delivery ジッタ・真の latency は未計測 | jitter 耐性推定器の決定 + 実 2-Device scenario | jitter 吸収不足で `CoverageGap`/`drop_candidates` 多発 |
 | ~~Activation Gate~~ | **2026-12-11 Issue 改訂で廃止** — 旧 Acceptance 要件。実 2-Device scenario・#251 Gap 測定は改訂後本文の詳細項目として残る | — | — |
 | module 配置の最終確定 | **Slice 1 で実装済み** — `media-core::clock_sync`、`media-io::derived`、`audio-core` `clock_sync_capability()`、`audio-test::clock_sync`/`clock_fit` | 命名変更が必要になった場合のみ | 低リスク |
 
@@ -367,6 +367,6 @@ pub enum SyncDegradationPolicy {
 
 ### 計測結果の要約（詳細は ADR）
 
-- 推定器: Batch LSQ が最良（clean <1 ppm、jitter ~0.8 ppm、±2000 ppm 捕捉）。Windowed LSQ は window≥~2048 で streaming 候補。Endpoint・固定 gain AlphaBeta は計測で棄却。不連続を跨ぐ単一 fit は必ず破綻 → `ClockGap` 駆動の区間分割が必須。
+- 推定器: Batch LSQ が最良（clean <1 ppm、jitter ~0.8 ppm、±2000 ppm 捕捉）。Windowed LSQ は clean drift で w256〜 ~0.4 ppm と有効だが、**jitter 下は window 長に対し非単調で閾値則を持たない**（window sweep 実測: jitter_pair w512→−5.74 / w4096→29.19、overload w1024→−39.26 / w2048→−42.69）→ clean/低 jitter の streaming 候補に限定し jitter 耐性は次 Slice。Endpoint・固定 gain AlphaBeta は計測で棄却。不連続を跨ぐ単一 fit は必ず破綻 → `ClockGap` 駆動の区間分割が必須。
 - Resampler: polyphase −116.4 dBFS vs linear −31.2 dBFS。静的有理比は `ResamplePlan` 採用、`LinearResampler` は derived path から除外。drift 任意 ppm は係数表 ~13 MB で非現実的・整数近似は ppm 誤差 → 時変動比 resampler は次 Slice の設計課題。
-- 予算: `max_drift_ppm=2000`・`max_buffer_frames≥2048` を提案。実 backend の timestamp 分解能・delivery ジッタ・真の latency/CPU は未決・要実測。
+- 予算: `max_drift_ppm=2000` を提案（clean で <0.75 ppm 実測）。`max_buffer_frames` は windowed の jitter 耐性未解決により**未確定・要実測**。実 backend の timestamp 分解能・delivery ジッタ・真の latency/CPU は未決・要実測。
