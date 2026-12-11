@@ -13,6 +13,7 @@ relations:
   refines:
     - "docs/adr/issue-1242-native-dock-architecture.md"
     - "docs/designs/rf1242-docked-attach-boundary.md"
+    - "evidence/rf1242/poc-phase0-plan.md"
   verified-by:
     - "evidence/rf1242/docked-capability-boundary.json"
 metadata:
@@ -48,10 +49,32 @@ advertisement」として production runner の既定動作とは分離して
 | Compose | host 側で取得 texture を dock 領域へ描画（GPUI surface node または最小 DComp 実装 — 検証用に最小限でよい） |
 | Input | 第一候補は wire verb（`SendGuiKey`/`SetGuiFocus`）の child window への配送を child runner が OS 入力として再現する方式。実 OS 入力転送（focus された child window への `SendInput`/message 投稿）は比較対象として別途評価 |
 
+## 判定軸（Requirement / Verification Verdict / Runtime Outcome）
+
+各 case の記録は次の 3 軸を**独立に**扱う（directive §5.13）。
+`Degraded` は Runtime Outcome であり Verification Verdict では
+ない — Degraded を Native Dock Pass に昇格させない。
+
+- **Requirement**: `Required` / `Deferred` / `NotApplicable` —
+  その case が要求する性質の扱い。`Required → Deferred` への
+  変更は人間の承認を要し、PoC 結果を見て事後的に緩めない
+- **Verification Verdict**: `Pass` / `Fail` / `NotRun` /
+  `Unsupported` — 検証実施の結果。fallback 契約の正しさは
+  ここで Pass/Fail になる（例: `Unsupported` を typed で返す、
+  明示 fallback が定義通り動く）
+- **Runtime Outcome**: `Attached` / `Degraded` / `Failed` /
+  `Closed` / `Recovering` / `Unavailable` — 実行時に観測される
+  状態。例: Docked 要求 → child が `GUI_DOCKED` 未広告 →
+  `OpenGui{Docked}` が `Unsupported`（Fallback 契約 Pass）→
+  `open_or_degrade` が `Degraded{Floating}` を返す（Runtime
+  Outcome Degraded）。この場合 **Native Dock 要求は未達**であり、
+  fallback 契約の Pass と Runtime の Degraded は両立する
+
 ## Positive Case（成立性の必須項目）
 
 各項目は「実施できた」ではなく「独立 oracle で観測できた」を
-合格条件とする。
+合格条件とする。上表の Verification Verdict が `Pass` の場合に
+限り、その case が対象とする Requirement の成立を主張できる。
 
 | # | Case | 合格条件 |
 | --- | --- | --- |
@@ -80,15 +103,18 @@ resource の継続範囲をそれぞれ独立に評価する。
 | N6 | Detach failure | surface detach が失敗した場合の defined verdict と resource 後始末 |
 | N7 | Close 中の異常終了 | close verb 実行中の child crash で host が defined failure に収束し resource が残らない |
 | N8 | Unsupported capability | `GUI_DOCKED` 未広告 child への `OpenGui{Docked}` が wire v15 gate で typed `Unsupported`（既存 pin の維持 — PoC でも regression 確認） |
-| N9 | 明示 fallback | `open_or_degrade` 経路が `Degraded{Floating}` + `OpenOutcome::Degraded` を返し、docked PASS に数えないこと |
+| N9 | 明示 fallback | `open_or_degrade` 経路が `Degraded{Floating}` + `OpenOutcome::Degraded` を返す — Verification Verdict（fallback 契約）= Pass でも Runtime Outcome = Degraded であり、Native Dock 要求は未達のまま記録する（§5.13） |
 
 ## 実施形態
 
 - **lane**: `crates/ruviform-plugin-dock-test` の real-window
   scenario 機構（`plugin-dock-real-scenario`）を拡張するか、
   専用の PoC bin/lane を新設する。JSONL evidence 慣行
-  （`evidence/rf1242/`）に従い、各 case の verdict
-  （Pass/Fail/NotRun/Unsupported/Degraded）を機械可読で残す
+  （`evidence/rf1242/`）に従い、各 case の Requirement・
+  Verification Verdict（Pass/Fail/NotRun/Unsupported）・
+  Runtime Outcome（Attached/Degraded/Failed/Closed/Recovering/
+  Unavailable）を独立軸で機械可読に残す — `Degraded` を
+  verdict として記録しない（§5.13）
 - **環境**: Windows 実機のみ。headless 環境では全 case `NotRun` +
   `environment_blocked` を記録し、Pass を主張しない
 - **優先順位**: P1–P3（audio・表示・live 性）→ P4–P6（入力・

@@ -6,6 +6,8 @@ Issueの起票・改訂、設計、実装、テスト、レビュー、受入判
 
 作業開始時は、検証・受入方針を `POLICIES.md`、タスク名・引数を `mise.toml`、Rust Workspace の構成を `Cargo.toml` で確認する。詳細をこのファイルに重複記載しない。
 
+検証・Issue完了・Consumer追従の判断は現行 `POLICIES.md` を正本とする。起票済みのRuviform IssueはConsumerの利用・実証を待たずに進め、Daily Full CIの結果待ちをIssue Close条件にしない。YAGNIは起票済みの共通基盤要件を保留する理由にしない。
+
 このリポジトリは Ruviform — Rust を中心とした再利用可能なマルチメディア共通基盤です。
 このファイルは、エージェント向けの作業入口とリポジトリ固有の実装上の注意、開発ツールの参照先を案内します。
 
@@ -123,7 +125,7 @@ mise exec -- apm install --frozen
 
 ### 検証入口
 
-- 検証タスクの対応表・CI lane 構成・Consumer 影響分類の運用詳細は [docs/development-environment.md](docs/development-environment.md) を参照。cargo コマンドは直接実行せず、`mise.toml` のタスクを `mise run <task>` 経由で呼ぶ（ローカル開発と CI で同一入口）。
+- 検証タスクの対応表・CI lane 構成・Consumer 影響分類の運用詳細（完了条件は現行 `POLICIES.md` を優先）は [docs/development-environment.md](docs/development-environment.md) を参照。cargo コマンドは直接実行せず、`mise.toml` のタスクを `mise run <task>` 経由で呼ぶ（ローカル開発と CI で同一入口）。
 
 ### Rust実装上の注意
 
