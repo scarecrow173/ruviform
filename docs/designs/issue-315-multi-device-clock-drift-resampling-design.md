@@ -6,7 +6,7 @@ lifecycle: "draft"
 title: "Issue #315 Multi-device Audio Clock / Drift・Resampling Generic Capability — product-neutral contract design"
 created: "2026-12-11"
 updated: "2026-12-11"
-owners: []
+owners: ["scarecrow173"]
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/315"
@@ -73,7 +73,7 @@ Issue #187/#251 が確立した同一 Clock Domain の Input/Duplex 契約（`Cl
 | device 境界 | `ruviform-audio-core::device` | stream が報告する `ClockSyncCapability` 照会（additive・default は正直な unsupported/unknown）、`ClockSyncRequest` の受理形 |
 | 実行 | consumer/engine + `ruviform-dsp`/`ruviform-numeric`/`ruviform-audio-test` | drift 推定（非 RT）、resample plan 生成、`VirtualClock` による deterministic scenario |
 
-依存方向は `media-core` ← `audio-core` ← consumer のまま。`dsp`/`numeric` は media-core 依存を維持し、device 層は resampler 実装を知らない（plan/params の provenance 文字列のみ運ぶ）。drift 推定アルゴリズムは media-core に置かない — 観測 primitive（`observe_timing`）は再利用するが、model 構築は非 RT の consumer/engine 責務。
+依存方向は `media-core` ← `audio-core` ← consumer のまま。`ruviform-dsp` は media-core 依存、`ruviform-numeric` は std のみの primitives 層（依存なし）を維持し、device 層は resampler 実装を知らない（plan/params の provenance 文字列のみ運ぶ）。drift 推定アルゴリズムは media-core に置かない — 観測 primitive（`observe_timing`）は再利用するが、model 構築は非 RT の consumer/engine 責務。
 
 ### D2. `ClockRelation` — domain 間関係の 3 値 + evidence
 
