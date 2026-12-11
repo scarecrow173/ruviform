@@ -98,6 +98,7 @@ Directory: `docs/adr`
 | ADR-034JZVID00000000000002 | A/V 同期判定ポリシー（audio master + PTS 追従） | accepted | [video-av-sync-policy.md](./video-av-sync-policy.md) |
 | ADR-034JcidaiOOip5EhNPOnDI | video-proc カーネル API 形状と色変換・HDR 対応範囲 | accepted | [video-proc-kernel-api-and-color-hdr-scope.md](./video-proc-kernel-api-and-color-hdr-scope.md) |
 | ADR-034JNYt58J8NlUkn6RfJMs | workspace MSRV 引上げ（1.85 → 1.89）と fearless_simd 本番昇格の解禁 | accepted | [workspace-msrv-1-85-1-89-fearless-simd.md](./workspace-msrv-1-85-1-89-fearless-simd.md) |
+| ADR-20261211-rf318-control-chunk-wire | Issue #318 audio-rate control delivery — Event Chunks wire representation selection | accepted | [issue-318-audio-rate-control-chunk-wire.md](./issue-318-audio-rate-control-chunk-wire.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 

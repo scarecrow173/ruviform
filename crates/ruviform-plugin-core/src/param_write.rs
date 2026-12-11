@@ -101,6 +101,12 @@ pub enum ParamWriteMeans {
     /// or [`check_param_write_for`] alone checks flags only — the
     /// known boundary this split accepts.
     ///
+    /// The means names the *request*; the class actually delivered is
+    /// a property of the chosen wire — e.g. a per-sample
+    /// [`crate::ControlChunkGrid`] reaches `AudioRateStream` while a
+    /// coarser grid is honestly `FrameAccurateEvent` (see
+    /// [`crate::ControlChunkGrid::delivered_class`]).
+    ///
     /// [`ControlDeliveryClass::AudioRateStream`]:
     ///     crate::ControlDeliveryClass::AudioRateStream
     /// [`ParamFlags::AUTOMATABLE`]: crate::ParamFlags::AUTOMATABLE
