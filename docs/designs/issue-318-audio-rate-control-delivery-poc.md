@@ -5,7 +5,7 @@ status: "draft"
 lifecycle: "draft"
 title: "Issue #318 Audio-rate Control Delivery — 検証 Scenario・予算項目定義と Param Ramp / Event Chunks / Per-sample Buffer PoC/Benchmark 計測報告"
 created: "2026-12-11"
-updated: "2026-12-11"
+updated: "2026-12-12"
 owners:
   - "scarecrow173"
 relations:
@@ -62,9 +62,9 @@ stream 間は `phase_step_frames` で位相をずらし、per-sample の
 | Scenario | sample_rate | block_frames | streams | period_frames | chunk stride | 値域 | 状態 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | SCN-A（計測済み） | 48 kHz | 512 | 4 | 8 192（≈170 ms、segment 4 096 f） | 8 / 32 / 128 / 512 を sweep | [0.2, 0.8] | `ControlDeliveryScenario::RF_TEST_48K_512`、本書 §3 の計測対象 |
-| SCN-B（定義のみ） | 48 kHz | 128（`min_frames` 側の小 block） | 2 | 8 192 | 32 | [0.2, 0.8] | 小 block での per-block 固定費比率を次 Slice で計測 |
-| SCN-C（定義のみ） | 48 kHz | 512 | 16 | 8 192 | 32 | [0.2, 0.8] | stream 数スケーリング（全方式ほぼ線形、buffer の wire が ×4）を次 Slice で計測 |
-| SCN-D（定義のみ） | —（offline render） | 512 | 4 | 8 192 | — | [0.2, 0.8] | D7 の別評価 mode — authored shape の宣言精度評価。offline lane での検証は次 Slice |
+| SCN-B（計測済み） | 48 kHz | 128（`min_frames` 側の小 block） | 2 | 8 192 | 32 | [0.2, 0.8] | `ControlDeliveryScenario::RF_TEST_48K_128`（`phase_step = period/streams` の even-spread 則）— §3b の計測対象 |
+| SCN-C（計測済み） | 48 kHz | 512 | 16 | 8 192 | 32 | [0.2, 0.8] | `ControlDeliveryScenario::RF_TEST_48K_512_S16`（同 even-spread 則）— §3b の計測対象 |
+| SCN-D（計測済み） | —（offline render） | 512 | 4 | 8 192 | — | [0.2, 0.8] | D7 の別評価 mode — `SegmentLawDelivery` が authored `ControlShape` を `law_value` で宣言精度評価。§3b で consume コストと精度を計測 |
 
 SCN-A を一次計測対象に選んだ根拠: 512 frame は bridge の
 scheduled-control テストが使う `max_frames` 代表値、4 stream は
@@ -130,6 +130,85 @@ consume = plugin 側）。
 - **合計 CPU は全方式とも block 周期の 0.07% 以下** — この規模では
   CPU は方式選択の決定打にならず、wire bytes・精度・ABI 複雑度が
   優位を決める。
+
+## SCN-B/C/D・f32 wire・segment-law 計測（2026-12-12 run）
+
+環境・生データ: `evidence/rf318/control_delivery_poc-bench-2026-12-12.txt`
+（同一環境: Windows 11 x64、i9-9900K、rustc 1.99.1、criterion 0.8.2、
+`sample_size=20`、各 cell は 64 block/iter）。bench は scenario を
+`BenchmarkId` パラメータ化し、`segment_law`（SCN-D の宣言精度評価
+mode）と `per_sample_buffer_f32`（f32 wire 変種）を追加した。
+iter 時間を 64 で割った per-block 換算。
+
+### wire bytes / resident（解析値、全 scenario）
+
+| scenario | block×streams | ramp transient/resident | chunks/32 transient/resident | buf64 transient | buf32 transient | segment_law transient/resident |
+| --- | --- | --- | --- | --- | --- | --- |
+| SCN-A | 512×4 | 64 B / 128 B | 3 072 B / 3 296 B | 16 384 B | 8 192 B | 64 B / 128 B |
+| SCN-B | 128×2 | 64 B / 64 B | 384 B / 496 B | 2 048 B | 1 024 B | 64 B / 96 B |
+| SCN-C | 512×16 | 64 B / 512 B | 12 288 B / 13 184 B | 65 536 B | 32 768 B | 64 B / 320 B |
+
+- f32 wire は buf64 のちょうど半分（全 scenario で確認）。
+- segment_law の transient は ramp と同一（同じ segment-plan
+  descriptor を ship）。resident は `LawCursor`（16 B）×streams
+  + 共有 `ControlShape`×2（64 B）— per-stream cursor は ramp の
+  `RampCursor`（32 B）の半分だが shape 固定費を含むため、stream
+  数の少ない scenario では ramp より大きく、多いほど小さくなる
+  （scn_b 96 B > ramp 64 B、scn_c 320 B < ramp 512 B、scn_a は
+  同値 128 B）。
+
+### per-block 時間（iter/64、中央値）
+
+| cell | SCN-A | SCN-B | SCN-C |
+| --- | --- | --- | --- |
+| param_ramp produce / consume | 37.5 ns / 1.70 µs | 24.7 ns / 199 ns | 142 ns / 6.80 µs |
+| event_chunks stride_8 prod / cons | 1.53 µs / 2.28 µs | 180 ns / 257 ns | 9.46 µs / 13.65 µs |
+| event_chunks stride_32 prod / cons | 346 ns / 1.70 µs | 78.8 ns / 253 ns | 1.97 µs / 6.81 µs |
+| event_chunks stride_128 prod / cons | 97.4 ns / 1.56 µs | 28.7 ns / 115 ns | 355 ns / 6.32 µs |
+| event_chunks stride_512 prod / cons | 41.0 ns / 0.73 µs | 13.9 ns / 190 ns | 105 ns / 3.06 µs |
+| per_sample_buf64 prod / cons | 7.84 µs / 207 ns | 912 ns / 21.9 ns | 28.8 µs / 1.19 µs |
+| per_sample_buf32 prod / cons | 8.59 µs / 259 ns | 1.07 µs / 34.1 ns | 34.2 µs / 1.45 µs |
+| segment_law prod / cons | 37.6 ns / 2.92 µs | 16.8 ns / 398 ns | 142 ns / 11.66 µs |
+| reference ideal_eval（block 換算） | 11.4 µs | 1.42 µs | 44.9 µs |
+
+### 読み取り
+
+- **SCN-B（小 block）**: consume の per-sample コストは SCN-A と
+  ほぼ同率（ramp ≈0.8 ns/sample-stream）だが、block あたりの絶対
+  時間はサンプル数に比例して縮む。per-block 固定費（produce の
+  boundary 走査・cursor 初期化）が相対的に重くなる分、stride_512
+  のような疎 grid では produce が 13.9 ns/block と最小になる。
+  block 周期（128 f = 2.67 ms、0.04% ≈ 1.07 µs）に対し、consume
+  全経路と f64 wire の produce は閾値内に収まる。f32 buffer
+  produce（≈1.07 µs/block ≈0.040%）と oracle reference
+  （≈1.42 µs/block ≈0.053%）は境界上〜微超過だが、1% 予算を
+  大きく下回る。
+- **SCN-C（16 stream）**: ほぼ線列スケーリングを確認。buffer の
+  wire は 64 KB/block（SCN-A の ×4、予測通り）。consume は全方式
+  stream 数に比例（ramp 6.80 µs、chunks stride32 6.81 µs）。
+  最悪ケースの buffer produce 28.8 µs/block でも 10.67 ms 周期の
+  0.27% — 1% 予算内。
+- **SCN-D / segment_law**: authored `ControlShape` の
+  `law_value(progress)` per-sample 評価は **≈1.4–1.5 ns/sample-
+  stream**（SCN-A 1.42、SCN-B 1.55、SCN-C 1.42）で、ramp の
+  incremental 則（≈0.8）より約 1.8 倍、oracle `ideal` 評価
+  （≈5.6 ns/sample-stream）より約 4 倍安い。宣言精度経路は offline
+  でも十分軽量かつ deterministic（unit test で ideal との
+  max abs error < 1e-12、seek 再充填も一致を確認）。
+- **consumer 生成則の直接評価コスト**: `segment_law` consume の
+  per-sample 則評価（≈1.4 ns/sample-stream）が、buffer produce が
+  使う oracle `ideal`（≈5.6 ns/sample-stream、上限寄り）の直接
+  評価版に相当する — 実装の segment 則直接評価は oracle 比で
+  約 4 倍安く、SCN-A buffer produce の 7.84 µs は直接評価なら
+  ≈2.9 µs 規模に下がる見込み（ramp incremental なら ≈1.7 µs）。
+- **f32 wire**: wire bytes は正確に半減するが、consume は f64 copy
+  （memcpy 相当）より element-wise widen で **僅かに遅い**
+  （SCN-A 259 vs 207 ns、SCN-C 1.45 vs 1.19 µs）。produce も
+  `as f32` narrowing 分だけ同等〜微増。精度は f32 量子化で
+  <1e-6（unit test、chunk staircase 4.7e-3 より遥かに小さい）。
+  buffer は既に最悪 wire 候補なので f32 化は順位を変えない —
+  「wire bytes 半減 vsわずかな consume 増と f32 精度」のトレード
+  として記録するに留める。
 
 ## 選択肢の整理（型・ABI・Rate Conversion・Smoothing・Quantization）
 
@@ -223,13 +302,22 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   `Verified` になれるのは実測後のみ（D8）。
 - `max_rate`/`latency_frames`/`resource_budget` の backend 別実測値
   — 現状は全て `None`/0 の誠実な未報告。
-- f32 wire 表現の計測（buffer の wire bytes 半減との精度トレード）。
+- ~~f32 wire 表現の計測~~ — §3b で計測済み。wire bytes は正確に
+  半減するが consume は element-wise widen で微増、精度は f32
+  量子化 <1e-6。buffer が既に最悪 wire 候補のため順位不変の
+  トレードとして記録。
 - `AudioSample` domain と `BlockContract`/`CallPartition` の整合規則。
 - quantization 報告の adapter surfacing（VST3 `stepCount`/CLAP
   enum/values）。
-- SCN-B/C/D の計測（小 block・高 stream 数・offline mode）。
-- consumer 側生成則の実装評価（segment 則の直接評価による
-  produce コストの実測 — 本 PoC の oracle 評価は上限寄り）。
+- ~~SCN-B/C/D の計測~~ — §3b で計測済み。SCN-B は小 block で
+  per-block 固定費が相対的に重いこと、SCN-C はほぼ線列
+  スケーリング（buffer wire ×4=64 KB/block）を確認。SCN-D は
+  `SegmentLawDelivery` の `law_value` 宣言精度評価で
+  ≈1.4 ns/sample-stream・ideal 比 <1e-12・seek 再充填一致を確認。
+- ~~consumer 側生成則の実装評価~~ — §3b の `segment_law` consume
+  が segment 則直接評価の per-sample コスト（≈1.4 ns/sample-
+  stream、oracle 比約 4 倍安）を実測。buffer produce の oracle
+  評価が上限寄りであることの定量裏付けになった。
 
 ## Verification Notes
 
@@ -241,5 +329,14 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
 - [x] 既存 control 契約（#186/#190/#196/#307/#1200）の型・doc・
   wire 形状を変更していない（additive のみ）
 - [x] 未計測項目を実測と偽っていない — backend capability の数値は
-  全て `None`/0、SCN-B/C/D は「定義のみ」と明記
+  全て `None`/0 のまま（未認定 backend を `Verified` に見せない）。
+  SCN-B/C/D は 2026-12-12 run で実測済み（§3b と
+  `evidence/rf318/control_delivery_poc-bench-2026-12-12.txt` 参照）
 - [x] `docs/designs/README.md` index に本書の行を追加
+- [x] 2026-12-12 slice: SCN-B/C/D scenario・`SegmentLawDelivery`
+  （SCN-D 宣言精度評価）・`F32BufferDelivery`（f32 wire）を
+  `control_delivery_poc` に additive 追加し bench を scenario
+  パラメータ化。`cargo bench` を `evidence/rf318/
+  control_delivery_poc-bench-2026-12-12.txt` に保存。unit test
+  13 件 + `rt_` no-alloc lane Pass。`delivered_class()` 帰属規則・
+  capability gate・既存 wire 型は不変（計測 scaffolding のみ）。
