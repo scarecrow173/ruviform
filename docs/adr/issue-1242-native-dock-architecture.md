@@ -19,6 +19,7 @@ relations:
     - "docs/designs/rf1242-docked-attach-boundary.md"
   derived-by:
     - "docs/designs/rf1242-native-dock-poc.md"
+    - "evidence/rf1242/poc-phase0-plan.md"
   related:
     - "docs/designs/issue-389-plugin-editor-session.md"
     - "docs/designs/issue-630-editor-verbs.md"
@@ -77,12 +78,66 @@ child process で serve し、editor を host の dock 領域へ native 表示
 | R9 | OS 別成立性 | 対象 OS（最低 Windows、可能なら macOS/Linux）で機構が存在する |
 | R10 | 規格別成立性 | VST3/CLAP の双方で plugin 側改変なしまたは最小改変で成立する |
 
-**Instance 同一性の規格別意味論**: VST3 では `IPlugView`（editor）と
-`IAudioProcessor`（DSP）は別 interface object であり、process を
-分けても「同一 plugin instance」の製品意味論は保てる — CLAP の
-`clap_plugin_gui` と audio callback も同様に分離可能である。
-wire の `instance` handle + `OpenGui` + `ParentLease` は既にこの
-「論理 instance」粒度を model 化している。
+**Instance 同一性の規格別意味論**: 「同一論理 Instance」と
+「同一物理 process / 同一 ABI object / 同一 controller thread」は
+別の軸である。規格 interface が分かれていることだけを理由に、
+任意の process 分離が instance 意味論を保つとは仮定しない —
+詳細は後述「Plugin Instance の意味論」を参照。wire の
+`instance` handle + `OpenGui` + `ParentLease` はこの「論理
+instance」粒度を model 化している。
+
+### Plugin Instance の意味論（directive §5.3）
+
+規格構造と Ruviform Logical Instance の対応を確認した結果を
+記録する。ここでの「Logical Instance」は、host が 1 つの plugin
+実体として扱う単位 — `PluginHandle`（slot+generation）↔ wire
+v2+ の `u32 instance` envelope（child 内 registry key、
+`WIRE_MAX_INSTANCES = 64`）↔ runner registry entry ↔ adapter の
+`Plugin` 実装 ↔ 中立 `Plugin` trait（`PluginProcessor` RT +
+GUI/state hook）である。
+
+- **VST3**: `IPluginFactory::createInstance` は class id ごとに
+  object を生成する。component class（`IComponent` +
+  `IAudioProcessor`）が DSP/state を持ち、
+  `IComponent::getControllerClassId` が controller class id を
+  返す。controller は component と同一 CID（single-component —
+  `IEditController` が component object の別 interface）または
+  別 CID（two-component — 別 object）のいずれかで、いずれも
+  `ruviform-plugin-vst3` は同一 module load・同一 process 内で
+  instantiate する。`IEditController::createView("editor")` が
+  `IPlugView` を生成し editor surface は controller が所有する。
+  parameter 通知は `IComponentHandler`（plugin→host）、state は
+  `IComponent`/`IEditController` の `getState`/`setState` が担い、
+  component と controller は規格上「対」として振る舞う — 片方
+  だけを別 process に置くと、この同期面が process boundary を
+  越える新規 protocol を要し、規格が保証しない分離を仮定する
+  ことになる。
+- **CLAP**: `clap_plugin_entry` → factory `create` →
+  `clap_plugin_t` 1 instance。`plugin.init` が返す
+  `clap_plugin_shared`/`clap_plugin_main_thread`/
+  `clap_plugin_audio_processor` の 3 handle は全て同一
+  `clap_plugin_t` に bind される。extension（`clap.ext.params`/
+  `audio-ports`/`gui`/`state`/`thread-check` 等）は instance の
+  handle 経由で query し、GUI は `clap.ext.gui`
+  （`clap_plugin_gui`）の `gui_create`/`set_parent`/`show` を
+  `[main-thread]` handle 経由で呼ぶ — audio processor handle
+  とは別 thread 規約だが、同一 plugin instance に属する。
+- **Ruviform adapter**: `Vst3Plugin` は component(+`IAudioProcessor`)
+  と controller(+`view`) の対を、`ClapPlugin` は `clap_plugin_t`
+  とその shared/main_thread/audio_processor handle・gui
+  extension を、いずれも 1 Logical Instance として同一 process
+  内に保持する。
+
+**C2 の process 配置方針**: DSP・State・Editor を可能な限り
+同一 Child Process に保持し、host 側へは表示・操作面
+（capture 対象 surface と input relay）のみを提供する。これは
+規格の instance 構造（VST3 の component/controller 対、CLAP の
+単一 `clap_plugin_t` + extension 群）と一致し、instance を
+規格非保証の粒度で分割しない。child process は runner であり、
+wire `instance` handle が論理 instance を指す — 1 child が複数
+instance を host する現行 registry 構造（Bundled/Dedicated
+isolation）はそのまま適用でき、instance ごとの DSP/state/editor
+共存が C2 の前提となる。
 
 ## Considered Options
 
@@ -168,25 +223,32 @@ C2 の評価:
 
 - **Plugin identity**: child が DSP・editor・state を一括所有 —
   R2 を process 粒度で最も強く満たす
-- **Isolation**: **強い** — window parent-child 結合が存在しない
-  ため、issue-115 の失敗形（入力キュー結合・UIPI・orphan HWND）
-  を構造的に回避する。child crash → surface が defined failure
-  に遷移し host は生存、hang → stale frame + watchdog verdict で
-  host UI は応答を保つ。R5/R6 を L1 のまま維持できる唯一の方式
+- **Isolation**: **強い（構造上期待 — 未検証）** — window
+  parent-child 結合が存在しないため、issue-115 の失敗形（入力
+  キュー結合・UIPI・orphan HWND）を構造的に回避する設計。
+  child crash → surface が defined failure に遷移し host は
+  生存、hang → stale frame + watchdog verdict で host UI は
+  応答を保つ見込み。R5/R6 を L1 のまま維持できる**唯一の検討
+  方式**だが、これは設計解析上の期待であり、fault case の
+  実測（PoC N 系列）で初めて検証される性質である
 - **RT**: audio 経路は無変更。capture/composite は非 RT の GPU
-  経路 — R7 を侵さない
+  経路 — R7 への直接影響はない**設計**。ただし非 RT 経路で
+  あることだけでは、CPU/GPU contention・driver 負荷・OS
+  scheduling による audio callback deadline への影響がないと
+  は断定できない — Phase 4 の実測対象である（directive §5.3）
 - **Compatibility**: 規格側の要求は「child が自分の window を
-  持つ」ことだけで、既存 VST3/CLAP plugin は無改変で動く。
-  OS 側は capture 機構が各 OS に存在する（Windows WGC、macOS
-  ScreenCaptureKit、Linux PipeWire）が、入力転送の品質は OS 別に
-  差が出る — R9 は「機構の存在」では満たすが R8 の入力忠実度は
-  PoC で実測が必要
+  持つ」ことだけで、既存 VST3/CLAP plugin は無改変で動く
+  **構造上の期待**（floating attach が無改変 plugin で成立済み
+  の延長）。OS 側は capture 機構が各 OS に存在する
+  （Windows WGC、macOS ScreenCaptureKit、Linux PipeWire）が、
+  入力転送の品質は OS 別に差が出る — R9 は「機構の存在」
+  では満たし、R8 の入力忠実度は PoC で実測が必要
 - **Composition**: host が composition を所有するため GPUI/DComp
-  との整合は設計可能。dock 領域は通常の texture/surface node と
-  して扱える
+  との整合は設計可能 — dock 領域は通常の texture/surface node
+  として扱える**見込み**。実装・実測は未了
 - **Lifecycle**: surface lease・generation・detach・child 死亡時の
   defined failure を session 層で管理 — B より単純（host 側に
-  orphan native window が生まれない）
+  orphan native window が生まれない）**設計上の見込み**
 - **Performance**: capture + compose で 1 frame 以上の latency と
   GPU copy コストが載る。CPU/GPU/latency は PoC の計測対象
 - **Feasibility**: 機構は存在するが、**入力・focus・IME・
@@ -239,12 +301,31 @@ C2 の評価:
   「有望・未証明」、採用可否は PoC 結果待ち
 - **D** は baseline であり採用案ではない
 
+## C2 仮説の分類（構造上期待 vs 検証済み）
+
+C2 に関する各主張を、設計解析で構造的に期待できる性質（
+**構造上期待**）、現行実装で既に実測済みの性質（**検証済み**）、
+PoC 実測を要する未検証の性質（**未検証**）に分類する
+（directive §5.3）。「構造上期待」は機構の存在と失敗形の不在を
+論じるものであり、性能・忠実度・製品意味論の成立を保証しない。
+
+| 仮説 | 分類 | 根拠・検証手段 |
+| --- | --- | --- |
+| C2 は隔離を維持できる唯一の検討方式 | 構造上期待（設計解析） | cross-process parent/child 結合を持たない唯一の選択肢 — A は同一 process で R5/R6 を構造的に満たせず、B は issue-115 の結合を残し、D は R1 未達。検証は PoC N 系列（crash/hang fault） |
+| 規格準拠 plugin を無改変で利用できる | 構造上期待（plugin 側）+ 未検証（capture 対象の多様性） | floating attach が無改変 plugin で成立済みの延長。WGC 等の OS capture は window を対象に取り plugin 協調を要しないが、非標準 render・hardware-accelerated surface・layered window 等の plugin window での成立は未検証 |
+| cross-process SetParent/WS_CHILD 不使用で host UI hang を隔離 | 構造上期待 | AttachThreadInput による入力 queue 結合が存在しない。hang 時は watchdog verdict + stale frame で host UI 応答を維持する見込み。検証は N2 系列と host UI 応答計測 |
+| capture/composition が非 RT 経路のため RT 非干渉 | 構造上期待（経路分離）+ 未検証（実測必須） | audio data path（shm ring）に触れず、capture/composite は非 RT thread/GPU 経路。**非 RT であることだけでは CPU/GPU contention・driver 負荷・OS scheduling による audio callback deadline への影響がないとは断定しない** — Phase 4 の実測対象 |
+| 既存 GPUI Composition との統合が容易 | 構造上期待（設計可能性）+ 未検証 | host が composition を所有するため dock 領域を通常の texture/surface node として設計可能。`NativeSurfaceSlot`/`GpuiSurfaceAdapter` は in-process native surface の前例であり、capture texture の composition は未実装・未実測 |
+| 実際に検証済み（C2 固有の性質） | なし | wire v15 `GUI_DOCKED` 契約・fail-closed chain・L1 floating attach・generic runner は実測済みだが、C2 の capture/composition/input/性能/isolation は全て未実施 |
+
 ## 推奨
 
 1. **第一候補は C2（window-capture composite）** — L1 の存在理由
    である crash/hang isolation を維持したまま dock 領域表示を
-   設計でき、規格準拠 plugin に無改変で適用できる唯一の方式。
-   入力・focus・IME・latency の成立性は PoC で判定する
+   設計できる構造上の根拠があり、規格準拠 plugin に無改変で
+   適用できる見込みのある方式。ただし上表の通り、isolation・
+   入力・latency・RT 非干渉は**全て PoC 実測待ちの未検証性質**
+   であり、採否は PoC 結果で決まる
 2. **B は保留** — issue-115 の禁止判定を本 ADR が削除しない。
    C2 が PoC で不成立となった場合の再検討対象として、解除条件
    (b)–(d) の充足または新規の実機証拠を条件に残す。B を採用する
@@ -283,11 +364,16 @@ C2 の評価:
 ## PoC 計画
 
 技術 PoC の詳細は `docs/designs/rf1242-native-dock-poc.md` を
-参照。概要:
+参照。Phase 0（ADR 補完 + 検証計画確定）は
+`evidence/rf1242/poc-phase0-plan.md` に記録する — 各 case の
+対象 property・独立 oracle・実行条件・fixture・control・計測
+指標・合格/中止条件・未保証範囲と、性能の暫定許容基準を定義
+する。概要:
 
 - **対象**: Windows 実 OS window、正規 VST3 ABI test editor
   （`test_editor` の実 `IPlugView`）、production `PluginHost` +
-  l1-runner child、同一 instance の audio routing
+  l1-runner child、同一 instance の audio routing。CLAP は
+  VST3 成立後に独立検証する（VST3 の成功を CLAP へ転用しない）
 - **positive**: dock 領域への live surface 表示、独立 pixel
   oracle、input/focus 配送、resize/clip、close/detach、state
   整合、RT 非干渉
@@ -299,16 +385,36 @@ C2 の評価:
 - **範囲外**: production 実装、macOS/Linux、CLAP（VST3 先行）、
   物理 audio/MIDI 機器・市販 plugin
 
+PoC 着手は directive `residual-closure-2026-12-11` §5.2 で
+承認済み（2026-12-11）。ただしこれは**技術 PoC の着手承認で
+あり、production 採用・`GUI_DOCKED` 広告・wire 契約意味変更・
+cross-process parenting 禁止解除の決裁ではない** — 本 ADR の
+status は `proposed` のまま維持し、Production 実装判断は
+PoC verdict（Feasible / Conditionally Feasible / Infeasible /
+Inconclusive）と人間の設計決裁に委ねる。
+
 ## Consequences
 
 - 本 ADR が `proposed` のままの間、Issue #1242 の Native Dock
   製品要求は**未達として保持**される — typed `Unsupported` 契約
-  の完成は Native Dock 実現の完了ではない（directive §5.9）
+  の完成は Native Dock 実現の完了ではない（directive §5.9）。
+  directive §5.2 による PoC 着手承認は ADR 採用・production
+  実装の決裁ではない
 - C2 の PoC が不成立の場合、B の再審査（issue-115 解除条件
   (b)–(d)）または A の isolation 緩和受容のいずれかを人間の
   設計決裁に委ねる — 本 ADR はその判断材料を提供する
 - wire v15 の `GUI_DOCKED` bit は「定義済みだが未広告」のまま
   存置する — bit の存在は docked 対応の証拠ではない
+- 責務分離（directive §5.14）: Generic Production Runner（完了
+  判定）・Wire v15 capability contract・本 ADR（方式比較と推奨）
+  ・C2 技術 PoC（`evidence/rf1242/poc-phase0-plan.md` の計画と
+  Phase 1 以降の実測）・Native Dock Production 実装（決裁後）・
+  synvelis#176（製品受入）は別々の責務として扱う。C2 PoC の
+  成功は production 採用を意味しない
+- Issue #1242 が close される場合、残る Native Dock 要求の
+  後継 owner を有限な別 Issue として確定してから close する —
+  未達要求を宙に浮かせない（詳細は Issue 本文と
+  `evidence/rf1242/poc-phase0-plan.md` の責務分離節）
 
 ## Verification
 
@@ -316,7 +422,12 @@ C2 の評価:
   （Architecture/Plugin identity/Isolation/RT/Compatibility/
   Composition/Lifecycle/Performance/Feasibility/Residual risk）を
   網羅していること、要求定義が instance 同一性の 3 概念を区別
-  していることを確認
+  し C2 仮説を「構造上期待 / 検証済み / 未検証」に分類している
+  ことを確認
+- Phase 0: `evidence/rf1242/poc-phase0-plan.md` の各 case に
+  対象 property・独立 oracle・実行条件・fixture・control・計測
+  指標・合格/中止条件・未保証範囲が定義され、性能暫定閾値に
+  対象 hardware・測定条件・設定根拠が記録されていること
 - PoC 実測: `docs/designs/rf1242-native-dock-poc.md` の positive/
-  negative case が実施され、結果が本 ADR の Feasibility 欄へ
-  フィードバックされること
+  negative case が実施され、結果が本 ADR の Feasibility 欄と
+  「C2 仮説の分類」表へフィードバックされること
