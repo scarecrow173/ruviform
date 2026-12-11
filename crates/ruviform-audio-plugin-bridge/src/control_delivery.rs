@@ -40,7 +40,10 @@
 //! run at attach/plan-build time, never inside the process callback.
 
 use ruviform_media_core::TimeBase;
-use ruviform_plugin_core::{ControlDeliveryClass, ControlInterpolation, ControlRateDomain};
+use ruviform_plugin_core::{
+    ControlDeliveryClass, ControlInterpolation, ControlRateDomain, ParamInfo, ParamWriteMeans,
+    ParamWriteRejection, check_param_write,
+};
 
 use crate::cap::{Backend, CapabilityLevel, capability_for};
 
@@ -526,6 +529,55 @@ pub fn evaluate_control_delivery(
     }
 }
 
+/// Composes the means×flags check with the delivery-capability
+/// floor — the authoritative gate for [`ParamWriteMeans`]
+/// declarations (Issue #318, the design's means-versus-capability
+/// split).
+///
+/// [`check_param_write`] answers only "does this parameter accept
+/// this means" — it cannot see backend capability, so a caller
+/// passing [`ParamWriteMeans::AudioRateStream`] to it directly would
+/// get `Ok` even on a backend that cannot deliver it. This function
+/// is the composition point the variant's doc delegates to: the
+/// flags check runs first (its defined rejections are unchanged),
+/// then `AudioRateStream` additionally requires the capability row
+/// to reach [`ControlDeliveryClass::AudioRateStream`] at `Verified`
+/// level — [`ControlDeliveryCapability::supported_class`] must
+/// return `AudioRateStream` — otherwise
+/// [`ParamWriteRejection::UnsupportedPrecision`], the variant
+/// reserved for exactly this composition.
+///
+/// `BlockBoundary`/`TimedEvent` pass through unchanged: their
+/// delivery paths predate this negotiation and remain gated by the
+/// attach/plan machinery, not this row — flooring them here would
+/// newly reject writes that work today. Future [`ParamWriteMeans`]
+/// variants join the floor only when their delivery-class
+/// requirement is defined; until then they get the flags check
+/// alone, same as today.
+///
+/// **RT contract:** RT-suitable — pure comparison, allocation-free.
+///
+/// # Errors
+///
+/// The [`check_param_write`] result, or
+/// [`ParamWriteRejection::UnsupportedPrecision`] when `means` is
+/// [`ParamWriteMeans::AudioRateStream`] and `capability` does not
+/// reach [`ControlDeliveryClass::AudioRateStream`] at `Verified`
+/// level.
+pub fn check_param_write_delivery(
+    capability: &ControlDeliveryCapability,
+    info: &ParamInfo,
+    means: ParamWriteMeans,
+) -> Result<(), ParamWriteRejection> {
+    check_param_write(info, means)?;
+    if means == ParamWriteMeans::AudioRateStream
+        && capability.supported_class() != ControlDeliveryClass::AudioRateStream
+    {
+        return Err(ParamWriteRejection::UnsupportedPrecision);
+    }
+    Ok(())
+}
+
 /// The [`ControlDeliveryCapability`] row for `backend` — the matrix's
 /// single authority for audio-rate control delivery.
 ///
@@ -561,6 +613,8 @@ pub const fn control_delivery_capability_for(backend: Backend) -> ControlDeliver
 
 #[cfg(test)]
 mod tests {
+    use ruviform_plugin_core::{ParamFlags, ParamId};
+
     use super::*;
 
     fn capable() -> ControlDeliveryCapability {
@@ -775,5 +829,78 @@ mod tests {
             evaluate_control_delivery(&cap, &req),
             ControlDeliveryVerdict::Accepted
         );
+    }
+
+    fn param_info(flags: ParamFlags) -> ParamInfo {
+        ParamInfo {
+            id: ParamId(0),
+            name: "Gain",
+            unit: "",
+            min_value: 0.0,
+            max_value: 1.0,
+            default_value: 0.0,
+            flags,
+        }
+    }
+
+    #[test]
+    fn audio_rate_stream_write_requires_verified_capability() {
+        // Every real backend row is Unsupported → the composed gate
+        // rejects with the reserved UnsupportedPrecision variant even
+        // though the flags-level check alone would pass.
+        for backend in [Backend::L0, Backend::L1, Backend::Clap, Backend::Vst3] {
+            let cap = control_delivery_capability_for(backend);
+            assert_eq!(
+                check_param_write_delivery(
+                    &cap,
+                    &param_info(ParamFlags::AUTOMATABLE),
+                    ParamWriteMeans::AudioRateStream,
+                ),
+                Err(ParamWriteRejection::UnsupportedPrecision),
+                "{backend:?} must not accept AudioRateStream writes"
+            );
+        }
+        // A Verified audio-rate row accepts.
+        let cap = capable();
+        assert!(
+            check_param_write_delivery(
+                &cap,
+                &param_info(ParamFlags::AUTOMATABLE),
+                ParamWriteMeans::AudioRateStream,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn audio_rate_stream_write_keeps_flags_rejections_first() {
+        let cap = capable();
+        assert_eq!(
+            check_param_write_delivery(
+                &cap,
+                &param_info(ParamFlags::AUTOMATABLE.union(ParamFlags::READONLY)),
+                ParamWriteMeans::AudioRateStream,
+            ),
+            Err(ParamWriteRejection::ReadOnly)
+        );
+        assert_eq!(
+            check_param_write_delivery(
+                &cap,
+                &param_info(ParamFlags::empty()),
+                ParamWriteMeans::AudioRateStream,
+            ),
+            Err(ParamWriteRejection::NotAutomatable)
+        );
+    }
+
+    #[test]
+    fn pre_existing_means_ignore_the_delivery_floor() {
+        // TimedEvent/BlockBoundary keep their flags-level result on
+        // the honest Unsupported row — the floor only covers
+        // AudioRateStream (their paths predate this negotiation).
+        let cap = control_delivery_capability_for(Backend::Clap);
+        let info = param_info(ParamFlags::AUTOMATABLE);
+        assert!(check_param_write_delivery(&cap, &info, ParamWriteMeans::TimedEvent).is_ok());
+        assert!(check_param_write_delivery(&cap, &info, ParamWriteMeans::BlockBoundary).is_ok());
     }
 }

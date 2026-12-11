@@ -93,8 +93,13 @@ pub enum ParamWriteMeans {
     /// (requires [`ParamFlags::AUTOMATABLE`], rejects `READONLY`);
     /// the precision floor — whether the backend can actually deliver
     /// at this class — is enforced by consumer/bridge capability
-    /// composition (`UnsupportedPrecision` is produced there, not
-    /// here), per the design's means-versus-capability split.
+    /// composition: callers shipping this means must go through the
+    /// bridge's `check_param_write_delivery`, which produces
+    /// [`ParamWriteRejection::UnsupportedPrecision`] on backends
+    /// whose [`crate::ControlDeliveryClass::AudioRateStream`] row is
+    /// not `Verified`. Passing this means to [`check_param_write`]
+    /// or [`check_param_write_for`] alone checks flags only — the
+    /// known boundary this split accepts.
     ///
     /// [`ControlDeliveryClass::AudioRateStream`]:
     ///     crate::ControlDeliveryClass::AudioRateStream
@@ -123,8 +128,11 @@ pub enum ParamWriteRejection {
     UnsupportedMeans,
     /// The requested precision (e.g. sample-accurate) cannot be
     /// honored for this target — the caller must degrade or refuse.
-    /// Reserved for capability composition; [`check_param_write`]
-    /// itself does not produce it.
+    /// Produced by capability composition — the bridge's
+    /// `check_param_write_delivery` returns it for
+    /// [`ParamWriteMeans::AudioRateStream`] on backends without a
+    /// `Verified` audio-rate row; [`check_param_write`] itself does
+    /// not produce it.
     UnsupportedPrecision,
     /// No [`ParamInfo`] with the requested [`ParamId`] exists — the
     /// binding targets a parameter the plugin does not enumerate.
