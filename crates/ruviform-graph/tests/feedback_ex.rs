@@ -417,3 +417,147 @@ fn fb_011_mixed_explicit_and_declared_cycle_rejected() {
         ValidationError::FeedbackNotPermitted { .. }
     )));
 }
+
+// ---------- recorded admissible SCCs (LoopAssessment input) ----------
+
+#[test]
+fn fb_012_admitted_scc_is_recorded_on_validated_graph() {
+    // Both edges quantified — the recorded SCC carries the member
+    // nodes, the judged domain, and the smallest internal Explicit
+    // quantum (the conservative per-cycle delay lower bound).
+    let mut b = GraphBuilder::new();
+    let io = || {
+        vec![
+            port(Direction::Input, PortRole::Main, stereo()),
+            port(Direction::Output, PortRole::Main, stereo()),
+        ]
+    };
+    let (a, ap) = b.add_node(&node(NodeKind::Processor, io()));
+    let (c, cp) = b.add_node(&node(NodeKind::Processor, io()));
+    let mut fwd = conn(pref(a, ap[1]), pref(c, cp[0]));
+    fwd.delay = explicit(8);
+    b.connect(&fwd);
+    let mut back = conn(pref(c, cp[1]), pref(a, ap[0]));
+    back.delay = explicit(64);
+    b.connect(&back);
+    let spec = b.build();
+
+    let validated = FeedbackValidator::new(permitted_audio_dsp())
+        .validate(&spec)
+        .expect("permitted quantified-delay feedback validates");
+    let sccs = validated.feedback_sccs();
+    assert_eq!(sccs.len(), 1);
+    let scc = &sccs[0];
+    let mut members = vec![a, c];
+    members.sort_unstable();
+    assert_eq!(scc.members, members);
+    assert_eq!(scc.domain, SignalDomain::Audio);
+    assert_eq!(scc.min_explicit_quanta, 8);
+}
+
+#[test]
+fn fb_013_no_admitted_cycles_records_no_sccs() {
+    // Acyclic specs carry no feedback SCCs under either validator.
+    let mut b = GraphBuilder::new();
+    let (src, sp) = b.add_node(&node(
+        NodeKind::Source,
+        vec![port(Direction::Output, PortRole::Main, stereo())],
+    ));
+    let (proc, pp) = b.add_node(&node(
+        NodeKind::Processor,
+        vec![
+            port(Direction::Input, PortRole::Main, stereo()),
+            port(Direction::Output, PortRole::Main, stereo()),
+        ],
+    ));
+    let (sink, kp) = b.add_node(&node(
+        NodeKind::Sink,
+        vec![port(Direction::Input, PortRole::Main, stereo())],
+    ));
+    b.connect(&conn(pref(src, sp[0]), pref(proc, pp[0])));
+    b.connect(&conn(pref(proc, pp[1]), pref(sink, kp[0])));
+    let spec = b.build();
+
+    assert_eq!(
+        Validator::validate(&spec)
+            .expect("acyclic spec validates")
+            .feedback_sccs(),
+        []
+    );
+    assert_eq!(
+        FeedbackValidator::new(permitted_audio_dsp())
+            .validate(&spec)
+            .expect("acyclic spec validates")
+            .feedback_sccs(),
+        []
+    );
+}
+
+#[test]
+fn fb_014_self_loop_explicit_records_single_member_scc() {
+    let mut b = GraphBuilder::new();
+    let (a, ap) = b.add_node(&node(
+        NodeKind::Processor,
+        vec![
+            port(Direction::Input, PortRole::Main, stereo()),
+            port(Direction::Output, PortRole::Main, stereo()),
+        ],
+    ));
+    let mut d = conn(pref(a, ap[1]), pref(a, ap[0]));
+    d.delay = explicit(16);
+    b.connect(&d);
+    let spec = b.build();
+
+    let validated = FeedbackValidator::new(permitted_audio_dsp())
+        .validate(&spec)
+        .expect("permitted self-loop validates");
+    let sccs = validated.feedback_sccs();
+    assert_eq!(sccs.len(), 1);
+    assert_eq!(sccs[0].members, vec![a]);
+    assert_eq!(sccs[0].domain, SignalDomain::Audio);
+    assert_eq!(sccs[0].min_explicit_quanta, 16);
+}
+
+#[test]
+fn fb_015_sccs_recorded_in_domain_order() {
+    // Audio pair + Control pair, both permitted → two recorded SCCs
+    // in the validator's fixed domain order (Audio before Control).
+    let mut b = GraphBuilder::new();
+    let io_audio = || {
+        vec![
+            port(Direction::Input, PortRole::Main, stereo()),
+            port(Direction::Output, PortRole::Main, stereo()),
+        ]
+    };
+    let io_control = || {
+        vec![
+            port(Direction::Input, PortRole::Main, PortFormat::Control),
+            port(Direction::Output, PortRole::Main, PortFormat::Control),
+        ]
+    };
+    let (a1, a1p) = b.add_node(&node(NodeKind::Processor, io_audio()));
+    let (a2, a2p) = b.add_node(&node(NodeKind::Processor, io_audio()));
+    b.connect(&conn(pref(a1, a1p[1]), pref(a2, a2p[0])));
+    let mut ab = conn(pref(a2, a2p[1]), pref(a1, a1p[0]));
+    ab.delay = explicit(64);
+    b.connect(&ab);
+    let (c1, c1p) = b.add_node(&node(NodeKind::Processor, io_control()));
+    let (c2, c2p) = b.add_node(&node(NodeKind::Processor, io_control()));
+    b.connect(&conn(pref(c1, c1p[1]), pref(c2, c2p[0])));
+    let mut cb = conn(pref(c2, c2p[1]), pref(c1, c1p[0]));
+    cb.delay = explicit(8);
+    b.connect(&cb);
+    let spec = b.build();
+
+    let both =
+        permitted_audio_dsp().permit(SignalDomain::Control, FeedbackClass::ControlModulation);
+    let validated = FeedbackValidator::new(both)
+        .validate(&spec)
+        .expect("both domain pairs permitted");
+    let sccs = validated.feedback_sccs();
+    assert_eq!(sccs.len(), 2);
+    assert_eq!(sccs[0].domain, SignalDomain::Audio);
+    assert_eq!(sccs[0].min_explicit_quanta, 64);
+    assert_eq!(sccs[1].domain, SignalDomain::Control);
+    assert_eq!(sccs[1].min_explicit_quanta, 8);
+}
