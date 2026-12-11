@@ -351,7 +351,7 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 | Control/TimedEvent domain の delay quantum の物理基準 | **未決・要契約** — control rate・event payload/時刻語彙が未確立（#186/#188/#318）。Slice 3 の評価器は非 Audio SCC を quantum→frame 結合不能として `Unsupported` に固定済み | Issue #316 後続 Slice + 各 domain 契約の着地 | `Unsupported` が長期既定になり domain 間の非対称が固定化 |
 | ClockContext の IR/edge 紐付け | 骨格のみ — capability キーへの clock-context 組込みは port/edge への clock-domain 属性追加（additive）と共に確定 | Issue #316 後続 Slice（port clock-domain 属性の additive 設計） | clock 跨ぎ loop が domain/class だけでは判別不能なまま残る |
 | Loop の group latency の扱い | 型は Slice 2・評価器は Slice 3 で実装済み — `LoopReport.latency` は宣言 channel が無いため常に `Undetermined`。合成・測定方法は未決 | Issue #316 後続 Slice（実装 + 実測） | PDC が `Undetermined` だらけになり consumer が declared latency を乱用 |
-| Feedback gain bound の loop 合成則 | 型は Slice 2・暫定 product 合成は Slice 3 で実装済み（`Unbounded`/`Unspecified`→`Unbounded`、`ParameterDependent`→`ParameterDependent` の tri-state 保存）— 正式な合成式は未決・要実測 | Issue #316 後続 Slice（実装 + 実測） | `ParameterDependent` の多用で実用 loop が全て decision 待ちになる |
+| Feedback gain bound の loop 合成則 | 型は Slice 2・暫定 product 合成は Slice 3 で実装済み（`Unbounded`/`Unspecified`→`Unbounded`、`ParameterDependent`→`ParameterDependent` の tri-state 保存。積の `f32` overflow は `GainCompositionOverflow` で `RequiresUserDecision`、`Stable` にしない）— 正式な合成式は未決・要実測 | Issue #316 後続 Slice（実装 + 実測） | `ParameterDependent` の多用で実用 loop が全て decision 待ちになる |
 | Plan swap/epoch 時の feedback state carry-over | 既定 = deterministic warm-up reset（silence）を固定、carry-over opt-in の詳細は未決 | Issue #316 後続 Slice（carry-over 要件の判定 + 実装） | carry-over 要件が出たとき契約不足で再設計 |
 | 設計文書以降の実装・検証 Slice | **Slice 1 で IR 契約骨格、Slice 2 で node contract 型骨格、Slice 3 で `LoopAssessment` 評価器まで実装済み**（各実施記録参照）。Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める。残りは condensation DAG schedule 正式化・bounded scheduling 方式・feedback delay line 実行・Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close | Issue #316 後続 Slice（実測 → ADR → 実装 → 検証） | 設計文書や契約骨格の完成を Issue 完了と誤認しないこと |
 
@@ -453,7 +453,7 @@ Issue #316 改訂本文の次 Slice（Slice 2 引き継ぎ先頭項目）。`Fee
 1. **非 `Audio` domain** → `Unsupported`（Control/TimedEvent の quantum→frame 結合は Deferred のまま — D2。誤った換算をしない）。
 2. **member class 不一致** → `Unsupported`（混在 class の loop を一つの safety domain として評価しない — D5）。
 3. **declared `(domain,class)` の capability 再検査** → 未許可なら `Unsupported`。validation は canonical pair で admit するため、node 宣言 class が canonical と異なる場合は宣言 pair 自身の許可が必要。
-4. **gain 合成（暫定）** — 全 member `Bounded` なら積を合成（`f64` 中間、非有限・`f32` 超過は `Unbounded` へ collapse — 測定 Slice までの provisional 規則）。`Unbounded`/`Unspecified` member があれば `Unbounded`、`ParameterDependent` のみなら `ParameterDependent`。
+4. **gain 合成（暫定）** — 全 member `Bounded` なら積を合成（`f64` 中間、非有限・`f32` 超過は `Unbounded` へ collapse — 測定 Slice までの provisional 規則）。`Unbounded`/`Unspecified` member があれば `Unbounded`、`ParameterDependent` のみなら `ParameterDependent`。個別 bound が全て有限でも積が `f32` 範囲を overflow した場合は合成 gain が `Unbounded` となり、`LoopDecisionReason::GainCompositionOverflow`（node を持たない合成レベルの reason）で `RequiresUserDecision` — `Stable` にしない。
 5. **per-loop delay budget** — SCC 内 `Explicit` edge ごとに `quanta + max_frames` の ring を保守的に計上し、最大単一 line が `max_edge_delay_frames` 超過なら `ResourceBudgetExceeded`。
 6. **verdict** — reason が空なら `Stable{report}`、さもなくば `RequiresUserDecision{report,reasons}`。`Unspecified`/`Declared`/`Unknown` stability・`ParameterDependent`/`Unbounded` gain・`ClippingUndeclared` は全て reason へ記録され、未検証を Pass に見せない。`LoopReport.latency` は宣言 channel が無いため常に `Undetermined`（D7）。
 
@@ -491,7 +491,7 @@ Slice 2（node contract 型骨格）:
 Slice 3（`LoopAssessment` 評価）:
 
 - [x] `FeedbackValidator` が admit した SCC が `FeedbackScc` として `ValidatedGraph::feedback_sccs()` に deterministic 記録され、legacy `Validator`/acyclic spec では空であること（`feedback_ex.rs` fb_012〜fb_015）
-- [x] `LoopAssessor` が admitted cyclic spec に対し `LoopReport`/`LoopAssessment` を返し、contract 未定義 → `RequiresUserDecision`、class 不一致・capability 未許可・非 Audio domain → `Unsupported`、gain/budget 超過 → `ResourceBudgetExceeded` を deterministic に返すこと（`typed_loop_assessment.rs` 15 case）
-- [x] 未検証を Pass に見せないこと — `Unspecified`/`Declared`/`Unknown` stability・`ParameterDependent`/`Unbounded` gain・`ClippingUndeclared` が全て `LoopDecisionReason` に記録され `Stable` にならない。`LoopReport.latency` は常に `Undetermined`
+- [x] `LoopAssessor` が admitted cyclic spec に対し `LoopReport`/`LoopAssessment` を返し、contract 未定義 → `RequiresUserDecision`、class 不一致・capability 未許可・非 Audio domain → `Unsupported`、gain/budget 超過 → `ResourceBudgetExceeded` を deterministic に返すこと（`typed_loop_assessment.rs` 16 case）
+- [x] 未検証を Pass に見せないこと — `Unspecified`/`Declared`/`Unknown` stability・`ParameterDependent`/`Unbounded` gain・`ClippingUndeclared` が全て `LoopDecisionReason` に記録され `Stable` にならない。member 個別は全て `Bounded` でも積が `f32` 範囲を overflow した合成 gain は `GainCompositionOverflow` で `RequiresUserDecision`（`Stable` にしない）。`LoopReport.latency` は常に `Undetermined`
 - [x] compile path が不変であること — 評価器は compile/runtime から呼ばれず、同一 admitted spec が `Stable` 評価されても `Compiler` は `UnsupportedEdgeDelay` で拒否し続ける（実行経路を開かない）
 - [x] `mise run check/lint/test`（ruviform-graph + ruviform-audio + 影響 downstream）Pass

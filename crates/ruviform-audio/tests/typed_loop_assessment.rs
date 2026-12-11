@@ -114,6 +114,18 @@ fn verified(gain: f32) -> FeedbackContract {
     )
 }
 
+/// Fully verified contract carrying an arbitrary gain bound.
+fn verified_gain(gain: GainBound) -> FeedbackContract {
+    declared(
+        FeedbackClass::DspFeedback,
+        gain,
+        ClippingPolicy::None,
+        StabilityClaim::Verified {
+            scope: StabilityScope { id: 1 },
+        },
+    )
+}
+
 fn lookup(
     contracts: &BTreeMap<NodeId, FeedbackContract>,
 ) -> impl Fn(NodeId) -> FeedbackContract + '_ {
@@ -279,6 +291,43 @@ fn assess_parameter_dependent_gain_keeps_tri_state() {
         }
         other => panic!("expected RequiresUserDecision, got {other:?}"),
     }
+}
+
+#[test]
+fn assess_gain_composition_overflow_requires_user_decision() {
+    // Every member declares a finite `Bounded` gain, but the product
+    // overflows the representable `f32` bound — the composed gain is
+    // `Unbounded` and the loop must never read as `Stable`.
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    let graph = validate_feedback(&spec, &audio_caps());
+    let huge = GainBound::bounded(f32::MAX).expect("f32::MAX is a valid bound");
+    let contracts = BTreeMap::from([(a, verified_gain(huge)), (c, verified_gain(huge))]);
+
+    let assessments = assessed(assessor(audio_caps()).assess(&graph, lookup(&contracts)));
+    match &assessments[0] {
+        LoopAssessment::RequiresUserDecision { report, reasons } => {
+            assert_eq!(reasons.len(), 1);
+            assert!(matches!(
+                reasons[0],
+                LoopDecisionReason::GainCompositionOverflow
+            ));
+            assert_eq!(report.gain, GainBound::Unbounded);
+        }
+        other => panic!("expected RequiresUserDecision, got {other:?}"),
+    }
+
+    // Boundary contrast: a product that still fits `f32::MAX` stays
+    // `Stable` — the gate is representability, not magnitude.
+    let contracts_fit = BTreeMap::from([
+        (a, verified_gain(huge)),
+        (
+            c,
+            verified_gain(GainBound::bounded(1.0).expect("1.0 is valid")),
+        ),
+    ]);
+    let assessments = assessed(assessor(audio_caps()).assess(&graph, lookup(&contracts_fit)));
+    let report = stable_report(&assessments[0]);
+    assert_eq!(report.gain, huge);
 }
 
 #[test]

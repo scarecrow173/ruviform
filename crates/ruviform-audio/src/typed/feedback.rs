@@ -224,9 +224,10 @@ pub struct LoopReport {
 }
 
 /// Why an admissible SCC routes to
-/// [`LoopAssessment::RequiresUserDecision`] — each variant names the
-/// member node whose declaration could not be statically resolved
-/// (design doc D5).
+/// [`LoopAssessment::RequiresUserDecision`] — the per-member variants
+/// name the member node whose declaration could not be statically
+/// resolved; [`Self::GainCompositionOverflow`] is a property of the
+/// composition itself and names no single node (design doc D5).
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LoopDecisionReason {
@@ -259,6 +260,11 @@ pub enum LoopDecisionReason {
         /// Member node with the declaration.
         node: NodeId,
     },
+    /// Every member declared a finite [`GainBound::Bounded`] gain,
+    /// but their product overflows the representable `f32` bound —
+    /// the composed loop gain is [`GainBound::Unbounded`] and the
+    /// loop can never read as stable on that evidence.
+    GainCompositionOverflow,
 }
 
 /// The compile-time verdict for one admissible feedback SCC
@@ -468,7 +474,8 @@ impl LoopAssessor {
     /// [`LoopAssessment::Stable`]. Unverified declarations
     /// (`Unspecified` contracts, `Declared`/`Unknown` stability,
     /// parameter-dependent or unbounded gain, undeclared clipping)
-    /// are never reported as stable.
+    /// and a gain composition that overflows the representable
+    /// bound are never reported as stable.
     pub fn assess(
         &self,
         graph: &ValidatedGraph,
@@ -602,9 +609,17 @@ impl LoopAssessor {
         // the exact composition). The tri-state is preserved: any
         // unproven or unbounded member collapses the composed bound
         // to `Unbounded`, a parameter-dependent member to
-        // `ParameterDependent`.
+        // `ParameterDependent`. A product that overflows the
+        // representable `f32` bound is `Unbounded` too — and since
+        // every member bound was finite, no per-member reason exists,
+        // so the composition itself is recorded as the reason. An
+        // unbounded composed gain can never be stable evidence.
         let gain = if !saw_unspecified && !saw_unbounded && !saw_parameter_dependent {
-            compose_gain_product(&bounds)
+            let composed = compose_gain_product(&bounds);
+            if matches!(composed, GainBound::Unbounded) {
+                reasons.push(LoopDecisionReason::GainCompositionOverflow);
+            }
+            composed
         } else if saw_unbounded || saw_unspecified {
             GainBound::Unbounded
         } else {
@@ -674,7 +689,8 @@ fn internal_explicit_quanta<'a>(
 /// `f64` intermediate keeps rounding below `f32` precision; a
 /// product that cannot be represented as a finite `f32` bound
 /// collapses to [`GainBound::Unbounded`] rather than silently
-/// saturating.
+/// saturating, and the assessor surfaces that collapse as
+/// [`LoopDecisionReason::GainCompositionOverflow`].
 #[expect(clippy::cast_possible_truncation)]
 fn compose_gain_product(bounds: &[f32]) -> GainBound {
     let product = bounds.iter().fold(1.0f64, |acc, b| acc * f64::from(*b));
@@ -759,6 +775,22 @@ mod tests {
             assessment,
             LoopAssessment::RequiresUserDecision { .. }
         ));
+    }
+
+    #[test]
+    fn compose_gain_product_collapses_unrepresentable_products() {
+        assert_eq!(
+            compose_gain_product(&[f32::MAX, f32::MAX]),
+            GainBound::Unbounded
+        );
+        assert_eq!(
+            compose_gain_product(&[f32::MAX, 1.0]),
+            GainBound::bounded(f32::MAX).expect("f32::MAX is valid")
+        );
+        assert_eq!(
+            compose_gain_product(&[0.5, 0.25]),
+            GainBound::bounded(0.125).expect("0.125 is valid")
+        );
     }
 
     #[test]
