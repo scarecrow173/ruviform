@@ -339,6 +339,7 @@ Directory: `docs/designs`
 | DESIGN-Rf1200ScheduledControl01 | rf#1200 scheduled control contract 設計 | proposed | [rf1200-scheduled-control-contract.md](./rf1200-scheduled-control-contract.md) |
 | DESIGN-035cMV2pCFRIvSvxuNw0yG | Issue #315 Multi-device Audio Clock / Drift・Resampling Generic Capability — product-neutral contract design | draft | [issue-315-multi-device-clock-drift-resampling-design.md](./issue-315-multi-device-clock-drift-resampling-design.md) |
 | DESIGN-Rf318AudioRateControlDelivery01 | Issue #318 Audio-rate / Sample-accurate Generic Control Delivery Capability — product-neutral contract design | draft | [issue-318-audio-rate-control-delivery-design.md](./issue-318-audio-rate-control-delivery-design.md) |
+| DESIGN-Rf318ControlDeliveryPoc01 | Issue #318 Audio-rate Control Delivery — 検証 Scenario・予算項目定義と Param Ramp / Event Chunks / Per-sample Buffer PoC/Benchmark 計測報告 | draft | [issue-318-audio-rate-control-delivery-poc.md](./issue-318-audio-rate-control-delivery-poc.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 

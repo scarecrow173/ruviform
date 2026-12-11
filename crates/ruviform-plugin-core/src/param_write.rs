@@ -26,6 +26,12 @@
 //!   [`ParamWriteRejection::UnsupportedMeans`] regardless of
 //!   [`ParamFlags::MODULATABLE`] (that flag only reports that the
 //!   underlying standard *advertises* per-note modulation).
+//! - [`ParamWriteMeans::AudioRateStream`] — audio-rate / sub-frame
+//!   continuous control delivery (Issue #318,
+//!   [`ControlDeliveryClass::AudioRateStream`]). The flags-level check
+//!   is identical to `TimedEvent`; the precision floor is enforced by
+//!   consumer/bridge capability composition, which is the producer of
+//!   [`ParamWriteRejection::UnsupportedPrecision`].
 //!
 //! `STEPPED` is deliberately *not* checked here: the quantization
 //! rule (step count / legal values) is not carried by [`ParamInfo`],
@@ -38,6 +44,8 @@
 //! [`EventKind`]: crate::EventKind
 //! [`ParamFlags`]: crate::ParamFlags
 //! [`ParamInfo`]: crate::ParamInfo
+//! [`ControlDeliveryClass::AudioRateStream`]:
+//!     crate::ControlDeliveryClass::AudioRateStream
 
 use ruviform_media_core::MediaTime;
 
@@ -79,6 +87,19 @@ pub enum ParamWriteMeans {
     ///
     /// [`EventKind`]: crate::EventKind
     PerNote,
+    /// Audio-rate / sub-frame continuous control delivery — the
+    /// [`ControlDeliveryClass::AudioRateStream`] path of Issue #318.
+    /// The flags-level check is identical to [`Self::TimedEvent`]
+    /// (requires [`ParamFlags::AUTOMATABLE`], rejects `READONLY`);
+    /// the precision floor — whether the backend can actually deliver
+    /// at this class — is enforced by consumer/bridge capability
+    /// composition (`UnsupportedPrecision` is produced there, not
+    /// here), per the design's means-versus-capability split.
+    ///
+    /// [`ControlDeliveryClass::AudioRateStream`]:
+    ///     crate::ControlDeliveryClass::AudioRateStream
+    /// [`ParamFlags::AUTOMATABLE`]: crate::ParamFlags::AUTOMATABLE
+    AudioRateStream,
 }
 
 /// Why a parameter write was rejected — a defined rejection, never a
@@ -183,18 +204,18 @@ fn check_param_write_flags(
     means: ParamWriteMeans,
 ) -> Result<(), ParamWriteRejection> {
     match means {
-        ParamWriteMeans::TimedEvent => {
+        ParamWriteMeans::BlockBoundary => {
             if flags.contains(ParamFlags::READONLY) {
                 Err(ParamWriteRejection::ReadOnly)
-            } else if !flags.contains(ParamFlags::AUTOMATABLE) {
-                Err(ParamWriteRejection::NotAutomatable)
             } else {
                 Ok(())
             }
         }
-        ParamWriteMeans::BlockBoundary => {
+        ParamWriteMeans::TimedEvent | ParamWriteMeans::AudioRateStream => {
             if flags.contains(ParamFlags::READONLY) {
                 Err(ParamWriteRejection::ReadOnly)
+            } else if !flags.contains(ParamFlags::AUTOMATABLE) {
+                Err(ParamWriteRejection::NotAutomatable)
             } else {
                 Ok(())
             }
