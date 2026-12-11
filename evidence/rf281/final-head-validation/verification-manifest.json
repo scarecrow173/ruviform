@@ -48,12 +48,13 @@
       ".pre-commit-config.yaml",
       ".gitattributes",
       ".gitignore",
+      "docs/designs/issue-281-obs-consumer-oracle-lanes.md",
       "evidence/rf281/verify-provenance.mjs",
       "evidence/rf281/consumer-evidence-audiolens-run-48384770194.json",
       "evidence/rf281/consumer-evidence-synvelis-run-48384770194.json",
       "evidence/rf281/consumer-evidence-cross-consumer-aggregate-run-48384770194.json"
     ],
-    "nonInputEvidence": "all other tracked paths — evidence ledgers/payloads, validation outputs under evidence/rf281/final-head-validation/, docs/**, agent configs — may change without invalidating verification; verificationInputs is the authoritative input set and evidence/** paths that feed the verifier are inputs"
+    "nonInputEvidence": "all other tracked paths — evidence ledgers/payloads, validation outputs under evidence/rf281/final-head-validation/, docs/** other than the referenced contract document, agent configs — may change without invalidating verification; verificationInputs is the authoritative input set and evidence/** paths that feed the verifier plus the contract document are inputs"
   },
   "verificationResult": {
     "runId": "rf281-final-29b05679-20261210T203307Z",
@@ -224,6 +225,18 @@
       {
         "anomaly": "required artifact missing",
         "detection": "verify-provenance missing-blob FAIL; evidence.mjs artifact-absent leaves values null (no inference)"
+      },
+      {
+        "anomaly": "command record or required artifact deletion",
+        "detection": "verify-provenance fixed lane/artifact table — the required set derives from REQUIRED_COMMANDS, not the manifest's command records; a missing lane, unexpected lane, repointed log, or dropped digest entry FAILs"
+      },
+      {
+        "anomaly": "false equivalence classification / contradictory ingest record",
+        "detection": "verify-provenance recomputes subject→head classification and rejects recordedClassification mismatch; strict-ingest command inputArtifacts duplicate or unbacked paths are rejected"
+      },
+      {
+        "anomaly": "contract document drift",
+        "detection": "docs/designs/issue-281-obs-consumer-oracle-lanes.md is a required verificationInput and must be cited by provenanceContract; scope-equivalence FAILs on any change"
       },
       {
         "anomaly": "stale result reuse",

@@ -12,9 +12,9 @@
   "artifacts": [
     {
       "path": "docs/designs/issue-281-obs-consumer-oracle-lanes.md",
-      "sha256": "0784a37af0f61096e0d079eea42fa8cfe8123ff9cb8e34ca27fbbc9f7a55fed1",
-      "gitBlobSha1": "705a0d862e4fb38e1587d7c1185f08fa9eb5939a",
-      "bytes": 18426
+      "sha256": "c264482be9d8550b979985ee553d9016b64d6f6eb4df0386e5f9f74ec7f5f247",
+      "gitBlobSha1": "fad8c4183f23dbf4869d6d40d76a8c1bb0aee4be",
+      "bytes": 20585
     },
     {
       "path": "evidence/rf275/obs-acceptance-ledger.md",
@@ -258,9 +258,9 @@
     },
     {
       "path": "evidence/rf281/final-head-validation/verification-manifest.json",
-      "sha256": "905b4fb5d5bf9970585455a03c1fc0ccc209f020b9982e697c16a4565f29a671",
-      "gitBlobSha1": "93b31e99232a4c97c4fb601a1fab50fae490c8e2",
-      "bytes": 14163
+      "sha256": "190bd1b858659e4677f7a0b53a2c7b9c3b5bb3a4c8091f68852318bafac8feca",
+      "gitBlobSha1": "34cb4abf934493f77254d4fc67385e4334c76b92",
+      "bytes": 15169
     },
     {
       "path": "evidence/rf281/obs06-acceptance-handoff-2cd871a5.json",
@@ -288,9 +288,9 @@
     },
     {
       "path": "evidence/rf281/verify-provenance.mjs",
-      "sha256": "4a861e7985ce1d578d31a163fec166815e3437609ea1f253ca3784a099e52f6d",
-      "gitBlobSha1": "1d1923e6058d9f276e2900a46dcea8a72c45767c",
-      "bytes": 10082
+      "sha256": "e813f5da6a8ff8e36c7cbacb9148668fae7b8e79ad40eb6819738c9358522200",
+      "gitBlobSha1": "caa2ba72d3951da985ed62e121afd33ef16c3c3f",
+      "bytes": 40080
     }
   ],
   "notes": "artifact-digests.json intentionally does not embed its own digest; its git blob identity is fixed when committed. The regenerated aggregate stable digest excluding generatedAt is recorded in strict-aggregate-compare.log. GitHub-side artifact zip digests for CI run 48497165341 are recorded in verification-manifest.json ciRunBinding.githubArtifactDigests."

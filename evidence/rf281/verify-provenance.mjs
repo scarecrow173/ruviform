@@ -20,8 +20,11 @@
 // Checks (each recorded PASS/FAIL; exit 0 only when every check passes):
 //   manifest-schema    — required fields, types, SHA/path/pattern syntax,
 //                        non-empty verificationInputs, no duplicate or
-//                        contradictory patterns, required input coverage,
-//                        strict-ingest consumer set, command records.
+//                        contradictory patterns, required input coverage
+//                        (including the contract document), the fixed
+//                        command-lane set, provenanceContract reference,
+//                        strict-ingest consumer set, command records, and
+//                        a well-formed verificationEquivalence class.
 //   subject-sha        — verificationSubject.commitSha is 40-hex and the
 //                        commit object exists in the repository.
 //   subject-tree       — verificationSubject.treeSha equals subject^{tree}.
@@ -33,15 +36,23 @@
 //                        ExactHeadVerified (subject == head) or
 //                        EquivalentToVerifiedSubject; any input hit =>
 //                        NOT-EQUIVALENT.
+//   recorded-classification — verificationEquivalence.recordedClassification
+//                        must equal the classification recomputed above; a
+//                        manifest cannot claim a stronger class than the
+//                        recompute supports.
 //   artifact-digests   — artifact-digests.json schema, the required
-//                        artifact set (manifest, command logs, strict-
-//                        ingest inputs), and every entry's sha256 + git
+//                        artifact set (manifest, the fixed command-lane
+//                        logs, strict-ingest inputs — derived from
+//                        REQUIRED_COMMANDS, never from the manifest's own
+//                        command records, so deleting a record cannot
+//                        shrink the set), and every entry's sha256 + git
 //                        blob sha1 recomputed from head blobs.
 //   strict-ingest      — verificationResult.strictIngestInputs must name
 //                        exactly the OBS-06 consumers (audiolens,
 //                        synvelis); each entry's digests are recomputed
 //                        from head blobs and cross-checked against the
-//                        strict-ingest command record.
+//                        strict-ingest command record, which must not
+//                        contain duplicate or contradictory input paths.
 //
 // Usage:
 //   node evidence/rf281/verify-provenance.mjs [--head <sha>] [--repo <path>]
@@ -64,12 +75,37 @@ const DIGESTS_KIND = "obs06-validation-artifact-digests";
 const DIGEST_ALGORITHM = "sha256";
 const GIT_BLOB_ALGORITHM = "git blob sha1";
 const REQUIRED_CONSUMERS = ["audiolens", "synvelis"];
+// The provenance contract document the manifest must cite via
+// provenanceContract. It is a verification input like any other contract
+// surface: docs/** is not uniformly non-input.
+const CONTRACT_DOC_PATH = "docs/designs/issue-281-obs-consumer-oracle-lanes.md";
+// Equivalence classes a manifest may record; the verifier recomputes the
+// class and rejects any other recorded value.
+const EQUIVALENCE_CLASSES = [
+  "ExactHeadVerified",
+  "EquivalentToVerifiedSubject",
+  "NOT-EQUIVALENT",
+];
+// Fixed contract for the OBS-06 final-head validation lanes: every
+// manifest must contain exactly these command records, and each lane must
+// produce the listed log artifact. The required artifact set is derived
+// from this table — never from the manifest's own command records — so
+// deleting a command record cannot shrink artifact coverage.
+const REQUIRED_COMMANDS = [
+  { name: "setup", log: "setup.log" },
+  { name: "fmt-check", log: "fmt-check.log" },
+  { name: "test-ci-consumer-verify", log: "test-ci-consumer-verify.log" },
+  { name: "strict-ingest", log: "strict-ingest.log" },
+  { name: "strict-aggregate-compare", log: "strict-aggregate-compare.log" },
+  { name: "prek", log: "prek.log" },
+];
 // Contract minimum for verificationSubject.verificationInputs: the
 // verification lanes depend on the build/dependency manifests, first-party
-// sources, workflows, the verifier itself, and the repo hygiene inputs.
-// Run-specific input artifacts (the consumer evidence JSONs) are covered
-// separately through strictIngestInputs. A manifest whose inputs fail to
-// cover this set cannot prove scope-equivalence.
+// sources, workflows, the verifier itself, the repo hygiene inputs, and
+// the provenance contract document. Run-specific input artifacts (the
+// consumer evidence JSONs) are covered separately through
+// strictIngestInputs. A manifest whose inputs fail to cover this set
+// cannot prove scope-equivalence.
 const REQUIRED_INPUT_PATTERNS = [
   "Cargo.toml",
   "Cargo.lock",
@@ -92,6 +128,7 @@ const REQUIRED_INPUT_PATTERNS = [
   ".pre-commit-config.yaml",
   ".gitattributes",
   ".gitignore",
+  CONTRACT_DOC_PATH,
   "evidence/rf281/verify-provenance.mjs",
 ];
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -372,6 +409,14 @@ function validateManifest(manifest) {
   if (manifest.kind !== KIND) {
     problems.push(`kind must be "${KIND}" (got ${JSON.stringify(manifest.kind)})`);
   }
+  if (
+    !isStr(manifest.provenanceContract) ||
+    !manifest.provenanceContract.includes(CONTRACT_DOC_PATH)
+  ) {
+    problems.push(
+      `provenanceContract must reference the contract document "${CONTRACT_DOC_PATH}"`,
+    );
+  }
 
   const subject = manifest.verificationSubject;
   let validInputs = [];
@@ -453,6 +498,34 @@ function validateManifest(manifest) {
           }
         }
       });
+      // The command set is fixed by the contract (REQUIRED_COMMANDS): a
+      // missing, duplicated or unexpected lane — or a lane pointing at a
+      // different log artifact — is a schema violation, not a smaller
+      // required set.
+      const byName = new Map();
+      for (const c of commands) {
+        if (isObj(c) && isStr(c.name)) {
+          if (byName.has(c.name)) {
+            problems.push(`commands duplicate lane "${c.name}"`);
+          }
+          byName.set(c.name, c);
+        }
+      }
+      for (const req of REQUIRED_COMMANDS) {
+        const c = byName.get(req.name);
+        if (c === undefined) {
+          problems.push(`commands missing required lane "${req.name}"`);
+        } else if (isObj(c) && isStr(c.log) && c.log !== req.log) {
+          problems.push(
+            `commands lane "${req.name}" log must be "${req.log}" (got ${JSON.stringify(c.log)})`,
+          );
+        }
+      }
+      for (const name of byName.keys()) {
+        if (!REQUIRED_COMMANDS.some((r) => r.name === name)) {
+          problems.push(`commands unexpected lane "${name}"`);
+        }
+      }
     }
 
     const ingest = result.strictIngestInputs;
@@ -490,6 +563,18 @@ function validateManifest(manifest) {
         }
       }
     }
+  }
+
+  const equivalence = manifest.verificationEquivalence;
+  if (!isObj(equivalence)) {
+    problems.push("verificationEquivalence missing or not an object");
+  } else if (
+    !isStr(equivalence.recordedClassification) ||
+    !EQUIVALENCE_CLASSES.includes(equivalence.recordedClassification)
+  ) {
+    problems.push(
+      `verificationEquivalence.recordedClassification must be one of ${EQUIVALENCE_CLASSES.join("/")}`,
+    );
   }
 
   if (!isStr(manifest.artifactDigests) || !validRepoPath(manifest.artifactDigests)) {
@@ -703,6 +788,7 @@ async function main() {
   }
 
   // ---- scope equivalence ----
+  let classification = null;
   if (subjectCommitOk && relation !== null && relation !== "unrelated-histories") {
     if (rawInputs === null || rawInputs.length === 0) {
       record(false, "scope-equivalence", "verificationInputs missing or empty");
@@ -711,7 +797,7 @@ async function main() {
         .split("\n")
         .filter((l) => l.length > 0);
       const violations = changed.filter((p) => pathIsInput(p, rawInputs));
-      const classification = violations.length > 0
+      classification = violations.length > 0
         ? "NOT-EQUIVALENT"
         : relation === "exact-head"
           ? "ExactHeadVerified"
@@ -731,6 +817,41 @@ async function main() {
       relation === "unrelated-histories"
         ? "cannot compute equivalence across unrelated histories"
         : "cannot compute: subject commit or relation unavailable",
+    );
+  }
+
+  // ---- recorded classification ----
+  // The manifest's recordedClassification is a claim about the
+  // subject→head relation; it must equal what the verifier just
+  // recomputed, so a manifest cannot record ExactHeadVerified (or any
+  // other class) that the evidence does not support.
+  const recordedClassification =
+    isObj(m.verificationEquivalence) &&
+    isStr(m.verificationEquivalence.recordedClassification)
+      ? m.verificationEquivalence.recordedClassification
+      : null;
+  if (
+    recordedClassification === null ||
+    !EQUIVALENCE_CLASSES.includes(recordedClassification)
+  ) {
+    record(
+      false,
+      "recorded-classification",
+      "verificationEquivalence.recordedClassification missing or not a known class",
+    );
+  } else if (classification === null) {
+    record(
+      false,
+      "recorded-classification",
+      `cannot recompute subject→head classification to check recorded "${recordedClassification}"`,
+    );
+  } else {
+    record(
+      recordedClassification === classification,
+      "recorded-classification",
+      recordedClassification === classification
+        ? `recorded "${recordedClassification}" matches recomputed classification`
+        : `recorded "${recordedClassification}" != recomputed "${classification}"`,
     );
   }
 
@@ -782,18 +903,16 @@ async function main() {
     const artifactPaths = new Set(artifacts.map((e) => e.path));
 
     // Required artifact set: the manifest itself (repository-bound mode),
-    // every command log resolved next to the manifest, and every
-    // strict-ingest input. The expected set comes from the manifest's own
-    // verification result plus the repo layout, not from the artifact list
-    // being inspected.
+    // the fixed command-lane logs from REQUIRED_COMMANDS, and every
+    // strict-ingest input. The lane logs come from the verifier's fixed
+    // contract table — not from the manifest's command records — so a
+    // manifest cannot shrink the required set by deleting a record.
     const requiredArtifacts = [];
     if (!args.external && manifestRepoPath !== null) {
       requiredArtifacts.push(manifestRepoPath);
       const manifestDir = posix.dirname(manifestRepoPath);
-      for (const c of commands) {
-        if (isObj(c) && isStr(c.log) && validRepoPath(c.log)) {
-          requiredArtifacts.push(posix.join(manifestDir, c.log));
-        }
+      for (const req of REQUIRED_COMMANDS) {
+        requiredArtifacts.push(posix.join(manifestDir, req.log));
       }
     }
     if (ingest !== null) {
@@ -868,11 +987,26 @@ async function main() {
     if (!ingestCmd || !Array.isArray(ingestCmd.inputArtifacts)) {
       record(false, "strict-ingest-consistency", "no strict-ingest command record with inputArtifacts");
     } else {
+      // Duplicate or contradictory inputArtifacts entries are rejected
+      // outright: a repeated path must not silently overwrite an earlier
+      // record, and every recorded path must correspond to a
+      // strictIngestInputs entry.
       const cmdEntries = new Map();
-      for (const e of ingestCmd.inputArtifacts) {
-        if (validDigestEntryShape(e)) cmdEntries.set(e.path, e);
-      }
       const problems = [];
+      for (const e of ingestCmd.inputArtifacts) {
+        if (!validDigestEntryShape(e)) continue;
+        if (cmdEntries.has(e.path)) {
+          problems.push(`strict-ingest inputArtifacts duplicate path "${e.path}"`);
+          continue;
+        }
+        cmdEntries.set(e.path, e);
+      }
+      const ingestPaths = new Set(entries.map(([, e]) => e.path));
+      for (const p of cmdEntries.keys()) {
+        if (!ingestPaths.has(p)) {
+          problems.push(`strict-ingest inputArtifacts path "${p}" has no strictIngestInputs entry`);
+        }
+      }
       for (const [key, entry] of entries) {
         const recorded = cmdEntries.get(entry.path);
         if (!recorded) {

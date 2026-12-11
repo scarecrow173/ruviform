@@ -22,6 +22,7 @@ const INGEST_RE = "evidence/inputs";
 
 // Mirrors REQUIRED_INPUT_PATTERNS in verify-provenance.mjs plus the
 // fixture's ingest-input directory.
+const CONTRACT_DOC = "docs/designs/issue-281-obs-consumer-oracle-lanes.md";
 const INPUT_PATTERNS = [
   "Cargo.toml",
   "Cargo.lock",
@@ -44,6 +45,7 @@ const INPUT_PATTERNS = [
   ".pre-commit-config.yaml",
   ".gitattributes",
   ".gitignore",
+  CONTRACT_DOC,
   "evidence/rf281/verify-provenance.mjs",
   `${INGEST_RE}/`,
 ];
@@ -126,7 +128,7 @@ const SUBJECT_FILES = {
     '{"kind":"consumer-evidence","consumer":"audiolens","cases":[]}\n',
   [`${INGEST_RE}/consumer-evidence-synvelis.json`]:
     '{"kind":"consumer-evidence","consumer":"synvelis","cases":[]}\n',
-  "docs/designs/contract.md": "# contract\n",
+  [CONTRACT_DOC]: "# issue-281 obs consumer oracle lanes contract\n",
 };
 
 // Artifact paths the digests file covers: the required set (manifest,
@@ -140,7 +142,7 @@ const ARTIFACT_PATHS = [
   `${INGEST_RE}/consumer-evidence-audiolens.json`,
   `${INGEST_RE}/consumer-evidence-synvelis.json`,
   "evidence/rf281/verify-provenance.mjs",
-  "docs/designs/contract.md",
+  CONTRACT_DOC,
 ];
 
 let TEMPLATE = null;
@@ -156,6 +158,7 @@ function buildManifest(subjectSha, subjectTree, ingestDigests) {
   return {
     schemaVersion: 3,
     kind: "obs06-final-head-verification",
+    provenanceContract: `${CONTRACT_DOC} (fixture contract)`,
     verificationSubject: {
       repository: "fixture/ruviform",
       commitSha: subjectSha,
@@ -322,6 +325,8 @@ test("repository-bound verification passes at the evidence head", (t) => {
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /PASS manifest-schema/);
   assert.match(r.out, /PASS subject-relation: subject .* is ancestor of head/);
+  assert.match(r.out, /PASS recorded-classification/);
+  assert.match(r.out, /PASS artifact-coverage/);
   assert.match(r.out, /EquivalentToVerifiedSubject/);
   assert.match(r.out, /PASS artifact-digests: \d+ artifact\(s\) match head/);
   assert.match(r.out, /PASS strict-ingest: 2 consumer input artifact\(s\)/);
@@ -351,6 +356,7 @@ test("external manifest mode is labelled diagnostic and supports exact-head", (t
   const eTree = git(repo, ["rev-parse", `${SHAS.E}^{tree}`]);
   manifest.verificationSubject.commitSha = SHAS.E;
   manifest.verificationSubject.treeSha = eTree;
+  manifest.verificationEquivalence.recordedClassification = "ExactHeadVerified";
   digests.verificationSubject = { commitSha: SHAS.E, treeSha: eTree };
   const dir = mkdtempSync(join(tmpdir(), "rf281-external-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -638,4 +644,122 @@ test("non-zero command exit code is rejected", (t) => {
   const r = runVerifier(repo, ["--head", head]);
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, /exitCode must be 0/);
+});
+
+// ---------------------------------------------------------------------------
+// negative controls — fixed required lanes/artifacts, strict-ingest record
+// integrity, recordedClassification, contract-doc scope
+// ---------------------------------------------------------------------------
+
+test("deleted command record is rejected and its log stays required", (t) => {
+  const repo = freshClone(t);
+  const manifest = readManifest(repo);
+  manifest.verificationResult.commands = manifest.verificationResult.commands.filter(
+    (c) => c.name !== "prek",
+  );
+  rewriteJson(repo, MANIFEST_REL, manifest);
+  const digests = readDigests(repo);
+  digests.artifacts = digests.artifacts.filter(
+    (e) => e.path !== "evidence/rf281/final-head-validation/prek.log",
+  );
+  rewriteJson(repo, DIGESTS_REL, digests);
+  const head = commitWorktree(repo, "drop prek lane and log digest");
+  const r = runVerifier(repo, ["--head", head]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /FAIL manifest-schema: .*missing required lane "prek"/);
+  assert.match(r.out, /FAIL artifact-coverage: .*prek\.log/);
+});
+
+test("unexpected command lane is rejected", (t) => {
+  const repo = freshClone(t);
+  const manifest = readManifest(repo);
+  manifest.verificationResult.commands.push({
+    name: "extra-lane",
+    command: "true",
+    exitCode: 0,
+    log: "extra-lane.log",
+  });
+  rewriteJson(repo, MANIFEST_REL, manifest);
+  const head = commitWorktree(repo, "add unexpected lane");
+  const r = runVerifier(repo, ["--head", head]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /FAIL manifest-schema: .*unexpected lane "extra-lane"/);
+});
+
+test("lane pointing at a different log artifact is rejected", (t) => {
+  const repo = freshClone(t);
+  const manifest = readManifest(repo);
+  manifest.verificationResult.commands.find((c) => c.name === "setup").log = "fmt-check.log";
+  rewriteJson(repo, MANIFEST_REL, manifest);
+  const head = commitWorktree(repo, "repoint setup log");
+  const r = runVerifier(repo, ["--head", head]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /commands lane "setup" log must be "setup\.log"/);
+});
+
+test("duplicate strict-ingest inputArtifacts path is rejected", (t) => {
+  const repo = freshClone(t);
+  const manifest = readManifest(repo);
+  const cmd = manifest.verificationResult.commands.find((c) => c.name === "strict-ingest");
+  cmd.inputArtifacts.push({ ...cmd.inputArtifacts[0] });
+  rewriteJson(repo, MANIFEST_REL, manifest);
+  const head = commitWorktree(repo, "duplicate ingest input");
+  const r = runVerifier(repo, ["--head", head]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /FAIL strict-ingest-consistency: .*duplicate path/);
+});
+
+test("strict-ingest inputArtifacts entry without strictIngestInputs is rejected", (t) => {
+  const repo = freshClone(t);
+  const manifest = readManifest(repo);
+  const cmd = manifest.verificationResult.commands.find((c) => c.name === "strict-ingest");
+  cmd.inputArtifacts.push({
+    path: `${INGEST_RE}/untracked-input.json`,
+    sha256: "0".repeat(64),
+    gitBlobSha1: "0".repeat(40),
+  });
+  rewriteJson(repo, MANIFEST_REL, manifest);
+  const head = commitWorktree(repo, "add untracked ingest input");
+  const r = runVerifier(repo, ["--head", head]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /FAIL strict-ingest-consistency: .*no strictIngestInputs entry/);
+});
+
+test("recordedClassification stronger than recomputed is rejected", (t) => {
+  const repo = freshClone(t);
+  const manifest = readManifest(repo);
+  manifest.verificationEquivalence.recordedClassification = "ExactHeadVerified";
+  rewriteJson(repo, MANIFEST_REL, manifest);
+  const head = commitWorktree(repo, "falsely record exact-head");
+  const r = runVerifier(repo, ["--head", head]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /FAIL recorded-classification: .*!= recomputed "EquivalentToVerifiedSubject"/);
+  assert.match(r.out, /PASS scope-equivalence: EquivalentToVerifiedSubject/);
+});
+
+test("contract document missing from verificationInputs is rejected", (t) => {
+  const repo = freshClone(t);
+  const manifest = readManifest(repo);
+  manifest.verificationSubject.verificationInputs = INPUT_PATTERNS.filter(
+    (p) => p !== CONTRACT_DOC,
+  );
+  rewriteJson(repo, MANIFEST_REL, manifest);
+  const head = commitWorktree(repo, "drop contract doc input");
+  const r = runVerifier(repo, ["--head", head]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(
+    r.out,
+    /does not cover required input "docs\/designs\/issue-281-obs-consumer-oracle-lanes\.md"/,
+  );
+});
+
+test("provenanceContract not referencing the contract doc is rejected", (t) => {
+  const repo = freshClone(t);
+  const manifest = readManifest(repo);
+  manifest.provenanceContract = "docs/designs/unrelated.md";
+  rewriteJson(repo, MANIFEST_REL, manifest);
+  const head = commitWorktree(repo, "repoint contract doc");
+  const r = runVerifier(repo, ["--head", head]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /provenanceContract must reference the contract document/);
 });
