@@ -119,16 +119,22 @@
 //! may depend on this crate; nothing here ships.
 
 pub mod artifact;
+#[cfg(feature = "c2-poc")]
+pub mod c2_poc;
 pub mod jsonl;
-#[cfg(feature = "real-dock")]
+#[cfg(feature = "os-probe")]
 mod osgpu;
-#[cfg(feature = "real-dock")]
+#[cfg(feature = "os-probe")]
 mod osmut;
-#[cfg(feature = "real-dock")]
+#[cfg(feature = "os-probe")]
 mod osoccl;
-#[cfg(feature = "real-dock")]
+// `ospix`'s full surface is consumed by `real-dock`; the `c2-poc`
+// lane reads only the capture entry points, so the probe-only build
+// would otherwise report the rest as dead code.
+#[cfg_attr(not(feature = "real-dock"), allow(dead_code))]
+#[cfg(feature = "os-pix")]
 mod ospix;
-#[cfg(feature = "real-dock")]
+#[cfg(feature = "os-probe")]
 mod ospres;
 pub mod probe;
 pub mod real_catalog;
