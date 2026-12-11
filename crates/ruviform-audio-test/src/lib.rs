@@ -55,6 +55,8 @@
 
 pub mod backend;
 pub mod clock;
+pub mod clock_fit;
+pub mod clock_sync;
 pub mod metadata;
 pub mod midi;
 pub mod oracle;
