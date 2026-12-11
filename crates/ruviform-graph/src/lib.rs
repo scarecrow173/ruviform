@@ -34,14 +34,22 @@
 //!   layout conversion (only explicit [`ChannelMap`] is accepted),
 //!   missing node/port/owner mismatch, capacity and required-
 //!   connection violations, and **every** cycle — zero-delay SCCs as
-//!   [`ValidationError::ZeroDelayCycle`], declared-delay cycles as
-//!   [`ValidationError::DelayedCycleUnsupported`] — so a
+//!   [`ValidationError::ZeroDelayCycle`], any delayed cycle as
+//!   [`ValidationError::DelayedCycleUnsupported`] — so its
 //!   [`ValidatedGraph`] is always a DAG.
+//! - [`FeedbackValidator`] (Issue #316) adds quantified
+//!   [`DelayAmount`] edge delays and per-domain cycle judgment:
+//!   a cycle is admissible only when every directed cycle in its
+//!   domain projection carries at least one `Explicit` quantum, no
+//!   `Declared` edge exists in the SCC, and the `(domain,
+//!   FeedbackClass)` pair is permitted — so its [`ValidatedGraph`]
+//!   may contain admissible feedback SCCs.
 //! - [`GraphProject::prepare`] issues monotonic [`GraphRevision`]s,
 //!   distinguishes requested (last attempt) from published (last
 //!   success) state, and preserves the previous published snapshot
 //!   on validation failure.
 
+mod feedback;
 mod graph;
 mod ids;
 mod mapping;
@@ -49,9 +57,10 @@ mod port;
 mod project;
 mod validate;
 
+pub use feedback::{FeedbackCapabilities, FeedbackClass, FeedbackScc, canonical_feedback_class};
 pub use graph::{
-    ConnDef, Connection, EdgeDelay, GraphBuilder, GraphSpec, NodeDef, NodeKind, NodeSpec, PortRef,
-    PortSpec,
+    ConnDef, Connection, DelayAmount, EdgeDelay, GraphBuilder, GraphSpec, NodeDef, NodeKind,
+    NodeSpec, PortRef, PortSpec,
 };
 pub use ids::{
     ConnectionId, GraphRevision, NodeId, PortId, RuntimeConnectionIndex, RuntimeNodeIndex,
@@ -63,4 +72,6 @@ pub use port::{
     PortFormat, PortRole, SignalDomain,
 };
 pub use project::{GraphProject, PrepareError, PublishedGraph};
-pub use validate::{ValidatedGraph, ValidationError, ValidationErrors, Validator};
+pub use validate::{
+    FeedbackValidator, ValidatedGraph, ValidationError, ValidationErrors, Validator,
+};

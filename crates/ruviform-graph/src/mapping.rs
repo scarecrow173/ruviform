@@ -27,10 +27,13 @@ pub struct StableHandleMap {
 
 impl StableHandleMap {
     /// Builds the mapping for a spec. Called by
-    /// [`crate::ValidatedGraph`] after validation — the spec is a DAG
-    /// there, so every node is placed; any leftover (only possible on
-    /// an unvalidated cyclic spec) is appended in ID order so the map
-    /// stays total.
+    /// [`crate::ValidatedGraph`] after validation. For DAG specs
+    /// every node is placed by Kahn's algorithm; for specs admitted
+    /// by [`crate::FeedbackValidator`] with quantified-delay
+    /// feedback SCCs, cyclic leftovers are appended in ID order —
+    /// deterministic, but **not** a valid execution schedule for the
+    /// SCC members (consumers needing schedule order must reject
+    /// cyclic specs themselves; the typed audio compiler does).
     pub(crate) fn new(spec: &GraphSpec) -> Self {
         let node_order = topo_order(spec);
         let port_order: Vec<PortId> = spec
@@ -154,8 +157,9 @@ fn topo_order(spec: &GraphSpec) -> Vec<NodeId> {
         }
     }
 
-    // Unvalidated cyclic leftovers (unreachable via ValidatedGraph):
-    // append in ID order to keep the map total.
+    // Cyclic leftovers (reachable via FeedbackValidator-admitted
+    // feedback SCCs, or an unvalidated cyclic spec): append in ID
+    // order to keep the map total and deterministic.
     for (&id, _) in indegree.iter().filter(|(_, deg)| **deg > 0) {
         order.push(id);
     }
