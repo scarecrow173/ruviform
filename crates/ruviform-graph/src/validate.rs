@@ -294,11 +294,12 @@ impl Validator {
 /// carries at least one [`crate::DelayAmount`] quantum and no
 /// `Declared` edge, and whose canonical `(domain, class)` pair is
 /// permitted. Such a [`ValidatedGraph`] is **not** a DAG; its
-/// [`StableHandleMap`] order is deterministic but is not a valid
-/// execution schedule — consumers needing schedule order must reject
-/// cyclic specs themselves (the typed audio compiler does, with a
-/// defined `UnsupportedEdgeDelay` failure, until bounded feedback
-/// scheduling lands).
+/// [`StableHandleMap`] order is the formal condensation-DAG schedule
+/// order — deterministic, with a delay-aware intra-region member
+/// order — a schedule *shape*, not an executable plan. Bounded
+/// feedback passes and delay-line execution remain unimplemented,
+/// so the typed audio compiler keeps rejecting every non-zero-delay
+/// edge with a defined `UnsupportedEdgeDelay` failure.
 #[derive(Clone, Debug)]
 pub struct FeedbackValidator {
     capabilities: FeedbackCapabilities,
@@ -809,7 +810,7 @@ fn judge_feedback_scc(
 
 /// Tarjan's SCC algorithm over the node adjacency. Returns each
 /// strongly connected component as a `Vec<NodeId>`.
-fn tarjan(
+pub(crate) fn tarjan(
     spec: &GraphSpec,
     adjacency: &BTreeMap<NodeId, Vec<(NodeId, EdgeDelay)>>,
 ) -> Vec<Vec<NodeId>> {
@@ -880,9 +881,9 @@ fn tarjan(
 /// the admissible feedback SCCs that were permitted. Only produced by
 /// a validator on a clean pass. [`Validator::validate`] guarantees a
 /// DAG; a [`FeedbackValidator`] pass may admit quantified-delay
-/// feedback SCCs, in which case [`Self::mapping`]'s node order is
-/// deterministic but not an execution schedule (see
-/// [`FeedbackValidator`]).
+/// feedback SCCs, in which case [`Self::mapping`]'s node order is the
+/// condensation-DAG schedule order — a schedule shape, not an
+/// executable plan (see [`FeedbackValidator`]).
 #[derive(Clone, Debug)]
 pub struct ValidatedGraph {
     spec: GraphSpec,

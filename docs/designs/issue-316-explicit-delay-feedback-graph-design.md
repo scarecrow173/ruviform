@@ -353,7 +353,7 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 | Loop の group latency の扱い | 型は Slice 2・評価器は Slice 3 で実装済み — `LoopReport.latency` は宣言 channel が無いため常に `Undetermined`。合成・測定方法は未決 | Issue #316 後続 Slice（実装 + 実測） | PDC が `Undetermined` だらけになり consumer が declared latency を乱用 |
 | Feedback gain bound の loop 合成則 | 型は Slice 2・暫定 product 合成は Slice 3 で実装済み（`Unbounded`/`Unspecified`→`Unbounded`、`ParameterDependent`→`ParameterDependent` の tri-state 保存。積の `f32` overflow は `GainCompositionOverflow` で `RequiresUserDecision`、`Stable` にしない）— 正式な合成式は未決・要実測 | Issue #316 後続 Slice（実装 + 実測） | `ParameterDependent` の多用で実用 loop が全て decision 待ちになる |
 | Plan swap/epoch 時の feedback state carry-over | 既定 = deterministic warm-up reset（silence）を固定、carry-over opt-in の詳細は未決 | Issue #316 後続 Slice（carry-over 要件の判定 + 実装） | carry-over 要件が出たとき契約不足で再設計 |
-| 設計文書以降の実装・検証 Slice | **Slice 1 で IR 契約骨格、Slice 2 で node contract 型骨格、Slice 3 で `LoopAssessment` 評価器まで実装済み**（各実施記録参照）。Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める。残りは condensation DAG schedule 正式化・bounded scheduling 方式・feedback delay line 実行・Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close | Issue #316 後続 Slice（実測 → ADR → 実装 → 検証） | 設計文書や契約骨格の完成を Issue 完了と誤認しないこと |
+| 設計文書以降の実装・検証 Slice | **Slice 1 で IR 契約骨格、Slice 2 で node contract 型骨格、Slice 3 で `LoopAssessment` 評価器、Slice 4 で condensation DAG schedule 正式化（`ScheduleRegion`/`regions()`）まで実装済み**（各実施記録参照）。Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める。残りは bounded scheduling 方式・feedback delay line 実行・Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close | Issue #316 後続 Slice（実測 → ADR → 実装 → 検証） | 設計文書や契約骨格の完成を Issue 完了と誤認しないこと |
 
 ## Slice 1 実施記録（2026-12-11 — 契約骨格 + Scenario/Gap/予算枠組み）
 
@@ -470,6 +470,33 @@ plan レベルでは `max_loops`（SCC 数）と `max_total_delay_frames`（Audi
 - bounded scheduling 方式の実測 → ADR、feedback delay line 実行意味論（ring・pass 内 cursor・delay honesty）、`CompiledPlan`/`LoopReport` への格納、`LoopAssessor` の compile 統合判断。
 - gain 合成則の実測確定（現行は暫定 product）、`LoopLatency` 合成・宣言 channel、`FeedbackResourceBudget` 数値の PoC/Benchmark 策定、`max_loop_passes`/`max_segments` の消費側実装、epoch/plan-swap carry-over 既定、Offline exact vs RT 境界の実測と `Verified` scope 確定。
 
+## Slice 4 実施記録（2026-12-12 — condensation DAG schedule 正式化）
+
+Issue #316 改訂本文の次 Slice（Slice 3 引き継ぎ先頭項目「condensation DAG 上の正式 intra-SCC 順序」）。`StableHandleMap` の暫定 fallback（cyclic leftover を ID 順 append）を、node-level SCC の condensation DAG 上の正式な schedule order へ置き換えた。additive のみ — DAG spec の順序は bit 同一で、compile/runtime 経路は不変（`UnsupportedEdgeDelay` は引き続き全 non-zero edge を拒否）。
+
+### 実装した schedule order（`ruviform-graph`）
+
+- `StableHandleMap::new` は `schedule_order(spec)` を呼び、(1) **node-level SCC**（全 edge 種別・全 domain を含む到達可能性 — node の `process` が全 domain の port を同時に扱うため、schedule の不可分単位は node）を Tarjan で求め、(2) SCC を代表 `NodeId`（最小 member）昇順に整列して condensation DAG を構成し、(3) region 間 edge で Kahn topo（ready は region index 昇順 = 最小 member `NodeId` 昇順 — 旧来の smallest-outstanding-ID tie-break と DAG spec で完全一致）を行い、(4) 各 region の member を **contiguous block** として intra-region order で emit する。
+- `intra_region_order`: region 内部の `EdgeDelay::Zero` edge のみを same-quantum 依存として Kahn 順序付け（`NodeId` tie-break）。内部 `Zero` edge は必ず forward に並び、後ろ向きに残る内部 edge は `Explicit`/`Declared`（delay 宣言済み = delay line で honor 可能）に限られる — D6-1 delay honesty の構造的基盤。内部 `Zero` 部分グラフは validated spec の各 domain 射影で必ず acyclic（zero-only cycle は常に拒否される）ため、leftover は **cross-domain zero cycle**（domain ごとには acyclic だが 1 つの node order では両立しない）のみで発生し、`NodeId` 順 append の deterministic fallback として文書化した。Audio domain の quantum は現状唯一 frame に結合されており、その `Zero` edge は region 内で常に acyclic に順序付けられる。
+- `ScheduleRegion { members }` + `StableHandleMap::regions()` — condensation supernode を schedule 順で公開。`regions()` は `node_order()` の分割であり、全 region の `members` 連結は `node_order()` と一致する（singleton region = 通常の DAG node、multi-member = bounded scheduling が単位として扱う cyclic 構造）。node-level SCC は domain SCC の上位視点であり、`feedback_sccs()`（per-domain admissibility 記録）とは別の構造事実 — domain を跨いで merge され得る点に注意（fb_021 が cross-domain zero cycle の文書化済み fallback を固定）。
+- `validate::tarjan` を `pub(crate)` 化して mapping と共有（SCC アルゴリズムの重複実装を回避）。
+
+### 安全契約（honesty rules 維持）
+
+- schedule order は構造的事実の形式化であり、実行可能 plan ではない — bounded pass・feedback delay line・`CompiledPlan`/`LoopReport` 格納は依然として未実装。`Compiler` は全 non-zero `EdgeDelay` を upfront `UnsupportedEdgeDelay` で拒否し続け、`LoopAssessor` の verdict 規則は不変。
+- `FeedbackValidator`/`ValidatedGraph`/`StableHandleMap` の doc を「暫定 fallback」から「formal condensation-DAG schedule order（schedule shape であり executable plan ではない）」へ整合。
+
+### 検証
+
+- `feedback_ex.rs` fb_016–fb_021: admitted pair の contiguous region・zero-edge 駆動の intra-region order（ID 順ではないことを fb_017 で固定）・独立 domain region の分離・self-loop singleton・DAG spec での legacy/feedback validator 同一順序・cross-domain zero cycle の文書化済み fallback。`assert_zero_edges_forward`/`assert_regions_partition` helper で delay honesty と partition 不変条件を機械検査。
+- `mise run check/lint/test ruviform-graph` Pass。`node_order`/`regions` は additive で既存 consumer（`ruviform-audio` compile の DAG 経路）に影響なし — `mise run check/lint/test ruviform-audio` も Pass。
+
+### 次 Slice への引き継ぎ（残件）
+
+- bounded scheduling 方式の実測 → ADR（block 量子化 / span 細分化 / sub-block / multi-pass）。`regions()` が pass 境界の構造的入力になる。
+- feedback delay line 実行意味論（ring・pass 内 cursor・delay honesty）と `CompiledPlan`/`LoopReport` への格納、`LoopAssessor` の compile 統合判断 — **実行経路を開く変更は capability gate を通る形でのみ**。
+- gain 合成則の実測確定（現行は暫定 product）、`LoopLatency` 合成・宣言 channel、`FeedbackResourceBudget` 数値の PoC/Benchmark 策定、`max_loop_passes`/`max_segments` の消費側実装、epoch/plan-swap carry-over 既定、Offline exact vs RT 境界の実測と `Verified` scope 確定。
+
 ## Verification Notes
 
 - [x] `mise run fmt-check` Pass（`cargo fmt --all -- --check` + prek file hygiene: trailing whitespace・EOF・mixed line endings・YAML/TOML）
@@ -495,3 +522,11 @@ Slice 3（`LoopAssessment` 評価）:
 - [x] 未検証を Pass に見せないこと — `Unspecified`/`Declared`/`Unknown` stability・`ParameterDependent`/`Unbounded` gain・`ClippingUndeclared` が全て `LoopDecisionReason` に記録され `Stable` にならない。member 個別は全て `Bounded` でも積が `f32` 範囲を overflow した合成 gain は `GainCompositionOverflow` で `RequiresUserDecision`（`Stable` にしない）。`LoopReport.latency` は常に `Undetermined`
 - [x] compile path が不変であること — 評価器は compile/runtime から呼ばれず、同一 admitted spec が `Stable` 評価されても `Compiler` は `UnsupportedEdgeDelay` で拒否し続ける（実行経路を開かない）
 - [x] `mise run check/lint/test`（ruviform-graph + ruviform-audio + 影響 downstream）Pass
+
+Slice 4（condensation DAG schedule 正式化）:
+
+- [x] `StableHandleMap` の node order が node-level SCC の condensation DAG 上の正式順序（region 間 Kahn + intra-region `Zero`-edge-aware order）になり、`regions()` が `node_order()` の deterministic な分割を返すこと（`feedback_ex.rs` fb_016〜fb_021）
+- [x] DAG spec の `node_order()` が従来の Kahn smallest-outstanding-ID 順と bit 同一であること（fb_020 で legacy/feedback validator の一致を固定）— additive であり既存 consumer の schedule は不変
+- [x] intra-region で `EdgeDelay::Zero` edge が必ず forward に並ぶこと（delay honesty の構造的基盤）、`regions()` の `members` 連結が `node_order()` と一致すること（fb_016〜fb_019 の helper で機械検査）
+- [x] compile path が不変であること — `regions()` は構造 metadata のみで、`Compiler` の upfront `UnsupportedEdgeDelay` 拒否・`LoopAssessor` の verdict 規則・execution 経路の非開放を維持
+- [x] `mise run check/lint/test`（ruviform-graph + 影響 downstream ruviform-audio 他）Pass
