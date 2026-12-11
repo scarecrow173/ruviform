@@ -31,9 +31,9 @@ metadata:
 
 Issue #186/#190/#196/#307 と後続の rf#1200/rf#1225 が確立した control 配送経路は、`TransportPlan<EventKind>` → `TransportScheduler` → `build_call_event_list` → process-start-relative `EventList`（整数 `frame_offset: u32`、block 内非減少）→ `PluginEndpoint::process` である。payload は `EventKind::ParamValue(ParamEvent{param_id, value: ParamValue})` で、`ParamValue` は有限 `f64 ∈ [0.0, 1.0]` の正規化値。write 可否は `ParamWriteMeans::{TimedEvent, BlockBoundary, Immediate, PerNote}` × `ParamFlags` の `check_param_write` が判定し、`ParamWriteRejection::UnsupportedPrecision` は capability 合成用に予約済み（現行 producer なし）。backend 別の正直な能力は `AdapterCapability.param_event_precision`（L0/L1 `Verified`、CLAP/VST3 `Declared`）が担う。
 
-rf#1225 の判定が本 Issue の出発点を固定している: 現行配送は **frame grid に量子化された sample-accurate event** を持ち、足りないのは **sub-frame exactness・rounding provenance・audio-rate continuous control の表現**である。同判定は activation evidence の最低要件（対象 scenario・精度/budget/更新頻度/同時 event 数/RT cost・exact rational scheduling と audio-rate continuous control の区別・rounding collision 要否・offline/live 同一精度要否）と、「activation 後の設計は additive・`reserved` 暗黙利用禁止・capability negotiation なしの高精度配送を Verified と宣言しない」を既に定めている。
+rf#1225 の判定が本 Issue の出発点を固定している: 現行配送は **frame grid に量子化された sample-accurate event** を持ち、足りないのは **sub-frame exactness・rounding provenance・audio-rate continuous control の表現**である。同判定は activation evidence の最低要件（対象 scenario・精度/budget/更新頻度/同時 event 数/RT cost・exact rational scheduling と audio-rate continuous control の区別・rounding collision 要否・offline/live 同一精度要否）と、「activation 後の設計は additive・`reserved` 暗黙利用禁止・capability negotiation なしの高精度配送を Verified と宣言しない」を既に定めている。ここでの activation は旧 Issue 本文の Activation Gate を指す — 改訂後は Gate 自体が廃止されたが、実測要件の中身は本 Issue の PoC/検証 Slice が引き継ぐ。
 
-Issue #318 は Synvelis AUT-F04 #138（Audio-rate Modulation / Delayed Control Feedback）の汎用部分を扱う future capability gate である。旧 POLICIES の「Consumer 需要待ち Deferred」は 2026-12-11 施行の新 POLICIES.md で廃止され、起票済み Issue は Consumer を待たず進める。ただし本 Issue の Acceptance は **Activation Gate**（実 Plugin/Control Scenario・Frame offset 精度・Clock Epoch・CPU/RT 予算・現行 control-rate との差分の実測と決裁）を要求しており、これらは未計測である。**本設計は測定不要な契約設計 Slice のみを扱い、Activation を偽装しない。** 対象 Parameter 種別・CPU cost・latency/jitter 許容値・対象 Consumer Scenario・内部経路選択は「未決・要実測」として Deferred Design Concerns に列挙する。
+Issue #318 は Synvelis AUT-F04 #138（Audio-rate Modulation / Delayed Control Feedback）の汎用部分を扱う。旧本文の Activation Gate・Consumer 実需/実証待ち・Future/Deferred 着手制限は 2026-12-11 改訂の Issue 本文（POLICIES.md §1〜§5 準拠）で廃止され、設計 Slice に留まらず RF 内 Test DSP/Test Plugin による Scenario 定義・Frame offset/Clock Epoch/CPU/Memory/RT/Latency/Jitter/Offline 精度の予算策定・Param Ramp/Event Chunks/Per-sample Buffer の PoC/Benchmark 比較・型/ABI/Rate Conversion/Smoothing/Quantization の確定・`Capability{sample_accuracy, max_rate, framebase, latency, precision, resource_budget, supported_domains}` の非 RT 準備/RT activation/receipt 接続・実装と決定的 Fixture + 正規 ABI Test Plugin による検証まで、本 Issue で独立して進める。旧本文・コメントの Activation 待ち記述は履歴であり現行の着手条件ではない。**本書はその最初の Slice である契約設計を担う。** 測定依存項目（対象 Parameter 種別・CPU cost・latency/jitter 許容値・Scenario・内部経路選択・budget 数値）は「未決・要実測」として Deferred Design Concerns に列挙し、本 Issue の PoC/ADR/実装/検証 Slice で解消する。
 
 再利用する既存語彙（新規の時刻・世代・能力正本は作らない）:
 
@@ -59,7 +59,7 @@ Issue #318 は Synvelis AUT-F04 #138（Audio-rate Modulation / Delayed Control F
 - 実装コード（型の crate 配置確定・関数実装・テスト）。本書は契約設計のみ
 - 内部経路の選択 — Param Ramp / Event Chunks / Per-sample Buffer の最適形と Max CPU/Memory budget は Issue 指定どおり PoC 実測後に確定（未決・要実測）
 - 採用 backend/adapter の決定、ramp/補間アルゴリズム選択、`max_rate`/latency/jitter の数値 — 全て未決・要実測
-- Activation Gate の充足（実 Plugin/Scenario 実測・Issue acceptance 決裁）— 別途残る
+- PoC/Benchmark 計測・予算数値の確定・実装・検証の実施 — 本書の契約確定後に本 Issue の後続 Slice（ADR・実装・検証）で行う作業項目。旧 Activation Gate は改訂済み本文で廃止されており、外部 Gate 待ちの項目は存在しない
 - Synvelis の LFO/Envelope/Macro/Automation Mode/Write policy/Undo/VCS 意味論 — crate に持ち込まない
 - RF-GRAPH-F01 #316 の Delayed Feedback 汎用 Loop 契約 — 別 Gate。audio-rate input の本設計は feedback 完成を待たない
 - 既存 #186/#190/#196/#307/#1200 契約の変更 — `Event`/`EventKind`/`EventList`/`ParamValue`/`ParamWriteMeans`/`AdapterCapability` 既存行の意味は不変
@@ -190,7 +190,7 @@ pub enum ControlInterpolation {
     Step,
     /// 区間両端の線形補間 — ramp の代表形。評価コストは未計測。
     Linear,
-    // Spline/指数等の追加則は consumer 需要と実測後に additive 追加。
+    // Spline/指数等の追加則は需要と実測後に additive 追加。
     // 則の追加は wire 互換を壊さない範囲で行う。
 }
 ```
@@ -322,7 +322,7 @@ pub struct ControlConsent {
 4. **決定性**: 同一 segment + 同一評価 mode → 同一値列。RT/offline の replay 性はこの決定性の上にのみ主張する。
 5. **製品中立**: Synvelis の LFO/Envelope/Macro/Automation Mode/Write policy/Undo を crate に持ち込まない。本契約は control 値配送の generic 品質のみ。
 6. **additive のみ**: 既存 `Event`/`EventKind`/`EventList`/`ParamValue`/`ParamWriteMeans`/`check_param_write`/`AdapterCapability` 既存行・`TransportPlan`/`DeliveryPolicy`/`BlockContract` の意味・wire 形状を変更しない。
-7. **設計 slice の誠実さ**: 本書は契約設計のみであり、audio-rate 配送の実装・実測・Activation を主張しない。測定依存項目は Deferred に隔離する。
+7. **設計 slice の誠実さ**: 本書は契約設計のみであり、audio-rate 配送の実装・計測済み性能・検証合格を主張しない。測定依存項目は Deferred Design Concerns に隔離し、本 Issue の PoC/ADR/実装/検証 Slice で解消する。旧 Activation Gate は廃止済みであり、本書はそれを現行要件として扱わない。
 
 ## Data Flow
 
@@ -355,7 +355,7 @@ RT callback（PluginNode::process 系・no-alloc）
 
 ## Risks and Trade-offs
 
-- **契約が実測なしに複雑化するリスク**: 骨格型と規則のみを定義し、実測依存項目は全て Deferred 表に「未決・要実測」として隔離。内部経路（Param Ramp/Event Chunks/Per-sample Buffer）・アルゴリズム・数値は PoC/Activation 後の ADR で決める。
+- **契約が実測なしに複雑化するリスク**: 骨格型と規則のみを定義し、実測依存項目は全て Deferred 表に「未決・要実測」として隔離。内部経路（Param Ramp/Event Chunks/Per-sample Buffer）・アルゴリズム・数値は Issue 指定の PoC/Benchmark 計測後の ADR で決める。
 - **"sample-accurate" 語彙の既存使用との混同**: D2 で `ControlDeliveryClass` による修飾を必須化し、`param_event_precision`（frame-accurate）の意味を変えないことで吸収。既存 doc の "sample-accurate path" 表記は `FrameAccurateEvent` と読み替える対応表を本書に固定。
 - **capability が常に `Unsupported`/`Unknown` に留まるリスク**: backend が audio-rate 配送を報告・実証できない場合、`FailStop` が既定であり `Incomparable`/`UnsupportedPrecision` が正直な答えになる。これは仕様であり欠陥ではない。
 - **consent の誤用（consumer が低下を形骸化）**: consent は許容低下種別・誤差上限を型で保持し provenance/ledger に記録する。記録を無視した consumer の動作は consumer 責務だが、provenance は失われない。
@@ -365,17 +365,18 @@ RT callback（PluginNode::process 系・no-alloc）
 
 | 論点 | 本設計での扱い | 移管先 / 解除条件 | リスク |
 | --- | --- | --- | --- |
-| 対象 Parameter 種別（audio-rate が必要な param class — 連続/stepped/per-note の別） | **未決・要実測** — 契約は param 種別を区別しないが、需要側の対象は synvelis#138 scenario で具体化される | Issue #318 Activation Gate: 実 scenario で対象 param を特定・決裁 | 対象外 param に過剰な契約面を作る、または必要 param を逃す |
-| CPU cost（per-sample 評価・chunk 生成の実測コスト） | **未決・要実測** — `max_rate × block_frames` の有界形はあるが上限値・実コストは未計測 | Issue 指定の PoC（Param Ramp/Event Chunks/Per-sample Buffer の比較計測）+ Activation Gate | RT budget 超過で `AudioRateStream` が実用不可 |
-| Latency / jitter 許容値（control 配送の追加 latency・許容 jitter） | **未決・要実測** — `latency_frames: Option<u64>` の型はあるが、backend/plugin ごとの実測値と許容差はない | 実測 scenario + ADR | jitter で補間則の意味が変わる、または latency が scenario 要件を超える |
-| 対象 Consumer Scenario（synvelis#138 の具体的 modulation scenario・対象 plugin） | **未決・要実測** — 契約は scenario 非依存だが、Activation は実 scenario を要求 | synvelis#138 の scenario 具体化 + Issue #318 Activation Gate | 実需要とずれた capability 設計になる |
+| 対象 Parameter 種別（audio-rate が必要な param class — 連続/stepped/per-note の別） | **未決・要実測** — 契約は param 種別を区別しないが、対象は RF 内 Test scenario で具体化する | 本 Issue の Scenario/PoC Slice: RF 内 Test DSP/Test Plugin の scenario で対象 param を特定 | 対象外 param に過剰な契約面を作る、または必要 param を逃す |
+| CPU cost（per-sample 評価・chunk 生成の実測コスト） | **未決・要実測** — `max_rate × block_frames` の有界形はあるが上限値・実コストは未計測 | Issue 指定の PoC/Benchmark（Param Ramp/Event Chunks/Per-sample Buffer の比較計測）+ 本 Issue の budget 策定 | RT budget 超過で `AudioRateStream` が実用不可 |
+| Latency / jitter 許容値（control 配送の追加 latency・許容 jitter） | **未決・要実測** — `latency_frames: Option<u64>` の型はあるが、backend/plugin ごとの実測値と許容差はない | RF 内 Test scenario 実測 + ADR | jitter で補間則の意味が変わる、または latency が scenario 要件を超える |
+| 対象 Scenario（RF 内 Test DSP/Test Plugin で定義する modulation scenario・対象 plugin） | **未決・要実測** — 契約は scenario 非依存だが、検証は決定的 Fixture + 正規 ABI Test Plugin を要求 | 本 Issue の Scenario 定義 Slice（synvelis#138 は参考情報・Consumer 需要を前提条件にしない） | 実需要とずれた capability 設計になる |
 | 内部経路の選択（Param Ramp / Event Chunks / Per-sample Buffer） | **未決・要実測** — Issue が PoC 計測後の型/ABI 確定を明示。D3 は表現非依存の契約面のみ固定 | PoC 計測 + 後続 ADR | 早期に wire 表現を固定して計測結果と矛盾する |
-| `max_rate` / `supported_domains` の数値・単位 | **未決・要実測** — 型は `Option`/骨格で表現するが、rate 単位（per audio frame / per control tick）と上限値は未決 | PoC + Activation Gate + ADR | 単位の取り違えで consumer が誤った budget を宣言する |
-| 補間則の追加セット（`Step`/`Linear` 以外） | **未決・要実測/需要** — consumer 需要と実測後に additive 追加。則の追加は wire 互換を壊さない範囲 | consumer 需要 + 実装 slice | 則不足で `DegradeWithExplicitConsent` 多用、または過剰な則集合 |
+| `max_rate` / `supported_domains` の数値・単位 | **未決・要実測** — 型は `Option`/骨格で表現するが、rate 単位（per audio frame / per control tick）と上限値は未決 | PoC + 本 Issue の ADR | 単位の取り違えで consumer が誤った budget を宣言する |
+| 補間則の追加セット（`Step`/`Linear` 以外） | **未決・要実測/需要** — 需要と実測後に additive 追加。則の追加は wire 互換を壊さない範囲 | 需要確認 + 実装 slice | 則不足で `DegradeWithExplicitConsent` 多用、または過剰な則集合 |
 | Quantization 報告の backend 対応（VST3 `stepCount`/CLAP enum の adapter surfacing） | **未決・要実測** — 現行 adapter は規則を消失させており `ParamQuantization` の報告経路は未接続 | adapter 別の報告可否実測 + 実装 slice | `ParamQuantization` が常に `None` で consumer 側量子化に依存し続ける |
 | `AudioSample` domain の block 分割・frame_base 整合規則 | **未決・要実測** — `BlockContract`/`CallPartition` との対応は物理 call 構造に依存 | 実測 + 実装 slice | per-sample 座標が call 境界で不整合を起こす |
 | module/型の最終命名・crate 配置の確定 | 骨格のみ — D1 の層分けは確定、具体名は実装 slice | 実装 slice | 低リスク（命名のみ） |
-| Activation Gate（実 Plugin/Scenario・Frame offset 精度・Clock Epoch・CPU/RT 予算・現行 control-rate との差分の実測と決裁） | **未解除 — 本 slice は設計のみ**。Issue acceptance の Activation Gate は別途残り、未計測の audio-rate 配送を Pass と宣言しない | Issue #318 acceptance（実測・決裁） | capability が未 Activation のまま実装 slice に進めない |
+
+なお、旧本文の Acceptance が要求していた **Activation Gate**（実 Plugin/Scenario 実測・決裁による着手許可）は 2026-12-11 改訂の Issue 本文で廃止された。表中の実測項目は外部 Gate 待ちではなく、本 Issue 自身の PoC/Benchmark・予算策定・ADR・実装・検証 Slice が解消する作業項目である。未計測の audio-rate 配送を Pass と宣言しない規則は D8 の honesty rules が引き続き担保する。
 
 ## Verification Notes
 
@@ -383,4 +384,4 @@ RT callback（PluginNode::process 系・no-alloc）
 - [ ] 既存 control 契約（#186 `param_write`/`event`・#190 `transport_schedule`・#196 bridge・#1200 scheduled control・`AdapterCapability` 既存行・`EventList`/`Event`/`ParamValue` wire 形状）の型・doc・意味を変更していない（additive 設計のみ・非破壊）
 - [ ] 未決・要実測項目が Deferred Design Concerns に全て列挙され、未計測の audio-rate 配送・`Exact`/sample-accurate 主張をしていない
 - [ ] `docs/designs/README.md` index に本書の行が追加されている（既存慣行どおり active tier 末尾へ 1 行追加。全量 `index apply` の再生成は本 slice の対象外）
-- [ ] Issue #318 コメントで「2026-11-13 Stage 1 — Deferred」記述と新 POLICIES.md の整合（設計 Slice は着手可能・実測 Activation Gate は別途残る）を記録
+- [ ] Issue #318 へ、2026-11-13 Stage 1 — Deferred 記述の廃止と改訂後本文（PoC・予算策定・ADR・実装・検証を本 Issue で独立して進める）との整合を記録するコメントを投稿済み（旧コメントの「Activation Gate は別途残る」記述は改訂により失効）
