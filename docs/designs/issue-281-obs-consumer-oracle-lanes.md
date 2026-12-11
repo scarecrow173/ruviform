@@ -158,3 +158,13 @@ Final-head Attestation
 - **Verification Equivalence**: Subject 検証後の Commit は `verificationSubject.verificationInputs` との交差で判定する。対象には production code、build config、Cargo dependency resolution、workflow、検証 script、fixture、期待値、入力 Artifact、集約・判定ロジックを含む。`evidence/**` 配下でも strict-ingest の入力 Artifact（両 consumer evidence JSON・保存済み aggregate）や `verify-provenance.mjs` 自身は検証対象であり、ledger・説明文・検証出力のみが非対象である。交差が空なら `EquivalentToVerifiedSubject`、HEAD が Subject と一致すれば `ExactHeadVerified` と区別して記録し、交差があれば等価としない。
 
 negative control は既存の `ci/consumer-verify` contract test（`mise run test-ci-consumer-verify`）と `verify-provenance.mjs` の digest/scope 検査で担保する。検証対象 SHA の不一致、入力 Artifact 改変、検証器・Oracle 変更（`ci/consumer-verify/**`・`verify-provenance.mjs` は verificationInputs）、Case identity 不一致、必須 Artifact 欠落、古い結果の誤転用（run/attempt・tuple identity の fail-closed 照合）を検出できる。
+
+## 追記: formal handoff determination（2026-12-11）
+
+上記 handoff payload（`handoffCases` 54 行）を正式 Handoff として確定した。正本は `evidence/rf281/obs06-handoff-determination-2026-12-11.md` であり、Case 単位の Case ID / Property / Requirement / Verdict / Evidence / Primary Owner / Additional Owner / Tracking Issue / Trigger / Acceptance Impact を確定し、Handoff 成立条件 6 項目と有限 DoD 8 項目の評価、Close 判定を記録する。
+
+- Handoff は成立する。全 case の Owner は実在する OPEN Issue または運用 Gate（`consumer-verify.yml` + `daily-ci.yml decide-consumer-verify`、`ci.yml` observability-verify lanes、consumer repo の Full CI）に接続され、CLOSED Issue（RF #219/#294/#598/#628〜#631）は機構参照に限定する。
+- payload `owner_routing` からの確定差分（SV #114 を SV 製品 GUI E2E の Primary に、SV #115 を deterministic recording oracle・仮想 Endpoint 録音の Primary に、SV #976/RF #1259 を CI 失敗追跡の Additional に確定）は determination §5 に記録する。
+- `formal-cross-consumer-handoff` case の責務（gate owner が payload を消費し successor routing を確定する）は本追記と Issue #281 本文同期をもって履行する。payload 上の verdict は証拠時点の NotRun を保持し、Pass に変更しない。
+- Issue #281 の Close 判定は determination §8 の通り条件付き不可。provenance verifier の hardening（residual-closure 指示 §3.3〜§3.4、別 slice 進行中）が merge され受入が記録された時点で再評価する。consumer 側の未達 case（GUI-L2/EXT-L3/full CI 等）は各 Owner で継続管理し、本 Issue の終了条件にしない。
+- 運用 Gate の現行状態（`decide-consumer-verify` の `budget-exhausted`）は determination §6 に記録する。構造的な Handoff 不足ではなく、手動 dispatch または unverifiable 履歴の経年で再開する。
