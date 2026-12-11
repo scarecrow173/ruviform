@@ -10,12 +10,12 @@
 //!
 //! 1. [`detect_gaps`] merges the two gap evidence sources — the
 //!    runner-recorded coverage gaps ([`DomainSeries::gaps`], which
-//!    carry authoritative kind + half-open tick span
-//!    `[at_source_ticks, at_source_ticks + ticks)`) and the
-//!    discontinuities [`observe_timing`] reports on the raw tick
-//!    series (unannounced seeks leave contiguous samples whose ticks
-//!    jump — invisible to the coverage record). Both resolve to the
-//!    same first-post-gap sample index ([`GapCut`]).
+//!    carry authoritative kind + tick span, resolved as the adjacent
+//!    covered→resumed transition so epoch resets cannot misplace the
+//!    cut) and the discontinuities [`observe_timing`] reports on the
+//!    raw tick series (unannounced seeks leave contiguous samples
+//!    whose ticks jump — invisible to the coverage record). Both
+//!    resolve to the same first-post-gap sample index ([`GapCut`]).
 //! 2. [`fit_intervals`] splits the series at those cuts and fits each
 //!    maximal gap-free span independently through the existing
 //!    [`fit_samples`]/[`relation_from_fit`] path, producing one
@@ -127,14 +127,13 @@ pub struct IntervalFitReport {
 /// Two evidence sources merge into one `cut_index` space:
 ///
 /// - **Recorded gaps** ([`DomainSeries::gaps`]) are authoritative —
-///   resolved by their tick span: the gap covers the half-open span
-///   `[at_source_ticks, at_source_ticks + ticks)`, so the first
-///   sample whose tick is `>= at_source_ticks + ticks` is the first
-///   post-gap observation — a sample exactly on the resume boundary
-///   already belongs to the post-gap interval (`ticks == u64::MAX`
-///   falls back to the near edge `at_source_ticks` under the same
-///   `>=` rule). A gap whose span never resumes inside the series
-///   resolves to `samples.len()`.
+///   resolved as the adjacent covered→resumed sample transition so
+///   the cut stays inside the gap's epoch across seeks/resets (see
+///   [`recorded_cut_index`] for the per-kind boundary semantics: a
+///   finite span `[at, at + ticks)` resumes at `>= at + ticks`; an
+///   unknown-length span resumes strictly `> at_source_ticks`, the
+///   last-held tick). A gap whose span never resumes inside the
+///   series resolves to `samples.len()`.
 /// - **Timing-derived gaps** come from [`observe_timing`]
 ///   `discontinuities` on the raw tick series — this is what catches
 ///   `ClockSeek` jumps/epoch resets, which leave contiguous samples
@@ -252,24 +251,51 @@ pub fn fit_intervals(
 }
 
 /// Resolves a recorded [`ClockGap`] to the first post-gap sample
-/// index. The gap's tick span is the half-open interval
-/// `[at_source_ticks, at_source_ticks + ticks)` — a sample sitting
-/// exactly on the far edge (`== at_source_ticks + ticks`) is already
-/// post-gap, so the first sample with `ticks >=` the resolved
-/// boundary opens the new interval and no fit spans the resume
-/// boundary. `u64::MAX` `ticks` (unknown span) falls back to the
-/// near edge `at_source_ticks` under the same `>=` rule. Linear
-/// scan — tick series are not guaranteed monotone under jitter, so
+/// index.
+///
+/// A recorded gap is a contiguous coverage hole: the last covered
+/// sample and the first resumed sample are adjacent in the series,
+/// so the cut is that adjacent covered→resumed transition. Resolving
+/// the transition — rather than searching the whole series for a
+/// tick value — keeps the cut inside the gap's epoch when seeks or
+/// epoch resets make tick values repeat (a global search would match
+/// a pre-reset sample whose tick happens to cross the boundary).
+///
+/// Boundary semantics differ per span kind:
+///
+/// - Finite `ticks`: the gap covers the half-open span
+///   `[at_source_ticks, at_source_ticks + ticks)`, so the first
+///   sample with `ticks >= at_source_ticks + ticks` has resumed — a
+///   sample exactly on the far edge is already post-gap. The covered
+///   side is anchored by `at_source_ticks`, the tick where coverage
+///   last held (`samples[i].ticks <= at_source_ticks`).
+/// - `ticks == u64::MAX`: the span is unknown and
+///   `at_source_ticks` is the last-held tick itself, so only a
+///   sample strictly `> at_source_ticks` counts as resumed — the
+///   last-held sample stays pre-gap.
+///
+/// When no adjacent covered→resumed pair matches (degenerate or
+/// foreign-producer records whose anchors match no sample pair), the
+/// resolver falls back to the first sample past the resume predicate;
+/// a span that never resumes resolves to `samples.len()`. Linear
+/// scans — tick series are not guaranteed monotone under jitter, so
 /// `partition_point` would be unsound here.
 fn recorded_cut_index(samples: &[ClockSample], gap: &ClockGap) -> usize {
-    let boundary = if gap.ticks == u64::MAX {
-        gap.at_source_ticks
-    } else {
-        gap.at_source_ticks.saturating_add(gap.ticks)
+    let resumes = |ticks: u64| {
+        if gap.ticks == u64::MAX {
+            ticks > gap.at_source_ticks
+        } else {
+            ticks >= gap.at_source_ticks.saturating_add(gap.ticks)
+        }
     };
+    for i in 0..samples.len().saturating_sub(1) {
+        if samples[i].stamp.ticks <= gap.at_source_ticks && resumes(samples[i + 1].stamp.ticks) {
+            return i + 1;
+        }
+    }
     samples
         .iter()
-        .position(|s| s.stamp.ticks >= boundary)
+        .position(|s| resumes(s.stamp.ticks))
         .unwrap_or(samples.len())
 }
 
@@ -565,39 +591,154 @@ mod tests {
         // on it and no fitted interval spans the boundary. Under a
         // strict `>` resolution the boundary sample would stay
         // pre-gap and the first interval's fit would cross it.
+        // Ticks 40 is the missing observation inside (30, 45); the
+        // 15-tick jump stays under observe_timing's discontinuity
+        // threshold so only the recorded gap cuts.
         let domain = ClockDomainId::new(1);
         let base = TimeBase::sample_rate(REF_RATE).unwrap();
-        let samples: Vec<ClockSample> = (0..6_u64)
-            .map(|i| ClockSample {
-                engine_frame: (i + 1) * 48,
+        let samples: Vec<ClockSample> = [0_u64, 10, 20, 30, 45, 55, 65]
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| ClockSample {
+                engine_frame: (i as u64 + 1) * 48,
                 stamp: InputStamp {
-                    ticks: i * 48,
+                    ticks: t,
                     base,
                     domain,
                     provenance: TimestampProvenance::Carried,
                 },
             })
             .collect();
-        // Span [48, 144): last held tick 48 (index 1), resume
-        // boundary 144 — sample index 3 carries ticks == 144 exactly.
+        // Span [30, 45): last held tick 30 (index 3), resume
+        // boundary 45 — sample index 4 carries ticks == 45 exactly.
+        let gap = ClockGap {
+            at_source_ticks: 30,
+            ticks: 15,
+            kind: ClockGapKind::MissingTimestamps,
+        };
         let series = DomainSeries {
             domain,
             sample_rate: REF_RATE,
             samples,
-            gaps: vec![ClockGap {
-                at_source_ticks: 48,
-                ticks: 96,
-                kind: ClockGapKind::MissingTimestamps,
-            }],
+            gaps: vec![gap],
         };
         let report = fit_intervals(&series, REF_RATE, lsq());
         assert_eq!(report.cuts.len(), 1);
-        assert_eq!(report.cuts[0].cut_index, 3);
+        assert_eq!(report.cuts[0].cut_index, 4);
         assert_eq!(report.intervals.len(), 2);
-        assert_eq!(report.intervals[0].sample_range, (0, 2));
-        assert_eq!(report.intervals[1].sample_range, (3, 5));
-        assert_eq!(series.samples[3].stamp.ticks, 144);
-        assert_eq!(report.intervals[1].opened_by, vec![report.cuts[0].gap]);
+        assert_eq!(report.intervals[0].sample_range, (0, 3));
+        assert_eq!(report.intervals[1].sample_range, (4, 6));
+        assert_eq!(series.samples[4].stamp.ticks, 45);
+        assert_eq!(report.intervals[1].opened_by, vec![gap]);
+    }
+
+    #[test]
+    fn unknown_length_gap_keeps_last_held_sample_pre_gap() {
+        // `ticks == u64::MAX`: `at_source_ticks` is where coverage
+        // LAST HELD, so the sample at exactly that tick stays
+        // pre-gap and only a strictly greater tick resumes coverage.
+        // The frame-60 observation (tick ~25) is missing; treating
+        // the last-held sample as post-gap would fit across the
+        // coverage break.
+        let domain = ClockDomainId::new(1);
+        let base = TimeBase::sample_rate(REF_RATE).unwrap();
+        let samples: Vec<ClockSample> = [0_u64, 5, 10, 15, 20, 29, 34, 39]
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| ClockSample {
+                engine_frame: (i as u64 + 1) * 48,
+                stamp: InputStamp {
+                    ticks: t,
+                    base,
+                    domain,
+                    provenance: TimestampProvenance::Carried,
+                },
+            })
+            .collect();
+        let gap = ClockGap {
+            at_source_ticks: 20,
+            ticks: u64::MAX,
+            kind: ClockGapKind::MissingTimestamps,
+        };
+        let series = DomainSeries {
+            domain,
+            sample_rate: REF_RATE,
+            samples,
+            gaps: vec![gap],
+        };
+        let report = fit_intervals(&series, REF_RATE, lsq());
+        // The 9-tick jump stays under observe_timing's discontinuity
+        // threshold — only the recorded gap cuts, at index 5.
+        assert_eq!(report.cuts.len(), 1);
+        assert_eq!(report.cuts[0].cut_index, 5);
+        assert_eq!(report.intervals.len(), 2);
+        assert_eq!(report.intervals[0].sample_range, (0, 4));
+        assert_eq!(report.intervals[1].sample_range, (5, 7));
+        assert_eq!(series.samples[4].stamp.ticks, 20);
+        assert_eq!(report.intervals[1].opened_by, vec![gap]);
+    }
+
+    #[test]
+    fn recorded_gap_resolution_respects_epoch_reset() {
+        // Pre-reset epoch ticks 0,10,...,300 (indices 0..=30); index
+        // 31 resets to tick 10 and the post-reset epoch runs
+        // 10,...,110 (indices 31..=41). A recorded gap [110, 125)
+        // loses tick 120; index 42 resumes exactly on the boundary
+        // at tick 125. A global tick-value search would match the
+        // pre-reset tick-130 sample at index 13 — the cut must
+        // resolve inside the post-reset epoch instead.
+        let domain = ClockDomainId::new(1);
+        let base = TimeBase::sample_rate(REF_RATE).unwrap();
+        let mut ticks: Vec<u64> = (0..=30_u64).map(|i| i * 10).collect();
+        ticks.extend((1..=11_u64).map(|i| i * 10));
+        ticks.extend([125, 135, 145, 155]);
+        let samples: Vec<ClockSample> = ticks
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| ClockSample {
+                engine_frame: (i as u64 + 1) * 48,
+                stamp: InputStamp {
+                    ticks: t,
+                    base,
+                    domain,
+                    provenance: TimestampProvenance::Carried,
+                },
+            })
+            .collect();
+        let gap = ClockGap {
+            at_source_ticks: 110,
+            ticks: 15,
+            kind: ClockGapKind::MissingTimestamps,
+        };
+        let series = DomainSeries {
+            domain,
+            sample_rate: REF_RATE,
+            samples,
+            gaps: vec![gap],
+        };
+        let report = fit_intervals(&series, REF_RATE, lsq());
+        // observe_timing cuts the backward reset at index 31 (the
+        // 15-tick gap jump stays under its threshold); the recorded
+        // gap must cut at index 42 — never at pre-reset index 13.
+        assert_eq!(report.intervals.len(), 3);
+        assert_eq!(report.intervals[0].sample_range, (0, 30));
+        assert_eq!(report.intervals[1].sample_range, (31, 41));
+        assert_eq!(report.intervals[2].sample_range, (42, 45));
+        assert!(
+            report
+                .cuts
+                .iter()
+                .any(|c| c.cut_index == 31 && c.gap.kind == ClockGapKind::ClockDiscontinuity)
+        );
+        let recorded = report
+            .cuts
+            .iter()
+            .find(|c| c.gap.kind == ClockGapKind::MissingTimestamps)
+            .expect("recorded gap must cut");
+        assert_eq!(recorded.cut_index, 42);
+        assert_eq!(recorded.gap, gap);
+        assert_eq!(report.intervals[2].opened_by, vec![gap]);
+        assert_eq!(series.samples[42].stamp.ticks, 125);
     }
 
     #[test]
