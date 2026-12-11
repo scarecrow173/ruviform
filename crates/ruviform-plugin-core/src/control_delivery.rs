@@ -23,6 +23,12 @@
 //! [`ControlDeliveryClass::AudioRateStream`], every coarser stride is
 //! honestly [`ControlDeliveryClass::FrameAccurateEvent`].
 //!
+//! [`materialize_control_chunk_priming`] is the wire's held-value
+//! half: after a seek/loop/activation discontinuity it re-emits, at
+//! offset 0, the zero-order-hold value continuous delivery would
+//! carry into the call — bitwise identical to the chunk stream's own
+//! evaluation at the last covered grid point.
+//!
 //! ## Honesty rules (design D8)
 //!
 //! - Precision claims are `Verified`-only. `Declared` / `Unknown` /
@@ -689,6 +695,193 @@ pub fn materialize_control_chunks<'a>(
     })
 }
 
+/// The largest absolute grid point strictly below `bound`, or `None`
+/// when no representable grid point exists there (`bound ==
+/// i64::MIN`, or the grid point below `bound - 1` would itself leave
+/// the `i64` range). Overflow-safe: the probe is `checked_sub` and
+/// the residue is `rem_euclid` against the positive stride, so
+/// negative ticks anchor to the same absolute grid as
+/// [`materialize_control_chunks`].
+fn grid_point_below(bound: i64, stride: i64) -> Option<i64> {
+    let last = bound.checked_sub(1)?;
+    last.checked_sub(last.rem_euclid(stride))
+}
+
+/// The covered grid point `segment` last emitted strictly before
+/// `call_start_tick` — `None` when the segment covers no grid point
+/// below the call start.
+///
+/// Covered grid points are `start_tick <= g < end_tick` on the stride
+/// grid with `g < call_start_tick`; the newest candidate is the
+/// largest grid point below `min(call_start_tick, end_tick)`, and it
+/// is covered exactly when it reaches `start_tick` (it is `< end_tick`
+/// by construction).
+fn priming_reference_tick(
+    segment: &ResolvedControlSegment,
+    call_start_tick: i64,
+    stride: i64,
+) -> Option<i64> {
+    let bound = call_start_tick.min(segment.end_tick);
+    let tick = grid_point_below(bound, stride)?;
+    (tick >= segment.start_tick).then_some(tick)
+}
+
+/// The emitted held-value priming stream for one physical call —
+/// offset-0 [`EventKind::ParamValue`] events restoring each target's
+/// zero-order-hold state as of the call start.
+///
+/// **RT contract:** RT-suitable — borrows caller scratch, `Copy`
+/// fields only.
+#[derive(Debug)]
+pub struct ControlChunkPriming<'a> {
+    /// Process-start-relative events — every event sits at
+    /// `frame_offset == 0`, at most one per target. Ordinary
+    /// [`EventKind::ParamValue`] events; zero new wire types.
+    pub events: EventList<'a>,
+    /// Targets whose held value could not be materialized — counted
+    /// defensively like [`ControlChunkDelivery::skipped_values`]:
+    /// unreachable for segments produced by
+    /// [`resolve_control_segments`], so a hand-built
+    /// `ResolvedControlSegment` cannot fail silently.
+    pub skipped_values: usize,
+}
+
+/// Restores each target's zero-order-hold state at `call_start_tick`
+/// — the held-value priming the Event Chunks wire needs after any
+/// delivery discontinuity (seek, loop wrap, plan activation or
+/// re-activation mid-stream; design D3/D7, ADR
+/// `issue-318-audio-rate-control-chunk-wire` "held-value priming").
+///
+/// Under continuous sequential delivery a plugin holds the value of
+/// the last chunk event it received. A seek/loop/activation jumps the
+/// call position without replaying those events, so the held value
+/// would stay stale until the next in-window grid point — the
+/// priming events close that gap: for every target with chunk history
+/// strictly before `call_start_tick`, one offset-0
+/// [`EventKind::ParamValue`] event carries the value continuous
+/// delivery would hold on entry.
+///
+/// The reference point is the largest absolute grid point
+/// (`tick.rem_euclid(stride) == 0`) **strictly below**
+/// `call_start_tick` covered by one of the target's segments —
+/// strictly, because a grid point *at* `call_start_tick` belongs to
+/// this call's chunk stream (and a zero-frame flush call emits no
+/// chunks at all): priming reproduces the state *entering* the call,
+/// never a value the chunk stream has not reached. At that point the
+/// held value is the *last* covering segment's law — resolved-order
+/// last-wins, identical to [`materialize_control_chunks`]'s
+/// same-offset rule — evaluated and quantized exactly as the chunk
+/// event at that point would have been, so a primed value is
+/// bitwise-identical to the value continuous delivery produced.
+///
+/// Merge contract: priming events are ordinary offset-0
+/// `ParamValue` events and MUST be merged *before* this call's chunk
+/// events (earlier source in [`merge_call_events`] ordering) so a
+/// same-offset chunk — the newer value — wins the last-wins tie.
+/// Their ordering against unrelated sources (plan/live events) is
+/// the caller's defined choice.
+///
+/// A target with no covered grid point strictly before
+/// `call_start_tick` emits nothing: the chunk wire has no authority
+/// there and the parameter keeps whatever non-chunk state it holds —
+/// never a fabricated value. `call_frames` only sets the
+/// [`EventList`] block bound; offset `0` is legal for every call
+/// length, including zero-frame flush calls.
+///
+/// Returns `None` — a defined rejection, never a partial list — when
+/// `scratch` is smaller than the number of targets with history
+/// (bounded by `segments.len()`; the caller under-sized the
+/// activation-time capacity bound).
+///
+/// Pure, allocation-free, deterministic — same segments, call start,
+/// grid and scratch length produce the same event sequence (design
+/// D6/D7). Cost is `O(segment_count²)` worst case — the per-target
+/// reference and winner scans revisit the segment list, whose count
+/// is activation-bounded (design D6 stream limit).
+///
+/// [`merge_call_events`]: crate::merge_call_events
+///
+/// **RT contract:** RT-suitable — bounded segment scan,
+/// caller-scratch writes only, no allocation.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "frame ticks are i64; progress ratios are computed in i128 then narrowed to f64, identical to materialize_control_chunks"
+)]
+pub fn materialize_control_chunk_priming<'a>(
+    segments: &[ResolvedControlSegment],
+    call_start_tick: i64,
+    call_frames: u32,
+    grid: ControlChunkGrid,
+    scratch: &'a mut [Event],
+) -> Option<ControlChunkPriming<'a>> {
+    let stride = i64::from(grid.stride_frames());
+    let mut written = 0_usize;
+    let mut skipped_values = 0_usize;
+    for (index, segment) in segments.iter().enumerate() {
+        let target = segment.target;
+        // Each target primes once, at its first segment in resolved
+        // order — deterministic output independent of segment layout.
+        if segments[..index].iter().any(|s| s.target == target) {
+            continue;
+        }
+        // The reference point is the newest covered grid point any
+        // of the target's segments emitted strictly before this call
+        // — the held value continuous delivery would carry in.
+        let mut reference: Option<i64> = None;
+        for candidate in segments.iter().filter(|s| s.target == target) {
+            if let Some(tick) = priming_reference_tick(candidate, call_start_tick, stride) {
+                reference = Some(reference.map_or(tick, |held| held.max(tick)));
+            }
+        }
+        let Some(tick) = reference else {
+            continue;
+        };
+        // The held value is the *last* covering segment's law at that
+        // point — the same resolved-order last-wins
+        // `materialize_control_chunks` applies at each grid point. A
+        // segment covers `tick` iff its own reference reaches `tick`:
+        // any larger covered point would have raised `reference`, and
+        // `tick < call_start_tick`/`tick < end_tick`/`tick >=
+        // start_tick` are exactly the coverage conditions.
+        let Some(winner) = segments.iter().rev().find(|s| {
+            s.target == target && priming_reference_tick(s, call_start_tick, stride) == Some(tick)
+        }) else {
+            continue;
+        };
+        let span = (i128::from(winner.end_tick) - i128::from(winner.start_tick)) as f64;
+        let progress = (i128::from(tick) - i128::from(winner.start_tick)) as f64 / span;
+        let Some(mut value) = winner.shape.law_value(progress) else {
+            skipped_values += 1;
+            continue;
+        };
+        if let Some(quantization) = winner.shape.quantization {
+            let Some(quantized) = quantization.apply(value) else {
+                skipped_values += 1;
+                continue;
+            };
+            value = quantized;
+        }
+        let Ok(param_value) = ParamValue::new(value) else {
+            skipped_values += 1;
+            continue;
+        };
+        let slot = scratch.get_mut(written)?;
+        *slot = Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: target,
+                value: param_value,
+            }),
+        );
+        written += 1;
+    }
+    let events = EventList::new(&scratch[..written], call_frames).ok()?;
+    Some(ControlChunkPriming {
+        events,
+        skipped_values,
+    })
+}
+
 impl ControlShape {
     /// Evaluates the declared interpolation law at segment-relative
     /// `progress` — `0.0` at the segment start, approaching `1.0` at
@@ -1330,5 +1523,277 @@ mod tests {
         .unwrap();
         assert_eq!(delivery.events.len(), 1);
         assert_eq!(delivery.events.as_slice()[0].frame_offset(), 22);
+    }
+
+    // ---- held-value priming ----
+
+    fn priming_scratch<const N: usize>() -> [Event; N] {
+        [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ); N]
+    }
+
+    fn priming_value_of(event: Event) -> (ParamId, f64) {
+        match event.kind() {
+            EventKind::ParamValue(param) => (param.param_id, param.value.get()),
+            _ => panic!("priming events are always ParamValue"),
+        }
+    }
+
+    #[test]
+    fn priming_restores_last_covered_value_strictly_before_call_start() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let segments = [resolved(9, 0, 512, shape())];
+        let mut scratch = priming_scratch::<4>();
+
+        // Grid-aligned call start: the reference is the grid point
+        // *strictly* below it (224), not the point at the call start
+        // (256) — that one belongs to this call's chunk stream.
+        // law(224) = 0.25 + 0.5 * (224 / 512) = 0.46875.
+        let priming = materialize_control_chunk_priming(&segments, 256, 512, grid, &mut scratch)
+            .expect("scratch covers one target");
+        assert_eq!(priming.skipped_values, 0);
+        let events = priming.events.as_slice();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].frame_offset(), 0);
+        let aligned = priming_value_of(events[0]);
+        assert_eq!(aligned, (ParamId(9), 0.25 + 0.5 * (224.0 / 512.0)));
+
+        // A non-aligned call start resolves to the same absolute
+        // reference point — the grid anchor is absolute, not
+        // call-relative.
+        let priming = materialize_control_chunk_priming(&segments, 250, 512, grid, &mut scratch)
+            .expect("scratch covers one target");
+        assert_eq!(priming.events.as_slice().len(), 1);
+        assert_eq!(priming_value_of(priming.events.as_slice()[0]), aligned);
+
+        // Earlier call start -> earlier reference point.
+        let priming = materialize_control_chunk_priming(&segments, 224, 512, grid, &mut scratch)
+            .expect("scratch covers one target");
+        assert_eq!(
+            priming_value_of(priming.events.as_slice()[0]).1,
+            0.25 + 0.5 * (192.0 / 512.0)
+        );
+
+        // No covered grid point strictly before tick 0 -> no event:
+        // the chunk wire has no authority before the stream starts.
+        let priming = materialize_control_chunk_priming(&segments, 0, 512, grid, &mut scratch)
+            .expect("empty history is an empty list, not an error");
+        assert!(priming.events.is_empty());
+        assert_eq!(priming.skipped_values, 0);
+
+        // Past the segment end the held value persists: the reference
+        // is the segment's last covered grid point (480 < 512).
+        let priming = materialize_control_chunk_priming(&segments, 512, 512, grid, &mut scratch)
+            .expect("scratch covers one target");
+        assert_eq!(
+            priming_value_of(priming.events.as_slice()[0]).1,
+            0.25 + 0.5 * (480.0 / 512.0)
+        );
+    }
+
+    #[test]
+    fn priming_emits_one_offset_zero_event_per_target_in_first_seen_order() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let step_a = shape_with(ControlInterpolation::Step, None); // holds 0.25
+        let step_b = ControlShape {
+            start_value: ParamValue::new(0.6).unwrap(),
+            end_value: ParamValue::new(0.6).unwrap(),
+            interpolation: ControlInterpolation::Step,
+            quantization: None,
+        };
+        let segments = [
+            resolved(2, 0, 512, step_b),
+            resolved(1, 0, 512, step_a),
+            resolved(2, 512, 1024, step_b), // same target later: no second event
+        ];
+        let mut scratch = priming_scratch::<4>();
+        let priming = materialize_control_chunk_priming(&segments, 256, 512, grid, &mut scratch)
+            .expect("scratch covers two targets");
+        let events = priming.events.as_slice();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| e.frame_offset() == 0));
+        // First-seen target order: param 2 (segment index 0) then 1.
+        assert_eq!(priming_value_of(events[0]).0, ParamId(2));
+        assert_eq!(priming_value_of(events[0]).1, 0.6);
+        assert_eq!(priming_value_of(events[1]).0, ParamId(1));
+        assert_eq!(priming_value_of(events[1]).1, 0.25);
+    }
+
+    #[test]
+    fn priming_resolves_overlapping_segments_with_last_wins() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        // Both segments cover the reference point 224; the later one
+        // in resolved order is the held value — the same rule
+        // materialize applies at each grid point.
+        let under = ControlShape {
+            start_value: ParamValue::new(0.1).unwrap(),
+            end_value: ParamValue::new(1.0).unwrap(),
+            interpolation: ControlInterpolation::Linear,
+            quantization: None,
+        };
+        let over = shape_with(ControlInterpolation::Step, None); // holds 0.25
+        let segments = [resolved(5, 0, 300, under), resolved(5, 100, 512, over)];
+        let mut scratch = priming_scratch::<4>();
+        let priming = materialize_control_chunk_priming(&segments, 256, 512, grid, &mut scratch)
+            .expect("scratch covers one target");
+        assert_eq!(priming.events.as_slice().len(), 1);
+        // Step law holds start_value 0.25 regardless of progress.
+        assert_eq!(priming_value_of(priming.events.as_slice()[0]).1, 0.25);
+
+        // Reversed order flips the winner to the linear segment:
+        // law(224) = 0.1 + 0.9 * (224 / 300).
+        let segments = [resolved(5, 100, 512, over), resolved(5, 0, 300, under)];
+        let priming = materialize_control_chunk_priming(&segments, 256, 512, grid, &mut scratch)
+            .expect("scratch covers one target");
+        assert_eq!(
+            priming_value_of(priming.events.as_slice()[0]).1,
+            0.1 + 0.9 * (224.0 / 300.0)
+        );
+    }
+
+    #[test]
+    fn priming_skips_targets_without_covered_history() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let step = shape_with(ControlInterpolation::Step, None);
+        let segments = [
+            resolved(1, 0, 512, step),
+            // Starts at 300: at call start 256 its first covered grid
+            // point (320) is still in the future — no history.
+            resolved(2, 300, 512, step),
+        ];
+        let mut scratch = priming_scratch::<4>();
+        let priming = materialize_control_chunk_priming(&segments, 256, 512, grid, &mut scratch)
+            .expect("scratch covers one target");
+        let events = priming.events.as_slice();
+        assert_eq!(events.len(), 1);
+        assert_eq!(priming_value_of(events[0]).0, ParamId(1));
+
+        // A segment starting exactly at a grid-aligned call start
+        // does not prime itself: its first chunk arrives at offset 0
+        // of this call. Only the *previous* segment's history primes.
+        let old = shape_with(ControlInterpolation::Step, None); // 0.25
+        let new = ControlShape {
+            start_value: ParamValue::new(0.8).unwrap(),
+            end_value: ParamValue::new(0.8).unwrap(),
+            interpolation: ControlInterpolation::Step,
+            quantization: None,
+        };
+        let segments = [resolved(4, 0, 256, old), resolved(4, 256, 512, new)];
+        let priming = materialize_control_chunk_priming(&segments, 256, 512, grid, &mut scratch)
+            .expect("scratch covers one target");
+        assert_eq!(priming.events.as_slice().len(), 1);
+        // Entry state is the old segment's held value; the new
+        // segment's law(256) = 0.8 arrives via the offset-0 chunk.
+        assert_eq!(priming_value_of(priming.events.as_slice()[0]).1, 0.25);
+    }
+
+    #[test]
+    fn priming_rejects_undersized_scratch() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let step = shape_with(ControlInterpolation::Step, None);
+        let segments = [resolved(1, 0, 512, step), resolved(2, 0, 512, step)];
+        let mut scratch = priming_scratch::<1>();
+        assert!(
+            materialize_control_chunk_priming(&segments, 256, 512, grid, &mut scratch).is_none(),
+            "two targets cannot prime into one slot"
+        );
+    }
+
+    #[test]
+    fn priming_counts_unmaterializable_values_instead_of_failing() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        // Hand-built segment carrying a quantization the resolver
+        // would have filtered — counted, never approximated.
+        let segments = [resolved(
+            5,
+            0,
+            512,
+            shape_with(
+                ControlInterpolation::Step,
+                Some(ParamQuantization::Enumerated),
+            ),
+        )];
+        let mut scratch = priming_scratch::<4>();
+        let priming = materialize_control_chunk_priming(&segments, 256, 512, grid, &mut scratch)
+            .expect("an unmaterializable value is counted, not an error");
+        assert!(priming.events.is_empty());
+        assert_eq!(priming.skipped_values, 1);
+    }
+
+    #[test]
+    fn priming_is_legal_on_zero_frame_flush_calls() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let segments = [resolved(9, 0, 512, shape())];
+        let mut scratch = priming_scratch::<4>();
+        let priming = materialize_control_chunk_priming(&segments, 256, 0, grid, &mut scratch)
+            .expect("offset 0 is the only legal offset on a flush call");
+        assert_eq!(priming.events.as_slice().len(), 1);
+        assert_eq!(priming.events.block_frames(), 0);
+    }
+
+    #[test]
+    fn priming_is_deterministic_for_identical_inputs() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let segments = [
+            resolved(1, 0, 300, shape_with(ControlInterpolation::Linear, None)),
+            resolved(2, 128, 512, shape_with(ControlInterpolation::Step, None)),
+        ];
+        let mut scratch_a = priming_scratch::<8>();
+        let mut scratch_b = priming_scratch::<8>();
+        let a =
+            materialize_control_chunk_priming(&segments, 256, 512, grid, &mut scratch_a).unwrap();
+        let b =
+            materialize_control_chunk_priming(&segments, 256, 512, grid, &mut scratch_b).unwrap();
+        assert_eq!(a.events.as_slice(), b.events.as_slice());
+        assert_eq!(a.skipped_values, b.skipped_values);
+    }
+
+    #[test]
+    fn priming_is_overflow_safe_at_i64_tick_edges() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let step = shape_with(ControlInterpolation::Step, None);
+        let mut scratch = priming_scratch::<4>();
+
+        // call_start at i64::MIN: no representable grid point exists
+        // below it — empty priming, not a panic.
+        let priming = materialize_control_chunk_priming(
+            &[resolved(1, i64::MIN, i64::MAX, step)],
+            i64::MIN,
+            8,
+            grid,
+            &mut scratch,
+        )
+        .unwrap();
+        assert!(priming.events.is_empty());
+
+        // Near the top of the range the reference still resolves on
+        // the absolute grid.
+        let priming = materialize_control_chunk_priming(
+            &[resolved(1, i64::MIN, i64::MAX, step)],
+            i64::MAX,
+            8,
+            grid,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(priming.events.as_slice().len(), 1);
+
+        // A stride that does not divide i64::MIN leaves no
+        // representable grid point just above MIN either — the
+        // checked subtraction rejects instead of wrapping.
+        let priming = materialize_control_chunk_priming(
+            &[resolved(1, i64::MIN, i64::MAX, step)],
+            i64::MIN + 1,
+            8,
+            ControlChunkGrid::new(3).unwrap(),
+            &mut scratch,
+        )
+        .unwrap();
+        assert!(priming.events.is_empty());
     }
 }

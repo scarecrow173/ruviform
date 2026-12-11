@@ -9,7 +9,8 @@ use ruviform_media_core::{MediaTime, PlanGeneration, TimeBase};
 use ruviform_plugin_core::{
     ControlChunkGrid, ControlDeliveryClass, ControlInterpolation, ControlRateDomain, ControlShape,
     ControlStreamSegment, Event, EventKind, ParamEvent, ParamId, ParamQuantization, ParamValue,
-    materialize_control_chunks, resolve_control_segments,
+    ResolvedControlSegment, materialize_control_chunk_priming, materialize_control_chunks,
+    resolve_control_segments,
 };
 
 /// `assert_no_alloc` measurement window — same allocator-disable
@@ -61,7 +62,7 @@ fn rt_control_chunk_resolve_and_materialize_do_not_allocate() {
     let segments = stream_segments();
     let grid = ControlChunkGrid::new(GRID_STRIDE).unwrap();
     let mut resolved = vec![
-        ruviform_plugin_core::ResolvedControlSegment {
+        ResolvedControlSegment {
             target: ParamId(0),
             start_tick: 0,
             end_tick: 0,
@@ -84,6 +85,16 @@ fn rt_control_chunk_resolve_and_materialize_do_not_allocate() {
         );
         grid.max_events_per_call(CALL_FRAMES, STREAMS)
     ];
+    let mut priming_scratch = vec![
+        Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        );
+        STREAMS
+    ];
 
     let base = frame_base();
     assert_no_alloc::assert_no_alloc(|| {
@@ -101,6 +112,15 @@ fn rt_control_chunk_resolve_and_materialize_do_not_allocate() {
             )
             .expect("activation-sized scratch covers the grid bound");
             debug_assert!(delivery.events.len() <= event_scratch.len());
+            let priming = materialize_control_chunk_priming(
+                &resolved[..stats.resolved],
+                call_start,
+                CALL_FRAMES,
+                grid,
+                &mut priming_scratch,
+            )
+            .expect("activation-sized scratch covers the stream bound");
+            debug_assert!(priming.events.len() <= priming_scratch.len());
         }
     });
 }
@@ -122,4 +142,215 @@ fn chunk_grid_delivered_class_is_stride_conditioned() {
         ControlChunkGrid::new(1).unwrap().delivered_class(),
         ControlDeliveryClass::AudioRateStream
     );
+}
+
+// ---- held-value priming: seek-equivalence oracle ----
+//
+// The PoC measurement (`control_delivery_poc`'s
+// `seek_reprime_reproduces_sequential_values`) established that a
+// seeked chunk stream must reproduce the sequential held-value
+// trajectory bitwise. These tests lift that property onto the
+// contract wire: `materialize_control_chunk_priming` +
+// `materialize_control_chunks` for one call must deliver the same
+// per-frame held values continuous sequential delivery produced.
+
+const SEEK_PARAMS: usize = 3;
+const SEEK_CALLS: u64 = 9; // 9 * 512 = 4608 frames of continuous run
+
+fn law_segment(target: u32, start: i64, end: i64, from: f64, to: f64) -> ControlStreamSegment {
+    ControlStreamSegment {
+        target: ParamId(target),
+        start: MediaTime::new(start, frame_base()),
+        end: MediaTime::new(end, frame_base()),
+        domain: ControlRateDomain::TransportFrame,
+        shape: ControlShape {
+            start_value: ParamValue::new(from).unwrap(),
+            end_value: ParamValue::new(to).unwrap(),
+            interpolation: ControlInterpolation::Linear,
+            quantization: None,
+        },
+        plan_generation: PlanGeneration::new(1),
+    }
+}
+
+fn step_segment(target: u32, start: i64, end: i64, held: f64) -> ControlStreamSegment {
+    ControlStreamSegment {
+        target: ParamId(target),
+        start: MediaTime::new(start, frame_base()),
+        end: MediaTime::new(end, frame_base()),
+        domain: ControlRateDomain::TransportFrame,
+        shape: ControlShape {
+            start_value: ParamValue::new(held).unwrap(),
+            end_value: ParamValue::new(held).unwrap(),
+            interpolation: ControlInterpolation::Step,
+            quantization: None,
+        },
+        plan_generation: PlanGeneration::new(1),
+    }
+}
+
+/// Three streams exercising every priming edge: a full-range ramp, a
+/// segment boundary mid-stream, and an island that starts and ends
+/// inside the run.
+fn oracle_segments() -> Vec<ControlStreamSegment> {
+    vec![
+        law_segment(0, 0, 4_096, 0.1, 0.9),
+        law_segment(1, 0, 2_048, 0.2, 0.5),
+        step_segment(1, 2_048, 4_096, 0.7),
+        law_segment(2, 1_024, 3_072, 0.3, 0.6),
+    ]
+}
+
+fn resolve_all(segments: &[ControlStreamSegment]) -> Vec<ResolvedControlSegment> {
+    let mut out = vec![
+        ResolvedControlSegment {
+            target: ParamId(0),
+            start_tick: 0,
+            end_tick: 0,
+            shape: ControlShape {
+                start_value: ParamValue::new(0.0).unwrap(),
+                end_value: ParamValue::new(0.0).unwrap(),
+                interpolation: ControlInterpolation::Step,
+                quantization: None,
+            },
+        };
+        segments.len()
+    ];
+    let stats = resolve_control_segments(segments, frame_base(), PlanGeneration::new(1), &mut out);
+    assert_eq!(stats.resolved, segments.len());
+    assert_eq!(stats.capacity_dropped, 0);
+    out.truncate(stats.resolved);
+    out
+}
+
+/// Applies one call's events (priming first, then chunks — the merge
+/// order the wiring contract requires) to `held` and records the
+/// per-param held value at every frame.
+fn deliver_call(
+    priming: &[Event],
+    chunks: &[Event],
+    call_frames: u32,
+    held: &mut [f64],
+) -> Vec<Vec<f64>> {
+    let mut merged = Vec::with_capacity(priming.len() + chunks.len());
+    merged.extend_from_slice(priming);
+    merged.extend_from_slice(chunks);
+    let mut per_param = vec![Vec::with_capacity(usize::try_from(call_frames).unwrap()); held.len()];
+    let mut next = 0_usize;
+    for frame in 0..call_frames {
+        while next < merged.len() && merged[next].frame_offset() == frame {
+            if let EventKind::ParamValue(param) = merged[next].kind() {
+                held[param.param_id.0 as usize] = param.value.get();
+            }
+            next += 1;
+        }
+        for (index, value) in held.iter().enumerate() {
+            per_param[index].push(*value);
+        }
+    }
+    per_param
+}
+
+#[test]
+fn chunk_priming_restores_continuous_held_values_after_seek() {
+    let segments = resolve_all(&oracle_segments());
+    let grid = ControlChunkGrid::new(GRID_STRIDE).unwrap();
+    let mut chunk_scratch = vec![
+        Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        );
+        grid.max_events_per_call(CALL_FRAMES, segments.len())
+    ];
+    let mut priming_scratch = vec![
+        Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        );
+        segments.len()
+    ];
+
+    // Continuous sequential delivery: no priming, every call in
+    // order — the reference trajectory.
+    let mut continuous = vec![Vec::new(); SEEK_PARAMS];
+    let mut held = vec![0.5_f64; SEEK_PARAMS];
+    for call in 0..SEEK_CALLS {
+        let call_start = i64::try_from(call).unwrap() * i64::from(CALL_FRAMES);
+        let chunks = materialize_control_chunks(
+            &segments,
+            call_start,
+            CALL_FRAMES,
+            grid,
+            &mut chunk_scratch,
+        )
+        .expect("activation-sized scratch covers the grid bound");
+        let per_param = deliver_call(&[], chunks.events.as_slice(), CALL_FRAMES, &mut held);
+        for (index, frames) in per_param.into_iter().enumerate() {
+            continuous[index].extend(frames);
+        }
+    }
+    assert_eq!(
+        continuous.iter().map(Vec::len).collect::<Vec<_>>(),
+        vec![usize::try_from(SEEK_CALLS).unwrap() * CALL_FRAMES as usize; SEEK_PARAMS]
+    );
+
+    // Seek/activation discontinuities: one call at an arbitrary
+    // position, primed then chunked. Expected priming counts lock
+    // the semantics — a target primes only when a covered grid point
+    // exists strictly before the call start.
+    for (seek_start, expected_priming) in [
+        (0_i64, 0_usize),
+        (1_024, 2),
+        (2_048, 3),
+        (2_050, 3), // non-grid-aligned call start
+        (3_072, 3),
+        (3_500, 3), // past the island's end: held value persists
+        (4_000, 3), // inside the last call of the continuous run
+    ] {
+        let mut held = vec![0.5_f64; SEEK_PARAMS];
+        let priming = materialize_control_chunk_priming(
+            &segments,
+            seek_start,
+            CALL_FRAMES,
+            grid,
+            &mut priming_scratch,
+        )
+        .expect("activation-sized scratch covers the stream bound");
+        assert_eq!(
+            priming.events.len(),
+            expected_priming,
+            "priming count at call start {seek_start}"
+        );
+        assert_eq!(priming.skipped_values, 0);
+        let priming_events = priming.events.as_slice().to_vec();
+        let chunks = materialize_control_chunks(
+            &segments,
+            seek_start,
+            CALL_FRAMES,
+            grid,
+            &mut chunk_scratch,
+        )
+        .expect("activation-sized scratch covers the grid bound");
+        let per_param = deliver_call(
+            &priming_events,
+            chunks.events.as_slice(),
+            CALL_FRAMES,
+            &mut held,
+        );
+        for (param, frames) in per_param.iter().enumerate() {
+            for (frame, value) in frames.iter().enumerate() {
+                let absolute = usize::try_from(seek_start).unwrap() + frame;
+                assert_eq!(
+                    *value, continuous[param][absolute],
+                    "param {param} frame {absolute} (call start {seek_start})"
+                );
+            }
+        }
+    }
 }
