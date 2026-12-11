@@ -16,6 +16,8 @@
 mod buffer;
 mod compile;
 mod feedback;
+#[doc(hidden)]
+pub mod feedback_cost_poc;
 mod geometry;
 mod io;
 pub mod probe;

@@ -344,16 +344,16 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 | 論点 | 本設計での扱い | 移管先 / 解除条件 | リスク |
 | --- | --- | --- | --- |
 | 具体 Routing/DSP Scenario と既存 Graph の表現不能 Gap | **Slice 1 で確定** — Scenario FB-A〜FB-E・Gap 分析・契約骨格の実装は本書末尾「Slice 1 実施記録」に記録。loop 構成・必要 delay 粒度・表現不能点の実証は `feedback_ex.rs`/`typed_compiler.rs` の PoC で検証済み | Issue #316 後続 Slice（残るのは Scheduling 方式・予算数値の実測のみ） | 想定外の loop 形状（多重 loop・domain 混在・極小 delay）が契約の想定外に落ちる |
-| CPU/Buffer/Latency 予算の数値 | **枠組みは Slice 1 で定義・`FeedbackResourceBudget` 型は Slice 2・評価器の budget 検査は Slice 3 で実装済み（数値は `new` で明示指定・`Default` なし）・数値は未決・要実測** — 項目は「Slice 1 実施記録 > 予算枠組み」と「Slice 2/3 実施記録」に列挙。具体値は Scenario の budget 実測後 | Issue #316 後続 Slice（PoC/Benchmark による予算策定 → ADR） | budget が実測と乖離し `ResourceBudgetExceeded` 多発または過小設計 |
-| 採用 Scheduling 方式 | **未決・要実測** — block 量子化 / span 細分化 / sub-block / multi-pass の選択は delay 粒度・CPU・Offline exact 要件の実測後 | Issue #316 後続 Slice（実測 → ADR） | 選択を誤ると delay honesty か bounded work のどちらかを犠牲にする |
-| Audio feedback の最小 delay 粒度（1 sample vs block 整列） | **未決・要実測** — `DelayAmount` の quantum は sample だが、block scheduler が sub-block delay を honor できるかは方式依存 | Issue #316 後続 Slice（Scheduling 方式の決定と連動） | sub-block を要求する Scenario で方式が追いつかず `Unsupported` 既定化 |
+| CPU/Buffer/Latency 予算の数値 | **枠組みは Slice 1 で定義・`FeedbackResourceBudget` 型は Slice 2・評価器の budget 検査は Slice 3 で実装済み（数値は `new` で明示指定・`Default` なし）・Slice 5 で callback/ring/merge/validate/assess の単価を実測済み（`evidence/rf316/feedback_cost_poc-bench-2026-12-12.txt`）・数値は未決・要実測** — 項目は「Slice 1 実施記録 > 予算枠組み」と「Slice 2/3/5 実施記録」に列挙。具体値は Scenario の budget 実測後 | Issue #316 後続 Slice（PoC/Benchmark による予算策定 → ADR） | budget が実測と乖離し `ResourceBudgetExceeded` 多発または過小設計 |
+| 採用 Scheduling 方式 | **未決・要実測** — block 量子化 / span 細分化 / sub-block / multi-pass の選択は delay 粒度・CPU・Offline exact 要件の実測後。Slice 5 で ring edge の per-sample コスト（~7ns/sample・深度非依存）と node/merge/validate/assess 単価を実測済み — 方式選択の実測入力の一部が揃ったが方式自体は未決 | Issue #316 後続 Slice（実測 → ADR） | 選択を誤ると delay honesty か bounded work のどちらかを犠牲にする |
+| Audio feedback の最小 delay 粒度（1 sample vs block 整列） | **未決・要実測** — `DelayAmount` の quantum は sample だが、block scheduler が sub-block delay を honor できるかは方式依存。Slice 5 の ring 実測では per-sample コストが delay 深度に非依存（sub-block quantum も同じ bandwidth 項）— 粒度選択は CPU ではなく scheduling 方式・delay honesty の問題に絞られた | Issue #316 後続 Slice（Scheduling 方式の決定と連動） | sub-block を要求する Scenario で方式が追いつかず `Unsupported` 既定化 |
 | Offline exact vs RT の境界 | **未決・要実測** — 同一 quantum の bit-exact か、offline 高精度 + consumer 検証の許容差か | Issue #316 後続 Slice（`OfflineRenderSupport::Verified` scope の実測 → ADR） | offline/RT で結果が乖離し Exact Render の `Verified` が付かない |
 | Control/TimedEvent domain の delay quantum の物理基準 | **未決・要契約** — control rate・event payload/時刻語彙が未確立（#186/#188/#318）。Slice 3 の評価器は非 Audio SCC を quantum→frame 結合不能として `Unsupported` に固定済み | Issue #316 後続 Slice + 各 domain 契約の着地 | `Unsupported` が長期既定になり domain 間の非対称が固定化 |
 | ClockContext の IR/edge 紐付け | 骨格のみ — capability キーへの clock-context 組込みは port/edge への clock-domain 属性追加（additive）と共に確定 | Issue #316 後続 Slice（port clock-domain 属性の additive 設計） | clock 跨ぎ loop が domain/class だけでは判別不能なまま残る |
 | Loop の group latency の扱い | 型は Slice 2・評価器は Slice 3 で実装済み — `LoopReport.latency` は宣言 channel が無いため常に `Undetermined`。合成・測定方法は未決 | Issue #316 後続 Slice（実装 + 実測） | PDC が `Undetermined` だらけになり consumer が declared latency を乱用 |
 | Feedback gain bound の loop 合成則 | 型は Slice 2・暫定 product 合成は Slice 3 で実装済み（`Unbounded`/`Unspecified`→`Unbounded`、`ParameterDependent`→`ParameterDependent` の tri-state 保存。積の `f32` overflow は `GainCompositionOverflow` で `RequiresUserDecision`、`Stable` にしない）— 正式な合成式は未決・要実測 | Issue #316 後続 Slice（実装 + 実測） | `ParameterDependent` の多用で実用 loop が全て decision 待ちになる |
 | Plan swap/epoch 時の feedback state carry-over | 既定 = deterministic warm-up reset（silence）を固定、carry-over opt-in の詳細は未決 | Issue #316 後続 Slice（carry-over 要件の判定 + 実装） | carry-over 要件が出たとき契約不足で再設計 |
-| 設計文書以降の実装・検証 Slice | **Slice 1 で IR 契約骨格、Slice 2 で node contract 型骨格、Slice 3 で `LoopAssessment` 評価器、Slice 4 で condensation DAG schedule 正式化（`ScheduleRegion`/`regions()`）まで実装済み**（各実施記録参照）。Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める。残りは bounded scheduling 方式・feedback delay line 実行・Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close | Issue #316 後続 Slice（実測 → ADR → 実装 → 検証） | 設計文書や契約骨格の完成を Issue 完了と誤認しないこと |
+| 設計文書以降の実装・検証 Slice | **Slice 1 で IR 契約骨格、Slice 2 で node contract 型骨格、Slice 3 で `LoopAssessment` 評価器、Slice 4 で condensation DAG schedule 正式化（`ScheduleRegion`/`regions()`）、Slice 5 で feedback cost model 実測 PoC（`feedback_cost_poc` module + criterion bench + evidence）まで実装済み**（各実施記録参照）。Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める。残りは bounded scheduling 方式・feedback delay line 実行・Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close | Issue #316 後続 Slice（実測 → ADR → 実装 → 検証） | 設計文書や契約骨格の完成を Issue 完了と誤認しないこと |
 
 ## Slice 1 実施記録（2026-12-11 — 契約骨格 + Scenario/Gap/予算枠組み）
 
@@ -498,6 +498,48 @@ Issue #316 改訂本文の次 Slice（Slice 3 引き継ぎ先頭項目「condens
 - feedback delay line 実行意味論（ring・pass 内 cursor・delay honesty）と `CompiledPlan`/`LoopReport` への格納、`LoopAssessor` の compile 統合判断 — **実行経路を開く変更は capability gate を通る形でのみ**。
 - gain 合成則の実測確定（現行は暫定 product）、`LoopLatency` 合成・宣言 channel、`FeedbackResourceBudget` 数値の PoC/Benchmark 策定、`max_loop_passes`/`max_segments` の消費側実装、epoch/plan-swap carry-over 既定、Offline exact vs RT 境界の実測と `Verified` scope 確定。
 
+## Slice 5 実施記録（2026-12-12 — feedback cost model 実測 PoC）
+
+Issue #316 改訂本文の次 Slice（Slice 4 引き継ぎの「bounded scheduling 方式の実測 → ADR」の実測側）。`FeedbackResourceBudget` の CPU モデル（`max_loop_passes × |SCC member| × per-node process cost`、Slice 1 予算枠組み）と bounded scheduling ADR が要求する**単価係数**を、既存 primitive のみで計測する additive な bench harness を追加した。実行経路は開かない — `Compiler` の upfront `UnsupportedEdgeDelay` 拒否と `LoopAssessor` verdict 規則は不変であり、本 Slice が産出するのは計測値であって Scheduling 方式や budget 数値の決定ではない（Deferred 表の当該行は「実測入力が揃った・値は未決」のまま）。
+
+### 構成
+
+- `ruviform-audio/src/typed/feedback_cost_poc.rs`（`#[doc(hidden)] pub mod` — `ruviform-rt` の `observability_poc`・`ruviform-audio-plugin-bridge` の `control_delivery_poc` と同じ containment 形状）: chain/fan-in/merge-pair/feedback-cycle の `GraphSpec` builder、per-channel gain `GraphProcessor` + `NodeFactory`、`activate`（compile→publish）、`feed`/`drive_callback`/`feed_scratch` の callback 駆動 helper、`verified_contract`/`dsp_feedback_capabilities`/`generous_budget` の assessor fixture。unit test 6 件が fixture の DSP 正しさ（gain^N・fan-in 和・PDC ring 1 本・assess `Stable`・`process_add` の delay 誠実性）を固定する。
+- `crates/ruviform-audio/benches/feedback_cost_poc.rs`（criterion `0.8.2` dev-dep + `[[bench]] harness = false` — rt/math PoC と同一 pin 方針）: `process_chain`（node {1,2,4,8,16} × frames {64,128,256,512}）、`process_fanin`（branch {2,4,8} × frames {128,512}）、`process_pdc_edge`（PDC ring delay {0,64,…,16384} @512 frames）、`delayline_ring`（raw `DelayLine::process_add`、delay {1,…,65536} × frames {64,512}）、`validate`（legacy `Validator`/`FeedbackValidator` on DAG {8,32,128} node + SCC {2,…,32} member）、`assess`（`LoopAssessor` on k-member SCC {2,…,32}、全 member `Stable` 宣言 contract）。
+- 計測単位: `process_*` は 1 callback（pattern refill + boundary feed + `RtRuntime::process`）を K 回/iteration で ~8192 sample/iteration、`delayline_ring` は stereo edge（両 channel `process_add`）あたり同量、`validate`/`assess` は 64 回/iteration。時間 budget は `rt_observability_poc` と同形（warm-up 300ms・measurement 1s・sample 20）。
+
+### 実測結果（median、環境ブロックは evidence 参照 — i9-9900K / Win11 / rustc 1.99.1 / criterion 0.8.2）
+
+| 計測 | 結果 |
+| --- | --- |
+| chain callback（feed+schedule+gain） | 1 node @512 frames stereo ≈ 1.40µs/callback、16 node ≈ 2.76µs — **per-node marginal ≈ 30–90ns/node/callback**（frames 依存 — 固定 ~21ns/node + ~0.067ns/sample/node にほぼ分解できる。f64→f512 で amortize） |
+| fan-in merge marginal | **~72–192ns/branch/callback**（chain node marginal の約 2.4 倍 — scratch materialize + K-edge sum の追加 traffic） |
+| PDC ring edge（in-situ） | `d0` baseline 13.86µs/iter → `d64`〜`d16384` 全て ≈70µs/iter — **1 ring edge で +6.8–7.1ns/sample/callback、delay 深度にほぼ非依存** |
+| raw `DelayLine::process_add` | **≈6.95ns/sample、delay {1..65536} × frames {64,512} で完全に flat** — in-situ PDC delta と一致（cross-validate）。深度非依存は cursor の `% capacity`（整数除算）+ 逐次 stream が支配的で、ring 容量が L2 に収まる範囲では latency-bound にならないことを示す。sub-block delay quantum も per-sample コストは同じ —「最小 delay 粒度」の方式判断材料 |
+| `Validator`（DAG） | n8 ≈11µs・n32 ≈47µs・n128 ≈267µs per validation |
+| `FeedbackValidator`（DAG） | 同 spec で +15–25%（n128: 332µs）— SCC pass の上乗せ。admissible SCC k{2..32}: 5.1→73.4µs per validation（member 16× に対し時間 ~14× — ほぼ線形） |
+| `LoopAssessor::assess` | k{2..32} で 0.24→2.69µs per assessment（~85ns/member + 固定費）— compile 側コストは plan 規模に対し軽微 |
+
+予算モデルへの含意（数値の確定は Deferred のまま）: feedback loop の per-callback コストは `|SCC member| × per-node marginal` に **delay edge 毎 ~7ns/sample** が加わる — gain node の per-sample marginal（~0.07–0.09ns）の **~80–100 倍** であり、bounded scheduling の CPU 見積もりでは delay line traffic が支配項になる。ring 深度はこの機種・容量範囲でコストを変えないため、`max_edge_delay_frames`/`max_total_delay_frames` の buffer 予算と CPU 予算は独立に効く。
+
+### 正直性ルール（honesty rules）
+
+- 計測した経路は全て本番経路 — fixture は `Compiler`→`publish`→`RtRuntime::process` を通り、ring bench は PDC merge path と同一の `DelayLine::process_add` を呼ぶ。surrogate・再実装は計測していない。
+- `process_add` が測るのは PDC ring の read+add+write traffic のみ — 将来の feedback ring は同じ per-sample memory-access class を持つが、cursor/pass 規律は scheduling slice の決定事項であり、本計測は bandwidth 項のみを bound し pass/segment 政策 overhead を主張しない。
+- `FeedbackResourceBudget` は caller 指定のまま — bench は wall-clock median を出すだけで budget 値を assert しない。数値確定は後続 slice の ADR。
+- 計測は測定機の wall-clock — 再現コマンドと環境ブロックを `evidence/rf316/feedback_cost_poc-bench-2026-12-12.txt` に保存。絶対値の一般化はしない。
+
+### 検証
+
+- `feedback_cost_poc.rs` module test 6 件（fixture DSP 正しさ + `process_add` delay 誠実性）Pass。
+- `cargo bench -p ruviform-audio --bench feedback_cost_poc` 完走 — evidence は上記ファイル。`mise run check/lint/test ruviform-audio` + downstream Pass（Verification Notes 参照）。
+
+### 次 Slice への引き継ぎ（残件）
+
+- bounded scheduling 方式の決定 → ADR: 本計測が ring/edge/node/validate/assess の単価入力を供給済み。残るは方式選択（block 量子化 / span 細分化 / sub-block / multi-pass）と pass/segment 政策 overhead の見積もり — `regions()` が pass 境界の構造的入力。
+- feedback delay line 実行意味論（ring・pass 内 cursor・delay honesty）と `CompiledPlan`/`LoopReport` への格納、`LoopAssessor` の compile 統合判断 — **実行経路を開く変更は capability gate を通る形でのみ**。
+- gain 合成則の実測確定（現行は暫定 product）、`LoopLatency` 合成・宣言 channel、`FeedbackResourceBudget` 数値の PoC/Benchmark 策定（本 Slice の単価を入力に使用）、`max_loop_passes`/`max_segments` の消費側実装、epoch/plan-swap carry-over 既定、Offline exact vs RT 境界の実測と `Verified` scope 確定。
+
 ## Verification Notes
 
 - [x] `mise run fmt-check` Pass（`cargo fmt --all -- --check` + prek file hygiene: trailing whitespace・EOF・mixed line endings・YAML/TOML）
@@ -531,3 +573,11 @@ Slice 4（condensation DAG schedule 正式化）:
 - [x] intra-region で schedule quantum 結合済み domain（現状 Audio）の `EdgeDelay::Zero` edge が必ず forward に並ぶこと（bound-domain backward edge は必ず delay 宣言済み — delay honesty の構造的基盤）、`regions()` の `members` 連結が `node_order()` と一致すること（fb_016〜fb_019, fb_021/022 の helper で機械検査）。unbound domain の `Zero` edge は same-quantum 制約を持たず、intra-region honesty は各 domain 契約の quantum 確定に委ねることを明記
 - [x] compile path が不変であること — `regions()` は構造 metadata のみで、`Compiler` の upfront `UnsupportedEdgeDelay` 拒否・`LoopAssessor` の verdict 規則・execution 経路の非開放を維持
 - [x] `mise run check/lint/test`（ruviform-graph + 影響 downstream ruviform-audio 他）Pass
+
+Slice 5（feedback cost model 実測 PoC）:
+
+- [x] `feedback_cost_poc` module（`#[doc(hidden)]`）+ criterion bench が additive に追加され、既存 primitive（`Compiler`/`RtRuntime::process`/`DelayLine::process_add`/`Validator`/`FeedbackValidator`/`LoopAssessor`）のみを計測し surrogate・再実装を含まないこと
+- [x] compile path・`LoopAssessor` verdict が不変であること — execution path を開かず、`FeedbackResourceBudget` は caller 指定のまま（bench は budget 値を assert しない）
+- [x] 実測値が再現可能な証跡を持つこと — `evidence/rf316/feedback_cost_poc-bench-2026-12-12.txt` に環境ブロック + criterion 全出力、再現コマンド `cargo bench -p ruviform-audio --bench feedback_cost_poc` を Slice 5 実施記録に記載
+- [x] Deferred 表の整合 — 予算数値・Scheduling 方式・最小 delay 粒度の各行が「実測入力あり・値/方式は未決」のまま更新され、実測のない主張を追加していない
+- [x] `mise run check/lint/test`（ruviform-audio + 影響 downstream）Pass、module test 6 件追加

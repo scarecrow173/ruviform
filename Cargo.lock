@@ -6623,6 +6623,7 @@ name = "ruviform-audio"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "criterion",
  "ruviform-audio-analysis",
  "ruviform-audio-core",
  "ruviform-dsp",
