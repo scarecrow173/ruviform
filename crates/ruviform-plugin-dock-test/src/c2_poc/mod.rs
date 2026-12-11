@@ -26,7 +26,10 @@
 #![expect(clippy::cast_precision_loss)]
 
 mod capture;
+mod input;
 mod win32;
+
+pub use input::run as run_input;
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -57,6 +60,9 @@ const CONTAINER_CLASS: &str = "RuviformL1GuiContainer";
 const EDITOR_CLASS: &str = "RuviformTestEditor";
 /// `WS_EX_TOOLWINDOW` — taskbar/Alt-Tab exclusion style bit.
 const WS_EX_TOOLWINDOW: isize = 0x80;
+/// `WS_EX_TOPMOST` — z-order band bit (input lane records it as a
+/// dock/container fact; the dock relies on it for occlusion).
+pub(crate) const WS_EX_TOPMOST: isize = 0x8;
 /// `GWL_EXSTYLE`/`GWL_STYLE`/`GWLP_HWNDPARENT` indices.
 const GWL_EXSTYLE_IDX: i32 = -20;
 const GWLP_HWNDPARENT_IDX: i32 = -8;
@@ -158,6 +164,24 @@ struct DockShared {
     /// Latest `WM_SIZE` client dims — drained by the orchestrator to
     /// drive `SetGuiSize` (the dock-resize → plugin-geometry path).
     pending_size: Mutex<Option<(u32, u32)>>,
+    /// Real OS input messages `dock_wndproc` observed — the dock-side
+    /// half of the Phase 2 input oracles (the lane drains per case).
+    inputs: Mutex<Vec<String>>,
+    /// Phase 2 wire relay — `Some` routes real `WM_KEYDOWN`/`WM_KEYUP`
+    /// on the dock to `HostCommand::SendGuiKey`, the host-surface
+    /// stand-in for what a production C2 dock must do with surface
+    /// input. `None` (Phase 1's lane) records input without relaying.
+    relay: Mutex<Option<Relay>>,
+}
+
+/// Relay target for the Phase 2 input lane — the raw `PluginHost`
+/// pointer is only dereferenced inside `dock_wndproc` on the
+/// orchestrator thread while that thread is inside `pump_messages`,
+/// a point where no other `&mut PluginHost` is live (host commands
+/// are synchronous and never interleave with message dispatch).
+struct Relay {
+    host: *mut PluginHost,
+    handle: PluginHandle,
 }
 
 struct DibState {
@@ -191,6 +215,10 @@ unsafe extern "system" fn dock_wndproc(
         WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_MOVE, WM_PAINT,
         WM_SETTINGCHANGE, WM_SIZE,
     };
+    // Phase 2: record every input-relevant message the dock receives
+    // and forward key events through the wire relay when installed —
+    // recording is unconditional, relaying is opt-in per lane.
+    input::observe_dock_input(hwnd as u64, msg, wparam, lparam);
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
@@ -253,6 +281,11 @@ fn paint_frame(shared: &DockShared, hdc: usize) {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
     let Some(frame) = shared.latest.lock().ok().and_then(|g| g.clone()) else {
+        // No captured frame yet — paint an opaque stand-in fill so the
+        // dock still occludes the concealed container for the Phase 2
+        // input lane (pixel liveness is a Phase 1 concern; input
+        // routing only needs z-order coverage).
+        fill_background(hdc);
         return;
     };
     let (w, h) = (frame.width, frame.height);
@@ -375,6 +408,31 @@ fn paint_frame(shared: &DockShared, hdc: usize) {
     shared.presented_seq.store(frame.seq, Ordering::Relaxed);
 }
 
+/// Opaque stand-in fill for the no-frame state — keeps the dock a
+/// real occluding surface for the Phase 2 input lane. Dark slate,
+/// deliberately distinct from the fixture's green editor fill.
+fn fill_background(hdc: usize) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateSolidBrush, DeleteObject, FillRect, HBRUSH, WindowFromDC,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let owner = unsafe { WindowFromDC(hdc as _) };
+    let mut client = RECT::default();
+    if owner.is_null() || unsafe { GetClientRect(owner, &raw mut client) } == 0 {
+        return;
+    }
+    // COLORREF 0x00_28_34_30 — dark slate blue-grey.
+    let brush = unsafe { CreateSolidBrush(0x0030_3428) };
+    if brush.is_null() {
+        return;
+    }
+    unsafe {
+        FillRect(hdc as _, &raw const client, brush);
+        let _ = DeleteObject(brush as HBRUSH);
+    }
+}
+
 struct Dock {
     window: DockWindow,
     shared: &'static DockShared,
@@ -388,6 +446,8 @@ impl Dock {
             notes: Mutex::new(Vec::new()),
             presented_seq: AtomicU64::new(0),
             pending_size: Mutex::new(None),
+            inputs: Mutex::new(Vec::new()),
+            relay: Mutex::new(None),
         }));
         DOCK.store(std::ptr::from_ref(shared) as u64, Ordering::Relaxed);
         // SAFETY: `dock_wndproc` is a valid WNDPROC touching only the
@@ -441,6 +501,35 @@ impl Dock {
             .lock()
             .ok()
             .and_then(|mut s| s.take())
+    }
+
+    /// Drains the dock-side input records accumulated since the last
+    /// drain — the Phase 2 lane's "input reached the host surface"
+    /// oracle.
+    fn take_inputs(&self) -> Vec<String> {
+        self.shared
+            .inputs
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
+    }
+
+    /// Installs the Phase 2 key relay — real dock `WM_KEYDOWN`/
+    /// `WM_KEYUP` forward to `SendGuiKey` on `handle`.
+    fn set_relay(&self, host: &mut PluginHost, handle: PluginHandle) {
+        if let Ok(mut slot) = self.shared.relay.lock() {
+            *slot = Some(Relay {
+                host: std::ptr::from_mut(host),
+                handle,
+            });
+        }
+    }
+
+    /// Removes the relay — later input is recorded but not forwarded.
+    fn clear_relay(&self) {
+        if let Ok(mut slot) = self.shared.relay.lock() {
+            *slot = None;
+        }
     }
 }
 
@@ -1823,14 +1912,16 @@ fn coverage_facts(container: u64, dock: &Dock) -> serde_json::Value {
 
 /// Re-parks the container fully behind the dock client area — the
 /// concealment end-state that keeps WGC fed (occlusion-safe).
-fn park_behind_dock(container: u64, dock: &Dock) {
+/// Returns the `SetWindowPos` result so callers can record whether
+/// the z-order write actually landed.
+fn park_behind_dock(container: u64, dock: &Dock) -> Result<(), String> {
     let dock_client = win32::client_screen_rect(dock.hwnd()).unwrap_or(WinRect {
         left: 120,
         top: 120,
         right: 960,
         bottom: 740,
     });
-    let _ = win32::set_window_pos(
+    win32::set_window_pos(
         container,
         dock_client.left + 8,
         dock_client.top + 8,
@@ -1838,7 +1929,7 @@ fn park_behind_dock(container: u64, dock: &Dock) {
         0,
         win32::SWP_NOSIZE | win32::SWP_NOACTIVATE,
         1, // HWND_BOTTOM
-    );
+    )
 }
 
 /// Applies the concealment strategy: `WS_EX_TOOLWINDOW` (when the
@@ -2324,7 +2415,7 @@ fn case_c1_4(
     let occ_repaint = occ_delivery["repaint_frames"].as_u64().unwrap_or(0);
     let occ_geometry = occ_delivery["geometry"]["frames_in_750ms"].as_u64();
     // Restore the concealed off-screen placement.
-    park_behind_dock(container, dock);
+    let _ = park_behind_dock(container, dock);
     settle(300);
     let occ_frames_continue = occ_repaint > 0 || occ_geometry.is_some_and(|g| g > 0);
     rec.row_json(
@@ -2374,7 +2465,7 @@ fn case_c1_4(
         Some((&mut *host, handle)),
         Duration::from_millis(800),
     );
-    park_behind_dock(container, dock);
+    let _ = park_behind_dock(container, dock);
     settle(300);
     let off_repaint = off_delivery["repaint_frames"].as_u64().unwrap_or(0);
     let off_geometry = off_delivery["geometry"]["frames_in_750ms"].as_u64();
@@ -2421,7 +2512,7 @@ fn case_c1_4(
     let hid_delta = sink.frame_count() - hid_seq;
     let (hid_repaint, _, _) = repaint_burst(&sink, container, Duration::from_millis(500));
     win32::show_window(container, win32::SHOW_SHOW);
-    park_behind_dock(container, dock);
+    let _ = park_behind_dock(container, dock);
     settle(400);
     let shown_delta = sink.frame_count() - hid_seq;
     let (reshow_repaint, _, _) = repaint_burst(&sink, container, Duration::from_millis(800));
@@ -2582,7 +2673,7 @@ fn case_c1_5(
         }
         foreign = f.ok();
         // Restore the concealed park before the regeneration step.
-        park_behind_dock(cb, dock);
+        let _ = park_behind_dock(cb, dock);
     }
     // Negative control — aim WGC at the foreign window itself: the
     // oracle must NOT see editor-green (identity discrimination).
@@ -2647,7 +2738,7 @@ fn case_c1_5(
             GWL_EXSTYLE_IDX,
             win32::window_long(container_after, GWL_EXSTYLE_IDX) | WS_EX_TOOLWINDOW,
         );
-        park_behind_dock(container_after, dock);
+        let _ = park_behind_dock(container_after, dock);
         win32::show_window(container_after, win32::SHOW_SHOW);
     }
 
@@ -3130,7 +3221,7 @@ fn case_c1_7(
         );
         // Return to primary monitor.
         let _ = win32::set_window_pos(dock.hwnd(), 120, 120, 840, 620, 0, 0);
-        park_behind_dock(container, dock);
+        let _ = park_behind_dock(container, dock);
         settle(300);
     } else {
         rec.row_json(
