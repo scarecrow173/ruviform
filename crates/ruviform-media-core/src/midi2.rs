@@ -448,7 +448,7 @@ impl UmpDecoder {
                     None,
                 ))
             }
-            // 0x6 Per-Note Pitch Bend: index16 = [r:8][note:7][r:1].
+            // 0x6 Per-Note Pitch Bend: index16 = [r:1][note:7][r:8].
             0x6 => {
                 let Ok(key) = NoteKey::new(note) else {
                     out.skipped += 1;
@@ -483,7 +483,7 @@ impl UmpDecoder {
                     attribute,
                 ))
             }
-            // 0xA Poly Pressure: index16 = [r:8][note:7][r:1].
+            // 0xA Poly Pressure: index16 = [r:1][note:7][r:8].
             0xA => {
                 let Ok(key) = NoteKey::new(note) else {
                     out.skipped += 1;
@@ -1402,18 +1402,55 @@ impl MidiConversionReport {
 
 /// What one input event produced during [`transcode_to_midi1`].
 enum LowerOutcome {
-    /// `count` events written into the provided `out` slice; an
-    /// optional loss/fidelity note accompanies drops and remaps.
+    /// `count` events written into the provided `out` slice; up to
+    /// two losses accompany drops, remaps and value narrowing — one
+    /// semantic loss plus one [`MidiConversionLoss::PrecisionNarrowed`]
+    /// on an emitted value.
     Written {
         /// Events emitted (0 for a dropped input).
         count: usize,
         /// This event's fidelity grade.
         fidelity: MidiFidelity,
-        /// Loss recorded for this event, if any.
-        loss: Option<MidiConversionLoss>,
+        /// Losses recorded for this event, in record order.
+        losses: [Option<MidiConversionLoss>; 2],
     },
     /// The event's expansion did not fit `out` — defined truncation.
     NoRoom,
+}
+
+/// Quantizes a canonical `u32` into MIDI 1.0 7-bit range when it is
+/// not already representable — round-to-nearest via [`MidiValue`],
+/// the same narrowing the MIDI 1.0 wire adapters apply. Returns the
+/// emitted canonical value and `Some(field)` when narrowing occurred;
+/// `(value, None)` when the value already fits.
+fn narrow_to_midi1_u7(value: u32, field: MidiField) -> (u32, Option<MidiField>) {
+    let narrowed = MidiValue::from_u7(MidiValue::as_u7(value));
+    if narrowed == value {
+        (value, None)
+    } else {
+        (narrowed, Some(field))
+    }
+}
+
+/// [`narrow_to_midi1_u7`] for canonical `i32` pitch bend → the MIDI
+/// 1.0 14-bit range, round-to-nearest via [`MidiValue`].
+fn narrow_to_midi1_bend(value: i32, field: MidiField) -> (i32, Option<MidiField>) {
+    let narrowed = MidiValue::bend_from_u14(MidiValue::bend_as_u14(value));
+    if narrowed == value {
+        (value, None)
+    } else {
+        (narrowed, Some(field))
+    }
+}
+
+/// Fidelity grade for a passthrough lowering: `Narrowed` when a
+/// value field required requantization, else `Exact`.
+const fn passthrough_fidelity(narrowed: Option<MidiField>) -> MidiFidelity {
+    if narrowed.is_some() {
+        MidiFidelity::Narrowed
+    } else {
+        MidiFidelity::Exact
+    }
 }
 
 /// Lowers one canonical event into `out` (MIDI 1.0-compatible
@@ -1429,11 +1466,13 @@ fn lower_event(
 ) -> LowerOutcome {
     // Single-event lowerings share this shape; `channel` is the
     // routing channel to write (source channel for passthrough, MPE
-    // member channel for per-note lowering).
+    // member channel for per-note lowering). `narrowed` records a
+    // [`MidiConversionLoss::PrecisionNarrowed`] on top of `loss`.
     let single = |kind: MidiKind,
                   channel: MidiChannel,
                   fidelity: MidiFidelity,
                   loss: Option<MidiConversionLoss>,
+                  narrowed: Option<MidiField>,
                   out: &mut [MidiEvent]|
      -> LowerOutcome {
         if out.is_empty() {
@@ -1447,25 +1486,99 @@ fn lower_event(
         LowerOutcome::Written {
             count: 1,
             fidelity,
-            loss,
+            losses: [
+                loss,
+                narrowed.map(|field| MidiConversionLoss::PrecisionNarrowed { field }),
+            ],
         }
     };
     let dropped = |fidelity: MidiFidelity, loss: MidiConversionLoss| LowerOutcome::Written {
         count: 0,
         fidelity,
-        loss: Some(loss),
+        losses: [Some(loss), None],
     };
     match event.kind {
-        // Native MIDI 1.0 channel voice — passthrough, exact.
-        MidiKind::NoteOn { .. }
-        | MidiKind::NoteOff { .. }
-        | MidiKind::ControlChange { .. }
-        | MidiKind::PitchBend { .. }
-        | MidiKind::PolyPressure { .. }
-        | MidiKind::ChannelPressure { .. }
-        | MidiKind::ProgramChange { .. } => {
-            single(event.kind, event.channel, MidiFidelity::Exact, None, out)
+        // Native MIDI 1.0 channel voice — passthrough. Values wider
+        // than the MIDI 1.0 wire (16/32-bit UMP-sourced velocity,
+        // pressure and CC data; 32-bit pitch bend) quantize
+        // round-to-nearest into range and record
+        // `PrecisionNarrowed`; in-range values stay `Exact`. No value
+        // ever passes through silently.
+        MidiKind::NoteOn { key, velocity } => {
+            let (velocity, narrowed) = narrow_to_midi1_u7(velocity, MidiField::VelocityPressure);
+            single(
+                MidiKind::NoteOn { key, velocity },
+                event.channel,
+                passthrough_fidelity(narrowed),
+                None,
+                narrowed,
+                out,
+            )
         }
+        MidiKind::NoteOff { key, velocity } => {
+            let (velocity, narrowed) = narrow_to_midi1_u7(velocity, MidiField::VelocityPressure);
+            single(
+                MidiKind::NoteOff { key, velocity },
+                event.channel,
+                passthrough_fidelity(narrowed),
+                None,
+                narrowed,
+                out,
+            )
+        }
+        MidiKind::ControlChange { controller, value } => {
+            let (value, narrowed) = narrow_to_midi1_u7(value, MidiField::ControllerValue);
+            single(
+                MidiKind::ControlChange { controller, value },
+                event.channel,
+                passthrough_fidelity(narrowed),
+                None,
+                narrowed,
+                out,
+            )
+        }
+        MidiKind::PitchBend { value } => {
+            let (value, narrowed) = narrow_to_midi1_bend(value, MidiField::PitchBendValue);
+            single(
+                MidiKind::PitchBend { value },
+                event.channel,
+                passthrough_fidelity(narrowed),
+                None,
+                narrowed,
+                out,
+            )
+        }
+        MidiKind::PolyPressure { key, pressure } => {
+            let (pressure, narrowed) = narrow_to_midi1_u7(pressure, MidiField::VelocityPressure);
+            single(
+                MidiKind::PolyPressure { key, pressure },
+                event.channel,
+                passthrough_fidelity(narrowed),
+                None,
+                narrowed,
+                out,
+            )
+        }
+        MidiKind::ChannelPressure { pressure } => {
+            let (pressure, narrowed) = narrow_to_midi1_u7(pressure, MidiField::VelocityPressure);
+            single(
+                MidiKind::ChannelPressure { pressure },
+                event.channel,
+                passthrough_fidelity(narrowed),
+                None,
+                narrowed,
+                out,
+            )
+        }
+        // Program number is 7-bit by construction — always exact.
+        MidiKind::ProgramChange { .. } => single(
+            event.kind,
+            event.channel,
+            MidiFidelity::Exact,
+            None,
+            None,
+            out,
+        ),
         // Banked program change → CC0 + CC32 + ProgramChange, the
         // MIDI 1.0 bank-select idiom. Exact at canonical scale.
         MidiKind::BankedProgramChange {
@@ -1499,7 +1612,7 @@ fn lower_event(
             LowerOutcome::Written {
                 count: 3,
                 fidelity: MidiFidelity::Exact,
-                loss: None,
+                losses: [None, None],
             }
         }
         // Per-note messages lower to their channel-scoped analog only
@@ -1533,6 +1646,9 @@ fn lower_event(
                     MidiConversionLoss::UnsupportedMessage { opcode: 0x0 },
                 );
             };
+            // The 32-bit per-note value quantizes into the 7-bit CC
+            // range — recorded alongside the remap loss.
+            let (value, narrowed) = narrow_to_midi1_u7(value, MidiField::ControllerValue);
             single(
                 MidiKind::ControlChange { controller, value },
                 allocation.member_channel,
@@ -1540,6 +1656,7 @@ fn lower_event(
                 Some(MidiConversionLoss::PerNoteToChannel {
                     allocation: Some(allocation.zone_id),
                 }),
+                narrowed,
                 out,
             )
         }
@@ -1550,6 +1667,9 @@ fn lower_event(
                     MidiConversionLoss::PerNoteToChannel { allocation: None },
                 );
             };
+            // The 32-bit per-note bend quantizes into the 14-bit
+            // channel-bend range — recorded alongside the remap loss.
+            let (value, narrowed) = narrow_to_midi1_bend(value, MidiField::PitchBendValue);
             single(
                 MidiKind::PitchBend { value },
                 allocation.member_channel,
@@ -1557,6 +1677,7 @@ fn lower_event(
                 Some(MidiConversionLoss::PerNoteToChannel {
                     allocation: Some(allocation.zone_id),
                 }),
+                narrowed,
                 out,
             )
         }
@@ -1592,13 +1713,21 @@ fn lower_event(
 /// Rules:
 ///
 /// - Native MIDI 1.0 channel voice and `BankedProgramChange` (→
-///   CC0 + CC32 + `ProgramChange`) convert exactly.
+///   CC0 + CC32 + `ProgramChange`) convert exactly **when their
+///   values fit the MIDI 1.0 wire width**. Wider UMP-sourced values
+///   (16/32-bit velocity, pressure and CC data; 32-bit pitch bend)
+///   quantize round-to-nearest into range via [`MidiValue`] — graded
+///   [`MidiFidelity::Narrowed`] with a
+///   [`MidiConversionLoss::PrecisionNarrowed`] record. No out-of-range
+///   value ever passes through as `Exact`.
 /// - Per-note messages lower to their channel-scoped analog **only**
 ///   through a declared [`MpeAllocator`] binding — recorded as
-///   [`MidiConversionLoss::PerNoteToChannel`], graded `Lossy`.
-///   Unallocated per-note messages drop with the same loss kind and
-///   `allocation: None`, graded `Unsupported`. Nothing is ever
-///   silently retargeted or stolen.
+///   [`MidiConversionLoss::PerNoteToChannel`], graded `Lossy`, with
+///   the same quantization rule applied to the lowered value (a
+///   second [`MidiConversionLoss::PrecisionNarrowed`] when it does
+///   not fit). Unallocated per-note messages drop with the same loss
+///   kind and `allocation: None`, graded `Unsupported`. Nothing is
+///   ever silently retargeted or stolen.
 /// - MIDI 2.0-only vocabulary (per-note management, note attributes,
 ///   RPN/NRPN, note expressions) drops with a recorded loss.
 /// - `out` filling is defined truncation: remaining inputs count into
@@ -1625,13 +1754,13 @@ pub fn transcode_to_midi1(
             LowerOutcome::Written {
                 count,
                 fidelity,
-                loss,
+                losses,
             } => {
                 written += count;
                 if fidelity > report.fidelity {
                     report.fidelity = fidelity;
                 }
-                if let Some(loss) = loss {
+                for loss in losses.into_iter().flatten() {
                     report.record_loss(loss);
                 }
             }
@@ -1979,7 +2108,15 @@ mod tests {
                 3,
                 MidiKind::NoteOn {
                     key: key(60),
-                    velocity: 100,
+                    velocity: MidiValue::from_u7(100),
+                },
+            ),
+            ev(
+                0,
+                3,
+                MidiKind::NoteOff {
+                    key: key(60),
+                    velocity: MidiValue::from_u7(64),
                 },
             ),
             ev(
@@ -1987,17 +2124,204 @@ mod tests {
                 3,
                 MidiKind::ControlChange {
                     controller: MidiController::new(7).unwrap(),
-                    value: 55,
+                    value: MidiValue::from_u7(55),
+                },
+            ),
+            ev(
+                0,
+                3,
+                MidiKind::PitchBend {
+                    value: MidiValue::bend_from_u14(0x2345),
+                },
+            ),
+            ev(
+                0,
+                3,
+                MidiKind::PolyPressure {
+                    key: key(60),
+                    pressure: MidiValue::from_u7(90),
+                },
+            ),
+            ev(
+                0,
+                3,
+                MidiKind::ChannelPressure {
+                    pressure: MidiValue::from_u7(33),
+                },
+            ),
+            ev(
+                0,
+                3,
+                MidiKind::ProgramChange {
+                    program: MidiProgram::new(9).unwrap(),
                 },
             ),
         ];
-        let mut out = [MidiEvent::PLACEHOLDER; 4];
+        let mut out = [MidiEvent::PLACEHOLDER; 8];
         let report = transcode_to_midi1(&input, None, &mut out);
         assert_eq!(report.fidelity, MidiFidelity::Exact);
-        assert_eq!(report.output_count, 2);
+        assert_eq!(report.output_count, 7);
         assert_eq!(report.losses_total, 0);
-        assert_eq!(out[0], input[0]);
-        assert_eq!(out[1], input[1]);
+        assert_eq!(&out[..7], &input[..]);
+    }
+
+    /// Wide UMP-sourced values that exceed the MIDI 1.0 wire width
+    /// quantize round-to-nearest into range — graded `Narrowed` with
+    /// a `PrecisionNarrowed` loss naming the field. Nothing passes
+    /// through as `Exact`.
+    #[test]
+    fn transcode_wide_values_quantize_with_precision_loss() {
+        let wide_u7 = MidiValue::from_u16(0x4000);
+        let wide_cc = 0xDEAD_BEEF;
+        let wide_bend = MidiValue::bend_from_u32(0x4000_0001);
+        let input = [
+            ev(
+                0,
+                0,
+                MidiKind::NoteOn {
+                    key: key(60),
+                    velocity: wide_u7,
+                },
+            ),
+            ev(
+                0,
+                0,
+                MidiKind::NoteOff {
+                    key: key(60),
+                    velocity: wide_u7,
+                },
+            ),
+            ev(
+                0,
+                0,
+                MidiKind::ControlChange {
+                    controller: MidiController::new(11).unwrap(),
+                    value: wide_cc,
+                },
+            ),
+            ev(0, 0, MidiKind::PitchBend { value: wide_bend }),
+            ev(
+                0,
+                0,
+                MidiKind::PolyPressure {
+                    key: key(60),
+                    pressure: wide_cc,
+                },
+            ),
+            ev(0, 0, MidiKind::ChannelPressure { pressure: wide_cc }),
+        ];
+        let mut out = [MidiEvent::PLACEHOLDER; 8];
+        let report = transcode_to_midi1(&input, None, &mut out);
+        assert_eq!(report.output_count, 6);
+        assert_eq!(report.fidelity, MidiFidelity::Narrowed);
+        assert_eq!(report.losses_total, 6);
+        // Every emitted value equals the round-to-nearest MIDI 1.0
+        // quantization of its input — deterministic, never the raw
+        // wide value.
+        let expect_u7 = MidiValue::from_u7(MidiValue::as_u7(wide_u7));
+        assert!(matches!(
+            out[0].kind,
+            MidiKind::NoteOn { velocity, .. } if velocity == expect_u7
+        ));
+        assert!(matches!(
+            out[1].kind,
+            MidiKind::NoteOff { velocity, .. } if velocity == expect_u7
+        ));
+        let expect_cc = MidiValue::from_u7(MidiValue::as_u7(wide_cc));
+        assert!(matches!(
+            out[2].kind,
+            MidiKind::ControlChange { value, .. } if value == expect_cc
+        ));
+        let expect_bend = MidiValue::bend_from_u14(MidiValue::bend_as_u14(wide_bend));
+        assert!(matches!(
+            out[3].kind,
+            MidiKind::PitchBend { value } if value == expect_bend
+        ));
+        assert!(matches!(
+            out[4].kind,
+            MidiKind::PolyPressure { pressure, .. } if pressure == expect_cc
+        ));
+        assert!(matches!(
+            out[5].kind,
+            MidiKind::ChannelPressure { pressure } if pressure == expect_cc
+        ));
+        // Each event recorded exactly one PrecisionNarrowed loss with
+        // the right field.
+        let losses: Vec<_> = report.losses().collect();
+        assert_eq!(
+            losses,
+            vec![
+                MidiConversionLoss::PrecisionNarrowed {
+                    field: MidiField::VelocityPressure
+                },
+                MidiConversionLoss::PrecisionNarrowed {
+                    field: MidiField::VelocityPressure
+                },
+                MidiConversionLoss::PrecisionNarrowed {
+                    field: MidiField::ControllerValue
+                },
+                MidiConversionLoss::PrecisionNarrowed {
+                    field: MidiField::PitchBendValue
+                },
+                MidiConversionLoss::PrecisionNarrowed {
+                    field: MidiField::VelocityPressure
+                },
+                MidiConversionLoss::PrecisionNarrowed {
+                    field: MidiField::VelocityPressure
+                },
+            ]
+        );
+    }
+
+    /// Boundary check: values already inside the MIDI 1.0 wire width
+    /// — including the 7-bit/14-bit endpoints — stay `Exact`.
+    #[test]
+    fn transcode_midi1_range_values_stay_exact() {
+        let input = [
+            ev(
+                0,
+                0,
+                MidiKind::NoteOn {
+                    key: key(60),
+                    velocity: MidiValue::from_u7(0),
+                },
+            ),
+            ev(
+                0,
+                0,
+                MidiKind::NoteOn {
+                    key: key(61),
+                    velocity: MidiValue::from_u7(127),
+                },
+            ),
+            ev(
+                0,
+                0,
+                MidiKind::PitchBend {
+                    value: MidiValue::bend_from_u14(0),
+                },
+            ),
+            ev(
+                0,
+                0,
+                MidiKind::PitchBend {
+                    value: MidiValue::bend_from_u14(0x3FFF),
+                },
+            ),
+            ev(
+                0,
+                0,
+                MidiKind::ControlChange {
+                    controller: MidiController::new(1).unwrap(),
+                    value: u32::MAX, // == from_u7(127): representable
+                },
+            ),
+        ];
+        let mut out = [MidiEvent::PLACEHOLDER; 8];
+        let report = transcode_to_midi1(&input, None, &mut out);
+        assert_eq!(report.fidelity, MidiFidelity::Exact);
+        assert_eq!(report.losses_total, 0);
+        assert_eq!(&out[..5], &input[..]);
     }
 
     #[test]
@@ -2061,6 +2385,8 @@ mod tests {
         let zone = test_zone(&[4, 5]);
         let mut alloc = MpeAllocator::new(zone, MpeExhaustionPolicy::RejectNew).unwrap();
         alloc.allocate(key(60)).unwrap();
+        // CC value already inside 7-bit canonical range → remap loss
+        // only; per-note bend is 32-bit-sourced → also quantizes.
         let input = [
             ev(
                 0,
@@ -2071,7 +2397,7 @@ mod tests {
                         space: MidiControllerSpace::Registered,
                         index: 1,
                     },
-                    value: 0xABCD,
+                    value: MidiValue::from_u7(100),
                 },
             ),
             ev(
@@ -2079,7 +2405,7 @@ mod tests {
                 0,
                 MidiKind::PerNotePitchBend {
                     key: key(60),
-                    value: -100,
+                    value: MidiValue::bend_from_u32(0x4000_0001),
                 },
             ),
         ];
@@ -2087,21 +2413,45 @@ mod tests {
         let report = transcode_to_midi1(&input, Some(&alloc), &mut out);
         assert_eq!(report.output_count, 2);
         assert_eq!(report.fidelity, MidiFidelity::Lossy);
-        assert_eq!(report.losses_total, 2);
-        // Both land on member channel 4 (first allocated).
+        // Both land on member channel 4 (first allocated); the in-range
+        // CC value survives verbatim, the bend is the 14-bit
+        // quantization of its 32-bit input.
         assert_eq!(out[0].channel, channel(4));
         assert!(matches!(
             out[0].kind,
-            MidiKind::ControlChange { controller, value: 0xABCD }
-                if controller.get() == 1
+            MidiKind::ControlChange { controller, value }
+                if controller.get() == 1 && value == MidiValue::from_u7(100)
         ));
-        assert!(matches!(out[1].kind, MidiKind::PitchBend { value: -100 }));
-        assert!(report.losses().all(|l| matches!(
-            l,
+        assert_eq!(out[1].channel, channel(4));
+        let expect_bend = MidiValue::bend_from_u14(MidiValue::bend_as_u14(
+            MidiValue::bend_from_u32(0x4000_0001),
+        ));
+        assert!(matches!(
+            out[1].kind,
+            MidiKind::PitchBend { value } if value == expect_bend
+        ));
+        // Event 1 records only the remap; event 2 records remap +
+        // precision narrowing — three losses total.
+        assert_eq!(report.losses_total, 3);
+        let losses: Vec<_> = report.losses().collect();
+        assert_eq!(
+            losses[0],
             MidiConversionLoss::PerNoteToChannel {
                 allocation: Some(MpeZoneId(7))
             }
-        )));
+        );
+        assert_eq!(
+            losses[1],
+            MidiConversionLoss::PerNoteToChannel {
+                allocation: Some(MpeZoneId(7))
+            }
+        );
+        assert_eq!(
+            losses[2],
+            MidiConversionLoss::PrecisionNarrowed {
+                field: MidiField::PitchBendValue
+            }
+        );
     }
 
     #[test]
@@ -2174,7 +2524,7 @@ mod tests {
                 0,
                 MidiKind::NoteOn {
                     key: key(60),
-                    velocity: 1,
+                    velocity: MidiValue::from_u7(1),
                 },
             ),
             ev(
@@ -2191,7 +2541,7 @@ mod tests {
                 0,
                 MidiKind::NoteOff {
                     key: key(60),
-                    velocity: 0,
+                    velocity: MidiValue::from_u7(0),
                 },
             ),
         ];
@@ -2240,8 +2590,13 @@ mod tests {
     /// Issue #317 acceptance fixture: one deterministic pass through
     /// the conversion boundary — UMP decode → MPE allocation →
     /// explicit transcode to MIDI 1.0 with fidelity/loss accounting.
-    /// Covers (a) dialect decode, (d) zone allocation, (f) defined
-    /// skip + counter and (g) reported loss, end to end.
+    /// Covers (a) dialect decode, (b-f)-adjacent ordering via decode
+    /// order, (d) zone allocation, (f) defined skip + counter, the
+    /// value-quantization half of (g) — reported loss with no silent
+    /// drop/retarget. NOT covered here (remaining work): (c)
+    /// Loop/Seek/Stop identity release, (e) note-off priority within
+    /// identity, and (g)'s Clock Error / RT NoAlloc-NoBlock /
+    /// bounded-queue runtime properties.
     #[test]
     fn scenario_midi2_per_note_stream_lowers_through_mpe() {
         let mut dec = UmpDecoder::new();
@@ -2250,7 +2605,7 @@ mod tests {
         // undefined opcode.
         let note_on = [midi2_w0(3, 0x9, 1, 60 << 8), 0x4000u32 << 16];
         let pcc = [midi2_w0(3, 0x0, 1, (60 << 8) | 1), 0x1234];
-        let ppb = [midi2_w0(3, 0x6, 1, 60 << 8), 0x00C0_0000];
+        let ppb = [midi2_w0(3, 0x6, 1, 60 << 8), 0x1234_5678];
         let note_off = [midi2_w0(3, 0x8, 1, 60 << 8), 0];
         let undef = [midi2_w0(3, 0x7, 1, 0), 0];
         let words = [
@@ -2281,26 +2636,69 @@ mod tests {
         assert_eq!(report.output_count, 4);
         assert_eq!(report.unprocessed, 0);
         assert_eq!(report.fidelity, MidiFidelity::Lossy);
-        // Channel-voice events pass through Exact on their own channel.
+        // Channel-voice events keep their channel; the 16-bit
+        // note-on velocity quantizes to 7-bit (Narrowed +
+        // PrecisionNarrowed) while the in-range note-off stays exact.
         assert_eq!(out[0].channel, channel(1));
-        assert!(matches!(out[0].kind, MidiKind::NoteOn { .. }));
+        let expect_vel = MidiValue::from_u7(MidiValue::as_u7(MidiValue::from_u16(0x4000)));
+        assert!(matches!(
+            out[0].kind,
+            MidiKind::NoteOn { velocity, .. } if velocity == expect_vel
+        ));
         assert_eq!(out[3].channel, channel(1));
-        assert!(matches!(out[3].kind, MidiKind::NoteOff { .. }));
-        // Per-note messages lower onto the allocated member channel.
+        assert!(matches!(
+            out[3].kind,
+            MidiKind::NoteOff { velocity, .. } if velocity == 0
+        ));
+        // Per-note messages lower onto the allocated member channel;
+        // both 32-bit values quantize into the MIDI 1.0 analog range.
         assert_eq!(out[1].channel, channel(4));
+        let expect_cc = MidiValue::from_u7(MidiValue::as_u7(0x1234));
         assert!(matches!(
             out[1].kind,
-            MidiKind::ControlChange { controller, value: 0x1234 }
-                if controller.get() == 1
+            MidiKind::ControlChange { controller, value }
+                if controller.get() == 1 && value == expect_cc
         ));
         assert_eq!(out[2].channel, channel(4));
-        assert!(matches!(out[2].kind, MidiKind::PitchBend { .. }));
-        assert_eq!(report.losses_total, 2);
-        assert!(report.losses().all(|l| matches!(
-            l,
+        let expect_bend = MidiValue::bend_from_u14(MidiValue::bend_as_u14(
+            MidiValue::bend_from_u32(0x1234_5678),
+        ));
+        assert!(matches!(
+            out[2].kind,
+            MidiKind::PitchBend { value } if value == expect_bend
+        ));
+        // note-on narrowing + per-note remap/narrow pairs = 5 losses.
+        assert_eq!(report.losses_total, 5);
+        let losses: Vec<_> = report.losses().collect();
+        assert_eq!(
+            losses[0],
+            MidiConversionLoss::PrecisionNarrowed {
+                field: MidiField::VelocityPressure
+            }
+        );
+        assert_eq!(
+            losses[1],
             MidiConversionLoss::PerNoteToChannel {
                 allocation: Some(MpeZoneId(7))
             }
-        )));
+        );
+        assert_eq!(
+            losses[2],
+            MidiConversionLoss::PrecisionNarrowed {
+                field: MidiField::ControllerValue
+            }
+        );
+        assert_eq!(
+            losses[3],
+            MidiConversionLoss::PerNoteToChannel {
+                allocation: Some(MpeZoneId(7))
+            }
+        );
+        assert_eq!(
+            losses[4],
+            MidiConversionLoss::PrecisionNarrowed {
+                field: MidiField::PitchBendValue
+            }
+        );
     }
 }

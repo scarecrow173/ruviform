@@ -99,6 +99,10 @@ pub enum MidiProtocolCapsError {
     /// port's `supports_ump` flag is `false` — the declarations
     /// contradict each other.
     UmpWithoutTransport,
+    /// `supports_ump` is `true` while neither UMP dialect is declared
+    /// [`MidiSupport::Supported`] — the transport flag claims a
+    /// capability no protocol backs.
+    UmpTransportWithoutDialect,
 }
 
 /// What a backend honestly claims about one input port. Every field
@@ -164,15 +168,17 @@ impl MidiPortCapabilities {
         }
     }
 
-    /// Attach explicit per-protocol declarations, rejecting the
-    /// combination where a UMP dialect is `Supported` while
-    /// `supports_ump` is `false`.
+    /// Attach explicit per-protocol declarations, rejecting both
+    /// contradictory directions: a UMP dialect declared
+    /// [`MidiSupport::Supported`] while `supports_ump` is `false`, and
+    /// `supports_ump` `true` while neither UMP dialect is `Supported`.
     ///
     /// **RT contract:** non-RT — declarative metadata.
     ///
     /// # Errors
     ///
-    /// [`MidiProtocolCapsError::UmpWithoutTransport`] on the
+    /// [`MidiProtocolCapsError::UmpWithoutTransport`] or
+    /// [`MidiProtocolCapsError::UmpTransportWithoutDialect`] on the
     /// contradictory declaration.
     pub fn with_protocols(
         mut self,
@@ -182,6 +188,9 @@ impl MidiPortCapabilities {
             || protocols.ump_midi2_channel_voice == MidiSupport::Supported;
         if ump_supported && !self.supports_ump {
             return Err(MidiProtocolCapsError::UmpWithoutTransport);
+        }
+        if self.supports_ump && !ump_supported {
+            return Err(MidiProtocolCapsError::UmpTransportWithoutDialect);
         }
         self.protocols = protocols;
         Ok(self)
@@ -424,8 +433,9 @@ mod tests {
     }
 
     /// Issue #317 — `with_protocols` accepts honest declarations and
-    /// rejects the contradiction of a supported UMP dialect on a
-    /// non-UMP port.
+    /// rejects both contradictory directions: a supported UMP dialect
+    /// on a non-UMP port, and `supports_ump` with no supported UMP
+    /// dialect behind it.
     #[test]
     fn protocol_caps_consistency_is_checked() {
         let caps = MidiPortCapabilities::midi1_unstamped();
@@ -456,5 +466,29 @@ mod tests {
             refined.protocols.ump_midi2_channel_voice,
             MidiSupport::Unsupported
         );
+
+        // Reverse direction: `supports_ump` with neither UMP dialect
+        // Supported is just as contradictory — Unsupported and
+        // Unknown both fail the check.
+        for protocols in [
+            MidiProtocolCaps {
+                ump_midi1_channel_voice: MidiSupport::Unsupported,
+                ump_midi2_channel_voice: MidiSupport::Unsupported,
+                ..MidiProtocolCaps::default()
+            },
+            MidiProtocolCaps::default(),
+        ] {
+            assert_eq!(
+                stamped.with_protocols(protocols),
+                Err(MidiProtocolCapsError::UmpTransportWithoutDialect)
+            );
+        }
+        // One supported dialect is enough to back the flag.
+        stamped
+            .with_protocols(MidiProtocolCaps {
+                ump_midi2_channel_voice: MidiSupport::Supported,
+                ..MidiProtocolCaps::default()
+            })
+            .unwrap();
     }
 }
