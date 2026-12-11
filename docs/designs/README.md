@@ -337,6 +337,7 @@ Directory: `docs/designs`
 | DESIGN-1CMk5r0AMx753ALm923Xbw | PCM 無変換転送・精度変換と非有限値処理の境界 | draft | [issue-1171-pcm-transfer-precision-oracle.md](./issue-1171-pcm-transfer-precision-oracle.md) |
 | DESIGN-Rf1118RemovalPositivePath01 | rf#1118 removal positive path harness 設計 | proposed | [rf1118-removal-positive-path.md](./rf1118-removal-positive-path.md) |
 | DESIGN-Rf1200ScheduledControl01 | rf#1200 scheduled control contract 設計 | proposed | [rf1200-scheduled-control-contract.md](./rf1200-scheduled-control-contract.md) |
+| DESIGN-035cMV2pCFRIvSvxuNw0yG | Issue #315 Multi-device Audio Clock / Drift・Resampling Generic Capability — product-neutral contract design | draft | [issue-315-multi-device-clock-drift-resampling-design.md](./issue-315-multi-device-clock-drift-resampling-design.md) |
 | DESIGN-Rf318AudioRateControlDelivery01 | Issue #318 Audio-rate / Sample-accurate Generic Control Delivery Capability — product-neutral contract design | draft | [issue-318-audio-rate-control-delivery-design.md](./issue-318-audio-rate-control-delivery-design.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
