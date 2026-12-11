@@ -29,7 +29,7 @@ relations:
 
 Issue #184（M1）が確立した `ruviform-graph` の `Validator` は全 cycle を拒否する: 全 edge が `EdgeDelay::Zero` の SCC は `ZeroDelayCycle`、`EdgeDelay::Declared` を 1 本以上含む SCC は `DelayedCycleUnsupported` であり、`ValidatedGraph` は常に DAG だった。Issue #195（M2）の `ruviform-audio::typed` Compiler は DAG 上の `EdgeDelay::Declared` を `CompileError::UnsupportedEdgeDelay` で拒否し、PDC 用の `DelaySpec`/`DelayLine` ring と merge-point delay（`D_i = max(L_j) - L_i`）だけを実行意味論として持つ。`Declared` は量を持たない宣言マーカーであり、実行不能であることが M1/M2 の確定契約である。
 
-Issue #316（RF-GRAPH-F01）は Synvelis CTL-F02 #124（Delayed Feedback Routing）・AUT-F04 #138 の将来需要に対し、「明示的 nonzero delay を含む Feedback Graph / Bounded Scheduling」の Generic Capability を Ruviform が所有することを定める。旧 POLICIES の「Consumer 需要待ち Deferred」記述は 2026-12-11 施行の新 POLICIES.md で廃止され、起票済み Issue は Consumer を待たず進める。ただし本 Issue の Acceptance は **Activation Gate**（SV #124 等からの具体 Routing/DSP Scenario・最小 delay/Buffer/CPU/Latency/RT/Offline 精度予算・現行 Graph の表現不能 Gap の実証と決裁）を要求しており、これらは未計測である。**本設計は測定不要な契約設計 Slice のみを扱い、Activation を偽装しない。** 具体 Scenario・予算数値・Offline exact vs RT の境界・採用 Scheduling 方式は「未決・要実測/要 Scenario」として Deferred Design Concerns に列挙する。
+Issue #316（RF-GRAPH-F01）は Synvelis CTL-F02 #124（Delayed Feedback Routing）・AUT-F04 #138 の将来需要に対し、「明示的 nonzero delay を含む Feedback Graph / Bounded Scheduling」の Generic Capability を Ruviform が所有することを定める。旧 POLICIES の「Consumer 需要待ち Deferred」記述は 2026-12-11 施行の新 POLICIES.md で廃止され、起票済み Issue は Consumer を待たず進める。**Issue 本文も同日に改訂され、旧 Activation Gate・Consumer 実需/実証待ち・Future/Deferred 着手制限は廃止された** — 設計 Slice に留まらず PoC・予算策定・ADR・実装・検証まで本 Issue で独立して進める（旧本文・コメント・設計文書の Activation 待ち記述は履歴であり、現行の着手条件ではない）。本書はその最初の Slice である契約設計を担う。具体 Scenario（改訂後 Issue の要件どおり RF 自身が定義する決定的 DSP/Routing Scenario）・予算数値・Offline exact vs RT の境界・採用 Scheduling 方式は、本 Issue の後続 Slice の PoC/Benchmark・ADR・実装で確定する「未決・要実測/要 Scenario」項目として Deferred Design Concerns に列挙する。
 
 **Zero-delay cycle 拒否という現行の安全契約は本設計でも緩めない。** `Delay=0`（量子未満を含む）のみで閉じる依存 cycle は、Domain を問わず引き続き Reject である。
 
@@ -58,8 +58,8 @@ Issue #316（RF-GRAPH-F01）は Synvelis CTL-F02 #124（Delayed Feedback Routing
 ### Out of Scope
 
 - 実装コード（`EdgeDelay` variant 追加・Validator/Compiler 変更・テスト）。本書は契約設計のみ
-- 具体 Routing/DSP Scenario の確定、CPU/Buffer/Latency 予算の数値、採用 Scheduling 方式、Offline exact vs RT の許容差 — 全て未決・要実測/要 Scenario（Deferred Design Concerns）
-- Activation Gate の充足（Issue acceptance の決裁）— 別途残る
+- 具体 Routing/DSP Scenario の確定、CPU/Buffer/Latency 予算の数値、採用 Scheduling 方式、Offline exact vs RT の許容差 — 本設計文書では確定しない。Issue #316 の後続 Slice（RF 定義の決定的 Scenario の PoC/Benchmark・予算策定・ADR・実装・検証）で確定する未決・要実測項目（Deferred Design Concerns）
+- 本書以降の実装・検証 — 型付き実装・汎用 Delay/DSP/Control Test Node・独立 Oracle 検証・package 検証・Windows 動作確認は Issue #316 の後続 Slice の責務（本書は契約設計のみ。設計文書の完成は Issue の実装完了を意味しない）
 - Synvelis の Track/Send/Solo Safe/FeedbackWarning/Project Policy 等の製品意味論 — crate に持ち込まない
 - 既存 #184/#195 契約の破壊的変更 — additive・default-deny のみ（`EdgeDelay::Zero`/`Declared` の意味、全 cycle 拒否の default 挙動は不変）
 - Control/TimedEvent domain の payload・clock・rate 契約そのもの（#186 ADR・#188・#318 の責務領域）
@@ -313,7 +313,7 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 5. **正直な outcome** — `Unsupported`/`RequiresUserDecision`/`ResourceBudgetExceeded`/`LoopLatency::Undetermined` は typed であり、`Ok(0)`・推定値・黙った許可で埋めない。未計測の安定性を `Stable` と主張しない。
 6. **製品意味論の非流入** — Synvelis の Solo Safe/Send Mute-follow/FeedbackWarning/Project Policy/UX を crate に持ち込まない。本契約は generic な delay/cycle/safety のみ。
 7. **PDC ≠ feedback delay** — 位相補償と loop 信号遅延を別機構として扱い、`total_latency`/`DelaySpec` で混算しない。
-8. **Activation を偽装しない** — 本書は契約設計のみ。Scenario・予算・Scheduling 方式・Offline 境界の実測と Issue acceptance の決裁は Activation Gate として残る。
+8. **測定依存項目を契約で断定しない** — 本書は契約設計のみ。Scenario・予算・Scheduling 方式・Offline 境界は「未決・要実測/要 Scenario」として Deferred に隔離し、Issue #316 の後続 Slice（PoC/Benchmark・ADR・実装・検証）で確定する。旧 Activation Gate は 2026-12-11 改訂で廃止されており、外部の着手条件としては存在しない。
 
 ## Data Flow
 
@@ -343,17 +343,17 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 
 | 論点 | 本設計での扱い | 移管先 / 解除条件 | リスク |
 | --- | --- | --- | --- |
-| 具体 Routing/DSP Scenario と既存 Graph の表現不能 Gap | **未決・要 Scenario** — 本書は契約のみ。SV #124/#138 の具体的 loop 構成・必要 delay 粒度・現行 IR/Compiler で表現不能な点の実証は未実施 | Issue #316 Activation Gate（Scenario 提出と Gap 検証） | 想定外の loop 形状（多重 loop・domain 混在・極小 delay）が契約の想定外に落ちる |
-| CPU/Buffer/Latency 予算の数値 | **未決・要実測** — `FeedbackResourceBudget`/`max_loop_passes`/ring capacity/`max_delay_frames` の具体値は Scenario の budget 実測後 | Activation Gate の予算決裁 + ADR | budget が実測と乖離し `ResourceBudgetExceeded` 多発または過小設計 |
-| 採用 Scheduling 方式 | **未決・要実測** — block 量子化 / span 細分化 / sub-block / multi-pass の選択は delay 粒度・CPU・Offline exact 要件の実測後 | 実測 + ADR | 選択を誤ると delay honesty か bounded work のどちらかを犠牲にする |
-| Audio feedback の最小 delay 粒度（1 sample vs block 整列） | **未決・要実測** — `DelayAmount` の quantum は sample だが、block scheduler が sub-block delay を honor できるかは方式依存 | Scheduling 方式の決定と連動 | sub-block を要求する Scenario で方式が追いつかず `Unsupported` 既定化 |
-| Offline exact vs RT の境界 | **未決・要実測** — 同一 quantum の bit-exact か、offline 高精度 + consumer 検証の許容差か | `OfflineRenderSupport::Verified` scope の実測 + ADR | offline/RT で結果が乖離し Exact Render の `Verified` が付かない |
-| Control/TimedEvent domain の delay quantum の物理基準 | **未決・要契約** — control rate・event payload/時刻語彙が未確立（#186/#188/#318） | 各 domain 契約の着地 | `Unsupported` が長期既定になり domain 間の非対称が固定化 |
-| ClockContext の IR/edge 紐付け | 骨格のみ — capability キーへの clock-context 組込みは port/edge への clock-domain 属性追加（additive）と共に確定 | port clock-domain 属性の設計 slice | clock 跨ぎ loop が domain/class だけでは判別不能なまま残る |
-| Loop の group latency の扱い | 骨格のみ — `LoopLatency::{Undetermined, Declared}` を固定、合成・測定方法は未決 | 実装 slice + 実測 | PDC が `Undetermined` だらけになり consumer が declared latency を乱用 |
-| Feedback gain bound の loop 合成則 | 骨格のみ — per-node `GainBound` と `RequiresUserDecision` 経路を固定、積/和の合成式は未決 | 実装 slice + 実測 | `ParameterDependent` の多用で実用 loop が全て decision 待ちになる |
-| Plan swap/epoch 時の feedback state carry-over | 既定 = deterministic warm-up reset（silence）を固定、carry-over opt-in の詳細は未決 | consumer 要件発生時 + 実装 slice | carry-over 要件が出たとき契約不足で再設計 |
-| Activation Gate 全体（Issue acceptance の決裁） | **未解除 — 本 slice は設計のみ**。Scenario・予算・Scheduling・Offline 境界・#294 consumer oracle の実測と決裁は別途残る | Issue #316 acceptance | capability が未 Activation のまま実装 slice に進めない |
+| 具体 Routing/DSP Scenario と既存 Graph の表現不能 Gap | **未決・要 Scenario** — 本書は契約のみ。Scenario は改訂後 Issue の要件どおり RF が決定的に定義する（consumer 提出待ちではない）。loop 構成・必要 delay 粒度・現行 IR/Compiler で表現不能な点の実証は未実施 | Issue #316 後続 Slice（決定的 Scenario の定義・PoC・Gap 検証） | 想定外の loop 形状（多重 loop・domain 混在・極小 delay）が契約の想定外に落ちる |
+| CPU/Buffer/Latency 予算の数値 | **未決・要実測** — `FeedbackResourceBudget`/`max_loop_passes`/ring capacity/`max_delay_frames` の具体値は Scenario の budget 実測後 | Issue #316 後続 Slice（PoC/Benchmark による予算策定 → ADR） | budget が実測と乖離し `ResourceBudgetExceeded` 多発または過小設計 |
+| 採用 Scheduling 方式 | **未決・要実測** — block 量子化 / span 細分化 / sub-block / multi-pass の選択は delay 粒度・CPU・Offline exact 要件の実測後 | Issue #316 後続 Slice（実測 → ADR） | 選択を誤ると delay honesty か bounded work のどちらかを犠牲にする |
+| Audio feedback の最小 delay 粒度（1 sample vs block 整列） | **未決・要実測** — `DelayAmount` の quantum は sample だが、block scheduler が sub-block delay を honor できるかは方式依存 | Issue #316 後続 Slice（Scheduling 方式の決定と連動） | sub-block を要求する Scenario で方式が追いつかず `Unsupported` 既定化 |
+| Offline exact vs RT の境界 | **未決・要実測** — 同一 quantum の bit-exact か、offline 高精度 + consumer 検証の許容差か | Issue #316 後続 Slice（`OfflineRenderSupport::Verified` scope の実測 → ADR） | offline/RT で結果が乖離し Exact Render の `Verified` が付かない |
+| Control/TimedEvent domain の delay quantum の物理基準 | **未決・要契約** — control rate・event payload/時刻語彙が未確立（#186/#188/#318） | Issue #316 後続 Slice + 各 domain 契約の着地 | `Unsupported` が長期既定になり domain 間の非対称が固定化 |
+| ClockContext の IR/edge 紐付け | 骨格のみ — capability キーへの clock-context 組込みは port/edge への clock-domain 属性追加（additive）と共に確定 | Issue #316 後続 Slice（port clock-domain 属性の additive 設計） | clock 跨ぎ loop が domain/class だけでは判別不能なまま残る |
+| Loop の group latency の扱い | 骨格のみ — `LoopLatency::{Undetermined, Declared}` を固定、合成・測定方法は未決 | Issue #316 後続 Slice（実装 + 実測） | PDC が `Undetermined` だらけになり consumer が declared latency を乱用 |
+| Feedback gain bound の loop 合成則 | 骨格のみ — per-node `GainBound` と `RequiresUserDecision` 経路を固定、積/和の合成式は未決 | Issue #316 後続 Slice（実装 + 実測） | `ParameterDependent` の多用で実用 loop が全て decision 待ちになる |
+| Plan swap/epoch 時の feedback state carry-over | 既定 = deterministic warm-up reset（silence）を固定、carry-over opt-in の詳細は未決 | Issue #316 後続 Slice（carry-over 要件の判定 + 実装） | carry-over 要件が出たとき契約不足で再設計 |
+| 設計文書以降の実装・検証 Slice | **本書の範囲外 — Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める**。型付き実装・汎用 Delay/DSP/Control Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close は後続 Slice の責務 | Issue #316 後続 Slice（PoC/Benchmark → ADR → 実装 → 検証） | 設計文書の完成を Issue 完了と誤認しないこと |
 
 ## Verification Notes
 
@@ -361,6 +361,6 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 - [ ] 既存 #184/#195 契約（`EdgeDelay::Zero`/`Declared` の意味・default-deny の全 cycle 拒否・`ValidatedGraph` DAG 保証・ex_001〜ex_006 期待・`UnsupportedEdgeDelay`）を変更していない（additive 設計のみ・非破壊）
 - [ ] Zero-total-delay cycle の Reject を緩める設計でないこと（`DelayAmount >= 1` 強制・`Declared` は量子証明に使えない・per-domain 判定）
 - [ ] DSP Feedback と Control Modulation が `(domain, class)` の独立 capability で分離されていること
-- [ ] 未決・要実測/要 Scenario 項目が Deferred Design Concerns に全て列挙され、Activation や具体 Scenario の実証を主張していない
+- [ ] 未決・要実測/要 Scenario 項目が Deferred Design Concerns に全て列挙され、具体 Scenario・予算数値・Scheduling 方式の実証を主張していない
 - [ ] `docs/designs/README.md` index に本書の行が追加されている（既存慣行どおり active tier 末尾へ 1 行追加。全量 `index apply` の再生成は本 slice の対象外）
-- [ ] Issue #316 コメントで「2026-11-13 Stage 1 — Deferred」記述と新 POLICIES.md の整合（設計 Slice は着手可能・実測 Activation Gate は別途残る）を記録
+- [ ] Issue #316 コメントで「2026-11-13 Stage 1 — Deferred」記述と新 POLICIES.md の整合、および 2026-12-11 Issue 本文改訂（旧 Activation Gate 廃止・Issue 内で PoC/実装/検証まで独立して進行）への追従を記録
