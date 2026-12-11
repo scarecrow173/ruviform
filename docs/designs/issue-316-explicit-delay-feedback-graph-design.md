@@ -123,13 +123,13 @@ domain 別の quantum 定義（契約として固定・物理 bind の一部は�
 
 現行の node-level SCC 判定を、**domain 別部分グラフへの射影**へ精緻化する。edge は両端 domain が一致するため、各 `SignalDomain` ごとに「その domain の edge だけを残した部分グラフ」で cycle を評価する。node-level SCC は domain を跨ぐ経路を混同し得る（例: 1 node が Audio in/out と Control in/out を持ち、Audio edge と Control edge が node 上で循環を成す場合、それは信号としては独立した 2 つの domain loop である）— 混同した判定は誤った合法化/拒否を生むため、契約上は per-domain を正本とする。
 
-各 domain 部分グラフについて:
+各 domain 部分グラフについて、**全 edge 種別（`Zero`/`Declared`/`Explicit`）を含むグラフで SCC を求め**、cycle を持つ各 SCC（size ≥ 2 または self-loop）を次の順で評価する:
 
-1. **量子付き delay を持つ edge を取り除いた残り部分グラフ（`Zero` + `Declared` のみ）が DAG であること**を要求する。残りが cycle を持つ場合:
+1. SCC 内で `Explicit` edge を取り除いた残り部分グラフ（`Zero` + `Declared` のみ）が cycle を持つ場合:
    - 全 edge が `Zero` → `ZeroDelayCycle`（現行 semantics の per-domain 版。self-loop 含む）。**本設計で緩めない絶対条件。**
    - `Declared` を含む → `DelayedCycleUnsupported`（量を証明できない cycle は合法化しない — `Declared` は delay の存在宣言であって量子証明ではない）。
-2. 残りが DAG なら、全ての有向 cycle は少なくとも 1 本の `Explicit(>=1 quantum)` edge を含み、**かつ cycle 内の全 edge が `Zero` または `Explicit` で量子化済み**であることが従う（`Declared` edge を含む cycle は 1. で既に拒否）。
-3. delay-legal な cycle（= admissible 候補 SCC）は、さらに **D4 の capability** を要求する。capability 未許可なら現行どおり拒否（`DelayedCycleUnsupported` 系の defined failure — variant 名は実装 slice で確定）。
+2. **残りが DAG でも、SCC が `Declared` edge を 1 本でも含むなら `DelayedCycleUnsupported` で拒否する。** SCC の全 edge は必ずいずれかの有向 cycle 上にあるため、`Declared` edge の存在は「`Explicit` と `Declared` が混在する cycle」の存在を意味し、その cycle の合計 delay は量子化を証明できない。手順 1 は `Explicit` を除いた残りしか検査しないため、この混在 cycle を取りこぼす — 本規則がその穴を塞ぐ。例: `A→B` が `Explicit`、`B→A` が `Declared` の 2-node cycle は、`Explicit` 除去後に cycle を持たず手順 1 を通過するが、実 cycle は `Declared` を含むため拒否。
+3. `Declared` を含まず手順 1 の残りも DAG なら、SCC 内の全ての有向 cycle は少なくとも 1 本の `Explicit(>=1 quantum)` edge を含み、全 edge が `Zero` または `Explicit` で量子化済み — delay-legal な cycle（= admissible 候補 SCC）。さらに **D4 の capability** を要求し、未許可なら現行どおり拒否（`DelayedCycleUnsupported` 系の defined failure — variant 名は実装 slice で確定）。
 
 この規則は現行より**厳密に正しい**: 現行は「SCC に Declared が 1 本でもあれば拒否」「全 Zero なら拒否」で、量子化 delay の概念がなかった。本契約は「cycle ごとの合計 delay が domain quantum で 1 以上」を判定可能にし、同時に zero-delay のみの cycle を構造的に排除し続ける。
 
@@ -306,7 +306,7 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 
 ### D10. 不変条件（honesty rules）
 
-1. **Zero-total-delay cycle は Domain を問わず Reject** — `Explicit(>=1)` を持たない cycle、`Declared` のみで量子を証明できない cycle、`Zero` のみの cycle は全て拒否。`DelayAmount::new(0)` は構築不能。
+1. **zero-total-delay / 未量子化 cycle は Domain を問わず Reject** — cycle 上の全 edge の delay 属性を走査し、`Declared` edge を 1 本でも含む cycle（`Explicit` との混在 cycle を含む）、または `Explicit(>=1)` を 1 本も持たない cycle（`Zero` のみで閉じる cycle）は拒否。`DelayAmount::new(0)` は構築不能。
 2. **Silent feedback 禁止** — admissible cycle は capability 設定 + node contract 宣言 + `LoopAssessment` を全て要求する。default-deny で現行挙動不変。
 3. **DSP Feedback ≠ Control Modulation** — `(domain, class)` の組で独立に許可/拒否し、単一の「feedback allowed」フラグを作らない。
 4. **Bounded scheduling のみ** — 収束反復・data-dependent 反復・無制限 pass を禁止。per-callback 仕事量は plan 定数で抑える。
@@ -360,6 +360,7 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 - [ ] `mise run fmt-check` Pass（`cargo fmt --all -- --check` + prek file hygiene: trailing whitespace・EOF・mixed line endings・YAML/TOML）
 - [ ] 既存 #184/#195 契約（`EdgeDelay::Zero`/`Declared` の意味・default-deny の全 cycle 拒否・`ValidatedGraph` DAG 保証・ex_001〜ex_006 期待・`UnsupportedEdgeDelay`）を変更していない（additive 設計のみ・非破壊）
 - [ ] Zero-total-delay cycle の Reject を緩める設計でないこと（`DelayAmount >= 1` 強制・`Declared` は量子証明に使えない・per-domain 判定）
+- [ ] `Explicit` 除去後の残りが DAG でも、SCC が `Declared` edge を含む混在 cycle（例: `Explicit` + `Declared` で閉じる cycle）を `DelayedCycleUnsupported` で拒否する判定規則が明記されていること
 - [ ] DSP Feedback と Control Modulation が `(domain, class)` の独立 capability で分離されていること
 - [ ] 未決・要実測/要 Scenario 項目が Deferred Design Concerns に全て列挙され、具体 Scenario・予算数値・Scheduling 方式の実証を主張していない
 - [ ] `docs/designs/README.md` index に本書の行が追加されている（既存慣行どおり active tier 末尾へ 1 行追加。全量 `index apply` の再生成は本 slice の対象外）
