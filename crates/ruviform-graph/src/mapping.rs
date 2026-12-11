@@ -6,9 +6,13 @@
 //! `NodeId` tie-break — bit-identical to plain Kahn order for DAG
 //! specs — and each region's members are emitted contiguously in a
 //! deterministic intra-region order driven by the region's internal
-//! [`EdgeDelay::Zero`] edges, so every intra-region edge left
-//! pointing backward is necessarily delay-declared and can be
-//! honored by a delay line rather than a same-quantum read.
+//! [`EdgeDelay::Zero`] edges in schedule-quantum-bound domains
+//! ([`SignalDomain::Audio`] today), so every intra-region edge left
+//! pointing backward *in a bound domain* is necessarily
+//! delay-declared and can be honored by a delay line rather than a
+//! same-quantum read. Edges in unbound domains impose no
+//! same-quantum ordering constraint — their quantum is not yet
+//! defined (see [`SCHEDULE_BOUND_DOMAINS`]).
 //! Ports take insertion order over nodes→ports; connections take
 //! insertion order.
 //!
@@ -23,6 +27,18 @@ use crate::graph::{Connection, EdgeDelay, GraphSpec, NodeSpec, PortSpec};
 use crate::ids::{
     ConnectionId, NodeId, PortId, RuntimeConnectionIndex, RuntimeNodeIndex, RuntimePortIndex,
 };
+use crate::port::SignalDomain;
+
+/// Domains whose delay quantum is bound to the node schedule
+/// quantum — only [`SignalDomain::Audio`] today. The typed audio
+/// compiler executes audio blocks and its `LoopAssessor` marks
+/// every non-Audio feedback SCC `Unsupported`; the design doc
+/// leaves the Control/TimedEvent quantum basis undecided. A `Zero`
+/// edge in an unbound domain therefore imposes no same-quantum
+/// ordering constraint on [`StableHandleMap::node_order`] — its
+/// intra-region honesty belongs to the domain contract that
+/// eventually binds its quantum, not to this schedule shape.
+const SCHEDULE_BOUND_DOMAINS: &[SignalDomain] = &[SignalDomain::Audio];
 
 /// One condensation-DAG supernode — a maximal set of nodes mutually
 /// reachable in the node-level graph (Issue #316).
@@ -65,12 +81,12 @@ impl StableHandleMap {
     /// same Kahn order as always; specs admitted by
     /// [`crate::FeedbackValidator`] with quantified-delay feedback
     /// SCCs get each cyclic region emitted as one contiguous block
-    /// in deterministic intra-region order (see
-    /// [`Self::regions`]). The order is deterministic and total but
-    /// is **not** by itself an executable schedule — bounded
-    /// feedback passes and delay-line execution are still
-    /// unimplemented, and the typed audio compiler rejects
-    /// non-zero-delay edges outright.
+    /// in deterministic intra-region order driven by bound-domain
+    /// zero-delay edges (see [`Self::regions`]). The order is
+    /// deterministic and total but is **not** by itself an
+    /// executable schedule — bounded feedback passes and
+    /// delay-line execution are still unimplemented, and the typed
+    /// audio compiler rejects non-zero-delay edges outright.
     pub(crate) fn new(spec: &GraphSpec) -> Self {
         let (node_order, regions) = schedule_order(spec);
         let port_order: Vec<PortId> = spec
@@ -145,8 +161,8 @@ impl StableHandleMap {
     /// Nodes in deterministic schedule order — the condensation-DAG
     /// topological order. For acyclic specs this is the plain Kahn
     /// order; for specs with feedback SCCs each cyclic region's
-    /// members appear as one contiguous block in intra-region order
-    /// (see [`Self::regions`]).
+    /// members appear as one contiguous block in bound-domain
+    /// intra-region order (see [`Self::regions`]).
     #[must_use]
     pub fn node_order(&self) -> &[NodeId] {
         &self.node_order
@@ -170,17 +186,46 @@ impl StableHandleMap {
 fn schedule_order(spec: &GraphSpec) -> (Vec<NodeId>, Vec<ScheduleRegion>) {
     let node_ids: BTreeSet<NodeId> = spec.nodes().iter().map(NodeSpec::id).collect();
 
+    // Port → domain, for classifying each connection's domain (both
+    // endpoints agree — validation enforces it).
+    let port_domain: BTreeMap<PortId, SignalDomain> = spec
+        .nodes()
+        .iter()
+        .flat_map(|n| n.ports().iter())
+        .map(|p| (p.id(), p.format().domain()))
+        .collect();
+
     // Node-level adjacency over every resolved connection — delay
-    // kind does not change reachability, so SCCs see all edges.
-    let mut adjacency: BTreeMap<NodeId, Vec<(NodeId, EdgeDelay)>> = BTreeMap::new();
+    // kind and domain do not change reachability, so SCCs see all
+    // edges. The dependency view additionally carries each edge's
+    // domain for the intra-region pass. Both endpoint ports resolve
+    // inside a ValidatedGraph's spec, so an unresolvable port means
+    // the connection cannot constrain the schedule.
+    let mut dependencies: BTreeMap<NodeId, Vec<(NodeId, EdgeDelay, SignalDomain)>> =
+        BTreeMap::new();
     for conn in spec.connections() {
-        if node_ids.contains(&conn.from().node) && node_ids.contains(&conn.to().node) {
-            adjacency
-                .entry(conn.from().node)
-                .or_default()
-                .push((conn.to().node, conn.delay()));
-        }
+        let (Some(&domain), Some(&from_domain)) = (
+            port_domain.get(&conn.from().port),
+            port_domain.get(&conn.to().port),
+        ) else {
+            continue;
+        };
+        debug_assert_eq!(domain, from_domain);
+        dependencies.entry(conn.from().node).or_default().push((
+            conn.to().node,
+            conn.delay(),
+            domain,
+        ));
     }
+    let adjacency: BTreeMap<NodeId, Vec<(NodeId, EdgeDelay)>> = dependencies
+        .iter()
+        .map(|(src, edges)| {
+            (
+                *src,
+                edges.iter().map(|&(dst, delay, _)| (dst, delay)).collect(),
+            )
+        })
+        .collect();
 
     // Node-level SCCs — the condensation supernodes. Tarjan's
     // emission order is deterministic but not canonical, so each
@@ -234,7 +279,7 @@ fn schedule_order(spec: &GraphSpec) -> (Vec<NodeId>, Vec<ScheduleRegion>) {
     let mut emitted = Vec::with_capacity(regions.len());
     while let Some(&region) = ready.iter().next() {
         ready.remove(&region);
-        let members = intra_region_order(&regions[region], &adjacency);
+        let members = intra_region_order(&regions[region], &dependencies);
         order.extend_from_slice(&members);
         emitted.push(ScheduleRegion { members });
         if let Some(targets) = successors.get(&region) {
@@ -251,40 +296,48 @@ fn schedule_order(spec: &GraphSpec) -> (Vec<NodeId>, Vec<ScheduleRegion>) {
 
 /// Deterministic member order inside one condensation region.
 ///
-/// Internal [`EdgeDelay::Zero`] edges are same-quantum dependencies —
-/// the consumer must observe the producer's current-quantum output —
-/// so members are Kahn-ordered over exactly those edges with the
-/// same ascending-`NodeId` tie-break as the region-level pass. Every
-/// internal edge left pointing backward is then necessarily
-/// delay-declared (`Explicit`/`Declared`) and can be honored by a
-/// delay line instead of a same-quantum read — the delay-honesty
-/// property bounded scheduling relies on (design doc D6-1).
+/// Internal [`EdgeDelay::Zero`] edges in schedule-quantum-bound
+/// domains ([`SCHEDULE_BOUND_DOMAINS`] — `Audio` today) are
+/// same-quantum dependencies — the consumer must observe the
+/// producer's current-quantum output — so members are Kahn-ordered
+/// over exactly those edges with the same ascending-`NodeId`
+/// tie-break as the region-level pass. Every internal bound-domain
+/// edge left pointing backward is then necessarily delay-declared
+/// (`Explicit`/`Declared`) and can be honored by a delay line
+/// instead of a same-quantum read — the delay-honesty property
+/// bounded scheduling relies on (design doc D6-1). Edges in
+/// unbound domains carry no same-quantum constraint: their `Zero`
+/// does not mean zero *schedule* quanta until the domain contract
+/// binds one, so they neither order members nor can violate the
+/// guarantee — non-Audio feedback SCCs are `Unsupported` at
+/// assessment and the compiler rejects every non-zero delay anyway.
 ///
-/// The internal zero-edge subgraph is acyclic for every domain
-/// projection of a validated spec — a zero-only cycle is always
-/// rejected — so leftovers can only arise from *cross-domain* zero
-/// cycles: nodes sharing a region through domain projections that
-/// are each acyclic alone but mutually inconsistent in one node
-/// order. Those append in `NodeId` order — a deterministic fallback
-/// whose honesty for the affected domain belongs to that domain's
-/// contract (only `Audio` quanta are bound today, and they are
-/// acyclic inside any region).
+/// The bound-domain zero-edge subgraph is acyclic inside any
+/// region of a validated spec — a zero-only cycle in a domain is
+/// always rejected by the per-domain remainder check — so Kahn
+/// fully orders every region and the leftover append below is a
+/// defensive deterministic fallback, unreachable through
+/// [`crate::ValidatedGraph`].
 fn intra_region_order(
     members: &[NodeId],
-    adjacency: &BTreeMap<NodeId, Vec<(NodeId, EdgeDelay)>>,
+    dependencies: &BTreeMap<NodeId, Vec<(NodeId, EdgeDelay, SignalDomain)>>,
 ) -> Vec<NodeId> {
     if members.len() == 1 {
         return members.to_vec();
     }
     let member_set: BTreeSet<NodeId> = members.iter().copied().collect();
 
-    // Internal zero-delay edges only — the same-quantum dependencies.
+    // Internal zero-delay edges in bound domains only — the
+    // same-quantum dependencies.
     let mut indegree: BTreeMap<NodeId, usize> = members.iter().map(|member| (*member, 0)).collect();
     let mut successors: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
     for &member in members {
-        if let Some(edges) = adjacency.get(&member) {
-            for &(dst, delay) in edges {
-                if member_set.contains(&dst) && delay == EdgeDelay::Zero {
+        if let Some(edges) = dependencies.get(&member) {
+            for &(dst, delay, domain) in edges {
+                if member_set.contains(&dst)
+                    && delay == EdgeDelay::Zero
+                    && SCHEDULE_BOUND_DOMAINS.contains(&domain)
+                {
                     if let Some(deg) = indegree.get_mut(&dst) {
                         *deg += 1;
                     }
@@ -314,7 +367,9 @@ fn intra_region_order(
             }
         }
     }
-    // Cross-domain zero-cycle leftovers — deterministic ID order.
+    // Defensive leftover append — unreachable for validated specs
+    // (the bound-domain zero subgraph is acyclic), kept
+    // deterministic regardless.
     for &member in members {
         if indegree[&member] > 0 {
             order.push(member);

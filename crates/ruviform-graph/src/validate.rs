@@ -295,11 +295,12 @@ impl Validator {
 /// `Declared` edge, and whose canonical `(domain, class)` pair is
 /// permitted. Such a [`ValidatedGraph`] is **not** a DAG; its
 /// [`StableHandleMap`] order is the formal condensation-DAG schedule
-/// order — deterministic, with a delay-aware intra-region member
-/// order — a schedule *shape*, not an executable plan. Bounded
-/// feedback passes and delay-line execution remain unimplemented,
-/// so the typed audio compiler keeps rejecting every non-zero-delay
-/// edge with a defined `UnsupportedEdgeDelay` failure.
+/// order — deterministic, with a bound-domain-aware intra-region
+/// member order — a schedule *shape*, not an executable plan.
+/// Bounded feedback passes and delay-line execution remain
+/// unimplemented, so the typed audio compiler keeps rejecting every
+/// non-zero-delay edge with a defined `UnsupportedEdgeDelay`
+/// failure.
 #[derive(Clone, Debug)]
 pub struct FeedbackValidator {
     capabilities: FeedbackCapabilities,

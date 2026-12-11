@@ -477,8 +477,9 @@ Issue #316 改訂本文の次 Slice（Slice 3 引き継ぎ先頭項目「condens
 ### 実装した schedule order（`ruviform-graph`）
 
 - `StableHandleMap::new` は `schedule_order(spec)` を呼び、(1) **node-level SCC**（全 edge 種別・全 domain を含む到達可能性 — node の `process` が全 domain の port を同時に扱うため、schedule の不可分単位は node）を Tarjan で求め、(2) SCC を代表 `NodeId`（最小 member）昇順に整列して condensation DAG を構成し、(3) region 間 edge で Kahn topo（ready は region index 昇順 = 最小 member `NodeId` 昇順 — 旧来の smallest-outstanding-ID tie-break と DAG spec で完全一致）を行い、(4) 各 region の member を **contiguous block** として intra-region order で emit する。
-- `intra_region_order`: region 内部の `EdgeDelay::Zero` edge のみを same-quantum 依存として Kahn 順序付け（`NodeId` tie-break）。内部 `Zero` edge は必ず forward に並び、後ろ向きに残る内部 edge は `Explicit`/`Declared`（delay 宣言済み = delay line で honor 可能）に限られる — D6-1 delay honesty の構造的基盤。内部 `Zero` 部分グラフは validated spec の各 domain 射影で必ず acyclic（zero-only cycle は常に拒否される）ため、leftover は **cross-domain zero cycle**（domain ごとには acyclic だが 1 つの node order では両立しない）のみで発生し、`NodeId` 順 append の deterministic fallback として文書化した。Audio domain の quantum は現状唯一 frame に結合されており、その `Zero` edge は region 内で常に acyclic に順序付けられる。
-- `ScheduleRegion { members }` + `StableHandleMap::regions()` — condensation supernode を schedule 順で公開。`regions()` は `node_order()` の分割であり、全 region の `members` 連結は `node_order()` と一致する（singleton region = 通常の DAG node、multi-member = bounded scheduling が単位として扱う cyclic 構造）。node-level SCC は domain SCC の上位視点であり、`feedback_sccs()`（per-domain admissibility 記録）とは別の構造事実 — domain を跨いで merge され得る点に注意（fb_021 が cross-domain zero cycle の文書化済み fallback を固定）。
+- `intra_region_order`: region 内部の **schedule quantum 結合済み domain**（`SCHEDULE_BOUND_DOMAINS` = 現状 `Audio` のみ）の `EdgeDelay::Zero` edge のみを same-quantum 依存として Kahn 順序付け（`NodeId` tie-break）。bound-domain の内部 edge で後ろ向きに残るものは必ず `Explicit`/`Declared`（delay 宣言済み = delay line で honor 可能）— D6-1 delay honesty の構造的基盤。bound-domain の internal zero 部分グラフは validated spec で必ず acyclic（`judge_feedback_scc` の remainder 検査が domain ごとの zero-only cycle を拒否する）ため Kahn は全 member を順序付け、leftover append は防御的 deterministic fallback（`ValidatedGraph` 経由では到達不能）。**unbound domain（Control/TimedEvent）の `Zero` edge は same-quantum 制約を持たない** — それらの quantum 基準は未決（Deferred 表の「Control/TimedEvent domain の delay quantum の物理基準」行）であり、node order が拘束するのは bind 済み quantum のみ。非 Audio SCC は評価器が `Unsupported` に固定し compiler も全 non-zero edge を拒否するため、現時点で実行可能性への影響はない。
+- レビュー指摘対応: 当初実装は全 domain の internal `Zero` edge を same-quantum 依存に含めていたが、Judge 反例（Audio `Zero` A→B と Control `Zero` B→A の cross-domain zero cycle — per-domain projection は双方 acyclic で admit されるが、NodeId 順 fallback で Audio edge が backward かつ delay 宣言なしになり得る）により、bound-domain 限定へ修正。fb_021/fb_022 が insertion order 両方向の決定的挙動を固定する。
+- `ScheduleRegion { members }` + `StableHandleMap::regions()` — condensation supernode を schedule 順で公開。`regions()` は `node_order()` の分割であり、全 region の `members` 連結は `node_order()` と一致する（singleton region = 通常の DAG node、multi-member = bounded scheduling が単位として扱う cyclic 構造）。node-level SCC は domain SCC の上位視点であり、`feedback_sccs()`（per-domain admissibility 記録）とは別の構造事実 — domain を跨いで merge され得る点に注意（fb_021/fb_022 が cross-domain zero cycle での bound-domain ordering を固定）。
 - `validate::tarjan` を `pub(crate)` 化して mapping と共有（SCC アルゴリズムの重複実装を回避）。
 
 ### 安全契約（honesty rules 維持）
@@ -488,7 +489,7 @@ Issue #316 改訂本文の次 Slice（Slice 3 引き継ぎ先頭項目「condens
 
 ### 検証
 
-- `feedback_ex.rs` fb_016–fb_021: admitted pair の contiguous region・zero-edge 駆動の intra-region order（ID 順ではないことを fb_017 で固定）・独立 domain region の分離・self-loop singleton・DAG spec での legacy/feedback validator 同一順序・cross-domain zero cycle の文書化済み fallback。`assert_zero_edges_forward`/`assert_regions_partition` helper で delay honesty と partition 不変条件を機械検査。
+- `feedback_ex.rs` fb_016–fb_022: admitted pair の contiguous region・bound-domain zero-edge 駆動の intra-region order（ID 順ではないことを fb_017 で固定）・独立 domain region の分離・self-loop singleton・DAG spec での legacy/feedback validator 同一順序・cross-domain zero cycle での bound-domain ordering（fb_021/fb_022 — Judge 反例の insertion-order 反転を含む）。`assert_bound_domain_zero_edges_forward`/`assert_regions_partition` helper で delay honesty（bound-domain 限定）と partition 不変条件を機械検査。
 - `mise run check/lint/test ruviform-graph` Pass。`node_order`/`regions` は additive で既存 consumer（`ruviform-audio` compile の DAG 経路）に影響なし — `mise run check/lint/test ruviform-audio` も Pass。
 
 ### 次 Slice への引き継ぎ（残件）
@@ -525,8 +526,8 @@ Slice 3（`LoopAssessment` 評価）:
 
 Slice 4（condensation DAG schedule 正式化）:
 
-- [x] `StableHandleMap` の node order が node-level SCC の condensation DAG 上の正式順序（region 間 Kahn + intra-region `Zero`-edge-aware order）になり、`regions()` が `node_order()` の deterministic な分割を返すこと（`feedback_ex.rs` fb_016〜fb_021）
+- [x] `StableHandleMap` の node order が node-level SCC の condensation DAG 上の正式順序（region 間 Kahn + bound-domain `Zero`-edge-aware intra-region order）になり、`regions()` が `node_order()` の deterministic な分割を返すこと（`feedback_ex.rs` fb_016〜fb_022）
 - [x] DAG spec の `node_order()` が従来の Kahn smallest-outstanding-ID 順と bit 同一であること（fb_020 で legacy/feedback validator の一致を固定）— additive であり既存 consumer の schedule は不変
-- [x] intra-region で `EdgeDelay::Zero` edge が必ず forward に並ぶこと（delay honesty の構造的基盤）、`regions()` の `members` 連結が `node_order()` と一致すること（fb_016〜fb_019 の helper で機械検査）
+- [x] intra-region で schedule quantum 結合済み domain（現状 Audio）の `EdgeDelay::Zero` edge が必ず forward に並ぶこと（bound-domain backward edge は必ず delay 宣言済み — delay honesty の構造的基盤）、`regions()` の `members` 連結が `node_order()` と一致すること（fb_016〜fb_019, fb_021/022 の helper で機械検査）。unbound domain の `Zero` edge は same-quantum 制約を持たず、intra-region honesty は各 domain 契約の quantum 確定に委ねることを明記
 - [x] compile path が不変であること — `regions()` は構造 metadata のみで、`Compiler` の upfront `UnsupportedEdgeDelay` 拒否・`LoopAssessor` の verdict 規則・execution 経路の非開放を維持
 - [x] `mise run check/lint/test`（ruviform-graph + 影響 downstream ruviform-audio 他）Pass
