@@ -343,8 +343,8 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 
 | 論点 | 本設計での扱い | 移管先 / 解除条件 | リスク |
 | --- | --- | --- | --- |
-| 具体 Routing/DSP Scenario と既存 Graph の表現不能 Gap | **未決・要 Scenario** — 本書は契約のみ。Scenario は改訂後 Issue の要件どおり RF が決定的に定義する（consumer 提出待ちではない）。loop 構成・必要 delay 粒度・現行 IR/Compiler で表現不能な点の実証は未実施 | Issue #316 後続 Slice（決定的 Scenario の定義・PoC・Gap 検証） | 想定外の loop 形状（多重 loop・domain 混在・極小 delay）が契約の想定外に落ちる |
-| CPU/Buffer/Latency 予算の数値 | **未決・要実測** — `FeedbackResourceBudget`/`max_loop_passes`/ring capacity/`max_delay_frames` の具体値は Scenario の budget 実測後 | Issue #316 後続 Slice（PoC/Benchmark による予算策定 → ADR） | budget が実測と乖離し `ResourceBudgetExceeded` 多発または過小設計 |
+| 具体 Routing/DSP Scenario と既存 Graph の表現不能 Gap | **Slice 1 で確定** — Scenario FB-A〜FB-E・Gap 分析・契約骨格の実装は本書末尾「Slice 1 実施記録」に記録。loop 構成・必要 delay 粒度・表現不能点の実証は `feedback_ex.rs`/`typed_compiler.rs` の PoC で検証済み | Issue #316 後続 Slice（残るのは Scheduling 方式・予算数値の実測のみ） | 想定外の loop 形状（多重 loop・domain 混在・極小 delay）が契約の想定外に落ちる |
+| CPU/Buffer/Latency 予算の数値 | **枠組みは Slice 1 で定義・数値は未決・要実測** — `FeedbackResourceBudget`/`max_loop_passes`/ring capacity/`max_delay_frames` の項目は「Slice 1 実施記録 > 予算枠組み」に列挙。具体値は Scenario の budget 実測後 | Issue #316 後続 Slice（PoC/Benchmark による予算策定 → ADR） | budget が実測と乖離し `ResourceBudgetExceeded` 多発または過小設計 |
 | 採用 Scheduling 方式 | **未決・要実測** — block 量子化 / span 細分化 / sub-block / multi-pass の選択は delay 粒度・CPU・Offline exact 要件の実測後 | Issue #316 後続 Slice（実測 → ADR） | 選択を誤ると delay honesty か bounded work のどちらかを犠牲にする |
 | Audio feedback の最小 delay 粒度（1 sample vs block 整列） | **未決・要実測** — `DelayAmount` の quantum は sample だが、block scheduler が sub-block delay を honor できるかは方式依存 | Issue #316 後続 Slice（Scheduling 方式の決定と連動） | sub-block を要求する Scenario で方式が追いつかず `Unsupported` 既定化 |
 | Offline exact vs RT の境界 | **未決・要実測** — 同一 quantum の bit-exact か、offline 高精度 + consumer 検証の許容差か | Issue #316 後続 Slice（`OfflineRenderSupport::Verified` scope の実測 → ADR） | offline/RT で結果が乖離し Exact Render の `Verified` が付かない |
@@ -353,15 +353,70 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 | Loop の group latency の扱い | 骨格のみ — `LoopLatency::{Undetermined, Declared}` を固定、合成・測定方法は未決 | Issue #316 後続 Slice（実装 + 実測） | PDC が `Undetermined` だらけになり consumer が declared latency を乱用 |
 | Feedback gain bound の loop 合成則 | 骨格のみ — per-node `GainBound` と `RequiresUserDecision` 経路を固定、積/和の合成式は未決 | Issue #316 後続 Slice（実装 + 実測） | `ParameterDependent` の多用で実用 loop が全て decision 待ちになる |
 | Plan swap/epoch 時の feedback state carry-over | 既定 = deterministic warm-up reset（silence）を固定、carry-over opt-in の詳細は未決 | Issue #316 後続 Slice（carry-over 要件の判定 + 実装） | carry-over 要件が出たとき契約不足で再設計 |
-| 設計文書以降の実装・検証 Slice | **本書の範囲外 — Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める**。型付き実装・汎用 Delay/DSP/Control Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close は後続 Slice の責務 | Issue #316 後続 Slice（PoC/Benchmark → ADR → 実装 → 検証） | 設計文書の完成を Issue 完了と誤認しないこと |
+| 設計文書以降の実装・検証 Slice | **Slice 1 で契約骨格まで実装済み**（「Slice 1 実施記録」参照）。Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める。残りは node contract 型・bounded scheduling 方式・feedback delay line 実行・Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close | Issue #316 後続 Slice（実測 → ADR → 実装 → 検証） | 設計文書や契約骨格の完成を Issue 完了と誤認しないこと |
+
+## Slice 1 実施記録（2026-12-11 — 契約骨格 + Scenario/Gap/予算枠組み）
+
+Issue #316 改訂本文の最初の実装 Slice（本書が「次 Slice」とした範囲のうち、契約骨格・Scenario/Gap・予算枠組みまで）。D1–D10 の契約を実コードへ落とした内容・確定した Scenario・Gap 分析・予算枠組み・次 Slice への引き継ぎを記録する。数値・方式の未決項目は引き続き Deferred Design Concerns が正本であり、本節は実測値を主張しない。
+
+### 実装した契約骨格（additive のみ）
+
+- `ruviform-graph`:
+  - `DelayAmount { quanta: u64 }` — `DelayAmount::new(quanta)` は `0` で `None`（zero explicit delay は構築不能）。`EdgeDelay::Explicit(DelayAmount)` variant を追加。
+  - `FeedbackClass { DspFeedback, ControlModulation, TimedEventLoop }` と `canonical_feedback_class(domain)` — IR node は class を宣言しないため、domain→class の canonical 写像のみを validator が使う。
+  - `FeedbackCapabilities` — 許可 `(SignalDomain, FeedbackClass)` の `BTreeSet`。`new()` は空 = default-deny。
+  - `FeedbackValidator`（`Validator::with_capabilities(caps)` / `FeedbackValidator::new(caps)`）— 非 cycle 規則は `Validator` と同一 pipeline。cycle 判定のみ per-domain SCC 射影: domain 内部分グラフで Tarjan SCC → SCC ごとに (1) `Explicit` を除いた remainder が acyclic であること（= 全 directed cycle が ≥1 `Explicit` を持つ、D3/D10-1）、(2) remainder cycle は `ZeroDelayCycle`/`DelayedCycleUnsupported`、`Declared` を含む混在 cycle も `DelayedCycleUnsupported`、(3) delay-legal な SCC は `(domain, canonical class)` が capabilities に無ければ `FeedbackNotPermitted`。
+  - `ValidationError::FeedbackNotPermitted { nodes, domain, class }` を追加。
+  - `Validator::validate`（legacy path）は不変 — `Explicit` を含む cycle も `DelayedCycleUnsupported` で拒否し、`ValidatedGraph` は常に DAG。
+- `ruviform-audio::typed`:
+  - `Compiler::compile` 冒頭で全 `Connection` の `delay != EdgeDelay::Zero` を走査し `CompileError::UnsupportedEdgeDelay` — `FeedbackValidator` が admissible と判定した cyclic `ValidatedGraph` も defined failure で止まり、schedule 不整合に到達しない（bounded scheduling 未実装のため）。`bind_ports` 側の `Declared` 限定チェックも `!= Zero` に一般化。
+
+### Scenario 定義（RF 決定的 — Test DSP/Routing）
+
+| ID | 構成 | 必要な delay | 検証対象 |
+| --- | --- | --- | --- |
+| FB-A | Audio Processor×2 の feedback pair（`a.out→b.in` Zero、`b.out→a.in` Explicit(N)）— echo/resonator 相当の Test DSP loop | ≥1 sample frame（sub-block 要求の有無は方式依存・未決） | per-domain 判定・capability gate・delay honesty |
+| FB-B | 3 node loop（`a→b→c→a`）で `Explicit` edge が一部のみ — 「全 directed cycle が ≥1 Explicit」を満たすかの判定 | ≥1 quantum/edge | remainder-SCC 判定（zero sub-cycle 混在の負例は `fb_009`） |
+| FB-C | Control domain の modulation loop（Control port 同士の cycle） | quantum 基準未決（control rate 契約は #186/#188/#318） | `(Control, ControlModulation)` が `(Audio, DspFeedback)` と独立に gate されること（`fb_007`） |
+| FB-D | Audio feedback pair + Control loop を同一 spec に同居 | — | domain 別 SCC 射影が互いに干渉しないこと |
+| FB-E（負例） | all-Zero cycle / `Declared` 混在 cycle / Explicit+Declared 混在 cycle | — | honesty rules: `ZeroDelayCycle`/`DelayedCycleUnsupported`（`fb_008`–`fb_011`） |
+
+PoC: `crates/ruviform-graph/tests/feedback_ex.rs`（fb_001–fb_011）と `crates/ruviform-audio/tests/typed_compiler.rs` の `g2_02_explicit_edge_delay_rejected` / `g2_02_feedback_validator_admitted_cycle_rejected` が本 Scenario の executable 証拠。CPU/Buffer/Plugin latency/Offline exact/RT の予算項目は次節の枠組みに従う。
+
+### Gap 分析（既存 #184/#195 契約の表現不能点）
+
+1. **量の無い delay**: `EdgeDelay::{Zero,Declared}` では「N quantum の delay」を表現不能 → `DelayAmount`/`Explicit` で解決（本 Slice）。
+2. **cycle 判定が node-level 一括**: domain 混在 graph で「Audio loop は合法・Control loop は拒否」を表現不能 → per-domain SCC 射影 + capability で解決（本 Slice）。
+3. **capability 語彙が無い**: feedback 許容を単一 flag にすると DSP/Control を分離できない → `(domain,class)` default-deny で解決（本 Slice）。
+4. **`ValidatedGraph` の DAG 保証と `StableHandleMap`**: admissible SCC を持つ spec では topo order が schedule にならない → doc を精緻化し、cyclic leftover は ID 順 append（deterministic・非 schedule）と明記。**condensation DAG 上の正式順序は次 Slice**。
+5. **実行意味論が無い**: delay line・bounded pass・`LoopReport` 未実装 → compiler は defined rejection で止める（本 Slice）。実装は次 Slice 以降。
+
+### 予算枠組み（`FeedbackResourceBudget` — 数値は未決・要実測）
+
+compile 時に admissible SCC ごとに計測・固定する項目の枠組み（D5/D6 の契約に従う）:
+
+- **CPU**: `max_loop_passes × |SCC member| × per-node process cost` + feedforward cost が `max_frames` quantum あたりの budget 内に収まること。pass 数・segment 数は plan 定数であり、収束反復は禁止（D6-2）。
+- **Buffer**: feedback delay line ring ≥ `quanta + max_frames`。既存 `DelayLine`/`max_delay_frames`/`max_delay_lines` の枠組みを再利用するか別 class にするかは次 Slice の ADR。SCC merge point の scratch slot も同予算。
+- **Plugin latency**: node `latency()` は loop period に加算されるが feedback quantum とは別会計（D7: PDC ≠ feedback delay）。`LoopLatency` への畳み込みは consumer `Declared{frames}` のみ。
+- **Offline exact vs RT**: 同一 plan の sequential drive・`OfflineRenderSupport::Verified` scope は D8 の契約どおり。sub-block quantum の bit-exact 性・許容差は未決・要実測。
+- **RT**: alloc/blocking/IO 禁止・publish は既存 `GraphRuntime` command channel のみ。feedback 追加で新しい RT 失敗経路を作らない（D8）。
+
+### 次 Slice への引き継ぎ（残件）
+
+- `FeedbackContract`/`GainBound`/`ClippingPolicy`/`StabilityClaim`/`LoopAssessment`/`LoopReport`/`LoopLatency`/`FeedbackResourceBudget` の型実装 + `GraphProcessor::feedback_contract()` opt-in hook。
+- Bounded scheduling 方式の選定（block 量子化 / span 細分化 / sub-block / multi-pass）→ 実測 → ADR。
+- feedback edge の実行意味論（ring delay line・pass 内 cursor 規則）と `CompiledPlan`/`LoopReport` への格納。
+- `StableHandleMap`/compile schedule の condensation DAG 正式化。
+- gain bound 合成則・`LoopLatency` 合成・epoch/plan-swap carry-over 既定の実装。
+- Offline exact vs RT 境界の実測と `Verified` scope 確定。
 
 ## Verification Notes
 
-- [ ] `mise run fmt-check` Pass（`cargo fmt --all -- --check` + prek file hygiene: trailing whitespace・EOF・mixed line endings・YAML/TOML）
-- [ ] 既存 #184/#195 契約（`EdgeDelay::Zero`/`Declared` の意味・default-deny の全 cycle 拒否・`ValidatedGraph` DAG 保証・ex_001〜ex_006 期待・`UnsupportedEdgeDelay`）を変更していない（additive 設計のみ・非破壊）
-- [ ] Zero-total-delay cycle の Reject を緩める設計でないこと（`DelayAmount >= 1` 強制・`Declared` は量子証明に使えない・per-domain 判定）
-- [ ] `Explicit` 除去後の残りが DAG でも、SCC が `Declared` edge を含む混在 cycle（例: `Explicit` + `Declared` で閉じる cycle）を `DelayedCycleUnsupported` で拒否する判定規則が明記されていること
-- [ ] DSP Feedback と Control Modulation が `(domain, class)` の独立 capability で分離されていること
-- [ ] 未決・要実測/要 Scenario 項目が Deferred Design Concerns に全て列挙され、具体 Scenario・予算数値・Scheduling 方式の実証を主張していない
-- [ ] `docs/designs/README.md` index に本書の行が追加されている（既存慣行どおり active tier 末尾へ 1 行追加。全量 `index apply` の再生成は本 slice の対象外）
-- [ ] Issue #316 コメントで「2026-11-13 Stage 1 — Deferred」記述と新 POLICIES.md の整合、および 2026-12-11 Issue 本文改訂（旧 Activation Gate 廃止・Issue 内で PoC/実装/検証まで独立して進行）への追従を記録
+- [x] `mise run fmt-check` Pass（`cargo fmt --all -- --check` + prek file hygiene: trailing whitespace・EOF・mixed line endings・YAML/TOML）
+- [x] 既存 #184/#195 契約（`EdgeDelay::Zero`/`Declared` の意味・default-deny の全 cycle 拒否・`ValidatedGraph` DAG 保証・ex_001〜ex_006 期待・`UnsupportedEdgeDelay`）を変更していない（additive 設計のみ・非破壊）
+- [x] Zero-total-delay cycle の Reject を緩める設計でないこと（`DelayAmount >= 1` 強制・`Declared` は量子証明に使えない・per-domain 判定）
+- [x] `Explicit` 除去後の残りが DAG でも、SCC が `Declared` edge を含む混在 cycle（例: `Explicit` + `Declared` で閉じる cycle）を `DelayedCycleUnsupported` で拒否する判定規則が明記されていること
+- [x] DSP Feedback と Control Modulation が `(domain, class)` の独立 capability で分離されていること
+- [x] 未決・要実測/要 Scenario 項目が Deferred Design Concerns に全て列挙され、具体 Scenario・予算数値・Scheduling 方式の実証を主張していない
+- [x] `docs/designs/README.md` index に本書の行が追加されている（既存慣行どおり active tier 末尾へ 1 行追加。全量 `index apply` の再生成は本 slice の対象外）
+- [x] Issue #316 コメントで「2026-11-13 Stage 1 — Deferred」記述と新 POLICIES.md の整合、および 2026-12-11 Issue 本文改訂（旧 Activation Gate 廃止・Issue 内で PoC/実装/検証まで独立して進行）への追従を記録

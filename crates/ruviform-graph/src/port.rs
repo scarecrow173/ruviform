@@ -21,7 +21,7 @@ pub enum Direction {
 /// [`PortFormat`] — never an independent field (single source of
 /// truth).
 #[non_exhaustive]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SignalDomain {
     /// Sampled audio stream (PCM over an [`AudioFormat`]).
     Audio,

@@ -43,21 +43,67 @@ pub struct PortRef {
     pub port: PortId,
 }
 
+/// Quantized propagation delay in domain-native quanta
+/// (Issue #316).
+///
+/// `quanta >= 1` is enforced at construction — a zero "explicit"
+/// delay is unrepresentable and must be spelled [`EdgeDelay::Zero`],
+/// which keeps "zero-total-delay cycles are always rejected" a
+/// structural property rather than a checked one. The quantum unit
+/// is the receiving port's [`crate::SignalDomain`]: one sample frame
+/// for Audio; Control/TimedEvent quanta are bound by their domain
+/// contracts (currently `Unsupported` at execution).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DelayAmount {
+    quanta: u64,
+}
+
+impl DelayAmount {
+    /// Builds a delay of `quanta` domain quanta; `None` for `0` —
+    /// zero delay is [`EdgeDelay::Zero`], never `Explicit`.
+    #[must_use]
+    pub const fn new(quanta: u64) -> Option<Self> {
+        if quanta == 0 {
+            None
+        } else {
+            Some(Self { quanta })
+        }
+    }
+
+    /// Delay in domain quanta (always `>= 1`).
+    #[must_use]
+    pub const fn quanta(self) -> u64 {
+        self.quanta
+    }
+}
+
 /// Declared propagation delay of a connection edge.
 ///
-/// `Declared` delay is representable in IR, but *delayed feedback
-/// cycles are unsupported in M1*: any cyclic SCC containing a declared
-/// edge is rejected as
-/// [`crate::ValidationError::DelayedCycleUnsupported`]. A future
-/// payload (delay amount/unit) is deferred to a later migration.
+/// `Declared` delay is representable in IR, but carries no quantity:
+/// it is a legacy declaration marker that can prove neither cycle
+/// legality nor execution semantics. Any cyclic SCC containing a
+/// declared edge is rejected as
+/// [`crate::ValidationError::DelayedCycleUnsupported`] by both
+/// validators.
+///
+/// [`EdgeDelay::Explicit`] carries a [`DelayAmount`] and is judged
+/// per domain by [`crate::FeedbackValidator`]: a cycle is admissible
+/// only when every directed cycle in its domain projection carries at
+/// least one `Explicit` quantum and no `Declared` edge, and the
+/// `(domain, FeedbackClass)` pair is permitted. The M1
+/// [`crate::Validator`] keeps the frozen contract — every cycle,
+/// `Explicit` included, is rejected.
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum EdgeDelay {
     /// Zero propagation delay.
     #[default]
     Zero,
-    /// Some declared non-zero delay (payload deferred).
+    /// Some declared non-zero delay (payload deferred — unquantified).
     Declared,
+    /// Quantized explicit delay — `quanta >= 1` in the receiving
+    /// port's domain (Issue #316).
+    Explicit(DelayAmount),
 }
 
 /// Builder-side connection declaration — ID-free.
