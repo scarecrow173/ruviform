@@ -87,6 +87,7 @@ mod codec;
 mod container_observation;
 mod decode;
 mod demux;
+mod derived;
 mod encode;
 mod error;
 mod frame;
@@ -111,6 +112,7 @@ pub use demux::{
     BackendInfo, CodecTag, ContainerDetail, ContainerFormat, ContainerInfo, Demuxer, StreamFacts,
     StreamInfo, VideoStreamFacts,
 };
+pub use derived::{DerivedStreamProvenance, DerivedTransform, StreamDirection, StreamRef};
 pub use encode::Encoder;
 pub use error::{Error, ErrorKind, Result};
 pub use frame::{AudioFrame, Frame, NativeAudioFrame, PcmTransform};

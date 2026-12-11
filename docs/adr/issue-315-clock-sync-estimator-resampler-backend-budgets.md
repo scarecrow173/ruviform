@@ -1,0 +1,190 @@
+---
+id: "ADR-Kd8mQ2vLp9RwTd4YsN8bF3x"
+type: "adr"
+status: "proposed"
+title: "issue-315 clock sync estimator・resampler backend・budget 決定（RF-CLK-F01 Slice 1 PoC）"
+created: "2026-12-11"
+updated: "2026-12-11"
+owners: ["scarecrow173"]
+relations:
+  source:
+    - "https://github.com/scarecrow173/ruviform/issues/315"
+  changes:
+    added:
+      - "crates/ruviform-media-core/src/clock_sync.rs"
+      - "crates/ruviform-media-io/src/derived.rs"
+      - "crates/ruviform-audio-test/src/clock_sync.rs"
+      - "crates/ruviform-audio-test/src/clock_fit.rs"
+      - "crates/ruviform-audio-test/tests/resample_compare.rs"
+    modified:
+      - "crates/ruviform-media-core/src/lib.rs"
+      - "crates/ruviform-media-io/src/lib.rs"
+      - "crates/ruviform-audio-core/src/device.rs"
+      - "crates/ruviform-audio-test/src/lib.rs"
+      - "crates/ruviform-audio-test/Cargo.toml"
+    deleted: []
+    renamed: []
+    moved: []
+    generated: []
+  implements: []
+  implemented-by: []
+  depends-on:
+    - "realtime-contract-and-verification-policy.md"
+    - "public-enum-non-exhaustive-policy.md"
+    - "issue-187-input-port-surface-shape-same-clock-duplex-via-clock-domain-correlatio.md"
+    - "issue-309-probe-time-context-placement-and-alignment-contract.md"
+  blocks: []
+  supersedes: []
+  superseded-by: []
+  related:
+    - "docs/designs/issue-315-multi-device-clock-drift-resampling-design.md"
+  refines: []
+  refined-by: []
+  derives-from: []
+  derived-by: []
+  verifies: []
+  verified-by: []
+  references:
+    - "https://github.com/scarecrow173/ruviform/issues/187"
+    - "https://github.com/scarecrow173/ruviform/issues/251"
+    - "https://github.com/scarecrow173/ruviform/issues/309"
+  defers:
+    - "https://github.com/scarecrow173/ruviform/issues/315"
+  deferred-by: []
+metadata:
+  adr:
+    decision-makers: ["scarecrow173"]
+    consulted: []
+    informed: []
+---
+
+# issue-315 clock sync estimator・resampler backend・budget 決定（RF-CLK-F01 Slice 1 PoC）
+
+## Context and Problem Statement
+
+Issue #315（RF-CLK-F01 Multi-device Audio Clock / Drift・Resampling Generic Capability）は 2026-12-11 改訂で旧 Activation Gate を廃止し、設計だけでなく PoC・予算策定・ADR・実装・検証を Issue 内で進めることを要求する。本 ADR はその最初の詳細塊 — 決定的 2 Clock Domain シナリオ、clock 推定・resampler 候補の PoC 比較、誤差/Latency/CPU/Memory 予算、契約骨格 — の**計測に基づく決定記録（ドラフト）**である。
+
+前提となる契約骨格は本 Slice で additive に実装済み:
+
+- `media-core::clock_sync` — `ClockRelation{Aligned/Estimated/Incomparable, evidence}`、`ClockRateModel`（`DeclaredRatio`/`Tracked` 有理数モデル）、`ClockSyncCapability`、`SyncResourceBudget`、`SyncDegradationPolicy{FailStop/DegradeWithExplicitConsent}`、`SyncVerdict`、および非 RT 照会（`ClockSyncStatus`/`ClockGap`/`SyncConfidence`）。
+- `media-io::derived` — `DerivedStreamProvenance{sources, transforms, clock_relation, error_budget, provenance}`。
+- `audio-core` — `InputStream`/`OutputStream` に `clock_sync_capability()` default method（`unreported_for_domain`）。
+- `audio-test::clock_sync` — 決定的 scenario rig（`catalog()` 9 scenario: same-domain control・rate mismatch・drift pair・jitter・clock jump・epoch reset・observation gap・overload・±2000 ppm stress）。
+- `audio-test::clock_fit` — 推定器 PoC（`Endpoint`/`LeastSquares`/`Windowed`/`AlphaBeta`）と `relation_from_fit`（f64 fit → `ClockRateModel::Tracked` + `ClockRelation::Estimated` への厳密有理数変換）。
+- `audio-test/tests/resample_compare.rs` — resampler 候補の実測比較。
+
+設計文書 `docs/designs/issue-315-multi-device-clock-drift-resampling-design.md` の Deferred Design Concerns にあった「採用 Backend・PLL/Resampler アルゴリズム・最大 Drift・Time Domain/FP 精度・Latency Budget」は、本 Slice の計測で一部が決定可能になった。残る未決は本 ADR でも「未決・要実測」として明示する。
+
+## Decision Drivers
+
+* 既存同 Clock 契約（#187 `timed_input`/`same_clock_domain`・#251 実 backend・#309 `Alignment`）を破壊しない additive 性
+* Raw Native PCM/Format/Timestamp は不変保持。変換は Derived Stream + Provenance で分離し、f64 fidelity を native/derived 境界で維持する
+* RT 契約（alloc 0・非ブロッキング・有界）を resampler/hand-off 経路で維持する
+* 「報告不能」「未測定」「未対応」を `Option`/`Unsupported`/`Unknown`/`Incomparable{reason}` で型表現し、推定値・黙った補完で埋めない
+* 推定器・resampler の選択は**実測値**に基づく — 設計文書の「未計測 drift の補正成功を主張しない」原則を維持し、本 ADR の数値は全て `cargo test` で再現可能
+
+## Considered Options
+
+### Clock 推定器（`clock_fit` PoC、scenario catalog 9 件 × 4 手法）
+
+48 kHz 参照グリッド・1 ms ステップ・4.8 s の決定的系列に対し、`drift_ppm_est`（真値との ppm 誤差）と `max_residual_frames` を計測:
+
+| 手法 | clean ±drift | jitter (3 tick, +30 ppm) | clock jump / epoch reset またぎ | 判定 |
+| --- | --- | --- | --- | --- |
+| Endpoint（先頭/末尾のみ） | ±2000 ppm で ~3 ppm 誤差 | 26.05（真値 30、残差 5.9 frame） | **+208 377 ppm / −499 670 ppm の破綻** | 棄却 |
+| LeastSquares（全区間 batch） | <1 ppm（±2000 ppm も 2000.00） | 29.16（誤差 0.84 ppm） | 同様に破綻（連続区間を跨ぐと無効） | **採用（offline/較正）** |
+| Windowed LSQ (w=512) | ~0.3–4.4 ppm | **−5.74（真値 30 から 35 ppm 誤差 — jitter に敗北）** | trailing window が jump 後のみなら 0.00 で正しく回復 | **条件付き採用（streaming）** |
+| AlphaBeta (α=0.1, β=5e-4) | 短 horizon では ~0.2 ppm | 75.04（真値 30 から 45 ppm 誤差） | max_residual 47 997 frame で破綻 | **棄却（要再設計）** |
+
+計測から判明した構造的事実:
+
+1. **量子化限界**: stamp tick は整数（1 tick = 20.8 µs @48 kHz）。drift 信号が window 時間 × drift × rate で 1 tick を超えるまで分解不能 — 120 ppm では ~174 ms（≈170 step）が下限、jitter 3 tick では ~2 s が必要。w512（0.51 s）は jitter 下で不足した。
+2. **固定 gain α-β servo は収束しない**: tick 量子化ののこぎり波残差が `vel` をランダムウォークさせ、長 horizon で ±数十 ppm をさまよう（gain を変えても解消せず）。適応 gain か真の PLL 再設計、あるいは sub-tick 時刻分解能がない限り本 stamp 形では使えない。
+3. **不連続を跨ぐ単一モデルは必ず破綻する**: jump/epoch reset を含む系列への batch fit は ppm オーダーの破綻値を返す。**fit 前の区間分割（`ClockGap` 駆動）が必須** — これは契約側の `ClockGap`/`SyncConfidence`/validity window が担うべき責務として裏付けられた。
+4. **Endpoint は offset clamp でも破綻**: `drift_pair` d0（offset −300 tick、立ち上がり ~7 step が tick=0 に clamp）で −976 ppm を返した。ゼロ近傍 offset を持つ実 clock で起きうる。
+
+### Resampler 候補（`tests/resample_compare.rs` 実測、44.1 kHz→48 kHz・1 s 多音 sine）
+
+| 候補 | 精度（ideal 比 RMSE） | latency | 状態メモリ | 時間変動比 |
+| --- | --- | --- | --- | --- |
+| `dsp::resample::LinearResampler`（f32 streaming） | **−31.2 dBFS**（RMSE 2.7e-2） | ~1 入力 sample | 16 B | 固定 step のみ |
+| `numeric::resample::ResamplePlan`（f64 polyphase、`resample_into` は RT-suitable/alloc 無し） | **−116.4 dBFS**（RMSE 1.5e-6） | group delay ≈ radius 32 入力 sample ≈ 0.73 ms @44.1 kHz |係数表 83 200 B（65 taps × 160 相）+ 履歴 | 有理数比のみ（u32 rate 由来） |
+
+計測から判明した構造的事実:
+
+5. **drift（任意 ppm）を polyphase 係数表で表現すると破綻する**: +120 ppm = 比 1.00012 を整数 rate で表すには 25 MHz 帯域の rate 対が必要で、係数表は **13 001 560 B（約 13 MB）** に膨張する（実測 `memory_bytes()`）。整数 rate 近似（48000→48006）は +125 ppm となり 5 ppm の系統誤差 — 10 分で ~1.4 ms のドリフト誤差に相当し採用不可。
+6. **LinearResampler は f32 かつ −31 dBFS** — derived path の f64 fidelity 要件と品質の両方で不適。監視/プレビュー等の非 derived 用途にのみ残る。
+7. **現行 2 候補とも時間変動比を扱えない**: drift 追従には (a) variable-step resampler 新設、(b) 定期 re-plan + crossfade、(c) 整数有理 polyphase + fractional-delay の 2 段構成、のいずれかが必要 — 次 Slice の設計課題。
+
+## Decision Drivers（数値予算の根拠）
+
+* `SyncResourceBudget`/`ClockSyncRequest` は既に `max_drift_ppm`/`max_buffer_frames`/`max_latency_frames`/`max_error_frames` の型を持つ — 本 ADR はその**値の根拠**を与える
+* error budget は `relation_from_fit` が「有理数モデル自身の fitted window 内最大残差 + 1 tick」で正直に算出する方式を採用済み — 推定器の自己申告を信用しない
+* 未計測の項目（実 backend での timestamp 分解能・CPU 実時間・真の latency）は推測で埋めず「未決・要実測」とする
+
+## Decision
+
+### D1: Clock 推定 — streaming は Windowed LSQ、offline 較正は Batch LSQ、Endpoint/AlphaBeta は棄却
+
+* **Batch LSQ**（`EstimatorKind::LeastSquares`）を anchor 較正・offline 評価の既定とする。連続区間全体を 1 モデルで fit し、`ClockRelation::estimated` + `ClockEvidence::Measurement` に写す。
+* **Windowed LSQ** を streaming 候補とするが、window 長は **量子化限界と jitter 限界の両方を満たす**こと: `window_frames ≥ max(1/(drift_max·rate), jitter_amp/(drift·rate))` を buffer 設計入力とする。jitter_pair（3 tick, 30 ppm）では w512 が失敗し、w≥~2048 が必要 — **既定 window は 2048 stamp（@1 ms stamp で ~2 s）を提案**、適応 window は次 Slice。
+* **Endpoint は棄却**（clamp/jitter/不連続に脆弱、計測で破綻を確認）。**AlphaBeta 固定 gain は棄却**（定常 wander、計測で確認）。再検討は適応 gain/PLL 再設計 + sub-tick 時刻が前提。
+* **不連続処理**: `ClockGap`/`observe_timing` の `discontinuities` で系列を区間分割してから fit する。単一モデルで jump/epoch reset を跨がない — `ClockRelation::Estimated` の `valid_from`/`valid_until` が区間を保証する。
+
+### D2: Resampler backend — derived path は f64 polyphase（`ResamplePlan`）を静的有理比に採用、drift 用 variable-step は次 Slice で新設
+
+* 静的レート変換（例: 44.1 k↔48 k、デバイス native rate ↔ engine rate）には **`ResamplePlan`（f64 polyphase）を採用**する。`resample_into` は RT-suitable（alloc 無し・有界）、f64 で native fidelity を維持し、−116 dBFS の品質は LinearResampler（−31 dBFS, f32）を大きく上回る。係数表は plan 共有で per-stream コストを抑えられる。
+* **`LinearResampler`（f32）は derived/fidelity path から除外**する。f32 量子化と線形補間の品質が Issue の f64 fidelity 要件を満たさない。既存 dsp primitive としての存続は妨げない。
+* **drift 追従（時間変動比）は現行候補では不可能**と計測で確定 — 任意 ppm の polyphase 係数表は ~13 MB に膨張し、整数 rate 近似は ppm 未満の誤差を持つ。次 Slice で (a) variable-step f64 resampler、または (b) resample = 整数有理 polyphase + fractional-delay の 2 段構成を設計する。**本 Slice では drift resampling を「未実装・要設計」と正直に記録する。**
+* streaming 化のため `ResamplePlan` の block-wise `resample_into` には overlap/history 管理が必要 — per-stream の履歴バッファは `radius` 入力 frame + block 端処理で有界（D5 参照）。
+
+### D3: Time domain — 参照グリッド上の engine frame を権威とし、device tick → engine frame を `ClockRateModel` で写像
+
+* 観測は shared reference grid（engine frames @ `reference_rate`）上の `(engine_frame, InputStamp)` 対。`fit_samples` は `(reference_seconds, device_seconds)` に変換して fit し、`slope`（device-sec per ref-sec）から `drift_ppm = (1/slope − 1)·1e6` を導出 — `VirtualClock` の `drift_ppm`（tick 進行方向）と符号が逆になるのは写像側の補正だからで、`relation_from_fit` の変換は実測 error_budget ≤ 8 frame で検証済み。
+* `ClockRateModel::Tracked` の `valid_from`/`valid_until` は fit に使った stamp 範囲をそのまま引く — window 外への外挿を型で禁止する。
+
+### D4: FP 精度 — 契約型は厳密有理数（i128/u64）、f64 は非 RT 計測専用、resampler は f64
+
+* `ClockRateModel`/`ClockRelation`/`DerivedStreamProvenance` は全て厳密有理数・`i128` で保持し、f64 を契約境界に持ち込まない。
+* f64 は `clock_fit`（非 RT・alloc 許容）と `ResamplePlan`（f64 polyphase）に限定する。`relation_from_fit` は f64 fit を有理数へ量子化（drift 1e-6 ppm 刻み、offset 整数 tick 丸め）し、**error_budget は有理数モデル自身の残差で再計測**する — f64 の自己申告精度を信用しない。
+* `LinearResampler` の f32 は derived path で使わない（D2）。
+
+### D5: RT bounded buffer — resampler 履歴と jitter 吸収 buffer の上限を型と予算で規定
+
+* polyphase の per-stream RT 状態 = 履歴 `radius` 入力 frame（44.1/48 k で 32 frame ≈ 0.73 ms）+ 現在 block。`resample_into` は呼出側確保済み buffer に書くだけで alloc しない — streaming 化には block 分割と端部 overlap が必要で、状態は `O(radius + block)` に有界。
+* jitter 吸収・drift 残差のバッファリングは `SyncResourceBudget::max_buffer_frames`/`max_latency_frames` で宣言制にする。**推奨初期値は window 要件から `max_buffer_frames ≥ 2048`（~42.7 ms @48 k、w2048 window の半分強）を提案**するが、実 backend の timestamp 分解能・delivery ジッタ実測後に確定する（未決・要実測 — 下表）。
+
+### D6: 最大 Drift — `max_drift_ppm` 既定 2000、超過は `Incomparable`/degrade
+
+* PoC で LSQ/Windowed は **±2000 ppm を誤差 <0.5 ppm で捕捉**（drift_stress scenario）。`SyncResourceBudget::max_drift_ppm` の既定提案値を **2000** とし、超過時は `evaluate_sync` が budget 違反として `DegradeWithExplicitConsent` または `FailStop` に落とす（実装済みの判定経路）。
+* ±2000 ppm 超の真のドリフト特性は未計測 — `Incomparable` が正直な答えになる範囲を広げないよう、backend の `drift_observability` capability と併せて次 Slice で再評価。
+
+## Budgets（本 Slice で確定した値と未決項目）
+
+| 予算 | 値 / 状態 | 根拠 |
+| --- | --- | --- |
+| error budget（clock 写像） | `relation_from_fit` が fitted window 内最大残差 + 1 tick を `error_budget` に記録。実測: LSQ ~0.5 frame、Windowed w512 ~0.3–9 frame（jitter 依存） | `clock_fit` テスト・catalog report |
+| 推定 drift 精度 | batch LSQ <1 ppm（clean）、jitter 下 ~0.8 ppm。windowed は window 長依存（w512 で jitter に敗北） | catalog report 実測 |
+| resampler 品質 | polyphase −116.4 dBFS vs linear −31.2 dBFS（44.1→48k、多音 sine） | `resample_compare` 実測 |
+| resampler latency | polyphase group delay ≈0.73 ms @44.1 k（radius 32）+ block 端処理。RT block size は未決 | `resample_compare` 実測 + 設計 |
+| resampler memory | 静的 plan 83 200 B（44.1↔48k）。drift 任意 ppm だと ~13 MB で非現実的 | `memory_bytes()` 実測 |
+| estimator CPU | O(n) per fit（非 RT）。streaming は window あたり O(w)。RT 内では走らせない | 設計（非 RT 経路） |
+| max drift | `max_drift_ppm = 2000` 提案（実測 ±2000 で <0.5 ppm） | drift_stress 実測 |
+| buffer/latency 予算 | `max_buffer_frames ≥ 2048` 提案。**実 backend の timestamp 分解能・delivery ジッタ・真の latency は未決・要実測** | window 要件 + 未計測 |
+| 採用 backend（cross-device clock evidence を報告できる backend） | **未決・要実測** — capability 型は実装済みだが、どの backend が `domain_identification`/`timestamp_reporting`/`drift_observability`/`cross_clock_evidence` を報告できるかは未計測 | 実 2-Device scenario（次 Slice） |
+| drift resampling 実装 | **未実装・要設計** — variable-step f64 resampler or 2 段構成が必要（D2） | 次 Slice |
+
+## Consequences
+
+* 契約骨格（`ClockRelation`/`Capability`/`Budget`/`FailStop`/`DegradeWithExplicitConsent`/非 RT `Epoch`/`Gap`/`Confidence`/`Latency` 照会）は additive に着地済みで、本 ADR の数値はその `SyncResourceBudget`/`error_budget`/`validity window` を実測で裏付ける。
+* streaming 推定は Windowed LSQ 一択に絞られ、window 下限が buffer 予算に直結する — `max_buffer_frames` の未決・要実測はこの依存を反映する。
+* drift resampling は「現行 resampler では不可能」が計測で確定したため、次 Slice の設計タスクが明確になった（variable-step f64 resampler / 2 段構成 / re-plan+crossfade の比較）。
+* alpha-beta/Endpoint の棄却は「固定 gain servo・端点比は本 stamp 形（整数 tick・1 ms 間隔）では使えない」という再現可能な負の結果として記録され、将来 sub-tick 時刻や適応 gain を導入する際の比較基準になる。
+
+## Leftover（次 Slice 以降）
+
+1. 実 2-Device scenario での backend capability 実測（`clock_sync_capability` が `Unsupported`/`Unknown` に留まるかを実機で確認）→ `max_buffer_frames`/`max_latency_frames`/`max_drift_ppm` の確定値。
+2. drift 追従 resampler の設計・実装（variable-step f64 / 2 段構成の比較 PoC）。
+3. `ResamplePlan` block-wise → streaming overlap 管理の RT 経路実装（bounded history の実測 CPU/latency）。
+4. `observe_timing` の `discontinuities`/`drop_candidates` を `ClockGap` 区間分割へ接続する推定パイプライン（非 RT）。
+5. windowed LSQ の適応 window・区間分割 fit の製品化判断。

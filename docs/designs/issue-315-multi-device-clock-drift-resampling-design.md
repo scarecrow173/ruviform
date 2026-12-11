@@ -28,7 +28,7 @@ relations:
 
 Issue #187/#251 が確立した同一 Clock Domain の Input/Duplex 契約（`ClockDomainId`・`same_clock_domain`・`InputStamp`/`ClockAnchor`/`map_stamp_to_frame`・`StreamLatency`・`DeviceError::ClockDiscontinuity`）は、**異なる Clock Domain を持つ複数 Device 間の Drift 補正・Resample を保証しない**。Issue #315 は Synvelis RCD-F01（synvelis#119）の将来需要に対し、この Generic Capability を Ruviform が所有することを定める。
 
-旧 POLICIES の「Consumer 需要待ち Deferred」記述は 2026-12-11 施行の新 POLICIES.md で廃止され、起票済み Issue は Consumer を待たず進める。ただし本 Issue の Acceptance は **Activation Gate**（実 2-Device drift scenario・要求 OS/Backend・Latency/精度/CPU/Memory 予算・#251 Gap の測定と決裁）を要求しており、これらは未計測である。**本設計は測定不要な契約設計 Slice のみを扱い、Activation を偽装しない。** 採用 Backend・PLL/Resampler アルゴリズム・最大 Drift・Time Domain/FP 精度・Latency Budget は「未決・要実測」として Deferred Design Concerns に列挙する。
+旧 POLICIES の「Consumer 需要待ち Deferred」記述は 2026-12-11 施行の新 POLICIES.md で廃止され、起票済み Issue は Consumer を待たず進める。**追記（2026-12-11 Issue 改訂）**: Issue #315 本文は同日改訂され、旧 Acceptance の **Activation Gate**（実 2-Device drift scenario・要求 OS/Backend・Latency/精度/CPU/Memory 予算・#251 Gap の測定と決裁）は廃止された。改訂後は設計のみでなく PoC・予算策定・ADR・実装・検証を Issue 内で進める。本書は当初の契約設計 Slice を記録したものであり、採用 Backend・PLL/Resampler アルゴリズム・最大 Drift・Time Domain/FP 精度・Latency Budget の「未決・要実測」は Deferred Design Concerns に列挙したままだが、一部は後続 Slice の計測で決定可能になった（末尾「Slice 1 PoC/計測追補」参照）。
 
 再利用する既存語彙（新規 Clock 正本は作らない）:
 
@@ -56,8 +56,8 @@ Issue #187/#251 が確立した同一 Clock Domain の Input/Duplex 契約（`Cl
 ### Out of Scope
 
 - 実装コード（型の crate 配置・関数実装・テスト）。本書は契約設計のみ
-- 採用 Backend の決定、PLL/drift 推定アルゴリズム、Resampler アルゴリズム選択、最大 Drift、Time Domain/FP 精度、Latency Budget の数値 — 全て未決・要実測（Deferred Design Concerns）
-- Activation Gate の充足（実 2-Device scenario・#251 Gap 測定・Issue acceptance の決裁）— 別途残る
+- ~~採用 Backend の決定、PLL/drift 推定アルゴリズム、Resampler アルゴリズム選択、最大 Drift、Time Domain/FP 精度、Latency Budget の数値~~ → **2026-12-11 改訂で本 Issue の範囲に取り込まれた**。Slice 1 PoC の計測結果と決定は `docs/adr/issue-315-clock-sync-estimator-resampler-backend-budgets.md`（proposed）に記録
+- ~~Activation Gate の充足~~ → **2026-12-11 Issue 改訂で廃止**（旧 Acceptance 要件。実 2-Device scenario・#251 Gap 測定は改訂後本文の詳細項目として残る）
 - Synvelis の Take/Comp/Placement/UX 意味論 — crate に持ち込まない
 - 既存同 Clock 契約（#187/#251/#309）の変更 — additive のみ・非破壊
 
@@ -304,7 +304,7 @@ pub enum SyncDegradationPolicy {
 4. degradation は必ず consent 記録付き — silent degrade なし。`FailStop` が既定。
 5. Synvelis の Take/Comp/Placement/UX を crate に持ち込まない — 本契約は device clock の generic 品質のみ。
 6. jump/discontinuity で model/anchor を跨いで join しない（`EpochMismatch`/`ClockDiscontinuity` 規則）。
-7. 「未計測 drift の補正成功」を主張しない — 本 slice は契約設計のみであり、drift 補正の実測・実証は Activation Gate 後の別 slice。
+7. 「未計測 drift の補正成功」を主張しない — 契約設計 slice では実測を主張しなかった。drift 補正の実測・実証は改訂後 Issue の PoC/実装 slice で行い、結果は ADR（`docs/adr/issue-315-clock-sync-estimator-resampler-backend-budgets.md`、proposed）に記録する。
 
 ## Data Flow
 
@@ -332,14 +332,14 @@ pub enum SyncDegradationPolicy {
 
 | 論点 | 本設計での扱い | 移管先 / 解除条件 | リスク |
 | --- | --- | --- | --- |
-| 採用 Backend（cross-device clock evidence を報告できる backend） | **未決・要実測** — capability は型で表現するが、どの backend が `domain_identification`/`timestamp_reporting`/`drift_observability`/`cross_clock_evidence` を実際に報告できるかは未計測 | Issue #315 Activation Gate: 実 2-Device scenario で OS/Backend を測定・決裁 | capability が常に `Unsupported`/`Unknown` に留まり `Incomparable` が既定になる |
-| PLL/drift 推定アルゴリズム | **未決・要実測** — `observe_timing`/`TimingObservation` は再利用可能だが、線形 fit/PLL/Kalman 等の選択は実 drift 特性の計測後 | 実測 drift 特性 + ADR | model が実 drift を捉えられず `error_budget` が過大または無効 |
-| Resampler アルゴリズム選択（RT: `LinearResampler` vs offline: `ResamplePlan`） | **未決・要実測** — 両 primitive は存在するが、RT budget/品質のトレードオフは未計測 | 実測 CPU/品質 budget + ADR | RT budget 超過または品質不足 |
-| 最大 Drift（ppm）対応範囲 | **未決・要実測** — `SyncResourceBudget::max_drift_ppm` の型はあるが、対応可能な ppm 範囲は未計測 | 実測 drift 範囲 + ADR | range 外で `FailStop` 多発または `Incomparable` 既定 |
-| Time Domain / FP 精度（drift 推定の整数 ppm vs f64） | **未決・要実測** — 骨格は `i128`/`u64`/ppm 有理数で表現するが、推定の時間領域と浮動小数点精度は未決 | 実測 + ADR | 精度不足または過剰設計（f64 依存の混入） |
-| Latency/Buffer Budget 数値 | **未決・要実測** — `SyncResourceBudget` の型はあるが、jitter 吸収に必要な `max_buffer_frames`/`max_latency_frames` の実測値はない | 実測 scenario + ADR | jitter 吸収不足で `CoverageGap`/`drop_candidates` 多発 |
-| Activation Gate（実 2-Device scenario・#251 Gap 測定・Issue acceptance 決裁） | **未解除 — 本 slice は設計のみ**。Issue acceptance の Activation Gate は別途残り、未計測 drift を補正成功と宣言しない | Issue #315 acceptance（実測・決裁） | capability が未 Activation のまま実装 slice に進めない |
-| module 配置の最終確定（media-core 内の新 module 名・audio-core の additive method 名） | 骨格のみ — D1 の層分けは確定、具体名は実装 slice | 実装 slice | 低リスク（命名のみ） |
+| 採用 Backend（cross-device clock evidence を報告できる backend） | **未決・要実測** — capability は型で表現・実装済み（`clock_sync_capability()`）だが、どの backend が `domain_identification`/`timestamp_reporting`/`drift_observability`/`cross_clock_evidence` を実際に報告できるかは未計測 | 実 2-Device scenario（改訂後 Issue 詳細）で OS/Backend を測定・決裁 | capability が常に `Unsupported`/`Unknown` に留まり `Incomparable` が既定になる |
+| PLL/drift 推定アルゴリズム | **Slice 1 で計測済み → ADR D1 で決定（proposed）** — Windowed LSQ（streaming・window≥~2048）と Batch LSQ（offline 較正）を採用、Endpoint/固定 gain AlphaBeta は計測で棄却 | ADR 批准 + 実 drift 特性での再評価 | model が実 drift を捉えられず `error_budget` が過大または無効 |
+| Resampler アルゴリズム選択 | **Slice 1 で計測済み → ADR D2 で決定（proposed）** — 静的有理比は f64 `ResamplePlan`（−116 dBFS）採用・`LinearResampler`（f32, −31 dBFS）は derived path から除外。drift 時変動比は現行候補で不可能と確定 → 次 Slice で variable-step/2 段構成を設計 | drift resampler 設計 Slice | RT budget 超過または品質不足 |
+| 最大 Drift（ppm）対応範囲 | **Slice 1 で計測済み → ADR D6 で 2000 ppm を提案（proposed）** — LSQ/Windowed は ±2000 ppm を <0.5 ppm で捕捉。超過は `Incomparable`/degrade | 実 2-Device scenario での再評価 | range 外で `FailStop` 多発または `Incomparable` 既定 |
+| Time Domain / FP 精度 | **Slice 1 で決定（ADR D3/D4、proposed）** — 参照グリッド上 engine frame 権威・`ClockRateModel` 厳密有理数・f64 は非 RT 計測と f64 resampler のみ | ADR 批准 | 精度不足または過剰設計（f64 依存の混入）— 契約型は既に厳密有理数で実装済み |
+| Latency/Buffer Budget 数値 | **一部決定（ADR D5、proposed）** — `max_buffer_frames ≥ 2048` を提案。実 backend の timestamp 分解能・delivery ジッタ・真の latency は未計測 | 実 2-Device scenario + ADR 確定 | jitter 吸収不足で `CoverageGap`/`drop_candidates` 多発 |
+| ~~Activation Gate~~ | **2026-12-11 Issue 改訂で廃止** — 旧 Acceptance 要件。実 2-Device scenario・#251 Gap 測定は改訂後本文の詳細項目として残る | — | — |
+| module 配置の最終確定 | **Slice 1 で実装済み** — `media-core::clock_sync`、`media-io::derived`、`audio-core` `clock_sync_capability()`、`audio-test::clock_sync`/`clock_fit` | 命名変更が必要になった場合のみ | 低リスク |
 
 ## Verification Notes
 
@@ -348,3 +348,25 @@ pub enum SyncDegradationPolicy {
 - [ ] 未決・要実測項目が Deferred Design Concerns に全て列挙され、未計測 drift の補正成功を主張していない
 - [ ] `docs/designs/README.md` index に本書の行が追加されている（既存慣行どおり active tier 末尾へ 1 行追加。全量 `index apply` の再生成は本 slice の対象外）
 - [ ] Issue #315 コメントで「2026-11-13 Stage 1 — Deferred」記述と新 POLICIES.md の整合（設計 Slice は着手可能・実測 Activation Gate は別途残る）を記録
+
+## Slice 1 PoC/計測追補（2026-12-11）
+
+改訂後 Issue #315 の最初の詳細塊に対応する Slice で、契約骨格の実装と決定的 scenario・PoC 計測を行った。決定の記録は ADR `docs/adr/issue-315-clock-sync-estimator-resampler-backend-budgets.md`（status: proposed）に集約する。
+
+### 実装した契約骨格（additive）
+
+- `ruviform-media-core::clock_sync`: `ClockRelation{Aligned/Estimated/Incomparable}` + `ClockEvidence`、`ClockRateModel{DeclaredRatio/Tracked}`（`map_ticks` は厳密有理数・ties-to-even）、`ClockSyncCapability`/`unreported_for_domain`、`SyncResourceBudget`、`SyncDegradationPolicy{FailStop/DegradeWithExplicitConsent}`、`SyncVerdict`/`evaluate_sync`、非 RT 照会 `ClockSyncStatus`/`ClockGap`/`ClockGapKind`/`SyncConfidence`。
+- `ruviform-media-io::derived`: `DerivedStreamProvenance{sources, transforms, clock_relation, error_budget, provenance}` + derived-format 計画 helper。
+- `ruviform-audio-core`: `InputStream`/`OutputStream` に `clock_sync_capability()` default method。
+
+### 決定的 scenario / PoC
+
+- `ruviform-audio-test::clock_sync`: `catalog()` が 9 scenario（same-domain control・rate mismatch 48k/44.1k・drift pair ±・jitter・clock jump・epoch reset・observation gap・overload・±2000 ppm stress）を決定的に生成。`run_scenario` は `(engine_frame, InputStamp)` 系列を出力し、独立 oracle（`observe_timing` 系の tick 系列検査・構成 drift の厳密検証）で検証する。
+- `ruviform-audio-test::clock_fit`: `Endpoint`/`LeastSquares`/`Windowed`/`AlphaBeta` の推定器 PoC と `relation_from_fit`（f64 fit → 厳密有理数 `ClockRateModel::Tracked` + `ClockRelation::Estimated`、error_budget は有理数モデルの実測残差）。
+- `ruviform-audio-test/tests/resample_compare.rs`: `LinearResampler`（f32 streaming）vs `ResamplePlan`（f64 polyphase）の実測比較。
+
+### 計測結果の要約（詳細は ADR）
+
+- 推定器: Batch LSQ が最良（clean <1 ppm、jitter ~0.8 ppm、±2000 ppm 捕捉）。Windowed LSQ は window≥~2048 で streaming 候補。Endpoint・固定 gain AlphaBeta は計測で棄却。不連続を跨ぐ単一 fit は必ず破綻 → `ClockGap` 駆動の区間分割が必須。
+- Resampler: polyphase −116.4 dBFS vs linear −31.2 dBFS。静的有理比は `ResamplePlan` 採用、`LinearResampler` は derived path から除外。drift 任意 ppm は係数表 ~13 MB で非現実的・整数近似は ppm 誤差 → 時変動比 resampler は次 Slice の設計課題。
+- 予算: `max_drift_ppm=2000`・`max_buffer_frames≥2048` を提案。実 backend の timestamp 分解能・delivery ジッタ・真の latency/CPU は未決・要実測。

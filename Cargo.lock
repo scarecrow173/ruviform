@@ -6698,6 +6698,7 @@ dependencies = [
  "ruviform-graph",
  "ruviform-media-core",
  "ruviform-midi-device",
+ "ruviform-numeric",
  "ruviform-plugin-core",
  "ruviform-rt",
  "serde",
