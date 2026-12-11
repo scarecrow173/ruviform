@@ -1,0 +1,607 @@
+//! ClockGap-driven interval splitting for clock estimation
+//! (Issue #315, RF-CLK-F01 Slice 2).
+//!
+//! The Slice 1 measurements established that a single clock model
+//! must never span a discontinuity: fitting one domain's stamp series
+//! across a `ClockSeek` jump, an epoch reset or an observation gap
+//! returns broken drift values (ADR finding 3 — "fit 前の区間分割
+//! （`ClockGap` 駆動）が必須"). This module is the pipeline that makes
+//! that structural rule operational before any estimator runs:
+//!
+//! 1. [`detect_gaps`] merges the two gap evidence sources — the
+//!    runner-recorded coverage gaps ([`DomainSeries::gaps`], which
+//!    carry authoritative kind + tick span) and the discontinuities
+//!    [`observe_timing`] reports on the raw tick series (unannounced
+//!    seeks leave contiguous samples whose ticks jump — invisible to
+//!    the coverage record). Both resolve to the same
+//!    first-post-gap sample index ([`GapCut`]).
+//! 2. [`fit_intervals`] splits the series at those cuts and fits each
+//!    maximal gap-free span independently through the existing
+//!    [`fit_samples`]/[`relation_from_fit`] path, producing one
+//!    [`ClockRelation::Estimated`] per interval whose `Tracked`
+//!    validity window covers only that interval's ticks.
+//!
+//! Honest-reporting contract:
+//!
+//! - Duplicated ticks ([`TimingObservation::duplicates`]) do NOT cut —
+//!   a repeated stamp is still monotonic coverage; revisit only if a
+//!   measurement shows estimator harm.
+//! - `observe_timing` sees only tick *intervals*; a backward jump is
+//!   reported as [`ClockGapKind::ClockDiscontinuity`] with
+//!   `ticks == u64::MAX` (a negative span cannot be expressed in
+//!   [`ClockGap`]) — epoch identity stays the consumer's job via
+//!   `ClockSyncStatus::epoch`.
+//! - Intervals with fewer than two samples cannot constrain a line —
+//!   they are reported with `fit: None`, never fabricated.
+//! - Over-splitting is the safe failure direction: an ambiguous gap
+//!   boundary may cost one extra interval, while a missed cut
+//!   corrupts every fit spanning it.
+//!
+//! **RT contract:** non-RT only — allocates; runs on control/test
+//! threads, never inside a callback.
+
+use ruviform_media_core::{
+    ClockGap, ClockGapKind, ClockRelation, Discontinuity, TimingObservation, observe_timing,
+};
+
+use crate::clock_fit::{DomainFit, EstimatorKind, fit_samples, relation_from_fit};
+use crate::clock_sync::{ClockSample, DomainSeries};
+
+/// A resolved gap cut: `cut_index` is the index of the first sample
+/// *after* the gap — the boundary between `samples[cut_index - 1]`
+/// and `samples[cut_index]`. `cut_index == samples.len()` means
+/// coverage never resumed inside the series (trailing gap).
+///
+/// **RT contract:** non-RT only — produced by the allocating
+/// detection path; `Copy`-shaped value.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct GapCut {
+    /// First post-gap sample index (`0..=samples.len()`).
+    pub cut_index: usize,
+    /// The gap record — runner-recorded (authoritative kind/span) or
+    /// timing-derived (`ClockDiscontinuity`).
+    pub gap: ClockGap,
+}
+
+/// The output of [`detect_gaps`]: resolved cuts plus the raw
+/// [`observe_timing`] observation they were derived from.
+///
+/// `observation` is `None` only when a stamp tick could not be
+/// represented as `i64` (beyond `observe_timing`'s domain) — recorded
+/// gaps still split the series in that case, and the report stays
+/// honest about which evidence ran.
+///
+/// **RT contract:** non-RT only — owns `Vec`s.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GapDetection {
+    /// Every resolved gap cut, sorted by `cut_index` (stable —
+    /// recorded gaps precede timing-derived ones at equal indices).
+    pub cuts: Vec<GapCut>,
+    /// The tick-series observation the timing-derived cuts came
+    /// from, or `None` when observation could not run.
+    pub observation: Option<TimingObservation>,
+}
+
+/// The per-interval fit result inside [`IntervalFitReport`].
+///
+/// **RT contract:** non-RT only — owns `Vec`s.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IntervalFit {
+    /// Inclusive `[first, last]` sample indices into the parent
+    /// `DomainSeries::samples`.
+    pub sample_range: (usize, usize),
+    /// The estimator fit over the interval — `None` when the interval
+    /// had fewer than two samples or the fit degenerated.
+    /// `used_range` inside the fit indexes the interval's sub-slice,
+    /// not the parent series.
+    pub fit: Option<DomainFit>,
+    /// The contract relation for this interval — `None` when `fit` is
+    /// `None` or [`relation_from_fit`] could not rationalize it.
+    pub relation: Option<ClockRelation>,
+    /// Gaps that open this interval (its left boundary) — empty for
+    /// intervals not preceded by a cut. Multiple entries mean
+    /// independent evidence sources agreed on the same boundary.
+    pub opened_by: Vec<ClockGap>,
+}
+
+/// The output of [`fit_intervals`].
+///
+/// **RT contract:** non-RT only — owns `Vec`s.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IntervalFitReport {
+    /// Per-interval results in sample order. Empty only when
+    /// `series.samples` is empty.
+    pub intervals: Vec<IntervalFit>,
+    /// Every resolved gap cut that split the series, sorted by
+    /// `cut_index`.
+    pub cuts: Vec<GapCut>,
+    /// The `observe_timing` observation the timing-derived cuts came
+    /// from — `None` when ticks were unrepresentable as `i64`.
+    pub observation: Option<TimingObservation>,
+}
+
+/// Detects every gap that must split `series`'s stamp series before
+/// estimation.
+///
+/// Two evidence sources merge into one `cut_index` space:
+///
+/// - **Recorded gaps** ([`DomainSeries::gaps`]) are authoritative —
+///   resolved by their tick span: the first sample whose tick lies
+///   beyond `at_source_ticks + ticks` is the first post-gap
+///   observation (`ticks == u64::MAX` falls back to the near edge
+///   `at_source_ticks`). A gap whose span never resumes inside the
+///   series resolves to `samples.len()`.
+/// - **Timing-derived gaps** come from [`observe_timing`]
+///   `discontinuities` on the raw tick series — this is what catches
+///   `ClockSeek` jumps/epoch resets, which leave contiguous samples
+///   (no coverage gap) whose ticks jump or run backward. The cut is
+///   exact: `interval_index + 1`. `drop_candidates` are a subset of
+///   `discontinuities` and need no separate handling; `duplicates`
+///   deliberately do not cut (see module docs).
+///
+/// **RT contract:** non-RT only — allocates.
+#[must_use]
+pub fn detect_gaps(series: &DomainSeries) -> GapDetection {
+    let mut cuts: Vec<GapCut> = series
+        .gaps
+        .iter()
+        .map(|gap| GapCut {
+            cut_index: recorded_cut_index(&series.samples, gap),
+            gap: *gap,
+        })
+        .collect();
+
+    let observation = observe_series(&series.samples);
+    if let Some(obs) = &observation {
+        for d in &obs.discontinuities {
+            cuts.push(GapCut {
+                cut_index: d.interval_index + 1,
+                gap: timing_gap(d, &series.samples),
+            });
+        }
+    }
+
+    // Stable sort keeps recorded gaps ahead of timing-derived ones at
+    // equal cut indices — authoritative evidence first.
+    cuts.sort_by_key(|cut| cut.cut_index);
+    GapDetection { cuts, observation }
+}
+
+/// Splits `series` at every detected gap and fits each maximal
+/// gap-free span independently with `kind`.
+///
+/// Each returned [`IntervalFit`] carries the interval's inclusive
+/// sample range, the [`DomainFit`] (when ≥2 samples allowed one), the
+/// [`ClockRelation::Estimated`] built by [`relation_from_fit`] (whose
+/// `Tracked` validity window covers only that interval's ticks), and
+/// the gaps that open the interval. Intervals are the *only* spans a
+/// consumer may apply the relation to — mapping ticks outside
+/// `valid_from..valid_until` returns `None` by contract.
+///
+/// **RT contract:** non-RT only — allocates per interval.
+#[must_use]
+pub fn fit_intervals(
+    series: &DomainSeries,
+    reference_rate: u32,
+    kind: EstimatorKind,
+) -> IntervalFitReport {
+    let detection = detect_gaps(series);
+    let n = series.samples.len();
+
+    // Unique sorted cut positions; 0 and n yield empty spans and are
+    // absorbed by the span builder.
+    let mut bounds: Vec<usize> = detection.cuts.iter().map(|c| c.cut_index).collect();
+    bounds.retain(|&cut| cut <= n);
+    bounds.sort_unstable();
+    bounds.dedup();
+
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut span_start = 0_usize;
+    for &cut in bounds.iter().chain(std::iter::once(&n)) {
+        if cut > span_start {
+            spans.push((span_start, cut - 1));
+        }
+        span_start = span_start.max(cut);
+    }
+
+    let intervals = spans
+        .iter()
+        .map(|&(first, last)| {
+            let slice = &series.samples[first..=last];
+            let (fit, relation) = if slice.len() >= 2 {
+                match fit_samples(
+                    slice,
+                    series.sample_rate,
+                    series.domain,
+                    reference_rate,
+                    kind,
+                ) {
+                    Some(f) => {
+                        let rel = relation_from_fit(slice, series.sample_rate, reference_rate, &f);
+                        (Some(f), rel)
+                    }
+                    None => (None, None),
+                }
+            } else {
+                (None, None)
+            };
+            let opened_by = detection
+                .cuts
+                .iter()
+                .filter(|cut| cut.cut_index == first)
+                .map(|cut| cut.gap)
+                .collect();
+            IntervalFit {
+                sample_range: (first, last),
+                fit,
+                relation,
+                opened_by,
+            }
+        })
+        .collect();
+
+    IntervalFitReport {
+        intervals,
+        cuts: detection.cuts,
+        observation: detection.observation,
+    }
+}
+
+/// Resolves a recorded [`ClockGap`] to the first post-gap sample
+/// index. The gap's tick span `[at_source_ticks, at_source_ticks +
+/// ticks)` holds no samples by construction; `u64::MAX` `ticks`
+/// (unknown span) falls back to the near edge. Linear scan — tick
+/// series are not guaranteed monotone under jitter, so
+/// `partition_point` would be unsound here.
+fn recorded_cut_index(samples: &[ClockSample], gap: &ClockGap) -> usize {
+    let boundary = if gap.ticks == u64::MAX {
+        gap.at_source_ticks
+    } else {
+        gap.at_source_ticks.saturating_add(gap.ticks)
+    };
+    samples
+        .iter()
+        .position(|s| s.stamp.ticks > boundary)
+        .unwrap_or(samples.len())
+}
+
+/// Runs [`observe_timing`] on the series' tick values — `None` when
+/// any tick exceeds the `i64` domain the observation API uses.
+fn observe_series(samples: &[ClockSample]) -> Option<TimingObservation> {
+    let ticks: Option<Vec<i64>> = samples
+        .iter()
+        .map(|s| i64::try_from(s.stamp.ticks).ok())
+        .collect();
+    Some(observe_timing(&ticks?, None))
+}
+
+/// Converts an [`observe_timing`] discontinuity into a [`ClockGap`]
+/// anchored at the last pre-anomaly stamp. `observed_ticks > 0`
+/// records the anomalous interval length; a backward jump
+/// (`observed_ticks < 0`) cannot be expressed as a positive span and
+/// reports `u64::MAX` — the direction stays visible only in the raw
+/// [`Discontinuity`], which the report's `observation` preserves.
+fn timing_gap(d: &Discontinuity, samples: &[ClockSample]) -> ClockGap {
+    let at_source_ticks = samples
+        .get(d.interval_index)
+        .map_or(u64::MAX, |s| s.stamp.ticks);
+    let ticks = u64::try_from(d.observed_ticks).unwrap_or(u64::MAX);
+    ClockGap {
+        at_source_ticks,
+        ticks,
+        kind: ClockGapKind::ClockDiscontinuity,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock_fit::EstimatorKind;
+    use crate::clock_sync::{
+        clock_jump, drift_pair, epoch_reset, jitter_pair, observation_gap, rate_mismatch_declared,
+        run_scenario,
+    };
+    use ruviform_media_core::{ClockDomainId, InputStamp, TimeBase, TimestampProvenance};
+
+    const REF_RATE: u32 = 48_000;
+
+    fn series_of(run: &crate::clock_sync::ScenarioRun, index: usize) -> &DomainSeries {
+        &run.series[index]
+    }
+
+    fn lsq() -> EstimatorKind {
+        EstimatorKind::LeastSquares
+    }
+
+    fn drift_of(interval: &IntervalFit) -> f64 {
+        interval
+            .fit
+            .as_ref()
+            .expect("interval must fit")
+            .drift_ppm_est
+    }
+
+    #[test]
+    fn clean_series_yields_one_interval() {
+        let run = run_scenario(&drift_pair());
+        for series in &run.series {
+            let report = fit_intervals(series, run.reference_rate, lsq());
+            assert_eq!(report.intervals.len(), 1, "{:?}", series.domain);
+            let interval = &report.intervals[0];
+            assert_eq!(interval.sample_range, (0, series.samples.len() - 1));
+            assert_eq!(interval.opened_by, []);
+            assert_eq!(report.cuts, []);
+            // No cuts → the single interval must reproduce the
+            // whole-series fit exactly (same estimator, same data).
+            let whole = fit_samples(
+                &series.samples,
+                series.sample_rate,
+                series.domain,
+                run.reference_rate,
+                lsq(),
+            )
+            .expect("whole-series fit");
+            assert_eq!(interval.fit, Some(whole));
+        }
+        // d1 has a positive offset (no zero-clamp plateau) — LSQ
+        // recovers the configured −80 ppm. d0's −300-tick offset
+        // clamps early stamps at 0; that plateau biases the fit to
+        // ~115.7 ppm — an estimator-domain artifact the interval
+        // split neither causes nor fixes (duplicates do not cut).
+        let d1 = fit_intervals(series_of(&run, 1), run.reference_rate, lsq());
+        assert!(
+            (drift_of(&d1.intervals[0]) - -80.0).abs() < 1.0,
+            "d1 drift={}",
+            drift_of(&d1.intervals[0])
+        );
+    }
+
+    #[test]
+    fn forward_seek_splits_at_seek_step() {
+        let run = run_scenario(&clock_jump());
+        // Domain 108 carries the +1 s seek at step STEPS/2 = 2400.
+        let series = series_of(&run, 1);
+        let report = fit_intervals(series, run.reference_rate, lsq());
+        assert_eq!(report.intervals.len(), 2);
+        assert_eq!(report.intervals[0].sample_range.1, 2_399);
+        assert_eq!(report.intervals[1].sample_range.0, 2_400);
+
+        // Both regimes are clean (drift 0) — each interval must fit
+        // independently instead of producing one broken joint fit.
+        for interval in &report.intervals {
+            assert!(
+                drift_of(interval).abs() < 1.0,
+                "interval {:?} drift={}",
+                interval.sample_range,
+                drift_of(interval)
+            );
+        }
+
+        // The recorded cut is timing-derived only (a seek leaves no
+        // coverage gap) and lands exactly on the seek boundary.
+        assert_eq!(report.cuts.len(), 1);
+        assert_eq!(report.cuts[0].cut_index, 2_400);
+        assert_eq!(report.cuts[0].gap.kind, ClockGapKind::ClockDiscontinuity);
+        assert_eq!(report.intervals[1].opened_by, vec![report.cuts[0].gap]);
+
+        // Contract honesty: the pre-jump relation's validity window
+        // must reject post-jump ticks — the intervals are different
+        // epochs even though ticks stay monotone.
+        let ClockRelation::Estimated {
+            model: pre_model, ..
+        } = report.intervals[0].relation.expect("pre interval relation")
+        else {
+            panic!("expected Estimated relation");
+        };
+        let first_post_tick = series.samples[2_400].stamp.ticks;
+        assert!(pre_model.map_ticks(first_post_tick).is_none());
+        assert!(pre_model.valid_at(series.samples[2_399].stamp.ticks));
+    }
+
+    #[test]
+    fn epoch_reset_splits_and_post_interval_restarts() {
+        let run = run_scenario(&epoch_reset());
+        // Domain 110 seeks back to elapsed 100 at step 2400.
+        let series = series_of(&run, 1);
+        let report = fit_intervals(series, run.reference_rate, lsq());
+        assert_eq!(report.intervals.len(), 2);
+        assert_eq!(report.intervals[1].sample_range.0, 2_400);
+
+        // The tick restart is visible in the raw series: the first
+        // post-reset stamp sits far below the last pre-reset one.
+        let pre_last = series.samples[2_399].stamp.ticks;
+        let post_first = series.samples[2_400].stamp.ticks;
+        assert!(post_first < pre_last);
+
+        // The backward jump is a negative tick interval — reported as
+        // a discontinuity with unbounded span, never a fabricated
+        // positive gap length.
+        assert_eq!(report.cuts.len(), 1);
+        assert_eq!(report.cuts[0].gap.kind, ClockGapKind::ClockDiscontinuity);
+        assert_eq!(report.cuts[0].gap.ticks, u64::MAX);
+
+        for interval in &report.intervals {
+            assert!(
+                drift_of(interval).abs() < 1.0,
+                "interval {:?} drift={}",
+                interval.sample_range,
+                drift_of(interval)
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_and_observed_gaps_share_one_boundary() {
+        let run = run_scenario(&observation_gap());
+        // Domain 112 loses 500 steps of coverage at step 2400 — the
+        // recorded ClockGap and the tick-series discontinuity are two
+        // evidence sources for the same physical boundary.
+        let series = series_of(&run, 1);
+        let report = fit_intervals(series, run.reference_rate, lsq());
+        assert_eq!(report.intervals.len(), 2);
+        assert_eq!(report.intervals[0].sample_range.1, 2_399);
+        assert_eq!(report.intervals[1].sample_range.0, 2_400);
+
+        let at_boundary: Vec<&GapCut> = report
+            .cuts
+            .iter()
+            .filter(|cut| cut.cut_index == 2_400)
+            .collect();
+        assert_eq!(at_boundary.len(), 2, "recorded + observed evidence");
+        assert!(
+            at_boundary
+                .iter()
+                .any(|cut| cut.gap.kind == ClockGapKind::MissingTimestamps)
+        );
+        assert!(
+            at_boundary
+                .iter()
+                .any(|cut| cut.gap.kind == ClockGapKind::ClockDiscontinuity)
+        );
+        assert_eq!(report.intervals[1].opened_by.len(), 2);
+
+        for interval in &report.intervals {
+            assert!(
+                drift_of(interval).abs() < 1.0,
+                "interval {:?} drift={}",
+                interval.sample_range,
+                drift_of(interval)
+            );
+        }
+    }
+
+    #[test]
+    fn overload_gap_splits_but_jitter_does_not() {
+        let run = run_scenario(&crate::clock_sync::overload());
+        // Domain 113: jitter + drift, no gap → one interval.
+        let jittered = series_of(&run, 0);
+        let report = fit_intervals(jittered, run.reference_rate, lsq());
+        assert_eq!(report.intervals.len(), 1);
+        assert_eq!(report.cuts, []);
+        assert!(report.observation.is_some());
+        assert!(
+            report
+                .observation
+                .as_ref()
+                .is_some_and(|obs| obs.discontinuities.is_empty())
+        );
+
+        // Domain 114: clean clock with a 120-step gap → two intervals.
+        let gapped = series_of(&run, 1);
+        let report = fit_intervals(gapped, run.reference_rate, lsq());
+        assert_eq!(report.intervals.len(), 2);
+    }
+
+    #[test]
+    fn jitter_and_rate_mismatch_do_not_split() {
+        for scenario in [jitter_pair(), rate_mismatch_declared()] {
+            let run = run_scenario(&scenario);
+            for series in &run.series {
+                let report = fit_intervals(series, run.reference_rate, lsq());
+                assert_eq!(
+                    report.intervals.len(),
+                    1,
+                    "{} d{:?} must stay one interval",
+                    scenario.name,
+                    series.domain
+                );
+                assert_eq!(report.cuts, [], "{}", scenario.name);
+            }
+        }
+    }
+
+    #[test]
+    fn short_interval_is_reported_unfittable() {
+        // Synthetic series: a recorded gap leaves a single trailing
+        // sample — reported with fit/relation None, never fabricated.
+        let domain = ClockDomainId::new(1);
+        let base = TimeBase::sample_rate(REF_RATE).unwrap();
+        let samples: Vec<ClockSample> = (0..5_u64)
+            .map(|i| ClockSample {
+                engine_frame: (i + 1) * 48,
+                stamp: InputStamp {
+                    ticks: i * 48,
+                    base,
+                    domain,
+                    provenance: TimestampProvenance::Carried,
+                },
+            })
+            .collect();
+        let series = DomainSeries {
+            domain,
+            sample_rate: REF_RATE,
+            samples,
+            gaps: vec![ClockGap {
+                at_source_ticks: 0,
+                ticks: 144,
+                kind: ClockGapKind::MissingTimestamps,
+            }],
+        };
+        let report = fit_intervals(&series, REF_RATE, lsq());
+        assert_eq!(report.intervals.len(), 2);
+        assert_eq!(report.intervals[0].sample_range, (0, 3));
+        assert_eq!(report.intervals[1].sample_range, (4, 4));
+        assert!(report.intervals[0].fit.is_some());
+        assert!(report.intervals[1].fit.is_none());
+        assert!(report.intervals[1].relation.is_none());
+    }
+
+    #[test]
+    fn detection_is_deterministic() {
+        let run = run_scenario(&clock_jump());
+        let series = series_of(&run, 1);
+        let a = fit_intervals(series, run.reference_rate, lsq());
+        let b = fit_intervals(series, run.reference_rate, lsq());
+        assert_eq!(a, b);
+    }
+
+    /// Prints the interval-split x scenario table the ADR records —
+    /// deterministic output, run with `--nocapture`. Asserts only
+    /// that every interval either fits with finite metrics or is
+    /// honestly `None`.
+    #[test]
+    fn interval_catalog_report() {
+        for scenario in crate::clock_sync::catalog() {
+            let run = run_scenario(&scenario);
+            for (index, series) in run.series.iter().enumerate() {
+                let report = fit_intervals(series, run.reference_rate, lsq());
+                println!(
+                    "{:>16} d{} intervals={} cuts={}",
+                    scenario.name,
+                    index,
+                    report.intervals.len(),
+                    report.cuts.len(),
+                );
+                for interval in &report.intervals {
+                    match &interval.fit {
+                        Some(fit) => {
+                            assert!(fit.drift_ppm_est.is_finite());
+                            assert!(fit.max_residual_frames.is_finite());
+                            let error_budget = match &interval.relation {
+                                Some(ClockRelation::Estimated { error_budget, .. }) => {
+                                    *error_budget
+                                }
+                                _ => u64::MAX,
+                            };
+                            println!(
+                                "{:>16} d{}   [{:>5},{:>5}] drift_ppm={:>10.2} max_res={:>8.3} rmse={:>8.3} err_budget={}",
+                                scenario.name,
+                                index,
+                                interval.sample_range.0,
+                                interval.sample_range.1,
+                                fit.drift_ppm_est,
+                                fit.max_residual_frames,
+                                fit.rmse_frames,
+                                error_budget,
+                            );
+                        }
+                        None => println!(
+                            "{:>16} d{}   [{:>5},{:>5}] <no fit>",
+                            scenario.name, index, interval.sample_range.0, interval.sample_range.1,
+                        ),
+                    }
+                }
+            }
+        }
+    }
+}
