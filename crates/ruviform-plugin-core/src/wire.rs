@@ -102,16 +102,17 @@ use ruviform_video_core::{
 
 use crate::{
     CapabilityGeneration, ClearAspects, DirtyNotice, Event, EventKind, EventList, GuiFocusTarget,
-    GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind, GuiSize, HostError,
-    LifecycleError, LifecycleEvent, LifecycleState, MAX_PARAMETER_SNAPSHOT_ROWS,
-    OwnedPluginDescriptor, ParamEvent, ParamFlags, ParamId, ParamInfoOwned, ParamNotice,
-    ParamValue, ParameterEnumerationStatus, ParameterInvalidationReason, ParameterSnapshot,
-    ParentLease, PlainParamInfoOwned, PlainParamValue, PluginArtifactIdentity, PluginDescriptor,
-    PluginHandle, PluginHostMode, PluginInstanceIdentity, PluginProvenance, PrepareError,
-    PresetLocation, ProcessConfig, ProcessResult, ProcessStatus, ProvenanceAuthority,
-    ProvenanceField, RescanAspects, StateCaptureContext, StateCaptureMode, StateCaptureOutcome,
-    StateCaptureProvenance, StateCaptureScope, StateCaptureToken, TransportInfo,
-    VideoProcessConfig, validate_parameter_table,
+    GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPointerButton, GuiPointerEvent,
+    GuiPointerKind, GuiPopupKind, GuiSize, HostError, LifecycleError, LifecycleEvent,
+    LifecycleState, MAX_PARAMETER_SNAPSHOT_ROWS, OwnedPluginDescriptor, ParamEvent, ParamFlags,
+    ParamId, ParamInfoOwned, ParamNotice, ParamValue, ParameterEnumerationStatus,
+    ParameterInvalidationReason, ParameterSnapshot, ParentLease, PlainParamInfoOwned,
+    PlainParamValue, PluginArtifactIdentity, PluginDescriptor, PluginHandle, PluginHostMode,
+    PluginInstanceIdentity, PluginProvenance, PrepareError, PresetLocation, ProcessConfig,
+    ProcessResult, ProcessStatus, ProvenanceAuthority, ProvenanceField, RescanAspects,
+    StateCaptureContext, StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance,
+    StateCaptureScope, StateCaptureToken, TransportInfo, VideoProcessConfig,
+    validate_parameter_table,
 };
 
 /// The protocol version carried by [`Message::Hello`]. A proxy and a
@@ -185,7 +186,12 @@ use crate::{
 /// expression). Every command/reply tag and sub-tags 0-6 are
 /// unchanged; a `NoteExpression` event carrying a `note_id` exceeds
 /// the fixed event body budget and encodes the existing reject tag.
-pub const WIRE_VERSION: u16 = 16;
+/// `17` is the rf#1242 pointer-input revision —
+/// [`Command::SendGuiPointer`] (tag 37) is additive on top of the v16
+/// tags, which are unchanged; no `Hello.capabilities` bit is
+/// assigned (the post-open verb family already negotiates through
+/// the two GUI mechanism bits).
+pub const WIRE_VERSION: u16 = 17;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
 /// the floating GUI mechanism: [`OpenGuiMode::Floating`] attach for
@@ -1348,6 +1354,19 @@ pub enum Command {
     /// atomically on success, and returns the resulting status. Failed,
     /// partial, or invalid scans publish nothing.
     ReenumerateParameters,
+    /// Deliver one pointer event to the open GUI → [`Reply::Ok`] —
+    /// wire tag 37, wire v17 (rf#1242 Phase 3). Pointer delivery is
+    /// HWND-message-level rather than a plugin-API hook — the formats
+    /// this boundary serves expose no pointer verbs on their editor
+    /// API (VST3 `IPlugView` carries key verbs and `onWheel` only), so
+    /// the child runner synthesizes the platform's pointer messages
+    /// into the plugin GUI surface's descendant HWNDs. A surface-less
+    /// instance answers the defined `Err(HostError::InvalidValue)` the
+    /// sibling post-open verbs use.
+    SendGuiPointer {
+        /// The pointer event (move, button, double-click, or wheel).
+        event: GuiPointerEvent,
+    },
 }
 
 /// The reply payload of a successful wire [`Command`].
@@ -2193,6 +2212,7 @@ fn push_str(out: &mut Vec<u8>, value: &str) {
 /// or color enum added after this revision has no `WIRE_VERSION` 4
 /// representation) — `encode` owns the all-or-nothing rollback for
 /// every `Err` from here.
+#[expect(clippy::too_many_lines)]
 fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), WireError> {
     match command {
         Command::Scan => push_u8(out, VERB_SCAN),
@@ -2291,6 +2311,10 @@ fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), WireError>
         Command::QueryProvenance => push_u8(out, 34),
         Command::GetParameterSnapshot | Command::ReenumerateParameters => {
             encode_parameter_snapshot_command(command, out);
+        }
+        Command::SendGuiPointer { event } => {
+            push_u8(out, 37);
+            encode_gui_pointer_event(event, out);
         }
     }
     Ok(())
@@ -2411,6 +2435,9 @@ fn decode_command(verb: u8, reader: &mut Reader<'_>) -> Result<Command, WireErro
         34 => Ok(Command::QueryProvenance),
         35 => Ok(Command::GetParameterSnapshot),
         36 => Ok(Command::ReenumerateParameters),
+        37 => Ok(Command::SendGuiPointer {
+            event: decode_gui_pointer_event(reader)?,
+        }),
         _ => Err(WireError::Malformed),
     }
 }
@@ -3039,6 +3066,93 @@ pub fn decode_gui_key_event(reader: &mut Reader<'_>) -> Result<GuiKeyEvent, Wire
         direction,
         key,
         key_code,
+        modifiers,
+    })
+}
+
+/// The [`GuiPointerKind`] discriminant byte.
+fn encode_gui_pointer_kind(kind: GuiPointerKind) -> u8 {
+    match kind {
+        GuiPointerKind::Move => 0,
+        GuiPointerKind::ButtonDown(_) => 1,
+        GuiPointerKind::ButtonUp(_) => 2,
+        GuiPointerKind::DoubleClick(_) => 3,
+        GuiPointerKind::Wheel { .. } => 4,
+    }
+}
+
+/// The [`GuiPointerButton`] discriminant byte.
+fn encode_gui_pointer_button(button: GuiPointerButton) -> u8 {
+    match button {
+        GuiPointerButton::Left => 0,
+        GuiPointerButton::Right => 1,
+        GuiPointerButton::Middle => 2,
+    }
+}
+
+/// Appends a [`GuiPointerEvent`] — `u8` kind tag, `f64` x, `f64` y,
+/// `u16` modifier bits, then the kind tail: a `u8` button tag on the
+/// button kinds and an `i32` wheel delta on `Wheel` (wire v17,
+/// rf#1242 Phase 3).
+pub fn encode_gui_pointer_event(event: &GuiPointerEvent, out: &mut Vec<u8>) {
+    push_u8(out, encode_gui_pointer_kind(event.kind));
+    push_f64(out, event.x);
+    push_f64(out, event.y);
+    push_u16(out, event.modifiers.bits);
+    match event.kind {
+        GuiPointerKind::ButtonDown(button)
+        | GuiPointerKind::ButtonUp(button)
+        | GuiPointerKind::DoubleClick(button) => {
+            push_u8(out, encode_gui_pointer_button(button));
+        }
+        GuiPointerKind::Wheel { delta } => push_i32(out, delta),
+        GuiPointerKind::Move => {}
+    }
+}
+
+/// Reads a [`GuiPointerEvent`] — an unassigned kind or button tag,
+/// a truncated tail, or a non-finite `x`/`y` is
+/// [`WireError::Malformed`] (the `GuiSize` finiteness rule: a surface
+/// position is always finite). `modifiers` and `delta` are opaque
+/// bit patterns and decode verbatim.
+///
+/// # Errors
+///
+/// [`WireError`] — truncated or malformed input.
+pub fn decode_gui_pointer_event(reader: &mut Reader<'_>) -> Result<GuiPointerEvent, WireError> {
+    let kind_tag = reader.read_u8()?;
+    let x = reader.read_f64()?;
+    let y = reader.read_f64()?;
+    let modifiers = GuiModifiers {
+        bits: reader.read_u16()?,
+    };
+    if !x.is_finite() || !y.is_finite() {
+        return Err(WireError::Malformed);
+    }
+    let kind = match kind_tag {
+        0 => GuiPointerKind::Move,
+        1..=3 => {
+            let button = match reader.read_u8()? {
+                0 => GuiPointerButton::Left,
+                1 => GuiPointerButton::Right,
+                2 => GuiPointerButton::Middle,
+                _ => return Err(WireError::Malformed),
+            };
+            match kind_tag {
+                1 => GuiPointerKind::ButtonDown(button),
+                2 => GuiPointerKind::ButtonUp(button),
+                _ => GuiPointerKind::DoubleClick(button),
+            }
+        }
+        4 => GuiPointerKind::Wheel {
+            delta: reader.read_i32()?,
+        },
+        _ => return Err(WireError::Malformed),
+    };
+    Ok(GuiPointerEvent {
+        kind,
+        x,
+        y,
         modifiers,
     })
 }
@@ -5312,6 +5426,93 @@ mod tests {
         }
     }
 
+    /// Wire v17 (rf#1242 Phase 3): every `GuiPointerKind` ×
+    /// `GuiPointerButton` combination round-trips through tag 37 —
+    /// the pointer verbs keep the same instance-scoped envelope.
+    #[test]
+    fn command_roundtrip_covers_the_v17_pointer_verb() {
+        for kind in [
+            GuiPointerKind::Move,
+            GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+            GuiPointerKind::ButtonDown(GuiPointerButton::Right),
+            GuiPointerKind::ButtonDown(GuiPointerButton::Middle),
+            GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+            GuiPointerKind::ButtonUp(GuiPointerButton::Right),
+            GuiPointerKind::ButtonUp(GuiPointerButton::Middle),
+            GuiPointerKind::DoubleClick(GuiPointerButton::Left),
+            GuiPointerKind::DoubleClick(GuiPointerButton::Right),
+            GuiPointerKind::DoubleClick(GuiPointerButton::Middle),
+            GuiPointerKind::Wheel { delta: 120 },
+            GuiPointerKind::Wheel { delta: -240 },
+        ] {
+            let message = Message::Command {
+                seq: 7,
+                instance: 0,
+                cmd: Command::SendGuiPointer {
+                    event: GuiPointerEvent {
+                        kind,
+                        x: 319.5,
+                        y: -12.25,
+                        modifiers: GuiModifiers::SHIFT
+                            .union(GuiModifiers::CONTROL)
+                            .union(GuiModifiers::ALTERNATE),
+                    },
+                },
+            };
+            assert_eq!(roundtrip(&message), message);
+        }
+    }
+
+    /// Wire v17 codec rejects: an unassigned kind tag, an unassigned
+    /// button tag, a non-finite position, and a truncated kind tail.
+    #[test]
+    fn send_gui_pointer_rejects_malformed_payloads() {
+        // kind tag 5 is outside the assigned {0..=4} vocabulary.
+        let mut bad_kind = Vec::new();
+        push_u8(&mut bad_kind, 5);
+        push_f64(&mut bad_kind, 1.0);
+        push_f64(&mut bad_kind, 2.0);
+        push_u16(&mut bad_kind, 0);
+        assert_eq!(
+            decode_gui_pointer_event(&mut Reader::new(&bad_kind)),
+            Err(WireError::Malformed),
+        );
+        // Button kinds carry a button tag — 3 is unassigned.
+        let mut bad_button = Vec::new();
+        push_u8(&mut bad_button, 1);
+        push_f64(&mut bad_button, 1.0);
+        push_f64(&mut bad_button, 2.0);
+        push_u16(&mut bad_button, 0);
+        push_u8(&mut bad_button, 3);
+        assert_eq!(
+            decode_gui_pointer_event(&mut Reader::new(&bad_button)),
+            Err(WireError::Malformed),
+        );
+        // A non-finite position is the `GuiSize` finiteness rule.
+        for coord in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut bad_coord = Vec::new();
+            push_u8(&mut bad_coord, 0);
+            push_f64(&mut bad_coord, coord);
+            push_f64(&mut bad_coord, 2.0);
+            push_u16(&mut bad_coord, 0);
+            assert_eq!(
+                decode_gui_pointer_event(&mut Reader::new(&bad_coord)),
+                Err(WireError::Malformed),
+                "non-finite x must be Malformed",
+            );
+        }
+        // A button kind missing its tail is a truncation.
+        let mut truncated = Vec::new();
+        push_u8(&mut truncated, 1);
+        push_f64(&mut truncated, 1.0);
+        push_f64(&mut truncated, 2.0);
+        push_u16(&mut truncated, 0);
+        assert_eq!(
+            decode_gui_pointer_event(&mut Reader::new(&truncated)),
+            Err(WireError::Truncated),
+        );
+    }
+
     fn capture_replies() -> Vec<Reply> {
         let token = StateCaptureToken::new(3, 5, StateCaptureScope::InstanceState, 30_000);
         vec![
@@ -6884,8 +7085,8 @@ mod tests {
     }
 
     #[test]
-    fn wire_version_is_v16() {
-        assert_eq!(WIRE_VERSION, 16);
+    fn wire_version_is_v17() {
+        assert_eq!(WIRE_VERSION, 17);
     }
 
     #[test]

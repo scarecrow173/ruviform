@@ -2328,6 +2328,7 @@ fn command_handle(command: &HostCommand) -> PluginHandle {
         | HostCommand::SetGuiParent { handle, .. }
         | HostCommand::SetGuiFocus { handle, .. }
         | HostCommand::SendGuiKey { handle, .. }
+        | HostCommand::SendGuiPointer { handle, .. }
         | HostCommand::SetGuiFocusTarget { handle, .. }
         | HostCommand::SetGuiPopup { handle, .. } => handle,
         HostCommand::Scan | HostCommand::Instantiate { .. } => {
@@ -2375,6 +2376,7 @@ fn retarget(command: HostCommand, handle: PluginHandle) -> HostCommand {
         HostCommand::SetGuiParent { parent, .. } => HostCommand::SetGuiParent { handle, parent },
         HostCommand::SetGuiFocus { focused, .. } => HostCommand::SetGuiFocus { handle, focused },
         HostCommand::SendGuiKey { event, .. } => HostCommand::SendGuiKey { handle, event },
+        HostCommand::SendGuiPointer { event, .. } => HostCommand::SendGuiPointer { handle, event },
         HostCommand::SetGuiFocusTarget { target, .. } => {
             HostCommand::SetGuiFocusTarget { handle, target }
         }
@@ -2437,6 +2439,7 @@ fn to_wire(command: HostCommand) -> wire::Command {
             focused: u8::from(focused),
         },
         HostCommand::SendGuiKey { event, .. } => wire::Command::SendGuiKey { event },
+        HostCommand::SendGuiPointer { event, .. } => wire::Command::SendGuiPointer { event },
         HostCommand::SetGuiFocusTarget { target, .. } => {
             wire::Command::SetGuiFocusTarget { target }
         }
@@ -4814,6 +4817,17 @@ mod tests {
                     modifiers: ruviform_plugin_core::GuiModifiers::NONE,
                 },
             },
+            HostCommand::SendGuiPointer {
+                handle,
+                event: ruviform_plugin_core::GuiPointerEvent {
+                    kind: ruviform_plugin_core::GuiPointerKind::ButtonDown(
+                        ruviform_plugin_core::GuiPointerButton::Left,
+                    ),
+                    x: 12.5,
+                    y: -3.0,
+                    modifiers: ruviform_plugin_core::GuiModifiers::NONE,
+                },
+            },
             HostCommand::SetGuiFocusTarget {
                 handle,
                 target: ruviform_plugin_core::GuiFocusTarget::Editor,
@@ -4886,6 +4900,21 @@ mod tests {
         assert_eq!(
             to_wire(HostCommand::SendGuiKey { handle, event }),
             wire::Command::SendGuiKey { event }
+        );
+        // Wire v17 (rf#1242 Phase 3): the pointer event rides
+        // verbatim onto tag 37 like the key event does on 27.
+        let pointer = ruviform_plugin_core::GuiPointerEvent {
+            kind: ruviform_plugin_core::GuiPointerKind::Wheel { delta: -120 },
+            x: 100.0,
+            y: 200.0,
+            modifiers: ruviform_plugin_core::GuiModifiers::SHIFT,
+        };
+        assert_eq!(
+            to_wire(HostCommand::SendGuiPointer {
+                handle,
+                event: pointer
+            }),
+            wire::Command::SendGuiPointer { event: pointer }
         );
         // Wire v8 (Issue #630): the editor verbs carry their
         // boundary vocabulary verbatim — `open` is the strict

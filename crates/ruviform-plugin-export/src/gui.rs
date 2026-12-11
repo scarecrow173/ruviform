@@ -10,7 +10,8 @@
 //!
 //! Every GUI verb (`OpenGui`/`CloseGui`/`SetGuiSize`/
 //! `SetGuiVisibility`/`SetGuiFocus`/`SendGuiKey`/
-//! `SetGuiFocusTarget`/`SetGuiPopup`) is instance-scoped —
+//! `SendGuiPointer`/`SetGuiFocusTarget`/`SetGuiPopup`) is
+//! instance-scoped —
 //! the envelope `instance` alone names the surface (≤1 surface per
 //! instance, so no `GuiHandle` rides a command payload). The command
 //! thread resolves the handle and the surface bookkeeping
@@ -52,8 +53,12 @@ use std::sync::{Once, mpsc};
 use std::thread::{self, JoinHandle};
 
 use ruviform_plugin_core::wire::{self, Command as WireCommand, Reply as WireReply};
-use ruviform_plugin_core::{ErasedPlugin, GuiSize, HostError, ParentLease};
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND};
+use ruviform_plugin_core::{
+    ErasedPlugin, GuiModifiers, GuiPointerButton, GuiPointerEvent, GuiPointerKind, GuiSize,
+    HostError, ParentLease,
+};
+use windows_sys::Win32::Foundation::{HINSTANCE, HWND, POINT};
+use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleHandleExW,
@@ -62,9 +67,11 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GWLP_HWNDPARENT, GetClassInfoW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_USER, WNDCLASSW,
-    WS_CLIPCHILDREN, WS_OVERLAPPED,
+    PostMessageW, PostThreadMessageW, RealChildWindowFromPoint, RegisterClassW, SW_HIDE, SW_SHOW,
+    SWP_NOMOVE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    WM_APP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_USER, WNDCLASSW, WS_CLIPCHILDREN, WS_OVERLAPPED,
 };
 
 /// The `Opened.capabilities` bitfield this runner reports — `float`
@@ -270,7 +277,7 @@ fn ui_thread_main(rx: mpsc::Receiver<GuiRequest>, ready: mpsc::Sender<u32>) {
     let tid = unsafe { GetCurrentThreadId() };
     let _ = ready.send(tid);
 
-    let mut surfaces: HashMap<u32, HWND> = HashMap::new();
+    let mut surfaces: HashMap<u32, GuiSurface> = HashMap::new();
     loop {
         // SAFETY: `msg` is a valid out-pointer; NULL hwnd receives
         // this thread's window and thread-queue messages.
@@ -327,7 +334,7 @@ fn ui_thread_main(rx: mpsc::Receiver<GuiRequest>, ready: mpsc::Sender<u32>) {
 /// the scoped permit.
 #[expect(clippy::needless_pass_by_value)]
 fn run_verb(
-    surfaces: &mut HashMap<u32, HWND>,
+    surfaces: &mut HashMap<u32, GuiSurface>,
     instance: u32,
     plugin: SendPluginPtr,
     command: WireCommand,
@@ -366,8 +373,8 @@ fn run_verb(
                 return Err(HostError::InvalidValue);
             }
             crate::guarded(plugin, ErasedPlugin::close_gui).and_then(|inner| inner)?;
-            if let Some(hwnd) = surfaces.remove(&instance) {
-                destroy_container(hwnd);
+            if let Some(surface) = surfaces.remove(&instance) {
+                destroy_container(surface.hwnd);
             }
             Ok(WireReply::Ok)
         }
@@ -381,8 +388,8 @@ fn run_verb(
             // final geometry on its own view, so the runner sizes
             // the container to the requested logical size (the same
             // unit≈pixel deviation the attach path documents).
-            if let Some(hwnd) = surfaces.get(&instance) {
-                resize_container(*hwnd, size);
+            if let Some(surface) = surfaces.get(&instance) {
+                resize_container(surface.hwnd, size);
             }
             Ok(WireReply::Ok)
         }
@@ -394,7 +401,7 @@ fn run_verb(
             let Some(surface) = surfaces.get(&instance) else {
                 return Err(HostError::InvalidValue);
             };
-            set_container_visible(*surface, visible != 0);
+            set_container_visible(surface.hwnd, visible != 0);
             Ok(WireReply::Ok)
         }
         WireCommand::SetGuiFocus { focused } => {
@@ -410,6 +417,13 @@ fn run_verb(
                 return Err(HostError::InvalidValue);
             }
             crate::guarded(plugin, |plugin| plugin.send_gui_key(event)).and_then(|inner| inner)?;
+            Ok(WireReply::Ok)
+        }
+        WireCommand::SendGuiPointer { event } => {
+            let Some(surface) = surfaces.get_mut(&instance) else {
+                return Err(HostError::InvalidValue);
+            };
+            deliver_pointer(surface, event);
             Ok(WireReply::Ok)
         }
         WireCommand::SetGuiFocusTarget { target } => {
@@ -448,19 +462,20 @@ fn run_verb(
 /// `SetParent`/`WS_CHILD` never happens). The wire `parent` is
 /// consumed only as the owner hint and never reaches the plugin.
 fn open_floating(
-    surfaces: &mut HashMap<u32, HWND>,
+    surfaces: &mut HashMap<u32, GuiSurface>,
     instance: u32,
     plugin: &mut dyn ErasedPlugin,
     parent: ParentLease,
     size: GuiSize,
 ) -> Result<WireReply, HostError> {
-    if let Some(surface) = surfaces.get(&instance).copied() {
+    if let Some(surface) = surfaces.get(&instance) {
+        let surface_hwnd = surface.hwnd;
         // A second `OpenGui` on a live surface gets the plugin's own
         // decline — the ≤1-surface rule lives in the hook contract
         // (the VST3 `view.is_some()` → `PluginFailed` precedent),
         // never in a runner-side gate. The hook is still called; a
         // floating surface supplies its live container lease.
-        let payload = surface as u64;
+        let payload = surface_hwnd as u64;
         return crate::guarded(plugin, |plugin| {
             plugin.open_gui(ParentLease::new(parent.generation(), payload))
         })
@@ -488,7 +503,13 @@ fn open_floating(
     .and_then(|inner| inner)
     {
         Ok(gui) => {
-            surfaces.insert(instance, hwnd);
+            surfaces.insert(
+                instance,
+                GuiSurface {
+                    hwnd,
+                    buttons_down: 0,
+                },
+            );
             Ok(WireReply::Opened {
                 gui,
                 capabilities: OPENED_CAPABILITIES,
@@ -507,7 +528,7 @@ fn open_floating(
 /// `close_gui` runs (its `Err` is advisory here, the surface folds
 /// regardless), the container is destroyed when one exists, the map entry
 /// clears.
-fn close_surface(surfaces: &mut HashMap<u32, HWND>, instance: u32, plugin: SendPluginPtr) {
+fn close_surface(surfaces: &mut HashMap<u32, GuiSurface>, instance: u32, plugin: SendPluginPtr) {
     if !surfaces.contains_key(&instance) {
         return;
     }
@@ -515,17 +536,236 @@ fn close_surface(surfaces: &mut HashMap<u32, HWND>, instance: u32, plugin: SendP
     // `run_verb` — scoped to this call only.
     let plugin = unsafe { &mut *plugin.0 };
     let _ = crate::guarded(plugin, ErasedPlugin::close_gui);
-    if let Some(hwnd) = surfaces.remove(&instance) {
-        destroy_container(hwnd);
+    if let Some(surface) = surfaces.remove(&instance) {
+        destroy_container(surface.hwnd);
     }
 }
 
 /// Destroys every live container — `Shutdown`/abnormal pump exit.
 /// Plugin hooks are never called here: they only ever run inside a
 /// request that hand-carries the plugin pointer.
-fn destroy_all(surfaces: &mut HashMap<u32, HWND>) {
-    for (_instance, hwnd) in surfaces.drain() {
-        destroy_container(hwnd);
+fn destroy_all(surfaces: &mut HashMap<u32, GuiSurface>) {
+    for (_instance, surface) in surfaces.drain() {
+        destroy_container(surface.hwnd);
+    }
+}
+
+// --- pointer delivery (wire v17, rf#1242 Phase 3) -------------------------
+//
+// `SendGuiPointer` is HWND-message-level: the formats this boundary
+// serves expose no pointer verbs on their editor API (VST3 `IPlugView`
+// carries key verbs and `onWheel` only), so the wire vocabulary's
+// message-shaped kinds map onto the `WM_*` mouse messages a plugin's
+// own window procedure consumes. Delivery hit-tests *inside* the
+// container — `RealChildWindowFromPoint` sees only this surface's
+// descendants, never the desktop z-order — which is exactly what lets
+// a concealed (dock-occluded) surface still receive pointer events the
+// OS hit-test would deny a physical cursor.
+
+/// One instance's live GUI surface — the container HWND plus the
+/// synthesized pointer-button state `SendGuiPointer` maintains so
+/// `WM_MOUSEMOVE`/button/wheel `wParam`s carry the same `MK_*`
+/// held-button bits a real OS stream implies.
+struct GuiSurface {
+    /// The child-owned container toplevel.
+    hwnd: HWND,
+    /// Held-button bitmask for `MK_*` wParam synthesis — bit `0x1`
+    /// left, `0x2` right, `0x4` middle; set on `ButtonDown`/
+    /// `DoubleClick`, cleared on `ButtonUp`. Scoped to this surface:
+    /// the OS-global button state a physical stream implies,
+    /// reproduced per surface because delivery is synthesized.
+    buttons_down: u8,
+}
+
+/// `buttons_down` bit for the primary (left) button.
+const POINTER_BIT_LEFT: u8 = 0x1;
+/// `buttons_down` bit for the secondary (right) button.
+const POINTER_BIT_RIGHT: u8 = 0x2;
+/// `buttons_down` bit for the middle button.
+const POINTER_BIT_MIDDLE: u8 = 0x4;
+
+// `MK_*` wParam bits — the winuser.h ABI constants windows-sys does
+// not export; the dock-test lane's `VK_*` precedent applies (stable
+// OS values, kept local so no feature edge is added for four ints).
+/// `MK_LBUTTON` — the left button is held.
+const MK_LBUTTON_W: u32 = 0x0001;
+/// `MK_RBUTTON` — the right button is held.
+const MK_RBUTTON_W: u32 = 0x0002;
+/// `MK_SHIFT` — Shift is held.
+const MK_SHIFT_W: u32 = 0x0004;
+/// `MK_CONTROL` — Ctrl is held.
+const MK_CONTROL_W: u32 = 0x0008;
+/// `MK_MBUTTON` — the middle button is held.
+const MK_MBUTTON_W: u32 = 0x0010;
+
+/// The `buttons_down` bit one [`GuiPointerButton`] maps to — `0`
+/// for a `#[non_exhaustive]` button this revision does not map:
+/// conservative, the event still posts and only the `MK_*` mirror
+/// stays unaware of the unknown button.
+fn pointer_button_bit(button: GuiPointerButton) -> u8 {
+    match button {
+        GuiPointerButton::Left => POINTER_BIT_LEFT,
+        GuiPointerButton::Right => POINTER_BIT_RIGHT,
+        GuiPointerButton::Middle => POINTER_BIT_MIDDLE,
+        _ => 0,
+    }
+}
+
+/// The `WM_*` mouse message one [`GuiPointerKind`] maps to — the
+/// Win32 leg of the message-shaped pointer vocabulary, or `None`
+/// for a `#[non_exhaustive]` kind/button this revision has no
+/// delivery for (the wire version carrying it would bump past what
+/// this runner decodes anyway, so `None` is unreachable in
+/// practice). `Wheel` maps to `WM_MOUSEWHEEL` here for totality;
+/// `deliver_pointer` handles the wheel leg separately because its
+/// `lParam` is screen-space.
+fn pointer_message(kind: GuiPointerKind) -> Option<u32> {
+    Some(match kind {
+        GuiPointerKind::Move => WM_MOUSEMOVE,
+        GuiPointerKind::ButtonDown(button) => match button {
+            GuiPointerButton::Left => WM_LBUTTONDOWN,
+            GuiPointerButton::Right => WM_RBUTTONDOWN,
+            GuiPointerButton::Middle => WM_MBUTTONDOWN,
+            _ => return None,
+        },
+        GuiPointerKind::ButtonUp(button) => match button {
+            GuiPointerButton::Left => WM_LBUTTONUP,
+            GuiPointerButton::Right => WM_RBUTTONUP,
+            GuiPointerButton::Middle => WM_MBUTTONUP,
+            _ => return None,
+        },
+        GuiPointerKind::DoubleClick(button) => match button {
+            GuiPointerButton::Left => WM_LBUTTONDBLCLK,
+            GuiPointerButton::Right => WM_RBUTTONDBLCLK,
+            GuiPointerButton::Middle => WM_MBUTTONDBLCLK,
+            _ => return None,
+        },
+        GuiPointerKind::Wheel { .. } => WM_MOUSEWHEEL,
+        _ => return None,
+    })
+}
+
+/// The `wParam` modifier/button bits one synthesized mouse message
+/// carries — `MK_*` held-button state from `buttons_down` plus the
+/// [`GuiModifiers`] bits the Win32 `MK_*` vocabulary can represent:
+/// `SHIFT`→`MK_SHIFT`, `CONTROL`/`COMMAND`→`MK_CONTROL` (on Windows
+/// the command modifier *is* Control — `GuiModifiers`' own doc), and
+/// `ALTERNATE`, which has no `MK_*` slot and drops — the documented
+/// lossy leg.
+fn pointer_wparam(buttons_down: u8, modifiers: GuiModifiers) -> u32 {
+    let mut bits = 0u32;
+    if buttons_down & POINTER_BIT_LEFT != 0 {
+        bits |= MK_LBUTTON_W;
+    }
+    if buttons_down & POINTER_BIT_RIGHT != 0 {
+        bits |= MK_RBUTTON_W;
+    }
+    if buttons_down & POINTER_BIT_MIDDLE != 0 {
+        bits |= MK_MBUTTON_W;
+    }
+    if modifiers.contains(GuiModifiers::SHIFT) {
+        bits |= MK_SHIFT_W;
+    }
+    if modifiers.contains(GuiModifiers::CONTROL) || modifiers.contains(GuiModifiers::COMMAND) {
+        bits |= MK_CONTROL_W;
+    }
+    bits
+}
+
+/// The low 16 bits of `v` zero-extended — one `MAKELPARAM` field.
+/// Truncation is the macro's semantics: client coords outside
+/// `[-32768, 32767]` wrap into the signed field exactly as the OS
+/// packs them.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn param_field(v: i32) -> u32 {
+    u32::from(v as u16)
+}
+
+/// `MAKELPARAM(x, y)` — client coordinates packed LOWORD/HIWORD with
+/// sign-extended 16-bit fields, the layout `WM_*` mouse messages
+/// carry.
+fn mouse_lparam(x: i32, y: i32) -> isize {
+    ((param_field(x) | (param_field(y) << 16)).cast_signed()) as isize
+}
+
+/// `SendGuiPointer` delivery: synthesizes the platform's pointer
+/// messages into the plugin GUI surface. `x`/`y` arrive in
+/// container-client logical units (the `GuiSize` convention — mapped
+/// 1:1 onto device pixels like `SetGuiSize`); the hit-test finds the
+/// deepest visible descendant under the point and the message lands
+/// there carrying that child's client coordinates — exactly where a
+/// physical click at the same spot would land were this surface
+/// topmost. A point resolving to no descendant — outside the
+/// container's client bounds, or over chrome no child covers — is a
+/// defined drop: an uncaptured surface receives no out-of-bounds
+/// pointer messages, and the reply still reports `Ok`.
+fn deliver_pointer(surface: &mut GuiSurface, event: GuiPointerEvent) {
+    // Button state transitions first — the OS updates its button
+    // state before dispatching the message, so the event's own
+    // button is already reflected in the wParam it carries (a
+    // `ButtonUp` wParam excludes the released button; a `Move`
+    // during a drag carries `MK_LBUTTON`).
+    match event.kind {
+        GuiPointerKind::ButtonDown(button) | GuiPointerKind::DoubleClick(button) => {
+            surface.buttons_down |= pointer_button_bit(button);
+        }
+        GuiPointerKind::ButtonUp(button) => {
+            surface.buttons_down &= !pointer_button_bit(button);
+        }
+        // `Move`, `Wheel` and any `#[non_exhaustive]` kind this
+        // revision does not name carry no button transition.
+        _ => {}
+    }
+    let x = gui_len(event.x);
+    let y = gui_len(event.y);
+    // SAFETY: `pt` is a valid POINT on the stack; `RealChildWindowFromPoint`
+    // takes the parent's client coordinates and searches only this
+    // window's own descendant tree — never the desktop z-order.
+    let target = unsafe { RealChildWindowFromPoint(surface.hwnd, POINT { x, y }) };
+    if target.is_null() {
+        return;
+    }
+    let wparam = pointer_wparam(surface.buttons_down, event.modifiers);
+    if let GuiPointerKind::Wheel { delta } = event.kind {
+        // `WM_MOUSEWHEEL`'s lParam is *screen* coordinates — the
+        // cursor position the message describes, not client space.
+        let mut screen = POINT { x, y };
+        // SAFETY: `screen` is a valid in/out POINT; `surface.hwnd` is
+        // a live container this module created on this thread.
+        unsafe {
+            ClientToScreen(surface.hwnd, &raw mut screen);
+        }
+        // SAFETY: `target` is a live descendant (or the container
+        // itself) of a window this module owns; `PostMessageW` is
+        // async-safe and queues to the owning thread — this thread.
+        unsafe {
+            PostMessageW(
+                target,
+                WM_MOUSEWHEEL,
+                ((delta.cast_unsigned() << 16) | wparam) as usize,
+                mouse_lparam(screen.x, screen.y),
+            );
+        }
+        return;
+    }
+    let Some(message) = pointer_message(event.kind) else {
+        return;
+    };
+    // Map the container-client point into the target's own client
+    // space — the coordinate frame its window procedure reads —
+    // through the screen-space pivot (`ClientToScreen` on the
+    // container, `ScreenToClient` on the target), the same transform
+    // `MapWindowPoints` performs without needing that export.
+    let mut pt = POINT { x, y };
+    // SAFETY: `pt` is a valid in/out POINT; both handles are live
+    // windows on this thread.
+    unsafe {
+        ClientToScreen(surface.hwnd, &raw mut pt);
+        ScreenToClient(target, &raw mut pt);
+    }
+    // SAFETY: same live-handle contract as the wheel leg.
+    unsafe {
+        PostMessageW(target, message, wparam as usize, mouse_lparam(pt.x, pt.y));
     }
 }
 
