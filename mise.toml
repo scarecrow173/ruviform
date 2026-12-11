@@ -718,6 +718,15 @@ run = "node --test ci/daily/"
 description = "Run ci/consumer-verify contract tests via `node --test ci/consumer-verify/` (classify-ref matrix, lane/status derivation, tuple match/mismatch, evidence JSON+summary shape, secret non-leak, workflow yml structure contract; requires node from the pinned toolchain)"
 run = "node --test ci/consumer-verify/"
 
+# Issue #281 provenance verifier hardening: contract tests for
+# evidence/rf281/verify-provenance.mjs. Each test builds a temporary git
+# fixture repository (subject / evidence / descendant / squash-replay /
+# unrelated heads) and exercises the fail-closed checks plus the required
+# negative controls.
+[tasks.test-rf281-provenance]
+description = "Run evidence/rf281 provenance verifier contract tests via `node --test evidence/rf281/tests/` (positive + negative controls over fixture git repos; repository-bound and --external modes; requires node + git from the pinned toolchain)"
+run = "node --test evidence/rf281/tests/"
+
 [tasks.test-plugin-core]
 description = "Run plugin-core contract tests"
 run = "cargo test -p ruviform-plugin-core"
