@@ -8,20 +8,26 @@
 //! collected once per admissible SCC when a plan is compiled, never
 //! read on the audio callback path (the same placement rule as
 //! [`ProcessorIoGeometry`](crate::typed::ProcessorIoGeometry)).
-//! The *evaluation* — contract collection, class agreement, gain
-//! composition, [`FeedbackResourceBudget`] enforcement, and bounded
-//! scheduling itself — lands in a later slice. Until then these
-//! types are inert metadata and the compiler keeps rejecting every
-//! non-zero-delay edge with
+//! [`LoopAssessor`] evaluates the SCCs a
+//! [`FeedbackValidator`](ruviform_graph::FeedbackValidator) recorded
+//! on a [`ValidatedGraph`](ruviform_graph::ValidatedGraph) as a pure
+//! analysis API — it is never called by the compiler or runtime, and
+//! the compiler keeps rejecting every non-zero-delay edge with
 //! [`CompileError::UnsupportedEdgeDelay`](crate::typed::CompileError),
 //! so no `FeedbackValidator`-admitted cyclic spec can execute under
-//! undefined semantics.
+//! undefined semantics. Bounded scheduling itself remains
+//! unimplemented.
 //!
 //! Design contract:
 //! `docs/designs/issue-316-explicit-delay-feedback-graph-design.md`
 //! D5–D8.
 
-use ruviform_graph::{FeedbackClass, NodeId, SignalDomain};
+use std::collections::BTreeSet;
+
+use ruviform_graph::{
+    EdgeDelay, FeedbackCapabilities, FeedbackClass, FeedbackScc, GraphSpec, NodeId, SignalDomain,
+    ValidatedGraph, canonical_feedback_class,
+};
 
 /// Opt-in feedback-loop contract a [`GraphProcessor`](crate::typed::GraphProcessor)
 /// declares for itself (Issue #316, design doc D5).
@@ -256,9 +262,9 @@ pub enum LoopDecisionReason {
 }
 
 /// The compile-time verdict for one admissible feedback SCC
-/// (design doc D5). Produced by the compiler's loop assessment —
-/// never by the structural validator, which only judges delay
-/// legality and capability.
+/// (design doc D5). Produced by [`LoopAssessor`] — never by the
+/// structural validator, which only judges delay legality and
+/// capability.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoopAssessment {
@@ -344,6 +350,338 @@ impl FeedbackResourceBudget {
             max_edge_delay_frames,
             max_total_delay_frames,
         }
+    }
+}
+
+/// Plan-level + per-loop outcome of [`LoopAssessor::assess`].
+///
+/// Plan-spanning [`FeedbackResourceBudget`] bounds are checked
+/// first: when one is exceeded the outcome is the single defined
+/// failure and no per-loop verdicts are claimed — the plan cannot
+/// run under this budget regardless of per-loop safety.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoopAssessmentOutcome {
+    /// A plan-spanning budget bound (`max_loops` or
+    /// `max_total_delay_frames`) is exceeded.
+    ResourceBudgetExceeded {
+        /// Required amount.
+        needed: usize,
+        /// Configured bound.
+        max: usize,
+    },
+    /// Every admissible SCC was assessed. `assessments[i]`
+    /// corresponds to `ValidatedGraph::feedback_sccs()[i]` — the
+    /// same deterministic order, so a verdict always names its loop
+    /// by position.
+    Assessed {
+        /// Per-SCC verdicts in `feedback_sccs()` order.
+        assessments: Vec<LoopAssessment>,
+    },
+}
+
+/// Non-RT analyzer for the admissible feedback SCCs a
+/// [`FeedbackValidator`](ruviform_graph::FeedbackValidator) recorded
+/// on a [`ValidatedGraph`] (Issue #316, design doc D5/D7).
+///
+/// For each recorded SCC the assessor collects member
+/// [`FeedbackContract`]s through a caller-supplied lookup, re-checks
+/// the agreed declared `(domain, class)` pair against its
+/// [`FeedbackCapabilities`], composes the declared [`GainBound`]s,
+/// and enforces [`FeedbackResourceBudget`]. The result is pure
+/// analysis — **the compiler and runtime never call it**: the
+/// compile path still rejects every non-zero-delay edge with
+/// [`CompileError::UnsupportedEdgeDelay`](crate::typed::CompileError),
+/// so an assessment can never open an execution path by itself.
+///
+/// **RT contract:** non-RT only — allocates; never callable from the
+/// RT side.
+pub struct LoopAssessor {
+    /// `(domain, class)` pairs node declarations are re-checked
+    /// against.
+    capabilities: FeedbackCapabilities,
+    /// Plan/per-loop resource bounds.
+    budget: FeedbackResourceBudget,
+    /// Callback frame bound — the `max_frames` headroom every
+    /// feedback delay line must hold beyond its declared quanta
+    /// (the `delay + max_frames` ring shape of
+    /// [`DelayLine`](crate::typed::DelayLine)).
+    max_frames: u64,
+}
+
+impl LoopAssessor {
+    /// Builds an assessor over `capabilities`, `budget`, and the
+    /// callback `max_frames` bound used for delay-line headroom.
+    #[must_use]
+    pub const fn new(
+        capabilities: FeedbackCapabilities,
+        budget: FeedbackResourceBudget,
+        max_frames: u64,
+    ) -> Self {
+        Self {
+            capabilities,
+            budget,
+            max_frames,
+        }
+    }
+
+    /// The capability set declared classes are re-checked against.
+    #[must_use]
+    pub const fn capabilities(&self) -> &FeedbackCapabilities {
+        &self.capabilities
+    }
+
+    /// The resource bounds enforced by assessment.
+    #[must_use]
+    pub const fn budget(&self) -> FeedbackResourceBudget {
+        self.budget
+    }
+
+    /// The callback frame bound used as delay-line headroom.
+    #[must_use]
+    pub const fn max_frames(&self) -> u64 {
+        self.max_frames
+    }
+
+    /// Assesses every admissible SCC `graph` recorded.
+    ///
+    /// `contract_of` resolves a member [`NodeId`] to its declared
+    /// [`FeedbackContract`] — return [`FeedbackContract::UNSPECIFIED`]
+    /// for boundary nodes and processors that declare nothing (the
+    /// same default
+    /// [`GraphProcessor::feedback_contract`](crate::typed::GraphProcessor::feedback_contract)
+    /// reports).
+    ///
+    /// Plan-spanning budget bounds are enforced before per-loop
+    /// assessment: exceeding `max_loops` or `max_total_delay_frames`
+    /// yields [`LoopAssessmentOutcome::ResourceBudgetExceeded`] and
+    /// no per-loop verdicts. Otherwise each SCC gets a
+    /// [`LoopAssessment`] in `feedback_sccs()` order.
+    ///
+    /// Per-loop precedence is fixed: a non-`Audio` domain (no bound
+    /// delay quantum today — design doc D2), inconsistent member
+    /// classes, or a declared class the capabilities do not permit
+    /// is [`LoopAssessment::Unsupported`]; an over-budget delay line
+    /// is [`LoopAssessment::ResourceBudgetExceeded`]; undecidable
+    /// safety is [`LoopAssessment::RequiresUserDecision`]; only a
+    /// fully declared, verified, in-budget loop is
+    /// [`LoopAssessment::Stable`]. Unverified declarations
+    /// (`Unspecified` contracts, `Declared`/`Unknown` stability,
+    /// parameter-dependent or unbounded gain, undeclared clipping)
+    /// are never reported as stable.
+    pub fn assess(
+        &self,
+        graph: &ValidatedGraph,
+        contract_of: impl Fn(NodeId) -> FeedbackContract,
+    ) -> LoopAssessmentOutcome {
+        let sccs = graph.feedback_sccs();
+
+        if sccs.len() > self.budget.max_loops {
+            return LoopAssessmentOutcome::ResourceBudgetExceeded {
+                needed: sccs.len(),
+                max: self.budget.max_loops,
+            };
+        }
+
+        // Summed delay-line demand across the plan. Only `Audio`
+        // quanta are bound to frames today — other domains are
+        // `Unsupported` per-loop and have no honest frame conversion,
+        // so their quanta are not counted here.
+        let mut total_delay_frames = 0u64;
+        for scc in sccs {
+            if scc.domain != SignalDomain::Audio {
+                continue;
+            }
+            for quanta in internal_explicit_quanta(graph.spec(), scc) {
+                total_delay_frames =
+                    total_delay_frames.saturating_add(quanta.saturating_add(self.max_frames));
+            }
+        }
+        if total_delay_frames > self.budget.max_total_delay_frames {
+            return LoopAssessmentOutcome::ResourceBudgetExceeded {
+                needed: usize::try_from(total_delay_frames).unwrap_or(usize::MAX),
+                max: usize::try_from(self.budget.max_total_delay_frames).unwrap_or(usize::MAX),
+            };
+        }
+
+        let assessments = sccs
+            .iter()
+            .map(|scc| self.assess_scc(graph.spec(), scc, &contract_of))
+            .collect();
+        LoopAssessmentOutcome::Assessed { assessments }
+    }
+
+    /// Judges one admissible SCC — contract collection, class
+    /// agreement, capability re-check, gain composition, per-loop
+    /// delay budget, then the typed verdict.
+    fn assess_scc(
+        &self,
+        spec: &GraphSpec,
+        scc: &FeedbackScc,
+        contract_of: &dyn Fn(NodeId) -> FeedbackContract,
+    ) -> LoopAssessment {
+        // Only `Audio` quanta are bound to frames today; the Control
+        // and TimedEvent quantum rate binding is deferred (design doc
+        // D2) — `Unsupported` is the honest current answer, never a
+        // silently assumed conversion.
+        if scc.domain != SignalDomain::Audio {
+            return LoopAssessment::Unsupported {
+                reason: "feedback domain has no bound delay quantum",
+            };
+        }
+
+        let mut reasons = Vec::new();
+        let mut declared_classes = BTreeSet::new();
+        let mut bounds = Vec::new();
+        let mut saw_unspecified = false;
+        let mut saw_unbounded = false;
+        let mut saw_parameter_dependent = false;
+        for &member in &scc.members {
+            let FeedbackContract::Declared {
+                class,
+                gain,
+                clipping,
+                stability,
+            } = contract_of(member)
+            else {
+                reasons.push(LoopDecisionReason::ContractUnspecified { node: member });
+                saw_unspecified = true;
+                continue;
+            };
+            declared_classes.insert(class);
+            match gain {
+                GainBound::Bounded { bound } => bounds.push(bound),
+                GainBound::ParameterDependent => {
+                    saw_parameter_dependent = true;
+                    reasons.push(LoopDecisionReason::GainParameterDependent { node: member });
+                }
+                GainBound::Unbounded => {
+                    saw_unbounded = true;
+                    reasons.push(LoopDecisionReason::GainUnbounded { node: member });
+                }
+            }
+            match stability {
+                StabilityClaim::Verified { .. } => {}
+                StabilityClaim::Declared | StabilityClaim::Unknown => {
+                    reasons.push(LoopDecisionReason::StabilityUnverified { node: member });
+                }
+            }
+            if matches!(clipping, ClippingPolicy::Undeclared) {
+                reasons.push(LoopDecisionReason::ClippingUndeclared { node: member });
+            }
+        }
+
+        // Member classes must agree — a mixed-class loop cannot be
+        // assessed as one safety domain (design doc D5). With no
+        // declarations at all the domain's canonical class stands in
+        // for the report; the reasons already route the loop to
+        // `RequiresUserDecision`.
+        if declared_classes.len() > 1 {
+            return LoopAssessment::Unsupported {
+                reason: "feedback loop members declare inconsistent classes",
+            };
+        }
+        let class = declared_classes
+            .iter()
+            .next()
+            .copied()
+            .unwrap_or_else(|| canonical_feedback_class(scc.domain));
+
+        // The declared class is re-checked against capabilities —
+        // validation admitted the SCC under the *canonical* class, so
+        // a node-declared class needs its own permitted pair even when
+        // it differs from the canonical one (design doc D5).
+        if !self.capabilities.is_permitted(scc.domain, class) {
+            return LoopAssessment::Unsupported {
+                reason: "declared feedback class is not permitted for the domain",
+            };
+        }
+
+        // Worst-case loop gain composition — provisional product rule
+        // pending the Issue #316 measurement slice (the design defers
+        // the exact composition). The tri-state is preserved: any
+        // unproven or unbounded member collapses the composed bound
+        // to `Unbounded`, a parameter-dependent member to
+        // `ParameterDependent`.
+        let gain = if !saw_unspecified && !saw_unbounded && !saw_parameter_dependent {
+            compose_gain_product(&bounds)
+        } else if saw_unbounded || saw_unspecified {
+            GainBound::Unbounded
+        } else {
+            GainBound::ParameterDependent
+        };
+
+        let report = LoopReport {
+            members: scc.members.clone(),
+            domain: scc.domain,
+            class,
+            min_explicit_quanta: scc.min_explicit_quanta,
+            gain,
+            // No declaration channel exists yet — group latency is
+            // never estimated (design doc D7).
+            latency: LoopLatency::Undetermined,
+        };
+
+        // Per-loop delay-line demand: each SCC-internal `Explicit`
+        // edge budgets as one ring of `quanta + max_frames` — the
+        // conservative per-edge accounting pending the scheduling
+        // ADR. `needed` is this loop's largest single line.
+        let needed_edge_frames = internal_explicit_quanta(spec, scc)
+            .map(|quanta| quanta.saturating_add(self.max_frames))
+            .max()
+            .unwrap_or(0);
+        if needed_edge_frames > self.budget.max_edge_delay_frames {
+            return LoopAssessment::ResourceBudgetExceeded {
+                needed: usize::try_from(needed_edge_frames).unwrap_or(usize::MAX),
+                max: usize::try_from(self.budget.max_edge_delay_frames).unwrap_or(usize::MAX),
+            };
+        }
+
+        if reasons.is_empty() {
+            LoopAssessment::Stable { report }
+        } else {
+            LoopAssessment::RequiresUserDecision { report, reasons }
+        }
+    }
+}
+
+/// `Explicit` quanta of the edges internal to `scc` — both endpoints
+/// in `members` and carrying `scc.domain`. A member pair can share
+/// edges in several domain projections; only this SCC's domain
+/// counts toward its delay demand.
+fn internal_explicit_quanta<'a>(
+    spec: &'a GraphSpec,
+    scc: &'a FeedbackScc,
+) -> impl Iterator<Item = u64> + 'a {
+    spec.connections().iter().filter_map(|conn| {
+        let internal = scc.members.binary_search(&conn.from().node).is_ok()
+            && scc.members.binary_search(&conn.to().node).is_ok();
+        if !internal {
+            return None;
+        }
+        if spec.port(conn.to().port)?.format().domain() != scc.domain {
+            return None;
+        }
+        match conn.delay() {
+            EdgeDelay::Explicit(amount) => Some(amount.quanta()),
+            _ => None,
+        }
+    })
+}
+
+/// Product composition of per-node gain bounds — the provisional
+/// loop-gain rule pending the Issue #316 measurement slice. The
+/// `f64` intermediate keeps rounding below `f32` precision; a
+/// product that cannot be represented as a finite `f32` bound
+/// collapses to [`GainBound::Unbounded`] rather than silently
+/// saturating.
+#[expect(clippy::cast_possible_truncation)]
+fn compose_gain_product(bounds: &[f32]) -> GainBound {
+    let product = bounds.iter().fold(1.0f64, |acc, b| acc * f64::from(*b));
+    if product.is_finite() && product <= f64::from(f32::MAX) {
+        GainBound::bounded(product as f32).unwrap_or(GainBound::Unbounded)
+    } else {
+        GainBound::Unbounded
     }
 }
 

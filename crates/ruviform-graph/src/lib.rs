@@ -57,7 +57,7 @@ mod port;
 mod project;
 mod validate;
 
-pub use feedback::{FeedbackCapabilities, FeedbackClass, canonical_feedback_class};
+pub use feedback::{FeedbackCapabilities, FeedbackClass, FeedbackScc, canonical_feedback_class};
 pub use graph::{
     ConnDef, Connection, DelayAmount, EdgeDelay, GraphBuilder, GraphSpec, NodeDef, NodeKind,
     NodeSpec, PortRef, PortSpec,
