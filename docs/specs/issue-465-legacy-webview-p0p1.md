@@ -4,7 +4,7 @@ type: "spec"
 status: "proposed"
 title: "Issue #465 Legacy WebView 基盤の段階的廃止 P0/P1 — 文書歴史化と棚卸し"
 created: "2026-11-10"
-updated: "2026-12-11"
+updated: "2026-12-12"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -242,3 +242,42 @@ P0/P1 の受入条件と D1/D2 撤去履歴は変更しない。
   `evidence/rf465/inventory.json`、`evidence/rf465/audit-2026-12-11.json`。
   本 slice は docs/evidence + doc comment のみであり、物理削除・feature
   無効化・consumer 変更・CI 変更を行わない。
+
+## 現行化記録（2026-12-12）
+
+2026-12-12 の非破壊 read-only 再監査を反映する台帳現行化 slice の記録。
+P0/P1 の受入条件と D1/D2 撤去履歴は変更しない。
+
+- **再実測値**: ruviform `origin/main` は `1b68a19772a3a8a335111254d37f2aae129ef95c`。
+  AL local checkout は origin/main と同一 `4283aa75cf672ee84c0f90cbd759ec753781a0e4`
+  （tracked 面 clean）。SV local checkout `6b06a95dc0493397717b8a6f1e12dec9d5c3b07e`
+  は origin/main `20ae9f0379348cf5c388a499b6fcfacba48b66e0` より 83 commits
+  behind（clean）であり、監査は両 repo の origin/main git object で実施した。
+  consumer lock pin は AL が origin/main/checkout とも
+  `41b54eccc860dd2b91ed1620d6b8272464b9391b`、SV が origin/main
+  `52c99529ff97ed04b7f1f1051591a98a22711587`（PR #1264 merge）/
+  checkout `b252684211675b7bcc1f5cfd0a0611f7858d9165` に**再分岐**した
+  （2026-12-11 の再収束から変化）。
+- **consumer 状態**: AudioLens の webview dep/feature/bin/assets/webview CI
+  撤去は不変で、owner issue AL #189 は CLOSED（COMPLETED 2026-12-09）。
+  AL #127 は OPEN。Synvelis は `ruviform-ui-webview` dep/feature/bin/frontend/
+  vendor/guitest を現役保持する（origin/main で ruviform package 37件、
+  +`ruviform-midi-device` は TIM-02 の test-only 追加）。SV #232/#114/#176 は
+  OPEN。
+- **SV webview 使用 API の確定**: `synvelis_webview_api_usage` に記録 —
+  feature `webview`・bin `synvelis`・`EmbedAssets`・`SessionConfig`・
+  `WebViewWindowConfig`・`detect_backend`・`run_multi`。`BRIDGE_JS`/
+  `dispatch_script` の consumer 参照は 0 件で crate 内部のみ。
+- **現行判定**: D1/D2 は撤去済みを再確認。D3〜D7 と D10/D11 は保留、
+  D8/D9 は削除禁止/保持例外。`rvf.ipc.v1`、Semantic/headless Scenario、
+  独立 Viz、Driver-neutral API、GPUI/Fake/Headless 契約、headless CLI、
+  SV `ruviform-midi-device` test-only dep は保護対象。
+- **非破壊撤去の結果**: consumer 未参照の安全な撤去対象（dead bin・
+  未使用 feature・不要 CI leg・packaging 設定）は検出されず、本 slice の
+  コード変更は 0 件。残存する破壊的撤去対象は
+  `destructive_removal_candidates` に記録し、consumer 移行を技術的前提と
+  する後続 Issue 分離の判断材料とする。
+- **正本**: [inventory §8](../discovery/issue-465-legacy-webview-inventory.md)、
+  `evidence/rf465/inventory.json`、`evidence/rf465/audit-2026-12-12.json`。
+  本 slice は docs/evidence のみであり、物理削除・feature 無効化・
+  consumer 変更・CI 変更を行わない。
