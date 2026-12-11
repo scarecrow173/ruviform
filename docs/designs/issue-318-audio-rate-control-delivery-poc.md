@@ -150,8 +150,12 @@ iter 時間を 64 で割った per-block 換算。
 
 - f32 wire は buf64 のちょうど半分（全 scenario で確認）。
 - segment_law の transient は ramp と同一（同じ segment-plan
-  descriptor を ship）。resident は `LawCursor`×streams + 共有
-  `ControlShape`×2 で ramp より僅かに大きい（shape 64 B を含む）。
+  descriptor を ship）。resident は `LawCursor`（16 B）×streams
+  + 共有 `ControlShape`×2（64 B）— per-stream cursor は ramp の
+  `RampCursor`（32 B）の半分だが shape 固定費を含むため、stream
+  数の少ない scenario では ramp より大きく、多いほど小さくなる
+  （scn_b 96 B > ramp 64 B、scn_c 320 B < ramp 512 B、scn_a は
+  同値 128 B）。
 
 ### per-block 時間（iter/64、中央値）
 
@@ -173,9 +177,12 @@ iter 時間を 64 で割った per-block 換算。
   ほぼ同率（ramp ≈0.8 ns/sample-stream）だが、block あたりの絶対
   時間はサンプル数に比例して縮む。per-block 固定費（produce の
   boundary 走査・cursor 初期化）が相対的に重くなる分、stride_512
-  のような疎 grid では produce が 13.9 ns/block と最小になる —
-  小 block でも全方式が block 周期（128 f = 2.67 ms）の 0.04% 未満
-  に収まる。
+  のような疎 grid では produce が 13.9 ns/block と最小になる。
+  block 周期（128 f = 2.67 ms、0.04% ≈ 1.07 µs）に対し、consume
+  全経路と f64 wire の produce は閾値内に収まる。f32 buffer
+  produce（≈1.07 µs/block ≈0.040%）と oracle reference
+  （≈1.42 µs/block ≈0.053%）は境界上〜微超過だが、1% 予算を
+  大きく下回る。
 - **SCN-C（16 stream）**: ほぼ線列スケーリングを確認。buffer の
   wire は 64 KB/block（SCN-A の ×4、予測通り）。consume は全方式
   stream 数に比例（ramp 6.80 µs、chunks stride32 6.81 µs）。
@@ -322,7 +329,9 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
 - [x] 既存 control 契約（#186/#190/#196/#307/#1200）の型・doc・
   wire 形状を変更していない（additive のみ）
 - [x] 未計測項目を実測と偽っていない — backend capability の数値は
-  全て `None`/0、SCN-B/C/D は「定義のみ」と明記
+  全て `None`/0 のまま（未認定 backend を `Verified` に見せない）。
+  SCN-B/C/D は 2026-12-12 run で実測済み（§3b と
+  `evidence/rf318/control_delivery_poc-bench-2026-12-12.txt` 参照）
 - [x] `docs/designs/README.md` index に本書の行を追加
 - [x] 2026-12-12 slice: SCN-B/C/D scenario・`SegmentLawDelivery`
   （SCN-D 宣言精度評価）・`F32BufferDelivery`（f32 wire）を
