@@ -47,7 +47,11 @@
 //! a boundary exactly at a block edge fires once, in the block that
 //! contains it. Beat→frame conversion is exact `i128` ceiling
 //! division: `frames = ceil(delta_beats * sample_rate * 60000 /
-//! bpm_milli)`. Each block derives its click offsets
+//! bpm_milli)`. The ABI wire quantizes the delivered beat position
+//! to a 2³¹-per-beat grid, so a wire-sourced delta that lands within
+//! ~2⁻³¹ beat of an integer frame snaps to that integer instead of
+//! ceiling one frame late (ruviform#1263). Each block derives its
+//! click offsets
 //! from its own block-start transport snapshot, so no click state
 //! crosses block boundaries; `Stopped`/`Paused`, missing musical
 //! info, or a zero tempo produce silence on the click path.
@@ -84,6 +88,13 @@ pub(crate) const CLICK_AMP: f32 = 0.5;
 /// a hostile tempo cannot spin the scheduler; excess boundaries are
 /// dropped (defined, deterministic).
 const MAX_CLICKS_PER_BLOCK: usize = 512;
+
+/// Denominator of the beat-position grid the ABI wire delivers —
+/// CLAP `BeatTime` fixed-point and the VST3 fixture's
+/// `projectTimeMusic` requantization are both 2³¹ per beat, so the
+/// exact position read here can sit almost one grid step (~2⁻³¹
+/// beat) off the host's true rational (ruviform#1263).
+const WIRE_BEAT_GRID: i128 = 1 << 31;
 
 /// `2^(n/12)` for `n = 0..=11` — correctly-rounded `f64` literals, so
 /// `SEMITONE[i] * 2^octave` is exact IEEE-754 arithmetic on every
@@ -331,13 +342,16 @@ impl TestInstrumentCore {
         // Position as an exact rational beat count `pos_num / pos_den`:
         // prefer the sub-tick exact position the ABI path attaches;
         // the `(position_ticks, ppqn)` fallback reduces to the
-        // pre-exact tick arithmetic bit-for-bit.
-        let (pos_num, pos_den) = match transport.exact_musical_position() {
+        // pre-exact tick arithmetic bit-for-bit. `wire_quantized`
+        // marks the positions that crossed the ABI's 2³¹-per-beat
+        // grid — the only ones carrying quantization noise to snap.
+        let (pos_num, pos_den, wire_quantized) = match transport.exact_musical_position() {
             Some(exact) => (
                 i128::from(exact.numerator()),
                 i128::from(exact.denominator()),
+                true,
             ),
-            None => (i128::from(musical.position_ticks), ppqn),
+            None => (i128::from(musical.position_ticks), ppqn, false),
         };
         let rate = i128::from(self.sample_rate);
         // First integer beat at or after the block-start position —
@@ -353,7 +367,20 @@ impl TestInstrumentCore {
             let delta_num = boundary * pos_den - pos_num;
             let num = delta_num * rate * 60_000;
             let den = pos_den * bpm_milli;
-            let frame = num.div_euclid(den) + i128::from(num.rem_euclid(den) != 0);
+            let quotient = num.div_euclid(den);
+            let remainder = num.rem_euclid(den);
+            // `remainder / den` frames past `quotient`. A
+            // wire-quantized position can sit almost one grid step
+            // (~2⁻³¹ beat ≈ `pos_den * rate * 60_000 / 2³¹` remainder
+            // units) off the host's true rational; a delta inside
+            // that window above an integer frame is the integer plus
+            // wire noise, and `ceil` alone would fire one frame late
+            // (ruviform#1263). Snap those to the integer — genuine
+            // fractions keep ceiling semantics, as does the tick-grid
+            // fallback, which carries no wire noise to correct.
+            let within_wire_noise =
+                wire_quantized && remainder * WIRE_BEAT_GRID <= pos_den * rate * 60_000;
+            let frame = quotient + i128::from(remainder != 0 && !within_wire_noise);
             if frame >= i128::from(u32::try_from(frames).unwrap_or(u32::MAX)) {
                 break;
             }
@@ -818,6 +845,61 @@ mod tests {
         run_block(&mut processor, &mut second, &[], Some(on_boundary));
         assert_eq!(second[0][0], CLICK_AMP);
         assert!(second[0][1..].iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn wire_quantized_position_keeps_integer_frame_click() {
+        // ruviform#1263 signature (synvelis TIM-03 production
+        // `delta 3` seek): the host's true position is 3837/480
+        // beats — exactly 192 frames before beat 8 at 93.75 BPM and
+        // 48 kHz — but the ABI wire delivers it on the 2³¹-per-beat
+        // grid as 17166447411/2147483648, ~9.3e-11 beat early. The
+        // beat delta then computes to 192.0000029 frames and bare
+        // `ceil` fires one frame late; the wire-noise snap keeps
+        // the integer frame.
+        let mut processor = prepared();
+        let transport = playing_transport(7_674, 93_750)
+            .with_exact_musical_position(BeatPosition::new(17_166_447_411, 2_147_483_648).unwrap());
+        let mut output = [vec![0.0_f32; 256]];
+        run_block(&mut processor, &mut output, &[], Some(transport));
+        assert_eq!(output[0][192], CLICK_AMP);
+        assert!(output[0][..192].iter().all(|&s| s == 0.0));
+        assert!(output[0][193..].iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn wire_quantized_position_snaps_at_fast_tempo() {
+        // ruviform#1263 s1 signature (W128/B0): 7.4 beats at
+        // 3000 BPM is exactly 576 frames before beat 8 (960
+        // frames/beat at 48 kHz); the wire delivers
+        // 15891378995/2147483648, ~9.3e-11 beat early, so the delta
+        // computes to 576.0000001 frames — `ceil` alone fires at
+        // 577.
+        let mut processor = prepared();
+        let transport = playing_transport(7_104, 3_000_000)
+            .with_exact_musical_position(BeatPosition::new(15_891_378_995, 2_147_483_648).unwrap());
+        let mut output = [vec![0.0_f32; 1024]];
+        run_block(&mut processor, &mut output, &[], Some(transport));
+        assert_eq!(output[0][576], CLICK_AMP);
+        assert!(output[0][..576].iter().all(|&s| s == 0.0));
+        assert!(output[0][577..].iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn genuine_fractional_delta_keeps_ceil() {
+        // Guard against over-snapping: a delta genuinely half a
+        // frame past the integer keeps ceiling semantics — the
+        // wire-noise window (~2⁻³¹ beat) must not swallow real
+        // fractions. Position 8 - 77/12288 beats → delta 77/12288
+        // beats → exactly 192.5 frames at 93.75 BPM / 48 kHz.
+        let mut processor = prepared();
+        let transport = playing_transport(7_677, 93_750)
+            .with_exact_musical_position(BeatPosition::new(98_227, 12_288).unwrap());
+        let mut output = [vec![0.0_f32; 256]];
+        run_block(&mut processor, &mut output, &[], Some(transport));
+        assert_eq!(output[0][193], CLICK_AMP);
+        assert!(output[0][..193].iter().all(|&s| s == 0.0));
+        assert!(output[0][194..].iter().all(|&s| s == 0.0));
     }
 
     #[test]
