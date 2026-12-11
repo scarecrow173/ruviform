@@ -4,13 +4,24 @@
 //! This module carries the *representation-independent* contract
 //! surface fixed by
 //! `docs/designs/issue-318-audio-rate-control-delivery-design.md`
-//! (decisions D2–D5): the delivery precision classes, the audio-rate
-//! control stream segment contract, the interpolation/quantization
-//! vocabulary, and the consumer-side delivery request/policy types.
-//! The wire encoding that carries a [`ControlStreamSegment`] to a
-//! plugin — Param Ramp / Event Chunks / Per-sample Buffer — is **not**
-//! fixed here; the Issue #318 PoC/benchmark slice selects it and a
-//! later slice wires the delivery path.
+//! (decisions D2–D5) plus the wire materialization contract fixed by
+//! `docs/adr/issue-318-audio-rate-control-chunk-wire.md`: the delivery
+//! precision classes, the audio-rate control stream segment contract,
+//! the interpolation/quantization vocabulary, the consumer-side
+//! delivery request/policy types, and the **Event Chunks** wire —
+//! segments sampled onto a declared absolute control-tick grid and
+//! carried as ordinary [`EventKind::ParamValue`] events (zero new wire
+//! types). Param Ramp / Per-sample Buffer remain non-canonical
+//! alternatives for cooperative backends; the ADR records why they
+//! are not the V1 wire.
+//!
+//! Chunk events are wire-indistinguishable from authored
+//! `ParamValue` events, so the [`ControlDeliveryClass`] a chunk
+//! delivery achieves is a property of the *declared grid*, not of
+//! the events: [`ControlChunkGrid::delivered_class`] is the single
+//! authority — per-sample stride (`1`) reaches
+//! [`ControlDeliveryClass::AudioRateStream`], every coarser stride is
+//! honestly [`ControlDeliveryClass::FrameAccurateEvent`].
 //!
 //! ## Honesty rules (design D8)
 //!
@@ -53,9 +64,10 @@
 //! [`ParamWriteMeans::TimedEvent`]: crate::ParamWriteMeans::TimedEvent
 //! [`ParamWriteMeans::AudioRateStream`]: crate::ParamWriteMeans::AudioRateStream
 
-use ruviform_media_core::{MediaTime, PlanGeneration};
+use ruviform_media_core::{MediaTime, PlanGeneration, TimeBase, media_time_ticks};
 
 use crate::param::{ParamId, ParamValue};
+use crate::{Event, EventKind, EventList, ParamEvent};
 
 /// The precision class a control value reaches the plugin at —
 /// product-neutral vocabulary (design D2).
@@ -260,6 +272,482 @@ pub struct ControlStreamSegment {
     pub plan_generation: PlanGeneration,
 }
 
+// ---------------------------------------------------------------------------
+// Event Chunks wire materialization (ADR-20261211-rf318-control-chunk-wire)
+// ---------------------------------------------------------------------------
+
+/// The declared absolute control-tick grid the Event Chunks wire
+/// samples segments on.
+///
+/// One chunk boundary lands on every `stride_frames` frame ticks of
+/// the plan's `frame_base` coordinate (`tick.rem_euclid(stride) ==
+/// 0`), anchored at absolute tick 0 — the
+/// [`ControlRateDomain::TransportFrame`] grid. The absolute anchor is
+/// what keeps chunk positions stable across seek/loop/tempo-plan
+/// changes: the same tick always yields the same grid point.
+///
+/// `stride_frames == 1` is the dense limit (one chunk per frame) —
+/// the only stride that can carry the
+/// [`ControlDeliveryClass::AudioRateStream`] claim (see
+/// [`Self::delivered_class`]). Coarser strides deliver
+/// [`ControlDeliveryClass::FrameAccurateEvent`] precision and must
+/// never be reported as audio-rate.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ControlChunkGrid {
+    stride_frames: u32,
+}
+
+impl ControlChunkGrid {
+    /// Creates a grid with the given `stride_frames`; `None` for a
+    /// zero stride — a zero stride is not a grid.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn new(stride_frames: u32) -> Option<Self> {
+        if stride_frames == 0 {
+            None
+        } else {
+            Some(Self { stride_frames })
+        }
+    }
+
+    /// The declared stride in frame ticks.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn stride_frames(self) -> u32 {
+        self.stride_frames
+    }
+
+    /// Upper bound on grid points inside *any* half-open window of
+    /// `call_frames` frames — `ceil(call_frames / stride)` for
+    /// nonzero windows, `0` for an empty one. The bound is exact: a
+    /// window can always be positioned to contain that many points.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure integer math.
+    #[must_use]
+    pub const fn max_grid_points(self, call_frames: u32) -> usize {
+        if call_frames == 0 {
+            0
+        } else {
+            ((call_frames - 1) / self.stride_frames) as usize + 1
+        }
+    }
+
+    /// Conservative per-call chunk count bound — every grid point
+    /// covered by every supplied segment emits one event. This is the
+    /// activation-time scratch sizing figure (design D6): capacity is
+    /// `max_events_per_call(call max, stream limit)` events, allocated
+    /// once and never grown on the RT path.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure integer math.
+    #[must_use]
+    pub const fn max_events_per_call(self, call_frames: u32, segment_count: usize) -> usize {
+        self.max_grid_points(call_frames)
+            .saturating_mul(segment_count)
+    }
+
+    /// Whether the grid samples at per-sample density —
+    /// `stride_frames == 1`, one chunk per frame tick.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn per_sample(self) -> bool {
+        self.stride_frames == 1
+    }
+
+    /// The [`ControlDeliveryClass`] chunk delivery on this grid
+    /// honestly achieves — the executable form of the ADR's
+    /// class-attribution rule:
+    ///
+    /// - `stride_frames == 1` ([`Self::per_sample`]): every frame
+    ///   offset receives the law-evaluated `f64` value, so the
+    ///   delivered signal is per-sample continuous-law delivery —
+    ///   [`ControlDeliveryClass::AudioRateStream`]. Frame ticks *are*
+    ///   audio-sample indices at the transport rate, so `frame_offset`
+    ///   positioning is already sample-exact; the residual deviation
+    ///   from the ideal continuous law is bounded by `max_slope × 1
+    ///   frame`, the irreducible sample-grid quantization every
+    ///   digital delivery carries (reported via the consumer's
+    ///   `ErrorBudget`). The class's sub-frame branch stays
+    ///   unexpressed — no supported plugin ABI carries sub-sample
+    ///   parameter timing — but its "または per-sample" branch is
+    ///   satisfied.
+    /// - `stride_frames > 1`: updates arrive every `stride` frames —
+    ///   [`ControlDeliveryClass::FrameAccurateEvent`] precision, the
+    ///   same mechanics as `TimedEvent` delivery (integer frame
+    ///   offsets, `f64` values) with stream provenance and the
+    ///   `max_slope × stride` deviation bound carried by the
+    ///   segment/request contract. This is also the wire image of the
+    ///   design D5 `AudioRateStream → FrameAccurateEvent` consented
+    ///   degradation — honest labeling, never an audio-rate claim.
+    ///
+    /// Chunk events are wire-indistinguishable from authored
+    /// `ParamValue` events, so this label comes from the *declared
+    /// grid*, never from inspecting delivered events — and the
+    /// `AudioRateStream` claim still requires the capability row's
+    /// `Verified` certification (design D8).
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn delivered_class(self) -> ControlDeliveryClass {
+        if self.per_sample() {
+            ControlDeliveryClass::AudioRateStream
+        } else {
+            ControlDeliveryClass::FrameAccurateEvent
+        }
+    }
+}
+
+/// A [`ControlStreamSegment`] resolved into the plan's frame-tick
+/// domain — the input [`materialize_control_chunks`] consumes.
+///
+/// Resolution happens once per call (or once at plan build) through
+/// the single position authority [`media_time_ticks`]; this type
+/// carries only what emission needs: the absolute tick range
+/// (`end` exclusive), the target and the declared value function.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ResolvedControlSegment {
+    /// The controlled parameter.
+    pub target: ParamId,
+    /// Absolute frame-tick position where the segment starts.
+    pub start_tick: i64,
+    /// Absolute frame-tick position where the segment ends
+    /// (exclusive — the last emitted grid point is `< end_tick`).
+    pub end_tick: i64,
+    /// The interval's declared value function.
+    pub shape: ControlShape,
+}
+
+/// The defined outcome of [`resolve_control_segments`]: how many
+/// segments were written plus one counter per skip reason. Nothing
+/// is silently dropped — every input segment lands in exactly one
+/// counter (the `ChaseStats`/`MergeOutcome` "show the loss" rule).
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ControlResolveStats {
+    /// Segments written to the output slice.
+    pub resolved: usize,
+    /// `plan_generation` did not match the live plan — the existing
+    /// stale-generation vocabulary applies unchanged.
+    pub stale_segments: usize,
+    /// `domain` is not [`ControlRateDomain::TransportFrame`] — the V1
+    /// chunk grid cannot express `AudioSample`/`DeclaredControlTick`
+    /// positions and they are not silently reinterpreted.
+    pub unsupported_domain_segments: usize,
+    /// The declared interpolation law is not one this revision can
+    /// materialize (`Step`/`Linear` only) — never approximated with
+    /// another law (design D4).
+    pub unsupported_law_segments: usize,
+    /// An endpoint did not convert exactly into `frame_base` ticks
+    /// through [`media_time_ticks`] — no `f64` seconds fallback.
+    pub unrepresentable_segments: usize,
+    /// `start >= end` after resolution — an empty interval emits no
+    /// chunks.
+    pub degenerate_segments: usize,
+    /// The declared quantization rule has no defined materialization
+    /// (`Enumerated`'s legal-value payload is not yet fixed) — never
+    /// approximated (design D8).
+    pub unmaterializable_segments: usize,
+    /// Segments that resolved cleanly but did not fit the output
+    /// slice — the activation-time capacity bound was undersized.
+    pub capacity_dropped: usize,
+}
+
+/// Resolves `segments` into `frame_base` ticks and filters them to
+/// what the Event Chunks wire can materialize.
+///
+/// Each segment is classified exactly once, in this order:
+///
+/// 1. `plan_generation != live_plan_generation` →
+///    [`ControlResolveStats::stale_segments`].
+/// 2. `domain != TransportFrame` →
+///    [`ControlResolveStats::unsupported_domain_segments`].
+/// 3. Interpolation law outside `Step`/`Linear` →
+///    [`ControlResolveStats::unsupported_law_segments`].
+/// 4. `Enumerated` quantization →
+///    [`ControlResolveStats::unmaterializable_segments`].
+/// 5. Either endpoint fails exact [`media_time_ticks`] conversion →
+///    [`ControlResolveStats::unrepresentable_segments`].
+/// 6. `start_tick >= end_tick` →
+///    [`ControlResolveStats::degenerate_segments`].
+/// 7. Otherwise written to `out` (or counted in
+///    [`ControlResolveStats::capacity_dropped`] when `out` is full).
+///
+/// Pure, allocation-free, deterministic — same inputs produce the
+/// same output and the same counters (design D7).
+///
+/// **RT contract:** RT-suitable — bounded scan, allocation-free.
+#[must_use]
+pub fn resolve_control_segments(
+    segments: &[ControlStreamSegment],
+    frame_base: TimeBase,
+    live_plan_generation: PlanGeneration,
+    out: &mut [ResolvedControlSegment],
+) -> ControlResolveStats {
+    let mut stats = ControlResolveStats::default();
+    for segment in segments {
+        if segment.plan_generation != live_plan_generation {
+            stats.stale_segments += 1;
+            continue;
+        }
+        if segment.domain != ControlRateDomain::TransportFrame {
+            stats.unsupported_domain_segments += 1;
+            continue;
+        }
+        if !matches!(
+            segment.shape.interpolation,
+            ControlInterpolation::Step | ControlInterpolation::Linear
+        ) {
+            stats.unsupported_law_segments += 1;
+            continue;
+        }
+        if matches!(
+            segment.shape.quantization,
+            Some(ParamQuantization::Enumerated)
+        ) {
+            stats.unmaterializable_segments += 1;
+            continue;
+        }
+        let (Some(start_tick), Some(end_tick)) = (
+            media_time_ticks(segment.start, frame_base),
+            media_time_ticks(segment.end, frame_base),
+        ) else {
+            stats.unrepresentable_segments += 1;
+            continue;
+        };
+        if start_tick >= end_tick {
+            stats.degenerate_segments += 1;
+            continue;
+        }
+        let resolved = ResolvedControlSegment {
+            target: segment.target,
+            start_tick,
+            end_tick,
+            shape: segment.shape,
+        };
+        match out.get_mut(stats.resolved) {
+            Some(slot) => {
+                *slot = resolved;
+                stats.resolved += 1;
+            }
+            None => stats.capacity_dropped += 1,
+        }
+    }
+    stats
+}
+
+/// The emitted chunk stream for one physical call — an
+/// [`EventList`]-legal event slice plus the count of values that
+/// could not be materialized.
+///
+/// **RT contract:** RT-suitable — borrows caller scratch, `Copy`
+/// fields only.
+#[derive(Debug)]
+pub struct ControlChunkDelivery<'a> {
+    /// Process-start-relative events — sorted, `offset <
+    /// call_frames`, zero new wire types (ordinary
+    /// [`EventKind::ParamValue`] events).
+    pub events: EventList<'a>,
+    /// Grid points where the evaluated value could not be emitted —
+    /// unreachable for segments produced by
+    /// [`resolve_control_segments`] (its filters guarantee a
+    /// materializable law and quantization), counted defensively so
+    /// a hand-built `ResolvedControlSegment` cannot fail silently.
+    pub skipped_values: usize,
+}
+
+/// Samples `segments` onto `grid` inside the call window
+/// `[call_start_tick, call_start_tick + call_frames)` and writes the
+/// resulting [`EventKind::ParamValue`] events into `scratch`.
+///
+/// For every grid point `tick` (`tick.rem_euclid(stride) == 0`,
+/// anchored at absolute tick 0) and every segment covering `tick`
+/// (`start_tick <= tick < end_tick`, end-exclusive), one event is
+/// emitted at `frame_offset = tick - call_start_tick` carrying the
+/// declared law evaluated at segment-relative `progress`, with the
+/// declared quantization applied and [`ParamValue`]'s finite
+/// `[0,1]` clamp as the last step. Events come out in non-decreasing
+/// offset order because grid points ascend and segments are scanned
+/// in input order at each point — `EventList::new`'s sorted/offset
+/// contract is satisfied by construction.
+///
+/// The value a plugin holds *between* chunk points is the previous
+/// event's value — zero-order hold, the same semantics the existing
+/// `EventList` path already defines. The staircase deviation from
+/// the declared law is bounded by `max_slope × stride` and reported
+/// through the grid's [`ControlChunkGrid::delivered_class`] and the
+/// consumer's `ErrorBudget`, never hidden.
+///
+/// Returns `None` — a defined rejection, never a partial list —
+/// when:
+///
+/// - `call_start_tick + call_frames` overflows `i64`, or
+/// - `scratch` is smaller than the chunk count the window produces
+///   (the caller under-sized the activation-time capacity bound), or
+/// - the emitted slice somehow violates `EventList`'s invariants
+///   (unreachable by construction; checked, not assumed).
+///
+/// A window whose first grid point would land beyond `i64::MAX`
+/// (i.e. `call_start_tick` sits within `stride` of the top of the
+/// tick range) contains no representable grid point and yields an
+/// empty [`EventList`] — not an error. All tick arithmetic is
+/// overflow-safe: window ends and grid advancement use
+/// `checked_add`, and law `progress` is computed in `i128` so
+/// hand-built segments spanning the full `i64` range cannot wrap.
+///
+/// Pure, allocation-free, deterministic — same segments, window,
+/// grid and scratch length produce the same event sequence (design
+/// D6/D7).
+///
+/// **RT contract:** RT-suitable — bounded grid × segment scan,
+/// caller-scratch writes only, no allocation.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "frame ticks are i64; progress ratios are computed in i128 then narrowed to f64, which is exact to f64 precision for any representable media duration"
+)]
+pub fn materialize_control_chunks<'a>(
+    segments: &[ResolvedControlSegment],
+    call_start_tick: i64,
+    call_frames: u32,
+    grid: ControlChunkGrid,
+    scratch: &'a mut [Event],
+) -> Option<ControlChunkDelivery<'a>> {
+    let call_end = call_start_tick.checked_add(i64::from(call_frames))?;
+    let stride = i64::from(grid.stride_frames());
+    let rem = call_start_tick.rem_euclid(stride);
+    // First grid point >= call_start_tick. `stride - rem` is always
+    // in `1..=stride` here (rem_euclid of a positive stride), so the
+    // add can only overflow when call_start sits within `stride` of
+    // i64::MAX — in which case no grid point exists inside the
+    // representable range and the window is empty of chunks.
+    let first_tick = if rem == 0 {
+        Some(call_start_tick)
+    } else {
+        call_start_tick.checked_add(stride - rem)
+    };
+    let Some(mut tick) = first_tick else {
+        let events = EventList::new(&[], call_frames).ok()?;
+        return Some(ControlChunkDelivery {
+            events,
+            skipped_values: 0,
+        });
+    };
+    let mut written = 0_usize;
+    let mut skipped_values = 0_usize;
+    while tick < call_end {
+        let Ok(offset) = u32::try_from(tick - call_start_tick) else {
+            break;
+        };
+        for segment in segments {
+            // Coverage implies start_tick <= tick < end_tick, hence
+            // end_tick > start_tick — the i128 span is always >= 1.
+            if tick < segment.start_tick || tick >= segment.end_tick {
+                continue;
+            }
+            let span = (i128::from(segment.end_tick) - i128::from(segment.start_tick)) as f64;
+            let progress = (i128::from(tick) - i128::from(segment.start_tick)) as f64 / span;
+            let Some(mut value) = segment.shape.law_value(progress) else {
+                skipped_values += 1;
+                continue;
+            };
+            if let Some(quantization) = segment.shape.quantization {
+                let Some(quantized) = quantization.apply(value) else {
+                    skipped_values += 1;
+                    continue;
+                };
+                value = quantized;
+            }
+            let Ok(param_value) = ParamValue::new(value) else {
+                skipped_values += 1;
+                continue;
+            };
+            let slot = scratch.get_mut(written)?;
+            *slot = Event::new(
+                offset,
+                EventKind::ParamValue(ParamEvent {
+                    param_id: segment.target,
+                    value: param_value,
+                }),
+            );
+            written += 1;
+        }
+        let Some(next) = tick.checked_add(stride) else {
+            break;
+        };
+        tick = next;
+    }
+    let events = EventList::new(&scratch[..written], call_frames).ok()?;
+    Some(ControlChunkDelivery {
+        events,
+        skipped_values,
+    })
+}
+
+impl ControlShape {
+    /// Evaluates the declared interpolation law at segment-relative
+    /// `progress` — `0.0` at the segment start, approaching `1.0` at
+    /// the (exclusive) end. `Step` ignores `progress` and holds
+    /// `start_value` (zero-order hold); `Linear` lerps the endpoint
+    /// values.
+    ///
+    /// Returns `None` for interpolation laws this revision does not
+    /// define — callers must treat that as unmaterializable and never
+    /// approximate with another law (design D4/D8). The match stays
+    /// exhaustive on purpose: adding a [`ControlInterpolation`] law
+    /// is a compile error here until its materialization semantics are
+    /// decided — a new law can never silently fall into a catch-all.
+    /// Quantization is *not* applied here; [`ParamQuantization::apply`]
+    /// is the separate, explicit step.
+    ///
+    /// **RT contract:** RT-suitable — pure `f64` math.
+    #[must_use]
+    pub fn law_value(&self, progress: f64) -> Option<f64> {
+        match self.interpolation {
+            ControlInterpolation::Step => Some(self.start_value.get()),
+            ControlInterpolation::Linear => Some(
+                self.start_value.get() + (self.end_value.get() - self.start_value.get()) * progress,
+            ),
+        }
+    }
+}
+
+impl ParamQuantization {
+    /// Applies the reported quantization rule to a delivered `value`.
+    ///
+    /// `Continuous` is the identity. `Stepped { steps }` snaps `value`
+    /// to the `steps` uniformly spaced levels over `[0.0, 1.0]`
+    /// inclusive — denominator `steps - 1`, endpoints included. A
+    /// `steps < 2` payload (constructible because the variant fields
+    /// are public) is unmaterializable, not clamped into a fake rule.
+    /// `Enumerated` returns `None` — the legal-value payload is not
+    /// yet defined and the rule must not be approximated (design
+    /// D8). The match stays exhaustive on purpose: adding a
+    /// [`ParamQuantization`] rule is a compile error here until its
+    /// materialization semantics are decided.
+    ///
+    /// **RT contract:** RT-suitable — pure `f64` math.
+    #[must_use]
+    pub fn apply(&self, value: f64) -> Option<f64> {
+        match self {
+            Self::Continuous => Some(value),
+            Self::Stepped { steps } => {
+                if *steps < 2 {
+                    return None;
+                }
+                let levels = f64::from(*steps - 1);
+                Some(((value * levels).round() / levels).clamp(0.0, 1.0))
+            }
+            Self::Enumerated => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,5 +811,524 @@ mod tests {
         assert_eq!(domain, ControlRateDomain::AudioSample);
         let law = ControlInterpolation::Step;
         assert_eq!(law, ControlInterpolation::Step);
+    }
+
+    // ---- Event Chunks wire materialization ----
+
+    fn base() -> TimeBase {
+        TimeBase::sample_rate(48_000).unwrap()
+    }
+
+    fn shape_with(
+        interpolation: ControlInterpolation,
+        quantization: Option<ParamQuantization>,
+    ) -> ControlShape {
+        ControlShape {
+            start_value: ParamValue::new(0.25).unwrap(),
+            end_value: ParamValue::new(0.75).unwrap(),
+            interpolation,
+            quantization,
+        }
+    }
+
+    fn segment(target: u32, start: i64, end: i64, shape: ControlShape) -> ControlStreamSegment {
+        ControlStreamSegment {
+            target: ParamId(target),
+            start: MediaTime::new(start, base()),
+            end: MediaTime::new(end, base()),
+            domain: ControlRateDomain::TransportFrame,
+            shape,
+            plan_generation: PlanGeneration::new(1),
+        }
+    }
+
+    fn resolved(
+        target: u32,
+        start_tick: i64,
+        end_tick: i64,
+        shape: ControlShape,
+    ) -> ResolvedControlSegment {
+        ResolvedControlSegment {
+            target: ParamId(target),
+            start_tick,
+            end_tick,
+            shape,
+        }
+    }
+
+    fn param_value_of(event: Event) -> ParamValue {
+        match event.kind() {
+            EventKind::ParamValue(param) => param.value,
+            _ => panic!("chunk events are always ParamValue"),
+        }
+    }
+
+    #[test]
+    fn chunk_grid_bounds_match_worst_case_windows() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        assert_eq!(grid.stride_frames(), 32);
+        assert_eq!(grid.max_grid_points(0), 0);
+        assert_eq!(grid.max_grid_points(1), 1);
+        assert_eq!(grid.max_grid_points(32), 1);
+        assert_eq!(grid.max_grid_points(33), 2);
+        assert_eq!(grid.max_grid_points(512), 16);
+        assert_eq!(grid.max_grid_points(513), 17);
+        assert_eq!(grid.max_events_per_call(512, 4), 64);
+        assert_eq!(ControlChunkGrid::new(0), None);
+        // Stride == window length: at most one grid point fits.
+        assert_eq!(
+            ControlChunkGrid::new(u32::MAX)
+                .unwrap()
+                .max_grid_points(u32::MAX),
+            1
+        );
+        // Dense limit: every frame is a grid point.
+        assert_eq!(
+            ControlChunkGrid::new(1).unwrap().max_grid_points(u32::MAX),
+            usize::try_from(u32::MAX).unwrap()
+        );
+    }
+
+    #[test]
+    fn resolve_classifies_every_segment_exactly_once() {
+        let other_base = TimeBase::sample_rate(44_100).unwrap();
+        let good = segment(1, 0, 480, shape_with(ControlInterpolation::Step, None));
+        let stale = ControlStreamSegment {
+            plan_generation: PlanGeneration::new(2),
+            ..segment(2, 0, 480, shape_with(ControlInterpolation::Step, None))
+        };
+        let audio_domain = ControlStreamSegment {
+            domain: ControlRateDomain::AudioSample,
+            ..segment(3, 0, 480, shape_with(ControlInterpolation::Step, None))
+        };
+        let enumerated = segment(
+            4,
+            0,
+            480,
+            shape_with(
+                ControlInterpolation::Step,
+                Some(ParamQuantization::Enumerated),
+            ),
+        );
+        let unrepresentable = ControlStreamSegment {
+            start: MediaTime::new(1, other_base),
+            end: MediaTime::new(480, other_base),
+            ..segment(5, 0, 480, shape_with(ControlInterpolation::Step, None))
+        };
+        let degenerate = segment(6, 100, 100, shape_with(ControlInterpolation::Step, None));
+        let inverted = segment(7, 200, 100, shape_with(ControlInterpolation::Step, None));
+        let segments = [
+            good,
+            stale,
+            audio_domain,
+            enumerated,
+            unrepresentable,
+            degenerate,
+            inverted,
+        ];
+        let mut out = [ResolvedControlSegment {
+            target: ParamId(0),
+            start_tick: 0,
+            end_tick: 0,
+            shape: shape(),
+        }; 8];
+        let stats = resolve_control_segments(&segments, base(), PlanGeneration::new(1), &mut out);
+        assert_eq!(stats.resolved, 1);
+        assert_eq!(stats.stale_segments, 1);
+        assert_eq!(stats.unsupported_domain_segments, 1);
+        assert_eq!(stats.unmaterializable_segments, 1);
+        assert_eq!(stats.unrepresentable_segments, 1);
+        assert_eq!(stats.degenerate_segments, 2);
+        assert_eq!(stats.unsupported_law_segments, 0);
+        assert_eq!(stats.capacity_dropped, 0);
+        assert_eq!(out[0].target, ParamId(1));
+        assert_eq!(out[0].start_tick, 0);
+        assert_eq!(out[0].end_tick, 480);
+    }
+
+    #[test]
+    fn resolve_reports_capacity_drops_instead_of_writing_past_end() {
+        let segments = [
+            segment(1, 0, 480, shape_with(ControlInterpolation::Step, None)),
+            segment(2, 0, 480, shape_with(ControlInterpolation::Step, None)),
+        ];
+        let mut out = [ResolvedControlSegment {
+            target: ParamId(0),
+            start_tick: 0,
+            end_tick: 0,
+            shape: shape(),
+        }; 1];
+        let stats = resolve_control_segments(&segments, base(), PlanGeneration::new(1), &mut out);
+        assert_eq!(stats.resolved, 1);
+        assert_eq!(stats.capacity_dropped, 1);
+    }
+
+    #[test]
+    fn materialize_emits_chunks_on_absolute_grid_within_call_window() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let segments = [resolved(9, 0, 512, shape())];
+        let mut scratch = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ); 64];
+        let delivery = materialize_control_chunks(&segments, 0, 512, grid, &mut scratch)
+            .expect("scratch is sized above the bound");
+        let events = delivery.events.as_slice();
+        assert_eq!(events.len(), 16);
+        assert_eq!(delivery.skipped_values, 0);
+        for (event, index) in events.iter().copied().zip(0..16_u32) {
+            assert_eq!(event.frame_offset(), index * 32);
+            assert_eq!(
+                param_value_of(event).get(),
+                0.25 + 0.5 * (f64::from(index * 32) / 512.0)
+            );
+        }
+        // Absolute anchor: a non-grid-aligned call start still lands on
+        // absolute multiples of the stride, expressed call-relative.
+        // The segment ends at tick 512, so the grid point at 512 is
+        // excluded and only 15 of the window's 16 grid points emit.
+        let delivery = materialize_control_chunks(&segments, 10, 512, grid, &mut scratch)
+            .expect("scratch is sized above the bound");
+        let events = delivery.events.as_slice();
+        assert_eq!(events.len(), 15);
+        assert_eq!(events[0].frame_offset(), 22); // tick 32 - call start 10
+        assert_eq!(events[14].frame_offset(), 470); // tick 480 - call start 10
+    }
+
+    #[test]
+    fn materialize_respects_half_open_segment_boundaries() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        // Segment covers [0, 256): grid points 0..=224 emit, 256 does not.
+        let segments = [resolved(
+            1,
+            0,
+            256,
+            shape_with(ControlInterpolation::Step, None),
+        )];
+        let mut scratch = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ); 32];
+        let delivery = materialize_control_chunks(&segments, 0, 512, grid, &mut scratch).unwrap();
+        let events = delivery.events.as_slice();
+        assert_eq!(events.len(), 8);
+        assert_eq!(events.last().unwrap().frame_offset(), 224);
+        // A segment starting mid-window contributes only from its start.
+        let segments = [resolved(
+            1,
+            64,
+            512,
+            shape_with(ControlInterpolation::Step, None),
+        )];
+        let delivery = materialize_control_chunks(&segments, 0, 512, grid, &mut scratch).unwrap();
+        let events = delivery.events.as_slice();
+        assert_eq!(events.len(), 14);
+        assert_eq!(events[0].frame_offset(), 64);
+    }
+
+    #[test]
+    fn materialize_step_law_holds_start_value_at_every_chunk() {
+        let grid = ControlChunkGrid::new(64).unwrap();
+        let segments = [resolved(
+            3,
+            0,
+            512,
+            shape_with(ControlInterpolation::Step, None),
+        )];
+        let mut scratch = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ); 16];
+        let delivery = materialize_control_chunks(&segments, 0, 512, grid, &mut scratch).unwrap();
+        for event in delivery.events.iter() {
+            assert_eq!(param_value_of(event).get(), 0.25);
+        }
+    }
+
+    #[test]
+    fn materialize_applies_declared_quantization() {
+        let grid = ControlChunkGrid::new(8).unwrap();
+        // Linear 0.25 -> 0.75 is impossible to express with these
+        // endpoints; use a dedicated 0 -> 1 ramp for clean levels.
+        let ramp = ControlShape {
+            start_value: ParamValue::new(0.0).unwrap(),
+            end_value: ParamValue::new(1.0).unwrap(),
+            interpolation: ControlInterpolation::Linear,
+            quantization: ParamQuantization::stepped(2),
+        };
+        let segments = [resolved(5, 0, 64, ramp)];
+        let mut scratch = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ); 16];
+        let delivery = materialize_control_chunks(&segments, 0, 64, grid, &mut scratch).unwrap();
+        let values: Vec<f64> = delivery
+            .events
+            .iter()
+            .map(|event| param_value_of(event).get())
+            .collect();
+        // progress = tick/64 at ticks 0,8,...,56 -> 0,.125,...,.875;
+        // two levels {0,1} snap at the 0.5 midpoint.
+        assert_eq!(values, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn materialize_counts_unmaterializable_values_instead_of_failing() {
+        let grid = ControlChunkGrid::new(8).unwrap();
+        // A hand-built segment can carry a quantization the resolver
+        // would have filtered; the emitter counts, never approximates.
+        let segments = [resolved(
+            5,
+            0,
+            64,
+            shape_with(
+                ControlInterpolation::Step,
+                Some(ParamQuantization::Enumerated),
+            ),
+        )];
+        let mut scratch = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ); 16];
+        let delivery = materialize_control_chunks(&segments, 0, 64, grid, &mut scratch).unwrap();
+        assert!(delivery.events.is_empty());
+        assert_eq!(delivery.skipped_values, 8);
+    }
+
+    #[test]
+    fn materialize_rejects_undersized_scratch_and_empty_windows() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let segments = [resolved(9, 0, 512, shape())];
+        let mut scratch = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ); 4];
+        assert!(
+            materialize_control_chunks(&segments, 0, 512, grid, &mut scratch).is_none(),
+            "16 chunks cannot fit in 4 slots"
+        );
+        let mut scratch = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ); 16];
+        let delivery = materialize_control_chunks(&segments, 0, 0, grid, &mut scratch)
+            .expect("an empty window emits an empty list");
+        assert!(delivery.events.is_empty());
+        assert_eq!(delivery.skipped_values, 0);
+    }
+
+    #[test]
+    fn materialize_is_deterministic_for_identical_inputs() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let segments = [
+            resolved(1, 0, 300, shape_with(ControlInterpolation::Linear, None)),
+            resolved(2, 128, 512, shape_with(ControlInterpolation::Step, None)),
+        ];
+        let mut scratch_a = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ); 64];
+        let mut scratch_b = scratch_a;
+        let a = materialize_control_chunks(&segments, 0, 512, grid, &mut scratch_a).unwrap();
+        let b = materialize_control_chunks(&segments, 0, 512, grid, &mut scratch_b).unwrap();
+        assert_eq!(a.events.as_slice(), b.events.as_slice());
+        assert_eq!(a.skipped_values, b.skipped_values);
+    }
+
+    #[test]
+    fn chunked_linear_delivery_stays_within_slope_times_stride() {
+        // The staircase bound from the PoC report: a held chunk value
+        // deviates from the ideal law by at most slope * stride.
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let ramp = ControlShape {
+            start_value: ParamValue::new(0.0).unwrap(),
+            end_value: ParamValue::new(1.0).unwrap(),
+            interpolation: ControlInterpolation::Linear,
+            quantization: None,
+        };
+        let segments = [resolved(4, 0, 512, ramp)];
+        let mut scratch = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ); 64];
+        let delivery = materialize_control_chunks(&segments, 0, 512, grid, &mut scratch).unwrap();
+        let events = delivery.events.as_slice();
+        assert_eq!(events.len(), 16);
+        // Simulate zero-order hold over every frame and compare with
+        // the ideal law value = frame / 512.
+        let mut max_error = 0.0_f64;
+        let mut next_event = 0_usize;
+        let mut held = 0.0_f64;
+        for frame in 0..512_u32 {
+            if next_event < events.len() && events[next_event].frame_offset() == frame {
+                held = param_value_of(events[next_event]).get();
+                next_event += 1;
+            }
+            let ideal = f64::from(frame) / 512.0;
+            max_error = max_error.max((held - ideal).abs());
+        }
+        let bound = 32.0 / 512.0;
+        assert!(max_error < bound, "max error {max_error} exceeds {bound}");
+        assert!(max_error > 0.0, "the staircase is nonzero by construction");
+    }
+
+    #[test]
+    fn law_value_and_quantization_apply_cover_the_declared_vocabulary() {
+        let step = shape_with(ControlInterpolation::Step, None);
+        assert_eq!(step.law_value(0.0), Some(0.25));
+        assert_eq!(step.law_value(0.9), Some(0.25));
+        let linear = shape_with(ControlInterpolation::Linear, None);
+        assert_eq!(linear.law_value(0.0), Some(0.25));
+        assert_eq!(linear.law_value(0.5), Some(0.5));
+        assert_eq!(linear.law_value(1.0), Some(0.75));
+
+        assert_eq!(ParamQuantization::Continuous.apply(0.3), Some(0.3));
+        assert_eq!(
+            ParamQuantization::stepped(2).unwrap().apply(0.49),
+            Some(0.0)
+        );
+        assert_eq!(ParamQuantization::stepped(2).unwrap().apply(0.5), Some(1.0));
+        assert_eq!(ParamQuantization::stepped(3).unwrap().apply(0.3), Some(0.5));
+        assert_eq!(
+            ParamQuantization::stepped(3).unwrap().apply(-0.2),
+            Some(0.0)
+        );
+        assert_eq!(ParamQuantization::stepped(3).unwrap().apply(1.4), Some(1.0));
+        assert_eq!(ParamQuantization::Stepped { steps: 0 }.apply(0.5), None);
+        assert_eq!(ParamQuantization::Enumerated.apply(0.5), None);
+    }
+
+    #[test]
+    fn chunk_grid_delivered_class_follows_declared_stride() {
+        // Per-sample density is the only stride that can carry the
+        // AudioRateStream claim; every coarser stride is honestly
+        // FrameAccurateEvent — the D5 degradation image, not a
+        // silent audio-rate label.
+        let dense = ControlChunkGrid::new(1).unwrap();
+        assert!(dense.per_sample());
+        assert_eq!(
+            dense.delivered_class(),
+            ControlDeliveryClass::AudioRateStream
+        );
+        for stride in [2, 32, 512, u32::MAX] {
+            let grid = ControlChunkGrid::new(stride).unwrap();
+            assert!(!grid.per_sample());
+            assert_eq!(
+                grid.delivered_class(),
+                ControlDeliveryClass::FrameAccurateEvent
+            );
+        }
+    }
+
+    #[test]
+    fn materialize_is_overflow_safe_at_i64_tick_edges() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let step = shape_with(ControlInterpolation::Step, None);
+        let mut scratch = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ); 8];
+
+        // Window end itself overflows i64 -> defined rejection.
+        assert!(
+            materialize_control_chunks(
+                &[resolved(1, i64::MIN, i64::MAX, step)],
+                i64::MAX - 4,
+                8,
+                grid,
+                &mut scratch,
+            )
+            .is_none()
+        );
+
+        // First grid point would land beyond i64::MAX -> the window
+        // holds no representable grid point: empty delivery, not panic.
+        let delivery = materialize_control_chunks(
+            &[resolved(1, i64::MIN, i64::MAX, step)],
+            i64::MAX - 10,
+            8,
+            grid,
+            &mut scratch,
+        )
+        .expect("an unrepresentable grid point is an empty window");
+        assert!(delivery.events.is_empty());
+
+        // call_end fits but advancing the grid overflows -> the loop
+        // stops instead of wrapping.
+        let delivery = materialize_control_chunks(
+            &[resolved(1, i64::MAX - 100, i64::MAX, step)],
+            i64::MAX - 40,
+            32,
+            grid,
+            &mut scratch,
+        )
+        .unwrap();
+        // Only tick i64::MAX - 31 is a grid point inside
+        // [MAX-40, MAX-8): offset 9, then checked_add breaks.
+        assert_eq!(delivery.events.len(), 1);
+        assert_eq!(delivery.events.as_slice()[0].frame_offset(), 9);
+
+        // A segment spanning the full i64 range: progress is computed
+        // in i128, so the endpoint subtraction cannot wrap.
+        let ramp = ControlShape {
+            start_value: ParamValue::new(0.0).unwrap(),
+            end_value: ParamValue::new(1.0).unwrap(),
+            interpolation: ControlInterpolation::Linear,
+            quantization: None,
+        };
+        let delivery = materialize_control_chunks(
+            &[resolved(2, i64::MIN, i64::MAX, ramp)],
+            0,
+            4,
+            ControlChunkGrid::new(4).unwrap(),
+            &mut scratch,
+        )
+        .unwrap();
+        // tick 0 -> progress = 2^63 / (2^64 - 1) ~= 0.5.
+        let value = param_value_of(delivery.events.as_slice()[0]).get();
+        assert!((value - 0.5).abs() < 1e-6, "value {value}");
+
+        // Negative call start: the euclidean grid anchor still lands
+        // on absolute multiples of the stride.
+        let delivery = materialize_control_chunks(
+            &[resolved(3, i64::MIN, i64::MIN + 100, step)],
+            i64::MIN + 10,
+            32,
+            grid,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(delivery.events.len(), 1);
+        assert_eq!(delivery.events.as_slice()[0].frame_offset(), 22);
     }
 }
