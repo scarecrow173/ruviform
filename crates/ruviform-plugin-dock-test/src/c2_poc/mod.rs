@@ -635,18 +635,23 @@ fn measure_delivery(
             .map_or((640.0, 480.0), |r| {
                 (f64::from(r.width()), f64::from(r.height()))
             });
-        let _ = host.execute(HostCommand::SetGuiSize {
+        // Drain repaint-burst stragglers, then snapshot BEFORE the
+        // trigger: the frames a resize produces arrive during
+        // propagation, so a post-settle snapshot would count only
+        // spontaneous traffic and misread as "geometry delivered
+        // nothing". The 750 ms window covers the grow leg, the
+        // restore leg, and their propagation tails.
+        settle(150);
+        let g0 = sink.frame_count();
+        let grow = host.execute(HostCommand::SetGuiSize {
             handle,
             size: GuiSize {
                 width: w + 2.0,
                 height: h + 2.0,
             },
         });
-        settle(250);
-        let g0 = sink.frame_count();
         settle(500);
-        let geometry_frames = sink.frame_count() - g0;
-        let _ = host.execute(HostCommand::SetGuiSize {
+        let restore = host.execute(HostCommand::SetGuiSize {
             handle,
             size: GuiSize {
                 width: w,
@@ -654,8 +659,11 @@ fn measure_delivery(
             },
         });
         settle(250);
+        let geometry_frames = sink.frame_count() - g0;
         geometry = serde_json::json!({
             "trigger": "SetGuiSize(+2px) then restore",
+            "grow_result": format!("{grow:?}"),
+            "restore_result": format!("{restore:?}"),
             "frames_in_750ms": geometry_frames,
         });
     }
@@ -2820,6 +2828,26 @@ fn case_c1_6(
             }));
             continue;
         }
+        // Untriggered observation — the resize alone, no repaint
+        // trigger, for a bounded window. `SetGuiSize` is a
+        // synchronous wire round-trip, so the container/editor
+        // geometry is already applied when this window opens;
+        // frames or dim changes arriving here are spontaneous
+        // delivery. The triggered poll below then isolates
+        // repaint-driven propagation — separating "resize not
+        // propagated" from "no paint update" with a measured row
+        // instead of an asserted one.
+        let untriggered = {
+            let u0 = sink.frame_count();
+            let dims0 = sink.latest().map(|f| [f.width, f.height]);
+            settle(500);
+            let dims1 = sink.latest().map(|f| [f.width, f.height]);
+            serde_json::json!({
+                "window_ms": 500,
+                "frames": sink.frame_count() - u0,
+                "dims_changed": dims0 != dims1,
+            })
+        };
         // Controlled repaint trigger: separates "the plugin surface
         // produced no paint update" from "WGC delivery stopped" — the
         // same methodology as the C1.4 concealment rows.
@@ -2854,6 +2882,7 @@ fn case_c1_6(
             "wm_size_client": requested,
             "frame_dims": frame_dims,
             "repaint_triggered": true,
+            "untriggered": untriggered,
             "container_rect": win32::window_rect(container).ok().map(|r| [r.left, r.top, r.right, r.bottom]),
             "editor_size": editor_size,
             "latency_ms": latency_ms,
@@ -2865,6 +2894,14 @@ fn case_c1_6(
         }
     }
     let resized_count = steps.iter().filter(|s| s["resized"] == true).count();
+    let untriggered_dims = steps
+        .iter()
+        .filter(|s| s["untriggered"]["dims_changed"] == true)
+        .count();
+    let untriggered_frames: u64 = steps
+        .iter()
+        .filter_map(|s| s["untriggered"]["frames"].as_u64())
+        .sum();
     rec.row_json(
         "C1.6",
         "resize-pixel-change",
@@ -2876,7 +2913,8 @@ fn case_c1_6(
             "steps": steps,
         }),
         &format!(
-            "dock-resize → WM_SIZE → SetGuiSize → frame dims: {resized_count}/{} steps propagated end-to-end; dock pixels tracked each resize",
+            "dock-resize → WM_SIZE → SetGuiSize → frame dims: {resized_count}/{} steps propagated end-to-end under repaint trigger; untriggered 500ms windows: dims_changed={untriggered_dims}/{} frames={untriggered_frames}; dock pixels tracked each resize",
+            steps.len(),
             steps.len(),
         ),
     );
@@ -2962,6 +3000,15 @@ fn case_c1_7(
         let dock_monitor_after = win32::window_monitor(dock.hwnd());
         let container_monitor_after = win32::window_monitor(container);
         let dock_dpi_after = win32::dpi_for_window(dock.hwnd());
+        // `GetDpiForWindow` on the foreign-process container can
+        // transiently report 0 mid-transition — retry once before
+        // recording so a flaky read cannot contradict the
+        // monitor-DPI cross-check below.
+        let mut container_dpi_after = win32::dpi_for_window(container);
+        if container_dpi_after == 0 {
+            settle(100);
+            container_dpi_after = win32::dpi_for_window(container);
+        }
         let cont_facts = exposure_facts(container);
         // Controlled-trigger delivery after the move.
         let move_delivery = capture.map(|c| {
@@ -3014,7 +3061,16 @@ fn case_c1_7(
                     "rect": [r.left, r.top, r.right, r.bottom], "primary": p,
                 })),
                 "dock_dpi_after": dock_dpi_after,
-                "container_dpi": win32::dpi_for_window(container),
+                "container_dpi": container_dpi_after,
+                "container_hwnd_alive": win32::is_window(container),
+                "container_monitor_dpi": format!(
+                    "{:?}",
+                    win32::monitor_dpi_for_window(container)
+                ),
+                "dock_monitor_dpi": format!(
+                    "{:?}",
+                    win32::monitor_dpi_for_window(dock.hwnd())
+                ),
                 "container_exposure": {
                     "visible": cont_facts.visible,
                     "on_screen": cont_facts.on_screen,

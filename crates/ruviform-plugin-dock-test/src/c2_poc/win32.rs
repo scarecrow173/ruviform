@@ -30,14 +30,14 @@ use windows_sys::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, UpdateWindow,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumChildWindows, EnumWindows,
     GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY,
-    PeekMessageW, PostThreadMessageW, RegisterClassW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_QUIT, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    MONITORINFOF_PRIMARY, PeekMessageW, PostThreadMessageW, RegisterClassW, SW_HIDE, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_QUIT,
+    WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows_sys::core::BOOL;
 
@@ -86,6 +86,14 @@ pub(crate) fn is_visible(hwnd: u64) -> bool {
 /// `IsIconic` (minimized) on an opaque handle value.
 pub(crate) fn is_iconic(hwnd: u64) -> bool {
     unsafe { IsIconic(hwnd as HWND) != 0 }
+}
+
+/// `IsWindow` — handle liveness. Distinguishes "window destroyed"
+/// (foreign-process container torn down mid-lane) from "query
+/// failed on a live window" — the C1.7 DPI/monitor reads need it
+/// to attribute a null/0 result honestly.
+pub(crate) fn is_window(hwnd: u64) -> bool {
+    unsafe { IsWindow(hwnd as HWND) != 0 }
 }
 
 /// `GetWindowRect` mapped to [`WinRect`].
@@ -263,9 +271,31 @@ pub(crate) fn window_monitor(hwnd: u64) -> Option<(WinRect, bool)> {
 }
 
 /// `GetDpiForWindow` — the DPI the window is currently scaled at.
+/// Returns 0 on failure (e.g. a stale or foreign-process handle
+/// mid-transition); callers that need a stable value cross-check
+/// with [`monitor_dpi_for_window`].
 pub(crate) fn dpi_for_window(hwnd: u64) -> u32 {
     // SAFETY: read-only DPI query on an opaque handle.
     unsafe { GetDpiForWindow(hwnd as HWND) }
+}
+
+/// `GetDpiForMonitor(MDT_EFFECTIVE_DPI)` on the monitor `hwnd` sits
+/// on — the monitor-side DPI fact, independent of the window's own
+/// DPI-awareness context. `Err` carries which leg failed so evidence
+/// rows can record the reason instead of a bare null.
+pub(crate) fn monitor_dpi_for_window(hwnd: u64) -> Result<u32, String> {
+    // SAFETY: read-only monitor + DPI queries on opaque handles;
+    // `x`/`y` are valid out-params for the call's duration.
+    let mon = unsafe { MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST) };
+    if mon.is_null() {
+        return Err(last_error("MonitorFromWindow"));
+    }
+    let (mut x, mut y) = (0u32, 0u32);
+    let hr = unsafe { GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &raw mut x, &raw mut y) };
+    if hr < 0 {
+        return Err(format!("GetDpiForMonitor failed: hr={hr:#x}"));
+    }
+    Ok(x)
 }
 
 /// Every top-level window handle on this desktop (`EnumWindows`).
