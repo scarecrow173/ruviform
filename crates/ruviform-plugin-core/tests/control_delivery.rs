@@ -154,7 +154,7 @@ fn chunk_grid_delivered_class_is_stride_conditioned() {
 // `materialize_control_chunks` for one call must deliver the same
 // per-frame held values continuous sequential delivery produced.
 
-const SEEK_PARAMS: usize = 3;
+const SEEK_PARAMS: usize = 4;
 const SEEK_CALLS: u64 = 9; // 9 * 512 = 4608 frames of continuous run
 
 fn law_segment(target: u32, start: i64, end: i64, from: f64, to: f64) -> ControlStreamSegment {
@@ -189,15 +189,39 @@ fn step_segment(target: u32, start: i64, end: i64, held: f64) -> ControlStreamSe
     }
 }
 
-/// Three streams exercising every priming edge: a full-range ramp, a
-/// segment boundary mid-stream, and an island that starts and ends
-/// inside the run.
+/// A segment whose declared quantization cannot materialize —
+/// `Stepped { steps: 1 }` passes `resolve_control_segments` (it
+/// filters `Enumerated` only) yet `ParamQuantization::apply` rejects
+/// it at every point, so continuous delivery skips it everywhere.
+fn unmaterializable_segment(target: u32, start: i64, end: i64) -> ControlStreamSegment {
+    ControlStreamSegment {
+        target: ParamId(target),
+        start: MediaTime::new(start, frame_base()),
+        end: MediaTime::new(end, frame_base()),
+        domain: ControlRateDomain::TransportFrame,
+        shape: ControlShape {
+            start_value: ParamValue::new(0.8).unwrap(),
+            end_value: ParamValue::new(0.8).unwrap(),
+            interpolation: ControlInterpolation::Step,
+            quantization: Some(ParamQuantization::Stepped { steps: 1 }),
+        },
+        plan_generation: PlanGeneration::new(1),
+    }
+}
+
+/// Four streams exercising every priming edge: a full-range ramp, a
+/// segment boundary mid-stream, an island that starts and ends inside
+/// the run, and a materializable ramp overlapped by an
+/// unmaterializable segment — the case where the newest covering
+/// segment cannot emit and an earlier one carries the held value.
 fn oracle_segments() -> Vec<ControlStreamSegment> {
     vec![
         law_segment(0, 0, 4_096, 0.1, 0.9),
         law_segment(1, 0, 2_048, 0.2, 0.5),
         step_segment(1, 2_048, 4_096, 0.7),
         law_segment(2, 1_024, 3_072, 0.3, 0.6),
+        law_segment(3, 0, 4_096, 0.05, 0.95),
+        unmaterializable_segment(3, 1_024, 3_072),
     ]
 }
 
@@ -302,16 +326,19 @@ fn chunk_priming_restores_continuous_held_values_after_seek() {
 
     // Seek/activation discontinuities: one call at an arbitrary
     // position, primed then chunked. Expected priming counts lock
-    // the semantics — a target primes only when a covered grid point
-    // exists strictly before the call start.
-    for (seek_start, expected_priming) in [
-        (0_i64, 0_usize),
-        (1_024, 2),
-        (2_048, 3),
-        (2_050, 3), // non-grid-aligned call start
-        (3_072, 3),
-        (3_500, 3), // past the island's end: held value persists
-        (4_000, 3), // inside the last call of the continuous run
+    // the semantics — a target primes only when an *emitting* grid
+    // point exists strictly before the call start — and the expected
+    // skip counts lock the unmaterializable-overlap rule: param 3's
+    // `Stepped { steps: 1 }` segment covers the reference point (and
+    // is counted) exactly when that point lies inside [1024, 3072).
+    for (seek_start, expected_priming, expected_skipped) in [
+        (0_i64, 0_usize, 0_usize),
+        (1_024, 3, 0), // param 2 still has no history; unmat starts at 1024
+        (2_048, 4, 1),
+        (2_050, 4, 1), // non-grid-aligned call start
+        (3_072, 4, 1), // 3040 is still inside the unmat segment
+        (3_500, 4, 0), // past the island's end: held value persists
+        (4_000, 4, 0), // inside the last call of the continuous run
     ] {
         let mut held = vec![0.5_f64; SEEK_PARAMS];
         let priming = materialize_control_chunk_priming(
@@ -327,7 +354,10 @@ fn chunk_priming_restores_continuous_held_values_after_seek() {
             expected_priming,
             "priming count at call start {seek_start}"
         );
-        assert_eq!(priming.skipped_values, 0);
+        assert_eq!(
+            priming.skipped_values, expected_skipped,
+            "skipped count at call start {seek_start}"
+        );
         let priming_events = priming.events.as_slice().to_vec();
         let chunks = materialize_control_chunks(
             &segments,
