@@ -1,0 +1,366 @@
+---
+id: "DESIGN-Rf316DelayFeedbackGraph01"
+type: "design"
+status: "draft"
+lifecycle: "draft"
+title: "Issue #316 Explicit Delay Feedback Graph / Bounded Scheduling — product-neutral contract design"
+created: "2026-12-11"
+updated: "2026-12-11"
+owners: ["scarecrow173"]
+relations:
+  source:
+    - "https://github.com/scarecrow173/ruviform/issues/316"
+    - "https://github.com/scarecrow173/synvelis/issues/124"
+    - "https://github.com/scarecrow173/synvelis/issues/138"
+  changes:
+    added: []
+    modified: []
+    deleted: []
+    renamed: []
+    moved: []
+    generated: []
+  realizes: []
+  supersedes: []
+---
+
+# Issue #316 Explicit Delay Feedback Graph / Bounded Scheduling — product-neutral 契約設計
+
+## Context
+
+Issue #184（M1）が確立した `ruviform-graph` の `Validator` は全 cycle を拒否する: 全 edge が `EdgeDelay::Zero` の SCC は `ZeroDelayCycle`、`EdgeDelay::Declared` を 1 本以上含む SCC は `DelayedCycleUnsupported` であり、`ValidatedGraph` は常に DAG だった。Issue #195（M2）の `ruviform-audio::typed` Compiler は DAG 上の `EdgeDelay::Declared` を `CompileError::UnsupportedEdgeDelay` で拒否し、PDC 用の `DelaySpec`/`DelayLine` ring と merge-point delay（`D_i = max(L_j) - L_i`）だけを実行意味論として持つ。`Declared` は量を持たない宣言マーカーであり、実行不能であることが M1/M2 の確定契約である。
+
+Issue #316（RF-GRAPH-F01）は Synvelis CTL-F02 #124（Delayed Feedback Routing）・AUT-F04 #138 の将来需要に対し、「明示的 nonzero delay を含む Feedback Graph / Bounded Scheduling」の Generic Capability を Ruviform が所有することを定める。旧 POLICIES の「Consumer 需要待ち Deferred」記述は 2026-12-11 施行の新 POLICIES.md で廃止され、起票済み Issue は Consumer を待たず進める。ただし本 Issue の Acceptance は **Activation Gate**（SV #124 等からの具体 Routing/DSP Scenario・最小 delay/Buffer/CPU/Latency/RT/Offline 精度予算・現行 Graph の表現不能 Gap の実証と決裁）を要求しており、これらは未計測である。**本設計は測定不要な契約設計 Slice のみを扱い、Activation を偽装しない。** 具体 Scenario・予算数値・Offline exact vs RT の境界・採用 Scheduling 方式は「未決・要実測/要 Scenario」として Deferred Design Concerns に列挙する。
+
+**Zero-delay cycle 拒否という現行の安全契約は本設計でも緩めない。** `Delay=0`（量子未満を含む）のみで閉じる依存 cycle は、Domain を問わず引き続き Reject である。
+
+再利用する既存語彙（新規 Clock/Graph 正本は作らない）:
+
+- `ruviform-graph`: `SignalDomain{Audio, TimedEvent, Control}`（`PortFormat::domain()` が唯一の正本）、`EdgeDelay{Zero, Declared}`、`Connection`/`ConnDef`、`Validator`/`ValidatedGraph`/`ValidationError`、`StableHandleMap`（Kahn + `BTreeMap` tie-break の deterministic topo）、`GraphProject`/`GraphRevision`（requested/published 区別・失敗時旧 published 維持）
+- `ruviform-audio::typed`: `Compiler`/`CompiledPlan`/`PreparedPlan`/`ScheduledNode`/`InputBinding`/`EdgeBinding`、`Slot`/`SlotArena`/`DelayLine`（`delay + max_frames` ring・`process_add`）、`GraphRuntime`/`RtRuntime`/`RuntimeCommand`/`NodeEvent`/`SharedStatus`/`RuntimeFault`/`ActivationError::CommandChannelFull`（QueueFull → publish rollback）、`GraphProcessor`（`process`/`activate`/`deactivate`/`event`/`offline_support`/`io_geometry` の opt-in metadata 先例 — Issue #1241）
+- `ruviform-media-core::transport_schedule`: `ClockEpochId`/`EngineFrame`/`TransportGeneration`/`PlanGeneration`/`LoopOccurrence`（epoch は frame base・plan generation と別 identity — issue-307 設計の区別を継承）
+- `ruviform-media-core::timed_input`/`observe`: `ClockDomainId`/`TimestampProvenance`/`TimingObservation`（clock 文脈・観測語彙）
+- `OfflineRenderSupport{Unknown, Declared, Verified}`（scoped attestation tri-state — Unknown/Declared は supported とみなさない）と Issue #198 `PreparedRender`/sequential offline driver
+- RT 契約 ADR: alloc/dealloc・blocking・file/network I/O・無制限待機の RT パス禁止、API/ライフサイクル分離、`#[non_exhaustive]` 公開 enum
+
+## Scope
+
+### In Scope
+
+- Domain 別 `ExplicitDelay`（量子化 delay）の IR 語彙と cycle 判定規則 — `EdgeDelay` の数量化 payload、per-domain cycle 射影、zero-total-delay cycle の Reject 維持、量子未満/未量子化 delay の扱い
+- `Domain/Delay/ClockContext` ごとの Validator/Compiler **能力の明示** — default-deny の capability 語彙と、DSP Feedback / Control Modulation Loop を同一許容フラグにしない `FeedbackClass` 分離
+- Feedback Gain / Clipping / Resource / RT noalloc の**型付き検証** — opt-in node contract metadata（`io_geometry`/`offline_support` 先例）と `LoopAssessment`/`FeedbackResourceBudget` の骨格
+- Bounded Scheduling の**契約不変条件** — 固定順序・有界 pass・delay honesty・warm-up・決定性。具体方式は未決・要実測
+- PDC/latency 会計の condensation DAG 上の扱い — feedback delay と PDC delay の分離、SCC の group latency の正直な扱い
+- `GraphProject`→`GraphRuntime`/`RtRuntime` publish・Active・Retire・QueueFull・Clock Epoch・PlanGeneration への統合点の契約
+- Offline exact vs RT の境界の**契約上の位置づけ**（同一 plan の sequential drive・`OfflineRenderSupport` ゲート継承）— 具体的許容差は未決
+- 契約型の骨格（型シグネチャ・variant・doc 契約）の設計文書内定義。crate への実装は次 Slice
+
+### Out of Scope
+
+- 実装コード（`EdgeDelay` variant 追加・Validator/Compiler 変更・テスト）。本書は契約設計のみ
+- 具体 Routing/DSP Scenario の確定、CPU/Buffer/Latency 予算の数値、採用 Scheduling 方式、Offline exact vs RT の許容差 — 全て未決・要実測/要 Scenario（Deferred Design Concerns）
+- Activation Gate の充足（Issue acceptance の決裁）— 別途残る
+- Synvelis の Track/Send/Solo Safe/FeedbackWarning/Project Policy 等の製品意味論 — crate に持ち込まない
+- 既存 #184/#195 契約の破壊的変更 — additive・default-deny のみ（`EdgeDelay::Zero`/`Declared` の意味、全 cycle 拒否の default 挙動は不変）
+- Control/TimedEvent domain の payload・clock・rate 契約そのもの（#186 ADR・#188・#318 の責務領域）
+
+## Design Decisions
+
+### D1. 契約の配置と依存方向
+
+新規 crate は作らない。既存 DAG の境界に沿って 2 層に分ける:
+
+| 層 | crate | 責務 |
+| --- | --- | --- |
+| 構造 | `ruviform-graph`（`audio-core` 依存のみ・engine/host/rt 非依存を維持） | `EdgeDelay::Explicit`/`DelayAmount`、per-domain cycle 判定、`FeedbackClass`/`FeedbackCapabilities` の語彙、`ValidationError` 系の拡張（default-deny） |
+| 実行 | `ruviform-audio::typed`（`ruviform-graph` を下向き参照・既存依存方向不変） | admissible SCC の bounded schedule 化、feedback delay line の compile/run、`feedback_contract()` の収集と `LoopAssessment`、resource budget 検査 |
+
+`ruviform-graph` は引き続き `GraphProcessor` を知らない — processor contract の解釈は engine 層の責務であり、構造層は「delay が量子を満たすか」「capability が許すか」だけを判定する。`transport_schedule` の `ClockEpochId`/`EngineFrame`/`PlanGeneration` は `ruviform-graph` に持ち込まない — clock 世代の照合は runtime/consumer 境界（`GraphRuntime`/`TransportScheduler`/plugin bridge）の既存責務であり、IR の cycle 判定は構造的事実のみを扱う。PoC で Generic Loop Scheduler/DelayNode が必要と判明した場合のみ、Issue の指示どおり実 API・テストへの分割を別途検討する。
+
+### D2. `EdgeDelay` の数量化 — domain-native quantum
+
+```rust
+/// Builder-side / IR の edge delay。`Declared` は量を持たない
+/// レガシー宣言であり、cycle 合法性の証明にも実行にも使えない
+/// （現行どおり拒否対象）。
+#[non_exhaustive]
+pub enum EdgeDelay {
+    /// ゼロ伝播遅延。
+    #[default]
+    Zero,
+    /// 量を持たない遅延宣言（M1/M2 互換・実行 Unsupported のまま）。
+    Declared,
+    /// 量子化された明示遅延。単位は**受信側 port の domain** で決まる
+    /// （`PortFormat::domain()` と同じ単一正本の規則）。
+    Explicit(DelayAmount),
+}
+
+/// domain-native quantum の個数。`quanta >= 1` を constructor で強制し、
+/// 0 以下の「明示遅延」は構築不能（ゼロは必ず `EdgeDelay::Zero`）。
+/// これにより「Delay=false/0 の依存 cycle は Reject」が構造的に保たれる。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DelayAmount {
+    /// 量子個数（>= 1）。
+    pub quanta: u64,
+}
+```
+
+domain 別の quantum 定義（契約として固定・物理 bind の一部は未決）:
+
+| `SignalDomain` | quantum | 根拠・未決部分 |
+| --- | --- | --- |
+| `Audio` | 1 sample frame（受信 port の `AudioFormat.sample_rate` 基準） | sample/frame/block のうち最小の物理基準。block 未満 delay を block scheduler がどう honor するかは Scheduling 方式依存（Deferred） |
+| `Control` | 1 control scheduling quantum | control rate 契約が未確立（#186 ADR で generic Control Graph は deferred、#318 が audio-rate param を担当）。quantum の rate bind は control 契約着地後に確定 — それまでは `Unsupported` が正直な答え |
+| `TimedEvent` | 1 event-stream tick | payload/時刻語彙は M3（#188 系）。`EngineFrame`/`MediaTime` 系への bind は timed-event 契約と共に確定 |
+
+規則:
+
+- delay の帰属は**受信側**（`ConnDef.to` の port domain）。`DomainMismatch` で edge 両端の domain は既に一致が強制されるため、from/to どちらでも値は同じ — 受信側を正本とする。
+- `Explicit` は DAG edge にも置ける（delay 補償・echo send 等）。合法性は cycle 判定とは独立で、実行可否は Compiler capability が決める（DAG 上の `Explicit` は現行 `Declared` と同じく、scheduling 未対応なら defined `Unsupported`）。
+- `DelayAmount.quanta` は `u64`。Compiler の `u32` frame 表現への narrowing は defined failure（`DelayOverflow` 系）であり、黙った truncate をしない。
+
+### D3. Cycle 判定 — per-domain 射影と zero-total-delay Reject
+
+現行の node-level SCC 判定を、**domain 別部分グラフへの射影**へ精緻化する。edge は両端 domain が一致するため、各 `SignalDomain` ごとに「その domain の edge だけを残した部分グラフ」で cycle を評価する。node-level SCC は domain を跨ぐ経路を混同し得る（例: 1 node が Audio in/out と Control in/out を持ち、Audio edge と Control edge が node 上で循環を成す場合、それは信号としては独立した 2 つの domain loop である）— 混同した判定は誤った合法化/拒否を生むため、契約上は per-domain を正本とする。
+
+各 domain 部分グラフについて:
+
+1. **量子付き delay を持つ edge を取り除いた残り部分グラフ（`Zero` + `Declared` のみ）が DAG であること**を要求する。残りが cycle を持つ場合:
+   - 全 edge が `Zero` → `ZeroDelayCycle`（現行 semantics の per-domain 版。self-loop 含む）。**本設計で緩めない絶対条件。**
+   - `Declared` を含む → `DelayedCycleUnsupported`（量を証明できない cycle は合法化しない — `Declared` は delay の存在宣言であって量子証明ではない）。
+2. 残りが DAG なら、全ての有向 cycle は少なくとも 1 本の `Explicit(>=1 quantum)` edge を含み、**かつ cycle 内の全 edge が `Zero` または `Explicit` で量子化済み**であることが従う（`Declared` edge を含む cycle は 1. で既に拒否）。
+3. delay-legal な cycle（= admissible 候補 SCC）は、さらに **D4 の capability** を要求する。capability 未許可なら現行どおり拒否（`DelayedCycleUnsupported` 系の defined failure — variant 名は実装 slice で確定）。
+
+この規則は現行より**厳密に正しい**: 現行は「SCC に Declared が 1 本でもあれば拒否」「全 Zero なら拒否」で、量子化 delay の概念がなかった。本契約は「cycle ごとの合計 delay が domain quantum で 1 以上」を判定可能にし、同時に zero-delay のみの cycle を構造的に排除し続ける。
+
+`ValidatedGraph` の doc 契約「常に DAG」は「**明示 capability と量子化 delay が無い限り DAG**」へ精緻化される。default-deny（capability 空）では現行と bit 同一の判定結果が保たれるため、既存 `poc_ex` の ex_004 期待（`ZeroDelayCycle`/`DelayedCycleUnsupported`）は default capability で不変。`StableHandleMap` の topo は admissible SCC を含む spec では condensation DAG 上の順序 + SCC 内 deterministic 順へ拡張が必要 — 現行の「leftover を ID 順 append」fallback は暫定であり、実装 slice で正式な intra-SCC 順序を定義する（本書では要件のみ固定）。
+
+### D4. 能力の明示 — `(SignalDomain, FeedbackClass)` の default-deny capability
+
+「DSP Feedback と Control Modulation Loop を同一許容フラグにしない」を、capability キーの構造で保証する:
+
+```rust
+/// feedback loop の性質分類。domain とは直交する — 同じ Audio domain
+/// でも DSP feedback と audio-rate modulation は別 class になり得る。
+/// class の最終帰属は member node の宣言（D5）と capability 許可の
+/// 双方で決まる。
+#[non_exhaustive]
+pub enum FeedbackClass {
+    /// Audio-domain の DSP feedback（delay line・echo・resonator 等）。
+    DspFeedback,
+    /// Control-domain の modulation loop（LFO→parameter→…→LFO）。
+    ControlModulation,
+    /// TimedEvent-domain の event loop（payload 意味は M3+）。
+    TimedEventLoop,
+}
+
+/// domain の canonical class 既定値 — node が class を宣言しない
+/// 場合の対応付け。capability 判定は (domain, class) の組で行い、
+/// canonical 既定は「まずこの class で照合する」ための写像に留まる。
+///
+///   Audio      → DspFeedback
+///   Control    → ControlModulation
+///   TimedEvent → TimedEventLoop
+```
+
+```rust
+/// Validator/Compiler が構築時に受け取る feedback capability。
+/// **default は全て未許可** — `Validator::validate`（現行の
+/// capability 無し入口）は空 capability と同値であり、全 cycle 拒否の
+/// 現行挙動を維持する。
+#[non_exhaustive]
+pub enum FeedbackCapability {
+    /// この (domain, class) の delay-legal cycle を admissible として
+    /// 受理する。実行 semantics は Compiler 側の同名 capability が別途
+    /// 要求される（Validator 通過 ≠ 実行可能）。
+    Permitted,
+    /// 構造は受理するが node contract 未検証を許す範囲を consumer が
+    /// 明示する段階（詳細は実装 slice — 本書では variant の存在のみ）。
+    /// ...
+}
+```
+
+capability の解決規則:
+
+- キーは `(SignalDomain, FeedbackClass)` の直積。`Audio` domain の cycle が `ControlModulation` class を名乗ることも、capability が `(Audio, ControlModulation)` を許せば可能 — **domain と class を同一視しない**のが「同一フラグ禁止」の実装形。
+- ClockContext: 現行 IR の port/edge は clock domain を持たない。capability キーへの clock context 組込みは、port への clock-domain 属性追加（additive）と共に実装 slice で確定する — 本書では「capability 解決は (domain, class, clock-context?) の順で、clock-context が未束縛の間は domain/class のみで判定し、clock 跨ぎの loop は `Unsupported`/`RequiresUserDecision`」とだけ固定する。`ClockEpochId` は loop の実行時整合に関わる実行側の照合であり、構造 validator の責務ではない（D8）。
+- `Validator` は現在 `Copy` の stateless で `validate(spec)` が associated function。capability 導入は `Validator::with_capabilities(cfg)` → `validator.validate(&spec)` の method 化（または `ValidationConfig` 引数）を伴う additive 変更 — 既存呼出は default-deny のまま温存する。
+
+### D5. 型付き安全検証 — node contract と `LoopAssessment`
+
+ admissible SCC の安全性（gain/clipping/stability）は processor を知る engine 層で検証する。`GraphProcessor` への opt-in metadata は `io_geometry()`/`offline_support()` と同じ先例に従う:
+
+```rust
+/// `GraphProcessor` の opt-in contract（default = Unspecified —
+/// admissible SCC 内での未宣言は defined failure。`io_geometry` の
+/// `Unspecified` 先例と同型）。
+fn feedback_contract(&self) -> FeedbackContract {
+    FeedbackContract::UNSPECIFIED
+}
+
+pub struct FeedbackContract {
+    /// loop の性質分類 — SCC member 間で一致が必須。
+    pub class: FeedbackClass,
+    /// この node が feedback path に乗せる gain の上限宣言。
+    pub gain: GainBound,
+    /// 発散時の clipping/non-finite 扱いの宣言（#1171 policy seam と接続）。
+    pub clipping: ClippingPolicy,
+    /// 安定性の正直な申告 — Unknown/Declared は supported とみなさない
+    /// （`OfflineRenderSupport` tri-state と同規則）。
+    pub stability: StabilityClaim,
+}
+
+#[non_exhaustive]
+pub enum GainBound {
+    /// 静的に証明可能な上限 |g| <= bound（有限・非負を constructor が検証）。
+    Bounded { bound: f32 },
+    /// parameter 変調で gain が変わる — loop 全体の worst-case を
+    /// 静的に決められないため `RequiresUserDecision` 行き。
+    ParameterDependent,
+    /// 上限を証明できない/無制限 — reject または RequiresUserDecision。
+    Unbounded,
+}
+
+#[non_exhaustive]
+pub enum ClippingPolicy {
+    /// clipping なし（非有限は #1171 seam の graph policy に従う）。
+    None,
+    /// hard clip / soft clip 等の定義済み飽和。
+    Defined { kind: ClipKind },
+    /// 未宣言 — admissible SCC 内では `RequiresUserDecision`。
+    Undeclared,
+}
+
+#[non_exhaustive]
+pub enum StabilityClaim {
+    /// 測定/証明済みの安定性（scoped attestation — `Verified` と同じ
+    /// 「この instance・この条件でのみ有効」の正直さ規則）。
+    Verified { scope: StabilityScope },
+    /// 宣言のみ・未検証 — supported とみなさない。
+    Declared,
+    /// 未確立。
+    Unknown,
+}
+```
+
+compile 時の `LoopAssessment`（per admissible SCC）:
+
+```rust
+#[non_exhaustive]
+pub enum LoopAssessment {
+    /// 全条件を満たす — bounded schedule で実行可能。
+    Stable { report: LoopReport },
+    /// 構造は合法だが安全性が静的に決まらない — consumer の明示決裁が必要。
+    RequiresUserDecision { report: LoopReport, reasons: Vec<LoopDecisionReason> },
+    /// capability/policy/class 不整合など実行不能 — defined failure。
+    Unsupported { reason: &'static str },
+    /// `FeedbackResourceBudget` 超過。
+    ResourceBudgetExceeded { needed: usize, max: usize },
+}
+```
+
+規則:
+
+- admissible SCC の**全 member node** が `feedback_contract()` を宣言していること。`Unspecified` が混ざる → `RequiresUserDecision`（consumer が loop 採用を明示決裁するか、node が contract を実装するまで実行しない）。黙って loop を許可しない。
+- member 間の `class` 不一致 → `Unsupported`（class 混在 loop は安全性を一意に評価できない）。
+- `class` は `(domain, class)` capability で再照合 — Validator が domain canonical で通した loop でも、node 宣言 class が capability 未許可なら `Unsupported`。
+- `gain` は loop 全体の合成評価が必要（複数 node の積/和）。**合成則の数値実装は未決・要実測** — 契約としては「各 node が bounded 宣言を持ち、compiler が loop 単位の worst-case bound を合成して `report` に記録する」ことだけを固定し、`ParameterDependent`/`Unbounded` は `RequiresUserDecision` へ。
+- `stability` は `Verified{scope}` のみが stable 寄与。`Declared`/`Unknown` は `RequiresUserDecision` — `OfflineRenderSupport` と同じ「未検証を supported とみなさない」規則。
+- `ClippingPolicy::Undeclared` は `RequiresUserDecision` — 発散時の非有限/飽和の扱いを consumer が決めない限り実行しない（#1171 nonfinite policy seam への接続点）。
+
+### D6. Bounded Scheduling — 契約不変条件（方式は未決）
+
+feedback loop の実行は **bounded** でなければならない。契約として固定する不変条件:
+
+1. **Delay honesty**: feedback path を通る信号は、観測される時点で宣言 `quanta` 以上前に生成されたものでなければならない。これは ring/cursor 構成で**構築的に保証**し、schedule の偶然に依存しない。consumer が「書いたばかりの値」を同一 quantum 内で読み返すことは構造的に不可能。
+2. **Bounded work**: 1 callback あたりの loop 関連仕事量は plan 定数で抑える — `schedule 長 × max_loop_passes × 分割 segment 数`。収束まで反復するソルバー的実行（"repeat until stable"）は禁止。`max_loop_passes`/`max_segments` は `FeedbackResourceBudget` の一部。
+3. **Deterministic order**: pass 内の node 順・edge の materialize 順は compile 時に固定（`StableHandleMap` 系の deterministic tie-break を継承）。同一 plan + 同一入力 → 同一出力。
+4. **Warm-up**: plan activation 直後の feedback/delay state は宣言された初期値（既定 = silence の deterministic fill — `DelayLine::configure` の zero-fill 先例）で開始し、未初期化値を読まない。
+5. **RT noalloc/no blocking**: loop 用 delay line・schedule・pass 制御は全て prepare 時確保。RT path は stamp/参照/ring の bounded copy のみ（既存 RT 契約 ADR と同規則）。
+
+**採用方式は未決・要実測**: block 量子化（delay ≥ block frames を要求し 1 pass/callback）・span 細分化（transport scheduler の span 分割を feedback boundary に拡張）・per-sample/sub-block 処理・multi-pass 上限のいずれを採るかは、Scenario の delay 粒度要求・CPU budget・Offline exact 要件の実測後に ADR で決める。本書は「どの方式でも満たすべき不変条件」だけを固定する。
+
+### D7. PDC・latency 会計 — condensation DAG
+
+- `accum` latency（`apply_pdc` の `accum[n] = own + max(parents)`）は **SCC を 1 supernode に畳んだ condensation DAG** 上で計算する。SCC 内部 edge は feedforward latency に寄与しない（loop の内部動作であり、PDC の合流整列対象ではない）。
+- **feedback delay ≠ PDC delay**: feedback edge の `Explicit` delay は loop の信号遅延であり、merge-point の位相補償（PDC）ではない。両者を同一 `DelaySpec`/`total_latency` に混算しない — feedback delay line は PDC ring とは別 class の bounded state として compile する（実装詳細は slice、契約上の分離はここで固定）。
+- **SCC の group latency は静的に導出不能**: loop の位相応答は gain/frequency 依存であり、DAG の `max-accum` 式は適用できない。契約: SCC の latency 寄与は `LoopReport` に `latency: LoopLatency` として記録し、`LoopLatency::{Undetermined, Declared{frames}}` とする — consumer が宣言した値のみ PDC/`total_latency` に使え、`Undetermined` を 0 や推定値で埋めない（`LatencyStatus::Unsupported` の「黙って 0 を仮定しない」先例）。
+- `total_latency` は condensation DAG 上の max accum + 各通過 SCC の declared latency で計算し、`max_delay_frames` 超過は既存 `DelayOverflow` 系の defined failure。feedback delay 自体の総量（quanta×rate 換算）も `FeedbackResourceBudget` で別途 bound する。
+
+### D8. Runtime / Publish / Epoch 統合
+
+既存 `GraphRuntime`/`RtRuntime` の機構をそのまま使う — 新しい RT 公開/swap 機構を作らない:
+
+- **Publish/Active/Retire**: `Compiler` が admissible plan（schedule + feedback delay line specs + `LoopReport`）を `CompiledPlan` 化 → `GraphRuntime::publish` が `RuntimeCommand` を `try_push`（full → `ActivationError::CommandChannelFull` で publish 中止 = last-good rollback）→ snapshot publish。generation 照合・stale discard・`SharedStatus`/`RuntimeFault` の枠組みは不変。
+- **QueueFull/Overflow**: command channel・event channel・retire channel の full は全て既存の defined failure/counter であり、feedback 追加で新しい失敗経路を作らない。`RuntimeFault` への新 variant（例: feedback state fault）は `#[non_exhaustive]` enum への additive 追加として実装 slice で行う。
+- **Clock Epoch / PlanGeneration**: feedback/delay state は `ClockEpochId` と `PlanGeneration` に紐付く。epoch 断絶（device restart・clock jump・`DeviceError::ClockDiscontinuity` 系）は loop state を跨がない — 既定は warm-up reset（silence）+ status 記録。carry-over を許すかは consumer 宣言事項（本書では「跨がない」が既定契約）。plan generation 変更時の ring 内容の扱いも同規則（deterministic warm-up が既定、carry-over は明示 opt-in — 詳細は slice）。
+- **Offline 境界**: 同一 `PreparedPlan` を #198 sequential driver が駆動する構造は不変。SCC member の `OfflineRenderSupport::Verified` scoped attestation が Exact Render の前提（`Unknown`/`Declared` は拒否 — 既存 preflight 規則を SCC にも適用）。**Offline が RT と同一 scheduling quantum を使うか、より細かい quantum で high-precision render し許容差を consumer が検証するかは未決・要実測** — 契約上は「offline/RT で delay honesty と bounded work の不変条件は共通、bit-exact 同一性は `Verified` attestation の scope でのみ主張する」と固定する。
+
+### D9. 既存契約との関係（非破壊）
+
+- `EdgeDelay::Zero`/`Declared` の意味・`ConnDef` 既存 field・`Validator::validate` の default 呼出・`ValidatedGraph` の DAG 保証（default-deny 下）・ex_001〜ex_006 の期待は全て不変。`Explicit`/`DelayAmount`/`FeedbackClass`/`FeedbackCapabilities`/`FeedbackContract`/`LoopAssessment` は全て additive。
+- `GraphProcessor` への `feedback_contract()` は default `Unspecified` を返す opt-in — `io_geometry()`（#1241）・`offline_support()`（#198）と同じ「既存 implementor を壊さない metadata hook」先例。
+- `poc_ex` の `DelayedCycleUnsupported`/`ZeroDelayCycle` 期待は default capability で維持。capability 付き validator の新規 case は実装 slice の test-spec で扱う。
+- `PortFormat::Control`/`TimedEvent` は marker のまま — payload/rate/clock の契約は本 Issue の範囲外（#186/#188/#318）。本設計は delay の**構造的語彙**だけを先に固定し、payload 未確定 domain の loop は capability `Unsupported` が正直な現状答えであることを明記する。
+- `ruviform-graph` の依存（`audio-core` のみ）・`ruviform-audio` → `ruviform-graph` の依存方向・TA-003 の構造証明を維持。`transport_schedule` 語彙は engine/consumer 側で参照し、graph 層に逆流させない。
+
+### D10. 不変条件（honesty rules）
+
+1. **Zero-total-delay cycle は Domain を問わず Reject** — `Explicit(>=1)` を持たない cycle、`Declared` のみで量子を証明できない cycle、`Zero` のみの cycle は全て拒否。`DelayAmount::new(0)` は構築不能。
+2. **Silent feedback 禁止** — admissible cycle は capability 設定 + node contract 宣言 + `LoopAssessment` を全て要求する。default-deny で現行挙動不変。
+3. **DSP Feedback ≠ Control Modulation** — `(domain, class)` の組で独立に許可/拒否し、単一の「feedback allowed」フラグを作らない。
+4. **Bounded scheduling のみ** — 収束反復・data-dependent 反復・無制限 pass を禁止。per-callback 仕事量は plan 定数で抑える。
+5. **正直な outcome** — `Unsupported`/`RequiresUserDecision`/`ResourceBudgetExceeded`/`LoopLatency::Undetermined` は typed であり、`Ok(0)`・推定値・黙った許可で埋めない。未計測の安定性を `Stable` と主張しない。
+6. **製品意味論の非流入** — Synvelis の Solo Safe/Send Mute-follow/FeedbackWarning/Project Policy/UX を crate に持ち込まない。本契約は generic な delay/cycle/safety のみ。
+7. **PDC ≠ feedback delay** — 位相補償と loop 信号遅延を別機構として扱い、`total_latency`/`DelaySpec` で混算しない。
+8. **Activation を偽装しない** — 本書は契約設計のみ。Scenario・予算・Scheduling 方式・Offline 境界の実測と Issue acceptance の決裁は Activation Gate として残る。
+
+## Data Flow
+
+- **非 RT（構築・検証）**: consumer が `GraphBuilder` で `ConnDef{delay: EdgeDelay::Explicit(DelayAmount{quanta})}` を宣言 → `Validator::with_capabilities(cfg).validate(&spec)` が per-domain cycle を評価 → delay-legal かつ capability 許可の SCC のみ admissible（それ以外は `ZeroDelayCycle`/`DelayedCycleUnsupported` 系で拒否）→ `ValidatedGraph`（DAG 部分は従来 topo、SCC は condensation + deterministic intra-SCC 順）。
+- **非 RT（compile・評価）**: `Compiler` が admissible SCC ごとに member の `feedback_contract()` を収集 → `class` 一致・`(domain,class)` capability 再照合・`gain`/`clipping`/`stability` 合成 → `LoopAssessment` → `Stable` なら bounded schedule（固定順序・有界 pass）+ feedback delay line specs + `LoopReport`（delay quanta・gain bound・latency 宣言）を `CompiledPlan` に格納。`RequiresUserDecision`/`Unsupported`/`ResourceBudgetExceeded` は defined failure で publish しない。
+- **非 RT（publish）**: `GraphRuntime::publish` → command `try_push`（full → `CommandChannelFull` rollback）→ snapshot publish → generation++。
+- **RT**: `RtRuntime::process` が plan generation 照合 → install/remove/event drain → schedule 順に feedforward edge は既存 materialize（map + PDC delay line）、feedback edge は feedback delay line（ring）経由で履歴を読み scratch/slot へ → `GraphProcessor::process` → output stamp。SCC 内は pass 境界で ring write/read cursor を進め、delay honesty を構築的に維持。alloc/block/I/O なし。
+- **非 RT（観測）**: `LoopReport`/`LoopAssessment`/`SharedStatus`/`RuntimeFault`/`retire_overflows` で loop の健全性・fault を観測。`OfflineRenderSupport::Verified` scoped attestation が offline Exact Render の前提。
+
+## Non-Functional Constraints
+
+- additive のみ（既存 variant/型/呼出の意味を変えない）。`unsafe` 不使用。公開 enum は `#[non_exhaustive]`。crate-local error enum 規約（`ValidationError`/`CompileError`/`PrepareError`/`ActivationError` 系に新 variant を追加する形）。`**RT contract:**` doc ラベルを API 単位で付与。
+- 決定性: SCC 検出・cycle 判定・schedule 順・pass 順・ID/slot 採番は `BTreeMap`/`BTreeSet` と deterministic tie-break のみ。同一 spec + 同一 capability → 同一判定結果。
+- 依存方向維持: `ruviform-graph` は `audio-core` のみ、`ruviform-audio` → `ruviform-graph` 下向き、`transport_schedule` 語彙は上位層でのみ参照。
+- 文書のみの変更 — `mise run fmt-check`（prek file hygiene: trailing whitespace・EOF・mixed line endings・YAML/TOML）を Pass させる。Rust test は対象外（POLICIES §5: 文書のみの変更は軽量チェックのみ）。
+
+## Risks and Trade-offs
+
+- **契約が実測なしに複雑化するリスク**: 骨格型と不変条件のみを定義し、方式・数値・Scenario は全て Deferred 表に「未決・要実測/要 Scenario」として隔離。実装 slice で測定後に ADR で確定する。
+- **per-domain cycle 射影の実装複雑さ**: node-level SCC から domain 別部分グラフへの射影は Tarjan の適用単位を変えるだけだが、domain 混在 node の扱いを誤ると誤判定になる — 契約で per-domain を正本と明記し、実装 slice の test-spec で混在 fixture を必須とする。
+- **`Declared` のレガシー意味との混同**: `Declared`（量なし）と `Explicit`（量子化済み）を併存させると caller が誤用し得る — doc で「`Declared` は cycle 証明・実行の両方に使えない」ことを明記し、実装時に deprecation 経路を検討する。
+- **gain bound の表現力不足**: per-node `GainBound` の loop 合成則は未決。`ParameterDependent` を `RequiresUserDecision` に倒す設計は安全側だが、実用上ほぼ全ての modulated feedback が decision 行きになる可能性 — 実測で許容範囲を確認するまでの正直な保守解。
+- **SCC の `ValidatedGraph` 不変条件緩和**: 「常に DAG」の doc 契約を capability 条件付きへ精緻化するが、default-deny で現行保証は不変。`StableHandleMap` の intra-SCC 順序は暫定 fallback のまま — 実装 slice で正式化が必要。
+- **feedback state の plan swap/epoch 挙動**: warm-up reset 既定は安全だが、carry-over を許す consumer 要件が出た場合の契約が未設計 — 現時点では opt-in 宣言の余地のみ残し、詳細は slice。
+
+## Deferred Design Concerns
+
+| 論点 | 本設計での扱い | 移管先 / 解除条件 | リスク |
+| --- | --- | --- | --- |
+| 具体 Routing/DSP Scenario と既存 Graph の表現不能 Gap | **未決・要 Scenario** — 本書は契約のみ。SV #124/#138 の具体的 loop 構成・必要 delay 粒度・現行 IR/Compiler で表現不能な点の実証は未実施 | Issue #316 Activation Gate（Scenario 提出と Gap 検証） | 想定外の loop 形状（多重 loop・domain 混在・極小 delay）が契約の想定外に落ちる |
+| CPU/Buffer/Latency 予算の数値 | **未決・要実測** — `FeedbackResourceBudget`/`max_loop_passes`/ring capacity/`max_delay_frames` の具体値は Scenario の budget 実測後 | Activation Gate の予算決裁 + ADR | budget が実測と乖離し `ResourceBudgetExceeded` 多発または過小設計 |
+| 採用 Scheduling 方式 | **未決・要実測** — block 量子化 / span 細分化 / sub-block / multi-pass の選択は delay 粒度・CPU・Offline exact 要件の実測後 | 実測 + ADR | 選択を誤ると delay honesty か bounded work のどちらかを犠牲にする |
+| Audio feedback の最小 delay 粒度（1 sample vs block 整列） | **未決・要実測** — `DelayAmount` の quantum は sample だが、block scheduler が sub-block delay を honor できるかは方式依存 | Scheduling 方式の決定と連動 | sub-block を要求する Scenario で方式が追いつかず `Unsupported` 既定化 |
+| Offline exact vs RT の境界 | **未決・要実測** — 同一 quantum の bit-exact か、offline 高精度 + consumer 検証の許容差か | `OfflineRenderSupport::Verified` scope の実測 + ADR | offline/RT で結果が乖離し Exact Render の `Verified` が付かない |
+| Control/TimedEvent domain の delay quantum の物理基準 | **未決・要契約** — control rate・event payload/時刻語彙が未確立（#186/#188/#318） | 各 domain 契約の着地 | `Unsupported` が長期既定になり domain 間の非対称が固定化 |
+| ClockContext の IR/edge 紐付け | 骨格のみ — capability キーへの clock-context 組込みは port/edge への clock-domain 属性追加（additive）と共に確定 | port clock-domain 属性の設計 slice | clock 跨ぎ loop が domain/class だけでは判別不能なまま残る |
+| Loop の group latency の扱い | 骨格のみ — `LoopLatency::{Undetermined, Declared}` を固定、合成・測定方法は未決 | 実装 slice + 実測 | PDC が `Undetermined` だらけになり consumer が declared latency を乱用 |
+| Feedback gain bound の loop 合成則 | 骨格のみ — per-node `GainBound` と `RequiresUserDecision` 経路を固定、積/和の合成式は未決 | 実装 slice + 実測 | `ParameterDependent` の多用で実用 loop が全て decision 待ちになる |
+| Plan swap/epoch 時の feedback state carry-over | 既定 = deterministic warm-up reset（silence）を固定、carry-over opt-in の詳細は未決 | consumer 要件発生時 + 実装 slice | carry-over 要件が出たとき契約不足で再設計 |
+| Activation Gate 全体（Issue acceptance の決裁） | **未解除 — 本 slice は設計のみ**。Scenario・予算・Scheduling・Offline 境界・#294 consumer oracle の実測と決裁は別途残る | Issue #316 acceptance | capability が未 Activation のまま実装 slice に進めない |
+
+## Verification Notes
+
+- [ ] `mise run fmt-check` Pass（`cargo fmt --all -- --check` + prek file hygiene: trailing whitespace・EOF・mixed line endings・YAML/TOML）
+- [ ] 既存 #184/#195 契約（`EdgeDelay::Zero`/`Declared` の意味・default-deny の全 cycle 拒否・`ValidatedGraph` DAG 保証・ex_001〜ex_006 期待・`UnsupportedEdgeDelay`）を変更していない（additive 設計のみ・非破壊）
+- [ ] Zero-total-delay cycle の Reject を緩める設計でないこと（`DelayAmount >= 1` 強制・`Declared` は量子証明に使えない・per-domain 判定）
+- [ ] DSP Feedback と Control Modulation が `(domain, class)` の独立 capability で分離されていること
+- [ ] 未決・要実測/要 Scenario 項目が Deferred Design Concerns に全て列挙され、Activation や具体 Scenario の実証を主張していない
+- [ ] `docs/designs/README.md` index に本書の行が追加されている（既存慣行どおり active tier 末尾へ 1 行追加。全量 `index apply` の再生成は本 slice の対象外）
+- [ ] Issue #316 コメントで「2026-11-13 Stage 1 — Deferred」記述と新 POLICIES.md の整合（設計 Slice は着手可能・実測 Activation Gate は別途残る）を記録
