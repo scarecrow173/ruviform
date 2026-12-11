@@ -86,6 +86,7 @@
 
 mod boundary;
 mod bus;
+mod control_delivery;
 mod descriptor;
 mod event;
 mod frame_ring_diagnostics;
@@ -122,6 +123,10 @@ pub use boundary::{
     StateCaptureToken, stable_state_capture_boundary,
 };
 pub use bus::{BusDescriptor, BusDirection, BusRole};
+pub use control_delivery::{
+    ControlDeliveryClass, ControlInterpolation, ControlRateDomain, ControlShape,
+    ControlStreamSegment, ParamQuantization,
+};
 pub use descriptor::{
     AdapterLoadProvenance, OwnedPluginDescriptor, PluginArtifactIdentity, PluginDescriptor,
     PluginDescriptorView, PluginHostMode, PluginInstanceIdentity, PluginProvenance,

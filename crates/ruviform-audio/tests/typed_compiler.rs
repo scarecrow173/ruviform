@@ -12,7 +12,10 @@ use common::{
     MockDsp, MockFactory, alloc, chain, config, conn, merge, node, port, pref, stereo, validate,
 };
 use ruviform_audio::typed::{CompileError, Compiler, InstalledInfo};
-use ruviform_graph::{ConnDef, Direction, EdgeDelay, GraphBuilder, NodeKind, PortRole};
+use ruviform_graph::{
+    ConnDef, DelayAmount, Direction, EdgeDelay, FeedbackCapabilities, FeedbackClass,
+    FeedbackValidator, GraphBuilder, NodeKind, PortRole, SignalDomain,
+};
 
 fn compile_chain() -> ruviform_audio::typed::CompiledPlan {
     let c = chain();
@@ -118,6 +121,87 @@ fn g2_02_declared_edge_delay_rejected() {
         proc,
         Box::new(MockDsp::new(0, 1.0, Arc::new(Mutex::new(vec![])))),
     );
+    let registry = BTreeMap::new();
+    let allocator = alloc(16);
+    let err = Compiler::new(config(256))
+        .compile(&g, &mut factory, &registry, &allocator, 1)
+        .err()
+        .unwrap();
+    assert!(matches!(err, CompileError::UnsupportedEdgeDelay { .. }));
+}
+
+#[test]
+fn g2_02_explicit_edge_delay_rejected() {
+    // Issue #316: `EdgeDelay::Explicit` is representable in IR but
+    // has no execution semantics until bounded feedback scheduling
+    // lands — the compiler rejects it with the same defined error.
+    let mut b = GraphBuilder::new();
+    let (src, sp) = b.add_node(&node(
+        NodeKind::Source,
+        vec![port(Direction::Output, PortRole::Main, stereo())],
+    ));
+    let (proc, pp) = b.add_node(&node(
+        NodeKind::Processor,
+        vec![
+            port(Direction::Input, PortRole::Main, stereo()),
+            port(Direction::Output, PortRole::Main, stereo()),
+        ],
+    ));
+    let (sink, kp) = b.add_node(&node(
+        NodeKind::Sink,
+        vec![port(Direction::Input, PortRole::Main, stereo())],
+    ));
+    let mut d = conn(pref(src, sp[0]), pref(proc, pp[0]));
+    d.delay = EdgeDelay::Explicit(DelayAmount::new(64).unwrap());
+    b.connect(&d);
+    b.connect(&ConnDef {
+        from: pref(proc, pp[1]),
+        to: pref(sink, kp[0]),
+        delay: EdgeDelay::Zero,
+        channel_map: None,
+    });
+    let spec = b.build();
+    let g = validate(&spec);
+    let mut factory = MockFactory::default();
+    factory.pending.insert(
+        proc,
+        Box::new(MockDsp::new(0, 1.0, Arc::new(Mutex::new(vec![])))),
+    );
+    let registry = BTreeMap::new();
+    let allocator = alloc(16);
+    let err = Compiler::new(config(256))
+        .compile(&g, &mut factory, &registry, &allocator, 1)
+        .err()
+        .unwrap();
+    assert!(matches!(err, CompileError::UnsupportedEdgeDelay { .. }));
+}
+
+#[test]
+fn g2_02_feedback_validator_admitted_cycle_rejected() {
+    // A FeedbackValidator-admitted quantified-delay feedback cycle
+    // produces a cyclic ValidatedGraph — the compiler must still
+    // reject it with the defined delay error (bounded scheduling is
+    // not implemented), never schedule it inconsistently.
+    let mut b = GraphBuilder::new();
+    let io = || {
+        vec![
+            port(Direction::Input, PortRole::Main, stereo()),
+            port(Direction::Output, PortRole::Main, stereo()),
+        ]
+    };
+    let (a, ap) = b.add_node(&node(NodeKind::Processor, io()));
+    let (c, cp) = b.add_node(&node(NodeKind::Processor, io()));
+    b.connect(&conn(pref(a, ap[1]), pref(c, cp[0])));
+    let mut back = conn(pref(c, cp[1]), pref(a, ap[0]));
+    back.delay = EdgeDelay::Explicit(DelayAmount::new(64).unwrap());
+    b.connect(&back);
+    let spec = b.build();
+
+    let caps = FeedbackCapabilities::new().permit(SignalDomain::Audio, FeedbackClass::DspFeedback);
+    let g = FeedbackValidator::new(caps)
+        .validate(&spec)
+        .expect("permitted feedback cycle validates at IR level");
+    let mut factory = MockFactory::default();
     let registry = BTreeMap::new();
     let allocator = alloc(16);
     let err = Compiler::new(config(256))
