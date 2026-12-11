@@ -38,13 +38,16 @@
 //! ## Transport click law
 //!
 //! While `transport.status() == Playing` **and** musical timing is
-//! present (position ticks, tempo and ppqn all valid), the fixture
+//! present (position, tempo and ppqn all valid), the fixture
 //! emits a single-sample impulse of amplitude `CLICK_AMP * volume` at
-//! every `ppqn`-tick boundary strictly inside the block — i.e. at
-//! every quarter-note beat. Tick→frame conversion is exact `i128`
-//! ceiling division:
-//! `frames = ceil((boundary_tick - position_ticks) * sample_rate *
-//! 60000 / (bpm_milli * ppqn))`. Each block derives its click offsets
+//! every quarter-note beat boundary inside the block. The
+//! block-start position is read as an exact rational beat count —
+//! `TransportInfo::exact_musical_position` when the ABI delivered
+//! sub-tick phase, else the `position_ticks`/`ppqn` projection — so
+//! a boundary exactly at a block edge fires once, in the block that
+//! contains it. Beat→frame conversion is exact `i128` ceiling
+//! division: `frames = ceil(delta_beats * sample_rate * 60000 /
+//! bpm_milli)`. Each block derives its click offsets
 //! from its own block-start transport snapshot, so no click state
 //! crosses block boundaries; `Stopped`/`Paused`, missing musical
 //! info, or a zero tempo produce silence on the click path.
@@ -325,33 +328,41 @@ impl TestInstrumentCore {
         if bpm_milli <= 0 || ppqn <= 0 {
             return;
         }
-        // frames = ceil((boundary - pos) * rate * 60000 / (bpm * ppqn)).
-        let den = bpm_milli * ppqn;
-        let pos = i128::from(musical.position_ticks);
+        // Position as an exact rational beat count `pos_num / pos_den`:
+        // prefer the sub-tick exact position the ABI path attaches;
+        // the `(position_ticks, ppqn)` fallback reduces to the
+        // pre-exact tick arithmetic bit-for-bit.
+        let (pos_num, pos_den) = match transport.exact_musical_position() {
+            Some(exact) => (
+                i128::from(exact.numerator()),
+                i128::from(exact.denominator()),
+            ),
+            None => (i128::from(musical.position_ticks), ppqn),
+        };
         let rate = i128::from(self.sample_rate);
-        // First `ppqn` boundary at or after the block-start position —
-        // a position exactly on a boundary clicks at frame 0.
-        let mut boundary = pos.div_euclid(ppqn) * ppqn;
-        if boundary < pos {
-            boundary += ppqn;
+        // First integer beat at or after the block-start position —
+        // a position exactly on a beat clicks at frame 0.
+        let mut boundary = pos_num.div_euclid(pos_den);
+        if pos_num.rem_euclid(pos_den) != 0 {
+            boundary += 1;
         }
         while self.click_count < MAX_CLICKS_PER_BLOCK {
-            let delta = boundary - pos;
-            let num = delta * rate * 60_000;
+            // delta_beats = (boundary * pos_den - pos_num) / pos_den —
+            // non-negative by construction, so `frame` never goes
+            // negative.
+            let delta_num = boundary * pos_den - pos_num;
+            let num = delta_num * rate * 60_000;
+            let den = pos_den * bpm_milli;
             let frame = num.div_euclid(den) + i128::from(num.rem_euclid(den) != 0);
             if frame >= i128::from(u32::try_from(frames).unwrap_or(u32::MAX)) {
                 break;
-            }
-            if frame < 0 {
-                boundary += ppqn;
-                continue;
             }
             // `frame` is in `[0, frames)` — the bounds checks above —
             // and `frames <= u32::MAX`, so the conversion cannot fail.
             let frame = u32::try_from(frame).unwrap_or(u32::MAX);
             self.click_scratch[self.click_count] = frame;
             self.click_count += 1;
-            boundary += ppqn;
+            boundary += 1;
         }
     }
 
@@ -502,7 +513,8 @@ mod tests {
     use super::*;
     use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
     use ruviform_media_core::{
-        MediaTime, MidiChannel, MidiController, MidiGroup, MusicalTimeInfo, NoteKey, TimeBase,
+        BeatPosition, MediaTime, MidiChannel, MidiController, MidiGroup, MusicalTimeInfo, NoteKey,
+        TimeBase,
     };
     use ruviform_plugin_core::{Event, ParamEvent, ParamValue};
 
@@ -777,6 +789,50 @@ mod tests {
         let mut output = [vec![0.0_f32; 48_001]];
         run_block(&mut processor, &mut output, &events, Some(transport));
         assert!(output[0].iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn exact_position_fires_block_edge_boundary_once() {
+        // ruviform#1261 signature (synvelis TIM-03 W100 seek): at
+        // 93.75 BPM a PPQN-960 tick is exactly 32 frames at 48 kHz,
+        // so beat 8 (tick 7680) sits exactly 100 frames — one whole
+        // block — past a position 3.125 ticks earlier. The tick
+        // projection rounds that position up to tick 7677 (96 frames,
+        // inside the block); the exact position keeps the boundary
+        // at the block edge, where it must fire once — in the next
+        // block — not here and again at its frame 0.
+        let mut processor = prepared();
+        // Block k: true position 12283/1536 beats ≈ 7.996745 —
+        // `position_ticks` carries the rounded 7677 while the exact
+        // position keeps the boundary at exactly frame 100.
+        let near = playing_transport(7_677, 93_750)
+            .with_exact_musical_position(BeatPosition::new(12_283, 1_536).unwrap());
+        let mut first = [vec![0.0_f32; 100]];
+        run_block(&mut processor, &mut first, &[], Some(near));
+        assert!(first[0].iter().all(|&s| s == 0.0));
+        // Block k+1: the position is exactly on beat 8 — the
+        // boundary's single click lands at frame 0.
+        let on_boundary =
+            playing_transport(7_680, 93_750).with_exact_musical_position(BeatPosition::from_int(8));
+        let mut second = [vec![0.0_f32; 100]];
+        run_block(&mut processor, &mut second, &[], Some(on_boundary));
+        assert_eq!(second[0][0], CLICK_AMP);
+        assert!(second[0][1..].iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn tick_only_position_keeps_legacy_grid() {
+        // The `(position_ticks, ppqn)` fallback is the pre-exact
+        // scheduler bit-for-bit: the same rounded position schedules
+        // the boundary 96 frames in — the quantized view's defined
+        // behavior when no exact position is delivered.
+        let mut processor = prepared();
+        let near = playing_transport(7_677, 93_750);
+        let mut first = [vec![0.0_f32; 100]];
+        run_block(&mut processor, &mut first, &[], Some(near));
+        assert_eq!(first[0][96], CLICK_AMP);
+        assert!(first[0][..96].iter().all(|&s| s == 0.0));
+        assert!(first[0][97..].iter().all(|&s| s == 0.0));
     }
 
     #[test]

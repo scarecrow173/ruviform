@@ -29,10 +29,12 @@
 //! While the CLAP `Process::transport` snapshot reports playing
 //! **and** carries beats timeline + tempo, the fixture emits a
 //! single-sample impulse of amplitude `CLICK_AMP * volume` at every
-//! `ppqn`-tick boundary strictly inside the block. CLAP transport
+//! quarter-note beat boundary inside the block. CLAP transport
 //! carries no PPQN, so this fixture fixes [`CLAP_PPQN`] = 960 —
-//! `position_ticks = round(song_pos_beats * 960)`,
-//! `bpm_milli = round(tempo * 1000)`. Tick→frame conversion is the
+//! `position_ticks = round(song_pos_beats * 960)`, while the
+//! fixed-point `song_pos_beats` itself converts losslessly to the
+//! exact beat position the scheduler prefers.
+//! `bpm_milli = round(tempo * 1000)`. Beat→frame conversion is the
 //! same exact `i128` ceiling division the VST3 fixture uses; each
 //! block derives clicks from its own snapshot, so loop/seek/chase
 //! are exercised purely through delivered transport state.
