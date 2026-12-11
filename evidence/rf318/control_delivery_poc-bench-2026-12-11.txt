@@ -1,0 +1,143 @@
+=== control_delivery_poc bench environment ===
+os: windows x86_64
+cpu: Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz
+cores: 16
+rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+criterion: 0.8.2
+ruviform-audio-plugin-bridge: 0.1.0
+scenario: ControlDeliveryScenario { sample_rate: 48000, block_frames: 512, stream_count: 4, period_frames: 8192, phase_step_frames: 2048, chunk_stride_frames: 32, value_lo: 0.2, value_hi: 0.8 }
+size_of: Event=48B PocRampDescriptor=32B
+--- analytic per-block table (block_start = 0, aligned) ---
+param_ramp     : transient=64B resident=128B descriptors=2
+event_chunks/8   : transient=12288B resident=12512B events=256 bound=1.172e-3
+event_chunks/32  : transient=3072B resident=3296B events=64 bound=4.688e-3
+event_chunks/128 : transient=768B resident=992B events=16 bound=1.875e-2
+event_chunks/512 : transient=192B resident=416B events=4 bound=7.500e-2
+per_sample_buf : transient=16384B resident=0B
+Benchmarking param_ramp/produce
+Benchmarking param_ramp/produce: Warming up for 300.00 ms
+Benchmarking param_ramp/produce: Collecting 20 samples in estimated 1.0001 s (412k iterations)
+Benchmarking param_ramp/produce: Analyzing
+param_ramp/produce      time:   [2.4101 µs 2.4657 µs 2.5198 µs]
+                        thrpt:  [25.399 Melem/s 25.956 Melem/s 26.555 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+Benchmarking param_ramp/consume
+Benchmarking param_ramp/consume: Warming up for 300.00 ms
+Benchmarking param_ramp/consume: Collecting 20 samples in estimated 1.0098 s (9240 iterations)
+Benchmarking param_ramp/consume: Analyzing
+param_ramp/consume      time:   [109.03 µs 109.17 µs 109.33 µs]
+                        thrpt:  [585.39 Kelem/s 586.26 Kelem/s 586.98 Kelem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+
+Benchmarking event_chunks/produce/stride_8
+Benchmarking event_chunks/produce/stride_8: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/stride_8: Collecting 20 samples in estimated 1.0143 s (13k iterations)
+Benchmarking event_chunks/produce/stride_8: Analyzing
+event_chunks/produce/stride_8
+                        time:   [78.226 µs 78.591 µs 79.025 µs]
+                        thrpt:  [809.87 Kelem/s 814.35 Kelem/s 818.14 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) high mild
+  1 (5.00%) high severe
+Benchmarking event_chunks/consume/stride_8
+Benchmarking event_chunks/consume/stride_8: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/stride_8: Collecting 20 samples in estimated 1.0129 s (5460 iterations)
+Benchmarking event_chunks/consume/stride_8: Analyzing
+event_chunks/consume/stride_8
+                        time:   [181.66 µs 183.29 µs 185.82 µs]
+                        thrpt:  [344.41 Kelem/s 349.18 Kelem/s 352.30 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+Benchmarking event_chunks/produce/stride_32
+Benchmarking event_chunks/produce/stride_32: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/stride_32: Collecting 20 samples in estimated 1.0011 s (49k iterations)
+Benchmarking event_chunks/produce/stride_32: Analyzing
+event_chunks/produce/stride_32
+                        time:   [20.510 µs 20.639 µs 20.818 µs]
+                        thrpt:  [3.0742 Melem/s 3.1010 Melem/s 3.1204 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) high mild
+  1 (5.00%) high severe
+Benchmarking event_chunks/consume/stride_32
+Benchmarking event_chunks/consume/stride_32: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/stride_32: Collecting 20 samples in estimated 1.0291 s (6090 iterations)
+Benchmarking event_chunks/consume/stride_32: Analyzing
+event_chunks/consume/stride_32
+                        time:   [168.29 µs 169.28 µs 170.68 µs]
+                        thrpt:  [374.97 Kelem/s 378.07 Kelem/s 380.31 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) high mild
+  1 (5.00%) high severe
+Benchmarking event_chunks/produce/stride_128
+Benchmarking event_chunks/produce/stride_128: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/stride_128: Collecting 20 samples in estimated 1.0002 s (163k iterations)
+Benchmarking event_chunks/produce/stride_128: Analyzing
+event_chunks/produce/stride_128
+                        time:   [6.0774 µs 6.1155 µs 6.1831 µs]
+                        thrpt:  [10.351 Melem/s 10.465 Melem/s 10.531 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+Benchmarking event_chunks/consume/stride_128
+Benchmarking event_chunks/consume/stride_128: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/stride_128: Collecting 20 samples in estimated 1.0210 s (6720 iterations)
+Benchmarking event_chunks/consume/stride_128: Analyzing
+event_chunks/consume/stride_128
+                        time:   [150.85 µs 151.39 µs 151.85 µs]
+                        thrpt:  [421.47 Kelem/s 422.76 Kelem/s 424.28 Kelem/s]
+Benchmarking event_chunks/produce/stride_512
+Benchmarking event_chunks/produce/stride_512: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/stride_512: Collecting 20 samples in estimated 1.0002 s (388k iterations)
+Benchmarking event_chunks/produce/stride_512: Analyzing
+event_chunks/produce/stride_512
+                        time:   [2.5019 µs 2.5073 µs 2.5145 µs]
+                        thrpt:  [25.453 Melem/s 25.525 Melem/s 25.580 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+Benchmarking event_chunks/consume/stride_512
+Benchmarking event_chunks/consume/stride_512: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/stride_512: Collecting 20 samples in estimated 1.0054 s (17k iterations)
+Benchmarking event_chunks/consume/stride_512: Analyzing
+event_chunks/consume/stride_512
+                        time:   [58.774 µs 58.936 µs 59.189 µs]
+                        thrpt:  [1.0813 Melem/s 1.0859 Melem/s 1.0889 Melem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  2 (10.00%) high mild
+  2 (10.00%) high severe
+
+Benchmarking per_sample_buffer/produce
+Benchmarking per_sample_buffer/produce: Warming up for 300.00 ms
+Benchmarking per_sample_buffer/produce: Collecting 20 samples in estimated 1.0657 s (2310 iterations)
+Benchmarking per_sample_buffer/produce: Analyzing
+per_sample_buffer/produce
+                        time:   [458.43 µs 460.32 µs 462.96 µs]
+                        thrpt:  [138.24 Kelem/s 139.03 Kelem/s 139.61 Kelem/s]
+Benchmarking per_sample_buffer/consume
+Benchmarking per_sample_buffer/consume: Warming up for 300.00 ms
+Benchmarking per_sample_buffer/consume: Collecting 20 samples in estimated 1.0008 s (84k iterations)
+Benchmarking per_sample_buffer/consume: Analyzing
+per_sample_buffer/consume
+                        time:   [10.789 µs 10.965 µs 11.174 µs]
+                        thrpt:  [5.7278 Melem/s 5.8366 Melem/s 5.9321 Melem/s]
+Found 5 outliers among 20 measurements (25.00%)
+  1 (5.00%) low mild
+  2 (10.00%) high mild
+  2 (10.00%) high severe
+
+Benchmarking reference/ideal_eval
+Benchmarking reference/ideal_eval: Warming up for 300.00 ms
+Benchmarking reference/ideal_eval: Collecting 20 samples in estimated 1.0633 s (1470 iterations)
+Benchmarking reference/ideal_eval: Analyzing
+reference/ideal_eval    time:   [719.65 µs 722.69 µs 726.93 µs]
+                        thrpt:  [180.31 Melem/s 181.37 Melem/s 182.13 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+
+mbx[cache]: 32 hits, 55 misses, 16 not looked up, 3 bypassed; 0 B downloaded, 0 B uploaded, 203.7 MiB stored locally
+mbx[savings]: 30.7 TiB logical of target/ was waiting for checkouts that are never coming back. it has stopped waiting.

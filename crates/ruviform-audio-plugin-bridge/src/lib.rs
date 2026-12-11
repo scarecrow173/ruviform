@@ -29,6 +29,9 @@ mod attach;
 mod bus;
 mod cap;
 mod control;
+mod control_delivery;
+#[doc(hidden)]
+pub mod control_delivery_poc;
 mod dispatch;
 mod factory;
 mod input;
@@ -61,6 +64,12 @@ pub use control::{
     SCHEDULED_GROUP_MAX_ITEMS, SCHEDULED_PLAN_RETENTION_CAPACITY, ScheduledControlError,
     ScheduledControlGroup, ScheduledControlItem, ScheduledControlRejectionKind,
     TransportDiagnosticsBatch, TransportDiagnosticsRecord,
+};
+pub use control_delivery::{
+    ControlConsent, ControlDegradationPolicy, ControlDeliveryCapability, ControlDeliveryRejection,
+    ControlDeliveryRequest, ControlDeliveryVerdict, ControlResourceBudget, DomainSupport,
+    DowngradeSet, ErrorBudget, RateBudget, check_param_write_delivery,
+    control_delivery_capability_for, evaluate_control_delivery,
 };
 pub use dispatch::{DispatchStage, DropReason, ParamDispatchLedger, ParamValueObservation};
 pub use factory::PluginNodeFactory;
