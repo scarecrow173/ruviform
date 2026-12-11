@@ -70,10 +70,10 @@ use clack_extensions::audio_ports::{
     PluginAudioPortsImpl,
 };
 use clack_extensions::params::{
-    ParamDisplayWriter, ParamInfoFlags, ParamInfoWriter, PluginAudioProcessorParams,
-    PluginMainThreadParams, PluginParams,
+    HostParams, ParamDisplayWriter, ParamInfoFlags, ParamInfoWriter, ParamRescanFlags,
+    PluginAudioProcessorParams, PluginMainThreadParams, PluginParams,
 };
-use clack_extensions::state::{PluginState, PluginStateImpl};
+use clack_extensions::state::{HostState, PluginState, PluginStateImpl};
 use clack_plugin::extensions::PluginExtensions;
 use clack_plugin::extensions::prelude::{
     Extension, ExtensionImplementation, PluginExtensionSide, PluginWrapper, RawExtension,
@@ -537,6 +537,10 @@ impl Drop for TestFaultShared {
 /// parameter metadata live here.
 pub(crate) struct TestFaultMainThread<'a> {
     shared: &'a TestFaultShared,
+    /// The host handle `state.load` needs to request a params rescan
+    /// when a restored blob changes the armed value — the same
+    /// restore-announcement law `test_stateful` follows.
+    host: HostMainThreadHandle<'a>,
 }
 
 impl<'a> PluginMainThread<'a, TestFaultShared> for TestFaultMainThread<'a> {}
@@ -593,10 +597,10 @@ impl clack_plugin::entry::DefaultPluginFactory for TestFaultClapPlugin {
     }
 
     fn new_main_thread<'a>(
-        _host: HostMainThreadHandle<'a>,
+        host: HostMainThreadHandle<'a>,
         shared: &'a TestFaultShared,
     ) -> Result<TestFaultMainThread<'a>, PluginError> {
-        Ok(TestFaultMainThread { shared })
+        Ok(TestFaultMainThread { shared, host })
     }
 }
 
@@ -726,6 +730,31 @@ impl PluginAudioProcessorParams for TestFaultAudioProcessor<'_> {
 // State extension (main thread)
 // ---------------------------------------------------------------------------
 
+impl TestFaultMainThread<'_> {
+    /// Stores a restored plain fault value into the mirror and owes
+    /// the host a `VALUES` params rescan plus a
+    /// `clap_host_state.mark_dirty` when the value changed — the
+    /// same restore law `test_stateful` applies: parameter values
+    /// changed outside param events (a state restore) must be
+    /// announced through `clap_host_params.rescan` so the host
+    /// re-reads them.
+    ///
+    /// **RT contract:** non-RT only — runs on the main thread.
+    fn apply_restored_fault(&self, plain: f64) {
+        let restored = plain.clamp(FAULT_PARAM.min_value, FAULT_PARAM.max_value);
+        let previous = self.shared.fault_mirror.load();
+        self.shared.fault_mirror.store(restored);
+        if previous.to_bits() != restored.to_bits() {
+            if let Some(params) = self.host.get_extension::<HostParams>() {
+                params.rescan(&self.host, ParamRescanFlags::VALUES);
+            }
+            if let Some(state) = self.host.get_extension::<HostState>() {
+                state.mark_dirty(&self.host);
+            }
+        }
+    }
+}
+
 impl PluginStateImpl for TestFaultMainThread<'_> {
     /// Saves the armed plain fault value. When the documented
     /// permission trigger `(8.0, 9.0]` is armed, the plugin itself
@@ -766,9 +795,7 @@ impl PluginStateImpl for TestFaultMainThread<'_> {
             self.shared.record_state_rejection(STATE_REJECTION_GENERIC);
             return Err(PluginError::Message("malformed state blob"));
         };
-        self.shared
-            .fault_mirror
-            .store(plain.clamp(FAULT_PARAM.min_value, FAULT_PARAM.max_value));
+        self.apply_restored_fault(plain);
         Ok(())
     }
 }
@@ -1024,8 +1051,18 @@ impl<'a> PluginAudioProcessor<'a, TestFaultShared, TestFaultMainThread<'a>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+
     use clack_common::events::io::EventBuffer;
     use clack_common::events::spaces::CoreEventSpace;
+    use clack_extensions::params::{
+        HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags,
+    };
+    use clack_host::entry::PluginEntry;
+    use clack_host::host::{
+        HostExtensions, HostHandlers, HostInfo, MainThreadHandler, SharedHandler,
+    };
+    use clack_host::plugin::PluginInstance;
     use clack_host::process::audio_buffers::{
         AudioPortBuffer, AudioPortBufferType, AudioPorts, InputAudioBuffers, InputChannel,
         OutputAudioBuffers,
@@ -1396,5 +1433,117 @@ mod tests {
         assert_eq!(fixture.outputs[0][0], f32::from(RT_ALLOC_FILL));
         assert_eq!(fixture.outputs[0][1..], fixture.inputs[0][1..]);
         assert_eq!(fixture.outputs[1], fixture.inputs[1]);
+    }
+
+    // -- Params rescan contract (state load) ---------------------------------
+
+    /// Recording host side: every `clap_host_params.rescan` the plugin
+    /// issues lands in `rescans` and every `clap_host_state.mark_dirty`
+    /// lands in `dirty_marks` — the observable halves of the CLAP
+    /// contract that a state `load` changing parameter values must
+    /// announce a values rescan and a dirty document.
+    struct RescanProbeShared {
+        rescans: Arc<Mutex<Vec<ParamRescanFlags>>>,
+        dirty_marks: Arc<Mutex<u32>>,
+    }
+
+    struct RescanProbeMainThread<'a> {
+        shared: &'a RescanProbeShared,
+    }
+
+    struct RescanProbeHost;
+
+    impl SharedHandler<'_> for RescanProbeShared {
+        fn request_restart(&self) {}
+        fn request_process(&self) {}
+        fn request_callback(&self) {}
+    }
+
+    impl HostParamsImplShared for RescanProbeShared {
+        fn request_flush(&self) {}
+    }
+
+    impl<'a> MainThreadHandler<'a> for RescanProbeMainThread<'a> {}
+
+    impl HostParamsImplMainThread for RescanProbeMainThread<'_> {
+        fn rescan(&self, flags: ParamRescanFlags) {
+            self.shared
+                .rescans
+                .lock()
+                .expect("rescan recorder poisoned")
+                .push(flags);
+        }
+
+        fn clear(&self, _param_id: ClapId, _flags: ParamClearFlags) {}
+    }
+
+    impl clack_extensions::state::HostStateImpl for RescanProbeMainThread<'_> {
+        fn mark_dirty(&self) {
+            *self
+                .shared
+                .dirty_marks
+                .lock()
+                .expect("dirty recorder poisoned") += 1;
+        }
+    }
+
+    impl HostHandlers for RescanProbeHost {
+        type Shared<'a> = RescanProbeShared;
+        type MainThread<'a> = RescanProbeMainThread<'a>;
+        type AudioProcessor<'a> = ();
+
+        fn declare_extensions(builder: &mut HostExtensions<Self>, _shared: &Self::Shared<'_>) {
+            builder.register::<HostParams>();
+            builder.register::<HostState>();
+        }
+    }
+
+    /// `clap.ext.state` `load` runs the real ABI path — instantiate
+    /// `test_fault` through the suite entry via clack-host, restore a
+    /// blob that changes the armed value, and assert the plugin
+    /// requested a `VALUES` params rescan and a `mark_dirty` exactly
+    /// once (and not again when the restored value is already
+    /// current). The permission trigger band is never entered: the
+    /// restored plain `1.0` decodes to `abort`, which does not gate
+    /// the state verbs.
+    #[test]
+    fn state_load_requests_params_values_rescan() {
+        let rescans = Arc::new(Mutex::new(Vec::new()));
+        let dirty_marks = Arc::new(Mutex::new(0_u32));
+        let entry = PluginEntry::load_from_clack::<crate::TestSuiteEntry>(c"fault.clap").unwrap();
+        let host_info = HostInfo::new("test host", "ruviform", "", "0.0.1").unwrap();
+        let mut instance = PluginInstance::<RescanProbeHost>::new(
+            {
+                let rescans = Arc::clone(&rescans);
+                let dirty_marks = Arc::clone(&dirty_marks);
+                move |()| RescanProbeShared {
+                    rescans,
+                    dirty_marks,
+                }
+            },
+            |shared| RescanProbeMainThread { shared },
+            &entry,
+            c"org.ruviform-test.clap-test-fault",
+            &host_info,
+        )
+        .unwrap();
+
+        let handle = instance.plugin_handle();
+        let state = handle.get_extension::<PluginState>().unwrap();
+
+        // Restore plain 1.0 — different from the 0.0 default → rescan.
+        let mut reader = std::io::Cursor::new(encode_state_blob(1.0));
+        state.load(&handle, &mut reader).unwrap();
+        assert_eq!(
+            *rescans.lock().expect("rescan recorder poisoned"),
+            vec![ParamRescanFlags::VALUES]
+        );
+        assert_eq!(*dirty_marks.lock().expect("dirty recorder poisoned"), 1);
+
+        // Re-load the identical value — nothing changed → no rescan.
+        let mut reader = std::io::Cursor::new(encode_state_blob(1.0));
+        state.load(&handle, &mut reader).unwrap();
+        assert_eq!(rescans.lock().expect("rescan recorder poisoned").len(), 1);
+        assert_eq!(*dirty_marks.lock().expect("dirty recorder poisoned"), 1);
     }
 }

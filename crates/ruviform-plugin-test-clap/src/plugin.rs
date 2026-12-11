@@ -271,23 +271,32 @@ impl PluginMainThreadParams for TestGainMainThread<'_> {
         value: f64,
         writer: &mut ParamDisplayWriter,
     ) -> core::fmt::Result {
-        if param_id.get() != GAIN_PARAM.id.0 {
-            return Err(core::fmt::Error);
+        // Every declared parameter must support text conversion —
+        // external validators require the conversion surface to be
+        // all-or-nothing across the parameter list, so the read-only
+        // meter formats its value like any other parameter.
+        if param_id.get() == GAIN_PARAM.id.0 {
+            write!(writer, "{value:.4}x")
+        } else if param_id.get() == READONLY_PARAM.id.0 {
+            write!(writer, "{value:.4}")
+        } else {
+            Err(core::fmt::Error)
         }
-        write!(writer, "{value:.4}x")
     }
 
     fn text_to_value(&self, param_id: ClapId, text: &CStr) -> Option<f64> {
-        if param_id.get() != GAIN_PARAM.id.0 {
+        let (min_value, max_value) = if param_id.get() == GAIN_PARAM.id.0 {
+            (GAIN_PARAM.min_value, GAIN_PARAM.max_value)
+        } else if param_id.get() == READONLY_PARAM.id.0 {
+            (READONLY_PARAM.min_value, READONLY_PARAM.max_value)
+        } else {
             return None;
-        }
+        };
         let text = text.to_str().ok()?.trim().trim_end_matches('x').trim();
         let value: f64 = text.parse().ok()?;
         // `clamp` propagates NaN — a non-finite parse is rejected,
         // never handed to the host as a value.
-        value
-            .is_finite()
-            .then(|| value.clamp(GAIN_PARAM.min_value, GAIN_PARAM.max_value))
+        value.is_finite().then(|| value.clamp(min_value, max_value))
     }
 
     fn flush(&self, input_parameter_changes: &InputEvents, _output: &mut OutputEvents) {
