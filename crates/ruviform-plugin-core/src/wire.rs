@@ -178,7 +178,14 @@ use crate::{
 /// defined. Every command tag and payload is unchanged: `OpenGuiMode::Docked`
 /// was already wire vocabulary; the bit negotiates whether the child
 /// implements it.
-pub const WIRE_VERSION: u16 = 15;
+/// `16` is the rf#317 MIDI 2.0 revision — the [`MidiEvent`] event
+/// payload grew sub-tags 7-13 for the additive [`MidiKind`] variants
+/// (per-note control change, per-note pitch bend, per-note management,
+/// note attribute, registered controller, banked program change, note
+/// expression). Every command/reply tag and sub-tags 0-6 are
+/// unchanged; a `NoteExpression` event carrying a `note_id` exceeds
+/// the fixed event body budget and encodes the existing reject tag.
+pub const WIRE_VERSION: u16 = 16;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
 /// the floating GUI mechanism: [`OpenGuiMode::Floating`] attach for
@@ -3518,7 +3525,8 @@ pub fn decode_event_record(record: &[u8]) -> Result<Event, WireError> {
 /// 3=PitchBend, 4=PolyPressure, 5=ChannelPressure, 6=ProgramChange,
 /// 7=PerNoteControlChange, 8=PerNotePitchBend, 9=PerNoteManagement,
 /// 10=NoteAttribute, 11=RegisteredController, 12=BankedProgramChange,
-/// 13=NoteExpression. The fixed 12-byte body budget cannot carry
+/// 13=NoteExpression — sub-tags 7-13 are the wire-v16 MIDI 2.0
+/// vocabulary (rf#317). The fixed 12-byte body budget cannot carry
 /// `NoteExpression`'s optional `note_id`; such events encode the
 /// reject tag like any other unrepresentable variant.
 // One arm per sub-tag — the wire table is the contract.
@@ -6394,7 +6402,7 @@ mod tests {
         // `FailureCause`/`diagnostics_id` ride the host-side
         // `HostError` only, so the variant itself never bumps
         // `WIRE_VERSION` (the current pin lives in
-        // `wire_version_is_v7`).
+        // `wire_version_is_v16`).
         let spawn_failed = HostError::SpawnFailed {
             cause: FailureCause::Handshake,
             diagnostics_id: 42,
@@ -6876,8 +6884,8 @@ mod tests {
     }
 
     #[test]
-    fn wire_version_is_v15() {
-        assert_eq!(WIRE_VERSION, 15);
+    fn wire_version_is_v16() {
+        assert_eq!(WIRE_VERSION, 16);
     }
 
     #[test]

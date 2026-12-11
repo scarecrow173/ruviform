@@ -379,7 +379,7 @@ Device wire (MIDI1 bytes / UMP words)
 | MPE allocation | zone あたり最大 16 voice | `MpeAllocator.slots: [Option<MpeSlot>; 16]`。member channel は `ChannelSet`（u16 bitset）で最大 15 channel/zone。枯渇は consumer 宣言 policy（`RejectNew`/`StealOldest`）で決定的に処理 |
 | 変換 report | loss sample 最大 16 件 | `MIDI_CONVERSION_LOSS_CAPACITY = 16`。超過は `losses_total` counter のみで観測（sample は先頭 16 件を保持） |
 | Queue / EventList | 既存上限を継承 | `MAX_EVENTS_PER_BLOCK`・`INPUT_RING_CAPACITY`・`MAX_PENDING_INPUTS`・`INPUT_DRAIN_MAX` は不変。新 `MidiKind` variant も `EventList` の同一上限に従う |
-| L1 wire payload | MIDI body 12 byte | `EVENT_WIRE_SIZE = 33` の内訳: frame u32 + kind u8 + routing u8 + sub-tag u8 + payload + reserved u64×2。sub-tag 7–13 を新 variant に割当。`NoteExpression` は `note_id` を載せられないため `note_id = None` のみ wire 化（`Some` は reject tag → peer は `Malformed` で安全側拒否） |
+| L1 wire payload | MIDI body 12 byte | `EVENT_WIRE_SIZE = 33` の内訳: frame u32 + kind u8 + routing u8 + sub-tag u8 + payload + reserved u64×2。sub-tag 7–13 を新 variant に割当（`WIRE_VERSION` 15→16 で additive revision として確定）。`NoteExpression` は `note_id` を載せられないため `note_id = None` のみ wire 化（`Some` は reject tag → peer は `Malformed` で安全側拒否） |
 | Polyphony | MPE zone ≤15 member channel × 16 allocation | wire protocol 上の polyphony 上限ではなく RF allocator の固定予算。超過は exhaustion policy に従う |
 | Timestamp / Clock | 追加コストなし | UMP JR Timestamp は `InputStamp`/`ClockDomainId`/`TimestampProvenance` の既存枠組みに乗せ、decode は stamp を生成しない（device timestamp のみ） |
 
@@ -408,7 +408,7 @@ Latency 影響: decode・transcode・allocation は全て O(1)–O(小定数) �
 | Relative Registered/Assignable Controller（MT `0x4` opcode `0x4`/`0x5`）の canonical variant | Deferred | MIDI2 固有の相対 controller message。需要確認後に variant 追加を検討。現契約では defined skip + counter で、capability も宣言しない |
 | SysEx / SysEx8 輸送語彙 | Deferred | `midi_sysex` capability 宣言のみ既存。payload 中立語彙は別 Slice |
 | per-event dialect tag | Deferred | D2 の通り現時点では不要。実測で区別需要が出た場合に再検討 |
-| wire codec の version negotiation 詳細 | impl Slice | additive sub-tag + 旧 decoder は Malformed 拒否で安全側。交渉機構の要否は実装時に判断 |
+| wire codec の version negotiation 詳細 | **確定** | 実装済み: `WIRE_VERSION` 15→16 bump。Issue #119 単一最新版方針により交渉機構は追加せず、host/runner は同一 revision を同梱する。sub-tag 7–13 は additive で、codec 層では未割当 sub-tag を従来通り `WireError::Malformed` で拒否（安全側） |
 | 型名・module 名の最終確定 | impl Slice | 本書の概念名（`NoteId`/`NoteTarget`/`MpeZone`/`MidiFeature` 等）は契約名。最終命名は実装時に既存規約へ整合させる |
 | Acceptance fixture 義務 | 本 Issue の後続 Slice | 改訂本文の受入条件に基づき以下を検証する fixture を実装: (a) MIDI1/2 混在 source の group 別 dialect 共存、(b) same-frame causal order、(c) Loop/Seek/Stop/hanging note での identity 解放、(d) MPE voice steal/channel allocation の枯渇 policy、(e) note-off 優先が identity 内でのみ効くこと、(f) capability 未宣言 feature の defined skip + counter、(g) 不支持 port/plugin への無断 drop/retarget 防止と Loss/Error・Clock Error・RT NoAlloc/NoBlock・bounded queue の検証 |
 | 旧 Activation Gate 記述 | 履歴（失効） | 2026-12-11 改訂で廃止。旧本文・コメント・設計文書の Activation 待ち記述は履歴であり、現行の着手条件ではない |
