@@ -19,6 +19,15 @@
 //! interpreting them as validity, confidence or anomaly judgments is the
 //! consumer's responsibility.
 //!
+//! Clock-domain relation vocabulary for multi-device sync (Issue #315)
+//! lives here too: [`ClockRelation`], [`ClockRateModel`],
+//! [`ClockEvidence`], [`ClockSyncCapability`], [`SyncResourceBudget`],
+//! [`ClockSyncRequest`], [`SyncVerdict`] and the non-RT observation
+//! snapshot [`ClockSyncStatus`] (epoch / gap / confidence / latency
+//! queries). The relation/model/capability/budget/request-floor types
+//! are `Copy`; the consent, verdict and status payloads own `Vec`s and
+//! are labelled **RT contract:** non-RT only per item.
+//!
 //! Holds no processing or I/O.
 //!
 //! ## Allowed dependency layers
@@ -30,13 +39,16 @@
 //!
 //! ## RT contract
 //!
-//! All types are `Copy` value types: allocation-free, non-blocking, and
-//! every conversion is a pure integer function (`i128`/`u128`
-//! intermediates, exact rational math — `f64` is never a stored or core
-//! representation). Per-API guarantees are documented as
-//! `**RT contract:**` lines on each item, mirroring the RT ADR rule that
-//! the guaranteed scope is defined per API. The [`observe_timing`]
-//! analysis path is explicitly non-RT (it allocates).
+//! Value types are `Copy` and allocation-free — every conversion is a
+//! pure integer function (`i128`/`u128` intermediates, exact rational
+//! math — `f64` is never a stored or core representation). The
+//! clock-sync query types that own `Vec`s ([`ClockSyncStatus`],
+//! [`DegradationConsent`], [`ClockSyncRequest`],
+//! [`SyncDegradationPolicy`], [`SyncVerdict`], [`SyncRefusal`]) and the
+//! [`evaluate_sync`] decision are explicitly non-RT. Per-API guarantees
+//! are documented as `**RT contract:**` lines on each item, mirroring
+//! the RT ADR rule that the guaranteed scope is defined per API. The
+//! [`observe_timing`] analysis path is explicitly non-RT (it allocates).
 //!
 //! Contract source: `docs/designs/ruviform-architecture-design-baseline.md`
 //! (crate table A.2, "時間モデル") and
@@ -54,6 +66,7 @@
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::exhaustive_structs)]
 
+mod clock_sync;
 mod error;
 mod fact;
 mod midi;
@@ -67,6 +80,12 @@ mod timed_input;
 mod transport;
 mod transport_schedule;
 
+pub use clock_sync::{
+    CapabilityState, ClockEvidence, ClockGap, ClockGapKind, ClockIncomparableReason,
+    ClockRateModel, ClockRelation, ClockSyncCapability, ClockSyncRequest, ClockSyncStatus,
+    DegradationConsent, DegradationKind, RelationFloor, SyncConfidence, SyncDegradationPolicy,
+    SyncRefusal, SyncResourceBudget, SyncVerdict, evaluate_sync,
+};
 pub use error::{Error, Result};
 pub use fact::Fact;
 pub use midi::{

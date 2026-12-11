@@ -15,6 +15,7 @@
 
 mod buffer;
 mod compile;
+mod feedback;
 mod geometry;
 mod io;
 pub mod probe;
@@ -25,6 +26,11 @@ pub use compile::{
     CompileError, CompiledPlan, Compiler, CompilerConfig, DelaySpec, EdgeBinding, FactoryError,
     InputBinding, Install, InstalledInfo, NodeFactory, PrepareOutcome, PreparedPlan, ScheduledNode,
     SlotAllocator,
+};
+pub use feedback::{
+    ClipKind, ClippingPolicy, FeedbackContract, FeedbackResourceBudget, GainBound, LoopAssessment,
+    LoopAssessmentOutcome, LoopAssessor, LoopDecisionReason, LoopLatency, LoopReport,
+    StabilityClaim, StabilityScope,
 };
 pub use geometry::ProcessorIoGeometry;
 pub use io::{InputView, NodeIo, OutputView};

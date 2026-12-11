@@ -15,11 +15,38 @@ publish.workspace = true
 # default feature: it opens real OS windows and links the GPUI
 # backend, so the default/headless lane stays window-free; it is
 # never a CI-required gate.
+# `os-pix` (RF#1242 C2 PoC support): the leaf screen-pixel capture
+# module (`ospix`) alone — the only `os*` probe the `c2-poc` lane
+# consumes, so enabling it does not pull the sibling probes' unused
+# surface. `dep:windows-sys` carries the Win32 bindings.
+os-pix = ["dep:windows-sys"]
+# `os-probe` (RF#1242 C2 PoC support): the shared query/mutation-only
+# Win32 observation modules (`osgpu`/`osmut`/`osoccl`/`ospix`/`ospres`)
+# without the GPUI/CLAP lane deps — `real-dock` builds on all five.
+# Same opt-in/manual posture: opens real OS windows, never a
+# CI-required gate.
+os-probe = ["os-pix"]
+# `c2-poc` (RF#1242 Phase 1 — Capture feasibility): the test-only
+# Native Dock capture PoC lane — `src/c2_poc/` + the
+# `plugin-dock-c2-poc` bin drive a real L1 `test_editor` child
+# through production `PluginHost`, capture its container window via
+# `windows-capture` (WGC — already in Cargo.lock at 1.5.0 as the gpui
+# fork's `zed-scap` dep; same locked version, no new tree) with a
+# DWM-thumbnail comparison arm, and composite frames into a minimal
+# test-only Win32 dock surface. NOT a default feature: it opens real
+# OS windows and spawns a real plugin child; never a CI-required
+# gate. New feature-flag justification (暫定規約「新規 feature・
+# optional 依存は追加理由を PR に記録」): Phase 1 must judge capture
+# feasibility on real windows before any production framework
+# exists, and `windows-capture` is the smallest already-locked
+# surface that wraps `Windows.Graphics.Capture` — raw WinRT would
+# duplicate its plumbing for a test-only lane.
+c2-poc = ["os-pix", "dep:windows-capture"]
 real-dock = [
+    "os-probe",
     "dep:ruviform-ui-gpui",
     "ruviform-ui-gpui/real-scenario",
     "dep:ruviform-plugin-clap",
-    "dep:windows-sys",
 ]
 # `lab-gui` (Issue #631 Test Lab slice): the opt-in/manual GPUI
 # windowed scenario console — `src/bin/plugin-dock-lab.rs` mounts the
@@ -46,6 +73,11 @@ required-features = ["real-dock"]
 name = "plugin-dock-lab"
 path = "src/bin/plugin-dock-lab.rs"
 required-features = ["lab-gui"]
+
+[[bin]]
+name = "plugin-dock-c2-poc"
+path = "src/bin/plugin-dock-c2-poc.rs"
+required-features = ["c2-poc"]
 
 [dependencies]
 # Dependency addition records (暫定規約「依存追加は理由を記録」):
@@ -149,9 +181,20 @@ sha2 = "0.10"
 windows-sys = { version = "0.61", optional = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# - windows-capture 1.5 (optional; `c2-poc` feature only — RF#1242
+#   Phase 1): `Windows.Graphics.Capture` (WGC) window capture for the
+#   C1.x feasibility cases. Version 1.5.0 is already resolved in
+#   Cargo.lock as the gpui fork's `zed-scap` dependency — this edge
+#   reuses the locked version rather than adding a new supply-chain
+#   surface. Windows-targeted so the dep never enters non-Windows
+#   builds; optional so every other lane's tree is unchanged.
+windows-capture = { version = "1.5", optional = true }
 
 [dev-dependencies]
 # Builds the test_gain cdylib into deps/ when this crate's tests run

@@ -26,6 +26,7 @@ use super::compile::{
     CompiledPlan, CompilerConfig, Install, InstalledInfo, PreparedPlan, ScheduledNode,
     SlotAllocator,
 };
+use super::feedback::FeedbackContract;
 use super::geometry::ProcessorIoGeometry;
 use super::io::NodeIo;
 use super::probe::{ProbeDeck, TapKind};
@@ -49,6 +50,18 @@ pub trait GraphProcessor: Send {
     /// compiler reject incompatible node formats before activation.
     fn io_geometry(&self) -> ProcessorIoGeometry {
         ProcessorIoGeometry::Unspecified
+    }
+
+    /// Opt-in feedback-loop contract declaration (Issue #316,
+    /// design doc D5). Non-RT only — consulted at compile when the
+    /// node belongs to an admissible feedback SCC; the result is
+    /// cached in the registry mirror like [`Self::io_geometry`].
+    /// The default [`FeedbackContract::Unspecified`] declares
+    /// nothing: an SCC member without a declared contract can only
+    /// produce `LoopAssessment::RequiresUserDecision`, never silent
+    /// admission into a feedback loop.
+    fn feedback_contract(&self) -> FeedbackContract {
+        FeedbackContract::UNSPECIFIED
     }
 
     /// Called once after install, before the first `process`.

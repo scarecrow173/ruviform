@@ -12,7 +12,7 @@ use std::fmt;
 
 use ruviform_audio_core::AudioFormat;
 
-use crate::feedback::{FeedbackCapabilities, FeedbackClass, canonical_feedback_class};
+use crate::feedback::{FeedbackCapabilities, FeedbackClass, FeedbackScc, canonical_feedback_class};
 use crate::graph::{Connection, EdgeDelay, GraphSpec, PortRef, PortSpec};
 use crate::ids::{ConnectionId, NodeId, PortId};
 use crate::mapping::StableHandleMap;
@@ -294,11 +294,13 @@ impl Validator {
 /// carries at least one [`crate::DelayAmount`] quantum and no
 /// `Declared` edge, and whose canonical `(domain, class)` pair is
 /// permitted. Such a [`ValidatedGraph`] is **not** a DAG; its
-/// [`StableHandleMap`] order is deterministic but is not a valid
-/// execution schedule — consumers needing schedule order must reject
-/// cyclic specs themselves (the typed audio compiler does, with a
-/// defined `UnsupportedEdgeDelay` failure, until bounded feedback
-/// scheduling lands).
+/// [`StableHandleMap`] order is the formal condensation-DAG schedule
+/// order — deterministic, with a bound-domain-aware intra-region
+/// member order — a schedule *shape*, not an executable plan.
+/// Bounded feedback passes and delay-line execution remain
+/// unimplemented, so the typed audio compiler keeps rejecting every
+/// non-zero-delay edge with a defined `UnsupportedEdgeDelay`
+/// failure.
 #[derive(Clone, Debug)]
 pub struct FeedbackValidator {
     capabilities: FeedbackCapabilities,
@@ -365,11 +367,13 @@ fn validate_inner(
     // Capacity + required checks count resolved connections only.
     check_multiplicity(spec, &resolved, &mut errors);
 
-    // Cycle check over resolvable edges (delay semantics per policy).
-    check_cycles(spec, &resolved, &mut errors, policy);
+    // Cycle check over resolvable edges (delay semantics per policy);
+    // the Feedback policy also records the SCCs it admits.
+    let mut feedback_sccs = Vec::new();
+    check_cycles(spec, &resolved, &mut errors, policy, &mut feedback_sccs);
 
     if errors.is_empty() {
-        Ok(ValidatedGraph::new(spec.clone()))
+        Ok(ValidatedGraph::new(spec.clone(), feedback_sccs))
     } else {
         Err(errors)
     }
@@ -550,16 +554,19 @@ fn check_multiplicity(
 }
 
 /// Dispatches cycle judgment to the policy's implementation.
+/// `feedback_sccs` collects the SCCs a [`CyclePolicy::Feedback`]
+/// admits; the legacy policy never records any.
 fn check_cycles(
     spec: &GraphSpec,
     resolved: &[(&Connection, &PortSpec, &PortSpec)],
     errors: &mut ValidationErrors,
     policy: &CyclePolicy<'_>,
+    feedback_sccs: &mut Vec<FeedbackScc>,
 ) {
     match policy {
         CyclePolicy::Legacy => check_cycles_legacy(spec, resolved, errors),
         CyclePolicy::Feedback { capabilities } => {
-            check_cycles_feedback(spec, resolved, capabilities, errors);
+            check_cycles_feedback(spec, resolved, capabilities, errors, feedback_sccs);
         }
     }
 }
@@ -623,6 +630,7 @@ fn check_cycles_feedback(
     resolved: &[(&Connection, &PortSpec, &PortSpec)],
     capabilities: &FeedbackCapabilities,
     errors: &mut ValidationErrors,
+    feedback_sccs: &mut Vec<FeedbackScc>,
 ) {
     for domain in [
         SignalDomain::Audio,
@@ -646,7 +654,15 @@ fn check_cycles_feedback(
                         .is_some_and(|edges| edges.iter().any(|(dst, _)| dst == n))
                 });
             if is_cycle {
-                judge_feedback_scc(spec, &adjacency, &component, domain, capabilities, errors);
+                judge_feedback_scc(
+                    spec,
+                    &adjacency,
+                    &component,
+                    domain,
+                    capabilities,
+                    errors,
+                    feedback_sccs,
+                );
             }
         }
     }
@@ -672,6 +688,7 @@ fn judge_feedback_scc(
     domain: SignalDomain,
     capabilities: &FeedbackCapabilities,
     errors: &mut ValidationErrors,
+    feedback_sccs: &mut Vec<FeedbackScc>,
 ) {
     let member: BTreeSet<NodeId> = component.iter().copied().collect();
     let mut nodes: Vec<NodeId> = component.to_vec();
@@ -752,7 +769,9 @@ fn judge_feedback_scc(
     }
 
     // Delay-legal candidate — admissibility is capability-gated on
-    // the canonical (domain, class) pair.
+    // the canonical (domain, class) pair. An admitted SCC is recorded
+    // on the ValidatedGraph so compile-time consumers assess exactly
+    // the loops validation accepted.
     let class = canonical_feedback_class(domain);
     if !capabilities.is_permitted(domain, class) {
         errors.push(ValidationError::FeedbackNotPermitted {
@@ -760,12 +779,39 @@ fn judge_feedback_scc(
             domain,
             class,
         });
+        return;
     }
+
+    // Admissibility guarantees at least one internal `Explicit` edge:
+    // an SCC with none would have kept every edge in the remainder
+    // graph and been reported cyclic above.
+    let mut min_explicit_quanta: Option<u64> = None;
+    for (src, edges) in adjacency {
+        if !member.contains(src) {
+            continue;
+        }
+        for (dst, delay) in edges {
+            if !member.contains(dst) {
+                continue;
+            }
+            if let EdgeDelay::Explicit(amount) = delay {
+                min_explicit_quanta =
+                    Some(min_explicit_quanta.map_or(amount.quanta(), |m| m.min(amount.quanta())));
+            }
+        }
+    }
+    let min_explicit_quanta =
+        min_explicit_quanta.expect("admissible SCC carries at least one Explicit edge");
+    feedback_sccs.push(FeedbackScc {
+        members: nodes,
+        domain,
+        min_explicit_quanta,
+    });
 }
 
 /// Tarjan's SCC algorithm over the node adjacency. Returns each
 /// strongly connected component as a `Vec<NodeId>`.
-fn tarjan(
+pub(crate) fn tarjan(
     spec: &GraphSpec,
     adjacency: &BTreeMap<NodeId, Vec<(NodeId, EdgeDelay)>>,
 ) -> Vec<Vec<NodeId>> {
@@ -832,22 +878,28 @@ fn tarjan(
 }
 
 /// Immutable validated snapshot: the spec plus the deterministic
-/// stable↔runtime mapping. Only produced by a validator on a clean
-/// pass. [`Validator::validate`] guarantees a DAG; a
-/// [`FeedbackValidator`] pass may admit quantified-delay feedback
-/// SCCs, in which case [`Self::mapping`]'s node order is
-/// deterministic but not an execution schedule (see
-/// [`FeedbackValidator`]).
+/// stable↔runtime mapping and — for [`FeedbackValidator`] passes —
+/// the admissible feedback SCCs that were permitted. Only produced by
+/// a validator on a clean pass. [`Validator::validate`] guarantees a
+/// DAG; a [`FeedbackValidator`] pass may admit quantified-delay
+/// feedback SCCs, in which case [`Self::mapping`]'s node order is the
+/// condensation-DAG schedule order — a schedule shape, not an
+/// executable plan (see [`FeedbackValidator`]).
 #[derive(Clone, Debug)]
 pub struct ValidatedGraph {
     spec: GraphSpec,
     mapping: StableHandleMap,
+    feedback_sccs: Vec<FeedbackScc>,
 }
 
 impl ValidatedGraph {
-    fn new(spec: GraphSpec) -> Self {
+    fn new(spec: GraphSpec, feedback_sccs: Vec<FeedbackScc>) -> Self {
         let mapping = StableHandleMap::new(&spec);
-        Self { spec, mapping }
+        Self {
+            spec,
+            mapping,
+            feedback_sccs,
+        }
     }
 
     /// The validated structure.
@@ -860,5 +912,19 @@ impl ValidatedGraph {
     #[must_use]
     pub const fn mapping(&self) -> &StableHandleMap {
         &self.mapping
+    }
+
+    /// The admissible feedback SCCs a [`FeedbackValidator`] pass
+    /// permitted, in deterministic domain-then-discovery order —
+    /// empty for the legacy [`Validator`] (always a DAG) and for
+    /// acyclic specs. Each entry names the SCC's member nodes, the
+    /// domain projection it was judged in, and the smallest
+    /// `Explicit` quantum inside it. These are structural facts
+    /// only: admissibility is not executability — contract, gain,
+    /// and budget assessment plus bounded scheduling remain the
+    /// consumer's separate gates.
+    #[must_use]
+    pub fn feedback_sccs(&self) -> &[FeedbackScc] {
+        &self.feedback_sccs
     }
 }

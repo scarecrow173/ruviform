@@ -64,6 +64,7 @@ Directory: `docs/adr`
 | ADR-GUIvRTewPsVAJEv3wqlUBg | Issue #716 runtime 依存選定 — mlua Rust API（#692 AC4 再評価） | accepted | [issue-716-runtime-backend.md](./issue-716-runtime-backend.md) |
 | ADR-034Z7ygFmhM17agQb1FhO7 | Issue #725 EnvironmentKind RealAbiTestPlugin serde canonical 綴りを test-plugin に統一 | accepted | [issue-725-serde-vocab-phase-b.md](./issue-725-serde-vocab-phase-b.md) |
 | ADR-034Z0u1KVcuWt7EQla0t16 | Issue #727 bounded 非 RT job executor primitive の配置 — ruviform-exec 採用 | accepted | [issue-727-bounded-nonrt-job-executor-placement.md](./issue-727-bounded-nonrt-job-executor-placement.md) |
+| ADR-Kd8mQ2vLp9RwTd4YsN8bF3x | issue-315 clock sync estimator・resampler backend・budget 決定（RF-CLK-F01 Slice 1 PoC） | proposed | [issue-315-clock-sync-estimator-resampler-backend-budgets.md](./issue-315-clock-sync-estimator-resampler-backend-budgets.md) |
 | ADR-034IO02s3n3KHsxnHckpRn | ライセンス・公開方針 | accepted | [licensing-and-distribution-policy.md](./licensing-and-distribution-policy.md) |
 | ADR-034QfjWFfUXvgvaObuCUwS | M2 typed graph audio runtime placement, stateful RT ownership, and activation/retirement for Issue #195 | proposed | [m2-typed-graph-audio-runtime-placement-stateful-rt-ownership-and-activation-reti.md](./m2-typed-graph-audio-runtime-placement-stateful-rt-ownership-and-activation-reti.md) |
 | ADR-034INZsD434t5cQ7gBp7XN | メディアI/Oバックエンドの抽象境界分離 | accepted | [media-io-backend-abstraction.md](./media-io-backend-abstraction.md) |
@@ -97,6 +98,7 @@ Directory: `docs/adr`
 | ADR-034JZVID00000000000002 | A/V 同期判定ポリシー（audio master + PTS 追従） | accepted | [video-av-sync-policy.md](./video-av-sync-policy.md) |
 | ADR-034JcidaiOOip5EhNPOnDI | video-proc カーネル API 形状と色変換・HDR 対応範囲 | accepted | [video-proc-kernel-api-and-color-hdr-scope.md](./video-proc-kernel-api-and-color-hdr-scope.md) |
 | ADR-034JNYt58J8NlUkn6RfJMs | workspace MSRV 引上げ（1.85 → 1.89）と fearless_simd 本番昇格の解禁 | accepted | [workspace-msrv-1-85-1-89-fearless-simd.md](./workspace-msrv-1-85-1-89-fearless-simd.md) |
+| ADR-20261211-rf318-control-chunk-wire | Issue #318 audio-rate control delivery — Event Chunks wire representation selection | accepted | [issue-318-audio-rate-control-chunk-wire.md](./issue-318-audio-rate-control-chunk-wire.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 

@@ -20,10 +20,23 @@ ruviform-rt = { path = "../ruviform-rt" }
 # Issue #186: `assert_no_alloc` 測定窓 — param 配送経路の RT 検証
 # （Issue #22/#97/#98 と同一方式）。
 assert_no_alloc = "1.1"
+# Issue #318: audio-rate control delivery PoC/benchmark harness
+# （benches/control_delivery_poc.rs）。ruviform-rt の
+# rt_observability_poc / ruviform-math の simd_poc と同一 pin 方針:
+# caret 指定・追跡済み Cargo.lock を再現性の錨とし、
+# default-features = false で plotters を外して dev-dep の
+# コンパイルコストを抑える。dev-dep 限定 — [dependencies] には昇格しない。
+criterion = { version = "0.8.2", default-features = false }
 # Issue #253: `#[ignore]` 実機 E2E（tests/midi_wiring.rs）—
 # `SystemBackend`→`InputTx::pump`→`InputStage` の opt-in 実デバイス
 # 経路。adapter への dev-dep のみで公開 surface には出ない。
 ruviform-midi-device = { path = "../ruviform-midi-device" }
+
+# Issue #318: audio-rate control delivery method comparison PoC
+# （custom criterion group — produce/consume both phases per method）。
+[[bench]]
+name = "control_delivery_poc"
+harness = false
 
 [lints]
 workspace = true

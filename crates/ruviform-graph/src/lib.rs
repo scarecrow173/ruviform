@@ -57,7 +57,7 @@ mod port;
 mod project;
 mod validate;
 
-pub use feedback::{FeedbackCapabilities, FeedbackClass, canonical_feedback_class};
+pub use feedback::{FeedbackCapabilities, FeedbackClass, FeedbackScc, canonical_feedback_class};
 pub use graph::{
     ConnDef, Connection, DelayAmount, EdgeDelay, GraphBuilder, GraphSpec, NodeDef, NodeKind,
     NodeSpec, PortRef, PortSpec,
@@ -66,7 +66,7 @@ pub use ids::{
     ConnectionId, GraphRevision, NodeId, PortId, RuntimeConnectionIndex, RuntimeNodeIndex,
     RuntimePortIndex,
 };
-pub use mapping::StableHandleMap;
+pub use mapping::{ScheduleRegion, StableHandleMap};
 pub use port::{
     Activation, Availability, ChannelMap, Direction, Multiplicity, PortCapability, PortDef,
     PortFormat, PortRole, SignalDomain,

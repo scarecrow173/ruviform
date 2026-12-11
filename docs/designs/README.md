@@ -341,6 +341,7 @@ Directory: `docs/designs`
 | DESIGN-rf317-midi2-ump-mpe-01 | Issue #317 MIDI 2.0 UMP / MPE Generic Event・Device/Plugin Capability Adapter — product-neutral 契約設計 | draft | [issue-317-midi-2-ump-mpe-design.md](./issue-317-midi-2-ump-mpe-design.md) |
 | DESIGN-Rf318AudioRateControlDelivery01 | Issue #318 Audio-rate / Sample-accurate Generic Control Delivery Capability — product-neutral contract design | draft | [issue-318-audio-rate-control-delivery-design.md](./issue-318-audio-rate-control-delivery-design.md) |
 | DESIGN-Rf316DelayFeedbackGraph01 | Issue #316 Explicit Delay Feedback Graph / Bounded Scheduling — product-neutral contract design | draft | [issue-316-explicit-delay-feedback-graph-design.md](./issue-316-explicit-delay-feedback-graph-design.md) |
+| DESIGN-Rf318ControlDeliveryPoc01 | Issue #318 Audio-rate Control Delivery — 検証 Scenario・予算項目定義と Param Ramp / Event Chunks / Per-sample Buffer PoC/Benchmark 計測報告 | draft | [issue-318-audio-rate-control-delivery-poc.md](./issue-318-audio-rate-control-delivery-poc.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 

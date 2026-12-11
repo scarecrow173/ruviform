@@ -4,7 +4,7 @@ type: "discovery"
 status: "resolved"
 title: "Issue #465 Legacy WebView 基盤の棚卸し — 撤去対象・移行先・consumer 影響"
 created: "2026-11-10"
-updated: "2026-12-11"
+updated: "2026-12-12"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -60,6 +60,7 @@ relations:
     - "evidence/rf465/d1d2-removal-2026-12-05.json"
     - "evidence/rf465/audit-2026-12-09.json"
     - "evidence/rf465/audit-2026-12-11.json"
+    - "evidence/rf465/audit-2026-12-12.json"
   defers: []
   deferred-by: []
 ---
@@ -78,10 +79,11 @@ class C residual も #917 で確定機序の期待拒否診断へ再定義済み
 残る gate は製品側撤去と consumer 側の Native/Plugin Dock 受入である。
 D1 `ui/browser-test` と D2 `ui/showcase` の撤去は実施済みだが、P2 全体は引き続き NotRun。
 
-**現行正本は §7（2026-12-11 非破壊再監査）と
-`evidence/rf465/inventory.json` / `evidence/rf465/audit-2026-12-11.json`。
-§1〜§6 は P0/P1 と 2026-12-05/2026-12-09 時点の監査・撤去履歴として
-保持し、SHA/pin/consumer 状態が競合する場合は §7 を優先する。**
+**現行正本は §8（2026-12-12 非破壊再監査 + P2 slice consumer 依存
+マトリクス）と `evidence/rf465/inventory.json` /
+`evidence/rf465/audit-2026-12-12.json`。§1〜§7 は P0/P1 と
+2026-12-05/2026-12-09/2026-12-11 時点の監査・撤去履歴として保持し、
+SHA/pin/consumer 状態が競合する場合は §8 を優先する。**
 
 分類凡例:
 
@@ -352,7 +354,7 @@ Issue 本文の判定ルールに照らした行別監査と、その後の D1/D
 既に存在する。lib.rs の consumer 例は AL 撤去以前の記述を残すが、
 本 audit ではコード注記を変更せず、現行状態を台帳側で正本化した。
 
-## 7. 2026-12-11 非破壊再監査（現行正本）
+## 7. 2026-12-11 非破壊再監査（履歴 — 現行正本は §8）
 
 本節は 2026-12-11 に現行 main と両 consumer origin/main を
 read-only で再監査した最新値である。物理削除、feature 無効化、
@@ -446,3 +448,145 @@ consumer が同一 pin へ収束した。ただし SV の webview 参照は残�
 PR #270 による撤去後の stale 記述だったため、本 slice で現行値
 （現行 consumer は Synvelis `synvelis` webview bin のみ）へ修正
 した。doc comment のみの変更で、feature・依存・API は不変。
+
+## 8. 2026-12-12 非破壊再監査 + P2 slice consumer 依存マトリクス（現行正本）
+
+本節は Issue #465 P2 RF 側 slice として 2026-12-12 に現行 main と
+両 consumer origin/main を read-only で再監査した最新値である。
+物理削除、feature 無効化、consumer 変更、CI 変更は行っていない。
+機械可読証跡は `evidence/rf465/audit-2026-12-12.json`、台帳正本は
+`evidence/rf465/inventory.json`。
+
+### 8.1 対象 SHA と consumer pin
+
+| repo | 監査対象 SHA | 状態 |
+| --- | --- | --- |
+| ruviform | `1b68a19772a3a8a335111254d37f2aae129ef95c` | origin/main HEAD。audit worktree はこの SHA から開始（branch を `git reset --hard origin/main` で最新化） |
+| audio-lens | `4283aa75cf672ee84c0f90cbd759ec753781a0e4` | origin/main HEAD を git object 経由で監査。local checkout も同一 SHA（tracked 面 clean） |
+| synvelis | `20ae9f0379348cf5c388a499b6fcfacba48b66e0` | origin/main HEAD を git object 経由で監査。local checkout `6b06a95d` は 83 commits behind（clean） |
+
+consumer lock pin は 2026-12-12 の再監査で**再び分岐**した。
+
+| consumer | ruviform pin（origin/main / checkout） | ruviform package | `ruviform-ui-webview` | 関係 |
+| --- | --- | --- | --- | --- |
+| audio-lens | `41b54ecc…` / `41b54ecc…` | 25 | 0 件 | 両 pin 同一。ruviform HEAD の ancestor で D1/D2 撤去 commit `16844674` を含む |
+| synvelis | `52c99529…` / `b2526842…` | 37（checkout 36。+`ruviform-midi-device` は origin/main の TIM-02 test-only） | 1 件 | 両 pin とも ruviform HEAD の ancestor。origin/main pin は PR #1264 merge の `52c99529` へ前進 |
+
+2026-12-11 の再収束（両者 `41b54ecc`）から、SV origin/main のみ
+`52c99529` へ前進し AL は `41b54ecc` に留まる分岐状態へ戻った。
+SV の webview 参照は両 pin で現役のため、共通 WebView adapter
+撤去の前提となる「両 Consumer の参照消失」は未達である。
+
+### 8.2 Synvelis の webview 使用 API（P2 slice の技術的依存の確定）
+
+`git show origin/main:<path>` で SV origin/main `20ae9f03` の
+使用面を API 単位で確定した。機械可読記録は
+`audit-2026-12-12.json` の `synvelis_webview_api_usage`。
+
+| 面 | 内容 |
+| --- | --- |
+| feature | `synvelis-app` feature `webview` = `dep:ruviform-ui-webview` + `ruviform-ui-webview/webview` + `dep:rust-embed`（非 default） |
+| bin | `[[bin]] synvelis`（`src/bin/synvelis.rs`、`required-features = ["webview"]`） |
+| 使用 item | `ruviform_ui_webview::EmbedAssets`（`crates/synvelis-app/src/assets.rs` — `UiAssets` rust-embed を `shared()` で `AssetSource` 化）、`{SessionConfig, WebViewWindowConfig, detect_backend, run_multi}`（`src/bin/synvelis.rs`） |
+| 未使用公開 item | `webview_available` / `backend_name` / `version` は SV 未使用だが crate 公開 API の一部として crate と共に存続（個別 trim は行わない） |
+| `ruviform_ui` 旧 API | SV は `BackendReport`/`BackendState`/`DataRegistry`/`LogicalSize`/`WindowSpec`/`WindowDriver`/`WindowId`/`WindowLifecycle`/`HostEvent`/`ipc::*`/`behavior::*`/`dock::*`/`view::*`/`native_slot::*`/`driver::*` を現役利用 |
+| `ruviform_ui` bridge | `BRIDGE_JS`/`dispatch_script` の consumer 参照は 0 件 — `ruviform-ui-webview` crate 内部のみが使用（crate 撤去時の同時整理候補） |
+
+### 8.3 残存 WebView 固有資産（撤去候補・暫定維持）
+
+§7.2 と同一構造で、2026-12-12 の実測でも分類は不変。
+
+| repo | 残存資産 | 現行判定 |
+| --- | --- | --- |
+| ruviform | `crates/ruviform-ui-webview`、optional deps `wry/tao/http/dpi/rust-embed`、feature `webview`、examples、`check/lint/test-ui-webview`、`example-ui-webview-e2e`、`ui-verify`/`ui-verify-macos` 内の webview lane | **保留**。Synvelis が両 pin で現役利用（§8.2 の API 使用面）。examples は live crate の唯一の real-window 検証面のため crate と一体で保持 |
+| ruviform | `ui/{core,components,viz,binding,guitest/src}` と対応 npm/mise/CI lane | **保留**。AL/SV の vendor/headless/frontend が現役利用 |
+| ruviform | 旧 `ruviform-ui` API 面（`HostEvent`/`HostHandle`/`WindowHandle`/`WindowConfig`/DOM 系 `RenderTier`/`bridge`/`detect`） | **保留**。SV workspace/host/bin、AL `desktop.rs`、ruviform-ui-test、crate tests が現役利用。a06f0c0c→1b68a197 の差分は driver-neutral 面に変更なし |
+| ruviform | `ui/showcase`・`ui/browser-test` | **撤去済み**。2026-12-05 の原子撤去を現行 main で再確認。active reference sweep は exit 1 |
+| audio-lens | `ruviform-ui-webview` dep/feature、`al-gui` bin、assets、webview mise/CI lane | **撤去済み**。origin/main に実体なし。AL #189 は 2026-12-09T13:42:47Z に COMPLETED close。AL #127 は OPEN |
+| synvelis | `ruviform-ui-webview` optional dep、feature `webview`、bin `synvelis`、`assets.rs`/`EmbedAssets`、SolidJS `ui/`、vendor `ui/{core,components,binding,viz,guitest}`、mise webview lane | **保留（現役）**。SV #232/#114/#176 は OPEN。GitHub workflows には webview 参照がないが、`ui-verify`/`ui-verify-macos` の frontend headless TS lane は残る |
+
+### 8.4 consumer 未参照の安全な撤去対象と破壊的撤去対象
+
+本 slice の再棚卸しで、**AL/SV 双方から一切参照されない
+WebView 専用資産（dead bin・未使用 feature・不要 CI leg・
+packaging 設定）は検出されなかった**。`ui-verify`/`ui-verify-macos`
+CI legs、`check/lint/test-ui-webview` mise tasks、
+`example-ui-webview-e2e` はすべて SV の webview lane が直接または
+間接に依存する（SV `bin/synvelis` は `webview` feature 経由で
+crate を使用し、examples の `e2e_smoke` は real-window 検証面）。
+`ci/metrics` の webview-verify job-name pattern は consumer CI
+classifier の forward-compatible 設定として保持する。
+
+残存する破壊的撤去対象は `audit-2026-12-12.json` の
+`destructive_removal_candidates` に機械可読で記録し、Issue #465
+コメントと後続 Issue 分離の判断材料とする。主な対象:
+
+- `crates/ruviform-ui-webview` 全体（SV §8.2 の技術的依存）
+- webview feature 依存の workspace/mise/CI 構成
+  （`check/lint/test-ui-webview`、`example-ui-webview-e2e`、
+  `ui-verify`/`ui-verify-macos` jobs 内の webview steps）
+- vendored `ui/{core,components,viz,binding,guitest}` の
+  consumer vendor 対象（AL/SV 双方が現役参照）
+- `crates/ruviform-ui` 旧 API 面のうち bridge（`BRIDGE_JS`/
+  `dispatch_script`）は consumer 参照 0 件で crate 撤去時の
+  同時整理候補。その他の旧 API 面は SV/AL/ruviform-ui-test が
+  現役利用するため個別撤去は行わない
+
+いずれも consumer 移行（SV #232 の webview 撤去 + Native/Plugin Dock
+受入 SV #114/#176、AL #127 回帰完了）が技術的前提であり、本 slice
+では実施しない。
+
+### 8.5 誤削除禁止の保護対象
+
+§7.3 と同一集合を維持し、以下を再確認した。
+
+| 資産 | 保護理由 |
+| --- | --- |
+| `rvf.ipc.v1` schema（`crates/ruviform-ui/src/ipc.rs`）と `ui/guitest/fixtures` | Driver-neutral `WindowLifecycle::Action(Intent)`、GPUI/windowed IO、ui-test、consumer が共有する wire/schema/corpus。WebView 専用ではない |
+| `crates/ruviform-ui/src/{driver,view,behavior,dock,native_slot,service,runtime}` | Driver-neutral/GPUI 移行先の正本。legacy API 撤去時も残る |
+| `crates/ruviform-ui-gpui`・`crates/ruviform-ui-test`・Semantic/headless Scenario・`rvf.uitest.v1`・golden/windowed/real-scenario lanes・plugin-dock lanes | Fake/GPUI/headless/実 Window 検証の共通契約。WebView parity 資産ではない |
+| `crates/ruviform-viz`・`ruviform-ui-theme`・`ruviform-cli-sample` | driver/DOM 非依存の独立資産・headless CLI。`ui/viz` の Canvas/WebGL renderer と混同しない |
+| AudioLens `al-desktop`/GPUI lanes、Synvelis `synvelis-native`/`syn-ctl`/`uitest` | 代替 Native/GPUI と external-control seam。撤去対象ではない |
+| Synvelis `pc_c4_webview_composition.rs`、`build.rs`、`tools/check-ruviform-rev.mjs` | 名前に webview を含む・関連するだけで削除しない。composition 契約試験と単一 revision guard は保護対象 |
+| Synvelis `ruviform-midi-device`（TIM-02 OS-endpoint lane の test-only dep） | production composition は backend-agnostic のまま。WebView 撤去対象ではない |
+| `poc/ui`・`poc/plugin-gui`・歴史 docs/evidence | Issue の保管方針による例外。独立 workspace の歴史的 PoC はコードごと保持 |
+
+### 8.6 行別判定の現行値
+
+| 行 | 判定 | 2026-12-12 の根拠 |
+| --- | --- | --- |
+| D1/D2 `ui/browser-test`/`ui/showcase` | 撤去済み | 現行 main で absent。active reference は exit 1 |
+| D3 `crates/ruviform-ui-webview` | 保留 | SV が両 pin で dep/feature/bin/assets 現役（§8.2）。SV #232/#114/#176 OPEN。AL #189 close・AL #127 OPEN では条件未達 |
+| D4 `ui/core`/`components`/`viz`/`binding` | 保留 | AL/SV vendor 対象（AL sync 4 package、SV sync 5 package に guitest を含む）で現役 |
+| D5 `ui/guitest/src` | 保留 | SV vendor（PACKAGES に `ui/guitest` 含む）と conformance test が現役。AL は vendor 対象外 |
+| D6 旧 `ruviform-ui` API 面 | 保留 | SV host/workspace・bin、AL `desktop.rs`、ruviform-ui-test、crate tests が現役利用。a06f0c0c→1b68a197 の差分は webview 面に変更なし |
+| D7 legacy mise/CI/consumer-verify lane | 保留 | vendored package と WebView adapter の現行検証に使用。browser/showcase 専用分のみ撤去済み |
+| D8 `ui/guitest/fixtures` | 例外（削除禁止） | `ipc_conformance.rs`・`scheme.rs`・`Cargo.toml` が直接読む共用正本 |
+| D9 `poc/ui`/`poc/plugin-gui` | 例外（保持） | 歴史的 PoC としてコードごと保持 |
+| D10 AL legacy surface | 保留（surface 撤去済み・owner CLOSED） | dep/feature/bin/assets/CI は不在。AL #189 COMPLETED close、AL #127 OPEN。headless TS vendor は現役 |
+| D11 SV legacy surface | 保留（現役） | dep/feature/bin/frontend/vendor/guitest が origin/main pin 52c99529 / checkout b2526842 で現役 |
+
+### 8.7 Issue 状態の変化（2026-12-11 audit 以降）
+
+- consumer pin: AL/SV の再収束（両者 `41b54ecc`）から**再分岐**
+  （AL `41b54ecc` / SV origin/main `52c99529`・checkout `b2526842`）。
+- RF #465・#419/#262/#388/#389/#532/#294/#464/#630/#631、
+  SV #232/#114/#176、AL #127 の状態は不変。
+- SV origin/main は `2f86aba4`→`20ae9f03`（70 commits）へ進行したが、
+  差分は Cargo.lock pin 前進・TIM-03 test・mise/formal 系で
+  webview 使用面に変更なし。
+- ruviform main は `a06f0c0c`→`1b68a197` へ進行（前回 slice の
+  merge を含む）。`crates/ruviform-ui-webview` の変更は前回 slice の
+  doc comment 修正のみで機能・依存・API は不変、`ui/*`・`poc/*`・
+  driver-neutral crate 群に変更なし。残りの差分は plugin/audio 系の
+  実装と evidence/docs。
+
+### 8.8 本 slice の実施内容と非実施内容
+
+- 実施: 台帳・evidence・doc chain の 2026-12-12 現行化、SV webview
+  使用 API の機械可読記録（`synvelis_webview_api_usage`）、
+  破壊的撤去対象一覧（`destructive_removal_candidates`）の追加、
+  Issue #465 への残存撤去対象コメント。
+- 非実施: 物理削除・feature 無効化・consumer 変更・CI 変更。
+  consumer 未参照の安全な撤去対象は検出されなかったため、
+  本 slice のコード変更は 0 件である。

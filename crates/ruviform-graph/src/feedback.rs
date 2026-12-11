@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::ids::NodeId;
 use crate::port::SignalDomain;
 
 /// The nature of a feedback loop — orthogonal to [`SignalDomain`].
@@ -91,4 +92,32 @@ impl FeedbackCapabilities {
     pub fn iter(&self) -> impl Iterator<Item = (SignalDomain, FeedbackClass)> + '_ {
         self.permitted.iter().copied()
     }
+}
+
+/// An admissible feedback SCC recorded by [`crate::FeedbackValidator`]
+/// on its [`crate::ValidatedGraph`] — a strongly connected component
+/// of one [`SignalDomain`] projection whose every directed cycle
+/// carries at least one [`crate::DelayAmount`] quantum, that contains
+/// no [`crate::EdgeDelay::Declared`] edge, and whose canonical
+/// `(domain, FeedbackClass)` pair is permitted (design doc D3/D4).
+///
+/// Recording the admitted SCCs keeps the structural cycle judgment
+/// in this crate — compile-time consumers (e.g. `ruviform-audio`'s
+/// loop assessment) evaluate node contracts against exactly the SCCs
+/// validation admitted instead of re-deriving them. Admissible is
+/// still not executable: capability admission proves delay legality
+/// only, and contract/gain/budget assessment plus bounded scheduling
+/// remain separate gates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedbackScc {
+    /// Member nodes in ascending [`NodeId`] order.
+    pub members: Vec<NodeId>,
+    /// Domain projection the SCC was judged in.
+    pub domain: SignalDomain,
+    /// Smallest [`crate::DelayAmount`] quantum among `Explicit` edges
+    /// internal to the SCC — always `>= 1` by admissibility. A
+    /// conservative lower bound on every directed cycle's total
+    /// delay, expressed in domain quanta; conversion to frames is
+    /// rate-bound and belongs to the scheduling slice.
+    pub min_explicit_quanta: u64,
 }
