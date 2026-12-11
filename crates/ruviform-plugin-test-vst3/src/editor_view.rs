@@ -826,8 +826,7 @@ mod win32 {
         // module unload in every defined flow).
         unsafe {
             let proc: WndProc = recorder_wndproc;
-            let prev =
-                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (proc as usize).cast_signed());
+            let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (proc as usize).cast_signed());
             if prev != 0 {
                 let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, prev);
             }
