@@ -4,7 +4,7 @@ type: "adr"
 status: "proposed"
 title: "Issue #465 旧 WebView 実装群を legacy/preview に分類し物理撤去を別 gate に委ねる"
 created: "2026-11-10"
-updated: "2026-12-11"
+updated: "2026-12-12"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -127,5 +127,5 @@ status=accepted として決裁済み — More Information 参照）。
 
 - 棚卸し正本: [inventory](../discovery/issue-465-legacy-webview-inventory.md)（§5 に 2026-12-05 実施の行別削除判定監査と D1/D2 撤去結果）
 - D1/D2 撤去証跡: `evidence/rf465/d1d2-removal-2026-12-05.json`
-- 2026-12-11 非破壊再監査: `evidence/rf465/audit-2026-12-11.json`（inventory §7 が現行正本。前回 `audit-2026-12-09.json` は履歴）
+- 2026-12-12 非破壊再監査 + P2 slice consumer 依存マトリクス: `evidence/rf465/audit-2026-12-12.json`（inventory §8 が現行正本。前回 `audit-2026-12-11.json` は履歴）
 - 後継関係: 本 ADR は [driver-neutral-gui-gpui-driver-webview-first-issue-384.md](driver-neutral-gui-gpui-driver-webview-first-issue-384.md) の移行表・縮退順序を Issue #465 の P0/P1 として実行するものであり、GPUI 最終採用判断（#262/#419）を代替しない。

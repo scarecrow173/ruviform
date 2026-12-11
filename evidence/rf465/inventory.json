@@ -1,11 +1,11 @@
 {
   "schema": "rf465-wv-inventory/1",
-  "generated": "2026-12-11",
+  "generated": "2026-12-12",
   "issue": "https://github.com/scarecrow173/ruviform/issues/465",
-  "slice": "P2-prep ledger refresh — 2026-12-11 非破壊 read-only 再監査。D1 ui/browser-test / D2 ui/showcase は撤去済み、それ以外の物理撤去は実施しない現行台帳",
+  "slice": "P2-prep ledger refresh — 2026-12-12 非破壊 read-only 再監査 + P2 slice consumer 依存マトリクス。D1 ui/browser-test / D2 ui/showcase は撤去済み、それ以外の物理撤去は実施しない現行台帳",
   "ruviform": {
     "repo": "scarecrow173/ruviform",
-    "sha": "a06f0c0c026c3be08275b460540e0a5898f0426d",
+    "sha": "1b68a19772a3a8a335111254d37f2aae129ef95c",
     "baseline": {
       "pr": 475,
       "merge_commit": "4e59494a",
@@ -13,31 +13,31 @@
       "prior_inventory": "docs/discovery/issue-465-legacy-webview-inventory.md",
       "prior_classification": "3値（現行 / legacy / 共有）",
       "d1d2_removal": "ui/browser-test + ui/showcase を原子的撤去（branch chore/465-d1d2-physical-removal）。mise/CI 契約を同一変更で更新",
-      "latest_audit": "evidence/rf465/audit-2026-12-11.json"
+      "latest_audit": "evidence/rf465/audit-2026-12-12.json"
     }
   },
   "consumers": {
     "audio-lens": {
       "repo": "scarecrow173/audio-lens",
-      "sha": "69ead2ea3f91011dfbfafb583e18dce0ec222eb6",
-      "checkout_sha": "7453e9c083ff4c1688f1b53eaac483642426a66e",
+      "sha": "4283aa75cf672ee84c0f90cbd759ec753781a0e4",
+      "checkout_sha": "4283aa75cf672ee84c0f90cbd759ec753781a0e4",
       "ruviform_pin": "41b54eccc860dd2b91ed1620d6b8272464b9391b",
-      "checkout_ruviform_pin": "b252684211675b7bcc1f5cfd0a0611f7858d9165",
+      "checkout_ruviform_pin": "41b54eccc860dd2b91ed1620d6b8272464b9391b",
       "removal_owner_issue": "https://github.com/scarecrow173/audio-lens/issues/189",
       "removal_owner_issue_state": "CLOSED (COMPLETED 2026-12-09T13:42:47Z)",
-      "enumeration": "origin/main HEAD 69ead2ea を git object 経由で read-only 監査（local checkout 7453e9c0 は origin/main より 11 commits behind・clean）。PR #270 removed the webview bin/feature/CI/assets; headless TS still references vendored ui/core,components,binding,viz. ui/vendor is a gitignored generated artifact and is absent in this checkout. ui/showcase/ui/browser-test への active reference なし",
+      "enumeration": "origin/main HEAD 4283aa75 を git object 経由で read-only 監査（local checkout も 4283aa75 で origin/main と一致・tracked 面 clean、untracked NUL ファイルのみ）。PR #270 removed the webview bin/feature/CI/assets; headless TS still references vendored ui/core,components,binding,viz. ui/vendor is a gitignored generated artifact and is absent in this checkout. ui/showcase/ui/browser-test への active reference なし。69ead2ea..4283aa75 の差分は al-media (avi/mp4/wav)・mise・formal-kani 系で webview/ui/vendor 面に変更なし",
       "webview_dependency_present": false,
       "webview_removal_pr": "https://github.com/scarecrow173/audio-lens/pull/270"
     },
     "synvelis": {
       "repo": "scarecrow173/synvelis",
-      "sha": "2f86aba4da033f96dc5ccc1195beff18801640d3",
+      "sha": "20ae9f0379348cf5c388a499b6fcfacba48b66e0",
       "checkout_sha": "6b06a95dc0493397717b8a6f1e12dec9d5c3b07e",
-      "ruviform_pin": "41b54eccc860dd2b91ed1620d6b8272464b9391b",
+      "ruviform_pin": "52c99529ff97ed04b7f1f1051591a98a22711587",
       "checkout_ruviform_pin": "b252684211675b7bcc1f5cfd0a0611f7858d9165",
       "removal_owner_issue": "https://github.com/scarecrow173/synvelis/issues/232",
       "removal_owner_issue_state": "OPEN",
-      "enumeration": "監査時点の origin/main HEAD 2f86aba4 を git object 経由で read-only 監査（local checkout 6b06a95d は監査 rev より 13 commits behind・clean）。監査後 origin/main は 9898ac0e へ進行したが、2f86aba4..9898ac0e の diff は evidence/sv659・docs・synvelis-gateway test のみで webview 非関連 — 本台帳の consumer 行参照はすべて監査 rev 2f86aba4 基準。ruviform-ui-webview dep/feature/bin/assets と vendored ui including guitest remain active（監査 rev の Cargo.lock で ruviform package 37件・+ruviform-midi-device test-only）。ui/showcase/ui/browser-test への active reference なし",
+      "enumeration": "origin/main HEAD 20ae9f03 を git object 経由で read-only 監査（local checkout 6b06a95d は origin/main より 83 commits behind・clean）。ruviform-ui-webview dep/feature/bin/assets と vendored ui including guitest remain active（origin/main の Cargo.lock で ruviform package 37件・+ruviform-midi-device test-only、pin 52c99529 は ruviform HEAD の ancestor）。実使用 API は feature webview・bin synvelis・EmbedAssets・SessionConfig・WebViewWindowConfig・detect_backend・run_multi。2f86aba4..20ae9f03 の差分（70 commits）は Cargo.lock pin 前進・TIM-03 test・mise/formal 系で webview 使用面に変更なし。ui/showcase/ui/browser-test への active reference なし",
       "webview_dependency_present": true
     }
   },
@@ -48,7 +48,7 @@
     "exception": "例外 — legacy を意図的に保持する資産（歴史証拠・明示的保持方針）。Owner と保持理由/退役 Trigger を記録"
   },
   "gates": {
-    "p2_physical_removal": "Partial — D1 ui/browser-test / D2 ui/showcase のみ撤去済み。2026-12-11 再監査でも残りの P2（WebView crate・vendored ui/*・legacy lane 全体）は NotRun: SV #232 の製品側撤去と consumer Native/Plugin Dock 受入が未完、AL #127 OPEN（AL #189 は 2026-12-09 に COMPLETED close）",
+    "p2_physical_removal": "Partial — D1 ui/browser-test / D2 ui/showcase のみ撤去済み。2026-12-12 再監査でも残りの P2（WebView crate・vendored ui/*・legacy lane 全体）は NotRun: SV #232 の製品側撤去と consumer Native/Plugin Dock 受入が未完、AL #127 OPEN（AL #189 は 2026-12-09 に COMPLETED close）。consumer 未参照の安全な撤去対象は検出されず、破壊的撤去対象は consumer 移行前提で後続 Issue へ分離する判断材料を audit-2026-12-12.json の destructive_removal_candidates に記録",
     "adoption_gate_issues": [
       "https://github.com/scarecrow173/ruviform/issues/419",
       "https://github.com/scarecrow173/ruviform/issues/262",
@@ -88,8 +88,8 @@
       "evidence": "Cargo.toml optional deps wry/tao/http/dpi/rust-embed; src/{lib,detect,embed,host,scheme,session}.rs; examples/{demo_app,demo_multi,e2e_smoke}",
       "owner": "RF #465 P2（consumer 撤去完了が前提）",
       "retirement_trigger": "SV #232 の製品側撤去と consumer Native 受入が完了し、RF#465 P2 で WebView adapter 撤去が承認された時点",
-      "diff_vs_p0p1": "2026-12-11 再監査: AudioLens は PR #270 で参照撤去済み（AL #189 は 2026-12-09 COMPLETED close）。Synvelis は両 pin（checkout b2526842 / origin/main 41b54ecc）で現役。consumer pin は AL/SV で再収束し同一 tuple 状態",
-      "notes": "公開 API は SessionConfig/WebViewWindowConfig/run_multi/detect_backend/webview_available/EmbedAssets。2026-12-11 時点の残 consumer は Synvelis のみ。crate README/lib.rs には legacy/preview 注記があり、lib.rs の stale な AL consumer 例は本 slice で現行値へ修正済み"
+      "diff_vs_p0p1": "2026-12-12 再監査: AudioLens は PR #270 で参照撤去済み（AL #189 は 2026-12-09 COMPLETED close）。Synvelis は origin/main pin 52c99529・checkout pin b2526842 で現役。consumer pin は再び分岐（AL 41b54ecc / SV 52c99529）。SV の実使用 API は feature webview・bin synvelis・EmbedAssets・SessionConfig・WebViewWindowConfig・detect_backend・run_multi と API 単位で確定",
+      "notes": "公開 API は SessionConfig/WebViewWindowConfig/run_multi/detect_backend/webview_available/EmbedAssets。2026-12-12 時点の残 consumer は Synvelis のみ（使用面は audit-2026-12-12.json の synvelis_webview_api_usage を正本とする）。crate README/lib.rs には legacy/preview 注記があり、lib.rs の stale な AL consumer 例は 2026-12-11 slice で現行値へ修正済み。consumer 未参照でも examples は crate の real-window 検証面として crate と一体で保持"
     },
     {
       "id": "RV-002",
@@ -138,8 +138,8 @@
       "evidence": "Cargo.toml [[example]] required-features=[\"webview\"]; e2e_smoke は mise example-ui-webview-e2e / evidence/issue-431-real-verify から参照",
       "owner": "RF #465 P2",
       "retirement_trigger": "RV-001 と同一",
-      "diff_vs_p0p1": "変更なし",
-      "notes": "e2e_smoke は Issue #431 実機検証の manual lane — crate 撤去まで暫定利用"
+      "diff_vs_p0p1": "2026-12-12 再監査: consumer 参照 0 件だが、crate は SV が出荷する現役依存であり examples は唯一の real-window/manual 検証面（e2e_smoke=mise example-ui-webview-e2e、wm-close.ps1 が demo window を駆動）。retirement_trigger は RV-001 と同一のため crate と一体で保持",
+      "notes": "e2e_smoke は Issue #431 実機検証の manual lane — crate 撤去まで暫定利用。2026-12-12 slice で consumer 未参照を確認したが、live crate の検証面を縮める部分撤去は非破壊の範囲を超えるため実施しない"
     },
     {
       "id": "RV-005",
@@ -809,14 +809,14 @@
       "area": "dependency",
       "path": "Cargo.toml + crates/al-gui/Cargo.toml",
       "kind": "cargo-dep+feature",
-      "summary": "2026-11-24 PR #270 で workspace dep ruviform-ui-webview・al-gui optional dep・webview feature は撤去済み。現行 pin（origin/main 41b54ecc / checkout b2526842）には ruviform-ui-webview がない",
+      "summary": "2026-11-24 PR #270 で workspace dep ruviform-ui-webview・al-gui optional dep・webview feature は撤去済み。現行 pin（origin/main/checkout とも 41b54ecc）には ruviform-ui-webview がない",
       "classification": "provisional",
       "webview_specific": true,
       "consumers": [],
       "evidence": "AL PR #270 merge commit 342aea70; 現行 Cargo.toml/Cargo.lock に ruviform-ui-webview なし",
       "owner": "AL #189（CLOSED 2026-12-09）— 撤去作業は完了扱い、AL #127 が回帰検証を継続",
       "retirement_trigger": "AL #189 の撤去 PR（#270 で実施済み）。RF#465 P2 は consumer 参照消失後",
-      "diff_vs_p0p1": "pin 54439fdc→fd1d4d5f→8c1db4a3→b50dd296→8ed7cd7d→3fcdc3ed→b2526842(checkout)/41b54ecc(origin/main)。webview dep/feature は撤去済み。AL #189 は 2026-12-09 に COMPLETED close、AL #127 は OPEN",
+      "diff_vs_p0p1": "pin 54439fdc→fd1d4d5f→8c1db4a3→b50dd296→8ed7cd7d→3fcdc3ed→b2526842/41b54ecc→41b54ecc(2026-12-12)。webview dep/feature は撤去済み。AL #189 は 2026-12-09 に COMPLETED close、AL #127 は OPEN",
       "notes": "headless 境界への再流入防止として tools/check-headless-deps.mjs の guard 対象名は残る",
       "current_state": "removed"
     },
@@ -891,7 +891,7 @@
       "evidence": "ui/package.json description; sync-ruviform-ui.mjs PACKAGES=[core,components,binding,viz]; ui/src imports",
       "owner": "AL（ui/ layer の存続判断。旧 owner AL#189 は 2026-12-09 COMPLETED close — 残存依存は AL#127 回帰範囲と RF#465 P2 で追跡）",
       "retirement_trigger": "vendored ui/* への依存解消 or ui/ layer 自体の撤去判断",
-      "diff_vs_p0p1": "P0/P1 は「headless TS（WebView 本体ではない）」と記録 — 現行も同構造。vendor 実体は gitignore 済み生成物で checkout には未展開だが、import/sync 契約は現役。pin 41b54ecc（origin/main）/ b2526842（checkout）で vendor 再同期対象",
+      "diff_vs_p0p1": "P0/P1 は「headless TS（WebView 本体ではない）」と記録 — 現行も同構造。vendor 実体は gitignore 済み生成物で checkout には未展開だが、import/sync 契約は現役。pin 41b54ecc（origin/main/checkout 同一）で vendor 再同期対象",
       "notes": "WebView frontend は assets/（AL-002）が担う — ui/ は headless 契約層。分類を明確化"
     },
     {
@@ -936,14 +936,14 @@
       "area": "dependency",
       "path": "Cargo.toml + crates/synvelis-app/Cargo.toml",
       "kind": "cargo-dep+feature",
-      "summary": "workspace dep ruviform-ui-webview + synvelis-app optional dep + features webview/native/gpui-test/uitest/real-os-scenario。pin 41b54ecc（origin/main）/ b2526842（checkout）で現役",
+      "summary": "workspace dep ruviform-ui-webview + synvelis-app optional dep + features webview/native/gpui-test/uitest/real-os-scenario。pin 52c99529（origin/main）/ b2526842（checkout）で現役",
       "classification": "provisional",
       "webview_specific": true,
       "consumers": [],
-      "evidence": "synvelis Cargo.toml:90; synvelis-app/Cargo.toml:41,77-79,112; Cargo.lock pin 41b54ecc（origin/main）/ b2526842（checkout）",
+      "evidence": "synvelis Cargo.toml:90; synvelis-app/Cargo.toml:41,77-81,110-112; Cargo.lock pin 52c99529（origin/main）/ b2526842（checkout）。実使用 API: feature webview・bin synvelis・EmbedAssets・SessionConfig・WebViewWindowConfig・detect_backend・run_multi",
       "owner": "SV #232（OPEN）",
       "retirement_trigger": "SV #232 の撤去 PR",
-      "diff_vs_p0p1": "pin 79d1db0a→fd1d4d5f→c6d87d19→29ee7958→8ed7cd7d→437aaa8a→b2526842(checkout)/41b54ecc(origin/main)。webview bin/dep は現役（origin/main で ruviform package 37件・+ruviform-midi-device test-only）。SV #618/#619 は headless PluginDock 基盤の MERGED PR であって webview 撤去ではない",
+      "diff_vs_p0p1": "pin 79d1db0a→fd1d4d5f→c6d87d19→29ee7958→8ed7cd7d→437aaa8a→b2526842/41b54ecc→52c99529(origin/main)/b2526842(checkout)。webview bin/dep は現役（origin/main で ruviform package 37件・+ruviform-midi-device test-only）。SV #618/#619 は headless PluginDock 基盤の MERGED PR であって webview 撤去ではない",
       "notes": "feature 名は `native`（gpui）/`gpui-test`/`webview` の 3 系統"
     },
     {
@@ -1037,7 +1037,7 @@
       "owner": "SV #232",
       "retirement_trigger": "SV #232。CI 未収載のため撤去影響は local のみ",
       "diff_vs_p0p1": "2026-12-05 再監査でも mise webview task は存在し、.github workflows に webview lane はない。native/gpui CI は現役",
-      "notes": "webview bin は現行 pin（origin/main 41b54ecc / checkout b2526842）で local build 対象だが CI 未検証 — 撤去判断を容易にする一方、現行機能の CI 証拠はない"
+      "notes": "webview bin は現行 pin（origin/main 52c99529 / checkout b2526842）で local build 対象だが CI 未検証 — 撤去判断を容易にする一方、現行機能の CI 証拠はない"
     },
     {
       "id": "AL-008",
@@ -1161,14 +1161,14 @@
         "provisional": 3
       }
     },
-    "notes": "entries の classification を repo 別に再集計。reuse/provisional/exception は削除禁止または条件付き維持、remove_candidate は P2 gate 成立後の撤去候補。ruviform の remove_candidate 8 件のうち RV-009/RV-010 は 2026-12-05 slice で撤去済み（current_state: removed）。consumer の protected-contract reuse 行は 2026-12-09 に追加され、2026-12-11 再監査でも分類不変を再確認。consumer pin は AL/SV で再収束（checkout b2526842 / origin/main 41b54ecc）、local checkout は両 repo とも origin/main より behind だが clean で webview 関連面に差分なし。AL #189 は 2026-12-09 に COMPLETED close"
+    "notes": "entries の classification を repo 別に再集計。reuse/provisional/exception は削除禁止または条件付き維持、remove_candidate は P2 gate 成立後の撤去候補。ruviform の remove_candidate 8 件のうち RV-009/RV-010 は 2026-12-05 slice で撤去済み（current_state: removed）。consumer の protected-contract reuse 行は 2026-12-09 に追加され、2026-12-12 再監査でも分類不変を再確認。consumer pin は再び分岐（AL origin/main/checkout とも 41b54ecc、SV origin/main 52c99529 / checkout b2526842）、SV checkout は origin/main より 83 commits behind だが clean で webview 関連面に差分なし。AL #189 は 2026-12-09 に COMPLETED close"
   },
   "audit": {
     "line_removal_audit": "evidence/rf465/audit-2026-12-05.json",
-    "previous_line_removal_audit": "evidence/rf465/audit-2026-12-09.json",
+    "previous_line_removal_audit": "evidence/rf465/audit-2026-12-11.json",
     "decision_log": "evidence/rf465/decision-log.tsv",
     "physical_removal_performed": "partial — D1/D2 (ui/browser-test, ui/showcase) removed in 2026-12-05 slice; remaining rows not removed",
     "d1d2_removal_evidence": "evidence/rf465/d1d2-removal-2026-12-05.json",
-    "latest_line_removal_audit": "evidence/rf465/audit-2026-12-11.json"
+    "latest_line_removal_audit": "evidence/rf465/audit-2026-12-12.json"
   }
 }
