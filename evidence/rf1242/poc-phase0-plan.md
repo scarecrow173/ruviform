@@ -111,7 +111,8 @@ Issue を**先に作成**し、#1242 本文からリンクする。close によ�
 | OS | Windows 11 x64 | Phase 1〜4 は Windows のみ。headless/非対話 session は `NotRun`+`environment_blocked` |
 | CPU | 8 core x64 以上（実機を記録） | 具体型番は evidence `environment` に記録 |
 | GPU | WGC 対応 discrete GPU（NVIDIA/AMD/Intel Arc） | 実機を記録。iGPU のみの場合は別記録として区別 |
-| Display | 1920×1080 @ 60Hz 単一 monitor、DPI 100% | DPI case は別途 150%/200% で実施 |
+| Display | 1920×1080 @ 60Hz 単一 monitor、DPI 100% | DPI case は別途 150%/200% で実施。C1.7 の monitor 間移動・DPI 混在 sub-case には下記の追加環境が必要 |
+| Multi-monitor / DPI 混在（C1.7 用） | 2 台目 display（物理または virtual display driver・HDMI dummy plug）と OS の display scale 変更手段 | Phase 1 初回時に環境有無を確認し `environment` へ記録。用意できない sub-case は `NotRun`+再検証条件（2 台目 display が用意できた時点で再実施）として記録し、未保証範囲へは逃がさない |
 | Audio | WASAPI shared mode 48kHz・buffer 256〜512 samples（実設定を記録） | L1 経路は shm ring — device 依存は child 側 cadence に限定 |
 | Build | `--release` profile | debug build での計測値は Pass 根拠にしない |
 
@@ -201,7 +202,8 @@ OS 固有実装（WGC・input relay・window 非露出）は adapter 境界に
 - **中止条件**: WGC・DWM thumbnail 双方で capture が成立しない
   場合は Phase 1 中止（capture 経路不存在 = C2 の根幹不成立）
 - **未保証範囲**: hardware-accelerated/layered/custom-render
-  plugin window、macOS/Linux capture、multi-monitor DPI 混在
+  plugin window、macOS/Linux capture（monitor 構成変更・DPI
+  混在環境は C1.7 で別途検証）
 - **Requirement**: Required
 
 ### C1.3 — 描画更新の Live 反映と Frame Latency（旧 P3）
@@ -256,8 +258,8 @@ OS 固有実装（WGC・input relay・window 非露出）は adapter 境界に
   その制約を明示して記録
 - **中止条件**: 元 window の不可視化が plugin の描画契約と矛盾
   し capture が成立しない場合、方式制約として報告
-- **未保証範囲**: multi-monitor・DPI 混在・特殊 shell 環境・
-  plugin が自身で window を再表示する挙動
+- **未保証範囲**: 特殊 shell 環境・plugin が自身で window を
+  再表示する挙動（monitor 構成変更・DPI 混在は C1.7 で検証）
 - **Requirement**: Required
 
 ### C1.5 — Window Identity 追跡と Stale Frame 排除（§5.7 補完 Case）
@@ -282,7 +284,7 @@ OS 固有実装（WGC・input relay・window 非露出）は adapter 境界に
 - **中止条件**: identity 追跡が window 再生成（HWND 再利用）に
   耐えない場合は C3.6 と連携して評価
 - **未保証範囲**: OS の window station 切替・RDP/リモート
-  session・window が複数 monitor を跨ぐ場合
+  session（monitor 跨ぎ・monitor 間移動は C1.7 で検証）
 - **Requirement**: Required
 
 ### C1.6 — Resize による画素変化の反映（旧 P6 の Phase 1 側面）
@@ -305,9 +307,79 @@ OS 固有実装（WGC・input relay・window 非露出）は adapter 境界に
   host 側で成立する
 - **中止条件**: plugin が resize に追従しない場合は fixture
   制約として記録し、方式不成立とは区別する
-- **未保証範囲**: アスペクト比固定 plugin・最小サイズ制約・
-  multi-monitor 間移動
+- **未保証範囲**: アスペクト比固定 plugin・最小サイズ制約
+  （monitor 間移動は C1.7 で検証）
 - **Requirement**: Required
+
+### C1.7 — Monitor 構成変更・DPI 混在時の座標変換と Stale Frame（§5.7 補完 Case）
+
+- **Property**: monitor 構成変更（monitor 追加/削除・DPI 変更・
+  capture 対象 HWND の monitor 間移動・DPI 混在環境での window
+  移動）時に、capture pixel の座標変換・dock surface への合成
+  位置・window identity 追跡が正しく、stale frame・別 monitor
+  の画素を誤表示しない（directive §5.7「DPI や Monitor 構成
+  変更によって不正な座標変換が発生しない」）
+- **独立 Oracle**: `ospix` pixel oracle — dock 領域 pixel と
+  child window raster を変更後の座標系・scale で照合し、期待
+  位置との offset/scale 誤差を px で記録。OS window 情報
+  （`MonitorFromWindow`/`GetDpiForWindow`/`EnumDisplayMonitors`）
+  で対象 HWND の所属 monitor・DPI・window rect を変更前後で
+  記録し pixel oracle の座標系と照合。WGC frame 到着時系列で
+  旧構成由来の stale frame を識別し、window title token
+  （attach generation）で identity を照合する
+- **実行条件**: 共通条件 + 以下の sub-case を個別 verdict で
+  実施する
+  - (a) 単一 monitor の DPI 変更（100%→150%/200%→100%）を
+    docked 表示中に実施 — OS の display scale 設定変更で行い、
+    適用方法・再起動要否を `environment` へ記録
+  - (b) capture 対象 HWND の monitor 間移動（2 台目 display
+    がある環境で host/dock 領域または child window を移動）
+  - (c) monitor 追加/削除（hot-plug、2 台目 display がある
+    環境）
+  - (d) DPI 混在 multi-monitor での window 移動・DPI 境界
+    跨ぎ・window が複数 monitor を跨ぐ resize — (b)(c) と
+    同じ環境条件で実施
+  - (e) 各構成変更イベント直後の frame が旧座標系・旧 monitor
+    由来の内容で誤合成されないことの確認（(a)〜(d) に付随）
+- **Fixture**: `test_editor`（window title token・geometry/
+  pixel oracle 対応）。host window・dock 領域・child window を
+  別 monitor へ移動可能な構成
+- **Positive Control**: monitor 構成変更を行わない通常 dock
+  表示で pixel oracle が一致すること（C1.2 と同じ baseline）
+- **Negative Control**: (i) 変更前の DPI/monitor 座標系のまま
+  合成した場合に oracle が不一致を検出すること（誤座標
+  frame の識別可能性）、(ii) monitor 構成変更直後に旧構成
+  由来の frame が dock に残らないこと（stale frame）、
+  (iii) 別 monitor 上の無関係 window の pixel が混入しない
+  こと
+- **計測指標**: 座標変換誤差（期待位置 vs 観測位置の offset/
+  scale、px）、構成変更検出→正しい合成への収束時間、stale
+  frame の表示継続時間・発生回数、変更イベント
+  （`WM_DPICHANGED`/`WM_DISPLAYCHANGE`/`WM_SETTINGCHANGE`）の
+  観測記録
+- **合格条件**: 実施した全 sub-case で座標変換が正しく、
+  stale frame・別 window/別 monitor 画素の誤表示が 0 件
+  （または defined failure として検出・記録）。各 sub-case
+  が個別の Requirement/Verification Verdict/Runtime Outcome
+  を持つ
+- **中止条件**: monitor 構成変更で capture 経路が回復不能に
+  破壊される場合は方式制約として報告し Phase 1 成立性の
+  判定材料とする。DPI 変更・monitor 追加のいずれも環境的に
+  不可能な場合は該当 sub-case を `NotRun`+
+  `environment_blocked` で記録し、他 sub-case の実施は継続する
+- **未保証範囲**: 3 台以上の monitor・異種 refresh rate/GPU
+  adapter 混在・DisplayPort MST 等の特殊構成、RDP/リモート
+  session 経由の構成変更、入力側座標変換（C2.2 が同一環境
+  条件で検証）、GPU driver の monitor hot-plug 異常系
+  （C3.10 と重複する部分を除く）
+- **Requirement**: Required — ただし環境依存 sub-case
+  （(b)〜(d)）は 2 台目 display（物理または virtual display
+  driver/HDMI dummy plug）が用意できない場合、`NotRun`+
+  再検証条件（2 台目 display が用意できた時点で Phase 1 該当
+  sub-case を再実施）として記録し、`Deferred` 化や未保証範囲
+  への退避は行わない。未検証のまま Phase 6 判定を行う場合は
+  Conditionally Feasible/Infeasible の判定材料とし、monitor
+  依存 property の保証を主張しない
 
 ## 6. Phase 2 — Interaction Fidelity（旧 P4・P5 + §5.8 補完）
 
@@ -349,20 +421,25 @@ OS 固有実装（WGC・input relay・window 非露出）は adapter 境界に
   plugin に忠実に届く
 - **独立 Oracle**: `test_editor` の window title token + plugin
   側の記録（button/key token）+ dock pixel の反応差分
-- **実行条件**: 共通条件 + C2.1 で選定した入力経路
+- **実行条件**: 共通条件 + C2.1 で選定した入力経路。
+  monitor 間移動・DPI 混在環境での座標変換 sub-case は C1.7
+  (b)〜(d) と同一の環境条件を再利用する
 - **Fixture**: `test_editor`
 - **Positive Control**: floating attach での同一操作列
 - **Negative Control**: dock 領域外・別 instance 上への誤配送が
   ないこと
 - **計測指標**: 各操作の到達率、座標変換誤差（px）、DPI
-  scaling 下での座標一致
+  scaling・monitor 間移動・DPI 混在下での座標一致
 - **合格条件**: click/double/right/hover/drag/wheel/pointer
   capture/dock 外継続 drag/modifier 付き操作/座標変換/DPI
-  scaling の各 sub-case が plugin 観測で一致（未対応 sub-case
-  は理由付きで個別記録）
+  scaling/monitor 間移動・DPI 混在の各 sub-case が plugin
+  観測で一致（未対応 sub-case は理由付きで個別記録）。
+  monitor 間移動・DPI 混在の環境が用意できない場合、該当
+  sub-case は `NotRun`+再検証条件として記録し Pass にしない
 - **中止条件**: 基本 click/drag が成立しない場合は Phase 2 中止
 - **未保証範囲**: 高頻度 hover・pressure/tilt 対応 device・
-  touch/pen・plugin 独自 gesture
+  touch/pen・plugin 独自 gesture（monitor 構成変更の入力側は
+  上記 sub-case で扱う）
 - **Requirement**: Required
 
 ### C2.3 — Keyboard Fidelity（§5.8）
@@ -833,7 +910,8 @@ Plugin Instance 条件で Baseline（editor closed）/ Floating
 - **中止条件**: 閾値を恒常的に超過する場合は該当 property を
   Fail として記録
 - **未保証範囲**: plugin 固有の描画頻度・高 refresh rate
-  display・multi-monitor
+  display・multi-monitor 性能条件（機能正しさは C1.7、性能
+  計測の multi-monitor 条件は別途判断）
 - **Requirement**: Required
 
 ### C4.4 — CPU / GPU / Memory / Leak
@@ -1001,6 +1079,14 @@ no-alloc 契約・`bench-frozen*` の正規化 wall/xrun gate 慣行）。
   全要求達成としない
 - **長期運用**: 単発 PoC の性能・leak 計測は長期運用の保証に
   ならない
+- **Monitor 構成変更環境**: C1.7 の monitor 追加/削除・DPI
+  混在・monitor 間移動 sub-case（および C2.2 の入力側対応
+  sub-case）は 2 台目 display（物理または virtual display
+  driver/HDMI dummy plug）を要する。検証環境で用意できない
+  場合は `NotRun`+再検証条件として記録し、未保証範囲へ退避
+  しない。これらが未検証のまま Phase 6 判定を行う場合、
+  Production 採用判断では Conditionally Feasible/Infeasible
+  の材料とし、monitor 依存 property の保証を主張しない
 - **security**: capture 経路の権限・input relay のなりすまし・
   別 process の window への入力注入の security 境界は本 PoC
   の主対象外だが、Production 化前に別途評価が必要
