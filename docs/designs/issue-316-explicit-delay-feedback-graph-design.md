@@ -344,16 +344,16 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 | 論点 | 本設計での扱い | 移管先 / 解除条件 | リスク |
 | --- | --- | --- | --- |
 | 具体 Routing/DSP Scenario と既存 Graph の表現不能 Gap | **Slice 1 で確定** — Scenario FB-A〜FB-E・Gap 分析・契約骨格の実装は本書末尾「Slice 1 実施記録」に記録。loop 構成・必要 delay 粒度・表現不能点の実証は `feedback_ex.rs`/`typed_compiler.rs` の PoC で検証済み | Issue #316 後続 Slice（残るのは Scheduling 方式・予算数値の実測のみ） | 想定外の loop 形状（多重 loop・domain 混在・極小 delay）が契約の想定外に落ちる |
-| CPU/Buffer/Latency 予算の数値 | **枠組みは Slice 1 で定義・数値は未決・要実測** — `FeedbackResourceBudget`/`max_loop_passes`/ring capacity/`max_delay_frames` の項目は「Slice 1 実施記録 > 予算枠組み」に列挙。具体値は Scenario の budget 実測後 | Issue #316 後続 Slice（PoC/Benchmark による予算策定 → ADR） | budget が実測と乖離し `ResourceBudgetExceeded` 多発または過小設計 |
+| CPU/Buffer/Latency 予算の数値 | **枠組みは Slice 1 で定義・`FeedbackResourceBudget` 型は Slice 2 で実装済み（数値は `new` で明示指定・`Default` なし）・数値は未決・要実測** — 項目は「Slice 1 実施記録 > 予算枠組み」と「Slice 2 実施記録」に列挙。具体値は Scenario の budget 実測後 | Issue #316 後続 Slice（PoC/Benchmark による予算策定 → ADR） | budget が実測と乖離し `ResourceBudgetExceeded` 多発または過小設計 |
 | 採用 Scheduling 方式 | **未決・要実測** — block 量子化 / span 細分化 / sub-block / multi-pass の選択は delay 粒度・CPU・Offline exact 要件の実測後 | Issue #316 後続 Slice（実測 → ADR） | 選択を誤ると delay honesty か bounded work のどちらかを犠牲にする |
 | Audio feedback の最小 delay 粒度（1 sample vs block 整列） | **未決・要実測** — `DelayAmount` の quantum は sample だが、block scheduler が sub-block delay を honor できるかは方式依存 | Issue #316 後続 Slice（Scheduling 方式の決定と連動） | sub-block を要求する Scenario で方式が追いつかず `Unsupported` 既定化 |
 | Offline exact vs RT の境界 | **未決・要実測** — 同一 quantum の bit-exact か、offline 高精度 + consumer 検証の許容差か | Issue #316 後続 Slice（`OfflineRenderSupport::Verified` scope の実測 → ADR） | offline/RT で結果が乖離し Exact Render の `Verified` が付かない |
 | Control/TimedEvent domain の delay quantum の物理基準 | **未決・要契約** — control rate・event payload/時刻語彙が未確立（#186/#188/#318） | Issue #316 後続 Slice + 各 domain 契約の着地 | `Unsupported` が長期既定になり domain 間の非対称が固定化 |
 | ClockContext の IR/edge 紐付け | 骨格のみ — capability キーへの clock-context 組込みは port/edge への clock-domain 属性追加（additive）と共に確定 | Issue #316 後続 Slice（port clock-domain 属性の additive 設計） | clock 跨ぎ loop が domain/class だけでは判別不能なまま残る |
-| Loop の group latency の扱い | 骨格のみ — `LoopLatency::{Undetermined, Declared}` を固定、合成・測定方法は未決 | Issue #316 後続 Slice（実装 + 実測） | PDC が `Undetermined` だらけになり consumer が declared latency を乱用 |
-| Feedback gain bound の loop 合成則 | 骨格のみ — per-node `GainBound` と `RequiresUserDecision` 経路を固定、積/和の合成式は未決 | Issue #316 後続 Slice（実装 + 実測） | `ParameterDependent` の多用で実用 loop が全て decision 待ちになる |
+| Loop の group latency の扱い | 型は Slice 2 で実装済み（`LoopLatency::{Undetermined, Declared}`/`LoopReport.latency`）— 合成・測定方法は未決 | Issue #316 後続 Slice（実装 + 実測） | PDC が `Undetermined` だらけになり consumer が declared latency を乱用 |
+| Feedback gain bound の loop 合成則 | 型は Slice 2 で実装済み（`GainBound`/`LoopDecisionReason`/`LoopAssessment::RequiresUserDecision`）— 積/和の合成式は未決 | Issue #316 後続 Slice（実装 + 実測） | `ParameterDependent` の多用で実用 loop が全て decision 待ちになる |
 | Plan swap/epoch 時の feedback state carry-over | 既定 = deterministic warm-up reset（silence）を固定、carry-over opt-in の詳細は未決 | Issue #316 後続 Slice（carry-over 要件の判定 + 実装） | carry-over 要件が出たとき契約不足で再設計 |
-| 設計文書以降の実装・検証 Slice | **Slice 1 で契約骨格まで実装済み**（「Slice 1 実施記録」参照）。Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める。残りは node contract 型・bounded scheduling 方式・feedback delay line 実行・Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close | Issue #316 後続 Slice（実測 → ADR → 実装 → 検証） | 設計文書や契約骨格の完成を Issue 完了と誤認しないこと |
+| 設計文書以降の実装・検証 Slice | **Slice 1 で IR 契約骨格、Slice 2 で node contract 型骨格まで実装済み**（各実施記録参照）。Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める。残りは `LoopAssessment` 評価・condensation DAG schedule・bounded scheduling 方式・feedback delay line 実行・Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close | Issue #316 後続 Slice（実測 → ADR → 実装 → 検証） | 設計文書や契約骨格の完成を Issue 完了と誤認しないこと |
 
 ## Slice 1 実施記録（2026-12-11 — 契約骨格 + Scenario/Gap/予算枠組み）
 
@@ -410,6 +410,31 @@ compile 時に admissible SCC ごとに計測・固定する項目の枠組み�
 - gain bound 合成則・`LoopLatency` 合成・epoch/plan-swap carry-over 既定の実装。
 - Offline exact vs RT 境界の実測と `Verified` scope 確定。
 
+## Slice 2 実施記録（2026-12-11 — node contract 型骨格 + `feedback_contract` hook）
+
+Issue #316 改訂本文の次 Slice（Issue コメント「次 Slice（残件）」の先頭項目）。D5–D8 の契約語彙を `ruviform-audio::typed` へ additive に実装した。評価ロジック（contract 収集・class 一致・gain 合成・budget 検査・bounded scheduling）は未実装であり、本 Slice の型は全て inert metadata — compile 経路と安全契約は不変。
+
+### 実装した契約骨格（additive のみ）
+
+- `crates/ruviform-audio/src/typed/feedback.rs`（新規）+ `typed/mod.rs` 再 export:
+  - `FeedbackContract` — `io_geometry` の `Unspecified` 先例と同型の opt-in enum（`Unspecified` / `Declared { class, gain, clipping, stability }`）。設計スケッチの struct + `UNSPECIFIED` は struct では Unspecified を表現できないため enum で解決し、D5 の「`io_geometry` の `Unspecified` 先例と同型」を優先した。`FeedbackContract::UNSPECIFIED` const も提供。
+  - `GainBound` — `Bounded { bound: f32 }` / `ParameterDependent` / `Unbounded`。`Bounded` variant は variant-level `#[non_exhaustive]` で crate 外の literal 構築を禁止し、`GainBound::bounded(f32) -> Option<Self>` のみが有限・非負を検証して構築する（D5「constructor が検証」を構造的に強制）。
+  - `ClippingPolicy` — `None` / `Defined { kind: ClipKind }` / `Undeclared`。`ClipKind::{Hard, Soft}` は #1171 nonfinite policy seam への接続点。閾値・カーブ等のパラメータは processor 内部に属し契約外。
+  - `StabilityClaim` — `Verified { scope: StabilityScope }` / `Declared` / `Unknown`（`OfflineRenderSupport` tri-state と同じ「未検証を supported とみなさない」規則）。`StabilityScope { id: u64 }` は opaque — compiler は記録・比較するが内容を解釈しない。
+  - `LoopLatency` — `Undetermined` / `Declared { frames: u32 }`（D7: consumer 宣言値のみ PDC/`total_latency` に使用可。`Undetermined` を 0・推定値で埋めない）。
+  - `LoopReport` — `members`/`domain`/`class`/`min_explicit_quanta`（SCC 内 `Explicit` edge の最小 quantum — 全 directed cycle の合計 delay の保守的下界、domain quanta）/`gain`/`latency`。
+  - `LoopDecisionReason` — `ContractUnspecified`/`GainParameterDependent`/`GainUnbounded`/`StabilityUnverified`/`ClippingUndeclared`（各 `node: NodeId` 付き）。
+  - `LoopAssessment` — `Stable{report}`/`RequiresUserDecision{report,reasons}`/`Unsupported{reason}`/`ResourceBudgetExceeded{needed,max}`。
+  - `FeedbackResourceBudget` — `max_loop_passes`/`max_segments`/`max_loops`/`max_edge_delay_frames`/`max_total_delay_frames`。`Default` は意図的に無し（未実測の既定値を暗黙に選ばせない。`max_edge_delay_frames`/`max_total_delay_frames` は PDC の `CompilerConfig::max_delay_frames` とは別会計 — D7）。
+- `GraphProcessor::feedback_contract()` — default `FeedbackContract::UNSPECIFIED` を返す opt-in hook（`io_geometry()`/`offline_support()` と同じ非破壊 metadata 先例）。既存 implementor（`PluginNode`/`TerminalNonFiniteProcessor`/test `GainNode` 等）は default を継承し、宣言なし = `RequiresUserDecision` 行きの正直な既定。
+- 安全契約: compile 経路は不変 — `Compiler` は引き続き全 non-zero `EdgeDelay` を upfront `UnsupportedEdgeDelay` で拒否し、FeedbackValidator-admitted cyclic spec が実行に進む経路は新設していない（D9・honesty rules 維持）。
+
+### 次 Slice への引き継ぎ（残件）
+
+- `LoopAssessment` 評価の実装（admissible SCC 検出 → member contract 収集 → class 一致・`(domain,class)` capability 再照合 → gain 合成 → `FeedbackResourceBudget` 検査）。`ValidatedGraph`/`StableHandleMap` の condensation DAG 正式化が前提。
+- bounded scheduling 方式の実測 → ADR、feedback delay line 実行意味論（ring・pass 内 cursor・delay honesty）、`CompiledPlan`/`LoopReport` への格納。
+- gain bound 合成則・`LoopLatency` 合成・epoch/plan-swap carry-over 既定、`FeedbackResourceBudget` 数値の PoC/Benchmark 策定、Offline exact vs RT 境界の実測と `Verified` scope 確定。
+
 ## Verification Notes
 
 - [x] `mise run fmt-check` Pass（`cargo fmt --all -- --check` + prek file hygiene: trailing whitespace・EOF・mixed line endings・YAML/TOML）
@@ -420,3 +445,10 @@ compile 時に admissible SCC ごとに計測・固定する項目の枠組み�
 - [x] 未決・要実測/要 Scenario 項目が Deferred Design Concerns に全て列挙され、具体 Scenario・予算数値・Scheduling 方式の実証を主張していない
 - [x] `docs/designs/README.md` index に本書の行が追加されている（既存慣行どおり active tier 末尾へ 1 行追加。全量 `index apply` の再生成は本 slice の対象外）
 - [x] Issue #316 コメントで「2026-11-13 Stage 1 — Deferred」記述と新 POLICIES.md の整合、および 2026-12-11 Issue 本文改訂（旧 Activation Gate 廃止・Issue 内で PoC/実装/検証まで独立して進行）への追従を記録
+
+Slice 2（node contract 型骨格）:
+
+- [x] `FeedbackContract`/`GainBound`/`ClippingPolicy`/`StabilityClaim`/`LoopAssessment`/`LoopReport`/`LoopLatency`/`FeedbackResourceBudget` + `GraphProcessor::feedback_contract()` が additive に実装され、既定 `Unspecified` が silent admission を許さないこと
+- [x] compile 経路が不変であること — `Compiler` の upfront `UnsupportedEdgeDelay` scan・zero-delay cycle 拒否・default-deny capability を維持し、FeedbackValidator-admitted cyclic spec が実行に進む経路を新設していない（型は inert metadata）
+- [x] `GainBound::Bounded` が variant-level `#[non_exhaustive]` + `GainBound::bounded` で有限・非負を構築時に強制すること
+- [x] `mise run check/lint/test ruviform-audio` Pass、downstream `ruviform-audio-plugin-bridge`/`ruviform-audio-test`（check/lint/test）と他 direct dependents（`ruviform-plugin-host`/`ruviform-plugin-test-vst3`/`ruviform-plugin-test-clap` check）Pass
