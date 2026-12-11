@@ -338,6 +338,7 @@ Directory: `docs/designs`
 | DESIGN-Rf1118RemovalPositivePath01 | rf#1118 removal positive path harness 設計 | proposed | [rf1118-removal-positive-path.md](./rf1118-removal-positive-path.md) |
 | DESIGN-Rf1200ScheduledControl01 | rf#1200 scheduled control contract 設計 | proposed | [rf1200-scheduled-control-contract.md](./rf1200-scheduled-control-contract.md) |
 | DESIGN-035cMV2pCFRIvSvxuNw0yG | Issue #315 Multi-device Audio Clock / Drift・Resampling Generic Capability — product-neutral contract design | draft | [issue-315-multi-device-clock-drift-resampling-design.md](./issue-315-multi-device-clock-drift-resampling-design.md) |
+| DESIGN-rf317-midi2-ump-mpe-01 | Issue #317 MIDI 2.0 UMP / MPE Generic Event・Device/Plugin Capability Adapter — product-neutral 契約設計 | draft | [issue-317-midi-2-ump-mpe-design.md](./issue-317-midi-2-ump-mpe-design.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 
