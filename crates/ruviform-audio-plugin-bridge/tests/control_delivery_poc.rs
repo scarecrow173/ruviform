@@ -9,7 +9,8 @@
 //! will be held to.
 
 use ruviform_audio_plugin_bridge::control_delivery_poc::{
-    BufferDelivery, ChunkDelivery, ControlDeliveryScenario, PocRampDescriptor, RampDelivery,
+    BufferDelivery, ChunkDelivery, ControlDeliveryScenario, F32BufferDelivery, PocRampDescriptor,
+    RampDelivery, SegmentLawDelivery,
 };
 
 /// `assert_no_alloc` measurement window — same allocator-disable
@@ -44,6 +45,8 @@ fn rt_control_delivery_poc_paths_do_not_allocate() {
     let mut ramp = RampDelivery::new(SCENARIO, 0);
     let mut chunks = ChunkDelivery::new(SCENARIO, 0);
     let mut buffer = BufferDelivery::new(SCENARIO);
+    let mut buffer_f32 = F32BufferDelivery::new(SCENARIO);
+    let mut law = SegmentLawDelivery::new(SCENARIO, 0);
     let mut applied = vec![0.0; SCENARIO.stream_count * FRAMES];
     let mut descriptors = descriptor_scratch();
 
@@ -56,6 +59,10 @@ fn rt_control_delivery_poc_paths_do_not_allocate() {
             chunks.consume_block(FRAMES, &mut applied);
             buffer.produce_block(start, FRAMES);
             buffer.consume_block(FRAMES, &mut applied);
+            buffer_f32.produce_block(start, FRAMES);
+            buffer_f32.consume_block(FRAMES, &mut applied);
+            law.produce_block(start, FRAMES_U64, &mut descriptors);
+            law.consume_block(FRAMES, &mut applied);
         }
     });
 }

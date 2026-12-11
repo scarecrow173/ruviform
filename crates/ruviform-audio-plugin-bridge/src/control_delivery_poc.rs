@@ -32,6 +32,24 @@
 //!   the control function at every audio sample and ships a dense
 //!   `f64` value buffer per stream per block; the plugin side reads
 //!   the buffer.
+//! - [`F32BufferDelivery`] — **Per-sample Buffer (f32 wire)**: the
+//!   same dense delivery narrowed to `f32` wire values — halves the
+//!   wire payload at the cost of `f32` quantization, measured as a
+//!   wire-format trade-off on the buffer candidate only (chunk events
+//!   are fixed `f64` `ParamValue`s and cannot take this trade).
+//! - [`SegmentLawDelivery`] — **Declared-precision segment-law
+//!   evaluation**: the offline / design-D7 mode (SCN-D). The segment
+//!   plan still ships as boundary descriptors, but the plugin side
+//!   evaluates the authored [`ControlShape`] through the contract's
+//!   own [`ControlShape::law_value`] per sample instead of consuming
+//!   a wire-quantized representation.
+//!
+//! The scenario set covers the design doc's defined scenarios:
+//! `RF_TEST_48K_512` (**SCN-A**), `RF_TEST_48K_128` (**SCN-B**,
+//! small-block fixed-cost probe) and `RF_TEST_48K_512_S16` (**SCN-C**,
+//! stream-count scaling probe); **SCN-D** is the offline declared-
+//! precision mode [`SegmentLawDelivery`] measures rather than a
+//! separate scenario shape.
 //!
 //! For every method the module provides `produce_block` (consumer /
 //! non-RT side work) and `consume_block` (plugin / RT-callback side
@@ -70,7 +88,7 @@
 )]
 
 use ruviform_plugin_core::{
-    ControlInterpolation, Event, EventKind, ParamEvent, ParamId, ParamValue,
+    ControlInterpolation, ControlShape, Event, EventKind, ParamEvent, ParamId, ParamValue,
 };
 
 /// The deterministic RF test scenario the `PoC` measures — the
@@ -127,6 +145,40 @@ impl ControlDeliveryScenario {
         stream_count: 4,
         period_frames: 8_192,
         phase_step_frames: 2_048,
+        chunk_stride_frames: 32,
+        value_lo: 0.2,
+        value_hi: 0.8,
+    };
+
+    /// **SCN-B** — 48 kHz, 128-frame blocks, 2 streams: the small-block
+    /// probe. Per-block fixed cost (descriptor/event setup, cursor
+    /// advance) weighs heaviest at the smallest block size, so this
+    /// scenario separates per-block overhead from per-sample work.
+    /// `phase_step_frames` spreads the two streams antipodally
+    /// (`period / stream_count`, the same even-spread rule SCN-A's
+    /// `2048 = 8192 / 4` follows).
+    pub const RF_TEST_48K_128: Self = Self {
+        sample_rate: 48_000,
+        block_frames: 128,
+        stream_count: 2,
+        period_frames: 8_192,
+        phase_step_frames: 4_096,
+        chunk_stride_frames: 32,
+        value_lo: 0.2,
+        value_hi: 0.8,
+    };
+
+    /// **SCN-C** — 48 kHz, 512-frame blocks, 16 streams: the
+    /// stream-count scaling probe. Sixteen simultaneous control
+    /// streams stress the per-stream loops every method runs, and
+    /// `phase_step_frames = period / stream_count` keeps the phases
+    /// evenly spread across the whole triangle period.
+    pub const RF_TEST_48K_512_S16: Self = Self {
+        sample_rate: 48_000,
+        block_frames: 512,
+        stream_count: 16,
+        period_frames: 8_192,
+        phase_step_frames: 512,
         chunk_stride_frames: 32,
         value_lo: 0.2,
         value_hi: 0.8,
@@ -189,6 +241,82 @@ pub struct PocRampDescriptor {
     /// The declared interpolation law — reused contract vocabulary,
     /// never re-declared.
     pub interpolation: ControlInterpolation,
+}
+
+/// Distance in frames from `frame` to the next segment boundary
+/// for `stream`, and whether that boundary starts an ascending
+/// segment — `None` when the boundary lies beyond `frames`.
+///
+/// Segment boundaries sit at phase `0` (ascending start) and
+/// `half` (descending start); both recur every `half` frames, so
+/// the next boundary is `half - (phase % half)` ahead — `0` when
+/// `frame` is itself a boundary. Shared by every delivery whose wire
+/// carries segment-boundary descriptors.
+fn next_segment_boundary(
+    scenario: &ControlDeliveryScenario,
+    stream: usize,
+    frame: u64,
+    frames: u64,
+) -> Option<(u64, bool)> {
+    let half = scenario.segment_frames();
+    let period = scenario.period_frames.max(2);
+    let phase = (stream as u64)
+        .wrapping_mul(scenario.phase_step_frames)
+        .wrapping_add(frame)
+        % period;
+    let into = phase % half;
+    let distance = (half - into) % half;
+    if distance >= frames {
+        return None;
+    }
+    // The boundary's phase decides the direction of the segment
+    // it opens: phase wraps to 0 → ascending, to half → descending.
+    let boundary_phase = (phase + distance) % period;
+    Some((distance, boundary_phase == 0))
+}
+
+/// Emits the [`PocRampDescriptor`]s for every segment boundary inside
+/// `[block_start, block_start + frames)` — the shared segment-plan
+/// wire payload [`RampDelivery`] and [`SegmentLawDelivery`] both
+/// ship. Returns the number written into `out`.
+fn emit_segment_descriptors(
+    scenario: &ControlDeliveryScenario,
+    block_start: u64,
+    frames: u64,
+    out: &mut [PocRampDescriptor],
+) -> usize {
+    let mut written = 0usize;
+    for stream in 0..scenario.stream_count {
+        let mut at = block_start;
+        let mut remaining = frames;
+        while let Some((distance, ascending)) =
+            next_segment_boundary(scenario, stream, at, remaining)
+        {
+            let boundary = at + distance;
+            let (v0, v1) = if ascending {
+                (scenario.value_lo, scenario.value_hi)
+            } else {
+                (scenario.value_hi, scenario.value_lo)
+            };
+            if let Some(slot) = out.get_mut(written) {
+                *slot = PocRampDescriptor {
+                    param_id: stream as u32,
+                    at_frame: boundary,
+                    start_value: v0,
+                    end_value: v1,
+                    interpolation: ControlInterpolation::Linear,
+                };
+                written += 1;
+            }
+            let consumed = distance + 1;
+            at += consumed;
+            remaining = remaining.saturating_sub(consumed);
+            if remaining == 0 {
+                break;
+            }
+        }
+    }
+    written
 }
 
 /// Per-stream cursor state for [`RampDelivery`] — the segment
@@ -287,32 +415,6 @@ impl RampDelivery {
         }
     }
 
-    /// Distance in frames from `frame` to the next segment boundary
-    /// for `stream`, and whether that boundary starts an ascending
-    /// segment — `None` when the boundary lies beyond `frames`.
-    fn next_boundary(&self, stream: usize, frame: u64, frames: u64) -> Option<(u64, bool)> {
-        let s = &self.scenario;
-        let half = s.segment_frames();
-        let period = s.period_frames.max(2);
-        let phase = (stream as u64)
-            .wrapping_mul(s.phase_step_frames)
-            .wrapping_add(frame)
-            % period;
-        // Segment boundaries sit at phase == 0 (ascending start) and
-        // phase == half (descending start); both recur every `half`
-        // frames, so the next boundary is `half - (phase % half)`
-        // ahead — 0 when `frame` is itself a boundary.
-        let into = phase % half;
-        let distance = (half - into) % half;
-        if distance >= frames {
-            return None;
-        }
-        // The boundary's phase decides the direction of the segment
-        // it opens: phase wraps to 0 → ascending, to half → descending.
-        let boundary_phase = (phase + distance) % period;
-        Some((distance, boundary_phase == 0))
-    }
-
     /// Emits this block's segment-boundary descriptors — consumer
     /// (non-RT plan-build) side work. `out` must hold at least
     /// `streams × ceil(frames / segment_frames) + streams` entries;
@@ -326,35 +428,7 @@ impl RampDelivery {
         frames: u64,
         out: &mut [PocRampDescriptor],
     ) -> usize {
-        let mut written = 0usize;
-        for stream in 0..self.scenario.stream_count {
-            let mut at = block_start;
-            let mut remaining = frames;
-            while let Some((distance, ascending)) = self.next_boundary(stream, at, remaining) {
-                let boundary = at + distance;
-                let (v0, v1) = if ascending {
-                    (self.scenario.value_lo, self.scenario.value_hi)
-                } else {
-                    (self.scenario.value_hi, self.scenario.value_lo)
-                };
-                if let Some(slot) = out.get_mut(written) {
-                    *slot = PocRampDescriptor {
-                        param_id: stream as u32,
-                        at_frame: boundary,
-                        start_value: v0,
-                        end_value: v1,
-                        interpolation: ControlInterpolation::Linear,
-                    };
-                    written += 1;
-                }
-                let consumed = distance + 1;
-                at += consumed;
-                remaining = remaining.saturating_sub(consumed);
-                if remaining == 0 {
-                    break;
-                }
-            }
-        }
+        let written = emit_segment_descriptors(&self.scenario, block_start, frames, out);
         self.last_descriptors = written;
         written
     }
@@ -408,6 +482,174 @@ impl RampDelivery {
                     cursor.slope = -cursor.slope;
                     cursor.ascending = !cursor.ascending;
                 }
+            }
+        }
+    }
+}
+
+/// Per-stream cursor for [`SegmentLawDelivery`] — only the position
+/// inside the current segment; the declared [`ControlShape`] itself
+/// is held once per direction on the delivery (design D6 bounded
+/// scratch: `Copy`/POD position cursor, shapes shared across streams).
+#[derive(Copy, Clone, Debug)]
+struct LawCursor {
+    /// Frames consumed inside the current segment.
+    into: u64,
+    /// `true` while the current segment is the ascending `lo → hi`
+    /// half of the triangle.
+    ascending: bool,
+}
+
+/// **Declared-precision segment-law evaluation** — the offline /
+/// design-D7 evaluation mode and the SCN-D measurement vehicle.
+///
+/// Segment-boundary descriptors still cross the wire (the segment
+/// plan itself — identical payload to [`RampDelivery`]'s produce),
+/// but sample values are *not* wire-quantized: the plugin side
+/// evaluates the authored [`ControlShape`] through the contract's own
+/// [`ControlShape::law_value`] per sample. This is the "authored
+/// shape の宣言精度評価" path design D7 lets offline render take —
+/// same segment + same evaluation mode ⇒ identical value sequence —
+/// and it doubles as the direct segment-law-evaluation produce-cost
+/// probe the Issue's remaining-items list asks for (the oracle
+/// `ideal` eval the other methods' produce paths use is the
+/// conservative upper bound).
+///
+/// **RT contract:** construction allocates the cursor table and the
+/// two `ControlShape`s (non-RT); `produce_block`/`consume_block` are
+/// allocation-free and take caller-sized slices.
+#[derive(Debug)]
+pub struct SegmentLawDelivery {
+    scenario: ControlDeliveryScenario,
+    /// `lo → hi` segment shape — the ascending half of the triangle.
+    ascending_shape: ControlShape,
+    /// `hi → lo` segment shape — the descending half.
+    descending_shape: ControlShape,
+    cursors: Vec<LawCursor>,
+    /// Descriptors emitted by the last `produce_block`.
+    last_descriptors: usize,
+}
+
+impl SegmentLawDelivery {
+    /// Primes every stream cursor at absolute `frame` — call at
+    /// activation and on every seek/loop boundary (non-RT).
+    #[must_use]
+    pub fn new(scenario: ControlDeliveryScenario, frame: u64) -> Self {
+        // `ParamValue::new` clamps finite inputs into `[0, 1]` and the
+        // scenario constants are finite — the `unwrap_or` fallbacks
+        // are unreachable for the declared scenarios and only guard
+        // a hand-built out-of-contract scenario.
+        let lo = ParamValue::new(scenario.value_lo).unwrap_or(ParamValue::ZERO);
+        let hi = ParamValue::new(scenario.value_hi).unwrap_or(ParamValue::ONE);
+        let shape = |start_value, end_value| ControlShape {
+            start_value,
+            end_value,
+            interpolation: ControlInterpolation::Linear,
+            quantization: None,
+        };
+        let mut delivery = Self {
+            scenario,
+            ascending_shape: shape(lo, hi),
+            descending_shape: shape(hi, lo),
+            cursors: vec![
+                LawCursor {
+                    into: 0,
+                    ascending: true,
+                };
+                scenario.stream_count
+            ],
+            last_descriptors: 0,
+        };
+        delivery.reset(frame);
+        delivery
+    }
+
+    /// Re-primes all cursors at absolute `frame` — the seek path.
+    ///
+    /// **RT contract:** non-RT only — bounded `O(streams)` writes.
+    pub fn reset(&mut self, frame: u64) {
+        let half = self.scenario.segment_frames();
+        let period = self.scenario.period_frames.max(2);
+        for (stream, cursor) in self.cursors.iter_mut().enumerate() {
+            let phase = (stream as u64)
+                .wrapping_mul(self.scenario.phase_step_frames)
+                .wrapping_add(frame)
+                % period;
+            cursor.ascending = phase < half;
+            cursor.into = phase % half;
+        }
+    }
+
+    /// Emits this block's segment-boundary descriptors — the segment
+    /// plan wire, identical payload to [`RampDelivery`]'s produce.
+    /// `out` must hold at least `streams × ceil(frames /
+    /// segment_frames) + streams` entries; returns the number written.
+    ///
+    /// **RT contract:** RT-suitable — bounded writes into caller
+    /// scratch, allocation-free.
+    pub fn produce_block(
+        &mut self,
+        block_start: u64,
+        frames: u64,
+        out: &mut [PocRampDescriptor],
+    ) -> usize {
+        let written = emit_segment_descriptors(&self.scenario, block_start, frames, out);
+        self.last_descriptors = written;
+        written
+    }
+
+    /// Number of descriptors the last `produce_block` emitted.
+    #[must_use]
+    pub fn last_descriptor_count(&self) -> usize {
+        self.last_descriptors
+    }
+
+    /// Wire bytes the last `produce_block` shipped — segment-plan
+    /// descriptor payloads only (resident cursor/shape state is
+    /// `resident_bytes`).
+    #[must_use]
+    pub fn transient_wire_bytes(&self) -> u64 {
+        self.last_descriptors as u64 * size_of::<PocRampDescriptor>() as u64
+    }
+
+    /// Persistent per-stream cursor state plus the two shared
+    /// `ControlShape`s — allocated once at activation, never grows on
+    /// the RT path.
+    #[must_use]
+    pub fn resident_bytes(&self) -> u64 {
+        (self.cursors.len() * size_of::<LawCursor>() + 2 * size_of::<ControlShape>()) as u64
+    }
+
+    /// Plugin-side declared-precision evaluation — writes the applied
+    /// control value of every stream for `frames` samples into
+    /// `applied` (layout `[stream][frame]`) by calling the contract's
+    /// [`ControlShape::law_value`] at each sample's segment-relative
+    /// progress. Advances the cursors; call exactly once per delivered
+    /// block, in order.
+    ///
+    /// **RT contract:** RT-suitable — allocation-free, bounded
+    /// `O(streams × frames)` work, no blocking.
+    pub fn consume_block(&mut self, frames: usize, applied: &mut [f64]) {
+        let span = self.scenario.segment_frames();
+        for (stream, cursor) in self.cursors.iter_mut().enumerate() {
+            let out = &mut applied[stream * frames..(stream + 1) * frames];
+            for sample in out.iter_mut() {
+                if cursor.into == span {
+                    cursor.into = 0;
+                    cursor.ascending = !cursor.ascending;
+                }
+                let shape = if cursor.ascending {
+                    self.ascending_shape
+                } else {
+                    self.descending_shape
+                };
+                let progress = cursor.into as f64 / span as f64;
+                // `law_value` is `Some` for the `Linear` shapes built
+                // at construction; the fallback only guards a
+                // hand-built out-of-contract `interpolation` and keeps
+                // the RT path panic-free.
+                *sample = shape.law_value(progress).unwrap_or(0.0);
+                cursor.into += 1;
             }
         }
     }
@@ -647,6 +889,96 @@ impl BufferDelivery {
     #[must_use]
     pub fn transient_wire_bytes(&self, frames: usize) -> u64 {
         (self.scenario.stream_count * frames) as u64 * size_of::<f64>() as u64
+    }
+
+    /// Persistent state: the dense buffer itself *is* the wire
+    /// payload — there is no separate resident state beyond it.
+    #[must_use]
+    pub fn resident_bytes(&self) -> u64 {
+        0
+    }
+}
+
+/// **Per-sample Buffer (f32 wire)** variant — the same dense
+/// per-sample delivery as [`BufferDelivery`] but the transported
+/// values are `f32` instead of `f64`.
+///
+/// This isolates the wire-format trade-off the Issue's remaining-items
+/// list asks to measure: the wire payload halves
+/// (`streams × frames × size_of::<f32>()` vs `× size_of::<f64>()`)
+/// while transported values pick up `f32` quantization error. The
+/// consumer still evaluates the oracle at `f64` — only the wire
+/// representation narrows — so the measured `max_abs_error` is pure
+/// wire quantization, not evaluation loss. (`Event`/`ParamValue`
+/// chunk events cannot take this trade: the existing wire type is
+/// fixed `f64` — this variant exists only for the dense-buffer
+/// candidate.)
+///
+/// **RT contract:** construction allocates the value buffer (non-RT);
+/// `produce_block`/`consume_block` are allocation-free.
+#[derive(Debug)]
+pub struct F32BufferDelivery {
+    scenario: ControlDeliveryScenario,
+    /// Dense per-sample `f32` wire values, layout `[stream][frame]`.
+    buf: Vec<f32>,
+}
+
+impl F32BufferDelivery {
+    /// Preallocates `streams × block_frames` `f32` wire values.
+    #[must_use]
+    pub fn new(scenario: ControlDeliveryScenario) -> Self {
+        Self {
+            scenario,
+            buf: vec![0.0; scenario.stream_count * scenario.block_frames],
+        }
+    }
+
+    /// Evaluates the ideal function per sample at `f64` and narrows
+    /// each value to `f32` for the wire — consumer (non-RT plan-build)
+    /// side work. `frames` may be smaller than `block_frames`
+    /// (`BlockContract` variable block sizes).
+    ///
+    /// **RT contract:** RT-suitable — bounded writes into
+    /// preallocated scratch, allocation-free.
+    pub fn produce_block(&mut self, block_start: u64, frames: usize) {
+        for stream in 0..self.scenario.stream_count {
+            let out = &mut self.buf
+                [stream * self.scenario.block_frames..stream * self.scenario.block_frames + frames];
+            for (i, sample) in out.iter_mut().enumerate() {
+                *sample = self.scenario.ideal(stream, block_start + i as u64) as f32;
+            }
+        }
+    }
+
+    /// The dense `f32` buffer produced by the last `produce_block`,
+    /// layout `[stream][frame]` over `scenario.block_frames` stride.
+    #[must_use]
+    pub fn values(&self) -> &[f32] {
+        &self.buf
+    }
+
+    /// Widens the produced `f32` wire values into `applied` (`f64`,
+    /// layout `[stream][frame]`) — plugin-side work. `f32 → f64` is
+    /// exact, so `applied` carries the wire values verbatim and
+    /// `max_abs_error` isolates the `f32` quantization.
+    ///
+    /// **RT contract:** RT-suitable — allocation-free bounded copy.
+    pub fn consume_block(&self, frames: usize, applied: &mut [f64]) {
+        for stream in 0..self.scenario.stream_count {
+            let src = &self.buf
+                [stream * self.scenario.block_frames..stream * self.scenario.block_frames + frames];
+            let dst = &mut applied[stream * frames..(stream + 1) * frames];
+            for (d, s) in dst.iter_mut().zip(src.iter()) {
+                *d = f64::from(*s);
+            }
+        }
+    }
+
+    /// Wire bytes the last `produce_block` shipped — dense `f32`
+    /// values, half the `f64` buffer's payload.
+    #[must_use]
+    pub fn transient_wire_bytes(&self, frames: usize) -> u64 {
+        (self.scenario.stream_count * frames) as u64 * size_of::<f32>() as u64
     }
 
     /// Persistent state: the dense buffer itself *is* the wire
@@ -897,5 +1229,135 @@ mod tests {
             applied
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn declared_scenarios_produce_bounded_deterministic_ideal() {
+        // SCN-B / SCN-C share the triangle shape — the scenario
+        // constants must keep `ideal` finite, in-range and
+        // deterministic for every declared scenario.
+        for scenario in [
+            ControlDeliveryScenario::RF_TEST_48K_128,
+            ControlDeliveryScenario::RF_TEST_48K_512_S16,
+        ] {
+            for stream in 0..scenario.stream_count {
+                for frame in [0u64, 1, 4_095, 4_096, 8_191, 16_383] {
+                    let a = scenario.ideal(stream, frame);
+                    let b = scenario.ideal(stream, frame);
+                    assert_eq!(a, b, "ideal must be deterministic");
+                    assert!(
+                        a.is_finite() && (0.0..=1.0).contains(&a),
+                        "ideal {a} out of range for stream {stream} frame {frame}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn segment_law_reproduces_ideal_within_f64_noise() {
+        // SCN-D declared-precision path: `ControlShape::law_value`
+        // per sample must reproduce the oracle essentially exactly —
+        // same segment + same evaluation mode ⇒ same value sequence
+        // (design D3/D7), with only f64 evaluation-order noise.
+        let mut delivery = SegmentLawDelivery::new(SCENARIO, 0);
+        let mut applied = applied_window();
+        let mut descriptors = descriptor_scratch();
+        let mut block_start = 0u64;
+        let mut worst = 0.0f64;
+        for _ in 0..8 {
+            let written = delivery.produce_block(block_start, FRAMES as u64, &mut descriptors);
+            assert!(written <= SCENARIO.stream_count);
+            delivery.consume_block(FRAMES, &mut applied);
+            worst = worst.max(max_abs_error(&SCENARIO, block_start, FRAMES, &applied));
+            block_start += FRAMES as u64;
+        }
+        assert!(
+            worst < 1e-12,
+            "segment-law eval must reproduce the ideal within f64 noise, got {worst}"
+        );
+    }
+
+    #[test]
+    fn segment_law_seek_reprime_matches_sequential() {
+        // Same absolute-position rule as the other methods: seeking
+        // directly to a block must reproduce sequential delivery —
+        // `law_value` eval is deterministic, so values agree tightly.
+        let frames_u64 = FRAMES as u64;
+        let mut sequential = SegmentLawDelivery::new(SCENARIO, 0);
+        let mut seeked = SegmentLawDelivery::new(SCENARIO, 4 * frames_u64);
+        let mut seq = applied_window();
+        let mut seek = applied_window();
+        for _ in 0..5 {
+            sequential.consume_block(FRAMES, &mut seq);
+        }
+        seeked.consume_block(FRAMES, &mut seek);
+        let diff = seq
+            .iter()
+            .zip(seek.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f64, f64::max);
+        assert!(
+            diff < 1e-12,
+            "segment-law seek must reproduce sequential delivery, diff {diff}"
+        );
+    }
+
+    #[test]
+    fn f32_buffer_halves_wire_bytes_and_bounds_error() {
+        // The f32 wire must carry exactly half the f64 buffer's
+        // payload and bound the quantization error to f32 precision —
+        // measurable (nonzero) yet far below the chunk staircase.
+        let f64_buf = BufferDelivery::new(SCENARIO);
+        let f32_buf = F32BufferDelivery::new(SCENARIO);
+        assert_eq!(
+            f32_buf.transient_wire_bytes(FRAMES),
+            f64_buf.transient_wire_bytes(FRAMES) / 2,
+            "f32 wire must be exactly half the f64 payload"
+        );
+
+        let mut delivery = F32BufferDelivery::new(SCENARIO);
+        let mut applied = applied_window();
+        let mut block_start = 0u64;
+        let mut worst = 0.0f64;
+        for _ in 0..8 {
+            delivery.produce_block(block_start, FRAMES);
+            delivery.consume_block(FRAMES, &mut applied);
+            worst = worst.max(max_abs_error(&SCENARIO, block_start, FRAMES, &applied));
+            block_start += FRAMES as u64;
+        }
+        assert!(
+            worst > 0.0,
+            "f32 quantization must be measurable, got {worst}"
+        );
+        assert!(
+            worst < 1e-6,
+            "f32 wire error {worst} must stay within f32 precision"
+        );
+        // Sanity: f32 wire error is orders below the stride-32 chunk
+        // staircase bound the same scenario produces.
+        let chunk_bound = SCENARIO.max_slope_per_frame() * SCENARIO.chunk_stride_frames as f64;
+        assert!(worst < chunk_bound);
+    }
+
+    #[test]
+    fn f32_buffer_seek_and_zero_frame_behave() {
+        let frames_u64 = FRAMES as u64;
+        // Seek: produce at an arbitrary absolute position reproduces
+        // the same wire values sequential delivery would (values come
+        // from `ideal`, narrowed identically).
+        let mut seq = F32BufferDelivery::new(SCENARIO);
+        let mut seek = F32BufferDelivery::new(SCENARIO);
+        let mut seq_applied = applied_window();
+        let mut seek_applied = applied_window();
+        seq.produce_block(4 * frames_u64, FRAMES);
+        seq.consume_block(FRAMES, &mut seq_applied);
+        seek.produce_block(4 * frames_u64, FRAMES);
+        seek.consume_block(FRAMES, &mut seek_applied);
+        assert_eq!(seq_applied, seek_applied);
+        // Zero-frame block is a no-op.
+        let mut delivery = F32BufferDelivery::new(SCENARIO);
+        delivery.produce_block(0, 0);
+        delivery.consume_block(0, &mut []);
     }
 }
