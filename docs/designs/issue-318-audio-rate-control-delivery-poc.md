@@ -133,8 +133,12 @@ consume = plugin 側）。
 
 ## 選択肢の整理（型・ABI・Rate Conversion・Smoothing・Quantization）
 
-wire 表現の最終選択は後続 ADR が行う。以下は計測データを踏まえた
-選択肢の構造化であり、決定ではない。
+wire 表現の最終選択は
+[`docs/adr/issue-318-audio-rate-control-chunk-wire.md`](../adr/issue-318-audio-rate-control-chunk-wire.md)
+で確定した（**Event Chunks** を V1 canonical wire とし、Param Ramp /
+Per-sample Buffer は cooperative backend 向けの非 canonical 代替）。
+以下は計測データを踏まえた選択肢の構造化であり、決定の記録は ADR
+側にある。
 
 - **型（contract 面）**: plugin-core に `ControlDeliveryClass` /
   `ControlRateDomain` / `ControlInterpolation` / `ControlShape` /
@@ -200,8 +204,16 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
 
 ## 未決・次 Slice（Issue コメントで記録する残件）
 
-- wire 表現の最終選択と型/ABI 確定 — 本書の計測データを入力とする
-  後続 ADR。
+- ~~wire 表現の最終選択と型/ABI 確定~~ —
+  `docs/adr/issue-318-audio-rate-control-chunk-wire.md` で確定。
+  plugin-core に `ControlChunkGrid`/`ResolvedControlSegment`/
+  `resolve_control_segments`/`materialize_control_chunks`/
+  `ControlShape::law_value`/`ParamQuantization::apply` の契約骨格を
+  additive 実装済み（絶対 frame-tick grid・`TransportFrame` domain・
+  Step/Linear 則・`Stepped` 量子化・counter 完備・no-alloc lane 付き）。
+  実装 slice が行う残り: plan/consumer 側での segment 生成、
+  `build_call_event_list` への chunk 結線、held-value priming
+  （seek/loop/activation 直後の再充填）、stride の capability 認定。
 - 実 ABI Test Plugin（`ruviform-plugin-test-clap`/`vst3`）への
   scenario 結線と決定的 fixture + real-ABI 検証 — capability 行が
   `Verified` になれるのは実測後のみ（D8）。
