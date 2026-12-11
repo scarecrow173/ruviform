@@ -211,9 +211,13 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   `ControlShape::law_value`/`ParamQuantization::apply` の契約骨格を
   additive 実装済み（絶対 frame-tick grid・`TransportFrame` domain・
   Step/Linear 則・`Stepped` 量子化・counter 完備・no-alloc lane 付き）。
+  配送 class は `ControlChunkGrid::delivered_class()` が stride で
+  帰属する — stride 1（per-sample）のみ `AudioRateStream`、それ以外は
+  `FrameAccurateEvent`（D5 の consented degradation image）。
   実装 slice が行う残り: plan/consumer 側での segment 生成、
   `build_call_event_list` への chunk 結線、held-value priming
-  （seek/loop/activation 直後の再充填）、stride の capability 認定。
+  （seek/loop/activation 直後の再充填）、per-sample grid の
+  capability 認定。
 - 実 ABI Test Plugin（`ruviform-plugin-test-clap`/`vst3`）への
   scenario 結線と決定的 fixture + real-ABI 検証 — capability 行が
   `Verified` になれるのは実測後のみ（D8）。

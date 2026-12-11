@@ -15,6 +15,14 @@
 //! alternatives for cooperative backends; the ADR records why they
 //! are not the V1 wire.
 //!
+//! Chunk events are wire-indistinguishable from authored
+//! `ParamValue` events, so the [`ControlDeliveryClass`] a chunk
+//! delivery achieves is a property of the *declared grid*, not of
+//! the events: [`ControlChunkGrid::delivered_class`] is the single
+//! authority — per-sample stride (`1`) reaches
+//! [`ControlDeliveryClass::AudioRateStream`], every coarser stride is
+//! honestly [`ControlDeliveryClass::FrameAccurateEvent`].
+//!
 //! ## Honesty rules (design D8)
 //!
 //! - Precision claims are `Verified`-only. `Declared` / `Unknown` /
@@ -278,11 +286,12 @@ pub struct ControlStreamSegment {
 /// what keeps chunk positions stable across seek/loop/tempo-plan
 /// changes: the same tick always yields the same grid point.
 ///
-/// `stride_frames == 1` is the dense limit (one chunk per frame); a
-/// stride at or above the block length degenerates to block-rate
-/// delivery and must not be reported as
-/// [`ControlDeliveryClass::AudioRateStream`] — that honesty check is
-/// the capability row's job, not this type's.
+/// `stride_frames == 1` is the dense limit (one chunk per frame) —
+/// the only stride that can carry the
+/// [`ControlDeliveryClass::AudioRateStream`] claim (see
+/// [`Self::delivered_class`]). Coarser strides deliver
+/// [`ControlDeliveryClass::FrameAccurateEvent`] precision and must
+/// never be reported as audio-rate.
 ///
 /// **RT contract:** RT-suitable — `Copy` value type.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -338,6 +347,57 @@ impl ControlChunkGrid {
     pub const fn max_events_per_call(self, call_frames: u32, segment_count: usize) -> usize {
         self.max_grid_points(call_frames)
             .saturating_mul(segment_count)
+    }
+
+    /// Whether the grid samples at per-sample density —
+    /// `stride_frames == 1`, one chunk per frame tick.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn per_sample(self) -> bool {
+        self.stride_frames == 1
+    }
+
+    /// The [`ControlDeliveryClass`] chunk delivery on this grid
+    /// honestly achieves — the executable form of the ADR's
+    /// class-attribution rule:
+    ///
+    /// - `stride_frames == 1` ([`Self::per_sample`]): every frame
+    ///   offset receives the law-evaluated `f64` value, so the
+    ///   delivered signal is per-sample continuous-law delivery —
+    ///   [`ControlDeliveryClass::AudioRateStream`]. Frame ticks *are*
+    ///   audio-sample indices at the transport rate, so `frame_offset`
+    ///   positioning is already sample-exact; the residual deviation
+    ///   from the ideal continuous law is bounded by `max_slope × 1
+    ///   frame`, the irreducible sample-grid quantization every
+    ///   digital delivery carries (reported via the consumer's
+    ///   `ErrorBudget`). The class's sub-frame branch stays
+    ///   unexpressed — no supported plugin ABI carries sub-sample
+    ///   parameter timing — but its "または per-sample" branch is
+    ///   satisfied.
+    /// - `stride_frames > 1`: updates arrive every `stride` frames —
+    ///   [`ControlDeliveryClass::FrameAccurateEvent`] precision, the
+    ///   same mechanics as `TimedEvent` delivery (integer frame
+    ///   offsets, `f64` values) with stream provenance and the
+    ///   `max_slope × stride` deviation bound carried by the
+    ///   segment/request contract. This is also the wire image of the
+    ///   design D5 `AudioRateStream → FrameAccurateEvent` consented
+    ///   degradation — honest labeling, never an audio-rate claim.
+    ///
+    /// Chunk events are wire-indistinguishable from authored
+    /// `ParamValue` events, so this label comes from the *declared
+    /// grid*, never from inspecting delivered events — and the
+    /// `AudioRateStream` claim still requires the capability row's
+    /// `Verified` certification (design D8).
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn delivered_class(self) -> ControlDeliveryClass {
+        if self.per_sample() {
+            ControlDeliveryClass::AudioRateStream
+        } else {
+            ControlDeliveryClass::FrameAccurateEvent
+        }
     }
 }
 
@@ -521,8 +581,8 @@ pub struct ControlChunkDelivery<'a> {
 /// event's value — zero-order hold, the same semantics the existing
 /// `EventList` path already defines. The staircase deviation from
 /// the declared law is bounded by `max_slope × stride` and reported
-/// through the [`ControlDeliveryClass::AudioRateStream`] class and
-/// the consumer's `ErrorBudget`, never hidden.
+/// through the grid's [`ControlChunkGrid::delivered_class`] and the
+/// consumer's `ErrorBudget`, never hidden.
 ///
 /// Returns `None` — a defined rejection, never a partial list —
 /// when:
@@ -533,6 +593,14 @@ pub struct ControlChunkDelivery<'a> {
 /// - the emitted slice somehow violates `EventList`'s invariants
 ///   (unreachable by construction; checked, not assumed).
 ///
+/// A window whose first grid point would land beyond `i64::MAX`
+/// (i.e. `call_start_tick` sits within `stride` of the top of the
+/// tick range) contains no representable grid point and yields an
+/// empty [`EventList`] — not an error. All tick arithmetic is
+/// overflow-safe: window ends and grid advancement use
+/// `checked_add`, and law `progress` is computed in `i128` so
+/// hand-built segments spanning the full `i64` range cannot wrap.
+///
 /// Pure, allocation-free, deterministic — same segments, window,
 /// grid and scratch length produce the same event sequence (design
 /// D6/D7).
@@ -541,7 +609,7 @@ pub struct ControlChunkDelivery<'a> {
 /// caller-scratch writes only, no allocation.
 #[expect(
     clippy::cast_precision_loss,
-    reason = "frame ticks are i64; media durations stay far inside f64's 53-bit mantissa, so the progress ratio is exact to f64 precision"
+    reason = "frame ticks are i64; progress ratios are computed in i128 then narrowed to f64, which is exact to f64 precision for any representable media duration"
 )]
 pub fn materialize_control_chunks<'a>(
     segments: &[ResolvedControlSegment],
@@ -553,10 +621,22 @@ pub fn materialize_control_chunks<'a>(
     let call_end = call_start_tick.checked_add(i64::from(call_frames))?;
     let stride = i64::from(grid.stride_frames());
     let rem = call_start_tick.rem_euclid(stride);
-    let mut tick = if rem == 0 {
-        call_start_tick
+    // First grid point >= call_start_tick. `stride - rem` is always
+    // in `1..=stride` here (rem_euclid of a positive stride), so the
+    // add can only overflow when call_start sits within `stride` of
+    // i64::MAX — in which case no grid point exists inside the
+    // representable range and the window is empty of chunks.
+    let first_tick = if rem == 0 {
+        Some(call_start_tick)
     } else {
-        call_start_tick + (stride - rem)
+        call_start_tick.checked_add(stride - rem)
+    };
+    let Some(mut tick) = first_tick else {
+        let events = EventList::new(&[], call_frames).ok()?;
+        return Some(ControlChunkDelivery {
+            events,
+            skipped_values: 0,
+        });
     };
     let mut written = 0_usize;
     let mut skipped_values = 0_usize;
@@ -565,11 +645,13 @@ pub fn materialize_control_chunks<'a>(
             break;
         };
         for segment in segments {
+            // Coverage implies start_tick <= tick < end_tick, hence
+            // end_tick > start_tick — the i128 span is always >= 1.
             if tick < segment.start_tick || tick >= segment.end_tick {
                 continue;
             }
-            let span = (segment.end_tick - segment.start_tick) as f64;
-            let progress = (tick - segment.start_tick) as f64 / span;
+            let span = (i128::from(segment.end_tick) - i128::from(segment.start_tick)) as f64;
+            let progress = (i128::from(tick) - i128::from(segment.start_tick)) as f64 / span;
             let Some(mut value) = segment.shape.law_value(progress) else {
                 skipped_values += 1;
                 continue;
@@ -1141,5 +1223,112 @@ mod tests {
         assert_eq!(ParamQuantization::stepped(3).unwrap().apply(1.4), Some(1.0));
         assert_eq!(ParamQuantization::Stepped { steps: 0 }.apply(0.5), None);
         assert_eq!(ParamQuantization::Enumerated.apply(0.5), None);
+    }
+
+    #[test]
+    fn chunk_grid_delivered_class_follows_declared_stride() {
+        // Per-sample density is the only stride that can carry the
+        // AudioRateStream claim; every coarser stride is honestly
+        // FrameAccurateEvent — the D5 degradation image, not a
+        // silent audio-rate label.
+        let dense = ControlChunkGrid::new(1).unwrap();
+        assert!(dense.per_sample());
+        assert_eq!(
+            dense.delivered_class(),
+            ControlDeliveryClass::AudioRateStream
+        );
+        for stride in [2, 32, 512, u32::MAX] {
+            let grid = ControlChunkGrid::new(stride).unwrap();
+            assert!(!grid.per_sample());
+            assert_eq!(
+                grid.delivered_class(),
+                ControlDeliveryClass::FrameAccurateEvent
+            );
+        }
+    }
+
+    #[test]
+    fn materialize_is_overflow_safe_at_i64_tick_edges() {
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let step = shape_with(ControlInterpolation::Step, None);
+        let mut scratch = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.0).unwrap(),
+            }),
+        ); 8];
+
+        // Window end itself overflows i64 -> defined rejection.
+        assert!(
+            materialize_control_chunks(
+                &[resolved(1, i64::MIN, i64::MAX, step)],
+                i64::MAX - 4,
+                8,
+                grid,
+                &mut scratch,
+            )
+            .is_none()
+        );
+
+        // First grid point would land beyond i64::MAX -> the window
+        // holds no representable grid point: empty delivery, not panic.
+        let delivery = materialize_control_chunks(
+            &[resolved(1, i64::MIN, i64::MAX, step)],
+            i64::MAX - 10,
+            8,
+            grid,
+            &mut scratch,
+        )
+        .expect("an unrepresentable grid point is an empty window");
+        assert!(delivery.events.is_empty());
+
+        // call_end fits but advancing the grid overflows -> the loop
+        // stops instead of wrapping.
+        let delivery = materialize_control_chunks(
+            &[resolved(1, i64::MAX - 100, i64::MAX, step)],
+            i64::MAX - 40,
+            32,
+            grid,
+            &mut scratch,
+        )
+        .unwrap();
+        // Only tick i64::MAX - 31 is a grid point inside
+        // [MAX-40, MAX-8): offset 9, then checked_add breaks.
+        assert_eq!(delivery.events.len(), 1);
+        assert_eq!(delivery.events.as_slice()[0].frame_offset(), 9);
+
+        // A segment spanning the full i64 range: progress is computed
+        // in i128, so the endpoint subtraction cannot wrap.
+        let ramp = ControlShape {
+            start_value: ParamValue::new(0.0).unwrap(),
+            end_value: ParamValue::new(1.0).unwrap(),
+            interpolation: ControlInterpolation::Linear,
+            quantization: None,
+        };
+        let delivery = materialize_control_chunks(
+            &[resolved(2, i64::MIN, i64::MAX, ramp)],
+            0,
+            4,
+            ControlChunkGrid::new(4).unwrap(),
+            &mut scratch,
+        )
+        .unwrap();
+        // tick 0 -> progress = 2^63 / (2^64 - 1) ~= 0.5.
+        let value = param_value_of(delivery.events.as_slice()[0]).get();
+        assert!((value - 0.5).abs() < 1e-6, "value {value}");
+
+        // Negative call start: the euclidean grid anchor still lands
+        // on absolute multiples of the stride.
+        let delivery = materialize_control_chunks(
+            &[resolved(3, i64::MIN, i64::MIN + 100, step)],
+            i64::MIN + 10,
+            32,
+            grid,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(delivery.events.len(), 1);
+        assert_eq!(delivery.events.as_slice()[0].frame_offset(), 22);
     }
 }

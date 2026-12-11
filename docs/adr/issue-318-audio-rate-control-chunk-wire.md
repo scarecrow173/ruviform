@@ -129,6 +129,11 @@ stride frames・絶対 tick 0 アンカー）上の chunk 点へ materialize さ
 （segment 評価を plugin/adapter が実行できる相手）向けの additive な
 代替表現として将来開きうる。
 
+wire 選定は **配送される class を stride に条件付ける**: per-sample
+grid（stride 1）の chunk 配送は `AudioRateStream` を名乗れ、粗い grid
+は `FrameAccurateEvent` delivery である（詳細は「class 帰属規則」）。
+`AudioRateStream` の意味そのものは design D2 から変更しない。
+
 ### 型・ABI の確定
 
 * **wire 型は新規ゼロ**: chunk は既存 `Event{frame_offset,
@@ -138,27 +143,48 @@ stride frames・絶対 tick 0 アンカー）上の chunk 点へ materialize さ
   `Event::reserved` の暗黙利用・`EventKind` variant 追加はいずれも
   行わない。
 * **契約側の追加型**（`ruviform-plugin-core::control_delivery`、
-  additive）: `ControlChunkGrid`（宣言 grid）、`ResolvedControlSegment`
+  additive）: `ControlChunkGrid`（宣言 grid + `per_sample()` /
+  `delivered_class()`）、`ResolvedControlSegment`
   （frame-tick 解決済み区間）、`resolve_control_segments` /
   `materialize_control_chunks`（segment 列 → call window の chunk
   `EventList` への純粋 materialize）、`ControlShape::law_value` /
   `ParamQuantization::apply`（則評価と報告量子化の適用）。
-* **class の意味を精密化**: `ControlDeliveryClass::AudioRateStream` は
-  「block 未満の grid 粒度で segment 由来の control stream を配送する」
-  class であり、**per-sample 連続評価を意味しない**。chunk 配送の値意味は
-  「宣言則を grid 点で評価し zero-order hold で保持」であり、理想則との
-  乖離は `max_slope × stride` で有界・決定的である。この乖離は capability
-  /consent の `ErrorBudget` が扱う値誤差であり、輸送遅延でも暗黙降格でも
-  ない。per-sample 厳密評価が必要な consumer は stride を下げる
-  （stride 1 が密 limit）か、将来の cooperative 表現を要求する。
-* **wire 上の識別子を持たないことの意味**: chunk event は wire 形状上
-  `TimedEvent` の `ParamValue` と区別できない。これは意図であり、
-  `AudioRateStream` class は wire tag ではなく **契約・capability の
-  区別**である — `ParamWriteMeans::AudioRateStream` の write 宣言は
-  `check_param_write_delivery` の capability floor を通り、segment
-  materialize 経路の存在・budget は `ControlDeliveryCapability` 行が
-  認定する。plugin が event の出自を知る必要はない（到達する値列と
-  適用 semantics は同一）。
+* **class 帰属規則（D2/D5 との整合 — 本 ADR の核心的確定）**:
+  `ControlDeliveryClass::AudioRateStream` の意味は design D2 のまま
+  不変 — 「フレーム内/sub-frame **または per-sample** の連続値配送」。
+  chunk event は wire 形状上 `TimedEvent` と区別できない
+  `ParamValue` event であり、その **mechanics は
+  `FrameAccurateEvent` と同一**（整数 `frame_offset`・`f64` 値）である。
+  したがって chunk 配送が名乗れる class は宣言 grid の密度で決まる:
+
+  - `stride_frames == 1`（per-sample grid）: 全ての frame offset が
+    則評価済み `f64` 値を受け取る。transport frame tick は transport
+    rate での audio sample index と同一座標なので `frame_offset`
+    配置は既に sample-exact であり、zero-order hold の隙間は存在
+    しない（各 sample が自身の event を持つ）。plugin が経験するのは
+    「宣言連続則の per-sample 標本列」であり、D2 の "または per-sample"
+    分岐を満たす → **`AudioRateStream` を名乗れる**。理想連続則との
+    残差は `max_slope × 1 frame` — 全ての digital 配送が持つ不可避の
+    sample-grid 量子化であり、consumer の `ErrorBudget` が扱う。
+    sub-frame 分岐は依然として未表現（対応する全 plugin ABI で
+    sub-sample param timing を運ぶ primitive が存在しない）だが、
+    "または" により per-sample 充足で class 要件は満たす。
+  - `stride_frames > 1`: 更新は stride frame ごと —
+    **`FrameAccurateEvent` precision**。これは design D5 の
+    `AudioRateStream → FrameAccurateEvent` consented degradation
+    （区間を離散 event 列へ写像）の wire image であり、stream 由来の
+    provenance・rate・`max_slope × stride` 誤差上限は segment/request
+    契約と `RateBudget`/`ErrorBudget` が運ぶ。audio-rate を名乗っては
+    いけない。
+
+  この帰属は `ControlChunkGrid::delivered_class()` が実行可能な形で
+  固定する。chunk event は authored `ParamValue` event と wire 上
+  区別できないため、class label は **宣言 grid と capability 認定**
+  から来るのであって、配送された event の検査からは来ない。
+  `ParamWriteMeans::AudioRateStream` の write 宣言は
+  `check_param_write_delivery` の capability floor を通り、
+  `AudioRateStream` class の `Verified` 認定は依然として実 ABI lane
+  での実測後に限る（D8 不変）。
 
 ### Rate Conversion の確定
 
@@ -221,15 +247,18 @@ stride frames・絶対 tick 0 アンカー）上の chunk 点へ materialize さ
   同一契約でカバーされる。materialize は pure・scratch bounded・
   決定的で、D6/D7/D8 をそのまま満たす。
 * Bad, because: `Linear` 則の chunk 配送は staircase 近似であり、
-  per-sample 厳密ではない。誤差は stride と content slope の積で
-  有界だがゼロではなく、精度要求の高い consumer は stride を下げる
-  必要がある（wire/CPU コストは stride にほぼ反比例して増える）。
-  seek/loop/activation 直後の held-value 再充填（priming）は本 slice
-  の materialize 範囲外で、実装 slice が chase/re-prime を接続する。
-* 中立的: `AudioRateStream` class の到達精度は「grid 粒度 +
-  bounded hold error」であり、per-sample-exact を名乗らない。
-  capability row が `Verified` になれるのは実 ABI lane での実測後
-  のみ（D8 不変）。
+  `AudioRateStream` を名乗るには stride 1（per-sample）が必須 —
+  stride32 等の実用的 stride では `FrameAccurateEvent` delivery に
+  留まる。per-sample grid は wire/CPU コストが stride にほぼ反比例
+  して増える（SCN-A: stride8 で produce ≈78.6 µs/block、stride1 は
+  その約 8 倍規模）。seek/loop/activation 直後の held-value 再充填
+  （priming）は本 slice の materialize 範囲外で、実装 slice が
+  chase/re-prime を接続する。
+* 中立的: `AudioRateStream` の `Verified` 認定は per-sample grid
+  （または将来の cooperative/native continuous wire）での実 ABI 実測が
+  前提であり、stride>1 の chunk 配送は `FrameAccurateEvent` として
+  正直に報告される。capability row が `Verified` になれるのは実 ABI
+  lane での実測後のみ（D8 不変）。
 
 ## Confirmation
 
@@ -237,7 +266,8 @@ stride frames・絶対 tick 0 アンカー）上の chunk 点へ materialize さ
   test: grid 整列・絶対 tick アンカー・segment 境界（半開区間）・
   Step/Linear 則・quantization 適用・stale/unsupported/unrepresentable/
   degenerate/unmaterializable/capacity の各 counter・EventList valid・
-  同一入力の決定性（D7）。
+  同一入力の決定性（D7）・`delivered_class` の stride 帰属・i64 tick
+  端での overflow 安全性（panic/wrap なし）。
 * `assert_no_alloc` lane: materialize 経路が alloc なしで動くこと
   （D6）。
 * 実 ABI Test Plugin での配送精度・frame offset・process boundary・
@@ -284,9 +314,11 @@ stride frames・絶対 tick 0 アンカー）上の chunk 点へ materialize さ
   で再利用。実 CLAP/VST3 の native param event 機構と同形であり
   lowering が自明。stride が precision/cost の連続 knob。materialize
   は pure・bounded・決定的。
-* Bad: `Linear` 則は staircase 近似（`≤ max_slope×stride`）で
-  per-sample 厳密ではない。密 stride では event 数・wire が増える
-  （stride1 で 512 event/block/stream）。
+* Bad: `Linear` 則は staircase 近似（`≤ max_slope×stride`）。
+  `AudioRateStream` を名乗るには stride 1 が必須で、密 stride では
+  event 数・wire が増える（stride1 で 512 event/block/stream）。
+  stride>1 の配送は `FrameAccurateEvent` に留まり、audio-rate の
+  値を consumer が得るには per-sample 密度か cooperative wire が要る。
 
 ### Param Ramp
 

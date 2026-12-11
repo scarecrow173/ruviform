@@ -106,14 +106,20 @@ fn rt_control_chunk_resolve_and_materialize_do_not_allocate() {
 }
 
 /// The chunk wire must never claim a precision class it did not earn:
-/// a stride at block length degenerates to block-rate and stays out
-/// of [`ControlDeliveryClass::AudioRateStream`] reporting — the
+/// only a per-sample grid reaches [`ControlDeliveryClass::AudioRateStream`];
+/// every coarser stride is honestly `FrameAccurateEvent` — the
 /// capability gate (`check_param_write_delivery`) remains the only
-/// path that can certify the class.
+/// path that can certify `Verified`.
 #[test]
-fn chunk_grid_stride_bound_is_the_honest_ceiling() {
+fn chunk_grid_delivered_class_is_stride_conditioned() {
     let grid = ControlChunkGrid::new(CALL_FRAMES).unwrap();
     assert_eq!(grid.max_grid_points(CALL_FRAMES), 1);
-    assert!(ControlDeliveryClass::BlockRate < ControlDeliveryClass::FrameAccurateEvent);
-    assert!(ControlDeliveryClass::FrameAccurateEvent < ControlDeliveryClass::AudioRateStream);
+    assert_eq!(
+        grid.delivered_class(),
+        ControlDeliveryClass::FrameAccurateEvent
+    );
+    assert_eq!(
+        ControlChunkGrid::new(1).unwrap().delivered_class(),
+        ControlDeliveryClass::AudioRateStream
+    );
 }
