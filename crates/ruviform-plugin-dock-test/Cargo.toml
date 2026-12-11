@@ -26,16 +26,20 @@ os-pix = ["dep:windows-sys"]
 # Same opt-in/manual posture: opens real OS windows, never a
 # CI-required gate.
 os-probe = ["os-pix"]
-# `c2-poc` (RF#1242 Phase 1 — Capture feasibility): the test-only
-# Native Dock capture PoC lane — `src/c2_poc/` + the
-# `plugin-dock-c2-poc` bin drive a real L1 `test_editor` child
-# through production `PluginHost`, capture its container window via
+# `c2-poc` (RF#1242 Phase 1 — Capture feasibility; Phase 2 —
+# Interaction fidelity slice): the test-only Native Dock PoC lanes —
+# `src/c2_poc/` + the `plugin-dock-c2-poc`/`plugin-dock-c2-input`
+# bins drive a real L1 `test_editor` child through production
+# `PluginHost`. Phase 1 captures its container window via
 # `windows-capture` (WGC — already in Cargo.lock at 1.5.0 as the gpui
 # fork's `zed-scap` dep; same locked version, no new tree) with a
-# DWM-thumbnail comparison arm, and composite frames into a minimal
-# test-only Win32 dock surface. NOT a default feature: it opens real
-# OS windows and spawns a real plugin child; never a CI-required
-# gate. New feature-flag justification (暫定規約「新規 feature・
+# DWM-thumbnail comparison arm, and composites frames into a minimal
+# test-only Win32 dock surface. Phase 2 measures input delivery under
+# the same dock-occlusion concealment: wire `SendGuiKey`/focus verbs
+# plus real OS input (`SendInput`) observed through the fixture's
+# opt-in window-message recorder. NOT a default feature: it opens
+# real OS windows and spawns a real plugin child; never a
+# CI-required gate. New feature-flag justification (暫定規約「新規 feature・
 # optional 依存は追加理由を PR に記録」): Phase 1 must judge capture
 # feasibility on real windows before any production framework
 # exists, and `windows-capture` is the smallest already-locked
@@ -77,6 +81,11 @@ required-features = ["lab-gui"]
 [[bin]]
 name = "plugin-dock-c2-poc"
 path = "src/bin/plugin-dock-c2-poc.rs"
+required-features = ["c2-poc"]
+
+[[bin]]
+name = "plugin-dock-c2-input"
+path = "src/bin/plugin-dock-c2-input.rs"
 required-features = ["c2-poc"]
 
 [dependencies]
@@ -172,6 +181,12 @@ sha2 = "0.10"
 #   `SetWindowPos(SWP_FRAMECHANGED)` (`Win32_UI_WindowsAndMessaging`,
 #   already enabled): bounded, restored mutations of the container's
 #   layered/parented presentation relationship — no new features.
+#   The RF#1242 Phase 2 input lane (`c2_poc/input.rs`, same
+#   `c2-poc` feature) adds `Win32_UI_Input_KeyboardAndMouse` for
+#   real OS input injection (`SendInput` keyboard/mouse),
+#   `GetGUIThreadInfo`/`GetKeyboardState`/`ToUnicode` focus and
+#   key-translation observation, and cursor position queries —
+#   the same already-locked windows-sys line, feature-flagged edge.
 #   Windows-targeted
 #   so the dep never
 #   enters non-Windows builds; optional so the default headless
@@ -185,6 +200,7 @@ windows-sys = { version = "0.61", optional = true, features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 # - windows-capture 1.5 (optional; `c2-poc` feature only — RF#1242

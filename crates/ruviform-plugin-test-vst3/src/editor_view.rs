@@ -556,9 +556,13 @@ impl IRvfEditorOpsTrait for TestEditorView {
 #[expect(unsafe_code)]
 mod win32 {
     use std::ffi::c_void;
+    use std::fs::OpenOptions;
+    use std::io::Write;
     use std::ptr;
     use std::sync::Once;
-    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use windows_sys::Win32::Foundation::{HINSTANCE, HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::CreateSolidBrush;
@@ -569,10 +573,14 @@ mod win32 {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT,
-        GetAncestor, GetClassInfoW, GetClientRect, IsWindow, RegisterClassW, SWP_NOMOVE,
-        SWP_NOZORDER, SetWindowPos, SetWindowTextW, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP,
-        WS_VISIBLE,
+        GWLP_USERDATA, GWLP_WNDPROC, GetAncestor, GetClassInfoW, GetClientRect, GetWindowLongPtrW,
+        IsWindow, RegisterClassW, SWP_NOMOVE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+        SetWindowTextW, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP, WS_VISIBLE,
     };
+
+    /// WNDPROC signature shared by `DefWindowProcW`, the class proc,
+    /// and the input recorder's forward target.
+    type WndProc = unsafe extern "system" fn(HWND, u32, usize, isize) -> isize;
 
     /// Solid-fill color — green, distinct from the `PoC` probe's red so
     /// a `test_editor` surface is visually identifiable.
@@ -670,6 +678,162 @@ mod win32 {
         REGISTERED.load(Ordering::Acquire)
     }
 
+    /// Env var naming a JSONL file that receives raw window-message
+    /// records for plugin-owned HWNDs — the RF#1242 Phase 2
+    /// real-OS-input observation seam. Opt-in: unset (or empty)
+    /// means zero behavior change for every other lane.
+    const INPUT_LOG_ENV: &str = "RVF_TEST_EDITOR_INPUT_LOG";
+
+    /// Per-process record cap — bounds the file on message floods
+    /// (`WM_MOUSEMOVE` during a drag).
+    const INPUT_LOG_MAX: u64 = 16_384;
+
+    /// Monotonic record sequence — one counter shared by every
+    /// subclassed HWND in this process so interleaving stays ordered.
+    static INPUT_LOG_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    /// Log path resolved once — the env var is set before the runner
+    /// spawns this module and never changes afterwards.
+    static INPUT_LOG_PATH: OnceLock<Option<String>> = OnceLock::new();
+
+    /// The resolved log path, or `None` when the recorder is off.
+    fn input_log_path() -> Option<&'static str> {
+        INPUT_LOG_PATH
+            .get_or_init(|| {
+                std::env::var(INPUT_LOG_ENV)
+                    .ok()
+                    .filter(|path| !path.is_empty())
+            })
+            .as_deref()
+    }
+
+    /// The recorded message set — input-relevant messages only.
+    /// Self-generated traffic (`WM_SETTEXT` title stamps, geometry
+    /// and style churn) is deliberately absent so the file carries
+    /// only what an OS input path could deliver.
+    fn message_name(msg: u32) -> Option<&'static str> {
+        Some(match msg {
+            0x0006 => "WM_ACTIVATE",
+            0x0007 => "WM_SETFOCUS",
+            0x0008 => "WM_KILLFOCUS",
+            0x001C => "WM_ACTIVATEAPP",
+            0x0020 => "WM_SETCURSOR",
+            0x0084 => "WM_NCHITTEST",
+            0x0087 => "WM_GETDLGCODE",
+            0x0100 => "WM_KEYDOWN",
+            0x0101 => "WM_KEYUP",
+            0x0102 => "WM_CHAR",
+            0x0103 => "WM_DEADCHAR",
+            0x0104 => "WM_SYSKEYDOWN",
+            0x0105 => "WM_SYSKEYUP",
+            0x0200 => "WM_MOUSEMOVE",
+            0x0201 => "WM_LBUTTONDOWN",
+            0x0202 => "WM_LBUTTONUP",
+            0x0203 => "WM_LBUTTONDBLCLK",
+            0x0204 => "WM_RBUTTONDOWN",
+            0x0205 => "WM_RBUTTONUP",
+            0x0206 => "WM_RBUTTONDBLCLK",
+            0x0207 => "WM_MBUTTONDOWN",
+            0x0208 => "WM_MBUTTONUP",
+            0x0209 => "WM_MBUTTONDBLCLK",
+            0x020A => "WM_MOUSEWHEEL",
+            0x020E => "WM_MOUSEHWHEEL",
+            0x0215 => "WM_CAPTURECHANGED",
+            _ => return None,
+        })
+    }
+
+    /// Subclass wndproc installed by [`maybe_install_recorder`]:
+    /// appends one JSONL record per observed message, then forwards
+    /// to the proc it replaced (stored in `GWLP_USERDATA` at install
+    /// time — `DefWindowProcW` for every window this module creates).
+    ///
+    /// # Safety
+    /// `system` ABI wndproc signature; `hwnd`/`msg`/`wparam`/
+    /// `lparam` are the dispatch parameters Windows passes.
+    unsafe extern "system" fn recorder_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+        record_input_message(hwnd, msg, wparam, lparam);
+        // SAFETY: `GWLP_USERDATA` holds the WNDPROC
+        // `maybe_install_recorder` stashed — a valid procedure for
+        // this window's lifetime because the subclass dies with the
+        // HWND (`DestroyWindow` in `destroy`/parent teardown).
+        let prev = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+        let forward: WndProc = if prev != 0 {
+            // SAFETY: `prev` is the wndproc pointer stored at
+            // install time; `isize` and fn pointers share the
+            // pointer width on every supported target.
+            unsafe { std::mem::transmute::<isize, WndProc>(prev) }
+        } else {
+            DefWindowProcW
+        };
+        // SAFETY: `forward` is `DefWindowProcW` or the recorded
+        // previous proc; arguments pass through unchanged.
+        unsafe { forward(hwnd, msg, wparam, lparam) }
+    }
+
+    /// Appends one JSONL line for `msg` when it belongs to the
+    /// recorded set. One open/write/close per record keeps the file
+    /// consistent for a concurrent reader and survives a crash
+    /// mid-lane; the message volume in this lane is bounded by the
+    /// [`INPUT_LOG_MAX`] cap.
+    fn record_input_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) {
+        let Some(name) = message_name(msg) else {
+            return;
+        };
+        let seq = INPUT_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+        if seq >= INPUT_LOG_MAX {
+            return;
+        }
+        let Some(path) = input_log_path() else {
+            return;
+        };
+        let t_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        // `lparam` is emitted as its low 32 bits — the same width the
+        // dock-side journal records (`lp=0x%08x`).
+        let lp32 = u32::try_from(lparam.cast_unsigned() & 0xFFFF_FFFF).unwrap_or_default();
+        let line = format!(
+            "{{\"seq\":{seq},\"hwnd\":{},\"msg\":\"{name}\",\"msg_id\":\"0x{msg:04x}\",\"wp\":\"0x{wparam:08x}\",\"lp\":\"0x{lp32:08x}\",\"t_ms\":{t_ms}}}\n",
+            hwnd as usize,
+        );
+        if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(path) {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+
+    /// Installs [`recorder_wndproc`] on `hwnd` when
+    /// `RVF_TEST_EDITOR_INPUT_LOG` names a file. The previous wndproc
+    /// (`DefWindowProcW`, the class proc every window here uses) moves
+    /// to `GWLP_USERDATA` so the subclass forwards to it — window
+    /// behavior is unchanged apart from the appended record. The
+    /// subclass pointer lives only in this HWND's `GWLP_WNDPROC`, so
+    /// the cdylib-lifetime rule that keeps the *class* proc on
+    /// `DefWindowProcW` is untouched: nothing module-owned outlives
+    /// the window.
+    fn maybe_install_recorder(hwnd: HWND) {
+        if input_log_path().is_none() {
+            return;
+        }
+        // SAFETY: `hwnd` is a window this module just created on the
+        // calling thread; `recorder_wndproc` is module code valid for
+        // the window's lifetime (the HWND is destroyed before any
+        // module unload in every defined flow).
+        unsafe {
+            let proc: WndProc = recorder_wndproc;
+            let prev =
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (proc as usize).cast_signed());
+            if prev != 0 {
+                let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, prev);
+            }
+        }
+    }
+
     /// Creates the editor child HWND under `parent`, filling the
     /// parent's client area. `parent` must be a live window handle on
     /// the calling thread (the `open_gui` thread-affinity contract);
@@ -716,6 +880,7 @@ mod win32 {
         if child.is_null() {
             None
         } else {
+            maybe_install_recorder(child);
             Some(child as usize)
         }
     }
@@ -803,6 +968,7 @@ mod win32 {
         if window.is_null() {
             None
         } else {
+            maybe_install_recorder(window);
             Some(window as usize)
         }
     }
@@ -848,6 +1014,7 @@ mod win32 {
         if window.is_null() {
             None
         } else {
+            maybe_install_recorder(window);
             Some(window as usize)
         }
     }
