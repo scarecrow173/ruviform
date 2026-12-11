@@ -368,6 +368,23 @@ Device wire (MIDI1 bytes / UMP words)
 - 全公開項目に `**RT contract:**` または通常契約の doc を付ける（既存規約踏襲）。
 - 本設計文書の変更は文書のみ。検証は `mise run fmt-check` と prek file hygiene（trailing whitespace / EOF / mixed line endings / YAML / TOML）で足り、Rust test は対象外。
 
+## Implementation Budgets（Slice 1 初回値）
+
+本 Slice で実装した契約骨格の具体的予算。Deferred 表の「変換精度・latency・Queue/RT/Memory/Polyphony 予算」に対する初回確定値であり、実測 Slice で改訂する。全て固定容量・noalloc・`Copy` で、RT 経路に allocation / block を持ち込まない。
+
+| 領域 | 予算 | 実装 |
+|---|---|---|
+| UMP decode 出力 | 1 packet あたり最大 8 event | `UMP_DECODE_EVENT_CAPACITY = 8`。超過分は emit せず `skipped`/打ち切りで観測可能（silent drop なし）。decode は group あたり 1–2 word の純粋整数処理 |
+| UMP decoder 状態 | 16 byte（`[GroupDialect; 16]`） | group 別 dialect を 16 group 分だけ保持。`Copy` 相当の小状態で port/stream ごとに 1 個 |
+| MPE allocation | zone あたり最大 16 voice | `MpeAllocator.slots: [Option<MpeSlot>; 16]`。member channel は `ChannelSet`（u16 bitset）で最大 15 channel/zone。枯渇は consumer 宣言 policy（`RejectNew`/`StealOldest`）で決定的に処理 |
+| 変換 report | loss sample 最大 16 件 | `MIDI_CONVERSION_LOSS_CAPACITY = 16`。超過は `losses_total` counter のみで観測（sample は先頭 16 件を保持） |
+| Queue / EventList | 既存上限を継承 | `MAX_EVENTS_PER_BLOCK`・`INPUT_RING_CAPACITY`・`MAX_PENDING_INPUTS`・`INPUT_DRAIN_MAX` は不変。新 `MidiKind` variant も `EventList` の同一上限に従う |
+| L1 wire payload | MIDI body 12 byte | `EVENT_WIRE_SIZE = 33` の内訳: frame u32 + kind u8 + routing u8 + sub-tag u8 + payload + reserved u64×2。sub-tag 7–13 を新 variant に割当。`NoteExpression` は `note_id` を載せられないため `note_id = None` のみ wire 化（`Some` は reject tag → peer は `Malformed` で安全側拒否） |
+| Polyphony | MPE zone ≤15 member channel × 16 allocation | wire protocol 上の polyphony 上限ではなく RF allocator の固定予算。超過は exhaustion policy に従う |
+| Timestamp / Clock | 追加コストなし | UMP JR Timestamp は `InputStamp`/`ClockDomainId`/`TimestampProvenance` の既存枠組みに乗せ、decode は stamp を生成しない（device timestamp のみ） |
+
+Latency 影響: decode・transcode・allocation は全て O(1)–O(小定数) の bounded 処理で、block 内の追加 latency は event 数 × 定数時間のみ。変換は consumer opt-in の明示境界であり、通常の配信経路（decode → merge → EventList）には report 生成すら入らない。
+
 ## Risks and Trade-offs
 
 | Risk | Trade-off / Mitigation |
@@ -386,7 +403,7 @@ Device wire (MIDI1 bytes / UMP words)
 | OS backend の UMP 対応 | **未決・要実測** | WinMM（現行選択）は UMP を運ばない。Windows MIDI Services / CoreMIDI / ALSA seq API 等の候補を本 Issue の後続 Slice で PoC・計測して選定。`docs/adr/select-midi-input-backend.md` の再検討が必要。改訂本文の検証方法に従い Windows は仮想 Endpoint / 正規 ABI Test Plugin を優先し、物理機器依存分は未保証範囲を明示するか後続 Issue へ分離 |
 | Plugin ABI ごとの UMP / per-note / note expression 実対応 | **未決・要実測** | CLAP は clack に `Midi2Event`・`NoteExpressionEvent` が存在するが実 plugin での挙動は未検証。VST3 は UMP 概念自体がなく note expression event（`kNoteExpressionValueEvent`）と noteId の実対応は未検証。検証マトリクスを本 Issue の後続 Slice で Test Backend / 正規 ABI Test Plugin を用いて作成 |
 | VST3 への MIDI2 semantic の写像 policy | **未決・要実測** | VST3 に UMP がないため、per-note expression を note expression event へ写すか legacy CC へ落とすかは plugin 実対応次第。silent narrowing を避ける写像規則を実測後に確定 |
-| 変換精度・latency・Queue/RT/Memory/Polyphony 予算 | **未決・要実測** | 改訂本文の詳細が予算策定を要求する。`MidiConversionReport` の容量・変換関数の RT コスト上限・queue/RT/Polyphony 予算は本 Issue の予算策定 Slice で実測に基づき決定 |
+| 変換精度・latency・Queue/RT/Memory/Polyphony 予算 | **初回値確定・実測待ち** | Slice 1 で固定容量の初回値を「Implementation Budgets」節に確定（decode 8 event/packet、loss sample 16、MPE 16 allocation/zone、wire body 12 byte）。改訂本文の詳細が要求する実測に基づく精緻化は後続 Slice |
 | MIDI system / common / real-time message 語彙 | Deferred | transport 意味論は consumer 領域であり RF の generic scope 外。需要確認後に別 Slice |
 | Relative Registered/Assignable Controller（MT `0x4` opcode `0x4`/`0x5`）の canonical variant | Deferred | MIDI2 固有の相対 controller message。需要確認後に variant 追加を検討。現契約では defined skip + counter で、capability も宣言しない |
 | SysEx / SysEx8 輸送語彙 | Deferred | `midi_sysex` capability 宣言のみ既存。payload 中立語彙は別 Slice |

@@ -90,8 +90,10 @@ use std::io::{self, Read, Write};
 
 use ruviform_audio_core::SampleRate;
 use ruviform_media_core::{
-    FrameRate, MediaDuration, MediaRange, MediaTime, MidiChannel, MidiController, MidiEvent,
-    MidiGroup, MidiKind, MidiProgram, MusicalTimeInfo, NoteKey, TimeBase, TransportStatus,
+    FrameRate, MediaDuration, MediaRange, MediaTime, MidiBankSelect, MidiChannel, MidiController,
+    MidiController14, MidiControllerSpace, MidiEvent, MidiGroup, MidiKind, MidiProgram,
+    MusicalTimeInfo, NoteExpressionKind, NoteExpressionValue, NoteKey, PerNoteController, TimeBase,
+    TransportStatus,
 };
 use ruviform_video_core::{
     Chromaticity, ColorInfo, ColorPrimaries, ColorRange, ContentLightLevel, HdrMetadata,
@@ -3513,7 +3515,14 @@ pub fn decode_event_record(record: &[u8]) -> Result<Event, WireError> {
 
 /// Appends a [`MidiEvent`] body: routing byte, message sub-tag and
 /// canonical value fields. Sub-tags: 0=NoteOn, 1=NoteOff, 2=CC,
-/// 3=PitchBend, 4=PolyPressure, 5=ChannelPressure, 6=ProgramChange.
+/// 3=PitchBend, 4=PolyPressure, 5=ChannelPressure, 6=ProgramChange,
+/// 7=PerNoteControlChange, 8=PerNotePitchBend, 9=PerNoteManagement,
+/// 10=NoteAttribute, 11=RegisteredController, 12=BankedProgramChange,
+/// 13=NoteExpression. The fixed 12-byte body budget cannot carry
+/// `NoteExpression`'s optional `note_id`; such events encode the
+/// reject tag like any other unrepresentable variant.
+// One arm per sub-tag — the wire table is the contract.
+#[allow(clippy::too_many_lines)]
 fn encode_midi_event(midi: &MidiEvent, out: &mut Vec<u8>) {
     push_u8(out, midi.group.get() << 4 | midi.channel.get());
     match midi.kind {
@@ -3548,6 +3557,74 @@ fn encode_midi_event(midi: &MidiEvent, out: &mut Vec<u8>) {
         MidiKind::ProgramChange { program } => {
             push_u8(out, 6);
             push_u8(out, program.get());
+        }
+        MidiKind::PerNoteControlChange {
+            key,
+            controller,
+            value,
+        } => {
+            push_u8(out, 7);
+            push_u8(out, key.get());
+            push_u16(
+                out,
+                (u16::from(controller.space.code()) << 8) | u16::from(controller.index),
+            );
+            push_u32(out, value);
+        }
+        MidiKind::PerNotePitchBend { key, value } => {
+            push_u8(out, 8);
+            push_u8(out, key.get());
+            push_i32(out, value);
+        }
+        MidiKind::PerNoteManagement { key, detach, reset } => {
+            push_u8(out, 9);
+            push_u8(out, key.get());
+            push_u8(out, u8::from(detach) | (u8::from(reset) << 1));
+        }
+        MidiKind::NoteAttribute {
+            key,
+            attribute_type,
+            data,
+        } => {
+            push_u8(out, 10);
+            push_u8(out, key.get());
+            push_u8(out, attribute_type);
+            push_u16(out, data);
+        }
+        MidiKind::RegisteredController {
+            space,
+            number,
+            value,
+        } => {
+            push_u8(out, 11);
+            push_u8(out, space.code());
+            push_u16(out, number.get());
+            push_u32(out, value);
+        }
+        MidiKind::BankedProgramChange {
+            program,
+            bank_msb,
+            bank_lsb,
+        } => {
+            push_u8(out, 12);
+            push_u8(out, program.get());
+            push_u8(out, bank_msb.get());
+            push_u8(out, bank_lsb.get());
+        }
+        MidiKind::NoteExpression {
+            key,
+            note_id,
+            kind,
+            value,
+        } => {
+            if note_id.is_none() {
+                push_u8(out, 13);
+                push_u8(out, key.get());
+                push_u8(out, kind.code());
+                push_f64(out, value.get());
+            } else {
+                push_u8(out, 0xFF);
+            }
         }
         _ => {
             // Future MidiKind variants have no assigned sub-tag:
@@ -3589,6 +3666,56 @@ fn decode_midi_event(reader: &mut Reader<'_>) -> Result<MidiEvent, WireError> {
         },
         6 => MidiKind::ProgramChange {
             program: MidiProgram::new(reader.read_u8()?).map_err(|_| WireError::Malformed)?,
+        },
+        7 => {
+            let key = NoteKey::new(reader.read_u8()?).map_err(|_| WireError::Malformed)?;
+            let packed = reader.read_u16()?;
+            MidiKind::PerNoteControlChange {
+                key,
+                controller: PerNoteController {
+                    space: MidiControllerSpace::from_code((packed >> 8) as u8)
+                        .ok_or(WireError::Malformed)?,
+                    index: (packed & 0xFF) as u8,
+                },
+                value: reader.read_u32()?,
+            }
+        }
+        8 => MidiKind::PerNotePitchBend {
+            key: NoteKey::new(reader.read_u8()?).map_err(|_| WireError::Malformed)?,
+            value: reader.read_i32()?,
+        },
+        9 => {
+            let key = NoteKey::new(reader.read_u8()?).map_err(|_| WireError::Malformed)?;
+            let flags = reader.read_u8()?;
+            if flags & !0x03 != 0 {
+                return Err(WireError::Malformed);
+            }
+            MidiKind::PerNoteManagement {
+                key,
+                detach: flags & 0x01 != 0,
+                reset: flags & 0x02 != 0,
+            }
+        }
+        10 => MidiKind::NoteAttribute {
+            key: NoteKey::new(reader.read_u8()?).map_err(|_| WireError::Malformed)?,
+            attribute_type: reader.read_u8()?,
+            data: reader.read_u16()?,
+        },
+        11 => MidiKind::RegisteredController {
+            space: MidiControllerSpace::from_code(reader.read_u8()?).ok_or(WireError::Malformed)?,
+            number: MidiController14::new(reader.read_u16()?).map_err(|_| WireError::Malformed)?,
+            value: reader.read_u32()?,
+        },
+        12 => MidiKind::BankedProgramChange {
+            program: MidiProgram::new(reader.read_u8()?).map_err(|_| WireError::Malformed)?,
+            bank_msb: MidiBankSelect::new(reader.read_u8()?).map_err(|_| WireError::Malformed)?,
+            bank_lsb: MidiBankSelect::new(reader.read_u8()?).map_err(|_| WireError::Malformed)?,
+        },
+        13 => MidiKind::NoteExpression {
+            key: NoteKey::new(reader.read_u8()?).map_err(|_| WireError::Malformed)?,
+            note_id: None,
+            kind: NoteExpressionKind::from_code(reader.read_u8()?).ok_or(WireError::Malformed)?,
+            value: NoteExpressionValue::new(reader.read_f64()?).ok_or(WireError::Malformed)?,
         },
         _ => return Err(WireError::Malformed),
     };
@@ -6496,6 +6623,125 @@ mod tests {
         push_u8(&mut payload, 0x80); // key 128 > 127
         push_u32(&mut payload, 0);
         let mut reader = Reader::new(&payload);
+        assert_eq!(decode_event(&mut reader), Err(WireError::Malformed));
+
+        // PerNoteControlChange with an out-of-range controller space.
+        let mut payload = Vec::new();
+        push_u32(&mut payload, 0);
+        push_u8(&mut payload, 1);
+        push_u8(&mut payload, 0);
+        push_u8(&mut payload, 7); // PerNoteControlChange
+        push_u8(&mut payload, 60); // key
+        push_u16(&mut payload, 0x0205); // space code 2 — undefined
+        push_u32(&mut payload, 0);
+        let mut reader = Reader::new(&payload);
+        assert_eq!(decode_event(&mut reader), Err(WireError::Malformed));
+
+        // PerNoteManagement with reserved flag bits set.
+        let mut payload = Vec::new();
+        push_u32(&mut payload, 0);
+        push_u8(&mut payload, 1);
+        push_u8(&mut payload, 0);
+        push_u8(&mut payload, 9); // PerNoteManagement
+        push_u8(&mut payload, 60); // key
+        push_u8(&mut payload, 0x04); // bit 2 — reserved
+        let mut reader = Reader::new(&payload);
+        assert_eq!(decode_event(&mut reader), Err(WireError::Malformed));
+
+        // NoteExpression with a non-finite value.
+        let mut payload = Vec::new();
+        push_u32(&mut payload, 0);
+        push_u8(&mut payload, 1);
+        push_u8(&mut payload, 0);
+        push_u8(&mut payload, 13); // NoteExpression
+        push_u8(&mut payload, 60); // key
+        push_u8(&mut payload, 0); // kind: Volume
+        push_f64(&mut payload, f64::INFINITY);
+        let mut reader = Reader::new(&payload);
+        assert_eq!(decode_event(&mut reader), Err(WireError::Malformed));
+    }
+
+    /// Issue #317 — MIDI 2.0 `MidiKind` variants (sub-tags 7–13)
+    /// round-trip through the wire codec; `NoteExpression` with a
+    /// `note_id` exceeds the 12-byte body budget and is a defined
+    /// rejection, never a silent drop.
+    #[test]
+    fn midi2_kind_wire_roundtrip_and_note_id_rejection() {
+        use ruviform_media_core::{NoteId, NoteKey};
+
+        let group = MidiGroup::new(3).unwrap();
+        let channel = MidiChannel::new(9).unwrap();
+        let kinds = [
+            MidiKind::PerNoteControlChange {
+                key: NoteKey::new(64).unwrap(),
+                controller: PerNoteController {
+                    space: MidiControllerSpace::Assignable,
+                    index: 0x2A,
+                },
+                value: 0x00FF_FFFF,
+            },
+            MidiKind::PerNotePitchBend {
+                key: NoteKey::new(65).unwrap(),
+                value: -8192,
+            },
+            MidiKind::PerNoteManagement {
+                key: NoteKey::new(66).unwrap(),
+                detach: true,
+                reset: false,
+            },
+            MidiKind::NoteAttribute {
+                key: NoteKey::new(67).unwrap(),
+                attribute_type: 3,
+                data: 0xBEEF,
+            },
+            MidiKind::RegisteredController {
+                space: MidiControllerSpace::Registered,
+                number: MidiController14::new(0x3ABC).unwrap(),
+                value: 0x0001_0001,
+            },
+            MidiKind::BankedProgramChange {
+                program: MidiProgram::new(5).unwrap(),
+                bank_msb: MidiBankSelect::new(1).unwrap(),
+                bank_lsb: MidiBankSelect::new(2).unwrap(),
+            },
+            MidiKind::NoteExpression {
+                key: NoteKey::new(68).unwrap(),
+                note_id: None,
+                kind: NoteExpressionKind::Vibrato,
+                value: NoteExpressionValue::new(-1.0).unwrap(),
+            },
+        ];
+        for kind in kinds {
+            let event = Event::new(
+                96,
+                EventKind::Midi(MidiEvent {
+                    group,
+                    channel,
+                    kind,
+                }),
+            );
+            assert_eq!(field_roundtrip(&event, encode_event, decode_event), event);
+        }
+
+        // NoteExpression carrying a note_id exceeds the 12-byte body
+        // budget: encode emits the reject tag and the peer sees
+        // Malformed instead of silently dropping the event.
+        let event = Event::new(
+            96,
+            EventKind::Midi(MidiEvent {
+                group,
+                channel,
+                kind: MidiKind::NoteExpression {
+                    key: NoteKey::new(68).unwrap(),
+                    note_id: Some(NoteId(7)),
+                    kind: NoteExpressionKind::Volume,
+                    value: NoteExpressionValue::new(0.5).unwrap(),
+                },
+            }),
+        );
+        let mut wire = Vec::new();
+        encode_event(&event, &mut wire);
+        let mut reader = Reader::new(&wire);
         assert_eq!(decode_event(&mut reader), Err(WireError::Malformed));
     }
 

@@ -57,6 +57,7 @@
 mod error;
 mod fact;
 mod midi;
+mod midi2;
 mod music;
 mod observe;
 mod stream;
@@ -69,8 +70,16 @@ mod transport_schedule;
 pub use error::{Error, Result};
 pub use fact::Fact;
 pub use midi::{
-    LedgerKey, MidiChannel, MidiController, MidiEvent, MidiGroup, MidiKind, MidiProgram,
-    MidiRangeError, MidiValue, NOTE_LEDGER_CAPACITY, NoteKey, NoteLedger,
+    LedgerKey, MidiBankSelect, MidiChannel, MidiController, MidiController14, MidiControllerSpace,
+    MidiEvent, MidiGroup, MidiKind, MidiProgram, MidiRangeError, MidiValue, NOTE_LEDGER_CAPACITY,
+    NoteExpressionKind, NoteExpressionValue, NoteId, NoteIdentity, NoteKey, NoteLedger,
+    PerNoteController,
+};
+pub use midi2::{
+    ChannelSet, ChannelSetIter, GroupDialectKind, MIDI_CONVERSION_LOSS_CAPACITY,
+    MidiConversionLoss, MidiConversionReport, MidiFeature, MidiFeatureSet, MidiFidelity, MidiField,
+    MpeAllocError, MpeAllocOutcome, MpeAllocation, MpeAllocator, MpeExhaustionPolicy, MpeZone,
+    MpeZoneError, MpeZoneId, UMP_DECODE_EVENT_CAPACITY, UmpDecode, UmpDecoder, transcode_to_midi1,
 };
 pub use music::{
     BeatPosition, MusicalPosition, MusicalTimeInfo, PPQN, Ppqn, TempoEvent, TempoMap,
