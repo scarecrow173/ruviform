@@ -1,0 +1,511 @@
+=== control_delivery_poc bench environment ===
+os: windows x86_64
+cpu: Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz
+cores: 16
+rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+criterion: 0.8.2
+ruviform-audio-plugin-bridge: 0.1.0
+scenarios:
+  scn_a: ControlDeliveryScenario { sample_rate: 48000, block_frames: 512, stream_count: 4, period_frames: 8192, phase_step_frames: 2048, chunk_stride_frames: 32, value_lo: 0.2, value_hi: 0.8 }
+  scn_b: ControlDeliveryScenario { sample_rate: 48000, block_frames: 128, stream_count: 2, period_frames: 8192, phase_step_frames: 4096, chunk_stride_frames: 32, value_lo: 0.2, value_hi: 0.8 }
+  scn_c: ControlDeliveryScenario { sample_rate: 48000, block_frames: 512, stream_count: 16, period_frames: 8192, phase_step_frames: 512, chunk_stride_frames: 32, value_lo: 0.2, value_hi: 0.8 }
+size_of: Event=48B PocRampDescriptor=32B ControlShape=32B
+--- analytic per-block table (block_start = 0, aligned) ---
+[scn_a] block_frames=512 stream_count=4
+  param_ramp       : transient=64B resident=128B descriptors=2
+  event_chunks/8   : transient=12288B resident=12512B events=256 bound=1.172e-3
+  event_chunks/32  : transient=3072B resident=3296B events=64 bound=4.688e-3
+  event_chunks/128 : transient=768B resident=992B events=16 bound=1.875e-2
+  event_chunks/512 : transient=192B resident=416B events=4 bound=7.500e-2
+  per_sample_buf64 : transient=16384B resident=0B
+  per_sample_buf32 : transient=8192B resident=0B
+  segment_law      : transient=64B resident=128B descriptors=2
+[scn_b] block_frames=128 stream_count=2
+  param_ramp       : transient=64B resident=64B descriptors=2
+  event_chunks/8   : transient=1536B resident=1648B events=32 bound=1.172e-3
+  event_chunks/32  : transient=384B resident=496B events=8 bound=4.688e-3
+  event_chunks/128 : transient=96B resident=208B events=2 bound=1.875e-2
+  event_chunks/512 : transient=96B resident=208B events=2 bound=7.500e-2
+  per_sample_buf64 : transient=2048B resident=0B
+  per_sample_buf32 : transient=1024B resident=0B
+  segment_law      : transient=64B resident=96B descriptors=2
+[scn_c] block_frames=512 stream_count=16
+  param_ramp       : transient=64B resident=512B descriptors=2
+  event_chunks/8   : transient=49152B resident=50048B events=1024 bound=1.172e-3
+  event_chunks/32  : transient=12288B resident=13184B events=256 bound=4.688e-3
+  event_chunks/128 : transient=3072B resident=3968B events=64 bound=1.875e-2
+  event_chunks/512 : transient=768B resident=1664B events=16 bound=7.500e-2
+  per_sample_buf64 : transient=65536B resident=0B
+  per_sample_buf32 : transient=32768B resident=0B
+  segment_law      : transient=64B resident=320B descriptors=2
+Benchmarking param_ramp/produce/scn_a
+Benchmarking param_ramp/produce/scn_a: Warming up for 300.00 ms
+Benchmarking param_ramp/produce/scn_a: Collecting 20 samples in estimated 1.0004 s (410k iterations)
+Benchmarking param_ramp/produce/scn_a: Analyzing
+param_ramp/produce/scn_a
+                        time:   [2.3649 µs 2.3979 µs 2.4480 µs]
+                        thrpt:  [26.144 Melem/s 26.690 Melem/s 27.062 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) high mild
+  1 (5.00%) high severe
+Benchmarking param_ramp/consume/scn_a
+Benchmarking param_ramp/consume/scn_a: Warming up for 300.00 ms
+Benchmarking param_ramp/consume/scn_a: Collecting 20 samples in estimated 1.0190 s (9240 iterations)
+Benchmarking param_ramp/consume/scn_a: Analyzing
+param_ramp/consume/scn_a
+                        time:   [108.85 µs 109.04 µs 109.30 µs]
+                        thrpt:  [585.57 Kelem/s 586.95 Kelem/s 587.96 Kelem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  3 (15.00%) high mild
+Benchmarking param_ramp/produce/scn_b
+Benchmarking param_ramp/produce/scn_b: Warming up for 300.00 ms
+Benchmarking param_ramp/produce/scn_b: Collecting 20 samples in estimated 1.0000 s (910k iterations)
+Benchmarking param_ramp/produce/scn_b: Analyzing
+param_ramp/produce/scn_b
+                        time:   [1.4125 µs 1.5796 µs 1.7470 µs]
+                        thrpt:  [36.634 Melem/s 40.517 Melem/s 45.311 Melem/s]
+Benchmarking param_ramp/consume/scn_b
+Benchmarking param_ramp/consume/scn_b: Warming up for 300.00 ms
+Benchmarking param_ramp/consume/scn_b: Collecting 20 samples in estimated 1.0023 s (77k iterations)
+Benchmarking param_ramp/consume/scn_b: Analyzing
+param_ramp/consume/scn_b
+                        time:   [12.688 µs 12.712 µs 12.740 µs]
+                        thrpt:  [5.0235 Melem/s 5.0346 Melem/s 5.0442 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high severe
+Benchmarking param_ramp/produce/scn_c
+Benchmarking param_ramp/produce/scn_c: Warming up for 300.00 ms
+Benchmarking param_ramp/produce/scn_c: Collecting 20 samples in estimated 1.0018 s (110k iterations)
+Benchmarking param_ramp/produce/scn_c: Analyzing
+param_ramp/produce/scn_c
+                        time:   [9.0633 µs 9.0976 µs 9.1345 µs]
+                        thrpt:  [7.0064 Melem/s 7.0349 Melem/s 7.0615 Melem/s]
+Benchmarking param_ramp/consume/scn_c
+Benchmarking param_ramp/consume/scn_c: Warming up for 300.00 ms
+Benchmarking param_ramp/consume/scn_c: Collecting 20 samples in estimated 1.0210 s (2310 iterations)
+Benchmarking param_ramp/consume/scn_c: Analyzing
+param_ramp/consume/scn_c
+                        time:   [434.37 µs 434.96 µs 435.64 µs]
+                        thrpt:  [146.91 Kelem/s 147.14 Kelem/s 147.34 Kelem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  3 (15.00%) high mild
+
+Benchmarking event_chunks/produce/scn_a/stride_8
+Benchmarking event_chunks/produce/scn_a/stride_8: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/scn_a/stride_8: Collecting 20 samples in estimated 1.0025 s (13k iterations)
+Benchmarking event_chunks/produce/scn_a/stride_8: Analyzing
+event_chunks/produce/scn_a/stride_8
+                        time:   [86.668 µs 98.028 µs 110.59 µs]
+                        thrpt:  [578.72 Kelem/s 652.88 Kelem/s 738.45 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+Benchmarking event_chunks/consume/scn_a/stride_8
+Benchmarking event_chunks/consume/scn_a/stride_8: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/scn_a/stride_8: Collecting 20 samples in estimated 1.0004 s (7560 iterations)
+Benchmarking event_chunks/consume/scn_a/stride_8: Analyzing
+event_chunks/consume/scn_a/stride_8
+                        time:   [125.58 µs 146.20 µs 164.88 µs]
+                        thrpt:  [388.16 Kelem/s 437.76 Kelem/s 509.65 Kelem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  1 (5.00%) high mild
+  3 (15.00%) high severe
+Benchmarking event_chunks/produce/scn_a/stride_32
+Benchmarking event_chunks/produce/scn_a/stride_32: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/scn_a/stride_32: Collecting 20 samples in estimated 1.0043 s (39k iterations)
+Benchmarking event_chunks/produce/scn_a/stride_32: Analyzing
+event_chunks/produce/scn_a/stride_32
+                        time:   [21.546 µs 22.172 µs 23.200 µs]
+                        thrpt:  [2.7586 Melem/s 2.8866 Melem/s 2.9704 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+Benchmarking event_chunks/consume/scn_a/stride_32
+Benchmarking event_chunks/consume/scn_a/stride_32: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/scn_a/stride_32: Collecting 20 samples in estimated 1.0198 s (9450 iterations)
+Benchmarking event_chunks/consume/scn_a/stride_32: Analyzing
+event_chunks/consume/scn_a/stride_32
+                        time:   [107.07 µs 108.63 µs 110.82 µs]
+                        thrpt:  [577.52 Kelem/s 589.17 Kelem/s 597.72 Kelem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  2 (10.00%) high mild
+  2 (10.00%) high severe
+Benchmarking event_chunks/produce/scn_a/stride_128
+Benchmarking event_chunks/produce/scn_a/stride_128: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/scn_a/stride_128: Collecting 20 samples in estimated 1.0011 s (163k iterations)
+Benchmarking event_chunks/produce/scn_a/stride_128: Analyzing
+event_chunks/produce/scn_a/stride_128
+                        time:   [6.1783 µs 6.2357 µs 6.3015 µs]
+                        thrpt:  [10.156 Melem/s 10.264 Melem/s 10.359 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+Benchmarking event_chunks/consume/scn_a/stride_128
+Benchmarking event_chunks/consume/scn_a/stride_128: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/scn_a/stride_128: Collecting 20 samples in estimated 1.0038 s (9870 iterations)
+Benchmarking event_chunks/consume/scn_a/stride_128: Analyzing
+event_chunks/consume/scn_a/stride_128
+                        time:   [98.749 µs 100.15 µs 102.06 µs]
+                        thrpt:  [627.10 Kelem/s 639.03 Kelem/s 648.11 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+Benchmarking event_chunks/produce/scn_a/stride_512
+Benchmarking event_chunks/produce/scn_a/stride_512: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/scn_a/stride_512: Collecting 20 samples in estimated 1.0004 s (376k iterations)
+Benchmarking event_chunks/produce/scn_a/stride_512: Analyzing
+event_chunks/produce/scn_a/stride_512
+                        time:   [2.4915 µs 2.6217 µs 2.7521 µs]
+                        thrpt:  [23.255 Melem/s 24.412 Melem/s 25.687 Melem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  2 (10.00%) high mild
+  2 (10.00%) high severe
+Benchmarking event_chunks/consume/scn_a/stride_512
+Benchmarking event_chunks/consume/scn_a/stride_512: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/scn_a/stride_512: Collecting 20 samples in estimated 1.0051 s (20k iterations)
+Benchmarking event_chunks/consume/scn_a/stride_512: Analyzing
+event_chunks/consume/scn_a/stride_512
+                        time:   [45.547 µs 46.724 µs 48.254 µs]
+                        thrpt:  [1.3263 Melem/s 1.3698 Melem/s 1.4052 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+Benchmarking event_chunks/produce/scn_b/stride_8
+Benchmarking event_chunks/produce/scn_b/stride_8: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/scn_b/stride_8: Collecting 20 samples in estimated 1.0028 s (50k iterations)
+Benchmarking event_chunks/produce/scn_b/stride_8: Analyzing
+event_chunks/produce/scn_b/stride_8
+                        time:   [11.170 µs 11.509 µs 12.057 µs]
+                        thrpt:  [5.3083 Melem/s 5.5608 Melem/s 5.7298 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+Benchmarking event_chunks/consume/scn_b/stride_8
+Benchmarking event_chunks/consume/scn_b/stride_8: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/scn_b/stride_8: Collecting 20 samples in estimated 1.0023 s (63k iterations)
+Benchmarking event_chunks/consume/scn_b/stride_8: Analyzing
+event_chunks/consume/scn_b/stride_8
+                        time:   [15.956 µs 16.440 µs 16.945 µs]
+                        thrpt:  [3.7769 Melem/s 3.8930 Melem/s 4.0110 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+Benchmarking event_chunks/produce/scn_b/stride_32
+Benchmarking event_chunks/produce/scn_b/stride_32: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/scn_b/stride_32: Collecting 20 samples in estimated 1.0007 s (272k iterations)
+Benchmarking event_chunks/produce/scn_b/stride_32: Analyzing
+event_chunks/produce/scn_b/stride_32
+                        time:   [4.1354 µs 5.0443 µs 5.7218 µs]
+                        thrpt:  [11.185 Melem/s 12.688 Melem/s 15.476 Melem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  2 (10.00%) high mild
+  2 (10.00%) high severe
+Benchmarking event_chunks/consume/scn_b/stride_32
+Benchmarking event_chunks/consume/scn_b/stride_32: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/scn_b/stride_32: Collecting 20 samples in estimated 1.0003 s (45k iterations)
+Benchmarking event_chunks/consume/scn_b/stride_32: Analyzing
+event_chunks/consume/scn_b/stride_32
+                        time:   [14.834 µs 16.168 µs 18.436 µs]
+                        thrpt:  [3.4715 Melem/s 3.9585 Melem/s 4.3143 Melem/s]
+Benchmarking event_chunks/produce/scn_b/stride_128
+Benchmarking event_chunks/produce/scn_b/stride_128: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/scn_b/stride_128: Collecting 20 samples in estimated 1.0002 s (559k iterations)
+Benchmarking event_chunks/produce/scn_b/stride_128: Analyzing
+event_chunks/produce/scn_b/stride_128
+                        time:   [1.7961 µs 1.8347 µs 1.8959 µs]
+                        thrpt:  [33.757 Melem/s 34.884 Melem/s 35.633 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high severe
+Benchmarking event_chunks/consume/scn_b/stride_128
+Benchmarking event_chunks/consume/scn_b/stride_128: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/scn_b/stride_128: Collecting 20 samples in estimated 1.0015 s (121k iterations)
+Benchmarking event_chunks/consume/scn_b/stride_128: Analyzing
+event_chunks/consume/scn_b/stride_128
+                        time:   [7.0890 µs 7.3638 µs 7.6577 µs]
+                        thrpt:  [8.3576 Melem/s 8.6911 Melem/s 9.0280 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+Benchmarking event_chunks/produce/scn_b/stride_512
+Benchmarking event_chunks/produce/scn_b/stride_512: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/scn_b/stride_512: Collecting 20 samples in estimated 1.0000 s (1.1M iterations)
+Benchmarking event_chunks/produce/scn_b/stride_512: Analyzing
+event_chunks/produce/scn_b/stride_512
+                        time:   [862.33 ns 892.42 ns 927.09 ns]
+                        thrpt:  [69.033 Melem/s 71.715 Melem/s 74.218 Melem/s]
+Benchmarking event_chunks/consume/scn_b/stride_512
+Benchmarking event_chunks/consume/scn_b/stride_512: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/scn_b/stride_512: Collecting 20 samples in estimated 1.0010 s (135k iterations)
+Benchmarking event_chunks/consume/scn_b/stride_512: Analyzing
+event_chunks/consume/scn_b/stride_512
+                        time:   [11.193 µs 12.184 µs 13.256 µs]
+                        thrpt:  [4.8279 Melem/s 5.2527 Melem/s 5.7180 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) low mild
+  1 (5.00%) high mild
+Benchmarking event_chunks/produce/scn_c/stride_8
+Benchmarking event_chunks/produce/scn_c/stride_8: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/scn_c/stride_8: Collecting 20 samples in estimated 1.0491 s (1680 iterations)
+Benchmarking event_chunks/produce/scn_c/stride_8: Analyzing
+event_chunks/produce/scn_c/stride_8
+                        time:   [567.13 µs 605.71 µs 662.44 µs]
+                        thrpt:  [96.612 Kelem/s 105.66 Kelem/s 112.85 Kelem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+Benchmarking event_chunks/consume/scn_c/stride_8
+Benchmarking event_chunks/consume/scn_c/stride_8: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/scn_c/stride_8: Collecting 20 samples in estimated 1.1328 s (1260 iterations)
+Benchmarking event_chunks/consume/scn_c/stride_8: Analyzing
+event_chunks/consume/scn_c/stride_8
+                        time:   [802.34 µs 873.64 µs 989.86 µs]
+                        thrpt:  [64.656 Kelem/s 73.256 Kelem/s 79.766 Kelem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high severe
+Benchmarking event_chunks/produce/scn_c/stride_32
+Benchmarking event_chunks/produce/scn_c/stride_32: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/scn_c/stride_32: Collecting 20 samples in estimated 1.0017 s (6300 iterations)
+Benchmarking event_chunks/produce/scn_c/stride_32: Analyzing
+event_chunks/produce/scn_c/stride_32
+                        time:   [120.52 µs 126.05 µs 133.45 µs]
+                        thrpt:  [479.59 Kelem/s 507.73 Kelem/s 531.02 Kelem/s]
+Found 8 outliers among 20 measurements (40.00%)
+  4 (20.00%) low severe
+  4 (20.00%) high severe
+Benchmarking event_chunks/consume/scn_c/stride_32
+Benchmarking event_chunks/consume/scn_c/stride_32: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/scn_c/stride_32: Collecting 20 samples in estimated 1.0247 s (2310 iterations)
+Benchmarking event_chunks/consume/scn_c/stride_32: Analyzing
+event_chunks/consume/scn_c/stride_32
+                        time:   [429.67 µs 435.78 µs 445.12 µs]
+                        thrpt:  [143.78 Kelem/s 146.86 Kelem/s 148.95 Kelem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  3 (15.00%) high severe
+Benchmarking event_chunks/produce/scn_c/stride_128
+Benchmarking event_chunks/produce/scn_c/stride_128: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/scn_c/stride_128: Collecting 20 samples in estimated 1.0028 s (39k iterations)
+Benchmarking event_chunks/produce/scn_c/stride_128: Analyzing
+event_chunks/produce/scn_c/stride_128
+                        time:   [21.877 µs 22.750 µs 24.191 µs]
+                        thrpt:  [2.6456 Melem/s 2.8132 Melem/s 2.9255 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+Benchmarking event_chunks/consume/scn_c/stride_128
+Benchmarking event_chunks/consume/scn_c/stride_128: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/scn_c/stride_128: Collecting 20 samples in estimated 1.0558 s (2520 iterations)
+Benchmarking event_chunks/consume/scn_c/stride_128: Analyzing
+event_chunks/consume/scn_c/stride_128
+                        time:   [396.58 µs 404.39 µs 415.08 µs]
+                        thrpt:  [154.19 Kelem/s 158.26 Kelem/s 161.38 Kelem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high severe
+Benchmarking event_chunks/produce/scn_c/stride_512
+Benchmarking event_chunks/produce/scn_c/stride_512: Warming up for 300.00 ms
+Benchmarking event_chunks/produce/scn_c/stride_512: Collecting 20 samples in estimated 1.0007 s (148k iterations)
+Benchmarking event_chunks/produce/scn_c/stride_512: Analyzing
+event_chunks/produce/scn_c/stride_512
+                        time:   [6.5246 µs 6.7037 µs 6.9239 µs]
+                        thrpt:  [9.2433 Melem/s 9.5469 Melem/s 9.8090 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high severe
+Benchmarking event_chunks/consume/scn_c/stride_512
+Benchmarking event_chunks/consume/scn_c/stride_512: Warming up for 300.00 ms
+Benchmarking event_chunks/consume/scn_c/stride_512: Collecting 20 samples in estimated 1.0284 s (5670 iterations)
+Benchmarking event_chunks/consume/scn_c/stride_512: Analyzing
+event_chunks/consume/scn_c/stride_512
+                        time:   [187.33 µs 195.69 µs 203.81 µs]
+                        thrpt:  [314.02 Kelem/s 327.05 Kelem/s 341.64 Kelem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+
+Benchmarking per_sample_buffer/produce/scn_a
+Benchmarking per_sample_buffer/produce/scn_a: Warming up for 300.00 ms
+Benchmarking per_sample_buffer/produce/scn_a: Collecting 20 samples in estimated 1.0929 s (2310 iterations)
+Benchmarking per_sample_buffer/produce/scn_a: Analyzing
+per_sample_buffer/produce/scn_a
+                        time:   [487.06 µs 501.61 µs 516.68 µs]
+                        thrpt:  [123.87 Kelem/s 127.59 Kelem/s 131.40 Kelem/s]
+Benchmarking per_sample_buffer/consume/scn_a
+Benchmarking per_sample_buffer/consume/scn_a: Warming up for 300.00 ms
+Benchmarking per_sample_buffer/consume/scn_a: Collecting 20 samples in estimated 1.0021 s (77k iterations)
+Benchmarking per_sample_buffer/consume/scn_a: Analyzing
+per_sample_buffer/consume/scn_a
+                        time:   [12.057 µs 13.259 µs 14.754 µs]
+                        thrpt:  [4.3377 Melem/s 4.8269 Melem/s 5.3079 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+Benchmarking per_sample_buffer/produce/scn_b
+Benchmarking per_sample_buffer/produce/scn_b: Warming up for 300.00 ms
+Benchmarking per_sample_buffer/produce/scn_b: Collecting 20 samples in estimated 1.0013 s (16k iterations)
+Benchmarking per_sample_buffer/produce/scn_b: Analyzing
+per_sample_buffer/produce/scn_b
+                        time:   [58.054 µs 58.395 µs 58.845 µs]
+                        thrpt:  [1.0876 Melem/s 1.0960 Melem/s 1.1024 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  1 (5.00%) high mild
+  2 (10.00%) high severe
+Benchmarking per_sample_buffer/consume/scn_b
+Benchmarking per_sample_buffer/consume/scn_b: Warming up for 300.00 ms
+Benchmarking per_sample_buffer/consume/scn_b: Collecting 20 samples in estimated 1.0000 s (731k iterations)
+Benchmarking per_sample_buffer/consume/scn_b: Analyzing
+per_sample_buffer/consume/scn_b
+                        time:   [1.2981 µs 1.4005 µs 1.5238 µs]
+                        thrpt:  [42.000 Melem/s 45.699 Melem/s 49.303 Melem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  1 (5.00%) high mild
+  3 (15.00%) high severe
+Benchmarking per_sample_buffer/produce/scn_c
+Benchmarking per_sample_buffer/produce/scn_c: Warming up for 300.00 ms
+Benchmarking per_sample_buffer/produce/scn_c: Collecting 20 samples in estimated 1.1896 s (630 iterations)
+Benchmarking per_sample_buffer/produce/scn_c: Analyzing
+per_sample_buffer/produce/scn_c
+                        time:   [1.8364 ms 1.8434 ms 1.8521 ms]
+                        thrpt:  [34.555 Kelem/s 34.719 Kelem/s 34.851 Kelem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  1 (5.00%) high mild
+  2 (10.00%) high severe
+Benchmarking per_sample_buffer/consume/scn_c
+Benchmarking per_sample_buffer/consume/scn_c: Warming up for 300.00 ms
+Benchmarking per_sample_buffer/consume/scn_c: Collecting 20 samples in estimated 1.0125 s (13k iterations)
+Benchmarking per_sample_buffer/consume/scn_c: Analyzing
+per_sample_buffer/consume/scn_c
+                        time:   [75.620 µs 75.855 µs 76.131 µs]
+                        thrpt:  [840.65 Kelem/s 843.72 Kelem/s 846.33 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high severe
+
+Benchmarking per_sample_buffer_f32/produce/scn_a
+Benchmarking per_sample_buffer_f32/produce/scn_a: Warming up for 300.00 ms
+Benchmarking per_sample_buffer_f32/produce/scn_a: Collecting 20 samples in estimated 1.0229 s (1890 iterations)
+Benchmarking per_sample_buffer_f32/produce/scn_a: Analyzing
+per_sample_buffer_f32/produce/scn_a
+                        time:   [539.74 µs 549.86 µs 563.03 µs]
+                        thrpt:  [113.67 Kelem/s 116.39 Kelem/s 118.58 Kelem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  1 (5.00%) low mild
+  3 (15.00%) high severe
+Benchmarking per_sample_buffer_f32/consume/scn_a
+Benchmarking per_sample_buffer_f32/consume/scn_a: Warming up for 300.00 ms
+Benchmarking per_sample_buffer_f32/consume/scn_a: Collecting 20 samples in estimated 1.0014 s (60k iterations)
+Benchmarking per_sample_buffer_f32/consume/scn_a: Analyzing
+per_sample_buffer_f32/consume/scn_a
+                        time:   [16.395 µs 16.548 µs 16.870 µs]
+                        thrpt:  [3.7936 Melem/s 3.8675 Melem/s 3.9037 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high severe
+Benchmarking per_sample_buffer_f32/produce/scn_b
+Benchmarking per_sample_buffer_f32/produce/scn_b: Warming up for 300.00 ms
+Benchmarking per_sample_buffer_f32/produce/scn_b: Collecting 20 samples in estimated 1.0006 s (15k iterations)
+Benchmarking per_sample_buffer_f32/produce/scn_b: Analyzing
+per_sample_buffer_f32/produce/scn_b
+                        time:   [67.450 µs 68.413 µs 69.692 µs]
+                        thrpt:  [918.33 Kelem/s 935.50 Kelem/s 948.86 Kelem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+Benchmarking per_sample_buffer_f32/consume/scn_b
+Benchmarking per_sample_buffer_f32/consume/scn_b: Warming up for 300.00 ms
+Benchmarking per_sample_buffer_f32/consume/scn_b: Collecting 20 samples in estimated 1.0005 s (455k iterations)
+Benchmarking per_sample_buffer_f32/consume/scn_b: Analyzing
+per_sample_buffer_f32/consume/scn_b
+                        time:   [2.1720 µs 2.1812 µs 2.1972 µs]
+                        thrpt:  [29.128 Melem/s 29.342 Melem/s 29.466 Melem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  4 (20.00%) high severe
+Benchmarking per_sample_buffer_f32/produce/scn_c
+Benchmarking per_sample_buffer_f32/produce/scn_c: Warming up for 300.00 ms
+Benchmarking per_sample_buffer_f32/produce/scn_c: Collecting 20 samples in estimated 1.3707 s (630 iterations)
+Benchmarking per_sample_buffer_f32/produce/scn_c: Analyzing
+per_sample_buffer_f32/produce/scn_c
+                        time:   [2.1691 ms 2.1913 ms 2.2140 ms]
+                        thrpt:  [28.907 Kelem/s 29.207 Kelem/s 29.505 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+Benchmarking per_sample_buffer_f32/consume/scn_c
+Benchmarking per_sample_buffer_f32/consume/scn_c: Warming up for 300.00 ms
+Benchmarking per_sample_buffer_f32/consume/scn_c: Collecting 20 samples in estimated 1.0084 s (11k iterations)
+Benchmarking per_sample_buffer_f32/consume/scn_c: Analyzing
+per_sample_buffer_f32/consume/scn_c
+                        time:   [92.022 µs 92.823 µs 93.587 µs]
+                        thrpt:  [683.86 Kelem/s 689.48 Kelem/s 695.49 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+
+Benchmarking segment_law/produce/scn_a
+Benchmarking segment_law/produce/scn_a: Warming up for 300.00 ms
+Benchmarking segment_law/produce/scn_a: Collecting 20 samples in estimated 1.0005 s (418k iterations)
+Benchmarking segment_law/produce/scn_a: Analyzing
+segment_law/produce/scn_a
+                        time:   [2.3784 µs 2.4049 µs 2.4352 µs]
+                        thrpt:  [26.281 Melem/s 26.612 Melem/s 26.909 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+Benchmarking segment_law/consume/scn_a
+Benchmarking segment_law/consume/scn_a: Warming up for 300.00 ms
+Benchmarking segment_law/consume/scn_a: Collecting 20 samples in estimated 1.0072 s (5250 iterations)
+Benchmarking segment_law/consume/scn_a: Analyzing
+segment_law/consume/scn_a
+                        time:   [185.51 µs 186.61 µs 187.69 µs]
+                        thrpt:  [340.99 Kelem/s 342.96 Kelem/s 344.99 Kelem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+Benchmarking segment_law/produce/scn_b
+Benchmarking segment_law/produce/scn_b: Warming up for 300.00 ms
+Benchmarking segment_law/produce/scn_b: Collecting 20 samples in estimated 1.0001 s (937k iterations)
+Benchmarking segment_law/produce/scn_b: Analyzing
+segment_law/produce/scn_b
+                        time:   [1.0666 µs 1.0747 µs 1.0840 µs]
+                        thrpt:  [59.040 Melem/s 59.550 Melem/s 60.006 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) high mild
+  1 (5.00%) high severe
+Benchmarking segment_law/consume/scn_b
+Benchmarking segment_law/consume/scn_b: Warming up for 300.00 ms
+Benchmarking segment_law/consume/scn_b: Collecting 20 samples in estimated 1.0022 s (37k iterations)
+Benchmarking segment_law/consume/scn_b: Analyzing
+segment_law/consume/scn_b
+                        time:   [24.998 µs 25.476 µs 25.930 µs]
+                        thrpt:  [2.4682 Melem/s 2.5122 Melem/s 2.5602 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+Benchmarking segment_law/produce/scn_c
+Benchmarking segment_law/produce/scn_c: Warming up for 300.00 ms
+Benchmarking segment_law/produce/scn_c: Collecting 20 samples in estimated 1.0009 s (108k iterations)
+Benchmarking segment_law/produce/scn_c: Analyzing
+segment_law/produce/scn_c
+                        time:   [9.0353 µs 9.1002 µs 9.1696 µs]
+                        thrpt:  [6.9796 Melem/s 7.0328 Melem/s 7.0833 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+Benchmarking segment_law/consume/scn_c
+Benchmarking segment_law/consume/scn_c: Warming up for 300.00 ms
+Benchmarking segment_law/consume/scn_c: Collecting 20 samples in estimated 1.1108 s (1470 iterations)
+Benchmarking segment_law/consume/scn_c: Analyzing
+segment_law/consume/scn_c
+                        time:   [739.79 µs 746.18 µs 757.08 µs]
+                        thrpt:  [84.535 Kelem/s 85.771 Kelem/s 86.511 Kelem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  1 (5.00%) high mild
+  3 (15.00%) high severe
+
+Benchmarking reference/scn_a/ideal_eval
+Benchmarking reference/scn_a/ideal_eval: Warming up for 300.00 ms
+Benchmarking reference/scn_a/ideal_eval: Collecting 20 samples in estimated 1.0815 s (1470 iterations)
+Benchmarking reference/scn_a/ideal_eval: Analyzing
+reference/scn_a/ideal_eval
+                        time:   [719.09 µs 730.42 µs 751.86 µs]
+                        thrpt:  [174.33 Melem/s 179.45 Melem/s 182.28 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high severe
+
+Benchmarking reference/scn_b/ideal_eval
+Benchmarking reference/scn_b/ideal_eval: Warming up for 300.00 ms
+Benchmarking reference/scn_b/ideal_eval: Collecting 20 samples in estimated 1.0092 s (11k iterations)
+Benchmarking reference/scn_b/ideal_eval: Analyzing
+reference/scn_b/ideal_eval
+                        time:   [90.154 µs 90.810 µs 91.855 µs]
+                        thrpt:  [178.37 Melem/s 180.42 Melem/s 181.73 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  1 (5.00%) low mild
+  1 (5.00%) high mild
+  1 (5.00%) high severe
+
+Benchmarking reference/scn_c/ideal_eval
+Benchmarking reference/scn_c/ideal_eval: Warming up for 300.00 ms
+Benchmarking reference/scn_c/ideal_eval: Collecting 20 samples in estimated 1.2088 s (420 iterations)
+Benchmarking reference/scn_c/ideal_eval: Analyzing
+reference/scn_c/ideal_eval
+                        time:   [2.8638 ms 2.8730 ms 2.8821 ms]
+                        thrpt:  [181.91 Melem/s 182.49 Melem/s 183.07 Melem/s]

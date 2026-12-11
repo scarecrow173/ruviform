@@ -28,7 +28,8 @@
 use core::fmt;
 
 use ruviform_media_core::{
-    ClockDomainId, InputStamp, MediaTime, MediaTimestamp, TimeBase, TimestampProvenance,
+    ClockDomainId, ClockSyncCapability, InputStamp, MediaTime, MediaTimestamp, TimeBase,
+    TimestampProvenance,
 };
 
 use crate::buffer::{AudioBufferView, AudioBufferViewMut};
@@ -351,6 +352,24 @@ pub trait OutputStream: Send {
     fn output_latency(&self) -> DeviceResult<Option<StreamLatency>> {
         Ok(None)
     }
+
+    /// The backend's clock-sync capability report for this stream
+    /// (Issue #315) — the additive query a consumer uses before
+    /// claiming any cross-device clock relation.
+    ///
+    /// The default is honest: `domain_identification` reflects
+    /// [`OutputStream::clock_domain`] (non-`UNKNOWN` ⇒ `Supported`)
+    /// and every measured capability stays `Unknown` — a backend that
+    /// cannot classify reports `Unknown`, never a fabricated
+    /// `Supported`. Backends that measure or declare drift
+    /// observability, timestamp quality or cross-clock evidence
+    /// override this with their real report.
+    ///
+    /// **RT contract:** non-RT — a backend query may be involved.
+    #[must_use]
+    fn clock_sync_capability(&self) -> ClockSyncCapability {
+        ClockSyncCapability::unreported_for_domain(self.clock_domain())
+    }
 }
 
 /// An opened input stream. Dropping the stream stops input
@@ -444,6 +463,24 @@ pub trait InputStream: Send {
     ///
     /// [`DeviceError`] when the latency query fails.
     fn input_latency(&self) -> DeviceResult<Option<StreamLatency>>;
+
+    /// The backend's clock-sync capability report for this stream
+    /// (Issue #315) — the additive query a consumer uses before
+    /// claiming any cross-device clock relation.
+    ///
+    /// The default is honest: `domain_identification` reflects
+    /// [`InputStream::clock_domain`] (non-`UNKNOWN` ⇒ `Supported`)
+    /// and every measured capability stays `Unknown` — a backend that
+    /// cannot classify reports `Unknown`, never a fabricated
+    /// `Supported`. Backends that measure or declare drift
+    /// observability, timestamp quality or cross-clock evidence
+    /// override this with their real report.
+    ///
+    /// **RT contract:** non-RT — a backend query may be involved.
+    #[must_use]
+    fn clock_sync_capability(&self) -> ClockSyncCapability {
+        ClockSyncCapability::unreported_for_domain(self.clock_domain())
+    }
 }
 
 /// Open configuration for an output stream — negotiated concrete
