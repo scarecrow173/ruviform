@@ -124,10 +124,12 @@ pub use boundary::{
 };
 pub use bus::{BusDescriptor, BusDirection, BusRole};
 pub use control_delivery::{
-    ControlChunkDelivery, ControlChunkGrid, ControlChunkPriming, ControlDeliveryClass,
-    ControlInterpolation, ControlRateDomain, ControlResolveStats, ControlShape,
-    ControlStreamSegment, ParamQuantization, ResolvedControlSegment,
-    materialize_control_chunk_priming, materialize_control_chunks, resolve_control_segments,
+    ControlChunkCallBounds, ControlChunkCallDelivery, ControlChunkCallScratch,
+    ControlChunkDelivery, ControlChunkGrid, ControlChunkPlan, ControlChunkPlanError,
+    ControlChunkPriming, ControlDeliveryClass, ControlInterpolation, ControlRateDomain,
+    ControlResolveStats, ControlShape, ControlStreamSegment, ParamQuantization,
+    ResolvedControlSegment, materialize_control_chunk_call, materialize_control_chunk_priming,
+    materialize_control_chunks, resolve_control_segments,
 };
 pub use descriptor::{
     AdapterLoadProvenance, OwnedPluginDescriptor, PluginArtifactIdentity, PluginDescriptor,

@@ -29,6 +29,14 @@
 //! carry into the call — bitwise identical to the chunk stream's own
 //! evaluation at the last *emitting* grid point.
 //!
+//! [`ControlChunkPlan`] is the non-RT plan-side product — a frozen
+//! segment set with its `frame_base` and declared grid whose position
+//! invariants are enforced at build — and
+//! [`materialize_control_chunk_call`] is the per-call composition:
+//! resolve → priming → chunks in contract order, returning the
+//! ordered sources [`crate::merge_call_events`] consumes (priming
+//! first, so a same-offset chunk wins the last-wins tie).
+//!
 //! ## Honesty rules (design D8)
 //!
 //! - Precision claims are `Verified`-only. `Declared` / `Unknown` /
@@ -903,6 +911,341 @@ pub fn materialize_control_chunk_priming<'a>(
     Some(ControlChunkPriming {
         events,
         skipped_values,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// ControlChunkPlan — the non-RT segment-generation product (design D6)
+// ---------------------------------------------------------------------------
+
+/// Why [`ControlChunkPlan::new`] rejected a segment set.
+///
+/// The first failing segment wins and its index in caller order is
+/// carried so the consumer can locate the offending
+/// [`ControlStreamSegment`]. Per-segment *delivery* semantics —
+/// unsupported domain/law/quantization, stale generation — are not
+/// build errors: [`resolve_control_segments`] counts them per call
+/// as designed. Only the segment contract's structural position
+/// invariants are enforced here, at the plan-build path the
+/// [`ControlStreamSegment`] docs assign them to.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ControlChunkPlanError {
+    /// `start`/`end` do not share one [`TimeBase`] — the segment
+    /// contract's interval invariant.
+    MismatchedEndpointBases {
+        /// Index of the offending segment in caller order.
+        segment: usize,
+    },
+    /// `start >= end` under exact cross-base comparison — an empty
+    /// or inverted interval.
+    UnorderedInterval {
+        /// Index of the offending segment in caller order.
+        segment: usize,
+    },
+    /// An endpoint does not convert exactly into the plan's
+    /// `frame_base` ticks through [`media_time_ticks`] — the segment
+    /// can never emit a chunk on this plan's grid.
+    UnrepresentableEndpoint {
+        /// Index of the offending segment in caller order.
+        segment: usize,
+    },
+}
+
+impl core::fmt::Display for ControlChunkPlanError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::MismatchedEndpointBases { segment } => write!(
+                f,
+                "control chunk plan segment {segment} endpoints do not share one TimeBase"
+            ),
+            Self::UnorderedInterval { segment } => {
+                write!(f, "control chunk plan segment {segment} has start >= end")
+            }
+            Self::UnrepresentableEndpoint { segment } => write!(
+                f,
+                "control chunk plan segment {segment} endpoint is not exactly representable in frame_base ticks"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for ControlChunkPlanError {}
+
+/// A frozen, plan-bound set of [`ControlStreamSegment`]s plus the
+/// declared chunk grid — the non-RT product a consumer prepares once
+/// and installs alongside its transport plan (design D6: segment
+/// construction is non-RT; the RT path only reads).
+///
+/// `frame_base` is the single position authority for the whole set:
+/// every endpoint must convert exactly into its ticks at build time,
+/// so a built plan can never carry a segment the wire cannot express.
+/// `plan_generation` deliberately stays *runtime* state — each
+/// segment keeps its own field and [`resolve_control_segments`]
+/// compares it against the live generation per call (mismatch ⇒
+/// counted stale, never delivered), which is what makes install-order
+/// races fail closed without requiring an atomic install.
+///
+/// Fields are private; construction goes through [`Self::new`],
+/// which enforces the [`ControlStreamSegment`] contract's position
+/// invariants — shared endpoint [`TimeBase`], `start < end`, exact
+/// `frame_base` representability.
+///
+/// **RT contract:** RT-suitable — frozen aggregate of `Copy` fields;
+/// reads are pure field access.
+#[derive(Debug)]
+pub struct ControlChunkPlan {
+    frame_base: TimeBase,
+    grid: ControlChunkGrid,
+    segments: Box<[ControlStreamSegment]>,
+}
+
+impl ControlChunkPlan {
+    /// Freezes `segments` into a plan on `frame_base`/`grid`.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlChunkPlanError`] on the first segment violating the
+    /// position invariants — see the enum for the per-variant rule.
+    /// Delivery-semantics skips (domain/law/quantization/staleness)
+    /// are *not* errors; they are counted per call by
+    /// [`resolve_control_segments`].
+    ///
+    /// **RT contract:** non-RT — plan construction is the
+    /// activation-time step (design D6); the result is then read-only.
+    pub fn new(
+        frame_base: TimeBase,
+        grid: ControlChunkGrid,
+        segments: Vec<ControlStreamSegment>,
+    ) -> Result<Self, ControlChunkPlanError> {
+        for (index, segment) in segments.iter().enumerate() {
+            if segment.start.base() != segment.end.base() {
+                return Err(ControlChunkPlanError::MismatchedEndpointBases { segment: index });
+            }
+            if segment.start >= segment.end {
+                return Err(ControlChunkPlanError::UnorderedInterval { segment: index });
+            }
+            if media_time_ticks(segment.start, frame_base).is_none()
+                || media_time_ticks(segment.end, frame_base).is_none()
+            {
+                return Err(ControlChunkPlanError::UnrepresentableEndpoint { segment: index });
+            }
+        }
+        Ok(Self {
+            frame_base,
+            grid,
+            segments: segments.into_boxed_slice(),
+        })
+    }
+
+    /// The plan's frame-tick coordinate authority — the `frame_base`
+    /// [`resolve_control_segments`] resolves against and the tick
+    /// domain [`materialize_control_chunk_call`] expects
+    /// `call_start_tick` in.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn frame_base(&self) -> TimeBase {
+        self.frame_base
+    }
+
+    /// The declared chunk grid every segment is sampled on.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn grid(&self) -> ControlChunkGrid {
+        self.grid
+    }
+
+    /// The frozen segment set in caller order — resolved per call by
+    /// [`materialize_control_chunk_call`].
+    ///
+    /// **RT contract:** RT-suitable — `const` borrow, pure.
+    #[must_use]
+    pub fn segments(&self) -> &[ControlStreamSegment] {
+        &self.segments
+    }
+
+    /// Scratch capacities [`materialize_control_chunk_call`] needs
+    /// for calls of at most `call_frames` frames — compute once at
+    /// activation with the block contract's maximum call length
+    /// (design D6: capacity is preallocated at activation and never
+    /// grows on the RT path).
+    ///
+    /// **RT contract:** RT-suitable — pure integer math on frozen
+    /// fields, no allocation.
+    #[must_use]
+    pub fn call_scratch_bounds(&self, call_frames: u32) -> ControlChunkCallBounds {
+        ControlChunkCallBounds {
+            resolved: self.segments.len(),
+            priming: self.segments.len(),
+            chunks: self
+                .grid
+                .max_events_per_call(call_frames, self.segments.len()),
+        }
+    }
+}
+
+/// Activation-time scratch capacities for
+/// [`materialize_control_chunk_call`], derived once from the plan
+/// and the largest legal `call_frames`.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ControlChunkCallBounds {
+    /// `ResolvedControlSegment` slots — exactly the plan's segment
+    /// count.
+    pub resolved: usize,
+    /// Priming `Event` slots — the segment count (one offset-0 event
+    /// per distinct target, bounded by the segment count).
+    pub priming: usize,
+    /// Chunk `Event` slots —
+    /// `grid.max_events_per_call(call_frames, segment_count)`, the
+    /// conservative bound that every grid point covered by every
+    /// segment emits one event.
+    pub chunks: usize,
+}
+
+/// Caller scratch for [`materialize_control_chunk_call`], sized at
+/// activation from [`ControlChunkPlan::call_scratch_bounds`].
+///
+/// An undersized `priming`/`chunks` slice makes the call a defined
+/// rejection (`None`); an undersized `resolved` slice is *not* a
+/// rejection — resolve counts the overflow in
+/// [`ControlResolveStats::capacity_dropped`] and delivery proceeds
+/// with the resolved subset, matching [`resolve_control_segments`]'s
+/// contract.
+///
+/// **RT contract:** RT-suitable — borrowed slices, `Copy` fields.
+pub struct ControlChunkCallScratch<'a> {
+    /// `>= bounds.resolved` — resolved segment output.
+    pub resolved: &'a mut [ResolvedControlSegment],
+    /// `>= bounds.priming` — offset-0 held-value events.
+    pub priming: &'a mut [Event],
+    /// `>= bounds.chunks` — in-window chunk events.
+    pub chunks: &'a mut [Event],
+}
+
+/// One physical call's Event Chunks delivery — the per-call resolve
+/// outcome plus the two ordered sources [`crate::merge_call_events`]
+/// consumes.
+///
+/// Merge order is part of the contract: `priming` MUST precede
+/// `chunks` as merge sources so a same-offset chunk — the newer
+/// value — wins the last-wins tie (the ordering
+/// [`materialize_control_chunk_priming`] documents, made structural
+/// here). Ordering against unrelated sources (plan events, live
+/// input) remains the caller's defined choice.
+///
+/// **RT contract:** RT-suitable — borrows caller scratch, `Copy`
+/// fields only.
+#[derive(Debug)]
+pub struct ControlChunkCallDelivery<'a> {
+    /// Per-call resolution outcome — every non-resolved segment is
+    /// counted exactly once; `capacity_dropped > 0` means the
+    /// resolved scratch was undersized and delivery covers only the
+    /// resolved subset.
+    pub resolve: ControlResolveStats,
+    /// Held-value priming — merge BEFORE `chunks`.
+    pub priming: ControlChunkPriming<'a>,
+    /// In-window chunk events — merge AFTER `priming`.
+    pub chunks: ControlChunkDelivery<'a>,
+}
+
+impl<'a> ControlChunkCallDelivery<'a> {
+    /// The two chunk-wire sources in required merge order — priming
+    /// first, chunks second — ready for [`crate::merge_call_events`]
+    /// as `[priming, chunks]` adjacent entries. Ordering them any
+    /// other way is a contract violation the type cannot express.
+    ///
+    /// **RT contract:** RT-suitable — `const`-equivalent borrows of
+    /// caller scratch.
+    #[must_use]
+    pub fn merge_sources(&self) -> [&'a [Event]; 2] {
+        [
+            self.priming.events.as_slice(),
+            self.chunks.events.as_slice(),
+        ]
+    }
+}
+
+/// Materializes one physical call's Event Chunks delivery for `plan`
+/// — the consumer-side composition of
+/// [`resolve_control_segments`], [`materialize_control_chunk_priming`]
+/// and [`materialize_control_chunks`] in their contract order.
+///
+/// `call_start_tick` is the call's absolute position in
+/// `plan.frame_base()` ticks — the same coordinate authority the
+/// transport plan's positions and event windows already use (e.g.
+/// `ctx.position_ticks + rel` while `Playing`; whether a stopped
+/// call delivers chunks at all is the caller's transport policy,
+/// identical to `event_engine_frame`'s gate). `call_frames` is the
+/// physical call length; `live_plan_generation` is the generation
+/// the live transport plan reports — segments bound to any other
+/// generation are counted stale and never delivered.
+///
+/// Returns `None` — a defined rejection, never a partial delivery —
+/// when `scratch.priming` or `scratch.chunks` is undersized (the
+/// activation-time bound was mis-sized). An undersized
+/// `scratch.resolved` is *not* a rejection: resolve counts the
+/// overflow in [`ControlChunkCallDelivery::resolve`]'s
+/// `capacity_dropped` and delivery proceeds with the resolved
+/// subset, matching [`resolve_control_segments`]'s contract.
+///
+/// This function carries no capability verdicts: whether the
+/// negotiated [`ControlDeliveryClass`] may be claimed is the
+/// bridge's `check_param_write_delivery` gate, applied at install
+/// time — this module only produces wire-legal events.
+///
+/// Pure, allocation-free, deterministic — same plan, call window,
+/// live generation and scratch produce the same event sequence
+/// (design D6/D7). Cost is `O(segment_count²)` worst case from the
+/// priming reference scan plus `O(grid_points × segment_count)` for
+/// chunks — both bounded by the activation-time stream limit.
+///
+/// **RT contract:** RT-suitable — bounded scans, caller-scratch
+/// writes only, no allocation.
+#[must_use]
+pub fn materialize_control_chunk_call<'a>(
+    plan: &ControlChunkPlan,
+    call_start_tick: i64,
+    call_frames: u32,
+    live_plan_generation: PlanGeneration,
+    scratch: ControlChunkCallScratch<'a>,
+) -> Option<ControlChunkCallDelivery<'a>> {
+    let ControlChunkCallScratch {
+        resolved,
+        priming,
+        chunks,
+    } = scratch;
+    let stats = resolve_control_segments(
+        plan.segments(),
+        plan.frame_base(),
+        live_plan_generation,
+        resolved,
+    );
+    let resolved_segments = &resolved[..stats.resolved];
+    let priming_delivery = materialize_control_chunk_priming(
+        resolved_segments,
+        call_start_tick,
+        call_frames,
+        plan.grid(),
+        priming,
+    )?;
+    let chunk_delivery = materialize_control_chunks(
+        resolved_segments,
+        call_start_tick,
+        call_frames,
+        plan.grid(),
+        chunks,
+    )?;
+    Some(ControlChunkCallDelivery {
+        resolve: stats,
+        priming: priming_delivery,
+        chunks: chunk_delivery,
     })
 }
 
@@ -1855,5 +2198,282 @@ mod tests {
         )
         .unwrap();
         assert!(priming.events.is_empty());
+    }
+
+    // ---- ControlChunkPlan + per-call composition ----
+
+    fn chunk_plan(segments: Vec<ControlStreamSegment>) -> ControlChunkPlan {
+        ControlChunkPlan::new(base(), ControlChunkGrid::new(32).unwrap(), segments)
+            .expect("test segments satisfy the plan invariants")
+    }
+
+    #[test]
+    fn chunk_plan_freezes_frame_base_grid_and_segments() {
+        let segments = vec![
+            segment(1, 0, 512, shape_with(ControlInterpolation::Linear, None)),
+            segment(2, 256, 768, shape_with(ControlInterpolation::Step, None)),
+        ];
+        let plan = chunk_plan(segments);
+        assert_eq!(plan.frame_base(), base());
+        assert_eq!(plan.grid().stride_frames(), 32);
+        assert_eq!(plan.segments().len(), 2);
+        assert_eq!(plan.segments()[0].target, ParamId(1));
+        assert_eq!(plan.segments()[1].start.value(), 256);
+        // An empty segment set is a legal (if inert) plan.
+        let empty = ControlChunkPlan::new(base(), ControlChunkGrid::new(1).unwrap(), Vec::new())
+            .expect("empty plans are legal");
+        assert_eq!(empty.segments(), []);
+    }
+
+    #[test]
+    fn chunk_plan_rejects_violations_of_the_segment_position_contract() {
+        let step = shape_with(ControlInterpolation::Step, None);
+        let grid = ControlChunkGrid::new(32).unwrap();
+        let other_base = TimeBase::sample_rate(44_100).unwrap();
+
+        // start/end must share one TimeBase.
+        let mismatched = ControlStreamSegment {
+            end: MediaTime::new(512, other_base),
+            ..segment(1, 0, 512, step)
+        };
+        assert_eq!(
+            ControlChunkPlan::new(base(), grid, vec![mismatched]).unwrap_err(),
+            ControlChunkPlanError::MismatchedEndpointBases { segment: 0 }
+        );
+
+        // start must be strictly before end under exact comparison.
+        for (start, end) in [(100, 100), (200, 100)] {
+            assert_eq!(
+                ControlChunkPlan::new(base(), grid, vec![segment(1, start, end, step)])
+                    .unwrap_err(),
+                ControlChunkPlanError::UnorderedInterval { segment: 0 }
+            );
+        }
+
+        // Both endpoints must convert exactly into frame_base ticks:
+        // 1 tick at 44.1k is not representable at 48k.
+        let unrepresentable = ControlStreamSegment {
+            start: MediaTime::new(1, other_base),
+            end: MediaTime::new(480, other_base),
+            ..segment(1, 0, 512, step)
+        };
+        assert_eq!(
+            ControlChunkPlan::new(base(), grid, vec![unrepresentable]).unwrap_err(),
+            ControlChunkPlanError::UnrepresentableEndpoint { segment: 0 }
+        );
+
+        // The reported index is the offending segment's position in
+        // caller order.
+        assert_eq!(
+            ControlChunkPlan::new(
+                base(),
+                grid,
+                vec![segment(1, 0, 512, step), segment(2, 512, 512, step),],
+            )
+            .unwrap_err(),
+            ControlChunkPlanError::UnorderedInterval { segment: 1 }
+        );
+
+        // Delivery-semantics skips are NOT build errors — a stale
+        // generation, an unsupported domain and an unmaterializable
+        // quantization all build fine and are counted per call.
+        let mut stale = segment(1, 0, 512, step);
+        stale.plan_generation = PlanGeneration::new(2);
+        let mut audio_domain = segment(2, 0, 512, step);
+        audio_domain.domain = ControlRateDomain::AudioSample;
+        let enumerated = segment(
+            3,
+            0,
+            512,
+            shape_with(
+                ControlInterpolation::Step,
+                Some(ParamQuantization::Enumerated),
+            ),
+        );
+        chunk_plan(vec![stale, audio_domain, enumerated]);
+    }
+
+    #[test]
+    fn chunk_call_scratch_bounds_cover_worst_case_emission() {
+        let plan = chunk_plan(vec![
+            segment(1, 0, 8192, shape_with(ControlInterpolation::Linear, None)),
+            segment(2, 0, 8192, shape_with(ControlInterpolation::Step, None)),
+        ]);
+        // Stride 32 over a 512-frame call: 16 grid points x 2 segments.
+        let bounds = plan.call_scratch_bounds(512);
+        assert_eq!(bounds.resolved, 2);
+        assert_eq!(bounds.priming, 2);
+        assert_eq!(bounds.chunks, 32);
+        // A zero-frame flush call still primes (offset 0 is legal)
+        // but emits no chunks.
+        let flush = plan.call_scratch_bounds(0);
+        assert_eq!(flush.chunks, 0);
+        assert_eq!(flush.priming, 2);
+    }
+
+    #[test]
+    fn chunk_call_composes_resolve_priming_and_chunks_in_merge_order() {
+        let plan = chunk_plan(vec![segment(9, 0, 512, shape())]);
+        let mut resolved_out = [resolved(0, 0, 0, shape()); 2];
+        let mut priming = priming_scratch::<2>();
+        let mut chunks = priming_scratch::<32>();
+        let delivery = materialize_control_chunk_call(
+            &plan,
+            256,
+            256,
+            PlanGeneration::new(1),
+            ControlChunkCallScratch {
+                resolved: &mut resolved_out,
+                priming: &mut priming,
+                chunks: &mut chunks,
+            },
+        )
+        .expect("bounds-sized scratches");
+        assert_eq!(delivery.resolve.resolved, 1);
+        assert_eq!(delivery.resolve.stale_segments, 0);
+        // Window [256, 512): grid points 256..480 step 32 -> 8 chunks.
+        assert_eq!(delivery.chunks.events.len(), 8);
+        // Priming restores the value at grid point 224 (strictly
+        // below the aligned call start).
+        assert_eq!(delivery.priming.events.len(), 1);
+        assert_eq!(delivery.priming.events.as_slice()[0].frame_offset(), 0);
+
+        // merge_sources yields priming-then-chunks; feeding them to
+        // merge_call_events puts the offset-0 chunk last in the run,
+        // so the newer value wins the consumer's last-wins tie.
+        let sources = delivery.merge_sources();
+        let mut merge_out = priming_scratch::<16>();
+        let mut src_scratch = [0_u8; 16];
+        let outcome = crate::merge_call_events(&sources, &mut merge_out, &mut src_scratch)
+            .expect("two bounded sources");
+        assert_eq!(outcome.truncated, 0);
+        let offset_zero: Vec<Event> = outcome
+            .events
+            .iter()
+            .copied()
+            .take_while(|event| event.frame_offset() == 0)
+            .collect();
+        assert_eq!(offset_zero.len(), 2);
+        // Priming value: law(224) = 0.25 + 0.5 * (224 / 512).
+        assert_eq!(
+            param_value_of(offset_zero[0]).get(),
+            0.25 + 0.5 * (224.0 / 512.0)
+        );
+        // Chunk value at tick 256: law(256) = 0.5 — emitted last.
+        assert_eq!(param_value_of(offset_zero[1]).get(), 0.5);
+    }
+
+    #[test]
+    fn chunk_call_surfaces_resolve_counters_for_stale_segments() {
+        let mut stale = segment(9, 0, 512, shape());
+        stale.plan_generation = PlanGeneration::new(2);
+        let plan = chunk_plan(vec![stale]);
+        let mut resolved_out = [resolved(0, 0, 0, shape()); 2];
+        let mut priming = priming_scratch::<2>();
+        let mut chunks = priming_scratch::<32>();
+        let delivery = materialize_control_chunk_call(
+            &plan,
+            256,
+            256,
+            PlanGeneration::new(1),
+            ControlChunkCallScratch {
+                resolved: &mut resolved_out,
+                priming: &mut priming,
+                chunks: &mut chunks,
+            },
+        )
+        .expect("an empty resolution is still a delivery");
+        assert_eq!(delivery.resolve.stale_segments, 1);
+        assert_eq!(delivery.resolve.resolved, 0);
+        assert!(delivery.priming.events.is_empty());
+        assert!(delivery.chunks.events.is_empty());
+    }
+
+    #[test]
+    fn chunk_call_rejects_only_on_undersized_event_scratch() {
+        let plan = chunk_plan(vec![segment(9, 0, 512, shape())]);
+
+        // chunks scratch too small: the window emits 8 chunks.
+        let mut resolved_out = [resolved(0, 0, 0, shape()); 2];
+        let mut priming = priming_scratch::<2>();
+        let mut chunks = priming_scratch::<4>();
+        assert!(
+            materialize_control_chunk_call(
+                &plan,
+                256,
+                256,
+                PlanGeneration::new(1),
+                ControlChunkCallScratch {
+                    resolved: &mut resolved_out,
+                    priming: &mut priming,
+                    chunks: &mut chunks,
+                },
+            )
+            .is_none(),
+            "8 chunks cannot fit in 4 slots"
+        );
+
+        // priming scratch too small: one target needs one slot.
+        let mut priming_empty = priming_scratch::<0>();
+        let mut chunks = priming_scratch::<32>();
+        assert!(
+            materialize_control_chunk_call(
+                &plan,
+                256,
+                256,
+                PlanGeneration::new(1),
+                ControlChunkCallScratch {
+                    resolved: &mut resolved_out,
+                    priming: &mut priming_empty,
+                    chunks: &mut chunks,
+                },
+            )
+            .is_none(),
+            "one priming event cannot fit in zero slots"
+        );
+
+        // resolved scratch too small is NOT a rejection — resolve
+        // counts the loss and delivery proceeds with the subset.
+        let mut resolved_empty: [ResolvedControlSegment; 0] = [];
+        let mut priming = priming_scratch::<2>();
+        let mut chunks = priming_scratch::<32>();
+        let delivery = materialize_control_chunk_call(
+            &plan,
+            256,
+            256,
+            PlanGeneration::new(1),
+            ControlChunkCallScratch {
+                resolved: &mut resolved_empty,
+                priming: &mut priming,
+                chunks: &mut chunks,
+            },
+        )
+        .expect("resolve capacity loss is counted, not rejected");
+        assert_eq!(delivery.resolve.capacity_dropped, 1);
+        assert_eq!(delivery.resolve.resolved, 0);
+        assert!(delivery.chunks.events.is_empty());
+    }
+
+    #[test]
+    fn chunk_call_on_zero_frame_flush_still_primes() {
+        let plan = chunk_plan(vec![segment(9, 0, 512, shape())]);
+        let mut resolved_out = [resolved(0, 0, 0, shape()); 2];
+        let mut priming = priming_scratch::<2>();
+        let mut chunks = priming_scratch::<32>();
+        let delivery = materialize_control_chunk_call(
+            &plan,
+            256,
+            0,
+            PlanGeneration::new(1),
+            ControlChunkCallScratch {
+                resolved: &mut resolved_out,
+                priming: &mut priming,
+                chunks: &mut chunks,
+            },
+        )
+        .expect("offset 0 is the only legal offset on a flush call");
+        assert_eq!(delivery.priming.events.len(), 1);
+        assert_eq!(delivery.chunks.events.block_frames(), 0);
+        assert!(delivery.chunks.events.is_empty());
     }
 }

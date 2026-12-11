@@ -295,7 +295,14 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   `FrameAccurateEvent`（D5 の consented degradation image）。
   実装 slice が行う残り: plan/consumer 側での segment 生成、
   `build_call_event_list` への chunk 結線、per-sample grid の
-  capability 認定。
+  capability 認定。契約層の plan 側生成物 `ControlChunkPlan`
+  （`frame_base` + grid + frozen segment 列、`ControlStreamSegment`
+  の位置不変条件を build 時に `ControlChunkPlanError` で強制）と
+  per-call 合成 `materialize_control_chunk_call`（resolve →
+  priming → chunks を契約順で実行）を additive 実装済み。残るのは
+  bridge/consumer 側の install・run_call 結線（`NodeControl`
+  variant・vault 保持・activation 時 scratch 確保・Playing gate・
+  report surface）と per-sample grid の capability 認定。
 - ~~held-value priming（seek/loop/activation 直後の再充填）~~ —
   `materialize_control_chunk_priming`（plugin-core、additive）で
   契約層を実装済み。call 開始より厳密に前で materializable な
@@ -309,9 +316,13 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   seek 等価 oracle（連続配送軌跡との per-frame 全値比較、grid
   非整列 call start・segment 境界・島の開始/終了またぎ・
   materializable/unmaterializable 被覆重なりを含む）を
-  integration test で固定し、no-alloc lane にも追加済み。残るのは
-  `build_call_event_list` への merge 結線（priming source を
-  chunk source より前に置く順序契約は関数 doc に明記）のみ。
+  integration test で固定し、no-alloc lane にも追加済み。
+  `materialize_control_chunk_call` + `ControlChunkCallDelivery::
+  merge_sources` が priming→chunks の merge 順を構造的に固定し、
+  実 `merge_call_events` 経由の seek 等価 oracle
+  （`chunk_call_delivery_reproduces_seek_held_values`）で結線を
+  検証済み。残るのは bridge/consumer 側の merge source 挿入
+  （`build_call_event_list` 出力との統合）のみ。
 - 実 ABI Test Plugin（`ruviform-plugin-test-clap`/`vst3`）への
   scenario 結線と決定的 fixture + real-ABI 検証 — capability 行が
   `Verified` になれるのは実測後のみ（D8）。
