@@ -41,12 +41,14 @@
 //                        manifest cannot claim a stronger class than the
 //                        recompute supports.
 //   artifact-digests   — artifact-digests.json schema, the required
-//                        artifact set (manifest, the fixed command-lane
-//                        logs, strict-ingest inputs — derived from
-//                        REQUIRED_COMMANDS, never from the manifest's own
-//                        command records, so deleting a record cannot
-//                        shrink the set), and every entry's sha256 + git
-//                        blob sha1 recomputed from head blobs.
+//                        artifact set (the fixed contract surfaces, the
+//                        manifest, the fixed command-lane logs,
+//                        strict-ingest inputs — derived from
+//                        REQUIRED_COMMANDS/REQUIRED_CONTRACT_ARTIFACTS,
+//                        never from the manifest's own command records,
+//                        so deleting a record cannot shrink the set),
+//                        and every entry's sha256 + git blob sha1
+//                        recomputed from head blobs.
 //   strict-ingest      — verificationResult.strictIngestInputs must name
 //                        exactly the OBS-06 consumers (audiolens,
 //                        synvelis); each entry's digests are recomputed
@@ -79,6 +81,10 @@ const REQUIRED_CONSUMERS = ["audiolens", "synvelis"];
 // provenanceContract. It is a verification input like any other contract
 // surface: docs/** is not uniformly non-input.
 const CONTRACT_DOC_PATH = "docs/designs/issue-281-obs-consumer-oracle-lanes.md";
+// This verifier's own repo path. Like the contract document it is a
+// required verificationInput whose digest entry is mandatory (see
+// REQUIRED_CONTRACT_ARTIFACTS).
+const VERIFIER_PATH = "evidence/rf281/verify-provenance.mjs";
 // Equivalence classes a manifest may record; the verifier recomputes the
 // class and rejects any other recorded value.
 const EQUIVALENCE_CLASSES = [
@@ -129,8 +135,14 @@ const REQUIRED_INPUT_PATTERNS = [
   ".gitattributes",
   ".gitignore",
   CONTRACT_DOC_PATH,
-  "evidence/rf281/verify-provenance.mjs",
+  VERIFIER_PATH,
 ];
+// Fixed contract surfaces that must appear in artifact-digests.json:
+// the provenance contract document cited by provenanceContract and the
+// verifier itself. Both are required verificationInputs; requiring their
+// digest entries keeps a dropped entry from silently unbinding a file
+// the manifest contract depends on.
+const REQUIRED_CONTRACT_ARTIFACTS = [CONTRACT_DOC_PATH, VERIFIER_PATH];
 const SHA_RE = /^[0-9a-f]{40}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
@@ -902,12 +914,14 @@ async function main() {
       : [];
     const artifactPaths = new Set(artifacts.map((e) => e.path));
 
-    // Required artifact set: the manifest itself (repository-bound mode),
-    // the fixed command-lane logs from REQUIRED_COMMANDS, and every
-    // strict-ingest input. The lane logs come from the verifier's fixed
-    // contract table — not from the manifest's command records — so a
-    // manifest cannot shrink the required set by deleting a record.
-    const requiredArtifacts = [];
+    // Required artifact set: the fixed contract surfaces
+    // (REQUIRED_CONTRACT_ARTIFACTS), the manifest itself
+    // (repository-bound mode), the fixed command-lane logs from
+    // REQUIRED_COMMANDS, and every strict-ingest input. The lane logs
+    // come from the verifier's fixed contract table — not from the
+    // manifest's command records — so a manifest cannot shrink the
+    // required set by deleting a record.
+    const requiredArtifacts = [...REQUIRED_CONTRACT_ARTIFACTS];
     if (!args.external && manifestRepoPath !== null) {
       requiredArtifacts.push(manifestRepoPath);
       const manifestDir = posix.dirname(manifestRepoPath);

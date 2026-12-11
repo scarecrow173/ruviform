@@ -509,6 +509,33 @@ test("missing required artifact (command log) is rejected", (t) => {
   assert.match(r.out, /FAIL artifact-coverage: .*setup\.log/);
 });
 
+test("contract document digest entry deletion is rejected", (t) => {
+  const repo = freshClone(t);
+  const digests = readDigests(repo);
+  digests.artifacts = digests.artifacts.filter((e) => e.path !== CONTRACT_DOC);
+  rewriteJson(repo, DIGESTS_REL, digests);
+  const head = commitWorktree(repo, "drop contract doc digest");
+  const r = runVerifier(repo, ["--head", head]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(
+    r.out,
+    /FAIL artifact-coverage: .*docs\/designs\/issue-281-obs-consumer-oracle-lanes\.md/,
+  );
+});
+
+test("verifier digest entry deletion is rejected", (t) => {
+  const repo = freshClone(t);
+  const digests = readDigests(repo);
+  digests.artifacts = digests.artifacts.filter(
+    (e) => e.path !== "evidence/rf281/verify-provenance.mjs",
+  );
+  rewriteJson(repo, DIGESTS_REL, digests);
+  const head = commitWorktree(repo, "drop verifier digest");
+  const r = runVerifier(repo, ["--head", head]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /FAIL artifact-coverage: .*verify-provenance\.mjs/);
+});
+
 test("artifact content tampering is detected", (t) => {
   const repo = freshClone(t);
   writeFixtureFile(repo, "evidence/rf281/final-head-validation/setup.log", "tampered\n");

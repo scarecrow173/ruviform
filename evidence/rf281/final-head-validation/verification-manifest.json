@@ -228,15 +228,15 @@
       },
       {
         "anomaly": "command record or required artifact deletion",
-        "detection": "verify-provenance fixed lane/artifact table — the required set derives from REQUIRED_COMMANDS, not the manifest's command records; a missing lane, unexpected lane, repointed log, or dropped digest entry FAILs"
+        "detection": "verify-provenance fixed lane/artifact tables — the required set derives from REQUIRED_COMMANDS and REQUIRED_CONTRACT_ARTIFACTS, not the manifest's command records; a missing lane, unexpected lane, repointed log, or dropped digest entry FAILs artifact-coverage"
       },
       {
         "anomaly": "false equivalence classification / contradictory ingest record",
         "detection": "verify-provenance recomputes subject→head classification and rejects recordedClassification mismatch; strict-ingest command inputArtifacts duplicate or unbacked paths are rejected"
       },
       {
-        "anomaly": "contract document drift",
-        "detection": "docs/designs/issue-281-obs-consumer-oracle-lanes.md is a required verificationInput and must be cited by provenanceContract; scope-equivalence FAILs on any change"
+        "anomaly": "contract document drift or digest-entry removal",
+        "detection": "docs/designs/issue-281-obs-consumer-oracle-lanes.md is a required verificationInput cited by provenanceContract and a REQUIRED_CONTRACT_ARTIFACTS entry; scope-equivalence FAILs on any change and artifact-coverage FAILs if its digest entry is dropped"
       },
       {
         "anomaly": "stale result reuse",
