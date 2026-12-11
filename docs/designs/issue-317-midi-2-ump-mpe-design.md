@@ -33,9 +33,11 @@ metadata:
 
 ## Context
 
-Issue #317（RF-MIDI-F01）は、MIDI 2.0 UMP transport / event model、MPE（per-note expression）event 表現、Device/Plugin Capability Adapter の型付き契約、既存 MIDI 1.0 経路との互換・変換境界、RT noalloc を product-neutral に設計することを求める。
+Issue #317（RF-MIDI-F01、種別: 実装）は、MIDI 2.0 UMP transport / event model、MPE（per-note expression）event 表現、Device/Plugin Capability Adapter の型付き契約、既存 MIDI 1.0 経路との互換・変換境界、RT noalloc を product-neutral に設計・実装することを求める。
 
-旧 POLICIES の「Consumer 需要待ち Deferred」は 2026-12-11 付で廃止された。ただし本 Issue の Acceptance は Activation（synvelis#130 の具体要件と実測）後を要求し、対応 Scenario・Device/Plugin・予算の検証は未整備である。本 Slice は Activation を偽装せず、測定不要な契約設計のみを行う。実装コードは含まない。
+**2026-12-11 改訂（現行本文）**: 旧 POLICIES の「Consumer 需要待ち Deferred」、旧 Activation Gate、Future/Deferred 着手制限は廃止された。本 Issue は設計 Slice に留まらず、PoC・予算策定・ADR・実装・検証まで独立して進める。旧本文・コメント・設計文書に残る Activation 待ち記述は履歴であり、現行の着手条件ではない。設計 PR の作成のみでは本 Issue の実装完了としない。
+
+本書はその契約基盤（design baseline）である。後続 Slice は PoC・予算策定・ADR・実装・Fixture 検証を本契約に従って進め、改訂本文の検証方法（`mise run check` / `mise run test` / 決定的 Fixture・独立 Oracle / Windows は仮想 Endpoint・正規 ABI Test Plugin 優先 / 未保証範囲の明示）に従う。
 
 既存の MIDI 1.0 契約（`MidiEvent` / `MidiKind` / `NoteLedger` / merge 規則 / wire codec / `MidiPortCapabilities` / `AdapterCapability`）は破壊・意味変更しない。新語彙はすべて additive である。
 
@@ -79,13 +81,15 @@ CLAP adapter の `translate_midi_event` は既に UMP word を解釈する。MT 
 
 ### Out of Scope
 
-- 実装コード（型の追加・adapter 改修・wire codec 変更を含む）。
-- OS backend の選定・実装（WinMM に UMP 経路がない問題を含む。要実測として Deferred）。
-- 実機 Device / 実 Plugin での UMP・per-note・note expression 対応の検証（Activation Gate）。
-- 変換精度・latency 予算の数値確定（要実測）。
+以下は本書（契約設計文書）が扱わない事項であり、本 Issue の後続 Slice が担う。旧版で「Activation Gate」として先送りされていた項目は、2026-12-11 改訂によりゲートではなくなった。
+
+- 実装コード全般（型の追加・adapter 改修・wire codec 変更を含む）。本書は契約のみを定め、実装は後続 Slice が本契約に従って行う。
+- OS backend の選定・実装（WinMM に UMP 経路がない問題を含む）。改訂本文の検証方法に従い、PoC・計測・選定を本 Issue 内で行う。物理機器依存で保証できない範囲は未保証範囲として明示するか後続 Issue へ分離する。
+- Device / Plugin での UMP・per-note・note expression 対応の検証。改訂本文は Test Backend / 正規 ABI Test Plugin での検証を規定する。実機依存分は同上。
+- 変換精度・latency・Queue/RT/Memory/Polyphony 予算の数値確定。改訂本文の詳細が「予算を策定する」を要求しており、本 Issue の予算策定 Slice で実測に基づき決定する。
 - SysEx payload の中立語彙（capability 宣言のみ既存。輸送語彙は別 Slice）。
-- MIDI system / common / real-time message（clock・start/stop・MTC・song position）の語彙。transport 意味論は consumer 領域であり、計測された需要がないため Deferred とする（D7 参照）。
-- Acceptance が要求する検証 fixture の実装（本 Slice 完了後の Activation Slice で実施）。
+- MIDI system / common / real-time message（clock・start/stop・MTC・song position）の語彙。transport 意味論は consumer 領域であり、RF の generic scope にも含まれないため Deferred とする（D7 参照）。
+- Acceptance が要求する検証 fixture の実装（本 Issue の後続 Slice で実施。Deferred 表の「Acceptance fixture 義務」参照）。
 
 ## Crate Placement
 
@@ -117,13 +121,13 @@ Issue の「MIDI1 Source/Plugin Port と型混同禁止」は、次の 3 層で�
 2. **Capability 宣言**: device port と plugin adapter は受理可能な protocol / feature を型付きで宣言する（D8）。`supports_ump: bool` は「UMP transport を運べるか」の粗い宣言であり、MT `0x4` 対応・per-note 対応・timestamp 対応を区別できない。bool を残しつつ authoritative な typed feature 宣言を additive に追加する。
 3. **イベント語彙の protocol 制約**: MIDI2-only の variant（per-note controller、per-note pitch bend、per-note management、note attribute、RPN/NRPN first-class message）は MIDI1 wire からは生成不可能である。adapter は自身の ABI が表現できない variant を defined skip（カウント付き）し、silent drop・retarget しない。共有 variant（NoteOn 等）は canonical 幅で lossless に写像されるため dialect を event に持たせない（D3・D7 参照）。
 
-per-event の dialect tag は本 Slice では導入しない。理由: (a) `MidiEvent` 形状凍結の制約、(b) wire 上の group 排他性により dialect は port×group で一意、(c) 既知の dialect 依存 semantics は velocity-0 note-on のみで、D3 の規則で canonical 解釈を固定できる。実測で per-event dialect が必要な consumer が現れた場合は Deferred Concern として再検討する。
+per-event の dialect tag は本設計では導入しない。理由: (a) `MidiEvent` 形状凍結の制約、(b) wire 上の group 排他性により dialect は port×group で一意、(c) 既知の dialect 依存 semantics は velocity-0 note-on のみで、D3 の規則で canonical 解釈を固定できる。実測で per-event dialect が必要な consumer が現れた場合は Deferred Concern として再検討する。
 
 ### D3: UMP event model
 
 M2-104-UM v1.1.x の message type を確認済みである。
 
-| MT | 名称 | word 幅 | 本 Slice の扱い |
+| MT | 名称 | word 幅 | 本設計の扱い |
 |---|---|---|---|
 | `0x0` | Utility（timestamp / jitter reduction / no-op） | 32bit | timestamp message のみ契約化（D7）。jitter/no-op は transport 内部処理で event 化しない |
 | `0x1` | System Real-Time / Common（clock, start/stop/continue, MTC, song pos/select） | 32bit | Deferred（transport 意味論は consumer 領域） |
@@ -203,7 +207,7 @@ pub struct MpeAllocation {
 - 枯渇時の policy は consumer が宣言する enum（例: `RejectNew` / `StealOldest`）とし、暗黙の steal・暗黙の expression 喪失をしない。`RejectNew` 時はその note は per-note expression なしで発音し、欠落は report に記録する。
 - MPE member channel 上の event はすべて既存 `MidiKind` の channel-voice であり、group / channel がそのまま routing を担う。MPE 固有の wire 語彙は存在しない。
 - MIDI2 per-note expression → MPE member channel への lowering は **明示変換**（D6）のみで行う。allocation 未確立の note に対する per-note→channel remap は Unsupported であり、silent retarget しない。
-- Voice steal / channel allocation の fixture（Acceptance 要求）は、allocator が bounded・決定的・枯渇時に宣言 policy 通りに振る舞うことを検証する。fixture 実装は Activation Slice。
+- Voice steal / channel allocation の fixture（改訂本文の Acceptance 要求）は、allocator が bounded・決定的・枯渇時に宣言 policy 通りに振る舞うことを検証する。fixture 実装は本 Issue の後続 Slice。
 
 ### D5 補足: ChannelSet の表現
 
@@ -248,7 +252,7 @@ pub enum MidiConversionLoss {
 - UMP MT `0x0` の timestamp message は、backend が UMP timestamp の時間基準を宣言済み `ClockDomainId` に写像できる場合に限り、後続 event の `InputStamp` として適用する。写像できない場合は backend-native stamp（WinMM `dwParam2` 相当）または unstamped を維持し、`provides_timestamps=false` を正直に宣言する。
 - UMP timestamp は `ClockAnchor` / `map_stamp_to_frame` の権威を置き換えない。frame 写像は引き続き `ClockAnchor` 校正済み domain のみで行い、UMP timestamp を独自に frame へ直結しない。
 - provenance は既存 `TimestampProvenance`（`Carried` / `Estimated` / `Unknown` 相当）を再利用し、UMP-timestamp 由来の stamp を安易に `Carried` へ昇格しない。domain 未宣言なら `Estimated` 以下とする。
-- MIDI system / common / real-time message（MT `0x1`、MIDI1 の 0xF8 clock 等）は本 Slice の語彙に含めない。musical transport（tempo・position）の意味論は consumer（Synvelis）の領域であり、RF が汎用表現を持つ計測上の需要がまだない。需要が確認された時点で別 Slice とする（**未決・要実測**）。
+- MIDI system / common / real-time message（MT `0x1`、MIDI1 の 0xF8 clock 等）は本設計の語彙に含めない。musical transport（tempo・position）の意味論は consumer（Synvelis）の領域であり、RF の generic scope にも含まれない。需要が確認された時点で別 Slice とする（**未決・要実測**）。
 
 ### D8: Capability 契約
 
@@ -327,7 +331,7 @@ Device wire (MIDI1 bytes / UMP words)
 - `unsafe` 不使用。新規型は `Copy`・`Eq`/`Hash` 可能な範囲で derive。
 - `#[non_exhaustive]` を enum / 追加予定 struct に付与し、additive 拡張を型で保証する。
 - 全公開項目に `**RT contract:**` または通常契約の doc を付ける（既存規約踏襲）。
-- 本 Slice は文書のみ。検証は `mise run fmt-check` と prek file hygiene（trailing whitespace / EOF / mixed line endings / YAML / TOML）で足り、Rust test は対象外。
+- 本設計文書の変更は文書のみ。検証は `mise run fmt-check` と prek file hygiene（trailing whitespace / EOF / mixed line endings / YAML / TOML）で足り、Rust test は対象外。
 
 ## Risks and Trade-offs
 
@@ -344,25 +348,26 @@ Device wire (MIDI1 bytes / UMP words)
 
 | 項目 | 状態 | 理由 / 次のアクション |
 |---|---|---|
-| OS backend の UMP 対応 | **未決・要実測** | WinMM（現行選択）は UMP を運ばない。Windows MIDI Services / CoreMIDI / ALSA seq API 等の候補を実機で計測して選定。`docs/adr/select-midi-input-backend.md` の再検討が必要 |
-| Plugin ABI ごとの UMP / per-note / note expression 実対応 | **未決・要実測** | CLAP は clack に `Midi2Event`・`NoteExpressionEvent` が存在するが実 plugin での挙動は未検証。VST3 は UMP 概念自体がなく note expression event（`kNoteExpressionValueEvent`）と noteId の実対応は未検証。検証マトリクスを Activation Slice で作成 |
+| OS backend の UMP 対応 | **未決・要実測** | WinMM（現行選択）は UMP を運ばない。Windows MIDI Services / CoreMIDI / ALSA seq API 等の候補を本 Issue の後続 Slice で PoC・計測して選定。`docs/adr/select-midi-input-backend.md` の再検討が必要。改訂本文の検証方法に従い Windows は仮想 Endpoint / 正規 ABI Test Plugin を優先し、物理機器依存分は未保証範囲を明示するか後続 Issue へ分離 |
+| Plugin ABI ごとの UMP / per-note / note expression 実対応 | **未決・要実測** | CLAP は clack に `Midi2Event`・`NoteExpressionEvent` が存在するが実 plugin での挙動は未検証。VST3 は UMP 概念自体がなく note expression event（`kNoteExpressionValueEvent`）と noteId の実対応は未検証。検証マトリクスを本 Issue の後続 Slice で Test Backend / 正規 ABI Test Plugin を用いて作成 |
 | VST3 への MIDI2 semantic の写像 policy | **未決・要実測** | VST3 に UMP がないため、per-note expression を note expression event へ写すか legacy CC へ落とすかは plugin 実対応次第。silent narrowing を避ける写像規則を実測後に確定 |
-| 変換精度・latency 予算 | **未決・要実測** | `MidiConversionReport` の容量・変換関数の RT コスト上限は実測で決める |
-| MIDI system / common / real-time message 語彙 | Deferred | transport 意味論は consumer 領域。需要確認後に別 Slice |
+| 変換精度・latency・Queue/RT/Memory/Polyphony 予算 | **未決・要実測** | 改訂本文の詳細が予算策定を要求する。`MidiConversionReport` の容量・変換関数の RT コスト上限・queue/RT/Polyphony 予算は本 Issue の予算策定 Slice で実測に基づき決定 |
+| MIDI system / common / real-time message 語彙 | Deferred | transport 意味論は consumer 領域であり RF の generic scope 外。需要確認後に別 Slice |
 | SysEx / SysEx8 輸送語彙 | Deferred | `midi_sysex` capability 宣言のみ既存。payload 中立語彙は別 Slice |
 | per-event dialect tag | Deferred | D2 の通り現時点では不要。実測で区別需要が出た場合に再検討 |
 | wire codec の version negotiation 詳細 | impl Slice | additive sub-tag + 旧 decoder は Malformed 拒否で安全側。交渉機構の要否は実装時に判断 |
 | 型名・module 名の最終確定 | impl Slice | 本書の概念名（`NoteId`/`NoteTarget`/`MpeZone`/`MidiFeature` 等）は契約名。最終命名は実装時に既存規約へ整合させる |
-| Acceptance fixture 義務 | Activation 後 | 以下を検証する fixture を Activation Slice で実装: (a) MIDI1/2 混在 source の group 別 dialect 共存、(b) same-frame causal order、(c) Loop/Seek/Stop/hanging note での identity 解放、(d) MPE voice steal/channel allocation の枯渇 policy、(e) note-off 優先が identity 内でのみ効くこと、(f) capability 未宣言 feature の defined skip + counter |
-| Activation Gate | 未充足 | synvelis#130 の具体要件・対応 Device/Plugin・予算の実測が前提。本 Slice はその入力となる契約のみを提供 |
+| Acceptance fixture 義務 | 本 Issue の後続 Slice | 改訂本文の受入条件に基づき以下を検証する fixture を実装: (a) MIDI1/2 混在 source の group 別 dialect 共存、(b) same-frame causal order、(c) Loop/Seek/Stop/hanging note での identity 解放、(d) MPE voice steal/channel allocation の枯渇 policy、(e) note-off 優先が identity 内でのみ効くこと、(f) capability 未宣言 feature の defined skip + counter、(g) 不支持 port/plugin への無断 drop/retarget 防止と Loss/Error・Clock Error・RT NoAlloc/NoBlock・bounded queue の検証 |
+| 旧 Activation Gate 記述 | 履歴（失効） | 2026-12-11 改訂で廃止。旧本文・コメント・設計文書の Activation 待ち記述は履歴であり、現行の着手条件ではない |
 
 ## Verification Notes
 
-本 Slice は設計文書のみであり、以下を確認した。
+本設計文書の変更は文書のみであり、以下を確認した。
 
 - [x] Issue #317 の Generic scope 全項目（UMP/Group、Per-Note ID/Expression、MPE Zone/Channel Allocation、Timestamp/Clock Domain、Backend/Plugin Capability、型混同禁止、provenance、変換 Loss/Unsupported/Explicit、Queue/RT bounded/NoteOff priority/Voice identity）を設計上カバーした。
 - [x] 既存 MIDI 1.0 契約（`MidiEvent` 形状・`MidiKind` 既存 variant・ledger・merge・wire sub-tag）を変更しない additive 設計である。
-- [x] 実測依存項目（OS backend、Plugin ABI 実対応、変換予算、Activation）を「未決・要実測」として Deferred 表に明示した。
+- [x] Issue #317 の 2026-12-11 改訂（旧 Activation Gate・Consumer 実需待ち・Deferred 着手制限の廃止、PoC・予算策定・ADR・実装・検証までの独立進行）を反映し、旧 Activation 待ち記述を履歴として整理した。
+- [x] 実測依存項目（OS backend、Plugin ABI 実対応、変換予算）を「未決・要実測」として Deferred 表に明示し、本 Issue の後続 Slice の作業項目として位置付けた。
 - [x] UMP MT 値・MT `0x4` word 構造・per-note mechanism（registered/assignable controller、per-note pitch bend、per-note management、note attribute）を M2-104-UM 系の公開情報で照合した。opcode の最終値と attribute type 番号は impl Slice で仕様書原文と再照合する。
 - [x] product-neutral である: Synvelis 固有の note editor / take / comp 意味論を RF 語彙に持ち込まず、consumer 領域との境界を `docs/adr/synvelis-driven-generic-execution-boundaries.md` に整合させた。
 - [x] 検証: `mise run fmt-check`（`cargo fmt --all -- --check`）と prek file hygiene（trailing whitespace / end-of-file / mixed line endings / YAML / TOML）を Pass させた。Rust test は文書のみの変更のため対象外。
