@@ -302,10 +302,20 @@ fn child_msgs_decoded(ctx: &Ctx, hwnd: u64, mark: usize) -> Vec<ChildMouseMsg> {
 /// `MAKELPARAM` decode — signed client x in the low word, signed
 /// client y in the high word.
 fn lp_xy(lp: u32) -> (i32, i32) {
-    (
-        (lp & 0xFFFF) as u16 as i16 as i32,
-        ((lp >> 16) & 0xFFFF) as u16 as i16 as i32,
-    )
+    fn word(bits: u32) -> i32 {
+        i32::from((bits as u16).cast_signed())
+    }
+    (word(lp), word(lp >> 16))
+}
+
+/// Decode the `lp=0x…` payload of one dock journal line
+/// (`"{name} hwnd=0x… wp=0x… lp=0x…"`) into signed dock-client
+/// coordinates — the journal's record of where a real input event
+/// actually landed.
+fn dock_lp_xy(line: &str) -> Option<(i32, i32)> {
+    let lp_hex = line.split("lp=0x").nth(1)?;
+    let lp = u32::from_str_radix(lp_hex.trim(), 16).ok()?;
+    Some(lp_xy(lp))
 }
 
 /// `wParam` `MK_*` bits the pointer cases assert (winuser.h values —
@@ -1407,14 +1417,13 @@ fn run_pointer_seq(
 /// Emits one C2.2 wire-pointer row — `Pass` iff every wire reply
 /// succeeded AND the decoded child records contain `expected` as an
 /// ordered subsequence AND `extra_ok` accepts them.
-#[expect(clippy::too_many_arguments)]
 fn emit_pointer_row(
     ctx: &mut Ctx,
     sub: &str,
     result: &Result<Vec<ChildMouseMsg>, String>,
     expected: &[&str],
     extra_ok: impl Fn(&[ChildMouseMsg]) -> bool,
-    extra_metrics: serde_json::Value,
+    extra_metrics: &serde_json::Value,
     detail: &str,
 ) {
     let (verdict, metrics) = match result {
@@ -1494,7 +1503,7 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
                 .find(|m| m.msg == "WM_MOUSEMOVE")
                 .is_some_and(|m| lp_near(m.lp, center_child, 4))
         },
-        json!({"event_client": [px, py], "expected_child_client": [center_child.0, center_child.1], "child_origin_in_container": origin}),
+        &json!({"event_client": [px, py], "expected_child_client": [center_child.0, center_child.1], "child_origin_in_container": origin}),
         "wire v17 SendGuiPointer(Move) synthesizes WM_MOUSEMOVE into the concealed plugin HWND — lParam carries the child-client coordinates a physical cursor at the same spot would produce",
     );
 
@@ -1530,7 +1539,7 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
                     .find(|m| m.msg == "WM_LBUTTONUP")
                     .is_some_and(|m| m.wp & MK_LBUTTON_BIT == 0)
         },
-        json!({"expected_child_client": [center_child.0, center_child.1]}),
+        &json!({"expected_child_client": [center_child.0, center_child.1]}),
         "wire v17 SendGuiPointer delivers a synthesized left click — WM_LBUTTONDOWN carries MK_LBUTTON, WM_LBUTTONUP does not, matching the OS wParam transition",
     );
 
@@ -1566,7 +1575,7 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
                     .find(|m| m.msg == "WM_RBUTTONUP")
                     .is_some_and(|m| m.wp & MK_RBUTTON_BIT == 0)
         },
-        json!({}),
+        &json!({}),
         "wire v17 SendGuiPointer delivers a synthesized right click — WM_RBUTTONDOWN/UP with the MK_RBUTTON transition",
     );
 
@@ -1602,7 +1611,7 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
                     .find(|m| m.msg == "WM_MBUTTONUP")
                     .is_some_and(|m| m.wp & MK_MBUTTON_BIT == 0)
         },
-        json!({}),
+        &json!({}),
         "wire v17 SendGuiPointer delivers a synthesized middle click — WM_MBUTTONDOWN/UP with the MK_MBUTTON transition",
     );
 
@@ -1653,7 +1662,7 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
                 .find(|m| m.msg == "WM_LBUTTONDBLCLK")
                 .is_some_and(|m| m.wp & MK_LBUTTON_BIT != 0)
         },
-        json!({}),
+        &json!({}),
         "wire v17 SendGuiPointer(DoubleClick) synthesizes WM_LBUTTONDBLCLK in the OS double-click stream position — the dock/host owns the double-click decision, the adapter only delivers it",
     );
 
@@ -1700,7 +1709,7 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
                     .find(|m| m.msg == "WM_LBUTTONUP")
                     .is_some_and(|m| lp_near(m.lp, end_child, 4))
         },
-        json!({"drag_end_child_client": [end_child.0, end_child.1]}),
+        &json!({"drag_end_child_client": [end_child.0, end_child.1]}),
         "wire v17 SendGuiPointer drag — held-button state rides wParam: WM_MOUSEMOVE during the drag carries MK_LBUTTON and tracks the moving client point",
     );
 
@@ -1725,12 +1734,12 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
             wheels.len() == 2
                 && wheels
                     .first()
-                    .is_some_and(|m| ((m.wp >> 16) as u16 as i16) as i32 == 120)
+                    .is_some_and(|m| i32::from(((m.wp >> 16) as u16).cast_signed()) == 120)
                 && wheels
                     .get(1)
-                    .is_some_and(|m| ((m.wp >> 16) as u16 as i16) as i32 == -120)
+                    .is_some_and(|m| i32::from(((m.wp >> 16) as u16).cast_signed()) == -120)
         },
-        json!({"note": "WM_MOUSEWHEEL lParam is screen-space — not client-asserted"}),
+        &json!({"note": "WM_MOUSEWHEEL lParam is screen-space — not client-asserted"}),
         "wire v17 SendGuiPointer(Wheel) synthesizes WM_MOUSEWHEEL — signed detent delta in the wParam high word, both directions",
     );
 
@@ -1764,7 +1773,7 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
                 .find(|m| m.msg == "WM_LBUTTONDOWN")
                 .is_some_and(|m| m.wp & MK_CONTROL_BIT != 0)
         },
-        json!({"modifiers": "COMMAND", "mapped_mk": "MK_CONTROL", "dropped": "ALTERNATE has no MK_* slot — documented lossy leg"}),
+        &json!({"modifiers": "COMMAND", "mapped_mk": "MK_CONTROL", "dropped": "ALTERNATE has no MK_* slot — documented lossy leg"}),
         "wire v17 SendGuiPointer carries GuiModifiers into the synthesized wParam — COMMAND surfaces as MK_CONTROL on the Win32 leg",
     );
 
@@ -1796,7 +1805,7 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
                 .find(|m| m.msg == "WM_LBUTTONDOWN")
                 .is_some_and(|m| m.wp & MK_SHIFT_BIT != 0)
         },
-        json!({"modifiers": "SHIFT", "mapped_mk": "MK_SHIFT"}),
+        &json!({"modifiers": "SHIFT", "mapped_mk": "MK_SHIFT"}),
         "wire v17 SendGuiPointer carries GuiModifiers::SHIFT into the synthesized wParam as MK_SHIFT",
     );
 
@@ -1825,16 +1834,160 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
         "wire-pointer-out-of-bounds",
         &res,
         &[],
-        |msgs| msgs.is_empty(),
-        json!({"event_client": [4000.0, 4000.0], "container_client": [cw, ch]}),
+        <[ChildMouseMsg]>::is_empty,
+        &json!({"event_client": [4000.0, 4000.0], "container_client": [cw, ch]}),
         "wire v17 SendGuiPointer outside the container's client bounds is a defined drop — Ok reply, no message reaches the plugin HWND (an uncaptured surface gets no out-of-bounds pointer messages)",
     );
 
+    // -- origin exact -- (0,0) is a valid client coordinate, not a
+    // size: the position conversion must NOT floor it to (1,1) the
+    // way the size conversion does. lParam must decode to exactly
+    // (0,0) in child-client space (child origin measured at
+    // container-client (0,0) by the earlier rows).
+    let res = run_pointer_seq(
+        ctx,
+        &[
+            (
+                GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+                0.0,
+                0.0,
+                none,
+            ),
+            (
+                GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+                0.0,
+                0.0,
+                none,
+            ),
+        ],
+    );
+    emit_pointer_row(
+        ctx,
+        "wire-pointer-origin-exact",
+        &res,
+        &["WM_LBUTTONDOWN", "WM_LBUTTONUP"],
+        |msgs| {
+            msgs.iter()
+                .find(|m| m.msg == "WM_LBUTTONDOWN")
+                .is_some_and(|m| lp_xy(m.lp) == (0, 0))
+        },
+        &json!({"event_client": [0.0, 0.0], "expected_child_client": [0, 0]}),
+        "wire v17 SendGuiPointer at client (0,0) delivers at exactly (0,0) — position conversion keeps zero (no size-style floor to 1)",
+    );
+
+    // -- negative coords -- valid wire data (the codec carries
+    // negative positions; the roundtrip test itself uses y=-12.25)
+    // must hit-test OUTSIDE and drop, never clamp inside. Before the
+    // gui_coord fix this point floored to (1,1) and delivered.
+    let res = run_pointer_seq(
+        ctx,
+        &[
+            (
+                GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+                -100.0,
+                -100.0,
+                none,
+            ),
+            (
+                GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+                -100.0,
+                -100.0,
+                none,
+            ),
+        ],
+    );
+    emit_pointer_row(
+        ctx,
+        "wire-pointer-negative-out-of-bounds",
+        &res,
+        &[],
+        <[ChildMouseMsg]>::is_empty,
+        &json!({"event_client": [-100.0, -100.0]}),
+        "wire v17 SendGuiPointer at negative client coords is a defined drop — Ok reply, zero child records (negatives are coordinates, not sizes: no floor-clamp into the surface)",
+    );
+
+    // -- sub-pixel / edge rounding -- f64 positions round to device
+    // pixels like every other coord path: (0.4,0.4) and (-0.4,-0.4)
+    // both land on (0,0); (cw-1.5,ch-1.5) lands on the last inside
+    // pixel; (cw-0.5,ch-0.5) rounds to (cw,ch) — outside — and drops.
+    let inside_corner = to_child(f64::from(cw) - 1.0, f64::from(ch) - 1.0);
+    let res = run_pointer_seq(
+        ctx,
+        &[
+            (GuiPointerKind::Move, 0.4, 0.4, none),
+            (GuiPointerKind::Move, -0.4, -0.4, none),
+            (
+                GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+                f64::from(cw) - 1.5,
+                f64::from(ch) - 1.5,
+                none,
+            ),
+            (
+                GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+                f64::from(cw) - 1.5,
+                f64::from(ch) - 1.5,
+                none,
+            ),
+            (
+                GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+                f64::from(cw) - 0.5,
+                f64::from(ch) - 0.5,
+                none,
+            ),
+            (
+                GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+                f64::from(cw) - 0.5,
+                f64::from(ch) - 0.5,
+                none,
+            ),
+        ],
+    );
+    emit_pointer_row(
+        ctx,
+        "wire-pointer-subpixel-edge",
+        &res,
+        &[
+            "WM_MOUSEMOVE",
+            "WM_MOUSEMOVE",
+            "WM_LBUTTONDOWN",
+            "WM_LBUTTONUP",
+        ],
+        |msgs| {
+            let moves: Vec<&ChildMouseMsg> =
+                msgs.iter().filter(|m| m.msg == "WM_MOUSEMOVE").collect();
+            let downs: Vec<&ChildMouseMsg> =
+                msgs.iter().filter(|m| m.msg == "WM_LBUTTONDOWN").collect();
+            moves.len() == 2
+                && moves.iter().all(|m| lp_xy(m.lp) == (0, 0))
+                && downs.len() == 1
+                && downs
+                    .first()
+                    .is_some_and(|m| lp_near(m.lp, inside_corner, 2))
+        },
+        &json!({
+            "subpixel_to_origin": [[0.4, 0.4], [-0.4, -0.4]],
+            "inside_last_pixel": [f64::from(cw) - 1.5, f64::from(ch) - 1.5],
+            "outside_edge": [f64::from(cw) - 0.5, f64::from(ch) - 0.5],
+            "expected_inside_child_client": [inside_corner.0, inside_corner.1],
+        }),
+        "wire v17 SendGuiPointer sub-pixel positions round to device pixels — ±0.4 lands on (0,0), the last inside pixel delivers, the rounded-outside edge drops",
+    );
+
     // -- occlusion contrast — the capstone row: the SAME screen
-    // point (container client center, covered by the topmost dock)
-    // receives a wire click that IS delivered and a real OS click
-    // that is NOT. This is the Phase 3 claim in one row.
-    let (sx, sy) = rect_center(&client);
+    // pixel (the wire event's own delivered device point, covered by
+    // the topmost dock) receives a wire click that IS delivered and
+    // a real OS click that is NOT. The real arm injects at the wire
+    // arm's delivered screen coordinate — container client origin +
+    // the gui_coord-rounded event point — so both arms provably hit
+    // the identical pixel, not merely the same occluded region.
+    // The wire arm's delivered device point is `gui_coord`'s rounding
+    // of the event coords; its screen position is the client-rect
+    // origin plus that point — the same transform the runner's
+    // `ClientToScreen` performs.
+    let (sx, sy) = (
+        client.left + px.round() as i32,
+        client.top + py.round() as i32,
+    );
     let mark_wire = ctx.child_mark();
     let wire_down = wire_pointer(
         ctx,
@@ -1852,10 +2005,15 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
     );
     settle(300);
     let wire_msgs = child_msgs_decoded(ctx, ctx.editor, mark_wire);
-    // Real OS arm at the identical screen point.
+    // Real OS arm at the identical screen point. The cursor is
+    // positioned with `GetCursorPos` verification (absolute
+    // normalized coords are many-to-one at pixel edges — the first
+    // guess can land one pixel off), and the dock journal's own
+    // `lParam` decodes where the click actually landed, so the Pass
+    // oracle requires BOTH read-backs to equal the asserted pixel.
     let mark_real = ctx.child_mark();
     ctx.dock.take_inputs();
-    let _ = win32::inject_mouse_move(sx, sy);
+    let cursor_actual = win32::move_cursor_exact(sx, sy);
     settle(80);
     let _ = win32::inject_mouse_button(MouseButton::Left, true);
     settle(60);
@@ -1873,10 +2031,41 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
                 || m.msg == "WM_MOUSEWHEEL"
         })
         .collect();
-    let dock_got_click = dock_inputs.iter().any(|l| l.starts_with("WM_LBUTTONDOWN"));
+    // The dock journal's `WM_LBUTTONDOWN` `lParam` is the ground
+    // truth of where the real click landed — decode it to
+    // dock-client coords and map through the dock's client origin.
+    let dock_origin = win32::client_screen_rect(ctx.dock.hwnd())
+        .ok()
+        .map(|r| (r.left, r.top));
+    let real_click_screen = dock_inputs
+        .iter()
+        .find(|l| l.starts_with("WM_LBUTTONDOWN"))
+        .and_then(|l| dock_lp_xy(l))
+        .and_then(|(lx, ly)| dock_origin.map(|(ox, oy)| (ox + lx, oy + ly)));
+    // The wire arm's own delivered pixel — decode each click
+    // message's child-client `lParam`, map back through the measured
+    // editor origin and the container client origin, and require the
+    // SAME asserted screen pixel the real arm verified. A wire-side
+    // drift fails the row exactly like a real-side one — the oracle
+    // binds both arms to the asserted point, no tolerance.
+    let wire_click_screen = |msg_name: &str| -> Option<(i32, i32)> {
+        wire_msgs.iter().find(|m| m.msg == msg_name).and_then(|m| {
+            let (lx, ly) = lp_xy(m.lp);
+            origin.map(|(ox, oy)| (client.left + ox + lx, client.top + oy + ly))
+        })
+    };
+    let wire_down_screen = wire_click_screen("WM_LBUTTONDOWN");
+    let wire_up_screen = wire_click_screen("WM_LBUTTONUP");
     let wire_ok = wire_down.is_ok() && wire_up.is_ok();
     let wire_delivered = ordered_subsequence(&wire_msgs, &["WM_LBUTTONDOWN", "WM_LBUTTONUP"]);
-    let verdict = if wire_ok && wire_delivered && real_mouse.is_empty() && dock_got_click {
+    let verdict = if wire_ok
+        && wire_delivered
+        && real_mouse.is_empty()
+        && wire_down_screen == Some((sx, sy))
+        && wire_up_screen == Some((sx, sy))
+        && cursor_actual == Some((sx, sy))
+        && real_click_screen == Some((sx, sy))
+    {
         "Pass"
     } else {
         "Fail"
@@ -1890,6 +2079,11 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
         json!({
             "screen_point": [sx, sy],
             "container_client_point": [px, py],
+            "wire_device_client_point": [px.round() as i32, py.round() as i32],
+            "cursor_pos_verified": cursor_actual.map(|p| [p.0, p.1]),
+            "real_click_screen_point": real_click_screen.map(|p| [p.0, p.1]),
+            "wire_down_screen_point": wire_down_screen.map(|p| [p.0, p.1]),
+            "wire_up_screen_point": wire_up_screen.map(|p| [p.0, p.1]),
             "wire_replies": [format!("{wire_down:?}"), format!("{wire_up:?}")],
             "wire_child_msgs": msgs_json(&wire_msgs),
             "real_os_child_msgs": msgs_json(&real_child),
@@ -1897,7 +2091,7 @@ fn case_c2_2_pointer(ctx: &mut Ctx) {
                 l.starts_with("WM_LBUTTON") || l.starts_with("WM_MOUSE")
             }).collect::<Vec<_>>(),
         }),
-        "capstone: at the same dock-covered screen point, wire v17 SendGuiPointer delivers WM_LBUTTONDOWN/UP into the concealed plugin HWND while a real SendInput click lands on the topmost dock and reaches no plugin window — message synthesis bypasses occlusion by construction",
+        "capstone: at the identical screen pixel (the wire event's own delivered device point, dock-covered), wire v17 SendGuiPointer delivers WM_LBUTTONDOWN/UP into the concealed plugin HWND — its decoded lParam mapped through the measured editor origin equals the asserted pixel — while a real SendInput click, GetCursorPos- and dock-journal-verified at that same pixel, lands on the topmost dock and reaches no plugin window; message synthesis bypasses occlusion by construction",
     );
 }
 

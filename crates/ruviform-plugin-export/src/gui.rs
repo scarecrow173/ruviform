@@ -691,7 +691,9 @@ fn mouse_lparam(x: i32, y: i32) -> isize {
 /// `SendGuiPointer` delivery: synthesizes the platform's pointer
 /// messages into the plugin GUI surface. `x`/`y` arrive in
 /// container-client logical units (the `GuiSize` convention — mapped
-/// 1:1 onto device pixels like `SetGuiSize`); the hit-test finds the
+/// 1:1 onto device pixels, but through [`gui_coord`], not the
+/// size-flooring [`gui_len`]: `0` and negatives stay meaningful
+/// coordinates); the hit-test finds the
 /// deepest visible descendant under the point and the message lands
 /// there carrying that child's client coordinates — exactly where a
 /// physical click at the same spot would land were this surface
@@ -716,8 +718,9 @@ fn deliver_pointer(surface: &mut GuiSurface, event: GuiPointerEvent) {
         // revision does not name carry no button transition.
         _ => {}
     }
-    let x = gui_len(event.x);
-    let y = gui_len(event.y);
+    let (Some(x), Some(y)) = (gui_coord(event.x), gui_coord(event.y)) else {
+        return;
+    };
     // SAFETY: `pt` is a valid POINT on the stack; `RealChildWindowFromPoint`
     // takes the parent's client coordinates and searches only this
     // window's own descendant tree — never the desktop z-order.
@@ -916,6 +919,25 @@ fn gui_len(logical: f64) -> i32 {
             1
         }
     }
+}
+
+/// Logical-unit → device-pixel conversion for pointer *positions* —
+/// deliberately NOT [`gui_len`]: a size floors at 1 device pixel, but
+/// a position's `0` and negatives are meaningful client coordinates
+/// (the surface's own origin and its out-of-bounds drop region). Only
+/// non-finite or out-of-`i32` values have no representation and drop;
+/// the wire codec already rejects non-finite, so `None` here is the
+/// runner's own defensive bound for a directly-constructed event.
+fn gui_coord(logical: f64) -> Option<i32> {
+    if !logical.is_finite() {
+        return None;
+    }
+    let rounded = logical.round();
+    if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&rounded) {
+        return None;
+    }
+    #[expect(clippy::cast_possible_truncation)]
+    Some(rounded as i32)
 }
 
 /// `SetWindowLongPtrW(GWLP_HWNDPARENT)` — the owner association the
