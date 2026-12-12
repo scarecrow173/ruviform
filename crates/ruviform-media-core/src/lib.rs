@@ -98,7 +98,8 @@ pub use midi2::{
     ChannelSet, ChannelSetIter, GroupDialectKind, MIDI_CONVERSION_LOSS_CAPACITY,
     MidiConversionLoss, MidiConversionReport, MidiFeature, MidiFeatureSet, MidiFidelity, MidiField,
     MpeAllocError, MpeAllocOutcome, MpeAllocation, MpeAllocator, MpeExhaustionPolicy, MpeZone,
-    MpeZoneError, MpeZoneId, UMP_DECODE_EVENT_CAPACITY, UmpDecode, UmpDecoder, transcode_to_midi1,
+    MpeZoneError, MpeZoneId, UMP_DECODE_EVENT_CAPACITY, UMP_PENDING_ATTRIBUTE_CAPACITY, UmpDecode,
+    UmpDecoder, UmpEncode, UmpEncoder, transcode_to_midi1,
 };
 pub use music::{
     BeatPosition, MusicalPosition, MusicalTimeInfo, PPQN, Ppqn, TempoEvent, TempoMap,

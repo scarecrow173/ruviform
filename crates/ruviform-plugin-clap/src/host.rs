@@ -193,8 +193,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use clack_common::events::event_types::{
-    MidiEvent as ClapMidiEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent, TransportEvent,
-    TransportFlags,
+    Midi2Event, MidiEvent as ClapMidiEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent,
+    TransportEvent, TransportFlags,
 };
 use clack_common::events::io::{EventBuffer, OutputEventBuffer, OutputEvents, TryPushError};
 use clack_common::events::spaces::CoreEventSpace;
@@ -231,7 +231,9 @@ use clack_host::process::{PluginAudioConfiguration, PluginAudioProcessor};
 use clack_plugin::extensions::prelude::clap_plugin;
 
 use ruviform_audio_core::ChannelLayout;
-use ruviform_media_core::{MidiEvent, MidiGroup, MidiKind, MidiValue, TransportStatus};
+use ruviform_media_core::{
+    MidiEvent, MidiGroup, MidiKind, MidiValue, TransportStatus, UmpEncode, UmpEncoder,
+};
 use ruviform_plugin_core::wire::{WIRE_MAX_FRAMES, WIRE_MAX_STRING_BYTES};
 use ruviform_plugin_core::{
     AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole,
@@ -1212,6 +1214,8 @@ struct ClapPlugin {
     report_sort_scratch: Vec<Event>,
     /// Report-path skip/refusal counters — see [`ReportStats`].
     report_stats: ReportStats,
+    /// Input-path MIDI skip counters — see [`InputMidiStats`].
+    input_midi_stats: InputMidiStats,
     /// Param notices produced on the `process` path (gesture output
     /// events, Issue #912) — accumulated across blocks until
     /// `drain_param_notices` moves them out. Reserved at `prepare`
@@ -1290,6 +1294,7 @@ impl ClapPlugin {
             pending_reports: Vec::new(),
             report_sort_scratch: Vec::new(),
             report_stats: ReportStats::new(),
+            input_midi_stats: InputMidiStats::new(),
             pending_param_notices: Vec::new(),
             pending_param_notices_dropped: 0,
             gui: None,
@@ -1652,55 +1657,127 @@ fn midi_bytes(midi: &MidiEvent) -> Option<[u8; 3]> {
     }
 }
 
-/// Pushes one canonical [`EventKind::Midi`] into the input buffer —
-/// `NoteOn`/`NoteOff` as structured note events (the idiomatic CLAP
-/// delivery), every other channel-voice kind as a raw
-/// [`ClapMidiEvent`]. Kinds with no MIDI 1.0 encoding are dropped by
-/// definition — as are `group != 0` events: CLAP `port_index` is the
-/// plugin's declared MIDI port, not the UMP group, and guessing a
-/// mapping would be a silent retarget (Issue #317).
-fn push_midi_event(buffer: &mut EventBuffer, midi: &MidiEvent, offset: u32) {
-    if midi.group != MidiGroup::ZERO {
-        return;
-    }
-    let channel = midi.channel.get();
-    match midi.kind {
-        MidiKind::NoteOn { key, velocity } => {
-            buffer.push(&NoteOnEvent::new(
-                offset,
-                note_pckn(channel, key.get()),
-                unit_f64(velocity),
-            ));
-        }
-        MidiKind::NoteOff { key, velocity } => {
-            buffer.push(&NoteOffEvent::new(
-                offset,
-                note_pckn(channel, key.get()),
-                unit_f64(velocity),
-            ));
-        }
-        _ => {
-            if let Some(data) = midi_bytes(midi) {
-                buffer.push(&ClapMidiEvent::new(offset, 0, data));
+/// Kinds the legacy MIDI 1.0 delivery covers — the structured note
+/// events plus the [`midi_bytes`] raw-byte set. Everything else —
+/// MIDI 2.0-only vocabulary and `group != 0` channel voice — encodes
+/// as a UMP MT `0x4` packet through [`UmpEncoder`].
+fn is_midi1_channel_voice(kind: &MidiKind) -> bool {
+    matches!(
+        kind,
+        MidiKind::NoteOn { .. }
+            | MidiKind::NoteOff { .. }
+            | MidiKind::ControlChange { .. }
+            | MidiKind::PitchBend { .. }
+            | MidiKind::PolyPressure { .. }
+            | MidiKind::ChannelPressure { .. }
+            | MidiKind::ProgramChange { .. }
+    )
+}
+
+/// Pushes one canonical [`EventKind::Midi`] into the input buffer.
+///
+/// Delivery law (Issue #317 encode slice): a group-0 shared
+/// channel-voice kind with no pending note attribute keeps the MIDI
+/// 1.0 delivery — `NoteOn`/`NoteOff` as structured note events (the
+/// idiomatic CLAP delivery), the rest as raw [`ClapMidiEvent`]
+/// bytes — the form plugins already read. Everything else encodes
+/// as a CLAP `Midi2` event carrying a UMP MT `0x4` packet: the
+/// MIDI 2.0-only vocabulary (per-note controllers, per-note pitch
+/// bend, per-note management, registered controllers, banked
+/// program change), `group != 0` channel voice — the group travels inside
+/// the packet words, never in CLAP `port_index`, which stays `0`
+/// (the bridge exposes a single event stream; port routing is the
+/// plugin's declared MIDI port, not the UMP group) — and note
+/// on/offs that must carry a pending attribute, since the attribute
+/// is an inline field of the note packet and cannot ride the MIDI
+/// 1.0 forms. `NoteExpression` has no UMP form — a counted defined
+/// skip. CLAP 1.2 exposes no event-input capability query in this
+/// binding, so delivery is per-event richest-faithful: shared
+/// vocabulary keeps its established form, everything MIDI 1.0
+/// cannot express travels as UMP.
+fn push_midi_event(
+    buffer: &mut EventBuffer,
+    ump: &mut UmpEncoder,
+    stats: &mut InputMidiStats,
+    midi: &MidiEvent,
+    offset: u32,
+) {
+    // A pending attribute forces its note through UMP — splitting
+    // the attribute from its note would be the silent attribute
+    // loss the wire contract forbids.
+    let stranded = matches!(
+        midi.kind,
+        MidiKind::NoteOn { key, .. } | MidiKind::NoteOff { key, .. }
+            if ump.has_pending_attribute(midi.group, midi.channel, key)
+    );
+    if midi.group == MidiGroup::ZERO && is_midi1_channel_voice(&midi.kind) && !stranded {
+        let channel = midi.channel.get();
+        match midi.kind {
+            MidiKind::NoteOn { key, velocity } => {
+                buffer.push(&NoteOnEvent::new(
+                    offset,
+                    note_pckn(channel, key.get()),
+                    unit_f64(velocity),
+                ));
+                stats.translated += 1;
+            }
+            MidiKind::NoteOff { key, velocity } => {
+                buffer.push(&NoteOffEvent::new(
+                    offset,
+                    note_pckn(channel, key.get()),
+                    unit_f64(velocity),
+                ));
+                stats.translated += 1;
+            }
+            _ => {
+                if let Some(data) = midi_bytes(midi) {
+                    buffer.push(&ClapMidiEvent::new(offset, 0, data));
+                    stats.translated += 1;
+                } else {
+                    // Unreachable for the guarded kinds — counted
+                    // anyway so the skip law stays total.
+                    stats.skipped += 1;
+                }
             }
         }
+        return;
+    }
+    match ump.encode(midi) {
+        UmpEncode::Packet { words } => {
+            buffer.push(&Midi2Event::new(offset, 0, [words[0], words[1], 0, 0]));
+            stats.translated += 1;
+        }
+        UmpEncode::PendingAttribute => stats.translated += 1,
+        // `UmpEncoder::skipped` already counted this defined skip.
+        UmpEncode::Skipped => {}
+        // A future `UmpEncode` variant lands here — count it rather
+        // than silently dropping.
+        _ => stats.skipped += 1,
     }
 }
 
 /// Neutral → CLAP event translation into the persistent input buffer:
 /// `EventKind::ParamValue` (normalized) → `ParamValueEvent` (plain via
 /// the cached [`ParamInfo`]'s `denormalize`); `EventKind::Midi` →
-/// structured note events or raw MIDI bytes (see [`push_midi_event`]).
-/// Unknown parameter ids, non-event kinds, out-of-block offsets and
-/// events past [`MAX_EVENTS_PER_BLOCK`] are dropped by definition —
-/// the buffer never grows on the RT path.
+/// structured note events, raw MIDI bytes or UMP `Midi2` packets
+/// (see [`push_midi_event`]). Unknown parameter ids, non-event kinds,
+/// out-of-block offsets and events past [`MAX_EVENTS_PER_BLOCK`] are
+/// dropped by definition — the buffer never grows on the RT path.
+/// MIDI defined skips accumulate in `stats` (see [`InputMidiStats`]).
 fn push_events(
     buffer: &mut EventBuffer,
     params: &[ParamInfo],
     events: EventList<'_>,
     frames: usize,
+    stats: &mut InputMidiStats,
 ) {
     buffer.clear();
+    // One encoder per block: pending note attributes are transient
+    // state whose attribute→note contract shares a frame offset, so
+    // a legitimate pair cannot straddle a block boundary — and a
+    // fresh encoder makes transport discontinuities (loop/seek/stop)
+    // free, since stale attributes cannot leak across them.
+    let mut ump = UmpEncoder::new();
     let frame_bound = u32::try_from(frames).unwrap_or(u32::MAX);
     for event in events.iter().take(MAX_EVENTS_PER_BLOCK) {
         if event.frame_offset() >= frame_bound {
@@ -1721,10 +1798,17 @@ fn push_events(
                     info.denormalize(param.value),
                 ));
             }
-            EventKind::Midi(midi) => push_midi_event(buffer, &midi, event.frame_offset()),
+            EventKind::Midi(midi) => {
+                push_midi_event(buffer, &mut ump, stats, &midi, event.frame_offset());
+            }
             _ => {}
         }
     }
+    // Encoder-internal skips (overflow, displacement, unencodable
+    // kinds) plus attributes whose note never arrived — counted
+    // defined skips, never silent.
+    stats.skipped +=
+        u64::from(ump.skipped()) + u64::try_from(ump.pending_count()).unwrap_or(u64::MAX);
 }
 
 /// Neutral [`TransportInfo`] → CLAP [`TransportEvent`] — the inverse
@@ -1820,6 +1904,33 @@ fn transport_event(info: &TransportInfo) -> TransportEvent {
 // ---------------------------------------------------------------------------
 // Output reports (plugin → host event drain, Issue #842)
 // ---------------------------------------------------------------------------
+
+/// Input-direction MIDI counters — the host→plugin share of the
+/// defined skip law, the [`ReportStats`] mirror for `push_events`.
+/// Cumulative across blocks; diagnostic state, never reset by the
+/// bridge itself.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct InputMidiStats {
+    /// Canonical MIDI events accepted into the plugin input buffer —
+    /// structured note events, raw MIDI bytes, UMP `Midi2` packets, or
+    /// attributes staged as pending note-attribute state.
+    translated: u64,
+    /// Canonical MIDI events defined-skipped — `NoteExpression` (no
+    /// UMP form), reserved registered per-note controller indices,
+    /// encoder pending-table overflow/displacement, or attributes
+    /// still pending at block end.
+    skipped: u64,
+}
+
+impl InputMidiStats {
+    /// Zeroed counters.
+    const fn new() -> Self {
+        Self {
+            translated: 0,
+            skipped: 0,
+        }
+    }
+}
 
 /// Report-path counters — the observable side of the defined
 /// skip/refusal law, cumulative across blocks (the VST3 bridge's
@@ -2126,7 +2237,13 @@ impl PluginProcessor for ClapPlugin {
                 }));
 
         let params = self.routing_params.as_deref().unwrap_or(self.params);
-        push_events(&mut self.input_events, params, events, frames);
+        push_events(
+            &mut self.input_events,
+            params,
+            events,
+            frames,
+            &mut self.input_midi_stats,
+        );
         let input_events = self.input_events.as_input();
         // Plugin output events land in the persistent bounded buffer —
         // pushes past the count/byte bounds are refused (the plugin
@@ -3416,7 +3533,8 @@ mod tests {
 
     /// Neutral `EventKind::Midi` must reach the CLAP input buffer —
     /// `NoteOn`/`NoteOff` as structured note events, CC as raw MIDI
-    /// bytes. This is the fixture-facing half of the MIDI bridge the
+    /// bytes, `group != 0` channel voice as a UMP `Midi2` packet.
+    /// This is the fixture-facing half of the MIDI bridge the
     /// `test_instrument` L1 oracle exercises end to end.
     #[test]
     fn push_events_encodes_midi_kinds() {
@@ -3459,9 +3577,9 @@ mod tests {
                     },
                 }),
             ),
-            // `group != 0` has no CLAP `port_index` mapping — a
-            // defined drop, never a silent retarget onto port 0
-            // (Issue #317).
+            // `group != 0` has no MIDI 1.0 encoding — it travels as a
+            // UMP MT `0x4` packet inside a CLAP `Midi2` event, the
+            // group carried in the packet words (Issue #317).
             Event::new(
                 12,
                 EventKind::Midi(MidiEvent {
@@ -3476,7 +3594,8 @@ mod tests {
         ];
         let list = EventList::new(&events, FRAMES_U32).unwrap();
         let mut buffer = EventBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
-        push_events(&mut buffer, &[], list, FRAMES);
+        let mut stats = InputMidiStats::new();
+        push_events(&mut buffer, &[], list, FRAMES, &mut stats);
         let input = buffer.as_input();
         let kinds: Vec<_> = input
             .iter()
@@ -3485,11 +3604,212 @@ mod tests {
                     CoreEventSpace::NoteOn(_) => "note_on",
                     CoreEventSpace::NoteOff(_) => "note_off",
                     CoreEventSpace::Midi(_) => "midi",
+                    CoreEventSpace::Midi2(_) => "midi2",
                     _ => "other",
                 })
             })
             .collect();
-        assert_eq!(kinds, ["note_on", "note_off", "midi"]);
+        assert_eq!(kinds, ["note_on", "note_off", "midi", "midi2"]);
+        assert_eq!(stats.translated, 4);
+        assert_eq!(stats.skipped, 0);
+    }
+
+    /// The five-event fixture for
+    /// [`push_events_encodes_midi2_vocabulary_as_ump`]: MIDI 2.0-only
+    /// vocabulary on group 0, a banked program change, an
+    /// attribute→note pair whose note must ride UMP, and a
+    /// registered controller on a nonzero group.
+    fn midi2_vocabulary_events() -> [Event; 5] {
+        use ruviform_media_core::{
+            MidiBankSelect, MidiChannel, MidiController14, MidiControllerSpace, MidiEvent,
+            MidiGroup, MidiKind, MidiProgram, NoteKey, PerNoteController,
+        };
+
+        let midi = |offset, group: u8, channel: u8, kind| {
+            Event::new(
+                offset,
+                EventKind::Midi(MidiEvent {
+                    group: MidiGroup::new(group).unwrap(),
+                    channel: MidiChannel::new(channel).unwrap(),
+                    kind,
+                }),
+            )
+        };
+        [
+            midi(
+                0,
+                0,
+                0,
+                MidiKind::PerNoteControlChange {
+                    key: NoteKey::new(60).unwrap(),
+                    controller: PerNoteController {
+                        space: MidiControllerSpace::Registered,
+                        index: 1,
+                    },
+                    value: 0x0000_1234,
+                },
+            ),
+            midi(
+                4,
+                0,
+                0,
+                MidiKind::BankedProgramChange {
+                    program: MidiProgram::new(5).unwrap(),
+                    bank_msb: MidiBankSelect::new(1).unwrap(),
+                    bank_lsb: MidiBankSelect::new(2).unwrap(),
+                },
+            ),
+            midi(
+                8,
+                0,
+                0,
+                MidiKind::NoteAttribute {
+                    key: NoteKey::new(64).unwrap(),
+                    attribute_type: 0x03,
+                    data: 0x1234,
+                },
+            ),
+            midi(
+                8,
+                0,
+                0,
+                MidiKind::NoteOn {
+                    key: NoteKey::new(64).unwrap(),
+                    velocity: MidiValue::from_u16(0x5678),
+                },
+            ),
+            midi(
+                12,
+                2,
+                7,
+                MidiKind::RegisteredController {
+                    space: MidiControllerSpace::Registered,
+                    number: MidiController14::new(0x1234).unwrap(),
+                    value: 0x42,
+                },
+            ),
+        ]
+    }
+
+    /// MIDI 2.0-only vocabulary and attribute-carrying notes must
+    /// reach the plugin as CLAP `Midi2` events whose UMP MT `0x4`
+    /// packets decode back to the same canonical events — the
+    /// encode direction's round-trip oracle (Issue #317).
+    #[test]
+    fn push_events_encodes_midi2_vocabulary_as_ump() {
+        use clack_common::events::spaces::CoreEventSpace;
+        use ruviform_media_core::{MidiGroup, MidiKind, NoteKey, UmpDecoder};
+
+        let events = midi2_vocabulary_events();
+        let list = EventList::new(&events, FRAMES_U32).unwrap();
+        let mut buffer = EventBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
+        let mut stats = InputMidiStats::new();
+        push_events(&mut buffer, &[], list, FRAMES, &mut stats);
+
+        // Four CLAP events: three standalone packets plus the
+        // attribute-carrying note (the attribute itself pushes
+        // nothing — it merges into the note packet).
+        let input = buffer.as_input();
+        let mut decoded = Vec::new();
+        let mut midi2_count = 0;
+        for unknown in input.iter() {
+            let Some(CoreEventSpace::Midi2(event)) = unknown.as_core_event() else {
+                panic!("every pushed event must be a Midi2 packet");
+            };
+            midi2_count += 1;
+            assert_eq!(event.port_index(), 0);
+            let data = event.data();
+            let mut ump = UmpDecoder::new();
+            decoded.extend(ump.decode_packet(&data[..2]).events().iter().copied());
+        }
+        assert_eq!(midi2_count, 4);
+        // Decode order matches canonical order: per-note CC, banked
+        // PC, attribute→note pair, registered controller.
+        assert_eq!(decoded.len(), 5);
+        assert!(matches!(
+            decoded[0].kind,
+            MidiKind::PerNoteControlChange { key: k, .. } if k == NoteKey::new(60).unwrap()
+        ));
+        assert!(matches!(
+            decoded[1].kind,
+            MidiKind::BankedProgramChange { program, .. } if program.get() == 5
+        ));
+        assert!(matches!(
+            decoded[2].kind,
+            MidiKind::NoteAttribute { key: k, attribute_type: 0x03, data: 0x1234 }
+                if k == NoteKey::new(64).unwrap()
+        ));
+        assert!(matches!(
+            decoded[3].kind,
+            MidiKind::NoteOn { key: k, .. } if k == NoteKey::new(64).unwrap()
+        ));
+        assert!(matches!(
+            decoded[4].kind,
+            MidiKind::RegisteredController { number, .. } if number.get() == 0x1234
+        ));
+        assert_eq!(decoded[4].group, MidiGroup::new(2).unwrap());
+        // 5 canonical events → 4 pushed packets (attribute merged);
+        // every event accounted for.
+        assert_eq!(stats.translated, 5);
+        assert_eq!(stats.skipped, 0);
+    }
+
+    /// `NoteExpression` has no UMP form and no other CLAP delivery —
+    /// a counted defined skip, never a silent drop (Issue #317).
+    #[test]
+    fn push_events_skips_note_expression() {
+        use ruviform_media_core::{
+            MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteExpressionKind, NoteExpressionValue,
+            NoteId, NoteKey,
+        };
+
+        let events = [Event::new(
+            0,
+            EventKind::Midi(MidiEvent {
+                group: MidiGroup::ZERO,
+                channel: MidiChannel::new(0).unwrap(),
+                kind: MidiKind::NoteExpression {
+                    key: NoteKey::new(60).unwrap(),
+                    note_id: Some(NoteId(7)),
+                    kind: NoteExpressionKind::Volume,
+                    value: NoteExpressionValue::new(1.0).unwrap(),
+                },
+            }),
+        )];
+        let list = EventList::new(&events, FRAMES_U32).unwrap();
+        let mut buffer = EventBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
+        let mut stats = InputMidiStats::new();
+        push_events(&mut buffer, &[], list, FRAMES, &mut stats);
+        assert!(buffer.as_input().iter().next().is_none());
+        assert_eq!(stats.translated, 0);
+        assert_eq!(stats.skipped, 1);
+    }
+
+    /// A `NoteAttribute` whose note never arrives is undelivered —
+    /// counted as a defined skip at block end, never silent.
+    #[test]
+    fn push_events_orphaned_attribute_counts_skip() {
+        use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
+
+        let events = [Event::new(
+            0,
+            EventKind::Midi(MidiEvent {
+                group: MidiGroup::ZERO,
+                channel: MidiChannel::new(0).unwrap(),
+                kind: MidiKind::NoteAttribute {
+                    key: NoteKey::new(60).unwrap(),
+                    attribute_type: 0x02,
+                    data: 9,
+                },
+            }),
+        )];
+        let list = EventList::new(&events, FRAMES_U32).unwrap();
+        let mut buffer = EventBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
+        let mut stats = InputMidiStats::new();
+        push_events(&mut buffer, &[], list, FRAMES, &mut stats);
+        assert!(buffer.as_input().iter().next().is_none());
+        assert_eq!(stats.translated, 1, "the attribute was accepted");
+        assert_eq!(stats.skipped, 1, "...then lost at block end");
     }
 
     #[test]

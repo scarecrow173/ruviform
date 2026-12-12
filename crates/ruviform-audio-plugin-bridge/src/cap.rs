@@ -24,22 +24,30 @@ const MIDI_FEATURES_IN_PROCESS: MidiFeatureSet = MidiFeatureSet::empty()
     .with(MidiFeature::UmpRegisteredControllers)
     .with(MidiFeature::NoteExpression);
 
-/// [`MidiFeature`]s the CLAP adapter delivers today: channel voice
-/// from both `CLAP_EVENT_MIDI` and `CLAP_EVENT_MIDI2` (whose UMP
-/// payloads narrow into the canonical kinds). Since the Issue #317
-/// decode migration the shared `UmpDecoder` also lands per-note,
-/// attribute, banked-program-change and registered-controller UMP
-/// messages into the canonical vocabulary on *both* decode
-/// directions (host→plugin input and plugin→host reports) — but the
-/// canonical→CLAP *encode* direction (`push_events`) is still
-/// MIDI 1.0 channel-voice only and defined-drops MIDI2-only
-/// variants, so the feature set stays at channel voice until that
-/// encode slice lands: representability never claims delivery, and a
-/// declared feature must never meet a skip path.
+/// [`MidiFeature`]s the CLAP adapter delivers: channel voice from
+/// both `CLAP_EVENT_MIDI` and `CLAP_EVENT_MIDI2` plus the MIDI 2.0
+/// vocabulary — per-note controllers, per-note pitch bend, per-note
+/// management, note attributes and registered/assignable controllers.
+/// Since the Issue #317 encode slice both directions run through the
+/// shared `UmpDecoder`/`UmpEncoder`: decode lands CLAP `Midi`/`Midi2`
+/// payloads into the canonical kinds, and `push_events` keeps the
+/// MIDI 1.0 forms for group-0 shared channel voice while everything
+/// MIDI 1.0 cannot express — MIDI 2.0-only kinds, `group != 0`
+/// channel voice, attribute-carrying notes — travels as a
+/// `CLAP_EVENT_MIDI2` UMP MT `0x4` packet. `NoteExpression` has no
+/// UMP form and stays a counted defined skip; unencodable values
+/// (reserved registered per-note indices, displaced or overflowed
+/// pending attributes, attributes orphaned at block end) are counted
+/// defined skips too — a declared feature never hides a skip path.
 const MIDI_FEATURES_CLAP: MidiFeatureSet = MidiFeatureSet::empty()
     .with(MidiFeature::Midi1ChannelVoice)
     .with(MidiFeature::UmpMidi1ChannelVoice)
-    .with(MidiFeature::UmpMidi2ChannelVoice);
+    .with(MidiFeature::UmpMidi2ChannelVoice)
+    .with(MidiFeature::UmpPerNoteControllers)
+    .with(MidiFeature::UmpPerNotePitchBend)
+    .with(MidiFeature::UmpPerNoteManagement)
+    .with(MidiFeature::UmpNoteAttributes)
+    .with(MidiFeature::UmpRegisteredControllers);
 
 /// [`MidiFeature`]s the VST3 adapter delivers today: MIDI 1.0 channel
 /// voice only — `midi_ump` is `Unsupported` on this backend.
@@ -288,7 +296,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             note_expression: Unsupported,
             midi_sysex: Unsupported,
             midi_features: MIDI_FEATURES_CLAP,
-            notes: "adapter exposes a single stereo main bus; audio-ports scanning is generalized but not exposed via Plugin::buses; CLAP_EVENT_TRANSPORT is discarded; param events capped at 256/block; pckn collapses to global; output events discarded; NoteOn/NoteOff/NoteExpression/NoteChoke/NoteEnd and MidiSysEx are defined-skipped (no neutral payload) — CLAP Midi/Midi2 decode via the shared UmpDecoder into EventKind::Midi on both directions (channel voice, per-note, attributes, banked program change, registered controllers; decode skips counted on the report path), while the canonical→CLAP push direction remains MIDI 1.0 channel-voice only and defined-drops MIDI2-only variants pending the encode slice; coordinated capture is Verified only for the scoped ruviform test_stateful fixture-private opt-in `ruviform.state-capture` seam measured over the real ABI — never a claim for standard state-verb-only or commercial plugins; offline render is not a CLAP-wide capability",
+            notes: "adapter exposes a single stereo main bus; audio-ports scanning is generalized but not exposed via Plugin::buses; CLAP_EVENT_TRANSPORT is discarded; param events capped at 256/block; pckn collapses to global; output events discarded; NoteOn/NoteOff/NoteExpression/NoteChoke/NoteEnd and MidiSysEx are defined-skipped (no neutral payload) — CLAP Midi/Midi2 decode via the shared UmpDecoder into EventKind::Midi on both directions (channel voice, per-note, attributes, banked program change, registered controllers; decode skips counted on the report path), and the canonical→CLAP push direction keeps MIDI 1.0 forms for group-0 shared channel voice while MIDI 2.0-only vocabulary, group!=0 voice and attribute-carrying notes encode as CLAP_EVENT_MIDI2 UMP MT 0x4 packets through the shared UmpEncoder (NoteExpression has no UMP form; reserved per-note indices and displaced/overflowed/orphaned attributes are counted defined skips); coordinated capture is Verified only for the scoped ruviform test_stateful fixture-private opt-in `ruviform.state-capture` seam measured over the real ABI — never a claim for standard state-verb-only or commercial plugins; offline render is not a CLAP-wide capability",
         },
         Backend::Vst3 => AdapterCapability {
             bus_enumeration: Unavailable,
@@ -409,12 +417,37 @@ mod tests {
         }
         let clap_features = capability_for(Backend::Clap).midi_features;
         assert!(clap_features.contains(MidiFeature::UmpMidi2ChannelVoice));
+        // Issue #317 encode slice — the canonical→CLAP direction now
+        // delivers the MIDI 2.0 vocabulary as `CLAP_EVENT_MIDI2` UMP
+        // MT `0x4` packets; `NoteExpression` alone has no UMP form.
+        for feature in [
+            MidiFeature::UmpPerNoteControllers,
+            MidiFeature::UmpPerNotePitchBend,
+            MidiFeature::UmpPerNoteManagement,
+            MidiFeature::UmpNoteAttributes,
+            MidiFeature::UmpRegisteredControllers,
+        ] {
+            assert!(
+                clap_features.contains(feature),
+                "CLAP must claim {feature:?} — the UmpEncoder delivers it"
+            );
+        }
         assert!(
-            !clap_features.contains(MidiFeature::UmpPerNoteControllers),
-            "per-note UMP decodes into the canonical vocabulary, but the \
-             canonical→CLAP encode direction still drops it — the feature \
-             claim waits for the encode slice (declared-vs-skip law)"
+            !clap_features.contains(MidiFeature::NoteExpression),
+            "NoteExpression has no UMP form — a counted defined skip, \
+             never a delivery claim"
         );
+        for feature in [
+            MidiFeature::Midi1SysEx,
+            MidiFeature::Midi2SysEx8,
+            MidiFeature::MpeZoneAllocation,
+            MidiFeature::UmpTimestamps,
+        ] {
+            assert!(
+                !clap_features.contains(feature),
+                "CLAP must not claim {feature:?} — no vocabulary/engine boundary"
+            );
+        }
         let vst3_features = capability_for(Backend::Vst3).midi_features;
         assert!(vst3_features.contains(MidiFeature::Midi1ChannelVoice));
         assert!(
