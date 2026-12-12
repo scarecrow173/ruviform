@@ -240,7 +240,14 @@ impl PluginMainThreadParams for TestGainMainThread<'_> {
                 &GAIN_PARAM,
                 ParamInfoFlags::IS_AUTOMATABLE | ParamInfoFlags::REQUIRES_PROCESS,
             ),
-            1 => (&READONLY_PARAM, ParamInfoFlags::IS_READONLY),
+            // `ReadOnlyMeter` doubles as the fixture's enumeration
+            // surface: `IS_ENUM` requires the `IS_STEPPED` companion
+            // per the CLAP spec, and the pair reports
+            // `ParamQuantization::Enumerated` host-side (rf#318).
+            1 => (
+                &READONLY_PARAM,
+                ParamInfoFlags::IS_READONLY | ParamInfoFlags::IS_ENUM | ParamInfoFlags::IS_STEPPED,
+            ),
             _ => return,
         };
         info.set(&clack_extensions::params::ParamInfo {

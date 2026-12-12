@@ -220,9 +220,12 @@ grid（stride 1）の chunk 配送は `AudioRateStream` を名乗れ、粗い gr
   等分した `steps` 段階への丸め（分母 `steps-1`、端点含む）を適用する。
   `Enumerated` は legal values payload が未定義のため materialize
   不能として defined skip + counter とする（近似・先頭値代用をしない）。
-* backend 報告経路（VST3 `stepCount`/CLAP enum/values の adapter
-  surfacing）は引き続き Deferred — 本 ADR は wire 選択のみを確定し、
-  報告 gap を隠さない。
+* backend 報告経路（VST3 `stepCount`/`kIsList`、CLAP
+  `IS_STEPPED`/`IS_ENUM`）は adapter が `ParamInfoOwned` の
+  `quantization` field 経由で parameter snapshot（wire v18）へ
+  surface する（rf#318 slice8）。`Enumerated` の legal values
+  payload は依然未定義 — kind のみ報告し materialize は defined
+  skip のまま。
 
 ### Param Ramp / Per-sample Buffer を canonical にしない理由
 

@@ -32,10 +32,12 @@ relations:
 
 ## Feature: fault law 拡張（in-crate unit tests, `src/fault.rs`）
 
-- **Rule**: `decode_fault` は 8 帯域を decode し、範囲外入力は
+- **Rule**: `decode_fault` は 8 floor 帯域 + `(8.0, 9.0]` の
+  state-permission 拡張帯域（計 9 mode）を decode し、範囲外入力は
   deterministic に clamp する。
   **Example**: `4.0→error`、`5.0/5.99→rt_alloc`、`6.0/6.99→
-  bad_time`、`7.0/7.99/8.0→invalid`、`9.0→invalid`、
+  bad_time`、`7.0/7.99/8.0→invalid`、`(8.0, 9.0]→
+  permission_denied`（`8.5/9.0` arm）、
   `exit` 帯域の小数部 ×100 → exit code。
 - **Rule**: `rt_alloc` armed block は先頭出力 sample に
   `200.0` marker を書き残りは pass-through。
@@ -53,9 +55,11 @@ relations:
 
 ## Feature: host_path（in-process 実 ABI, `tests/host_path.rs`）
 
-- **Rule**: `Fault` descriptor は両 format で `max_value == 8.0`
-  （VST3 は加えて `stepCount == 7` を descriptor 経由で pin）。
-- **Rule**: `error` mode は normalized `0.5` → plain `4.0` で
+- **Rule**: `Fault` descriptor は両 format で `max_value == 9.0`
+  （VST3 は加えて `stepCount == 8` — interval 数、level 数は 9 —
+  を descriptor 経由で pin）。
+- **Rule**: `error` mode は normalized `0.5` → plain `4.5`
+  （floor で `error` 帯域）で
   defined rejection（VST3 `kResultFalse` / CLAP
   `CLAP_PROCESS_ERROR`）— 既存 oracle の arm 値のみ更新。
 - **Rule**: `rt_alloc`/`bad_time`/`invalid` を実 ABI 経由で
@@ -84,9 +88,10 @@ delta で matched call（`passthrough_submits` delta == 0）のみを
 - **invalid_emits_nan_block**: normalized `0.875` arm →
   delivered output が全 sample `NaN` → `Processing` 維持・
   notification 無し → disarm で clean pass-through。
-- **既存 case の rescale**: `abort`=`0.125`、`exit(42)`=`0.3025`、
-  `exit(0)`=`0.25`、`hang`=`0.375`、`error`=`0.5` — semantics
-  は全て不変（同じ plain 帯域へ写る）。
+- **既存 case の rescale**: `abort`=`0.125`、`exit(42)`=`2.42/9.0`、
+  `exit(0)`=`2.0/9.0`、`hang`=`0.375`、`error`=`0.5` — semantics
+  は全て不変（`plain = normalized × 9.0` のもと同じ mode 帯域へ
+  写る）。
 - **CLAP `submit_block_full`**: 出力 channel の内容まで検査
   できる block submit helper（marker/NaN 観測用に新規追加）。
 

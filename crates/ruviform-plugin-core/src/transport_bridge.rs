@@ -19,7 +19,7 @@
 //! I/O.
 
 use ruviform_media_core::{
-    EngineFrame, InBlockTransportSupport, LedgerKey, MidiEvent, NOTE_LEDGER_CAPACITY, Ppqn,
+    EngineFrame, InBlockTransportSupport, MidiEvent, NOTE_LEDGER_CAPACITY, NoteIdentity, Ppqn,
     ScheduledEvent, SpanContext, TempoMap, TransportPlan, TransportSpan, TransportStatus,
     event_engine_frame, event_generation_matches,
 };
@@ -225,7 +225,7 @@ pub fn chase_span_events<'a>(
     let prefix_end = plan
         .events
         .partition_point(|e| e.position_ticks() <= ctx.position_ticks);
-    let mut table: [Option<(LedgerKey, ChaseEntry)>; NOTE_LEDGER_CAPACITY] =
+    let mut table: [Option<(NoteIdentity, ChaseEntry)>; NOTE_LEDGER_CAPACITY] =
         [const { None }; NOTE_LEDGER_CAPACITY];
     // Walk the prefix backward — the events nearest the position
     // dominate sounding state, so a budgeted scan loses the least
@@ -369,9 +369,13 @@ mod tests {
     use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, MidiValue, NoteKey};
 
     fn on(key: u8) -> EventKind {
+        on_at(0, 0, key)
+    }
+
+    fn on_at(group: u8, channel: u8, key: u8) -> EventKind {
         EventKind::Midi(MidiEvent {
-            group: MidiGroup::ZERO,
-            channel: MidiChannel::new(0).unwrap(),
+            group: MidiGroup::new(group).unwrap(),
+            channel: MidiChannel::new(channel).unwrap(),
             kind: MidiKind::NoteOn {
                 key: NoteKey::new(key).unwrap(),
                 velocity: MidiValue::from_u7(100),
@@ -380,9 +384,13 @@ mod tests {
     }
 
     fn off(key: u8) -> EventKind {
+        off_at(0, 0, key)
+    }
+
+    fn off_at(group: u8, channel: u8, key: u8) -> EventKind {
         EventKind::Midi(MidiEvent {
-            group: MidiGroup::ZERO,
-            channel: MidiChannel::new(0).unwrap(),
+            group: MidiGroup::new(group).unwrap(),
+            channel: MidiChannel::new(channel).unwrap(),
             kind: MidiKind::NoteOff {
                 key: NoteKey::new(key).unwrap(),
                 velocity: 0,
@@ -498,6 +506,56 @@ mod tests {
         // The four keys' latest ons are all within the scanned tail.
         assert_eq!(stats.chased, 4);
         assert_eq!(chased.len(), 4);
+    }
+
+    /// Issue #317 (c)/D9: chase state keys on the full
+    /// [`NoteIdentity`] — the same key on two groups is two
+    /// independent sounding notes, and an off only retires the
+    /// identity it addresses.
+    #[test]
+    fn chase_tracks_identities_independently() {
+        // g0k60 and g1k60 both on; the g1 off retires only g1.
+        let plan = midi_plan_of(&[
+            (0, 0, on_at(0, 0, 60)),
+            (10, 1, on_at(1, 0, 60)),
+            (20, 2, off_at(1, 0, 60)),
+        ]);
+        let mut scratch_a = scratch();
+        let (chased, stats) = chase_span_events(&plan, &ctx(50), &mut scratch_a);
+        assert_eq!(stats.chased, 1);
+        assert_eq!(chased.len(), 1);
+        assert!(matches!(
+            chased[0].kind(),
+            EventKind::Midi(m)
+                if m.group == MidiGroup::ZERO
+                    && matches!(m.kind, MidiKind::NoteOn { key, .. } if key == NoteKey::new(60).unwrap())
+        ));
+
+        // Without the g1 off both identities are re-fired.
+        let plan = midi_plan_of(&[(0, 0, on_at(0, 0, 60)), (10, 1, on_at(1, 0, 60))]);
+        let mut scratch_b = scratch();
+        let (chased, stats) = chase_span_events(&plan, &ctx(50), &mut scratch_b);
+        assert_eq!(stats.chased, 2);
+        let mut groups: Vec<u8> = chased
+            .iter()
+            .filter_map(|e| match e.kind() {
+                EventKind::Midi(m) => Some(m.group.get()),
+                _ => None,
+            })
+            .collect();
+        groups.sort_unstable();
+        assert_eq!(groups, [0, 1]);
+    }
+
+    /// RT contract: the chase scan is bounded and allocation-free.
+    #[test]
+    fn rt_chase_span_events_no_alloc() {
+        let plan = midi_plan_of(&[(0, 0, on(60)), (10, 1, on_at(1, 0, 64)), (20, 2, off(60))]);
+        let mut scratch = scratch();
+        let _ = assert_no_alloc::assert_no_alloc(|| {
+            let (chased, stats) = chase_span_events(&plan, &ctx(80), &mut scratch);
+            core::hint::black_box((chased, stats))
+        });
     }
 
     #[test]

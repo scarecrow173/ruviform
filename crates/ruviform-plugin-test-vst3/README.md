@@ -52,9 +52,13 @@ distinct from the `ruviform-plugin-vst3` adapter fixture's `"Gain"` /
 ## `test_fault` semantics
 
 - Same bus shape as `test_gain`; one stepped `Fault` parameter
-  (plain `[0.0, 8.0]`, default `0.0` = `none`).
-- The parameter decodes `floor(plain)` clamped to `[0, 8]` — eight
-  fault bands dispatched inside the arming block's `process()`:
+  (plain `[0.0, 9.0]`, default `0.0` = `none`; VST3 reports
+  `stepCount = 8` intervals → nine levels).
+- `floor(plain)` clamped to `[0, 8]` selects the eight unit bands
+  below; `(8.0, 9.0]` is the state-permission extension band — nine
+  modes in all. The first eight dispatch inside the arming block's
+  `process()`; `permission_denied` keeps `process()` pass-through
+  and refuses armed state save/restore instead:
 
   | plain band | mode | behavior |
   | --- | --- | --- |
@@ -66,11 +70,13 @@ distinct from the `ruviform-plugin-vst3` adapter fixture's `"Gain"` /
   | `[5.0, 6.0)` | `rt_alloc` | bounded heap round-trip; `200.0` marker in the first output sample |
   | `[6.0, 7.0)` | `bad_time` | claims an infinite tail via `getTailSamples()` |
   | `[7.0, 8.0]` | `invalid` | fills every output channel/sample with `NaN` |
+  | `(8.0, 9.0]` | `permission_denied` | pass-through in `process()`; state save/restore refuses with the permission-denial diagnostic |
 
-  `plain = normalized * 8.0`, so the normalized arm values are
-  `abort` `0.125`, `exit(0)` `0.25`, `exit(42)` `0.3025`, `hang`
-  `0.375`, `error` `0.5`, `rt_alloc` `0.625`, `bad_time` `0.75`,
-  `invalid` `0.875`.
+  `plain = normalized * 9.0`, so normalized arm values landing on
+  band starts are `abort` `1.0/9.0`, `exit(0)` `2.0/9.0`,
+  `exit(42)` `2.42/9.0`, `hang` `3.0/9.0`, `error` `4.0/9.0`,
+  `rt_alloc` `5.0/9.0`, `bad_time` `6.0/9.0`, `invalid` `7.0/9.0`,
+  `permission_denied` `8.5/9.0`.
 
 - Unarmed (`none`) it is pure pass-through; an in-band `ParamValue`
   event arms the dispatch — the L1 out-of-process

@@ -4,7 +4,7 @@ type: "spec"
 status: "approved"
 title: "Issue #630 fault-modes slice — test_fault 非致命 fault mode 拡張 + test_stateful codec v2 + editor popup spec"
 created: "2026-11-21"
-updated: "2026-11-21"
+updated: "2026-12-12"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -65,6 +65,16 @@ relations:
 ---
 
 # Issue #630 fault-modes slice — spec
+
+> **改訂注記（2026-12-12）**: 本 spec は #630 slice 確定時点の
+> 8-mode law（plain `[0.0, 8.0]`、`plain = normalized × 8.0`、
+> VST3 `stepCount == 7`）を記録する。現行 law は #1073
+> （plugin state permission denial）で拡張済み — plain
+> `[0.0, 9.0]`、`plain = normalized × 9.0`、`(8.0, 9.0]` の
+> `permission_denied` 帯域を加えた 9 mode、VST3 `stepCount == 8`
+> （interval 数 → level 数 9）。以下の表・arm 値・受入条件は
+> #630 時点の歴史的正本であり、現行値は fixture の module doc と
+> `docs/test-specs/issue-630-fault-modes.md` を参照。
 
 ## 目的
 

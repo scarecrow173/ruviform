@@ -14492,17 +14492,17 @@ const OOS_WEDGE_STREAK: u32 = 12;
 /// substitute.
 const OOS_CONTAINER_CLASS: &str = "RuviformL1GuiContainer";
 
-/// `test_editor`'s `Fault` parameter (`ParamId(0)`, plain `[0,8)`)
+/// `test_editor`'s `Fault` parameter (`ParamId(0)`, plain `[0.0,9.0]`)
 /// — `TestEditorProcessor` embeds `TestFaultProcessor`, so the
 /// shared fault law applies (Issue #885).
 const OOS_FAULT_PARAM: ParamId = ParamId(0);
 
-/// `Fault` normalized value arming `abort` — plain `1.0` lands in
+/// `Fault` normalized value arming `abort` — plain `1.125` lands in
 /// the `[1,2)` band; the armed block's `process()` calls
 /// `std::process::abort()` inside the child.
 const OOS_FAULT_ABORT: f64 = 0.125;
 
-/// `Fault` normalized value arming `hang` — plain `3.0` lands in
+/// `Fault` normalized value arming `hang` — plain `3.375` lands in
 /// the `[3,4)` band; the armed block's `process()` spins forever
 /// inside the child.
 const OOS_FAULT_HANG: f64 = 0.375;
@@ -14555,7 +14555,7 @@ fn oos_host_block(
 }
 
 /// One `Fault` `ParamValue` event at frame offset `0` — `normalized`
-/// is the wire value (`plain = normalized × 8.0`).
+/// is the wire value (`plain = normalized × 9.0`).
 fn oos_fault_event(normalized: f64) -> PluginEvent {
     PluginEvent::new(
         0,
@@ -15613,11 +15613,11 @@ const RT_INPUT: f32 = 0.5;
 const RT_FAULT_MARKER: f32 = 200.0;
 
 /// `test_fault`'s `Fault` parameter — `ParamId(0)` over plain range
-/// `[0,8)`; `rt_alloc` occupies the `[5,6)` band, armed by normalized
-/// `0.625` (plain `5.0`).
+/// `[0.0,9.0]`; `rt_alloc` occupies the `[5,6)` band, armed by normalized
+/// `0.625` (plain `5.625`).
 const RT_FAULT_PARAM: ParamId = ParamId(0);
 
-/// Normalized value arming `rt_alloc` — plain `5.0` lands inside the
+/// Normalized value arming `rt_alloc` — plain `5.625` lands inside the
 /// `[5,6)` band.
 const RT_FAULT_ARM_VALUE: f64 = 0.625;
 

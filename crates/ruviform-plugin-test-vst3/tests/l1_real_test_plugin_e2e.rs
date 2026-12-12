@@ -28,7 +28,7 @@ use ruviform_media_core::{
 };
 use ruviform_plugin_core::{
     Event, EventKind, EventList, FailureCause, GuiSize, HostError, HostInput, HostOutput,
-    LifecycleState, ParamEvent, ParamFlags, ParamId, ParamInfoOwned, ParamValue,
+    LifecycleState, ParamEvent, ParamFlags, ParamId, ParamInfoOwned, ParamQuantization, ParamValue,
     ParameterEnumerationStatus, ParentLease, PluginDescriptor, ProcessConfig, ProcessResult,
     TransportInfo, wire,
 };
@@ -332,7 +332,12 @@ fn test_gain_static_snapshot() {
     host.execute(HostCommand::Initialize { handle }).unwrap();
     let query = || HostCommand::GetParameterSnapshot { handle };
     let refresh = HostCommand::ReenumerateParameters { handle };
-    let expected = [
+    // The static `params()` surface cannot carry a quantization rule —
+    // `ParamInfo` has no field for it, so the `ParamInfoOwned::from`
+    // fallback reports `None` there while the authoritative
+    // post-attach snapshot carries the ABI-reported rule (`kIsList` →
+    // `Enumerated`, `stepCount == 0` → `Continuous`).
+    let expected_discovery = [
         ParamInfoOwned {
             id: ParamId(0),
             name: "Gain".into(),
@@ -341,6 +346,7 @@ fn test_gain_static_snapshot() {
             max_value: 2.0,
             default_value: 1.0,
             flags: ParamFlags::AUTOMATABLE,
+            quantization: None,
         },
         ParamInfoOwned {
             id: ParamId(1),
@@ -349,14 +355,37 @@ fn test_gain_static_snapshot() {
             min_value: 0.0,
             max_value: 1.0,
             default_value: 1.0,
-            flags: ParamFlags::READONLY,
+            flags: ParamFlags::READONLY.union(ParamFlags::STEPPED),
+            quantization: None,
+        },
+    ];
+    let expected_snapshot = [
+        ParamInfoOwned {
+            id: ParamId(0),
+            name: "Gain".into(),
+            unit: String::new(),
+            min_value: 0.0,
+            max_value: 2.0,
+            default_value: 1.0,
+            flags: ParamFlags::AUTOMATABLE,
+            quantization: Some(ParamQuantization::Continuous),
+        },
+        ParamInfoOwned {
+            id: ParamId(1),
+            name: "ReadOnlyMeter".into(),
+            unit: String::new(),
+            min_value: 0.0,
+            max_value: 1.0,
+            default_value: 1.0,
+            flags: ParamFlags::READONLY.union(ParamFlags::STEPPED),
+            quantization: Some(ParamQuantization::Enumerated),
         },
     ];
     let discovery: Vec<_> = enumerate_test_gain_params()
         .iter()
         .map(ParamInfoOwned::from)
         .collect();
-    assert_eq!(discovery, expected);
+    assert_eq!(discovery, expected_discovery);
     for (command, revision) in [(query(), 1), (query(), 1), (refresh, 2)] {
         let HostReply::ParameterSnapshot {
             status: ParameterEnumerationStatus::Current(snapshot),
@@ -366,7 +395,7 @@ fn test_gain_static_snapshot() {
         };
         assert_eq!(snapshot.generation().get(), 1);
         assert_eq!(snapshot.enumeration_revision(), revision);
-        assert_eq!(snapshot.params(), expected);
+        assert_eq!(snapshot.params(), expected_snapshot);
     }
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }

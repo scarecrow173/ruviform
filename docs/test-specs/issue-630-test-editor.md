@@ -62,7 +62,7 @@ real-dock slice が別途検証する。
 - **Rule**: `test_editor` は shared `Fault` param を 1 件だけ持つ
   （Issue #885 で拡張 — `getParameterCount == 1` →
   `params().len() == 1`、id `0`・name `"Fault"`・plain
-  `[0.0, 8.0]`・default `0.0`・`stepCount == 7`）。本 slice 当時の
+  `[0.0, 9.0]`・default `0.0`・`stepCount == 8`）。本 slice 当時の
   「param を持たない（`getParameterCount == 0`）」は #630 の
   歴史的正本。#885 以後は `Fault` event が component の `wanted`
   filter を通り、武装 mode が `process()` 内で発火する。

@@ -18,7 +18,7 @@ use crate::controller::{
 use crate::dynamic::TestDynamicComponent;
 use crate::editor::TestEditorComponent;
 use crate::fault::{FAULT_CONTROLLER_CID, FAULT_PARAM, FAULT_STEP_COUNT, TestFaultComponent};
-use crate::gain::{GAIN_PARAM, READONLY_EXTRAS};
+use crate::gain::{GAIN_PARAM, READONLY_EXTRAS, READONLY_PARAM_ID};
 use crate::instrument::TestInstrumentComponent;
 use crate::preset::{TestStatefulComponent, TestStatefulController};
 use crate::sdk_enum_i32;
@@ -211,11 +211,10 @@ impl IPluginFactoryTrait for TestGainFactory {
             TestGainComponent::CID => {
                 ComWrapper::new(TestGainComponent::new()).to_com_ptr::<FUnknown>()
             }
-            GAIN_CONTROLLER_CID => ComWrapper::new(ParamController::with_readonly_extras(
-                &GAIN_PARAM,
-                0,
-                &READONLY_EXTRAS,
-            ))
+            GAIN_CONTROLLER_CID => ComWrapper::new(
+                ParamController::with_readonly_extras(&GAIN_PARAM, 0, &READONLY_EXTRAS)
+                    .with_list_params(&[READONLY_PARAM_ID]),
+            )
             .to_com_ptr::<FUnknown>(),
             INSTRUMENT_CONTROLLER_CID => {
                 ComWrapper::new(ParamController::new(&GAIN_PARAM, 0)).to_com_ptr::<FUnknown>()

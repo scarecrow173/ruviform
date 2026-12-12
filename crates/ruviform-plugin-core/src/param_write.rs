@@ -33,17 +33,20 @@
 //!   consumer/bridge capability composition, which is the producer of
 //!   [`ParamWriteRejection::UnsupportedPrecision`].
 //!
-//! `STEPPED` is deliberately *not* checked here: the quantization
-//! rule (step count / legal values) is not carried by [`ParamInfo`],
-//! so the neutral layer cannot apply it — a consumer that knows the
-//! rule must quantize before writing and must reject continuous
-//! requests it cannot quantize.
+//! `STEPPED` is deliberately *not* checked here: these helpers take
+//! the static [`ParamInfo`] table, which does not carry the
+//! quantization rule. The reported rule lives on the post-attach
+//! [`ParamInfoOwned`] snapshot row ([`ParamQuantization`], Issue
+//! #318) — a consumer holding the snapshot quantizes before writing
+//! and must reject continuous requests it cannot quantize.
 //!
 //! [`ParamEvent`]: crate::ParamEvent
 //! [`EventList`]: crate::EventList
 //! [`EventKind`]: crate::EventKind
 //! [`ParamFlags`]: crate::ParamFlags
 //! [`ParamInfo`]: crate::ParamInfo
+//! [`ParamInfoOwned`]: crate::ParamInfoOwned
+//! [`ParamQuantization`]: crate::ParamQuantization
 //! [`ControlDeliveryClass::AudioRateStream`]:
 //!     crate::ControlDeliveryClass::AudioRateStream
 
@@ -516,6 +519,7 @@ mod tests {
                 max_value: 1.0,
                 default_value: 0.0,
                 flags,
+                quantization: None,
             }
         }
 
@@ -597,6 +601,7 @@ mod tests {
                 max_value: 1.0,
                 default_value: 0.0,
                 flags: ParamFlags::AUTOMATABLE,
+                quantization: None,
             }
         }
 

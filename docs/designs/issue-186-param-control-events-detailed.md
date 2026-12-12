@@ -107,7 +107,7 @@ pub enum ParamWriteMeans {
 
 `ParamWriteRejection`（`#[non_exhaustive]`）: `ReadOnly`, `NotAutomatable`, `UnsupportedMeans`, `UnsupportedPrecision`, `UnknownParam`, `NonFiniteValue`。`ParamValue::new` の NaN/inf 拒否は既存 `Error::InvalidValue("param_value")` と整合（check 内で `NonFiniteValue` に翻訳する経路を提供しない — 値検証は `ParamValue::new` が単一権威。`check_param_write` は手段×flags のみ判定）。
 
-`STEPPED` の意味: 値の量子化規則（step 数・許容値）は `ParamInfo` が保持しないため中立基盤は量子化を適用しない。consumer が規則を知る場合のみ write 前に量子化し、量子化不能な連続要求は consumer 側で rejection とする（VST3 stepCount/CLAP enum は現行 adapter で消失、deferred）。
+`STEPPED` の意味: 値の量子化規則（step 数・許容値）は post-attach snapshot row の `ParamInfoOwned::quantization` が保持する（静的 `ParamInfo` 表は保持しない — write 判断の正本は snapshot 側）。中立基盤は量子化を適用しない。consumer が規則を知る場合のみ write 前に量子化し、量子化不能な連続要求は consumer 側で rejection とする。VST3 `stepCount`/`kIsList`・CLAP `IS_STEPPED`/`IS_ENUM` は adapter が `ParamQuantization` へ写像する（CLAP `IS_STEPPED` 単独は count 未報告のため `None`、`Enumerated` の legal values payload は未定義のまま）。
 
 `MODULATABLE` の意味: 規格側 per-note/per-voice modulation 能力の宣言で、グローバル timed write の可否とは無関係。中立語彙に per-note 配送がないため modulation 要求は `PerNote`→`UnsupportedMeans`。
 
@@ -237,7 +237,7 @@ non-RT observability
 - `NodeEvent` param 拡張（即時 write）— trigger: gesture-follow 実需。前提: 表現力（ParamId/f64/タイミング）不足の解消。
 - `PortFormat::Control` typed payload — trigger: node 間 control 伝送の実需。
 - 汎用 Control 評価基盤 — trigger: 2 consumer 目 or Synvelis PoC 実需、ADR で分割提案。
-- `STEPPED` 量子化粒度の中立表現 — trigger: consumer が step 数を必要とした時。
+- `STEPPED`/`Enumerated` 量子化の consumer 側適用と legal values payload — 中立表現自体は `ParamInfoOwned::quantization`（`ParamQuantization`）として実装済み。trigger: consumer が適用または列挙値を必要とした時。
 - L1 wire capability/param verb — trigger: L1 での照会実需。
 
 ## Verification Notes

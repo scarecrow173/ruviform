@@ -240,10 +240,10 @@ use ruviform_plugin_core::{
     ClearAspects, DirtyNotice, DirtyNoticeQueue, ErasedPlugin, Event, EventKind, EventList,
     GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiPopupKind, GuiRequest, GuiSize,
     HostError, LifecycleState, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice,
-    ParamNoticeQueue, ParentLease, Plugin, PluginArtifactIdentity, PluginDescriptor, PluginFactory,
-    PluginProcessor, PrepareError, PresetLocation, ProcessConfig, ProcessContext, ProcessResult,
-    ProcessStatus, RescanAspects, StateCaptureCapability, StateCaptureContext,
-    StateCaptureResponse, StateCaptureScope, TransportInfo, erase, sha256_hex,
+    ParamNoticeQueue, ParamQuantization, ParentLease, Plugin, PluginArtifactIdentity,
+    PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, PresetLocation, ProcessConfig,
+    ProcessContext, ProcessResult, ProcessStatus, RescanAspects, StateCaptureCapability,
+    StateCaptureContext, StateCaptureResponse, StateCaptureScope, TransportInfo, erase, sha256_hex,
     sort_events_by_frame_offset,
 };
 
@@ -981,8 +981,9 @@ unsafe impl Extension for ScanParams {
 
 /// `clap_param_info.flags` → neutral [`ParamFlags`]. CLAP-only
 /// refinements (per-channel/key/note-id/port variants, `IS_PERIODIC`,
-/// `IS_ENUM`, `REQUIRES_PROCESS`) have no neutral counterpart and are
-/// dropped — the v1 defined boundary.
+/// `REQUIRES_PROCESS`) have no neutral counterpart and are dropped —
+/// the v1 defined boundary. `IS_ENUM` sets no flag bit; it is reported
+/// through [`map_param_quantization`] instead.
 fn map_param_flags(flags: ParamInfoFlags) -> ParamFlags {
     let mut mapped = ParamFlags::NONE;
     if flags.contains(ParamInfoFlags::IS_AUTOMATABLE) {
@@ -1004,6 +1005,27 @@ fn map_param_flags(flags: ParamInfoFlags) -> ParamFlags {
         mapped = mapped.union(ParamFlags::BYPASS);
     }
     mapped
+}
+
+/// `clap_param_info.flags` → reported [`ParamQuantization`]
+/// (design D4, Issue #318).
+///
+/// `IS_ENUM` names an enumeration of discrete values and maps to
+/// [`ParamQuantization::Enumerated`] — the legal-value list is not
+/// part of `clap_param_info`, so the kind is reported without values
+/// (materialize stays an honest defined skip). `IS_STEPPED` alone
+/// reports integer-valued steps *without a count* — the count is not
+/// in `clap_param_info` and deriving one from the range would be a
+/// guess, so the coarse kind stays on [`ParamFlags::STEPPED`] and the
+/// rule stays `None`. Neither flag is the spec's continuous answer.
+fn map_param_quantization(flags: ParamInfoFlags) -> Option<ParamQuantization> {
+    if flags.contains(ParamInfoFlags::IS_ENUM) {
+        return Some(ParamQuantization::Enumerated);
+    }
+    if flags.contains(ParamInfoFlags::IS_STEPPED) {
+        return None;
+    }
+    Some(ParamQuantization::Continuous)
 }
 
 /// The declared channel count of every audio port in one direction —
@@ -2372,6 +2394,7 @@ impl Plugin for ClapPlugin {
                 max_value: info.max_value,
                 default_value: info.default_value,
                 flags: map_param_flags(info.flags),
+                quantization: map_param_quantization(info.flags),
             });
         }
         ruviform_plugin_core::validate_parameter_table(&rows)
@@ -4608,6 +4631,28 @@ mod tests {
         let mut again = Vec::new();
         drain_param_notice_queue(&queue, &mut again);
         assert_eq!(again, []);
+    }
+
+    /// `IS_ENUM` reports the enumeration kind, `IS_STEPPED` alone
+    /// stays unreported (no count exists in `clap_param_info`), and
+    /// neither flag is the spec's continuous answer.
+    #[test]
+    fn param_quantization_maps_enum_stepped_and_continuous() {
+        assert_eq!(
+            map_param_quantization(ParamInfoFlags::empty()),
+            Some(ParamQuantization::Continuous)
+        );
+        assert_eq!(map_param_quantization(ParamInfoFlags::IS_STEPPED), None);
+        assert_eq!(
+            map_param_quantization(ParamInfoFlags::IS_ENUM | ParamInfoFlags::IS_STEPPED),
+            Some(ParamQuantization::Enumerated)
+        );
+        // `IS_ENUM` names the kind even if a plugin omits the required
+        // `IS_STEPPED` companion flag.
+        assert_eq!(
+            map_param_quantization(ParamInfoFlags::IS_ENUM),
+            Some(ParamQuantization::Enumerated)
+        );
     }
 
     /// The flag maps keep unmapped source bits honest — a
