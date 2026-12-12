@@ -16,8 +16,11 @@
 //!   fixed overhead. Frames sweep {64,128,256,512} × nodes
 //!   {1,2,4,8,16}.
 //! - **`process_fanin`** — `fanin/b{branches}_f{frames}`: K parallel
-//!   gain branches merged at one Sink input — the K-edge merge
-//!   binding (scratch materialization) cost vs branch count.
+//!   gain branches merged at one Sink input. Each added branch adds
+//!   BOTH a gain processor node AND a merge edge binding (scratch
+//!   materialization), so the branch-count slope is the *total*
+//!   marginal cost per branch — the merge-specific share is the
+//!   slope minus the same-frames `process_chain` node marginal.
 //!   Branches {2,4,8} × frames {128,512}.
 //! - **`process_pdc_edge`** — `pdc_edge/d{delay}`: the two-branch
 //!   merge where the slow branch declares `delay` frames of own
@@ -288,8 +291,10 @@ fn bench_process_chain(c: &mut Criterion) {
     group.finish();
 }
 
-/// `process_fanin` group — K-branch merge cost vs branch count and
-/// frame count.
+/// `process_fanin` group — total marginal cost per added branch
+/// (one gain node + one merge edge) vs branch count and frame
+/// count; the merge-only share is derived by subtracting the
+/// same-frames `process_chain` node slope.
 fn bench_process_fanin(c: &mut Criterion) {
     print_env_metadata();
     let mut group = poc_group(c, "process_fanin");

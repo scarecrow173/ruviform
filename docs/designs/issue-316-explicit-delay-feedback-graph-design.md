@@ -513,11 +513,11 @@ Issue #316 改訂本文の次 Slice（Slice 4 引き継ぎの「bounded scheduli
 | 計測 | 結果 |
 | --- | --- |
 | chain callback（feed+schedule+gain） | 1 node @512 frames stereo ≈ 1.40µs/callback、16 node ≈ 2.76µs — **per-node marginal ≈ 30–90ns/node/callback**（frames 依存 — 固定 ~21ns/node + ~0.067ns/sample/node にほぼ分解できる。f64→f512 で amortize） |
-| fan-in merge marginal | **~72–192ns/branch/callback**（chain node marginal の約 2.4 倍 — scratch materialize + K-edge sum の追加 traffic） |
+| fan-in 追加 branch 限界費 | **~72–192ns/branch/callback — 追加 branch 1 本（gain node 1 + Sink merge edge 1）の合計限界費**。同 frames の chain node marginal（n1→n16 傾き ~38ns@128f・~90ns@512f）を差し引いた merge 固有分は ~34–102ns/branch/callback、合計は chain node の ~1.9×（128f）/~2.1×（512f）— scratch materialize + K-edge sum の追加 traffic |
 | PDC ring edge（in-situ） | `d0` baseline 13.86µs/iter → `d64`〜`d16384` 全て ≈70µs/iter — **1 ring edge で +6.8–7.1ns/sample/callback、delay 深度にほぼ非依存** |
-| raw `DelayLine::process_add` | **≈6.95ns/sample、delay {1..65536} × frames {64,512} で完全に flat** — in-situ PDC delta と一致（cross-validate）。深度非依存は cursor の `% capacity`（整数除算）+ 逐次 stream が支配的で、ring 容量が L2 に収まる範囲では latency-bound にならないことを示す。sub-block delay quantum も per-sample コストは同じ —「最小 delay 粒度」の方式判断材料 |
+| raw `DelayLine::process_add` | **≈6.95ns/sample、delay {1..65536} × frames {64,512} で完全に flat** — in-situ PDC delta と一致（cross-validate）。深度非依存は観測事実として記録するに留め機構は主張しない — d65536 stereo ring の working set（~0.5MiB）は本機 per-core L2（256KiB）を超えるため cache-fit 説は成立せず、逐次 stream + HW prefetch が bandwidth 項を支配するとの推定に留める。sub-block delay quantum も per-sample コストは同じ —「最小 delay 粒度」の方式判断材料 |
 | `Validator`（DAG） | n8 ≈11µs・n32 ≈47µs・n128 ≈267µs per validation |
-| `FeedbackValidator`（DAG） | 同 spec で +15–25%（n128: 332µs）— SCC pass の上乗せ。admissible SCC k{2..32}: 5.1→73.4µs per validation（member 16× に対し時間 ~14× — ほぼ線形） |
+| `FeedbackValidator`（DAG） | 同 spec で **+24–37%**（median 比 per-n: n8 +27.6%・n32 +36.9%・n128 +24.5%、n128 feedback ≈332µs）— SCC pass の上乗せ。admissible SCC k{2..32}: 5.1→73.4µs per validation（member 16× に対し時間 ~14× — ほぼ線形） |
 | `LoopAssessor::assess` | k{2..32} で 0.24→2.69µs per assessment（~85ns/member + 固定費）— compile 側コストは plan 規模に対し軽微 |
 
 予算モデルへの含意（数値の確定は Deferred のまま）: feedback loop の per-callback コストは `|SCC member| × per-node marginal` に **delay edge 毎 ~7ns/sample** が加わる — gain node の per-sample marginal（~0.07–0.09ns）の **~80–100 倍** であり、bounded scheduling の CPU 見積もりでは delay line traffic が支配項になる。ring 深度はこの機種・容量範囲でコストを変えないため、`max_edge_delay_frames`/`max_total_delay_frames` の buffer 予算と CPU 予算は独立に効く。
