@@ -13,10 +13,10 @@ use std::collections::BTreeMap;
 
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_graph::{
-    Activation, Availability, ConnDef, DelayAmount, Direction, EdgeDelay, FeedbackCapabilities,
-    FeedbackClass, FeedbackValidator, GraphBuilder, GraphSpec, Multiplicity, NodeDef, NodeId,
-    NodeKind, PortDef, PortFormat, PortId, PortRef, PortRole, SignalDomain, ValidatedGraph,
-    ValidationError, ValidationErrors, Validator, canonical_feedback_class,
+    Activation, Availability, ConnDef, DelayAmount, Direction, EdgeDelay, EdgeScheduleClass,
+    FeedbackCapabilities, FeedbackClass, FeedbackValidator, GraphBuilder, GraphSpec, Multiplicity,
+    NodeDef, NodeId, NodeKind, PortDef, PortFormat, PortId, PortRef, PortRole, SignalDomain,
+    ValidatedGraph, ValidationError, ValidationErrors, Validator, canonical_feedback_class,
 };
 
 // ---------- helpers (same conventions as poc_ex.rs) ----------
@@ -919,4 +919,79 @@ fn fb_022_cross_domain_zero_cycle_insertion_order_inverted() {
     let regions = validated.mapping().regions();
     assert_eq!(regions.len(), 1);
     assert_eq!(regions[0].members, vec![second, first]);
+}
+
+#[test]
+fn fb_023_edge_schedule_class_marks_forward_and_closing() {
+    // The block-quantized forward/closing distinction (ADR D2) is a
+    // pure schedule fact: in the admitted pair `a→c` zero runs
+    // forward while the `c→a` explicit edge closes the region; a
+    // self-loop is trivially closing; DAG and inter-region edges are
+    // always forward.
+    let spec = audio_feedback_pair(explicit(64));
+    let validated = FeedbackValidator::new(permitted_audio_dsp())
+        .validate(&spec)
+        .expect("permitted quantified-delay feedback validates");
+    let mapping = validated.mapping();
+    for conn in spec.connections() {
+        let class = mapping
+            .edge_schedule_class(conn)
+            .expect("both endpoints are scheduled");
+        match conn.delay() {
+            EdgeDelay::Zero => assert_eq!(class, EdgeScheduleClass::Forward),
+            EdgeDelay::Explicit(_) => assert_eq!(class, EdgeScheduleClass::Closing),
+            _ => unreachable!("no declared edge in fixture"),
+        }
+    }
+
+    // Self-loop: producer and consumer are the same node — Closing.
+    let mut b = GraphBuilder::new();
+    let (a, ap) = b.add_node(&node(
+        NodeKind::Processor,
+        vec![
+            port(Direction::Input, PortRole::Main, stereo()),
+            port(Direction::Output, PortRole::Main, stereo()),
+        ],
+    ));
+    let mut d = conn(pref(a, ap[1]), pref(a, ap[0]));
+    d.delay = explicit(16);
+    b.connect(&d);
+    let spec = b.build();
+    let validated = FeedbackValidator::new(permitted_audio_dsp())
+        .validate(&spec)
+        .expect("permitted self-loop validates");
+    let self_loop = &spec.connections()[0];
+    assert_eq!(
+        validated.mapping().edge_schedule_class(self_loop),
+        Some(EdgeScheduleClass::Closing)
+    );
+
+    // DAG explicit edge between distinct regions — Forward.
+    let mut b = GraphBuilder::new();
+    let (src, sp) = b.add_node(&node(
+        NodeKind::Source,
+        vec![port(Direction::Output, PortRole::Main, stereo())],
+    ));
+    let (proc, pp) = b.add_node(&node(
+        NodeKind::Processor,
+        vec![
+            port(Direction::Input, PortRole::Main, stereo()),
+            port(Direction::Output, PortRole::Main, stereo()),
+        ],
+    ));
+    let (sink, kp) = b.add_node(&node(
+        NodeKind::Sink,
+        vec![port(Direction::Input, PortRole::Main, stereo())],
+    ));
+    let mut d = conn(pref(src, sp[0]), pref(proc, pp[0]));
+    d.delay = explicit(32);
+    b.connect(&d);
+    b.connect(&conn(pref(proc, pp[1]), pref(sink, kp[0])));
+    let spec = b.build();
+    let validated = Validator::validate(&spec).expect("acyclic spec validates");
+    let dag_edge = &spec.connections()[0];
+    assert_eq!(
+        validated.mapping().edge_schedule_class(dag_edge),
+        Some(EdgeScheduleClass::Forward)
+    );
 }

@@ -116,9 +116,11 @@ const MAX_DELAY_FRAMES: u32 = 32 * 1024;
 /// every iteration above criterion's resolution floor.
 const ANALYSES_PER_ITER: usize = 64;
 
-/// Feedback-cycle explicit quanta for the SCC fixtures — any
-/// admissible non-zero value exercises the same code path.
-const CYCLE_QUANTA: u64 = 8;
+/// Feedback-cycle explicit quanta for the SCC fixtures — at the
+/// scheduling quantum (`max_frames`) so the closing edge passes the
+/// block-quantized gate and every swept SCC lands on the all-pass
+/// `Stable` assessment path this bench measures.
+const CYCLE_QUANTA: u64 = MAX_FRAMES as u64;
 
 /// Loop-assessment gain — deep inside the stable region so every
 /// swept SCC size lands on `Stable` (the all-pass path cost).
