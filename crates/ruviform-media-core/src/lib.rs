@@ -89,8 +89,8 @@ pub use clock_sync::{
 pub use error::{Error, Result};
 pub use fact::Fact;
 pub use midi::{
-    LedgerKey, MidiBankSelect, MidiChannel, MidiController, MidiController14, MidiControllerSpace,
-    MidiEvent, MidiGroup, MidiKind, MidiProgram, MidiRangeError, MidiValue, NOTE_LEDGER_CAPACITY,
+    MidiBankSelect, MidiChannel, MidiController, MidiController14, MidiControllerSpace, MidiEvent,
+    MidiGroup, MidiKind, MidiProgram, MidiRangeError, MidiValue, NOTE_LEDGER_CAPACITY,
     NoteExpressionKind, NoteExpressionValue, NoteId, NoteIdentity, NoteKey, NoteLedger,
     PerNoteController,
 };

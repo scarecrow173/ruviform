@@ -269,9 +269,9 @@ pub struct NoteId(pub u32);
 /// cannot tell them apart.
 ///
 /// This is the addressing vocabulary for note-targeted variants
-/// ([`MidiKind::NoteExpression`] and future per-note ABI events); it
-/// also names the identity a [`NoteLedger`]-style tracker would key
-/// on once `note_id = Some` events need ledger tracking.
+/// ([`MidiKind::NoteExpression`] and future per-note ABI events) and
+/// the identity [`NoteLedger`] keys on — `note_id = Some` events track
+/// independently of same-pitch wire traffic per D9.
 ///
 /// **RT contract:** RT-suitable — `Copy` value type.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -774,18 +774,27 @@ impl MidiEvent {
         },
     };
 
-    /// The identity under which note state is tracked.
+    /// The [`NoteIdentity`] this event tracks in a [`NoteLedger`], or
+    /// `None` for events outside the ledger's tracked set (every
+    /// note-keyed variant *except* the per-note/attribute/expression
+    /// messages — see [`MidiEvent::note_identity`] for the full
+    /// addressing vocabulary).
+    ///
+    /// Every tracked variant is wire-derived, so `note_id` is always
+    /// `None`; the field rides along so a future note-state variant
+    /// carrying a supplier id keys independently per D9.
     ///
     /// **RT contract:** RT-suitable — `const`, pure.
     #[must_use]
-    pub const fn ledger_key(&self) -> Option<LedgerKey> {
+    pub const fn ledger_key(&self) -> Option<NoteIdentity> {
         match self.kind {
             MidiKind::NoteOn { key, .. }
             | MidiKind::NoteOff { key, .. }
-            | MidiKind::PolyPressure { key, .. } => Some(LedgerKey {
+            | MidiKind::PolyPressure { key, .. } => Some(NoteIdentity {
                 group: self.group,
                 channel: self.channel,
                 key,
+                note_id: None,
             }),
             _ => None,
         }
@@ -848,22 +857,9 @@ impl MidiEvent {
     }
 }
 
-/// The `(group, channel, key)` identity [`NoteLedger`] tracks.
-///
-/// **RT contract:** RT-suitable — `Copy` value type.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct LedgerKey {
-    /// UMP group.
-    pub group: MidiGroup,
-    /// Channel.
-    pub channel: MidiChannel,
-    /// Note key.
-    pub key: NoteKey,
-}
-
 #[derive(Copy, Clone, Debug)]
 struct LedgerEntry {
-    key: LedgerKey,
+    key: NoteIdentity,
     /// Re-trigger count for MIDI 1.0 duplicate-pitch (multiple Note Ons
     /// on the same key before its Note Offs). Voice-level identity
     /// cannot be reconstructed from MIDI 1.0 traffic; the count is the
@@ -876,9 +872,12 @@ struct LedgerEntry {
 /// Bounded active-note ledger — the generic stuck-note fail-safe
 /// authority.
 ///
-/// Tracks `(group, channel, key)` state fed by delivered [`MidiEvent`]s.
+/// Tracks [`NoteIdentity`] state fed by delivered [`MidiEvent`]s —
+/// `(group, channel, key)` plus the supplier-assigned `note_id` when a
+/// tracked variant carries one (none do today, so every live identity
+/// has `note_id = None`).
 /// MIDI 1.0 duplicate-pitch (a second Note On before the first Note Off)
-/// is tracked as a re-trigger **count** on the same [`LedgerKey`]: a
+/// is tracked as a re-trigger **count** on the same [`NoteIdentity`]: a
 /// single Note Off decrements but does not clear the entry, matching the
 /// common instrument retrigger behaviour. Voice-level identity cannot be
 /// reconstructed from MIDI 1.0 traffic — that ambiguity is a protocol
@@ -901,7 +900,7 @@ pub struct NoteLedger {
     /// Keys force-released on capacity exhaustion, owed a synthetic
     /// Note Off at the next drain. Bounded like `entries`; a full
     /// queue is defined loss covered by the overflow flag.
-    evicted: [Option<LedgerKey>; NOTE_LEDGER_CAPACITY],
+    evicted: [Option<NoteIdentity>; NOTE_LEDGER_CAPACITY],
     evicted_len: usize,
     order: u32,
     overflow: bool,
@@ -941,11 +940,11 @@ impl NoteLedger {
     ///
     /// **RT contract:** RT-suitable — bounded scan.
     #[must_use]
-    pub fn is_active(&self, key: LedgerKey) -> bool {
+    pub fn is_active(&self, key: NoteIdentity) -> bool {
         self.find(key).is_some()
     }
 
-    fn find(&self, key: LedgerKey) -> Option<usize> {
+    fn find(&self, key: NoteIdentity) -> Option<usize> {
         self.entries
             .iter()
             .position(|slot| matches!(slot, Some(e) if e.key == key))
@@ -974,7 +973,7 @@ impl NoteLedger {
         }
     }
 
-    fn note_on(&mut self, key: LedgerKey) -> bool {
+    fn note_on(&mut self, key: NoteIdentity) -> bool {
         if let Some(i) = self.find(key) {
             // Duplicate pitch: same key re-triggered before its Note
             // Off. Bump the count — the note stays active until as many
@@ -1016,7 +1015,7 @@ impl NoteLedger {
     /// Queues a force-released key for its synthetic Note Off. A
     /// duplicate key is not re-queued (one owed off per key); a full
     /// queue is defined loss already covered by the overflow flag.
-    fn queue_evicted(&mut self, key: LedgerKey) {
+    fn queue_evicted(&mut self, key: NoteIdentity) {
         if self.evicted[..self.evicted_len]
             .iter()
             .flatten()
@@ -1032,7 +1031,7 @@ impl NoteLedger {
 
     /// Drops a pending synthetic-off debt — a delivered event just
     /// re-authored the key's state at the plugin.
-    fn forget_evicted(&mut self, key: LedgerKey) {
+    fn forget_evicted(&mut self, key: NoteIdentity) {
         if let Some(i) = self.evicted[..self.evicted_len]
             .iter()
             .position(|slot| *slot == Some(key))
@@ -1043,7 +1042,7 @@ impl NoteLedger {
         }
     }
 
-    fn note_off(&mut self, key: LedgerKey) -> bool {
+    fn note_off(&mut self, key: NoteIdentity) -> bool {
         let Some(i) = self.find(key) else {
             return false;
         };
@@ -1115,7 +1114,13 @@ impl NoteLedger {
         written
     }
 
-    const fn release_off(key: LedgerKey) -> MidiEvent {
+    /// The synthetic release is a wire-level Note Off: it carries
+    /// `(group, channel, key)` but no `note_id` — no tracked variant
+    /// can produce a `note_id = Some` identity today, so the emitted
+    /// off always addresses the full tracked identity. A future
+    /// note-state variant carrying a supplier id must extend this
+    /// emission to stay honest.
+    const fn release_off(key: NoteIdentity) -> MidiEvent {
         MidiEvent {
             group: key.group,
             channel: key.channel,
@@ -1220,10 +1225,11 @@ mod tests {
     fn ledger_tracks_on_off_and_retrigger_count() {
         let mut l = NoteLedger::new();
         assert!(l.feed(&on(60, 1)));
-        assert!(l.is_active(LedgerKey {
+        assert!(l.is_active(NoteIdentity {
             group: MidiGroup::ZERO,
             channel: ch(0),
             key: key(60),
+            note_id: None,
         }));
         // Duplicate pitch: second Note On bumps count.
         assert!(!l.feed(&on(60, 1)));
@@ -1237,6 +1243,53 @@ mod tests {
         assert!(l.feed(&on(61, 1)));
         assert!(l.feed(&on(61, 0)));
         assert_eq!(l.active_count(), 0);
+    }
+
+    /// Issue #317 (c)/D9: the ledger keys on the full
+    /// [`NoteIdentity`] — the same key on different groups or
+    /// channels is independent state, and a `note_id = Some` query
+    /// never matches the wire-derived `note_id = None` entries.
+    #[test]
+    fn ledger_tracks_each_note_identity_independently() {
+        let mut l = NoteLedger::new();
+        let at = |g: u8, c: u8, k: u8| MidiEvent {
+            group: MidiGroup::new(g).unwrap(),
+            channel: ch(c),
+            kind: MidiKind::NoteOn {
+                key: key(k),
+                velocity: 1,
+            },
+        };
+        let ident = |g: u8, c: u8, k: u8, id: Option<NoteId>| NoteIdentity {
+            group: MidiGroup::new(g).unwrap(),
+            channel: ch(c),
+            key: key(k),
+            note_id: id,
+        };
+        // Same key 60 on g0c0 and g1c0: two independent entries.
+        assert!(l.feed(&at(0, 0, 60)));
+        assert!(l.feed(&at(1, 0, 60)));
+        assert_eq!(l.active_count(), 2);
+        // Releasing one identity leaves the other sounding.
+        assert!(l.feed(&MidiEvent {
+            group: MidiGroup::new(1).unwrap(),
+            channel: ch(0),
+            kind: MidiKind::NoteOff {
+                key: key(60),
+                velocity: 0,
+            },
+        }));
+        assert!(!l.is_active(ident(1, 0, 60, None)));
+        assert!(l.is_active(ident(0, 0, 60, None)));
+        // `note_id` is part of the key: a supplier-id'd query misses
+        // the wire-derived entry even though group/channel/key match.
+        assert!(!l.is_active(ident(0, 0, 60, Some(NoteId(7)))));
+        // release_all emits the surviving identity's off with its own
+        // group — the release is per-identity, not per-key.
+        let mut scratch = [off(0); 8];
+        assert_eq!(l.release_all(&mut scratch), 1);
+        assert_eq!(scratch[0].group, MidiGroup::ZERO);
+        assert!(scratch[0].is_note_off());
     }
 
     #[test]
@@ -1283,15 +1336,17 @@ mod tests {
         assert!(l.take_overflow());
         assert!(!l.take_overflow());
         // Oldest entry (key 0 on ch 0) was released.
-        assert!(!l.is_active(LedgerKey {
+        assert!(!l.is_active(NoteIdentity {
             group: MidiGroup::ZERO,
             channel: ch(0),
             key: key(0),
+            note_id: None,
         }));
-        assert!(l.is_active(LedgerKey {
+        assert!(l.is_active(NoteIdentity {
             group: MidiGroup::ZERO,
             channel: ch(1),
             key: key(0),
+            note_id: None,
         }));
     }
 
