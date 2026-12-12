@@ -231,7 +231,7 @@ use clack_host::process::{PluginAudioConfiguration, PluginAudioProcessor};
 use clack_plugin::extensions::prelude::clap_plugin;
 
 use ruviform_audio_core::ChannelLayout;
-use ruviform_media_core::{MidiEvent, MidiGroup, MidiKind, MidiValue, TransportStatus, UmpDecoder};
+use ruviform_media_core::{MidiEvent, MidiGroup, MidiKind, MidiValue, TransportStatus};
 use ruviform_plugin_core::wire::{WIRE_MAX_FRAMES, WIRE_MAX_STRING_BYTES};
 use ruviform_plugin_core::{
     AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole,
@@ -245,7 +245,9 @@ use ruviform_plugin_core::{
     sort_events_by_frame_offset,
 };
 
-use crate::adapt::{decode_clap_midi, translate_output_event, translate_output_notice};
+use crate::adapt::{
+    UmpDecoderPool, decode_clap_midi, translate_output_event, translate_output_notice,
+};
 
 /// Upper bound of param events forwarded per block — the same scale as
 /// the plugin-side adapter's `MAX_EVENTS_PER_BLOCK`. Excess events are
@@ -1248,12 +1250,13 @@ struct ClapPlugin {
     /// Instance-local mint counter for [`GuiHandle`] tokens — the
     /// same `gui_seq` convention the VST3 adapter uses.
     gui_seq: u32,
-    /// UMP group-dialect state for the plugin's *output* event
-    /// stream — one [`UmpDecoder`] per stream, reset at `prepare`
-    /// (new processing session). The same decode authority the
-    /// plugin-input path uses, so both directions share masking,
-    /// per-note/attribute expansion and dialect tracking.
-    out_ump: UmpDecoder,
+    /// Per-port UMP group-dialect state for the plugin's *output*
+    /// event stream — one [`UmpDecoderPool`] slot per CLAP
+    /// `port_index`, reset at `prepare` (new processing session). The
+    /// same decode authority the plugin-input path uses, so both
+    /// directions share masking, per-note/attribute expansion and
+    /// per-port dialect tracking.
+    out_ump: UmpDecoderPool,
 }
 
 impl ClapPlugin {
@@ -1295,7 +1298,7 @@ impl ClapPlugin {
             dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
             param_notices: Arc::new(Mutex::new(ParamNoticeQueue::new())),
             gui_seq: 0,
-            out_ump: UmpDecoder::new(),
+            out_ump: UmpDecoderPool::new(),
         }
     }
 
@@ -1861,12 +1864,12 @@ fn push_report(reports: &mut Vec<Event>, stats: &mut ReportStats, event: Event) 
 
 /// Decodes one plugin-written CLAP `Midi`/`Midi2` output event into
 /// canonical [`EventKind::Midi`] reports — the plugin→host direction's
-/// share of the shared [`UmpDecoder`] decode authority (same
+/// share of the shared [`UmpDecoderPool`] decode authority (same
 /// reserved-bit masking, per-note/attribute expansion, banked
-/// program change and group-dialect tracking as the plugin-input
-/// path). Each decoded event pushes through [`push_report`]'s
-/// capacity law; the decode's defined skips count into
-/// `stats.skipped` per *message* — more precise than the old
+/// program change and per-port group-dialect tracking as the
+/// plugin-input path). Each decoded event pushes through
+/// [`push_report`]'s capacity law; the decode's defined skips count
+/// into `stats.skipped` per *message* — more precise than the old
 /// per-entry count, and utility/timestamp messages are transport
 /// internals, not skips.
 ///
@@ -1874,11 +1877,11 @@ fn push_report(reports: &mut Vec<Event>, stats: &mut ReportStats, event: Event) 
 /// no allocation.
 fn collect_midi_reports(
     unknown: &UnknownEvent,
-    decoder: &mut UmpDecoder,
+    pool: &mut UmpDecoderPool,
     reports: &mut Vec<Event>,
     stats: &mut ReportStats,
 ) {
-    let Some(decode) = decode_clap_midi(unknown, decoder) else {
+    let Some(decode) = decode_clap_midi(unknown, pool) else {
         return;
     };
     let time = unknown.header().time();
@@ -3752,7 +3755,7 @@ mod tests {
     }
 
     /// `collect_midi_reports` routes `Midi`/`Midi2` output events
-    /// through the shared [`UmpDecoder`] — a multi-message UMP packet
+    /// through the shared [`UmpDecoderPool`] — a multi-message UMP packet
     /// lands every decoded event as a canonical report under the same
     /// capacity/skip law, and decode-level skips count per message
     /// (Issue #317).
@@ -3761,7 +3764,7 @@ mod tests {
         use clack_common::events::Event as _;
         use clack_common::events::event_types::Midi2Event;
 
-        let mut decoder = UmpDecoder::new();
+        let mut pool = UmpDecoderPool::new();
         let mut reports = Vec::with_capacity(MAX_EVENTS_PER_BLOCK);
         let mut stats = ReportStats::new();
 
@@ -3769,7 +3772,7 @@ mod tests {
         // velocity 0x4000, attribute data 0x1234) — one CLAP event
         // decodes to attribute + note at the same stamp.
         let event = Midi2Event::new(7, 0, [0x4092_3C02, 0x4000_1234, 0, 0]);
-        collect_midi_reports(event.as_unknown(), &mut decoder, &mut reports, &mut stats);
+        collect_midi_reports(event.as_unknown(), &mut pool, &mut reports, &mut stats);
         assert_eq!(reports.len(), 2, "attribute + note reports");
         assert!(matches!(
             reports[0].kind(),
@@ -3792,7 +3795,7 @@ mod tests {
         reports.clear();
         stats = ReportStats::new();
         let skipped = Midi2Event::new(9, 0, [0x1120_0000, 0, 0, 0]);
-        collect_midi_reports(skipped.as_unknown(), &mut decoder, &mut reports, &mut stats);
+        collect_midi_reports(skipped.as_unknown(), &mut pool, &mut reports, &mut stats);
         assert_eq!(reports.len(), 0, "an all-skip packet emits no reports");
         assert_eq!(stats.skipped, 1, "decode-level skip is counted");
     }

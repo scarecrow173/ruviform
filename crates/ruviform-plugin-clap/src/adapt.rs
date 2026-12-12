@@ -99,11 +99,12 @@ pub(crate) struct BlockScratch {
     /// [`translate_events`] — keeps the sort allocation-free on the RT
     /// path. Capacity `MAX_EVENTS_PER_BLOCK`.
     event_sort_scratch: Vec<Event>,
-    /// UMP group-dialect state for the plugin's input event stream —
-    /// one [`UmpDecoder`] per stream per the decoder contract, so a
-    /// group mixing MT `0x2`/`0x4` traffic is detected across blocks.
-    /// Reset on CLAP `reset` (stream discontinuity).
-    ump: UmpDecoder,
+    /// Per-port UMP group-dialect state for the plugin's input event
+    /// stream — one [`UmpDecoder`] per CLAP `port_index` per the
+    /// decoder contract (dialect state is keyed by UMP group alone),
+    /// so a group mixing MT `0x2`/`0x4` traffic is detected per port
+    /// across blocks. Reset on CLAP `reset` (stream discontinuity).
+    ump: UmpDecoderPool,
 }
 
 impl BlockScratch {
@@ -115,13 +116,14 @@ impl BlockScratch {
             output_ptrs: Vec::with_capacity(max_channels),
             events: Vec::with_capacity(max_events),
             event_sort_scratch: Vec::with_capacity(max_events),
-            ump: UmpDecoder::new(),
+            ump: UmpDecoderPool::new(),
         }
     }
 
-    /// Clears the UMP group-dialect state — the stream-discontinuity
-    /// signal (CLAP `reset`). The decoder reset itself is `const`;
-    /// this verb runs on the plugin's `reset` path, not per block.
+    /// Clears every port's UMP group-dialect state — the
+    /// stream-discontinuity signal (CLAP `reset`). The decoder reset
+    /// itself is `const`; this verb runs on the plugin's `reset`
+    /// path, not per block.
     pub(crate) fn reset_ump(&mut self) {
         self.ump.reset();
     }
@@ -693,26 +695,76 @@ fn clap_midi1_event(status: u8, d1: u8, d2: u8) -> Option<MidiEvent> {
     })
 }
 
+/// CLAP `port_index` values the decode pool tracks directly. The
+/// index is host-assigned and dense from zero in practice, so 32
+/// slots cover realistic hosts while each pool stays trivial
+/// (32 × ~16 B per direction per instance).
+const UMP_PORT_SLOTS: usize = 32;
+
+/// Per-port pool of [`UmpDecoder`]s — the decoder contract is one
+/// decoder per port/stream (group-dialect state is keyed by UMP
+/// group alone, so a shared decoder would alias every port onto one
+/// dialect ledger), and CLAP `port_index` selects the slot. Slots
+/// are fixed at construction: the RT path never allocates.
+///
+/// A `port_index` beyond the pool decodes each packet on a fresh
+/// decoder — UMP packets are self-delimiting, so valid streams
+/// decode identically; only cross-packet group-dialect enforcement
+/// relaxes for out-of-range ports (never a silent drop).
+pub(crate) struct UmpDecoderPool {
+    slots: [UmpDecoder; UMP_PORT_SLOTS],
+}
+
+impl UmpDecoderPool {
+    /// Fresh pool — every slot starts with no settled group dialect.
+    pub(crate) const fn new() -> Self {
+        Self {
+            slots: [const { UmpDecoder::new() }; UMP_PORT_SLOTS],
+        }
+    }
+
+    /// Clears every port's group-dialect state — the
+    /// stream-discontinuity signal (CLAP `reset` / `prepare`).
+    pub(crate) fn reset(&mut self) {
+        for slot in &mut self.slots {
+            slot.reset();
+        }
+    }
+
+    /// Decodes one UMP packet on the decoder owning `port_index` —
+    /// the same decode authority for every tracked port; out-of-range
+    /// ports get a stateless per-packet decode (see the type docs).
+    fn decode_packet(&mut self, port_index: u16, words: &[u32]) -> UmpDecode {
+        match self.slots.get_mut(usize::from(port_index)) {
+            Some(decoder) => decoder.decode_packet(words),
+            None => UmpDecoder::new().decode_packet(words),
+        }
+    }
+}
+
 /// Decodes one CLAP `Midi`/`Midi2` event into canonical
 /// [`MidiEvent`]s inside a [`UmpDecode`] — the single decode
-/// authority is the shared [`UmpDecoder`], so UMP reserved-bit
+/// authority is the shared [`UmpDecoder`] pool, so UMP reserved-bit
 /// masking, per-note/attribute expansion, banked program change and
 /// group-dialect tracking are identical on the plugin-input and
 /// report-output paths (the hand-rolled decode this replaces had
 /// drifted: unmasked reserved bits, dropped bank fields, dropped
 /// attributes, ignored `w2`/`w3` words).
 ///
-/// `CoreEventSpace::Midi` (MIDI 1.0 channel-voice bytes) contributes
-/// at most one event; `CoreEventSpace::Midi2` contributes the packet
-/// decode — a note message carrying an attribute type emits its
-/// [`MidiKind::NoteAttribute`] immediately before the note at the
-/// same offset (causal order). Every other event space yields `None`.
-/// Defined skips land in `decode.skipped` — counted, never silent.
+/// `CoreEventSpace::Midi` (MIDI 1.0 channel-voice bytes) is decoded
+/// statelessly by [`clap_midi1_event`] — it never reaches
+/// [`UmpDecoder`] — and contributes at most one event;
+/// `CoreEventSpace::Midi2` contributes the packet decode on the
+/// port's own decoder — a note message carrying an attribute type
+/// emits its [`MidiKind::NoteAttribute`] immediately before the note
+/// at the same offset (causal order). Every other event space yields
+/// `None`. Defined skips land in `decode.skipped` — counted, never
+/// silent.
 ///
 /// **RT contract:** RT-suitable — bounded decode, no allocation.
 pub(crate) fn decode_clap_midi(
     unknown: &UnknownEvent,
-    decoder: &mut UmpDecoder,
+    pool: &mut UmpDecoderPool,
 ) -> Option<UmpDecode> {
     match unknown.as_core_event() {
         Some(CoreEventSpace::Midi(event)) => {
@@ -727,7 +779,9 @@ pub(crate) fn decode_clap_midi(
             }
             Some(out)
         }
-        Some(CoreEventSpace::Midi2(event)) => Some(decoder.decode_packet(&event.data())),
+        Some(CoreEventSpace::Midi2(event)) => {
+            Some(pool.decode_packet(event.port_index(), &event.data()))
+        }
         _ => None,
     }
 }
@@ -2177,8 +2231,8 @@ mod tests {
         use clack_common::events::event_types::Midi2Event;
 
         let event = Midi2Event::new(0, 0, words);
-        let mut decoder = UmpDecoder::new();
-        let decode = decode_clap_midi(event.as_unknown(), &mut decoder)
+        let mut pool = UmpDecoderPool::new();
+        let decode = decode_clap_midi(event.as_unknown(), &mut pool)
             .unwrap_or_else(|| panic!("{label}: Midi2 space must decode"));
         assert_eq!(decode.event_count, 1, "{label}: one canonical event");
         assert_eq!(decode.skipped, 0, "{label}: no decode skips");
@@ -2332,6 +2386,59 @@ mod tests {
 
         for (label, words, expected) in cases {
             assert_decode_kind(label, *words, *expected);
+        }
+    }
+
+    /// Group-dialect state is per CLAP `port_index`, not shared: MT
+    /// `0x2` on port 0/group 0 and MT `0x4` on port 1/group 0 are two
+    /// independent streams and both must decode — a single shared
+    /// decoder would alias them onto one dialect ledger and skip the
+    /// second as forbidden mixed dialect. Same-port mixing stays a
+    /// defined skip, and a `port_index` beyond the pool still
+    /// decodes every packet.
+    #[test]
+    fn decode_clap_midi_isolates_group_dialect_per_port() {
+        use clack_common::events::Event as _;
+        use clack_common::events::event_types::Midi2Event;
+        use ruviform_media_core::MidiKind as K;
+
+        let mt2_note_on = [ump_midi1(0, 0x9, 0, 60, 100), 0, 0, 0];
+        let mt4_note_on = [ump_midi2_w0(0, 0x9, 0, 60 << 8), 0x0064_0000, 0, 0];
+        let mut pool = UmpDecoderPool::new();
+
+        // Port 0 settles group 0 to MT 0x2; port 1 group 0 is an
+        // independent stream and settles to MT 0x4 — both decode.
+        for (port, words) in [(0_u16, mt2_note_on), (1, mt4_note_on)] {
+            let event = Midi2Event::new(0, port, words);
+            let decode = decode_clap_midi(event.as_unknown(), &mut pool)
+                .unwrap_or_else(|| panic!("port {port}: Midi2 space must decode"));
+            assert_eq!(decode.event_count, 1, "port {port}: one canonical event");
+            assert_eq!(decode.skipped, 0, "port {port}: no decode skips");
+            assert!(
+                matches!(&decode.events()[0].kind, K::NoteOn { .. }),
+                "port {port}: note on"
+            );
+        }
+
+        // The same group on the *same* port mixing MTs is still the
+        // defined mixed-dialect skip.
+        let mixed = Midi2Event::new(0, 0, mt4_note_on);
+        let decode = decode_clap_midi(mixed.as_unknown(), &mut pool).unwrap();
+        assert_eq!(
+            decode.event_count, 0,
+            "same-port MT mix stays a defined skip"
+        );
+        assert!(decode.skipped > 0, "same-port MT mix is counted");
+
+        // A port beyond the pool still decodes every packet — valid
+        // streams are unaffected; only cross-packet dialect tracking
+        // relaxes (documented on `UmpDecoderPool`).
+        let overflow_port = u16::try_from(UMP_PORT_SLOTS).unwrap();
+        for words in [mt2_note_on, mt4_note_on] {
+            let event = Midi2Event::new(0, overflow_port, words);
+            let decode = decode_clap_midi(event.as_unknown(), &mut pool)
+                .unwrap_or_else(|| panic!("overflow port: Midi2 space must decode"));
+            assert_eq!(decode.event_count, 1, "overflow port decodes each packet");
         }
     }
 
