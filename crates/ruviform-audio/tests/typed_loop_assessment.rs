@@ -155,7 +155,7 @@ fn stable_report(assessment: &LoopAssessment) -> &ruviform_audio::typed::LoopRep
 
 #[test]
 fn assess_fully_declared_pair_is_stable_with_composed_report() {
-    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     let graph = validate_feedback(&spec, &audio_caps());
     let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.25))]);
 
@@ -167,7 +167,7 @@ fn assess_fully_declared_pair_is_stable_with_composed_report() {
     assert_eq!(report.members, members);
     assert_eq!(report.domain, SignalDomain::Audio);
     assert_eq!(report.class, FeedbackClass::DspFeedback);
-    assert_eq!(report.min_explicit_quanta, 64);
+    assert_eq!(report.min_explicit_quanta, 1024);
     // Provisional product composition: 0.5 * 0.25.
     assert_eq!(
         report.gain,
@@ -178,7 +178,7 @@ fn assess_fully_declared_pair_is_stable_with_composed_report() {
 
 #[test]
 fn assess_unspecified_member_requires_user_decision() {
-    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     let graph = validate_feedback(&spec, &audio_caps());
     // Only `a` declares — `c` resolves to the trait default
     // (`Unspecified`), which can never read as stable.
@@ -202,7 +202,7 @@ fn assess_unspecified_member_requires_user_decision() {
 
 #[test]
 fn assess_unverified_declarations_require_user_decision() {
-    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     let graph = validate_feedback(&spec, &audio_caps());
     let contracts = BTreeMap::from([
         (
@@ -260,7 +260,7 @@ fn assess_unverified_declarations_require_user_decision() {
 
 #[test]
 fn assess_parameter_dependent_gain_keeps_tri_state() {
-    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     let graph = validate_feedback(&spec, &audio_caps());
     let contracts = BTreeMap::from([
         (
@@ -298,7 +298,7 @@ fn assess_gain_composition_overflow_requires_user_decision() {
     // Every member declares a finite `Bounded` gain, but the product
     // overflows the representable `f32` bound — the composed gain is
     // `Unbounded` and the loop must never read as `Stable`.
-    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     let graph = validate_feedback(&spec, &audio_caps());
     let huge = GainBound::bounded(f32::MAX).expect("f32::MAX is a valid bound");
     let contracts = BTreeMap::from([(a, verified_gain(huge)), (c, verified_gain(huge))]);
@@ -332,7 +332,7 @@ fn assess_gain_composition_overflow_requires_user_decision() {
 
 #[test]
 fn assess_inconsistent_member_classes_unsupported() {
-    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     let graph = validate_feedback(&spec, &audio_caps());
     // Same Audio-domain SCC, but members declare different classes —
     // a mixed-class loop cannot be assessed as one safety domain.
@@ -379,7 +379,7 @@ fn assess_declared_class_is_rechecked_against_capabilities() {
     // validator admitted the SCC under the *canonical*
     // `(Audio, DspFeedback)` pair; the assessor must re-check the
     // declared pair — `(Audio, ControlModulation)` is not permitted.
-    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     let caps = audio_caps();
     let graph = validate_feedback(&spec, &caps);
     let contracts = BTreeMap::from([
@@ -472,6 +472,219 @@ fn assess_non_audio_domain_is_unsupported() {
     }
 }
 
+// ---------- scheduling-quantum gate (ADR D2/D3) ----------
+
+#[test]
+fn assess_closing_edge_below_quantum_is_unsupported() {
+    // `c→a` is the region's closing edge; `Explicit(256) < max_frames`
+    // cannot be honored by block-quantized scheduling — a defined
+    // `Unsupported` even with fully verified contracts (the gate
+    // precedes contract evaluation).
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(256));
+    let graph = validate_feedback(&spec, &audio_caps());
+    let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.5))]);
+
+    let assessments = assessed(assessor(audio_caps()).assess(&graph, lookup(&contracts)));
+    match &assessments[0] {
+        LoopAssessment::Unsupported { reason } => {
+            assert_eq!(*reason, "feedback delay below the block scheduling quantum");
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+}
+
+#[test]
+fn assess_closing_edge_at_quantum_boundary_is_allowed() {
+    // `quanta == max_frames` meets the quantum exactly — the boundary
+    // is inclusive (`quanta >= max_frames`, ADR D3).
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(MAX_FRAMES));
+    let graph = validate_feedback(&spec, &audio_caps());
+    let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.5))]);
+
+    let assessments = assessed(assessor(audio_caps()).assess(&graph, lookup(&contracts)));
+    let report = stable_report(&assessments[0]);
+    assert_eq!(report.min_explicit_quanta, MAX_FRAMES);
+}
+
+#[test]
+fn assess_forward_edge_keeps_sub_block_quanta() {
+    // Both edges `Explicit`: with no bound-domain zero edge the
+    // intra-region order falls back to `NodeId`, so `a→c` is the
+    // forward edge and `c→a` closes. The forward edge's `Explicit(8)`
+    // stays sub-block — forward edges honor any `quanta >= 1`.
+    let (spec, a, c) = feedback_pair_spec(explicit(8), explicit(1024));
+    let graph = validate_feedback(&spec, &audio_caps());
+    let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.5))]);
+
+    let assessments = assessed(assessor(audio_caps()).assess(&graph, lookup(&contracts)));
+    let report = stable_report(&assessments[0]);
+    assert_eq!(report.min_explicit_quanta, 8);
+}
+
+#[test]
+fn assess_forward_edge_minimum_quanta_is_allowed() {
+    // The tightest forward case: `DelayAmount`'s minimum `quanta = 1`
+    // on the forward edge still passes the gate — the quantum bound
+    // applies to closing edges only.
+    let (spec, a, c) = feedback_pair_spec(explicit(1), explicit(1024));
+    let graph = validate_feedback(&spec, &audio_caps());
+    let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.5))]);
+
+    let assessments = assessed(assessor(audio_caps()).assess(&graph, lookup(&contracts)));
+    let report = stable_report(&assessments[0]);
+    assert_eq!(report.min_explicit_quanta, 1);
+}
+
+#[test]
+fn assess_self_loop_below_quantum_is_unsupported() {
+    // A self-loop is trivially closing (`pos(from) == pos(to)`), so
+    // the same quantum gate applies.
+    let mut b = GraphBuilder::new();
+    let (a, ap) = b.add_node(&node(
+        NodeKind::Processor,
+        vec![
+            port(Direction::Input, PortRole::Main, stereo()),
+            port(Direction::Output, PortRole::Main, stereo()),
+        ],
+    ));
+    let mut d = conn(pref(a, ap[1]), pref(a, ap[0]));
+    d.delay = explicit(256);
+    b.connect(&d);
+    let spec = b.build();
+    let graph = validate_feedback(&spec, &audio_caps());
+    let contracts = BTreeMap::from([(a, verified(0.9))]);
+
+    let assessments = assessed(assessor(audio_caps()).assess(&graph, lookup(&contracts)));
+    match &assessments[0] {
+        LoopAssessment::Unsupported { reason } => {
+            assert_eq!(*reason, "feedback delay below the block scheduling quantum");
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+}
+
+/// Audio SCC `{a,c}` plus node `d` in the same node-level region via
+/// Control edges; `d→a` carries an Audio `Explicit` edge whose
+/// quanta the caller chooses. Region order is `[a,c,d]`, so `d→a`
+/// is always the closing edge — and `d` is never an SCC member.
+fn region_edge_spec(d_quanta: u64) -> (GraphSpec, NodeId, NodeId) {
+    let mut b = GraphBuilder::new();
+    let mixed = |extra_audio_in: bool| {
+        let mut ports = vec![
+            port(Direction::Input, PortRole::Main, stereo()),
+            port(Direction::Output, PortRole::Main, stereo()),
+            port(Direction::Input, PortRole::Main, PortFormat::Control),
+            port(Direction::Output, PortRole::Main, PortFormat::Control),
+        ];
+        if extra_audio_in {
+            ports.push(port(Direction::Input, PortRole::Main, stereo()));
+        }
+        ports
+    };
+    let (a, ap) = b.add_node(&node(NodeKind::Processor, mixed(true)));
+    let (c, cp) = b.add_node(&node(NodeKind::Processor, mixed(false)));
+    let (d, dp) = b.add_node(&node(NodeKind::Processor, mixed(false)));
+    // Audio SCC {a,c}: a→c zero, c→a explicit(1024).
+    b.connect(&conn(pref(a, ap[1]), pref(c, cp[0])));
+    let mut ca = conn(pref(c, cp[1]), pref(a, ap[0]));
+    ca.delay = explicit(1024);
+    b.connect(&ca);
+    // Control reachability pulls `d` into the same node-level region.
+    b.connect(&conn(pref(c, cp[3]), pref(d, dp[2])));
+    b.connect(&conn(pref(d, dp[3]), pref(a, ap[2])));
+    // The tested edge: d→a Audio explicit — closing, non-member.
+    let mut da = conn(pref(d, dp[1]), pref(a, ap[4]));
+    da.delay = explicit(d_quanta);
+    b.connect(&da);
+    (b.build(), a, c)
+}
+
+#[test]
+fn assess_region_closing_edge_outside_scc_members_gates() {
+    // The gate's scope is the SCC's whole schedule region, not just
+    // SCC membership: `d→a` closes the region below the quantum, so
+    // the assessed `{a,c}` loop reports `Unsupported` even though
+    // `d` is not a member. Raising the same edge to the quantum
+    // restores `Stable` — the verdict tracks the edge, not the
+    // fixture.
+    let (spec, a, c) = region_edge_spec(64);
+    let graph = validate_feedback(&spec, &audio_caps());
+    assert_eq!(graph.feedback_sccs().len(), 1);
+    assert_eq!(graph.feedback_sccs()[0].members, {
+        let mut members = vec![a, c];
+        members.sort_unstable();
+        members
+    });
+    let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.5))]);
+
+    let assessments = assessed(assessor(audio_caps()).assess(&graph, lookup(&contracts)));
+    match &assessments[0] {
+        LoopAssessment::Unsupported { reason } => {
+            assert_eq!(*reason, "feedback delay below the block scheduling quantum");
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+
+    let (spec, a, c) = region_edge_spec(MAX_FRAMES);
+    let graph = validate_feedback(&spec, &audio_caps());
+    let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.5))]);
+    let assessments = assessed(assessor(audio_caps()).assess(&graph, lookup(&contracts)));
+    assert!(
+        assessments
+            .iter()
+            .all(|a| matches!(a, LoopAssessment::Stable { .. }))
+    );
+}
+
+#[test]
+fn assess_quantum_gate_is_per_region() {
+    // Two disjoint pairs in separate regions: the sub-quantum
+    // closing edge gates only its own loop — the other SCC still
+    // assesses `Stable`.
+    let mut b = GraphBuilder::new();
+    let io = || {
+        vec![
+            port(Direction::Input, PortRole::Main, stereo()),
+            port(Direction::Output, PortRole::Main, stereo()),
+        ]
+    };
+    let mut members = Vec::new();
+    for quanta in [1024u64, 256] {
+        let (a, ap) = b.add_node(&node(NodeKind::Processor, io()));
+        let (c, cp) = b.add_node(&node(NodeKind::Processor, io()));
+        b.connect(&conn(pref(a, ap[1]), pref(c, cp[0])));
+        let mut back = conn(pref(c, cp[1]), pref(a, ap[0]));
+        back.delay = explicit(quanta);
+        b.connect(&back);
+        members.push((a, c));
+    }
+    let spec = b.build();
+    let graph = validate_feedback(&spec, &audio_caps());
+    assert_eq!(graph.feedback_sccs().len(), 2);
+    let contracts: BTreeMap<NodeId, FeedbackContract> = members
+        .iter()
+        .flat_map(|&(a, c)| [(a, verified(0.5)), (c, verified(0.5))])
+        .collect();
+
+    let assessments = assessed(assessor(audio_caps()).assess(&graph, lookup(&contracts)));
+    assert_eq!(assessments.len(), 2);
+    let stable = assessments
+        .iter()
+        .filter(|a| matches!(a, LoopAssessment::Stable { .. }))
+        .count();
+    let gated = assessments
+        .iter()
+        .filter(|a| {
+            matches!(
+                a,
+                LoopAssessment::Unsupported { reason }
+                    if *reason == "feedback delay below the block scheduling quantum"
+            )
+        })
+        .count();
+    assert_eq!((stable, gated), (1, 1));
+}
+
 // ---------- budget enforcement ----------
 
 #[test]
@@ -490,7 +703,7 @@ fn assess_plan_budget_max_loops() {
         let (c, cp) = b.add_node(&node(NodeKind::Processor, io()));
         b.connect(&conn(pref(a, ap[1]), pref(c, cp[0])));
         let mut back = conn(pref(c, cp[1]), pref(a, ap[0]));
-        back.delay = explicit(64);
+        back.delay = explicit(1024);
         b.connect(&back);
         members.push((a, c));
     }
@@ -531,9 +744,9 @@ fn assess_plan_budget_max_loops() {
 
 #[test]
 fn assess_delay_frame_budgets() {
-    // One Explicit(64) edge, max_frames = 512 → the single feedback
-    // delay line demands 64 + 512 = 576 frames.
-    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    // One Explicit(1024) edge, max_frames = 512 → the single feedback
+    // delay line demands 1024 + 512 = 1536 frames.
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     let graph = validate_feedback(&spec, &audio_caps());
     let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.5))]);
 
@@ -546,7 +759,7 @@ fn assess_delay_frame_budgets() {
     let assessments = assessed(tight_edge.assess(&graph, lookup(&contracts)));
     match &assessments[0] {
         LoopAssessment::ResourceBudgetExceeded { needed, max } => {
-            assert_eq!(*needed, 576);
+            assert_eq!(*needed, 1536);
             assert_eq!(*max, 500);
         }
         other => panic!("expected per-loop ResourceBudgetExceeded, got {other:?}"),
@@ -562,7 +775,7 @@ fn assess_delay_frame_budgets() {
     let outcome = tight_total.assess(&graph, lookup(&contracts));
     match outcome {
         LoopAssessmentOutcome::ResourceBudgetExceeded { needed, max } => {
-            assert_eq!(needed, 576);
+            assert_eq!(needed, 1536);
             assert_eq!(max, 500);
         }
         other => panic!("expected plan-level ResourceBudgetExceeded, got {other:?}"),
@@ -591,7 +804,7 @@ fn assess_returns_empty_without_admitted_sccs() {
 
 #[test]
 fn assess_is_deterministic() {
-    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     let graph = validate_feedback(&spec, &audio_caps());
     let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.25))]);
 
@@ -611,7 +824,7 @@ fn assess_self_loop_single_member() {
         ],
     ));
     let mut d = conn(pref(a, ap[1]), pref(a, ap[0]));
-    d.delay = explicit(16);
+    d.delay = explicit(1024);
     b.connect(&d);
     let spec = b.build();
     let graph = validate_feedback(&spec, &audio_caps());
@@ -620,7 +833,7 @@ fn assess_self_loop_single_member() {
     let assessments = assessed(assessor(audio_caps()).assess(&graph, lookup(&contracts)));
     let report = stable_report(&assessments[0]);
     assert_eq!(report.members, vec![a]);
-    assert_eq!(report.min_explicit_quanta, 16);
+    assert_eq!(report.min_explicit_quanta, 1024);
     assert_eq!(report.gain, GainBound::bounded(0.9).expect("0.9 is valid"));
 }
 
@@ -629,7 +842,7 @@ fn assess_does_not_open_the_execution_path() {
     // The same admitted spec that assesses `Stable` still fails
     // compilation with the defined delay error — assessment is
     // analysis only and never substitutes for bounded scheduling.
-    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     let graph = validate_feedback(&spec, &audio_caps());
     let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.5))]);
 
@@ -665,7 +878,7 @@ fn assess_contracts_can_come_from_live_processors() {
         fn process(&mut self, _io: &mut NodeIo<'_>, _ctx: &RtContext) {}
     }
 
-    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     let graph = validate_feedback(&spec, &audio_caps());
     let processors: BTreeMap<NodeId, ContractDsp> = BTreeMap::from([
         (
@@ -710,6 +923,6 @@ fn legacy_validator_graph_carries_no_sccs() {
 
     // And a cyclic spec cannot reach assessment through the legacy
     // path at all — it fails validation before any graph exists.
-    let (spec, _, _) = feedback_pair_spec(EdgeDelay::Zero, explicit(64));
+    let (spec, _, _) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     assert!(Validator::validate(&spec).is_err());
 }

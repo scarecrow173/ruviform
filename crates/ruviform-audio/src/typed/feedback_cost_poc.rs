@@ -543,7 +543,9 @@ mod tests {
     #[test]
     fn feedback_cycle_validates_and_assesses_stable() {
         let caps = dsp_feedback_capabilities();
-        let spec = feedback_cycle_spec(4, 8);
+        // Closing-edge quanta at the scheduling quantum — below it the
+        // assessor's block-quantized gate reports `Unsupported`.
+        let spec = feedback_cycle_spec(4, MAX_FRAMES as u64);
         let graph = FeedbackValidator::new(caps.clone())
             .validate(&spec)
             .expect("admissible cycle validates");

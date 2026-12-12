@@ -64,7 +64,7 @@ Issue #317（RF-MIDI-F01、種別: 実装）は、MIDI 2.0 UMP transport / event
 
 CLAP adapter の `decode_clap_midi` は共有 `UmpDecoder`（`ruviform-media-core::midi2`）へ移行済みであり、plugin 入力（`translate_events`）と plugin→host report（`collect_output_reports`）の両方向が同一の decode 権威を使う。`CoreEventSpace::Midi` の MIDI1 bytes は stateless な `clap_midi1_event`/`midi1_channel_voice` で処理し `UmpDecoder` には到達しない。`CoreEventSpace::Midi2` のみが `UmpDecoder` に届き、dialect state は decoder 契約（1 decoder = 1 port/stream）に従い CLAP `port_index` 別の `UmpDecoderPool` で分離される（pool 範囲外の port_index は packet 毎の fresh decode — valid stream の decode は同一で、cross-packet dialect 追跡のみ緩和）。MT `0x2` は verbatim 変換、MT `0x4` は共有 opcode と per-note / attribute / banked program change / registered controller を canonical `MidiKind` へ写像し、それ以外の MT / opcode は defined skip（report 経路では per-message カウンタ付き）である。VST3 は IEventList 経路がなく counted defined-drop である。
 
-かつての silent loss 2 点はいずれも解消済み: MT `0x4` opcode `0xC` の Bank MSB/LSB は `MidiKind::BankedProgramChange` へ保全され、Note On/Off の attribute field は note 直前の `MidiKind::NoteAttribute` event として causal order で届く。残る gap は canonical→CLAP の *encode* 方向（`push_events`）で、MIDI2-only variant は依然 MIDI 1.0 channel-voice のみへ落ち、feature 宣言も encode slice まで据え置かれる（D8 の declared-vs-skip 規則）。
+かつての silent loss 2 点はいずれも解消済み: MT `0x4` opcode `0xC` の Bank MSB/LSB は `MidiKind::BankedProgramChange` へ保全され、Note On/Off の attribute field は note 直前の `MidiKind::NoteAttribute` event として causal order で届く。canonical→CLAP の *encode* 方向（`push_events`）も encode slice で着地した: 共有 `UmpEncoder`（`ruviform-media-core::midi2`）が canonical `MidiKind` を UMP MT `0x4` packet へ写像し、group-0 の共有 channel voice は値が MIDI 1.0 byte 幅に正確に収まる場合のみ従来通り MIDI 1.0 形（構造 note event / raw MIDI bytes）を保持し、幅に収まらない canonical 値は UMP packet として無損失配送される。MIDI2-only variant・`group != 0`・同一 frame offset の attribute を伴う note は `CLAP_EVENT_MIDI2` として配送される。`NoteExpression` は UMP form を持たず counted defined skip、`MIDI_FEATURES_CLAP` は per-note / attribute / registered controller を正直に claim する（D8 の declared-vs-skip 規則 — skip 経路は `InputMidiStats` で計数される）。
 
 ## Scope
 
@@ -371,6 +371,7 @@ Device wire (MIDI1 bytes / UMP words)
 |---|---|---|
 | UMP decode 出力 | 1 packet あたり最大 8 event | `UMP_DECODE_EVENT_CAPACITY = 8`。超過分は emit せず `skipped`/打ち切りで観測可能（silent drop なし）。decode は group あたり 1–2 word の純粋整数処理 |
 | UMP decoder 状態 | 16 byte（`[GroupDialect; 16]`） | group 別 dialect を 16 group 分だけ保持。`Copy` 相当の小状態で port/stream ごとに 1 個 |
+| UMP encode pending attribute | 128 entry / encoder | `UMP_PENDING_ATTRIBUTE_CAPACITY = 128`。`(group, channel, key)` 宛先ごとに 1 件の `NoteAttribute` を pending 保持し、**同一 frame offset** の次の Note On/Off packet の attribute field へ merge する（attribute→note は same-timestamp の因果契約 — 異なる offset の note とは merge しない）。同一宛先の置換・frame 不一致による失効・table 満杯・block 終了時の孤立 attribute は counted defined skip。CLAP host は block 毎に fresh encoder を使い（`push_events`）、pending attribute は block 内でのみ生存する |
 | MPE allocation | zone あたり最大 16 voice | `MpeAllocator.slots: [Option<MpeSlot>; 16]`。member channel は `ChannelSet`（u16 bitset）で最大 15 channel/zone。枯渇は consumer 宣言 policy（`RejectNew`/`StealOldest`）で決定的に処理 |
 | 変換 report | loss sample 最大 16 件 | `MIDI_CONVERSION_LOSS_CAPACITY = 16`。超過は `losses_total` counter のみで観測（sample は先頭 16 件を保持） |
 | Queue / EventList | 既存上限を継承 | `MAX_EVENTS_PER_BLOCK`・`INPUT_RING_CAPACITY`・`MAX_PENDING_INPUTS`・`INPUT_DRAIN_MAX` は不変。新 `MidiKind` variant も `EventList` の同一上限に従う |
@@ -396,7 +397,7 @@ Latency 影響: decode・transcode・allocation は全て O(1)–O(小定数) �
 | 項目 | 状態 | 理由 / 次のアクション |
 |---|---|---|
 | OS backend の UMP 対応 | **未決・要実測** | WinMM（現行選択）は UMP を運ばない。Windows MIDI Services / CoreMIDI / ALSA seq API 等の候補を本 Issue の後続 Slice で PoC・計測して選定。`docs/adr/select-midi-input-backend.md` の再検討が必要。改訂本文の検証方法に従い Windows は仮想 Endpoint / 正規 ABI Test Plugin を優先し、物理機器依存分は未保証範囲を明示するか後続 Issue へ分離 |
-| Plugin ABI ごとの UMP / per-note / note expression 実対応 | **未決・要実測** | CLAP は clack に `Midi2Event`・`NoteExpressionEvent` が存在するが実 plugin での挙動は未検証。VST3 は UMP 概念自体がなく note expression event（`kNoteExpressionValueEvent`）と noteId の実対応は未検証。検証マトリクスを本 Issue の後続 Slice で Test Backend / 正規 ABI Test Plugin を用いて作成 |
+| Plugin ABI ごとの UMP / per-note / note expression 実対応 | **未決・要実測** | CLAP は clack に `Midi2Event`・`NoteExpressionEvent` が存在し、canonical→CLAP encode は `UmpEncoder` 経由で `CLAP_EVENT_MIDI2` に実装済み（in-process 検証済み）だが、実 plugin での挙動は未検証。VST3 は UMP 概念自体がなく note expression event（`kNoteExpressionValueEvent`）と noteId の実対応は未検証。検証マトリクスを本 Issue の後続 Slice で Test Backend / 正規 ABI Test Plugin を用いて作成 |
 | VST3 への MIDI2 semantic の写像 policy | **未決・要実測** | VST3 に UMP がないため、per-note expression を note expression event へ写すか legacy CC へ落とすかは plugin 実対応次第。silent narrowing を避ける写像規則を実測後に確定 |
 | 変換精度・latency・Queue/RT/Memory/Polyphony 予算 | **初回値確定・実測待ち** | Slice 1 で固定容量の初回値を「Implementation Budgets」節に確定（decode 8 event/packet、loss sample 16、MPE 16 allocation/zone、wire body 12 byte）。改訂本文の詳細が要求する実測に基づく精緻化は後続 Slice |
 | MIDI system / common / real-time message 語彙 | Deferred | transport 意味論は consumer 領域であり RF の generic scope 外。需要確認後に別 Slice |

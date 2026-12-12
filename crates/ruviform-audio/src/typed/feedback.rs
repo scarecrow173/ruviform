@@ -22,11 +22,11 @@
 //! `docs/designs/issue-316-explicit-delay-feedback-graph-design.md`
 //! D5–D8.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ruviform_graph::{
-    EdgeDelay, FeedbackCapabilities, FeedbackClass, FeedbackScc, GraphSpec, NodeId, SignalDomain,
-    ValidatedGraph, canonical_feedback_class,
+    EdgeDelay, EdgeScheduleClass, FeedbackCapabilities, FeedbackClass, FeedbackScc, GraphSpec,
+    NodeId, SignalDomain, ValidatedGraph, canonical_feedback_class,
 };
 
 /// Opt-in feedback-loop contract a [`GraphProcessor`](crate::typed::GraphProcessor)
@@ -411,13 +411,17 @@ pub struct LoopAssessor {
     /// Callback frame bound — the `max_frames` headroom every
     /// feedback delay line must hold beyond its declared quanta
     /// (the `delay + max_frames` ring shape of
-    /// [`DelayLine`](crate::typed::DelayLine)).
+    /// [`DelayLine`](crate::typed::DelayLine)), and under
+    /// block-quantized scheduling (Issue #316 ADR
+    /// `issue-316-feedback-bounded-scheduling` D2/D3) the scheduling
+    /// quantum a closing edge's `quanta` must reach.
     max_frames: u64,
 }
 
 impl LoopAssessor {
     /// Builds an assessor over `capabilities`, `budget`, and the
-    /// callback `max_frames` bound used for delay-line headroom.
+    /// callback `max_frames` bound used for delay-line headroom and
+    /// as the block scheduling quantum for closing edges.
     #[must_use]
     pub const fn new(
         capabilities: FeedbackCapabilities,
@@ -443,7 +447,8 @@ impl LoopAssessor {
         self.budget
     }
 
-    /// The callback frame bound used as delay-line headroom.
+    /// The callback frame bound used as delay-line headroom and
+    /// scheduling quantum.
     #[must_use]
     pub const fn max_frames(&self) -> u64 {
         self.max_frames
@@ -465,12 +470,15 @@ impl LoopAssessor {
     /// [`LoopAssessment`] in `feedback_sccs()` order.
     ///
     /// Per-loop precedence is fixed: a non-`Audio` domain (no bound
-    /// delay quantum today — design doc D2), inconsistent member
-    /// classes, or a declared class the capabilities do not permit
-    /// is [`LoopAssessment::Unsupported`]; an over-budget delay line
-    /// is [`LoopAssessment::ResourceBudgetExceeded`]; undecidable
-    /// safety is [`LoopAssessment::RequiresUserDecision`]; only a
-    /// fully declared, verified, in-budget loop is
+    /// delay quantum today — design doc D2), a closing edge whose
+    /// `quanta` falls below the block scheduling quantum
+    /// (`max_frames`, ADR D2/D3 — sub-quantum delay is a defined
+    /// `Unsupported`, never a silent quantization), inconsistent
+    /// member classes, or a declared class the capabilities do not
+    /// permit is [`LoopAssessment::Unsupported`]; an over-budget
+    /// delay line is [`LoopAssessment::ResourceBudgetExceeded`];
+    /// undecidable safety is [`LoopAssessment::RequiresUserDecision`];
+    /// only a fully declared, verified, in-budget loop is
     /// [`LoopAssessment::Stable`]. Unverified declarations
     /// (`Unspecified` contracts, `Declared`/`Unknown` stability,
     /// parameter-dependent or unbounded gain, undeclared clipping)
@@ -511,22 +519,36 @@ impl LoopAssessor {
             };
         }
 
+        // Node → condensation region, for the scheduling-quantum
+        // gate: closing edges exist only inside a region and every
+        // assessed SCC's members share exactly one.
+        let region_of: BTreeMap<NodeId, usize> = graph
+            .mapping()
+            .regions()
+            .iter()
+            .enumerate()
+            .flat_map(|(index, region)| region.members.iter().map(move |member| (*member, index)))
+            .collect();
+
         let assessments = sccs
             .iter()
-            .map(|scc| self.assess_scc(graph.spec(), scc, &contract_of))
+            .map(|scc| self.assess_scc(graph, scc, &region_of, &contract_of))
             .collect();
         LoopAssessmentOutcome::Assessed { assessments }
     }
 
-    /// Judges one admissible SCC — contract collection, class
-    /// agreement, capability re-check, gain composition, per-loop
-    /// delay budget, then the typed verdict.
+    /// Judges one admissible SCC — scheduling-quantum gate, contract
+    /// collection, class agreement, capability re-check, gain
+    /// composition, per-loop delay budget, then the typed verdict.
     fn assess_scc(
         &self,
-        spec: &GraphSpec,
+        graph: &ValidatedGraph,
         scc: &FeedbackScc,
+        region_of: &BTreeMap<NodeId, usize>,
         contract_of: &dyn Fn(NodeId) -> FeedbackContract,
     ) -> LoopAssessment {
+        let spec = graph.spec();
+
         // Only `Audio` quanta are bound to frames today; the Control
         // and TimedEvent quantum rate binding is deferred (design doc
         // D2) — `Unsupported` is the honest current answer, never a
@@ -535,6 +557,12 @@ impl LoopAssessor {
             return LoopAssessment::Unsupported {
                 reason: "feedback domain has no bound delay quantum",
             };
+        }
+
+        // Block-quantized scheduling gate (Issue #316 ADR D2/D3) —
+        // structural executability precedes contract evaluation.
+        if let Some(verdict) = self.scheduling_quantum_gate(graph, scc, region_of) {
+            return verdict;
         }
 
         let mut reasons = Vec::new();
@@ -657,6 +685,54 @@ impl LoopAssessor {
         } else {
             LoopAssessment::RequiresUserDecision { report, reasons }
         }
+    }
+
+    /// Block-quantized scheduling gate (Issue #316 ADR D2/D3): an
+    /// `Explicit` edge inside the SCC's schedule region whose
+    /// producer does not precede its consumer is *closing* — the
+    /// consumer materializes before the producer's current output
+    /// exists, so honest execution needs `quanta >= max_frames`
+    /// plus the post-producer feed ring. A sub-quantum closing edge
+    /// is a defined `Unsupported`: redesign the delay, wait for
+    /// sub-block mode, or drop the loop — never a silent
+    /// quantization and never a user decision. Forward edges keep
+    /// any `quanta >= 1`, sub-block included. The scope is the whole
+    /// region, not just SCC membership: a closing edge to or from a
+    /// non-member node makes the region's single-pass execution
+    /// dishonest the same way.
+    ///
+    /// Returns the `Unsupported` verdict on the first violation, or
+    /// `None` when every region `Explicit` edge in the SCC's domain
+    /// meets the quantum.
+    fn scheduling_quantum_gate(
+        &self,
+        graph: &ValidatedGraph,
+        scc: &FeedbackScc,
+        region_of: &BTreeMap<NodeId, usize>,
+    ) -> Option<LoopAssessment> {
+        let region_index = *region_of.get(scc.members.first()?)?;
+        let region = &graph.mapping().regions()[region_index];
+        let spec = graph.spec();
+        spec.connections().iter().find_map(|conn| {
+            let EdgeDelay::Explicit(amount) = conn.delay() else {
+                return None;
+            };
+            if amount.quanta() >= self.max_frames {
+                return None;
+            }
+            let in_region = region.members.contains(&conn.from().node)
+                && region.members.contains(&conn.to().node);
+            let in_domain = spec
+                .port(conn.to().port)
+                .is_some_and(|port| port.format().domain() == scc.domain);
+            let closing = matches!(
+                graph.mapping().edge_schedule_class(conn),
+                Some(EdgeScheduleClass::Closing)
+            );
+            (in_region && in_domain && closing).then_some(LoopAssessment::Unsupported {
+                reason: "feedback delay below the block scheduling quantum",
+            })
+        })
     }
 }
 
