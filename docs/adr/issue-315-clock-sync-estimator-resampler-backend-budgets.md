@@ -2,7 +2,7 @@
 id: "ADR-Kd8mQ2vLp9RwTd4YsN8bF3x"
 type: "adr"
 status: "proposed"
-title: "issue-315 clock sync estimator・resampler backend・budget 決定（RF-CLK-F01 Slice 1-3 PoC）"
+title: "issue-315 clock sync estimator・resampler backend・budget 決定（RF-CLK-F01 Slice 1-4 PoC）"
 created: "2026-12-11"
 updated: "2026-12-12"
 owners: ["scarecrow173"]
@@ -23,6 +23,8 @@ relations:
       - "crates/ruviform-audio-core/src/device.rs"
       - "crates/ruviform-audio-test/src/lib.rs"
       - "crates/ruviform-audio-test/Cargo.toml"
+      - "crates/ruviform-numeric/src/resample.rs"
+      - "crates/ruviform-numeric/src/lib.rs"
     deleted: []
     renamed: []
     moved: []
@@ -59,7 +61,7 @@ metadata:
     informed: []
 ---
 
-# issue-315 clock sync estimator・resampler backend・budget 決定（RF-CLK-F01 Slice 1-3 PoC）
+# issue-315 clock sync estimator・resampler backend・budget 決定（RF-CLK-F01 Slice 1-4 PoC）
 
 ## Context and Problem Statement
 
@@ -171,7 +173,7 @@ Slice 3 で online weighted LSQ（`EstimatorKind::Online`/`OnlineLeastSquares` �
 * 静的レート変換（例: 44.1 k↔48 k、デバイス native rate ↔ engine rate）には **`ResamplePlan`（f64 polyphase）を採用**する。`resample_into` は RT-suitable（alloc 無し・有界）、f64 で native fidelity を維持し、−116 dBFS の品質は LinearResampler（−31 dBFS, f32）を大きく上回る。係数表は plan 共有で per-stream コストを抑えられる。
 * **`LinearResampler`（f32）は derived/fidelity path から除外**する。f32 量子化と線形補間の品質が Issue の f64 fidelity 要件を満たさない。既存 dsp primitive としての存続は妨げない。
 * **drift 追従（時間変動比）は現行候補では不可能**と計測で確定 — 任意 ppm の polyphase 係数表は ~13 MB に膨張し、整数 rate 近似は ppm 未満の誤差を持つ。次 Slice で (a) variable-step f64 resampler、または (b) resample = 整数有理 polyphase + fractional-delay の 2 段構成を設計する。**本 Slice では drift resampling を「未実装・要設計」と正直に記録する。**
-* streaming 化のため `ResamplePlan` の block-wise `resample_into` には overlap/history 管理が必要 — per-stream の履歴バッファは `radius` 入力 frame + block 端処理で有界（D5 参照）。
+* streaming 化のため `ResamplePlan` の block-wise `resample_into` には overlap/history 管理が必要 — per-stream の履歴バッファは `radius` 入力 frame + block 端処理で有界（D5 参照）。**Slice 4 で実装済み**: `ruviform-numeric::resample::StreamingResampler`（`ResamplePlan::streaming(max_input_block)` は `Result` 返し — 履歴容量の checked 算術と `Vec` 確保上限を超える引数は `Error::InvalidValue` で拒否、`push`/`finish`/`reset` は RT-suitable API）。履歴は `[f(next_out) − radius, seen)` に有界（quiescent 時 `≤ 2·radius`、push 中は `+ max_input_block`）、alloc なしで `assert_no_alloc` lane に登録済み。同一入力列の block 分割出力は one-shot `resample_into` と **bit 単位で一致**する（係数表・位相計算・積和順・両端ゼロ拡張規則が共通 helper に集約され、`to_bits` 比較で検証 — 6 rate 対 × 10 系列長 × 5 block サイズの有限検証で確認、一般の block 分割・長さへの証明ではない）。debug profile・単一実行の計測（44.1k→48k・1 s・512 sample block・87 push）では one-shot 93.0 ms / streaming 81.5 ms（ratio 0.876）・max history 64 sample（512 B）・履歴 capacity 584 sample — **debug・単一実行の指標値であり RT 予算の証拠ではない**。
 
 ### D3: Time domain — 参照グリッド上の engine frame を権威とし、device tick → engine frame を `ClockRateModel` で写像
 
@@ -186,7 +188,7 @@ Slice 3 で online weighted LSQ（`EstimatorKind::Online`/`OnlineLeastSquares` �
 
 ### D5: RT bounded buffer — resampler 履歴と jitter 吸収 buffer の上限を型と予算で規定
 
-* polyphase の per-stream RT 状態 = 履歴 `radius` 入力 frame（44.1/48 k で 32 frame ≈ 0.73 ms）+ 現在 block。`resample_into` は呼出側確保済み buffer に書くだけで alloc しない — streaming 化には block 分割と端部 overlap が必要で、状態は `O(radius + block)` に有界。
+* polyphase の per-stream RT 状態 = 履歴 `radius` 入力 frame（44.1/48 k で 32 frame ≈ 0.73 ms）+ 現在 block。`resample_into` は呼出側確保済み buffer に書くだけで alloc しない — **Slice 4 で `StreamingResampler` として実装済み**: `push`/`finish`/`reset` は alloc なし・有界（構築のみ non-RT で `Result` 返し）、履歴は構造的に `2·radius`（quiescent）+ `max_input_block`（push 中）に抑えられ、実測でも max history 64 sample（44.1→48k・512 block、debug 単一実行）を確認した。状態は `O(radius + block)` に有界。
 * jitter 吸収・drift 残差のバッファリングは `SyncResourceBudget::max_buffer_frames`/`max_latency_frames` で宣言制にする。**値は未確定・要実測** — Slice 3 で推定器側の観測要件は計測済みとなった（catalog jitter ±3-8 tick/64-32 frame・1 ms 観測で、正符号は ~0.5-1 s・~1 ppm 級は ~4-5 s の観測を要し、重い jitter では ~1 ppm 未達もありうる — 単一の必要 span 数は存在しない）。ただし実 backend の timestamp 分解能・delivery ジッタ・真の latency は未計測のまま — buffer 下限は実 2-Device scenario の実測を待って確定する。
 
 ### D6: 最大 Drift — `max_drift_ppm` 既定 2000、超過は `Incomparable`/degrade
@@ -201,9 +203,10 @@ Slice 3 で online weighted LSQ（`EstimatorKind::Online`/`OnlineLeastSquares` �
 | error budget（clock 写像） | `relation_from_fit` が fitted window 内最大残差 + 1 tick を `error_budget` に記録。実測: LSQ ~0.5 frame、Windowed w512 ~0.3–9 frame（jitter 依存） | `clock_fit` テスト・catalog report |
 | 推定 drift 精度 | batch LSQ/online λ=1.0 <1 ppm（clean）、jitter 下 ~0.8 ppm（jitter_pair）。forgetting は実効 memory ~1/(1−λ) pairs に対し滑らかだが**非単調** — scenario 別の最適: jitter_pair は最長 memory ~0.84 ppm、overload は eff~2048 で 0.30 ppm（cumulative 1.84 に悪化）、drift_pair d0 は eff~512 で 0.32 ppm（cumulative 4.34 に悪化）。正符号は ~0.5-1 s・~1 ppm 級は ~4-5 s の観測が catalog jitter での目安（単一の必要 span 数は存在しない） | catalog report + window/forgetting sweep + convergence 実測 |
 | resampler 品質 | polyphase −116.4 dBFS vs linear −31.2 dBFS（44.1→48k、多音 sine） | `resample_compare` 実測 |
-| resampler latency | polyphase group delay ≈0.73 ms @44.1 k（radius 32）+ block 端処理。RT block size は未決 | `resample_compare` 実測 + 設計 |
-| resampler memory | 静的 plan 83 200 B（44.1↔48k）。drift 任意 ppm だと ~13 MB で非現実的 | `memory_bytes()` 実測 |
+| resampler latency | polyphase group delay ≈0.73 ms @44.1 k（radius 32）+ block 端処理。streaming 経路（Slice 4 `StreamingResampler`）は emit 可能分のみ逐次出力 — lookahead は radius 分の入力待ちで group delay と同程度。RT block size は未決 | `resample_compare` 実測 + `streaming_reports_cost_and_bounds`（debug 単一実行） |
+| resampler memory | 静的 plan 83 200 B（44.1↔48k）。drift 任意 ppm だと ~13 MB で非現実的。streaming 履歴は `max_input_block + 2·radius + 8` sample に有界（44.1→48k・512 block で capacity 584 sample ≈ 4.7 kB、実測 max history 64 sample） | `memory_bytes()` 実測 + `history_len`/`push_capacity` |
 | estimator CPU | O(n) per fit（非 RT）。streaming は window あたり O(w)。RT 内では走らせない | 設計（非 RT 経路） |
+| resampler CPU（streaming） | Slice 4 `StreamingResampler` — push/finish は同一 FIR 仕事 + O(block) drain。debug 単一実行で one-shot 93.0 ms / streaming 81.5 ms（44.1k→48k・1 s・512 block、ratio 0.876）— **debug・単一実行の指標値で RT 予算の証拠ではない** | `streaming_reports_cost_and_bounds`（`--nocapture` で再現） |
 | max drift | `max_drift_ppm = 2000` 提案（実測 ±2000 で <0.75 ppm、clean） | drift_stress 実測 |
 | buffer/latency 予算 | **未確定・要実測** — 推定器側の観測要件は計測済み（catalog jitter で正符号 ~0.5-1 s・~1 ppm 級 ~4-5 s、単一の必要 span 数は存在しない）だが、実 backend の timestamp 分解能・delivery ジッタ・真の latency は未計測で buffer 下限は確定できない | 実 2-Device scenario |
 | 採用 backend（cross-device clock evidence を報告できる backend） | **未決・要実測** — capability 型は実装済みだが、どの backend が `domain_identification`/`timestamp_reporting`/`drift_observability`/`cross_clock_evidence` を報告できるかは未計測 | 実 2-Device scenario（次 Slice） |
@@ -217,12 +220,13 @@ Slice 3 で online weighted LSQ（`EstimatorKind::Online`/`OnlineLeastSquares` �
 * alpha-beta/Endpoint の棄却は「固定 gain servo・端点比は本 stamp 形（整数 tick・1 ms 間隔）では使えない」という再現可能な負の結果として記録され、将来 sub-tick 時刻や適応 gain を導入する際の比較基準になる。
 * Slice 2 で `ClockGap` 駆動の区間分割パイプライン（`clock_intervals`）が実装され、検出された不連続は区間ごとの `Estimated` relation（各々の validity window 内のみ有効）に分解され、記録 gap と tick 系列観測の 2 系統の証拠が `opened_by`/`cuts` に残る。ただし区間保証は検出された cut に限る — anchor 不一致の記録 gap（残存 miss）や 2×median 未満の前方跳躍（median 以上を含む）は timing cut を経ず区間を跨ぎうる。また `Tracked` の validity window は数値 tick 範囲のみで epoch を区別しないため、epoch reset で tick 値が再利用される場合の epoch 同一性は consumer の `ClockSyncStatus::epoch` 照合に委ねられる。残る未解決は jitter 耐性推定器の製品化判断と、区間分割の製品化判断（現状は PoC/reference 実装）。
 * Slice 3 で jitter 耐性 streaming 推定器（`OnlineLeastSquares`/`EstimatorKind::Online`）を PoC 実装・計測: λ=1.0 は batch LSQ の O(1)-state 等価（全 scenario で一致）、指数 forgetting（λ<1）は実効 memory ~1/(1−λ) pairs に対し滑らかな誤差曲線を持ち、この計測 sweep では windowed の aliasing による壊滅的破綻は観測されなかったが（単一 jitter 実現の範囲）、**最適 λ は scenario 依存で単調収束ではない**（jitter_pair は最長 memory が最良 ~0.84 ppm、overload は eff~2048→0.30 ppm の後 cumulative 1.84 ppm に悪化、drift_pair d0 は eff~512→0.32 ppm の後 cumulative 4.34 ppm に悪化）。観測 span の下限は prefix 計測で判明（正符号 ~0.5-1 s・~1 ppm 級 ~4-5 s、重い jitter では ~1 ppm 未達もありうる）し、`max_buffer_frames` の確定は実 backend jitter 実測待ちのまま。忘却による病的領域の減衰は長所でもあり短所（事実 7）— 製品化（media-core 昇格・λ 既定値/選択規則・validity 意味論）は未決。
+* Slice 4 で `ResamplePlan` の streaming overlap 管理を `ruviform-numeric::resample::StreamingResampler` として実装: `push`/`finish`/`reset` は alloc なし・有界の RT-suitable API で `assert_no_alloc` lane に登録済み（構築 `ResamplePlan::streaming` は `Result` 返しの non-RT — 履歴容量の checked 算術と `Vec` 確保上限超過を `Error::InvalidValue` で拒否）、履歴は `2·radius`（quiescent）+ `max_input_block`（push 中）に構造的に有界（実測 max history 64 sample @44.1→48k・512 block）。one-shot との等価は係数・位相・積和順・ゼロ拡張規則を共通 helper に集約したことで保証し、6 rate 対 × 10 系列長 × 5 block サイズで `to_bits` の bit 単位一致を確認（有限検証・一般証明ではない）。**残る注意**: `StreamingResampler` は静的有理比のみを扱い、drift 追従（時間変動比）は依然として未実装 — 次 Slice の variable-step/2 段構成設計がこの型を土台にする。
 
 ## Leftover（次 Slice 以降）
 
 1. 実 2-Device scenario での backend capability 実測（`clock_sync_capability` が `Unsupported`/`Unknown` に留まるかを実機で確認）→ `max_buffer_frames`/`max_latency_frames`/`max_drift_ppm` の確定値。
 2. drift 追従 resampler の設計・実装（variable-step f64 / 2 段構成の比較 PoC）。
-3. `ResamplePlan` block-wise → streaming overlap 管理の RT 経路実装（bounded history の実測 CPU/latency）。
+3. ~~`ResamplePlan` block-wise → streaming overlap 管理の RT 経路実装（bounded history の実測 CPU/latency）~~ → **Slice 4 で実装済み**: `ruviform-numeric::resample::StreamingResampler` — `push`/`finish`/`reset` の RT-suitable API（alloc なし・有界、`assert_no_alloc` lane 登録済み）、構築は `Result` 返しで容量算術 overflow・確保上限超過を `Error::InvalidValue` 拒否、履歴 `≤ 2·radius`（quiescent）+ `max_input_block`（push 中）に構造的に有界、one-shot との `to_bits` bit 一致を 6 rate 対 × 10 系列長 × 5 block サイズで確認。CPU/履歴の実測値は Budgets 表に記録（debug 単一実行の指標値 — RT 予算の確定には release/実機計測が別途必要）。
 4. ~~jitter 耐性を持つ streaming 推定器の設計~~ → **Slice 3 で計測済み・ただし λ 選択は未解決**: `OnlineLeastSquares`（`EstimatorKind::Online`）— λ=1.0 は batch LSQ の O(1)-state 等価、λ<1 の指数 forgetting は滑らかな誤差曲線を持ち、この計測 sweep では windowed の aliasing による壊滅的破綻は観測されなかったが（単一 jitter 実現の範囲）、最適 λ は scenario 依存（jitter_pair は最長 memory・overload は eff~2048・drift_pair d0 は eff~512 が各々最良）で単調収束ではない。残るのは製品化・選択規則の判断: media-core への昇格形（contract 型に online estimator を持ち込むか consumer/engine 責務のままか）、λ の既定値・適応/選択規則（対象 jitter/履歴特性での sweep 前提）、forgetting の validity window 意味論（`used_range` は全区間を主張するが実効重みは末尾 ~1/(1−λ) pairs）、実 backend jitter での再評価、および Windowed LSQ の適応 window・区間分割 fit の製品化判断。
 
 ~~旧 Leftover 4（`observe_timing` discontinuities → `ClockGap` 区間分割パイプライン）は Slice 2 で `ruviform-audio-test::clock_intervals` として実装済み~~ — `detect_gaps`/`fit_intervals`、9 scenario catalog での区間分割実測（`interval_catalog_report`）を含む。

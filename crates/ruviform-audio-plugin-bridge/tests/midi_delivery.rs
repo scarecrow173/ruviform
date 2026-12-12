@@ -440,6 +440,54 @@ fn midi_delivery_anchor_rejection_classification() {
     assert_eq!(counters.delivered, 1);
 }
 
+/// Issue #317 (g): MIDI 2.0 vocabulary does not bypass clock-domain
+/// coverage — a group-1 per-note message stamped on an unmapped
+/// domain is a defined `anchor_rejected` rejection, never delivered.
+#[test]
+fn midi_delivery_midi2_vocabulary_clock_rejection() {
+    let mut stage = InputStage::new(frame_base());
+    stage.publish_anchor(Some(ClockAnchor {
+        stamp_ticks: 5_000,
+        frame: EngineFrame::new(epoch(), 240),
+        ..anchor()
+    }));
+    let mut foreign = timed_us(
+        6_000,
+        MidiEvent {
+            group: MidiGroup::new(1).unwrap(),
+            channel: MidiChannel::new(0).unwrap(),
+            kind: MidiKind::PerNoteControlChange {
+                key: NoteKey::new(60).unwrap(),
+                controller: ruviform_media_core::PerNoteController {
+                    space: ruviform_media_core::MidiControllerSpace::Registered,
+                    index: 1,
+                },
+                value: 0x1234,
+            },
+        },
+    );
+    foreign.stamp.domain = ClockDomainId::new(99);
+    let mut input = ScriptedInput {
+        pending: VecDeque::from(vec![foreign]),
+        dropped: 0,
+        unsupported: 0,
+    };
+    stage.read(&mut input).unwrap();
+
+    let mut scratch = [param(0, 0.0); 8];
+    let (live, _) = stage.collect_block(
+        EngineFrame::new(epoch(), 0),
+        512,
+        EngineFrame::new(epoch(), 0),
+        &mut scratch,
+    );
+    assert_eq!(live.len(), 0);
+    let counters = stage.counters();
+    assert_eq!(counters.rejected, 1);
+    assert_eq!(counters.anchor_rejected, 1);
+    assert_eq!(counters.delivered, 0);
+}
+
 /// Issue #253 — backend-reported untranslatable traffic must not die
 /// at `InputStage::read`: it accumulates on
 /// `InputStageCounters::unsupported_backend`, separately from

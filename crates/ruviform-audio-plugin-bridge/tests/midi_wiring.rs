@@ -96,6 +96,17 @@ fn note_on_ch(channel: u8, key: u8) -> MidiEvent {
     }
 }
 
+fn note_on_at(group: u8, channel: u8, key: u8) -> MidiEvent {
+    MidiEvent {
+        group: MidiGroup::new(group).unwrap(),
+        channel: MidiChannel::new(channel).unwrap(),
+        kind: MidiKind::NoteOn {
+            key: NoteKey::new(key).unwrap(),
+            velocity: MidiValue::from_u7(100),
+        },
+    }
+}
+
 fn note_off(key: u8) -> MidiEvent {
     MidiEvent {
         group: MidiGroup::ZERO,
@@ -183,11 +194,16 @@ impl MidiInput for ScriptedInput {
 // recording plugin
 // ---------------------------------------------------------------------------
 
-/// The event subset the assertions care about.
+/// The event subset the assertions care about. `OnAt`/`OffAt`
+/// carry `(group, channel, key)` for identities outside the
+/// `(group 0, channel 0)` shorthand — the issue #317 per-identity
+/// fixtures need to see which note an off actually addresses.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum Ev {
     On(u8),
     Off(u8),
+    OnAt(u8, u8, u8),
+    OffAt(u8, u8, u8),
     Cc(u8),
     Param(u32),
     Other,
@@ -195,14 +211,29 @@ enum Ev {
 
 fn classify(e: &ruviform_plugin_core::Event) -> Ev {
     match e.kind() {
-        EventKind::Midi(m) => match m.kind {
-            MidiKind::NoteOn { key, .. } if m.effective_note_state() == Some(true) => {
-                Ev::On(key.get())
+        EventKind::Midi(m) => {
+            // `(group, channel)` shorthand collapses to the plain
+            // variants; anything else is identity-addressed.
+            let plain = m.group == MidiGroup::ZERO && m.channel.get() == 0;
+            match m.kind {
+                MidiKind::NoteOn { key, .. } if m.effective_note_state() == Some(true) => {
+                    if plain {
+                        Ev::On(key.get())
+                    } else {
+                        Ev::OnAt(m.group.get(), m.channel.get(), key.get())
+                    }
+                }
+                MidiKind::NoteOn { key, .. } | MidiKind::NoteOff { key, .. } => {
+                    if plain {
+                        Ev::Off(key.get())
+                    } else {
+                        Ev::OffAt(m.group.get(), m.channel.get(), key.get())
+                    }
+                }
+                MidiKind::ControlChange { controller, .. } => Ev::Cc(controller.get()),
+                _ => Ev::Other,
             }
-            MidiKind::NoteOn { key, .. } | MidiKind::NoteOff { key, .. } => Ev::Off(key.get()),
-            MidiKind::ControlChange { controller, .. } => Ev::Cc(controller.get()),
-            _ => Ev::Other,
-        },
+        }
         EventKind::ParamValue(p) => Ev::Param(p.param_id.0),
         _ => Ev::Other,
     }
@@ -801,6 +832,51 @@ fn stop_releases_sounding_notes() {
         calls[1],
         vec![(0, Ev::Off(60))],
         "stop releases the ledger's sounding key at offset 0"
+    );
+}
+
+/// Issue #317 (c): discontinuity release is per-`NoteIdentity` —
+/// the same key on different groups or channels releases as
+/// separate notes, each synthetic off carrying its own addressing.
+#[test]
+fn stop_releases_each_note_identity() {
+    let mut rig = build_rig(128, false);
+    rig.control
+        .install_plan(
+            plan_with(&[
+                (0, 0, me(note_on(60))),           // g0 c0 k60
+                (10, 1, me(note_on_at(1, 0, 60))), // g1 c0 k60
+                (20, 2, me(note_on_ch(1, 60))),    // g0 c1 k60
+            ]),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+    assert_eq!(
+        events_of(&rig.rec)[0],
+        vec![
+            (0, Ev::On(60)),
+            (10, Ev::OnAt(1, 0, 60)),
+            (20, Ev::OnAt(0, 1, 60))
+        ]
+    );
+
+    rig.control.request(TransportCommand::Stop, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+    let calls = events_of(&rig.rec);
+    // Ledger slot order follows feed order; each off keeps the group
+    // and channel of the identity it releases.
+    assert_eq!(
+        calls[1],
+        vec![
+            (0, Ev::Off(60)),
+            (0, Ev::OffAt(1, 0, 60)),
+            (0, Ev::OffAt(0, 1, 60)),
+        ],
+        "stop releases each note identity independently"
     );
 }
 

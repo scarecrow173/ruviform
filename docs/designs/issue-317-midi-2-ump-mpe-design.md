@@ -5,7 +5,7 @@ status: "draft"
 lifecycle: "draft"
 title: "Issue #317 MIDI 2.0 UMP / MPE Generic Event・Device/Plugin Capability Adapter — product-neutral 契約設計"
 created: "2026-12-11"
-updated: "2026-12-11"
+updated: "2026-12-12"
 owners: []
 relations:
   source:
@@ -406,7 +406,7 @@ Latency 影響: decode・transcode・allocation は全て O(1)–O(小定数) �
 | per-event dialect tag | Deferred | D2 の通り現時点では不要。実測で区別需要が出た場合に再検討 |
 | wire codec の version negotiation 詳細 | **確定** | 実装済み: `WIRE_VERSION` 15→16 bump。Issue #119 単一最新版方針により交渉機構は追加せず、host/runner は同一 revision を同梱する。sub-tag 7–13 は additive で、codec 層では未割当 sub-tag を従来通り `WireError::Malformed` で拒否（安全側） |
 | 型名・module 名の最終確定 | impl Slice | 本書の概念名（`NoteId`/`NoteTarget`/`MpeZone`/`MidiFeature` 等）は契約名。最終命名は実装時に既存規約へ整合させる |
-| Acceptance fixture 義務 | 本 Issue の後続 Slice | 改訂本文の受入条件に基づき以下を検証する fixture を実装: (a) MIDI1/2 混在 source の group 別 dialect 共存、(b) same-frame causal order、(c) Loop/Seek/Stop/hanging note での identity 解放、(d) MPE voice steal/channel allocation の枯渇 policy、(e) note-off 優先が identity 内でのみ効くこと、(f) capability 未宣言 feature の defined skip + counter、(g) 不支持 port/plugin への無断 drop/retarget 防止と Loss/Error・Clock Error・RT NoAlloc/NoBlock・bounded queue の検証 |
+| Acceptance fixture 義務 | (a)–(g) fixture 実装済み・実測項目は後続 Slice | 改訂本文の受入条件に基づく検証 fixture: (a) group 別 dialect 共存、(b) same-frame causal order、(c) Loop/Seek/Stop/hanging note の identity 解放（`NoteLedger`/`chase_span_events`/merge を `NoteIdentity` で一般化 — D9 実装済み）、(d) MPE voice steal/channel allocation の枯渇 policy、(e) note-off 優先が identity 内でのみ効くこと、(f) capability 未宣言 feature の defined skip + counter、(g) 不支持 port/plugin への無断 drop/retarget 防止と Loss/Error・Clock Error・RT NoAlloc/NoBlock・bounded queue の検証は `midi2.rs`/`event.rs`/`transport_bridge.rs`/bridge wiring tests で固定済み。残る実測項目（OS backend UMP PoC、Plugin ABI 実対応、変換予算の実測精緻化）は下記の未決行を参照 |
 | 旧 Activation Gate 記述 | 履歴（失効） | 2026-12-11 改訂で廃止。旧本文・コメント・設計文書の Activation 待ち記述は履歴であり、現行の着手条件ではない |
 
 ## Verification Notes
