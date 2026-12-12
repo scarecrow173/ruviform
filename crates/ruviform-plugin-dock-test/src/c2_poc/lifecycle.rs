@@ -1,28 +1,25 @@
 //! RF#1242 C3 Lifecycle / Isolation lane (`plugin-dock-c3-lifecycle`
 //! bin — feature `c2-poc`, test-only).
 //!
-//! Measures the Phase 3 entry cases C3.1–C3.4 of
+//! Measures the Phase 3 entry cases C3.1–C3.2 of
 //! `evidence/rf1242/poc-phase0-plan.md` §7 on this machine's real
 //! Windows session against the production `PluginHost` driving a
 //! dedicated out-of-process L1 `test_editor` VST3 child — the same
 //! substrate the C1/C2 `PoC` lanes and the `real-session-*` cases
 //! use. Each case gets a fresh instance; the host process, the
 //! test-only dock surface, and the lane itself are the survival
-//! oracles.
+//! oracles. (C3.3/C3.4 landed in a follow-up slice.)
 //!
 //! | case | injection | property under test |
 //! | ---- | --------- | ------------------- |
 //! | C3.1 `abort`/`exit-42` | armed `Fault` `abort` / `exit(42)` | child death → defined `Failed`/`InstanceFailed`/session `Terminated{HostLost}` convergence, host+audio+surface survival, zero orphans |
 //! | C3.2 `process-hang` | armed `Fault` `hang` | wedged `process()` → host UI stays responsive, audio degrades to defined pass-through, `command_timeout` watchdog fires `Failed{Timeout}` |
-//! | C3.3 `editor-keydown-hang` | `RVF_TEST_EDITOR_HANG_ON_KEYDOWN=0x58` + `SendGuiKey` | editor/UI-thread-only hang → does DSP/audio continue? measured by a checked-out `PluginEndpoint` pumped on a second thread *while* the key command blocks — `Observed` provenance is the only real-render evidence |
-//! | C3.4 `attach-fail-open` | `RVF_TEST_EDITOR_ATTACH_FAIL=1` | `attached` refusal → defined `Err`/`Failed{PluginFailed}` session convergence, no audio/sibling-instance propagation |
 //!
 //! Honest scope: the only attach mode on this wire is `Floating`
-//! (`GUI_DOCKED` is never advertised — `OpenGuiWithMode{Docked}` is
-//! recorded as the defined `Unsupported` gate row, not a case
-//! verdict). "Dock surface" here is the test-only Win32 dock window
-//! plus WGC frame-delivery observation of the child-owned
-//! `RuviformL1GuiContainer`; there is no docked pixel path yet.
+//! (`GUI_DOCKED` is never advertised). "Dock surface" here is the
+//! test-only Win32 dock window plus WGC frame-delivery observation
+//! of the child-owned `RuviformL1GuiContainer`; there is no docked
+//! pixel path yet.
 //!
 //! **RT contract:** non-RT only. **Test-only:** nothing here ships.
 
@@ -31,24 +28,21 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
 use ruviform_plugin_core::{
-    Event, EventKind, EventList, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiSize, HostError,
-    HostInput, HostOutput, LifecycleState, ParamEvent, ParamId, ParamValue, ParentLease,
-    ProcessConfig, ProcessStatus, wire,
+    Event, EventKind, EventList, HostError, HostInput, HostOutput, LifecycleState, ParamEvent,
+    ParamId, ParamValue, ProcessConfig,
 };
 use ruviform_plugin_host::{
-    AttachMode, ChildExit, EditorOpError, EditorSessionError, EditorSessionEvent,
-    EditorSessionState, EndpointBounds, EndpointProcessOutcome, FailureCause, HostCommand,
-    HostNotification, HostReply, L1EditorOps, OutOfProcessIsolation, OutOfProcessSpec,
-    ParentSlotLease, PluginEditorSession, PluginEditorSessionId, PluginEditorSessions,
-    PluginEndpoint, PluginHandle, PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
-    ProcessOutcomeUnobservability, SessionFailCause,
+    AttachMode, ChildExit, EditorSessionEvent, FailureCause, HostCommand, HostNotification,
+    HostReply, L1EditorOps, OutOfProcessIsolation, OutOfProcessSpec, ParentSlotLease,
+    PluginEditorSession, PluginEditorSessionId, PluginEditorSessions, PluginHandle, PluginHost,
+    SessionFailCause,
 };
 use ruviform_plugin_vst3::host::Vst3Library;
 use serde_json::json;
@@ -85,35 +79,11 @@ const FAULT_ABORT: f64 = 0.125;
 const FAULT_HANG: f64 = 0.375;
 /// `exit(42)` normalized value → plain `2.42` → `exit(42)`.
 const FAULT_EXIT_42: f64 = 2.42 / 9.0;
-/// `SendGuiKey` `key_code` that triggers the C3.3 editor hang —
-/// `0x58` ('X'), distinct from the fixture's `VK_P` popup key.
-const HANG_VK: i16 = 0x58;
-/// Control key proving the wire key path before the hang arm.
-const CONTROL_VK: i16 = 0x41;
 /// UI-dispatch probe timeout — far above any healthy latency, far
 /// below the wedge window.
 const UI_PROBE_TIMEOUT_MS: u32 = 2_000;
 /// UI probes taken inside each wedge window.
 const UI_PROBE_COUNT: usize = 8;
-/// C3.3 endpoint pump cadence — denser than the rt-boundary pump's
-/// block period so the ~500 ms wedge window still yields ~100
-/// provenance samples.
-const C3_PUMP_PERIOD: Duration = Duration::from_millis(5);
-/// C3.3 pump call bound — defensive ceiling; the wedge window is
-/// ~500 ms so a few hundred calls is the honest expectation.
-const C3_PUMP_MAX_CALLS: usize = 4_096;
-/// C3.3 pump wall-clock ceiling — second leg of its termination
-/// contract alongside `stop`.
-const C3_PUMP_DEADLINE: Duration = Duration::from_secs(20);
-/// Join bound for the C3.3 pump report.
-const C3_PUMP_JOIN_BOUND: Duration = Duration::from_secs(10);
-/// Editor-UI-thread dispatch probe timeout inside the C3.3 wedge.
-/// The probe starts ~80 ms after the trigger and must resolve
-/// *before* the ~500 ms `command_timeout` kill — a longer timeout
-/// lets the in-flight send resolve during process teardown and
-/// record a false "answered". A healthy UI thread answers in ~2 ms,
-/// so 250 ms is still two orders of margin.
-const EDITOR_PROBE_TIMEOUT_MS: u32 = 250;
 
 // ---------------------------------------------------------------------
 // small shared helpers
@@ -527,33 +497,6 @@ fn converge_session(
     (events_debug(&events), events_ok, concluded_ok)
 }
 
-/// A `SendGuiKey` Down+Up pair — returns the raw execute result.
-fn send_key(
-    host: &mut PluginHost,
-    handle: PluginHandle,
-    key: char,
-    key_code: i16,
-) -> Result<HostReply, HostError> {
-    host.execute(HostCommand::SendGuiKey {
-        handle,
-        event: GuiKeyEvent {
-            direction: GuiKeyDirection::Down,
-            key,
-            key_code,
-            modifiers: GuiModifiers::NONE,
-        },
-    })?;
-    host.execute(HostCommand::SendGuiKey {
-        handle,
-        event: GuiKeyEvent {
-            direction: GuiKeyDirection::Up,
-            key,
-            key_code,
-            modifiers: GuiModifiers::NONE,
-        },
-    })
-}
-
 /// Case-row emitter — wraps `rec.row_json` with the shared
 /// requirement axis.
 fn row(
@@ -603,7 +546,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
     let (dock_hwnd, dock_stop, dock_join) = match spawn_dock_ui() {
         Ok(parts) => parts,
         Err(error) => {
-            for case in ["C3.1", "C3.2", "C3.3", "C3.4"] {
+            for case in ["C3.1", "C3.2"] {
                 row(
                     &mut rec,
                     case,
@@ -641,7 +584,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
             fixture_path.display(),
             runner_path.display(),
         );
-        for case in ["C3.1", "C3.2", "C3.3", "C3.4"] {
+        for case in ["C3.1", "C3.2"] {
             row(
                 &mut rec,
                 case,
@@ -659,7 +602,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
     let library = match Vst3Library::load(&fixture_path) {
         Ok(l) => l,
         Err(e) => {
-            for case in ["C3.1", "C3.2", "C3.3", "C3.4"] {
+            for case in ["C3.1", "C3.2"] {
                 row(
                     &mut rec,
                     case,
@@ -681,7 +624,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         .find(|d| d.name == "test_editor")
         .copied()
     else {
-        for case in ["C3.1", "C3.2", "C3.3", "C3.4"] {
+        for case in ["C3.1", "C3.2"] {
             row(
                 &mut rec,
                 case,
@@ -702,7 +645,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
     spec.isolation = OutOfProcessIsolation::Dedicated;
     spec.command_timeout = COMMAND_TIMEOUT;
     if let Err(e) = host.register_out_of_process(spec) {
-        for case in ["C3.1", "C3.2", "C3.3", "C3.4"] {
+        for case in ["C3.1", "C3.2"] {
             row(
                 &mut rec,
                 case,
@@ -751,8 +694,6 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         2.42,
     );
     case_c3_2(&mut host, &mut rec, dock_hwnd, descriptor.id);
-    case_c3_3(&mut host, &mut rec, dock_hwnd, descriptor.id);
-    case_c3_4(&mut host, &mut rec, dock_hwnd, descriptor.id);
 
     // -- lane teardown ----------------------------------------------------
     dock_stop.store(true, Ordering::Relaxed);
@@ -764,7 +705,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         "Pass",
         None,
         json!({}),
-        "C3.1–C3.4 sequence finished; verdicts are per-case rows",
+        "C3.1–C3.2 sequence finished; verdicts are per-case rows",
     );
     Ok(0)
 }
@@ -1228,840 +1169,5 @@ fn case_c3_2(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
         serde_json::Value::Object(metrics),
         "armed Fault hang (plain 3.375) — wedged process() → defined pass-through audio, \
          host UI dispatch stayed ≤500 ms, command_timeout watchdog fired Failed{Timeout}",
-    );
-}
-
-// ---------------------------------------------------------------------
-// C3.3 — editor thread hang (`RVF_TEST_EDITOR_HANG_ON_KEYDOWN`)
-// ---------------------------------------------------------------------
-
-/// One provenance bucket per endpoint block — the honest audio
-/// oracle: `Observed` is the only kind that means the child really
-/// rendered the block; every other kind is a defined fallback or
-/// an honest error.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Prov {
-    /// The child/ plugin returned this block's real result.
-    Observed,
-    /// Defined lookahead-warmup substitution — submit still landed.
-    Warmup,
-    /// The submit itself was dropped (backpressure/slot gate).
-    SubmitDropped,
-    /// `Failed` convergence silence — post-death defined output.
-    FailedConv,
-    /// Activation arm violated the endpoint bound (unreachable
-    /// in-protocol backstop).
-    InvalidAct,
-    /// No completion inside the lookahead horizon.
-    UnobsMissing,
-    /// The completion was a rejection/failure marker.
-    UnobsRejected,
-    /// A completion arrived but could not be matched to the
-    /// expected sequence.
-    UnobsMismatch,
-    /// A provenance variant this lane does not name — recorded,
-    /// never silently folded into another bucket.
-    Other,
-    /// `endpoint.process_with_provenance` returned `Err`.
-    Err,
-}
-
-/// Classifies one endpoint outcome into its [`Prov`] bucket.
-fn prov_of(outcome: &Result<EndpointProcessOutcome, HostError>) -> Prov {
-    let Ok(outcome) = outcome else {
-        return Prov::Err;
-    };
-    match outcome.provenance {
-        ProcessOutcomeProvenance::Observed => Prov::Observed,
-        ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup) => {
-            Prov::Warmup
-        }
-        ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped) => {
-            Prov::SubmitDropped
-        }
-        ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::FailedConvergence) => {
-            Prov::FailedConv
-        }
-        ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::InvalidActivation) => {
-            Prov::InvalidAct
-        }
-        ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing) => {
-            Prov::UnobsMissing
-        }
-        ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Rejected) => {
-            Prov::UnobsRejected
-        }
-        ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch) => {
-            Prov::UnobsMismatch
-        }
-        _ => Prov::Other,
-    }
-}
-
-/// Stable metric key per [`Prov`] bucket.
-fn prov_name(kind: Prov) -> &'static str {
-    match kind {
-        Prov::Observed => "observed",
-        Prov::Warmup => "warmup",
-        Prov::SubmitDropped => "submit_dropped",
-        Prov::FailedConv => "failed_convergence",
-        Prov::InvalidAct => "invalid_activation",
-        Prov::UnobsMissing => "unobservable_missing",
-        Prov::UnobsRejected => "unobservable_rejected",
-        Prov::UnobsMismatch => "unobservable_mismatch",
-        Prov::Other => "other",
-        Prov::Err => "err",
-    }
-}
-
-/// Provenance histogram over a call slice — `{"observed": n, ...}`.
-fn prov_histogram(prov: &[Prov]) -> serde_json::Value {
-    let mut counts = std::collections::BTreeMap::<&'static str, u64>::new();
-    for &kind in prov {
-        *counts.entry(prov_name(kind)).or_default() += 1;
-    }
-    json!(counts)
-}
-
-/// What the C3.3 pump observed — the per-call [`Prov`] sequence
-/// plus aggregates. `prov[i]` is call `i`'s bucket; the caller
-/// slices `[c0, c1)` for the during-trigger window.
-struct C3PumpReport {
-    calls: u64,
-    prov: Vec<Prov>,
-    errors: u64,
-    non_continue: u64,
-    max_call_ms: f64,
-    wall_ms: f64,
-}
-
-/// The detached-leg drive — owns the checked-out [`PluginEndpoint`]
-/// and pumps `process_with_provenance` at [`C3_PUMP_PERIOD`]
-/// cadence until `stop` rises (or the call/wall bounds hit).
-/// `process_with_provenance` is the documented non-blocking RT
-/// surface; views and buffers are built once outside the loop —
-/// a construction failure reports `errors: 1` and an empty
-/// sequence, which the caller's window slice reads as zero
-/// `Observed` evidence (honest `Fail`, never a panic).
-fn c3_endpoint_pump(
-    mut endpoint: PluginEndpoint,
-    stop: &AtomicBool,
-    calls: &AtomicU64,
-) -> C3PumpReport {
-    let in_left = [0.5_f32; BLOCK_FRAMES];
-    let in_right = [-0.25_f32; BLOCK_FRAMES];
-    let mut out_left = [0.0_f32; BLOCK_FRAMES];
-    let mut out_right = [0.0_f32; BLOCK_FRAMES];
-    let input = [&in_left[..], &in_right[..]];
-    let mut out_list = [&mut out_left[..], &mut out_right[..]];
-    let views = PlanarBufferView::new(&input[..])
-        .ok()
-        .zip(PlanarBufferViewMut::new(&mut out_list).ok());
-    let Some((input_view, mut output_view)) = views else {
-        return C3PumpReport {
-            calls: 0,
-            prov: Vec::new(),
-            errors: 1,
-            non_continue: 0,
-            max_call_ms: 0.0,
-            wall_ms: 0.0,
-        };
-    };
-    let mut prov = Vec::new();
-    let mut errors = 0_u64;
-    let mut non_continue = 0_u64;
-    let mut max_call_ms = 0.0_f64;
-    let wall = Instant::now();
-    while !stop.load(Ordering::Relaxed)
-        && prov.len() < C3_PUMP_MAX_CALLS
-        && wall.elapsed() < C3_PUMP_DEADLINE
-    {
-        let inputs = [HostInput(&input_view)];
-        let mut outputs = [HostOutput(&mut output_view)];
-        let t0 = Instant::now();
-        let outcome = endpoint.process_with_provenance(
-            &inputs,
-            &mut outputs,
-            EventList::empty(BLOCK_FRAMES_U32),
-            None,
-        );
-        let kind = prov_of(&outcome);
-        if let Ok(outcome) = &outcome
-            && !matches!(outcome.result.status, ProcessStatus::Continue)
-        {
-            non_continue += 1;
-        }
-        if outcome.is_err() {
-            errors += 1;
-        }
-        max_call_ms = max_call_ms.max(t0.elapsed().as_secs_f64() * 1000.0);
-        prov.push(kind);
-        calls.fetch_add(1, Ordering::Relaxed);
-        thread::sleep(C3_PUMP_PERIOD);
-    }
-    C3PumpReport {
-        calls: u64::try_from(prov.len()).unwrap_or(u64::MAX),
-        prov,
-        errors,
-        non_continue,
-        max_call_ms,
-        wall_ms: wall.elapsed().as_secs_f64() * 1000.0,
-    }
-}
-
-fn case_c3_3(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_id: &str) {
-    let case = "C3.3";
-    let sub = "editor-keydown-hang";
-    let mut steps: Vec<serde_json::Value> = Vec::new();
-    let mut metrics = serde_json::Map::new();
-
-    // Env is fixed at child spawn — arm the fixture hook only for
-    // this instance's runner process.
-    let prepared = with_spawn_env(&[("RVF_TEST_EDITOR_HANG_ON_KEYDOWN", "0x58")], || {
-        prepare_instance(host, plugin_id, &[])
-    });
-    let (handle, baseline) = match prepared {
-        Ok(prepared) => prepared,
-        Err(detail) => {
-            row(
-                rec,
-                case,
-                sub,
-                "Fail",
-                None,
-                json!({"reason": detail}),
-                "instance prelude failed",
-            );
-            return;
-        }
-    };
-    metrics.insert("baseline_matched".into(), json!(baseline));
-    metrics.insert(
-        "hang_injection".into(),
-        json!("RVF_TEST_EDITOR_HANG_ON_KEYDOWN=0x58"),
-    );
-
-    let mut sessions = PluginEditorSessions::new();
-    let session = open_floating_session(host, &mut sessions, handle);
-    let (session_id, container, editor) = match session {
-        Ok(parts) => parts,
-        Err(detail) => {
-            let _ = destroy_instance(host, handle);
-            row(
-                rec,
-                case,
-                sub,
-                "Fail",
-                None,
-                json!({"reason": detail}),
-                "session open failed",
-            );
-            return;
-        }
-    };
-    metrics.insert("container_hwnd".into(), json!(container));
-    metrics.insert("editor_hwnd".into(), json!(editor));
-    metrics.insert("session".into(), session_id_json(session_id));
-
-    // Control key — proves the wire key path reaches `onKeyDown`
-    // while the editor thread is healthy (title carries `kd:`).
-    let control = send_key(host, handle, 'a', CONTROL_VK);
-    settle(100);
-    let title = win32::window_text(editor);
-    let control_ok = control.is_ok() && title.contains("kd:0061:0041");
-    metrics.insert("control_key_ok".into(), json!(control_ok));
-    metrics.insert("editor_title_after_control".into(), json!(title));
-    steps.push(json!({"step": "control_key", "ok": control_ok}));
-
-    // WGC baseline for the stale-frame oracle.
-    let capture = WgcCapture::start(container).ok();
-    let wgc_sink = capture.as_ref().map(|c| Arc::clone(c.sink()));
-    let wgc_baseline = wgc_sink.as_ref().map(|sink| {
-        let before = sink.frame_count();
-        settle(500);
-        sink.frame_count() - before
-    });
-    metrics.insert("wgc_baseline_frames_500ms".into(), json!(wgc_baseline));
-
-    // --- endpoint checkout + provenance pump --------------------------
-    // The during-wedge audio oracle needs the RT leg on a second
-    // thread: `SendGuiKey` below blocks the lane thread for the
-    // whole `command_timeout`, so `host.process` cannot measure
-    // inside the wedge. `process_with_provenance` is the only
-    // surface separating a real child render (`Observed`) from
-    // the defined fallbacks.
-    let endpoint = match host.prepare_endpoint(
-        handle,
-        EndpointBounds {
-            max_frames: BLOCK_FRAMES_U32,
-            channels: 2,
-        },
-    ) {
-        Ok(endpoint) => {
-            steps.push(json!({"step": "endpoint_mint", "verdict": "pass"}));
-            endpoint
-        }
-        Err(error) => {
-            let _ = destroy_instance(host, handle);
-            row(
-                rec,
-                case,
-                sub,
-                "Fail",
-                None,
-                json!({"steps": steps, "error": error.to_string()}),
-                "endpoint mint failed — the during-wedge audio oracle cannot run",
-            );
-            return;
-        }
-    };
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let calls = Arc::new(AtomicU64::new(0));
-    let (report_tx, report_rx) = mpsc::channel::<C3PumpReport>();
-    let pump_stop = Arc::clone(&stop);
-    let pump_calls = Arc::clone(&calls);
-    let pump_join = thread::Builder::new()
-        .name("c3-endpoint-pump".into())
-        .spawn(move || {
-            let report = c3_endpoint_pump(endpoint, &pump_stop, &pump_calls);
-            let _ = report_tx.send(report);
-        })
-        .map_err(|error| error.to_string());
-    let pump_join = match pump_join {
-        Ok(join) => {
-            steps.push(json!({"step": "pump_spawn", "verdict": "pass"}));
-            Some(join)
-        }
-        Err(error) => {
-            let _ = destroy_instance(host, handle);
-            row(
-                rec,
-                case,
-                sub,
-                "Fail",
-                None,
-                json!({"steps": steps, "error": error}),
-                "endpoint pump thread failed to spawn — the during-wedge audio oracle cannot run",
-            );
-            return;
-        }
-    };
-
-    // Trigger-synchronised probes: both park on their `trig`
-    // channels until the lane thread is about to block inside
-    // `SendGuiKey`, so every measurement lands *inside* the wedge —
-    // a probe that ran before the key dispatch would measure the
-    // healthy path and lie.
-    let (trig_ui_tx, trig_ui_rx) = mpsc::channel::<()>();
-    let (ui_tx, ui_rx) = mpsc::channel();
-    let ui_join = thread::Builder::new()
-        .name("c3-ui-probe".into())
-        .spawn(move || {
-            if trig_ui_rx.recv_timeout(Duration::from_secs(2)).is_ok() {
-                let _ = ui_tx.send(ui_probe_series(dock_hwnd));
-            }
-        })
-        .ok();
-
-    // Editor-UI-thread dispatch probe *during* the wedge — the
-    // child's UI thread must stop answering `WM_NULL` once
-    // `onKeyDown` spins; this is the direct wedge-landing evidence
-    // on the thread the case is about. It waits for the trigger,
-    // then sits ~80 ms so the key has landed and the spin has
-    // begun; the 250 ms probe bound resolves before the ~500 ms
-    // kill, so a wedged thread records `answered: false` instead
-    // of a teardown-time false answer.
-    let (trig_ed_tx, trig_ed_rx) = mpsc::channel::<()>();
-    let (ed_tx, ed_rx) = mpsc::channel();
-    let _ = thread::Builder::new()
-        .name("c3-editor-probe".into())
-        .spawn(move || {
-            if trig_ed_rx.recv_timeout(Duration::from_secs(2)).is_err() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(80));
-            let alive = win32::is_window(editor);
-            let t0 = Instant::now();
-            let answered = win32::dispatch_probe(editor, EDITOR_PROBE_TIMEOUT_MS).is_ok();
-            let _ = ed_tx.send((alive, t0.elapsed(), answered));
-        });
-
-    // --- trigger: SendGuiKey Down on the hang VK -------------------------
-    // The verb marshals to the child's UI thread → `onKeyDown` spins
-    // forever → the command thread parks inside `ui.verb`'s
-    // unbounded reply wait → `command_timeout` fires parent-side.
-    // The pump + probes above measure the whole window concurrently.
-    settle(150); // let the pump reach cadence
-    let c0 = calls.load(Ordering::Relaxed);
-    let wgc_before = wgc_sink.as_ref().map(|sink| sink.frame_count());
-    let _ = trig_ui_tx.send(());
-    let _ = trig_ed_tx.send(());
-    let t0 = Instant::now();
-    let hang_probe = host.execute(HostCommand::SendGuiKey {
-        handle,
-        event: GuiKeyEvent {
-            direction: GuiKeyDirection::Down,
-            key: 'x',
-            key_code: HANG_VK,
-            modifiers: GuiModifiers::NONE,
-        },
-    });
-    let hang_elapsed = t0.elapsed();
-    let c1 = calls.load(Ordering::Relaxed);
-    let wgc_after = wgc_sink.as_ref().map(|sink| sink.frame_count());
-    metrics.insert("hang_key_result".into(), json!(format!("{hang_probe:?}")));
-    metrics.insert(
-        "hang_key_elapsed_ms".into(),
-        json!(hang_elapsed.as_secs_f64() * 1000.0),
-    );
-    // Same `command_timeout` bound as C3.2, wider upper slack for
-    // the marshal+timeout path.
-    let timeout_fired = matches!(&hang_probe, Err(HostError::Ipc))
-        && (Duration::from_millis(450)..=Duration::from_millis(1_100)).contains(&hang_elapsed);
-    metrics.insert("timeout_fired".into(), json!(timeout_fired));
-    steps.push(json!({
-        "step": "editor_hang_triggered",
-        "elapsed_ms": hang_elapsed.as_secs_f64() * 1000.0,
-        "result": format!("{hang_probe:?}"),
-    }));
-
-    // --- collect the concurrent measurements ----------------------------
-    let ui_during = ui_rx.recv_timeout(Duration::from_secs(5)).ok();
-    if let Some(join) = ui_join {
-        let _ = join.join();
-    }
-    let (ui_during_max, ui_during_failures) =
-        ui_during.map_or((None, None), |(m, f)| (Some(m), Some(f)));
-    metrics.insert("ui_probe_during_max_ms".into(), json!(ui_during_max));
-    metrics.insert("ui_probe_during_failures".into(), json!(ui_during_failures));
-
-    let editor_probe = ed_rx.recv_timeout(Duration::from_secs(3)).ok();
-    let (ed_alive, ed_elapsed_ms, ed_answered) =
-        editor_probe.map_or((None, None, None), |(alive, elapsed, answered)| {
-            (
-                Some(alive),
-                Some(elapsed.as_secs_f64() * 1000.0),
-                Some(answered),
-            )
-        });
-    // The UI thread provably wedged when it was alive at probe
-    // start and never answered the dispatch inside the timeout —
-    // `SendMessageTimeoutW` returning early on window death still
-    // records `answered: false`, which is the honest "never
-    // dispatched" fact either way.
-    let editor_ui_wedged = ed_alive == Some(true) && ed_answered == Some(false);
-    metrics.insert(
-        "editor_probe".into(),
-        json!({
-            "alive_at_probe": ed_alive,
-            "elapsed_ms": ed_elapsed_ms,
-            "answered": ed_answered,
-            "wedged": editor_ui_wedged,
-        }),
-    );
-    steps.push(json!({
-        "step": "editor_ui_wedged",
-        "alive": ed_alive,
-        "answered": ed_answered,
-        "elapsed_ms": ed_elapsed_ms,
-    }));
-
-    let wgc_during = match (wgc_before, wgc_after) {
-        (Some(before), Some(after)) => Some(after.saturating_sub(before)),
-        _ => None,
-    };
-    metrics.insert("wgc_frames_during_trigger".into(), json!(wgc_during));
-    if let Some(c) = capture {
-        c.stop();
-    }
-
-    // --- stop the pump; slice the during-trigger window -------------
-    stop.store(true, Ordering::Relaxed);
-    let report = match report_rx.recv_timeout(C3_PUMP_JOIN_BOUND) {
-        Ok(report) => {
-            if let Some(join) = pump_join {
-                let _ = join.join();
-            }
-            Some(report)
-        }
-        Err(_) => None, // pump never reported — verdict fails honestly
-    };
-    let (during_calls, during_observed, during_hist, pump_metrics) =
-        report
-            .as_ref()
-            .map_or((0_u64, 0_u64, json!({}), json!({})), |r| {
-                let end = usize::try_from(c1).unwrap_or(0).min(r.prov.len());
-                let start = usize::try_from(c0).unwrap_or(0).min(end);
-                let window = &r.prov[start..end];
-                let observed =
-                    u64::try_from(window.iter().filter(|&&k| k == Prov::Observed).count())
-                        .unwrap_or(u64::MAX);
-                (
-                    u64::try_from(window.len()).unwrap_or(u64::MAX),
-                    observed,
-                    prov_histogram(window),
-                    json!({
-                        "calls": r.calls,
-                        "errors": r.errors,
-                        "non_continue": r.non_continue,
-                        "max_call_ms": r.max_call_ms,
-                        "wall_ms": r.wall_ms,
-                        "histogram": prov_histogram(&r.prov),
-                    }),
-                )
-            });
-    metrics.insert(
-        "during_trigger".into(),
-        json!({
-            "calls": during_calls,
-            "observed": during_observed,
-            "histogram": during_hist,
-        }),
-    );
-    metrics.insert("pump".into(), pump_metrics);
-    // The DSP-isolation property: `Observed` blocks inside the
-    // trigger window are real child `process()` output produced
-    // while the editor/UI thread was wedged — the only honest
-    // "DSP continued" evidence.
-    metrics.insert("dsp_continued".into(), json!(during_observed > 0));
-
-    // --- convergence --------------------------------------------------------
-    let (failed_ok, notification, other_notifications) = wait_failed_and_notification(host, handle);
-    steps.push(json!({"step": "instance_failed", "converged": failed_ok}));
-    let mut cause_timeout = false;
-    let mut notified_ok = false;
-    if let Some((notified, exit, failure_cause)) = notification {
-        notified_ok = notified == handle;
-        cause_timeout = failure_cause == FailureCause::Timeout;
-        metrics.insert(
-            "exit".into(),
-            json!({"code": exit.code, "signal": exit.signal}),
-        );
-        metrics.insert("cause".into(), json!(format!("{failure_cause:?}")));
-    }
-    steps.push(json!({
-        "step": "instance_failed_notification",
-        "attributed": notified_ok,
-        "cause_timeout": cause_timeout,
-        "other_notifications": other_notifications,
-    }));
-
-    settle(300);
-    let container_gone = wait_window_gone(container, Duration::from_secs(3));
-    let orphan_containers = foreign_windows_of_class(CONTAINER_CLASS).len();
-    let orphan_editors = foreign_windows_of_class(EDITOR_CLASS).len();
-    metrics.insert("container_gone_after_kill".into(), json!(container_gone));
-    metrics.insert("orphans".into(), json!(orphan_containers + orphan_editors));
-    let (ui_max_after, ui_failures_after) = ui_probe_series(dock_hwnd);
-    metrics.insert("ui_probe_max_ms_after".into(), json!(ui_max_after));
-    let scan_ok = matches!(host.execute(HostCommand::Scan), Ok(HostReply::Scanned(_)));
-    let sibling = prepare_instance(host, plugin_id, &[]);
-    let sibling_ok = sibling.is_ok_and(|(h, _)| destroy_instance(host, h));
-    metrics.insert("sibling_instance_ok".into(), json!(sibling_ok));
-
-    // Session verdict + instance teardown — the convergence oracles
-    // below fold these in.
-    let (events, session_events_ok, concluded_ok) =
-        converge_session(&mut sessions, handle, session_id);
-    metrics.insert("session_events".into(), json!(events));
-    metrics.insert("session_events_ok".into(), json!(session_events_ok));
-    metrics.insert("session_concluded".into(), json!(concluded_ok));
-    let _ = sessions.end_session(session_id);
-    let destroyed = destroy_instance(host, handle);
-    metrics.insert("destroyed".into(), json!(destroyed));
-
-    // Host-UI responsiveness *during* the wedge is part of the
-    // convergence contract — a missing probe (spawn/timeout) cannot
-    // prove the property, so it fails honestly.
-    let ui_during_ok = ui_during_max.is_some_and(|m| m <= 500.0) && ui_during_failures == Some(0);
-    // The pump report must exist and be error-free — a wedged or
-    // absent pump means the audio oracle never ran.
-    let pump_ok = report
-        .as_ref()
-        .is_some_and(|r| r.errors == 0 && r.calls > 0);
-    let convergence_ok = control_ok
-        && timeout_fired
-        && editor_ui_wedged
-        && failed_ok
-        && notified_ok
-        && cause_timeout
-        && container_gone
-        && orphan_containers == 0
-        && orphan_editors == 0
-        && scan_ok
-        && sibling_ok
-        && session_events_ok
-        && concluded_ok
-        && destroyed
-        && ui_during_ok
-        && ui_failures_after == 0
-        && pump_ok;
-    // The DSP-isolation property: real child `process()` output
-    // (`Observed` provenance) inside the trigger window while the
-    // editor/UI thread was wedged.
-    let dsp_ok = during_observed > 0;
-    let verdict = if dsp_ok && convergence_ok {
-        "Pass"
-    } else {
-        "Fail"
-    };
-    metrics.insert("steps".into(), json!(steps));
-    metrics.insert("ui_probe_during_ok".into(), json!(ui_during_ok));
-    metrics.insert("pump_ok".into(), json!(pump_ok));
-    metrics.insert("convergence_oracles_ok".into(), json!(convergence_ok));
-    row(
-        rec,
-        case,
-        sub,
-        verdict,
-        Some("Attached"),
-        serde_json::Value::Object(metrics),
-        "editor-thread hang via SendGuiKey(0x58) → onKeyDown spin on the child's UI thread; \
-         DSP isolation is measured by `Observed` provenance on the checked-out RT leg during the \
-         ~command_timeout wedge (the lane thread is blocked inside SendGuiKey, so the pump runs \
-         concurrently); host-UI latency and the editor-thread dispatch probe run concurrently too",
-    );
-}
-
-// ---------------------------------------------------------------------
-// C3.4 — editor open failure (`RVF_TEST_EDITOR_ATTACH_FAIL`)
-// ---------------------------------------------------------------------
-
-fn case_c3_4(host: &mut PluginHost, rec: &mut Recorder, _dock_hwnd: u64, plugin_id: &str) {
-    let case = "C3.4";
-    let sub = "attach-fail-open";
-    let mut steps: Vec<serde_json::Value> = Vec::new();
-    let mut metrics = serde_json::Map::new();
-
-    // --- prelude: instance + Processing, NO gui yet ----------------------
-    let prepared = with_spawn_env(&[("RVF_TEST_EDITOR_ATTACH_FAIL", "1")], || {
-        prepare_instance(host, plugin_id, &[])
-    });
-    let (handle, baseline) = match prepared {
-        Ok(prepared) => prepared,
-        Err(detail) => {
-            row(
-                rec,
-                case,
-                sub,
-                "Fail",
-                None,
-                json!({"reason": detail}),
-                "instance prelude failed",
-            );
-            return;
-        }
-    };
-    metrics.insert("baseline_matched".into(), json!(baseline));
-    metrics.insert(
-        "open_failure_injection".into(),
-        json!("RVF_TEST_EDITOR_ATTACH_FAIL=1"),
-    );
-
-    // --- raw OpenGui probe: the defined wire-level Err --------------------
-    let open_probe = host.execute(HostCommand::OpenGuiWithMode {
-        handle,
-        mode: wire::OpenGuiMode::Floating,
-        parent: ParentLease::new(0, 0),
-        size: GuiSize {
-            width: 640.0,
-            height: 480.0,
-        },
-    });
-    let open_err_plugin_failed = matches!(&open_probe, Err(HostError::PluginFailed));
-    metrics.insert("open_gui_result".into(), json!(format!("{open_probe:?}")));
-    steps.push(json!({
-        "step": "open_gui_defined_err",
-        "plugin_failed": open_err_plugin_failed,
-        "result": format!("{open_probe:?}"),
-    }));
-
-    // --- session-level verdict: Failed{PluginFailed} ----------------------
-    let mut sessions = PluginEditorSessions::new();
-    let session_id = match sessions.begin_session(handle) {
-        Ok(id) => id,
-        Err(e) => {
-            let _ = destroy_instance(host, handle);
-            row(
-                rec,
-                case,
-                sub,
-                "Fail",
-                None,
-                json!({"reason": format!("begin_session: {e}")}),
-                "begin_session failed",
-            );
-            return;
-        }
-    };
-    let open_result = sessions.session_mut(session_id).map(|session| {
-        session.open(
-            &mut L1EditorOps::new(host, handle),
-            &ParentSlotLease::new(0),
-            editor_size(),
-            AttachMode::Floating,
-        )
-    });
-    let session_failed_plugin = match open_result {
-        Some(Err(EditorSessionError::Ops(EditorOpError::Plugin))) => {
-            steps.push(json!({"step": "session_open_refused", "verdict": "pass"}));
-            true
-        }
-        other => {
-            steps.push(json!({
-                "step": "session_open_refused",
-                "verdict": "fail",
-                "result": format!("{other:?}"),
-            }));
-            false
-        }
-    };
-    let failed_state = sessions.session(session_id).is_some_and(|s| {
-        matches!(
-            s.state(),
-            EditorSessionState::Failed {
-                cause: SessionFailCause::PluginFailed
-            }
-        )
-    });
-    metrics.insert(
-        "session_failed_plugin_failed_state".into(),
-        json!(failed_state),
-    );
-    let events = sessions
-        .session_mut(session_id)
-        .map_or_else(Vec::new, PluginEditorSession::drain_events);
-    metrics.insert("session_events".into(), json!(events_debug(&events)));
-
-    // --- docked gate context row -------------------------------------------
-    // `OpenGuiWithMode{Docked}` must be the wire-gate `Unsupported`
-    // regardless of the attach injection — the gate fires before any
-    // plugin call. Recorded as evidence, not a case verdict (C3.9's
-    // property).
-    let docked_probe = host.execute(HostCommand::OpenGuiWithMode {
-        handle,
-        mode: wire::OpenGuiMode::Docked,
-        parent: ParentLease::new(0, 0),
-        size: GuiSize {
-            width: 640.0,
-            height: 480.0,
-        },
-    });
-    let docked_unsupported = matches!(&docked_probe, Err(HostError::Unsupported));
-    metrics.insert(
-        "docked_gate_result".into(),
-        json!(format!("{docked_probe:?}")),
-    );
-    row(
-        rec,
-        case,
-        "docked-gate-context",
-        if docked_unsupported { "Pass" } else { "Fail" },
-        None,
-        json!({"result": format!("{docked_probe:?}")}),
-        "OpenGuiWithMode{Docked} → defined Unsupported (GUI_DOCKED unadvertised, wire gate) — context row, C3.9's property",
-    );
-
-    // --- non-propagation: audio continues, instance stays Processing ---------
-    settle(100);
-    let mut matched_after = 0_u32;
-    let mut substituted_after = 0_u32;
-    for _ in 0..12 {
-        let out = submit_events(host, handle, EventList::empty(BLOCK_FRAMES_U32));
-        if out.matched {
-            matched_after += 1;
-        } else if out.substituted || out.dropped {
-            substituted_after += 1;
-        }
-        super::pace_submit();
-    }
-    metrics.insert("post_fail_matched".into(), json!(matched_after));
-    metrics.insert("post_fail_substituted".into(), json!(substituted_after));
-    let lifecycle = host.lifecycle_state(handle);
-    metrics.insert("lifecycle_state".into(), json!(format!("{lifecycle:?}")));
-    let audio_unaffected = matched_after >= 8 && substituted_after == 0;
-    let lifecycle_ok = matches!(
-        lifecycle,
-        Some(LifecycleState::Processing | LifecycleState::Activated)
-    );
-    steps.push(json!({
-        "step": "audio_unaffected",
-        "matched": matched_after,
-        "substituted": substituted_after,
-        "lifecycle": format!("{lifecycle:?}"),
-    }));
-
-    // --- orphan scan: failed open must leave no container ---------------
-    settle(200);
-    let orphan_containers = foreign_windows_of_class(CONTAINER_CLASS).len();
-    let orphan_editors = foreign_windows_of_class(EDITOR_CLASS).len();
-    metrics.insert("orphans".into(), json!(orphan_containers + orphan_editors));
-    steps.push(json!({
-        "step": "surface_cleanup",
-        "orphans": orphan_containers + orphan_editors,
-    }));
-
-    // --- sibling non-interference -----------------------------------------
-    // A second instance spawned AFTER the env was removed must open
-    // its editor normally — the failure was instance-scoped.
-    let sibling = prepare_instance(host, plugin_id, &[]);
-    let (sibling_ok, sibling_open_ok) = match sibling {
-        Ok((sibling_handle, _)) => {
-            let mut sibling_sessions = PluginEditorSessions::new();
-            let open = open_floating_session(host, &mut sibling_sessions, sibling_handle);
-            let open_ok = open.is_ok();
-            if let Ok((sid, _c, _e)) = open {
-                let _ = sibling_sessions.end_session(sid);
-            }
-            let destroyed = destroy_instance(host, sibling_handle);
-            (destroyed, open_ok)
-        }
-        Err(_) => (false, false),
-    };
-    metrics.insert("sibling_instance_ok".into(), json!(sibling_ok));
-    metrics.insert("sibling_open_ok".into(), json!(sibling_open_ok));
-    steps.push(
-        json!({"step": "sibling_instance", "destroyed": sibling_ok, "open_ok": sibling_open_ok}),
-    );
-
-    // --- session cleanup: Failed → close → Closed → end --------------------
-    let closed = sessions
-        .session_mut(session_id)
-        .map(|session| session.close(&mut L1EditorOps::new(host, handle)))
-        .and_then(Result::ok);
-    let concluded = session_closed_concluded(&sessions, session_id);
-    let _ = sessions.end_session(session_id);
-    let destroyed = destroy_instance(host, handle);
-    metrics.insert(
-        "session_closed".into(),
-        json!(closed.is_some() && concluded),
-    );
-    metrics.insert("destroyed".into(), json!(destroyed));
-
-    // --- verdict ----------------------------------------------------------------
-    // 合格条件: defined Err → Failed{cause} 収束、波及なし。
-    let oracles_ok = open_err_plugin_failed
-        && session_failed_plugin
-        && failed_state
-        && audio_unaffected
-        && lifecycle_ok
-        && orphan_containers == 0
-        && orphan_editors == 0
-        && sibling_ok
-        && sibling_open_ok
-        && concluded
-        && destroyed;
-    let verdict = if oracles_ok { "Pass" } else { "Fail" };
-    metrics.insert("steps".into(), json!(steps));
-    row(
-        rec,
-        case,
-        sub,
-        verdict,
-        Some("Attached"),
-        serde_json::Value::Object(metrics),
-        "attached() refused via RVF_TEST_EDITOR_ATTACH_FAIL → OpenGui Err(PluginFailed), \
-         session Failed{PluginFailed}; audio/instance/sibling unaffected, zero orphans",
     );
 }
