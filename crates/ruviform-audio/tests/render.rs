@@ -108,12 +108,16 @@ impl GraphProcessor for OnePole {
             let Some(mut out) = io.output(o) else {
                 continue;
             };
-            for ch in 0..out.channels().min(8) {
+            for (ch, state) in self
+                .state
+                .iter_mut()
+                .enumerate()
+                .take(out.channels().min(8))
+            {
                 let Some(plane) = out.channel_mut(ch) else {
                     continue;
                 };
                 let src = input.as_ref().and_then(|v| v.channel(ch));
-                let state = &mut self.state[ch];
                 for (i, d) in plane.iter_mut().enumerate() {
                     *state = *state * 0.5 + src.map_or(0.0, |s| s[i]);
                     *d = *state;

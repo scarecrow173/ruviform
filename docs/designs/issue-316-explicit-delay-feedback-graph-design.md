@@ -353,7 +353,7 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 | Loop の group latency の扱い | 型は Slice 2・評価器は Slice 3 で実装済み — `LoopReport.latency` は宣言 channel が無いため常に `Undetermined`。合成・測定方法は未決 | Issue #316 後続 Slice（実装 + 実測） | PDC が `Undetermined` だらけになり consumer が declared latency を乱用 |
 | Feedback gain bound の loop 合成則 | 型は Slice 2・暫定 product 合成は Slice 3 で実装済み（`Unbounded`/`Unspecified`→`Unbounded`、`ParameterDependent`→`ParameterDependent` の tri-state 保存。積の `f32` overflow は `GainCompositionOverflow` で `RequiresUserDecision`、`Stable` にしない）— 正式な合成式は未決・要実測 | Issue #316 後続 Slice（実装 + 実測） | `ParameterDependent` の多用で実用 loop が全て decision 待ちになる |
 | Plan swap/epoch 時の feedback state carry-over | 既定 = deterministic warm-up reset（silence）を固定、carry-over opt-in の詳細は未決 | Issue #316 後続 Slice（carry-over 要件の判定 + 実装） | carry-over 要件が出たとき契約不足で再設計 |
-| 設計文書以降の実装・検証 Slice | **Slice 1 で IR 契約骨格、Slice 2 で node contract 型骨格、Slice 3 で `LoopAssessment` 評価器、Slice 4 で condensation DAG schedule 正式化（`ScheduleRegion`/`regions()`）、Slice 5 で feedback cost model 実測 PoC（`feedback_cost_poc` module + criterion bench + evidence）、Slice 6 で bounded scheduling 方式決定 ADR（`docs/adr/issue-316-feedback-bounded-scheduling.md` — block 量子化採用・sub-block は Deferred mode）、Slice 7 で scheduling-quantum gate（`EdgeScheduleClass`/`edge_schedule_class` + `LoopAssessor` region-scope 適用）まで実装済み**（各実施記録参照）。Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める。残りは feedback delay line 実行意味論・`CompiledPlan`/`LoopReport` 格納・compile 統合（execution path 開放は capability gate 設計確定まで禁止）・Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close | Issue #316 後続 Slice（ADR の決定に従い実装 → 検証） | 設計文書や契約骨格の完成を Issue 完了と誤認しないこと |
+| 設計文書以降の実装・検証 Slice | **Slice 1 で IR 契約骨格、Slice 2 で node contract 型骨格、Slice 3 で `LoopAssessment` 評価器、Slice 4 で condensation DAG schedule 正式化（`ScheduleRegion`/`regions()`）、Slice 5 で feedback cost model 実測 PoC（`feedback_cost_poc` module + criterion bench + evidence）、Slice 6 で bounded scheduling 方式決定 ADR（`docs/adr/issue-316-feedback-bounded-scheduling.md` — block 量子化採用・sub-block は Deferred mode）、Slice 7 で scheduling-quantum gate（`EdgeScheduleClass`/`edge_schedule_class` + `LoopAssessor` region-scope 適用）、Slice 8 で feedback ring 契約（`FeedbackRingSpec`/`FeedbackRingSpec::closing`/`FeedbackPlan`）・`PreparedPlan::feedback` 格納・`LoopAssessor` の region-scope delay 会計まで実装済み**（各実施記録参照）。Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める。残りは feedback delay line の RT 実行意味論と `FeedbackPlan` 充填（execution path 開放は capability gate 設計確定まで禁止）・compile 統合・Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close | Issue #316 後続 Slice（ADR の決定に従い実装 → 検証） | 設計文書や契約骨格の完成を Issue 完了と誤認しないこと |
 
 ## Slice 1 実施記録（2026-12-11 — 契約骨格 + Scenario/Gap/予算枠組み）
 
@@ -601,6 +601,38 @@ gate は closing edge の `quanta < max_frames` を `Unsupported` にするた�
 - region-scope の closing edge の ring 需要（`quanta + max_frames`）は現状 `max_total_delay_frames` の SCC-internal 会計に含まれない — ring 割当て実装時に budget 会計と整合させる。
 - 汎用 Test Node + 独立 Oracle、budget 数値、gain 合成則・`LoopLatency`・epoch carry-over・Offline 境界・非 Audio quantum、sub-block mode（O2）前提調査。
 
+## Slice 8 実施記録（2026-12-12 — feedback ring 契約 + plan 格納 + region-scope delay 会計）
+
+Issue #316 改訂本文の次 Slice。ADR Leftover 2・3 の契約/格納側と、Slice 7 引き継ぎの budget 会計 gap（region-scope の ring 需要が SCC-internal 会計に含まれない件）を実施した。execution path は閉じたまま — `Compiler` の upfront `UnsupportedEdgeDelay` 拒否は不変で、admissible SCC は必ず `Explicit` edge を持つため `PreparedPlan::feedback` は現状常に empty（格納形の固定のみであり、実行を開かない）。
+
+### 変更内容
+
+- `ruviform-audio` `typed::feedback`（additive）:
+  - `FeedbackRingSpec` — post-producer feed ring 1 本分の非 RT plan metadata: `connection`・`input`（bound input port — `DelaySpec::channels` と同じ規約）・`channels`・`delay_frames`・`capacity_frames = delay_frames + max_frames`。feed（producer `process` + output `mark_written` 直後に channel map 経由で push）・read（consumer materialize が履歴を加算する read-only 経路）・capacity・warm-up/epoch/plan-swap reset（`DelayLine::configure` の zero-fill 先例に倣い deterministic silence）の実行契約を doc で固定。PDC `DelayLine` とは別 bounded-state class であり `total_latency`/`DelaySpec` に合算しない（設計 D7）。
+  - `FeedbackRingSpec::closing(graph, max_frames)` — `EdgeScheduleClass::Closing` の `Explicit` edge 毎に 1 spec を connection 宣言順で導出。構造的導出のみ（quantum gate・budget 判定は `LoopAssessor` の責務のまま分離）。`Audio` port のみ ring を出す — Control/TimedEvent の quantum 基準は未決（Deferred）で ring を生成しない。
+  - `FeedbackRingSpecError::Inconsistent` — validated graph 経由では到達不能な不整合を黙殺しない defined failure（`CompileError::Inconsistent` と同じ規則）。`FeedbackRingSpecError::CapacityOverflow` — `delay_frames + max_frames` が `u64` を超える場合の defined failure（saturated capacity は `u64::MAX` budget を通過し得るため checked arithmetic で拒否）。
+  - `FeedbackPlan { reports, rings }` — `PreparedPlan::feedback` が持つ payload 形。`reports` は `Stable` 評価された SCC の `LoopReport`（`feedback_sccs()` 順）、`rings` は `FeedbackRingSpec::closing` の出力（connection 宣言順）— plan 公開は全 assessment `Stable` が前提（設計 D8）。
+- `PreparedPlan::feedback: FeedbackPlan` を追加（compile.rs・runtime.rs の構築箇所は `Default` — 上記のとおり現状到達不能な格納形であり、開放 Slice が充填する）。
+- `LoopAssessor` の delay 会計を **schedule region scope** へ修正（Slice 7 引き継ぎ残件）: 従来は SCC membership 内の `Explicit` edge のみ計上していたが、quantum gate と同じ region scope — 両端点が同一 schedule region にある全 `Explicit` Audio edge が `quanta + max_frames` を需要とする。member→非 member の closing edge も region の single-pass 実行に同じ ring を要するため。`max_edge_delay_frames` は SCC の region の最大 edge 需要、`max_total_delay_frames` は全 region-internal edge の総和（region は node order を分割するため各 edge は 1 度だけ計上）。`FeedbackResourceBudget` の field doc を region scope に合わせて更新。delay demand の `quanta + max_frames`・合計は checked arithmetic — overflow は saturated 値が `u64::MAX` budget を通過し得るため、overflow flag で plan-level `ResourceBudgetExceeded` の defined failure にする（`needed` は `usize::MAX` 飽和の下限値）。
+
+### 追加テスト
+
+- `typed_feedback_plan.rs` 8 件: closing 導出（`Zero`+`Explicit` pair で 1 ring・`channels=2`・`capacity=delay+max_frames`）、forward `Explicit` edge の除外、Control domain の除外、inter-region `Explicit` bridge の除外（2 region の closing edge のみ・宣言順）、capacity overflow の defined failure（`CapacityOverflow`）、acyclic spec で空、`PreparedPlan::feedback` が `Default` で compile が依然 `UnsupportedEdgeDelay` で拒否、Stable 評価 spec と ring の対応。
+- `typed_loop_assessment.rs` +3 件: `assess_delay_demand_scoped_to_schedule_region`（SCC 非 member の region-internal `Explicit` edge が per-loop/plan-level 双方の budget に計上）と、delay demand の checked arithmetic — edge 単位 overflow（`quanta=u64::MAX`）と合計 overflow（2 edge の和が `u64` 超過）の双方が plan-level `ResourceBudgetExceeded` の defined failure になることを固定（`u64::MAX` budget でも saturated demand がすり抜けない）。
+
+### 検証
+
+- `mise run fmt-check` Pass。
+- `mise run check/lint/test ruviform-audio` Pass（`typed_feedback_plan` 8 件・`typed_loop_assessment` 26 件を含む）。downstream `ruviform-audio-test`・`ruviform-audio-plugin-bridge` の check/test と `mise run test-rt` も Pass — 追加物は全て非 RT の plan metadata/解析であり no-alloc lane は不変。downstream `lint` は `ruviform-audio-plugin-bridge` Pass・`ruviform-audio-test` のみ Fail（既存 `clippy::doc_markdown`・`clock_fit.rs` 未変更・scope 外 — 下記補足参照）。
+- **toolchain 注意**: 本 worktree の test binary 検証は rustc **1.99.1** で実施（CI pin `mise.ci.toml` の 1.99.x 系に合わせ `.mise.local.toml` で local pin、commit 対象外）。環境既定の rust "latest" = 1.100.1（2026-11-25）では本 slice 無関係の既存 test（`clock_fit`・`rt_contract`・`control_chunk_delivery`・plugin-bridge lib 等、trivial な assertion test を含む）が軒並み `STATUS_ACCESS_VIOLATION` で crash する toolchain regression を確認 — clean `origin/main` で変更 stash 状態でも再現、mbx 非経由の real rustup cargo でも再現、1.99.1 との A/B で 1.99.1 のみ Pass。mbx cache ・本 slice の変更とは無関係の環境要因。
+- 補足: `mise run lint ruviform-audio-test` は clippy 1.99.1 で `clock_fit.rs:1014` の `doc_markdown`（backtick 不足）を検出し Fail — 同ファイルは本 slice で未変更の既存 lint drift であり、downstream lint は本 slice の必須 lane ではないため scope 外として記録のみ。
+- 未計測の性能主張なし — ring spec は compile 時 metadata であり実行機構・係数は未実装/未計測のまま（Slice 5 実測係数を予算根拠としてのみ継続利用）。
+
+### 次 Slice への引き継ぎ（残件）
+
+- feedback delay line の RT 実行意味論（post-producer feed 点・履歴 read・ring の arena 配置・warm-up/epoch/plan-swap reset の runtime 実装）と `FeedbackPlan` の充填 — **execution path 開放（ADR Leftover 4）は capability gate 設計確定まで禁止**。開放 Slice では `Compiler` が同一 classifier + 同一閾値を plan 全域の `Explicit` edge へ適用し、assessor verdict + `FeedbackRingSpec::closing` で `feedback` を埋める。
+- 汎用 Test Node + 独立 Oracle、budget 数値、gain 合成則・`LoopLatency`・epoch carry-over・Offline 境界・非 Audio quantum、sub-block mode（O2）前提調査。
+
 ## Verification Notes
 
 - [x] `mise run fmt-check` Pass（`cargo fmt --all -- --check` + prek file hygiene: trailing whitespace・EOF・mixed line endings・YAML/TOML）
@@ -658,3 +690,12 @@ Slice 7（scheduling-quantum gate in `LoopAssessor`）:
 - [x] gate の scope が SCC の schedule region 全体であること（SCC 非 member endpoint の closing edge も region の single-pass 実行を不誠実にする）— region fixture で `Unsupported`→quantum 到達で `Stable` の両方向を固定
 - [x] compile path が不変であること — `Compiler` の upfront `UnsupportedEdgeDelay` 拒否・`LoopAssessor` の他 verdict 規則・execution 経路の非開放を維持（`assess_does_not_open_the_execution_path`・`g2_02_*` 不変）
 - [x] `mise run fmt-check`・`check/lint/test`（ruviform-graph + ruviform-audio + 影響 downstream ruviform-audio-test/ruviform-audio-plugin-bridge）・`mise run test-rt` Pass。未計測の性能主張なし（gate は SCC あたり spec edge の 1 回走査のみ — `assess` bench 値は gate 追加後に未再測と明記）
+
+Slice 8（feedback ring 契約 + plan 格納 + region-scope delay 会計）:
+
+- [x] `FeedbackRingSpec` が post-producer feed ring の契約（feed/read/capacity `= delay_frames + max_frames`/channel map 合成/warm-up reset）を非 RT plan metadata として固定し、PDC `DelayLine` とは別 bounded-state class（`total_latency` 非合算・設計 D7）であることが doc と型で区別されていること
+- [x] `FeedbackRingSpec::closing` が `EdgeScheduleClass::Closing` の `Explicit` Audio edge のみを connection 宣言順で導出し、forward/inter-region/非 Audio edge に ring を出さないこと（`typed_feedback_plan.rs` 8 case — quantum/budget 判定は `LoopAssessor` に残し導出は構造的。capacity overflow は `CapacityOverflow` の defined failure）
+- [x] `PreparedPlan::feedback: FeedbackPlan` が additive な格納形として追加され、execution path 閉鎖中は常に `Default`（admissible SCC は `Explicit` edge を必須とし compile が全 non-zero edge を拒否）— `UnsupportedEdgeDelay` default-deny と `LoopAssessor` 非呼出の規則は不変
+- [x] `LoopAssessor` の delay 会計が scheduling-quantum gate と同じ schedule region scope であること — region 内 `Explicit` Audio edge（SCC 非 member endpoint 含む）が `quanta + max_frames` で per-loop/plan-level 双方の budget に計上され、SCC-internal 会計との差分が `assess_delay_demand_scoped_to_schedule_region` で固定されていること
+- [x] 未計測の性能主張がないこと — ring spec は compile 時 metadata であり RT 機構・係数は未実装のまま、Slice 5 実測係数のみを予算根拠として継続利用
+- [x] `mise run fmt-check`・`mise run check/lint/test ruviform-audio`・`mise run check/lint/test ruviform-audio-plugin-bridge`・`mise run check/test ruviform-audio-test`・`mise run test-rt` Pass — いずれも rustc 1.99.1（CI pin 系、`.mise.local.toml` local override）で実施。**Fail を分離して記録**: `mise run lint ruviform-audio-test` は clippy 1.99.1 の既存 `doc_markdown`（`clock_fit.rs:1014`、本 slice 未変更）で Fail — 必須 lane ではなく scope 外の既存 drift として Slice 8 実施記録の検証節に記録。環境既定 rust 1.100.1 は無関係 test binary を `STATUS_ACCESS_VIOLATION` で crash させる toolchain regression（clean main 再現・real cargo 再現・1.99.1 A/B 済み）であり、本 slice とは無関係の環境要因

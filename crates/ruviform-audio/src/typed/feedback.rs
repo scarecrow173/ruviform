@@ -25,8 +25,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ruviform_graph::{
-    EdgeDelay, EdgeScheduleClass, FeedbackCapabilities, FeedbackClass, FeedbackScc, GraphSpec,
-    NodeId, SignalDomain, ValidatedGraph, canonical_feedback_class,
+    ConnectionId, EdgeDelay, EdgeScheduleClass, FeedbackCapabilities, FeedbackClass, FeedbackScc,
+    NodeId, PortFormat, PortId, SignalDomain, ValidatedGraph, canonical_feedback_class,
 };
 
 /// Opt-in feedback-loop contract a [`GraphProcessor`](crate::typed::GraphProcessor)
@@ -329,13 +329,19 @@ pub struct FeedbackResourceBudget {
     pub max_loops: usize,
     /// Max frames of delay state one feedback delay line may hold —
     /// the declared quanta converted at the domain rate plus
-    /// `max_frames` headroom. Distinct from
-    /// `CompilerConfig::max_delay_frames`, which bounds PDC
+    /// `max_frames` headroom. Scoped per schedule region: the largest
+    /// region-internal `Explicit` edge of the SCC's region budgets
+    /// as one line (the same scope the scheduling-quantum gate
+    /// applies — a closing edge to or from a non-member node needs
+    /// the same ring for honest single-pass execution). Distinct
+    /// from `CompilerConfig::max_delay_frames`, which bounds PDC
     /// `total_latency`, not loop rings (design doc D7: feedback
     /// delay ≠ PDC delay).
     pub max_edge_delay_frames: u64,
     /// Max summed feedback delay-line frames across the whole plan —
-    /// the memory bound for all loop rings together.
+    /// every region-internal `Explicit` Audio edge contributes
+    /// `quanta + max_frames`; the memory bound for all loop delay
+    /// state together.
     pub max_total_delay_frames: u64,
 }
 
@@ -384,6 +390,202 @@ pub enum LoopAssessmentOutcome {
         /// Per-SCC verdicts in `feedback_sccs()` order.
         assessments: Vec<LoopAssessment>,
     },
+}
+
+/// One post-producer-feed feedback delay line — the bounded ring
+/// state an [`EdgeScheduleClass::Closing`] `Explicit` edge needs
+/// under block-quantized scheduling (Issue #316 ADR
+/// `issue-316-feedback-bounded-scheduling` D1/D2; design doc
+/// D6/D7).
+///
+/// This is a **separate bounded-state class** from the PDC
+/// [`DelayLine`](crate::typed::DelayLine): PDC rings compensate
+/// merge-point latency inside the DAG schedule and are accounted in
+/// `total_latency`; feedback rings hold loop history and are never
+/// merged into `DelaySpec`/`total_latency` (design doc D7: feedback
+/// delay ≠ PDC delay). `Forward` `Explicit` edges — DAG edges,
+/// inter-region edges, and intra-region forward edges — do not get
+/// a [`Self`]: they execute through the existing inline-feed
+/// delay-line mechanism with any `quanta >= 1`.
+///
+/// Execution contract (fixed by the scheduling ADR; the runtime
+/// mechanism lands with the execution-path slice):
+///
+/// - **feed** — immediately after the producer's `process` and its
+///   output `mark_written`, the producer's current block is pushed
+///   through the edge's channel map into the ring (post-producer
+///   feed). Because the consumer materializes before the producer
+///   runs on a closing edge, only already-fed history is readable
+///   and the effective delay equals the declared `quanta` exactly —
+///   independent of callback length.
+/// - **read** — the consumer's materialize adds ring history into
+///   its scratch/input path without advancing the write cursor; it
+///   never observes the producer's current-block output, which does
+///   not exist yet at consumer time.
+/// - **capacity** — `delay_frames + max_frames` per channel, the
+///   `DelayLine` `delay + max_frames` shape, so a full callback
+///   segment never clobbers the read window.
+/// - **channels** — the bound *input* port's layout, the same
+///   convention as [`DelaySpec::channels`](crate::typed::DelaySpec);
+///   the edge's `ChannelMap` is applied at feed time
+///   (producer channels → ring channels), and an unmapped edge
+///   carries the producer layout through unchanged (the validator
+///   already requires equal layouts or an explicit map).
+/// - **warm-up/reset** — plan activation, clock-epoch
+///   discontinuity, and plan-generation change re-`configure` the
+///   ring to deterministic silence (the `DelayLine::configure`
+///   zero-fill precedent); state carry-over is a consumer opt-in
+///   deferred to a later slice.
+///
+/// **RT contract:** non-RT only — plan metadata produced at
+/// compile; never read or mutated on the callback path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeedbackRingSpec {
+    /// The closing [`ruviform_graph::Connection`] this ring serves.
+    pub connection: ConnectionId,
+    /// Bound input port — its audio layout fixes [`Self::channels`].
+    pub input: PortId,
+    /// Ring channel count (bound input's layout).
+    pub channels: u16,
+    /// Declared delay in frames — for `Audio` the `DelayAmount`
+    /// quanta *are* frames (edge endpoints share `sample_rate` and
+    /// `sample_format`, so no rate conversion exists).
+    pub delay_frames: u64,
+    /// Per-channel ring capacity: `delay_frames + max_frames` —
+    /// [`FeedbackRingSpec::closing`] emits no spec when the sum
+    /// exceeds `u64` ([`FeedbackRingSpecError::CapacityOverflow`]).
+    pub capacity_frames: u64,
+}
+
+impl FeedbackRingSpec {
+    /// Derives the ring specs a `graph` needs under
+    /// block-quantized scheduling: one [`Self`] per `Explicit`
+    /// edge whose [`EdgeScheduleClass`] is
+    /// [`EdgeScheduleClass::Closing`], in connection declaration
+    /// order. `max_frames` is the callback frame bound — the
+    /// scheduling quantum of the ADR and the ring headroom.
+    ///
+    /// The derivation is purely structural: it does not judge
+    /// quanta against the scheduling quantum (that is
+    /// [`LoopAssessor`]'s defined-failure gate) nor check
+    /// [`FeedbackResourceBudget`] (also the assessor's). A caller
+    /// assembling an executable plan derives rings only for a
+    /// graph whose assessment is fully [`LoopAssessment::Stable`].
+    ///
+    /// # Errors
+    /// [`FeedbackRingSpecError::Inconsistent`] when the spec cannot
+    /// be honored honestly — unreachable through a consistent
+    /// [`ValidatedGraph`] but surfaced rather than silently
+    /// tolerated (the `CompileError::Inconsistent` rule).
+    /// [`FeedbackRingSpecError::CapacityOverflow`] when a closing
+    /// edge's `quanta + max_frames` exceeds the `u64` range.
+    pub fn closing(
+        graph: &ValidatedGraph,
+        max_frames: u64,
+    ) -> Result<Vec<Self>, FeedbackRingSpecError> {
+        let spec = graph.spec();
+        let mapping = graph.mapping();
+        let mut rings = Vec::new();
+        for conn in spec.connections() {
+            let EdgeDelay::Explicit(amount) = conn.delay() else {
+                continue;
+            };
+            // `None` is unreachable through `ValidatedGraph` (both
+            // endpoints are scheduled); only `Closing` edges need a
+            // feedback ring — `Forward` uses the existing delay line.
+            if mapping.edge_schedule_class(conn) != Some(EdgeScheduleClass::Closing) {
+                continue;
+            }
+            let port = spec
+                .port(conn.to().port)
+                .ok_or(FeedbackRingSpecError::Inconsistent {
+                    reason: "closing edge consumer port missing",
+                })?;
+            // Only `Audio` quanta are bound to frames; Control and
+            // TimedEvent closing edges carry no audio ring (their
+            // quantum basis is deferred — the assessor marks their
+            // SCCs `Unsupported`).
+            let PortFormat::Audio(format) = port.format() else {
+                continue;
+            };
+            let channels = u16::try_from(format.layout.channels()).map_err(|_| {
+                FeedbackRingSpecError::Inconsistent {
+                    reason: "channel count exceeds u16",
+                }
+            })?;
+            // `delay_frames + max_frames` is checked, never
+            // saturated: a saturated `u64::MAX` capacity could pass a
+            // `u64::MAX` budget while the true demand is larger —
+            // overflow is a defined failure instead.
+            let capacity_frames = amount
+                .quanta()
+                .checked_add(max_frames)
+                .ok_or(FeedbackRingSpecError::CapacityOverflow)?;
+            rings.push(Self {
+                connection: conn.id(),
+                input: conn.to().port,
+                channels,
+                delay_frames: amount.quanta(),
+                capacity_frames,
+            });
+        }
+        Ok(rings)
+    }
+}
+
+/// Defined failure of [`FeedbackRingSpec::closing`] — derivation
+/// stops rather than emit a spec that cannot be honored.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedbackRingSpecError {
+    /// The graph is inconsistent — a scheduled connection's bound
+    /// port does not resolve, or its channel count exceeds the
+    /// `u16` plan-metadata range. Unreachable through a validated
+    /// spec in practice; surfaced rather than silently tolerated.
+    Inconsistent {
+        /// What was found.
+        reason: &'static str,
+    },
+    /// `delay_frames + max_frames` exceeds the `u64`
+    /// plan-metadata range — the ring's capacity contract cannot be
+    /// represented, so no spec is emitted. A defined failure rather
+    /// than a saturated capacity that could satisfy a `u64::MAX`
+    /// budget while the true demand is larger.
+    CapacityOverflow,
+}
+
+impl core::fmt::Display for FeedbackRingSpecError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Inconsistent { reason } => write!(f, "inconsistent graph: {reason}"),
+            Self::CapacityOverflow => write!(f, "feedback ring capacity overflows u64"),
+        }
+    }
+}
+
+impl core::error::Error for FeedbackRingSpecError {}
+
+/// The feedback-loop payload a [`PreparedPlan`](crate::typed::PreparedPlan)
+/// carries (Issue #316, design doc D8): per-SCC assessment reports
+/// plus the closing-edge ring specs execution will allocate.
+///
+/// Always empty while the execution path is closed — the compiler
+/// still rejects every non-zero-delay edge with
+/// [`CompileError::UnsupportedEdgeDelay`](crate::typed::CompileError),
+/// so no admissible SCC can reach a published plan. The fields fix
+/// the storage shape ahead of the execution-path slice: `reports`
+/// holds the [`LoopReport`] of every `Stable`-assessed SCC in
+/// `feedback_sccs()` order (a plan publishes only when every
+/// assessment is `Stable` — design doc D8), and `rings` holds
+/// [`FeedbackRingSpec::closing`]'s output in connection declaration
+/// order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FeedbackPlan {
+    /// `Stable` loop reports in `feedback_sccs()` order — the
+    /// observability and consumer latency-accounting record.
+    pub reports: Vec<LoopReport>,
+    /// Closing-edge ring specs in connection declaration order.
+    pub rings: Vec<FeedbackRingSpec>,
 }
 
 /// Non-RT analyzer for the admissible feedback SCCs a
@@ -498,30 +700,9 @@ impl LoopAssessor {
             };
         }
 
-        // Summed delay-line demand across the plan. Only `Audio`
-        // quanta are bound to frames today — other domains are
-        // `Unsupported` per-loop and have no honest frame conversion,
-        // so their quanta are not counted here.
-        let mut total_delay_frames = 0u64;
-        for scc in sccs {
-            if scc.domain != SignalDomain::Audio {
-                continue;
-            }
-            for quanta in internal_explicit_quanta(graph.spec(), scc) {
-                total_delay_frames =
-                    total_delay_frames.saturating_add(quanta.saturating_add(self.max_frames));
-            }
-        }
-        if total_delay_frames > self.budget.max_total_delay_frames {
-            return LoopAssessmentOutcome::ResourceBudgetExceeded {
-                needed: usize::try_from(total_delay_frames).unwrap_or(usize::MAX),
-                max: usize::try_from(self.budget.max_total_delay_frames).unwrap_or(usize::MAX),
-            };
-        }
-
-        // Node → condensation region, for the scheduling-quantum
-        // gate: closing edges exist only inside a region and every
-        // assessed SCC's members share exactly one.
+        // Node → condensation region — the scheduling-quantum gate
+        // scope and the delay-demand grouping (every assessed SCC's
+        // members share exactly one region).
         let region_of: BTreeMap<NodeId, usize> = graph
             .mapping()
             .regions()
@@ -530,9 +711,75 @@ impl LoopAssessor {
             .flat_map(|(index, region)| region.members.iter().map(move |member| (*member, index)))
             .collect();
 
+        // Region-scoped delay-state demand (Issue #316 ADR D2):
+        // every `Explicit` Audio edge whose endpoints share a
+        // schedule region needs delay-line state — a closing edge a
+        // post-producer-feed ring, a forward edge the inline-feed
+        // delay line — `quanta + max_frames` frames each. Regions
+        // partition the node order, so each internal edge is counted
+        // once; edges spanning regions are forward DAG-class edges
+        // and carry no loop state. Scope is the whole region, not
+        // SCC membership — the same scope the scheduling-quantum
+        // gate applies, since a closing edge to or from a non-member
+        // node needs the same ring for the region's honest
+        // single-pass execution. Only `Audio` quanta are bound to
+        // frames — other domains have no honest conversion and are
+        // `Unsupported` per-loop anyway.
+        // `quanta + max_frames` is checked, never saturated: an
+        // overflowing edge's true demand exceeds the `u64` frame
+        // range and therefore every representable budget — a
+        // defined plan-level failure (`needed` reports the
+        // saturated `u64::MAX` lower bound), never a saturated
+        // demand that could pass a `u64::MAX` budget.
+        let mut total_delay_frames = 0u64;
+        let mut delay_demand_overflow = false;
+        let mut region_delay_max: BTreeMap<usize, u64> = BTreeMap::new();
+        for conn in graph.spec().connections() {
+            let EdgeDelay::Explicit(amount) = conn.delay() else {
+                continue;
+            };
+            let (Some(&from_region), Some(&to_region)) = (
+                region_of.get(&conn.from().node),
+                region_of.get(&conn.to().node),
+            ) else {
+                continue;
+            };
+            if from_region != to_region {
+                continue;
+            }
+            let is_audio = graph
+                .spec()
+                .port(conn.to().port)
+                .is_some_and(|port| port.format().domain() == SignalDomain::Audio);
+            if !is_audio {
+                continue;
+            }
+            let demand = amount
+                .quanta()
+                .checked_add(self.max_frames)
+                .unwrap_or_else(|| {
+                    delay_demand_overflow = true;
+                    u64::MAX
+                });
+            total_delay_frames = total_delay_frames.checked_add(demand).unwrap_or_else(|| {
+                delay_demand_overflow = true;
+                u64::MAX
+            });
+            region_delay_max
+                .entry(from_region)
+                .and_modify(|max| *max = (*max).max(demand))
+                .or_insert(demand);
+        }
+        if delay_demand_overflow || total_delay_frames > self.budget.max_total_delay_frames {
+            return LoopAssessmentOutcome::ResourceBudgetExceeded {
+                needed: usize::try_from(total_delay_frames).unwrap_or(usize::MAX),
+                max: usize::try_from(self.budget.max_total_delay_frames).unwrap_or(usize::MAX),
+            };
+        }
+
         let assessments = sccs
             .iter()
-            .map(|scc| self.assess_scc(graph, scc, &region_of, &contract_of))
+            .map(|scc| self.assess_scc(graph, scc, &region_of, &region_delay_max, &contract_of))
             .collect();
         LoopAssessmentOutcome::Assessed { assessments }
     }
@@ -545,10 +792,9 @@ impl LoopAssessor {
         graph: &ValidatedGraph,
         scc: &FeedbackScc,
         region_of: &BTreeMap<NodeId, usize>,
+        region_delay_max: &BTreeMap<usize, u64>,
         contract_of: &dyn Fn(NodeId) -> FeedbackContract,
     ) -> LoopAssessment {
-        let spec = graph.spec();
-
         // Only `Audio` quanta are bound to frames today; the Control
         // and TimedEvent quantum rate binding is deferred (design doc
         // D2) — `Unsupported` is the honest current answer, never a
@@ -665,13 +911,18 @@ impl LoopAssessor {
             latency: LoopLatency::Undetermined,
         };
 
-        // Per-loop delay-line demand: each SCC-internal `Explicit`
-        // edge budgets as one ring of `quanta + max_frames` — the
-        // conservative per-edge accounting pending the scheduling
-        // ADR. `needed` is this loop's largest single line.
-        let needed_edge_frames = internal_explicit_quanta(spec, scc)
-            .map(|quanta| quanta.saturating_add(self.max_frames))
-            .max()
+        // Per-loop delay-line demand: the SCC's schedule region's
+        // largest region-internal `Explicit` Audio edge budgets as
+        // one `quanta + max_frames` line — the same region scope the
+        // scheduling-quantum gate applies (a closing edge to or from
+        // a non-member node needs the same ring for the region's
+        // honest single-pass execution).
+        let needed_edge_frames = scc
+            .members
+            .first()
+            .and_then(|member| region_of.get(member))
+            .and_then(|region| region_delay_max.get(region))
+            .copied()
             .unwrap_or(0);
         if needed_edge_frames > self.budget.max_edge_delay_frames {
             return LoopAssessment::ResourceBudgetExceeded {
@@ -734,30 +985,6 @@ impl LoopAssessor {
             })
         })
     }
-}
-
-/// `Explicit` quanta of the edges internal to `scc` — both endpoints
-/// in `members` and carrying `scc.domain`. A member pair can share
-/// edges in several domain projections; only this SCC's domain
-/// counts toward its delay demand.
-fn internal_explicit_quanta<'a>(
-    spec: &'a GraphSpec,
-    scc: &'a FeedbackScc,
-) -> impl Iterator<Item = u64> + 'a {
-    spec.connections().iter().filter_map(|conn| {
-        let internal = scc.members.binary_search(&conn.from().node).is_ok()
-            && scc.members.binary_search(&conn.to().node).is_ok();
-        if !internal {
-            return None;
-        }
-        if spec.port(conn.to().port)?.format().domain() != scc.domain {
-            return None;
-        }
-        match conn.delay() {
-            EdgeDelay::Explicit(amount) => Some(amount.quanta()),
-            _ => None,
-        }
-    })
 }
 
 /// Product composition of per-node gain bounds — the provisional

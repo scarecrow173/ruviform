@@ -16,6 +16,7 @@ use ruviform_graph::{
 };
 
 use super::buffer::SlotSpec;
+use super::feedback::FeedbackPlan;
 use super::geometry::ProcessorIoGeometry;
 use super::runtime::GraphProcessor;
 
@@ -260,6 +261,12 @@ pub struct PreparedPlan {
     pub outputs: Vec<(PortId, usize)>,
     /// End-to-end accumulated latency in frames.
     pub total_latency: u32,
+    /// Feedback-loop payload (Issue #316): per-SCC `LoopReport`s
+    /// plus closing-edge ring specs. Always empty while the
+    /// execution path is closed — the compiler still rejects every
+    /// non-zero-delay edge — the field fixes the storage shape the
+    /// execution-path slice populates.
+    pub feedback: FeedbackPlan,
 }
 
 impl PreparedPlan {
@@ -603,6 +610,7 @@ impl Compiler {
                 inputs: boundary.inputs,
                 outputs: boundary.outputs,
                 total_latency,
+                feedback: FeedbackPlan::default(),
             },
             installs: assigned.installs,
             removes,

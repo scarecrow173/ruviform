@@ -307,9 +307,20 @@ overhead 実測が前提）、budget 数値、gain 合成則の正式形、`Loop
    完了直後・output `mark_written` 後）、consumer materialize での履歴 read（write head を
    進めない read-only 経路）、ring capacity = `quanta + max_frames`、channel map との合成、
    warm-up/epoch/plan-swap 時の reset 規則。PDC `DelayLine` との共有可否は実装 Slice で判断
-   （契約上は別 class の bounded state — D7）。
+   （契約上は別 class の bounded state — D7）。→ **Slice 8 で契約側を固定**（design doc
+   Slice 8 実施記録参照）: `FeedbackRingSpec` が connection/input/channels/`delay_frames`/
+   `capacity_frames` と feed・read・capacity・channel map・warm-up reset の実行契約を
+   非 RT plan metadata として規定し、`FeedbackRingSpec::closing` が `Closing` `Explicit`
+   Audio edge 毎に導出する。RT 機構（feed 点・履歴 read・arena 配置・reset 実装）と
+   `FeedbackPlan` の充填は execution path 開放 Slice で実施。
 3. **`CompiledPlan`/`PreparedPlan`/`LoopReport` への格納** — plan が loop verdict・ring spec・
    region schedule を持つ additive な形。publish/rollback は既存 `GraphRuntime` 機構のまま。
+   → **Slice 8 で格納形を実装済み**: `PreparedPlan::feedback: FeedbackPlan`
+   （`reports` = `Stable` SCC の `LoopReport` を `feedback_sccs()` 順、`rings` =
+   closing-edge `FeedbackRingSpec` を connection 宣言順）。execution path 閉鎖中は常に
+   `Default` — admissible SCC は `Explicit` edge を必須とし compile が全 non-zero edge を
+   拒否するため到達不能。充填は開放 Slice で `LoopAssessor` verdict +
+   `FeedbackRingSpec::closing` により行う。
 4. **execution path の開放** — `Stable` 評価された Audio SCC のみ compile を通し、
    `RequiresUserDecision`/`Unsupported`/`ResourceBudgetExceeded` は defined failure のまま
    publish しない。capability gate（`FeedbackCapabilities` + `feedback_contract`）を通る
