@@ -829,6 +829,60 @@ fn assess_delay_demand_scoped_to_schedule_region() {
     }
 }
 
+#[test]
+fn assess_edge_delay_demand_overflow_is_budget_failure() {
+    // `quanta = u64::MAX`: `quanta + max_frames` overflows the u64
+    // frame range — the true demand exceeds every representable
+    // budget, so the verdict is a defined plan-level
+    // `ResourceBudgetExceeded` (`needed` saturates at `usize::MAX`),
+    // never a saturated demand that could pass a `u64::MAX` budget.
+    let (spec, a, c) = feedback_pair_spec(EdgeDelay::Zero, explicit(u64::MAX));
+    let graph = validate_feedback(&spec, &audio_caps());
+    let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.5))]);
+
+    // Even a `u64::MAX` plan budget cannot admit unrepresentable
+    // demand — the overflow flag forces the verdict.
+    let assessor = LoopAssessor::new(
+        audio_caps(),
+        FeedbackResourceBudget::new(4, 8, 8, u64::MAX, u64::MAX),
+        MAX_FRAMES,
+    );
+    let outcome = assessor.assess(&graph, lookup(&contracts));
+    match outcome {
+        LoopAssessmentOutcome::ResourceBudgetExceeded { needed, max } => {
+            assert_eq!(needed, usize::MAX);
+            assert_eq!(max, usize::MAX);
+        }
+        other => panic!("expected plan-level ResourceBudgetExceeded, got {other:?}"),
+    }
+}
+
+#[test]
+fn assess_total_delay_demand_overflow_is_budget_failure() {
+    // Two region-internal `Explicit` edges whose individual demands
+    // are representable but whose sum exceeds `u64` — checked
+    // accumulation flags the same defined plan-level failure.
+    // `u64::MAX / 2` quanta + `MAX_FRAMES` stays below `u64::MAX`
+    // per edge; two of them overflow the total.
+    let half = u64::MAX / 2;
+    let (spec, a, c) = feedback_pair_spec(explicit(half), explicit(half));
+    let graph = validate_feedback(&spec, &audio_caps());
+    let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.5))]);
+
+    let assessor = LoopAssessor::new(
+        audio_caps(),
+        FeedbackResourceBudget::new(4, 8, 8, u64::MAX, u64::MAX),
+        MAX_FRAMES,
+    );
+    let outcome = assessor.assess(&graph, lookup(&contracts));
+    match outcome {
+        LoopAssessmentOutcome::ResourceBudgetExceeded { needed, .. } => {
+            assert_eq!(needed, usize::MAX);
+        }
+        other => panic!("expected plan-level ResourceBudgetExceeded, got {other:?}"),
+    }
+}
+
 // ---------- honesty boundaries ----------
 
 #[test]

@@ -451,7 +451,9 @@ pub struct FeedbackRingSpec {
     /// quanta *are* frames (edge endpoints share `sample_rate` and
     /// `sample_format`, so no rate conversion exists).
     pub delay_frames: u64,
-    /// Per-channel ring capacity: `delay_frames + max_frames`.
+    /// Per-channel ring capacity: `delay_frames + max_frames` —
+    /// [`FeedbackRingSpec::closing`] emits no spec when the sum
+    /// exceeds `u64` ([`FeedbackRingSpecError::CapacityOverflow`]).
     pub capacity_frames: u64,
 }
 
@@ -475,6 +477,8 @@ impl FeedbackRingSpec {
     /// be honored honestly — unreachable through a consistent
     /// [`ValidatedGraph`] but surfaced rather than silently
     /// tolerated (the `CompileError::Inconsistent` rule).
+    /// [`FeedbackRingSpecError::CapacityOverflow`] when a closing
+    /// edge's `quanta + max_frames` exceeds the `u64` range.
     pub fn closing(
         graph: &ValidatedGraph,
         max_frames: u64,
@@ -509,12 +513,20 @@ impl FeedbackRingSpec {
                     reason: "channel count exceeds u16",
                 }
             })?;
+            // `delay_frames + max_frames` is checked, never
+            // saturated: a saturated `u64::MAX` capacity could pass a
+            // `u64::MAX` budget while the true demand is larger —
+            // overflow is a defined failure instead.
+            let capacity_frames = amount
+                .quanta()
+                .checked_add(max_frames)
+                .ok_or(FeedbackRingSpecError::CapacityOverflow)?;
             rings.push(Self {
                 connection: conn.id(),
                 input: conn.to().port,
                 channels,
                 delay_frames: amount.quanta(),
-                capacity_frames: amount.quanta().saturating_add(max_frames),
+                capacity_frames,
             });
         }
         Ok(rings)
@@ -534,12 +546,19 @@ pub enum FeedbackRingSpecError {
         /// What was found.
         reason: &'static str,
     },
+    /// `delay_frames + max_frames` exceeds the `u64`
+    /// plan-metadata range — the ring's capacity contract cannot be
+    /// represented, so no spec is emitted. A defined failure rather
+    /// than a saturated capacity that could satisfy a `u64::MAX`
+    /// budget while the true demand is larger.
+    CapacityOverflow,
 }
 
 impl core::fmt::Display for FeedbackRingSpecError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Inconsistent { reason } => write!(f, "inconsistent graph: {reason}"),
+            Self::CapacityOverflow => write!(f, "feedback ring capacity overflows u64"),
         }
     }
 }
@@ -706,7 +725,14 @@ impl LoopAssessor {
         // single-pass execution. Only `Audio` quanta are bound to
         // frames — other domains have no honest conversion and are
         // `Unsupported` per-loop anyway.
+        // `quanta + max_frames` is checked, never saturated: an
+        // overflowing edge's true demand exceeds the `u64` frame
+        // range and therefore every representable budget — a
+        // defined plan-level failure (`needed` reports the
+        // saturated `u64::MAX` lower bound), never a saturated
+        // demand that could pass a `u64::MAX` budget.
         let mut total_delay_frames = 0u64;
+        let mut delay_demand_overflow = false;
         let mut region_delay_max: BTreeMap<usize, u64> = BTreeMap::new();
         for conn in graph.spec().connections() {
             let EdgeDelay::Explicit(amount) = conn.delay() else {
@@ -728,14 +754,25 @@ impl LoopAssessor {
             if !is_audio {
                 continue;
             }
-            let demand = amount.quanta().saturating_add(self.max_frames);
-            total_delay_frames = total_delay_frames.saturating_add(demand);
+            let demand = amount
+                .quanta()
+                .checked_add(self.max_frames)
+                .unwrap_or_else(|| {
+                    delay_demand_overflow = true;
+                    u64::MAX
+                });
+            total_delay_frames = total_delay_frames
+                .checked_add(demand)
+                .unwrap_or_else(|| {
+                    delay_demand_overflow = true;
+                    u64::MAX
+                });
             region_delay_max
                 .entry(from_region)
                 .and_modify(|max| *max = (*max).max(demand))
                 .or_insert(demand);
         }
-        if total_delay_frames > self.budget.max_total_delay_frames {
+        if delay_demand_overflow || total_delay_frames > self.budget.max_total_delay_frames {
             return LoopAssessmentOutcome::ResourceBudgetExceeded {
                 needed: usize::try_from(total_delay_frames).unwrap_or(usize::MAX),
                 max: usize::try_from(self.budget.max_total_delay_frames).unwrap_or(usize::MAX),

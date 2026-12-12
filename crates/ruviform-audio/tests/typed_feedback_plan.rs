@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use common::{MockDsp, MockFactory, alloc, config, conn, node, port, pref, stereo};
 use ruviform_audio::typed::{
     ClippingPolicy, Compiler, FeedbackContract, FeedbackPlan, FeedbackResourceBudget,
-    FeedbackRingSpec, GainBound, GraphProcessor, LoopAssessment, LoopAssessmentOutcome,
-    LoopAssessor, NodeIo, StabilityClaim, StabilityScope,
+    FeedbackRingSpec, FeedbackRingSpecError, GainBound, GraphProcessor, LoopAssessment,
+    LoopAssessmentOutcome, LoopAssessor, NodeIo, StabilityClaim, StabilityScope,
 };
 use ruviform_graph::{
     ConnectionId, DelayAmount, Direction, EdgeDelay, FeedbackCapabilities, FeedbackClass,
@@ -192,6 +192,20 @@ fn closing_ignores_inter_region_edges() {
     assert_eq!(rings[0].delay_frames, 1024);
     assert_eq!(rings[1].connection, second.back);
     assert_eq!(rings[1].delay_frames, 2048);
+}
+
+#[test]
+fn closing_capacity_overflow_is_defined_failure() {
+    // `delay_frames + max_frames` beyond `u64` cannot be represented —
+    // a defined `CapacityOverflow`, never a saturated capacity that
+    // could satisfy a `u64::MAX` budget while the true demand is
+    // larger.
+    let (spec, _) = pair_spec(EdgeDelay::Zero, explicit(u64::MAX));
+    let graph = validate_feedback(&spec);
+
+    let err = FeedbackRingSpec::closing(&graph, MAX_FRAMES)
+        .expect_err("overflowing capacity must fail");
+    assert_eq!(err, FeedbackRingSpecError::CapacityOverflow);
 }
 
 #[test]
