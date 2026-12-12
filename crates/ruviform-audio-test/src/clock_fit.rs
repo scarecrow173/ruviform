@@ -2,7 +2,8 @@
 //!
 //! Reference (non-RT) implementations of the estimator family the
 //! design doc leaves to the consumer/engine: endpoint ratio, batch
-//! least squares, windowed least squares and an alpha-beta (g-h)
+//! least squares, windowed least squares, an online weighted least
+//! squares with optional forgetting, and an alpha-beta (g-h)
 //! servo — the streaming PLL analog. [`fit_samples`] measures one
 //! domain's [`InputStamp`] series against the shared reference grid
 //! and reports slope / intercept / drift / residuals in `f64`;
@@ -53,6 +54,21 @@ pub enum EstimatorKind {
         alpha: f64,
         /// Rate correction gain `β`.
         beta: f64,
+    },
+    /// Online least squares over all pairs — the O(1)-state
+    /// streaming form of [`EstimatorKind::LeastSquares`] computed by
+    /// [`OnlineLeastSquares`]. `lambda = 1.0` reproduces the batch
+    /// fit up to `f64` summation order; `0.0 < lambda < 1.0` decays
+    /// older pairs' weights per push — an effective memory of
+    /// roughly `1 / (1 - lambda)` pairs, the bounded-memory jitter
+    /// candidate the uniform-window sweep could not prove. Later
+    /// pairs weigh more; `used_range` still spans the whole input.
+    Online {
+        /// Per-push weight decay in `(0.0, 1.0]` — `1.0` is
+        /// cumulative (batch-equivalent); below it forgetting bounds
+        /// the effective memory. Non-finite or out-of-range values
+        /// yield no fit.
+        lambda: f64,
     },
 }
 
@@ -183,6 +199,164 @@ fn alpha_beta(pairs: &[(f64, f64)], alpha: f64, beta: f64) -> Option<(f64, f64)>
     Some((vel, intercept))
 }
 
+/// Online least-squares accumulator — the O(1)-state streaming form
+/// of [`EstimatorKind::LeastSquares`], with optional exponential
+/// forgetting.
+///
+/// Maintains weighted sufficient statistics (total weight, weighted
+/// means, weighted `t`/`x` covariance terms) through West-style
+/// recursions: on each [`Self::push`] every accumulated weight is
+/// multiplied by `lambda` and the new pair enters at weight `1`, so
+/// a pair's weight decays as `lambda^(age)`. `lambda = 1.0` weights
+/// every pair equally and reproduces the batch LSQ slope/intercept
+/// up to `f64` summation order; `0.0 < lambda < 1.0` gives an
+/// effective memory of roughly `1 / (1 - lambda)` pairs — the
+/// bounded-memory counterpart to [`EstimatorKind::Windowed`]'s
+/// uniform trailing window, and the "effective averaging" candidate
+/// the ADR's jitter-tolerance question names.
+///
+/// Pairs are `(reference_seconds, device_seconds)` — the same axes
+/// [`fit_samples`] derives from [`ClockSample`]s; conversion and
+/// domain/base validation stay the caller's job. With `lambda < 1.0`
+/// later pushes weigh more, so push order is the recency order;
+/// `lambda = 1.0` is order-independent.
+///
+/// **RT contract:** non-RT only — `f64` accumulation state; a cheap
+/// measurement path, not a per-callback primitive.
+#[derive(Clone, Debug)]
+pub struct OnlineLeastSquares {
+    /// Per-push weight decay; `1.0` = cumulative (no forgetting).
+    lambda: f64,
+    /// Total accumulated weight `W = Σ w_k` — `n` at `lambda = 1`,
+    /// steady-state `1 / (1 - lambda)` below it.
+    weight: f64,
+    /// Weighted mean of `t` over pushed pairs.
+    mean_t: f64,
+    /// Weighted mean of `x` over pushed pairs.
+    mean_x: f64,
+    /// `Σ w_k·(t_k − mean_t)²` — weighted time variance · `W`.
+    m_tt: f64,
+    /// `Σ w_k·(t_k − mean_t)·(x_k − mean_x)`.
+    m_tx: f64,
+    /// Pairs pushed, poisoned ones included.
+    len: usize,
+    /// Set when a non-finite pair was pushed — [`Self::finish`] then
+    /// reports `None` rather than a fit over silently dropped data.
+    poisoned: bool,
+}
+
+impl OnlineLeastSquares {
+    /// Creates a cumulative accumulator (`lambda = 1.0`) — every
+    /// pushed pair weighs equally; [`Self::finish`] then equals the
+    /// batch [`EstimatorKind::LeastSquares`] result on the same
+    /// pairs.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            lambda: 1.0,
+            weight: 0.0,
+            mean_t: 0.0,
+            mean_x: 0.0,
+            m_tt: 0.0,
+            m_tx: 0.0,
+            len: 0,
+            poisoned: false,
+        }
+    }
+
+    /// Creates an accumulator with per-push weight decay `lambda`.
+    /// `lambda` must be finite and in `(0.0, 1.0]` — `1.0` is the
+    /// cumulative case ([`Self::new`]); below it the effective
+    /// memory is roughly `1 / (1 - lambda)` pairs. Returns `None`
+    /// for out-of-range or non-finite `lambda` — an invalid decay
+    /// is reported, never clamped.
+    #[must_use]
+    pub fn with_forgetting(lambda: f64) -> Option<Self> {
+        if !(lambda > 0.0 && lambda <= 1.0) {
+            return None;
+        }
+        Some(Self {
+            lambda,
+            ..Self::new()
+        })
+    }
+
+    /// Folds one `(reference_seconds, device_seconds)` pair into the
+    /// accumulator. Non-finite input poisons the state —
+    /// [`Self::finish`] then returns `None`. Pairs may arrive in any
+    /// order; with `lambda < 1.0` later pushes weigh more.
+    pub fn push(&mut self, t: f64, x: f64) {
+        self.len += 1;
+        if self.poisoned {
+            return;
+        }
+        if !t.is_finite() || !x.is_finite() {
+            self.poisoned = true;
+            return;
+        }
+        // Decay all weights by lambda, add the pair at weight 1, then
+        // update the means before the covariance terms so each uses
+        // the NEW means — the weighted West recursions whose
+        // lambda = 1 fixed point is `least_squares`'s `suv / suu`.
+        let w = self.lambda * self.weight + 1.0;
+        let dt = t - self.mean_t;
+        let dx = x - self.mean_x;
+        self.mean_t += dt / w;
+        self.mean_x += dx / w;
+        self.m_tt = self.lambda * self.m_tt + dt * (t - self.mean_t);
+        self.m_tx = self.lambda * self.m_tx + dt * (x - self.mean_x);
+        self.weight = w;
+    }
+
+    /// The current `(slope, intercept)` of `x = intercept + slope·t`
+    /// — `slope` is device-seconds per reference-second, the same
+    /// convention as [`DomainFit::slope`]. Returns `None` while fewer
+    /// than two pairs were pushed, when the pushed `t` values carry
+    /// no variance, when a non-finite pair poisoned the state, or
+    /// when the result is non-finite / non-positive — an
+    /// unmeasurable fit is reported, never fabricated.
+    #[must_use]
+    pub fn finish(&self) -> Option<(f64, f64)> {
+        if self.poisoned || self.len < 2 || self.m_tt <= f64::EPSILON {
+            return None;
+        }
+        let slope = self.m_tx / self.m_tt;
+        let intercept = self.mean_x - slope * self.mean_t;
+        if !slope.is_finite() || !intercept.is_finite() || slope <= 0.0 {
+            return None;
+        }
+        Some((slope, intercept))
+    }
+
+    /// Number of pairs pushed so far (poisoned pushes included).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether no pairs have been pushed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Discards all accumulated state — the per-interval reset a
+    /// gap-driven pipeline issues when a stamp series is cut (see
+    /// [`crate::clock_intervals::detect_gaps`]). `lambda` is kept.
+    pub fn reset(&mut self) {
+        *self = Self {
+            lambda: self.lambda,
+            ..Self::new()
+        };
+    }
+}
+
+impl Default for OnlineLeastSquares {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Fits `samples` (one domain's stamp series, reference-frame
 /// ordered) against the reference grid at `reference_rate`.
 ///
@@ -222,6 +396,19 @@ pub fn fit_samples(
         }
         EstimatorKind::AlphaBeta { alpha, beta } => {
             let (slope, intercept) = alpha_beta(&pairs, alpha, beta)?;
+            return Some(finish_fit(
+                &pairs,
+                (slope, intercept),
+                (0, samples.len() - 1),
+                reference_rate,
+            ));
+        }
+        EstimatorKind::Online { lambda } => {
+            let mut acc = OnlineLeastSquares::with_forgetting(lambda)?;
+            for &(t, x) in &pairs {
+                acc.push(t, x);
+            }
+            let (slope, intercept) = acc.finish()?;
             return Some(finish_fit(
                 &pairs,
                 (slope, intercept),
@@ -622,6 +809,152 @@ mod tests {
         );
     }
 
+    /// The cumulative online fit must reproduce batch LSQ on the
+    /// same pairs — same estimator, different summation order. This
+    /// is the jitter-tolerance evidence: batch LSQ's sub-ppm error
+    /// on `jitter_pair` is reachable with O(1) streaming state.
+    #[test]
+    fn online_lambda_one_matches_batch_lsq() {
+        let run = run_scenario(&crate::clock_sync::jitter_pair());
+        let series = &run.series[0];
+        let batch = fit_samples(
+            &series.samples,
+            series.sample_rate,
+            series.domain,
+            run.reference_rate,
+            EstimatorKind::LeastSquares,
+        )
+        .expect("batch fit");
+        let online = fit_samples(
+            &series.samples,
+            series.sample_rate,
+            series.domain,
+            run.reference_rate,
+            EstimatorKind::Online { lambda: 1.0 },
+        )
+        .expect("online fit");
+        assert!(
+            (online.slope - batch.slope).abs() < 1e-9,
+            "slope online={} batch={}",
+            online.slope,
+            batch.slope
+        );
+        assert!(
+            (online.drift_ppm_est - batch.drift_ppm_est).abs() < 0.05,
+            "drift online={} batch={}",
+            online.drift_ppm_est,
+            batch.drift_ppm_est
+        );
+    }
+
+    /// Forgetting bounds the effective memory but still converges on
+    /// a clean high-drift series — at ±2000 ppm the drift signal
+    /// dwarfs quantization noise, so ~2000 effective pairs suffice.
+    #[test]
+    fn online_forgetting_converges_on_clean_drift() {
+        let run = run_scenario(&crate::clock_sync::drift_stress());
+        let series = &run.series[0];
+        let fit = fit_samples(
+            &series.samples,
+            series.sample_rate,
+            series.domain,
+            run.reference_rate,
+            EstimatorKind::Online { lambda: 0.9995 },
+        )
+        .expect("forgetting fit");
+        assert!(
+            (fit.drift_ppm_est - 2_000.0).abs() < 0.5,
+            "forgetting drift_ppm_est={} expected ≈2000",
+            fit.drift_ppm_est
+        );
+    }
+
+    /// Degenerate inputs report `None`, never a fabricated fit — the
+    /// same honesty contract as the batch estimators.
+    #[test]
+    fn online_degenerate_inputs_return_none() {
+        let mut acc = OnlineLeastSquares::new();
+        assert!(acc.is_empty());
+        assert!(acc.finish().is_none());
+        acc.push(0.0, 1.0);
+        assert!(acc.finish().is_none()); // single pair
+        acc.push(0.0, 2.0);
+        assert!(acc.finish().is_none()); // zero t variance
+        acc.push(f64::NAN, 3.0);
+        assert!(acc.finish().is_none()); // poisoned
+        assert_eq!(acc.len(), 3);
+        assert!(OnlineLeastSquares::with_forgetting(0.0).is_none());
+        assert!(OnlineLeastSquares::with_forgetting(1.5).is_none());
+        assert!(OnlineLeastSquares::with_forgetting(f64::NAN).is_none());
+        // Invalid lambda through fit_samples → None, never clamped.
+        let run = run_scenario(&drift_scenario());
+        let series = &run.series[0];
+        assert!(
+            fit_samples(
+                &series.samples,
+                series.sample_rate,
+                series.domain,
+                run.reference_rate,
+                EstimatorKind::Online { lambda: f64::NAN },
+            )
+            .is_none()
+        );
+    }
+
+    /// At `lambda = 1` push order does not matter — the accumulator
+    /// is batch sufficient statistics, so reversed input yields the
+    /// same slope and intercept up to `f64` rounding.
+    #[test]
+    fn online_lambda_one_is_order_independent() {
+        let run = run_scenario(&drift_scenario());
+        let series = &run.series[0];
+        let pairs = observation_pairs(
+            &series.samples,
+            series.sample_rate,
+            series.domain,
+            run.reference_rate,
+        )
+        .expect("pairs");
+        let mut fwd = OnlineLeastSquares::new();
+        let mut rev = OnlineLeastSquares::new();
+        for &(t, x) in &pairs {
+            fwd.push(t, x);
+        }
+        for &(t, x) in pairs.iter().rev() {
+            rev.push(t, x);
+        }
+        let (s_fwd, i_fwd) = fwd.finish().expect("forward fit");
+        let (s_rev, i_rev) = rev.finish().expect("reverse fit");
+        assert!(
+            (s_fwd - s_rev).abs() < 1e-9,
+            "slope fwd={s_fwd} rev={s_rev}"
+        );
+        assert!(
+            (i_fwd - i_rev).abs() < 1e-6,
+            "intercept fwd={i_fwd} rev={i_rev}"
+        );
+    }
+
+    /// `reset` returns the accumulator to a fresh state — the
+    /// per-interval reuse a gap-driven pipeline needs; `lambda`
+    /// survives the reset.
+    #[test]
+    fn online_reset_discards_accumulated_state() {
+        let mut acc = OnlineLeastSquares::with_forgetting(0.9).expect("0.9 is a valid lambda");
+        for i in 0..100_u32 {
+            acc.push(f64::from(i), f64::from(i) * 2.0);
+        }
+        assert!(acc.finish().is_some());
+        acc.reset();
+        assert!(acc.is_empty());
+        assert_eq!(acc.len(), 0);
+        assert!(acc.finish().is_none());
+        acc.push(0.0, 0.0);
+        acc.push(1.0, 2.0);
+        let (slope, _) = acc.finish().expect("fit after reset");
+        assert!((slope - 2.0).abs() < 1e-9, "slope={slope}");
+    }
+
     /// Prints the estimator × scenario measurement table the ADR
     /// records — deterministic output, run with `--nocapture`.
     /// Asserts only that every fit either succeeds with finite
@@ -639,6 +972,9 @@ mod tests {
                     beta: 0.0005,
                 },
             ),
+            ("online1.0", EstimatorKind::Online { lambda: 1.0 }),
+            ("online~500", EstimatorKind::Online { lambda: 0.998 }),
+            ("online~2k", EstimatorKind::Online { lambda: 0.9995 }),
         ];
         for scenario in crate::clock_sync::catalog() {
             let run = run_scenario(&scenario);
@@ -665,6 +1001,119 @@ mod tests {
                             );
                         }
                         None => println!("{:>16} d{} {:>10} <no fit>", scenario.name, index, name),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Prints drift-estimate error vs observation count for the
+    /// online estimator — cumulative (`lambda = 1.0`) and forgetting
+    /// (`lambda = 0.9995`, effective memory ~2000 pairs) both improve
+    /// with history on these scenarios but neither is strictly
+    /// monotonic (e.g. jitter_pair cumulative error dips to 0.41 ppm
+    /// at n=4096 then rises to 0.84 ppm at n=4800). This is the budget
+    /// evidence behind the ADR's
+    /// `max_buffer_frames` deferral: how much stamp history jitter
+    /// tolerance actually costs. `err` is measured against the
+    /// scenario's configured `drift_ppm` (same sign convention as
+    /// `drift_ppm_est`). Deterministic; run with `--nocapture`.
+    /// Asserts only finite estimates.
+    #[allow(clippy::cast_precision_loss)] // report math is f64 measurement
+    #[test]
+    fn online_convergence_report() {
+        const CHECKPOINTS: [usize; 6] = [256, 512, 1024, 2048, 4096, 4800];
+        for scenario in [
+            crate::clock_sync::jitter_pair(),
+            crate::clock_sync::overload(),
+            crate::clock_sync::drift_stress(),
+        ] {
+            let run = run_scenario(&scenario);
+            for (index, series) in run.series.iter().enumerate() {
+                let truth = f64::from(scenario.domains[index].clock.drift_ppm);
+                let pairs = observation_pairs(
+                    &series.samples,
+                    series.sample_rate,
+                    series.domain,
+                    run.reference_rate,
+                )
+                .expect("observation pairs");
+                let mut cum = OnlineLeastSquares::new();
+                let mut forget =
+                    OnlineLeastSquares::with_forgetting(0.9995).expect("0.9995 is a valid lambda");
+                let mut rows: Vec<(usize, f64, f64)> = Vec::new();
+                for (i, &(t, x)) in pairs.iter().enumerate() {
+                    cum.push(t, x);
+                    forget.push(t, x);
+                    let n = i + 1;
+                    if CHECKPOINTS.contains(&n) || n == pairs.len() {
+                        let cum_est = cum.finish().map_or(f64::NAN, |(s, _)| (s - 1.0) * 1e6);
+                        let forg_est = forget.finish().map_or(f64::NAN, |(s, _)| (s - 1.0) * 1e6);
+                        rows.push((n, cum_est, forg_est));
+                    }
+                }
+                for (n, cum_est, forg_est) in rows {
+                    assert!(cum_est.is_finite() && forg_est.is_finite());
+                    println!(
+                        "{:>16} d{} n={:<5} cum={:>10.2} (err {:>7.2})  forget={:>10.2} (err {:>7.2})",
+                        scenario.name,
+                        index,
+                        n,
+                        cum_est,
+                        cum_est - truth,
+                        forg_est,
+                        forg_est - truth,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Sweeps the online estimator's forgetting factor on the same
+    /// scenarios [`windowed_window_sweep_report`] covers — the
+    /// bounded-memory counterpart: effective memory is roughly
+    /// `1/(1−lambda)` pairs and `lambda = 1.0` is the cumulative
+    /// case. Prints the table (`--nocapture`); asserts finite fits.
+    #[test]
+    fn forgetting_lambda_sweep_report() {
+        // Effective windows ≈ 256/512/1024/2048/4096/8192 pairs + cumulative.
+        let mut lambdas: Vec<f64> = [256_u32, 512, 1024, 2048, 4096, 8192]
+            .iter()
+            .map(|&w| 1.0 - 1.0 / f64::from(w))
+            .collect();
+        lambdas.push(1.0);
+        for scenario in [
+            crate::clock_sync::jitter_pair(),
+            crate::clock_sync::overload(),
+            crate::clock_sync::drift_stress(),
+            crate::clock_sync::drift_pair(),
+        ] {
+            let run = run_scenario(&scenario);
+            for (index, series) in run.series.iter().enumerate() {
+                for &lambda in &lambdas {
+                    match fit_samples(
+                        &series.samples,
+                        series.sample_rate,
+                        series.domain,
+                        run.reference_rate,
+                        EstimatorKind::Online { lambda },
+                    ) {
+                        Some(fit) => {
+                            assert!(fit.drift_ppm_est.is_finite());
+                            println!(
+                                "{:>16} d{} lambda={:<9.6} drift_ppm={:>10.2} max_res={:>8.3} rmse={:>8.3} frames",
+                                scenario.name,
+                                index,
+                                lambda,
+                                fit.drift_ppm_est,
+                                fit.max_residual_frames,
+                                fit.rmse_frames,
+                            );
+                        }
+                        None => println!(
+                            "{:>16} d{} lambda={:<9.6} <no fit>",
+                            scenario.name, index, lambda
+                        ),
                     }
                 }
             }
