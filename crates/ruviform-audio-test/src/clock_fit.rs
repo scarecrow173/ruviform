@@ -1011,7 +1011,7 @@ mod tests {
     /// online estimator — cumulative (`lambda = 1.0`) and forgetting
     /// (`lambda = 0.9995`, effective memory ~2000 pairs) both improve
     /// with history on these scenarios but neither is strictly
-    /// monotonic (e.g. jitter_pair cumulative error dips to 0.41 ppm
+    /// monotonic (e.g. `jitter_pair` cumulative error dips to 0.41 ppm
     /// at n=4096 then rises to 0.84 ppm at n=4800). This is the budget
     /// evidence behind the ADR's
     /// `max_buffer_frames` deferral: how much stamp history jitter
