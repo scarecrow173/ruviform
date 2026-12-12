@@ -8,8 +8,10 @@
 //! ## Fault parameter law
 //!
 //! `Fault` is parameter id `0` with a plain range of `[0.0, 9.0]`,
-//! default `0.0`, stepped (eight modes). The armed modes are reached
-//! through ordinary CLAP `ParamValue` events translated by
+//! default `0.0`, stepped (nine modes — the VST3 twin reports
+//! `stepCount = 8` intervals → nine levels; CLAP `IS_STEPPED`
+//! carries no count). The armed modes are reached through ordinary
+//! CLAP `ParamValue` events translated by
 //! [`block::translate_events`] — no argv, no env vars:
 //!
 //! | plain value | mode | `process()` behavior |
@@ -22,6 +24,7 @@
 //! | `[5.0, 6.0)` | `rt_alloc` | heap-allocates inside `process()` (a bounded 4 KiB `Vec`) and writes the buffer's byte into `output[0][0]` — the `200.0` marker |
 //! | `[6.0, 7.0)` | `bad_time` | `CLAP_PROCESS_TAIL` (`TAIL_INFINITE` upstream) plus an output `ParamValue` event stamped `u32::MAX` |
 //! | `[7.0, 8.0]` | `invalid` | fills every output sample with NaN, plus an output `ParamValue` event carrying NaN |
+//! | `(8.0, 9.0]` | `permission_denied` | pass-through in `process()`; armed state save/restore refuses with the fixture's permission-denial diagnostic |
 //!
 //! ## Arming contract
 //!
@@ -185,7 +188,7 @@ pub(crate) fn decode_fault(plain: f64) -> (FaultMode, u32) {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "clamped to [0.0, 9.0] before the cast — values are small non-negative integers"
+        reason = "clamped to [0.0, 8.0] before the cast — values are small non-negative integers"
     )]
     let mode = if plain > 8.0 && plain <= 9.0 {
         // The extension band starts *after* exact 8.0 so the existing

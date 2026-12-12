@@ -380,6 +380,7 @@ fn capability_token_with_advances(
             max_value: 1.0,
             default_value: 0.0,
             flags: ParamFlags::AUTOMATABLE,
+            quantization: None,
         }]
     };
     let mut tracker = ParameterGenerationTracker::new();

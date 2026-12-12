@@ -2128,6 +2128,7 @@ mod tests {
             max_value,
             default_value: 0.0,
             flags: ruviform_plugin_core::ParamFlags::AUTOMATABLE,
+            quantization: None,
         }
     }
 

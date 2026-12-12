@@ -176,9 +176,14 @@ pub enum ControlInterpolation {
 ///
 /// This is *reported* metadata, not a guessed rule: when a backend or
 /// parameter provider does not report a rule the honest value is
-/// `None`/unknown — the current adapter gap (VST3 `stepCount`, CLAP
-/// enum/values are dropped today) is not hidden. The neutral layer
-/// never invents a rule; a consumer that knows the rule quantizes
+/// `None`/unknown — the neutral layer never invents one. Adapters
+/// surface what their ABI reports (VST3 `stepCount`/`kIsList`, CLAP
+/// `IS_STEPPED`/`IS_ENUM`); an ABI that reports the kind but not the
+/// count (CLAP `IS_STEPPED` alone) stays `None` with the coarse kind
+/// on `ParamFlags::STEPPED`. The rule travels on `ParamInfoOwned` —
+/// the post-attach snapshot row — into the parameter snapshot wire
+/// (v18) so the write path sees it; the static `ParamInfo` table does
+/// not carry it. A consumer that knows the rule quantizes
 /// before writing (existing `STEPPED` policy, issue-186 detailed §1),
 /// and a plugin-side silent quantization is only allowed when the
 /// rounding law itself is declared as capability/provenance.
@@ -189,12 +194,17 @@ pub enum ControlInterpolation {
 pub enum ParamQuantization {
     /// Continuous values — no quantization (the default).
     Continuous,
-    /// Equal-step quantization — `steps` is the *reported* step count
-    /// from the standard/parameter provider, not a neutral-layer
-    /// invention. `steps >= 2` is the meaningful staircase; use
-    /// [`ParamQuantization::stepped`] for the checked construction.
+    /// Equal-step quantization — `steps` is the reported *level*
+    /// count: the number of uniformly spaced values over the
+    /// normalized `[0.0, 1.0]` domain with inclusive endpoints
+    /// (denominator `steps - 1`), as reported by the
+    /// standard/parameter provider — not a neutral-layer invention
+    /// and not an interval count (VST3 `stepCount` intervals map to
+    /// `stepCount + 1` levels). `steps >= 2` is the meaningful
+    /// staircase; use [`ParamQuantization::stepped`] for the checked
+    /// construction.
     Stepped {
-        /// Reported number of steps.
+        /// Reported number of levels.
         steps: u32,
     },
     /// Enumerated values — the legal value list itself travels in the
@@ -205,9 +215,9 @@ pub enum ParamQuantization {
 }
 
 impl ParamQuantization {
-    /// Creates a [`ParamQuantization::Stepped`] rule, rejecting step
-    /// counts below 2 — a one-step "staircase" is not a quantization
-    /// rule and must not be reported as one.
+    /// Creates a [`ParamQuantization::Stepped`] rule, rejecting level
+    /// counts below 2 — a single-level "staircase" is not a
+    /// quantization rule and must not be reported as one.
     ///
     /// **RT contract:** RT-suitable — `const`, pure.
     #[must_use]

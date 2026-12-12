@@ -101,6 +101,11 @@ pub(crate) struct ParamController {
     /// primary parameter — static descriptors only; they carry no
     /// mutable state and writes to them are rejected.
     extras: &'static [NeutralParamInfo],
+    /// Parameter ids reported with the VST3 `kIsList` flag — the
+    /// fixture's declaration that these parameters expose a discrete
+    /// choice enumeration (`test_gain`'s read-only meter, rf#318
+    /// quantization evidence). Their `stepCount` stays `0`.
+    list_params: &'static [u32],
     /// The state codec when the state verbs are live; `None` keeps
     /// the honest `kNotImplemented`.
     state_codec: Option<StateCodec>,
@@ -131,6 +136,7 @@ impl ParamController {
                     .to_bits(),
             ),
             extras: &[],
+            list_params: &[],
             state_codec: None,
             handler: AtomicPtr::new(ptr::null_mut()),
         }
@@ -146,6 +152,14 @@ impl ParamController {
         let mut controller = Self::new(param, step_count);
         controller.extras = extras;
         controller
+    }
+
+    /// Marks `ids` as VST3 `kIsList` enumerations — the fixture's
+    /// declaration that these parameters expose a discrete choice
+    /// list rather than a stepped range.
+    pub(crate) fn with_list_params(mut self, ids: &'static [u32]) -> Self {
+        self.list_params = ids;
+        self
     }
 
     /// Looks up any declared parameter — primary or extras — by id.
@@ -333,6 +347,9 @@ impl IEditControllerTrait for ParamController {
         info.defaultNormalizedValue = param.default_normalized().map_or(0.5, ParamValue::get);
         info.unitId = 0;
         info.flags = vst3_param_flags(param.flags);
+        if self.list_params.contains(&param.id.0) {
+            info.flags |= crate::sdk_enum_i32(ParameterFlags_::kIsList);
+        }
         kResultOk
     }
 

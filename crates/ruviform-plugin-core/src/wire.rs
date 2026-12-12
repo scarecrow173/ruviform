@@ -105,14 +105,14 @@ use crate::{
     GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPointerButton, GuiPointerEvent,
     GuiPointerKind, GuiPopupKind, GuiSize, HostError, LifecycleError, LifecycleEvent,
     LifecycleState, MAX_PARAMETER_SNAPSHOT_ROWS, OwnedPluginDescriptor, ParamEvent, ParamFlags,
-    ParamId, ParamInfoOwned, ParamNotice, ParamValue, ParameterEnumerationStatus,
-    ParameterInvalidationReason, ParameterSnapshot, ParentLease, PlainParamInfoOwned,
-    PlainParamValue, PluginArtifactIdentity, PluginDescriptor, PluginHandle, PluginHostMode,
-    PluginInstanceIdentity, PluginProvenance, PrepareError, PresetLocation, ProcessConfig,
-    ProcessResult, ProcessStatus, ProvenanceAuthority, ProvenanceField, RescanAspects,
-    StateCaptureContext, StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance,
-    StateCaptureScope, StateCaptureToken, TransportInfo, VideoProcessConfig,
-    validate_parameter_table,
+    ParamId, ParamInfoOwned, ParamNotice, ParamQuantization, ParamValue,
+    ParameterEnumerationStatus, ParameterInvalidationReason, ParameterSnapshot, ParentLease,
+    PlainParamInfoOwned, PlainParamValue, PluginArtifactIdentity, PluginDescriptor, PluginHandle,
+    PluginHostMode, PluginInstanceIdentity, PluginProvenance, PrepareError, PresetLocation,
+    ProcessConfig, ProcessResult, ProcessStatus, ProvenanceAuthority, ProvenanceField,
+    RescanAspects, StateCaptureContext, StateCaptureMode, StateCaptureOutcome,
+    StateCaptureProvenance, StateCaptureScope, StateCaptureToken, TransportInfo,
+    VideoProcessConfig, validate_parameter_table,
 };
 
 /// The protocol version carried by [`Message::Hello`]. A proxy and a
@@ -191,7 +191,13 @@ use crate::{
 /// tags, which are unchanged; no `Hello.capabilities` bit is
 /// assigned (the post-open verb family already negotiates through
 /// the two GUI mechanism bits).
-pub const WIRE_VERSION: u16 = 17;
+/// `18` is the rf#318 quantization-reporting revision —
+/// [`ParamInfoOwned`] rows gained a trailing reported-quantization
+/// field (`u8` tag: `0` = unreported, `1` = continuous, `2` =
+/// stepped + `u32` level count, `3` = enumerated). The parameter
+/// snapshot reply payload is the only carrier; every other tag and
+/// payload is unchanged.
+pub const WIRE_VERSION: u16 = 18;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
 /// the floating GUI mechanism: [`OpenGuiMode::Floating`] attach for
@@ -2645,6 +2651,39 @@ fn encode_param_info_owned(row: &ParamInfoOwned, out: &mut Vec<u8>) {
     push_f64(out, row.max_value);
     push_f64(out, row.default_value);
     push_u32(out, row.flags.bits());
+    encode_param_quantization(row.quantization, out);
+}
+
+/// Reported quantization rule on the wire: `u8` tag — `0` unreported
+/// (`None`), `1` [`ParamQuantization::Continuous`], `2`
+/// [`ParamQuantization::Stepped`] + `u32` level count, `3`
+/// [`ParamQuantization::Enumerated`]. A `Stepped` payload keeps the
+/// reported count verbatim — degenerate counts stay materialize-side
+/// rejects, never a wire-time rewrite.
+fn encode_param_quantization(quantization: Option<ParamQuantization>, out: &mut Vec<u8>) {
+    match quantization {
+        None => push_u8(out, 0),
+        Some(ParamQuantization::Continuous) => push_u8(out, 1),
+        Some(ParamQuantization::Stepped { steps }) => {
+            push_u8(out, 2);
+            push_u32(out, steps);
+        }
+        Some(ParamQuantization::Enumerated) => push_u8(out, 3),
+    }
+}
+
+fn decode_param_quantization(
+    reader: &mut Reader<'_>,
+) -> Result<Option<ParamQuantization>, WireError> {
+    match reader.read_u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(ParamQuantization::Continuous)),
+        2 => Ok(Some(ParamQuantization::Stepped {
+            steps: reader.read_u32()?,
+        })),
+        3 => Ok(Some(ParamQuantization::Enumerated)),
+        _ => Err(WireError::Malformed),
+    }
 }
 
 fn decode_param_info_owned(reader: &mut Reader<'_>) -> Result<ParamInfoOwned, WireError> {
@@ -2656,6 +2695,7 @@ fn decode_param_info_owned(reader: &mut Reader<'_>) -> Result<ParamInfoOwned, Wi
         max_value: reader.read_f64()?,
         default_value: reader.read_f64()?,
         flags: ParamFlags::from_bits(reader.read_u32()?).ok_or(WireError::Malformed)?,
+        quantization: decode_param_quantization(reader)?,
     })
 }
 
@@ -5579,6 +5619,7 @@ mod tests {
             max_value: 12.0,
             default_value: 0.0,
             flags: ParamFlags::AUTOMATABLE.union(ParamFlags::MODULATABLE),
+            quantization: None,
         }
     }
 
@@ -5734,6 +5775,7 @@ mod tests {
             push_f64(out, max_value);
             push_f64(out, default_value);
             push_u32(out, flags);
+            push_u8(out, 0);
         }
         fn status_payload(rows: usize, generation: u64, revision: u64) -> Vec<u8> {
             let mut payload = vec![0];
@@ -5820,6 +5862,40 @@ mod tests {
             decode_status(&payload),
             Err(WireError::LimitExceeded | WireError::Truncated)
         ));
+    }
+
+    #[test]
+    fn param_quantization_codec_roundtrips_reported_kinds() {
+        for quantization in [
+            None,
+            Some(ParamQuantization::Continuous),
+            ParamQuantization::stepped(4),
+            Some(ParamQuantization::Enumerated),
+            // A degenerate reported count crosses verbatim — the
+            // materialize side owns the unmaterializable reject.
+            Some(ParamQuantization::Stepped { steps: 1 }),
+        ] {
+            let mut payload = Vec::new();
+            encode_param_quantization(quantization, &mut payload);
+            let mut reader = Reader::new(&payload);
+            assert_eq!(
+                decode_param_quantization(&mut reader),
+                Ok(quantization),
+                "{quantization:?} must roundtrip"
+            );
+        }
+        // An unassigned tag is malformed wire data, never a guessed
+        // rule; a truncated stepped payload is the bounded-read reject.
+        let mut reader = Reader::new(&[4_u8]);
+        assert_eq!(
+            decode_param_quantization(&mut reader),
+            Err(WireError::Malformed)
+        );
+        let mut reader = Reader::new(&[2_u8, 0x01]);
+        assert_eq!(
+            decode_param_quantization(&mut reader),
+            Err(WireError::Truncated)
+        );
     }
 
     #[test]
@@ -6603,7 +6679,7 @@ mod tests {
         // `FailureCause`/`diagnostics_id` ride the host-side
         // `HostError` only, so the variant itself never bumps
         // `WIRE_VERSION` (the current pin lives in
-        // `wire_version_is_v16`).
+        // `wire_version_is_v18`).
         let spawn_failed = HostError::SpawnFailed {
             cause: FailureCause::Handshake,
             diagnostics_id: 42,
@@ -7085,8 +7161,8 @@ mod tests {
     }
 
     #[test]
-    fn wire_version_is_v17() {
-        assert_eq!(WIRE_VERSION, 17);
+    fn wire_version_is_v18() {
+        assert_eq!(WIRE_VERSION, 18);
     }
 
     #[test]

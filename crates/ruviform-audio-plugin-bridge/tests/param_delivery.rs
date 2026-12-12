@@ -1043,6 +1043,7 @@ fn owned_param_row(id: u32, name: &str) -> ParamInfoOwned {
         max_value: 1.0,
         default_value: 0.0,
         flags: ParamFlags::AUTOMATABLE,
+        quantization: None,
     }
 }
 

@@ -8,7 +8,7 @@
 //! ## DSP/param law
 //!
 //! `test_editor` declares the [`FAULT_PARAM`] descriptor (`ParamId`
-//! `0`, plain `[0.0, 8.0]`, stepped — eight modes) through the
+//! `0`, plain `[0.0, 9.0]`, stepped — nine modes) through the
 //! `params` extension, so in-band `ParamValue` events pass
 //! `block::translate_param_event` and arm the fault inside the
 //! arming block's `process()`. Unarmed (`none`) the class is pure

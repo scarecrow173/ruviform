@@ -249,8 +249,9 @@ Per-sample Buffer は cooperative backend 向けの非 canonical 代替）。
 - **Quantization**: `ParamQuantization` は報告値であり推測値では
   ない（D4）。本 PoC は非量子化 f64 のみ計測。stepped param への
   適用は consumer 側の事前量子化（既存 `STEPPED` 経路）か typed
-  rejection であり、backend 報告経路（VST3 `stepCount`/CLAP
-  enum の adapter surfacing）は引き続き Deferred。
+  rejection。backend 報告経路（VST3 `stepCount`/CLAP enum の
+  adapter surfacing）は slice8 で実装済み — `ParamInfoOwned` の
+  `quantization` field + snapshot wire v18（後述の残項目欄参照）。
 
 データが示唆する方向（ADR への入力であり決定ではない）:
 Event Chunks は既存 ABI を再利用しつつ stride で精度/コストを
@@ -359,8 +360,17 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   量子化 <1e-6。buffer が既に最悪 wire 候補のため順位不変の
   トレードとして記録。
 - `AudioSample` domain と `BlockContract`/`CallPartition` の整合規則。
-- quantization 報告の adapter surfacing（VST3 `stepCount`/CLAP
-  enum/values）。
+- ~~quantization 報告の adapter surfacing（VST3 `stepCount`/CLAP
+  enum/values）~~ — post-attach snapshot row の `ParamInfoOwned` に
+  `quantization: Option<ParamQuantization>` を追加（静的 `ParamInfo`
+  表は API 互換のため field を持たず、`From` fallback は `None` を
+  報告）。VST3 は `stepCount`（interval 数 → `steps = stepCount + 1`
+  levels）と `kIsList`（→ `Enumerated`）、CLAP は `IS_ENUM`
+  （→ `Enumerated`）を写像。CLAP `IS_STEPPED` 単独は count を
+  ABI が報告しないため `None` のまま（粗い種別は従来どおり
+  `ParamFlags::STEPPED`）。snapshot wire は v18 で trailing
+  quantization field を追加し、`capability_relevant_fingerprint`
+  の domain を v2 に更新して則を fingerprint に含めた。
 - ~~SCN-B/C/D の計測~~ — §3b で計測済み。SCN-B は小 block で
   per-block 固定費が相対的に重いこと、SCN-C はほぼ線列
   スケーリング（buffer wire ×4=64 KB/block）を確認。SCN-D は
@@ -398,3 +408,16 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   merge source 7 本化）。`tests/control_chunk_delivery.rs` 新規
   7 test が実 `PluginNode` 経由で grid 配送・priming・gate・
   stale 計数・typed reject・vault overflow・置換を固定。
+- [x] 2026-12-12 slice: quantization 報告の adapter surfacing。
+  `ParamInfoOwned` に `quantization` field を追加（`None` = 未報告
+  の誠実な答え。静的 `ParamInfo` は pub field 追加が downstream の
+  struct literal を破壊するため据え置き — post-attach snapshot が
+  write 判断の正本であり報告経路はそちらに集約）、VST3/CLAP
+  adapter の `map_param_quantization` で ABI 報告値を写像、
+  parameter snapshot wire を v18 に更新（trailing quantization
+  field、decode は未知 tag を `WireError::Malformed` で reject）、
+  capability fingerprint domain を v2 に更新。adapter 単体 test
+  （VST3 stepCount/kIsList 写像・CLAP flag 写像）と wire codec
+  roundtrip test、real-ABI E2E（`test_gain` の `kIsList`/`IS_ENUM`
+  → `Enumerated`、`test_fault` の VST3 `stepCount=8` →
+  `Stepped{steps:9}`・CLAP `IS_STEPPED` → `None`）を追加。

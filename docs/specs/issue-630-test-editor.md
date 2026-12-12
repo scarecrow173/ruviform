@@ -4,7 +4,7 @@ type: "spec"
 status: "approved"
 title: "Issue #630 test_editor slice — VST3 plugin-side IPlugView (AC-4 real child HWND fixture)"
 created: "2026-11-15"
-updated: "2026-11-22"
+updated: "2026-12-12"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -189,9 +189,11 @@ commercial plugin whose behavior cannot be pinned.
   COM retain/release.
 - The component stays a trivial pass-through plugin (Issue #885
   amended the parameterless rule: it now carries the shared stepped
-  `Fault` parameter — `getParameterCount == 1`, plain `[0.0, 8.0]`,
-  default `0.0`, `stepCount == 7` — whose armed modes dispatch
-  inside `process()`; unarmed `none` remains pure pass-through).
+  `Fault` parameter — `getParameterCount == 1`, plain `[0.0, 9.0]`,
+  default `0.0`, `stepCount == 8` — whose armed modes dispatch
+  inside `process()`; unarmed `none` remains pure pass-through.
+  #1073 later extended the #630-time `[0.0, 8.0]`/`stepCount == 7`
+  eight-mode law with the `(8.0, 9.0]` `permission_denied` band).
   Lifecycle/protocol violations remain defined rejects.
 - Editor state is interior-mutable; no own message pump/thread;
   `unsafe` confined to the Windows window-management block with

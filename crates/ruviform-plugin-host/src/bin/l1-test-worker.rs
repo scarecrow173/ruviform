@@ -58,9 +58,9 @@ use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
 use ruviform_plugin_core::wire::{self, shm};
 use ruviform_plugin_core::{
     Event, EventKind, HostError, Lifecycle, LifecycleEvent, ParamEvent, ParamFlags, ParamId,
-    ParamInfoOwned, ParamValue, ParameterGenerationTracker, ParameterScanResult, PluginDescriptor,
-    PrepareError, ProcessResult, ProcessStatus, StateCaptureIssuer, StateCaptureMode,
-    StateCaptureOutcome, StateCaptureProvenance, stable_state_capture_boundary,
+    ParamInfoOwned, ParamQuantization, ParamValue, ParameterGenerationTracker, ParameterScanResult,
+    PluginDescriptor, PrepareError, ProcessResult, ProcessStatus, StateCaptureIssuer,
+    StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance, stable_state_capture_boundary,
 };
 use shared_memory::{Shmem, ShmemConf};
 
@@ -305,6 +305,7 @@ fn worker_parameter_rows() -> Vec<ParamInfoOwned> {
         max_value: 1.0,
         default_value: 0.5,
         flags: ParamFlags::AUTOMATABLE,
+        quantization: Some(ParamQuantization::Continuous),
     }]
 }
 

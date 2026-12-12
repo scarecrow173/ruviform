@@ -5,11 +5,11 @@
 //! ## Fault parameter law
 //!
 //! `Fault` is parameter id `0` with a plain (host-visible) range of
-//! `[0.0, 9.0]`, default `0.0`, stepped (`stepCount = 7` → eight
-//! discrete modes). The normalized domain is the [`ParamInfo`] linear
-//! law (`plain = normalized * 8.0`), so the armed modes are reached
-//! through ordinary `ParamValue` events — no argv, no env vars, no
-//! out-of-band channel:
+//! `[0.0, 9.0]`, default `0.0`, stepped (VST3 `stepCount = 8`
+//! intervals → nine discrete levels). The normalized domain is the
+//! [`ParamInfo`] linear law (`plain = normalized * 9.0`), so the
+//! armed modes are reached through ordinary `ParamValue` events —
+//! no argv, no env vars, no out-of-band channel:
 //!
 //! | plain value | mode | `process()` behavior |
 //! | ----------- | ---- | -------------------- |
@@ -21,10 +21,13 @@
 //! | `[5.0, 6.0)` | `rt_alloc` | heap-allocates inside `process()` (a bounded 4 KiB `Vec`) and writes the buffer's byte into `output[0][0]` — the `200.0` marker |
 //! | `[6.0, 7.0)` | `bad_time` | returns `Continue` with `TAIL_INFINITE` — a zero-tail fixture claiming an unbounded tail |
 //! | `[7.0, 8.0]` | `invalid` | fills every output sample with NaN — an invalid audio state |
+//! | `(8.0, 9.0]` | `permission_denied` | pass-through in `process()`; armed state save/restore refuses with the fixture's permission-denial diagnostic |
 //!
 //! The mode is the *floor* of the plain value — any value inside a
 //! mode's unit band selects that mode, so automation jitter inside a
-//! band cannot change the fault. `exit` additionally carries its code
+//! band cannot change the fault — except the `(8.0, 9.0]` extension
+//! band, which starts *after* exact `8.0` so the `invalid` endpoint
+//! keeps its numeric meaning. `exit` additionally carries its code
 //! in the fractional part, giving `plain 2.42` → `exit(42)` while
 //! `plain 2.0` → `exit(0)` (a voluntary clean exit is still a plugin
 //! failure to the host).
