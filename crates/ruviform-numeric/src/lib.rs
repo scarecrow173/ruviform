@@ -93,7 +93,7 @@ mod rt_tests {
         let mut rout = vec![0.0; 128];
         // Issue #315 Slice 4: block 分割駆動の streaming resampler。
         // 履歴・出力 scratch は non-RT の準備フェーズで確保する。
-        let mut rs_stream = rs.streaming(64);
+        let mut rs_stream = rs.streaming(64).unwrap();
         let mut stream_scratch = vec![0.0; 256];
 
         let cp = conv::ConvPlan::new(&[0.25, 0.5, 0.25]).unwrap();
@@ -137,6 +137,8 @@ mod rt_tests {
             std::hint::black_box(rs_stream.pending_output_len().unwrap());
             std::hint::black_box(rs_stream.history_len());
             std::hint::black_box(rs_stream.finish(&mut stream_scratch).unwrap());
+            rs_stream.reset();
+            std::hint::black_box(rs_stream.is_finished());
             // Issue #170: 正準パラメータ・stable ID の alloc-free 経路。
             std::hint::black_box(rs.params());
             std::hint::black_box(rs.params().output_len(100).unwrap());

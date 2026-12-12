@@ -483,8 +483,12 @@ impl ResamplePlan {
     /// lookaround から有界に確保される。
     ///
     /// **RT 契約:** non-RT only — 履歴 buffer を確保する。
-    #[must_use]
-    pub fn streaming(&self, max_input_block: usize) -> StreamingResampler<'_> {
+    ///
+    /// # Errors
+    ///
+    /// `max_input_block` が履歴容量の算術または `Vec` の確保上限を
+    /// 超える場合、`Error::InvalidValue("length")`。
+    pub fn streaming(&self, max_input_block: usize) -> Result<StreamingResampler<'_>> {
         StreamingResampler::new(self, max_input_block)
     }
 }
@@ -542,9 +546,11 @@ fn stream_sample_at(buf: &[f64], buf_start: usize, seen: usize, index: i128) -> 
 /// ゼロ拡張規則・係数表・積和順が同一のため）。これは実装の構造的
 /// 性質であり、有限の決定的テストで検証する。
 ///
-/// **RT contract:** `push`/`finish` は RT-suitable — alloc なし・
-/// 有界（履歴上限は構築時の `max_input_block` と `2·radius` で
-/// 決まる）。構築・`reset` は non-RT by convention。
+/// **RT contract:** `push`/`finish`/`reset` と各 query は
+/// RT-suitable — alloc なし・有界（履歴上限は構築時の
+/// `max_input_block` と `2·radius` で決まる）。構築
+/// （[`ResamplePlan::streaming`]）のみ non-RT — 履歴 buffer を
+/// 確保する。
 pub struct StreamingResampler<'a> {
     plan: &'a ResamplePlan,
     /// 受信済み入力の window — `buf[i]` は入力 index `buf_start + i`。
@@ -566,6 +572,11 @@ pub struct StreamingResampler<'a> {
 }
 
 impl<'a> StreamingResampler<'a> {
+    /// `Vec::with_capacity` が panic せず確保できる要素数の上限 —
+    /// `alloc_guard` は layout size（`capacity × size_of::<f64>()`）が
+    /// `isize::MAX` を超えると panic するため、その手前で拒否する。
+    const MAX_VEC_SAMPLES: usize = isize::MAX.unsigned_abs() / size_of::<f64>();
+
     /// 履歴 buffer の確保容量 — quiescent 時の保持は `2·radius` に
     /// 有界（emit 可能境界 `f(next_out) ≥ seen − radius` より
     /// `retained = seen − f(next_out) + radius ≤ 2·radius`、
@@ -573,14 +584,29 @@ impl<'a> StreamingResampler<'a> {
     /// push 中はこれに `max_input_block` が加わる。`+8` は境界の
     /// 余裕 — 超過時は `push` が `"capacity"` で正直に失敗し、
     /// 暗黙の再確保はしない。
-    fn new(plan: &'a ResamplePlan, max_input_block: usize) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// `max_input_block` が usize の checked 算術または
+    /// [`Self::MAX_VEC_SAMPLES`] の確保上限を超える場合、
+    /// `Error::InvalidValue("length")` — 巨大な引数で
+    /// `Vec::with_capacity` の capacity-overflow panic に到達
+    /// しないよう panic-free 契約で拒否する。
+    fn new(plan: &'a ResamplePlan, max_input_block: usize) -> Result<Self> {
         let identity = plan.source_rate() == plan.target_rate();
         let capacity = if identity {
             0
         } else {
-            max_input_block + 2 * plan.radius() + 8
+            let overhead = 2usize
+                .checked_mul(plan.radius())
+                .and_then(|r| r.checked_add(8))
+                .ok_or(Error::InvalidValue("length"))?;
+            max_input_block
+                .checked_add(overhead)
+                .filter(|&c| c <= Self::MAX_VEC_SAMPLES)
+                .ok_or(Error::InvalidValue("length"))?
         };
-        Self {
+        Ok(Self {
             plan,
             buf: Vec::with_capacity(capacity),
             buf_start: 0,
@@ -589,7 +615,7 @@ impl<'a> StreamingResampler<'a> {
             max_block: max_input_block,
             finished: false,
             identity,
-        }
+        })
     }
 
     /// `seen` サンプル受信時点で emit 可能な出力 index の上限（排他）。
@@ -1145,13 +1171,16 @@ mod tests {
     /// `block` 分割で新しい [`StreamingResampler`] を駆動する
     /// （`drive_stream` の plan からの構築込み版）。
     fn run_streaming(plan: &ResamplePlan, input: &[f64], block: usize) -> Vec<f64> {
-        let mut stream = plan.streaming(block.max(1));
+        let mut stream = plan.streaming(block.max(1)).unwrap();
         drive_stream(&mut stream, plan, input, block)
     }
 
-    /// block 分割駆動の出力が one-shot `resample` と bit 一致することを、
-    /// 複数の rate 対・block サイズ・系列長で検証する。radius 境界
-    /// （seen ≤ radius で emit 0）をまたぐ短い系列も含める。
+    /// block 分割駆動の出力が one-shot `resample` と bit 単位で一致
+    /// することを、複数の rate 対・block サイズ・系列長で検証する。
+    /// `assert_eq!` ではなく `to_bits` で比較する — `+0.0`/`-0.0` や
+    /// NaN payload の区別も含めたビット一致を要求する（本テストの
+    /// 信号は有限なので NaN は出ないが、符号付き零の差異は検出する）。
+    /// radius 境界（seen ≤ radius で emit 0）をまたぐ短い系列も含める。
     #[test]
     fn streaming_matches_oneshot_bit_exact() {
         for &(source, target) in &[
@@ -1169,9 +1198,10 @@ mod tests {
                 for &block in &[1usize, 7, 64, 512, 4096] {
                     let got = run_streaming(&plan, &input, block);
                     assert_eq!(
-                        got, expected,
+                        got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                         "streaming({source}->{target}, len={len}, block={block}) \
-                         diverged from one-shot"
+                         diverged from one-shot bit pattern"
                     );
                 }
             }
@@ -1183,7 +1213,7 @@ mod tests {
     #[test]
     fn streaming_rejects_bad_arguments_without_state_change() {
         let plan = ResamplePlan::new(48_000, 96_000).unwrap();
-        let mut stream = plan.streaming(64);
+        let mut stream = plan.streaming(64).unwrap();
         let input = stream_probe(256);
 
         // 1 回の push 上限超過。
@@ -1221,6 +1251,16 @@ mod tests {
             Err(Error::InvalidValue("state"))
         );
         assert_eq!(stream.finish(&mut [0.0; 8]), Ok(0));
+
+        // 構築時の容量算術 overflow・確保上限超過は panic せず Err。
+        assert!(matches!(
+            plan.streaming(usize::MAX),
+            Err(Error::InvalidValue("length"))
+        ));
+        assert!(matches!(
+            plan.streaming(StreamingResampler::MAX_VEC_SAMPLES),
+            Err(Error::InvalidValue("length"))
+        ));
     }
 
     /// 空系列・reset・恒等 rate の端点を検証する。
@@ -1228,7 +1268,7 @@ mod tests {
     fn streaming_edge_cases() {
         // 空系列: finish は 0 出力で終了し、one-shot の空出力と一致。
         let plan = ResamplePlan::new(48_000, 96_000).unwrap();
-        let mut stream = plan.streaming(128);
+        let mut stream = plan.streaming(128).unwrap();
         assert_eq!(stream.pending_output_len().unwrap(), 0);
         assert_eq!(stream.finish(&mut []), Ok(0));
         assert!(stream.is_finished());
@@ -1240,11 +1280,15 @@ mod tests {
         assert_eq!(stream.input_len(), 0);
         let input = stream_probe(300);
         let expected = plan.resample(&input).unwrap();
-        assert_eq!(drive_stream(&mut stream, &plan, &input, 128), expected);
+        let got = drive_stream(&mut stream, &plan, &input, 128);
+        assert_eq!(
+            got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
 
         // 恒等 rate は FIR を通さず複製 — one-shot の copy と一致。
         let identity = ResamplePlan::new(48_000, 48_000).unwrap();
-        let mut s = identity.streaming(100);
+        let mut s = identity.streaming(100).unwrap();
         let mut out = vec![0.0; 100];
         let input = stream_probe(100);
         assert_eq!(s.push(&input, &mut out), Ok(100));
@@ -1267,7 +1311,7 @@ mod tests {
         let one_shot = plan.resample(&input).unwrap();
         let one_shot_time = t0.elapsed();
 
-        let mut stream = plan.streaming(512);
+        let mut stream = plan.streaming(512).unwrap();
         let mut out = Vec::with_capacity(expected.len());
         let mut scratch = vec![0.0; plan.output_len(512).unwrap() + 64];
         let mut max_history = 0usize;
@@ -1289,7 +1333,10 @@ mod tests {
         out.extend_from_slice(&scratch[..finished]);
         let streamed_time = t1.elapsed();
 
-        assert_eq!(out, one_shot);
+        assert_eq!(
+            out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            one_shot.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
         assert_eq!(out, expected);
         println!(
             "streaming 44.1k->48k 1s ({} pushes): one_shot={one_shot_time:?} \
