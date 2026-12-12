@@ -29,6 +29,8 @@
 //!
 //! No allocation, no blocking, no `unsafe` on any of this.
 
+use std::sync::Arc;
+
 use core::array;
 
 use ruviform_audio::typed::{GraphProcessor, InputView, NodeIo, OfflineRenderSupport, OutputView};
@@ -39,12 +41,14 @@ use ruviform_media_core::{
     MusicalTimeSource, NOTE_LEDGER_CAPACITY, NoteLedger, PlanGeneration, RejectReason,
     ScheduleBudget, ScheduleCorrelationToken, ScheduledApply, ScheduledEvent, SpanSink,
     TransportCommand, TransportGeneration, TransportPlan, TransportScheduler, TransportSpan,
+    TransportStatus,
 };
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, Event, EventKind, EventList,
+    BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ControlChunkCallScratch,
+    ControlChunkPlan, ControlInterpolation, ControlShape, Event, EventKind, EventList,
     FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1, FrameRingDiagnosticsRecord,
     FrameRingEndpointIdentity, HostInput, HostOutput, ParamEvent, ParamId, ParamValue,
-    TransportInfo,
+    ResolvedControlSegment, TransportInfo, materialize_control_chunk_call,
 };
 use ruviform_plugin_core::{
     build_call_event_list, call_transport_info, calls_for_span, chase_span_events,
@@ -56,13 +60,13 @@ use ruviform_rt::{Consumer, Producer};
 
 use crate::attach::OfflineRenderAttestation;
 use crate::control::{
-    NodeControl, NodeReport, ProcessOutcomeReport, SCHEDULED_GROUP_MAX_ITEMS,
-    ScheduledControlGroup, ScheduledControlItem, ScheduledControlRejectionKind,
-    TransportDiagnosticsRecord,
+    CHUNK_MAX_EVENTS_PER_CALL, CHUNK_PLAN_MAX_SEGMENTS, CHUNK_PLAN_VAULT_CAPACITY, NodeControl,
+    NodeReport, ProcessOutcomeReport, SCHEDULED_GROUP_MAX_ITEMS, ScheduledControlGroup,
+    ScheduledControlItem, ScheduledControlRejectionKind, TransportDiagnosticsRecord,
 };
 use crate::input::InputStage;
 use crate::status::{Counter, NodeStatus};
-use crate::vault::PlanVault;
+use crate::vault::{ChunkPlanVault, PlanVault};
 
 /// Maximum buses of one direction the node can present — matches the
 /// wire bound (`WIRE_MAX_CHANNELS`/`WIRE_MAX_FRAMES` family).
@@ -291,6 +295,20 @@ struct CallSink<'a, 'io> {
     param_stamps: &'a [PlanParamStamp],
     /// stale param eventを落とした後の plan source用 scratch。
     gate_scratch: &'a mut [Event],
+    /// The active [`ControlChunkPlan`], when one is installed —
+    /// snapshot-cloned at callback head like `plan` (the vault holds
+    /// a reference, so this clone's drop never runs the plan
+    /// destructor on the RT path).
+    chunk_plan: Option<&'a ControlChunkPlan>,
+    /// `materialize_control_chunk_call` resolved-segment scratch —
+    /// [`CHUNK_PLAN_MAX_SEGMENTS`] slots, sized at attach.
+    chunk_resolved: &'a mut [ResolvedControlSegment],
+    /// Held-value priming event scratch —
+    /// [`CHUNK_PLAN_MAX_SEGMENTS`] slots.
+    chunk_priming: &'a mut [Event],
+    /// In-window chunk event scratch —
+    /// [`CHUNK_MAX_EVENTS_PER_CALL`] slots.
+    chunk_events: &'a mut [Event],
 }
 
 impl<'io> CallSink<'_, 'io> {
@@ -703,12 +721,14 @@ impl CallSink<'_, '_> {
     /// delivery failure/drop outcomesを defined reportとcounterへ写す。
     ///
     /// **RT contract:** RT-suitable — bounded counter updateとbest-effort report pushのみ。
+    #[allow(clippy::too_many_arguments)]
     fn emit_delivery_reports(
         &mut self,
         span: &TransportSpan,
         stale_params: usize,
         overflow: bool,
         ledger_overflow: bool,
+        chunk_rejected: bool,
     ) {
         if stale_params > 0 {
             self.status
@@ -726,6 +746,9 @@ impl CallSink<'_, '_> {
         if ledger_overflow {
             self.status.bump(Counter::LedgerOverflow);
             self.emit(NodeReport::LedgerOverflow);
+        }
+        if chunk_rejected {
+            self.emit(NodeReport::ChunkCallRejected);
         }
     }
 
@@ -760,12 +783,13 @@ impl CallSink<'_, '_> {
     }
 
     /// One physical `process` call: merges
-    /// `evict ++ release ++ chase ++ plan ++ live` into the call's `EventList`
-    /// (each source already offset-sorted; release/chase ride only the
-    /// span's first call), feeds the delivered-note ledger with
-    /// exactly what the plugin receives, supplies the span's plan-owned
-    /// musical source to the transport snapshot, then runs the endpoint.
-    /// Every defined failure stays bounded, counted and reported.
+    /// `evict ++ release ++ chase ++ plan ++ priming ++ chunks ++ live`
+    /// into the call's `EventList` (each source already
+    /// offset-sorted; release/chase ride only the span's first call),
+    /// feeds the delivered-note ledger with exactly what the plugin
+    /// receives, supplies the span's plan-owned musical source to the
+    /// transport snapshot, then runs the endpoint. Every defined
+    /// failure stays bounded, counted and reported.
     ///
     /// **RT contract:** RT-suitable — bounded work, no allocation.
     #[allow(clippy::too_many_arguments)]
@@ -783,31 +807,15 @@ impl CallSink<'_, '_> {
     ) {
         let wins = Self::build_inputs(self.bus_in, &mut *self.in_views, self.silent, buf_off, len);
         let mut wouts = Self::build_outputs(self.bus_out, &mut *self.out_views, buf_off, len);
-        // `iter()`/`iter_mut()` hand out disjoint element borrows;
-        // both iterators yield exactly `MAX_BUSES` items.
-        let mut in_it = wins.iter();
-        let hins: [HostInput<'_>; MAX_BUSES] = array::from_fn(|_| {
-            let Some(w) = in_it.next() else {
-                unreachable!("iter len equals array len")
-            };
-            HostInput(w as &dyn BufferView)
-        });
-        let mut out_it = wouts.iter_mut();
-        let mut houts: [HostOutput<'_>; MAX_BUSES] = array::from_fn(|_| {
-            let Some(w) = out_it.next() else {
-                unreachable!("iter len equals array len")
-            };
-            HostOutput(w as &mut dyn BufferViewMut)
-        });
+        let (hins, mut houts) = pack_host_io(&wins, &mut wouts);
         let call_start = span.start.advance(u64::from(rel));
         let evict_n =
             Self::drain_evicted(self.ledger, &mut *self.evict_midi, &mut *self.evict_events);
-        // Merge sources, each already sorted by `frame_offset`:
-        // `[evict, release, chase, plan, live]` — owed teardown first
-        // (ledger evictions, then the old context's release), then the
-        // chase re-fires, the scheduled window, and live input.
-        // Same-key same-offset collisions are normalized by the
-        // merge's cross-source note-off priority.
+        // Owed-teardown sources first (ledger evictions, then the old
+        // context's release) — each already sorted by `frame_offset`;
+        // release/chase ride only the span's first call. Same-key
+        // same-offset collisions are normalized by the merge's
+        // cross-source note-off priority.
         let (plan_list, mut overflow) = match build_call_event_list(
             span,
             events,
@@ -837,11 +845,38 @@ impl CallSink<'_, '_> {
             self.status.param_capability_invalidated_through(),
             &mut *self.gate_scratch,
         );
+        // Event Chunks sources — `[priming, chunks]` in the contract's
+        // required order, empty when gated out or rejected.
+        let (chunk_pair, chunk_rejected) = chunk_call_sources(
+            self.chunk_plan,
+            self.status,
+            span,
+            rel,
+            len_u32,
+            ControlChunkCallScratch {
+                resolved: &mut *self.chunk_resolved,
+                priming: &mut *self.chunk_priming,
+                chunks: &mut *self.chunk_events,
+            },
+        );
+        // Merge sources, each already sorted by `frame_offset`:
+        // `[evict, release, chase, plan, priming, chunks, live]` —
+        // owed teardown first (ledger evictions, then the old
+        // context's release), then the chase re-fires, the scheduled
+        // window, the chunk stream's held-value priming and chunks
+        // (priming before chunks per the wire contract), and live
+        // input last. The defined choice vs unrelated sources: the
+        // chunk stream outranks same-offset authored plan values
+        // while live input keeps its existing last-source precedence;
+        // same-key same-offset collisions are normalized by the
+        // merge's cross-source note-off priority.
         let sources = [
             &self.evict_events[..evict_n],
             &self.release_events[..release_n],
             &self.chase_scratch[..chase_n],
             gated_plan,
+            chunk_pair[0],
+            chunk_pair[1],
             live,
         ];
         let merged = Self::merge_window(
@@ -883,9 +918,114 @@ impl CallSink<'_, '_> {
         self.emit_transport_diagnostics(span, rel, len_u32, call_start, transport);
         // The `self.in_views`/`out_views` window borrows end with
         // `hins`/`houts` above — self is free again for reports.
-        self.emit_delivery_reports(span, stale_params, overflow, ledger_overflow);
+        self.emit_delivery_reports(
+            span,
+            stale_params,
+            overflow,
+            ledger_overflow,
+            chunk_rejected,
+        );
         self.report_endpoint_result(result, call_start, len_u32, buf_off, len);
     }
+}
+
+/// Packs the per-bus windowed views into the fixed-size host IO
+/// arrays the endpoint consumes — `iter()`/`iter_mut()` hand out
+/// disjoint element borrows; both iterators yield exactly
+/// `MAX_BUSES` items.
+fn pack_host_io<'a>(
+    wins: &'a [WindowedIn<'_>; MAX_BUSES],
+    wouts: &'a mut [WindowedOut<'_, '_>; MAX_BUSES],
+) -> ([HostInput<'a>; MAX_BUSES], [HostOutput<'a>; MAX_BUSES]) {
+    let mut in_it = wins.iter();
+    let hins: [HostInput<'a>; MAX_BUSES] = array::from_fn(|_| {
+        let Some(w) = in_it.next() else {
+            unreachable!("iter len equals array len")
+        };
+        HostInput(w as &dyn BufferView)
+    });
+    let mut out_it = wouts.iter_mut();
+    let houts: [HostOutput<'a>; MAX_BUSES] = array::from_fn(|_| {
+        let Some(w) = out_it.next() else {
+            unreachable!("iter len equals array len")
+        };
+        HostOutput(w as &mut dyn BufferViewMut)
+    });
+    (hins, houts)
+}
+
+/// Materializes the active [`ControlChunkPlan`] for one physical call
+/// and maps the outcome onto the `chunk_*` counters — the
+/// `Playing`-gated `materialize_control_chunk_call` plus its defined
+/// report surface.
+///
+/// Empty `[priming, chunks]` sources (with `rejected == false`) when
+/// no plan is installed or the span is not `Playing` — the same
+/// transport gate `event_engine_frame`/`span_event_window` apply to
+/// scheduled events: a frozen position must not re-emit held chunks
+/// every call. `call_start_tick` is the call's absolute position in
+/// the plan's `frame_base` ticks — `position_at_offset` already
+/// encodes the Playing advance, and install-time validation pinned
+/// `plan.frame_base` to this node's base. `None` from materialization
+/// is the defined scratch rejection — counted and reported through
+/// the caller's `chunk_rejected` flag, never a partial delivery.
+///
+/// **RT contract:** RT-suitable — bounded scans, caller-scratch
+/// writes only, no allocation.
+fn chunk_call_sources<'s>(
+    plan: Option<&ControlChunkPlan>,
+    status: &NodeStatus,
+    span: &TransportSpan,
+    rel: u32,
+    len_u32: u32,
+    scratch: ControlChunkCallScratch<'s>,
+) -> ([&'s [Event]; 2], bool) {
+    let Some(plan) = plan.filter(|_| span.ctx.status == TransportStatus::Playing) else {
+        return ([&[], &[]], false);
+    };
+    let call_start_tick = span.ctx.position_at_offset(rel).value();
+    let Some(delivery) = materialize_control_chunk_call(
+        plan,
+        call_start_tick,
+        len_u32,
+        span.ctx.plan_generation,
+        scratch,
+    ) else {
+        status.bump(Counter::ChunkCallRejected);
+        return ([&[], &[]], true);
+    };
+    let resolve = delivery.resolve;
+    status.bump(Counter::ChunkCalls);
+    status.bump_by(Counter::ChunkStaleSegments, resolve.stale_segments as u64);
+    status.bump_by(
+        Counter::ChunkUnsupportedDomainSegments,
+        resolve.unsupported_domain_segments as u64,
+    );
+    status.bump_by(
+        Counter::ChunkUnsupportedLawSegments,
+        resolve.unsupported_law_segments as u64,
+    );
+    status.bump_by(
+        Counter::ChunkUnrepresentableSegments,
+        resolve.unrepresentable_segments as u64,
+    );
+    status.bump_by(
+        Counter::ChunkDegenerateSegments,
+        resolve.degenerate_segments as u64,
+    );
+    status.bump_by(
+        Counter::ChunkUnmaterializableSegments,
+        resolve.unmaterializable_segments as u64,
+    );
+    status.bump_by(
+        Counter::ChunkCapacityDroppedSegments,
+        resolve.capacity_dropped as u64,
+    );
+    status.bump_by(
+        Counter::ChunkValuesSkipped,
+        (delivery.priming.skipped_values + delivery.chunks.skipped_values) as u64,
+    );
+    (delivery.merge_sources(), false)
 }
 
 /// The RT-side adapter node — a `GraphProcessor` the typed runtime
@@ -902,7 +1042,7 @@ pub struct PluginNode {
     transport_diagnostics_tx: Producer<TransportDiagnosticsRecord>,
     frame_ring_diagnostics_tx: Producer<FrameRingDiagnosticsRecord>,
     frame_ring_identity: FrameRingEndpointIdentity,
-    status: std::sync::Arc<NodeStatus>,
+    status: Arc<NodeStatus>,
     cursor: EngineFrame,
     contract: BlockContract,
     bus_in: Vec<BusMeta>,
@@ -937,6 +1077,22 @@ pub struct PluginNode {
     param_stamps: Vec<PlanParamStamp>,
     /// stale parameter event filter用の preallocated scratch。
     gate_scratch: Vec<Event>,
+    /// The single active [`ControlChunkPlan`] — replaced on each
+    /// `InstallChunkPlan` apply; the vault keeps every installed plan
+    /// alive so this slot's drop never runs a destructor on RT.
+    chunk_plan: Option<Arc<ControlChunkPlan>>,
+    /// Hold-forever keep-alive for installed chunk plans.
+    chunk_vault: ChunkPlanVault,
+    /// `materialize_control_chunk_call` resolved-segment scratch —
+    /// [`CHUNK_PLAN_MAX_SEGMENTS`] slots allocated once at attach
+    /// (design D6: capacity preallocated, never grown on the RT path).
+    chunk_resolved: Vec<ResolvedControlSegment>,
+    /// Held-value priming event scratch —
+    /// [`CHUNK_PLAN_MAX_SEGMENTS`] slots.
+    chunk_priming: Vec<Event>,
+    /// In-window chunk event scratch —
+    /// [`CHUNK_MAX_EVENTS_PER_CALL`] slots.
+    chunk_events: Vec<Event>,
     /// attach で受け取った scoped attestation（監査用に保持）。
     offline_attestation: Option<OfflineRenderAttestation>,
     /// attach 時に投影した offline render capability。RT path では再評価しない。
@@ -966,7 +1122,7 @@ impl PluginNode {
         transport_diagnostics_tx: Producer<TransportDiagnosticsRecord>,
         frame_ring_diagnostics_tx: Producer<FrameRingDiagnosticsRecord>,
         frame_ring_identity: FrameRingEndpointIdentity,
-        status: std::sync::Arc<NodeStatus>,
+        status: Arc<NodeStatus>,
         scratch_frames: usize,
         input_stage: Option<InputStage>,
         input_rx: Option<Consumer<TimedMidiInput>>,
@@ -996,12 +1152,36 @@ impl PluginNode {
                 velocity: 0,
             },
         };
+        // Fill-value seed for the resolved-segment scratch — only
+        // slots `resolve_control_segments` actually writes are ever
+        // read (`resolved[..stats.resolved]`), so the seed's content
+        // is irrelevant; it exists because `Vec` needs an element.
+        let resolved_seed = ResolvedControlSegment {
+            target: ParamId(0),
+            start_tick: 0,
+            end_tick: 0,
+            shape: ControlShape {
+                start_value: ParamValue::new(0.0).unwrap(),
+                end_value: ParamValue::new(0.0).unwrap(),
+                interpolation: ControlInterpolation::Step,
+                quantization: None,
+            },
+        };
         let per_span = budget.max_events_per_span as usize;
         // The merge output holds the worst-case union of every
         // bounded source: plan window + live input (each
         // `max_events_per_span`) plus evict + release + chase (each
-        // `NOTE_LEDGER_CAPACITY`).
-        let merge_capacity = 2 * per_span + 3 * NOTE_LEDGER_CAPACITY;
+        // `NOTE_LEDGER_CAPACITY`) plus the chunk wire's priming
+        // (≤ `CHUNK_PLAN_MAX_SEGMENTS`) and chunk events (≤
+        // `CHUNK_MAX_EVENTS_PER_CALL`). Sizing to the exact union
+        // keeps the never-truncate-by-construction invariant: a
+        // source can only exceed its bound through a contract bug,
+        // which `merge_call_events` still reports as defined
+        // truncation.
+        let merge_capacity = 2 * per_span
+            + 3 * NOTE_LEDGER_CAPACITY
+            + CHUNK_PLAN_MAX_SEGMENTS
+            + CHUNK_MAX_EVENTS_PER_CALL;
         Self {
             endpoint,
             scheduler: TransportScheduler::new(frame_base, contract, policy, budget),
@@ -1036,6 +1216,11 @@ impl PluginNode {
             vault: PlanVault::new(PLAN_VAULT_CAPACITY),
             param_stamps: Vec::with_capacity(PLAN_VAULT_CAPACITY),
             gate_scratch: vec![event_seed; per_span],
+            chunk_plan: None,
+            chunk_vault: ChunkPlanVault::new(CHUNK_PLAN_VAULT_CAPACITY),
+            chunk_resolved: vec![resolved_seed; CHUNK_PLAN_MAX_SEGMENTS],
+            chunk_priming: vec![event_seed; CHUNK_PLAN_MAX_SEGMENTS],
+            chunk_events: vec![event_seed; CHUNK_MAX_EVENTS_PER_CALL],
             offline_attestation,
             offline_support,
         }
@@ -1269,7 +1454,7 @@ impl PluginNode {
 
         for item in group.iter() {
             if let Some(plan) = item.plan() {
-                let installed = self.vault.install(std::sync::Arc::clone(plan));
+                let installed = self.vault.install(Arc::clone(plan));
                 debug_assert!(installed, "validated vault capacity must not regress");
                 if let Some(capability_generation) = item.capability_generation() {
                     self.param_stamps.push(PlanParamStamp {
@@ -1359,28 +1544,14 @@ impl PluginNode {
                         }
                     }
                 }
+                NodeControl::InstallChunkPlan { plan } => {
+                    self.apply_install_chunk_plan(plan);
+                }
                 NodeControl::ScheduledGroup { sequence, group } => {
                     self.apply_scheduled_group(sequence, group);
                 }
                 NodeControl::SetClock { epoch, frame } => {
-                    // The scheduler rejects every callback whose start
-                    // epoch differs from its own — a foreign-epoch
-                    // cursor move would stall output indefinitely.
-                    // Same-epoch moves stay legal (the position
-                    // discontinuity is caught by span-ctx tracking);
-                    // epoch rebases go through `DeviceRestart`.
-                    if epoch == self.scheduler.epoch() {
-                        self.cursor = EngineFrame::new(epoch, frame);
-                    } else {
-                        self.status.bump(Counter::StaleEpochControl);
-                        if self
-                            .report_tx
-                            .try_push(NodeReport::StaleEpochControl)
-                            .is_err()
-                        {
-                            self.status.bump(Counter::ReportOverflow);
-                        }
-                    }
+                    self.apply_set_clock(epoch, frame);
                 }
                 NodeControl::DeviceRestart { base_frame } => {
                     let epoch = self.scheduler.device_restart(base_frame);
@@ -1392,6 +1563,47 @@ impl PluginNode {
                         stage.publish_anchor(anchor);
                     }
                 }
+            }
+        }
+    }
+
+    /// Applies one `SetClock` control. The scheduler rejects every
+    /// callback whose start epoch differs from its own — a
+    /// foreign-epoch cursor move would stall output indefinitely.
+    /// Same-epoch moves stay legal (the position discontinuity is
+    /// caught by span-ctx tracking); epoch rebases go through
+    /// `DeviceRestart`.
+    fn apply_set_clock(&mut self, epoch: ClockEpochId, frame: u64) {
+        if epoch == self.scheduler.epoch() {
+            self.cursor = EngineFrame::new(epoch, frame);
+        } else {
+            self.status.bump(Counter::StaleEpochControl);
+            if self
+                .report_tx
+                .try_push(NodeReport::StaleEpochControl)
+                .is_err()
+            {
+                self.status.bump(Counter::ReportOverflow);
+            }
+        }
+    }
+
+    /// Applies one `InstallChunkPlan` control — single active slot,
+    /// install replaces. The vault clone lands first so the outgoing
+    /// active `Arc`'s drop can never run the plan destructor on the
+    /// RT path; a full vault is a defined rejection that leaves the
+    /// previous plan delivering.
+    fn apply_install_chunk_plan(&mut self, plan: Arc<ControlChunkPlan>) {
+        if self.chunk_vault.install(plan.clone()) {
+            self.chunk_plan = Some(plan);
+        } else {
+            self.status.bump(Counter::ChunkVaultOverflow);
+            if self
+                .report_tx
+                .try_push(NodeReport::ChunkPlanVaultExceeded)
+                .is_err()
+            {
+                self.status.bump(Counter::ReportOverflow);
             }
         }
     }
@@ -1445,8 +1657,10 @@ impl GraphProcessor for PluginNode {
         // Snapshot the active plan for span chase — an `Arc` refcount
         // bump only. The vault already holds a reference, so this
         // clone's drop at callback end can never run the plan
-        // destructor on the RT path.
+        // destructor on the RT path. Same discipline for the active
+        // chunk plan.
         let plan = self.scheduler.plan().cloned();
+        let chunk_plan = self.chunk_plan.clone();
         {
             let mut sink = CallSink {
                 callback_start: start,
@@ -1480,6 +1694,10 @@ impl GraphProcessor for PluginNode {
                 buffer_frames: usize::try_from(frames).unwrap_or(usize::MAX),
                 param_stamps: &self.param_stamps,
                 gate_scratch: &mut self.gate_scratch,
+                chunk_plan: chunk_plan.as_deref(),
+                chunk_resolved: &mut self.chunk_resolved,
+                chunk_priming: &mut self.chunk_priming,
+                chunk_events: &mut self.chunk_events,
             };
             self.scheduler.run_callback(start, frames, &mut sink);
         }
@@ -1533,8 +1751,9 @@ mod tests {
             report_rx,
             outcome_rx,
             diagnostics,
-            std::sync::Arc::new(NodeStatus::default()),
+            Arc::new(NodeStatus::default()),
             TimeBase::sample_rate(48_000).unwrap(),
+            512,
             None,
         );
         (control, frame_ring_tx)

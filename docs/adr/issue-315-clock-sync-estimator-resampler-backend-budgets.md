@@ -2,9 +2,9 @@
 id: "ADR-Kd8mQ2vLp9RwTd4YsN8bF3x"
 type: "adr"
 status: "proposed"
-title: "issue-315 clock sync estimator・resampler backend・budget 決定（RF-CLK-F01 Slice 1 PoC）"
+title: "issue-315 clock sync estimator・resampler backend・budget 決定（RF-CLK-F01 Slice 1-2 PoC）"
 created: "2026-12-11"
-updated: "2026-12-11"
+updated: "2026-12-12"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -15,6 +15,7 @@ relations:
       - "crates/ruviform-media-io/src/derived.rs"
       - "crates/ruviform-audio-test/src/clock_sync.rs"
       - "crates/ruviform-audio-test/src/clock_fit.rs"
+      - "crates/ruviform-audio-test/src/clock_intervals.rs"
       - "crates/ruviform-audio-test/tests/resample_compare.rs"
     modified:
       - "crates/ruviform-media-core/src/lib.rs"
@@ -112,7 +113,7 @@ jitter 下の windowed 誤差は window 長に対し**単調でなく振動す�
 1. **量子化限界**: stamp tick は整数（1 tick = 20.8 µs @48 kHz）。drift 信号が window 時間 × drift × rate で 1 tick を超えるまで分解不能 — 120 ppm では ~174 ms（≈170 step）が下限。clean drift では w256（0.26 s）で既に ~0.4 ppm に達し、量子化限界の見積もりと整合する。
 1b. **jitter 下の windowed は閾値を持たない**: 上記 sweep のとおり、周期 jitter に対し windowed 誤差は window 長と非単調 — 「十分長い window で解決」という単純な閾値則は実測で否定された。jitter 耐性には jitter をモデル化する推定（重み付け・周期推定・より長い実効平均化）か batch LSQ 相当の全区間情報が必要で、streaming jitter 耐性は**未解決・次 Slice**。
 2. **固定 gain α-β servo は収束しない**: tick 量子化ののこぎり波残差が `vel` をランダムウォークさせ、長 horizon で ±数十 ppm をさまよう（gain を変えても解消せず）。適応 gain か真の PLL 再設計、あるいは sub-tick 時刻分解能がない限り本 stamp 形では使えない。
-3. **不連続を跨ぐ単一モデルは必ず破綻する**: jump/epoch reset を含む系列への batch fit は ppm オーダーの破綻値を返す。**fit 前の区間分割（`ClockGap` 駆動）が必須** — これは契約側の `ClockGap`/`SyncConfidence`/validity window が担うべき責務として裏付けられた。
+3. **不連続を跨ぐ単一モデルは必ず破綻する**: jump/epoch reset を含む系列への batch fit は ppm オーダーの破綻値を返す（実測: clock_jump d1 LSQ +312 500 ppm・max_res 18 280 frame、epoch_reset d1 LSQ −749 349 ppm・max_res 229 530 frame）。**fit 前の区間分割（`ClockGap` 駆動）が必須** — これは契約側の `ClockGap`/`SyncConfidence`/validity window が担うべき責務として裏付けられ、Slice 2 で `clock_intervals` パイプラインとして実装済み（後述）。
 4. **Endpoint は offset clamp でも破綻**: `drift_pair` d0（offset −300 tick、立ち上がり ~7 step が tick=0 に clamp）で −976 ppm を返した。ゼロ近傍 offset を持つ実 clock で起きうる。
 
 ### Resampler 候補（`tests/resample_compare.rs` 実測、44.1 kHz→48 kHz・1 s 多音 sine）
@@ -141,7 +142,7 @@ jitter 下の windowed 誤差は window 長に対し**単調でなく振動す�
 * **Batch LSQ**（`EstimatorKind::LeastSquares`）を anchor 較正・offline 評価の既定とする。連続区間全体を 1 モデルで fit し、`ClockRelation::estimated` + `ClockEvidence::Measurement` に写す。jitter_pair で 0.84 ppm を記録した唯一の jitter 耐性手法。
 * **Windowed LSQ** は **clean/低 jitter regime の streaming 候補**とする。clean drift では w256 で ~0.4 ppm・±2000 ppm でも全 window <0.8 ppm を記録するが、**周期 jitter 下では window 長に対し非単調で閾値則を持たない**（sweep 実測: jitter_pair w512→−5.74 / w4096→29.19、overload w1024→−39.26 / w2048→−42.69）。jitter 耐性は未解決 — jitter をモデル化する重み付け・周期推定・実効平均化の設計が次 Slice の課題。`max_buffer_frames` の値もこの未解決に依存するため確定を保留する。
 * **Endpoint は棄却**（clamp/jitter/不連続に脆弱、計測で破綻を確認）。**AlphaBeta 固定 gain は棄却**（定常 wander、計測で確認）。再検討は適応 gain/PLL 再設計 + sub-tick 時刻が前提。
-* **不連続処理**: `ClockGap`/`observe_timing` の `discontinuities` で系列を区間分割してから fit する。単一モデルで jump/epoch reset を跨がない — `ClockRelation::Estimated` の `valid_from`/`valid_until` が区間を保証する。
+* **不連続処理**: `ClockGap`/`observe_timing` の `discontinuities` で系列を区間分割してから fit する。単一モデルで jump/epoch reset を跨がない — `ClockRelation::Estimated` の `valid_from`/`valid_until` が区間を保証する。**Slice 2 で実装済み**: `ruviform-audio-test::clock_intervals` の `detect_gaps`（記録済み `ClockGap` + `observe_timing` discontinuities の 2 系統を同一 cut index 空間に解決）→ `fit_intervals`（gap-free 区間ごとに `fit_samples`+`relation_from_fit`）。実測（`interval_catalog_report`、`cargo test -p ruviform-audio-test --lib clock_intervals::tests::interval_catalog_report -- --nocapture` で再現）: clock_jump d1 は全区間 LSQ +312 500 ppm/最大残差 18 280 frame → 区間分割後 2 区間とも 0.00 ppm・`error_budget=1`。epoch_reset d1 は −749 349 ppm/229 530 frame → 同様に 0.00 ppm・`error_budget=1`。observation_gap/overload d1 は drift=0 の clean clock のため全区間 fit でも勾配は壊れないが、分割により validity window が gap を跨がなくなり honesty が構造的に保証される（`opened_by` が区間を開いた `ClockGap` を保持）。ただしこの保証には3つの限定がある: (a) anchor（`at_source_ticks`）が観測 tick に一致しない記録 gap は cut を出さず fit が hole を跨ぎうる残存 miss リスクがある（module doc に明記、runner は最後に emit した sample tick を anchor に使うことで自らの記録では回避）; (b) `observe_timing` は interval ≥ 2×median または負のみを discontinuity とするため、median 以上 2×median 未満を含む前方跳躍は timing cut にならない; (c) `ClockRateModel::Tracked` の `valid_from`/`valid_until` は数値 tick window であり epoch 識別子を持たない — epoch reset で再利用される tick 値は区間を跨いで見分けられず、epoch 同一性の判断は consumer が `ClockSyncStatus::epoch` で行う責務である。
 
 ### D2: Resampler backend — derived path は f64 polyphase（`ResamplePlan`）を静的有理比に採用、drift 用 variable-step は次 Slice で新設
 
@@ -192,11 +193,13 @@ jitter 下の windowed 誤差は window 長に対し**単調でなく振動す�
 * streaming 推定は Windowed LSQ が clean/低 jitter regime の候補に留まり、jitter 耐性は未解決 — buffer 予算の確定はこの解決と実 backend 実測の両方を待つ。
 * drift resampling は「現行 resampler では不可能」が計測で確定したため、次 Slice の設計タスクが明確になった（variable-step f64 resampler / 2 段構成 / re-plan+crossfade の比較）。
 * alpha-beta/Endpoint の棄却は「固定 gain servo・端点比は本 stamp 形（整数 tick・1 ms 間隔）では使えない」という再現可能な負の結果として記録され、将来 sub-tick 時刻や適応 gain を導入する際の比較基準になる。
+* Slice 2 で `ClockGap` 駆動の区間分割パイプライン（`clock_intervals`）が実装され、検出された不連続は区間ごとの `Estimated` relation（各々の validity window 内のみ有効）に分解され、記録 gap と tick 系列観測の 2 系統の証拠が `opened_by`/`cuts` に残る。ただし区間保証は検出された cut に限る — anchor 不一致の記録 gap（残存 miss）や 2×median 未満の前方跳躍（median 以上を含む）は timing cut を経ず区間を跨ぎうる。また `Tracked` の validity window は数値 tick 範囲のみで epoch を区別しないため、epoch reset で tick 値が再利用される場合の epoch 同一性は consumer の `ClockSyncStatus::epoch` 照合に委ねられる。残る未解決は jitter 耐性推定器と、区間分割の製品化判断（現状は PoC/reference 実装）。
 
 ## Leftover（次 Slice 以降）
 
 1. 実 2-Device scenario での backend capability 実測（`clock_sync_capability` が `Unsupported`/`Unknown` に留まるかを実機で確認）→ `max_buffer_frames`/`max_latency_frames`/`max_drift_ppm` の確定値。
 2. drift 追従 resampler の設計・実装（variable-step f64 / 2 段構成の比較 PoC）。
 3. `ResamplePlan` block-wise → streaming overlap 管理の RT 経路実装（bounded history の実測 CPU/latency）。
-4. `observe_timing` の `discontinuities`/`drop_candidates` を `ClockGap` 区間分割へ接続する推定パイプライン（非 RT）。
-5. jitter 耐性を持つ streaming 推定器の設計（jitter モデル化・重み付け・実効平均化、または batch LSQ の streaming 近似）と windowed の適応 window・区間分割 fit の製品化判断。
+4. jitter 耐性を持つ streaming 推定器の設計（jitter モデル化・重み付け・実効平均化、または batch LSQ の streaming 近似）と windowed の適応 window・区間分割 fit の製品化判断。
+
+~~旧 Leftover 4（`observe_timing` discontinuities → `ClockGap` 区間分割パイプライン）は Slice 2 で `ruviform-audio-test::clock_intervals` として実装済み~~ — `detect_gaps`/`fit_intervals`、9 scenario catalog での区間分割実測（`interval_catalog_report`）を含む。

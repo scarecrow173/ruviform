@@ -1,0 +1,779 @@
+//! Issue #318 slice — Event Chunks delivery through the real bridge:
+//! `install_chunk_plan` → `NodeControl::InstallChunkPlan` → vault →
+//! per-`Playing`-call `materialize_control_chunk_call` →
+//! `merge_call_events` → plugin `EventList`, plus the defined install
+//! rejections, the Playing gate, stale-generation counting, seek
+//! priming and vault-overflow reporting.
+
+use std::sync::{Arc, Mutex};
+
+use ruviform_audio::typed::{Compiler, CompilerConfig, DEFAULT_ALIGNMENT, GraphRuntime};
+use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
+use ruviform_audio_plugin_bridge::{
+    AttachConfig, CHUNK_MAX_EVENTS_PER_CALL, CHUNK_PLAN_MAX_SEGMENTS, CHUNK_PLAN_VAULT_CAPACITY,
+    InstallChunkPlanError, NodeReport, PluginNodeControl, PluginNodeFactory, attach,
+};
+use ruviform_graph::{
+    Activation, Availability, ConnDef, Direction, EdgeDelay, GraphBuilder, Multiplicity, NodeDef,
+    NodeKind, PortDef, PortFormat, PortId, PortRef, Validator,
+};
+use ruviform_media_core::{
+    DeliveryPolicy, MediaTime, PlanGeneration, ScheduleBudget, TimeBase, TransportCommand,
+    TransportPlanBuilder,
+};
+use ruviform_plugin_core::{
+    BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ControlChunkGrid,
+    ControlChunkPlan, ControlInterpolation, ControlRateDomain, ControlShape, ControlStreamSegment,
+    ErasedPlugin, EventKind, EventList, ParamEvent, ParamId, ParamInfo, ParamValue, Plugin,
+    PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
+    ProcessResult, TransportInfo, erase_sendable,
+};
+use ruviform_plugin_host::{EndpointBounds, HostCommand, HostReply, PluginHost};
+use ruviform_rt::RtContext;
+
+const DESCRIPTOR: PluginDescriptor = PluginDescriptor {
+    id: "org.ruviform.test.chunk-rec",
+    name: "Chunk Recorder",
+    vendor: "Ruviform",
+    version: "0.1.0",
+    features: &[],
+};
+
+const BUSES: [BusDescriptor; 2] = [
+    BusDescriptor {
+        direction: BusDirection::Input,
+        layout: ChannelLayout::Stereo,
+        name: "In",
+        role: BusRole::Main,
+        enabled: true,
+    },
+    BusDescriptor {
+        direction: BusDirection::Output,
+        layout: ChannelLayout::Stereo,
+        name: "Out",
+        role: BusRole::Main,
+        enabled: true,
+    },
+];
+
+const PARAMS: [ParamInfo; 1] = [ParamInfo {
+    id: ParamId(1),
+    name: "Gain",
+    unit: "",
+    min_value: 0.0,
+    max_value: 1.0,
+    default_value: 0.0,
+    flags: ruviform_plugin_core::ParamFlags::AUTOMATABLE,
+}];
+
+/// One physical `process` call: `(offset, param, value)` triples as
+/// the plugin saw them — chunk events arrive as ordinary
+/// `EventKind::ParamValue`, indistinguishable from plan events except
+/// by order.
+#[derive(Debug)]
+struct CallRec {
+    frames: usize,
+    events: Vec<(u32, u32, f64)>,
+}
+
+struct RecPlugin {
+    calls: Arc<Mutex<Vec<CallRec>>>,
+}
+
+impl PluginProcessor for RecPlugin {
+    fn prepare(
+        &mut self,
+        _config: &ProcessConfig,
+        _context: &mut ProcessContext,
+    ) -> Result<(), PrepareError> {
+        Ok(())
+    }
+
+    fn process<I, O>(
+        &mut self,
+        inputs: &[I],
+        outputs: &mut [O],
+        events: EventList<'_>,
+        _transport: Option<TransportInfo>,
+        _context: &mut ProcessContext,
+    ) -> ProcessResult
+    where
+        I: BufferView,
+        O: BufferViewMut,
+    {
+        let mut seen = Vec::with_capacity(16);
+        for event in events.iter() {
+            if let EventKind::ParamValue(pe) = event.kind() {
+                seen.push((event.frame_offset(), pe.param_id.0, pe.value.get()));
+            }
+        }
+        self.calls.lock().unwrap().push(CallRec {
+            frames: outputs.first().map_or(0, BufferView::frames),
+            events: seen,
+        });
+        for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
+            for ch in 0..output.channels() {
+                if let (Some(src), Some(dst)) = (input.channel(ch), output.channel_mut(ch)) {
+                    dst.copy_from_slice(src);
+                }
+            }
+        }
+        ProcessResult::CONTINUE
+    }
+}
+
+impl Plugin for RecPlugin {
+    fn descriptor(&self) -> PluginDescriptor {
+        DESCRIPTOR
+    }
+    fn params(&self) -> &[ParamInfo] {
+        &PARAMS
+    }
+    fn buses(&self) -> Option<&[BusDescriptor]> {
+        Some(&BUSES)
+    }
+}
+
+struct RecFactory {
+    calls: Arc<Mutex<Vec<CallRec>>>,
+}
+
+impl PluginFactory for RecFactory {
+    fn descriptor(&self) -> PluginDescriptor {
+        DESCRIPTOR
+    }
+    fn create(&self) -> Box<dyn ErasedPlugin> {
+        ruviform_plugin_core::erase(RecPlugin {
+            calls: Arc::clone(&self.calls),
+        })
+    }
+    fn create_sendable(&self) -> Option<Box<dyn ErasedPlugin + Send>> {
+        Some(erase_sendable(RecPlugin {
+            calls: Arc::clone(&self.calls),
+        }))
+    }
+}
+
+struct Rig {
+    _host: PluginHost,
+    _runtime: GraphRuntime,
+    rt: ruviform_audio::typed::RtRuntime,
+    control: PluginNodeControl,
+    calls: Arc<Mutex<Vec<CallRec>>>,
+    src_out: PortId,
+}
+
+fn frame_base() -> TimeBase {
+    TimeBase::sample_rate(48_000).unwrap()
+}
+
+fn fmt() -> AudioFormat {
+    AudioFormat {
+        sample_rate: SampleRate::new(48_000).unwrap(),
+        layout: ChannelLayout::Stereo,
+        sample_format: SampleFormat::F32,
+    }
+}
+
+fn port(direction: Direction, format: PortFormat) -> PortDef {
+    PortDef {
+        direction,
+        role: ruviform_graph::PortRole::Main,
+        format,
+        multiplicity: Multiplicity::unbounded(0),
+        capabilities: Vec::new(),
+        availability: Availability::Always,
+        activation: Activation::Enabled,
+    }
+}
+
+fn graph_fixture(
+    attached: &ruviform_audio_plugin_bridge::Attached,
+) -> (
+    ruviform_graph::ValidatedGraph,
+    PortId,
+    ruviform_graph::NodeId,
+) {
+    let mut b = GraphBuilder::new();
+    let (src, sp) = b.add_node(&NodeDef {
+        kind: NodeKind::Source,
+        ports: vec![port(Direction::Output, PortFormat::Audio(fmt()))],
+    });
+    let (proc, pp) = b.add_node(&NodeDef {
+        kind: NodeKind::Processor,
+        ports: attached.ports.clone(),
+    });
+    let (sink, kp) = b.add_node(&NodeDef {
+        kind: NodeKind::Sink,
+        ports: vec![port(Direction::Input, PortFormat::Audio(fmt()))],
+    });
+    for (from_node, from_port, to_node, to_port) in
+        [(src, sp[0], proc, pp[0]), (proc, pp[1], sink, kp[0])]
+    {
+        b.connect(&ConnDef {
+            from: PortRef {
+                node: from_node,
+                port: from_port,
+            },
+            to: PortRef {
+                node: to_node,
+                port: to_port,
+            },
+            delay: EdgeDelay::Zero,
+            channel_map: None,
+        });
+    }
+    let g = Validator::validate(&b.build()).expect("graph validates");
+    (g, sp[0], proc)
+}
+
+fn build_rig(min_frames: u32, max_frames: u32) -> Rig {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut host = PluginHost::new();
+    host.register_factory(Box::new(RecFactory {
+        calls: Arc::clone(&calls),
+    }));
+    let HostReply::Instantiated { handle } = host
+        .execute(HostCommand::Instantiate {
+            plugin_id: DESCRIPTOR.id.to_owned(),
+        })
+        .unwrap()
+    else {
+        panic!("Instantiate")
+    };
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    let process_config =
+        ProcessConfig::new(SampleRate::new(48_000).unwrap(), min_frames, max_frames).unwrap();
+    host.execute(HostCommand::Activate {
+        handle,
+        config: process_config,
+    })
+    .unwrap();
+    host.execute(HostCommand::StartProcessing { handle })
+        .unwrap();
+    let attached = attach(
+        &mut host,
+        handle,
+        &AttachConfig {
+            buses: BUSES.to_vec(),
+            port_format: fmt(),
+            bounds: EndpointBounds {
+                max_frames,
+                channels: 2,
+            },
+            process_config,
+            frame_base: frame_base(),
+            policy: DeliveryPolicy::Exact,
+            budget: ScheduleBudget::default(),
+            input: None,
+        },
+    )
+    .expect("attach");
+
+    let (g, src_out, node) = graph_fixture(&attached);
+
+    let config = CompilerConfig {
+        max_frames: 512,
+        alignment: DEFAULT_ALIGNMENT,
+        max_slots: 64,
+        max_channels: 8,
+        max_delay_lines: 16,
+        max_delay_frames: 4096,
+        max_processors: 16,
+    };
+    let mut factory = PluginNodeFactory::new();
+    factory.insert(node, attached.node);
+    let (mut runtime, rt) = GraphRuntime::new(&config, 8, 8);
+    let compiled = Compiler::new(config)
+        .compile(
+            &g,
+            &mut factory,
+            runtime.registry(),
+            runtime.allocator(),
+            runtime.generation() + 1,
+        )
+        .expect("compiles");
+    runtime.publish(compiled).expect("publish");
+    Rig {
+        _host: host,
+        _runtime: runtime,
+        rt,
+        control: attached.control,
+        calls,
+        src_out,
+    }
+}
+
+fn feed(rt: &mut ruviform_audio::typed::RtRuntime, port: PortId, frames: usize) {
+    let zeros = vec![0.0f32; frames];
+    let mut slot = rt.input_writer(port, frames).expect("input bound");
+    for ch in 0..2 {
+        let plane = slot.data.channel_mut(ch).expect("channel");
+        plane[..frames].copy_from_slice(&zeros);
+    }
+}
+
+fn process(rig: &mut Rig, frames: usize) {
+    feed(&mut rig.rt, rig.src_out, frames);
+    rig.rt.process(frames, &RtContext::mint()).expect("process");
+}
+
+fn pe(id: u32, value: f64) -> EventKind {
+    EventKind::ParamValue(ParamEvent {
+        param_id: ParamId(id),
+        value: ParamValue::new(value).unwrap(),
+    })
+}
+
+fn shape(start: f64, end: f64, law: ControlInterpolation) -> ControlShape {
+    ControlShape {
+        start_value: ParamValue::new(start).unwrap(),
+        end_value: ParamValue::new(end).unwrap(),
+        interpolation: law,
+        quantization: None,
+    }
+}
+
+fn segment(
+    param: u32,
+    start_tick: i64,
+    end_tick: i64,
+    generation: u64,
+    shape: ControlShape,
+) -> ControlStreamSegment {
+    segment_on_base(param, start_tick, end_tick, generation, shape, frame_base())
+}
+
+fn segment_on_base(
+    param: u32,
+    start_tick: i64,
+    end_tick: i64,
+    generation: u64,
+    shape: ControlShape,
+    base: TimeBase,
+) -> ControlStreamSegment {
+    ControlStreamSegment {
+        target: ParamId(param),
+        start: MediaTime::new(start_tick, base),
+        end: MediaTime::new(end_tick, base),
+        domain: ControlRateDomain::TransportFrame,
+        shape,
+        plan_generation: PlanGeneration::new(generation),
+    }
+}
+
+fn chunk_plan(segments: Vec<ControlStreamSegment>, stride: u32) -> Arc<ControlChunkPlan> {
+    Arc::new(
+        ControlChunkPlan::new(
+            frame_base(),
+            ControlChunkGrid::new(stride).unwrap(),
+            segments,
+        )
+        .expect("chunk plan builds"),
+    )
+}
+
+/// Installs an empty generation-1 transport plan and starts `Play` —
+/// the live generation chunk segments bind to.
+fn play_gen1(rig: &mut Rig) {
+    let base = frame_base();
+    let plan = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1)).build();
+    rig.control.install_plan(Arc::new(plan), 0).unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+}
+
+/// Installs the generation-1 transport plan without `Play` — the
+/// node's default `Stopped` status with the plan generation already
+/// live.
+fn install_gen1_stopped(rig: &mut Rig) {
+    let base = frame_base();
+    let plan = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1)).build();
+    rig.control.install_plan(Arc::new(plan), 0).unwrap();
+}
+
+/// AC — a `Step` chunk segment delivers one `ParamValue` per grid
+/// point per call at `tick - call_start` offsets; calls after the
+/// first also carry the offset-0 held-value priming event, and a
+/// same-offset authored plan event precedes the chunk value in merge
+/// order (later source applied last wins).
+#[test]
+fn chunk_stream_delivers_grid_events_and_priming_across_calls() {
+    let mut rig = build_rig(64, 512);
+    let base = frame_base();
+    // One authored plan event at tick 0 proves merge order: plan
+    // source precedes the chunk sources, so the plugin observes the
+    // plan value then the chunk value at the same offset.
+    let mut builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1));
+    builder
+        .event(MediaTime::new(0, base), 0, pe(1, 0.1))
+        .unwrap();
+    rig.control
+        .install_plan(Arc::new(builder.build()), 0)
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    rig.control
+        .install_chunk_plan(chunk_plan(
+            vec![segment(
+                1,
+                0,
+                4096,
+                1,
+                shape(0.5, 0.5, ControlInterpolation::Step),
+            )],
+            64,
+        ))
+        .unwrap();
+
+    // Four 512-frame calls cover ticks [0,2048): grid stride 64.
+    for _ in 0..4 {
+        process(&mut rig, 512);
+    }
+
+    let calls = rig.calls.lock().unwrap();
+    assert_eq!(calls.len(), 4, "one physical call per 512-frame process");
+    assert!(calls.iter().all(|c| c.frames == 512));
+    let grid: Vec<(u32, u32, f64)> = (0..8).map(|i| (i * 64, 1, 0.5)).collect();
+    assert_eq!(
+        calls[0].events,
+        {
+            let mut v = vec![(0, 1, 0.1)];
+            v.extend(grid.iter().copied());
+            v
+        },
+        "call [0,512): plan event then 8 chunk events; no priming — no covered grid below tick 0"
+    );
+    for (i, call) in calls.iter().enumerate().skip(1) {
+        let mut expected = vec![(0, 1, 0.5)];
+        expected.extend(grid.iter().copied());
+        assert_eq!(
+            call.events, expected,
+            "call {i}: offset-0 priming (held 0.5) then the same 8 chunk events — \
+             tick 512 lands on offset 0 so priming and first chunk share it"
+        );
+    }
+    let snap = rig.control.snapshot();
+    assert_eq!(snap.chunk_calls, 4, "one materialization per Playing call");
+    assert_eq!(snap.chunk_calls_rejected, 0);
+    assert_eq!(snap.chunk_stale_segments, 0);
+}
+
+/// AC — the Playing gate: with transport `Stopped` the chunk block
+/// emits nothing (a frozen position must not re-emit held chunks
+/// every call); `Play` starts delivery on the next call.
+#[test]
+fn chunk_delivery_gated_on_playing_transport() {
+    let mut rig = build_rig(64, 512);
+    install_gen1_stopped(&mut rig);
+    rig.control
+        .install_chunk_plan(chunk_plan(
+            vec![segment(
+                1,
+                0,
+                4096,
+                1,
+                shape(0.5, 0.5, ControlInterpolation::Step),
+            )],
+            64,
+        ))
+        .unwrap();
+
+    process(&mut rig, 512);
+    {
+        let calls = rig.calls.lock().unwrap();
+        assert!(
+            calls.iter().all(|c| c.events.is_empty()),
+            "stopped transport must deliver no chunk events"
+        );
+    }
+    assert_eq!(rig.control.snapshot().chunk_calls, 0);
+
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    process(&mut rig, 512);
+    let calls = rig.calls.lock().unwrap();
+    let last = calls.last().expect("a call ran");
+    assert!(
+        last.events.iter().any(|&(_, p, _)| p == 1),
+        "Playing transport delivers chunk ParamValue events"
+    );
+    assert!(rig.control.snapshot().chunk_calls >= 1);
+}
+
+/// AC — segments bound to a non-live `plan_generation` are counted
+/// stale per call and never delivered (the existing stale-generation
+/// vocabulary applies unchanged).
+#[test]
+fn stale_generation_segments_counted_not_delivered() {
+    let mut rig = build_rig(64, 512);
+    play_gen1(&mut rig);
+    rig.control
+        .install_chunk_plan(chunk_plan(
+            vec![segment(
+                1,
+                0,
+                4096,
+                2, // live plan generation is 1
+                shape(0.5, 0.5, ControlInterpolation::Step),
+            )],
+            64,
+        ))
+        .unwrap();
+
+    process(&mut rig, 512);
+    process(&mut rig, 512);
+
+    let calls = rig.calls.lock().unwrap();
+    assert!(
+        calls.iter().all(|c| c.events.is_empty()),
+        "stale-generation segments emit no events"
+    );
+    let snap = rig.control.snapshot();
+    assert_eq!(snap.chunk_calls, 2, "materialization still ran per call");
+    assert_eq!(snap.chunk_stale_segments, 2, "one stale segment per call");
+}
+
+/// AC — `Seek` emits the offset-0 priming event carrying the value the
+/// chunk stream held at the new call start: the `Linear` law evaluated
+/// at the last covered grid point below the seek position, distinct
+/// from the first in-window chunk value.
+#[test]
+fn seek_restores_held_value_via_offset_zero_priming() {
+    let mut rig = build_rig(64, 512);
+    play_gen1(&mut rig);
+    rig.control
+        .install_chunk_plan(chunk_plan(
+            vec![segment(
+                1,
+                0,
+                4096,
+                1,
+                shape(0.0, 1.0, ControlInterpolation::Linear),
+            )],
+            64,
+        ))
+        .unwrap();
+
+    process(&mut rig, 512); // position 0 → 512
+    rig.control
+        .request(
+            TransportCommand::Seek(MediaTime::new(1000, frame_base())),
+            0,
+        )
+        .unwrap();
+    process(&mut rig, 512); // call window ticks [1000, 1512)
+
+    let calls = rig.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    let post_seek = &calls[1].events;
+    // Priming: last covered grid below 1000 is 960 → 960/4096.
+    assert_eq!(post_seek[0], (0, 1, 0.234_375), "offset-0 held value");
+    // First in-window grid point ≥ 1000 is 1024 → offset 24, value
+    // 1024/4096 = 0.25; grid continues every 64 ticks.
+    let expected_chunks: Vec<(u32, u32, f64)> = (0..8)
+        .map(|i| {
+            let tick = 1024 + i * 64;
+            (tick - 1000, 1, f64::from(tick) / 4096.0)
+        })
+        .collect();
+    assert_eq!(
+        &post_seek[1..],
+        expected_chunks.as_slice(),
+        "in-window chunks at offsets 24, 88, …, 472"
+    );
+}
+
+/// AC — `install_chunk_plan` rejections are typed and happen before
+/// any queue interaction: foreign `frame_base`, segment count over
+/// [`CHUNK_PLAN_MAX_SEGMENTS`] and a per-call chunk bound over
+/// [`CHUNK_MAX_EVENTS_PER_CALL`].
+#[test]
+fn install_chunk_plan_defined_rejections() {
+    let mut rig = build_rig(64, 512);
+
+    // Foreign frame base → FrameBaseMismatch. The plan must build:
+    // its segment endpoints live in the foreign base too.
+    let foreign_base = TimeBase::sample_rate(44_100).unwrap();
+    let foreign = Arc::new(
+        ControlChunkPlan::new(
+            foreign_base,
+            ControlChunkGrid::new(64).unwrap(),
+            vec![segment_on_base(
+                1,
+                0,
+                4096,
+                1,
+                shape(0.5, 0.5, ControlInterpolation::Step),
+                foreign_base,
+            )],
+        )
+        .unwrap(),
+    );
+    assert!(matches!(
+        rig.control.install_chunk_plan(foreign),
+        Err(InstallChunkPlanError::FrameBaseMismatch(_))
+    ));
+
+    // 33 segments > CHUNK_PLAN_MAX_SEGMENTS.
+    let too_many = chunk_plan(
+        (0..=CHUNK_PLAN_MAX_SEGMENTS)
+            .map(|i| {
+                segment(
+                    u32::try_from(i + 1).unwrap(),
+                    0,
+                    4096,
+                    1,
+                    shape(0.5, 0.5, ControlInterpolation::Step),
+                )
+            })
+            .collect(),
+        64,
+    );
+    assert!(matches!(
+        rig.control.install_chunk_plan(too_many),
+        Err(InstallChunkPlanError::TooManySegments { segments, max })
+            if segments == CHUNK_PLAN_MAX_SEGMENTS + 1 && max == CHUNK_PLAN_MAX_SEGMENTS
+    ));
+
+    // stride 1 × 512-frame calls × 16 segments = 8192 > the bound.
+    let over_budget = chunk_plan(
+        (0..16)
+            .map(|i| {
+                segment(
+                    u32::try_from(i + 1).unwrap(),
+                    0,
+                    4096,
+                    1,
+                    shape(0.5, 0.5, ControlInterpolation::Step),
+                )
+            })
+            .collect(),
+        1,
+    );
+    assert!(matches!(
+        rig.control.install_chunk_plan(over_budget),
+        Err(InstallChunkPlanError::ChunkBudgetExceeded {
+            required: 8192,
+            max: CHUNK_MAX_EVENTS_PER_CALL
+        })
+    ));
+
+    // A legal plan still installs — rejections did not poison state.
+    rig.control
+        .install_chunk_plan(chunk_plan(
+            vec![segment(
+                1,
+                0,
+                4096,
+                1,
+                shape(0.5, 0.5, ControlInterpolation::Step),
+            )],
+            64,
+        ))
+        .unwrap();
+}
+
+/// AC — the vault is a hold-forever keep-alive bounded at
+/// [`CHUNK_PLAN_VAULT_CAPACITY`]: the 65th applied install is a
+/// defined `ChunkPlanVaultExceeded` report + counter, and the
+/// previously installed plan keeps delivering.
+#[test]
+fn chunk_vault_overflow_is_defined_rejection_and_active_plan_survives() {
+    let mut rig = build_rig(64, 512);
+    play_gen1(&mut rig);
+    process(&mut rig, 512); // drain plan+Play controls
+
+    let plan = || {
+        chunk_plan(
+            vec![segment(
+                1,
+                0,
+                4096,
+                1,
+                shape(0.5, 0.5, ControlInterpolation::Step),
+            )],
+            64,
+        )
+    };
+    // Exactly CHUNK_PLAN_VAULT_CAPACITY installs fill the control
+    // queue; two callbacks drain them into the vault.
+    for _ in 0..CHUNK_PLAN_VAULT_CAPACITY {
+        rig.control.install_chunk_plan(plan()).unwrap();
+    }
+    process(&mut rig, 512);
+    process(&mut rig, 512);
+    assert_eq!(rig.control.snapshot().chunk_vault_overflows, 0);
+
+    // The next install is accepted onto the queue but rejected at
+    // apply time — vault capacity is the RT-side bound.
+    rig.control.install_chunk_plan(plan()).unwrap();
+    process(&mut rig, 512);
+
+    let snap = rig.control.snapshot();
+    assert_eq!(snap.chunk_vault_overflows, 1);
+    assert!(
+        rig.control
+            .drain_reports()
+            .iter()
+            .any(|r| matches!(r, NodeReport::ChunkPlanVaultExceeded)),
+        "vault overflow must surface as a defined report"
+    );
+    // The 64th plan is still the active slot and still delivers.
+    let calls = rig.calls.lock().unwrap();
+    let last = calls.last().expect("a call ran");
+    assert!(
+        last.events
+            .iter()
+            .any(|&(_, p, v)| p == 1 && v.to_bits() == 0.5f64.to_bits()),
+        "active chunk plan survives the rejected install"
+    );
+}
+
+/// AC — a second `InstallChunkPlan` replaces the single active slot:
+/// the newest plan's values are what subsequent calls deliver.
+#[test]
+fn installed_chunk_plan_replaces_active() {
+    let mut rig = build_rig(64, 512);
+    play_gen1(&mut rig);
+    rig.control
+        .install_chunk_plan(chunk_plan(
+            vec![segment(
+                1,
+                0,
+                4096,
+                1,
+                shape(0.25, 0.25, ControlInterpolation::Step),
+            )],
+            64,
+        ))
+        .unwrap();
+    process(&mut rig, 512);
+    rig.control
+        .install_chunk_plan(chunk_plan(
+            vec![segment(
+                1,
+                0,
+                4096,
+                1,
+                shape(0.75, 0.75, ControlInterpolation::Step),
+            )],
+            64,
+        ))
+        .unwrap();
+    process(&mut rig, 512);
+
+    let calls = rig.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls[0]
+            .events
+            .iter()
+            .all(|&(_, _, v)| v.to_bits() == 0.25f64.to_bits()),
+        "first plan delivered before replacement"
+    );
+    assert!(
+        calls[1]
+            .events
+            .iter()
+            .all(|&(_, _, v)| v.to_bits() == 0.75f64.to_bits()),
+        "replaced plan delivers its own values"
+    );
+}

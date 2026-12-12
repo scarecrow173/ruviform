@@ -339,7 +339,7 @@ pub enum SyncDegradationPolicy {
 | Time Domain / FP 精度 | **Slice 1 で決定（ADR D3/D4、proposed）** — 参照グリッド上 engine frame 権威・`ClockRateModel` 厳密有理数・f64 は非 RT 計測と f64 resampler のみ | ADR 批准 | 精度不足または過剰設計（f64 依存の混入）— 契約型は既に厳密有理数で実装済み |
 | Latency/Buffer Budget 数値 | **未確定・要実測** — windowed の jitter 耐性が未解決のため推定器由来の buffer 下限を現時点で導けない。実 backend の timestamp 分解能・delivery ジッタ・真の latency は未計測 | jitter 耐性推定器の決定 + 実 2-Device scenario | jitter 吸収不足で `CoverageGap`/`drop_candidates` 多発 |
 | ~~Activation Gate~~ | **2026-12-11 Issue 改訂で廃止** — 旧 Acceptance 要件。実 2-Device scenario・#251 Gap 測定は改訂後本文の詳細項目として残る | — | — |
-| module 配置の最終確定 | **Slice 1 で実装済み** — `media-core::clock_sync`、`media-io::derived`、`audio-core` `clock_sync_capability()`、`audio-test::clock_sync`/`clock_fit` | 命名変更が必要になった場合のみ | 低リスク |
+| module 配置の最終確定 | **Slice 1-2 で実装済み** — `media-core::clock_sync`、`media-io::derived`、`audio-core` `clock_sync_capability()`、`audio-test::clock_sync`/`clock_fit`/`clock_intervals` | 命名変更が必要になった場合のみ | 低リスク |
 
 ## Verification Notes
 
@@ -370,3 +370,14 @@ pub enum SyncDegradationPolicy {
 - 推定器: Batch LSQ が最良（clean <1 ppm、jitter ~0.8 ppm、±2000 ppm 捕捉）。Windowed LSQ は clean drift で w256〜 ~0.4 ppm と有効だが、**jitter 下は window 長に対し非単調で閾値則を持たない**（window sweep 実測: jitter_pair w512→−5.74 / w4096→29.19、overload w1024→−39.26 / w2048→−42.69）→ clean/低 jitter の streaming 候補に限定し jitter 耐性は次 Slice。Endpoint・固定 gain AlphaBeta は計測で棄却。不連続を跨ぐ単一 fit は必ず破綻 → `ClockGap` 駆動の区間分割が必須。
 - Resampler: polyphase −116.4 dBFS vs linear −31.2 dBFS。静的有理比は `ResamplePlan` 採用、`LinearResampler` は derived path から除外。drift 任意 ppm は係数表 ~13 MB で非現実的・整数近似は ppm 誤差 → 時変動比 resampler は次 Slice の設計課題。
 - 予算: `max_drift_ppm=2000` を提案（clean で <0.75 ppm 実測）。`max_buffer_frames` は windowed の jitter 耐性未解決により**未確定・要実測**。実 backend の timestamp 分解能・delivery ジッタ・真の latency/CPU は未決・要実測。
+
+## Slice 2 追補（2026-12-12）— ClockGap 区間分割パイプライン
+
+Slice 1 の計測で確定した構造的要件「不連続を跨ぐ単一 fit は必ず破綻 → fit 前の区間分割（`ClockGap` 駆動）が必須」を、推定パイプラインとして実装した。対象は `ruviform-audio-test::clock_intervals`（PoC/reference 実装、非 RT）。
+
+- `detect_gaps`: 2 系統の gap 証拠を同一 cut index 空間に解決する — (a) rig/backend が記録した `ClockGap`、(b) `observe_timing` が生 tick 系列から検出する `discontinuities`（`ClockSeek` jump/epoch reset は coverage gap を残さず tick が跳ぶため記録側からは見えない）。`drop_candidates` は `discontinuities` の部分集合、`duplicates` は意図的に cut しない。
+  - 記録 gap の cut 解決は**位置ベース**: `at_source_ticks`（coverage が最後に保持された tick = 実際に観測された stamp）と一致する全 sample の直後を cut とする。hole 内の seek が resume tick を破壊するため tick 演算では解決できず、`ticks` span は配置に使わない。runner は `at_source_ticks` を最後に emit した sample の tick に固定し（同 step の seek 宣言順で anchor が未観測値にならない）、open〜close の間に `ClockSeek` が入った記録は `ticks=u64::MAX`（不明）を正直に記録する — 反転しない前方 seek でも見かけ上もっともらしい誤 span になるため。anchor が観測 tick に一致しない記録（`u64::MAX`・外部 producer の異なる意味論）は cut を出さず、timing cut が backstop — この残存 miss リスクは module doc に明記する。
+  - 区間保証の残る限定（ADR D1 と同じ3点）: (a) 上記の anchor 不一致記録 gap は fit が hole を跨ぎうる; (b) `observe_timing` の discontinuity は interval ≥ 2×median または負のみ — **median 以上 2×median 未満の前方跳躍も timing cut にならない**（小さい seek 全般が不可視）; (c) `ClockRateModel::Tracked` の `valid_from`/`valid_until` は数値 tick window で epoch 識別子を持たず、epoch reset で再利用される tick 値は区間を跨いで見分けられない — epoch 同一性は consumer が `ClockSyncStatus::epoch` で判断する責務。
+- `fit_intervals`: 検出した cut で系列を gap-free 区間に分割し、各区間を既存 `fit_samples`+`relation_from_fit` で独立 fit。各 `IntervalFit` は sample range・fit・`ClockRelation::Estimated`（`Tracked` validity window はその区間の tick のみをカバー）・区間を開いた `ClockGap`（`opened_by`）を保持する。
+- 実測（`interval_catalog_report`、`cargo test -p ruviform-audio-test --lib clock_intervals::tests::interval_catalog_report -- --nocapture` で再現）: clock_jump d1 は全区間 LSQ +312 500 ppm/最大残差 18 280 frame → 2 区間とも 0.00 ppm・`error_budget=1`。epoch_reset d1 は −749 349 ppm/229 530 frame → 同様に 0.00 ppm・`error_budget=1`。observation_gap d1 は記録 gap と tick 観測の 2 証拠が同一境界（cut_index=2400）に一致。jitter・rate mismatch・clean drift では cut 0・単一区間を維持（回帰確認）。2 sample 未満の区間は `fit: None` で正直に報告する。
+- 残件: jitter 耐性推定器、drift 追従 resampler、`ResamplePlan` streaming overlap、実 2-Device capability 実測は ADR の Leftover に継続記録。区間分割パイプライン自体の製品化（media-core への昇格・ streaming 化）は jitter 耐性推定器の決定と併せて判断する。
