@@ -61,6 +61,33 @@ pub struct ScheduleRegion {
     pub members: Vec<NodeId>,
 }
 
+/// Where an edge sits in the condensation-DAG schedule under
+/// block-quantized bounded scheduling (Issue #316 ADR
+/// `issue-316-feedback-bounded-scheduling` D2) — the positional
+/// fact every delay-quantum gate consumes.
+///
+/// The class is a pure schedule fact, independent of delay kind:
+/// consumers apply it to `EdgeDelay::Explicit` quanta — `Forward`
+/// edges honor any `DelayAmount` (sub-block included) through the
+/// inline-feed delay-line mechanism, while `Closing` edges need
+/// `quanta >=` the scheduling quantum and the post-producer feed
+/// ring.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EdgeScheduleClass {
+    /// Producer precedes consumer in
+    /// [`StableHandleMap::node_order`] — the consumer's materialize
+    /// observes the producer's current-quantum output.
+    Forward,
+    /// Producer does not precede consumer (self-loops included) —
+    /// the consumer materializes before the producer's current
+    /// output exists, so only already-fed history is readable.
+    /// `Closing` occurs only inside a [`StableHandleMap::regions`]
+    /// region: inter-region edges always run forward in
+    /// condensation topological order.
+    Closing,
+}
+
 /// Bidirectional map between stable logical IDs and deterministic
 /// runtime indexes.
 #[derive(Clone, Debug)]
@@ -176,6 +203,29 @@ impl StableHandleMap {
     #[must_use]
     pub fn regions(&self) -> &[ScheduleRegion] {
         &self.regions
+    }
+
+    /// Classifies `conn`'s producer→consumer direction against
+    /// [`Self::node_order`] — [`EdgeScheduleClass::Closing`] when the
+    /// producer's position is not before the consumer's (self-loops
+    /// included), [`EdgeScheduleClass::Forward`] otherwise. This is
+    /// the single authoritative implementation of the Issue #316
+    /// block-quantized forward/closing distinction (ADR D2): the
+    /// `LoopAssessor` quantum gate consumes it today and the
+    /// compiler applies the same rule when the execution path opens.
+    ///
+    /// Returns `None` when either endpoint is absent from the
+    /// schedule — unreachable through [`crate::ValidatedGraph`],
+    /// whose spec and mapping are built together.
+    #[must_use]
+    pub fn edge_schedule_class(&self, conn: &Connection) -> Option<EdgeScheduleClass> {
+        let from = self.node_index.get(&conn.from().node)?;
+        let to = self.node_index.get(&conn.to().node)?;
+        Some(if from >= to {
+            EdgeScheduleClass::Closing
+        } else {
+            EdgeScheduleClass::Forward
+        })
     }
 }
 

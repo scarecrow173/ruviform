@@ -298,7 +298,11 @@ overhead 実測が前提）、budget 数値、gain 合成則の正式形、`Loop
 1. **assessor の scheduling-quantum gate** — closing edge `quanta < max_frames` を
    `LoopAssessment::Unsupported` へ写す規則の実装（`node_order()` 位置比較・self-loop 扱い・
    forward edge の任意 quanta 維持）。compile 統合判断（`LoopAssessor` を compile が呼ぶ形か、
-   同一規則の別実装か）はこの Slice で行う。
+   同一規則の別実装か）はこの Slice で行う。→ **Slice 7 で実装済み**（design doc Slice 7
+   実施記録参照）: `EdgeScheduleClass`/`edge_schedule_class` を `ruviform-graph` に追加し
+   `LoopAssessor` が SCC の schedule region 全域へ適用。compile 統合の判断は「開放 Slice で
+   `Compiler` が同一 classifier + 同一閾値を plan 全域の `Explicit` edge へ適用」—
+   `LoopAssessor` を compile から呼ぶ形は取らない（Leftover 4 で実施）。
 2. **feedback delay line 実行意味論** — post-producer feed の feed 点（producer `process`
    完了直後・output `mark_written` 後）、consumer materialize での履歴 read（write head を
    進めない read-only 経路）、ring capacity = `quanta + max_frames`、channel map との合成、
