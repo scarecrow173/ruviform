@@ -81,7 +81,7 @@ Issueの起票・改訂、設計、実装、テスト、レビュー、受入判
 
 - 開発ツールとタスクの正本は `mise.toml` とする。
 - タスクの用途・引数・関連ツールは `mise.toml` と [docs/development-environment.md](docs/development-environment.md) を参照する。
-- RustツールチェーンとCargo Profileの設定は `mise.toml` / `mise.ci.toml` / `Cargo.toml`、適用方針は `POLICIES.md` を参照する。
+- Rustツールチェーンの pin は `mise.toml` の `[tools]`（通常開発と CI で共通）、Cargo Profile の CI 切替は `mise.ci.toml` / `MISE_ENV=ci` と `Cargo.toml`、適用方針は `POLICIES.md` を参照する。
 - 初回cloneやツール・生成物の復元が必要な場合は、miseをインストールして以下を実行する。
 
 ```sh
@@ -110,7 +110,7 @@ mise exec -- apm install --frozen
 | lockfile | 再生成トリガ | 手順 |
 | --- | --- | --- |
 | `mise.lock` | `mise.toml` の `[tools]` 変更・バージョン更新時 | `mise install` → `mise lock`。依存する sidecar が生成された場合は併せて管理する |
-| `mise.ci.lock` | `mise.ci.toml` の `[tools]` 変更・バージョン更新時 | `MISE_ENV=ci mise lock`（CI 専用ツール — 現状は rust pin のみ） |
+| `mise.ci.lock` | `mise.ci.toml` の `[tools]` 変更・バージョン更新時 | `MISE_ENV=ci mise lock`（CI 専用 tool 用の環境 lockfile。現状 `mise.ci.toml` に tool 定義はなく空。Rust pin は `mise.toml` 側の `mise.lock` が正本 — Issue #1306） |
 | `apm.lock.yaml` | `apm.yml` の dependencies / targets / MCP 変更時 | `apm install`（lock 自動更新）→ `apm lock` で整合確認 |
 | `Cargo.lock` | Workspaceの依存関係変更時 | `mise exec -- cargo update -p <dependency>` 等で必要な依存のみを更新し、lockfile差分を確認する |
 

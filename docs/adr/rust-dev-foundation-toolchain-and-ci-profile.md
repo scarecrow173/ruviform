@@ -4,7 +4,7 @@ type: "adr"
 status: "accepted"
 title: "開発基盤の toolchain・Cargoプロファイル・CI方針"
 created: "2026-10-18"
-updated: "2026-11-13"
+updated: "2026-12-13"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -175,6 +175,10 @@ GitHub Issue #2 と上流 spec `SPEC-034IcwhwIFSNUNKtX7KK0Q`（[../specs/establi
 ## 追記（2026-11-13）
 
 「**ツールチェーン**: `mise.toml` で Rust ツールチェーンを管理する」の配置を精緻化する。Rust pin（version + components）は CI 専用の `mise.ci.toml` に分離し、`MISE_ENV=ci` で有効化する（lockfile は `MISE_ENV=ci mise lock` が生成する `mise.ci.lock`）。通常開発では repo は toolchain を pin せず、環境導入済みの rust（rustup / global mise）を使う。mise による toolchain 管理・`rust-toolchain.toml` 非併用・lockfile による CI 再現という本決定の核心は維持される。audio-lens / synvelis も同一構成。
+
+## 追記（2026-12-13、Issue #1306）
+
+上記 2026-11-13 の配置精緻化を見直す。ambient toolchain（global mise の `rust = "latest"` 等）の drift で通常開発 lane が破損する実害が確認されたため、Rust pin（version + components）は `mise.toml` の `[tools]` に戻し、通常開発と CI（`MISE_ENV=ci`）で同一 toolchain に固定する。`mise.ci.toml` は CI 専用 tool の置き場として残すが現状 tool 定義を持たず、`mise.ci.lock` は空の環境 lockfile となる。`MISE_ENV=ci` は Cargo `ci` Profile / `CARGO_INCREMENTAL=0` の選択と CI 専用 tool の受け皿として引き続き有効。mise による toolchain 管理・`rust-toolchain.toml` 非併用・lockfile による再現という本決定の核心は維持される。
 
 ## More Information
 

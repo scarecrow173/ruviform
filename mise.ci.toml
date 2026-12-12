@@ -1,6 +1,6 @@
-# CI 専用ツールチェーン pin。`MISE_ENV=ci` を設定した環境(CI)でのみ
-# mise.toml にマージされる。通常開発では rust は環境導入済みのもの
-# (rustup / global mise)を使い、本ファイルは参照されない。
-# lockfile は `MISE_ENV=ci mise lock` が生成する mise.ci.lock が正本。
-[tools]
-rust = { version = "1.99.0", components = ["rustfmt", "clippy"] }
+# CI 環境（MISE_ENV=ci）用のオーバーレイ。Rust toolchain pin を含む
+# 全 tool の正本は mise.toml [tools] にあり、CI と通常開発で同一
+# toolchain を使う（Issue #1306）。本ファイルは CI 専用 tool を
+# 追加する必要が生じた場合の置き場として残す。
+# MISE_ENV=ci は Cargo Profile(ci)/Incremental 選択のためにも使われ、
+# mise.toml の task template が env.MISE_ENV を参照する。
