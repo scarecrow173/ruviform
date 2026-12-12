@@ -369,12 +369,19 @@ impl ParamDispatchLedger {
                 }
                 dropped
             }
+            // Chunk-wire reports carry no dispatch-ledger attribution:
+            // the ledger tracks stamped transport-plan param writes,
+            // while chunk plans install unstamped and their events
+            // never enter `DispatchStage`. Chunk loss is observable on
+            // the `chunk_*` status counters instead.
             NodeReport::Receipt(_)
             | NodeReport::LedgerOverflow
             | NodeReport::ChaseOverflow { .. }
             | NodeReport::ScheduledControlAccepted { .. }
             | NodeReport::ScheduledControlRejected { .. }
-            | NodeReport::StaleEpochControl => 0,
+            | NodeReport::StaleEpochControl
+            | NodeReport::ChunkPlanVaultExceeded
+            | NodeReport::ChunkCallRejected => 0,
         }
     }
 

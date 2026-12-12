@@ -1782,6 +1782,7 @@ fn attach_inner(
         diagnostics,
         status,
         cfg.frame_base,
+        contract.max_frames,
         endpoint_detach_token,
     );
     Ok(Attached {

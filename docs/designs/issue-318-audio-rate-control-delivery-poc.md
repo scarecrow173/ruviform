@@ -299,10 +299,31 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   （`frame_base` + grid + frozen segment 列、`ControlStreamSegment`
   の位置不変条件を build 時に `ControlChunkPlanError` で強制）と
   per-call 合成 `materialize_control_chunk_call`（resolve →
-  priming → chunks を契約順で実行）を additive 実装済み。残るのは
-  bridge/consumer 側の install・run_call 結線（`NodeControl`
-  variant・vault 保持・activation 時 scratch 確保・Playing gate・
-  report surface）と per-sample grid の capability 認定。
+  priming → chunks を契約順で実行）を additive 実装済み。
+  bridge/consumer 側の install・run_call 結線は本 slice で実装済み:
+  `NodeControl::InstallChunkPlan`（`install_chunk_plan` は
+  `frame_base` 一致・segment 数 ≤ `CHUNK_PLAN_MAX_SEGMENTS`(32)・
+  `call_scratch_bounds(contract.max_frames).chunks` ≤
+  `CHUNK_MAX_EVENTS_PER_CALL`(4096) を queue 投入前に非 RT 検査し、
+  `InstallChunkPlanError` の typed reject を返す。capability class
+  の認定は行わない unstamped install で、`evaluate_control_delivery`
+  は consumer 責務のまま）、`ChunkPlanVault`（`PlanVault` と同じ
+  hold-forever `Arc` 規則・`CHUNK_PLAN_VAULT_CAPACITY`(64) 上限、
+  溢れは `NodeReport::ChunkPlanVaultExceeded` + counter の defined
+  reject で直前 plan が配送を継続）、node 所有 scratch
+  （`resolved`/`priming` 各 32 slot・`chunks` 4096 slot を attach
+  時に確保、D6 の activation 時事前確保どおり RT で成長しない）、
+  `run_call` での materialize（`Playing` gate は
+  `event_engine_frame`/`span_event_window` と同一 — 停止位置で
+  held chunk を毎 call 再送出しない。`call_start_tick` は
+  `position_at_offset` の frame-base tick）、merge source 順は
+  `[evict, release, chase, gated_plan, priming, chunks, live]`
+  （`MAX_MERGE_SOURCES=8` の制約から chunk plan は同時 1 本 —
+  5 既存 + priming + chunks = 7 source。priming→chunks は
+  `merge_sources()` 契約順、live は従来どおり最後勝ち）。
+  `merge_capacity` を union bound に拡張し report surface は
+  `chunk_*` counter 11 系統 + `ChunkCallRejected` report。
+  残るのは per-sample grid の capability 認定のみ。
 - ~~held-value priming（seek/loop/activation 直後の再充填）~~ —
   `materialize_control_chunk_priming`（plugin-core、additive）で
   契約層を実装済み。call 開始より厳密に前で materializable な
@@ -321,8 +342,13 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   merge_sources` が priming→chunks の merge 順を構造的に固定し、
   実 `merge_call_events` 経由の seek 等価 oracle
   （`chunk_call_delivery_reproduces_seek_held_values`）で結線を
-  検証済み。残るのは bridge/consumer 側の merge source 挿入
-  （`build_call_event_list` 出力との統合）のみ。
+  検証済み。bridge 側の merge source 挿入も本 slice で実装済み —
+  `run_call` が `[evict, release, chase, gated_plan, priming,
+  chunks, live]` の 7 source を構成し、実 `PluginNode` 経由の
+  integration test（`tests/control_chunk_delivery.rs`）で
+  grid event 配送・Playing gate・stale generation 計数・seek 後の
+  offset-0 priming・install typed reject・vault overflow・plan
+  置換を固定した。
 - 実 ABI Test Plugin（`ruviform-plugin-test-clap`/`vst3`）への
   scenario 結線と決定的 fixture + real-ABI 検証 — capability 行が
   `Verified` になれるのは実測後のみ（D8）。
@@ -366,3 +392,9 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   control_delivery_poc-bench-2026-12-12.txt` に保存。unit test
   13 件 + `rt_` no-alloc lane Pass。`delivered_class()` 帰属規則・
   capability gate・既存 wire 型は不変（計測 scaffolding のみ）。
+- [x] 2026-12-12 slice: bridge/node install + `run_call` wiring を
+  additive 実装（`NodeControl::InstallChunkPlan`・`ChunkPlanVault`・
+  node scratch・Playing gate・`chunk_*` counter/report surface・
+  merge source 7 本化）。`tests/control_chunk_delivery.rs` 新規
+  7 test が実 `PluginNode` 経由で grid 配送・priming・gate・
+  stale 計数・typed reject・vault overflow・置換を固定。
