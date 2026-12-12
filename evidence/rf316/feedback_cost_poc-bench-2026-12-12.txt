@@ -1,0 +1,320 @@
+=== feedback_cost_poc bench environment ===
+os: windows x86_64
+cpu: Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz
+cores: 16
+rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+criterion: 0.8.2
+ruviform-audio: 0.1.0
+process_chain/chain/n1_f64
+                        time:   [15.427 µs 15.664 µs 16.075 µs]
+                        thrpt:  [509.62 Melem/s 522.97 Melem/s 531.01 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high severe
+process_chain/chain/n1_f128
+                        time:   [12.566 µs 12.791 µs 13.086 µs]
+                        thrpt:  [626.03 Melem/s 640.46 Melem/s 651.92 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+process_chain/chain/n1_f256
+                        time:   [11.263 µs 11.623 µs 12.048 µs]
+                        thrpt:  [679.94 Melem/s 704.82 Melem/s 727.33 Melem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  2 (10.00%) high mild
+  2 (10.00%) high severe
+process_chain/chain/n1_f512
+                        time:   [10.890 µs 11.179 µs 11.469 µs]
+                        thrpt:  [714.29 Melem/s 732.79 Melem/s 752.23 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+process_chain/chain/n2_f64
+                        time:   [17.128 µs 17.523 µs 18.130 µs]
+                        thrpt:  [451.86 Melem/s 467.49 Melem/s 478.28 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high severe
+process_chain/chain/n2_f128
+                        time:   [13.644 µs 13.844 µs 14.097 µs]
+                        thrpt:  [581.11 Melem/s 591.72 Melem/s 600.42 Melem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  1 (5.00%) high mild
+  3 (15.00%) high severe
+process_chain/chain/n2_f256
+                        time:   [12.091 µs 12.402 µs 12.881 µs]
+                        thrpt:  [635.97 Melem/s 660.55 Melem/s 677.54 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high severe
+process_chain/chain/n2_f512
+                        time:   [11.431 µs 11.637 µs 11.959 µs]
+                        thrpt:  [685.02 Melem/s 703.93 Melem/s 716.65 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  1 (5.00%) high mild
+  2 (10.00%) high severe
+process_chain/chain/n4_f64
+                        time:   [21.415 µs 22.206 µs 23.400 µs]
+                        thrpt:  [350.08 Melem/s 368.92 Melem/s 382.54 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  1 (5.00%) high mild
+  2 (10.00%) high severe
+process_chain/chain/n4_f128
+                        time:   [16.062 µs 16.400 µs 16.808 µs]
+                        thrpt:  [487.39 Melem/s 499.51 Melem/s 510.04 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+process_chain/chain/n4_f256
+                        time:   [13.733 µs 13.941 µs 14.278 µs]
+                        thrpt:  [573.75 Melem/s 587.61 Melem/s 596.50 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high severe
+process_chain/chain/n4_f512
+                        time:   [13.172 µs 13.664 µs 14.311 µs]
+                        thrpt:  [572.45 Melem/s 599.51 Melem/s 621.93 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high severe
+process_chain/chain/n8_f64
+                        time:   [28.139 µs 28.337 µs 28.530 µs]
+                        thrpt:  [287.14 Melem/s 289.10 Melem/s 291.12 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) high mild
+  1 (5.00%) high severe
+process_chain/chain/n8_f128
+                        time:   [20.778 µs 21.198 µs 21.586 µs]
+                        thrpt:  [379.50 Melem/s 386.46 Melem/s 394.26 Melem/s]
+process_chain/chain/n8_f256
+                        time:   [17.365 µs 17.634 µs 17.894 µs]
+                        thrpt:  [457.80 Melem/s 464.56 Melem/s 471.76 Melem/s]
+process_chain/chain/n8_f512
+                        time:   [15.959 µs 16.029 µs 16.103 µs]
+                        thrpt:  [508.72 Melem/s 511.09 Melem/s 513.33 Melem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  1 (5.00%) low mild
+  3 (15.00%) high mild
+process_chain/chain/n16_f64
+                        time:   [43.124 µs 44.527 µs 46.270 µs]
+                        thrpt:  [177.05 Melem/s 183.98 Melem/s 189.96 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) high mild
+  1 (5.00%) high severe
+process_chain/chain/n16_f128
+                        time:   [30.471 µs 31.154 µs 32.059 µs]
+                        thrpt:  [255.53 Melem/s 262.95 Melem/s 268.85 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) high mild
+  1 (5.00%) high severe
+process_chain/chain/n16_f256
+                        time:   [26.488 µs 27.826 µs 29.263 µs]
+                        thrpt:  [279.94 Melem/s 294.40 Melem/s 309.27 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+process_chain/chain/n16_f512
+                        time:   [21.761 µs 22.040 µs 22.359 µs]
+                        thrpt:  [366.38 Melem/s 371.68 Melem/s 376.45 Melem/s]
+
+process_fanin/fanin/b2_f128
+                        time:   [16.342 µs 16.769 µs 17.428 µs]
+                        thrpt:  [470.05 Melem/s 488.53 Melem/s 501.28 Melem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  4 (20.00%) high severe
+process_fanin/fanin/b2_f512
+                        time:   [13.885 µs 14.477 µs 15.100 µs]
+                        thrpt:  [542.52 Melem/s 565.85 Melem/s 589.97 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) high mild
+  1 (5.00%) high severe
+process_fanin/fanin/b4_f128
+                        time:   [21.356 µs 21.932 µs 22.647 µs]
+                        thrpt:  [361.72 Melem/s 373.52 Melem/s 383.59 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+process_fanin/fanin/b4_f512
+                        time:   [17.065 µs 17.251 µs 17.486 µs]
+                        thrpt:  [468.50 Melem/s 474.87 Melem/s 480.06 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+process_fanin/fanin/b8_f128
+                        time:   [30.029 µs 30.626 µs 31.467 µs]
+                        thrpt:  [260.34 Melem/s 267.48 Melem/s 272.80 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high severe
+process_fanin/fanin/b8_f512
+                        time:   [23.485 µs 23.703 µs 23.930 µs]
+                        thrpt:  [342.33 Melem/s 345.61 Melem/s 348.81 Melem/s]
+
+process_pdc_edge/pdc_edge/d0
+                        time:   [13.514 µs 13.857 µs 14.338 µs]
+                        thrpt:  [571.33 Melem/s 591.18 Melem/s 606.19 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+process_pdc_edge/pdc_edge/d64
+                        time:   [69.521 µs 69.926 µs 70.397 µs]
+                        thrpt:  [116.37 Melem/s 117.15 Melem/s 117.83 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+process_pdc_edge/pdc_edge/d256
+                        time:   [69.617 µs 69.889 µs 70.257 µs]
+                        thrpt:  [116.60 Melem/s 117.21 Melem/s 117.67 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+process_pdc_edge/pdc_edge/d1024
+                        time:   [70.712 µs 71.917 µs 73.624 µs]
+                        thrpt:  [111.27 Melem/s 113.91 Melem/s 115.85 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+process_pdc_edge/pdc_edge/d4096
+                        time:   [69.858 µs 70.127 µs 70.539 µs]
+                        thrpt:  [116.13 Melem/s 116.82 Melem/s 117.27 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) high mild
+  1 (5.00%) high severe
+process_pdc_edge/pdc_edge/d16384
+                        time:   [70.010 µs 70.948 µs 71.833 µs]
+                        thrpt:  [114.04 Melem/s 115.46 Melem/s 117.01 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high mild
+
+delayline_ring/ring/d1_f64
+                        time:   [56.783 µs 57.207 µs 57.674 µs]
+                        thrpt:  [142.04 Melem/s 143.20 Melem/s 144.27 Melem/s]
+delayline_ring/ring/d1_f512
+                        time:   [56.602 µs 56.717 µs 56.854 µs]
+                        thrpt:  [144.09 Melem/s 144.44 Melem/s 144.73 Melem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  3 (15.00%) high mild
+  1 (5.00%) high severe
+delayline_ring/ring/d64_f64
+                        time:   [56.638 µs 56.831 µs 57.090 µs]
+                        thrpt:  [143.49 Melem/s 144.15 Melem/s 144.64 Melem/s]
+delayline_ring/ring/d64_f512
+                        time:   [56.587 µs 56.664 µs 56.741 µs]
+                        thrpt:  [144.38 Melem/s 144.57 Melem/s 144.77 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+delayline_ring/ring/d512_f64
+                        time:   [56.575 µs 56.810 µs 57.035 µs]
+                        thrpt:  [143.63 Melem/s 144.20 Melem/s 144.80 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  3 (15.00%) high mild
+delayline_ring/ring/d512_f512
+                        time:   [56.773 µs 57.053 µs 57.442 µs]
+                        thrpt:  [142.61 Melem/s 143.58 Melem/s 144.29 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  1 (5.00%) high mild
+  2 (10.00%) high severe
+delayline_ring/ring/d4096_f64
+                        time:   [56.890 µs 57.434 µs 58.231 µs]
+                        thrpt:  [140.68 Melem/s 142.63 Melem/s 144.00 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+delayline_ring/ring/d4096_f512
+                        time:   [56.928 µs 57.257 µs 57.749 µs]
+                        thrpt:  [141.86 Melem/s 143.07 Melem/s 143.90 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high severe
+delayline_ring/ring/d16384_f64
+                        time:   [56.931 µs 57.407 µs 58.022 µs]
+                        thrpt:  [141.19 Melem/s 142.70 Melem/s 143.89 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+delayline_ring/ring/d16384_f512
+                        time:   [56.643 µs 56.791 µs 57.016 µs]
+                        thrpt:  [143.68 Melem/s 144.25 Melem/s 144.62 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+delayline_ring/ring/d65536_f64
+                        time:   [56.622 µs 56.767 µs 57.019 µs]
+                        thrpt:  [143.67 Melem/s 144.31 Melem/s 144.68 Melem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  1 (5.00%) high mild
+  3 (15.00%) high severe
+delayline_ring/ring/d65536_f512
+                        time:   [56.791 µs 57.000 µs 57.321 µs]
+                        thrpt:  [142.92 Melem/s 143.72 Melem/s 144.25 Melem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  1 (5.00%) high mild
+  1 (5.00%) high severe
+
+validate/dag/legacy_n8  time:   [687.46 µs 707.27 µs 727.96 µs]
+                        thrpt:  [87.917 Kelem/s 90.489 Kelem/s 93.096 Kelem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  3 (15.00%) high severe
+validate/dag/feedback_n8
+                        time:   [874.58 µs 902.51 µs 934.08 µs]
+                        thrpt:  [68.517 Kelem/s 70.913 Kelem/s 73.178 Kelem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  1 (5.00%) high mild
+  2 (10.00%) high severe
+validate/dag/legacy_n32 time:   [2.9290 ms 2.9852 ms 3.0701 ms]
+                        thrpt:  [20.847 Kelem/s 21.439 Kelem/s 21.851 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high severe
+validate/dag/feedback_n32
+                        time:   [3.9819 ms 4.0881 ms 4.2470 ms]
+                        thrpt:  [15.069 Kelem/s 15.655 Kelem/s 16.073 Kelem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+validate/dag/legacy_n128
+                        time:   [16.746 ms 17.060 ms 17.484 ms]
+                        thrpt:  [3.6605 Kelem/s 3.7515 Kelem/s 3.8218 Kelem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  1 (5.00%) high mild
+  3 (15.00%) high severe
+validate/dag/feedback_n128
+                        time:   [20.869 ms 21.236 ms 21.683 ms]
+                        thrpt:  [2.9517 Kelem/s 3.0138 Kelem/s 3.0667 Kelem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  2 (10.00%) high mild
+  2 (10.00%) high severe
+validate/scc/feedback_k2
+                        time:   [317.10 µs 324.81 µs 337.85 µs]
+                        thrpt:  [189.43 Kelem/s 197.04 Kelem/s 201.83 Kelem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high severe
+validate/scc/feedback_k4
+                        time:   [468.58 µs 482.42 µs 497.63 µs]
+                        thrpt:  [128.61 Kelem/s 132.66 Kelem/s 136.58 Kelem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  1 (5.00%) high mild
+  2 (10.00%) high severe
+validate/scc/feedback_k8
+                        time:   [860.39 µs 878.83 µs 898.76 µs]
+                        thrpt:  [71.209 Kelem/s 72.824 Kelem/s 74.385 Kelem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+validate/scc/feedback_k16
+                        time:   [1.8397 ms 1.8949 ms 1.9751 ms]
+                        thrpt:  [32.403 Kelem/s 33.774 Kelem/s 34.789 Kelem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+validate/scc/feedback_k32
+                        time:   [4.6788 ms 4.6970 ms 4.7215 ms]
+                        thrpt:  [13.555 Kelem/s 13.626 Kelem/s 13.679 Kelem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  1 (5.00%) low mild
+  2 (10.00%) high mild
+  1 (5.00%) high severe
+
+assess/loop/k2          time:   [14.519 µs 15.382 µs 16.541 µs]
+                        thrpt:  [3.8691 Melem/s 4.1607 Melem/s 4.4079 Melem/s]
+Found 4 outliers among 20 measurements (20.00%)
+  3 (15.00%) high mild
+  1 (5.00%) high severe
+assess/loop/k4          time:   [17.966 µs 18.626 µs 19.337 µs]
+                        thrpt:  [3.3096 Melem/s 3.4360 Melem/s 3.5624 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  3 (15.00%) high severe
+assess/loop/k8          time:   [30.031 µs 30.334 µs 31.030 µs]
+                        thrpt:  [2.0625 Melem/s 2.1098 Melem/s 2.1311 Melem/s]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high severe
+assess/loop/k16         time:   [60.601 µs 62.038 µs 63.933 µs]
+                        thrpt:  [1.0010 Melem/s 1.0316 Melem/s 1.0561 Melem/s]
+Found 3 outliers among 20 measurements (15.00%)
+  1 (5.00%) high mild
+  2 (10.00%) high severe
+assess/loop/k32         time:   [169.34 µs 172.11 µs 176.92 µs]
+                        thrpt:  [361.74 Kelem/s 371.85 Kelem/s 377.93 Kelem/s]
+Found 2 outliers among 20 measurements (10.00%)
+  2 (10.00%) high severe

@@ -48,6 +48,17 @@ ruviform-io-symphonia = { path = "../ruviform-io-symphonia" }
 # the negative (!Send) side; `static_assertions` is the published
 # stable crate for both directions (Issue #113 task T5).
 static_assertions = "1.1"
+# Issue #316 Slice 5: feedback-loop cost-model measurement harness
+# (benches/feedback_cost_poc.rs). ruviform-rt の rt_observability_poc /
+# ruviform-math の simd_poc と同一 pin 方針: caret 指定・追跡済み
+# Cargo.lock を再現性の錨とし、default-features = false で plotters を
+# 外して dev-dep のコンパイルコストを抑える。dev-dep 限定 —
+# [dependencies] には昇格しない。
+criterion = { version = "0.8.2", default-features = false }
+
+[[bench]]
+name = "feedback_cost_poc"
+harness = false
 
 [lints]
 workspace = true
