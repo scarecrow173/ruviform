@@ -147,10 +147,10 @@ pub enum NodeControl {
     /// apply/reject/restart can run the plan destructor.
     ///
     /// Replaces any previously installed chunk plan — the merge
-    /// source budget ([`crate::MAX_MERGE_SOURCES`]) admits exactly
-    /// one chunk plan's priming+chunk pair alongside the existing
-    /// sources, so multi-plan concurrency is a defined rejection at
-    /// install, not a silent second stream.
+    /// source budget ([`ruviform_plugin_core::MAX_MERGE_SOURCES`])
+    /// admits exactly one chunk plan's priming+chunk pair alongside
+    /// the existing sources, so multi-plan concurrency is a defined
+    /// rejection at install, not a silent second stream.
     InstallChunkPlan {
         /// The compiled chunk plan.
         plan: Arc<ControlChunkPlan>,
@@ -1160,7 +1160,8 @@ impl PluginNodeControl {
     /// `ParamValue` events are not covered by param capability
     /// invalidation stamps. Installing a plan delivers wire-legal
     /// events but certifies no class — negotiating and grading the
-    /// [`ControlDeliveryClass`] claim remains the consumer's
+    /// [`ruviform_plugin_core::ControlDeliveryClass`] claim remains
+    /// the consumer's
     /// [`evaluate_control_delivery`] / [`certify_chunk_delivery`]
     /// responsibility.
     ///
