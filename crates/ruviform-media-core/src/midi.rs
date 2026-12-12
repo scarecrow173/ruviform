@@ -78,6 +78,18 @@ u7_newtype!(
     Program,
     "A MIDI 1.0 program number, `0..=127`."
 );
+u7_newtype!(
+    MidiBankSelect,
+    BankSelect,
+    "A MIDI bank-select value (CC0 bank MSB / CC32 bank LSB), `0..=127`."
+);
+
+impl MidiController {
+    /// CC0 — bank select MSB (the MIDI 1.0 bank-select message).
+    pub const BANK_MSB: Self = Self(0);
+    /// CC32 — bank select LSB.
+    pub const BANK_LSB: Self = Self(32);
+}
 
 /// A MIDI channel number, `0..=15` (MIDI 1.0 channels 1–16 map to
 /// `0..=15`; MIDI 2.0/UMP channels are the same range per group).
@@ -157,6 +169,45 @@ impl TryFrom<u8> for MidiGroup {
     }
 }
 
+/// A 14-bit registered/assignable controller number (UMP RPN/NRPN),
+/// `0..=0x3FFF` — the `(bank << 7) | index` composition of the two
+/// 7-bit wire fields.
+///
+/// **RT contract:** RT-suitable — `const`, pure.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MidiController14(u16);
+
+impl MidiController14 {
+    /// Largest representable controller number.
+    pub const MAX: u16 = 0x3FFF;
+
+    /// Creates a controller number when `v <= 0x3FFF`.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    pub const fn new(v: u16) -> Result<Self, MidiRangeError> {
+        if v <= Self::MAX {
+            Ok(Self(v))
+        } else {
+            Err(MidiRangeError::Controller14(v))
+        }
+    }
+
+    /// The raw controller number.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+impl TryFrom<u16> for MidiController14 {
+    type Error = MidiRangeError;
+    fn try_from(v: u16) -> Result<Self, Self::Error> {
+        Self::new(v)
+    }
+}
+
 /// The reason a raw value failed range validation.
 ///
 /// **RT contract:** RT-suitable — `Copy` value type.
@@ -173,6 +224,10 @@ pub enum MidiRangeError {
     Controller(u8),
     /// Program number exceeded 127.
     Program(u8),
+    /// Bank-select value exceeded 127.
+    BankSelect(u8),
+    /// 14-bit controller number exceeded `0x3FFF`.
+    Controller14(u16),
 }
 
 impl core::fmt::Display for MidiRangeError {
@@ -183,11 +238,222 @@ impl core::fmt::Display for MidiRangeError {
             Self::Key(v) => write!(f, "midi note key out of range: {v}"),
             Self::Controller(v) => write!(f, "midi controller out of range: {v}"),
             Self::Program(v) => write!(f, "midi program out of range: {v}"),
+            Self::BankSelect(v) => write!(f, "midi bank-select value out of range: {v}"),
+            Self::Controller14(v) => write!(f, "midi 14-bit controller out of range: {v}"),
         }
     }
 }
 
 impl core::error::Error for MidiRangeError {}
+
+/// A per-note association id — the canonical form of CLAP `note_id`
+/// (`u32`) and VST3 `noteId` (`i32`, `-1` = none). Wire and ABI
+/// sentinels are normalized to `Option<NoteId>` at the adapter
+/// boundary.
+///
+/// `NoteId` is assigned by the *supplying* side (plugin instance or
+/// ABI); RF never assigns, reuses or reinterprets the value, and ids
+/// from different sources are never compared for equality or order.
+/// MIDI 2.0/UMP wire messages carry no instance id — events decoded
+/// from UMP always have `note_id = None`.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NoteId(pub u32);
+
+/// The identity under which a note-scoped message addresses its note:
+/// `(group, channel, key)` plus an optional supplier-assigned
+/// [`NoteId`]. `note_id = None` matches the wire protocols' own
+/// distinction ability — same-pitch simultaneous notes on one
+/// `(group, channel, key)` share one identity, exactly as UMP/MIDI 1.0
+/// cannot tell them apart.
+///
+/// This is the addressing vocabulary for note-targeted variants
+/// ([`MidiKind::NoteExpression`] and future per-note ABI events); it
+/// also names the identity a [`NoteLedger`]-style tracker would key
+/// on once `note_id = Some` events need ledger tracking.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NoteIdentity {
+    /// UMP group.
+    pub group: MidiGroup,
+    /// Channel.
+    pub channel: MidiChannel,
+    /// Note key.
+    pub key: NoteKey,
+    /// Supplier-assigned note instance id, `None` for wire-derived
+    /// events.
+    pub note_id: Option<NoteId>,
+}
+
+/// The index space of a per-note or RPN/NRPN controller: `Registered`
+/// numbers have MMA/AMEI-defined functions, `Assignable` numbers are
+/// device/application-defined.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MidiControllerSpace {
+    /// Registered controller space (spec-defined functions).
+    Registered,
+    /// Assignable controller space (implementation-defined).
+    Assignable,
+}
+
+impl MidiControllerSpace {
+    /// Stable wire/ABI code: `0` = registered, `1` = assignable.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Registered => 0,
+            Self::Assignable => 1,
+        }
+    }
+
+    /// The space for a wire code, `None` for unassigned values.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Registered),
+            1 => Some(Self::Assignable),
+            _ => None,
+        }
+    }
+}
+
+/// A MIDI 2.0 per-note controller address: an 8-bit index (`0..=255`)
+/// in either the registered or assignable space. This is a separate
+/// index space from MIDI 1.0 [`MidiController`] (`0..=127`) — the two
+/// must not be conflated.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PerNoteController {
+    /// Registered vs assignable index space.
+    pub space: MidiControllerSpace,
+    /// 8-bit controller index.
+    pub index: u8,
+}
+
+/// The kind of a [`MidiKind::NoteExpression`] value — the neutral
+/// vocabulary shared by CLAP `NoteExpressionEvent` and VST3
+/// `kNoteExpressionValueEvent`.
+///
+/// Each kind has its own unit domain (documented per variant); the
+/// canonical value is always a finite `f64` scale. Adapters map their
+/// ABI's expression ids to these kinds and defined-skip ids they do
+/// not model.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum NoteExpressionKind {
+    /// Volume/gain offset. Domain: linear gain factor (`> 0`),
+    /// `1.0` = unity (CLAP `CLAP_NOTE_EXPRESSION_VOLUME`).
+    Volume,
+    /// Stereo pan position. Domain: `0.0` = hard left, `0.5` = center,
+    /// `1.0` = hard right (CLAP `CLAP_NOTE_EXPRESSION_PAN`).
+    Pan,
+    /// Tuning offset in semitones, `-120.0..=+120.0` (CLAP
+    /// `CLAP_NOTE_EXPRESSION_TUNING`).
+    Tuning,
+    /// Vibrato amount. Domain: `0.0..=1.0` (CLAP
+    /// `CLAP_NOTE_EXPRESSION_VIBRATO`).
+    Vibrato,
+    /// Expression (MIDI CC11 analog). Domain: `0.0..=1.0` (CLAP
+    /// `CLAP_NOTE_EXPRESSION_EXPRESSION`).
+    Expression,
+    /// Brightness/timbre amount. Domain: `0.0..=1.0` (CLAP
+    /// `CLAP_NOTE_EXPRESSION_BRIGHTNESS`).
+    Brightness,
+    /// Pressure amount. Domain: `0.0..=1.0` (CLAP
+    /// `CLAP_NOTE_EXPRESSION_PRESSURE`).
+    Pressure,
+}
+
+impl NoteExpressionKind {
+    /// Stable canonical wire code `0..=6` — adapters map ABI ids to
+    /// and from these kinds; the codes are RF's own vocabulary, not
+    /// any ABI's raw ids.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Volume => 0,
+            Self::Pan => 1,
+            Self::Tuning => 2,
+            Self::Vibrato => 3,
+            Self::Expression => 4,
+            Self::Brightness => 5,
+            Self::Pressure => 6,
+        }
+    }
+
+    /// The kind for a canonical wire code, `None` for unassigned
+    /// values.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Volume),
+            1 => Some(Self::Pan),
+            2 => Some(Self::Tuning),
+            3 => Some(Self::Vibrato),
+            4 => Some(Self::Expression),
+            5 => Some(Self::Brightness),
+            6 => Some(Self::Pressure),
+            _ => None,
+        }
+    }
+}
+
+/// A finite `f64` note-expression value — the canonical payload of
+/// [`MidiKind::NoteExpression`]. Non-finite values are rejected at
+/// construction (the same rule parameter values follow), so `Eq`,
+/// `Hash` and wire round-trips stay total.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug)]
+pub struct NoteExpressionValue(f64);
+
+impl NoteExpressionValue {
+    /// Wraps `v` when finite; `None` for NaN/infinite.
+    ///
+    /// **RT contract:** RT-suitable — pure.
+    #[must_use]
+    pub fn new(v: f64) -> Option<Self> {
+        v.is_finite().then_some(Self(v))
+    }
+
+    /// The raw `f64` value.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl PartialEq for NoteExpressionValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for NoteExpressionValue {}
+
+impl core::hash::Hash for NoteExpressionValue {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
+}
 
 /// Canonical value conversion helpers.
 ///
@@ -376,6 +642,109 @@ pub enum MidiKind {
         /// Program number.
         program: MidiProgram,
     },
+    /// MIDI 2.0 per-note controller change (UMP MT `0x4` opcodes
+    /// `0x0`/`0x1`, M2-104-UM §7.4.4). Targets a note number on the
+    /// event's `(group, channel)`; the 8-bit controller index lives
+    /// in its own space ([`PerNoteController`]) — never a MIDI 1.0
+    /// [`MidiController`]. `value` is the raw 32-bit wire data carried
+    /// at canonical `u32` width.
+    ///
+    /// Cannot be produced from MIDI 1.0 wire or ABI traffic.
+    PerNoteControlChange {
+        /// The target note.
+        key: NoteKey,
+        /// Controller address (space + 8-bit index).
+        controller: PerNoteController,
+        /// 32-bit controller data (canonical `u32`).
+        value: u32,
+    },
+    /// MIDI 2.0 per-note pitch bend (UMP MT `0x4` opcode `0x6`,
+    /// §7.4.12). Same 32-bit unsigned-bipolar format as channel
+    /// [`MidiKind::PitchBend`] (center `0x8000_0000`), canonicalized
+    /// to `i32` with `0` at center.
+    PerNotePitchBend {
+        /// The target note.
+        key: NoteKey,
+        /// Canonical signed bend (0 = center).
+        value: i32,
+    },
+    /// MIDI 2.0 per-note management (UMP MT `0x4` opcode `0xF`,
+    /// §7.4.5): detach (`D`) / reset (`S`) of per-note controller
+    /// bindings for the note number. `detach == false && reset ==
+    /// false` is a valid wire message with no defined function and is
+    /// preserved as received.
+    PerNoteManagement {
+        /// The target note.
+        key: NoteKey,
+        /// Detach per-note controllers from previously received notes.
+        detach: bool,
+        /// Reset per-note controllers to default values.
+        reset: bool,
+    },
+    /// The attribute field of a MIDI 2.0 Note On/Off (M2-104-UM Table
+    /// 8): `attribute_type` is the raw 8-bit type (`0x00`–`0x03`
+    /// defined, `0x04`–`0xFF` reserved — reserved values are carried
+    /// for wire-truth, interpretation is the consumer's) and `data`
+    /// the raw 16-bit attribute data. Decoders emit this event
+    /// immediately *before* its note event at the same timestamp.
+    NoteAttribute {
+        /// The note the attribute applies to.
+        key: NoteKey,
+        /// Raw attribute type octet.
+        attribute_type: u8,
+        /// Raw 16-bit attribute data.
+        data: u16,
+    },
+    /// MIDI 2.0 registered/assignable controller (RPN/NRPN) message
+    /// (UMP MT `0x4` opcodes `0x2`/`0x3`, §7.4.7): a 14-bit controller
+    /// number plus 32-bit data — the first-class form of the MIDI 1.0
+    /// CC-pair select + data-entry sequence.
+    RegisteredController {
+        /// Registered (RPN) vs assignable (NRPN) space.
+        space: MidiControllerSpace,
+        /// 14-bit controller number.
+        number: MidiController14,
+        /// 32-bit controller data (canonical `u32`).
+        value: u32,
+    },
+    /// MIDI 2.0 Program Change with bank selection (UMP MT `0x4`
+    /// opcode `0xC` with Bank Valid = 1, §7.4.9). `bank_msb`/`bank_lsb`
+    /// correspond to MIDI 1.0 CC0/CC32; lowering to MIDI 1.0 is the
+    /// explicit conversion's job (CC0 + CC32 + `ProgramChange`), never
+    /// a silent drop of the bank fields.
+    ///
+    /// MIDI 1.0 wire never produces this variant — MIDI 1.0 bank
+    /// select remains the ordinary `ControlChange` + `ProgramChange`
+    /// event sequence.
+    BankedProgramChange {
+        /// Program number.
+        program: MidiProgram,
+        /// Bank select MSB (CC0 equivalent).
+        bank_msb: MidiBankSelect,
+        /// Bank select LSB (CC32 equivalent).
+        bank_lsb: MidiBankSelect,
+    },
+    /// A plugin-ABI note expression (CLAP `NoteExpressionEvent`, VST3
+    /// `kNoteExpressionValueEvent`) in neutral form — or the product
+    /// of an explicit MIDI 2.0 per-note → expression conversion.
+    /// `note_id` carries the supplier-assigned instance id when the
+    /// source ABI has one (`Some`); wire-derived expressions always
+    /// have `note_id = None`.
+    ///
+    /// `value` must be finite — construct via
+    /// [`NoteExpressionValue::new`]; non-finite values are rejected at
+    /// adapter and wire boundaries.
+    NoteExpression {
+        /// The target note.
+        key: NoteKey,
+        /// Supplier-assigned note instance id, `None` when the source
+        /// has none.
+        note_id: Option<NoteId>,
+        /// Expression kind (unit domain per kind).
+        kind: NoteExpressionKind,
+        /// Finite canonical value.
+        value: NoteExpressionValue,
+    },
 }
 
 /// A single MIDI message with its routing (group + channel).
@@ -392,6 +761,19 @@ pub struct MidiEvent {
 }
 
 impl MidiEvent {
+    /// A filler value for fixed-capacity decode buffers — never a
+    /// meaningful event (group/channel `0`, `NoteOff` key `0`
+    /// velocity `0`). Only slots `< event_count` of a decode result
+    /// are ever observed.
+    pub(crate) const PLACEHOLDER: Self = Self {
+        group: MidiGroup(0),
+        channel: MidiChannel(0),
+        kind: MidiKind::NoteOff {
+            key: NoteKey(0),
+            velocity: 0,
+        },
+    };
+
     /// The identity under which note state is tracked.
     ///
     /// **RT contract:** RT-suitable — `const`, pure.
@@ -431,6 +813,38 @@ impl MidiEvent {
     #[must_use]
     pub const fn is_note_off(&self) -> bool {
         matches!(self.effective_note_state(), Some(false))
+    }
+
+    /// The [`NoteIdentity`] this event addresses, or `None` for
+    /// channel-scoped messages (control change, program change,
+    /// channel pressure, pitch bend, registered controller, banked
+    /// program change).
+    ///
+    /// Every note-keyed variant resolves here; `note_id` is `Some`
+    /// only for [`MidiKind::NoteExpression`] events whose source ABI
+    /// supplied an instance id — UMP-decoded events always report
+    /// `note_id = None`.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn note_identity(&self) -> Option<NoteIdentity> {
+        let (key, note_id) = match self.kind {
+            MidiKind::NoteOn { key, .. }
+            | MidiKind::NoteOff { key, .. }
+            | MidiKind::PolyPressure { key, .. }
+            | MidiKind::PerNoteControlChange { key, .. }
+            | MidiKind::PerNotePitchBend { key, .. }
+            | MidiKind::PerNoteManagement { key, .. }
+            | MidiKind::NoteAttribute { key, .. } => (key, None),
+            MidiKind::NoteExpression { key, note_id, .. } => (key, note_id),
+            _ => return None,
+        };
+        Some(NoteIdentity {
+            group: self.group,
+            channel: self.channel,
+            key,
+            note_id,
+        })
     }
 }
 

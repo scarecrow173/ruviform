@@ -46,6 +46,10 @@ pub(crate) const SWP_NOSIZE: u32 = 0x0001;
 pub(crate) const SWP_NOMOVE: u32 = 0x0002;
 pub(crate) const SWP_NOZORDER: u32 = 0x0004;
 pub(crate) const SWP_NOACTIVATE: u32 = 0x0010;
+/// `HWND_NOTOPMOST` z-order anchor for `set_window_pos` — drops the
+/// window out of the topmost band (the `u64` spelling of
+/// `(HWND)0xFFFFFFFE`; `u64::MAX` is `HWND_TOPMOST`).
+pub(crate) const HWND_NOTOPMOST: u64 = u64::MAX - 1;
 
 /// `ShowWindow` command aliases kept local so call sites read as the
 /// case vocabulary (`show`/`hide`/`minimize`/`restore`).
@@ -362,6 +366,19 @@ pub(crate) fn find_child_by_class(parent: u64, class: &str) -> Option<u64> {
         .find(|&hwnd| class_name_eq(hwnd, &needle))
 }
 
+/// `GetAncestor(hwnd, GA_ROOT)` — the top-level ancestor of any
+/// window in the hit chain, so a `WindowFromPoint` hit on a plugin
+/// *child* can be attributed to the container it belongs to.
+pub(crate) fn root_ancestor(hwnd: u64) -> u64 {
+    // SAFETY: pure query; failure/loops answer the input hwnd.
+    let root = unsafe { GetAncestor(hwnd as HWND, GA_ROOT) };
+    if root.is_null() {
+        hwnd
+    } else {
+        root as usize as u64
+    }
+}
+
 /// Owning PID of an opaque handle (`GetWindowThreadProcessId`
 /// out-param).
 pub(crate) fn window_pid(hwnd: u64) -> u32 {
@@ -578,4 +595,307 @@ pub(crate) fn pump_messages() -> bool {
 pub(crate) unsafe fn def_window_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
     // SAFETY: pass-through to the system default handler.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 (RF#1242 Interaction fidelity slice): real OS input injection and
+// focus/thread-state observation. Everything below feeds the `input.rs`
+// lane's measurement oracles — injection goes through `SendInput` (the same
+// queue physical input uses), observation reads window state back through
+// query-only APIs plus the fixture's opt-in message recorder.
+// ---------------------------------------------------------------------------
+
+use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+use windows_sys::Win32::System::Threading::AttachThreadInput;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, GetKeyboardState, INPUT, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput, ToUnicode,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GA_ROOT, GUITHREADINFO, GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SetForegroundWindow,
+};
+
+/// Modifier virtual-key codes used by the input lane (wParam/`wVk`
+/// space). Letter keys are passed as their ASCII code point.
+pub(crate) const VK_SHIFT: u16 = 0x10;
+pub(crate) const VK_CONTROL: u16 = 0x11;
+pub(crate) const VK_MENU: u16 = 0x12;
+
+/// Window messages the input lane posts or observes on the dock.
+pub(crate) const WM_KEYDOWN_MSG: u32 = 0x0100;
+pub(crate) const WM_KEYUP_MSG: u32 = 0x0101;
+pub(crate) const WM_LBUTTONDOWN_MSG: u32 = 0x0201;
+pub(crate) const WM_LBUTTONUP_MSG: u32 = 0x0202;
+
+/// `GetGUIThreadInfo` snapshot — the per-thread focus/active/capture
+/// ownership oracle for the C2.7 focus-ownership measurements.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct GuiThreadInfo {
+    pub flags: u32,
+    pub hwnd_active: u64,
+    pub hwnd_focus: u64,
+    pub hwnd_capture: u64,
+    pub hwnd_menu_owner: u64,
+    pub hwnd_caret: u64,
+}
+
+/// Which physical button a mouse injection targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MouseButton {
+    Left,
+    Right,
+}
+
+impl MouseButton {
+    fn down_flag(self) -> u32 {
+        match self {
+            Self::Left => MOUSEEVENTF_LEFTDOWN,
+            Self::Right => MOUSEEVENTF_RIGHTDOWN,
+        }
+    }
+    fn up_flag(self) -> u32 {
+        match self {
+            Self::Left => MOUSEEVENTF_LEFTUP,
+            Self::Right => MOUSEEVENTF_RIGHTUP,
+        }
+    }
+}
+
+/// Number of `INPUT` records `SendInput` accepted (0 = total
+/// rejection — the lane records the count, never assumes delivery).
+fn send_inputs(inputs: &[INPUT]) -> u32 {
+    if inputs.is_empty() {
+        return 0;
+    }
+    // SAFETY: `inputs` is a live slice of fully initialized `INPUT`
+    // records; `cbSize` is the ABI-required element stride and
+    // `cInputs` the record count.
+    unsafe {
+        SendInput(
+            u32::try_from(inputs.len()).unwrap_or(u32::MAX),
+            inputs.as_ptr(),
+            size_of::<INPUT>() as i32,
+        )
+    }
+}
+
+fn keyboard_input(vk: u16, down: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if down { 0 } else { KEYEVENTF_KEYUP },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn mouse_input(dx: i32, dy: i32, data: u32, flags: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+/// Injects one real keyboard event through `SendInput` — physical-
+/// input-equivalent delivery into the foreground thread's queue.
+/// Returns the accepted record count (1 on success).
+pub(crate) fn inject_key(vk: u16, down: bool) -> u32 {
+    send_inputs(&[keyboard_input(vk, down)])
+}
+
+/// Injects a modifier+key chord as one `SendInput` batch so no other
+/// thread can interleave between the modifier and the key.
+pub(crate) fn inject_chord(vk: u16, modifiers: &[u16]) -> u32 {
+    let mut inputs: Vec<INPUT> = modifiers.iter().map(|m| keyboard_input(*m, true)).collect();
+    inputs.push(keyboard_input(vk, true));
+    inputs.push(keyboard_input(vk, false));
+    inputs.extend(modifiers.iter().rev().map(|m| keyboard_input(*m, false)));
+    send_inputs(&inputs)
+}
+
+/// Virtual-screen bounds for `MOUSEEVENTF_ABSOLUTE` normalization —
+/// `SendInput` absolute mouse coords span 0..=65535 across the whole
+/// virtual desktop, not per-monitor pixels.
+pub(crate) fn virtual_screen() -> (i32, i32, i32, i32) {
+    // SAFETY: `GetSystemMetrics` is a pure query.
+    unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    }
+}
+
+/// Moves the real cursor to virtual-screen pixel `(x, y)` via an
+/// absolute `SendInput` mouse-move — the same path a physical mouse
+/// takes, so `WM_MOUSEMOVE`/`WM_SETCURSOR` hit-testing runs for real.
+pub(crate) fn inject_mouse_move(x: i32, y: i32) -> u32 {
+    let (vx, vy, vw, vh) = virtual_screen();
+    if vw <= 1 || vh <= 1 {
+        return 0;
+    }
+    let nx = (i64::from(x - vx) * 65535 / (i64::from(vw) - 1)) as i32;
+    let ny = (i64::from(y - vy) * 65535 / (i64::from(vh) - 1)) as i32;
+    send_inputs(&[mouse_input(
+        nx,
+        ny,
+        0,
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+    )])
+}
+
+/// Injects a real mouse-button down/up at the cursor's current
+/// position (move first with [`inject_mouse_move`]).
+pub(crate) fn inject_mouse_button(button: MouseButton, down: bool) -> u32 {
+    send_inputs(&[mouse_input(
+        0,
+        0,
+        0,
+        if down {
+            button.down_flag()
+        } else {
+            button.up_flag()
+        },
+    )])
+}
+
+/// Injects a real wheel event at the cursor's current position.
+/// `delta` is the wheel delta in `WHEEL_DELTA` units (120 = one
+/// notch, positive = away from user).
+pub(crate) fn inject_wheel(delta: i32) -> u32 {
+    send_inputs(&[mouse_input(0, 0, delta as u32, MOUSEEVENTF_WHEEL)])
+}
+
+/// Posts a message to `hwnd`'s owning thread queue — the
+/// synthetic-but-not-wire control arm: it exercises the real window
+/// procedure path without `SendInput`, proving the fixture recorder
+/// sees message traffic that never traversed the OS input pipeline.
+pub(crate) fn post_message(hwnd: u64, msg: u32, wparam: usize, lparam: isize) -> bool {
+    // SAFETY: `PostMessageW` is async-safe on any valid HWND; a dead
+    // handle is a defined `FALSE` return.
+    unsafe { PostMessageW(hwnd as HWND, msg, wparam, lparam) != 0 }
+}
+
+/// `GetGUIThreadInfo` for `tid` — the focus/active/capture oracle.
+/// Returns `None` when the thread has no GUI queue or the call fails.
+pub(crate) fn gui_thread_info(tid: u32) -> Option<GuiThreadInfo> {
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..GUITHREADINFO::default()
+    };
+    // SAFETY: `info` is a valid out-param sized via `cbSize`.
+    if unsafe { GetGUIThreadInfo(tid, &raw mut info) } == 0 {
+        return None;
+    }
+    Some(GuiThreadInfo {
+        flags: info.flags,
+        hwnd_active: info.hwndActive as usize as u64,
+        hwnd_focus: info.hwndFocus as usize as u64,
+        hwnd_capture: info.hwndCapture as usize as u64,
+        hwnd_menu_owner: info.hwndMenuOwner as usize as u64,
+        hwnd_caret: info.hwndCaret as usize as u64,
+    })
+}
+
+/// Owning thread id of `hwnd` (0 on failure).
+pub(crate) fn window_thread_id(hwnd: u64) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a valid out-param; pure query.
+    unsafe { GetWindowThreadProcessId(hwnd as HWND, &raw mut pid) }
+}
+
+/// The current foreground window handle (0 = none).
+pub(crate) fn foreground_window() -> u64 {
+    // SAFETY: pure query.
+    unsafe { GetForegroundWindow() as usize as u64 }
+}
+
+/// Attempts `SetForegroundWindow` — the OS enforces foreground-lock
+/// rules; the return value is recorded, never assumed.
+pub(crate) fn set_foreground_window(hwnd: u64) -> bool {
+    // SAFETY: valid HWND argument; failure is a defined `FALSE`.
+    unsafe { SetForegroundWindow(hwnd as HWND) != 0 }
+}
+
+/// Attaches (`attach=true`) or detaches this thread's input queue
+/// from `tid`'s — the documented cross-thread `SetFocus`/
+/// `SetForegroundWindow` workaround the lane measures honestly.
+pub(crate) fn attach_thread_input(tid: u32, attach: bool) -> bool {
+    // SAFETY: thread ids from `window_thread_id`; failure is a
+    // defined `FALSE`.
+    unsafe { AttachThreadInput(GetCurrentThreadId(), tid, i32::from(attach)) != 0 }
+}
+
+/// This thread's focused window (0 = none).
+pub(crate) fn get_focus() -> u64 {
+    // SAFETY: pure query.
+    unsafe { GetFocus() as usize as u64 }
+}
+
+/// `ScreenToClient` for a screen point — the coordinate-transform
+/// oracle's client-space leg (works on foreign-process HWNDs).
+pub(crate) fn screen_to_client(hwnd: u64, x: i32, y: i32) -> Option<(i32, i32)> {
+    let mut pt = POINT { x, y };
+    // SAFETY: `pt` is a valid in/out param; dead handles return FALSE.
+    if unsafe { ScreenToClient(hwnd as HWND, &raw mut pt) } == 0 {
+        None
+    } else {
+        Some((pt.x, pt.y))
+    }
+}
+
+/// `GetKeyState` for `vk` — the sign bit is the "currently down"
+/// indicator the dock relay reads for modifier translation.
+pub(crate) fn key_state_down(vk: u16) -> bool {
+    // SAFETY: pure query; any i32 VK is defined.
+    unsafe { GetKeyState(i32::from(vk)) < 0 }
+}
+
+/// Translates `vk` to the character it would produce under the
+/// current keyboard state — `ToUnicode` with a live
+/// `GetKeyboardState` snapshot, matching what `WM_CHAR` would carry.
+pub(crate) fn vk_to_unicode_char(vk: u16) -> Option<char> {
+    let mut state = [0u8; 256];
+    // SAFETY: `state` is a valid 256-byte keyboard-state buffer.
+    if unsafe { GetKeyboardState(state.as_mut_ptr()) } == 0 {
+        return None;
+    }
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) };
+    let mut buf = [0u16; 8];
+    // SAFETY: buffers are valid; `ToUnicode` returns the units
+    // written (negative = dead-key pending).
+    let n = unsafe {
+        ToUnicode(
+            u32::from(vk),
+            scan,
+            state.as_ptr(),
+            buf.as_mut_ptr(),
+            i32::try_from(buf.len()).unwrap_or(i32::MAX),
+            0,
+        )
+    };
+    if n <= 0 {
+        return None;
+    }
+    char::from_u32(u32::from(buf[0]))
 }
