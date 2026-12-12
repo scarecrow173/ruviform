@@ -64,9 +64,11 @@ default feature 集合に含まない `host` を有効化すると、host 側 br
 落とす構造的 back-pressure を持たせる。バッファは `prepare` で事前確保され
 RT パスは再確保しない。`process` 終了後、バッファ内容を
 `adapt::translate_output_event` で中立 `Event` へ翻訳する — `ParamValue` は
-パラメータ探索 + 既存の正規化、`Midi`/`Midi2` は入力パスと同一の
-`translate_midi_event`、構造 note（`NoteOn`/`NoteOff`）は canonical `Midi`
-ノート写像へ畳み込む。翻訳結果は `frame_offset` で安定ソートして有界
+パラメータ探索 + 既存の正規化、構造 note（`NoteOn`/`NoteOff`）は canonical
+`Midi` ノート写像へ畳み込む。`Midi`/`Midi2` は単一 `Event` 形に収まらない
+（1 入力イベントが複数 canonical イベントへ展開し得る）ため、host 側の
+`collect_midi_reports` が共有 `UmpDecoder` 経由でバッチ翻訳する
+（入力パスと同一の decode 権威 — Issue #317）。翻訳結果は `frame_offset` で安定ソートして有界
 `pending_reports`（`MAX_EVENTS_PER_BLOCK`、未 drain 時の溢れは defined drop
 として計数）へ積み、`drain_output_reports`（非 RT、呼び出し側 `Vec` への
 `append`）で消費者へ引き渡す。未サポート/不正イベント、未知パラメータ、

@@ -57,19 +57,14 @@ Issue #317（RF-MIDI-F01、種別: 実装）は、MIDI 2.0 UMP transport / event
 | `MidiSupport { Unknown, Unsupported, Supported }` | 同上 | device 側 3 値 honesty |
 | `AdapterCapability`（`midi_channel_voice` / `midi_ump` / `note_expression` / `midi_sysex` 等）+ `CapabilityLevel` | `ruviform-audio-plugin-bridge::cap` | plugin 側 capability（5 値 honesty、Verified のみ supported 扱い） |
 | `EventKind::Midi(MidiEvent)` / `Event` / `EventList` / `merge_call_events` | `ruviform-plugin-core` | plugin 境界の中立イベントと bounded merge |
-| `translate_midi_event` / `translate_output_event` | `ruviform-plugin-clap::adapt` | CLAP 境界。既に `CoreEventSpace::Midi`（MIDI1 bytes）と `CoreEventSpace::Midi2`（UMP）の入力を受理 |
+| `decode_clap_midi`（`Midi`/`Midi2` → canonical `MidiKind`、入力 `translate_events` と report `collect_midi_reports` の両方向）/ `translate_output_event`（`ParamValue`・構造 note 等の残り report kind のみ — `Midi`/`Midi2` は単一 `Event` 形に収まらず batch 経路へ分離） | `ruviform-plugin-clap::adapt` / `ruviform-plugin-clap::host` | CLAP 境界。`CoreEventSpace::Midi`（MIDI1 bytes）は stateless な `clap_midi1_event`/`midi1_channel_voice` で、`CoreEventSpace::Midi2`（UMP packet 全 word）は CLAP `port_index` 別の `UmpDecoderPool`（decoder 契約「1 decoder = 1 port/stream」に従う per-port `UmpDecoder`）で canonical `MidiKind` へ写像 |
 | WinMM raw FFI backend（`MIM_MOREDATA` / `dwParam2` timestamp） | `docs/adr/select-midi-input-backend.md` | 現行 MIDI input backend。UMP 非対応（後述・要実測） |
 
 ### 現行コードの UMP 対応状況
 
-CLAP adapter の `translate_midi_event` は既に UMP word を解釈する。MT `0x2`（MIDI 1.0 Channel Voice in UMP）は verbatim 変換、MT `0x4`（MIDI 2.0 Channel Voice）は共有 opcode（status 上位 nibble `0x8`–`0xE`）を `MidiValue` canonical へ widening して変換し、それ以外の MT / opcode は defined skip（カウント付き）である。VST3 は IEventList 経路がなく counted defined-drop である。
+CLAP adapter の `decode_clap_midi` は共有 `UmpDecoder`（`ruviform-media-core::midi2`）へ移行済みであり、plugin 入力（`translate_events`）と plugin→host report（`collect_output_reports`）の両方向が同一の decode 権威を使う。`CoreEventSpace::Midi` の MIDI1 bytes は stateless な `clap_midi1_event`/`midi1_channel_voice` で処理し `UmpDecoder` には到達しない。`CoreEventSpace::Midi2` のみが `UmpDecoder` に届き、dialect state は decoder 契約（1 decoder = 1 port/stream）に従い CLAP `port_index` 別の `UmpDecoderPool` で分離される（pool 範囲外の port_index は packet 毎の fresh decode — valid stream の decode は同一で、cross-packet dialect 追跡のみ緩和）。MT `0x2` は verbatim 変換、MT `0x4` は共有 opcode と per-note / attribute / banked program change / registered controller を canonical `MidiKind` へ写像し、それ以外の MT / opcode は defined skip（report 経路では per-message カウンタ付き）である。VST3 は IEventList 経路がなく counted defined-drop である。
 
-現行実装には本契約が禁止する silent loss が 2 点ある。いずれも impl Slice で修正する既知 gap であり、契約側で先に規則を固定する。
-
-- MT `0x4` opcode `0xC`（Program Change）は Bank MSB/LSB（各7bit、MIDI1 CC0/CC32 相当）と Bank Valid flag を運ぶが、現行 adapter は program number のみを `MidiKind::ProgramChange` へ写像し bank 情報を読み捨てる（D3・D4 の `BankedProgramChange` で保全する）。
-- MT `0x4` Note On/Off の attribute field（type 8bit + data 16bit）は現行「defined narrowing（model なしの drop）」であり、本契約では `MidiKind::NoteAttribute` event として保全する（D4）。
-
-この既存実装は「UMP transport の一部を既に受理する」段階であり、本設計はその先に必要な product-neutral 契約（per-note / MPE / capability / conversion / timestamp）を定義する。
+かつての silent loss 2 点はいずれも解消済み: MT `0x4` opcode `0xC` の Bank MSB/LSB は `MidiKind::BankedProgramChange` へ保全され、Note On/Off の attribute field は note 直前の `MidiKind::NoteAttribute` event として causal order で届く。残る gap は canonical→CLAP の *encode* 方向（`push_events`）で、MIDI2-only variant は依然 MIDI 1.0 channel-voice のみへ落ち、feature 宣言も encode slice まで据え置かれる（D8 の declared-vs-skip 規則）。
 
 ## Scope
 

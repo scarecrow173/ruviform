@@ -495,9 +495,14 @@ impl<'a> PluginAudioProcessor<'a, GainShared, GainMainThread<'a>> for GainAudioP
     fn reset(&mut self) {
         // CLAP `reset` clears processing state but not parameter
         // values — the gain state *is* the parameter value, so reset
-        // resyncs from the authoritative mirror.
+        // resyncs from the authoritative mirror. The UMP dialect
+        // state is stream state: a reset is the host's stream
+        // discontinuity signal, so per-group dialects restart
+        // undetermined rather than rejecting a legitimate dialect
+        // switch as a mix.
         self.processor
             .set_gain_plain(self.shared.gain_mirror.load());
+        self.scratch.reset_ump();
     }
 
     fn start_processing(&mut self) -> Result<(), PluginError> {
