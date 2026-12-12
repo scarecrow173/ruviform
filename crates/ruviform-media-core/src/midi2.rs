@@ -614,12 +614,17 @@ impl UmpDecoder {
 pub const UMP_PENDING_ATTRIBUTE_CAPACITY: usize = 128;
 
 /// One pending note attribute awaiting its Note On/Off — the
-/// `(group, channel, key)` target packed into `target` plus the raw
-/// attribute fields carried verbatim into the note packet.
+/// `(group, channel, key)` target packed into `target`, the frame
+/// offset it was encoded at, plus the raw attribute fields carried
+/// verbatim into the note packet.
 #[derive(Copy, Clone)]
 struct PendingAttribute {
     /// `group:4 | channel:4 | key:7` packed — 15 bits used.
     target: u16,
+    /// Frame offset the attribute event carried — the wire's
+    /// attribute→note contract is same-timestamp, so only a note at
+    /// this exact offset may consume the attribute.
+    frame: u32,
     /// Raw attribute type octet (M2-104-UM Table 8).
     attribute_type: u8,
     /// Raw 16-bit attribute data.
@@ -698,13 +703,14 @@ pub enum UmpEncode {
 /// [`MidiKind::NoteAttribute`] has no packet of its own — the
 /// attribute is an inline field of the Note On/Off message (Table
 /// 8). The encoder holds it as pending state keyed by
-/// `(group, channel, key)` and merges it into the next note packet
-/// for that target, preserving the wire's attribute→note causal
-/// order. Pending state is transient: one encoder serves one stream
-/// segment (e.g. one block — the attribute→note contract shares a
-/// frame offset, so a legitimate pair cannot straddle a boundary),
-/// and attributes still pending at stream end are the caller's
-/// defined-skip accounting via [`Self::pending_count`].
+/// `(group, channel, key)` *and* the frame offset it arrived at,
+/// and merges it into the next note packet for that target at the
+/// same offset, preserving the wire's same-timestamp
+/// attribute→note causal order. An attribute met by a note at a
+/// different offset, or still pending at stream end, is a counted
+/// defined skip — never silently merged across time. Pending state
+/// is transient: one encoder serves one stream segment (e.g. one
+/// block), and [`Self::reset`] clears it on discontinuity.
 ///
 /// **RT contract:** RT-suitable — fixed-capacity state
 /// (`UMP_PENDING_ATTRIBUTE_CAPACITY` entries), `encode` is bounded
@@ -764,8 +770,11 @@ impl UmpEncoder {
     }
 
     /// Whether a pending attribute waits for a note on
-    /// `(group, channel, key)` — lets a caller route that note
-    /// through [`Self::encode`] so the attribute is not stranded.
+    /// `(group, channel, key)` *at `frame_offset`* — lets a caller
+    /// route that note through [`Self::encode`] so the attribute is
+    /// not stranded. An attribute pending at a different offset does
+    /// not qualify: it can never meet its note and expires as a
+    /// counted skip instead of being merged across time.
     ///
     /// **RT contract:** RT-suitable — bounded `O(capacity)` scan.
     #[must_use]
@@ -774,9 +783,13 @@ impl UmpEncoder {
         group: MidiGroup,
         channel: MidiChannel,
         key: NoteKey,
+        frame_offset: u32,
     ) -> bool {
         let target = pending_target(group.get(), channel.get(), key.get());
-        self.pending_slot(target).is_some()
+        self.pending
+            .iter()
+            .flatten()
+            .any(|attr| attr.target == target && attr.frame == frame_offset)
     }
 
     /// Index of the pending attribute for `target`, if held.
@@ -795,53 +808,39 @@ impl UmpEncoder {
 
     /// Encodes one canonical event to its UMP MT `0x4` packet.
     ///
-    /// Shared channel-voice kinds encode at canonical width — the
-    /// 32-bit data fields carry verbatim, while the 16-bit
+    /// `frame_offset` is the event's position within the block or
+    /// stream segment the encoder serves — the same clock the
+    /// attribute→note causal contract is stated in. Shared
+    /// channel-voice kinds encode at canonical width — the 32-bit
+    /// data fields carry verbatim, while the 16-bit
     /// velocity/attribute-data fields narrow via
     /// [`MidiValue::as_u16`] (the documented round-to-nearest
     /// narrowing — exact for every value that originated from a
     /// ≤ 16-bit source). [`MidiKind::NoteOn`] / [`MidiKind::NoteOff`]
-    /// merge any pending attribute for their `(group, channel, key)`
-    /// into the packet's attribute fields — the wire's
-    /// attribute→note causal order preserved.
+    /// merge a pending attribute for their `(group, channel, key)`
+    /// into the packet's attribute fields only when it was encoded
+    /// at the *same* `frame_offset` — the wire's same-timestamp
+    /// attribute→note order. A pending attribute met by a note at a
+    /// different offset can never be its note: it expires as a
+    /// counted defined skip and the note encodes without it.
     ///
     /// **RT contract:** RT-suitable — bounded
     /// `O(UMP_PENDING_ATTRIBUTE_CAPACITY)` table scan, no allocation.
-    pub fn encode(&mut self, event: &MidiEvent) -> UmpEncode {
+    pub fn encode(&mut self, event: &MidiEvent, frame_offset: u32) -> UmpEncode {
         let group = event.group.get();
         let channel = event.channel.get();
         match event.kind {
             MidiKind::NoteOn { key, velocity } => {
-                self.encode_note(group, channel, 0x9, key, velocity)
+                self.encode_note(group, channel, 0x9, key, velocity, frame_offset)
             }
             MidiKind::NoteOff { key, velocity } => {
-                self.encode_note(group, channel, 0x8, key, velocity)
+                self.encode_note(group, channel, 0x8, key, velocity, frame_offset)
             }
-            // 0x0 Registered / 0x1 Assignable Per-Note Controller:
-            // index16 = [r:1][note:7][ctrl:8].
             MidiKind::PerNoteControlChange {
                 key,
                 controller,
                 value,
-            } => {
-                let opcode = match controller.space {
-                    MidiControllerSpace::Registered => 0x0,
-                    MidiControllerSpace::Assignable => 0x1,
-                };
-                if controller.space == MidiControllerSpace::Registered
-                    && !is_registered_per_note_controller(controller.index)
-                {
-                    self.skipped += 1;
-                    return UmpEncode::Skipped;
-                }
-                packet(
-                    group,
-                    channel,
-                    opcode,
-                    note_index16(key.get(), controller.index),
-                    value,
-                )
-            }
+            } => self.encode_per_note_cc(group, channel, key, controller, value),
             // 0x2 Registered (RPN) / 0x3 Assignable (NRPN) Controller:
             // index16 = [r:1][bank:7][r:1][index:7] → 14-bit number.
             MidiKind::RegisteredController {
@@ -921,7 +920,14 @@ impl UmpEncoder {
                 key,
                 attribute_type,
                 data,
-            } => self.store_pending(group, channel, key.get(), attribute_type, data),
+            } => self.store_pending(
+                group,
+                channel,
+                key.get(),
+                attribute_type,
+                data,
+                frame_offset,
+            ),
             // Plugin-ABI-only vocabulary — no UMP form exists. The
             // match is exhaustive (same-crate convention as
             // `lower_event`): a future `MidiKind` variant fails to
@@ -934,10 +940,45 @@ impl UmpEncoder {
         }
     }
 
+    /// Per-Note Controller encode — opcode `0x0` Registered /
+    /// `0x1` Assignable; index16 = `[r:1][note:7][ctrl:8]`. A
+    /// registered index outside Appendix A's allocation is a counted
+    /// defined skip.
+    fn encode_per_note_cc(
+        &mut self,
+        group: u8,
+        channel: u8,
+        key: NoteKey,
+        controller: PerNoteController,
+        value: u32,
+    ) -> UmpEncode {
+        if controller.space == MidiControllerSpace::Registered
+            && !is_registered_per_note_controller(controller.index)
+        {
+            self.skipped += 1;
+            return UmpEncode::Skipped;
+        }
+        let opcode = match controller.space {
+            MidiControllerSpace::Registered => 0x0,
+            MidiControllerSpace::Assignable => 0x1,
+        };
+        packet(
+            group,
+            channel,
+            opcode,
+            note_index16(key.get(), controller.index),
+            value,
+        )
+    }
+
     /// Note On/Off encode (`opcode` `0x8`/`0x9`): merges the pending
     /// attribute for `(group, channel, key)` — the wire's
     /// attribute→note causal order — into the packet's attribute
-    /// fields (`attribute_type 0x00`, `data 0` when none waits).
+    /// fields (`attribute_type 0x00`, `data 0` when none waits). The
+    /// merge requires the attribute's stored `frame_offset` to equal
+    /// this note's: an attribute waiting at another offset is
+    /// expired — removed and counted as a defined skip — because the
+    /// same-timestamp contract says it can never belong to this note.
     fn encode_note(
         &mut self,
         group: u8,
@@ -945,10 +986,16 @@ impl UmpEncoder {
         opcode: u8,
         key: NoteKey,
         velocity: u32,
+        frame_offset: u32,
     ) -> UmpEncode {
-        let (attribute_type, data) = self
-            .take_pending(group, channel, key.get())
-            .map_or((0, 0), |attr| (attr.attribute_type, attr.data));
+        let (attribute_type, data) = match self.take_pending(group, channel, key.get()) {
+            Some(attr) if attr.frame == frame_offset => (attr.attribute_type, attr.data),
+            Some(_) => {
+                self.skipped += 1;
+                (0, 0)
+            }
+            None => (0, 0),
+        };
         let velocity16 = u32::from(MidiValue::as_u16(velocity));
         UmpEncode::Packet {
             words: [
@@ -964,11 +1011,11 @@ impl UmpEncoder {
     }
 
     /// Stores a [`MidiKind::NoteAttribute`] as pending state for its
-    /// `(group, channel, key)` target. A same-target attribute already
-    /// waiting can never meet its note — its note would have consumed
-    /// it first — so the displaced attribute is a counted defined
-    /// loss and the latest wins. A full table rejects the incoming
-    /// attribute as a counted defined skip.
+    /// `(group, channel, key)` target at `frame_offset`. A same-target
+    /// attribute already waiting can never meet its note — its note
+    /// would have consumed it first — so the displaced attribute is a
+    /// counted defined loss and the latest wins. A full table rejects
+    /// the incoming attribute as a counted defined skip.
     fn store_pending(
         &mut self,
         group: u8,
@@ -976,9 +1023,11 @@ impl UmpEncoder {
         key: u8,
         attribute_type: u8,
         data: u16,
+        frame_offset: u32,
     ) -> UmpEncode {
         let attr = PendingAttribute {
             target: pending_target(group, channel, key),
+            frame: frame_offset,
             attribute_type,
             data,
         };
@@ -2426,7 +2475,7 @@ mod tests {
         let mut enc = UmpEncoder::new();
         let mut words = Vec::new();
         for event in input {
-            match enc.encode(event) {
+            match enc.encode(event, 0) {
                 UmpEncode::Packet { words: packet } => words.extend_from_slice(&packet),
                 UmpEncode::PendingAttribute | UmpEncode::Skipped => {}
             }
@@ -2582,12 +2631,13 @@ mod tests {
             },
         );
         assert_eq!(
-            enc.encode(&attribute),
+            enc.encode(&attribute, 8),
             UmpEncode::PendingAttribute,
             "the attribute has no packet of its own"
         );
-        assert!(enc.has_pending_attribute(group(1), channel(2), key(60)));
-        assert!(!enc.has_pending_attribute(group(1), channel(2), key(61)));
+        assert!(enc.has_pending_attribute(group(1), channel(2), key(60), 8));
+        assert!(!enc.has_pending_attribute(group(1), channel(2), key(60), 9));
+        assert!(!enc.has_pending_attribute(group(1), channel(2), key(61), 8));
         let note = ev(
             1,
             2,
@@ -2596,7 +2646,7 @@ mod tests {
                 velocity: MidiValue::from_u16(0x5678),
             },
         );
-        let UmpEncode::Packet { words } = enc.encode(&note) else {
+        let UmpEncode::Packet { words } = enc.encode(&note, 8) else {
             panic!("note must encode a packet");
         };
         // Decode the packet: attribute immediately before its note.
@@ -2628,7 +2678,7 @@ mod tests {
                 data: 7,
             },
         );
-        let _ = enc.encode(&attribute);
+        let _ = enc.encode(&attribute, 0);
         // A note on a different key must not consume the attribute.
         let other = ev(
             0,
@@ -2638,7 +2688,7 @@ mod tests {
                 velocity: 0,
             },
         );
-        let UmpEncode::Packet { words } = enc.encode(&other) else {
+        let UmpEncode::Packet { words } = enc.encode(&other, 0) else {
             panic!("note must encode a packet");
         };
         assert_eq!(words[0] & 0xFF, 0, "no attribute type merged");
@@ -2652,12 +2702,115 @@ mod tests {
                 velocity: 0,
             },
         );
-        let UmpEncode::Packet { words } = enc.encode(&note) else {
+        let UmpEncode::Packet { words } = enc.encode(&note, 0) else {
             panic!("note must encode a packet");
         };
         assert_eq!(words[0] & 0xFF, 0x01);
         assert_eq!(words[1] & 0xFFFF, 7);
         assert_eq!(enc.pending_count(), 0);
+    }
+
+    #[test]
+    fn pending_attribute_expires_across_frame_offsets() {
+        let mut enc = UmpEncoder::new();
+        let attribute = ev(
+            0,
+            0,
+            MidiKind::NoteAttribute {
+                key: key(60),
+                attribute_type: 0x02,
+                data: 9,
+            },
+        );
+        assert_eq!(enc.encode(&attribute, 0), UmpEncode::PendingAttribute);
+        // The note arrives at a different offset — the attribute's
+        // same-timestamp window has passed: counted skip, clean note.
+        let note = ev(
+            0,
+            0,
+            MidiKind::NoteOn {
+                key: key(60),
+                velocity: 0,
+            },
+        );
+        let UmpEncode::Packet { words } = enc.encode(&note, 8) else {
+            panic!("note must encode a packet");
+        };
+        assert_eq!(words[0] & 0xFF, 0, "expired attribute must not merge");
+        assert_eq!(enc.skipped(), 1);
+        assert_eq!(enc.pending_count(), 0);
+        // A same-offset pair still merges.
+        let attribute = ev(
+            0,
+            0,
+            MidiKind::NoteAttribute {
+                key: key(62),
+                attribute_type: 0x01,
+                data: 4,
+            },
+        );
+        let _ = enc.encode(&attribute, 16);
+        let note = ev(
+            0,
+            0,
+            MidiKind::NoteOn {
+                key: key(62),
+                velocity: 0,
+            },
+        );
+        let UmpEncode::Packet { words } = enc.encode(&note, 16) else {
+            panic!("note must encode a packet");
+        };
+        assert_eq!(words[0] & 0xFF, 0x01);
+        assert_eq!(enc.skipped(), 1);
+    }
+
+    /// Spec vector for MT `0x4` opcode `0xC` (M2-104-UM v1.1.2
+    /// §7.4.9, Figure 64): word1 = `[r:1][program:7][r:8][r:1]
+    /// [bank_msb:7][r:1][bank_lsb:7]` — program 5, bank MSB 1,
+    /// bank LSB 2, Bank Valid → `0x0500_0102`. The expected words are
+    /// derived from the published figure, not from this codec, so
+    /// encoder and decoder cannot share a lane mistake.
+    #[test]
+    fn banked_program_change_matches_figure_64_spec_vector() {
+        let mut enc = UmpEncoder::new();
+        let banked = ev(
+            0,
+            0,
+            MidiKind::BankedProgramChange {
+                program: MidiProgram::new(5).unwrap(),
+                bank_msb: MidiBankSelect::new(1).unwrap(),
+                bank_lsb: MidiBankSelect::new(2).unwrap(),
+            },
+        );
+        let UmpEncode::Packet { words } = enc.encode(&banked, 0) else {
+            panic!("banked program change must encode a packet");
+        };
+        // word0: MT 0x4 | group 0 | opcode 0xC | channel 0 |
+        // index16 [r:8][flags:7][B:1] with Bank Valid set.
+        assert_eq!(words[0], 0x40C0_0001);
+        assert_eq!(words[1], 0x0500_0102, "Figure 64 word1 layout");
+        let mut dec = UmpDecoder::new();
+        let decoded = dec.decode_packet(&words);
+        assert_eq!(decoded.event_count, 1);
+        assert_eq!(
+            decoded.events()[0],
+            banked,
+            "the spec vector must decode back to the same canonical event"
+        );
+        // Bank Valid clear: bank fields are zero per §7.4.9.
+        let plain = ev(
+            0,
+            0,
+            MidiKind::ProgramChange {
+                program: MidiProgram::new(5).unwrap(),
+            },
+        );
+        let UmpEncode::Packet { words } = enc.encode(&plain, 0) else {
+            panic!("program change must encode a packet");
+        };
+        assert_eq!(words[0], 0x40C0_0000);
+        assert_eq!(words[1], 0x0500_0000);
     }
 
     #[test]
@@ -2674,7 +2827,7 @@ mod tests {
                 value: NoteExpressionValue::new(1.0).unwrap(),
             },
         );
-        assert_eq!(enc.encode(&expression), UmpEncode::Skipped);
+        assert_eq!(enc.encode(&expression, 0), UmpEncode::Skipped);
         // A reserved registered per-note controller index skips too.
         let reserved = ev(
             0,
@@ -2688,7 +2841,7 @@ mod tests {
                 value: 1,
             },
         );
-        assert_eq!(enc.encode(&reserved), UmpEncode::Skipped);
+        assert_eq!(enc.encode(&reserved, 0), UmpEncode::Skipped);
         assert_eq!(enc.skipped(), 2);
         assert_eq!(enc.pending_count(), 0);
     }
@@ -2707,10 +2860,10 @@ mod tests {
                 },
             )
         };
-        assert_eq!(enc.encode(&attr(1)), UmpEncode::PendingAttribute);
+        assert_eq!(enc.encode(&attr(1), 0), UmpEncode::PendingAttribute);
         // Same target again before its note — the first attribute is
         // displaced: counted loss, latest wins.
-        assert_eq!(enc.encode(&attr(2)), UmpEncode::PendingAttribute);
+        assert_eq!(enc.encode(&attr(2), 0), UmpEncode::PendingAttribute);
         assert_eq!(enc.skipped(), 1);
         assert_eq!(enc.pending_count(), 1);
         // Overflow: fill the remaining table with distinct targets —
@@ -2730,7 +2883,7 @@ mod tests {
                             data: 0,
                         },
                     );
-                    let _ = enc.encode(&event);
+                    let _ = enc.encode(&event, 0);
                 }
             }
         }
@@ -2745,7 +2898,7 @@ mod tests {
                 data: 0,
             },
         );
-        assert_eq!(enc.encode(&overflow), UmpEncode::Skipped);
+        assert_eq!(enc.encode(&overflow, 0), UmpEncode::Skipped);
         assert!(enc.skipped() > 1);
     }
 
@@ -2761,7 +2914,7 @@ mod tests {
                 data: 0,
             },
         );
-        let _ = enc.encode(&attribute);
+        let _ = enc.encode(&attribute, 0);
         let expression = ev(
             0,
             0,
@@ -2772,13 +2925,13 @@ mod tests {
                 value: NoteExpressionValue::new(1.0).unwrap(),
             },
         );
-        let _ = enc.encode(&expression);
+        let _ = enc.encode(&expression, 0);
         assert_eq!(enc.pending_count(), 1);
         assert_eq!(enc.skipped(), 1);
         enc.reset();
         assert_eq!(enc.pending_count(), 0);
         assert_eq!(enc.skipped(), 0);
-        assert!(!enc.has_pending_attribute(group(0), channel(0), key(60)));
+        assert!(!enc.has_pending_attribute(group(0), channel(0), key(60), 0));
     }
 
     // ---- MPE allocator ----

@@ -1657,6 +1657,31 @@ fn midi_bytes(midi: &MidiEvent) -> Option<[u8; 3]> {
     }
 }
 
+/// Whether the canonical payload survives the MIDI 1.0 byte width
+/// exactly — the gate deciding between the legacy 3-byte form and a
+/// UMP MT `0x4` packet (Issue #317 encode slice). A value that only
+/// fits after `as_u7`/`bend_as_u14` narrowing is *not* exact: it
+/// must travel as UMP so the full canonical width reaches the
+/// plugin, never silently narrowed into a `translated` count.
+fn midi1_value_exact(kind: &MidiKind) -> bool {
+    match kind {
+        // Structured note events carry normalized `f64` velocity —
+        // no byte-width narrowing applies; `MidiProgram` is already
+        // 7-bit — always exact.
+        MidiKind::NoteOn { .. } | MidiKind::NoteOff { .. } | MidiKind::ProgramChange { .. } => true,
+        MidiKind::ControlChange { value, .. } => {
+            MidiValue::from_u7(MidiValue::as_u7(*value)) == *value
+        }
+        MidiKind::PitchBend { value } => {
+            MidiValue::bend_from_u14(MidiValue::bend_as_u14(*value)) == *value
+        }
+        MidiKind::PolyPressure { pressure, .. } | MidiKind::ChannelPressure { pressure } => {
+            MidiValue::from_u7(MidiValue::as_u7(*pressure)) == *pressure
+        }
+        _ => false,
+    }
+}
+
 /// Kinds the legacy MIDI 1.0 delivery covers — the structured note
 /// events plus the [`midi_bytes`] raw-byte set. Everything else —
 /// MIDI 2.0-only vocabulary and `group != 0` channel voice — encodes
@@ -1677,24 +1702,28 @@ fn is_midi1_channel_voice(kind: &MidiKind) -> bool {
 /// Pushes one canonical [`EventKind::Midi`] into the input buffer.
 ///
 /// Delivery law (Issue #317 encode slice): a group-0 shared
-/// channel-voice kind with no pending note attribute keeps the MIDI
-/// 1.0 delivery — `NoteOn`/`NoteOff` as structured note events (the
-/// idiomatic CLAP delivery), the rest as raw [`ClapMidiEvent`]
-/// bytes — the form plugins already read. Everything else encodes
-/// as a CLAP `Midi2` event carrying a UMP MT `0x4` packet: the
-/// MIDI 2.0-only vocabulary (per-note controllers, per-note pitch
-/// bend, per-note management, registered controllers, banked
-/// program change), `group != 0` channel voice — the group travels inside
-/// the packet words, never in CLAP `port_index`, which stays `0`
-/// (the bridge exposes a single event stream; port routing is the
-/// plugin's declared MIDI port, not the UMP group) — and note
-/// on/offs that must carry a pending attribute, since the attribute
-/// is an inline field of the note packet and cannot ride the MIDI
-/// 1.0 forms. `NoteExpression` has no UMP form — a counted defined
-/// skip. CLAP 1.2 exposes no event-input capability query in this
-/// binding, so delivery is per-event richest-faithful: shared
-/// vocabulary keeps its established form, everything MIDI 1.0
-/// cannot express travels as UMP.
+/// channel-voice kind whose value survives the MIDI 1.0 byte width
+/// exactly, with no pending note attribute at this offset, keeps
+/// the MIDI 1.0 delivery — `NoteOn`/`NoteOff` as structured note
+/// events (the idiomatic CLAP delivery), the rest as raw
+/// [`ClapMidiEvent`] bytes — the form plugins already read.
+/// Everything else encodes as a CLAP `Midi2` event carrying a UMP
+/// MT `0x4` packet: the MIDI 2.0-only vocabulary (per-note
+/// controllers, per-note pitch bend, per-note management, registered
+/// controllers, banked program change), `group != 0` channel voice —
+/// the group travels inside the packet words, never in CLAP
+/// `port_index`, which stays `0` (the bridge exposes a single event
+/// stream; port routing is the plugin's declared MIDI port, not the
+/// UMP group) — shared channel voice whose canonical value does not
+/// fit the MIDI 1.0 byte width ([`midi1_value_exact`]), and note
+/// on/offs that must carry a pending attribute at this offset,
+/// since the attribute is an inline field of the note packet and
+/// cannot ride the MIDI 1.0 forms. `NoteExpression` has no UMP form
+/// — a counted defined skip. CLAP 1.2 exposes no event-input
+/// capability query in this binding, so delivery is per-event
+/// richest-faithful: exactly-representable shared vocabulary keeps
+/// its established form, everything MIDI 1.0 cannot express travels
+/// as UMP.
 fn push_midi_event(
     buffer: &mut EventBuffer,
     ump: &mut UmpEncoder,
@@ -1702,15 +1731,21 @@ fn push_midi_event(
     midi: &MidiEvent,
     offset: u32,
 ) {
-    // A pending attribute forces its note through UMP — splitting
-    // the attribute from its note would be the silent attribute
-    // loss the wire contract forbids.
+    // A pending attribute at this offset forces its note through
+    // UMP — splitting the attribute from its note would be the
+    // silent attribute loss the wire contract forbids. An attribute
+    // pending at a different offset cannot belong to this note; it
+    // expires as a counted skip inside the encoder instead.
     let stranded = matches!(
         midi.kind,
         MidiKind::NoteOn { key, .. } | MidiKind::NoteOff { key, .. }
-            if ump.has_pending_attribute(midi.group, midi.channel, key)
+            if ump.has_pending_attribute(midi.group, midi.channel, key, offset)
     );
-    if midi.group == MidiGroup::ZERO && is_midi1_channel_voice(&midi.kind) && !stranded {
+    if midi.group == MidiGroup::ZERO
+        && is_midi1_channel_voice(&midi.kind)
+        && midi1_value_exact(&midi.kind)
+        && !stranded
+    {
         let channel = midi.channel.get();
         match midi.kind {
             MidiKind::NoteOn { key, velocity } => {
@@ -1742,7 +1777,7 @@ fn push_midi_event(
         }
         return;
     }
-    match ump.encode(midi) {
+    match ump.encode(midi, offset) {
         UmpEncode::Packet { words } => {
             buffer.push(&Midi2Event::new(offset, 0, [words[0], words[1], 0, 0]));
             stats.translated += 1;
@@ -3810,6 +3845,156 @@ mod tests {
         assert!(buffer.as_input().iter().next().is_none());
         assert_eq!(stats.translated, 1, "the attribute was accepted");
         assert_eq!(stats.skipped, 1, "...then lost at block end");
+    }
+
+    /// A group-0 shared-voice kind keeps the MIDI 1.0 form only when
+    /// its canonical value survives the byte width exactly; a wider
+    /// UMP-originated value must travel as a `Midi2` packet verbatim
+    /// — never silently narrowed into `translated` (Issue #317).
+    #[test]
+    fn push_events_routes_inexact_group0_voice_through_ump() {
+        use clack_common::events::spaces::CoreEventSpace;
+        use ruviform_media_core::{
+            MidiChannel, MidiController, MidiEvent, MidiGroup, MidiKind, MidiValue, UmpDecoder,
+        };
+
+        let midi = |offset, kind| {
+            Event::new(
+                offset,
+                EventKind::Midi(MidiEvent {
+                    group: MidiGroup::ZERO,
+                    channel: MidiChannel::new(0).unwrap(),
+                    kind,
+                }),
+            )
+        };
+        let events = [
+            // Full-width CC value — off the 7-bit lattice → UMP.
+            midi(
+                0,
+                MidiKind::ControlChange {
+                    controller: MidiController::new(7).unwrap(),
+                    value: 0x1234_5678,
+                },
+            ),
+            // On-lattice CC value → legacy MIDI bytes.
+            midi(
+                4,
+                MidiKind::ControlChange {
+                    controller: MidiController::new(7).unwrap(),
+                    value: MidiValue::from_u7(5),
+                },
+            ),
+            // Off-lattice bend → UMP.
+            midi(8, MidiKind::PitchBend { value: -0x4000 }),
+            // On-lattice bend → legacy MIDI bytes.
+            midi(
+                12,
+                MidiKind::PitchBend {
+                    value: MidiValue::bend_from_u14(0x1000),
+                },
+            ),
+        ];
+        let list = EventList::new(&events, FRAMES_U32).unwrap();
+        let mut buffer = EventBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
+        let mut stats = InputMidiStats::new();
+        push_events(&mut buffer, &[], list, FRAMES, &mut stats);
+
+        let input = buffer.as_input();
+        let mut kinds = Vec::new();
+        let mut midi_payloads = Vec::new();
+        let mut decoded_cc = None;
+        let mut decoded_bend = None;
+        for unknown in input.iter() {
+            let Some(space) = unknown.as_core_event() else {
+                panic!("every pushed event must be a core event");
+            };
+            match space {
+                CoreEventSpace::Midi2(event) => {
+                    kinds.push("midi2");
+                    let mut ump = UmpDecoder::new();
+                    let decoded = ump.decode_packet(&event.data()[..2]);
+                    match decoded.events()[0].kind {
+                        MidiKind::ControlChange { value, .. } => decoded_cc = Some(value),
+                        MidiKind::PitchBend { value } => decoded_bend = Some(value),
+                        ref other => panic!("unexpected decoded kind {other:?}"),
+                    }
+                }
+                CoreEventSpace::Midi(event) => {
+                    kinds.push("midi");
+                    midi_payloads.push(event.data());
+                }
+                _ => panic!("unexpected event space"),
+            }
+        }
+        assert_eq!(kinds, ["midi2", "midi", "midi2", "midi"]);
+        // The lattice values keep their established byte forms.
+        assert_eq!(midi_payloads, [[0xB0, 7, 5], [0xE0, 0x00, 0x20]]);
+        // The inexact values arrive verbatim — no narrowing.
+        assert_eq!(decoded_cc, Some(0x1234_5678));
+        assert_eq!(decoded_bend, Some(-0x4000));
+        assert_eq!(stats.translated, 4);
+        assert_eq!(stats.skipped, 0);
+    }
+
+    /// The attribute→note contract is same-timestamp: an attribute at
+    /// one offset cannot merge into a note at another. The note keeps
+    /// its MIDI 1.0 delivery and the stranded attribute is a counted
+    /// defined skip at block end (Issue #317).
+    #[test]
+    fn push_events_binds_attributes_to_frame_offset() {
+        use clack_common::events::spaces::CoreEventSpace;
+        use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
+
+        let midi = |offset, kind| {
+            Event::new(
+                offset,
+                EventKind::Midi(MidiEvent {
+                    group: MidiGroup::ZERO,
+                    channel: MidiChannel::new(0).unwrap(),
+                    kind,
+                }),
+            )
+        };
+        let events = [
+            midi(
+                0,
+                MidiKind::NoteAttribute {
+                    key: NoteKey::new(60).unwrap(),
+                    attribute_type: 0x02,
+                    data: 9,
+                },
+            ),
+            // Different offset — the attribute's window has passed.
+            midi(
+                8,
+                MidiKind::NoteOn {
+                    key: NoteKey::new(60).unwrap(),
+                    velocity: MidiValue::from_u16(0x4000),
+                },
+            ),
+        ];
+        let list = EventList::new(&events, FRAMES_U32).unwrap();
+        let mut buffer = EventBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
+        let mut stats = InputMidiStats::new();
+        push_events(&mut buffer, &[], list, FRAMES, &mut stats);
+
+        let input = buffer.as_input();
+        let pushed: Vec<_> = input
+            .iter()
+            .filter_map(|unknown| {
+                unknown.as_core_event().map(|space| match space {
+                    CoreEventSpace::NoteOn(_) => "note_on",
+                    CoreEventSpace::Midi2(_) => "midi2",
+                    _ => "other",
+                })
+            })
+            .collect();
+        // Only the note pushes — as a structured NoteOn, not UMP —
+        // because the attribute cannot belong to it.
+        assert_eq!(pushed, ["note_on"]);
+        assert_eq!(stats.translated, 2, "attribute accepted, note delivered");
+        assert_eq!(stats.skipped, 1, "...attribute expired at block end");
     }
 
     #[test]
