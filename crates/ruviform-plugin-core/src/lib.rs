@@ -114,13 +114,14 @@ pub use wire::{
 
 pub use boundary::{
     ClearAspects, DirtyNotice, DirtyNoticeQueue, FailureCause, GuiFocusTarget, GuiHandle,
-    GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind, GuiRequest, GuiRequestRefusal,
-    GuiRequestVerdict, GuiSize, HostError, MAX_DIRTY_EDITS, MAX_PARAM_NOTICES, ParamNotice,
-    ParamNoticeQueue, ParentLease, ParentSlotLease, PluginEditorSessionId, PluginHandle,
-    PresetLocation, RescanAspects, STATE_CAPTURE_TOKEN_TTL_MS, StateCaptureAgreementCapability,
-    StateCaptureCapability, StateCaptureContext, StateCaptureIssuer, StateCaptureMode,
-    StateCaptureOutcome, StateCaptureProvenance, StateCaptureResponse, StateCaptureScope,
-    StateCaptureToken, stable_state_capture_boundary,
+    GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPointerButton, GuiPointerEvent, GuiPointerKind,
+    GuiPopupKind, GuiRequest, GuiRequestRefusal, GuiRequestVerdict, GuiSize, HostError,
+    MAX_DIRTY_EDITS, MAX_PARAM_NOTICES, ParamNotice, ParamNoticeQueue, ParentLease,
+    ParentSlotLease, PluginEditorSessionId, PluginHandle, PresetLocation, RescanAspects,
+    STATE_CAPTURE_TOKEN_TTL_MS, StateCaptureAgreementCapability, StateCaptureCapability,
+    StateCaptureContext, StateCaptureIssuer, StateCaptureMode, StateCaptureOutcome,
+    StateCaptureProvenance, StateCaptureResponse, StateCaptureScope, StateCaptureToken,
+    stable_state_capture_boundary,
 };
 pub use bus::{BusDescriptor, BusDirection, BusRole};
 pub use control_delivery::{

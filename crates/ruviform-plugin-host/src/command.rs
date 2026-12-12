@@ -21,9 +21,9 @@ use ruviform_plugin_core::{PluginDescriptor, ProcessConfig, StateCaptureMode, wi
 
 pub use ruviform_plugin_core::{
     FailureCause, GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
-    GuiPopupKind, GuiSize, HostError, ParameterEnumerationStatus, ParentLease, ParentSlotLease,
-    PluginEditorSessionId, PluginHandle, PluginProvenance, StateCaptureContext,
-    StateCaptureOutcome,
+    GuiPointerButton, GuiPointerEvent, GuiPointerKind, GuiPopupKind, GuiSize, HostError,
+    ParameterEnumerationStatus, ParentLease, ParentSlotLease, PluginEditorSessionId, PluginHandle,
+    PluginProvenance, StateCaptureContext, StateCaptureOutcome,
 };
 
 /// A non-RT host operation expressed as serializable plain data.
@@ -194,6 +194,22 @@ pub enum HostCommand {
         handle: PluginHandle,
         /// The key event to deliver.
         event: GuiKeyEvent,
+    },
+    /// Deliver one pointer event (move, button, double-click, or
+    /// wheel) to the plugin GUI (wire v17, rf#1242 Phase 3).
+    ///
+    /// L1-reachable since wire v17 (`SendGuiPointer`, tag 37) —
+    /// same negotiated gate as [`HostCommand::SetGuiSize`]. Pointer
+    /// delivery is HWND-message-level: the child runner synthesizes
+    /// the platform's pointer messages into the plugin GUI surface's
+    /// descendant windows — there is no plugin-API pointer hook, so
+    /// the L0 in-process surface answers the defined
+    /// `Err(HostError::Unsupported)`.
+    SendGuiPointer {
+        /// Target instance.
+        handle: PluginHandle,
+        /// The pointer event to deliver.
+        event: GuiPointerEvent,
     },
     /// Direct keyboard focus to a [`GuiFocusTarget`] — the plugin
     /// editor surface itself, a plugin-internal element, or the

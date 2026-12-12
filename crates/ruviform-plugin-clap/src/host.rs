@@ -67,14 +67,20 @@
 //!   [`BoundedOutputBuffer`]: pushes past the count/byte bounds are
 //!   refused at `try_push` (the plugin-visible back-pressure), so the
 //!   backing `Vec` never reallocates on the RT path. After the call
-//!   the buffered events translate through
-//!   [`translate_output_event`] (`ParamValue` → `EventKind::
-//!   ParamValue`, `NoteOn`/`NoteOff`/`Midi`/`Midi2` → `EventKind::
-//!   Midi`) into `pending_reports`, which accumulates across blocks
-//!   until [`PluginProcessor::drain_output_reports`] moves it into
-//!   the caller's `Vec` — a non-RT verb per the neutral contract
-//!   (Issue #253 report wire). Untranslatable payloads (non-finite
-//!   value, unknown param, unsupported kind/space) and buffer
+//!   the buffered events translate into `pending_reports`, which
+//!   accumulates across blocks until
+//!   [`PluginProcessor::drain_output_reports`] moves it into the
+//!   caller's `Vec` — a non-RT verb per the neutral contract
+//!   (Issue #253 report wire). `ParamValue`/structured notes go
+//!   through [`translate_output_event`]; `Midi`/`Midi2` decode
+//!   through [`decode_clap_midi`] into a bounded batch collected by
+//!   [`collect_midi_reports`] — one input event can yield several
+//!   canonical events, a shape the single-`Event` translator cannot
+//!   carry (Issue #317). Reports are stable-sorted by frame offset
+//!   ([`sort_events_by_frame_offset`]) so the decoder's
+//!   attribute→note causal order at equal stamps survives.
+//!   Untranslatable payloads (non-finite value, unknown param,
+//!   unsupported kind/space) and buffer
 //!   overflows are defined skips counted in `report_stats`; frame
 //!   stamps translate faithfully — a `u32::MAX` stamp stays
 //!   observable evidence rather than a silent drop. Gesture events
@@ -191,6 +197,7 @@ use clack_common::events::event_types::{
     TransportFlags,
 };
 use clack_common::events::io::{EventBuffer, OutputEventBuffer, OutputEvents, TryPushError};
+use clack_common::events::spaces::CoreEventSpace;
 use clack_common::events::{EventFlags, EventHeader, Match, Pckn, UnknownEvent};
 use clack_common::extensions::{Extension, PluginExtensionSide, RawExtension};
 use clack_common::process::ProcessStatus as ClapProcessStatus;
@@ -224,7 +231,7 @@ use clack_host::process::{PluginAudioConfiguration, PluginAudioProcessor};
 use clack_plugin::extensions::prelude::clap_plugin;
 
 use ruviform_audio_core::ChannelLayout;
-use ruviform_media_core::{MidiEvent, MidiKind, MidiValue, TransportStatus};
+use ruviform_media_core::{MidiEvent, MidiGroup, MidiKind, MidiValue, TransportStatus};
 use ruviform_plugin_core::wire::{WIRE_MAX_FRAMES, WIRE_MAX_STRING_BYTES};
 use ruviform_plugin_core::{
     AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole,
@@ -235,9 +242,12 @@ use ruviform_plugin_core::{
     PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, PresetLocation, ProcessConfig,
     ProcessContext, ProcessResult, ProcessStatus, RescanAspects, StateCaptureCapability,
     StateCaptureContext, StateCaptureResponse, StateCaptureScope, TransportInfo, erase, sha256_hex,
+    sort_events_by_frame_offset,
 };
 
-use crate::adapt::{translate_output_event, translate_output_notice};
+use crate::adapt::{
+    UmpDecoderPool, decode_clap_midi, translate_output_event, translate_output_notice,
+};
 
 /// Upper bound of param events forwarded per block — the same scale as
 /// the plugin-side adapter's `MAX_EVENTS_PER_BLOCK`. Excess events are
@@ -1212,6 +1222,16 @@ struct ClapPlugin {
     /// in `report_stats.skipped` (the VST3 bridge's back-pressure
     /// bound).
     pending_reports: Vec<Event>,
+    /// Merge-sort scratch for `pending_reports` — the stable,
+    /// allocation-free [`sort_events_by_frame_offset`] needs a
+    /// caller-provided buffer at least `pending_reports.len()` long.
+    /// Reserved at `prepare` beside `pending_reports`. Stability is
+    /// load-bearing, not cosmetic: the `UmpDecoder` emits a note's
+    /// `NoteAttribute` immediately before the note at the same frame
+    /// stamp, and the canonical contract requires that causal order
+    /// to survive to the consumer — an unstable sort may reorder
+    /// equal-offset reports (Issue #317).
+    report_sort_scratch: Vec<Event>,
     /// Report-path skip/refusal counters — see [`ReportStats`].
     report_stats: ReportStats,
     /// Param notices produced on the `process` path (gesture output
@@ -1252,6 +1272,13 @@ struct ClapPlugin {
     /// Instance-local mint counter for [`GuiHandle`] tokens — the
     /// same `gui_seq` convention the VST3 adapter uses.
     gui_seq: u32,
+    /// Per-port UMP group-dialect state for the plugin's *output*
+    /// event stream — one [`UmpDecoderPool`] slot per CLAP
+    /// `port_index`, reset at `prepare` (new processing session). The
+    /// same decode authority the plugin-input path uses, so both
+    /// directions share masking, per-note/attribute expansion and
+    /// per-port dialect tracking.
+    out_ump: UmpDecoderPool,
 }
 
 impl ClapPlugin {
@@ -1283,6 +1310,7 @@ impl ClapPlugin {
             input_events: EventBuffer::new(),
             output_events: BoundedOutputBuffer::with_capacity(0),
             pending_reports: Vec::new(),
+            report_sort_scratch: Vec::new(),
             report_stats: ReportStats::new(),
             pending_param_notices: Vec::new(),
             pending_param_notices_dropped: 0,
@@ -1292,6 +1320,7 @@ impl ClapPlugin {
             dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
             param_notices: Arc::new(Mutex::new(ParamNoticeQueue::new())),
             gui_seq: 0,
+            out_ump: UmpDecoderPool::new(),
         }
     }
 
@@ -1432,17 +1461,20 @@ impl ClapPlugin {
 
     /// Translates the plugin's buffered output events into canonical
     /// [`Event`] reports appended to `pending_reports` — the
-    /// [`translate_output_event`] dispatch:
-    /// `ParamValue` → `EventKind::ParamValue`, note/`Midi`/`Midi2`
-    /// → `EventKind::Midi`. Runs inside `process` (still the RT
-    /// path): bounded iteration over preallocated storage, pushes
-    /// inside reserved capacity — an untranslatable entry or a full
-    /// `pending_reports` is a defined skip counted in `report_stats`,
-    /// never an allocation. Reports accumulate across blocks until
-    /// drained — the bounded `pending_reports` capacity is the
-    /// back-pressure bound the neutral contract declares (the VST3
-    /// bridge's `collect_output_reports` shape). Gesture edges are
-    /// not reports: [`translate_output_notice`] routes them into
+    /// [`translate_output_event`] dispatch for single-event kinds
+    /// (`ParamValue` → `EventKind::ParamValue`, note events →
+    /// `EventKind::Midi`) plus the [`decode_clap_midi`] batch for
+    /// `Midi`/`Midi2` (one input event can yield several canonical
+    /// events — attribute → note pairs, multi-message UMP packets).
+    /// Runs inside `process` (still the RT path): bounded iteration
+    /// over preallocated storage, pushes inside reserved capacity —
+    /// an untranslatable entry, a decode-level defined skip, or a
+    /// full `pending_reports` is counted in `report_stats`, never an
+    /// allocation. Reports accumulate across blocks until drained —
+    /// the bounded `pending_reports` capacity is the back-pressure
+    /// bound the neutral contract declares (the VST3 bridge's
+    /// `collect_output_reports` shape). Gesture edges are not
+    /// reports: [`translate_output_notice`] routes them into
     /// `pending_param_notices` under the same capacity law, a refusal
     /// counted in `pending_param_notices_dropped` (Issue #912).
     ///
@@ -1451,22 +1483,43 @@ impl ClapPlugin {
         let params = self.routing_params.as_deref().unwrap_or(self.params);
         self.report_stats.refused += self.output_events.take_refused();
         for unknown in self.output_events.iter() {
-            if let Some(event) = translate_output_event(unknown, params) {
-                push_report(&mut self.pending_reports, &mut self.report_stats, event);
-            } else if let Some(notice) = translate_output_notice(unknown, params) {
-                if self.pending_param_notices.len() < self.pending_param_notices.capacity() {
-                    self.pending_param_notices.push(notice);
-                } else {
-                    self.pending_param_notices_dropped += 1;
+            match unknown.as_core_event() {
+                Some(CoreEventSpace::Midi(_) | CoreEventSpace::Midi2(_)) => {
+                    collect_midi_reports(
+                        unknown,
+                        &mut self.out_ump,
+                        &mut self.pending_reports,
+                        &mut self.report_stats,
+                    );
                 }
-            } else {
-                self.report_stats.skipped += 1;
+                _ => {
+                    if let Some(event) = translate_output_event(unknown, params) {
+                        push_report(&mut self.pending_reports, &mut self.report_stats, event);
+                    } else if let Some(notice) = translate_output_notice(unknown, params) {
+                        if self.pending_param_notices.len() < self.pending_param_notices.capacity()
+                        {
+                            self.pending_param_notices.push(notice);
+                        } else {
+                            self.pending_param_notices_dropped += 1;
+                        }
+                    } else {
+                        self.report_stats.skipped += 1;
+                    }
+                }
             }
         }
         // Canonical consumers expect frame-ordered reports; the sort
-        // is unstable (no allocation) over the reserved buffer.
-        self.pending_reports
-            .sort_unstable_by_key(|event| event.frame_offset());
+        // must be *stable* — the decoder's attribute→note causal
+        // order lives at equal frame stamps, and `sort_unstable` may
+        // reorder equal keys (Issue #317). The shared merge sort is
+        // allocation-free over the `prepare`-reserved scratch; the
+        // scratch is refilled to the report count so it satisfies the
+        // `len >= events.len()` precondition (the `adapt.rs`
+        // `event_sort_scratch` law).
+        self.report_sort_scratch.clear();
+        self.report_sort_scratch
+            .extend_from_slice(&self.pending_reports);
+        sort_events_by_frame_offset(&mut self.pending_reports, &mut self.report_sort_scratch);
     }
 }
 
@@ -1625,8 +1678,13 @@ fn midi_bytes(midi: &MidiEvent) -> Option<[u8; 3]> {
 /// `NoteOn`/`NoteOff` as structured note events (the idiomatic CLAP
 /// delivery), every other channel-voice kind as a raw
 /// [`ClapMidiEvent`]. Kinds with no MIDI 1.0 encoding are dropped by
-/// definition.
+/// definition — as are `group != 0` events: CLAP `port_index` is the
+/// plugin's declared MIDI port, not the UMP group, and guessing a
+/// mapping would be a silent retarget (Issue #317).
 fn push_midi_event(buffer: &mut EventBuffer, midi: &MidiEvent, offset: u32) {
+    if midi.group != MidiGroup::ZERO {
+        return;
+    }
     let channel = midi.channel.get();
     match midi.kind {
         MidiKind::NoteOn { key, velocity } => {
@@ -1826,6 +1884,35 @@ fn push_report(reports: &mut Vec<Event>, stats: &mut ReportStats, event: Event) 
     }
 }
 
+/// Decodes one plugin-written CLAP `Midi`/`Midi2` output event into
+/// canonical [`EventKind::Midi`] reports — the plugin→host direction's
+/// share of the shared [`UmpDecoderPool`] decode authority (same
+/// reserved-bit masking, per-note/attribute expansion, banked
+/// program change and per-port group-dialect tracking as the
+/// plugin-input path). Each decoded event pushes through
+/// [`push_report`]'s capacity law; the decode's defined skips count
+/// into `stats.skipped` per *message* — more precise than the old
+/// per-entry count, and utility/timestamp messages are transport
+/// internals, not skips.
+///
+/// **RT contract:** RT-suitable — bounded decode + bounded pushes,
+/// no allocation.
+fn collect_midi_reports(
+    unknown: &UnknownEvent,
+    pool: &mut UmpDecoderPool,
+    reports: &mut Vec<Event>,
+    stats: &mut ReportStats,
+) {
+    let Some(decode) = decode_clap_midi(unknown, pool) else {
+        return;
+    };
+    let time = unknown.header().time();
+    stats.skipped += u64::from(decode.skipped);
+    for midi in decode.events() {
+        push_report(reports, stats, Event::new(time, EventKind::Midi(*midi)));
+    }
+}
+
 /// A bounded [`OutputEventBuffer`] over the persistent
 /// [`EventBuffer`] backing the plugin's `events.output`.
 ///
@@ -1981,8 +2068,13 @@ impl PluginProcessor for ClapPlugin {
         // `MidiBridgeStats` law).
         self.pending_reports.clear();
         self.pending_reports.reserve(MAX_EVENTS_PER_BLOCK);
+        self.report_sort_scratch.clear();
+        self.report_sort_scratch.reserve(MAX_EVENTS_PER_BLOCK);
         self.pending_param_notices.clear();
         self.pending_param_notices.reserve(MAX_EVENTS_PER_BLOCK);
+        // A new processing session restarts the plugin's output
+        // stream — dialect state must not leak across activations.
+        self.out_ump.reset();
         Ok(())
     }
 
@@ -3390,6 +3482,20 @@ mod tests {
                     },
                 }),
             ),
+            // `group != 0` has no CLAP `port_index` mapping — a
+            // defined drop, never a silent retarget onto port 0
+            // (Issue #317).
+            Event::new(
+                12,
+                EventKind::Midi(MidiEvent {
+                    group: MidiGroup::new(3).unwrap(),
+                    channel: MidiChannel::new(0).unwrap(),
+                    kind: MidiKind::NoteOn {
+                        key: NoteKey::new(60).unwrap(),
+                        velocity: u32::MAX,
+                    },
+                }),
+            ),
         ];
         let list = EventList::new(&events, FRAMES_U32).unwrap();
         let mut buffer = EventBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
@@ -3669,6 +3775,186 @@ mod tests {
         buffer.clear();
         assert!(buffer.try_push(event.as_ref()).is_ok());
         assert_eq!(buffer.iter().count(), 1);
+    }
+
+    /// `collect_midi_reports` routes `Midi`/`Midi2` output events
+    /// through the shared [`UmpDecoderPool`] — a multi-message UMP packet
+    /// lands every decoded event as a canonical report under the same
+    /// capacity/skip law, and decode-level skips count per message
+    /// (Issue #317).
+    #[test]
+    fn collect_midi_reports_decodes_midi2_packet() {
+        use clack_common::events::Event as _;
+        use clack_common::events::event_types::Midi2Event;
+
+        let mut pool = UmpDecoderPool::new();
+        let mut reports = Vec::with_capacity(MAX_EVENTS_PER_BLOCK);
+        let mut stats = ReportStats::new();
+
+        // MT 0x4 Note On (channel 2, note 60, attribute type 0x02,
+        // velocity 0x4000, attribute data 0x1234) — one CLAP event
+        // decodes to attribute + note at the same stamp.
+        let event = Midi2Event::new(7, 0, [0x4092_3C02, 0x4000_1234, 0, 0]);
+        collect_midi_reports(event.as_unknown(), &mut pool, &mut reports, &mut stats);
+        assert_eq!(reports.len(), 2, "attribute + note reports");
+        assert!(matches!(
+            reports[0].kind(),
+            EventKind::Midi(midi)
+                if matches!(midi.kind, MidiKind::NoteAttribute { key, attribute_type: 0x02, data: 0x1234 }
+                    if key == ruviform_media_core::NoteKey::new(60).unwrap())
+        ));
+        assert!(matches!(
+            reports[1].kind(),
+            EventKind::Midi(midi)
+                if matches!(midi.kind, MidiKind::NoteOn { key, .. }
+                    if key == ruviform_media_core::NoteKey::new(60).unwrap())
+        ));
+        assert!(reports.iter().all(|event| event.frame_offset() == 7));
+        assert_eq!(stats.translated, 2);
+        assert_eq!(stats.skipped, 0);
+
+        // An all-skip packet (MT 0x1 system message) contributes its
+        // skip count — never a silent drop.
+        reports.clear();
+        stats = ReportStats::new();
+        let skipped = Midi2Event::new(9, 0, [0x1120_0000, 0, 0, 0]);
+        collect_midi_reports(skipped.as_unknown(), &mut pool, &mut reports, &mut stats);
+        assert_eq!(reports.len(), 0, "an all-skip packet emits no reports");
+        assert_eq!(stats.skipped, 1, "decode-level skip is counted");
+    }
+
+    /// End-to-end through `collect_output_reports`: report ordering is
+    /// the *stable* merge sort, so the `NoteAttribute`→note causal
+    /// pair the `UmpDecoder` emits at one frame stamp survives into
+    /// `pending_reports` — the canonical contract requires the
+    /// attribute immediately before its note (media-core `midi.rs`).
+    /// Forty same-stamp attribute+note packets (80 reports at one
+    /// offset — well past any small-sort threshold) interleaved with
+    /// out-of-order stamps prove decode order is preserved, not just
+    /// frame order (Issue #317).
+    #[test]
+    fn collect_output_reports_preserves_attribute_note_causal_order() {
+        use clack_common::events::Event as _;
+        use clack_common::events::event_types::Midi2Event;
+        use clack_plugin::entry::SinglePluginEntry;
+        use ruviform_media_core::NoteKey;
+
+        use crate::GainClapPlugin;
+
+        // `collect_output_reports` touches only the event buffers and
+        // counters — a dormant instance (no CLAP instance) suffices;
+        // the buffers are sized exactly as `prepare` reserves them.
+        let entry = PluginEntry::load_from_clack::<SinglePluginEntry<GainClapPlugin>>(c"gain.clap")
+            .expect("in-crate fixture entry loads");
+        let mut plugin = ClapPlugin::dormant(
+            PluginDescriptor {
+                id: "org.ruviform.test.report-order",
+                name: "Report Order",
+                vendor: "Ruviform",
+                version: "0.0.0",
+                features: &[],
+            },
+            &[],
+            entry,
+            CString::new("org.ruviform.test.report-order").expect("NUL-free id"),
+            bridge_host_info(),
+        );
+        plugin.output_events = BoundedOutputBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
+        plugin.pending_reports.reserve(MAX_EVENTS_PER_BLOCK);
+        plugin.report_sort_scratch.reserve(MAX_EVENTS_PER_BLOCK);
+
+        // MT 0x4 Note On ch 1, attribute type 0x02 — decodes to
+        // attribute + note at the event's stamp, in that order.
+        // `index16` = [r:1][note:7][attr:8].
+        let note_on = |time: u32, index16: u32| {
+            Midi2Event::new(
+                time,
+                0,
+                [
+                    0x4000_0000 | (0x9 << 20) | (1 << 16) | index16,
+                    0x4000_1234,
+                    0,
+                    0,
+                ],
+            )
+        };
+        // Scattered plain notes at pseudo-random offsets (never 8 —
+        // the pair run's stamp), pushed before and after the pair
+        // bulk — defeats presorted-run detection so the sort does
+        // real partitioning work.
+        for i in 0..40_u32 {
+            let stamp = (i * 37 + 11) % 240 + 9;
+            assert!(
+                plugin
+                    .output_events
+                    .try_push(note_on(stamp, 90 << 8).as_unknown())
+                    .is_ok()
+            );
+        }
+        // 80 identical attribute+note packets — 160 reports at one
+        // offset, so any unstable reordering breaks the alternation.
+        for _ in 0..80 {
+            assert!(
+                plugin
+                    .output_events
+                    .try_push(note_on(8, (60 << 8) | 0x02).as_unknown())
+                    .is_ok()
+            );
+        }
+        for i in 0..40_u32 {
+            let stamp = (i * 53 + 97) % 240 + 9;
+            assert!(
+                plugin
+                    .output_events
+                    .try_push(note_on(stamp, 90 << 8).as_unknown())
+                    .is_ok()
+            );
+        }
+
+        plugin.collect_output_reports();
+
+        let reports = &plugin.pending_reports;
+        // 80 scattered notes + 80 attribute/note pairs.
+        assert_eq!(reports.len(), 240, "every decoded event is reported");
+        assert!(
+            reports
+                .windows(2)
+                .all(|pair| pair[0].frame_offset() <= pair[1].frame_offset()),
+            "reports are frame-ordered"
+        );
+
+        // The offset-8 run must strictly alternate attribute, note —
+        // stability, not just sorting.
+        let offset8: Vec<MidiKind> = reports
+            .iter()
+            .filter(|event| event.frame_offset() == 8)
+            .map(|event| match event.kind() {
+                EventKind::Midi(midi) => midi.kind,
+                _ => panic!("every pushed event decodes to Midi"),
+            })
+            .collect();
+        assert_eq!(offset8.len(), 160);
+        let key = NoteKey::new(60).unwrap();
+        for (index, kind) in offset8.iter().enumerate() {
+            if index % 2 == 0 {
+                assert!(
+                    matches!(
+                        kind,
+                        MidiKind::NoteAttribute {
+                            key: k,
+                            attribute_type: 0x02,
+                            data: 0x1234
+                        } if *k == key
+                    ),
+                    "offset-8[{index}] must be the attribute"
+                );
+            } else {
+                assert!(
+                    matches!(kind, MidiKind::NoteOn { key: k, .. } if *k == key),
+                    "offset-8[{index}] must be its note"
+                );
+            }
+        }
     }
 
     /// `HostGuiImpl` verbs enqueue neutral [`GuiRequest`]s in call

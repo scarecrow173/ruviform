@@ -182,7 +182,7 @@ pub enum ControlInterpolation {
 /// count (CLAP `IS_STEPPED` alone) stays `None` with the coarse kind
 /// on `ParamFlags::STEPPED`. The rule travels on `ParamInfoOwned` —
 /// the post-attach snapshot row — into the parameter snapshot wire
-/// (v17) so the write path sees it; the static `ParamInfo` table does
+/// (v18) so the write path sees it; the static `ParamInfo` table does
 /// not carry it. A consumer that knows the rule quantizes
 /// before writing (existing `STEPPED` policy, issue-186 detailed §1),
 /// and a plugin-side silent quantization is only allowed when the

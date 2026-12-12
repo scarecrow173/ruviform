@@ -367,7 +367,7 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   levels）と `kIsList`（→ `Enumerated`）、CLAP は `IS_ENUM`
   （→ `Enumerated`）を写像。CLAP `IS_STEPPED` 単独は count を
   ABI が報告しないため `None` のまま（粗い種別は従来どおり
-  `ParamFlags::STEPPED`）。snapshot wire は v17 で trailing
+  `ParamFlags::STEPPED`）。snapshot wire は v18 で trailing
   quantization field を追加し、`capability_relevant_fingerprint`
   の domain を v2 に更新して則を fingerprint に含めた。
 - ~~SCN-B/C/D の計測~~ — §3b で計測済み。SCN-B は小 block で
@@ -413,7 +413,7 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   struct literal を破壊するため据え置き — post-attach snapshot が
   write 判断の正本であり報告経路はそちらに集約）、VST3/CLAP
   adapter の `map_param_quantization` で ABI 報告値を写像、
-  parameter snapshot wire を v17 に更新（trailing quantization
+  parameter snapshot wire を v18 に更新（trailing quantization
   field、decode は未知 tag を `WireError::Malformed` で reject）、
   capability fingerprint domain を v2 に更新。adapter 単体 test
   （VST3 stepCount/kIsList 写像・CLAP flag 写像）と wire codec

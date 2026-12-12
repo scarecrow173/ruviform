@@ -222,7 +222,7 @@ grid（stride 1）の chunk 配送は `AudioRateStream` を名乗れ、粗い gr
   不能として defined skip + counter とする（近似・先頭値代用をしない）。
 * backend 報告経路（VST3 `stepCount`/`kIsList`、CLAP
   `IS_STEPPED`/`IS_ENUM`）は adapter が `ParamInfoOwned` の
-  `quantization` field 経由で parameter snapshot（wire v17）へ
+  `quantization` field 経由で parameter snapshot（wire v18）へ
   surface する（rf#318 slice8）。`Enumerated` の legal values
   payload は依然未定義 — kind のみ報告し materialize は defined
   skip のまま。

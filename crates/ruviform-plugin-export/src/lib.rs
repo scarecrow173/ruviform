@@ -656,17 +656,19 @@ impl Runner {
             } => self.create_instance(instance, &plugin_id, &shm_key, in_depth, out_depth),
             WireCommand::DestroyInstance => self.destroy_instance(instance),
             // The GUI verb family is runner-level — wire v6's
-            // surface verbs plus wire v8's `SetGuiFocusTarget`/
-            // `SetGuiPopup` (Issue #630): the entry's dispatch never
-            // sees them because the UI thread handle and the marshal
-            // seam live here (an entry cannot reach runner state).
-            // The handle check stays first.
+            // surface verbs, wire v8's `SetGuiFocusTarget`/
+            // `SetGuiPopup` (Issue #630) and wire v17's
+            // `SendGuiPointer` (rf#1242 Phase 3): the entry's
+            // dispatch never sees them because the UI thread handle
+            // and the marshal seam live here (an entry cannot reach
+            // runner state). The handle check stays first.
             gui_command @ (WireCommand::OpenGui { .. }
             | WireCommand::CloseGui
             | WireCommand::SetGuiSize { .. }
             | WireCommand::SetGuiVisibility { .. }
             | WireCommand::SetGuiFocus { .. }
             | WireCommand::SendGuiKey { .. }
+            | WireCommand::SendGuiPointer { .. }
             | WireCommand::SetGuiFocusTarget { .. }
             | WireCommand::SetGuiPopup { .. }) => self.dispatch_gui(instance, gui_command),
             instance_command => match self.instances.get_mut(&instance) {

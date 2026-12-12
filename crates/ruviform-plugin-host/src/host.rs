@@ -480,6 +480,11 @@ impl InProcessHost {
             HostCommand::SetGuiParent { handle, parent } => self.set_gui_parent(handle, parent),
             HostCommand::SetGuiFocus { handle, focused } => self.set_gui_focus(handle, focused),
             HostCommand::SendGuiKey { handle, event } => self.send_gui_key(handle, event),
+            // Pointer delivery is HWND-message-level runner machinery
+            // (wire v17) — the L0 in-process surface has no plugin-API
+            // pointer hook and no container HWND to inject into, so
+            // the defined refusal is `Unsupported`.
+            HostCommand::SendGuiPointer { .. } => Err(HostError::Unsupported),
             HostCommand::SetGuiFocusTarget { handle, target } => {
                 self.set_gui_focus_target(handle, target)
             }
