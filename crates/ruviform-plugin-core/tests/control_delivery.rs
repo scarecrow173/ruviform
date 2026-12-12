@@ -7,10 +7,11 @@
 
 use ruviform_media_core::{MediaTime, PlanGeneration, TimeBase};
 use ruviform_plugin_core::{
-    ControlChunkGrid, ControlDeliveryClass, ControlInterpolation, ControlRateDomain, ControlShape,
-    ControlStreamSegment, Event, EventKind, ParamEvent, ParamId, ParamQuantization, ParamValue,
-    ResolvedControlSegment, materialize_control_chunk_priming, materialize_control_chunks,
-    resolve_control_segments,
+    ControlChunkCallScratch, ControlChunkGrid, ControlChunkPlan, ControlDeliveryClass,
+    ControlInterpolation, ControlRateDomain, ControlShape, ControlStreamSegment, Event, EventKind,
+    ParamEvent, ParamId, ParamQuantization, ParamValue, ResolvedControlSegment,
+    materialize_control_chunk_call, materialize_control_chunk_priming, materialize_control_chunks,
+    merge_call_events, resolve_control_segments,
 };
 
 /// `assert_no_alloc` measurement window — same allocator-disable
@@ -95,6 +96,10 @@ fn rt_control_chunk_resolve_and_materialize_do_not_allocate() {
         );
         STREAMS
     ];
+    // The composed path consumes the same activation-sized scratch —
+    // the plan build itself is non-RT and stays outside the window.
+    let plan = ControlChunkPlan::new(frame_base(), grid, segments.clone())
+        .expect("stream segments satisfy the plan invariants");
 
     let base = frame_base();
     assert_no_alloc::assert_no_alloc(|| {
@@ -121,6 +126,24 @@ fn rt_control_chunk_resolve_and_materialize_do_not_allocate() {
             )
             .expect("activation-sized scratch covers the stream bound");
             debug_assert!(priming.events.len() <= priming_scratch.len());
+
+            let call = materialize_control_chunk_call(
+                &plan,
+                call_start,
+                CALL_FRAMES,
+                PlanGeneration::new(1),
+                ControlChunkCallScratch {
+                    resolved: resolved.as_mut_slice(),
+                    priming: priming_scratch.as_mut_slice(),
+                    chunks: event_scratch.as_mut_slice(),
+                },
+            )
+            .expect("activation-sized scratch covers the grid bound");
+            debug_assert_eq!(call.resolve.resolved, STREAMS);
+            debug_assert!(
+                call.chunks.events.len() <= grid.max_events_per_call(CALL_FRAMES, STREAMS)
+            );
+            debug_assert!(call.priming.events.len() <= STREAMS);
         }
     });
 }
@@ -373,6 +396,143 @@ fn chunk_priming_restores_continuous_held_values_after_seek() {
             CALL_FRAMES,
             &mut held,
         );
+        for (param, frames) in per_param.iter().enumerate() {
+            for (frame, value) in frames.iter().enumerate() {
+                let absolute = usize::try_from(seek_start).unwrap() + frame;
+                assert_eq!(
+                    *value, continuous[param][absolute],
+                    "param {param} frame {absolute} (call start {seek_start})"
+                );
+            }
+        }
+    }
+}
+
+// ---- composed path: ControlChunkPlan + materialize_control_chunk_call +
+// merge_call_events ----
+//
+// The same seek-equivalence oracle lifted one level up: the plan-side
+// product (`ControlChunkPlan`) and the per-call composition
+// (`materialize_control_chunk_call`) must deliver, through the real
+// `merge_call_events` merge the node wiring will use, bitwise
+// identical held values to continuous sequential delivery.
+
+fn event_seed() -> Event {
+    Event::new(
+        0,
+        EventKind::ParamValue(ParamEvent {
+            param_id: ParamId(0),
+            value: ParamValue::new(0.0).unwrap(),
+        }),
+    )
+}
+
+fn resolved_seed() -> ResolvedControlSegment {
+    ResolvedControlSegment {
+        target: ParamId(0),
+        start_tick: 0,
+        end_tick: 0,
+        shape: ControlShape {
+            start_value: ParamValue::new(0.0).unwrap(),
+            end_value: ParamValue::new(0.0).unwrap(),
+            interpolation: ControlInterpolation::Step,
+            quantization: None,
+        },
+    }
+}
+
+/// Activation-sized scratch for the composed path — sized once from
+/// [`ControlChunkPlan::call_scratch_bounds`] plus merge headroom.
+struct CallScratches {
+    resolved: Vec<ResolvedControlSegment>,
+    priming: Vec<Event>,
+    chunks: Vec<Event>,
+    merge: Vec<Event>,
+    src: Vec<u8>,
+}
+
+impl CallScratches {
+    fn new(plan: &ControlChunkPlan, call_frames: u32) -> Self {
+        let bounds = plan.call_scratch_bounds(call_frames);
+        Self {
+            resolved: vec![resolved_seed(); bounds.resolved],
+            priming: vec![event_seed(); bounds.priming],
+            chunks: vec![event_seed(); bounds.chunks],
+            merge: vec![event_seed(); bounds.priming + bounds.chunks],
+            src: vec![0_u8; bounds.priming + bounds.chunks],
+        }
+    }
+}
+
+/// One composed call end-to-end: resolve → priming → chunks inside
+/// `materialize_control_chunk_call`, then the returned sources merged
+/// by the real `merge_call_events` in `merge_sources` order, then
+/// applied to `held` per frame. Returns the per-param frame values.
+fn deliver_composed_call(
+    plan: &ControlChunkPlan,
+    call_start: i64,
+    call_frames: u32,
+    held: &mut [f64],
+    scratches: &mut CallScratches,
+) -> Vec<Vec<f64>> {
+    let CallScratches {
+        resolved,
+        priming,
+        chunks,
+        merge,
+        src,
+    } = scratches;
+    let delivery = materialize_control_chunk_call(
+        plan,
+        call_start,
+        call_frames,
+        PlanGeneration::new(1),
+        ControlChunkCallScratch {
+            resolved: resolved.as_mut_slice(),
+            priming: priming.as_mut_slice(),
+            chunks: chunks.as_mut_slice(),
+        },
+    )
+    .expect("activation-sized scratch covers the grid bound");
+    assert_eq!(delivery.resolve.resolved, plan.segments().len());
+    let sources = delivery.merge_sources();
+    let outcome = merge_call_events(&sources, merge.as_mut_slice(), src.as_mut_slice())
+        .expect("bounded merge sources");
+    assert_eq!(outcome.truncated, 0);
+    deliver_call(&[], outcome.events, call_frames, held)
+}
+
+#[test]
+fn chunk_call_delivery_reproduces_seek_held_values() {
+    let plan = ControlChunkPlan::new(
+        frame_base(),
+        ControlChunkGrid::new(GRID_STRIDE).unwrap(),
+        oracle_segments(),
+    )
+    .expect("oracle segments satisfy the plan invariants");
+    let mut scratches = CallScratches::new(&plan, CALL_FRAMES);
+
+    // Continuous sequential delivery through the composed path —
+    // the reference trajectory (priming re-emits the already-held
+    // value, so the trajectory is identical to unprimed delivery).
+    let mut continuous = vec![Vec::new(); SEEK_PARAMS];
+    let mut held = vec![0.5_f64; SEEK_PARAMS];
+    for call in 0..SEEK_CALLS {
+        let call_start = i64::try_from(call).unwrap() * i64::from(CALL_FRAMES);
+        let per_param =
+            deliver_composed_call(&plan, call_start, CALL_FRAMES, &mut held, &mut scratches);
+        for (index, frames) in per_param.into_iter().enumerate() {
+            continuous[index].extend(frames);
+        }
+    }
+
+    // Seek/activation discontinuities through the same composed
+    // path — merge_call_events applies the priming-before-chunks
+    // order `merge_sources` guarantees.
+    for seek_start in [0_i64, 1_024, 2_048, 2_050, 3_072, 3_500, 4_000] {
+        let mut held = vec![0.5_f64; SEEK_PARAMS];
+        let per_param =
+            deliver_composed_call(&plan, seek_start, CALL_FRAMES, &mut held, &mut scratches);
         for (param, frames) in per_param.iter().enumerate() {
             for (frame, value) in frames.iter().enumerate() {
                 let absolute = usize::try_from(seek_start).unwrap() + frame;
