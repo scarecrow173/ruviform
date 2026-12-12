@@ -5,6 +5,7 @@
 //! rejections, the Playing gate, stale-generation counting, seek
 //! priming and vault-overflow reporting.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ruviform_audio::typed::{Compiler, CompilerConfig, DEFAULT_ALIGNMENT, GraphRuntime};
@@ -30,6 +31,10 @@ use ruviform_plugin_core::{
 };
 use ruviform_plugin_host::{EndpointBounds, HostCommand, HostReply, PluginHost};
 use ruviform_rt::RtContext;
+
+#[cfg(debug_assertions)]
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
 const DESCRIPTOR: PluginDescriptor = PluginDescriptor {
     id: "org.ruviform.test.chunk-rec",
@@ -163,6 +168,97 @@ struct Rig {
     src_out: PortId,
 }
 
+/// Allocation-free recorder for the RT no-alloc window: atomics only,
+/// no per-call `Vec` — the merge path's allocation-freedom is what the
+/// `assert_no_alloc` window measures, not fixture bookkeeping.
+struct RtPlugin {
+    calls: Arc<AtomicU64>,
+    param_events: Arc<AtomicU64>,
+}
+
+impl PluginProcessor for RtPlugin {
+    fn prepare(
+        &mut self,
+        _config: &ProcessConfig,
+        _context: &mut ProcessContext,
+    ) -> Result<(), PrepareError> {
+        Ok(())
+    }
+
+    fn process<I, O>(
+        &mut self,
+        inputs: &[I],
+        outputs: &mut [O],
+        events: EventList<'_>,
+        _transport: Option<TransportInfo>,
+        _context: &mut ProcessContext,
+    ) -> ProcessResult
+    where
+        I: BufferView,
+        O: BufferViewMut,
+    {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        for event in events.iter() {
+            if let EventKind::ParamValue(_) = event.kind() {
+                self.param_events.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
+            for ch in 0..output.channels().min(input.channels()) {
+                if let (Some(src), Some(dst)) = (input.channel(ch), output.channel_mut(ch)) {
+                    dst.copy_from_slice(src);
+                }
+            }
+        }
+        ProcessResult::CONTINUE
+    }
+}
+
+impl Plugin for RtPlugin {
+    fn descriptor(&self) -> PluginDescriptor {
+        DESCRIPTOR
+    }
+    fn params(&self) -> &[ParamInfo] {
+        &PARAMS
+    }
+    fn buses(&self) -> Option<&[BusDescriptor]> {
+        Some(&BUSES)
+    }
+}
+
+struct RtFactory {
+    calls: Arc<AtomicU64>,
+    param_events: Arc<AtomicU64>,
+}
+
+impl PluginFactory for RtFactory {
+    fn descriptor(&self) -> PluginDescriptor {
+        DESCRIPTOR
+    }
+    fn create(&self) -> Box<dyn ErasedPlugin> {
+        ruviform_plugin_core::erase(RtPlugin {
+            calls: Arc::clone(&self.calls),
+            param_events: Arc::clone(&self.param_events),
+        })
+    }
+    fn create_sendable(&self) -> Option<Box<dyn ErasedPlugin + Send>> {
+        Some(erase_sendable(RtPlugin {
+            calls: Arc::clone(&self.calls),
+            param_events: Arc::clone(&self.param_events),
+        }))
+    }
+}
+
+struct RtRig {
+    _host: PluginHost,
+    _runtime: GraphRuntime,
+    rt: ruviform_audio::typed::RtRuntime,
+    control: PluginNodeControl,
+    calls: Arc<AtomicU64>,
+    param_events: Arc<AtomicU64>,
+    src_out: PortId,
+}
+
 fn frame_base() -> TimeBase {
     TimeBase::sample_rate(48_000).unwrap()
 }
@@ -227,12 +323,19 @@ fn graph_fixture(
     (g, sp[0], proc)
 }
 
-fn build_rig(min_frames: u32, max_frames: u32) -> Rig {
-    let calls = Arc::new(Mutex::new(Vec::new()));
+fn compile_rig(
+    factory: Box<dyn PluginFactory>,
+    min_frames: u32,
+    max_frames: u32,
+) -> (
+    PluginHost,
+    GraphRuntime,
+    ruviform_audio::typed::RtRuntime,
+    PluginNodeControl,
+    PortId,
+) {
     let mut host = PluginHost::new();
-    host.register_factory(Box::new(RecFactory {
-        calls: Arc::clone(&calls),
-    }));
+    host.register_factory(factory);
     let HostReply::Instantiated { handle } = host
         .execute(HostCommand::Instantiate {
             plugin_id: DESCRIPTOR.id.to_owned(),
@@ -294,12 +397,46 @@ fn build_rig(min_frames: u32, max_frames: u32) -> Rig {
         )
         .expect("compiles");
     runtime.publish(compiled).expect("publish");
+    (host, runtime, rt, attached.control, src_out)
+}
+
+fn build_rig(min_frames: u32, max_frames: u32) -> Rig {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (host, runtime, rt, control, src_out) = compile_rig(
+        Box::new(RecFactory {
+            calls: Arc::clone(&calls),
+        }),
+        min_frames,
+        max_frames,
+    );
     Rig {
         _host: host,
         _runtime: runtime,
         rt,
-        control: attached.control,
+        control,
         calls,
+        src_out,
+    }
+}
+
+fn build_rt_rig(min_frames: u32, max_frames: u32) -> RtRig {
+    let calls = Arc::new(AtomicU64::new(0));
+    let param_events = Arc::new(AtomicU64::new(0));
+    let (host, runtime, rt, control, src_out) = compile_rig(
+        Box::new(RtFactory {
+            calls: Arc::clone(&calls),
+            param_events: Arc::clone(&param_events),
+        }),
+        min_frames,
+        max_frames,
+    );
+    RtRig {
+        _host: host,
+        _runtime: runtime,
+        rt,
+        control,
+        calls,
+        param_events,
         src_out,
     }
 }
@@ -776,4 +913,59 @@ fn installed_chunk_plan_replaces_active() {
             .all(|&(_, _, v)| v.to_bits() == 0.75f64.to_bits()),
         "replaced plan delivers its own values"
     );
+}
+
+/// AC — a `Playing` call with an installed chunk plan runs the full
+/// seven-source merge (evict, release, chase, gated plan, priming,
+/// chunks, live) without allocating: the plan snapshot,
+/// materialization scratch and merge are all preallocated at
+/// attach/compile time.
+#[test]
+fn rt_chunk_plan_merge_process_does_not_alloc() {
+    let mut rig = build_rt_rig(64, 512);
+    // Same setup as the delivery AC: one authored plan event + one
+    // chunk segment + Play — every merge source populated.
+    let base = frame_base();
+    let mut builder = TransportPlanBuilder::<EventKind>::new(base, PlanGeneration::new(1));
+    builder
+        .event(MediaTime::new(0, base), 0, pe(1, 0.1))
+        .unwrap();
+    rig.control
+        .install_plan(Arc::new(builder.build()), 0)
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    rig.control
+        .install_chunk_plan(chunk_plan(
+            vec![segment(
+                1,
+                0,
+                4096,
+                1,
+                shape(0.5, 0.5, ControlInterpolation::Step),
+            )],
+            64,
+        ))
+        .unwrap();
+
+    // Warm-up callback applies the controls and primes the chunk
+    // path; the measured call below is steady-state.
+    feed(&mut rig.rt, rig.src_out, 512);
+    rig.rt.process(512, &RtContext::mint()).expect("warm-up");
+
+    let zeros = [0.0f32; 512];
+    assert_no_alloc::assert_no_alloc(|| {
+        {
+            let mut slot = rig.rt.input_writer(rig.src_out, 512).expect("input bound");
+            for ch in 0..2 {
+                slot.data.channel_mut(ch).expect("channel")[..512].copy_from_slice(&zeros);
+            }
+        }
+        rig.rt.process(512, &RtContext::mint()).expect("process");
+    });
+    assert!(rig.calls.load(Ordering::Relaxed) >= 2);
+    assert!(
+        rig.param_events.load(Ordering::Relaxed) > 0,
+        "chunk events reached the plugin inside the no-alloc window"
+    );
+    assert_eq!(rig.control.snapshot().chunk_calls, 2);
 }
