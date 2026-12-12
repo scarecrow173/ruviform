@@ -5,7 +5,7 @@ status: "draft"
 lifecycle: "draft"
 title: "Issue #315 Multi-device Audio Clock / Drift・Resampling Generic Capability — product-neutral contract design"
 created: "2026-12-11"
-updated: "2026-12-11"
+updated: "2026-12-12"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -333,13 +333,13 @@ pub enum SyncDegradationPolicy {
 | 論点 | 本設計での扱い | 移管先 / 解除条件 | リスク |
 | --- | --- | --- | --- |
 | 採用 Backend（cross-device clock evidence を報告できる backend） | **未決・要実測** — capability は型で表現・実装済み（`clock_sync_capability()`）だが、どの backend が `domain_identification`/`timestamp_reporting`/`drift_observability`/`cross_clock_evidence` を実際に報告できるかは未計測 | 実 2-Device scenario（改訂後 Issue 詳細）で OS/Backend を測定・決裁 | capability が常に `Unsupported`/`Unknown` に留まり `Incomparable` が既定になる |
-| PLL/drift 推定アルゴリズム | **Slice 1 で計測済み → ADR D1 で決定（proposed）** — Batch LSQ（offline 較正・jitter 耐性実証済み）採用、Windowed LSQ は clean/低 jitter の streaming 候補に限定（jitter 下は window 長非単調で閾値無し・未解決）、Endpoint/固定 gain AlphaBeta は計測で棄却 | ADR 批准 + jitter 耐性推定器の設計 + 実 drift 特性での再評価 | model が実 drift を捉えられず `error_budget` が過大または無効 |
+| PLL/drift 推定アルゴリズム | **Slice 1-3 で計測済み → ADR D1 で決定（proposed）** — Batch LSQ（offline 較正・jitter 耐性実証済み）採用、Online weighted LSQ（λ=1.0= batch 等価 O(1)-state 参照 / λ<1= 指数 forgetting）が jitter 耐性 streaming の第一候補（この計測 sweep では windowed の aliasing による壊滅的破綻は観測されなかったが最適 λ は scenario 依存・単調収束ではない、catalog jitter で正符号 ~0.5-1 s・~1 ppm 級 ~4-5 s が観測 span の目安）。Windowed LSQ は clean/低 jitter の副次候補、Endpoint/固定 gain AlphaBeta は計測で棄却 | ADR 批准 + λ 選択規則・推定器の製品化判断（media-core 昇格・λ 既定値/適応規則・validity 意味論）+ 実 backend jitter での再評価 | model が実 drift を捉えられず `error_budget` が過大または無効 |
 | Resampler アルゴリズム選択 | **Slice 1 で計測済み → ADR D2 で決定（proposed）** — 静的有理比は f64 `ResamplePlan`（−116 dBFS）採用・`LinearResampler`（f32, −31 dBFS）は derived path から除外。drift 時変動比は現行候補で不可能と確定 → 次 Slice で variable-step/2 段構成を設計 | drift resampler 設計 Slice | RT budget 超過または品質不足 |
 | 最大 Drift（ppm）対応範囲 | **Slice 1 で計測済み → ADR D6 で 2000 ppm を提案（proposed）** — LSQ/Windowed は ±2000 ppm を clean で <0.75 ppm で捕捉。超過は `Incomparable`/degrade | 実 2-Device scenario での再評価 | range 外で `FailStop` 多発または `Incomparable` 既定 |
 | Time Domain / FP 精度 | **Slice 1 で決定（ADR D3/D4、proposed）** — 参照グリッド上 engine frame 権威・`ClockRateModel` 厳密有理数・f64 は非 RT 計測と f64 resampler のみ | ADR 批准 | 精度不足または過剰設計（f64 依存の混入）— 契約型は既に厳密有理数で実装済み |
-| Latency/Buffer Budget 数値 | **未確定・要実測** — windowed の jitter 耐性が未解決のため推定器由来の buffer 下限を現時点で導けない。実 backend の timestamp 分解能・delivery ジッタ・真の latency は未計測 | jitter 耐性推定器の決定 + 実 2-Device scenario | jitter 吸収不足で `CoverageGap`/`drop_candidates` 多発 |
+| Latency/Buffer Budget 数値 | **未確定・要実測** — Slice 3 で推定器側の観測要件は計測済み（catalog jitter で正符号 ~0.5-1 s・~1 ppm 級 ~4-5 s、単一の必要 span 数は存在しない）だが、実 backend の timestamp 分解能・delivery ジッタ・真の latency は未計測 | 実 2-Device scenario | jitter 吸収不足で `CoverageGap`/`drop_candidates` 多発 |
 | ~~Activation Gate~~ | **2026-12-11 Issue 改訂で廃止** — 旧 Acceptance 要件。実 2-Device scenario・#251 Gap 測定は改訂後本文の詳細項目として残る | — | — |
-| module 配置の最終確定 | **Slice 1-2 で実装済み** — `media-core::clock_sync`、`media-io::derived`、`audio-core` `clock_sync_capability()`、`audio-test::clock_sync`/`clock_fit`/`clock_intervals` | 命名変更が必要になった場合のみ | 低リスク |
+| module 配置の最終確定 | **Slice 1-3 で実装済み** — `media-core::clock_sync`、`media-io::derived`、`audio-core` `clock_sync_capability()`、`audio-test::clock_sync`/`clock_fit`（`OnlineLeastSquares` 含む）/`clock_intervals` | 命名変更が必要になった場合のみ | 低リスク |
 
 ## Verification Notes
 
@@ -381,3 +381,16 @@ Slice 1 の計測で確定した構造的要件「不連続を跨ぐ単一 fit �
 - `fit_intervals`: 検出した cut で系列を gap-free 区間に分割し、各区間を既存 `fit_samples`+`relation_from_fit` で独立 fit。各 `IntervalFit` は sample range・fit・`ClockRelation::Estimated`（`Tracked` validity window はその区間の tick のみをカバー）・区間を開いた `ClockGap`（`opened_by`）を保持する。
 - 実測（`interval_catalog_report`、`cargo test -p ruviform-audio-test --lib clock_intervals::tests::interval_catalog_report -- --nocapture` で再現）: clock_jump d1 は全区間 LSQ +312 500 ppm/最大残差 18 280 frame → 2 区間とも 0.00 ppm・`error_budget=1`。epoch_reset d1 は −749 349 ppm/229 530 frame → 同様に 0.00 ppm・`error_budget=1`。observation_gap d1 は記録 gap と tick 観測の 2 証拠が同一境界（cut_index=2400）に一致。jitter・rate mismatch・clean drift では cut 0・単一区間を維持（回帰確認）。2 sample 未満の区間は `fit: None` で正直に報告する。
 - 残件: jitter 耐性推定器、drift 追従 resampler、`ResamplePlan` streaming overlap、実 2-Device capability 実測は ADR の Leftover に継続記録。区間分割パイプライン自体の製品化（media-core への昇格・ streaming 化）は jitter 耐性推定器の決定と併せて判断する。
+
+## Slice 3 追補（2026-12-12）— jitter 耐性 streaming 推定器 PoC
+
+ADR Leftover 4 の前半「jitter 耐性を持つ streaming 推定器の設計（jitter モデル化・重み付け・実効平均化、または batch LSQ の streaming 近似）」に対応。対象は `ruviform-audio-test::clock_fit`（PoC/reference 実装、非 RT）。
+
+- `OnlineLeastSquares`: West-style 再帰の重み付き十分統計量による O(1) state online LSQ。`lambda = 1.0` は batch LSQ の厳密等価（全 9 scenario で `drift_ppm_est` 一致を実測）、`0 < lambda < 1` は push ごとに古い pair の重みを `lambda` 倍する指数 forgetting で実効 memory ~`1/(1−lambda)` pairs。`EstimatorKind::Online { lambda }` として `fit_samples`/`fit_intervals` にそのまま載る。NaN・退化入力は `None`、`reset()` で累積状態を破棄。
+- 計測（`forgetting_lambda_sweep_report` / `online_convergence_report` / `estimator_catalog_report`、`cargo test -p ruviform-audio-test --lib <name> -- --nocapture` で再現）:
+  - forgetting の drift 誤差は実効 memory に対し**滑らかだが単調ではない** — この計測 sweep（VirtualClock の単一の決定的 jitter 実現 × eff~256-8192+cumulative の有限 λ grid）では windowed の window/jitter 周期 aliasing による壊滅的破綻（w512 の drift_ppm_est −5.74 vs 真値 +30）は**観測されなかった**が、aliasing が構造的に起きない証明ではない。最適 λ は scenario 依存: jitter_pair d0（真値 +30 ppm）は最長 memory が最良で cumulative 0.84 ppm に漸近（eff256→10.8・eff1024→2.2・eff2048→1.2 ppm）、overload d0（真値 −40 ppm）は eff~2048 で最小 0.30 ppm の後 cumulative 1.84 ppm に**悪化**、drift_pair d0（+120 ppm・clamp plateau）は eff~512 で最小 0.32 ppm の後 cumulative 4.34 ppm に**悪化**（plateau の履歴が長いほど効く）、drift_pair d1（−80 ppm・clean）は eff~2048-4096 で ~0.0-0.07 ppm、drift_stress（±2000 ppm・clean）は全 λ で ≤0.01 ppm。したがって λ=1.0 を参照既定としつつ bounded memory 採用時は対象条件での sweep が前提 — 「memory 予算から λ が直接決まる」わけではない。
+  - jitter 耐性の下限は観測 span: prefix 計測で jitter_pair d0 は n=256/512 で逆符号（−33.4/−2.2 ppm、真値 +30）→ n=1024 で正符号 23.8（誤差 6.2）→ n=4096-4800 で誤差 0.4-0.8 ppm。overload d0 は n=256 で逆符号 +79.6 → n=512 で正符号 −13.5 → n=4800 で cumulative 誤差 1.84 ppm（なお改善途中）・forgetting λ=0.9995 で 0.27 ppm。clean の drift_stress は n=256 で既に ≤0.4 ppm。catalog jitter（±3-8 tick・1 ms 観測）では正符号 ~0.5-1 s・~1 ppm 級 ~4-5 s が目安で、重い jitter では ~1 ppm 未達もありうる（overload cumulative は 1.84 ppm で頭打ち気味 — bounded memory の方が良い結果を出しうる）— 単一の必要 span 数は jitter 振幅・推定器・目標精度の関数。
+  - 副次効果: forgetting は履歴の病的領域の影響を減衰 — drift_pair d0 のゼロ clamp plateau による batch LSQ の ~4.3 ppm 悪化が eff~512 で +0.32 ppm まで回復（ただし同じ機構が長 memory での悪化を生む — 上記の非単調性の裏返し）。
+  - discontinuity またぎは online 系でも batch と同じく破綻（clock_jump/epoch_reset d1 で同オーダーの破綻値）→ Slice 2 の区間分割は推定器非依存で必須。`fit_intervals` + `EstimatorKind::Online` の 2 区間 clean 分割を `online_estimator_composes_with_interval_splitting` で確認。
+- 正直な限定: 計測は VirtualClock の決定的 jitter（mix64・period 固定・振幅 ±3/±8 tick）**単一実現**のみ — jitter スペクトル一般・実 backend の timestamp 分解能/delivery ジッタへの保証ではない。λ 既定値・適応/選択規則・forgetting の validity window 意味論（`used_range` は全区間を主張するが実効重みは末尾 ~1/(1−λ) pairs）は製品化判断として未決。
+- 残件: λ 選択規則・推定器の製品化判断（media-core 昇格の是非）、drift 追従 resampler、`ResamplePlan` streaming overlap、実 2-Device capability 実測、`max_buffer_frames`/`max_latency_frames` の確定値は ADR の Leftover に継続記録。

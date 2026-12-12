@@ -442,6 +442,33 @@ mod tests {
         assert!(pre_model.valid_at(series.samples[2_399].stamp.ticks));
     }
 
+    /// The online (streaming) estimator composes with interval
+    /// splitting exactly like batch LSQ — each gap-free interval is
+    /// a fresh accumulator, so a seek-corrupted joint fit cannot
+    /// form. Slice 3 evidence that the jitter-tolerant estimator
+    /// inherits the Slice 2 discontinuity guarantee for free.
+    #[test]
+    fn online_estimator_composes_with_interval_splitting() {
+        let run = run_scenario(&clock_jump());
+        let series = series_of(&run, 1);
+        let report = fit_intervals(
+            series,
+            run.reference_rate,
+            EstimatorKind::Online { lambda: 1.0 },
+        );
+        assert_eq!(report.intervals.len(), 2);
+        assert_eq!(report.intervals[0].sample_range.1, 2_399);
+        assert_eq!(report.intervals[1].sample_range.0, 2_400);
+        for interval in &report.intervals {
+            assert!(
+                drift_of(interval).abs() < 1.0,
+                "interval {:?} drift={}",
+                interval.sample_range,
+                drift_of(interval)
+            );
+        }
+    }
+
     #[test]
     fn epoch_reset_splits_and_post_interval_restarts() {
         let run = run_scenario(&epoch_reset());
