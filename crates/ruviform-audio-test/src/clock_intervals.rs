@@ -9,13 +9,15 @@
 //! that structural rule operational before any estimator runs:
 //!
 //! 1. [`detect_gaps`] merges the two gap evidence sources — the
-//!    runner-recorded coverage gaps ([`DomainSeries::gaps`], which
-//!    carry authoritative kind + last-held tick anchor, resolved
-//!    positionally so seeks inside the hole cannot corrupt the cut)
-//!    and the discontinuities [`observe_timing`] reports on the raw
-//!    tick series (unannounced seeks leave contiguous samples whose
-//!    ticks jump — invisible to the coverage record). Both resolve
-//!    to the same first-post-gap sample index ([`GapCut`]).
+//!    runner-recorded coverage gaps ([`DomainSeries::gaps`], whose
+//!    `at_source_ticks` last-held anchor is resolved positionally so
+//!    seeks inside the hole cannot corrupt the cut; `kind` is
+//!    descriptive evidence and `ticks` may be `u64::MAX` when a seek
+//!    made the span unknowable) and the discontinuities
+//!    [`observe_timing`] reports on the raw tick series (unannounced
+//!    seeks leave contiguous samples whose ticks jump — invisible to
+//!    the coverage record). Both resolve to the same first-post-gap
+//!    sample index ([`GapCut`]).
 //! 2. [`fit_intervals`] splits the series at those cuts and fits each
 //!    maximal gap-free span independently through the existing
 //!    [`fit_samples`]/[`relation_from_fit`] path, producing one
@@ -59,8 +61,9 @@ use crate::clock_sync::{ClockSample, DomainSeries};
 pub struct GapCut {
     /// First post-gap sample index (`0..=samples.len()`).
     pub cut_index: usize,
-    /// The gap record — runner-recorded (authoritative kind/span) or
-    /// timing-derived (`ClockDiscontinuity`).
+    /// The gap record — runner-recorded (coverage evidence: `kind`
+    /// descriptive, `ticks` possibly `u64::MAX` when a seek corrupted
+    /// the span) or timing-derived (`ClockDiscontinuity`).
     pub gap: ClockGap,
 }
 
@@ -126,14 +129,16 @@ pub struct IntervalFitReport {
 ///
 /// Two evidence sources merge into one `cut_index` space:
 ///
-/// - **Recorded gaps** ([`DomainSeries::gaps`]) are authoritative —
-///   resolved *positionally*: the cut is the sample index right
-///   after each sample stamped `at_source_ticks` (the last-held
-///   tick), because the gap is a coverage hole in recording order
-///   and a seek inside the hole makes resume-tick arithmetic
-///   unreliable. Every matching anchor emits a cut, so duplicate
-///   ticks and epoch collisions over-split rather than risk a
-///   missed cut (see [`recorded_cut_indices`]). A record whose
+/// - **Recorded gaps** ([`DomainSeries::gaps`]) are authoritative
+///   *coverage* evidence — resolved *positionally*: the cut is the
+///   sample index right after each sample stamped `at_source_ticks`
+///   (the last-held tick), because the gap is a coverage hole in
+///   recording order and a seek inside the hole makes resume-tick
+///   arithmetic unreliable. `kind` is descriptive and `ticks` is
+///   only a measured hint (`u64::MAX` when seek-corrupted) — neither
+///   participates in positioning. Every matching anchor emits a cut,
+///   so duplicate ticks and epoch collisions over-split rather than
+///   risk a missed cut (see [`recorded_cut_indices`]). A record whose
 ///   `at_source_ticks` matches no observed tick — `u64::MAX` or
 ///   foreign anchor semantics — emits no cut; that residual miss
 ///   risk is documented, not hidden.
@@ -172,7 +177,7 @@ pub fn detect_gaps(series: &DomainSeries) -> GapDetection {
     }
 
     // Stable sort keeps recorded gaps ahead of timing-derived ones at
-    // equal cut indices — authoritative evidence first.
+    // equal cut indices — direct coverage evidence first.
     cuts.sort_by_key(|cut| cut.cut_index);
     GapDetection { cuts, observation }
 }
@@ -282,11 +287,14 @@ pub fn fit_intervals(
 /// Residual risk (explicit, not a safety claim): a record whose
 /// `at_source_ticks` matches no observed tick — `u64::MAX`,
 /// first-uncovered-position semantics, or foreign-producer anchors
-/// that differ from the last sample's tick — emits no cut. Timing-
-/// derived discontinuity cuts are the only remaining evidence and
-/// may not fire on small deltas, so such a gap can still be spanned
-/// by a fit. Consumers needing a guarantee must treat recorded gaps
-/// as advisory until the contract carries an explicit position.
+/// that differ from the last sample's tick — emits no cut.
+/// Timing-derived discontinuity cuts are the only remaining
+/// evidence and fire only on intervals `>= 2x` median or negative —
+/// forward jumps below that bound (including intervals above the
+/// median itself) stay invisible — so such a gap can still be
+/// spanned by a fit. Consumers needing a guarantee must treat
+/// recorded gaps as advisory until the contract carries an explicit
+/// position.
 fn recorded_cut_indices(samples: &[ClockSample], gap: &ClockGap) -> Vec<usize> {
     if gap.at_source_ticks == u64::MAX {
         return Vec::new();
@@ -986,6 +994,66 @@ mod tests {
         assert_eq!(report.intervals.len(), 2);
         assert_eq!(report.intervals[0].sample_range, (0, 9));
         assert_eq!(report.intervals[1].sample_range, (10, 17));
+    }
+
+    #[test]
+    fn seek_during_open_gap_marks_span_unknown_and_still_cuts() {
+        // Judge counterexample: a ClockSeek landing while the gap is
+        // OPEN (gap_left > 0) corrupts the tick axis inside the hole.
+        // Last emitted tick 480; gap opens step 10 for 3 steps; seek
+        // to elapsed 430 at step 11 (inside the window); close at
+        // step 12 measures end=526 → a naive `end - start` reports
+        // ticks=46 — positive and plausible-looking, yet the clock
+        // moved backward mid-hole and ~144 nominal ticks of coverage
+        // were lost. The record must honestly say u64::MAX.
+        //
+        // observe_timing also misses: the resume delta is 574-480=94
+        // < 2*median=96, so the recorded cut alone must split.
+        let domain_id = ClockDomainId::new(122);
+        let scenario = ClockSyncScenario {
+            name: "seek_during_open_gap",
+            reference_rate: 48_000,
+            step_frames: 48,
+            steps: 16,
+            domains: vec![DomainClockSpec {
+                domain: domain_id,
+                sample_rate: 48_000,
+                clock: VirtualClockConfig {
+                    sample_rate: 48_000,
+                    epoch: 1,
+                    offset_ticks: 0,
+                    drift_ppm: 0,
+                    jitter: JitterSpec::DISABLED,
+                },
+            }],
+            events: vec![
+                ClockSyncEvent::ObservationGap {
+                    domain: domain_id,
+                    at_step: 10,
+                    steps: 3,
+                },
+                ClockSyncEvent::ClockSeek {
+                    domain: domain_id,
+                    at_step: 11,
+                    elapsed_frames: 430,
+                },
+            ],
+        };
+        let run = run_scenario(&scenario);
+        let series = &run.series[0];
+        assert_eq!(series.gaps.len(), 1);
+        assert_eq!(series.gaps[0].at_source_ticks, 480);
+        assert_eq!(series.gaps[0].ticks, u64::MAX);
+        assert_eq!(series.samples[9].stamp.ticks, 480);
+        assert_eq!(series.samples[10].stamp.ticks, 574);
+
+        let report = fit_intervals(series, run.reference_rate, lsq());
+        assert_eq!(report.cuts.len(), 1);
+        assert_eq!(report.cuts[0].cut_index, 10);
+        assert_eq!(report.cuts[0].gap.kind, ClockGapKind::MissingTimestamps);
+        assert_eq!(report.intervals.len(), 2);
+        assert_eq!(report.intervals[0].sample_range, (0, 9));
+        assert_eq!(report.intervals[1].sample_range, (10, 12));
     }
 
     #[test]
