@@ -50,12 +50,17 @@
 //! Every `process_*` bench times **one full callback** — the
 //! `drive_callback` helper's pattern refill + boundary feed +
 //! `RtRuntime::process` — batched `K` callbacks per iteration so
-//! each iteration moves ~`SAMPLES_PER_ITER` f32 samples. The
-//! reported `thrpt` is therefore **ns per sample**; per-callback
-//! cost is `thrpt × frames × channels`, and the per-node marginal
-//! cost is the slope across the N sweep. `delayline_ring` reports
-//! ns per ring sample (one channel's `process_add`; a stereo edge
-//! is two calls). `validate`/`assess` report ns per analysis call.
+//! each iteration moves ~`SAMPLES_PER_ITER` f32 samples. Criterion
+//! reports `thrpt` as a *rate* in elements per second (Melem/s in
+//! the evidence log) — ns per channel-sample is its inverse
+//! (`1e9 / thrpt`), equivalently median iteration time /
+//! `SAMPLES_PER_ITER`; per-callback cost is median iteration time /
+//! callbacks-per-iteration (`iter_time × frames × channels /
+//! SAMPLES_PER_ITER`), and the per-node marginal cost is the slope
+//! across the N sweep. `delayline_ring` reports ns per ring sample
+//! (one channel's `process_add`; a stereo edge is two calls).
+//! `validate`/`assess` report ns per analysis call (iteration time /
+//! `ANALYSES_PER_ITER`).
 //!
 //! Fixtures are built and published **once per benchmark** outside
 //! the timed window; runtime state evolves across iterations
