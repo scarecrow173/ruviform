@@ -52,6 +52,7 @@ use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
 use ruviform_media_core::{
     MediaDuration, MediaRange, MediaTime, MidiChannel, MidiController, MidiEvent, MidiGroup,
     MidiKind, MidiProgram, MidiValue, MusicalTimeInfo, NoteKey, PPQN, TimeBase, TransportStatus,
+    UmpDecode, UmpDecoder,
 };
 #[cfg(any(test, feature = "host"))]
 use ruviform_plugin_core::ParamNotice;
@@ -98,6 +99,11 @@ pub(crate) struct BlockScratch {
     /// [`translate_events`] — keeps the sort allocation-free on the RT
     /// path. Capacity `MAX_EVENTS_PER_BLOCK`.
     event_sort_scratch: Vec<Event>,
+    /// UMP group-dialect state for the plugin's input event stream —
+    /// one [`UmpDecoder`] per stream per the decoder contract, so a
+    /// group mixing MT `0x2`/`0x4` traffic is detected across blocks.
+    /// Reset on CLAP `reset` (stream discontinuity).
+    ump: UmpDecoder,
 }
 
 impl BlockScratch {
@@ -109,7 +115,15 @@ impl BlockScratch {
             output_ptrs: Vec::with_capacity(max_channels),
             events: Vec::with_capacity(max_events),
             event_sort_scratch: Vec::with_capacity(max_events),
+            ump: UmpDecoder::new(),
         }
+    }
+
+    /// Clears the UMP group-dialect state — the stream-discontinuity
+    /// signal (CLAP `reset`). The decoder reset itself is `const`;
+    /// this verb runs on the plugin's `reset` path, not per block.
+    pub(crate) fn reset_ump(&mut self) {
+        self.ump.reset();
     }
 }
 
@@ -662,76 +676,96 @@ fn midi1_channel_voice(status: u8, d1: u8, d2: u8) -> Option<MidiKind> {
     })
 }
 
-/// Translates `CoreEventSpace::Midi` (MIDI 1.0 bytes) and
-/// `CoreEventSpace::Midi2` (UMP) into [`EventKind::Midi`] —
-/// channel-voice messages only. Defined skips (`None`): system/SysEx
-/// bytes, UMP message types other than `2`/`4`, and MIDI 2.0 opcodes
-/// outside the channel-voice vocabulary — the capability matrix
-/// (`midi_sysex`, `note_expression`) documents them as unsupported.
-/// Note events with attribute fields carry no neutral payload yet;
-/// the attribute data is a defined narrowing (dropped bytes are not
-/// modeled, not silently reinterpreted).
+/// `CoreEventSpace::Midi` triplet → one canonical [`MidiEvent`] on
+/// group `0` — the MIDI 1.0 channel-voice narrowing shared by the
+/// plugin-input and report-output paths. System bytes (`0xF0`..) and
+/// malformed ranges are a defined skip (`None`), never a silent
+/// conversion.
 ///
 /// **RT contract:** RT-suitable — pure, allocation-free.
-fn translate_midi_event(unknown: &UnknownEvent) -> Option<Event> {
-    let time = unknown.header().time();
-    let (group, channel, kind) = match unknown.as_core_event() {
+fn clap_midi1_event(status: u8, d1: u8, d2: u8) -> Option<MidiEvent> {
+    let kind = midi1_channel_voice(status, d1, d2)?;
+    let channel = MidiChannel::new(status & 0x0F).ok()?;
+    Some(MidiEvent {
+        group: MidiGroup::ZERO,
+        channel,
+        kind,
+    })
+}
+
+/// Decodes one CLAP `Midi`/`Midi2` event into canonical
+/// [`MidiEvent`]s inside a [`UmpDecode`] — the single decode
+/// authority is the shared [`UmpDecoder`], so UMP reserved-bit
+/// masking, per-note/attribute expansion, banked program change and
+/// group-dialect tracking are identical on the plugin-input and
+/// report-output paths (the hand-rolled decode this replaces had
+/// drifted: unmasked reserved bits, dropped bank fields, dropped
+/// attributes, ignored `w2`/`w3` words).
+///
+/// `CoreEventSpace::Midi` (MIDI 1.0 channel-voice bytes) contributes
+/// at most one event; `CoreEventSpace::Midi2` contributes the packet
+/// decode — a note message carrying an attribute type emits its
+/// [`MidiKind::NoteAttribute`] immediately before the note at the
+/// same offset (causal order). Every other event space yields `None`.
+/// Defined skips land in `decode.skipped` — counted, never silent.
+///
+/// **RT contract:** RT-suitable — bounded decode, no allocation.
+pub(crate) fn decode_clap_midi(
+    unknown: &UnknownEvent,
+    decoder: &mut UmpDecoder,
+) -> Option<UmpDecode> {
+    match unknown.as_core_event() {
         Some(CoreEventSpace::Midi(event)) => {
             let [status, d1, d2] = event.data();
-            (0_u8, status & 0x0F, midi1_channel_voice(status, d1, d2)?)
+            let mut out = UmpDecode::default();
+            match clap_midi1_event(status, d1, d2) {
+                Some(midi) => {
+                    out.events[0] = midi;
+                    out.event_count = 1;
+                }
+                None => out.skipped = 1,
+            }
+            Some(out)
         }
-        Some(CoreEventSpace::Midi2(event)) => {
-            let [w0, w1, _, _] = event.data();
-            let group = ((w0 >> 24) & 0xF) as u8;
-            let status = ((w0 >> 16) & 0xFF) as u8;
-            let index = ((w0 >> 8) & 0xFF) as u8;
-            let channel = status & 0x0F;
-            let kind = match w0 >> 28 {
-                // UMP MIDI 1.0 channel-voice: index/data bytes are the
-                // MIDI 1.0 payload verbatim.
-                2 => midi1_channel_voice(status, index, (w0 & 0xFF) as u8)?,
-                // UMP MIDI 2.0 channel-voice: `index` is key/controller,
-                // `w1` carries the widened payload.
-                4 => match status & 0xF0 {
-                    0x80 => MidiKind::NoteOff {
-                        key: NoteKey::new(index).ok()?,
-                        velocity: MidiValue::from_u16((w1 >> 16) as u16),
-                    },
-                    0x90 => MidiKind::NoteOn {
-                        key: NoteKey::new(index).ok()?,
-                        velocity: MidiValue::from_u16((w1 >> 16) as u16),
-                    },
-                    0xA0 => MidiKind::PolyPressure {
-                        key: NoteKey::new(index).ok()?,
-                        pressure: w1,
-                    },
-                    0xB0 => MidiKind::ControlChange {
-                        controller: MidiController::new(index).ok()?,
-                        value: w1,
-                    },
-                    0xC0 => MidiKind::ProgramChange {
-                        program: MidiProgram::new(((w1 >> 24) & 0x7F) as u8).ok()?,
-                    },
-                    0xD0 => MidiKind::ChannelPressure { pressure: w1 },
-                    0xE0 => MidiKind::PitchBend {
-                        value: MidiValue::bend_from_u32(w1),
-                    },
-                    _ => return None,
-                },
-                _ => return None,
-            };
-            (group, channel, kind)
-        }
-        _ => return None,
-    };
-    Some(Event::new(
-        time,
-        EventKind::Midi(MidiEvent {
-            group: MidiGroup::new(group).ok()?,
-            channel: MidiChannel::new(channel).ok()?,
-            kind,
-        }),
-    ))
+        Some(CoreEventSpace::Midi2(event)) => Some(decoder.decode_packet(&event.data())),
+        _ => None,
+    }
+}
+
+/// The per-event admission policy inside [`translate_events`]: an
+/// out-of-block offset drops just that event (the shared drop
+/// policy, identical to the VST3 adapter — never clamped onto a
+/// wrong frame); in-block events push in arrival order while
+/// tracking sortedness for the stable re-sort.
+///
+/// `Err` — a defined rejection, the same law as the input-count
+/// bound — when a push would exceed the scratch's reserved capacity:
+/// one `Midi2` input event can decode into several canonical events
+/// (attribute → note pairs, multi-message packets), so decoded
+/// expansion can overflow the per-block budget even when the input
+/// count does not. Truncating instead would drop events without a
+/// counter — forbidden.
+///
+/// **RT contract:** RT-suitable — bounded push, no allocation.
+fn admit_event(
+    events: &mut Vec<Event>,
+    previous: &mut u32,
+    sorted: &mut bool,
+    event: Event,
+    block_frames: u32,
+) -> Result<(), PluginError> {
+    if event.frame_offset() >= block_frames.max(1) {
+        return Ok(());
+    }
+    if events.len() >= events.capacity() {
+        return Err(PluginError::Message("event count exceeds per-block bound"));
+    }
+    if event.frame_offset() < *previous {
+        *sorted = false;
+    }
+    *previous = event.frame_offset();
+    events.push(event);
+    Ok(())
 }
 
 /// Translates the input event list into a validated neutral
@@ -748,12 +782,15 @@ fn translate_midi_event(unknown: &UnknownEvent) -> Option<Event> {
 /// adapter.
 ///
 /// **RT contract:** RT-suitable — bounded `O(n + n log n)` work over
-/// at most `MAX_EVENTS_PER_BLOCK` events, allocation-free.
+/// at most `MAX_EVENTS_PER_BLOCK` input events (each `Midi2` event
+/// decodes to at most `UMP_DECODE_EVENT_CAPACITY` canonical events),
+/// allocation-free.
 ///
 /// # Errors
 ///
-/// `PluginError::Message` — event count exceeds
-/// `MAX_EVENTS_PER_BLOCK` (a defined rejection).
+/// `PluginError::Message` — input event count exceeds
+/// `MAX_EVENTS_PER_BLOCK`, or decoded canonical events exceed the
+/// scratch's reserved capacity (defined rejections).
 pub(crate) fn translate_events<'a>(
     input: &InputEvents<'_>,
     scratch: &'a mut BlockScratch,
@@ -768,22 +805,25 @@ pub(crate) fn translate_events<'a>(
     let mut sorted = true;
     let mut previous = 0_u32;
     for unknown in input.iter() {
-        let Some(event) =
-            translate_param_event(unknown, param).or_else(|| translate_midi_event(unknown))
-        else {
+        if let Some(event) = translate_param_event(unknown, param) {
+            admit_event(events, &mut previous, &mut sorted, event, block_frames)?;
+            continue;
+        }
+        let Some(decode) = decode_clap_midi(unknown, &mut scratch.ump) else {
             continue;
         };
-        // Defined skip: an out-of-block offset drops just that event —
-        // the shared drop policy (never clamped onto a wrong frame),
-        // identical to the VST3 adapter.
-        if event.frame_offset() >= block_frames.max(1) {
-            continue;
+        // Every decoded event shares the CLAP event's frame stamp —
+        // same-offset causal order is the decode's own order.
+        let time = unknown.header().time();
+        for midi in decode.events() {
+            admit_event(
+                events,
+                &mut previous,
+                &mut sorted,
+                Event::new(time, EventKind::Midi(*midi)),
+                block_frames,
+            )?;
         }
-        if event.frame_offset() < previous {
-            sorted = false;
-        }
-        previous = event.frame_offset();
-        events.push(event);
     }
     if !sorted {
         // `event_sort_scratch` is filled to the event count so it
@@ -820,8 +860,12 @@ pub(crate) fn translate_events<'a>(
 /// `CLAP_INVALID_ID`, or a non-finite value; a note event with wild
 /// channel/key targeting or a non-finite velocity; every other core
 /// event type (note-end/choke/expression, param-mod, transport,
-/// sysex) and non-core event spaces — none carries an honest
-/// canonical payload. Gesture edges are not reports: they route to
+/// sysex, `Midi`/`Midi2`) and non-core event spaces — none carries an
+/// honest canonical payload *here*: `Midi`/`Midi2` decode through
+/// [`decode_clap_midi`] into a bounded event batch, which the
+/// single-`Event` shape cannot carry — the host bridge routes those
+/// spaces to its own MIDI report collector instead. Gesture
+/// edges are not reports: they route to
 /// [`translate_output_notice`] (Issue #912).
 ///
 /// **RT contract:** RT-suitable — pure, allocation-free.
@@ -842,7 +886,6 @@ pub(crate) fn translate_output_event(
         Some(CoreEventSpace::NoteOff(event)) => {
             translate_note_event(unknown, event.pckn(), event.velocity(), false)
         }
-        Some(CoreEventSpace::Midi(_) | CoreEventSpace::Midi2(_)) => translate_midi_event(unknown),
         _ => None,
     }
 }
@@ -1171,7 +1214,7 @@ mod tests {
     use super::*;
     use clack_common::events::Event as _;
     use clack_common::events::event_types::{
-        MidiEvent, NoteChokeEvent, NoteOffEvent, NoteOnEvent, ParamGestureBeginEvent,
+        Midi2Event, MidiEvent, NoteChokeEvent, NoteOffEvent, NoteOnEvent, ParamGestureBeginEvent,
         ParamGestureEndEvent, ParamModEvent, ParamValueEvent,
     };
     use clack_common::events::io::EventBuffer;
@@ -1840,6 +1883,285 @@ mod tests {
         assert!(matches!(kinds[2], (7, K::PitchBend { value: 0 })));
     }
 
+    // -- UMP decode via the shared UmpDecoder (Issue #317) ---------------
+
+    /// UMP MT `0x2` word — MIDI 1.0 channel voice: opcode is the
+    /// status high nibble, `d1`/`d2` the 7-bit payload bytes (reserved
+    /// bits 15/7 stay clear here; the masked-read test sets them).
+    fn ump_midi1(group: u8, opcode: u8, channel: u8, d1: u8, d2: u8) -> u32 {
+        0x2000_0000
+            | (u32::from(group) << 24)
+            | (u32::from(opcode) << 20)
+            | (u32::from(channel) << 16)
+            | (u32::from(d1) << 8)
+            | u32::from(d2)
+    }
+
+    /// UMP MT `0x4` word 0 — `[MT:4][group:4][opcode:4][channel:4]
+    /// [index:16]`; word 1 carries the 32-bit data field.
+    fn ump_midi2_w0(group: u8, opcode: u8, channel: u8, index: u16) -> u32 {
+        0x4000_0000
+            | (u32::from(group) << 24)
+            | (u32::from(opcode) << 20)
+            | (u32::from(channel) << 16)
+            | u32::from(index)
+    }
+
+    /// Every `(offset, kind)` pair `buffer` translates to — the MIDI
+    /// counterpart of [`translated_sequence`].
+    fn translated_midi_kinds(buffer: &EventBuffer) -> Vec<(u32, MidiKind)> {
+        let input = buffer.as_input();
+        let mut scratch = BlockScratch::new(MAX_CHANNELS, MAX_EVENTS_PER_BLOCK);
+        let list = translate_events(&input, &mut scratch, &GAIN_PARAM, FRAMES).unwrap();
+        list.iter()
+            .filter_map(|event| match event.kind() {
+                EventKind::Midi(midi) => Some((event.frame_offset(), midi.kind)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// MT `0x4` Note On with a non-`None` attribute type decodes to
+    /// `NoteAttribute` immediately before the note — causal order at
+    /// the same offset (the hand-rolled decode dropped attributes).
+    #[test]
+    fn translate_events_midi2_note_attribute_precedes_note() {
+        use ruviform_media_core::MidiKind as K;
+
+        let mut buffer = EventBuffer::new();
+        // opcode 0x9, channel 2, index16 = [r:1][note:7][attr:8] =
+        // note 60, attribute type 0x02; w1 = velocity 0x4000 |
+        // attribute data 0x1234.
+        buffer.push(&Midi2Event::new(
+            4,
+            0,
+            [ump_midi2_w0(0, 0x9, 2, 0x3C02), 0x4000_1234, 0, 0],
+        ));
+        let kinds = translated_midi_kinds(&buffer);
+        assert_eq!(kinds.len(), 2, "attribute + note at the same offset");
+        assert!(
+            matches!(
+                kinds[0],
+                (4, K::NoteAttribute { key, attribute_type: 0x02, data: 0x1234 })
+                    if key == NoteKey::new(60).unwrap()
+            ),
+            "attribute event precedes its note: {kinds:?}"
+        );
+        assert!(
+            matches!(
+                kinds[1],
+                (4, K::NoteOn { key, .. }) if key == NoteKey::new(60).unwrap()
+            ),
+            "note event follows its attribute: {kinds:?}"
+        );
+    }
+
+    /// MT `0x4` Program Change with Bank Valid set keeps the bank
+    /// fields — `BankedProgramChange`, never a bare `ProgramChange`
+    /// with the bank silently dropped (the old decode's known gap).
+    #[test]
+    fn translate_events_midi2_banked_program_change() {
+        use ruviform_media_core::{MidiBankSelect, MidiKind as K};
+
+        let mut buffer = EventBuffer::new();
+        // opcode 0xC, index16 low bit = Bank Valid; w1 = program 5 |
+        // bank_msb 1 | bank_lsb 2.
+        buffer.push(&Midi2Event::new(
+            0,
+            0,
+            [ump_midi2_w0(0, 0xC, 0, 0x0001), 0x0500_0102, 0, 0],
+        ));
+        let kinds = translated_midi_kinds(&buffer);
+        assert_eq!(kinds.len(), 1);
+        assert!(
+            matches!(
+                kinds[0],
+                (0, K::BankedProgramChange { program, bank_msb, bank_lsb })
+                    if program == MidiProgram::new(5).unwrap()
+                        && bank_msb == MidiBankSelect::new(1).unwrap()
+                        && bank_lsb == MidiBankSelect::new(2).unwrap()
+            ),
+            "bank fields must survive decode: {kinds:?}"
+        );
+    }
+
+    /// MT `0x4` per-note opcodes and the first-class registered
+    /// controller decode into their canonical variants — the old
+    /// hand-rolled decode skipped every opcode outside `0x8`–`0xE`.
+    #[test]
+    fn translate_events_midi2_per_note_and_registered() {
+        use ruviform_media_core::{
+            MidiController14, MidiControllerSpace, MidiKind as K, PerNoteController,
+        };
+
+        let mut buffer = EventBuffer::new();
+        // Per-note CC: opcode 0x0, index16 = note 60 | registered
+        // controller 1; w1 = value.
+        buffer.push(&Midi2Event::new(
+            1,
+            0,
+            [ump_midi2_w0(0, 0x0, 0, 0x3C01), 0x0000_8000, 0, 0],
+        ));
+        // Per-note pitch bend: opcode 0x6, index16 = note 60; w1 =
+        // center 0x8000_0000.
+        buffer.push(&Midi2Event::new(
+            2,
+            0,
+            [ump_midi2_w0(0, 0x6, 0, 0x3C00), 0x8000_0000, 0, 0],
+        ));
+        // Per-note management: opcode 0xF, index16 = note 60 | D|S.
+        buffer.push(&Midi2Event::new(
+            3,
+            0,
+            [ump_midi2_w0(0, 0xF, 0, 0x3C03), 0, 0, 0],
+        ));
+        // Registered controller: opcode 0x2, index16 = bank 3 | index
+        // 5 → number (3<<7)|5 = 389.
+        buffer.push(&Midi2Event::new(
+            4,
+            0,
+            [ump_midi2_w0(0, 0x2, 0, 0x0305), 0x1122_3344, 0, 0],
+        ));
+        let kinds = translated_midi_kinds(&buffer);
+        assert_eq!(kinds.len(), 4, "every defined opcode decodes: {kinds:?}");
+        assert!(matches!(
+            kinds[0],
+            (1, K::PerNoteControlChange { key, controller, value: 0x8000 })
+                if key == NoteKey::new(60).unwrap()
+                    && controller
+                        == PerNoteController {
+                            space: MidiControllerSpace::Registered,
+                            index: 1,
+                        }
+        ));
+        assert!(matches!(
+            kinds[1],
+            (2, K::PerNotePitchBend { key, value: 0 })
+                if key == NoteKey::new(60).unwrap()
+        ));
+        assert!(matches!(
+            kinds[2],
+            (3, K::PerNoteManagement {
+                key,
+                detach: true,
+                reset: true
+            }) if key == NoteKey::new(60).unwrap()
+        ));
+        assert!(matches!(
+            kinds[3],
+            (4, K::RegisteredController {
+                space: MidiControllerSpace::Registered,
+                number,
+                value: 0x1122_3344
+            }) if number == MidiController14::new(389).unwrap()
+        ));
+    }
+
+    /// MT `0x2` reserved bits are ignored on read (M2-104-UM §2.1.3)
+    /// — the old decode folded them into the data bytes and dropped
+    /// the message.
+    #[test]
+    fn translate_events_midi1_cv_ignores_reserved_bits() {
+        use ruviform_media_core::MidiKind as K;
+
+        let mut buffer = EventBuffer::new();
+        // Note On, note 60, velocity 100, both reserved bits set.
+        buffer.push(&Midi2Event::new(
+            6,
+            0,
+            [
+                ump_midi1(0, 0x9, 0, 60, 100) | (1 << 15) | (1 << 7),
+                0,
+                0,
+                0,
+            ],
+        ));
+        let kinds = translated_midi_kinds(&buffer);
+        assert_eq!(kinds.len(), 1, "reserved bits must not drop the message");
+        assert!(matches!(
+            kinds[0],
+            (6, K::NoteOn { key, .. }) if key == NoteKey::new(60).unwrap()
+        ));
+    }
+
+    /// One `Midi2` event carries four UMP words — two MT `0x4`
+    /// messages decode from a single CLAP event; the old decode read
+    /// only `w0`/`w1` and dropped the tail.
+    #[test]
+    fn translate_events_midi2_decodes_all_packet_words() {
+        use ruviform_media_core::MidiKind as K;
+
+        let mut buffer = EventBuffer::new();
+        // Two control changes in one 128-bit payload: sustain (64)
+        // then modulation (1), both value 127.
+        buffer.push(&Midi2Event::new(
+            8,
+            0,
+            [
+                ump_midi2_w0(0, 0xB, 0, 64 << 8),
+                127,
+                ump_midi2_w0(0, 0xB, 0, 1 << 8),
+                127,
+            ],
+        ));
+        let kinds = translated_midi_kinds(&buffer);
+        assert_eq!(kinds.len(), 2, "both packet messages decode: {kinds:?}");
+        assert!(matches!(kinds[0], (8, K::ControlChange { .. })));
+        assert!(matches!(kinds[1], (8, K::ControlChange { .. })));
+    }
+
+    /// A group mixing MT `0x2` and MT `0x4` channel-voice traffic is a
+    /// spec violation (M2-104-UM §7.4): the decoder's dialect state —
+    /// held across the whole input list — defined-skips the second
+    /// dialect's messages.
+    #[test]
+    fn translate_events_midi2_mixed_group_dialect_skips() {
+        let mut buffer = EventBuffer::new();
+        // MT 0x2 settles group 0 as MIDI 1.0 channel voice.
+        buffer.push(&Midi2Event::new(
+            0,
+            0,
+            [ump_midi1(0, 0x9, 0, 60, 100), 0, 0, 0],
+        ));
+        // MT 0x4 on the same group is the forbidden mix — skipped.
+        buffer.push(&Midi2Event::new(
+            1,
+            0,
+            [ump_midi2_w0(0, 0x9, 0, 60 << 8), 0x4000, 0, 0],
+        ));
+        let kinds = translated_midi_kinds(&buffer);
+        assert_eq!(
+            kinds.len(),
+            1,
+            "only the settled dialect survives: {kinds:?}"
+        );
+        assert!(matches!(kinds[0].1, MidiKind::NoteOn { .. }));
+    }
+
+    /// Decoded expansion can overflow the scratch's reserved
+    /// capacity even when the input count is small — a defined
+    /// rejection (the same law as the input-count bound), never a
+    /// silent truncation.
+    #[test]
+    fn translate_events_midi2_expansion_overflow_is_defined_error() {
+        let mut buffer = EventBuffer::new();
+        // Three attribute+note pairs = six canonical events against a
+        // four-slot scratch.
+        for time in 0..3_u32 {
+            buffer.push(&Midi2Event::new(
+                time,
+                0,
+                [ump_midi2_w0(0, 0x9, 0, (60 << 8) | 0x02), 0x4000_1234, 0, 0],
+            ));
+        }
+        let input = buffer.as_input();
+        let mut scratch = BlockScratch::new(MAX_CHANNELS, 4);
+        assert!(
+            translate_events(&input, &mut scratch, &GAIN_PARAM, FRAMES).is_err(),
+            "decoded expansion past capacity must reject, not truncate"
+        );
+    }
+
     #[test]
     fn translate_events_bounds_count_and_offsets() {
         // A host may attach arbitrary event counts; the bounded scan
@@ -1985,14 +2307,17 @@ mod tests {
     }
 
     #[test]
-    fn translate_output_event_translates_midi_and_skips_rest() {
+    fn translate_output_event_skips_midi_for_batch_path_and_rest() {
         let mut buffer = EventBuffer::new();
-        // A channel-voice `Midi` event lands through the input path's
-        // own `translate_midi_event` law.
+        // `Midi`/`Midi2` decode to a *batch* of canonical events —
+        // the single-`Event` shape cannot carry it, so they are
+        // defined skips here and route to the host bridge's MIDI
+        // report collector instead (Issue #317).
         buffer.push(&MidiEvent::new(5, 0, [0x90, 60, 100]));
-        let event = output_event(&buffer).unwrap();
-        assert_eq!(event.frame_offset(), 5);
-        assert!(matches!(event.kind(), EventKind::Midi(_)));
+        assert!(
+            output_event(&buffer).is_none(),
+            "Midi events bypass translate_output_event for the batch path"
+        );
 
         // Choke, gestures and param-mod carry no canonical report
         // payload — defined skips.
