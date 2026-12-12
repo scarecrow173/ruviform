@@ -1008,10 +1008,12 @@ mod tests {
     }
 
     /// Prints drift-estimate error vs observation count for the
-    /// online estimator — cumulative (`lambda = 1.0`) keeps improving
-    /// with history while forgetting (`lambda = 0.9995`, effective
-    /// memory ~2000 pairs) plateaus at its effective-memory floor.
-    /// This is the budget evidence behind the ADR's
+    /// online estimator — cumulative (`lambda = 1.0`) and forgetting
+    /// (`lambda = 0.9995`, effective memory ~2000 pairs) both improve
+    /// with history on these scenarios but neither is strictly
+    /// monotonic (e.g. jitter_pair cumulative error dips to 0.41 ppm
+    /// at n=4096 then rises to 0.84 ppm at n=4800). This is the budget
+    /// evidence behind the ADR's
     /// `max_buffer_frames` deferral: how much stamp history jitter
     /// tolerance actually costs. `err` is measured against the
     /// scenario's configured `drift_ppm` (same sign convention as
