@@ -4,6 +4,41 @@
 //! only `Verified` is. The matrix is code — the doc table derives from
 //! these values, not the other way around.
 
+use ruviform_media_core::{MidiFeature, MidiFeatureSet};
+
+/// [`MidiFeature`]s the in-process/host wire paths (L0, L1) can carry
+/// into the canonical `EventKind::Midi` vocabulary — every feature the
+/// [`ruviform_media_core::MidiKind`] vocabulary represents. `SysEx` has
+/// no vocabulary variant; JR timestamps live on `InputStamp`, not
+/// `MidiEvent`; MPE zone allocation is an engine mechanism layered on
+/// the wire protocols, not a backend delivery — all three are excluded
+/// by design rather than by shortfall.
+const MIDI_FEATURES_IN_PROCESS: MidiFeatureSet = MidiFeatureSet::empty()
+    .with(MidiFeature::Midi1ChannelVoice)
+    .with(MidiFeature::UmpMidi1ChannelVoice)
+    .with(MidiFeature::UmpMidi2ChannelVoice)
+    .with(MidiFeature::UmpPerNoteControllers)
+    .with(MidiFeature::UmpPerNotePitchBend)
+    .with(MidiFeature::UmpPerNoteManagement)
+    .with(MidiFeature::UmpNoteAttributes)
+    .with(MidiFeature::UmpRegisteredControllers)
+    .with(MidiFeature::NoteExpression);
+
+/// [`MidiFeature`]s the CLAP adapter delivers today: channel voice
+/// from both `CLAP_EVENT_MIDI` and `CLAP_EVENT_MIDI2` (whose UMP
+/// payloads narrow into the canonical kinds). Per-note UMP opcodes
+/// and ABI note expressions are defined-skipped by the adapter, so
+/// they are absent here — representability never claims delivery.
+const MIDI_FEATURES_CLAP: MidiFeatureSet = MidiFeatureSet::empty()
+    .with(MidiFeature::Midi1ChannelVoice)
+    .with(MidiFeature::UmpMidi1ChannelVoice)
+    .with(MidiFeature::UmpMidi2ChannelVoice);
+
+/// [`MidiFeature`]s the VST3 adapter delivers today: MIDI 1.0 channel
+/// voice only — `midi_ump` is `Unsupported` on this backend.
+const MIDI_FEATURES_VST3: MidiFeatureSet =
+    MidiFeatureSet::empty().with(MidiFeature::Midi1ChannelVoice);
+
 /// How well a capability is established for a backend.
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -105,12 +140,19 @@ pub struct AdapterCapability {
     pub midi_ump: CapabilityLevel,
     /// Per-note expression vocabulary (CLAP `NoteExpression`/`NoteChoke`
     /// /`NoteEnd`, VST3 note-expression/legacy CC events). The neutral
-    /// `MidiKind` has no note-expression payload yet — `Unsupported`
-    /// is the honest level: adoption is a defined skip, not a collapse.
+    /// `MidiKind::NoteExpression` exists since Issue #317, but no ABI
+    /// adapter translates to or from it yet — `Unsupported` remains
+    /// the honest level: adoption is a defined skip, not a collapse.
     pub note_expression: CapabilityLevel,
     /// System/SysEx transport. `Unsupported` on every backend — the
     /// wire vocabulary has no variant and events are defined-skipped.
     pub midi_sysex: CapabilityLevel,
+    /// [`MidiFeature`]s this backend's event path can carry into the
+    /// canonical vocabulary — representability only, never delivery
+    /// proof (the `midi_*` [`CapabilityLevel`] rows govern that).
+    /// `NoteExpression` over the L1 wire carries `note_id = None` only;
+    /// see `ruviform-plugin-core`'s wire codec for the budget rationale.
+    pub midi_features: MidiFeatureSet,
     /// Free-text caveat attached to the row.
     pub notes: &'static str,
 }
@@ -196,6 +238,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Verified,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
+            midi_features: MIDI_FEATURES_IN_PROCESS,
             notes: "in-block transport gated on adapter evidence; none exists; coordinated capture evidence is the L0 fake-plugin foundation lane; offline render has no executed real-ABI evidence",
         },
         Backend::L1 => AdapterCapability {
@@ -216,6 +259,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Verified,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
+            midi_features: MIDI_FEATURES_IN_PROCESS,
             notes: "bus enumeration has no wire verb yet; min_frames is the child contract's responsibility; coordinated capture is Verified only for the scoped real-ABI VST3/CLAP test_stateful fixture-private opt-in seam measured through the production L1 runner path — standard state-verb-only plugins, commercial plugins in general, rf#1071 offline attestation and consumer quality promotion are outside that scope; offline render is Verified only for the scoped real-ABI VST3/CLAP test_stateful L1 baseline measured in rf#1071 (48 kHz stereo, 8192-frame activation and callback, lookahead 64, no live input, deterministic initial state captured through the rf#1072 fixture-private Agreed seam at the stable Activated boundary with capture provenance, and gain-event program whose attestation digest is re-computed from the runtime transport/event program and render input parameters before use; digest mismatch is rejected and the 128-frame sub-max split did not remain bit-exact, so both are outside the Verified scope; projection additionally requires host provenance query agreement for descriptor, loaded artifact, ABI, host mode, adapter revision, and the exact instance binding — this L1 fixture evidence must not be copied onto L0, an ABI-wide row, or commercial plugins in general",
         },
         Backend::Clap => AdapterCapability {
@@ -236,6 +280,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Declared,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
+            midi_features: MIDI_FEATURES_CLAP,
             notes: "adapter exposes a single stereo main bus; audio-ports scanning is generalized but not exposed via Plugin::buses; CLAP_EVENT_TRANSPORT is discarded; param events capped at 256/block; pckn collapses to global; output events discarded; NoteOn/NoteOff/NoteExpression/NoteChoke/NoteEnd and MidiSysEx are defined-skipped (no neutral payload) — CLAP Midi/Midi2 channel-voice bytes narrow into EventKind::Midi; coordinated capture is Verified only for the scoped ruviform test_stateful fixture-private opt-in `ruviform.state-capture` seam measured over the real ABI — never a claim for standard state-verb-only or commercial plugins; offline render is not a CLAP-wide capability",
         },
         Backend::Vst3 => AdapterCapability {
@@ -256,6 +301,7 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
             midi_ump: Unsupported,
             note_expression: Unsupported,
             midi_sysex: Unsupported,
+            midi_features: MIDI_FEATURES_VST3,
             notes: "single stereo main bus; no in-block transport event vocabulary adopted — CLAP behavior is not generalized; param queues capped at 1024 points with a scan bound; outputParameterChanges/outputEvents are collected into canonical drain_output_reports (fixture-proven in-process; no graph consumer wired yet); EventKind::Midi translates both directions — note on/off/poly-pressure → Vst note events, CC/channel-pressure/pitch-bend/program-change → kLegacyMIDICCOutEvent (SDK output-reserved, used on input per de-facto host practice) — with counted defined skips (group!=0, tuning!=0, out-of-range fields, unsupported types); IMidiMapping CC→param routing is snapshot-routed at prepare; real-plugin verification remains a gate; coordinated capture is Verified only for the scoped ruviform test_stateful fixture-private opt-in `IRvfStateCapture` seam measured over the real ABI — never a claim for standard state-verb-only or commercial plugins; offline render is not a VST3-wide capability",
         },
     }
@@ -265,6 +311,9 @@ pub const fn capability_for(backend: Backend) -> AdapterCapability {
 mod tests {
     use super::*;
 
+    // The matrix assertions are one audit pass over every row —
+    // splitting them would hide the cross-backend comparisons.
+    #[allow(clippy::too_many_lines)]
     #[test]
     fn capability_matrix_is_honest() {
         let l0 = capability_for(Backend::L0);
@@ -321,6 +370,47 @@ mod tests {
             capability_for(Backend::Vst3).midi_channel_voice,
             CapabilityLevel::Declared,
             "Issue #253: VST3 MIDI translation is headless-proven, not real-plugin verified"
+        );
+        // Issue #317 — midi_features records vocabulary representability,
+        // never delivery proof; SysEx/MPE/timestamps stay excluded.
+        for backend in [Backend::L0, Backend::L1] {
+            let features = capability_for(backend).midi_features;
+            for feature in [
+                MidiFeature::UmpPerNoteControllers,
+                MidiFeature::UmpPerNotePitchBend,
+                MidiFeature::UmpPerNoteManagement,
+                MidiFeature::UmpNoteAttributes,
+                MidiFeature::UmpRegisteredControllers,
+                MidiFeature::NoteExpression,
+            ] {
+                assert!(
+                    features.contains(feature),
+                    "{backend:?} must represent {feature:?} in the canonical vocabulary"
+                );
+            }
+            for feature in [
+                MidiFeature::Midi1SysEx,
+                MidiFeature::Midi2SysEx8,
+                MidiFeature::MpeZoneAllocation,
+                MidiFeature::UmpTimestamps,
+            ] {
+                assert!(
+                    !features.contains(feature),
+                    "{backend:?} must not claim {feature:?} — no vocabulary/engine boundary"
+                );
+            }
+        }
+        let clap_features = capability_for(Backend::Clap).midi_features;
+        assert!(clap_features.contains(MidiFeature::UmpMidi2ChannelVoice));
+        assert!(
+            !clap_features.contains(MidiFeature::UmpPerNoteControllers),
+            "the CLAP adapter defined-skips per-note UMP opcodes today"
+        );
+        let vst3_features = capability_for(Backend::Vst3).midi_features;
+        assert!(vst3_features.contains(MidiFeature::Midi1ChannelVoice));
+        assert!(
+            !vst3_features.contains(MidiFeature::UmpMidi2ChannelVoice),
+            "VST3 midi_ump is Unsupported — no UMP feature may be claimed"
         );
         assert_eq!(
             capability_for(Backend::L0).coordinated_state_capture,
