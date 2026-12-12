@@ -194,8 +194,8 @@ mod video;
 pub use artifact_launch::L1ArtifactLauncher;
 pub use command::{
     FailureCause, GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
-    GuiPopupKind, HostCommand, HostError, HostReply, ParentLease, ParentSlotLease,
-    PluginEditorSessionId, PluginHandle,
+    GuiPointerButton, GuiPointerEvent, GuiPointerKind, GuiPopupKind, HostCommand, HostError,
+    HostReply, ParentLease, ParentSlotLease, PluginEditorSessionId, PluginHandle,
 };
 pub use composite::{
     AudioCounterSnapshot, ChildExit, ENDPOINT_DETACH_RECEIPT_CAPACITY, HostNotification,

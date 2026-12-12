@@ -316,6 +316,110 @@ pub enum GuiPopupKind {
     Dialog,
 }
 
+/// Which pointer button a [`GuiPointerEvent`] names (wire v17,
+/// rf#1242 Phase 3).
+///
+/// The driver-neutral three-button vocabulary every GUI toolkit
+/// carries — primary/secondary/middle. Formats whose pointer model
+/// has more buttons (X11's 8, macOS's 3+pressure) map extras onto
+/// later `#[non_exhaustive]` variants rather than widening this set.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy — new variants may be added without breaking downstream
+/// `match` arms.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum GuiPointerButton {
+    /// The primary button (left on Windows, the platform's main
+    /// activation button elsewhere).
+    Left,
+    /// The secondary button (right on Windows — the context-menu
+    /// button).
+    Right,
+    /// The middle/auxiliary button (wheel-click on Windows).
+    Middle,
+}
+
+/// What one [`GuiPointerEvent`] does on the plugin GUI surface
+/// (wire v17, rf#1242 Phase 3).
+///
+/// The pointer-event vocabulary is deliberately message-shaped —
+/// `Move`/`ButtonDown`/`ButtonUp`/`DoubleClick`/`Wheel` mirror the
+/// OS-level pointer stream a plugin's own window procedure consumes
+/// — because pointer delivery has no plugin-API verb on the formats
+/// this boundary serves (VST3 `IPlugView` carries key verbs and
+/// `onWheel` only, no button/move verbs): the adapter's delivery
+/// mechanism is synthesizing the platform's pointer messages into
+/// the plugin's GUI surface, so the wire vocabulary names the same
+/// primitives those messages carry. `DoubleClick` is a distinct
+/// kind rather than a derived pair because the OS makes the
+/// double-click decision at the dock/host side — the wire carries
+/// the decision, the adapter only delivers it.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy — new variants may be added without breaking downstream
+/// `match` arms.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum GuiPointerKind {
+    /// The pointer moved to the event's position — hover/cursor
+    /// tracking with no button transition.
+    Move,
+    /// A button went down at the event's position.
+    ButtonDown(GuiPointerButton),
+    /// A button came up at the event's position.
+    ButtonUp(GuiPointerButton),
+    /// The platform's double-click gesture landed at the event's
+    /// position for the named button.
+    DoubleClick(GuiPointerButton),
+    /// A vertical wheel/scroll event at the event's position.
+    /// `delta` is the scroll delta in the platform wheel-detent
+    /// scale — `120` is one notch, positive values scroll away from
+    /// the user (the `WHEEL_DELTA` convention the Win32 delivery
+    /// path carries verbatim).
+    Wheel {
+        /// Signed wheel delta in detent units (`120` = one notch).
+        delta: i32,
+    },
+}
+
+/// One pointer event delivered to an open plugin GUI — move, button
+/// transition, double-click, or wheel (wire v17, rf#1242 Phase 3).
+///
+/// The driver-neutral pointer triple [`GuiKeyEvent`] established
+/// for keys: `kind` is the event, `x`/`y` the position, and
+/// `modifiers` the held-modifier state at delivery time.
+///
+/// `x`/`y` are the position in the plugin GUI surface's **client
+/// coordinate space** — the same scale-independent logical-unit
+/// convention [`GuiSize`] carries (the Win32 runner maps them onto
+/// container-client device pixels 1:1, the same unit≈pixel deviation
+/// `SetGuiSize` already documents; DPI-aware transforms stay a
+/// separate concern). The producing side owns any toolkit→surface
+/// transform; the adapter owns surface→plugin-HWND delivery.
+///
+/// `modifiers` rides the same [`GuiModifiers`] bitmask
+/// [`GuiKeyEvent`] uses; formats whose pointer stream cannot
+/// represent a modifier bit (e.g. the Win32 `MK_*` wParam set has
+/// no Alt slot) drop it at delivery rather than rejecting the event.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct GuiPointerEvent {
+    /// What the event does.
+    pub kind: GuiPointerKind,
+    /// Horizontal position in the GUI surface's client space.
+    pub x: f64,
+    /// Vertical position in the GUI surface's client space.
+    pub y: f64,
+    /// Held modifiers at delivery time.
+    pub modifiers: GuiModifiers,
+}
+
 /// Opaque reference to one open plugin editor session.
 ///
 /// The `{slot, generation}` pair mirrors [`PluginHandle`]'s stale

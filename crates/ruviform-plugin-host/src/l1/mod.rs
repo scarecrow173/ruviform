@@ -4159,8 +4159,11 @@ fn err_committed_state(cmd: &wire::Command) -> Option<LifecycleState> {
 
 /// The GUI verb family — `OpenGui`/`CloseGui`/`SetGuiSize`/
 /// `SetGuiVisibility`/`SetGuiFocus`/`SendGuiKey` (wire v6, tags
-/// 8/9/24-27) plus `SetGuiFocusTarget`/`SetGuiPopup` (wire v8,
-/// tags 29/30, Issue #630 — the family grew without a new bit).
+/// 8/9/24-27), `SetGuiFocusTarget`/`SetGuiPopup` (wire v8,
+/// tags 29/30, Issue #630 — the family grew without a new bit) and
+/// `SendGuiPointer` (wire v17, tag 37, rf#1242 Phase 3 — same
+/// either-mechanism-bit satisfaction as the rest of the post-open
+/// family).
 /// Membership is one set, but the negotiated satisfaction is
 /// per-command: [`gui_required_capabilities`] assigns `OpenGui` by
 /// mode (wire v15's two GUI mechanism bits) and lets the post-open
@@ -4175,6 +4178,7 @@ fn gui_family(cmd: &wire::Command) -> bool {
             | wire::Command::SetGuiVisibility { .. }
             | wire::Command::SetGuiFocus { .. }
             | wire::Command::SendGuiKey { .. }
+            | wire::Command::SendGuiPointer { .. }
             | wire::Command::SetGuiFocusTarget { .. }
             | wire::Command::SetGuiPopup { .. }
     )

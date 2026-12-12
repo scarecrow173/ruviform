@@ -33,11 +33,11 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumChildWindows, EnumWindows,
-    GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    MONITORINFOF_PRIMARY, PeekMessageW, PostThreadMessageW, RegisterClassW, SW_HIDE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_QUIT,
-    WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    GetClassNameW, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, MONITORINFOF_PRIMARY, PeekMessageW, PostThreadMessageW, RegisterClassW,
+    SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WM_QUIT, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows_sys::core::BOOL;
 
@@ -746,6 +746,25 @@ pub(crate) fn virtual_screen() -> (i32, i32, i32, i32) {
     }
 }
 
+/// `round(num / den)` for `den > 0`, sign-aware. The normalized
+/// absolute-coordinate conversion must round, not truncate:
+/// truncation biases every target up-left and the occlusion-
+/// contrast capstone asserts the delivered pixel exactly.
+fn div_round(num: i64, den: i64) -> i64 {
+    debug_assert!(den > 0);
+    if num >= 0 {
+        (num + den / 2) / den
+    } else {
+        -((-num + den / 2) / den)
+    }
+}
+
+/// Normalized `MOUSEEVENTF_ABSOLUTE` coordinate for a virtual-screen
+/// pixel offset — `0..=65535` across the whole virtual desktop.
+fn norm_coord(pixel_offset: i32, span_minus_one: i32) -> i64 {
+    div_round(i64::from(pixel_offset) * 65535, i64::from(span_minus_one))
+}
+
 /// Moves the real cursor to virtual-screen pixel `(x, y)` via an
 /// absolute `SendInput` mouse-move — the same path a physical mouse
 /// takes, so `WM_MOUSEMOVE`/`WM_SETCURSOR` hit-testing runs for real.
@@ -754,14 +773,62 @@ pub(crate) fn inject_mouse_move(x: i32, y: i32) -> u32 {
     if vw <= 1 || vh <= 1 {
         return 0;
     }
-    let nx = (i64::from(x - vx) * 65535 / (i64::from(vw) - 1)) as i32;
-    let ny = (i64::from(y - vy) * 65535 / (i64::from(vh) - 1)) as i32;
+    let nx = norm_coord(x - vx, vw - 1);
+    let ny = norm_coord(y - vy, vh - 1);
     send_inputs(&[mouse_input(
-        nx,
-        ny,
+        nx as i32,
+        ny as i32,
         0,
         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
     )])
+}
+
+/// `GetCursorPos` in virtual-screen pixels — the read-back oracle
+/// for [`move_cursor_exact`].
+pub(crate) fn cursor_pos() -> Option<(i32, i32)> {
+    let mut pt = POINT::default();
+    // SAFETY: `pt` is a valid `POINT` out-parameter.
+    unsafe {
+        if GetCursorPos(&raw mut pt) == 0 {
+            return None;
+        }
+    }
+    Some((pt.x, pt.y))
+}
+
+/// Absolute positioning with verification: injects
+/// `MOUSEEVENTF_ABSOLUTE` moves until `GetCursorPos` reports the
+/// requested virtual-screen pixel (bounded retries — the
+/// normalized→pixel map is many-to-one at pixel edges, so even a
+/// correctly rounded first guess can land one pixel off; each retry
+/// corrects in normalized space from the measured error). Returns
+/// the verified actual position, `None` when the cursor cannot be
+/// read back.
+pub(crate) fn move_cursor_exact(x: i32, y: i32) -> Option<(i32, i32)> {
+    let (vx, vy, vw, vh) = virtual_screen();
+    if vw <= 1 || vh <= 1 {
+        return None;
+    }
+    let mut nx = norm_coord(x - vx, vw - 1);
+    let mut ny = norm_coord(y - vy, vh - 1);
+    for _ in 0..4 {
+        send_inputs(&[mouse_input(
+            nx as i32,
+            ny as i32,
+            0,
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        )]);
+        // Let the injected move drain through the input queue before
+        // reading the cursor back.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let (ax, ay) = cursor_pos()?;
+        if ax == x && ay == y {
+            return Some((ax, ay));
+        }
+        nx = (nx + norm_coord(x - ax, vw - 1)).clamp(0, 65535);
+        ny = (ny + norm_coord(y - ay, vh - 1)).clamp(0, 65535);
+    }
+    cursor_pos()
 }
 
 /// Injects a real mouse-button down/up at the cursor's current
