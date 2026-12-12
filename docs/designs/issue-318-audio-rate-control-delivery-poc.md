@@ -324,7 +324,28 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   `merge_sources()` 契約順、live は従来どおり最後勝ち）。
   `merge_capacity` を union bound に拡張し report surface は
   `chunk_*` counter 11 系統 + `ChunkCallRejected` report。
-  残るのは per-sample grid の capability 認定のみ。
+- ~~per-sample grid の capability 認定~~ — `certify_chunk_delivery`
+  （bridge `control_delivery`、additive）で実装済み。宣言 grid の
+  mechanism class（`ControlChunkGrid::delivered_class` — stride 1
+  → `AudioRateStream`、粗い stride → `FrameAccurateEvent`）を
+  `ControlDeliveryCapability` 行の honesty level に結び付け、
+  `ChunkDeliveryCertification{mechanism_class, level,
+  claimable_class}` を返す。`level` は class 対応行
+  （`audio_rate_delivery`/`frame_accurate_events`）の
+  `CapabilityLevel`、`claimable_class` は
+  `min(mechanism_class, supported_class())` — `Verified` で名乗れる
+  精度の正直な上限（D8: 精度主張は Verified のみ）。ADR の class
+  帰属規則「class label は宣言 grid と capability 認定から来る」
+  の capability 認定側を consumer 向けに固定した。現行 backend では
+  per-sample grid が `AudioRateStream` mechanism を運んでも
+  `audio_rate_delivery` は `Unsupported` のため `claimable_class`
+  は `FrameAccurateEvent`（L0/L1）/`BlockRate`（CLAP/VST3）に留まる
+  — per-sample wire event は流れるが audio-rate class の `Verified`
+  認定は依然実 ABI lane の実測待ち。`install_chunk_plan` は
+  unstamped のまま（node は backend を知らず、認定は consumer 側
+  責務 — `evaluate_control_delivery` の request 側交渉・
+  `check_param_write_delivery` の write gate と対になる delivery 側
+  の格付け）。
 - ~~held-value priming（seek/loop/activation 直後の再充填）~~ —
   `materialize_control_chunk_priming`（plugin-core、additive）で
   契約層を実装済み。call 開始より厳密に前で materializable な
@@ -421,3 +442,14 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   roundtrip test、real-ABI E2E（`test_gain` の `kIsList`/`IS_ENUM`
   → `Enumerated`、`test_fault` の VST3 `stepCount=8` →
   `Stepped{steps:9}`・CLAP `IS_STEPPED` → `None`）を追加。
+- [x] 2026-12-13 slice: per-sample grid の capability 認定を
+  additive 実装 — bridge `control_delivery` に
+  `certify_chunk_delivery`/`ChunkDeliveryCertification` を追加し、
+  宣言 grid の mechanism class（`delivered_class`）を capability
+  行の honesty level に結び付けて `claimable_class`
+  （`min(mechanism, supported_class())`）を返す。request 側交渉
+  （`evaluate_control_delivery`）・write gate
+  （`check_param_write_delivery`）と対になる delivery 側の格付け。
+  `install_chunk_plan` は unstamped のまま（node は backend を
+  知らない）。unit test で全 backend × stride と fully-capable
+  row を固定。wire 型・capability 行・install semantics は不変。
