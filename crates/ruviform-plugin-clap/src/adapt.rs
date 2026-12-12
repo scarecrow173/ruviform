@@ -2162,6 +2162,179 @@ mod tests {
         );
     }
 
+    /// Ordinary valid channel-voice packets decode to the same
+    /// canonical kinds the retired hand-rolled decoder produced —
+    /// the shared-decoder migration must not regress the covered
+    /// vocabulary. Reserved bits stay clear (valid input);
+    /// attribute-free note packets keep single-event output. Group 2
+    /// / channel 5 on every row pins the carry fields too.
+    ///
+    /// A fresh decoder per packet — one decoder per stream is the
+    /// contract, and mixing MT dialects on one group is a defined
+    /// skip, not a matrix case.
+    fn assert_decode_kind(label: &str, words: [u32; 4], expected: MidiKind) {
+        use clack_common::events::Event as _;
+        use clack_common::events::event_types::Midi2Event;
+
+        let event = Midi2Event::new(0, 0, words);
+        let mut decoder = UmpDecoder::new();
+        let decode = decode_clap_midi(event.as_unknown(), &mut decoder)
+            .unwrap_or_else(|| panic!("{label}: Midi2 space must decode"));
+        assert_eq!(decode.event_count, 1, "{label}: one canonical event");
+        assert_eq!(decode.skipped, 0, "{label}: no decode skips");
+        let midi = decode.events()[0];
+        assert_eq!(midi.group, MidiGroup::new(2).unwrap(), "{label}");
+        assert_eq!(midi.channel, MidiChannel::new(5).unwrap(), "{label}");
+        assert_eq!(midi.kind, expected, "{label}");
+    }
+
+    #[test]
+    fn decode_clap_midi_mt2_channel_voice_matrix() {
+        use ruviform_media_core::MidiKind as K;
+
+        let key = |n: u8| NoteKey::new(n).unwrap();
+        let ctrl = |n: u8| MidiController::new(n).unwrap();
+        let program = |n: u8| MidiProgram::new(n).unwrap();
+
+        // MT 0x2 — MIDI 1.0 channel voice: opcode is the status high
+        // nibble, d1/d2 the 7-bit payload bytes.
+        let cases: &[(&str, [u32; 4], K)] = &[
+            (
+                "mt2 note off",
+                [ump_midi1(2, 0x8, 5, 60, 64), 0, 0, 0],
+                K::NoteOff {
+                    key: key(60),
+                    velocity: MidiValue::from_u7(64),
+                },
+            ),
+            (
+                "mt2 note on",
+                [ump_midi1(2, 0x9, 5, 60, 100), 0, 0, 0],
+                K::NoteOn {
+                    key: key(60),
+                    velocity: MidiValue::from_u7(100),
+                },
+            ),
+            (
+                "mt2 poly pressure",
+                [ump_midi1(2, 0xA, 5, 60, 90), 0, 0, 0],
+                K::PolyPressure {
+                    key: key(60),
+                    pressure: MidiValue::from_u7(90),
+                },
+            ),
+            (
+                "mt2 control change",
+                [ump_midi1(2, 0xB, 5, 11, 127), 0, 0, 0],
+                K::ControlChange {
+                    controller: ctrl(11),
+                    value: MidiValue::from_u7(127),
+                },
+            ),
+            (
+                "mt2 program change",
+                [ump_midi1(2, 0xC, 5, 5, 0), 0, 0, 0],
+                K::ProgramChange {
+                    program: program(5),
+                },
+            ),
+            (
+                "mt2 channel pressure",
+                [ump_midi1(2, 0xD, 5, 100, 0), 0, 0, 0],
+                K::ChannelPressure {
+                    pressure: MidiValue::from_u7(100),
+                },
+            ),
+            (
+                "mt2 pitch bend",
+                [ump_midi1(2, 0xE, 5, 0x40, 0x20), 0, 0, 0],
+                K::PitchBend {
+                    value: MidiValue::bend_from_u14(0x1040),
+                },
+            ),
+        ];
+
+        for (label, words, expected) in cases {
+            assert_decode_kind(label, *words, *expected);
+        }
+    }
+
+    #[test]
+    fn decode_clap_midi_mt4_channel_voice_matrix() {
+        use ruviform_media_core::MidiKind as K;
+
+        let key = |n: u8| NoteKey::new(n).unwrap();
+        let ctrl = |n: u8| MidiController::new(n).unwrap();
+        let program = |n: u8| MidiProgram::new(n).unwrap();
+        // MT 0x4 note index16 = [r:1][note:7][attr:8] — note 60 with
+        // attribute type 0 emits no attribute event.
+        let note_idx = 60_u16 << 8;
+
+        // MT 0x4 — MIDI 2.0 channel voice: w1 carries the widened
+        // payload; attribute-free notes stay single events.
+        let cases: &[(&str, [u32; 4], K)] = &[
+            (
+                "mt4 note off",
+                [ump_midi2_w0(2, 0x8, 5, note_idx), 0x0040_0000, 0, 0],
+                K::NoteOff {
+                    key: key(60),
+                    velocity: MidiValue::from_u16(64),
+                },
+            ),
+            (
+                "mt4 note on",
+                [ump_midi2_w0(2, 0x9, 5, note_idx), 0x0064_0000, 0, 0],
+                K::NoteOn {
+                    key: key(60),
+                    velocity: MidiValue::from_u16(100),
+                },
+            ),
+            (
+                "mt4 poly pressure",
+                [ump_midi2_w0(2, 0xA, 5, note_idx), 0x0000_1234, 0, 0],
+                K::PolyPressure {
+                    key: key(60),
+                    pressure: 0x1234,
+                },
+            ),
+            (
+                "mt4 control change",
+                [ump_midi2_w0(2, 0xB, 5, 11 << 8), 0x7FFF_FFFF, 0, 0],
+                K::ControlChange {
+                    controller: ctrl(11),
+                    value: 0x7FFF_FFFF,
+                },
+            ),
+            (
+                // Bank Valid clear → plain ProgramChange, program in
+                // w1 bits 30..24.
+                "mt4 program change",
+                [ump_midi2_w0(2, 0xC, 5, 0), 0x0500_0000, 0, 0],
+                K::ProgramChange {
+                    program: program(5),
+                },
+            ),
+            (
+                "mt4 channel pressure",
+                [ump_midi2_w0(2, 0xD, 5, 0), 0x1234_5678, 0, 0],
+                K::ChannelPressure {
+                    pressure: 0x1234_5678,
+                },
+            ),
+            (
+                "mt4 pitch bend",
+                [ump_midi2_w0(2, 0xE, 5, 0), 0x0000_0040, 0, 0],
+                K::PitchBend {
+                    value: MidiValue::bend_from_u32(0x40),
+                },
+            ),
+        ];
+
+        for (label, words, expected) in cases {
+            assert_decode_kind(label, *words, *expected);
+        }
+    }
+
     #[test]
     fn translate_events_bounds_count_and_offsets() {
         // A host may attach arbitrary event counts; the bounded scan

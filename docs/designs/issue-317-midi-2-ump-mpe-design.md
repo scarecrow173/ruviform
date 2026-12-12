@@ -57,7 +57,7 @@ Issue #317（RF-MIDI-F01、種別: 実装）は、MIDI 2.0 UMP transport / event
 | `MidiSupport { Unknown, Unsupported, Supported }` | 同上 | device 側 3 値 honesty |
 | `AdapterCapability`（`midi_channel_voice` / `midi_ump` / `note_expression` / `midi_sysex` 等）+ `CapabilityLevel` | `ruviform-audio-plugin-bridge::cap` | plugin 側 capability（5 値 honesty、Verified のみ supported 扱い） |
 | `EventKind::Midi(MidiEvent)` / `Event` / `EventList` / `merge_call_events` | `ruviform-plugin-core` | plugin 境界の中立イベントと bounded merge |
-| `decode_clap_midi` / `translate_output_event` | `ruviform-plugin-clap::adapt` | CLAP 境界。`CoreEventSpace::Midi`（MIDI1 bytes）と `CoreEventSpace::Midi2`（UMP packet 全 word）を共有 `UmpDecoder` で canonical `MidiKind` へ写像 |
+| `decode_clap_midi`（`Midi`/`Midi2` → canonical `MidiKind`、入力 `translate_events` と report `collect_midi_reports` の両方向）/ `translate_output_event`（`ParamValue`・構造 note 等の残り report kind のみ — `Midi`/`Midi2` は単一 `Event` 形に収まらず batch 経路へ分離） | `ruviform-plugin-clap::adapt` / `ruviform-plugin-clap::host` | CLAP 境界。`CoreEventSpace::Midi`（MIDI1 bytes）と `CoreEventSpace::Midi2`（UMP packet 全 word）を共有 `UmpDecoder` で canonical `MidiKind` へ写像 |
 | WinMM raw FFI backend（`MIM_MOREDATA` / `dwParam2` timestamp） | `docs/adr/select-midi-input-backend.md` | 現行 MIDI input backend。UMP 非対応（後述・要実測） |
 
 ### 現行コードの UMP 対応状況
