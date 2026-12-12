@@ -99,6 +99,7 @@ Directory: `docs/adr`
 | ADR-034JcidaiOOip5EhNPOnDI | video-proc カーネル API 形状と色変換・HDR 対応範囲 | accepted | [video-proc-kernel-api-and-color-hdr-scope.md](./video-proc-kernel-api-and-color-hdr-scope.md) |
 | ADR-034JNYt58J8NlUkn6RfJMs | workspace MSRV 引上げ（1.85 → 1.89）と fearless_simd 本番昇格の解禁 | accepted | [workspace-msrv-1-85-1-89-fearless-simd.md](./workspace-msrv-1-85-1-89-fearless-simd.md) |
 | ADR-20261211-rf318-control-chunk-wire | Issue #318 audio-rate control delivery — Event Chunks wire representation selection | accepted | [issue-318-audio-rate-control-chunk-wire.md](./issue-318-audio-rate-control-chunk-wire.md) |
+| ADR-20261212-rf316-feedback-bounded-scheduling | Issue #316 Explicit Delay Feedback Graph — bounded scheduling mode（block 量子化）の決定 | accepted | [issue-316-feedback-bounded-scheduling.md](./issue-316-feedback-bounded-scheduling.md) |
 
 ## Settled <!-- doc-suite:settled-index -->
 

@@ -5,7 +5,7 @@ status: "draft"
 lifecycle: "draft"
 title: "Issue #316 Explicit Delay Feedback Graph / Bounded Scheduling — product-neutral contract design"
 created: "2026-12-11"
-updated: "2026-12-11"
+updated: "2026-12-12"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -109,7 +109,7 @@ domain 別の quantum 定義（契約として固定・物理 bind の一部は�
 
 | `SignalDomain` | quantum | 根拠・未決部分 |
 | --- | --- | --- |
-| `Audio` | 1 sample frame（受信 port の `AudioFormat.sample_rate` 基準） | sample/frame/block のうち最小の物理基準。block 未満 delay を block scheduler がどう honor するかは Scheduling 方式依存（Deferred） |
+| `Audio` | 1 sample frame（受信 port の `AudioFormat.sample_rate` 基準） | sample/frame/block のうち最小の物理基準。block 未満 delay の honor 可否は Slice 6 ADR で決定 — closing edge は `quanta >= max_frames`、forward edge は sub-block 可 |
 | `Control` | 1 control scheduling quantum | control rate 契約が未確立（#186 ADR で generic Control Graph は deferred、#318 が audio-rate param を担当）。quantum の rate bind は control 契約着地後に確定 — それまでは `Unsupported` が正直な答え |
 | `TimedEvent` | 1 event-stream tick | payload/時刻語彙は M3（#188 系）。`EngineFrame`/`MediaTime` 系への bind は timed-event 契約と共に確定 |
 
@@ -268,7 +268,7 @@ pub enum LoopAssessment {
 - `stability` は `Verified{scope}` のみが stable 寄与。`Declared`/`Unknown` は `RequiresUserDecision` — `OfflineRenderSupport` と同じ「未検証を supported とみなさない」規則。
 - `ClippingPolicy::Undeclared` は `RequiresUserDecision` — 発散時の非有限/飽和の扱いを consumer が決めない限り実行しない（#1171 nonfinite policy seam への接続点）。
 
-### D6. Bounded Scheduling — 契約不変条件（方式は未決）
+### D6. Bounded Scheduling — 契約不変条件（方式は Slice 6 の ADR で決定）
 
 feedback loop の実行は **bounded** でなければならない。契約として固定する不変条件:
 
@@ -278,7 +278,7 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 4. **Warm-up**: plan activation 直後の feedback/delay state は宣言された初期値（既定 = silence の deterministic fill — `DelayLine::configure` の zero-fill 先例）で開始し、未初期化値を読まない。
 5. **RT noalloc/no blocking**: loop 用 delay line・schedule・pass 制御は全て prepare 時確保。RT path は stamp/参照/ring の bounded copy のみ（既存 RT 契約 ADR と同規則）。
 
-**採用方式は未決・要実測**: block 量子化（delay ≥ block frames を要求し 1 pass/callback）・span 細分化（transport scheduler の span 分割を feedback boundary に拡張）・per-sample/sub-block 処理・multi-pass 上限のいずれを採るかは、Scenario の delay 粒度要求・CPU budget・Offline exact 要件の実測後に ADR で決める。本書は「どの方式でも満たすべき不変条件」だけを固定する。
+**採用方式は Slice 6 で決定済み**: `docs/adr/issue-316-feedback-bounded-scheduling.md`（ADR-20261212-rf316-feedback-bounded-scheduling）が **block 量子化** を採用した — feedback-closing edge は `quanta >= max_frames` を要求し post-producer feed の専用 ring、forward edge は任意 `quanta >= 1` で既存 delay line 機構、pass=segment=1。sub-block mode（segment 量子化）は契約拡張を前提とする将来 mode として Deferred に残る。本節は「どの方式でも満たすべき不変条件」を固定するものであり、決定の詳細・却下理由・cost model は ADR が正本。
 
 ### D7. PDC・latency 会計 — condensation DAG
 
@@ -343,17 +343,17 @@ feedback loop の実行は **bounded** でなければならない。契約と�
 
 | 論点 | 本設計での扱い | 移管先 / 解除条件 | リスク |
 | --- | --- | --- | --- |
-| 具体 Routing/DSP Scenario と既存 Graph の表現不能 Gap | **Slice 1 で確定** — Scenario FB-A〜FB-E・Gap 分析・契約骨格の実装は本書末尾「Slice 1 実施記録」に記録。loop 構成・必要 delay 粒度・表現不能点の実証は `feedback_ex.rs`/`typed_compiler.rs` の PoC で検証済み | Issue #316 後続 Slice（残るのは Scheduling 方式・予算数値の実測のみ） | 想定外の loop 形状（多重 loop・domain 混在・極小 delay）が契約の想定外に落ちる |
-| CPU/Buffer/Latency 予算の数値 | **枠組みは Slice 1 で定義・`FeedbackResourceBudget` 型は Slice 2・評価器の budget 検査は Slice 3 で実装済み（数値は `new` で明示指定・`Default` なし）・Slice 5 で callback/ring/merge/validate/assess の単価を実測済み（`evidence/rf316/feedback_cost_poc-bench-2026-12-12.txt`）・数値は未決・要実測** — 項目は「Slice 1 実施記録 > 予算枠組み」と「Slice 2/3/5 実施記録」に列挙。具体値は Scenario の budget 実測後 | Issue #316 後続 Slice（PoC/Benchmark による予算策定 → ADR） | budget が実測と乖離し `ResourceBudgetExceeded` 多発または過小設計 |
-| 採用 Scheduling 方式 | **未決・要実測** — block 量子化 / span 細分化 / sub-block / multi-pass の選択は delay 粒度・CPU・Offline exact 要件の実測後。Slice 5 で ring edge の per-sample コスト（~7ns/sample・深度非依存）と node/merge/validate/assess 単価を実測済み — 方式選択の実測入力の一部が揃ったが方式自体は未決 | Issue #316 後続 Slice（実測 → ADR） | 選択を誤ると delay honesty か bounded work のどちらかを犠牲にする |
-| Audio feedback の最小 delay 粒度（1 sample vs block 整列） | **未決・要実測** — `DelayAmount` の quantum は sample だが、block scheduler が sub-block delay を honor できるかは方式依存。Slice 5 の ring 実測では per-sample コストが delay 深度に非依存（sub-block quantum も同じ bandwidth 項）— 粒度選択は CPU ではなく scheduling 方式・delay honesty の問題に絞られた | Issue #316 後続 Slice（Scheduling 方式の決定と連動） | sub-block を要求する Scenario で方式が追いつかず `Unsupported` 既定化 |
+| 具体 Routing/DSP Scenario と既存 Graph の表現不能 Gap | **Slice 1 で確定** — Scenario FB-A〜FB-E・Gap 分析・契約骨格の実装は本書末尾「Slice 1 実施記録」に記録。loop 構成・必要 delay 粒度・表現不能点の実証は `feedback_ex.rs`/`typed_compiler.rs` の PoC で検証済み | Issue #316 後続 Slice（Scheduling 方式は Slice 6 ADR で決定済み — 残るは予算数値・実行意味論・検証） | 想定外の loop 形状（多重 loop・domain 混在・極小 delay）が契約の想定外に落ちる |
+| CPU/Buffer/Latency 予算の数値 | **枠組みは Slice 1 で定義・`FeedbackResourceBudget` 型は Slice 2・評価器の budget 検査は Slice 3 で実装済み（数値は `new` で明示指定・`Default` なし）・Slice 5 で callback/ring/merge/validate/assess の単価を実測済み（`evidence/rf316/feedback_cost_poc-bench-2026-12-12.txt`）・Slice 6 で block mode の CPU モデルを closed-form 化（pass=segment=1・係数は Slice 5 実測値）・数値は未決・要実測** — 項目は「Slice 1 実施記録 > 予算枠組み」と「Slice 2/3/5/6 実施記録・ADR D4」に列挙。具体値は Scenario の budget 実測後 | Issue #316 後続 Slice（PoC/Benchmark による予算策定 → 数値確定） | budget が実測と乖離し `ResourceBudgetExceeded` 多発または過小設計 |
+| 採用 Scheduling 方式 | **Slice 6 で決定** — `docs/adr/issue-316-feedback-bounded-scheduling.md`（ADR-20261212-rf316-feedback-bounded-scheduling、accepted）が **block 量子化** を採用: closing edge（schedule 位置で `pos(from) >= pos(to)`、self-loop 含む）は `quanta >= max_frames` を要求し post-producer feed の専用 ring、forward edge は任意 `quanta >= 1` で既存 delay line 機構。pass=segment=1。sub-block mode（segment 量子化）は segment-safe processor 契約・sub-block I/O window・overhead 実測を前提とする将来 mode として Deferred（棄却ではない） | 決定済み（ADR）。sub-block mode は Scenario が sub-block delay を要求した時点で独立 Slice | 選択を誤ると delay honesty か bounded work のどちらかを犠牲にする — block mode は D6-1〜5 を構築的に満たすことを ADR で検証済み |
+| Audio feedback の最小 delay 粒度（1 sample vs block 整列） | **Slice 6 で決定** — v1 は **block 整列**（closing edge の min delay = `max_frames`、512 frames/48 kHz で約 10.7ms）。forward edge（DAG edge・region 内 forward `Explicit`・inter-region）は sample 精度の delay をそのまま honor 可能。sub-block の closing delay は `LoopAssessment::Unsupported`（defined failure — 型追加不要） | 決定済み（ADR D2/D3）。sub-block closing delay は O2 mode の着地待ち | sub-block を要求する Scenario で O2 の契約拡張が先行条件になる — Consumer 需要確定まで着手しない |
 | Offline exact vs RT の境界 | **未決・要実測** — 同一 quantum の bit-exact か、offline 高精度 + consumer 検証の許容差か | Issue #316 後続 Slice（`OfflineRenderSupport::Verified` scope の実測 → ADR） | offline/RT で結果が乖離し Exact Render の `Verified` が付かない |
 | Control/TimedEvent domain の delay quantum の物理基準 | **未決・要契約** — control rate・event payload/時刻語彙が未確立（#186/#188/#318）。Slice 3 の評価器は非 Audio SCC を quantum→frame 結合不能として `Unsupported` に固定済み | Issue #316 後続 Slice + 各 domain 契約の着地 | `Unsupported` が長期既定になり domain 間の非対称が固定化 |
 | ClockContext の IR/edge 紐付け | 骨格のみ — capability キーへの clock-context 組込みは port/edge への clock-domain 属性追加（additive）と共に確定 | Issue #316 後続 Slice（port clock-domain 属性の additive 設計） | clock 跨ぎ loop が domain/class だけでは判別不能なまま残る |
 | Loop の group latency の扱い | 型は Slice 2・評価器は Slice 3 で実装済み — `LoopReport.latency` は宣言 channel が無いため常に `Undetermined`。合成・測定方法は未決 | Issue #316 後続 Slice（実装 + 実測） | PDC が `Undetermined` だらけになり consumer が declared latency を乱用 |
 | Feedback gain bound の loop 合成則 | 型は Slice 2・暫定 product 合成は Slice 3 で実装済み（`Unbounded`/`Unspecified`→`Unbounded`、`ParameterDependent`→`ParameterDependent` の tri-state 保存。積の `f32` overflow は `GainCompositionOverflow` で `RequiresUserDecision`、`Stable` にしない）— 正式な合成式は未決・要実測 | Issue #316 後続 Slice（実装 + 実測） | `ParameterDependent` の多用で実用 loop が全て decision 待ちになる |
 | Plan swap/epoch 時の feedback state carry-over | 既定 = deterministic warm-up reset（silence）を固定、carry-over opt-in の詳細は未決 | Issue #316 後続 Slice（carry-over 要件の判定 + 実装） | carry-over 要件が出たとき契約不足で再設計 |
-| 設計文書以降の実装・検証 Slice | **Slice 1 で IR 契約骨格、Slice 2 で node contract 型骨格、Slice 3 で `LoopAssessment` 評価器、Slice 4 で condensation DAG schedule 正式化（`ScheduleRegion`/`regions()`）、Slice 5 で feedback cost model 実測 PoC（`feedback_cost_poc` module + criterion bench + evidence）まで実装済み**（各実施記録参照）。Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める。残りは bounded scheduling 方式・feedback delay line 実行・Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close | Issue #316 後続 Slice（実測 → ADR → 実装 → 検証） | 設計文書や契約骨格の完成を Issue 完了と誤認しないこと |
+| 設計文書以降の実装・検証 Slice | **Slice 1 で IR 契約骨格、Slice 2 で node contract 型骨格、Slice 3 で `LoopAssessment` 評価器、Slice 4 で condensation DAG schedule 正式化（`ScheduleRegion`/`regions()`）、Slice 5 で feedback cost model 実測 PoC（`feedback_cost_poc` module + criterion bench + evidence）、Slice 6 で bounded scheduling 方式決定 ADR（`docs/adr/issue-316-feedback-bounded-scheduling.md` — block 量子化採用・sub-block は Deferred mode）まで実装済み**（各実施記録参照）。Issue #316 は 2026-12-11 改訂により外部 Activation Gate なしで独立して進める。残りは scheduling-quantum gate・feedback delay line 実行意味論・`CompiledPlan`/`LoopReport` 格納・compile 統合・Test Node・独立 Oracle 検証・package 検証・Windows 動作確認・Close | Issue #316 後続 Slice（ADR の決定に従い実装 → 検証） | 設計文書や契約骨格の完成を Issue 完了と誤認しないこと |
 
 ## Slice 1 実施記録（2026-12-11 — 契約骨格 + Scenario/Gap/予算枠組み）
 
@@ -540,6 +540,32 @@ Issue #316 改訂本文の次 Slice（Slice 4 引き継ぎの「bounded scheduli
 - feedback delay line 実行意味論（ring・pass 内 cursor・delay honesty）と `CompiledPlan`/`LoopReport` への格納、`LoopAssessor` の compile 統合判断 — **実行経路を開く変更は capability gate を通る形でのみ**。
 - gain 合成則の実測確定（現行は暫定 product）、`LoopLatency` 合成・宣言 channel、`FeedbackResourceBudget` 数値の PoC/Benchmark 策定（本 Slice の単価を入力に使用）、`max_loop_passes`/`max_segments` の消費側実装、epoch/plan-swap carry-over 既定、Offline exact vs RT 境界の実測と `Verified` scope 確定。
 
+## Slice 6 実施記録（2026-12-12 — bounded scheduling 方式決定 ADR）
+
+Issue #316 改訂本文の次 Slice（Slice 5 引き継ぎの「bounded scheduling 方式の決定 → ADR」の決定側）。Slice 5 の cost model 実測（`evidence/rf316/feedback_cost_poc-bench-2026-12-12.txt`）を入力に、4 候補（block 量子化 / span 細分化 / sub-block・per-sample / multi-pass）と派生案を比較し、**block 量子化** を採用する ADR `docs/adr/issue-316-feedback-bounded-scheduling.md`（ADR-20261212-rf316-feedback-bounded-scheduling、accepted）を追加した。文書のみの変更 — コード・契約型・compile/runtime 経路は一切変更せず、execution path は閉じたまま（`UnsupportedEdgeDelay`・`LoopAssessor` verdict 規則は不変）。
+
+### 決定の骨子（ADR D1–D5 の要約）
+
+- **v1 mode = block 量子化**: admissible SCC（cyclic `ScheduleRegion` — multi-member、または self-edge を持つ singleton）は callback ごとに intra-region order で member を 1 pass・1 segment 実行。`max_loop_passes`/`max_segments` は構造的に 1 で、sub-block mode の bound 語彙として温存。
+- **edge の実行分類は schedule 位置**: `pos(from.node) >= pos(to.node)`（self-loop 含む）の closing edge は `quanta >= max_frames`（Audio では quanta=frames 恒等）を要求し、producer `process` 直後に現出力を流し込む post-producer feed の専用 ring で実効 delay = 宣言 quanta に厳密一致。forward edge（`pos(from) < pos(to)` — DAG edge・inter-region・region 内 forward `Explicit`）は既存 `DelayLine::process_add` 系の inline-feed で任意 `quanta >= 1`（sub-block 可）。
+- **sub-quantum closing delay は defined failure**: `LoopAssessment::Unsupported` 系（`reason: &'static str` のため型追加不要）。consumer remedy は delay redesign / sub-block mode 待ち / loop 不採用 — `RequiresUserDecision` ではなく capability 不足の `Unsupported`。
+- **棄却した案**: multi-pass whole-block（node 内部状態が pass 数倍進行し意味論を壊す + D6-2 の solver 反復に抵触）、transport span 細分化（musical/transport 区切りと delay quantum の関心事混同 + O2 と同じ契約障害）、silent block 丸め（宣言≠実効で honesty rules 違反）、stale-slot consumer feed（可変 callback で実効 delay が変動）。
+- **Deferred のまま**: sub-block mode（segment-safe processor 契約・sub-block I/O window・segment overhead 実測が前提 — 棄却ではなく将来 mode）、budget 数値（CPU モデルは closed-form 化・係数は Slice 5 実測値・値は未決）、gain 合成則・`LoopLatency`・epoch carry-over・Offline 境界・非 Audio quantum・ClockContext。
+
+### 検証根拠（honesty rules）
+
+- delay honesty・bounded work・deterministic order・warm-up・RT noalloc の D6-1〜5 は、post-producer feed ring + 既存 `DelayLine`/`StableHandleMap`/`GraphRuntime` 機構の構成として ADR で検証 — schedule の偶然に依存しない。
+- 性能記述は Slice 5 の実測係数（ring ~6.95ns/channel-sample 深度非依存・node marginal ~21ns 固定 + ~0.067ns/channel-sample 変動項・fan-in ~72–192ns/branch/callback）のみを引用し、新規の性能主張・未計測値の断定はしていない。budget 数値は据え置き。
+- `mise run fmt-check` Pass（prek file hygiene 含む）。Rust test は対象外（文書のみの変更 — POLICIES §5）。
+
+### 次 Slice への引き継ぎ（残件）
+
+- scheduling-quantum gate の assessor/compile 実装（closing edge `quanta < max_frames` → `Unsupported`、forward edge は任意 quanta 維持）と `LoopAssessor` の compile 統合判断。
+- feedback delay line 実行意味論（post-producer feed 点・consumer 履歴 read・ring capacity・channel map 合成・warm-up/epoch 規則）と `CompiledPlan`/`PreparedPlan`/`LoopReport` への格納 — **実行経路を開く変更は capability gate を通る形でのみ**。
+- 汎用 Test Node（FB-A〜FB-E）と独立 Oracle 検証（delay honesty・bounded work・determinism・warm-up・sub-block 負例）。
+- budget 数値の確定（Scenario + 対象 hardware の実測後）、gain 合成則・`LoopLatency`・epoch carry-over・Offline 境界・非 Audio quantum・ClockContext の各 Deferred 項目。
+- sub-block mode（O2）は Scenario が sub-block delay を要求した時点で segment-safe 契約・I/O window・overhead 実測の独立 Slice として再検討。
+
 ## Verification Notes
 
 - [x] `mise run fmt-check` Pass（`cargo fmt --all -- --check` + prek file hygiene: trailing whitespace・EOF・mixed line endings・YAML/TOML）
@@ -581,3 +607,11 @@ Slice 5（feedback cost model 実測 PoC）:
 - [x] 実測値が再現可能な証跡を持つこと — `evidence/rf316/feedback_cost_poc-bench-2026-12-12.txt` に環境ブロック + criterion 全出力、再現コマンド `cargo bench -p ruviform-audio --bench feedback_cost_poc` を Slice 5 実施記録に記載
 - [x] Deferred 表の整合 — 予算数値・Scheduling 方式・最小 delay 粒度の各行が「実測入力あり・値/方式は未決」のまま更新され、実測のない主張を追加していない
 - [x] `mise run check/lint/test`（ruviform-audio + 影響 downstream）Pass、module test 6 件追加
+
+Slice 6（bounded scheduling 方式決定 ADR）:
+
+- [x] ADR が採用方式・却下理由・D6-1〜5 との整合を実測値のみで根拠づけて記述していること — Slice 5 の実測係数（ring ~6.95ns/channel-sample 深度非依存・node marginal・fan-in marginal・validate/assess 単価）のみを引用し、未計測の性能主張・budget 数値の断定をしていない
+- [x] 決定が既存契約と整合し execution path を開かないこと — `Compiler` の `UnsupportedEdgeDelay` 拒否・`LoopAssessor` verdict 規則・`ValidatedGraph` DAG 保証は不変。sub-quantum closing delay は `Unsupported`（`&'static str` reason で型追加不要）に分類し `RequiresUserDecision` にしない
+- [x] edge 分類の規則が deterministic に定義されていること — closing = `pos(from.node) >= pos(to.node)`（self-loop 含む、`node_order()` 位置比較のみ）、forward = それ以外。forward edge は任意 `quanta >= 1`（sub-block 可）、closing edge は `quanta >= max_frames`。Audio quanta = frames 恒等（`FormatMismatch` が sample_rate 一致を強制）を明記
+- [x] `docs/adr/README.md` index に ADR 行が追加され、Deferred 表の「採用 Scheduling 方式」「Audio feedback の最小 delay 粒度」「CPU/Buffer/Latency 予算の数値」「実装・検証 Slice」行が決定済み/据え置きの状態に更新されていること
+- [x] `mise run fmt-check` Pass（prek file hygiene 含む）。文書のみの変更のため Rust check/lint/test は対象外（POLICIES §5）
