@@ -925,6 +925,70 @@ mod tests {
     }
 
     #[test]
+    fn same_step_seek_then_gap_still_cuts_at_resume() {
+        // Runner-reachable unanchored-gap counterexample: events at
+        // one step apply in declaration order, so a ClockSeek BEFORE
+        // the ObservationGap moved the live clock tick to 340 — a
+        // value no sample ever carried. Before the runner anchored
+        // gaps on the last *emitted* sample tick, the record's
+        // at_source_ticks=340 matched nothing and the real hole went
+        // uncut (observe_timing sees only the +4 resume delta).
+        //
+        // Rig: clean 48 kHz/48 ticks-per-step; steps 0-9 stamp
+        // 48..480. Step 10 declares ClockSeek{elapsed:340} then
+        // ObservationGap{steps:2} — the gap now records anchor 480
+        // (the last emitted stamp) with unknowable span u64::MAX.
+        // First post-gap sample (step 12) stamps 484.
+        let domain_id = ClockDomainId::new(121);
+        let scenario = ClockSyncScenario {
+            name: "same_step_seek_then_gap",
+            reference_rate: 48_000,
+            step_frames: 48,
+            steps: 20,
+            domains: vec![DomainClockSpec {
+                domain: domain_id,
+                sample_rate: 48_000,
+                clock: VirtualClockConfig {
+                    sample_rate: 48_000,
+                    epoch: 1,
+                    offset_ticks: 0,
+                    drift_ppm: 0,
+                    jitter: JitterSpec::DISABLED,
+                },
+            }],
+            events: vec![
+                ClockSyncEvent::ClockSeek {
+                    domain: domain_id,
+                    at_step: 10,
+                    elapsed_frames: 340,
+                },
+                ClockSyncEvent::ObservationGap {
+                    domain: domain_id,
+                    at_step: 10,
+                    steps: 2,
+                },
+            ],
+        };
+        let run = run_scenario(&scenario);
+        let series = &run.series[0];
+        assert_eq!(series.gaps.len(), 1);
+        assert_eq!(series.gaps[0].at_source_ticks, 480);
+        assert_eq!(series.gaps[0].ticks, u64::MAX);
+        assert_eq!(series.samples[9].stamp.ticks, 480);
+        assert_eq!(series.samples[10].stamp.ticks, 484);
+
+        let report = fit_intervals(series, run.reference_rate, lsq());
+        // The recorded cut alone splits the hole — no timing
+        // discontinuity fires on the +4 resume delta.
+        assert_eq!(report.cuts.len(), 1);
+        assert_eq!(report.cuts[0].cut_index, 10);
+        assert_eq!(report.cuts[0].gap.kind, ClockGapKind::MissingTimestamps);
+        assert_eq!(report.intervals.len(), 2);
+        assert_eq!(report.intervals[0].sample_range, (0, 9));
+        assert_eq!(report.intervals[1].sample_range, (10, 17));
+    }
+
+    #[test]
     fn duplicate_anchor_ticks_cut_every_match() {
         // Unknown-length gap over duplicate last-held ticks: the
         // real hole sits between the two tick-20 samples, but a

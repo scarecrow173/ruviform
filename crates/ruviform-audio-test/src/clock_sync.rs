@@ -155,8 +155,17 @@ struct DomainRunner {
     acc: u64,
     /// Remaining gap steps; `0` = observing.
     gap_left: u64,
-    /// Domain tick at the moment the open gap started — `None` when no
-    /// gap is open.
+    /// Domain tick of the most recently emitted sample — `None`
+    /// before the first observation. `ClockGap::at_source_ticks`
+    /// anchors on this actually-observed stamp: the live clock tick
+    /// can sit at a seek-mutated value no sample carries (a
+    /// same-step `ClockSeek` declared before `ObservationGap`, or a
+    /// seek inside the hole), which would leave the recorded anchor
+    /// unmatchable downstream.
+    last_sample_tick: Option<u64>,
+    /// Domain tick at the moment the open gap started — the last
+    /// emitted sample's tick, `None` when the gap opened before any
+    /// sample was emitted (or no gap is open).
     gap_start_tick: Option<u64>,
 }
 
@@ -170,6 +179,7 @@ impl DomainRunner {
             step_num: 0, // set by `run_scenario` before stepping
             acc: 0,
             gap_left: 0,
+            last_sample_tick: None,
             gap_start_tick: None,
         }
     }
@@ -183,6 +193,14 @@ impl DomainRunner {
 /// nominal frames (fraction carried in `acc`), events at that step
 /// index apply first, then the clock's published tick is recorded as
 /// an [`InputStamp`] unless the domain is inside an observation gap.
+///
+/// A recorded [`ClockGap`]'s `at_source_ticks` anchors on the last
+/// *emitted* sample's tick — an actually-observed stamp — never on
+/// the live clock tick, which a same-step `ClockSeek` declared
+/// before `ObservationGap` (or a seek inside the hole) can move to a
+/// value no sample carries. When a seek inside the hole leaves the
+/// measured end below that anchor, `ticks` reports `u64::MAX`
+/// (unknown) rather than a fabricated span.
 ///
 /// **RT contract:** non-RT only — allocates the series.
 ///
@@ -242,7 +260,7 @@ pub fn run_scenario(scenario: &ClockSyncScenario) -> ScenarioRun {
                 } => {
                     if let Some(r) = runners.iter_mut().find(|r| r.spec.domain == domain) {
                         if r.gap_left == 0 {
-                            r.gap_start_tick = Some(r.driver.clock().tick());
+                            r.gap_start_tick = r.last_sample_tick;
                         }
                         r.gap_left = r.gap_left.saturating_add(gap_steps);
                     }
@@ -261,12 +279,15 @@ pub fn run_scenario(scenario: &ClockSyncScenario) -> ScenarioRun {
             if runner.gap_left > 0 {
                 runner.gap_left -= 1;
                 if runner.gap_left == 0 {
-                    // Gap closed — record the measured tick span.
+                    // Gap closed — record the measured tick span. A
+                    // seek inside the hole can leave `end` below the
+                    // last-held anchor; that span is then unknowable
+                    // and reports `u64::MAX`, never a fabricated 0.
                     let start = runner.gap_start_tick.unwrap_or(u64::MAX);
                     let end = runner.driver.clock().tick();
                     series[index].gaps.push(ClockGap {
                         at_source_ticks: start,
-                        ticks: end.saturating_sub(start),
+                        ticks: end.checked_sub(start).unwrap_or(u64::MAX),
                         kind: ClockGapKind::MissingTimestamps,
                     });
                     runner.gap_start_tick = None;
@@ -281,6 +302,7 @@ pub fn run_scenario(scenario: &ClockSyncScenario) -> ScenarioRun {
                 domain: runner.spec.domain,
                 provenance: TimestampProvenance::Carried,
             };
+            runner.last_sample_tick = Some(stamp.ticks);
             series[index].samples.push(ClockSample {
                 engine_frame: (step + 1) * scenario.step_frames,
                 stamp,
@@ -289,15 +311,16 @@ pub fn run_scenario(scenario: &ClockSyncScenario) -> ScenarioRun {
     }
 
     // Close any gap still open at scenario end — the clock kept
-    // running, so the span is measured, not unbounded.
+    // running, so the span is measured when it is knowable. A gap
+    // opened before the first sample has no observed anchor and
+    // records `u64::MAX` rather than being dropped.
     for (index, runner) in runners.iter().enumerate() {
-        if runner.gap_left > 0
-            && let Some(start) = runner.gap_start_tick
-        {
+        if runner.gap_left > 0 {
+            let start = runner.gap_start_tick.unwrap_or(u64::MAX);
             let end = runner.driver.clock().tick();
             series[index].gaps.push(ClockGap {
                 at_source_ticks: start,
-                ticks: end.saturating_sub(start),
+                ticks: end.checked_sub(start).unwrap_or(u64::MAX),
                 kind: ClockGapKind::MissingTimestamps,
             });
         }
@@ -614,6 +637,62 @@ mod tests {
         assert_eq!(gap.ticks, 500 * STEP);
         // Coverage resumes: last sample's engine_frame is the final step.
         assert_eq!(gapped.samples.last().unwrap().engine_frame, STEPS * STEP);
+    }
+
+    #[test]
+    fn observation_gap_anchors_on_last_emitted_sample_tick() {
+        // A same-step ClockSeek declared before ObservationGap moves
+        // the live clock tick to a value no sample carries (340 here
+        // — steps 0-9 emitted 48..480). The recorded anchor must stay
+        // the last emitted stamp (480) in BOTH declaration orders, so
+        // downstream positional resolution always finds an observed
+        // sample to cut after.
+        for seek_first in [true, false] {
+            let domain_id = ClockDomainId::new(130);
+            let mut events = vec![
+                ClockSyncEvent::ClockSeek {
+                    domain: domain_id,
+                    at_step: 10,
+                    elapsed_frames: 340,
+                },
+                ClockSyncEvent::ObservationGap {
+                    domain: domain_id,
+                    at_step: 10,
+                    steps: 2,
+                },
+            ];
+            if !seek_first {
+                events.swap(0, 1);
+            }
+            let scenario = ClockSyncScenario {
+                name: "gap_anchor_ordering",
+                reference_rate: REF_RATE,
+                step_frames: STEP,
+                steps: 20,
+                domains: vec![domain(
+                    130,
+                    REF_RATE,
+                    VirtualClockConfig {
+                        sample_rate: REF_RATE,
+                        epoch: 1,
+                        offset_ticks: 0,
+                        drift_ppm: 0,
+                        jitter: crate::clock::JitterSpec::DISABLED,
+                    },
+                )],
+                events,
+            };
+            let run = run_scenario(&scenario);
+            let series = &run.series[0];
+            assert_eq!(series.samples.len(), 18, "seek_first={seek_first}");
+            assert_eq!(series.gaps.len(), 1);
+            let gap = series.gaps[0];
+            assert_eq!(gap.at_source_ticks, 480, "seek_first={seek_first}");
+            assert_eq!(series.samples[9].stamp.ticks, 480);
+            // The seek pulled the clock below the anchor, so the
+            // measured span is unknowable — u64::MAX, not a lie.
+            assert_eq!(gap.ticks, u64::MAX, "seek_first={seek_first}");
+        }
     }
 
     #[test]
