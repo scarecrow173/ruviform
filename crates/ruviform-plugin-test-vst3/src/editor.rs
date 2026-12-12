@@ -4,7 +4,7 @@
 //! (Issue #885).
 //!
 //! `test_editor` declares the [`FAULT_PARAM`] descriptor (`ParamId`
-//! `0`, plain `[0.0, 8.0]`, stepped — eight modes) so the component's
+//! `0`, plain `[0.0, 9.0]`, stepped — nine modes) so the component's
 //! `wanted` filter admits `Fault` `IParamValueQueue` points and the
 //! controller reports `getParameterCount == 1`. Unarmed (`none`) the
 //! class is pure pass-through; an in-band `ParamValue` event arms
@@ -112,7 +112,7 @@ mod tests {
     use ruviform_plugin_core::{Event, EventKind, ParamEvent, ParamId, ParamValue, ProcessStatus};
 
     /// One `Fault` `ParamValue` event at frame offset 0 — the same
-    /// builder `fault.rs`'s tests use (normalized × 8.0 = plain).
+    /// builder `fault.rs`'s tests use (normalized × 9.0 = plain).
     fn fault_event(normalized: f64) -> Event {
         Event::new(
             0,

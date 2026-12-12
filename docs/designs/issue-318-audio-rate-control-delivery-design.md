@@ -219,7 +219,7 @@ pub enum ParamQuantization {
 
 規則:
 
-- **報告値であり推測値ではない**: `ParamQuantization` は `ParamInfo`/`ParamInfoOwned` 拡張の *報告* metadata で、backend が報告しない場合は `None`/`Unknown`。VST3 `stepCount`/`kIsList`・CLAP `IS_STEPPED`/`IS_ENUM` の adapter surfacing は slice8 で実装済み（CLAP `IS_STEPPED` 単独は count 非報告のため `None` のまま — 種別は `ParamFlags::STEPPED` が担う）。
+- **報告値であり推測値ではない**: `ParamQuantization` は `ParamInfoOwned`（post-attach snapshot row）拡張の *報告* metadata で、backend が報告しない場合は `None`。静的 `ParamInfo` 表は pub field 追加が downstream の struct literal を破壊するため field を持たず、`From<&ParamInfo>` fallback は `None` を報告する（報告経路は snapshot row に集約）。VST3 `stepCount`/`kIsList`・CLAP `IS_STEPPED`/`IS_ENUM` の adapter surfacing は slice8 で実装済み（wire v18、CLAP `IS_STEPPED` 単独は count 非報告のため `None` のまま — 種別は `ParamFlags::STEPPED` が担う）。
 - **consumer 側量子化の既存経路を維持**: 中立基盤は規則を知る consumer が write 前に量子化する既存方針（issue-186 detailed §1 `STEPPED` 節）を変えない。audio-rate stream についても、consumer が報告済み規則で事前量子化した segment を送るか、規則不明・非対応なら typed rejection とする。
 - **plugin 側 silent 量子化の禁止**: adapter/plugin が独自に値を丸めることは、その丸め則を capability/provenance に明示した場合のみ許容。無言の量子化を `FrameAccurateEvent`/`AudioRateStream` の Verified 精度に含めない。
 
@@ -372,7 +372,7 @@ RT callback（PluginNode::process 系・no-alloc）
 | 内部経路の選択（Param Ramp / Event Chunks / Per-sample Buffer） | **未決・要実測** — Issue が PoC 計測後の型/ABI 確定を明示。D3 は表現非依存の契約面のみ固定 | PoC 計測 + 後続 ADR | 早期に wire 表現を固定して計測結果と矛盾する |
 | `max_rate` / `supported_domains` の数値・単位 | **未決・要実測** — 型は `Option`/骨格で表現するが、rate 単位（per audio frame / per control tick）と上限値は未決 | PoC + 本 Issue の ADR | 単位の取り違えで consumer が誤った budget を宣言する |
 | 補間則の追加セット（`Step`/`Linear` 以外） | **未決・要実測/需要** — 需要と実測後に additive 追加。則の追加は wire 互換を壊さない範囲 | 需要確認 + 実装 slice | 則不足で `DegradeWithExplicitConsent` 多用、または過剰な則集合 |
-| Quantization 報告の backend 対応（VST3 `stepCount`/CLAP enum の adapter surfacing） | **未決・要実測** — 現行 adapter は規則を消失させており `ParamQuantization` の報告経路は未接続 | adapter 別の報告可否実測 + 実装 slice | `ParamQuantization` が常に `None` で consumer 側量子化に依存し続ける |
+| `Enumerated` の legal values payload（kind のみ報告済み・値一覧の wire/metadata 形状） | **未決・要実測** — slice8 で `ParamInfoOwned.quantization`・VST3 `stepCount`/`kIsList`・CLAP `IS_STEPPED`/`IS_ENUM` の adapter surfacing・snapshot wire v18 は実装済み。`Enumerated` は kind のみ運び legal values 本体は未定義のため materialize は defined skip のまま | legal values payload 形状の確定 + 実装 slice | `Enumerated` param が consumer 側量子化に依存し続ける |
 | `AudioSample` domain の block 分割・frame_base 整合規則 | **未決・要実測** — `BlockContract`/`CallPartition` との対応は物理 call 構造に依存 | 実測 + 実装 slice | per-sample 座標が call 境界で不整合を起こす |
 | module/型の最終命名・crate 配置の確定 | 骨格のみ — D1 の層分けは確定、具体名は実装 slice | 実装 slice | 低リスク（命名のみ） |
 

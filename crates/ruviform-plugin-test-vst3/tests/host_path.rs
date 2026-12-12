@@ -576,7 +576,7 @@ fn fault_permission_mode_is_typed_permission_denied() {
 }
 
 /// `test_fault` `error` mode through the real ABI: normalized `0.5`
-/// → plain `4.0` → the plugin returns `kResultFalse`, which the
+/// → plain `4.5` → the plugin returns `kResultFalse`, which the
 /// production bridge reports as `ProcessStatus::Error` — a defined
 /// rejection, not a crash. The instance stays alive: a follow-up
 /// `none` event (normalized `0.0`) restores pass-through.
@@ -628,7 +628,7 @@ fn fault_arm(normalized: f64) -> Event {
 }
 
 /// `test_fault` `rt_alloc` mode through the real ABI: normalized
-/// `0.625` → plain `5.0` → the armed block's `process()` runs a
+/// `0.625` → plain `5.625` → the armed block's `process()` runs a
 /// bounded heap allocation and writes `f32::from(0xC8)` = `200.0` —
 /// read *from* the allocated buffer — into `output[0][0]`. The
 /// marker is the fixture's own report that the RT violation ran (a
@@ -657,7 +657,7 @@ fn fault_rt_alloc_mode_marks_armed_block() {
 }
 
 /// `test_fault` `bad_time` mode through the real ABI: normalized
-/// `0.75` → plain `6.0` → a zero-tail pass-through fixture claims
+/// `0.75` → plain `6.75` → a zero-tail pass-through fixture claims
 /// `TAIL_INFINITE` — `getTailSamples` reports `0xFFFFFFFF`, which
 /// the production bridge surfaces as `tail_frames == u32::MAX` —
 /// the bad-timing lie the host oracle detects. Disarm restores the
@@ -682,7 +682,7 @@ fn fault_bad_time_mode_claims_infinite_tail() {
 }
 
 /// `test_fault` `invalid` mode through the real ABI: normalized
-/// `0.875` → plain `7.0` → the armed block delivers a full-NaN
+/// `0.875` → plain `7.875` → the armed block delivers a full-NaN
 /// output — the invalid audio state a host must detect and isolate.
 /// Disarm restores clean pass-through.
 #[test]
@@ -752,7 +752,7 @@ fn editor_processes_audio_as_pass_through() {
 }
 
 /// `test_editor` `error` mode through the real ABI (Issue #885):
-/// normalized `0.5` → plain `4.0` — the `Fault` event passes the
+/// normalized `0.5` → plain `4.5` — the `Fault` event passes the
 /// component's `wanted` filter, arms inside the block's `process()`,
 /// and the plugin returns `kResultFalse`, which the production
 /// bridge reports as `ProcessStatus::Error` — a defined rejection,

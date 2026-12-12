@@ -32,14 +32,14 @@
 //! | mode | plain | normalized |
 //! | ---- | ----- | ---------- |
 //! | `none` | `0.0` | `0.0` |
-//! | `abort` | `1.0` | `0.125` |
+//! | `abort` | `1.125` | `0.125` |
 //! | `exit(42)` | `2.42` | `2.42 / 9.0` |
-//! | `exit(0)` | `2.0` | `0.25` |
-//! | `hang` | `3.0` | `0.375` |
-//! | `error` | `4.0` | `0.5` |
-//! | `rt_alloc` | `5.0` | `0.625` |
-//! | `bad_time` | `6.0` | `0.75` |
-//! | `invalid` | `7.0` | `0.875` |
+//! | `exit(0)` | `2.0` | `2.0 / 9.0` |
+//! | `hang` | `3.375` | `0.375` |
+//! | `error` | `4.5` | `0.5` |
+//! | `rt_alloc` | `5.625` | `0.625` |
+//! | `bad_time` | `6.75` | `0.75` |
+//! | `invalid` | `7.875` | `0.875` |
 
 #![cfg(feature = "l1-runner")]
 
@@ -381,7 +381,7 @@ fn host_block(
 }
 
 /// One `Fault` `ParamValue` event at frame offset 0 — `normalized`
-/// is the wire value; the fixture's plain domain is `[0.0, 8.0]`
+/// is the wire value; the fixture's plain domain is `[0.0, 9.0]`
 /// (`plain = normalized × 9.0`).
 fn fault_event(normalized: f64) -> Event {
     Event::new(
@@ -782,7 +782,7 @@ fn real_test_fault_l1_abort_fails_instance() {
     drive_to_processing(&mut host, handle);
     assert!(drive_clean_blocks(&mut host, handle, 16) >= 4);
 
-    // normalized 0.125 → plain 1.0 → mode `abort`.
+    // normalized 0.125 → plain 1.125 → mode `abort`.
     arm_fault(&mut host, handle, 0.125);
 
     wait_host_failed(&host, handle);
@@ -831,7 +831,7 @@ fn real_test_fault_l1_abort_fails_instance() {
     assert!(host.try_recv_notification().is_none());
 }
 
-/// `exit` mode with a nonzero code: normalized `0.605` → plain
+/// `exit` mode with a nonzero code: normalized `2.42/9.0` → plain
 /// `2.42` → `std::process::exit(42)` inside the child — the parent
 /// observes `Failed` and `exit.code == Some(42)`, proving the exit
 /// code rides the parameter encoding end to end.
@@ -916,7 +916,7 @@ fn real_test_fault_l1_hang_converges_on_timeout() {
         .audio_counters(handle)
         .map_or(0, |c| c.passthrough_submits);
 
-    // normalized 0.375 → plain 3.0 → mode `hang` — the child's
+    // normalized 0.375 → plain 3.375 → mode `hang` — the child's
     // `process()` never returns.
     arm_fault(&mut host, handle, 0.375);
 
@@ -1087,7 +1087,7 @@ fn real_test_fault_l1_dedicated_isolation() {
 }
 
 /// `error` mode is a *defined rejection*, not a crash: normalized
-/// `0.5` → plain `4.0` → the plugin returns a process error that
+/// `0.5` → plain `4.5` → the plugin returns a process error that
 /// surfaces to the caller as `Ok(ProcessResult { status: Error })`
 /// — a *defined* rejection, not a crash: the instance **stays**
 /// `Processing` (never `Failed`), and a follow-up `none` event
@@ -1105,7 +1105,7 @@ fn real_test_fault_l1_error_is_defined_rejection() {
     drive_to_processing(&mut host, handle);
     assert!(drive_clean_blocks(&mut host, handle, 16) >= 4);
 
-    // normalized 0.5 → plain 4.0 → mode `error` — armed persistently.
+    // normalized 0.5 → plain 4.5 → mode `error` — armed persistently.
     // Every poll block re-carries the event so a dropped submit
     // cannot lose the arm (same law as `arm_fault`), and results
     // land asynchronously behind the lookahead window — poll until
@@ -1172,7 +1172,7 @@ fn real_test_fault_l1_error_is_defined_rejection() {
     assert_eq!(host.lifecycle_state(handle), None);
 }
 
-/// `rt_alloc` mode in the L1 child: normalized `0.625` → plain `5.0`
+/// `rt_alloc` mode in the L1 child: normalized `0.625` → plain `5.625`
 /// → the armed block's `process()` heap-allocates and writes the
 /// `200.0` marker (`f32::from(0xC8)`, read *from* the allocated
 /// buffer) into `output[0][0]`. The allocation itself is
@@ -1192,7 +1192,7 @@ fn real_test_fault_l1_rt_alloc_marks_armed_blocks() {
     drive_to_processing(&mut host, handle);
     assert!(drive_clean_blocks(&mut host, handle, 16) >= 4);
 
-    // Poll armed blocks (normalized 0.625 → plain 5.0) until the
+    // Poll armed blocks (normalized 0.625 → plain 5.625) until the
     // `200.0` marker lands in `out_left[0]` on at least two calls —
     // sustained violation, not a fluke behind the lookahead window.
     let deadline = Instant::now() + NOTIFY_TIMEOUT;
@@ -1241,7 +1241,7 @@ fn real_test_fault_l1_rt_alloc_marks_armed_blocks() {
     assert_eq!(host.lifecycle_state(handle), None);
 }
 
-/// `bad_time` mode in the L1 child: normalized `0.75` → plain `6.0`
+/// `bad_time` mode in the L1 child: normalized `0.75` → plain `6.75`
 /// → a zero-tail pass-through fixture claims `TAIL_INFINITE` —
 /// `getTailSamples` reports `0xFFFFFFFF`, which the wire carries as
 /// `tail_frames == u32::MAX` — the bad-timing lie a host oracle
@@ -1260,7 +1260,7 @@ fn real_test_fault_l1_bad_time_claims_infinite_tail() {
     drive_to_processing(&mut host, handle);
     assert!(drive_clean_blocks(&mut host, handle, 16) >= 4);
 
-    // Poll armed blocks (normalized 0.75 → plain 6.0) until the
+    // Poll armed blocks (normalized 0.75 → plain 6.75) until the
     // `TAIL_INFINITE` claim lands on at least two calls.
     let deadline = Instant::now() + NOTIFY_TIMEOUT;
     let mut claimed = 0_u32;
@@ -1303,7 +1303,7 @@ fn real_test_fault_l1_bad_time_claims_infinite_tail() {
     assert_eq!(host.lifecycle_state(handle), None);
 }
 
-/// `invalid` mode in the L1 child: normalized `0.875` → plain `7.0`
+/// `invalid` mode in the L1 child: normalized `0.875` → plain `7.875`
 /// → the armed block delivers a full-NaN output — the invalid audio
 /// state a host must detect and isolate. The instance stays
 /// `Processing`; disarm restores clean pass-through — the
@@ -1321,7 +1321,7 @@ fn real_test_fault_l1_invalid_emits_nan_block() {
     drive_to_processing(&mut host, handle);
     assert!(drive_clean_blocks(&mut host, handle, 16) >= 4);
 
-    // Poll armed blocks (normalized 0.875 → plain 7.0) until a
+    // Poll armed blocks (normalized 0.875 → plain 7.875) until a
     // full-NaN block lands on at least two calls.
     let deadline = Instant::now() + NOTIFY_TIMEOUT;
     let mut nan_blocks = 0_u32;
@@ -1393,7 +1393,7 @@ fn real_test_editor_l1_fault_abort_fails_instance() {
     drive_to_processing(&mut host, handle);
     assert!(drive_clean_blocks(&mut host, handle, 16) >= 4);
 
-    // normalized 0.125 → plain 1.0 → mode `abort`.
+    // normalized 0.125 → plain 1.125 → mode `abort`.
     arm_fault(&mut host, handle, 0.125);
 
     wait_host_failed(&host, handle);
@@ -1467,7 +1467,7 @@ fn real_test_editor_l1_fault_hang_converges_on_timeout() {
         .audio_counters(handle)
         .map_or(0, |c| c.passthrough_submits);
 
-    // normalized 0.375 → plain 3.0 → mode `hang` — the child's
+    // normalized 0.375 → plain 3.375 → mode `hang` — the child's
     // `process()` never returns.
     arm_fault(&mut host, handle, 0.375);
 
@@ -2034,7 +2034,7 @@ fn assert_fault_outcomes_through_bridge(
     rig.teardown();
 }
 
-/// normalized `0.5` → plain `4.0` → mode `error`: the real child returns
+/// normalized `0.5` → plain `4.5` → mode `error`: the real child returns
 /// `ProcessStatus::Error`, and the production bridge surfaces that exact
 /// status with `Observed` provenance instead of a warm-up substitution.
 #[test]
@@ -2043,7 +2043,7 @@ fn real_test_fault_l1_bridge_error_outcomes_are_observed() {
     assert_fault_outcomes_through_bridge(0.5, ProcessStatus::Error, None);
 }
 
-/// normalized `0.75` → plain `6.0` → mode `bad_time`: the real child
+/// normalized `0.75` → plain `6.75` → mode `bad_time`: the real child
 /// returns `Continue` while claiming `tail_frames == u32::MAX`, and the
 /// production bridge preserves both fields with `Observed` provenance.
 #[test]
