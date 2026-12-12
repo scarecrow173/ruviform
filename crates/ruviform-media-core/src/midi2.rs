@@ -3506,10 +3506,11 @@ mod tests {
     /// Covers (a) dialect decode, (b-f)-adjacent ordering via decode
     /// order, (d) zone allocation, (f) defined skip + counter, the
     /// value-quantization half of (g) — reported loss with no silent
-    /// drop/retarget. NOT covered here (remaining work): (c)
-    /// Loop/Seek/Stop identity release, (e) note-off priority within
-    /// identity, and (g)'s Clock Error / RT NoAlloc-NoBlock /
-    /// bounded-queue runtime properties.
+    /// drop/retarget. The runtime halves of (g) — RT `NoAlloc` and the
+    /// bounded decode/loss queues — live in the `rt_*`/`bounded`
+    /// fixtures below; (c) identity release and (e) note-off priority
+    /// live in `midi.rs`, `event.rs`, `transport_bridge.rs` and the
+    /// bridge wiring tests.
     #[test]
     fn scenario_midi2_per_note_stream_lowers_through_mpe() {
         let mut dec = UmpDecoder::new();
@@ -3613,5 +3614,222 @@ mod tests {
                 field: MidiField::PitchBendValue
             }
         );
+    }
+
+    // ---- Issue #317 (g): RT NoAlloc + bounded-queue fixtures ----
+
+    /// RT contract: packet decode is bounded integer work writing
+    /// only into the fixed [`UmpDecode`] buffer — no allocation.
+    #[test]
+    fn rt_ump_decode_no_alloc() {
+        let mut dec = UmpDecoder::new();
+        // Mixed packet: MT0x4 note-on carrying an attribute (group 0),
+        // MT0x2 CC (group 1 — separate dialect), a JR Timestamp
+        // utility, and an undefined MT0x4 opcode (defined skip).
+        let words = [
+            midi2_w0(0, 0x9, 0, (60 << 8) | 0x03),
+            0x5678_1234,
+            midi1_word((0x2 << 28) | (1 << 24) | (0xB << 20), 7, 42),
+            0x0020_00AB,
+            midi2_w0(2, 0x7, 0, 0),
+            0,
+        ];
+        let _ = assert_no_alloc::assert_no_alloc(|| {
+            let out = dec.decode_packet(&words);
+            core::hint::black_box((out.event_count, out.skipped, out.timestamp, out.utility))
+        });
+    }
+
+    /// RT contract: `encode` scans only the fixed pending-attribute
+    /// table — no allocation, including the pending/displacement and
+    /// counted-skip paths.
+    #[test]
+    fn rt_ump_encode_no_alloc() {
+        let mut enc = UmpEncoder::new();
+        let events = [
+            ev(
+                0,
+                0,
+                MidiKind::NoteAttribute {
+                    key: key(60),
+                    attribute_type: 0x03,
+                    data: 0x1234,
+                },
+            ),
+            ev(
+                0,
+                0,
+                MidiKind::NoteOn {
+                    key: key(60),
+                    velocity: MidiValue::from_u16(0x5678),
+                },
+            ),
+            ev(
+                1,
+                2,
+                MidiKind::PerNoteControlChange {
+                    key: key(64),
+                    controller: PerNoteController {
+                        space: MidiControllerSpace::Registered,
+                        index: 1,
+                    },
+                    value: 0x1234,
+                },
+            ),
+            ev(
+                0,
+                0,
+                MidiKind::ControlChange {
+                    controller: MidiController::new(7).unwrap(),
+                    value: 42,
+                },
+            ),
+            // Unencodable kind — the counted-skip path stays in-window.
+            ev(
+                0,
+                0,
+                MidiKind::NoteExpression {
+                    key: key(60),
+                    note_id: None,
+                    kind: NoteExpressionKind::Volume,
+                    value: NoteExpressionValue::new(1.0).unwrap(),
+                },
+            ),
+        ];
+        let _ = assert_no_alloc::assert_no_alloc(|| {
+            let mut touched = 0u32;
+            for event in &events {
+                if let UmpEncode::Packet { words } = enc.encode(event, 0) {
+                    touched ^= words[0] ^ words[1];
+                }
+            }
+            core::hint::black_box((touched, enc.skipped(), enc.pending_count()))
+        });
+    }
+
+    /// RT contract: zone allocation/release is a bounded 16-slot
+    /// scan — no allocation.
+    #[test]
+    fn rt_mpe_allocator_no_alloc() {
+        let zone = test_zone(&[1, 2, 3]);
+        let mut alloc = MpeAllocator::new(zone, MpeExhaustionPolicy::StealOldest).unwrap();
+        let _ = assert_no_alloc::assert_no_alloc(|| {
+            for note in 0..16u8 {
+                let _ = alloc.allocate(key(note));
+            }
+            // Exhaustion under StealOldest displaces the oldest.
+            let outcome = alloc.allocate(key(99)).unwrap();
+            core::hint::black_box(outcome.displaced);
+            let _ = alloc.release(key(60));
+            let released = alloc.release_all();
+            core::hint::black_box(released)
+        });
+    }
+
+    /// RT contract: `transcode_to_midi1` writes only into `out` and
+    /// its fixed report — no allocation, including the loss-recording
+    /// path.
+    #[test]
+    fn rt_transcode_to_midi1_no_alloc() {
+        let input = [
+            ev(
+                0,
+                3,
+                MidiKind::NoteOn {
+                    key: key(60),
+                    velocity: MidiValue::from_u16(0x5678),
+                },
+            ),
+            ev(
+                0,
+                3,
+                MidiKind::PerNoteControlChange {
+                    key: key(60),
+                    controller: PerNoteController {
+                        space: MidiControllerSpace::Registered,
+                        index: 1,
+                    },
+                    value: 0x1234,
+                },
+            ),
+            ev(
+                0,
+                3,
+                MidiKind::NoteAttribute {
+                    key: key(60),
+                    attribute_type: 0x03,
+                    data: 0x1234,
+                },
+            ),
+            ev(
+                0,
+                3,
+                MidiKind::BankedProgramChange {
+                    program: MidiProgram::new(5).unwrap(),
+                    bank_msb: MidiBankSelect::new(1).unwrap(),
+                    bank_lsb: MidiBankSelect::new(2).unwrap(),
+                },
+            ),
+        ];
+        let mut out = [MidiEvent::PLACEHOLDER; 8];
+        let _ = assert_no_alloc::assert_no_alloc(|| {
+            let report = transcode_to_midi1(&input, None, &mut out);
+            core::hint::black_box((report.losses_total, report.output_count))
+        });
+    }
+
+    /// (g) bounded queue: one packet's decoded events are capped at
+    /// [`UMP_DECODE_EVENT_CAPACITY`]; the overflow is a counted skip
+    /// and an attribute→note pair is never split across the bound.
+    #[test]
+    fn decode_event_capacity_is_bounded_and_counted() {
+        let mut dec = UmpDecoder::new();
+        // Five MT0x4 note-ons each carrying an attribute want 10
+        // events; capacity 8 keeps four intact pairs and counts the
+        // fifth message as one skip.
+        let mut words = Vec::with_capacity(10);
+        for _ in 0..5 {
+            words.push(midi2_w0(0, 0x9, 0, (60 << 8) | 0x03));
+            words.push(0x5678_1234);
+        }
+        let out = dec.decode_packet(&words);
+        assert_eq!(out.event_count, UMP_DECODE_EVENT_CAPACITY);
+        assert_eq!(out.skipped, 1);
+        for pair in out.events().as_chunks::<2>().0 {
+            assert!(matches!(pair[0].kind, MidiKind::NoteAttribute { .. }));
+            assert!(matches!(pair[1].kind, MidiKind::NoteOn { .. }));
+        }
+    }
+
+    /// (g) bounded queue: [`MidiConversionReport`] retains at most
+    /// [`MIDI_CONVERSION_LOSS_CAPACITY`] samples while
+    /// `losses_total` counts every recorded loss.
+    #[test]
+    fn transcode_loss_samples_bounded_total_counted() {
+        // 20 unallocated per-note CCs → 20 defined drops; only the
+        // first 16 losses keep a sample.
+        let input = [ev(
+            0,
+            0,
+            MidiKind::PerNoteControlChange {
+                key: key(60),
+                controller: PerNoteController {
+                    space: MidiControllerSpace::Registered,
+                    index: 1,
+                },
+                value: 1,
+            },
+        ); 20];
+        let mut out = [MidiEvent::PLACEHOLDER; 4];
+        let report = transcode_to_midi1(&input, None, &mut out);
+        assert_eq!(report.input_count, 20);
+        assert_eq!(report.output_count, 0);
+        assert_eq!(report.fidelity, MidiFidelity::Unsupported);
+        assert_eq!(report.losses_total, 20);
+        assert_eq!(report.losses().count(), MIDI_CONVERSION_LOSS_CAPACITY);
+        assert!(report.losses().all(|loss| matches!(
+            loss,
+            MidiConversionLoss::PerNoteToChannel { allocation: None }
+        )));
     }
 }

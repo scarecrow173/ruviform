@@ -35,7 +35,7 @@
 //!
 //! [`MediaTime`]: ruviform_media_core::MediaTime
 
-use ruviform_media_core::{Error, LedgerKey, MidiEvent, Result};
+use ruviform_media_core::{Error, MidiEvent, NoteIdentity, Result};
 
 use crate::param::{ParamId, ParamValue};
 
@@ -485,9 +485,9 @@ pub struct MergeOutcome<'a> {
     pub truncated: usize,
 }
 
-/// The [`LedgerKey`] a [`EventKind::Midi`] event tracks, or `None` for
-/// non-note events.
-fn event_ledger_key(event: Event) -> Option<LedgerKey> {
+/// The [`NoteIdentity`] a [`EventKind::Midi`] event tracks, or `None`
+/// for non-note events.
+fn event_ledger_key(event: Event) -> Option<NoteIdentity> {
     match event.kind() {
         EventKind::Midi(midi) => midi.ledger_key(),
         _ => None,
@@ -527,7 +527,7 @@ fn event_is_note_on(event: Event) -> bool {
 /// ## Note-Off priority
 ///
 /// Within a same-offset run, a MIDI note-off that shares its
-/// `(group, channel, key)` with a note-on from a **different** source
+/// [`NoteIdentity`] with a note-on from a **different** source
 /// is emitted **before** that note-on — the stuck-note fail-safe and
 /// retrigger convention: a generated release must land before a new
 /// attack on the same key. The convention applies only across sources;
@@ -645,7 +645,7 @@ fn apply_note_off_priority(events: &mut [Event], event_src: &mut [u8]) {
 
 /// Within one same-offset run, move a colliding note-off left past
 /// cross-source events until it precedes the first colliding note-on.
-/// A note-off "collides" when a note-on with the same [`LedgerKey`]
+/// A note-off "collides" when a note-on with the same [`NoteIdentity`]
 /// from a **different** source precedes it in the run. The off never
 /// crosses an event from its own source: same-source authored order
 /// encodes intent (a same-frame `[on, off]` pair is a legitimate
@@ -710,11 +710,15 @@ mod tests {
     }
 
     fn midi_event(offset: u32, kind: MidiKind) -> Event {
+        midi_event_id(MidiGroup::ZERO, 0, offset, kind)
+    }
+
+    fn midi_event_id(group: MidiGroup, channel: u8, offset: u32, kind: MidiKind) -> Event {
         Event::new(
             offset,
             EventKind::Midi(MidiEvent {
-                group: MidiGroup::ZERO,
-                channel: MidiChannel::new(0).unwrap(),
+                group,
+                channel: MidiChannel::new(channel).unwrap(),
                 kind,
             }),
         )
@@ -1003,6 +1007,74 @@ mod tests {
         let mut scratch = [param_event(0, 0.0); 8];
         let mut src_scratch = [0u8; 8];
         let merged = merge_call_events(&[&plan, &live], &mut scratch, &mut src_scratch)
+            .unwrap()
+            .events;
+        assert!(matches!(
+            merged[0].kind(),
+            EventKind::Midi(m) if m.is_note_off()
+        ));
+        assert!(matches!(
+            merged[1].kind(),
+            EventKind::Midi(m) if matches!(m.effective_note_state(), Some(true))
+        ));
+    }
+
+    /// Issue #317 (e): the priority convention is scoped to the full
+    /// [`NoteIdentity`] — a same-`(group, channel, key)` match across
+    /// sources lifts the off, but a different `group` or `channel`
+    /// addresses a *different* note and must not reorder. `note_id`
+    /// cannot be exercised here: no note on/off [`MidiKind`] variant
+    /// carries one, so every live identity has `note_id = None`.
+    #[test]
+    fn merge_off_priority_scoped_to_note_identity() {
+        let on_kind = || MidiKind::NoteOn {
+            key: key(60),
+            velocity: MidiValue::from_u7(100),
+        };
+        let off_kind = || MidiKind::NoteOff {
+            key: key(60),
+            velocity: 0,
+        };
+        let g1 = MidiGroup::new(1).unwrap();
+
+        // Same key, different group: no collision — stable merge order
+        // keeps the plan's on ahead of the release's off.
+        let on_g1 = [midi_event_id(g1, 0, 0, on_kind())];
+        let off_g0 = [midi_event_id(MidiGroup::ZERO, 0, 0, off_kind())];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let merged = merge_call_events(&[&on_g1, &off_g0], &mut scratch, &mut src_scratch)
+            .unwrap()
+            .events;
+        assert!(matches!(
+            merged[0].kind(),
+            EventKind::Midi(m) if m.group == g1
+        ));
+        assert!(matches!(
+            merged[1].kind(),
+            EventKind::Midi(m) if m.is_note_off()
+        ));
+
+        // Same group+key, different channel: same result.
+        let on_ch1 = [midi_event_id(MidiGroup::ZERO, 1, 0, on_kind())];
+        let off_ch0 = [midi_event_id(MidiGroup::ZERO, 0, 0, off_kind())];
+        let merged = merge_call_events(&[&on_ch1, &off_ch0], &mut scratch, &mut src_scratch)
+            .unwrap()
+            .events;
+        assert!(matches!(
+            merged[0].kind(),
+            EventKind::Midi(m) if m.channel.get() == 1
+        ));
+        assert!(matches!(
+            merged[1].kind(),
+            EventKind::Midi(m) if m.is_note_off()
+        ));
+
+        // Full identity match across sources: the off is lifted
+        // before the on — the D9-generalized key did not regress.
+        let on_g1_ch1 = [midi_event_id(g1, 1, 0, on_kind())];
+        let off_g1_ch1 = [midi_event_id(g1, 1, 0, off_kind())];
+        let merged = merge_call_events(&[&on_g1_ch1, &off_g1_ch1], &mut scratch, &mut src_scratch)
             .unwrap()
             .events;
         assert!(matches!(
