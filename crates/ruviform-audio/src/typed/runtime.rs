@@ -26,7 +26,7 @@ use super::compile::{
     CompiledPlan, CompilerConfig, Install, InstalledInfo, PreparedPlan, ScheduledNode,
     SlotAllocator,
 };
-use super::feedback::FeedbackContract;
+use super::feedback::{FeedbackContract, FeedbackPlan};
 use super::geometry::ProcessorIoGeometry;
 use super::io::NodeIo;
 use super::probe::{ProbeDeck, TapKind};
@@ -497,6 +497,7 @@ impl GraphRuntime {
             inputs: Vec::new(),
             outputs: Vec::new(),
             total_latency: 0,
+            feedback: FeedbackPlan::default(),
         });
         let (writer, reader) = ruviform_rt::slot(Arc::clone(&empty), 4);
         let (commands, cmd_consumer) = ruviform_rt::channel(command_capacity.max(1));

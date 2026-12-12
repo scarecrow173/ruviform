@@ -30,9 +30,9 @@ pub use compile::{
     SlotAllocator,
 };
 pub use feedback::{
-    ClipKind, ClippingPolicy, FeedbackContract, FeedbackResourceBudget, GainBound, LoopAssessment,
-    LoopAssessmentOutcome, LoopAssessor, LoopDecisionReason, LoopLatency, LoopReport,
-    StabilityClaim, StabilityScope,
+    ClipKind, ClippingPolicy, FeedbackContract, FeedbackPlan, FeedbackResourceBudget,
+    FeedbackRingSpec, FeedbackRingSpecError, GainBound, LoopAssessment, LoopAssessmentOutcome,
+    LoopAssessor, LoopDecisionReason, LoopLatency, LoopReport, StabilityClaim, StabilityScope,
 };
 pub use geometry::ProcessorIoGeometry;
 pub use io::{InputView, NodeIo, OutputView};
