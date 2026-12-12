@@ -89,8 +89,8 @@ use clack_plugin::process::{
 
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, EventKind, EventList, LifecycleEvent, ParamFlags, ParamId,
-    ParamInfo, ParamQuantization, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
-    ProcessResult, ProcessStatus, TransportInfo,
+    ParamInfo, PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult,
+    ProcessStatus, TransportInfo,
 };
 
 use crate::block::{self, AtomicLifecycle, BlockScratch, BlockViews, ParamMirror};
@@ -113,10 +113,6 @@ pub(crate) const FAULT_PARAM: ParamInfo = ParamInfo {
     max_value: 9.0,
     default_value: 0.0,
     flags: ParamFlags::AUTOMATABLE.union(ParamFlags::STEPPED),
-    // Nine discrete modes, declared as author data — the CLAP ABI
-    // itself reports only the stepped kind (`IS_STEPPED`), never a
-    // count, so the host-side rule stays unreported there.
-    quantization: ParamQuantization::stepped(9),
 };
 
 /// The `rt_alloc` mode's heap allocation size — a bounded 4 KiB

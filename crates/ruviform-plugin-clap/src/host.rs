@@ -941,7 +941,6 @@ fn enumerate_params(
             max_value: info.max_value,
             default_value: info.default_value,
             flags: map_param_flags(info.flags),
-            quantization: map_param_quantization(info.flags),
         });
     }
     infos.leak()
@@ -2167,7 +2166,6 @@ impl Plugin for ClapPlugin {
                     max_value: row.max_value,
                     default_value: row.default_value,
                     flags: row.flags,
-                    quantization: row.quantization,
                 })
                 .collect(),
         );

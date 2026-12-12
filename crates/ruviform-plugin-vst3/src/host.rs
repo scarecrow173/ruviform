@@ -1926,7 +1926,6 @@ fn enumerate_params(
                 default_value: controller
                     .normalizedParamToPlain(info.id, info.defaultNormalizedValue),
                 flags: map_param_flags(info.flags, info.stepCount),
-                quantization: map_param_quantization(info.flags, info.stepCount),
             });
         }
         let _ = controller.terminate();

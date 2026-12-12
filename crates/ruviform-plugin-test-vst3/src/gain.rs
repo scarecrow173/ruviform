@@ -39,8 +39,7 @@
 
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, EventKind, EventList, ParamFlags, ParamId, ParamInfo,
-    ParamQuantization, PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult,
-    TransportInfo,
+    PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult, TransportInfo,
 };
 
 /// VST3 parameter id of the gain parameter.
@@ -59,7 +58,6 @@ pub(crate) const GAIN_PARAM: ParamInfo = ParamInfo {
     max_value: 2.0,
     default_value: 1.0,
     flags: ParamFlags::AUTOMATABLE,
-    quantization: Some(ParamQuantization::Continuous),
 };
 
 /// Parameter id of the static read-only capability fixture.
@@ -77,7 +75,6 @@ pub(crate) const READONLY_PARAM: ParamInfo = ParamInfo {
     max_value: 1.0,
     default_value: 1.0,
     flags: ParamFlags::READONLY,
-    quantization: Some(ParamQuantization::Continuous),
 };
 
 /// The read-only capability table `test_gain`'s controller exposes

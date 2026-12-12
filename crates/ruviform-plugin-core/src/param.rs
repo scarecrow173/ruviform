@@ -24,8 +24,6 @@
 
 use ruviform_media_core::{Error, Result};
 
-use crate::control_delivery::ParamQuantization;
-
 /// Identifier of a parameter within a plugin.
 ///
 /// **RT contract:** RT-suitable — `Copy` value type.
@@ -222,7 +220,6 @@ impl ParamValue {
 ///     max_value: 12.0,
 ///     default_value: 0.0,
 ///     flags: ParamFlags::AUTOMATABLE,
-///     quantization: None,
 /// };
 /// // 0.0 dB sits at 60/72 of the normalized range.
 /// let n = GAIN_DB.normalize(0.0).unwrap();
@@ -245,21 +242,6 @@ pub struct ParamInfo {
     pub default_value: f64,
     /// Capability flags.
     pub flags: ParamFlags,
-    /// The quantization rule the parameter provider *reported* —
-    /// [`ParamQuantization::Stepped`] / [`ParamQuantization::Enumerated`]
-    /// carry the reported kind, [`ParamQuantization::Continuous`] is an
-    /// explicit "reported continuous" answer, and `None` means no rule
-    /// was reported — never a guessed one (design D4, Issue #318).
-    ///
-    /// Adapters map their ABI's reported fields here: VST3 `stepCount`
-    /// (interval count → `steps = stepCount + 1` levels) and `kIsList`,
-    /// CLAP `IS_STEPPED`/`IS_ENUM` (`IS_STEPPED` alone reports stepped
-    /// without a count, which stays `None` — the coarse kind still
-    /// lives on [`ParamFlags::STEPPED`]). In-process plugins declare it
-    /// as author data. The owned snapshot row (`ParamInfoOwned`)
-    /// carries the same field — [`From<&ParamInfo>`] copies it through
-    /// and the parameter-snapshot wire codec encodes it (wire v17).
-    pub quantization: Option<ParamQuantization>,
 }
 
 pub(crate) fn normalize_plain_range_value(
@@ -339,7 +321,6 @@ mod tests {
         max_value: 2.0,
         default_value: 1.0,
         flags: ParamFlags::NONE,
-        quantization: None,
     };
 
     #[test]
@@ -372,7 +353,6 @@ mod tests {
             max_value: 7.0,
             default_value: 7.0,
             flags: ParamFlags::NONE,
-            quantization: None,
         };
         assert_eq!(FLAT.normalize(7.0).unwrap(), ParamValue::ZERO);
         assert_eq!(FLAT.denormalize(ParamValue::new(0.9).unwrap()), 7.0);

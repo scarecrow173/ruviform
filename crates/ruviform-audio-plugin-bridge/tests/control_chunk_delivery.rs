@@ -64,7 +64,6 @@ const PARAMS: [ParamInfo; 1] = [ParamInfo {
     max_value: 1.0,
     default_value: 0.0,
     flags: ruviform_plugin_core::ParamFlags::AUTOMATABLE,
-    quantization: None,
 }];
 
 /// One physical `process` call: `(offset, param, value)` triples as

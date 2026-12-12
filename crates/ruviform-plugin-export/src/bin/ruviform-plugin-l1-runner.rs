@@ -52,10 +52,10 @@ use std::process::ExitCode;
 use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, Event, EventKind, EventList, GuiFocusTarget, GuiHandle, GuiKeyEvent,
-    GuiPopupKind, GuiSize, HostError, ParamFlags, ParamId, ParamInfo, ParamInfoOwned,
-    ParamQuantization, ParentLease, Plugin, PluginDescriptor, PluginFactory, PluginProcessor,
-    PrepareError, ProcessConfig, ProcessContext, ProcessResult, StateCaptureCapability,
-    StateCaptureContext, StateCaptureResponse, StateCaptureToken, TransportInfo, erase,
+    GuiPopupKind, GuiSize, HostError, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParentLease,
+    Plugin, PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, ProcessConfig,
+    ProcessContext, ProcessResult, StateCaptureCapability, StateCaptureContext,
+    StateCaptureResponse, StateCaptureToken, TransportInfo, erase,
 };
 
 fn main() -> ExitCode {
@@ -86,7 +86,6 @@ const GAIN_PARAMS: &[ParamInfo] = &[ParamInfo {
     max_value: 2.0,
     default_value: 1.0,
     flags: ParamFlags::AUTOMATABLE,
-    quantization: Some(ParamQuantization::Continuous),
 }];
 
 /// The `save_state` blob: `"RFG1"` magic + `f32` LE gain.

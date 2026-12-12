@@ -56,8 +56,9 @@ use ruviform_media_core::{
 };
 use ruviform_plugin_core::{
     BusDescriptor, BusDirection, BusRole, Event, EventKind, EventList, FailureCause, HostError,
-    HostInput, HostOutput, LifecycleState, ParamEvent, ParamId, ParamValue, PluginDescriptor,
-    ProcessConfig, ProcessResult, ProcessStatus,
+    HostInput, HostOutput, LifecycleState, ParamEvent, ParamFlags, ParamId, ParamInfoOwned,
+    ParamValue, ParameterEnumerationStatus, PluginDescriptor, ProcessConfig, ProcessResult,
+    ProcessStatus,
 };
 use ruviform_plugin_host::{
     ChildExit, DiagnosticQuery, EndpointBounds, HostCommand, HostNotification, HostReply,
@@ -543,6 +544,46 @@ fn real_test_fault_l1_descriptor_and_clean_block() {
     host.execute(HostCommand::Destroy { handle }).unwrap();
     assert_eq!(host.lifecycle_state(handle), None);
     assert!(host.try_recv_notification().is_none());
+}
+
+/// rf#318 — the `test_fault` parameter's CLAP `IS_STEPPED` flag
+/// surfaces through the real adapter as the coarse `STEPPED` flag
+/// with `quantization: None` on the authoritative snapshot row: the
+/// ABI reports the stepped kind but never a count, so the rule stays
+/// honestly unreported (`IS_ENUM` is not set on this fixture).
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+fn real_test_fault_l1_parameter_snapshot_reports_stepped_flag() {
+    assert_fixture_present();
+
+    let expected = EXPECTED_FAULT;
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(expected, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, expected.id);
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+
+    let HostReply::ParameterSnapshot {
+        status: ParameterEnumerationStatus::Current(snapshot),
+    } = host
+        .execute(HostCommand::GetParameterSnapshot { handle })
+        .unwrap()
+    else {
+        panic!("expected current test_fault snapshot");
+    };
+    let expected_row = [ParamInfoOwned {
+        id: ParamId(0),
+        name: "Fault".into(),
+        unit: String::new(),
+        min_value: 0.0,
+        max_value: 9.0,
+        default_value: 0.0,
+        flags: ParamFlags::AUTOMATABLE.union(ParamFlags::STEPPED),
+        quantization: None,
+    }];
+    assert_eq!(snapshot.params(), expected_row);
+
+    host.execute(HostCommand::Destroy { handle }).unwrap();
 }
 
 /// Permission mode out-of-process: the armed fault remains a live

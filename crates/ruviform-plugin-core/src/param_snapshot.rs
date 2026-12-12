@@ -110,11 +110,14 @@ pub struct ParamInfoOwned {
     pub default_value: f64,
     /// Capability flags。
     pub flags: ParamFlags,
-    /// 報告された quantization 則（[`ParamInfo::quantization`] と同じ
-    /// 語彙）。`None` は「則が報告されなかった」誠実な答えであり、
-    /// 推測で埋めない。post-attach snapshot が write 判断の正本なので
-    /// この row が運ぶ — 静的 [`ParamInfo`] 表からの fallback 変換も
-    /// [`From<&ParamInfo>`] 経由で同じ値を引き継ぐ。
+    /// 報告された quantization 則（[`ParamQuantization`] の語彙）。
+    /// `None` は「則が報告されなかった」誠実な答えであり、推測で
+    /// 埋めない。post-attach snapshot が write 判断の正本なのでこの
+    /// row が運ぶ — ABI adapter は scan 時に provider の報告値を写し、
+    /// in-process plugin は `enumerate_parameters` の override で宣言
+    /// する。静的 [`ParamInfo`] 表はこの field を持たないため
+    /// [`From<&ParamInfo>`] fallback 変換は常に `None` を返す
+    /// （設計 D4、Issue #318）。
     pub quantization: Option<ParamQuantization>,
 }
 
@@ -165,7 +168,7 @@ impl From<&ParamInfo> for ParamInfoOwned {
             max_value: info.max_value,
             default_value: info.default_value,
             flags: info.flags,
-            quantization: info.quantization,
+            quantization: None,
         }
     }
 }

@@ -12,8 +12,7 @@
 use ruviform_media_core::MidiKind;
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, Event, EventKind, EventList, ParamFlags, ParamId, ParamInfo,
-    ParamQuantization, PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult,
-    TransportInfo,
+    PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult, TransportInfo,
 };
 
 use crate::block::MAX_BLOCK_EVENTS;
@@ -39,7 +38,6 @@ pub(crate) const GAIN_PARAM: ParamInfo = ParamInfo {
     max_value: 1.0,
     default_value: 1.0,
     flags: ParamFlags::AUTOMATABLE,
-    quantization: Some(ParamQuantization::Continuous),
 };
 
 /// Minimal gain processor: `out[i][n] = in[i][n] * gain` per channel.

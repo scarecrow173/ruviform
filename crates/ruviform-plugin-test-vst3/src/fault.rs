@@ -69,8 +69,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, EventKind, EventList, ParamFlags, ParamId, ParamInfo,
-    ParamQuantization, PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult,
-    ProcessStatus, TransportInfo,
+    PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProcessStatus,
+    TransportInfo,
 };
 use vst3::Steinberg::TUID;
 use vst3::uid;
@@ -90,9 +90,6 @@ pub(crate) const FAULT_PARAM: ParamInfo = ParamInfo {
     max_value: 9.0,
     default_value: 0.0,
     flags: ParamFlags::AUTOMATABLE.union(ParamFlags::STEPPED),
-    // Nine discrete modes — the same level count the VST3 ABI reports
-    // as `stepCount == 8` intervals (`FAULT_STEP_COUNT`).
-    quantization: ParamQuantization::stepped(9),
 };
 
 /// VST3 `ParameterInfo::stepCount` for the fault parameter — eight

@@ -66,7 +66,6 @@ const PARAMS: [ParamInfo; 1] = [ParamInfo {
     max_value: 1.0,
     default_value: 0.0,
     flags: ParamFlags::AUTOMATABLE,
-    quantization: None,
 }];
 
 fn base_48k() -> TimeBase {

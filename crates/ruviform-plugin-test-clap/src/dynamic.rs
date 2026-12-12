@@ -26,7 +26,7 @@ use clack_plugin::plugin::{
 };
 use clack_plugin::process::{Audio, Events, PluginAudioConfiguration, Process, ProcessStatus};
 use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut};
-use ruviform_plugin_core::{Event, EventKind, ParamFlags, ParamId, ParamInfo, ParamQuantization};
+use ruviform_plugin_core::{Event, EventKind, ParamFlags, ParamId, ParamInfo};
 
 use crate::block::{self, BlockScratch, BlockViews, ParamMirror};
 
@@ -82,7 +82,6 @@ const fn parameter(id: u32, name: &'static str, default_value: f64) -> ParamInfo
         max_value: 1.0,
         default_value,
         flags: ParamFlags::AUTOMATABLE,
-        quantization: Some(ParamQuantization::Continuous),
     }
 }
 

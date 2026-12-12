@@ -135,6 +135,12 @@ pub trait Plugin: PluginProcessor {
     /// re-enumeration support. Other errors mean the scan failed and no
     /// snapshot may be published.
     ///
+    /// Rows may carry a reported [`ParamQuantization`](crate::ParamQuantization)
+    /// rule on [`ParamInfoOwned::quantization`] — the static [`ParamInfo`]
+    /// table has no field for it, so plugins that know their
+    /// quantization declare it here (or via the ABI adapters' scan).
+    /// `None` is the honest "unreported" answer, never a guess.
+    ///
     /// **RT contract:** non-RT only — may allocate and perform main-thread
     /// plugin/ABI enumeration, but must not be invoked from `process`.
     fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
