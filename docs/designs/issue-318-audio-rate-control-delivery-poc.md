@@ -249,8 +249,9 @@ Per-sample Buffer は cooperative backend 向けの非 canonical 代替）。
 - **Quantization**: `ParamQuantization` は報告値であり推測値では
   ない（D4）。本 PoC は非量子化 f64 のみ計測。stepped param への
   適用は consumer 側の事前量子化（既存 `STEPPED` 経路）か typed
-  rejection であり、backend 報告経路（VST3 `stepCount`/CLAP
-  enum の adapter surfacing）は引き続き Deferred。
+  rejection。backend 報告経路（VST3 `stepCount`/CLAP enum の
+  adapter surfacing）は slice8 で実装済み — `ParamInfoOwned` の
+  `quantization` field + snapshot wire v18（後述の残項目欄参照）。
 
 データが示唆する方向（ADR への入力であり決定ではない）:
 Event Chunks は既存 ABI を再利用しつつ stride で精度/コストを
