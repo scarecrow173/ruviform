@@ -46,7 +46,7 @@ relations:
 
 ## Purpose
 
-spec `docs/specs/plugin-l1-out-of-process.md`（proposed・AC6）・approved design `docs/designs/plugin-l1-out-of-process.md` に基づき、`ruviform-plugin-export` クレートの受入契約を固定する — (a) workspace member・公開 `run(factories)` エントリ・crate doc/README、(b) 薄いランナーの `<runner>` + spec.args → `Hello` → `CreateInstance`（registry insert + shm attach）→ メッセージループ → `ErasedPlugin` per-instance dispatch 経路（v2 — 子は `instances` registry で N instance を host。現行 wire v16 — Issue #118 で video 系統が別 surface として追加され、その後の additive revisions を経ても audio runner の block-local PCM 規約は不変）、(c) 内蔵モック `GainPlugin` を持つ参照 runner `ruviform-plugin-l1-runner` の結合（`CARGO_BIN_EXE_*` spawn → lifecycle → shm ブロック処理 gain 正当性 → `Shutdown` exit(0)）。本 spec は子プロセス側（export）の **audio** runner 契約 — proxy 側の `Failed`/pass-through/RT 脚は `plugin-l1-proxy-contract-tests.md`、wire codec/`Failed` 遷移表は `plugin-l1-wire-codec-tests.md` が担当する。export が廃止・runner が再設計された場合に限り本 spec を retire する。
+spec `docs/specs/plugin-l1-out-of-process.md`（proposed・AC6）・approved design `docs/designs/plugin-l1-out-of-process.md` に基づき、`ruviform-plugin-export` クレートの受入契約を固定する — (a) workspace member・公開 `run(factories)` エントリ・crate doc/README、(b) 薄いランナーの `<runner>` + spec.args → `Hello` → `CreateInstance`（registry insert + shm attach）→ メッセージループ → `ErasedPlugin` per-instance dispatch 経路（v2 — 子は `instances` registry で N instance を host。現行 wire v17 — Issue #118 で video 系統が別 surface として追加され、その後の additive revisions を経ても audio runner の block-local PCM 規約は不変）、(c) 内蔵モック `GainPlugin` を持つ参照 runner `ruviform-plugin-l1-runner` の結合（`CARGO_BIN_EXE_*` spawn → lifecycle → shm ブロック処理 gain 正当性 → `Shutdown` exit(0)）。本 spec は子プロセス側（export）の **audio** runner 契約 — proxy 側の `Failed`/pass-through/RT 脚は `plugin-l1-proxy-contract-tests.md`、wire codec/`Failed` 遷移表は `plugin-l1-wire-codec-tests.md` が担当する。export が廃止・runner が再設計された場合に限り本 spec を retire する。
 
 ## Feature
 
@@ -90,7 +90,7 @@ spec `docs/specs/plugin-l1-out-of-process.md`（proposed・AC6）・approved des
 
 - proxy/host 側の `Failed` 遷移・pass-through・RT 脚（`plugin-l1-proxy-contract-tests.md` が担当）・wire codec/`Failed` 遷移表自体（`plugin-l1-wire-codec-tests.md` が担当）
 - 実プラグイン（CLAP/VST3/OFX）の L1 組込み — `GainPlugin` モックで検証（adapter の `run` 呼出しは adapter 側 Issue）
-- bundle 子の host 側機構（pool/isolation surface・demux・`Failed` 粒度 — `issue-117-bundle-failed-granularity-tests`・`issue-117-bundle-e2e-tests` が対象。runner 自体は v2 で `instances` registry を持つ singleton 非該当）・複数 wire バージョン共存/交渉（単一最新バージョン方針は Issue #119 で確定 — `docs/specs/issue-119-l1-wire-version-policy.md`・現行値は v16）・stderr 配管・自動再起動
+- bundle 子の host 側機構（pool/isolation surface・demux・`Failed` 粒度 — `issue-117-bundle-failed-granularity-tests`・`issue-117-bundle-e2e-tests` が対象。runner 自体は v2 で `instances` registry を持つ singleton 非該当）・複数 wire バージョン共存/交渉（単一最新バージョン方針は Issue #119 で確定 — `docs/specs/issue-119-l1-wire-version-policy.md`・現行値は v17）・stderr 配管・自動再起動
 - video runner（`run_video`・`ruviform-plugin-l1-video-runner`・`vshm` attach/検証・video verb dispatch）は Issue #118 で実装済みだが pin は #118 test-spec が担当 — 本 spec は audio `run` 経路の oracle のまま
 - shm スロットレイアウトの所有（host 側 `l1/shm.rs` が作成 — runner は attach/検証のみ）・`shared_memory` の採否判断（design 記録どおり）
 - macOS/Linux でのローカル実証 — Windows ローカルのみ・3 OS は CI `verify` ジョブ（platform notes 下記）
