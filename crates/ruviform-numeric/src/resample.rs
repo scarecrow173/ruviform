@@ -5,7 +5,10 @@
 //! 出力長は `ceil(frames·up/down)`。al-math が呼出し時に `HashMap` で位相
 //! 係数を遅延構築するのに対し、本実装は plan 構築時に全 `up` 位相の
 //! 正規化済み係数表を確保する — これにより [`ResamplePlan::resample_into`]
-//! が alloc なし・有界の **RT-suitable** API になる。
+//! が alloc なし・有界の **RT-suitable** API になる。block 分割で到着する
+//! 入力には [`StreamingResampler`]（`ResamplePlan::streaming` で構築）が
+//! overlap を有界履歴で管理し、one-shot と bit 一致する出力を逐次 emit
+//! する（Issue #315 Slice 4）。
 //!
 //! # 確保量
 //!
@@ -461,28 +464,336 @@ impl ResamplePlan {
             out.copy_from_slice(input);
             return Ok(());
         }
-        let taps = self.taps();
-        let radius = self.params.radius() as i128;
         for (n, o) in out.iter_mut().enumerate() {
-            let position = n as u128 * u128::from(self.params.down());
-            let center =
-                i128::try_from(position / u128::from(self.params.up())).unwrap_or(i128::MAX);
-            let phase = usize::try_from(position % u128::from(self.params.up())).unwrap_or(0);
-            let coefficients = &self.phases[phase * taps..phase * taps + taps];
-            // ISA に依存しない順序で積和する。FMA を使わない。
-            let mut acc = 0.0f64;
-            for (i, &c) in coefficients.iter().enumerate() {
-                let index = center + i as i128 - radius;
-                let value = usize::try_from(index)
+            let (center, phase) = center_phase(self, n as u128);
+            *o = fir_output(self, center, phase, |index| {
+                usize::try_from(index)
                     .ok()
                     .and_then(|i| input.get(i))
                     .copied()
-                    .unwrap_or(0.0);
-                acc += value * c;
-            }
-            *o = acc;
+                    .unwrap_or(0.0)
+            });
         }
         Ok(())
+    }
+
+    /// block 分割駆動用の [`StreamingResampler`] を構築する。
+    /// `max_input_block` は 1 回の [`StreamingResampler::push`] が
+    /// 受け付ける入力サンプル上限 — 内部履歴はこの値と FIR の
+    /// lookaround から有界に確保される。
+    ///
+    /// **RT 契約:** non-RT only — 履歴 buffer を確保する。
+    #[must_use]
+    pub fn streaming(&self, max_input_block: usize) -> StreamingResampler<'_> {
+        StreamingResampler::new(self, max_input_block)
+    }
+}
+
+/// 出力 index `n` の `(center, phase)` — `resample_into` と
+/// [`StreamingResampler`] が共有する位相計算。`position = n·down`、
+/// `center = position/up`（入力 index・床関数）、`phase = position%up`。
+fn center_phase(plan: &ResamplePlan, n: u128) -> (i128, usize) {
+    let position = n * u128::from(plan.params.down());
+    let center = i128::try_from(position / u128::from(plan.params.up())).unwrap_or(i128::MAX);
+    let phase = usize::try_from(position % u128::from(plan.params.up())).unwrap_or(0);
+    (center, phase)
+}
+
+/// `(center, phase)` の FIR 出力を `at(index)` 経由で評価する。
+/// `resample_into`（入力全体への zero-extend 参照）と
+/// `StreamingResampler`（受信済み履歴への参照）が同一の係数・
+/// 同一の積和順で呼ぶため、block 分割しても one-shot と bit 一致する。
+fn fir_output(plan: &ResamplePlan, center: i128, phase: usize, at: impl Fn(i128) -> f64) -> f64 {
+    let taps = plan.taps();
+    let radius = plan.params.radius() as i128;
+    let coefficients = &plan.phases[phase * taps..phase * taps + taps];
+    // ISA に依存しない順序で積和する。FMA を使わない。
+    let mut acc = 0.0f64;
+    for (i, &c) in coefficients.iter().enumerate() {
+        acc += at(center + i as i128 - radius) * c;
+    }
+    acc
+}
+
+/// `StreamingResampler` の tap 参照 — 入力 index が受信済み範囲
+/// `[buf_start, seen)` にあれば履歴値、それ以外（負・未受信の
+/// 未来側）は one-shot のゼロ拡張と同じく `0.0`。`buf_start` 未満の
+/// index は emit 条件（window 左端 ≥ `f(next_out) − radius`）上
+/// 到達しないため、範囲内は直接 indexing する。
+fn stream_sample_at(buf: &[f64], buf_start: usize, seen: usize, index: i128) -> f64 {
+    match usize::try_from(index) {
+        Ok(g) if g < seen => buf[g - buf_start],
+        _ => 0.0,
+    }
+}
+
+/// [`ResamplePlan`] の block 分割駆動状態 — streaming overlap 管理。
+///
+/// [`ResamplePlan::resample_into`] は入力全体を 1 回で処理し両端を
+/// ゼロ拡張する。block 単位で到着する入力に対しては、FIR が出力ごとに
+/// `center ± radius` の入力を必要とするため、受信済み末尾の有界な
+/// 履歴（`history_len` で観測可能）を内部に保持し、出力が確定した
+/// 分だけを逐次 emit する。
+///
+/// `push` は呼出側確保の `out` に書き、`finish` は末尾の残り出力を
+/// 未来側ゼロ拡張で埋める — いずれも alloc なし・有界の RT-suitable
+/// API。等価性: 同一入力列を流した出力は one-shot
+/// [`ResamplePlan::resample_into`] と **bit 一致**する（両端の
+/// ゼロ拡張規則・係数表・積和順が同一のため）。これは実装の構造的
+/// 性質であり、有限の決定的テストで検証する。
+///
+/// **RT contract:** `push`/`finish` は RT-suitable — alloc なし・
+/// 有界（履歴上限は構築時の `max_input_block` と `2·radius` で
+/// 決まる）。構築・`reset` は non-RT by convention。
+pub struct StreamingResampler<'a> {
+    plan: &'a ResamplePlan,
+    /// 受信済み入力の window — `buf[i]` は入力 index `buf_start + i`。
+    /// 不変条件: `buf` は `[buf_start, seen)` を連続して保持する。
+    buf: Vec<f64>,
+    /// `buf[0]` が対応する入力 index（グローバル・連番）。
+    buf_start: usize,
+    /// これまでに push された入力サンプル総数。
+    seen: usize,
+    /// 次に emit する出力 index（= これまでに生成した出力数）。
+    next_out: usize,
+    /// 1 回の `push` が受け付ける入力上限。
+    max_block: usize,
+    /// `finish` 済み — 以後の `push` は `Error::InvalidValue("state")`。
+    finished: bool,
+    /// 恒等 rate（source == target）では FIR を通さず複製する
+    /// （`resample_into` と同じ規則）。
+    identity: bool,
+}
+
+impl<'a> StreamingResampler<'a> {
+    /// 履歴 buffer の確保容量 — quiescent 時の保持は `2·radius` に
+    /// 有界（emit 可能境界 `f(next_out) ≥ seen − radius` より
+    /// `retained = seen − f(next_out) + radius ≤ 2·radius`、
+    /// `buf_start = 0` の立ち上がり区間でも `seen ≤ 2·radius`）で、
+    /// push 中はこれに `max_input_block` が加わる。`+8` は境界の
+    /// 余裕 — 超過時は `push` が `"capacity"` で正直に失敗し、
+    /// 暗黙の再確保はしない。
+    fn new(plan: &'a ResamplePlan, max_input_block: usize) -> Self {
+        let identity = plan.source_rate() == plan.target_rate();
+        let capacity = if identity {
+            0
+        } else {
+            max_input_block + 2 * plan.radius() + 8
+        };
+        Self {
+            plan,
+            buf: Vec::with_capacity(capacity),
+            buf_start: 0,
+            seen: 0,
+            next_out: 0,
+            max_block: max_input_block,
+            finished: false,
+            identity,
+        }
+    }
+
+    /// `seen` サンプル受信時点で emit 可能な出力 index の上限（排他）。
+    /// `f(n) + radius < seen` を満たす `n` の個数で、
+    /// `f(n) = ⌊n·down/up⌋` より `n < (seen − radius)·up/down` —
+    /// 有理数の ceil で厳密に求める。恒等 rate では `seen`
+    /// （全入力が即出力になる）。
+    fn producible_end(&self, seen: usize) -> usize {
+        if self.identity {
+            return seen;
+        }
+        if seen <= self.plan.radius() {
+            return 0;
+        }
+        let num = (seen - self.plan.radius()) as u128 * u128::from(self.plan.up());
+        let den = u128::from(self.plan.down());
+        usize::try_from(num.div_ceil(den)).unwrap_or(usize::MAX)
+    }
+
+    /// `input_len` サンプルを `push` した場合に emit される出力数
+    /// （必要な `out` の最小長）。`push` は `out.len()` がこの値
+    /// 未満なら状態を変えず `Error::InvalidValue("length")` で失敗
+    /// する — 部分 emit はしない。
+    ///
+    /// **RT 契約:** RT-suitable — 純粋算術・alloc なし・有界。
+    #[must_use]
+    pub fn push_capacity(&self, input_len: usize) -> usize {
+        if self.identity {
+            return input_len;
+        }
+        let seen_next = self.seen.saturating_add(input_len);
+        self.producible_end(seen_next).saturating_sub(self.next_out)
+    }
+
+    /// `finish` が残りとして emit する出力数 — 現時点の `seen` を
+    /// 全入力とみなした `output_len` から生成済みを引いた値。
+    /// 追加の `push` 後は増えうる。
+    ///
+    /// **RT 契約:** RT-suitable — 純粋算術・alloc なし・有界。
+    ///
+    /// # Errors
+    ///
+    /// `output_len` の算術が `usize` に収まらなければ
+    /// `Error::InvalidValue("length")`。
+    pub fn pending_output_len(&self) -> Result<usize> {
+        Ok(self
+            .plan
+            .output_len(self.seen)?
+            .saturating_sub(self.next_out))
+    }
+
+    /// `input` を系列に追加し、出力が確定した分を `out` に書く。
+    /// 戻り値は生成した出力数（= `push_capacity(input.len())`）。
+    ///
+    /// `out.len()` は [`Self::push_capacity`] 以上、`input.len()` は
+    /// 構築時の `max_input_block` 以下でなければならない。条件未達は
+    /// 状態を変えず `Error::InvalidValue` で失敗する（部分 emit・
+    /// 部分 consume はしない）。`finish` 後の `push` は
+    /// `Error::InvalidValue("state")`。
+    ///
+    /// **RT 契約:** RT-suitable — 事前確保済み履歴への追記・
+    /// 既知長の drain・caller buffer への書込みのみ。alloc なし・
+    /// 有界。
+    ///
+    /// # Errors
+    ///
+    /// `input.len()` が `max_input_block` 超過・`out.len()` が
+    /// `push_capacity` 未満なら `Error::InvalidValue("length")`、
+    /// `finish` 後なら `Error::InvalidValue("state")`、履歴容量の
+    /// 内部上限を超える場合は `Error::InvalidValue("capacity")`。
+    pub fn push(&mut self, input: &[f64], out: &mut [f64]) -> Result<usize> {
+        if self.finished {
+            return Err(Error::InvalidValue("state"));
+        }
+        if input.len() > self.max_block {
+            return Err(Error::InvalidValue("length"));
+        }
+        let Some(seen_next) = self.seen.checked_add(input.len()) else {
+            return Err(Error::InvalidValue("length"));
+        };
+        let end = self.producible_end(seen_next);
+        let producible = end.saturating_sub(self.next_out);
+        if out.len() < producible {
+            return Err(Error::InvalidValue("length"));
+        }
+        if self.identity {
+            out[..input.len()].copy_from_slice(input);
+            self.seen = seen_next;
+            self.next_out += input.len();
+            return Ok(input.len());
+        }
+        let retained = self.seen - self.buf_start;
+        if retained + input.len() > self.buf.capacity() {
+            return Err(Error::InvalidValue("capacity"));
+        }
+        self.buf.extend_from_slice(input);
+        self.seen = seen_next;
+
+        let mut n = self.next_out;
+        for o in &mut out[..producible] {
+            let (center, phase) = center_phase(self.plan, n as u128);
+            *o = fir_output(self.plan, center, phase, |index| {
+                stream_sample_at(&self.buf, self.buf_start, self.seen, index)
+            });
+            n += 1;
+        }
+        self.next_out = n;
+
+        // emit 済み出力がもう必要としない先頭側を落とす — 保持は
+        // `[f(next_out) − radius, seen)`（負側は 0 に clamp）。
+        let keep_from = center_phase(self.plan, n as u128)
+            .0
+            .saturating_sub(self.plan.radius() as i128)
+            .max(0);
+        let keep_from = usize::try_from(keep_from)
+            .unwrap_or(self.seen)
+            .min(self.seen);
+        let drop = keep_from.saturating_sub(self.buf_start);
+        if drop > 0 {
+            self.buf.drain(..drop);
+            self.buf_start = keep_from;
+        }
+        Ok(producible)
+    }
+
+    /// 末尾の残り出力を `out` に書き、系列を終了する。残りは
+    /// `plan.output_len(seen)` 未満の出力 index で、入力範囲外の
+    /// tap は one-shot と同じく `0.0` に拡張される。戻り値は
+    /// 生成した出力数（= [`Self::pending_output_len`]）。
+    ///
+    /// `out.len()` が残り未満なら状態を変えず
+    /// `Error::InvalidValue("length")`。終了後の `push` は
+    /// `Error::InvalidValue("state")`、再度の `finish` は `Ok(0)`。
+    ///
+    /// **RT 契約:** RT-suitable — alloc なし・有界。
+    ///
+    /// # Errors
+    ///
+    /// `out.len()` が残り出力数未満なら `Error::InvalidValue("length")`、
+    /// `output_len` の算術が `usize` に収まらなければ同じく
+    /// `Error::InvalidValue("length")`。
+    pub fn finish(&mut self, out: &mut [f64]) -> Result<usize> {
+        if self.finished {
+            return Ok(0);
+        }
+        let total = self.plan.output_len(self.seen)?;
+        let remaining = total.saturating_sub(self.next_out);
+        if out.len() < remaining {
+            return Err(Error::InvalidValue("length"));
+        }
+        if self.identity {
+            debug_assert_eq!(remaining, 0);
+            self.finished = true;
+            return Ok(0);
+        }
+        let buf: &[f64] = &self.buf;
+        let (buf_start, seen, mut n) = (self.buf_start, self.seen, self.next_out);
+        for o in &mut out[..remaining] {
+            let (center, phase) = center_phase(self.plan, n as u128);
+            *o = fir_output(self.plan, center, phase, |index| {
+                stream_sample_at(buf, buf_start, seen, index)
+            });
+            n += 1;
+        }
+        self.next_out = n;
+        self.finished = true;
+        Ok(remaining)
+    }
+
+    /// これまでに push された入力サンプル総数。
+    #[must_use]
+    pub fn input_len(&self) -> usize {
+        self.seen
+    }
+
+    /// これまでに emit した出力サンプル数。
+    #[must_use]
+    pub fn output_len(&self) -> usize {
+        self.next_out
+    }
+
+    /// `finish` 済みかどうか。
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+
+    /// 履歴 buffer が現在保持する入力サンプル数（`[buf_start, seen)`
+    /// の長さ）。push 完了時点では `2·radius` に有界。
+    #[must_use]
+    pub fn history_len(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// 系列をリセットして同じ plan で新しい系列を始める。
+    /// 確保済み容量は保持する。
+    ///
+    /// **RT 契約:** RT-suitable — alloc なし・有界。
+    pub fn reset(&mut self) {
+        self.buf.clear();
+        self.buf_start = 0;
+        self.seen = 0;
+        self.next_out = 0;
+        self.finished = false;
     }
 }
 
@@ -777,6 +1088,225 @@ mod tests {
         assert_eq!(
             ResampleParams::from_stable_id(&params.stable_id()).unwrap(),
             params
+        );
+    }
+
+    /// 決定的なテスト信号 — incommensurate な複数正弦の重ね合わせ。
+    fn stream_probe(len: usize) -> Vec<f64> {
+        (0..len)
+            .map(|i| {
+                let t = i as f64 / 44_100.0;
+                0.3 * (2.0 * PI * 440.0 * t).sin()
+                    + 0.2 * (2.0 * PI * 5_000.0 * t).sin()
+                    + 0.1 * (2.0 * PI * 15_000.0 * t).sin()
+            })
+            .collect()
+    }
+
+    /// `block` 分割で既存の [`StreamingResampler`] を駆動し、全出力を
+    /// 集める。各 push の生成数が `push_capacity` と一致すること、
+    /// push 完了後の `history_len` が `2·radius` に有界であることも
+    /// 併せて検査する。
+    fn drive_stream(
+        stream: &mut StreamingResampler<'_>,
+        plan: &ResamplePlan,
+        input: &[f64],
+        block: usize,
+    ) -> Vec<f64> {
+        let block = block.max(1);
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while pos < input.len() {
+            let take = (input.len() - pos).min(block);
+            let chunk = &input[pos..pos + take];
+            let cap = stream.push_capacity(chunk.len());
+            let mut buf = vec![0.0; cap];
+            let produced = stream.push(chunk, &mut buf).unwrap();
+            assert_eq!(produced, cap, "push produced != push_capacity");
+            out.extend_from_slice(&buf[..produced]);
+            assert!(
+                stream.history_len() <= 2 * plan.radius(),
+                "history {} exceeds 2*radius {}",
+                stream.history_len(),
+                2 * plan.radius()
+            );
+            pos += take;
+        }
+        let remaining = stream.pending_output_len().unwrap();
+        let mut tail = vec![0.0; remaining];
+        let finished = stream.finish(&mut tail).unwrap();
+        assert_eq!(finished, remaining);
+        out.extend_from_slice(&tail);
+        assert!(stream.is_finished());
+        assert_eq!(stream.output_len(), out.len());
+        out
+    }
+
+    /// `block` 分割で新しい [`StreamingResampler`] を駆動する
+    /// （`drive_stream` の plan からの構築込み版）。
+    fn run_streaming(plan: &ResamplePlan, input: &[f64], block: usize) -> Vec<f64> {
+        let mut stream = plan.streaming(block.max(1));
+        drive_stream(&mut stream, plan, input, block)
+    }
+
+    /// block 分割駆動の出力が one-shot `resample` と bit 一致することを、
+    /// 複数の rate 対・block サイズ・系列長で検証する。radius 境界
+    /// （seen ≤ radius で emit 0）をまたぐ短い系列も含める。
+    #[test]
+    fn streaming_matches_oneshot_bit_exact() {
+        for &(source, target) in &[
+            (44_100, 48_000),
+            (48_000, 44_100),
+            (48_000, 96_000),
+            (44_100, 88_200),
+            (48_000, 6_000),
+            (48_000, 48_000),
+        ] {
+            let plan = ResamplePlan::new(source, target).unwrap();
+            for &len in &[1usize, 2, 31, 32, 33, 35, 36, 37, 100, 2048] {
+                let input = stream_probe(len);
+                let expected = plan.resample(&input).unwrap();
+                for &block in &[1usize, 7, 64, 512, 4096] {
+                    let got = run_streaming(&plan, &input, block);
+                    assert_eq!(
+                        got, expected,
+                        "streaming({source}->{target}, len={len}, block={block}) \
+                         diverged from one-shot"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `push`/`finish` の契約違反は状態を変えず `Error::InvalidValue`
+    /// で失敗し、正しい引数での再試行が成功することを検証する。
+    #[test]
+    fn streaming_rejects_bad_arguments_without_state_change() {
+        let plan = ResamplePlan::new(48_000, 96_000).unwrap();
+        let mut stream = plan.streaming(64);
+        let input = stream_probe(256);
+
+        // 1 回の push 上限超過。
+        assert_eq!(
+            stream.push(&input[..65], &mut [0.0; 256]),
+            Err(Error::InvalidValue("length"))
+        );
+        // out 不足 — 状態は変わらず、正しい容量での再試行が通る。
+        let cap = stream.push_capacity(64);
+        assert!(cap > 0);
+        assert_eq!(
+            stream.push(&input[..64], &mut vec![0.0; cap - 1]),
+            Err(Error::InvalidValue("length"))
+        );
+        assert_eq!(stream.input_len(), 0);
+        assert_eq!(stream.output_len(), 0);
+        let mut out = vec![0.0; cap];
+        assert_eq!(stream.push(&input[..64], &mut out), Ok(cap));
+
+        // finish の out 不足も同様に状態不変。
+        let remaining = stream.pending_output_len().unwrap();
+        assert!(remaining > 0);
+        assert_eq!(
+            stream.finish(&mut vec![0.0; remaining - 1]),
+            Err(Error::InvalidValue("length"))
+        );
+        assert!(!stream.is_finished());
+        let mut tail = vec![0.0; remaining];
+        assert_eq!(stream.finish(&mut tail), Ok(remaining));
+        assert!(stream.is_finished());
+
+        // finish 後の push は "state"、再 finish は Ok(0)。
+        assert_eq!(
+            stream.push(&input[..1], &mut [0.0; 8]),
+            Err(Error::InvalidValue("state"))
+        );
+        assert_eq!(stream.finish(&mut [0.0; 8]), Ok(0));
+    }
+
+    /// 空系列・reset・恒等 rate の端点を検証する。
+    #[test]
+    fn streaming_edge_cases() {
+        // 空系列: finish は 0 出力で終了し、one-shot の空出力と一致。
+        let plan = ResamplePlan::new(48_000, 96_000).unwrap();
+        let mut stream = plan.streaming(128);
+        assert_eq!(stream.pending_output_len().unwrap(), 0);
+        assert_eq!(stream.finish(&mut []), Ok(0));
+        assert!(stream.is_finished());
+        assert_eq!(plan.resample(&[]).unwrap(), Vec::<f64>::new());
+
+        // reset で同じ stream を再利用できる — 2 系列目も one-shot と一致。
+        stream.reset();
+        assert!(!stream.is_finished());
+        assert_eq!(stream.input_len(), 0);
+        let input = stream_probe(300);
+        let expected = plan.resample(&input).unwrap();
+        assert_eq!(drive_stream(&mut stream, &plan, &input, 128), expected);
+
+        // 恒等 rate は FIR を通さず複製 — one-shot の copy と一致。
+        let identity = ResamplePlan::new(48_000, 48_000).unwrap();
+        let mut s = identity.streaming(100);
+        let mut out = vec![0.0; 100];
+        let input = stream_probe(100);
+        assert_eq!(s.push(&input, &mut out), Ok(100));
+        assert_eq!(&out[..], &input[..]);
+        assert_eq!(s.history_len(), 0);
+        assert_eq!(s.finish(&mut []), Ok(0));
+        assert!(s.is_finished());
+    }
+
+    /// streaming の CPU/メモリ費用を計測して報告する（debug profile・
+    /// 単一実行の指標値 — RT 予算の証拠ではない）。等価性は上記
+    /// テストが保証し、ここでは費用の桁だけを観測する。
+    #[test]
+    fn streaming_reports_cost_and_bounds() {
+        let plan = ResamplePlan::new(44_100, 48_000).unwrap();
+        let input = stream_probe(44_100);
+        let expected = plan.resample(&input).unwrap();
+
+        let t0 = std::time::Instant::now();
+        let one_shot = plan.resample(&input).unwrap();
+        let one_shot_time = t0.elapsed();
+
+        let mut stream = plan.streaming(512);
+        let mut out = Vec::with_capacity(expected.len());
+        let mut scratch = vec![0.0; plan.output_len(512).unwrap() + 64];
+        let mut max_history = 0usize;
+        let mut pushes = 0usize;
+        let t1 = std::time::Instant::now();
+        let mut pos = 0;
+        while pos < input.len() {
+            let take = (input.len() - pos).min(512);
+            let chunk = &input[pos..pos + take];
+            let cap = stream.push_capacity(chunk.len());
+            let produced = stream.push(chunk, &mut scratch[..cap]).unwrap();
+            out.extend_from_slice(&scratch[..produced]);
+            max_history = max_history.max(stream.history_len());
+            pushes += 1;
+            pos += take;
+        }
+        let remaining = stream.pending_output_len().unwrap();
+        let finished = stream.finish(&mut scratch[..remaining]).unwrap();
+        out.extend_from_slice(&scratch[..finished]);
+        let streamed_time = t1.elapsed();
+
+        assert_eq!(out, one_shot);
+        assert_eq!(out, expected);
+        println!(
+            "streaming 44.1k->48k 1s ({} pushes): one_shot={one_shot_time:?} \
+             streamed={streamed_time:?} ratio={:.3} | max_history={} samples \
+             ({} B) capacity={} samples | plan table={} B",
+            pushes,
+            streamed_time.as_secs_f64() / one_shot_time.as_secs_f64().max(1e-9),
+            max_history,
+            max_history * size_of::<f64>(),
+            512 + 2 * plan.radius() + 8,
+            plan.memory_bytes(),
+        );
+        // 同一 FIR 仕事 + O(block) の drain — 桁違いの悪化だけを検出する
+        // 緩い上限（debug profile のノイズを考慮）。
+        assert!(
+            streamed_time.as_secs_f64() <= one_shot_time.as_secs_f64() * 8.0 + 1e-3,
+            "streaming {streamed_time:?} unexpectedly slower than one-shot {one_shot_time:?}"
         );
     }
 }
