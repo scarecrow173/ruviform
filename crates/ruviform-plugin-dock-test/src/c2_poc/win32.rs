@@ -36,8 +36,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, MONITORINFOF_PRIMARY, PeekMessageW, PostThreadMessageW, RegisterClassW,
-    SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, WM_QUIT, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    SMTO_ABORTIFHUNG, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SendMessageTimeoutW,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_NULL, WM_QUIT, WNDCLASSW,
+    WS_OVERLAPPEDWINDOW,
 };
 use windows_sys::core::BOOL;
 
@@ -851,6 +852,36 @@ pub(crate) fn inject_mouse_button(button: MouseButton, down: bool) -> u32 {
 /// notch, positive = away from user).
 pub(crate) fn inject_wheel(delta: i32) -> u32 {
     send_inputs(&[mouse_input(0, 0, delta as u32, MOUSEEVENTF_WHEEL)])
+}
+
+/// `SendMessageTimeoutW(WM_NULL)` dispatch-latency probe — the
+/// lifecycle lane's host-UI responsiveness oracle: measures how long
+/// the window's *owning thread* takes to pump and dispatch one
+/// message while a foreign child is crashed/hung. `Ok(elapsed)` on
+/// dispatch inside `timeout_ms`; `Err` on timeout or call failure —
+/// a hung UI thread answers neither, which is exactly the signal the
+/// case records.
+pub(crate) fn dispatch_probe(hwnd: u64, timeout_ms: u32) -> Result<std::time::Duration, String> {
+    let mut result = 0usize;
+    let start = std::time::Instant::now();
+    // SAFETY: `result` is a valid out-param; `WM_NULL` carries no
+    // payload and `hwnd` is an opaque handle.
+    let ret = unsafe {
+        SendMessageTimeoutW(
+            hwnd as HWND,
+            WM_NULL,
+            0,
+            0,
+            SMTO_ABORTIFHUNG,
+            timeout_ms,
+            &raw mut result,
+        )
+    };
+    let elapsed = start.elapsed();
+    if ret == 0 {
+        return Err(last_error("SendMessageTimeoutW"));
+    }
+    Ok(elapsed)
 }
 
 /// Posts a message to `hwnd`'s owning thread queue — the

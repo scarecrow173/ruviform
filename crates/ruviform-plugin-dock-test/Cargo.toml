@@ -88,6 +88,11 @@ name = "plugin-dock-c2-input"
 path = "src/bin/plugin-dock-c2-input.rs"
 required-features = ["c2-poc"]
 
+[[bin]]
+name = "plugin-dock-c3-lifecycle"
+path = "src/bin/plugin-dock-c3-lifecycle.rs"
+required-features = ["c2-poc"]
+
 [dependencies]
 # Dependency addition records (暫定規約「依存追加は理由を記録」):
 # - ruviform-ui-test: the driver-neutral scenario contract this
