@@ -522,6 +522,20 @@ fn assess_forward_edge_keeps_sub_block_quanta() {
 }
 
 #[test]
+fn assess_forward_edge_minimum_quanta_is_allowed() {
+    // The tightest forward case: `DelayAmount`'s minimum `quanta = 1`
+    // on the forward edge still passes the gate — the quantum bound
+    // applies to closing edges only.
+    let (spec, a, c) = feedback_pair_spec(explicit(1), explicit(1024));
+    let graph = validate_feedback(&spec, &audio_caps());
+    let contracts = BTreeMap::from([(a, verified(0.5)), (c, verified(0.5))]);
+
+    let assessments = assessed(assessor(audio_caps()).assess(&graph, lookup(&contracts)));
+    let report = stable_report(&assessments[0]);
+    assert_eq!(report.min_explicit_quanta, 1);
+}
+
+#[test]
 fn assess_self_loop_below_quantum_is_unsupported() {
     // A self-loop is trivially closing (`pos(from) == pos(to)`), so
     // the same quantum gate applies.
