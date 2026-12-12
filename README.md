@@ -79,7 +79,7 @@ mise run build-full
 mise run verify-full              # fmt-check -> lint-full -> test-full
 ```
 
-`*-full` は CI 専用ではなく、実行範囲が Workspace 全体であることを示します。通常のローカル実行は dev/test Profile、CI では `MISE_ENV=ci` により固定 Rust toolchain と Cargo `ci` Profile（`target/ci/`）を使用します。広範囲の検証を日常ローカルで繰り返す必要はありません（[POLICIES.md](POLICIES.md)）。
+`*-full` は CI 専用ではなく、実行範囲が Workspace 全体であることを示します。Rust toolchain は `mise.toml` の `[tools]` で pin され通常開発と共通です。通常のローカル実行は dev/test Profile、CI では `MISE_ENV=ci` により Cargo `ci` Profile（`target/ci/`）を使用します。広範囲の検証を日常ローカルで繰り返す必要はありません（[POLICIES.md](POLICIES.md)）。
 
 ## Repository layout
 

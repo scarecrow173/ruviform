@@ -5,13 +5,15 @@ lockfile = true
 [env]
 UV_EXCLUDE_NEWER = "1 week"
 
-# Shared infrastructure tools. Rust toolchain はここでは pin しない —
-# 通常開発は環境導入済みの rust(rustup / global mise)を使い、CI 用の
-# pin は mise.ci.toml(MISE_ENV=ci で有効化)に分離する。
+# Shared infrastructure tools. Rust toolchain はここで pin する —
+# 通常開発と CI(MISE_ENV=ci)で同一 toolchain に固定し、ambient
+# toolchain(global mise / rustup)の drift に左右されないようにする
+# (Issue #1306)。
 [tools]
 # Issue #85: GHSA-hq85-5cpj-mr62（eMudhra/emSign 中間 CA 侵害）の
 # 修正版 0.13.4 以上を明示固定（0.12.x は同梱 CA バンドルに影響 CA が残る）。
 uv = "0.13.5"
+rust = { version = "1.99.0", components = ["rustfmt", "clippy"] }
 # eMudhra CA 修正版 0.5.7(GHSA-hq85-5cpj-mr62 対応)。
 prek = "0.5.7"
 git-lfs = "3.8.0"
@@ -658,8 +660,8 @@ run = "cargo bench --locked -p ruviform-audio-test --bench pipeline_frozen --"
 
 # Workspace scope (-full) is independent of execution profile. MISE_ENV=ci
 # selects the existing Cargo ci profile and disables incremental compilation;
-# ordinary local *-full uses the dev/test profile. The CI workflow keeps its
-# existing pinned Rust via mise.ci.toml.
+# ordinary local *-full uses the dev/test profile. Rust toolchain は
+# mise.toml [tools] の pin を通常開発・CI で共通に使う (Issue #1306)。
 [tasks.check-full]
 description = "Workspace-wide check; dev profile locally, CI Cargo profile when MISE_ENV=ci"
 run = 'cargo check --workspace --all-targets{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}'
