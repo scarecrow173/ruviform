@@ -27,9 +27,11 @@
 
 mod capture;
 mod input;
+mod lifecycle;
 mod win32;
 
 pub use input::run as run_input;
+pub use lifecycle::run as run_lifecycle;
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
