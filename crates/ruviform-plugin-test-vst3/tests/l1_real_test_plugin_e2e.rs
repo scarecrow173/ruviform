@@ -28,7 +28,7 @@ use ruviform_media_core::{
 };
 use ruviform_plugin_core::{
     Event, EventKind, EventList, FailureCause, GuiSize, HostError, HostInput, HostOutput,
-    LifecycleState, ParamEvent, ParamFlags, ParamId, ParamInfoOwned, ParamValue,
+    LifecycleState, ParamEvent, ParamFlags, ParamId, ParamInfoOwned, ParamQuantization, ParamValue,
     ParameterEnumerationStatus, ParentLease, PluginDescriptor, ProcessConfig, ProcessResult,
     TransportInfo, wire,
 };
@@ -341,6 +341,7 @@ fn test_gain_static_snapshot() {
             max_value: 2.0,
             default_value: 1.0,
             flags: ParamFlags::AUTOMATABLE,
+            quantization: Some(ParamQuantization::Continuous),
         },
         ParamInfoOwned {
             id: ParamId(1),
@@ -350,6 +351,7 @@ fn test_gain_static_snapshot() {
             max_value: 1.0,
             default_value: 1.0,
             flags: ParamFlags::READONLY,
+            quantization: Some(ParamQuantization::Continuous),
         },
     ];
     let discovery: Vec<_> = enumerate_test_gain_params()

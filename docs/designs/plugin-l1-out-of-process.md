@@ -152,7 +152,7 @@ RT caller <──staging out[seq%D]──try_pop─────── result ch 
 
 ワイヤ型・codec は plugin-core の `wire` モジュールに単一定義する — discovery 案 (iii)「双方個別定義」は同一プロトコルの実装二重化で相互運用不良の温床となり、規約（同一責務の authoritative 実装は一箇所）に反するため棄却。core は codec を**手書きリトルエンディアン**とし serde 系を持ち込まない（serde を core に入れると全 adapter の依存木に流れる）。
 
-フレーム: `[u32 LE payload_len][u8 kind][payload]`。バージョンは `Hello` のみが持つ（`WIRE_VERSION` 現行値 16 — Issue #117 の `instance` envelope 化・新動詞で 2 へ、Issue #118 の video 動詞（`Command` tag 12-22・`Reply` tag 4-7・`HostError` tag 10 `InvalidValue`）で 3 へ bump、その後の additive revisions を経て Issue #317 の MIDI 2.0 `MidiEvent` sub-tag 7–13 追加で 16 — audio tag/envelope/scope 規則は不変。不一致は handshake 失敗として kill + `HostError::Ipc`）。
+フレーム: `[u32 LE payload_len][u8 kind][payload]`。バージョンは `Hello` のみが持つ（`WIRE_VERSION` 現行値 17 — Issue #117 の `instance` envelope 化・新動詞で 2 へ、Issue #118 の video 動詞（`Command` tag 12-22・`Reply` tag 4-7・`HostError` tag 10 `InvalidValue`）で 3 へ bump、その後の additive revisions を経て Issue #317 の MIDI 2.0 `MidiEvent` sub-tag 7–13 追加で 16、Issue #318 slice8 の parameter snapshot `ParamInfoOwned` quantization field 追加で 17 — audio tag/envelope/scope 規則は不変。不一致は handshake 失敗として kill + `HostError::Ipc`）。
 
 | メッセージ | 方向 | 内容 |
 | --- | --- | --- |

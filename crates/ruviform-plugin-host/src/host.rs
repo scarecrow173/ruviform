@@ -2112,6 +2112,7 @@ mod tests {
         max_value: 1.0,
         default_value: 0.5,
         flags: ruviform_plugin_core::ParamFlags::AUTOMATABLE,
+        quantization: Some(ruviform_plugin_core::ParamQuantization::Continuous),
     }];
 
     fn snapshot_row(id: u32, name: &str, max_value: f64) -> ParamInfoOwned {
@@ -2123,6 +2124,7 @@ mod tests {
             max_value,
             default_value: 0.0,
             flags: ruviform_plugin_core::ParamFlags::AUTOMATABLE,
+            quantization: None,
         }
     }
 

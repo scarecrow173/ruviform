@@ -275,6 +275,7 @@ mod tests {
             max_value: 12.0,
             default_value: 0.0,
             flags: ParamFlags::AUTOMATABLE,
+            quantization: None,
         };
         let normalized = PARAM.normalize(-6.0).unwrap();
         assert_eq!(PARAM.denormalize(normalized), -6.0);

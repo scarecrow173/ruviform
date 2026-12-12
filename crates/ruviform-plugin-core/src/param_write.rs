@@ -202,6 +202,7 @@ impl core::fmt::Display for ParamWriteRejection {
 ///     max_value: 12.0,
 ///     default_value: 0.0,
 ///     flags: ParamFlags::AUTOMATABLE,
+///     quantization: None,
 /// };
 /// assert!(check_param_write(&GAIN, ParamWriteMeans::TimedEvent).is_ok());
 /// assert!(check_param_write(&GAIN, ParamWriteMeans::PerNote).is_err());
@@ -322,6 +323,7 @@ pub fn check_param_write_capability(
 ///     max_value: 1.0,
 ///     default_value: 0.0,
 ///     flags: ParamFlags::AUTOMATABLE,
+///     quantization: None,
 /// }];
 /// assert!(check_param_write_for(&PARAMS, ParamId(0), ParamWriteMeans::TimedEvent).is_ok());
 /// assert!(check_param_write_for(&PARAMS, ParamId(9), ParamWriteMeans::TimedEvent).is_err());
@@ -417,6 +419,7 @@ mod tests {
             max_value: 1.0,
             default_value: 0.0,
             flags,
+            quantization: None,
         }
     }
 
@@ -516,6 +519,7 @@ mod tests {
                 max_value: 1.0,
                 default_value: 0.0,
                 flags,
+                quantization: None,
             }
         }
 
@@ -597,6 +601,7 @@ mod tests {
                 max_value: 1.0,
                 default_value: 0.0,
                 flags: ParamFlags::AUTOMATABLE,
+                quantization: None,
             }
         }
 

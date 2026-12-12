@@ -229,10 +229,10 @@ use ruviform_plugin_core::{
     Event, EventKind, EventList, GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent,
     GuiModifiers, GuiPopupKind, GuiRequest, GuiRequestSink, GuiRequestVerdict, GuiSize, HostError,
     LifecycleState, ParamEvent, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice,
-    ParamNoticeQueue, ParentLease, Plugin, PluginArtifactIdentity, PluginDescriptor, PluginFactory,
-    PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProcessStatus,
-    RescanAspects, StateCaptureCapability, StateCaptureContext, StateCaptureResponse,
-    StateCaptureScope, TransportInfo, erase, sha256_hex,
+    ParamNoticeQueue, ParamQuantization, ParentLease, Plugin, PluginArtifactIdentity,
+    PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
+    ProcessResult, ProcessStatus, RescanAspects, StateCaptureCapability, StateCaptureContext,
+    StateCaptureResponse, StateCaptureScope, TransportInfo, erase, sha256_hex,
 };
 use vst3::Steinberg::IBStream_::IStreamSeekMode_::{kIBSeekCur, kIBSeekEnd, kIBSeekSet};
 use vst3::Steinberg::KeyModifier_::{kAlternateKey, kCommandKey, kControlKey, kShiftKey};
@@ -1926,6 +1926,7 @@ fn enumerate_params(
                 default_value: controller
                     .normalizedParamToPlain(info.id, info.defaultNormalizedValue),
                 flags: map_param_flags(info.flags, info.stepCount),
+                quantization: map_param_quantization(info.flags, info.stepCount),
             });
         }
         let _ = controller.terminate();
@@ -1974,6 +1975,7 @@ fn scan_parameter_rows(
             max_value: plain(1.0),
             default_value: plain(info.defaultNormalizedValue),
             flags: map_param_flags(info.flags, info.stepCount),
+            quantization: map_param_quantization(info.flags, info.stepCount),
         };
         if !(row.min_value..=row.max_value).contains(&row.default_value) {
             return Err(HostError::PluginFailed);
@@ -2005,6 +2007,40 @@ fn map_param_flags(flags: i32, step_count: i32) -> ParamFlags {
         mapped = mapped.union(ParamFlags::STEPPED);
     }
     mapped
+}
+
+/// `ParameterInfo.flags` + `stepCount` → reported
+/// [`ParamQuantization`] (design D4, Issue #318).
+///
+/// VST3 `stepCount` counts *intervals*: a toggle reports `1` (two
+/// values) and a range of `max - min` integer steps reports that
+/// count, so the level count `ParamQuantization::Stepped` expects is
+/// `stepCount + 1`. `kIsList` names an enumeration of choices and maps
+/// to [`ParamQuantization::Enumerated`] — its legal-value payload is
+/// not part of `ParameterInfo`, so the kind is reported without
+/// values (materialize stays an honest defined skip). `stepCount == 0`
+/// without `kIsList` is the ABI's explicit continuous answer;
+/// `stepCount < 0` is a malformed report kept as `None` rather than
+/// repaired (the owned-row path already rejects it as
+/// [`HostError::PluginFailed`]).
+fn map_param_quantization(flags: i32, step_count: i32) -> Option<ParamQuantization> {
+    if flags & ParameterFlags_::kIsList != 0 {
+        return Some(ParamQuantization::Enumerated);
+    }
+    if step_count > 0 {
+        // `step_count` is a positive `i32`; the `u32` conversion and
+        // the `+ 1` level count both stay in range (`i32::MAX + 1`
+        // still fits `u32`), and `stepped` accepts every count >= 2.
+        return ParamQuantization::stepped(
+            u32::try_from(step_count)
+                .unwrap_or(u32::MAX)
+                .saturating_add(1),
+        );
+    }
+    if step_count == 0 {
+        return Some(ParamQuantization::Continuous);
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -5925,6 +5961,33 @@ mod tests {
             scan_parameter_rows(&controller),
             Err(HostError::PluginFailed)
         );
+    }
+
+    /// `stepCount` counts intervals, so the reported level count is
+    /// `stepCount + 1`; `kIsList` is an enumeration report; `0` is the
+    /// ABI's explicit continuous answer and a negative count stays
+    /// unreported rather than repaired.
+    #[test]
+    fn param_quantization_maps_reported_step_count_and_list() {
+        assert_eq!(
+            map_param_quantization(0, 0),
+            Some(ParamQuantization::Continuous)
+        );
+        assert_eq!(map_param_quantization(0, 1), ParamQuantization::stepped(2));
+        assert_eq!(
+            map_param_quantization(0, 127),
+            ParamQuantization::stepped(128)
+        );
+        assert_eq!(
+            map_param_quantization(ParameterFlags_::kIsList, 0),
+            Some(ParamQuantization::Enumerated)
+        );
+        // `kIsList` names the kind even when a step count rides along.
+        assert_eq!(
+            map_param_quantization(ParameterFlags_::kIsList, 3),
+            Some(ParamQuantization::Enumerated)
+        );
+        assert_eq!(map_param_quantization(0, -1), None);
     }
 
     /// Builds the distributed-plugin pair: a stateful component and

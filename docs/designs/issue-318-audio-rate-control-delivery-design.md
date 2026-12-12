@@ -219,7 +219,7 @@ pub enum ParamQuantization {
 
 規則:
 
-- **報告値であり推測値ではない**: `ParamQuantization` は `ParamInfo` 拡張の *報告* metadata で、backend が報告しない場合は `None`/`Unknown`（VST3 `stepCount`・CLAP enum/values が現行 adapter で消失している既知の declared gap を隠さない）。
+- **報告値であり推測値ではない**: `ParamQuantization` は `ParamInfo`/`ParamInfoOwned` 拡張の *報告* metadata で、backend が報告しない場合は `None`/`Unknown`。VST3 `stepCount`/`kIsList`・CLAP `IS_STEPPED`/`IS_ENUM` の adapter surfacing は slice8 で実装済み（CLAP `IS_STEPPED` 単独は count 非報告のため `None` のまま — 種別は `ParamFlags::STEPPED` が担う）。
 - **consumer 側量子化の既存経路を維持**: 中立基盤は規則を知る consumer が write 前に量子化する既存方針（issue-186 detailed §1 `STEPPED` 節）を変えない。audio-rate stream についても、consumer が報告済み規則で事前量子化した segment を送るか、規則不明・非対応なら typed rejection とする。
 - **plugin 側 silent 量子化の禁止**: adapter/plugin が独自に値を丸めることは、その丸め則を capability/provenance に明示した場合のみ許容。無言の量子化を `FrameAccurateEvent`/`AudioRateStream` の Verified 精度に含めない。
 

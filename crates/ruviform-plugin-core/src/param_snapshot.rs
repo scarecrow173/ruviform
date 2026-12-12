@@ -12,6 +12,7 @@ use std::fmt;
 
 use ruviform_media_core::Result as MediaResult;
 
+use crate::control_delivery::ParamQuantization;
 use crate::descriptor::sha256_hex;
 use crate::param::{
     ParamFlags, ParamId, ParamInfo, ParamValue, denormalize_plain_range_value,
@@ -109,6 +110,12 @@ pub struct ParamInfoOwned {
     pub default_value: f64,
     /// Capability flags。
     pub flags: ParamFlags,
+    /// 報告された quantization 則（[`ParamInfo::quantization`] と同じ
+    /// 語彙）。`None` は「則が報告されなかった」誠実な答えであり、
+    /// 推測で埋めない。post-attach snapshot が write 判断の正本なので
+    /// この row が運ぶ — 静的 [`ParamInfo`] 表からの fallback 変換も
+    /// [`From<&ParamInfo>`] 経由で同じ値を引き継ぐ。
+    pub quantization: Option<ParamQuantization>,
 }
 
 impl ParamInfoOwned {
@@ -158,6 +165,7 @@ impl From<&ParamInfo> for ParamInfoOwned {
             max_value: info.max_value,
             default_value: info.default_value,
             flags: info.flags,
+            quantization: info.quantization,
         }
     }
 }
@@ -354,7 +362,7 @@ pub fn validate_parameter_table(
     Ok(())
 }
 
-const CAPABILITY_FINGERPRINT_DOMAIN: &[u8] = b"rf1090-param-capability-v1";
+const CAPABILITY_FINGERPRINT_DOMAIN: &[u8] = b"rf1090-param-capability-v2";
 
 fn canonical_f64_bits(value: f64) -> u64 {
     if value.to_bits() == (-0.0f64).to_bits() {
@@ -368,11 +376,29 @@ fn capability_flag_bits(flags: ParamFlags) -> u32 {
     flags.bits() & !ParamFlags::HIDDEN.bits()
 }
 
+/// Canonical per-row quantization encoding for the capability
+/// fingerprint: `None` reports no rule, `Continuous` reports the
+/// explicit continuous answer, `Stepped` carries its level count and
+/// `Enumerated` names the kind — the same distinctions the reported
+/// value makes, so a reporting change is a capability change.
+fn encode_capability_quantization(quantization: Option<ParamQuantization>, out: &mut Vec<u8>) {
+    match quantization {
+        None => out.push(0),
+        Some(ParamQuantization::Continuous) => out.push(1),
+        Some(ParamQuantization::Stepped { steps }) => {
+            out.push(2);
+            out.extend_from_slice(&steps.to_le_bytes());
+        }
+        Some(ParamQuantization::Enumerated) => out.push(3),
+    }
+}
+
 /// capability-relevant fingerprint を計算する。
 ///
 /// fingerprint には parameter id 集合、range、default、write/automation に
-/// 関係する flags を含める。`HIDDEN`・name・unit は display-only metadata
-/// として除外する。row の列挙順は write routing identity ではないため、
+/// 関係する flags、報告された quantization 則を含める。`HIDDEN`・name・
+/// unit は display-only metadata として除外する。row の列挙順は write
+/// routing identity ではないため、
 /// id で canonical sort した順序で hash し、同一集合・同一 capability metadata
 /// の table は入力順に依存せず同じ fingerprintになる。
 ///
@@ -388,7 +414,7 @@ pub fn capability_relevant_fingerprint(rows: &[ParamInfoOwned]) -> CapabilityFin
 
     let row_count = u64::try_from(ordered.len()).unwrap_or(u64::MAX);
     let mut encoded = Vec::with_capacity(
-        CAPABILITY_FINGERPRINT_DOMAIN.len() + 8 + ordered.len().saturating_mul(32),
+        CAPABILITY_FINGERPRINT_DOMAIN.len() + 8 + ordered.len().saturating_mul(37),
     );
     encoded.extend_from_slice(CAPABILITY_FINGERPRINT_DOMAIN);
     encoded.extend_from_slice(&row_count.to_le_bytes());
@@ -398,6 +424,7 @@ pub fn capability_relevant_fingerprint(rows: &[ParamInfoOwned]) -> CapabilityFin
         encoded.extend_from_slice(&canonical_f64_bits(row.max_value).to_le_bytes());
         encoded.extend_from_slice(&canonical_f64_bits(row.default_value).to_le_bytes());
         encoded.extend_from_slice(&capability_flag_bits(row.flags).to_le_bytes());
+        encode_capability_quantization(row.quantization, &mut encoded);
     }
     CapabilityFingerprint(sha256_hex(&encoded))
 }
@@ -875,6 +902,7 @@ mod tests {
             max_value: 1.0,
             default_value: 0.0,
             flags: ParamFlags::AUTOMATABLE,
+            quantization: None,
         }
     }
 
@@ -950,6 +978,10 @@ mod tests {
             flags: ParamFlags::READONLY,
             ..base.clone()
         };
+        let changed_quantization = ParamInfoOwned {
+            quantization: ParamQuantization::stepped(4),
+            ..base.clone()
+        };
         let baseline = capability_relevant_fingerprint(&[base]);
         assert_ne!(baseline, capability_relevant_fingerprint(&[changed_range]));
         assert_ne!(
@@ -957,6 +989,10 @@ mod tests {
             capability_relevant_fingerprint(&[changed_default])
         );
         assert_ne!(baseline, capability_relevant_fingerprint(&[changed_flags]));
+        assert_ne!(
+            baseline,
+            capability_relevant_fingerprint(&[changed_quantization])
+        );
     }
 
     #[test]

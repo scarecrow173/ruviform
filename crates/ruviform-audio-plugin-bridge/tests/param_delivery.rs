@@ -71,6 +71,7 @@ const PARAMS: [ParamInfo; 4] = [
         max_value: 1.0,
         default_value: 0.0,
         flags: ParamFlags::AUTOMATABLE,
+        quantization: None,
     },
     ParamInfo {
         id: ParamId(7),
@@ -80,6 +81,7 @@ const PARAMS: [ParamInfo; 4] = [
         max_value: 1.0,
         default_value: 0.0,
         flags: ParamFlags::AUTOMATABLE.union(ParamFlags::STEPPED),
+        quantization: None,
     },
     ParamInfo {
         id: ParamId(9),
@@ -89,6 +91,7 @@ const PARAMS: [ParamInfo; 4] = [
         max_value: 1.0,
         default_value: 0.0,
         flags: ParamFlags::AUTOMATABLE.union(ParamFlags::READONLY),
+        quantization: None,
     },
     ParamInfo {
         id: ParamId(3),
@@ -98,6 +101,7 @@ const PARAMS: [ParamInfo; 4] = [
         max_value: 1.0,
         default_value: 0.0,
         flags: ParamFlags::NONE,
+        quantization: None,
     },
 ];
 
@@ -1043,6 +1047,7 @@ fn owned_param_row(id: u32, name: &str) -> ParamInfoOwned {
         max_value: 1.0,
         default_value: 0.0,
         flags: ParamFlags::AUTOMATABLE,
+        quantization: None,
     }
 }
 

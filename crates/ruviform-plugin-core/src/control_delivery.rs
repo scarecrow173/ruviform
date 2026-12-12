@@ -176,9 +176,13 @@ pub enum ControlInterpolation {
 ///
 /// This is *reported* metadata, not a guessed rule: when a backend or
 /// parameter provider does not report a rule the honest value is
-/// `None`/unknown — the current adapter gap (VST3 `stepCount`, CLAP
-/// enum/values are dropped today) is not hidden. The neutral layer
-/// never invents a rule; a consumer that knows the rule quantizes
+/// `None`/unknown — the neutral layer never invents one. Adapters
+/// surface what their ABI reports (VST3 `stepCount`/`kIsList`, CLAP
+/// `IS_STEPPED`/`IS_ENUM`); an ABI that reports the kind but not the
+/// count (CLAP `IS_STEPPED` alone) stays `None` with the coarse kind
+/// on `ParamFlags::STEPPED`. The rule travels on `ParamInfo` /
+/// `ParamInfoOwned` into the parameter snapshot (wire v17) so the
+/// write path sees it. A consumer that knows the rule quantizes
 /// before writing (existing `STEPPED` policy, issue-186 detailed §1),
 /// and a plugin-side silent quantization is only allowed when the
 /// rounding law itself is declared as capability/provenance.

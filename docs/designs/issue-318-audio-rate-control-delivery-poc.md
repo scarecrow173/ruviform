@@ -359,8 +359,16 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   量子化 <1e-6。buffer が既に最悪 wire 候補のため順位不変の
   トレードとして記録。
 - `AudioSample` domain と `BlockContract`/`CallPartition` の整合規則。
-- quantization 報告の adapter surfacing（VST3 `stepCount`/CLAP
-  enum/values）。
+- ~~quantization 報告の adapter surfacing（VST3 `stepCount`/CLAP
+  enum/values）~~ — `ParamInfo`/`ParamInfoOwned` に
+  `quantization: Option<ParamQuantization>` を additive 追加し、
+  VST3 は `stepCount`（interval 数 → `steps = stepCount + 1`
+  levels）と `kIsList`（→ `Enumerated`）、CLAP は `IS_ENUM`
+  （→ `Enumerated`）を写像。CLAP `IS_STEPPED` 単独は count を
+  ABI が報告しないため `None` のまま（粗い種別は従来どおり
+  `ParamFlags::STEPPED`）。snapshot wire は v17 で trailing
+  quantization field を追加し、`capability_relevant_fingerprint`
+  の domain を v2 に更新して則を fingerprint に含めた。
 - ~~SCN-B/C/D の計測~~ — §3b で計測済み。SCN-B は小 block で
   per-block 固定費が相対的に重いこと、SCN-C はほぼ線列
   スケーリング（buffer wire ×4=64 KB/block）を確認。SCN-D は
@@ -398,3 +406,11 @@ plugin が評価できない場合の最終手段で、現規模では wire/CPU 
   merge source 7 本化）。`tests/control_chunk_delivery.rs` 新規
   7 test が実 `PluginNode` 経由で grid 配送・priming・gate・
   stale 計数・typed reject・vault overflow・置換を固定。
+- [x] 2026-12-12 slice: quantization 報告の adapter surfacing。
+  `ParamInfo`/`ParamInfoOwned` に `quantization` field を additive
+  追加（`None` = 未報告の誠実な答え）、VST3/CLAP adapter の
+  `map_param_quantization` で ABI 報告値を写像、parameter snapshot
+  wire を v17 に更新（trailing quantization field、decode は未知
+  tag を `WireError::Malformed` で reject）、capability fingerprint
+  domain を v2 に更新。adapter 単体 test（VST3 stepCount/kIsList
+  写像・CLAP flag 写像）と wire codec roundtrip test を追加。

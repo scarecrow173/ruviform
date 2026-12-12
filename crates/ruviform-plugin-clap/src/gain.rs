@@ -25,7 +25,8 @@
 
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, EventKind, EventList, ParamEvent, ParamFlags, ParamId, ParamInfo,
-    PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult, TransportInfo,
+    ParamQuantization, PluginProcessor, PrepareError, ProcessConfig, ProcessContext, ProcessResult,
+    TransportInfo,
 };
 
 /// The single gain parameter this `PoC` exposes: plain range
@@ -50,6 +51,7 @@ pub const GAIN_PARAM: ParamInfo = ParamInfo {
     max_value: 2.0,
     default_value: 1.0,
     flags: ParamFlags::AUTOMATABLE,
+    quantization: Some(ParamQuantization::Continuous),
 };
 
 /// Minimal gain [`PluginProcessor`]: multiplies every output channel
