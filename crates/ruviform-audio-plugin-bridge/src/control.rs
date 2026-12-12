@@ -1158,13 +1158,15 @@ impl PluginNodeControl {
     /// This is the *unstamped* install path — the same legacy/unstamped
     /// semantics [`Self::install_plan`] documents: chunk-delivered
     /// `ParamValue` events are not covered by param capability
-    /// invalidation stamps. Negotiating a [`ControlDeliveryClass`]
-    /// claim remains the consumer's
-    /// [`evaluate_control_delivery`] responsibility — installing a
-    /// plan delivers wire-legal events but certifies no class.
+    /// invalidation stamps. Installing a plan delivers wire-legal
+    /// events but certifies no class — negotiating and grading the
+    /// [`ControlDeliveryClass`] claim remains the consumer's
+    /// [`evaluate_control_delivery`] / [`certify_chunk_delivery`]
+    /// responsibility.
     ///
     /// [`Self::install_plan`]: Self::install_plan
     /// [`evaluate_control_delivery`]: crate::evaluate_control_delivery
+    /// [`certify_chunk_delivery`]: crate::certify_chunk_delivery
     ///
     /// # Errors
     ///

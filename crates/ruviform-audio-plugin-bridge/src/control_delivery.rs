@@ -36,13 +36,27 @@
 //! domains and zero budgets — the honest answer until a delivery path
 //! exists and is measured.
 //!
+//! [`certify_chunk_delivery`] is the delivery-side complement: where
+//! [`evaluate_control_delivery`] negotiates a consumer *request* and
+//! [`check_param_write_delivery`] gates a `ParamWriteMeans`
+//! declaration, certification grades what an installed
+//! [`ControlChunkPlan`]'s declared grid honestly delivers — the
+//! mechanism [`ControlDeliveryClass`] from
+//! [`ControlChunkGrid::delivered_class`] bound to the capability
+//! row's [`CapabilityLevel`], never to inspection of the delivered
+//! events (the Issue #318 ADR's class-attribution rule).
+//!
+//! [`ControlChunkPlan`]: ruviform_plugin_core::ControlChunkPlan
+//! [`ControlChunkGrid::delivered_class`]:
+//!     ruviform_plugin_core::ControlChunkGrid::delivered_class
+//!
 //! **RT contract:** non-RT only — capability queries and negotiation
 //! run at attach/plan-build time, never inside the process callback.
 
 use ruviform_media_core::TimeBase;
 use ruviform_plugin_core::{
-    ControlDeliveryClass, ControlInterpolation, ControlRateDomain, ParamInfo, ParamWriteMeans,
-    ParamWriteRejection, check_param_write,
+    ControlChunkGrid, ControlDeliveryClass, ControlInterpolation, ControlRateDomain, ParamInfo,
+    ParamWriteMeans, ParamWriteRejection, check_param_write,
 };
 
 use crate::cap::{Backend, CapabilityLevel, capability_for};
@@ -611,6 +625,101 @@ pub const fn control_delivery_capability_for(backend: Backend) -> ControlDeliver
     }
 }
 
+/// The honest grading of a [`ControlChunkGrid`]'s delivery against a
+/// backend [`ControlDeliveryCapability`] — the delivery-side
+/// class-attribution certificate of Issue #318.
+///
+/// Chunk events are wire-indistinguishable from authored
+/// `ParamValue` events, so the class a chunk delivery achieves is a
+/// property of the *declared grid*
+/// ([`ControlChunkGrid::delivered_class`]) graded by the capability
+/// row — never by inspecting delivered events (the ADR's
+/// class-attribution rule). This type is the consumer-side answer to
+/// "what does this grid honestly deliver, and at what honesty level":
+/// the mechanism class the grid produces, the [`CapabilityLevel`]
+/// certifying that class on the backend, and the highest class
+/// claimable at `Verified` level.
+///
+/// [`ControlChunkGrid::delivered_class`]:
+///     ruviform_plugin_core::ControlChunkGrid::delivered_class
+///
+/// **RT contract:** non-RT only — declarative metadata produced at
+/// attach/plan-build time.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ChunkDeliveryCertification {
+    /// The class the declared grid's mechanism delivers —
+    /// [`ControlChunkGrid::delivered_class`]: `AudioRateStream` for a
+    /// per-sample (stride-1) grid, `FrameAccurateEvent` for every
+    /// coarser stride.
+    ///
+    /// [`ControlChunkGrid::delivered_class`]:
+    ///     ruviform_plugin_core::ControlChunkGrid::delivered_class
+    pub mechanism_class: ControlDeliveryClass,
+    /// The honesty level certifying `mechanism_class` on this backend —
+    /// `audio_rate_delivery` for `AudioRateStream`,
+    /// `frame_accurate_events` for `FrameAccurateEvent`. Only
+    /// [`CapabilityLevel::Verified`] backs a precision *claim* (design
+    /// D8); `Declared`/`Unknown`/`Unavailable`/`Unsupported` report the
+    /// grade without licensing the claim.
+    pub level: CapabilityLevel,
+    /// The highest [`ControlDeliveryClass`] this delivery may claim at
+    /// `Verified` level — `min(mechanism_class,
+    /// capability.supported_class())`. A per-sample grid on a backend
+    /// without a `Verified` audio-rate row honestly claims only
+    /// `FrameAccurateEvent` (or `BlockRate`); a coarse grid never
+    /// claims `AudioRateStream` even on a fully verified backend.
+    pub claimable_class: ControlDeliveryClass,
+}
+
+/// The [`CapabilityLevel`] certifying `class` on `capability` — the
+/// honesty grade of the delivery mechanism, not a support verdict.
+/// `BlockRate` is the always-reachable baseline path; classes this
+/// revision does not know report `Unknown` (not established) rather
+/// than a fabricated grade.
+fn class_certification_level(
+    capability: &ControlDeliveryCapability,
+    class: ControlDeliveryClass,
+) -> CapabilityLevel {
+    match class {
+        ControlDeliveryClass::AudioRateStream => capability.audio_rate_delivery,
+        ControlDeliveryClass::FrameAccurateEvent => capability.frame_accurate_events,
+        ControlDeliveryClass::BlockRate => CapabilityLevel::Verified,
+        _ => CapabilityLevel::Unknown,
+    }
+}
+
+/// Certifies what `grid`'s Event Chunks delivery honestly achieves on
+/// the backend `capability` describes — the delivery-side complement
+/// to [`evaluate_control_delivery`]'s request-side negotiation and
+/// [`check_param_write_delivery`]'s write gate (Issue #318).
+///
+/// The result binds the declared grid's mechanism class
+/// ([`ControlChunkGrid::delivered_class`]) to the capability row's
+/// honesty level: `mechanism_class` is what the wire shape delivers,
+/// `level` is how well that class is certified on the backend, and
+/// `claimable_class` is the precision label the delivery may honestly
+/// carry at `Verified` level (design D8 — precision claims are
+/// `Verified`-only). Installing the plan remains the consumer's
+/// `PluginNodeControl::install_chunk_plan` call; this function only
+/// produces the certification — it does not gate or mutate delivery.
+///
+/// [`ControlChunkGrid::delivered_class`]:
+///     ruviform_plugin_core::ControlChunkGrid::delivered_class
+///
+/// **RT contract:** non-RT only — pure comparison, allocation-free.
+#[must_use]
+pub fn certify_chunk_delivery(
+    capability: &ControlDeliveryCapability,
+    grid: ControlChunkGrid,
+) -> ChunkDeliveryCertification {
+    let mechanism_class = grid.delivered_class();
+    ChunkDeliveryCertification {
+        mechanism_class,
+        level: class_certification_level(capability, mechanism_class),
+        claimable_class: mechanism_class.min(capability.supported_class()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ruviform_plugin_core::{ParamFlags, ParamId};
@@ -902,5 +1011,97 @@ mod tests {
         let info = param_info(ParamFlags::AUTOMATABLE);
         assert!(check_param_write_delivery(&cap, &info, ParamWriteMeans::TimedEvent).is_ok());
         assert!(check_param_write_delivery(&cap, &info, ParamWriteMeans::BlockBoundary).is_ok());
+    }
+
+    #[test]
+    fn chunk_certification_grades_per_sample_grid_on_every_backend() {
+        let per_sample = ControlChunkGrid::new(1).unwrap();
+        for backend in [Backend::L0, Backend::L1, Backend::Clap, Backend::Vst3] {
+            let cap = control_delivery_capability_for(backend);
+            let cert = certify_chunk_delivery(&cap, per_sample);
+            assert_eq!(
+                cert.mechanism_class,
+                ControlDeliveryClass::AudioRateStream,
+                "{backend:?}: stride-1 grid delivers the audio-rate mechanism"
+            );
+            assert_eq!(
+                cert.level,
+                CapabilityLevel::Unsupported,
+                "{backend:?}: no backend certifies audio-rate delivery yet"
+            );
+            assert_eq!(
+                cert.claimable_class,
+                cap.supported_class(),
+                "{backend:?}: per-sample delivery claims only the Verified ceiling"
+            );
+            assert_ne!(
+                cert.claimable_class,
+                ControlDeliveryClass::AudioRateStream,
+                "{backend:?}: an uncertified per-sample grid must not claim audio-rate"
+            );
+        }
+    }
+
+    #[test]
+    fn chunk_certification_grades_coarse_grid_by_frame_accurate_row() {
+        let coarse = ControlChunkGrid::new(8).unwrap();
+        for backend in [Backend::L0, Backend::L1, Backend::Clap, Backend::Vst3] {
+            let cap = control_delivery_capability_for(backend);
+            let cert = certify_chunk_delivery(&cap, coarse);
+            assert_eq!(
+                cert.mechanism_class,
+                ControlDeliveryClass::FrameAccurateEvent
+            );
+            assert_eq!(
+                cert.level, cap.frame_accurate_events,
+                "{backend:?}: coarse chunk delivery is graded by the frame-accurate row"
+            );
+            assert_eq!(
+                cert.claimable_class,
+                ControlDeliveryClass::FrameAccurateEvent.min(cap.supported_class()),
+                "{backend:?}: claimable is bounded by mechanism and Verified ceiling"
+            );
+            assert_ne!(
+                cert.claimable_class,
+                ControlDeliveryClass::AudioRateStream,
+                "{backend:?}: a coarse grid never claims audio-rate"
+            );
+        }
+        // L0/L1 prove frame-accurate events → coarse chunk delivery
+        // claims FrameAccurateEvent at Verified; CLAP/VST3 are only
+        // Declared → the honest Verified claim drops to BlockRate.
+        assert_eq!(
+            certify_chunk_delivery(&control_delivery_capability_for(Backend::L0), coarse)
+                .claimable_class,
+            ControlDeliveryClass::FrameAccurateEvent
+        );
+        assert_eq!(
+            certify_chunk_delivery(&control_delivery_capability_for(Backend::Clap), coarse)
+                .claimable_class,
+            ControlDeliveryClass::BlockRate
+        );
+    }
+
+    #[test]
+    fn chunk_certification_on_fully_capable_backend() {
+        let cap = capable();
+        assert_eq!(cap.supported_class(), ControlDeliveryClass::AudioRateStream);
+        let per_sample = ControlChunkGrid::new(1).unwrap();
+        let cert = certify_chunk_delivery(&cap, per_sample);
+        assert_eq!(cert.mechanism_class, ControlDeliveryClass::AudioRateStream);
+        assert_eq!(cert.level, CapabilityLevel::Verified);
+        assert_eq!(cert.claimable_class, ControlDeliveryClass::AudioRateStream);
+        // A coarse grid on the same verified backend still cannot
+        // claim audio-rate — the mechanism, not the capability, bounds it.
+        let coarse = ControlChunkGrid::new(4).unwrap();
+        let cert = certify_chunk_delivery(&cap, coarse);
+        assert_eq!(
+            cert.mechanism_class,
+            ControlDeliveryClass::FrameAccurateEvent
+        );
+        assert_eq!(
+            cert.claimable_class,
+            ControlDeliveryClass::FrameAccurateEvent
+        );
     }
 }

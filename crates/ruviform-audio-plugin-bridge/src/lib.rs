@@ -67,9 +67,10 @@ pub use control::{
     TransportDiagnosticsBatch, TransportDiagnosticsRecord,
 };
 pub use control_delivery::{
-    ControlConsent, ControlDegradationPolicy, ControlDeliveryCapability, ControlDeliveryRejection,
-    ControlDeliveryRequest, ControlDeliveryVerdict, ControlResourceBudget, DomainSupport,
-    DowngradeSet, ErrorBudget, RateBudget, check_param_write_delivery,
+    ChunkDeliveryCertification, ControlConsent, ControlDegradationPolicy,
+    ControlDeliveryCapability, ControlDeliveryRejection, ControlDeliveryRequest,
+    ControlDeliveryVerdict, ControlResourceBudget, DomainSupport, DowngradeSet, ErrorBudget,
+    RateBudget, certify_chunk_delivery, check_param_write_delivery,
     control_delivery_capability_for, evaluate_control_delivery,
 };
 pub use dispatch::{DispatchStage, DropReason, ParamDispatchLedger, ParamValueObservation};
