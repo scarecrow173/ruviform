@@ -203,8 +203,8 @@ fn closing_capacity_overflow_is_defined_failure() {
     let (spec, _) = pair_spec(EdgeDelay::Zero, explicit(u64::MAX));
     let graph = validate_feedback(&spec);
 
-    let err = FeedbackRingSpec::closing(&graph, MAX_FRAMES)
-        .expect_err("overflowing capacity must fail");
+    let err =
+        FeedbackRingSpec::closing(&graph, MAX_FRAMES).expect_err("overflowing capacity must fail");
     assert_eq!(err, FeedbackRingSpecError::CapacityOverflow);
 }
 

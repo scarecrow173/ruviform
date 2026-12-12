@@ -761,12 +761,10 @@ impl LoopAssessor {
                     delay_demand_overflow = true;
                     u64::MAX
                 });
-            total_delay_frames = total_delay_frames
-                .checked_add(demand)
-                .unwrap_or_else(|| {
-                    delay_demand_overflow = true;
-                    u64::MAX
-                });
+            total_delay_frames = total_delay_frames.checked_add(demand).unwrap_or_else(|| {
+                delay_demand_overflow = true;
+                u64::MAX
+            });
             region_delay_max
                 .entry(from_region)
                 .and_modify(|max| *max = (*max).max(demand))
