@@ -783,7 +783,12 @@ const BLOCK_FRAMES_U32: u32 = 512;
 /// `dropped_submits` counts never-delivered blocks, and a block
 /// with zero deltas on all four counters consumed the child's real
 /// result. `exact` is the bit-equality check against the
-/// `test_editor` pass-through expectation.
+/// `test_editor` pass-through expectation. `host_error` records a
+/// host-side `process` `Err` independently of the counters — the
+/// C3 `submit_events` oracle folds it into `failed` and gates
+/// `matched`/`substituted` on `Ok`, while `submit_block` keeps the
+/// counter-only classification its C1/C2 lanes were evidenced
+/// under.
 #[expect(clippy::struct_excessive_bools)]
 struct BlockOutcome {
     matched: bool,
@@ -791,6 +796,7 @@ struct BlockOutcome {
     dropped: bool,
     failed: bool,
     exact: bool,
+    host_error: Option<HostError>,
     out_left: Vec<f32>,
     elapsed: Duration,
 }
@@ -848,12 +854,14 @@ fn submit_block(
             .iter()
             .zip(right.iter())
             .all(|(o, i)| o.to_bits() == i.to_bits());
+    let host_error = result.err();
     BlockOutcome {
         matched: dp == 0 && dd == 0 && df == 0 && dr == 0 && before.is_some(),
         substituted: dp > 0,
         dropped: dd > 0,
         failed: df > 0 || dr > 0,
         exact,
+        host_error,
         out_left,
         elapsed,
     }

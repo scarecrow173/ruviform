@@ -1,7 +1,7 @@
 # RF#1242 C2 Native Dock Phase 3（Lifecycle / Isolation slice）実測結果
 
-- 実施日: 2026-12-13（lane-oracle 修正 round を含む最終実測。C3.1–C3.2 scope へ縮小後の再実測を含む）
-- 実行者: Orca Worker（task_793752bd1e29 / dispatch ctx_e81bcba45153）
+- 実施日: 2026-12-13（lane-oracle 修正 round・host-error oracle 修正 round の両方を含む最終実測。C3.1–C3.2 scope へ縮小後の再実測を含む）
+- 実行者: Orca Worker（task_793752bd1e29 / dispatch ctx_e81bcba45153、oracle 修正再実測 task_c11e0cde3f4f / dispatch ctx_25c93815b530）
 - directive: C2 Native Dock 技術 PoC 次 slice / case 定義: `evidence/rf1242/poc-phase0-plan.md` §7（本 PR は **C3.1 plugin process crash + C3.2 plugin process hang のみ**。C3.3 editor thread hang / C3.4 editor open failure は coordinator 指示により次 slice へ — Issue #1242、`Refs` のみで close しない）
 - 実機環境: Windows 11 x64、対話 console session（実 Win32 window + 実 child process spawn）
 - Build: `--release`（`cargo build --release -p ruviform-plugin-test-vst3 --features l1-runner` + `cargo build --release -p ruviform-plugin-dock-test --features c2-poc --bin plugin-dock-c3-lifecycle`）
@@ -22,9 +22,9 @@
 
 | case | sub | verdict | 実測 outcome |
 | --- | --- | --- | --- |
-| C3.1 | abort | **Pass** | armed `Fault` abort → child exit `-1073740791`（`0xC0000409`）、host 生存。post-crash 24 blocks 全て defined substitution（`FailedConvergence`、0 error）。`InstanceFailed{Transport}` が handle 帰属で収束、container 消滅・orphan 0、session `Terminated{HostLost}`→`Closed`、sibling instance 正常、host UI max 2.2 ms |
-| C3.1 | exit-42 | **Pass** | 同上、exit code `42`。収束系列は abort と同一 |
-| C3.2 | process-hang | **Pass** | armed `Fault` hang → wedge streak 確認（`wedge_substituted: 12` / `wedge_matched: 1`）、during-wedge 8 blocks は 0 matched / 8 substituted（defined pass-through）。`SaveState` probe が `Err(Ipc)` @508 ms で `command_timeout` 発火 → `Failed{Timeout}` + kill（exit 1）。stale frame は WGC delta 0 + container 消滅で defined。host UI max 2.5 ms（wedge 中も 2.5 ms）、orphan 0、session 収束、sibling 正常 |
+| C3.1 | abort | **Pass** | armed `Fault` abort → child exit `-1073740791`（`0xC0000409`）、host 生存。post-crash 24 blocks 全て defined substitution（`FailedConvergence`、audio error 0・host error 0）。`InstanceFailed{Transport}` が handle 帰属で収束、container 消滅・orphan 0、session `Terminated{HostLost}`→`Closed`、sibling instance 正常、host UI max 2.5 ms |
+| C3.1 | exit-42 | **Pass** | 同上、exit code `42`。収束系列は abort と同一（audio error 0・host error 0、host UI max 2.6 ms） |
+| C3.2 | process-hang | **Pass** | armed `Fault` hang → wedge streak 確認（`wedge_substituted: 12` / `wedge_matched: 1` / `wedge_failed: 0` / `wedge_host_errors: 0`）、during-wedge 8 blocks は 0 matched / 8 substituted / 0 failed / host error 0（defined pass-through）。`SaveState` probe が `Err(Ipc)` @501 ms で `command_timeout` 発火 → `Failed{Timeout}` + kill（exit 1）。stale frame は WGC delta 0 + container 消滅で defined。host UI max 2.1 ms（wedge 中も 2.1 ms）、orphan 0、session 収束、sibling 正常 |
 
 ## 中核的な実測知見
 
@@ -40,6 +40,10 @@
 - `wait_failed_and_notification` が任意の `InstanceFailed` を拾い、kill し損ねた sibling の stale 通知を誤帰属していた → handle 一致のみ受理・他は drain 計数に修正。
 - counter-delta 分類が `FailedConvergence` silence（counter 不変）を実 render と誤認 → `Failed` mirror guard を `submit_events` に追加。
 - C3.1 の post-crash audio window が death 確認前に走っていた → `wait_failed_and_notification` の後に移動。
+
+### host-error oracle 修正（task_c11e0cde3f4f round — 再実測は上表）
+
+`submit_events` が `host.process` の `Err` を verdict に反映していなかった oracle 欠陥を修正。`host.process` が `Err`（`InvalidHandle`/`Lifecycle`/`Ipc`/`EndpointUnavailable` 等の host-side error）を返した block は counter delta・`Failed` mirror の有無に関わらず failure-class に分類し、`matched`/`substituted` は `Ok` のみに限定した — 以前は `Failed` mirror 収束の隙間等で `Err` + zero counter の block が defined pass-through（`substituted`）に誤分類され得た。`BlockOutcome` に `host_error: Option<HostError>` を追加して error 種別を evidence に残し、C3.1 post-crash / C3.2 wedge / C3.2 during-wedge の各 window で `*_host_errors`（count + kind 別内訳）と `*_failed` を metrics に記録。C3.2 の `audio_ok` は両 window の failure-class block 0 を要求するよう厳格化。`arm_fault` の arm 確認も `Err` block を landed と誤認しないよう `host_error.is_none()` を要求。`submit_block`（C1/C2 lane 共有）は counter-only 分類を維持し `host_error` の記録のみ追加 — 他 lane の oracle 意味論は不変。修正後の再実測では host error は全 window で 0 であり、verdict は前回 evidence を否定しない（Pass 維持・判定はより厳しい条件下でのもの）。
 
 ## 未検証範囲
 

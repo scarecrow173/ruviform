@@ -135,14 +135,53 @@ fn submit_events(
             .iter()
             .zip(right.iter())
             .all(|(o, i)| o.to_bits() == i.to_bits());
+    let host_error = result.err();
+    // A host-side `Err` is neither a child render nor defined
+    // substitution — the block never reached (or never returned
+    // from) the data plane, so `matched`/`substituted` require an
+    // `Ok` and the error lands in `failed` independent of the
+    // counter deltas. Without this gate a `Failed`-mirror zero-
+    // counter block whose `process` call errored would read as
+    // defined pass-through.
     super::BlockOutcome {
-        matched: !failed_mirror && dp == 0 && dd == 0 && df == 0 && dr == 0 && before.is_some(),
-        substituted: failed_mirror || dp > 0,
+        matched: host_error.is_none()
+            && !failed_mirror
+            && dp == 0
+            && dd == 0
+            && df == 0
+            && dr == 0
+            && before.is_some(),
+        substituted: host_error.is_none() && (failed_mirror || dp > 0),
         dropped: dd > 0,
-        failed: df > 0 || dr > 0,
+        failed: df > 0 || dr > 0 || host_error.is_some(),
         exact,
+        host_error,
         out_left: out_left.to_vec(),
         elapsed,
+    }
+}
+
+/// Host-side `process` error tally for one measurement window —
+/// total count plus a per-`HostError`-kind breakdown so the
+/// evidence row shows *which* host errors fired, not just that
+/// some did.
+#[derive(Default)]
+struct HostErrorTally {
+    count: u32,
+    kinds: std::collections::BTreeMap<String, u32>,
+}
+
+impl HostErrorTally {
+    fn record(&mut self, error: HostError) {
+        self.count += 1;
+        *self.kinds.entry(format!("{error:?}")).or_insert(0) += 1;
+    }
+
+    /// `{"count": n, "kinds": {"<Debug>": n, ...}}` — empty kinds
+    /// still serialize so the metric's presence is uniform.
+    fn into_metrics(self) -> serde_json::Value {
+        let Self { count, kinds } = self;
+        json!({"count": count, "kinds": kinds})
     }
 }
 
@@ -191,14 +230,15 @@ fn fault_event(normalized: f64) -> Event {
 
 /// Arms `normalized` on the shared `Fault` parameter — the event
 /// rides submits until a `dropped == 0` block reports the arm
-/// reached the child's queue. `true` on a landing inside
+/// reached the child's queue. A host-side `Err` never staged the
+/// event, so it cannot confirm the arm. `true` on a landing inside
 /// [`ARM_RESEND_CALLS`]; `false` is the honest unarmed report.
 fn arm_fault(host: &mut PluginHost, handle: PluginHandle, normalized: f64) -> bool {
     let events = [fault_event(normalized)];
     for _ in 0..ARM_RESEND_CALLS {
         let list = EventList::new(&events, BLOCK_FRAMES_U32).expect("fixed fault event list");
         let out = submit_events(host, handle, list);
-        if !out.dropped {
+        if out.host_error.is_none() && !out.dropped {
             return true;
         }
         super::pace_submit();
@@ -820,6 +860,7 @@ fn case_c3_1(
     let mut substituted = 0_u32;
     let mut matched = 0_u32;
     let mut audio_errors = 0_u32;
+    let mut host_errors = HostErrorTally::default();
     for _ in 0..24 {
         let out = submit_events(host, handle, EventList::empty(BLOCK_FRAMES_U32));
         if out.matched {
@@ -831,11 +872,15 @@ fn case_c3_1(
         if out.failed {
             audio_errors += 1;
         }
+        if let Some(error) = out.host_error {
+            host_errors.record(error);
+        }
         super::pace_submit();
     }
     metrics.insert("post_crash_substituted".into(), json!(substituted));
     metrics.insert("post_crash_matched".into(), json!(matched));
     metrics.insert("post_crash_audio_errors".into(), json!(audio_errors));
+    metrics.insert("post_crash_host_errors".into(), host_errors.into_metrics());
 
     // Surface oracle: the child-owned container dies with the
     // process — `IsWindow` goes false and the orphan scan finds zero
@@ -1006,20 +1051,32 @@ fn case_c3_2(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
     let mut wedge_blocks = 0_u32;
     let mut wedge_substituted = 0_u32;
     let mut wedge_matched = 0_u32;
+    let mut wedge_failed = 0_u32;
+    let mut wedge_host_errors = HostErrorTally::default();
     while Instant::now() < wedge_deadline {
         let out = submit_events(host, handle, EventList::empty(BLOCK_FRAMES_U32));
         wedge_blocks += 1;
-        if out.matched {
+        if let Some(error) = out.host_error {
+            wedge_host_errors.record(error);
+        }
+        if out.failed {
+            // A failure-class block — child-observed `RESULT_FAILED`,
+            // a result-channel drop, or a host-side `process` `Err` —
+            // is neither wedge evidence nor a render; it breaks the
+            // substituted streak rather than extending it.
+            wedge_failed += 1;
+            streak = 0;
+        } else if out.matched {
             wedge_matched += 1;
             streak = 0;
-        } else {
-            if out.substituted || out.dropped {
-                wedge_substituted += 1;
-            }
+        } else if out.substituted || out.dropped {
+            wedge_substituted += 1;
             streak += 1;
             if streak >= WEDGE_STREAK {
                 break;
             }
+        } else {
+            streak = 0;
         }
         super::pace_submit();
     }
@@ -1028,6 +1085,8 @@ fn case_c3_2(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
     metrics.insert("wedge_blocks".into(), json!(wedge_blocks));
     metrics.insert("wedge_substituted".into(), json!(wedge_substituted));
     metrics.insert("wedge_matched".into(), json!(wedge_matched));
+    metrics.insert("wedge_failed".into(), json!(wedge_failed));
+    metrics.insert("wedge_host_errors".into(), wedge_host_errors.into_metrics());
 
     // --- during-wedge oracles ---------------------------------------------
     // Host UI: the dock's own thread must keep dispatching — the
@@ -1039,9 +1098,14 @@ fn case_c3_2(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
 
     // Audio continuation: fire-and-forget submits keep answering Ok
     // with defined substitution — the C3.2 pass criterion is
-    // "継続または defined pass-through".
+    // "継続または defined pass-through". Failure-class blocks
+    // (child-observed failures or host-side `process` `Err`s) are
+    // counted separately: they are neither continuation nor
+    // defined pass-through.
     let mut continued_ok = 0_u32;
     let mut substituted_ok = 0_u32;
+    let mut during_wedge_failed = 0_u32;
+    let mut during_wedge_host_errors = HostErrorTally::default();
     for _ in 0..8 {
         let out = submit_events(host, handle, EventList::empty(BLOCK_FRAMES_U32));
         if out.matched {
@@ -1049,10 +1113,21 @@ fn case_c3_2(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
         } else if out.substituted || out.dropped {
             substituted_ok += 1;
         }
+        if out.failed {
+            during_wedge_failed += 1;
+        }
+        if let Some(error) = out.host_error {
+            during_wedge_host_errors.record(error);
+        }
         super::pace_submit();
     }
     metrics.insert("during_wedge_matched".into(), json!(continued_ok));
     metrics.insert("during_wedge_substituted".into(), json!(substituted_ok));
+    metrics.insert("during_wedge_failed".into(), json!(during_wedge_failed));
+    metrics.insert(
+        "during_wedge_host_errors".into(),
+        during_wedge_host_errors.into_metrics(),
+    );
 
     // Stale frame: WGC delivery of the still-alive-but-wedged
     // container must stop — frame_count delta over the wedge window.
@@ -1135,10 +1210,12 @@ fn case_c3_2(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
 
     // --- verdict ------------------------------------------------------------
     // 合格条件: host UI freeze なし (≤500 ms provisional)・audio
-    // 継続または defined pass-through・stale frame の扱いが定義
-    // (watchdog Timeout → kill → surface teardown)・timeout 発火。
+    // 継続または defined pass-through（failure-class block が
+    // wedge / during-wedge の両 window で 0）・stale frame の扱いが
+    // 定義 (watchdog Timeout → kill → surface teardown)・timeout 発火。
     let ui_ok = ui_max_ms <= 500.0 && ui_failures == 0;
-    let audio_ok = (continued_ok + substituted_ok) > 0;
+    let audio_ok =
+        (continued_ok + substituted_ok) > 0 && wedge_failed == 0 && during_wedge_failed == 0;
     let stale_defined = wgc_during.is_none_or(|n| n == 0) || container_gone;
     let oracles_ok = wedge_landed
         && failed_ok
