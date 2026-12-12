@@ -1768,9 +1768,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         // dock-covered region entirely (observed: a rect sampled at
         // the known-clear position hit an unrelated Chromium
         // window, vacuously "passing" the concealment check).
-        let probe = win32::window_rect(container)
-            .ok()
-            .map(|r| rect_center(&r));
+        let probe = win32::window_rect(container).ok().map(|r| rect_center(&r));
         let hit = probe.and_then(|(x, y)| {
             win32::window_at_point(x, y).map(|(h, class, _)| {
                 let root = win32::root_ancestor(h);
