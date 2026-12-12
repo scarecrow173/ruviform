@@ -54,6 +54,38 @@ pub struct NodeStatus {
     param_stamp_conflicts: AtomicU64,
     /// stamp table capacity不足で installを拒否した回数。
     param_stamp_overflows: AtomicU64,
+    /// Physical calls whose Event Chunks delivery materialized
+    /// successfully (`materialize_control_chunk_call` returned `Some`).
+    chunk_calls: AtomicU64,
+    /// Physical calls whose Event Chunks delivery hit the defined
+    /// rejection (`None`) — activation scratch undersized; unreachable
+    /// by construction, counted for honesty.
+    chunk_calls_rejected: AtomicU64,
+    /// `ControlChunkPlan` installs rejected by a full
+    /// [`crate::ChunkPlanVault`].
+    chunk_vault_overflows: AtomicU64,
+    /// Chunk segments skipped because their `plan_generation` did not
+    /// match the live plan generation.
+    chunk_stale_segments: AtomicU64,
+    /// Chunk segments skipped for a non-`TransportFrame` rate domain.
+    chunk_unsupported_domain_segments: AtomicU64,
+    /// Chunk segments skipped for an unmaterializable interpolation
+    /// law.
+    chunk_unsupported_law_segments: AtomicU64,
+    /// Chunk segments skipped for endpoints not exactly representable
+    /// in `frame_base` ticks.
+    chunk_unrepresentable_segments: AtomicU64,
+    /// Chunk segments skipped for `start >= end` after resolution.
+    chunk_degenerate_segments: AtomicU64,
+    /// Chunk segments skipped for unmaterializable quantization
+    /// (`Enumerated`).
+    chunk_unmaterializable_segments: AtomicU64,
+    /// Resolved chunk segments dropped by the activation-time
+    /// capacity bound.
+    chunk_capacity_dropped_segments: AtomicU64,
+    /// Chunk/priming grid-point evaluations that could not be
+    /// materialized into an event.
+    chunk_values_skipped: AtomicU64,
 }
 
 /// A point-in-time copy of [`NodeStatus`].
@@ -109,6 +141,31 @@ pub struct NodeStatusSnapshot {
     pub param_stamp_conflicts: u64,
     /// stamp table capacity不足で installを拒否した回数。
     pub param_stamp_overflows: u64,
+    /// Physical calls whose Event Chunks delivery materialized
+    /// successfully.
+    pub chunk_calls: u64,
+    /// Physical calls whose Event Chunks delivery hit the defined
+    /// rejection — activation scratch undersized.
+    pub chunk_calls_rejected: u64,
+    /// `ControlChunkPlan` installs rejected by a full chunk vault.
+    pub chunk_vault_overflows: u64,
+    /// Chunk segments skipped for a stale `plan_generation`.
+    pub chunk_stale_segments: u64,
+    /// Chunk segments skipped for a non-`TransportFrame` rate domain.
+    pub chunk_unsupported_domain_segments: u64,
+    /// Chunk segments skipped for an unmaterializable interpolation
+    /// law.
+    pub chunk_unsupported_law_segments: u64,
+    /// Chunk segments skipped for unrepresentable endpoints.
+    pub chunk_unrepresentable_segments: u64,
+    /// Chunk segments skipped for `start >= end` after resolution.
+    pub chunk_degenerate_segments: u64,
+    /// Chunk segments skipped for unmaterializable quantization.
+    pub chunk_unmaterializable_segments: u64,
+    /// Resolved chunk segments dropped by the capacity bound.
+    pub chunk_capacity_dropped_segments: u64,
+    /// Chunk/priming evaluations that could not materialize an event.
+    pub chunk_values_skipped: u64,
     /// Live-input stage counters mirrored at the last callback —
     /// zeros when the node has no input leg.
     pub input: InputStageCounters,
@@ -207,6 +264,17 @@ impl NodeStatus {
             Counter::StaleParamEvent => &self.stale_param_events,
             Counter::ParamStampConflict => &self.param_stamp_conflicts,
             Counter::ParamStampOverflow => &self.param_stamp_overflows,
+            Counter::ChunkCalls => &self.chunk_calls,
+            Counter::ChunkCallRejected => &self.chunk_calls_rejected,
+            Counter::ChunkVaultOverflow => &self.chunk_vault_overflows,
+            Counter::ChunkStaleSegments => &self.chunk_stale_segments,
+            Counter::ChunkUnsupportedDomainSegments => &self.chunk_unsupported_domain_segments,
+            Counter::ChunkUnsupportedLawSegments => &self.chunk_unsupported_law_segments,
+            Counter::ChunkUnrepresentableSegments => &self.chunk_unrepresentable_segments,
+            Counter::ChunkDegenerateSegments => &self.chunk_degenerate_segments,
+            Counter::ChunkUnmaterializableSegments => &self.chunk_unmaterializable_segments,
+            Counter::ChunkCapacityDroppedSegments => &self.chunk_capacity_dropped_segments,
+            Counter::ChunkValuesSkipped => &self.chunk_values_skipped,
         }
     }
 
@@ -236,6 +304,17 @@ impl NodeStatus {
             stale_param_events: load(&self.stale_param_events),
             param_stamp_conflicts: load(&self.param_stamp_conflicts),
             param_stamp_overflows: load(&self.param_stamp_overflows),
+            chunk_calls: load(&self.chunk_calls),
+            chunk_calls_rejected: load(&self.chunk_calls_rejected),
+            chunk_vault_overflows: load(&self.chunk_vault_overflows),
+            chunk_stale_segments: load(&self.chunk_stale_segments),
+            chunk_unsupported_domain_segments: load(&self.chunk_unsupported_domain_segments),
+            chunk_unsupported_law_segments: load(&self.chunk_unsupported_law_segments),
+            chunk_unrepresentable_segments: load(&self.chunk_unrepresentable_segments),
+            chunk_degenerate_segments: load(&self.chunk_degenerate_segments),
+            chunk_unmaterializable_segments: load(&self.chunk_unmaterializable_segments),
+            chunk_capacity_dropped_segments: load(&self.chunk_capacity_dropped_segments),
+            chunk_values_skipped: load(&self.chunk_values_skipped),
             input: InputStageCounters {
                 mapped: load(&self.input_mapped),
                 delivered: load(&self.input_delivered),
@@ -271,6 +350,17 @@ pub(crate) enum Counter {
     StaleParamEvent,
     ParamStampConflict,
     ParamStampOverflow,
+    ChunkCalls,
+    ChunkCallRejected,
+    ChunkVaultOverflow,
+    ChunkStaleSegments,
+    ChunkUnsupportedDomainSegments,
+    ChunkUnsupportedLawSegments,
+    ChunkUnrepresentableSegments,
+    ChunkDegenerateSegments,
+    ChunkUnmaterializableSegments,
+    ChunkCapacityDroppedSegments,
+    ChunkValuesSkipped,
 }
 
 #[cfg(test)]

@@ -59,8 +59,9 @@ pub use cap::{
     frame_indexed_pcm_v1_capability_for,
 };
 pub use control::{
-    FrameBaseMismatch, InstallPlanError, NodeControl, NodeReport, NodeReportBatch,
-    PluginNodeControl, ProcessOutcomeBatch, ProcessOutcomeReport, QueueFull,
+    CHUNK_MAX_EVENTS_PER_CALL, CHUNK_PLAN_MAX_SEGMENTS, CHUNK_PLAN_VAULT_CAPACITY,
+    FrameBaseMismatch, InstallChunkPlanError, InstallPlanError, NodeControl, NodeReport,
+    NodeReportBatch, PluginNodeControl, ProcessOutcomeBatch, ProcessOutcomeReport, QueueFull,
     SCHEDULED_GROUP_MAX_ITEMS, SCHEDULED_PLAN_RETENTION_CAPACITY, ScheduledControlError,
     ScheduledControlGroup, ScheduledControlItem, ScheduledControlRejectionKind,
     TransportDiagnosticsBatch, TransportDiagnosticsRecord,
@@ -78,8 +79,8 @@ pub use input::{
     PumpStats,
 };
 pub use node::{
-    MAX_BUSES, MAX_CHANNELS, PluginNode, REPORT_CHANNEL_CAPACITY, WindowedIn, WindowedOut,
-    buses_from_specs,
+    MAX_BUSES, MAX_CHANNELS, PLAN_VAULT_CAPACITY, PluginNode, REPORT_CHANNEL_CAPACITY, WindowedIn,
+    WindowedOut, buses_from_specs,
 };
 pub use status::{NodeStatus, NodeStatusSnapshot};
 pub use target::{
@@ -87,7 +88,7 @@ pub use target::{
     ParamRouteRejection, ParamTargetTable, ParamWriteToken, ParamWriteValidationError,
     ParameterObservationError, TargetId, TargetResolution,
 };
-pub use vault::PlanVault;
+pub use vault::{ChunkPlanVault, PlanVault};
 
 // The host-owned receipt token type is re-exported so control consumers do
 // not need a direct dependency edge merely to name the returned value.

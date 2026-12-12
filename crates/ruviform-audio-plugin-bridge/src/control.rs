@@ -14,8 +14,8 @@ use ruviform_media_core::{
     TimeBase, TransportCommand, TransportPlan, TransportPlanBuilder,
 };
 use ruviform_plugin_core::{
-    CapabilityGeneration, EventKind, FrameRingDiagnosticsBatch, FrameRingDiagnosticsControl,
-    FrameRingDiagnosticsRecord, ProcessResult,
+    CapabilityGeneration, ControlChunkPlan, EventKind, FrameRingDiagnosticsBatch,
+    FrameRingDiagnosticsControl, FrameRingDiagnosticsRecord, ProcessResult,
 };
 use ruviform_plugin_host::{EndpointDetachToken, ProcessOutcomeProvenance};
 use ruviform_rt::{Consumer, Producer};
@@ -35,6 +35,37 @@ pub const SCHEDULED_GROUP_MAX_ITEMS: usize = 64;
 /// longer; enqueueing then fails closed with [`ScheduledControlError::Full`]
 /// instead of moving a last `Arc` drop onto the RT path.
 pub const SCHEDULED_PLAN_RETENTION_CAPACITY: usize = 64 * SCHEDULED_GROUP_MAX_ITEMS;
+
+/// Maximum segments one installed [`ControlChunkPlan`] may carry —
+/// the node's per-block stream bound (the `max_streams_per_block`
+/// analog of [`crate::ControlResourceBudget`]), enforced by
+/// [`PluginNodeControl::install_chunk_plan`] before enqueueing.
+///
+/// The bound exists because per-call scratch is node-owned and sized
+/// once at attach: `resolved`/`priming` scratch is exactly this many
+/// slots, so a larger plan could never be served without an RT-side
+/// allocation the contract forbids.
+pub const CHUNK_PLAN_MAX_SEGMENTS: usize = 32;
+
+/// Maximum chunk events one physical call may emit — the node's
+/// per-call value bound (the `max_values_per_block` analog of
+/// [`crate::ControlResourceBudget`]), enforced by
+/// [`PluginNodeControl::install_chunk_plan`] through
+/// [`ControlChunkPlan::call_scratch_bounds`] at the attach-time
+/// `BlockContract::max_frames`.
+///
+/// A plan whose conservative per-call bound
+/// (`grid.max_events_per_call(max_frames, segments)`) exceeds this
+/// ceiling is rejected at install — delivery capacity is a defined
+/// activation-time bound, never a runtime truncation surprise. At
+/// `max_frames == 512` this admits e.g. a per-sample (stride-1)
+/// stream set of 8 segments, or 32 segments at stride ≥ 8.
+pub const CHUNK_MAX_EVENTS_PER_CALL: usize = 4096;
+
+/// Installed [`ControlChunkPlan`]s kept alive in the node's
+/// [`crate::ChunkPlanVault`] — mirrors [`crate::PLAN_VAULT_CAPACITY`]'s
+/// hold-forever rule for transport plans.
+pub const CHUNK_PLAN_VAULT_CAPACITY: usize = 64;
 
 /// A control message the RT node applies at callback head.
 ///
@@ -107,6 +138,22 @@ pub enum NodeControl {
         /// The anchor, or `None` to suspend input mapping until the
         /// next anchor lands.
         anchor: Option<ClockAnchor>,
+    },
+    /// Install the node's single active [`ControlChunkPlan`] —
+    /// applied at the next callback head (no due staging: the plan is
+    /// not scheduler state, and per-segment `plan_generation` binding
+    /// already fails closed against transport-plan ordering). The
+    /// node vault-clones the `Arc` before activating so no RT-side
+    /// apply/reject/restart can run the plan destructor.
+    ///
+    /// Replaces any previously installed chunk plan — the merge
+    /// source budget ([`crate::MAX_MERGE_SOURCES`]) admits exactly
+    /// one chunk plan's priming+chunk pair alongside the existing
+    /// sources, so multi-plan concurrency is a defined rejection at
+    /// install, not a silent second stream.
+    InstallChunkPlan {
+        /// The compiled chunk plan.
+        plan: Arc<ControlChunkPlan>,
     },
 }
 
@@ -510,6 +557,17 @@ pub enum NodeReport {
     /// (a hard output stall); epoch rebases go through
     /// `DeviceRestart`, which bumps the scheduler epoch itself.
     StaleEpochControl,
+    /// A `ControlChunkPlan` install was rejected because the node's
+    /// [`crate::ChunkPlanVault`] is full — the previously installed
+    /// plan keeps delivering.
+    ChunkPlanVaultExceeded,
+    /// `materialize_control_chunk_call` rejected a physical call —
+    /// the activation-time scratch bound was undersized. Unreachable
+    /// by construction (install validates
+    /// [`ControlChunkPlan::call_scratch_bounds`] against the same
+    /// ceilings the node scratch was sized with); surfaced so a
+    /// mis-sized future path cannot fail silently.
+    ChunkCallRejected,
 }
 
 /// The bounded control queue was full — the message was dropped, the
@@ -583,6 +641,64 @@ impl core::fmt::Display for InstallPlanError {
 }
 
 impl core::error::Error for InstallPlanError {}
+
+/// `install_chunk_plan` failure — the plan was *not* staged.
+///
+/// Every variant is checked *before* any queue interaction: nothing
+/// was pushed, `control_overflows` was not bumped (except
+/// [`QueueFull`](InstallChunkPlanError::QueueFull), which is the
+/// queue's own defined drop), and the previously installed chunk plan
+/// and node state are untouched.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InstallChunkPlanError {
+    /// The bounded control queue was full — the message was dropped
+    /// and `control_overflows` bumped (unchanged `QueueFull` semantics).
+    QueueFull(QueueFull),
+    /// `plan.frame_base` differs from the attach-time frame base.
+    FrameBaseMismatch(FrameBaseMismatch),
+    /// The plan carries more segments than
+    /// [`CHUNK_PLAN_MAX_SEGMENTS`] — the node's per-block stream
+    /// bound; per-call scratch is fixed at attach and cannot grow.
+    TooManySegments {
+        /// Segments the plan carries.
+        segments: usize,
+        /// The enforced ceiling.
+        max: usize,
+    },
+    /// The plan's conservative per-call chunk bound at the
+    /// attach-time `BlockContract::max_frames` exceeds
+    /// [`CHUNK_MAX_EVENTS_PER_CALL`] — the node's per-call value
+    /// bound. Coarsen the grid or reduce the segment count.
+    ChunkBudgetExceeded {
+        /// `call_scratch_bounds(max_frames).chunks` the plan needs.
+        required: usize,
+        /// The enforced ceiling.
+        max: usize,
+    },
+}
+
+impl core::fmt::Display for InstallChunkPlanError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::QueueFull(e) => write!(f, "{e}"),
+            Self::FrameBaseMismatch(e) => write!(f, "{e}"),
+            Self::TooManySegments { segments, max } => write!(
+                f,
+                "control chunk plan segment count {segments} exceeds maximum {max}"
+            ),
+            Self::ChunkBudgetExceeded { required, max } => write!(
+                f,
+                "control chunk plan per-call bound {required} exceeds maximum {max}"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for InstallChunkPlanError {}
 
 /// One bounded RT → non-RT process-outcome observation.
 ///
@@ -744,12 +860,17 @@ pub struct PluginNodeControl {
     diagnostics: PluginNodeDiagnostics,
     status: Arc<NodeStatus>,
     frame_base: TimeBase,
+    /// The attach-time `BlockContract::max_frames` — the call-length
+    /// ceiling [`Self::install_chunk_plan`] evaluates
+    /// [`ControlChunkPlan::call_scratch_bounds`] against.
+    max_frames: u32,
     endpoint_detach_token: Option<EndpointDetachToken>,
     next_scheduled_group: u64,
     scheduled_retention: Vec<(u64, Arc<TransportPlan<EventKind>>)>,
 }
 
 impl PluginNodeControl {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         tx: Producer<NodeControl>,
         rx: Consumer<NodeReport>,
@@ -757,6 +878,7 @@ impl PluginNodeControl {
         diagnostics: PluginNodeDiagnostics,
         status: Arc<NodeStatus>,
         frame_base: TimeBase,
+        max_frames: u32,
         endpoint_detach_token: Option<EndpointDetachToken>,
     ) -> Self {
         Self {
@@ -766,6 +888,7 @@ impl PluginNodeControl {
             diagnostics,
             status,
             frame_base,
+            max_frames,
             endpoint_detach_token,
             next_scheduled_group: 1,
             scheduled_retention: Vec::with_capacity(SCHEDULED_PLAN_RETENTION_CAPACITY),
@@ -1018,6 +1141,63 @@ impl PluginNodeControl {
         self.tx
             .try_push(NodeControl::SetClockAnchor { anchor })
             .map_err(|_| self.queue_full())
+    }
+
+    /// Installs `plan` as the node's single active
+    /// [`ControlChunkPlan`] — the Event Chunks wire of Issue #318.
+    /// Applied at the next callback head; the previously installed
+    /// plan is replaced (its `Arc` stays vault-kept, so no RT-side
+    /// drop runs its destructor).
+    ///
+    /// `plan.frame_base` is verified against the attach-time frame
+    /// base and the plan's activation-time scratch bounds are
+    /// validated against the node's fixed ceilings *before* any queue
+    /// interaction — a rejected plan is never staged, queued, or
+    /// counted; the installed plan and node state are untouched.
+    ///
+    /// This is the *unstamped* install path — the same legacy/unstamped
+    /// semantics [`Self::install_plan`] documents: chunk-delivered
+    /// `ParamValue` events are not covered by param capability
+    /// invalidation stamps. Negotiating a [`ControlDeliveryClass`]
+    /// claim remains the consumer's
+    /// [`evaluate_control_delivery`] responsibility — installing a
+    /// plan delivers wire-legal events but certifies no class.
+    ///
+    /// [`Self::install_plan`]: Self::install_plan
+    /// [`evaluate_control_delivery`]: crate::evaluate_control_delivery
+    ///
+    /// # Errors
+    ///
+    /// [`InstallChunkPlanError::FrameBaseMismatch`] when
+    /// `plan.frame_base` differs from [`Self::frame_base`],
+    /// [`InstallChunkPlanError::TooManySegments`] /
+    /// [`InstallChunkPlanError::ChunkBudgetExceeded`] when the plan
+    /// exceeds the node's activation-time bounds, or
+    /// [`InstallChunkPlanError::QueueFull`] when the control queue is
+    /// full.
+    pub fn install_chunk_plan(
+        &mut self,
+        plan: Arc<ControlChunkPlan>,
+    ) -> Result<(), InstallChunkPlanError> {
+        self.check_frame_base(plan.frame_base())
+            .map_err(InstallChunkPlanError::FrameBaseMismatch)?;
+        let segments = plan.segments().len();
+        if segments > CHUNK_PLAN_MAX_SEGMENTS {
+            return Err(InstallChunkPlanError::TooManySegments {
+                segments,
+                max: CHUNK_PLAN_MAX_SEGMENTS,
+            });
+        }
+        let bounds = plan.call_scratch_bounds(self.max_frames);
+        if bounds.chunks > CHUNK_MAX_EVENTS_PER_CALL {
+            return Err(InstallChunkPlanError::ChunkBudgetExceeded {
+                required: bounds.chunks,
+                max: CHUNK_MAX_EVENTS_PER_CALL,
+            });
+        }
+        self.tx
+            .try_push(NodeControl::InstallChunkPlan { plan })
+            .map_err(|_| InstallChunkPlanError::QueueFull(self.queue_full()))
     }
 
     /// Drains every pending report — non-RT.
