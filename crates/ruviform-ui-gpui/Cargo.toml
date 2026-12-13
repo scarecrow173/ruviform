@@ -51,11 +51,13 @@ required-features = ["uitest"]
 ruviform-ui = { path = "../ruviform-ui" }
 # - gpui: Zed's GPU-accelerated UI framework — the standard Driver
 #   backend per the Issue #384 direction. Optional: only under `gpui`.
-#   Issue #532 pins a fork tag (the crates.io `gpui` 0.2.2 package plus
-#   a one-line change that makes the DirectComposition target
-#   non-topmost so a native child HWND composites above the GPUI
-#   content). `version` asserts the fork stays on the 0.2.2 base; the
-#   tag pins the source.
+#   The v0.2.2-rf2 fork keeps native child HWNDs visible under
+#   DirectComposition. A non-topmost target (#532) alone was not
+#   sufficient: #839 also restores child rasterization and clips the
+#   swapchain around visible descendants on present and while idle.
+#   See the fork's PATCHES.md and evidence/rf532/pinned-dep-results.md.
+#   Recheck the real VST3 and CLAP dock lanes before replacing this pin;
+#   version checks the base package, the tag and Cargo.lock pin the source.
 gpui = { git = "https://github.com/scarecrow173/gpui", tag = "v0.2.2-rf2", version = "=0.2.2", optional = true }
 # - ruviform-ui-theme: Issue #387 renderer maps `ResolvedTheme` one-way
 #   into GPUI colors/lengths (second theme source of truth is never
