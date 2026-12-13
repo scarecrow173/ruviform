@@ -1,80 +1,97 @@
-# RF#1242 C2 Native Dock Phase 3（Lifecycle / Isolation slice）実測結果
+# RF#1242 C2 Native Dock Phase 3（Lifecycle / Isolation slice）実測結果 — C3.3 oracle 再設計
 
-- 実施日: 2026-12-13（C3.3/C3.4 復元 slice の最終実測。lane readiness 修正 round を含む）
-- 実行者: Orca Worker（task_d4d17905e8bb / dispatch ctx_cb71218d844d）
-- directive: C2 Native Dock 技術 PoC 次 slice / case 定義: `evidence/rf1242/poc-phase0-plan.md` §7（本 PR は **C3.1 plugin process crash + C3.2 plugin process hang + C3.3 editor/UI-thread hang + C3.4 editor open failure**。C3.5 以降・複合 fault は対象外。Issue #1242、`Refs` のみで close しない）
+- 実施日: 2026-12-13（C3.3 oracle threshold / classification 再設計 slice の実測）
+- 実行者: Orca Worker（task_ac1d97b172f7 / dispatch ctx_ff36bdfa5772）
+- directive: PR #1314 で確かめられた C3.3 editor/UI-thread hang の starvation mechanism を前提に、`during_observed > 0` oracle が単一 in-flight straggler で Pass/Fail に揺れた問題を整理する。本 slice は C3.3 oracle を test-only で再設計し、真の audio-plane starvation と測定タイミング由来の straggler を区別する。production runner/host/core の修正、C3.5 以降、複合 fault は対象外。Issue #1242、`Refs` のみで close しない
 - 実機環境: Windows 11 x64、DISPLAY1 + DISPLAY2（各 1920×1080）、対話 console session（実 Win32 window + 実 child process spawn）
 - Build: `--release`（`cargo build --release -p ruviform-plugin-test-vst3 --features l1-runner` + `cargo build --release -p ruviform-plugin-export` + `cargo build --release -p ruviform-plugin-dock-test --features c2-poc --bin plugin-dock-c3-lifecycle`）
-- 生 evidence: `evidence/rf1242/phase3-lifecycle-evidence.jsonl`（10 行、canonical = readiness 修正後の最終 run）+ `phase3-lifecycle-evidence-run{1..13}.jsonl`（全 13 run の生データ — C3.3 の verdict 分岐を検証するため全件保存）
+- 生 evidence: `evidence/rf1242/phase3-lifecycle-oracle-run{1..6}.jsonl`（全 6 run の生データ）+ canonical `phase3-lifecycle-evidence.jsonl`（= oracle-run6。straggler を含む run で carryover 分類を実証するため選択）
+- 旧 oracle の全 run: `phase3-lifecycle-evidence-run{1..13}.jsonl`（PR #1314 時点、flap 分析の一次データとして保存）
 - Lane: `plugin-dock-c3-lifecycle`（test-only bin、feature `c2-poc`。production 契約変更なし）
-- 判定集計: canonical run で **Pass 10 / Fail 0**。C3.3 は run 間で verdict が分岐するため全 13 run の分布を後述（製品挙動は全 run で一致、oracle の二値判定のみが揺れる）
+- 判定集計: 6 run 全てで **C3.1/C3.2/C3.4 Pass、C3.3 は `starved` → 安定 Fail**。旧 oracle の Pass/Fail 分岐（well-formed 12 run で Pass 8 / Fail 4）は解消した
 
 ## 今 slice で入れたもの
 
-- **fixture env hook（`ruviform-plugin-test-vst3/src/editor_view.rs`）**: commit `4f8db5b6` の test-only hook を byte-identical に復元 — `RVF_TEST_EDITOR_ATTACH_FAIL`（editor attach を `Err` で失敗させる）と `RVF_TEST_EDITOR_HANG_ON_KEYDOWN`（指定 `key_code` の `onKeyDown` が editor/UI thread 上で無限 spin する）。
-- **lane（`ruviform-plugin-dock-test/src/c2_poc/lifecycle.rs` + bin doc）**: C3.3/C3.4 を `4f8db5b6` から復元し、PR #1313 の oracle 契約に適合 — `host.process` の `Err` を defined substitution と混同しない failure-class 分類を C3.4 post-fail window にも適用。C3.3 は checked-out `PluginEndpoint` を第 2 thread で `process_with_provenance` pump し、`SendGuiKey` が wedge する ~500 ms の間に `Observed` provenance（= 子 process の実 render のみが取り得る証拠）を採取する。
-- **lane readiness 修正（本 slice で新規）**: C3.3 の trigger 前に pump 周期数（≥8 calls）と両 probe thread の parked ack を待つ gate を追加。後述の run1 で観測した「計測 thread が wedge+kill 完了後に初めて schedule され during-window が空になる」lane artifact を、製品 verdict ではなく lane precondition Fail として分離するため。
+- **C3.3 oracle 再設計（`ruviform-plugin-dock-test/src/c2_poc/lifecycle.rs`、test-only）**: during-trigger window の `Observed` provenance を *carryover*（window 先頭 `C3_CARRYOVER_CALLS = 8` calls — `c0` snapshot → `SendGuiKey` 発行 → child serve-loop park までの gap と in-flight block 分。測定タイミング由来の straggler）と *native*（wedge 突入後に child が実際に render した分）に分割し、audio plane を `continued` / `starved` / `sporadic` / `inconclusive` の 4 値で分類する。`dsp_continued` は `class == continued` に再定義。分類器 `eval_c3_audio_plane` は `Prov` slice の純粋関数で、閾値挙動を単体テスト（6 件、`c2_poc::lifecycle::tests`）で固定した
+- **evidence metric 拡充**: `pre_trigger`（trigger 前の healthy baseline histogram — 同一 run 内で正規化せず記録する比較対象）、`during_trigger.observed_carryover` / `observed_native` / `observed_positions`（window 相対位置、straggler が window 先頭に集まることの直接証拠）、`audio_plane`（class + 全閾値・判定根拠の component）
+- **fixture 変更なし**: `RVF_TEST_EDITOR_HANG_ON_KEYDOWN` / `RVF_TEST_EDITOR_ATTACH_FAIL` hook は PR #1314 で復元済みで変更不要
 
 ## fail-fast 判定
 
-中止条件はいずれも不発: C3.3 の wedge は `command_timeout` 内に defined 収束（`Failed{Timeout}` → kill → `Terminated{HostLost}`）、C3.4 の open failure は `Err(PluginFailed)` で局所収束。全 case を実施した。
+中止条件はいずれも不発: C3.3 の wedge は `command_timeout` 内に defined 収束（`Failed{Timeout}` → kill → `Terminated{HostLost}`）、C3.4 の open failure は `Err(PluginFailed)` で局所収束。全 case を全 run で実施した。
 
-## 判定サマリ（canonical run = run13）
+## 判定サマリ（canonical run = oracle-run6）
 
 | case | sub | verdict | 実測 outcome |
 | --- | --- | --- | --- |
-| C3.1 | abort | **Pass** | armed `Fault` abort → child exit `-1073740791`（`0xC0000409`）、host 生存。post-crash 24 blocks 全て defined substitution（audio error 0・host error 0）。`InstanceFailed{Transport}` が handle 帰属で収束、host UI max 2.3 ms |
+| C3.1 | abort | **Pass** | armed `Fault` abort → child exit `-1073740791`（`0xC0000409`）、host 生存。post-crash 24 blocks 全て defined substitution（audio error 0・host error 0）。`InstanceFailed{Transport}` が handle 帰属で収束、host UI max 2.5 ms |
 | C3.1 | exit-42 | **Pass** | 同上、exit code `42`。収束系列は abort と同一（audio error 0・host error 0、host UI max 2.6 ms） |
-| C3.2 | process-hang | **Pass** | wedge streak 確認（`wedge_substituted: 12` / `wedge_matched: 1` / `wedge_failed: 0` / `wedge_host_errors: 0`）、during-wedge は defined pass-through（0 failed / host error 0）。`SaveState` probe が `Err(Ipc)` で `command_timeout` 発火 → `Failed{Timeout}` + kill（exit 1） |
-| C3.3 | editor-keydown-hang | **Pass**（run 依存、後述） | `RVF_TEST_EDITOR_HANG_ON_KEYDOWN=0x58` + `SendGuiKey` → editor/UI thread wedge を `editor_probe` が実測（`alive: true` / `answered: false` / 258 ms）。during-trigger 98 calls 中 `observed: 1`・`submit_dropped: 93`・`unobservable_missing: 3`・`failed_convergence: 1`（kill 境界）。`command_timeout` → `Failed{Timeout}` + kill（exit 1）で defined 収束、orphan 0、session `Terminated{HostLost}`、sibling 正常 |
+| C3.2 | process-hang | **Pass** | wedge streak 確認（`wedge_substituted: 12` / `wedge_matched: 1` / `wedge_failed: 0` / `wedge_host_errors: 0`）、during-wedge は defined pass-through（0 matched / 8 substituted / 0 failed / host error 0）。`SaveState` probe が `Err(Ipc)` で `command_timeout` 発火 → `Failed{Timeout}` + kill（exit 1） |
+| C3.3 | editor-keydown-hang | **Fail（`starved`、6/6 run で安定）** | `RVF_TEST_EDITOR_HANG_ON_KEYDOWN=0x58` + `SendGuiKey` → editor/UI thread wedge を `editor_probe` が実測（`alive: true` / `answered: false` / 254 ms）。during-trigger 97 calls: `observed: 1`（**position [0] = carryover**）・`observed_native: 0`・`submit_dropped: 93`・`unobservable_missing: 3`。pre-trigger 38 calls は `observed: 23`（~61%）。`command_timeout` → `Failed{Timeout}` + kill で defined 収束、orphan 0、session `Terminated{HostLost}`、sibling 正常 |
 | C3.4 | docked-gate-context | **Pass** | docked attach gate は `Err(Unsupported)` — wire gate が `GUI_DOCKED` を広告しない defined refusal（変更なし） |
 | C3.4 | attach-fail-open | **Pass** | `RVF_TEST_EDITOR_ATTACH_FAIL=1` → `OpenGui` が `Err(PluginFailed)` で局所収束。session `Failed{cause: PluginFailed}` → `Closed`、instance は `Processing` 維持。post-fail audio 12 blocks 全て実 render（matched 12 / failed 0 / substituted 0 / host error 0）、sibling instance + sibling open 正常、orphan 0 |
 
-C3.1/C3.2 は前 slice（PR #1312/#1313）の regression として再測し、全 Pass を維持 — host error は全 window・全 run で 0。
+C3.1/C3.2/C3.4 は前 slice（PR #1312–#1314）の regression として 6 run 全てで再測し、全 Pass を維持 — host error は全 window・全 run で 0。
 
 ## 中核的な実測知見
 
-### 1. C3.3: editor/UI-thread hang は audio plane へ伝播する — 初回観測の仮説を確認
+### 1. C3.3 oracle 再設計 — straggler を continuation と数えない分類器
 
-**仮説（前 slice の未検証事項）**: serve thread の同期 `ui.verb` marshal が wedge を audio plane へ伝播させ、`BlockIn` を starving させる疑い。
+旧 oracle `dsp_continued = during_observed > 0` の欠陥は二重だった: (a) during-window の `Observed` は 0 か 1（in-flight straggler）にしかならず verdict が run 間で揺れた、(b) 仮に `Observed = 1` で Pass しても、それは「wedge 中に audio が継続した」ではなく「窓に 1 block だけすり抜けた」ことの証明でしかなかった — case property（editor hang が DSP/audio を止めない）に対して誤った合格証拠だった。
 
-**構造的確認（コード）**: `ruviform-plugin-export` の `serve()` は単一 thread の framed stdin/stdout loop で、`Message::Command`（`SendGuiKey` 等の GUI verb）と `Message::BlockIn`（audio doorbell）を**同一 loop で逐次処理**する。GUI verb は `dispatch_gui` → `Ui::verb` に入り、UI thread への marshal request を投げて `reply_rx.recv()` で**無制限に park** する（`gui.rs` — 「the command thread is parked on the request's reply oneshot for the entire lifetime of the handoff」「While a marshal is in flight the single-threaded command loop services no other command」）。editor UI thread が `onKeyDown` で spin すると reply が永遠に来ず、**serve loop 全体が park したまま `BlockIn` を読めない**。
+再設計は `Observed` を**位置で**分ける。window 先頭 `C3_CARRYOVER_CALLS = 8` calls（5 ms cadence で ~40 ms）は `c0` snapshot → `SendGuiKey` 発行 → child serve-loop park までの gap（IPC + `ui.verb` marshal + UI dispatch、実測では単一桁 ms）と in-flight block 深度（~1）を包含する carryover zone であり、ここに落ちた `Observed` は pre-park render の完了信号 = 測定タイミング由来の straggler。zone 以降（native zone ~89 calls）に落ちた `Observed` だけが「park したはずの serve loop が wedge 中に render し続けた」= DSP 継続の証拠になる。
 
-**実測確認（provenance、全 well-formed run で一致）**: wedge 窓（`SendGuiKey` block ~503 ms → `command_timeout` 発火）の間、endpoint pump は ~93–98 calls を発行したが、実 render（`Observed`）は **0–1 件のみ**。内訳はほぼ全て `submit_dropped`（~93–94、submit queue の backpressure drop）+ `unobservable_missing`（3、lookahead 内に completion が来ない）で、kill 境界に `failed_convergence` が 0–1 件。pump 全体（~660–710 ms・123–135 calls）での `observed` は 19–27 件に留まり、そのほぼ全てが wedge 窓の外で発生している — wedge 中の実 render 率は ~1% 以下。editor UI thread は `editor_probe`（`SendMessageTimeoutW(WM_NULL)`）で `alive: true` / `answered: false` / ~251–259 ms（probe timeout 250 ms を使い切り）を全 well-formed run で記録 — wedge は editor thread に限定して着地し、host UI probe は wedge 中も max ~2.6 ms で無傷。
+分類規則:
 
-つまり **editor hang → serve loop park → `BlockIn` starvation → submit backpressure → 実 render ~0%** という伝播経路が、構造と実測の両面で確認された。`Observed` が 1 件残る run があるのは、wedge 突入前に in-flight だった block が窓内に完了した straggler と解釈するのが整合的（後述の oracle 分岐の原因）。
+- `continued`: `observed_native >= 8` かつ `observed_native * 4 >= native_zone_calls`（native zone の ≥1/4）— 持続的な native render
+- `starved`: `observed_native == 0` かつ window 全 call が starvation signature（`Observed`/`SubmitDropped`/`UnobsMissing`/`FailedConv`）に収まる — serve-loop park が `BlockIn` を starving する PR #1314 の mechanism そのもの
+- `sporadic`: native render が閾値未満で存在 — 継続とも清浄な starvation とも言えない中間態を正直に分離
+- `inconclusive`: window が `C3_MIN_WINDOW_CALLS = 16` 未満、または signature 外の provenance（`Warmup`/`InvalidAct`/`UnobsRejected`/`UnobsMismatch`/`Other`/`Err`）を含む — 説明できない provenance を `starved` に折り畳まない
 
-### 2. C3.3 verdict の run 間分岐 — 製品挙動は一致、oracle の二値判定のみが揺れる
+`dsp_continued` は `class == continued` に再定義され、verdict は `dsp_continued && convergence_ok` を維持。**oracle の緩和はしていない** — straggler を continuation 証拠から構造的に除外しただけで、`starved`/`sporadic`/`inconclusive` は全て Fail であり、Fail を隠す方向の変更は一切ない。
 
-`dsp_continued = during_observed > 0` は「窓内に `Observed` が 1 件でもあれば DSP 継続」という二値 oracle。実測では `during_observed` が **0 か 1 のどちらかにしかならない**（分布はほぼ決定的: `submit_dropped` ~93 + `unobservable_missing` 3 + straggler 0–1）ため、verdict が run ごとに Pass/Fail に分岐した。
+### 2. 6 run の安定性 — straggler は常に window 位置 0 に落ちる
 
-| run 群 | C3.3 verdict | during_trigger（calls / observed / histogram） |
+| run | C3.3 verdict | class | during calls | observed | carryover | native | observed_positions | pre observed/38 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| oracle-run1 | Fail | starved | 97 | 0 | 0 | 0 | [] | 23 |
+| oracle-run2 | Fail | starved | 97 | 0 | 0 | 0 | [] | 25 |
+| oracle-run3 | Fail | starved | 98 | 1 | 1 | 0 | [0] | 27 |
+| oracle-run4 | Fail | starved | 98 | 1 | 1 | 0 | [0] | 24 |
+| oracle-run5 | Fail | starved | 99 | 0 | 0 | 0 | [] | 25 |
+| oracle-run6 | Fail | starved | 97 | 1 | 1 | 0 | [0] | 23 |
+
+straggler が出た run（3,4,6）では `Observed` は**必ず window 位置 [0]** に落ち、`observed_native` は全 run で 0 — 「wedge 突入時に in-flight だった block が窓内に完了した」という解釈と完全に一致し、carryover zone の設計が実測で裏付けられた。旧 oracle ではこの 1 件が Pass/Fail を分けていたが、新 oracle では位置により構造的に除外され、**6/6 run で同一分類 `starved` → 同一 verdict Fail** になった。
+
+pre-trigger baseline は全 run で 38 calls 中 23–27 observed（~61–71%）— wedge 窓内の native observed 率 0% との間に ~60 倍の開きがあり、regime は明確に二峰性を持つ。
+
+### 3. 製品挙動の再確認 — starvation mechanism は不変
+
+6 run 全てで PR #1314 の mechanism が再現: during-trigger ~97–99 calls の内訳はほぼ `submit_dropped` ~93–96 + `unobservable_missing` 2–3 + carryover `observed` 0–1 + kill 境界 `failed_convergence` 0–1。pump 全体（~660–710 ms・135–137 calls）でも `observed` は 20–27 件に留まり、そのほぼ全てが wedge 窓の外。editor UI thread は `editor_probe` で `alive: true` / `answered: false` / ~250–259 ms（probe timeout 使い切り）を全 run で記録 — wedge は editor thread に限定して着地し、host UI probe は wedge 中も max ~2.5–2.9 ms で無傷。`hang_key_elapsed` ~503 ms = `command_timeout` 500 ms + marshal/timeout 経路の slack で defined 収束。
+
+### 4. C3.3 verdict の意味 — 安定した正直な Fail
+
+C3.3 の case property は「plugin の editor/UI thread のみの hang が DSP/audio を止めない」（phase0-plan §7 C3.3、合格条件「audio 継続」）。実測では editor hang → serve loop の同期 `ui.verb` marshal park → `BlockIn` starvation → audio plane ~0% render が全 run で再現しており、**property は製品側で違反されている**。新 oracle はこの違反を `starved` として決定的に報告する — これは negative control（「editor hang が audio callback を停止させる場合の検出」）が正しく発火した結果であり、lane の欠陥でも測定 artifact でもない。production 修正（serve loop の marshal 分離など）は本 slice の対象外であり、別 Issue で扱うべき製品 gap として evidence に記録する。
+
+## 閾値・窓・provenance の根拠
+
+| 要素 | 値 | 根拠 |
 | --- | --- | --- |
-| run1（pre-hardening） | Fail | **0 calls** — 計測 thread が wedge+kill 後に schedule された lane artifact（`convergence_oracles_ok: false`、editor probe も post-kill で `alive: false`）。製品挙動は他 run と同一（hang→timeout→kill→収束は正常発火） |
-| run2,4,6,8,9（pre-hardening） | Pass ×5 | 97–98 calls / **observed 1** / `submit_dropped` ~93 + `unobservable_missing` 3 |
-| run3,5,7,10（pre-hardening） | Fail ×4 | 93–97 calls / **observed 0** / 同上 histogram（±kill 境界の `failed_convergence`） |
-| run11,12,13（post-hardening） | Pass ×3 | 97–98 calls / **observed 1** / 同上 histogram |
-
-well-formed run 合計: **Pass 8 / Fail 4**（artifact run1 を除く）。histogram 自体は Pass/Fail でほぼ同一 — 違いは straggler `Observed` 1 件の有無のみ。**製品の starvation は全 run で再現しており、分岐しているのは `> 0` 閾値の二値判定だけ**である。
-
-この oracle が「DSP が継続した」と「500 ms に 1 block だけすり抜けた」を区別できない点は、次 slice で閾値設計（例: observed 比率・最低継続数）を再検討する余地として記録する。本 slice では `4f8db5b6`/`70312545` で確立した oracle 契約を維持し、変更していない。
-
-### 3. C3.4: editor open failure は `Err(PluginFailed)` で局所収束し audio は無傷
-
-`RVF_TEST_EDITOR_ATTACH_FAIL=1` で editor attach を失敗させると、`OpenGui` は `Err(PluginFailed)` を返し、session は `Failed{cause: PluginFailed}` → `Closed` に収束。instance 自体は `Processing` を維持し、post-fail window の audio 12 blocks は全て実 render（matched 12 / failed 0 / substituted 0 / host error 0）。sibling instance の open を含め周辺は無傷、orphan 0。dock surface の `GUI_DOCKED` gate は `Err(Unsupported)` の defined refusal のまま。
-
-### 4. lane artifact の記録と修正
-
-run1（cold 初回 run）で C3.3 が `during_trigger.calls: 0` の Fail になった。原因は製品ではなく lane 側の thread scheduling: `settle(150)` 後に `SendGuiKey` を撃つが、pump/probe thread が Windows に schedule される前に ~500 ms の wedge+kill が完走し、計測 window が空になった（editor probe も kill 後の `alive: false` を記録し `convergence_oracles_ok: false` で Fail — 嘘の Pass ではなく正直な Fail ではあったが、理由が製品に見える紛らわしい形だった）。
-
-修正として trigger 前 readiness gate を追加: pump が ≥8 calls を消化し、両 probe thread が trig channel に parked した ack を返すまで `SendGuiKey` を送らない（bound 2 s、未達なら lane precondition Fail として理由付きで記録）。probe thread の trigger 待ちは readiness bound を包含するよう 15 s に拡大。修正後 run11–13 では during-window が毎回 ~97–98 calls を保証し artifact は再現しなかった。pre-hardening の run1–10 も製品挙動の測定として有効なため evidence に残す。
+| during 窓 | `prov[c0..c1)` — `SendGuiKey` block 中に完了した pump call | lane thread が wedge 中 block されるため endpoint pump を第 2 thread で並走させた既存設計を維持。`c0`/`c1` は `AtomicU64` の call 完了カウンタで窓端を決定的に取る |
+| pre 窓 | `prov[..c0)` — trigger 前の同一 pump 連続区間 | 同一 run・同一 child・同一負荷での healthy baseline。機械差を吸収する正規化基準として evidence に記録（分類器自体は絶対閾値 — 後述） |
+| carryover zone | window 先頭 8 calls（~40 ms） | snapshot→park gap は IPC + marshal + UI dispatch で単一桁 ms 想定。5 ms cadence で 8 calls ≈ 40 ms は ~4–8× の余裕、~97-call window の <10%。実測で straggler は全て position [0] に着地し zone 内に収まることを確認 |
+| `continued` 閾値 | `observed_native >= 8` かつ `>= native_zone_calls / 4` | healthy 観測率 ~61–71%（pre 窓実測）に対し starvation は native 0%。二峰性の中間に置く絶対+率の複合閾値で、straggler floor（≤ carryover zone ~8）より上・healthy 率の ~1/3 以下。境界 run は Fail 側に倒れる保守側設計 |
+| starvation signature | `{Observed, SubmitDropped, UnobsMissing, FailedConv}` | mechanism が生成し得る bucket のみ。`Warmup`（stream 起動時のみ）・`InvalidAct`・`UnobsRejected`/`Mismatch`・`Other`・`Err` は説明不能 → `inconclusive` で Fail。signature を緩めて `starved` を広げる方向の変更はしていない |
+| `min_window_calls` | 16 | well-formed window は ~97–99 calls。旧 slice run1 の lane artifact（0 calls、計測 thread が wedge+kill 後に schedule）を `starved` と誤認しないための下限 |
+| `dsp_continued` | `class == continued` | 旧 `during_observed > 0` の再定義。straggler を Pass 証拠から除外しつつ、真の DSP 継続（native render 持続）は引き続き Pass になり得る |
 
 ## 未検証範囲
 
 | 未検証 | 理由 | production 影響 |
 | --- | --- | --- |
-| C3.3 `dsp_continued` oracle の閾値設計 | `> 0` は straggler 1 件で Pass になる — 分岐は実測済み、閾値変更は oracle 契約の再設計を要する | 「editor hang 中に audio が実質止まる」ことは確認済み。production で hang 隔離を要件化するなら serve loop の marshal 分離（GUI verb を別 thread/非同期化）が本命の構造修正 — 本 slice は測定のみ |
-| wedge 中の `Observed` straggler の正体 | in-flight block の完了と推定されるが block 単位の追跡は未実装 | 実害はほぼない（~1%）が、完全な starvation 保証が要るなら straggler 経路の同定が必要 |
+| C3.3 property の製品側充足 | audio plane starvation は全 run で再現・安定 Fail として確定。修正は production runner/host/core の領域で本 slice 対象外 | 「editor hang 中に audio が実質止まる」ことが決定的に確定。serve loop の marshal 分離が本命の構造修正 — 別 Issue 候補 |
+| straggler の block 単位追跡 | `observed_positions: [0]` で carryover 着地は実測確認済み。submit/completion の block 対応付けは endpoint に計装がなく未実装 | 実害なし（carryover zone で構造的に除外済み） |
+| `sporadic`/`inconclusive` class の実 run 例 | 現行製品では `starved` のみ観測。分類器の分岐は単体テストで固定済み | 中間 regime が出た場合に備えた正直なラベルとして維持 |
 | editor hang 中の dock pixel stale | WGC frame delta は記録（wedge 中 0 frames）するが pixel stale 判定は範囲外 | C3.5 以降の surface case で扱う |
 | `process()` hang と editor hang の複合、GUI_DOCKED attach | C3.5 以降・wire gate `Unsupported` | 未定義のまま / 別途 |
 
@@ -85,8 +102,8 @@ cargo build --release -p ruviform-plugin-test-vst3 --features l1-runner
 cargo build --release -p ruviform-plugin-export
 cargo build --release -p ruviform-plugin-dock-test --features c2-poc \
   --bin plugin-dock-c3-lifecycle
-./target/release/plugin-dock-c3-lifecycle.exe evidence/rf1242/phase3-lifecycle-evidence.jsonl
+./target/release/plugin-dock-c3-lifecycle.exe evidence/rf1242/phase3-lifecycle-oracle-runN.jsonl
 # 対話 Windows session で実行（実 window spawn + child process kill を含む）
-# C3.3 の verdict は run 間で分岐し得る — 全 run の生データは
-# phase3-lifecycle-evidence-run{1..13}.jsonl を参照
+# C3.3 は新 oracle で `starved` → 安定 Fail を返す設計 — 全 6 run の生データは
+# phase3-lifecycle-oracle-run{1..6}.jsonl、canonical は phase3-lifecycle-evidence.jsonl
 ```
