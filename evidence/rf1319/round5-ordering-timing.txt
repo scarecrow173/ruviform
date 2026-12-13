@@ -1,0 +1,35 @@
+run 1: mise exec -- cargo test -p ruviform-plugin-core --lib --release merge_solver_deadline_timing_probe -- --ignored --nocapture
+    Finished `release` profile [optimized] target(s) in 0.33s
+     Running unittests src\lib.rs (target\release\deps\ruviform_plugin_core-bd48463a51359ba6.exe)
+
+running 1 test
+merge_solver_dense_same_offset_bound events=512 output=512 avg_micros=127.2                  pct_128frame_48k=4.8 pct_512frame_48k=1.2
+merge_fast_path_large_same_offset events=4096 output=4096 avg_micros=54.7                  pct_128frame_48k=2.1 pct_512frame_48k=0.5
+merge_node_max_union_distributed_offsets events=6688 output=6688 avg_micros=105.6                  pct_128frame_48k=4.0 pct_512frame_48k=1.0
+test event::tests::merge_solver_deadline_timing_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 248 filtered out; finished in 0.06s
+
+run 2: mise exec -- cargo test -p ruviform-plugin-core --lib --release merge_solver_deadline_timing_probe -- --ignored --nocapture
+    Finished `release` profile [optimized] target(s) in 0.31s
+     Running unittests src\lib.rs (target\release\deps\ruviform_plugin_core-bd48463a51359ba6.exe)
+
+running 1 test
+merge_solver_dense_same_offset_bound events=512 output=512 avg_micros=110.0                  pct_128frame_48k=4.1 pct_512frame_48k=1.0
+merge_fast_path_large_same_offset events=4096 output=4096 avg_micros=36.6                  pct_128frame_48k=1.4 pct_512frame_48k=0.3
+merge_node_max_union_distributed_offsets events=6688 output=6688 avg_micros=58.4                  pct_128frame_48k=2.2 pct_512frame_48k=0.5
+test event::tests::merge_solver_deadline_timing_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 248 filtered out; finished in 0.04s
+
+run 3: mise exec -- cargo test -p ruviform-plugin-core --lib --release merge_solver_deadline_timing_probe -- --ignored --nocapture
+    Finished `release` profile [optimized] target(s) in 0.27s
+     Running unittests src\lib.rs (target\release\deps\ruviform_plugin_core-bd48463a51359ba6.exe)
+
+running 1 test
+merge_solver_dense_same_offset_bound events=512 output=512 avg_micros=103.4                  pct_128frame_48k=3.9 pct_512frame_48k=1.0
+merge_fast_path_large_same_offset events=4096 output=4096 avg_micros=32.1                  pct_128frame_48k=1.2 pct_512frame_48k=0.3
+merge_node_max_union_distributed_offsets events=6688 output=6688 avg_micros=58.3                  pct_128frame_48k=2.2 pct_512frame_48k=0.5
+test event::tests::merge_solver_deadline_timing_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 248 filtered out; finished in 0.04s

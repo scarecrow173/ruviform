@@ -1,0 +1,63 @@
+[test] $ cargo test --locked -p ruviform-plugin-core merge_same_target_parameter_precedence_survives_note_constraints
+   Compiling ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-core)
+warning: field `control_sorted` is never read
+  --> crates\ruviform-plugin-core\src\merge_order.rs:31:5
+   |
+20 | pub(crate) struct OrderScratch<'a> {
+   |                   ------------ field in this struct
+...
+31 |     control_sorted: &'a mut [u16],
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: enum `ControlTarget` is never used
+   --> crates\ruviform-plugin-core\src\merge_order.rs:122:6
+    |
+122 | enum ControlTarget {
+    |      ^^^^^^^^^^^^^
+
+warning: function `control_target` is never used
+   --> crates\ruviform-plugin-core\src\merge_order.rs:135:4
+    |
+135 | fn control_target(event: Event) -> Option<ControlTarget> {
+    |    ^^^^^^^^^^^^^^
+
+warning: function `compare_control_indices` is never used
+   --> crates\ruviform-plugin-core\src\merge_order.rs:310:4
+    |
+310 | fn compare_control_indices(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `build_control_precedence_edges` is never used
+   --> crates\ruviform-plugin-core\src\merge_order.rs:322:4
+    |
+322 | fn build_control_precedence_edges(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `ruviform-plugin-core` (lib) generated 5 warnings
+warning: `ruviform-plugin-core` (lib test) generated 5 warnings (5 duplicates)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.22s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
+
+running 1 test
+test event::tests::merge_same_target_parameter_precedence_survives_note_constraints ... FAILED
+
+failures:
+
+---- event::tests::merge_same_target_parameter_precedence_survives_note_constraints stdout ----
+
+thread 'event::tests::merge_same_target_parameter_precedence_survives_note_constraints' (20668) panicked at crates\ruviform-plugin-core\src\event.rs:1655:9:
+assertion `left == right` failed
+  left: [1, 2, 0, 0]
+ right: [2, 0, 0, 1]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    event::tests::merge_same_target_parameter_precedence_survives_note_constraints
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 248 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p ruviform-plugin-core --lib`
+[test] ERROR task failed

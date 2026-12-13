@@ -1,98 +1,89 @@
 # evidence/rf1319 — transport discontinuity MIDI state reconstruction 検証記録
 
-Issue #1319、PR #1322 round-4 re-review で指摘された merge ordering solver / vault install API defect に対するローカル検証の記録。対象 worktree は `G:\orca\workspaces\ruviform\rf1319-midi-chase`、OS は Windows。round-4 base は `origin/main` `9cf5c37be75472a805488f0975b0a30fd5095b47`、round-4 開始時 head は `40cb3b786964be5a500d2a6a7854793e2a79a6f7`。
+Issue #1319、PR #1322 round-5 re-review で指摘された merge ordering solver の deadline cost、cross-source parameter precedence、solver metadata 格納先、cycle regression / observability gap に対するローカル検証の記録。対象 worktree は `G:\orca\workspaces\ruviform\rf1319-midi-chase`、OS は Windows。round-5 開始時 head は `578cbfaf5c70911f1e626effd1bfed9b30916704`。
 
-round-4 validation implementation head は `6b55dd3b5c0e6169dfeb6cd2bd3c4849cf7ca664` である。この commit に round-4 の code、regression test、設計契約が入る。Git commit object の hash には tree を経由してファイル内容自体が入るため、ある commit が自分自身の SHA をその commit 内のファイルへ含めることはできない。このため本ファイルには validation 対象の implementation head を記録する。この evidence metadata を追加する commit が最終 PR head になっても、implementation head との差分は `evidence/rf1319/` の記録だけである。
+round-5 validation implementation head は `59d2d93e2792e52f1191092597e62c82e93f31e7` である。この commit に round-5 の code、regression test、設計契約が入る。Git commit object の hash には tree を経由してファイル内容自体が入るため、ある commit が自分自身の SHA をその commit 内のファイルへ含めることはできない。このため本ファイルには validation 対象の implementation head を記録する。この evidence metadata を追加する commit が最終 PR head になっても、implementation head との差分は `evidence/rf1319/` の記録だけである。
 
-## 1. round-4 正規検証 lane
+## 1. round-5 正規検証 lane
 
 | 検証 | コマンド | exit | 結果 |
 | --- | --- | ---: | --- |
 | フォーマット | `mise run fmt-check` | 0 | **Pass** |
 | plugin-core 型チェック | `mise run check ruviform-plugin-core` | 0 | **Pass** |
 | plugin-core lint (`-D warnings`) | `mise run lint ruviform-plugin-core` | 0 | **Pass** |
-| plugin-core テスト | `mise run test ruviform-plugin-core` | 0 | **Pass** — 計 318 passed / 1 ignored。lib 242 passed、integration 4/11/14/8 passed、doctest 37 passed、compile-fail doctest 2 passed |
+| plugin-core テスト | `mise run test ruviform-plugin-core` | 0 | **Pass** — 計 325 passed / 1 ignored。lib 249 passed / 1 ignored、integration 37 passed、doctest 37 passed、compile-fail doctest 2 passed |
 | bridge 型チェック | `mise run check ruviform-audio-plugin-bridge` | 0 | **Pass** |
 | bridge lint (`-D warnings`) | `mise run lint ruviform-audio-plugin-bridge` | 0 | **Pass** |
-| bridge テスト | `mise run test ruviform-audio-plugin-bridge` | 0 | **Pass** — 計 184 passed / 1 ignored。`midi_wiring` は 34 passed / 1 ignored、`scheduled_control` は 10 passed |
-| RT contract lane | `mise run test-rt` | 0 | **Pass** — workspace `rt_` filter で計 400 passed。`rt_chase_span_events_no_alloc`、`rt_midi_wiring_no_alloc`、`rt_install_boundary_chase_no_alloc`、`rt_scheduled_group_drain_stage_apply_report_no_alloc` を含む |
+| bridge テスト | `mise run test ruviform-audio-plugin-bridge` | 0 | **Pass** — 計 185 passed / 1 ignored。`midi_wiring` は 35 passed / 1 ignored、`scheduled_control` は 10 passed |
+| RT contract lane | `mise run test-rt` | 0 | **Pass** — workspace `rt_` filter で計 402 passed。`rt_merge_constraint_solver_no_alloc`、`rt_merge_call_events_no_alloc`、`rt_chase_span_events_no_alloc`、`rt_midi_wiring_no_alloc`、`rt_install_boundary_chase_no_alloc` を含む |
 
-生ログ: [round4-fmt-check.txt](./round4-fmt-check.txt)、[round4-check-plugin-core.txt](./round4-check-plugin-core.txt)、[round4-lint-plugin-core.txt](./round4-lint-plugin-core.txt)、[round4-test-plugin-core.txt](./round4-test-plugin-core.txt)、[round4-check-audio-plugin-bridge.txt](./round4-check-audio-plugin-bridge.txt)、[round4-lint-audio-plugin-bridge.txt](./round4-lint-audio-plugin-bridge.txt)、[round4-test-audio-plugin-bridge.txt](./round4-test-audio-plugin-bridge.txt)、[round4-test-rt.txt](./round4-test-rt.txt)。exit 集約は [round4-lane-status.txt](./round4-lane-status.txt)。
+生ログ: [round5-fmt-check.txt](./round5-fmt-check.txt)、[round5-check-plugin-core.txt](./round5-check-plugin-core.txt)、[round5-lint-plugin-core.txt](./round5-lint-plugin-core.txt)、[round5-test-plugin-core.txt](./round5-test-plugin-core.txt)、[round5-check-audio-plugin-bridge.txt](./round5-check-audio-plugin-bridge.txt)、[round5-lint-audio-plugin-bridge.txt](./round5-lint-audio-plugin-bridge.txt)、[round5-test-audio-plugin-bridge.txt](./round5-test-audio-plugin-bridge.txt)、[round5-test-rt.txt](./round5-test-rt.txt)。exit 集約は [round5-lane-status.txt](./round5-lane-status.txt)。
 
-## 2. round-4 Blocker 1 — deterministic partial-order solver
+## 2. round-5 Blocker 1 — deadline bound を持つ sparse solver
 
-採用契約は次のとおり。same-offset run は greedy な局所移動で処理せず、3 種類の explicit constraint に対する deterministic topological sort で解く。
+merge ordering は dense な all-pairs scan をやめ、explicit scratch 上の sparse constraint solver へ移した。constraint construction は same-source chain、note identity/source grouping、control target grouping だけを使う。fail-safe successor は cross-source same-identity Note On list から辿るので、unrelated event pair を dense に走査しない。solver run size は `MAX_SOLVED_SAME_OFFSET_RUN = 512` で hard bound である。
 
-1. same-source authored order は unrelated key を含む hard causal constraint とし、反転しない。
-2. generated source 内でも、同一 note identity の note-state order は hard constraint とする。
-3. source が異なり note identity が一致する Note Off → Note On を fail-safe constraint とする。
+generated event と cross-source off/on collision candidate のどちらもない same-offset run は stable input order が全 constraint を既に満たすため、solverへ入らず線形 scan のまま通す。oversize run でもこの fast-path scan は positional touched list を使わず、direct MIDI key table の entry を第 2 pass で reset する。`merge_oversized_fast_path_scans_distinct_note_identities` は solver cap を超える 514 件の distinct note identity を持つ collision-free run が ordering overflow なしで通ることを確認する。
 
-ready event の tie-break は stable merge input order、つまり固定 source 順と source 内 sequence 順である。fail-safe edge と hard edge が cycle を閉じる degenerate case では、stable input order 上最初の hard-ready unresolved event を emit して topological sort を再開する。この fallback が犠牲にするのはその event を blocking していた fail-safe edge だけであり、authored order と generated same-identity order は反転しない。key-insensitive frontier は存在しない。
+上限を超えた constrained run は event を落とさず stable input order で配送し、その run の全 event 数を `MergeOutcome::ordering_overflow` に計上する。これは fail-safe 求解だけを諦める typed degradation であり、silent loss ではない。bridge はこの count を `NodeStatusSnapshot::event_merge_ordering_overflow` へ写し、event scratch overflow incident とは混ぜない。`sacrificed` fail-safe edge 数も `MergeOutcome::fail_safe_sacrificed` と `NodeStatusSnapshot::event_merge_fail_safe_sacrificed` に出る。
 
-| 要求 coverage | test | 結果 |
-| --- | --- | --- |
-| satisfiable counterexample (a): normal playback plan `[On60]`、live `[On64, Off60]` | `merge_normal_playback_satisfies_fail_safe_without_crossing_live_order` | **Pass** — live authored order `On64 → Off60` を保ち、provenance `[1, 1, 0]` で Off60 が plan On60 より前に来る |
-| satisfiable counterexample (b): generated `[On60, Off60]`、authored `[On64, Off60]` | `merge_generated_authored_interleave_satisfies_fail_safe_chain` | **Pass** — unique topological chain `On64(A) → Off60(A) → On60(G) → Off60(G)`、provenance `[1, 1, 0, 0]` |
-| genuinely unsatisfiable generated/authored cycle | `merge_unsatisfiable_generated_authored_cycle_uses_hard_causal_stable_fallback` | **Pass** — stable input order の hard-ready fallback。両 source の hard `On → Off` は保ち、wire へ solver metadata を漏らさない |
-| 3+ interleaved keys exact-off | `merge_three_interleaved_key_exact_offs_all_reach_their_chase_ons` | **Pass** — key 60/64/67 の release Off と exact plan Off が対応する chase On より前。plan source の unrelated authored sequence も保存 |
-| off-on-off chain across keys | `merge_off_on_off_chain_across_keys_is_topologically_ordered` | **Pass** — `Off64(G) → On64(A) → Off60(A) → On60(G)`。authored `On64 → Off60` は保存 |
-| exact Off → On retrigger/chase interaction at bridge level | `seek_exact_position_off_on_retrigger_orders_release_before_new_attack` | **Pass** — seek span wire は generated teardown Off60、authored exact Off60、authored retrigger On60。後続 Stop は 1 件だけ release する |
-| round-3 two-key regression の保持 | `merge_generated_two_key_exact_offs_reach_their_chase_ons`、`seek_two_key_exact_offs_preserve_both_chased_survivors` | **Pass** — exact plan authored order を保ち、両 key の survivor が残る |
+bridge 側の linear input budget も clamp した。`max_events_per_span > MAX_NODE_EVENTS_PER_SPAN (1024)` は `AttachError::BudgetConfig` で reject され、任意の `u32` budget が RT merge path へ入らない。fixed ledger/chase/chunk bound と合わせた node merge union の上限は 6,688 events である。
 
-### solver mutation evidence
+### callback budget に対する timing evidence
 
-fail-safe edge predicate を恒偽へ変える mutation を入れると、round-4 の satisfiable counterexample test が両方とも検出した。mutation は byte-identical に revertし、focused solver test は revert後に passする。
+manual ignored probe `merge_solver_deadline_timing_probe` を release mode で 3 回実行した。48 kHz の callback budget は 128 frames で 2,666.7 µs、512 frames で 10,666.7 µsである。表の percent は各 run の平均値ではなく、3 回中の worst average microsecond を budget へ直接比較したものである。
 
-| mutation | 対象 test | 結果 |
-| --- | --- | --- |
-| `fail_safe_edge` を恒偽化 | `merge_normal_playback_satisfies_fail_safe_without_crossing_live_order` | **Fail（検出成功）** — provenance は `[0, 1, 1]` に戻り、期待 `[1, 1, 0]` と不一致。exit 101。ログ: [round4-failsafe-mutation-red.txt](./round4-failsafe-mutation-red.txt) |
-| 同じ mutation | `merge_generated_authored_interleave_satisfies_fail_safe_chain` | **Fail（検出成功）** — provenance は `[0, 0, 1, 1]` に戻り、期待 `[1, 1, 0, 0]` と不一致。exit 101 |
-| byte-identical revert | focused solver 5 tests | **Pass** — normal playback、generated/authored interleave、cycle fallback、3-key、cross-key chain がすべて exit 0。revert 確認: [round4-failsafe-mutation-revert.txt](./round4-failsafe-mutation-revert.txt)、green: [round4-failsafe-after-revert-green.txt](./round4-failsafe-after-revert-green.txt) |
+| shape | events | 3 回の avg µs | worst avg | worst / 128-frame budget | worst / 512-frame budget |
+| --- | ---: | --- | ---: | ---: | ---: |
+| dense alternating same-key solver bound | 512 | 127.2 / 110.0 / 103.4 | 127.2 µs | 4.8% | 1.2% |
+| large same-offset normal-playback fast path | 4,096 | 54.7 / 36.6 / 32.1 | 54.7 µs | 2.1% | 0.5% |
+| maximum node union, distributed offsets | 6,688 | 105.6 / 58.4 / 58.3 | 105.6 µs | 4.0% | 1.0% |
 
-### worst-case solver timing
+ログ: [round5-ordering-timing.txt](./round5-ordering-timing.txt)。この値は shared Windows host 上の wall-clock evidence であり、plugin DSP を含む end-to-end deadline 適合の証明ではない。ただし round-4 の millisecond-scale dense solve と違い、merge pass 自体の measured worst は小さい 128-frame budget に対しても 5% 未満であり、512 events を超える constrained same-offset run は typed stable-order degradation へ切り替わる。RT allocation contract は別途 `rt_merge_constraint_solver_no_alloc` と `mise run test-rt` が passしている。ordering scratch は activation-time allocation 用の固定 49,664 `u16` words（99,328 bytes）であり、RT closure 内で確保しない。
 
-manual ignored probe `merge_solver_maximum_node_run_timing_probe` は、node merge capacity の upper bound を 1 つの same-offset run へ集約する。7 sources × 736 events = 5,152 events であり、内訳は default merge capacity `2·256 + 2·128 + 256 + 32 + 4096` に対応する。probe は release mode で `merge_call_events_with_generated_sources` を実行し、dense alternating same-key input に対する solver cost を測る。
+## 3. round-5 Blocker 2 — same-target parameter/control precedence
 
-| run | events | elapsed |
-| --- | ---: | ---: |
-| canonical evidence run | 5,152 | 176,204 µs |
-| repeat 2 | 5,152 | 307,731 µs |
-| repeat 3 | 5,152 | 256,944 µs |
-
-ログ: [round4-ordering-timing.txt](./round4-ordering-timing.txt)。この値は shared Windows host 上の wall-clock evidence であり、RT deadline 適合の証明ではない。RT allocation contract は別途 `rt_midi_wiring_no_alloc` と `mise run test-rt` が passしている。solver は fixed scratch 上で allocation せず、same-offset run について `O(run²)` bounded である。
-
-## 3. round-4 Blocker 2 — checked-install-only vault
-
-legacy consuming boolean `PlanVault::install` は削除した。`PlanVault::install_checked` が唯一の install API であり、capacity full と generation conflict を `PlanVaultInstallRejection` で区別する。checked API は input `Arc` を borrow するため、rejection が caller の最後の参照を RT-facing install path の内側で drop することはない。caller は rejection を観測した上で `PlanVault::retire` などの非 RT boundary を選べる。
+plan `[On60, ParamX=0]`、chunk `[ParamX=1]`、live `[Off60]` の round-5 counterexample を `merge_same_target_parameter_precedence_survives_note_constraints` として追加した。expected provenance は `[live Off, plan On, plan Param, chunk Param]` であり、wire last-wins は chunk value を残す。parameter/control precedence は heuristic tie-break ではなく explicit hard constraint である。同じ target の events は source 内 chain と adjacent source boundary chain で順序づけ、note reordering が chunk-over-plan / live-last precedence を反転しないようにする。
 
 | coverage | test / evidence | 結果 |
 | --- | --- | --- |
-| generation conflict と capacity full の区別 | `plan_vault_install_checked_distinguishes_generation_conflict_from_full` | **Pass** — same-`Arc` reuse は idempotent、different-`Arc` same-generation は `GenerationConflict`、capacity full は `Full` |
-| vault-global generation identity | `retained_generation_reuse_by_different_plan_is_rejected`、`retained_generation_reuse_by_identical_arc_is_valid` | **Pass** — retired generation を含め、different-`Arc` reuse は reject、identical `Arc` は valid |
-| public API surface | `crates/ruviform-audio-plugin-bridge/src/vault.rs` | **Pass** — boolean consuming install は存在せず、checked install APIだけが残る |
-| design contract | `docs/designs/rf1319-transport-midi-state-reconstruction.md` | **Pass** — checked-only install、retry semantics、stamped strictness を明記 |
+| exact plan/chunk/live counterexample | `merge_same_target_parameter_precedence_survives_note_constraints` | **Pass** — param source order `[plan, chunk]`、`fail_safe_sacrificed = 0` |
+| precedence constraint を外す mutation | [round5-precedence-mutation-red.txt](./round5-precedence-mutation-red.txt) | **Fail（検出成功）** — `build_control_precedence_edges` 呼び出しを除去すると provenance が `[1, 2, 0, 0]` へ変わり、期待 `[2, 0, 0, 1]` と不一致。exit 101 |
+| byte-identical revert 後の focused solver suite | [round5-focused-green.txt](./round5-focused-green.txt)、[round5-precedence-mutation-revert.txt](./round5-precedence-mutation-revert.txt) | **Pass** — merge-focused 29 passed / 1 ignored。precedence、all-authored cycle、overflow、fast-path、RT no-alloc を含む |
 
-round-3 の generation mutation evidence は引き続き [round3-blocker3-generation-mutation-red.txt](./round3-blocker3-generation-mutation-red.txt) と [round3-blocker3-generation-after-revert-green.txt](./round3-blocker3-generation-after-revert-green.txt) に残る。round-4 は API surface を狭めただけであり、generation identity rule 自体は変更していない。
+## 4. Required 3/4 — explicit scratch、all-authored cycle、observability
 
-## 4. round-1 〜 round-3 contract の保持
+solver metadata は `Event::reserved` に置かない。`merge_call_events` / `merge_call_events_with_generated_sources` は caller-provided `order_scratch` を要求し、不足は `MergeError::OrderScratchTooSmall` の typed rejection である。scratch は output position index の side array、fixed MIDI key table、group table、edge chain storageだけを持ち、wire-visible event payloadを solver provenance に使わない。
 
-| 既存 contract | round-4 状態 |
+| coverage | test | 結果 |
+| --- | --- | --- |
+| undersized explicit scratch | `merge_call_events_rejects_undersized_order_scratch` | **Pass** — `required` / `supplied` を持つ typed rejection |
+| all-authored plan/live dead-pair cycle | `merge_unsatisfiable_all_authored_cycle_uses_stable_fallback_and_reports` | **Pass** — generated source がなくても両方向 fail-safe cycle を検出し、hard authored causality を保った stable fallbackで `fail_safe_sacrificed = 1` |
+| oversized constrained run | `merge_oversized_constrained_run_overflows_to_stable_order` | **Pass** — 全 event を配送し、stable input order のまま `ordering_overflow = run len` |
+| collision-free oversized fast path | `merge_same_offset_fast_path_is_untouched_beyond_solver_bound`、`merge_oversized_fast_path_scans_distinct_note_identities` | **Pass** — `ordering_overflow = 0`、event loss なし |
+| bridge budget clamp | `attach_rejects_span_event_budget_above_rt_bound` | **Pass** — `MAX_NODE_EVENTS_PER_SPAN + 1` が `AttachError::BudgetConfig` |
+| solver no-alloc | `rt_merge_constraint_solver_no_alloc` | **Pass** — scratch は closure 外で preallocateし、generated/authored constraint solve 内で allocation なし |
+
+round-4 の satisfiable counterexample、generated/authored cycle、3-key interleaving、cross-key chain、bridge exact `Off → On` retrigger regression は contract を変えずに残してあり、round-5 canonical laneで passする。
+
+## 5. round-1 〜 round-4 contract の保持
+
+| 既存 contract | round-5 状態 |
 | --- | --- |
-| exact-position duplicate accounting（suppression 前に計上） | 維持。`seek_exact_position_duplicate_is_accounted` を含む `midi_wiring` 34 passed |
-| ordering-aware exact subsequence（dead pair で sustained note を落とさない） | 維持。`seek_exact_position_dead_note_preserves_sustained_note` pass |
-| install-boundary で valid new-generation plan を chase | 維持。`mid_callback_install_chases_valid_new_generation_plan` pass |
+| exact-position duplicate accounting（suppression 前に計上） | 維持。canonical bridge tests pass |
+| ordering-aware exact subsequence（dead pair で sustained note を落とさない） | 維持。canonical bridge tests pass |
+| install-boundary で valid new-generation plan を chase | 維持。canonical bridge tests pass |
 | retired generation fail-closed | 維持。generation 一致 event だけを scanし、vault に該当 generation がなければ chase は空 |
 | generation reuse は同一 `Arc` のみ valid | 維持。vault-global checked install が唯一の direct vault install API |
 | exact-position attacks は ordinary authored plan events | 維持。複数 exact On を collapse accounting へ誤計上しない |
-| two-key exact-off independent constraint | 維持。round-3 core/bridge regression pass |
+| round-4 deterministic hard-cycle fallback | 維持。fallback が犠牲にするのは blocking fail-safe edgeだけで、hard causality は反転しない |
 | CC/Pitch Bend bounded backward scan | 変更なし。canonical bridge/core tests pass |
 | capacity/budget overflow reporting | 変更なし。`ChaseOverflow` / `ChaseDuplicatePitchCollapsed` 分離を維持 |
-| RT bounded/no-alloc | 維持。`test-rt` 400 passed |
 | `ScheduledEvent::source_sequence` semantics | 変更なし。same-source authored order が causal ordering key である既存意味論を merge 側が侵さない |
 
-round-3 の canonical evidence は [round3-test-plugin-core.txt](./round3-test-plugin-core.txt)、[round3-test-audio-plugin-bridge.txt](./round3-test-audio-plugin-bridge.txt)、[round3-test-rt.txt](./round3-test-rt.txt) に残る。round-3 で追加した install-boundary mutation evidence と RT no-alloc mutation evidence も引き続き有効であり、round-4 はそれらの contract を狭めずに ordering solver と vault API surface だけを修正した。
+round-4 までの canonical/mutation evidence は [round4-test-plugin-core.txt](./round4-test-plugin-core.txt)、[round4-test-audio-plugin-bridge.txt](./round4-test-audio-plugin-bridge.txt)、[round4-test-rt.txt](./round4-test-rt.txt)、[round4-failsafe-mutation-red.txt](./round4-failsafe-mutation-red.txt)、round-3/round-1 の各 logに残る。round-5 はそれらの contract を狭めず、ordering solver の cost model、precedence constraint、scratch ownership、hard-bound observabilityを修正した。
 
-## 5. NotRun / 対象外
+## 6. NotRun / 対象外
 
 | 検証 | 状態 | 理由 |
 | --- | --- | --- |
@@ -102,4 +93,4 @@ round-3 の canonical evidence は [round3-test-plugin-core.txt](./round3-test-p
 | real OS MIDI device manual opt-in test (`real_midi_device_drives_input_tx_to_stage`) | **NotRun** | OS MIDI input device を要求する manual opt-in test。`midi_wiring` では従来どおり 1 ignored として報告される |
 | OS MIDI backend、実 MIDI device、VST3/CLAP ABI、GUI | **NotRun** | Issue #1319 の対象外。wire ABI、OS backend、GUI は変更していない |
 
-設計契約の正本は [../../docs/designs/rf1319-transport-midi-state-reconstruction.md](../../docs/designs/rf1319-transport-midi-state-reconstruction.md)、`transport_bridge.rs` の `chase_span_events` API 文書、`event.rs` の merge ordering 文書、`control.rs` / `vault.rs` の generation identity・retry 文書。
+設計契約の正本は [../../docs/designs/rf1319-transport-midi-state-reconstruction.md](../../docs/designs/rf1319-transport-midi-state-reconstruction.md)、`transport_bridge.rs` の `chase_span_events` API 文書、`event.rs` / `merge_order.rs` の merge ordering 文書、`control.rs` / `vault.rs` の generation identity・retry 文書。

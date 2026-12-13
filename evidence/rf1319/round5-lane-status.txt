@@ -1,0 +1,9 @@
+round-5 canonical lane exits (sequential final run):
+fmt-check=0
+check ruviform-plugin-core=0
+lint ruviform-plugin-core=0
+test ruviform-plugin-core=0
+check ruviform-audio-plugin-bridge=0
+lint ruviform-audio-plugin-bridge=0
+test ruviform-audio-plugin-bridge=0
+test-rt=0
