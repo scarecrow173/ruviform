@@ -162,16 +162,8 @@ fn resolve_token(
             stack.push(path.to_owned());
             let out = resolve_token(target, selected, memo, stack);
             stack.pop();
-            match out {
-                Ok(v) => v,
-                Err(ResolveError::UnknownReference { .. }) => {
-                    return Err(ResolveError::UnknownReference {
-                        path: path.to_owned(),
-                        reference: target.clone(),
-                    });
-                }
-                Err(e) => return Err(e),
-            }
+            // The missing target already records its immediate caller.
+            out?
         }
     };
     memo.insert(path.to_owned(), resolved.clone());
