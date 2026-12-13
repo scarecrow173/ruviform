@@ -1069,18 +1069,6 @@ fn clamp_selection(row: Option<usize>, node: &ComponentSpec) -> Option<usize> {
     }
 }
 
-/// The selection a same-key `node` inherits from the mounted `prev`. A new
-/// spec `active` tab is authoritative and replaces the displayed tab; an
-/// unchanged one keeps the user's displayed selection.
-fn carried_selection(prev: &Mounted, node: &ComponentSpec) -> Option<usize> {
-    match (&prev.spec, node) {
-        (ComponentSpec::Tabs(old), ComponentSpec::Tabs(new)) if old.active == new.active => {
-            clamp_selection(prev.selected, node)
-        }
-        _ => clamp_selection(initial_selection(node), node),
-    }
-}
-
 /// Reconcile outcome for one `(key, node)` pair.
 enum ReconcileAction {
     Mount,
@@ -2076,11 +2064,22 @@ impl ViewHost {
                     }
                     ops.push(ProjectionOp::Updated { key: key.clone() });
                     if let Some(m) = self.mounted.get_mut(key) {
-                        let selected = carried_selection(m, node);
-                        *m = Mounted {
-                            selected,
-                            ..mounted_node(node)
-                        };
+                        let mut next = mounted_node(node);
+                        if let (ComponentSpec::Tabs(old), ComponentSpec::Tabs(new)) =
+                            (&m.spec, node)
+                        {
+                            if new.selection.is_some()
+                                && old.active == new.active
+                                && m.selected.is_some_and(|i| i < new.tabs.len())
+                            {
+                                next.selected = m.selected;
+                            } else {
+                                // The spec now owns the displayed tab. Still route old
+                                // receipts to the binding, but never let them undo it.
+                                self.selection_undo.retain(|_, (owner, _)| owner != key);
+                            }
+                        }
+                        *m = next;
                     }
                 }
                 ReconcileAction::Mount | ReconcileAction::KindSwap => {
@@ -4004,6 +4003,62 @@ mod tests {
         assert_eq!(host.observe(&key).expect("snapshot").selected, Some(1));
         assert!(host.apply_receipt(&receipt(first, ReceiptStatus::Applied)));
         assert_eq!(host.observe(&key).expect("snapshot").selected, Some(1));
+    }
+
+    #[test]
+    fn tab_update_supersedes_rollback_but_still_routes_receipts() {
+        let mut host = ViewHost::new(view_id(), AttachEpoch::new(1));
+        host.mount(panel(vec![tabs("strip", 3, 0, true, "")]))
+            .expect("mount");
+        host.drain_events();
+        let key = ComponentKey::from("strip");
+        let generation = host.generation();
+        host.select_tab(generation, &key, 2).expect("select");
+        let old = action_intents(&mut host).remove(0).1;
+        assert!(host.apply_receipt(&receipt(old.clone(), ReceiptStatus::Queued)));
+        host.update(panel(vec![tabs("strip", 3, 1, true, "")]), generation)
+            .expect("new authoritative active");
+        assert!(host.apply_receipt(&receipt(old, ReceiptStatus::Rejected)));
+        let snap = host.observe(&key).expect("snapshot");
+        assert_eq!(snap.selected, Some(1));
+        assert_eq!(snap.phase, CommandPhase::Rejected);
+    }
+
+    #[test]
+    fn tab_update_to_spec_driven_ignores_old_selections() {
+        let mut host = ViewHost::new(view_id(), AttachEpoch::new(1));
+        host.mount(panel(vec![tabs("strip", 3, 0, true, "")]))
+            .expect("mount");
+        host.drain_events();
+        let key = ComponentKey::from("strip");
+        let generation = host.generation();
+        host.select_tab(generation, &key, 1).expect("first");
+        let first = action_intents(&mut host).remove(0).1;
+        assert!(host.apply_receipt(&receipt(first, ReceiptStatus::Applied)));
+        host.select_tab(generation, &key, 2).expect("second");
+        let second = action_intents(&mut host).remove(0).1;
+        host.update(panel(vec![tabs("strip", 3, 0, false, "")]), generation)
+            .expect("disable selection");
+        assert_eq!(host.observe(&key).expect("snapshot").selected, Some(0));
+        assert!(host.apply_receipt(&receipt(second, ReceiptStatus::Unsupported)));
+        assert_eq!(host.observe(&key).expect("snapshot").selected, Some(0));
+    }
+
+    #[test]
+    fn tab_update_preserves_rollback_for_unrelated_changes() {
+        let mut host = ViewHost::new(view_id(), AttachEpoch::new(1));
+        host.mount(panel(vec![tabs("strip", 3, 0, true, "a")]))
+            .expect("mount");
+        host.drain_events();
+        let key = ComponentKey::from("strip");
+        let generation = host.generation();
+        host.select_tab(generation, &key, 2).expect("select");
+        let pending = action_intents(&mut host).remove(0).1;
+        host.update(panel(vec![tabs("strip", 3, 0, true, "b")]), generation)
+            .expect("content update");
+        assert_eq!(host.observe(&key).expect("snapshot").selected, Some(2));
+        assert!(host.apply_receipt(&receipt(pending, ReceiptStatus::Rejected)));
+        assert_eq!(host.observe(&key).expect("snapshot").selected, Some(0));
     }
 
     #[test]
