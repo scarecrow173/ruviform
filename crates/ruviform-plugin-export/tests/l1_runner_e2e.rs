@@ -2156,25 +2156,42 @@ fn e2e_gui_verbs_are_unsupported_off_windows() {
 }
 
 /// `RUVIFORM_GUI_WEDGE` parks the fixture's `open_gui` inside the UI
-/// thread: the marshal reply never arrives, so the `OpenGui` command
-/// gets no reply — and the single-threaded command loop stalls, so a
-/// following `Scan` gets none either — while the child process stays
-/// alive for the parent's `command_timeout` → kill to converge (the
-/// E2E kills it itself). When the session cannot create the
-/// container the same `OpenGui` answers `Err(Ipc)` *before* the hook
-/// runs — the defined env-blocked outcome, child still serving.
+/// thread: the marshal verdict never arrives, so the `OpenGui`
+/// command's `Reply` never lands — the parent's `command_timeout` →
+/// kill is still what converges it (the E2E kills the child itself).
+/// rf#1316 changed what the wedge stalls: the marshal is async, so
+/// the command loop keeps serving — a following `Scan` gets its
+/// `Scanned` reply and a `BlockIn` doorbell still gets its
+/// `BlockDone`, proving the audio data plane is not starved by a
+/// wedged editor hook (the C3.3 editor-keydown-hang starvation this
+/// fixes). When the session cannot create the container the same
+/// `OpenGui` answers `Err(Ipc)` *before* the hook runs — the defined
+/// env-blocked outcome, child still serving.
 #[test]
 #[cfg(windows)]
-fn e2e_gui_wedged_hook_stalls_the_command_loop() {
+fn e2e_gui_wedged_hook_stalls_only_its_own_reply() {
     const WEDGE: Duration = Duration::from_secs(3);
     let key = unique_key("gui-wedge");
-    let _segment = create_segment(&key);
+    let mut segment = create_segment(&key);
     let mut host = MiniHost::spawn_with_env(&[], &[("RUVIFORM_GUI_WEDGE", "1")]);
     host.expect_hello();
 
     let instance = 0;
     assert_eq!(
         host.create_instance(instance, GUI_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    assert_eq!(
+        host.command(instance, WireCommand::Activate { config }),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::StartProcessing),
         Ok(WireReply::Ok)
     );
 
@@ -2206,17 +2223,25 @@ fn e2e_gui_wedged_hook_stalls_the_command_loop() {
         other => panic!("expected timeout or Err(Ipc), got {other:?}"),
     }
 
-    // The wedged marshal parks the whole command loop — a `Scan`
-    // after the `OpenGui` gets no reply either.
-    host.send_command(wire::WIRE_INSTANCE_NONE, WireCommand::Scan);
-    assert!(
-        matches!(
-            host.inbound.recv_timeout(WEDGE),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ),
-        "a wedged command loop must not answer Scan"
+    // rf#1316: the wedged marshal no longer parks the command loop —
+    // a `Scan` after the `OpenGui` still gets its `Scanned` reply.
+    let descriptors = expect_scanned(host.scan());
+    assert_eq!(descriptors.len(), 4, "Scan must still enumerate factories");
+
+    // And the audio data plane keeps serving: a `BlockIn` doorbell
+    // still produces its `BlockDone` while the editor hook is wedged —
+    // the starvation the C3.3 oracle measures is gone.
+    let inputs = [vec![1.0_f32, -1.0, 0.5, -0.5], vec![0.25, -0.25, 2.0, -2.0]];
+    write_in_slot(&mut segment, 0, 4, 2, &[], None, &inputs);
+    std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+    host.block_in(0, instance);
+    assert_eq!(
+        expect_block_done(&mut host, 0, instance).status,
+        ProcessStatus::Continue,
+        "a wedged GUI hook must not starve the BlockIn data plane"
     );
-    // The child is alive — only the command loop is stalled; the
+
+    // The child is alive — only the wedged verb's reply is lost; the
     // parent's kill converges it (the E2E stands in for that kill).
     assert!(
         host.child.try_wait().expect("try_wait").is_none(),

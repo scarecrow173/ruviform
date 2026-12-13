@@ -17,10 +17,14 @@
 //! thread resolves the handle and the surface bookkeeping
 //! (`InstanceEntry::gui_handle`), then marshals the verb here: the UI
 //! thread owns every window object and every plugin GUI hook call.
-//! The reply waits are **unbounded** by design — the bound lives on
-//! the parent side (`command_timeout` → kill); a child-side GUI-op
-//! deadline would only hide a wedged hook whose editor is already
-//! lost (design, Risks and Trade-offs).
+//! The marshal is **asynchronous** (rf#1316): `Ui::verb` queues the
+//! request and returns, so the command loop keeps serving `BlockIn`
+//! doorbells — and any later command — while a plugin editor hook
+//! runs (or wedges) here; the verdict returns on the serve loop's
+//! channel as a deferred `Reply`. The bound on that wait is
+//! unchanged — the parent's `command_timeout` → kill still converges
+//! a wedged hook — but the child no longer stalls its whole command
+//! loop (and with it the audio data plane) waiting for the editor.
 //!
 //! The container is an owned toplevel (`WS_OVERLAPPED` family),
 //! **never** `SetParent`/`WS_CHILD` — the cross-process child
@@ -125,29 +129,35 @@ impl Ui {
         Ok(Self { tx, tid, join })
     }
 
-    /// Marshals one GUI verb onto the UI thread and parks until its
-    /// reply arrives — unbounded by design (the bound is the parent's
-    /// `command_timeout`; a wedged hook stalls this wait and the
-    /// child with it, which is the documented wedge convergence).
-    /// `Err(Ipc)` when the marshal transport is gone (dead UI thread —
-    /// its dropped reply sender ends the wait either way).
+    /// Marshals one GUI verb onto the UI thread **without parking** —
+    /// rf#1316: the command loop must keep serving `BlockIn` doorbells
+    /// while a plugin editor hook runs (or wedges) on the UI thread,
+    /// so the verb's verdict returns asynchronously as a
+    /// `LoopMsg::GuiReply` on `reply`, correlated by `reply_id`. The
+    /// bound on the wait is unchanged — the parent's `command_timeout`
+    /// → kill still converges a wedged hook; what changed is that the
+    /// child no longer stalls its whole command loop waiting for it.
+    /// `Err(Ipc)` only when the marshal transport itself is gone
+    /// (dead UI thread — the send fails before any request queues).
     pub(crate) fn verb(
         &self,
         instance: u32,
         plugin: &mut (dyn ErasedPlugin + 'static),
         command: WireCommand,
-    ) -> Result<WireReply, HostError> {
-        let (reply_tx, reply_rx) = mpsc::channel();
+        reply_id: u64,
+        reply: mpsc::Sender<crate::LoopMsg>,
+    ) -> Result<(), HostError> {
         self.tx
             .send(GuiRequest::Verb {
                 instance,
                 plugin: SendPluginPtr(plugin),
                 command,
-                reply: reply_tx,
+                reply_id,
+                reply,
             })
             .map_err(|_| HostError::Ipc)?;
         wake_ui_thread(self.tid);
-        reply_rx.recv().map_err(|_| HostError::Ipc)?
+        Ok(())
     }
 
     /// Marshals a best-effort surface teardown for `instance`
@@ -215,8 +225,13 @@ enum GuiRequest {
         plugin: SendPluginPtr,
         /// The GUI `wire::Command` variant verbatim.
         command: WireCommand,
-        /// Oneshot the reply rides back on.
-        reply: mpsc::Sender<Result<WireReply, HostError>>,
+        /// Correlates the deferred reply with the command loop's
+        /// pending map — echoed back inside `LoopMsg::GuiReply`.
+        reply_id: u64,
+        /// The serve loop's inbound channel — the deferred verdict
+        /// rides it back as `LoopMsg::GuiReply` so the command loop
+        /// (the single stdout writer) emits the `Reply` itself.
+        reply: mpsc::Sender<crate::LoopMsg>,
     },
     /// Best-effort teardown of `instance`'s surface — plugin
     /// `close_gui` plus container destroy — for `DestroyInstance` and
@@ -245,16 +260,28 @@ enum GuiRequest {
 #[derive(Copy, Clone)]
 struct SendPluginPtr(*mut dyn ErasedPlugin);
 
-// SAFETY: the command thread is parked on the request's reply
-// oneshot for the entire lifetime of the handoff — only inside that
-// parked window does the UI thread dereference the pointer, and it
-// holds the exclusive borrow for exactly the request's duration,
-// discarding the pointer when the reply sends and never touching it
-// again. While a marshal is in flight the single-threaded command
-// loop services no other command, so no other access to the same
-// `InstanceEntry` can exist. If a hook wedges, the process dies with
-// the parent's `command_timeout` → kill convergence, so the pointer
-// can never dangle.
+// SAFETY: rf#1316 changed the exclusivity argument. The command loop
+// no longer parks on a verb's reply — it keeps serving `BlockIn`
+// doorbells (`process_host`) and later commands while a marshal is
+// in flight, so the UI thread's `&mut *plugin` may now run
+// **concurrently** with the command thread's `process_host` (and,
+// defensively, other non-GUI hooks) on the same `InstanceEntry`.
+// That is the plugin format's own required threading — VST3 runs
+// `IAudioProcessor::process` on the audio thread against
+// `IPlugView`/`IEditController` calls on the UI thread, CLAP splits
+// `process` from its GUI callbacks the same way — so an
+// `ErasedPlugin` implementation MUST already synchronize any state
+// shared between its processing surface and its GUI hooks; the
+// runner's earlier park-serialization was an implementation
+// convenience, not part of that contract. What still holds: the
+// pointer can never dangle (the owning `InstanceEntry` outlives every
+// in-flight marshal — `DestroyInstance`/`normalize_all` fold the
+// surface before the entry drops, and a wedged child is killed by the
+// parent's `command_timeout`), the UI thread dereferences it only
+// inside `run_verb`/`close_surface` calls and never stores it, and at
+// most one GUI verb per instance is in flight because the host's
+// `execute` is synchronous — so the only concurrency the pointer
+// licenses is the format-sanctioned process-vs-editor overlap.
 unsafe impl Send for SendPluginPtr {}
 
 /// The UI thread body: the instance → container bookkeeping and the
@@ -301,9 +328,15 @@ fn ui_thread_main(rx: mpsc::Receiver<GuiRequest>, ready: mpsc::Sender<u32>) {
                     instance,
                     plugin,
                     command,
+                    reply_id,
                     reply,
                 } => {
-                    let _ = reply.send(run_verb(&mut surfaces, instance, plugin, command));
+                    let result = run_verb(&mut surfaces, instance, plugin, command);
+                    // The deferred verdict rides the serve loop's
+                    // channel — the command loop (single stdout
+                    // writer) emits the `Reply` itself, so a wedged
+                    // verb stalls only its own reply, never the loop.
+                    let _ = reply.send(crate::LoopMsg::GuiReply { reply_id, result });
                 }
                 GuiRequest::CloseSurface {
                     instance,
@@ -339,10 +372,10 @@ fn run_verb(
     plugin: SendPluginPtr,
     command: WireCommand,
 ) -> Result<WireReply, HostError> {
-    // SAFETY: the command thread is parked on this request's reply
-    // oneshot — the exclusive-borrow window the `SendPluginPtr`
-    // SAFETY contract licenses. The reference lives only inside this
-    // call and is never stored.
+    // SAFETY: the `SendPluginPtr` contract licenses this borrow — the
+    // command loop may run `process_host` concurrently per the plugin
+    // format's process-vs-editor threading model (rf#1316), and the
+    // reference lives only inside this call and is never stored.
     let plugin = unsafe { &mut *plugin.0 };
     // rf#1242: `OpenGui{Docked}` is refused on the command thread
     // before marshal — keep the identical defined verdict here as a
@@ -532,8 +565,9 @@ fn close_surface(surfaces: &mut HashMap<u32, GuiSurface>, instance: u32, plugin:
     if !surfaces.contains_key(&instance) {
         return;
     }
-    // SAFETY: same parked-command-thread exclusive borrow as
-    // `run_verb` — scoped to this call only.
+    // SAFETY: same `SendPluginPtr` contract as `run_verb` — scoped to
+    // this call only; the command loop may process blocks
+    // concurrently per the plugin format's threading model.
     let plugin = unsafe { &mut *plugin.0 };
     let _ = crate::guarded(plugin, ErasedPlugin::close_gui);
     if let Some(surface) = surfaces.remove(&instance) {

@@ -131,6 +131,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{Ordering, fence};
+use std::sync::mpsc;
+use std::thread;
 
 use ruviform_media_core::MediaTime;
 #[cfg(windows)]
@@ -359,12 +361,14 @@ fn run_audio(
         instances: HashMap::new(),
         #[cfg(windows)]
         gui: None,
+        #[cfg(windows)]
+        gui_reply_tx: None,
+        #[cfg(windows)]
+        next_gui_reply_id: 0,
         events_scratch: Vec::new(),
     };
 
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    serve(&mut runner, &mut input, output, encode_buf)
+    serve(&mut runner, io::stdin(), output, encode_buf)
 }
 
 /// The child-process entry point of the **video** runner — the
@@ -403,9 +407,7 @@ pub fn run_video(factories: Vec<Box<dyn VideoPluginFactory>>) -> ExitCode {
         instances: HashMap::new(),
     };
 
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    serve(&mut runner, &mut input, &mut output, &mut encode_buf)
+    serve(&mut runner, io::stdin(), &mut output, &mut encode_buf)
 }
 
 /// The shared boot contract both runners open with — wire v3: no
@@ -449,6 +451,68 @@ fn boot_validated(output: &mut impl Write, capabilities: u32) -> Result<Vec<u8>,
     Ok(encode_buf)
 }
 
+/// One item on the serve loop's inbound channel — a decoded stdin
+/// frame pushed by the reader thread, or a deferred GUI marshal's
+/// reply posted back by the UI thread. The command loop is the single
+/// consumer and the single stdout writer, so wire ordering and reply
+/// attribution stay exactly the single-threaded contract they were.
+pub(crate) enum LoopMsg {
+    /// A decoded parent→child frame, delivered in arrival order.
+    Frame(Message),
+    /// A deferred GUI marshal completed on the UI thread — carries
+    /// the marshal's correlation id and its `run_verb` verdict. The
+    /// command loop performs the `gui_handle` bookkeeping, then
+    /// writes the matching `Reply`.
+    GuiReply {
+        /// The id [`Runner::dispatch_gui`] minted for this marshal.
+        reply_id: u64,
+        /// The verb's verdict — `Opened`/`Ok`/defined `Err`.
+        result: Result<WireReply, HostError>,
+    },
+    /// stdin reached a clean EOF at a frame boundary — the parent is
+    /// gone.
+    Eof,
+    /// stdin read failed — carries the io error text for the
+    /// diagnostic the loop prints before exiting `FAILURE`.
+    IoError(String),
+    /// A frame arrived but failed to decode — carries the wire error
+    /// text for the same diagnostic.
+    DecodeError(String),
+}
+
+/// What [`RunnerCore::dispatch`] resolved a `Command` to. GUI verbs
+/// marshal asynchronously now (rf#1316): the command loop must keep
+/// serving `BlockIn` doorbells while a plugin editor hook is in
+/// flight — including one wedged forever — so a marshaled verb
+/// reports [`DispatchOutcome::DeferredGui`] and its `Reply` is
+/// produced later when the UI thread posts the matching
+/// [`LoopMsg::GuiReply`].
+enum DispatchOutcome {
+    /// Answer now — the loop writes `Reply { seq, instance, result }`
+    /// for the command's `seq`.
+    Answer(Result<WireReply, HostError>),
+    /// A GUI marshal is in flight under `reply_id`; `closing` records
+    /// whether the verb was `CloseGui` so the deferred `gui_reply`
+    /// bookkeeping can fold the surface exactly as the synchronous
+    /// path did. No `Reply` is written until the `GuiReply` lands.
+    DeferredGui {
+        /// Correlation id the UI thread echoes in `LoopMsg::GuiReply`.
+        reply_id: u64,
+        /// `true` when the marshaled verb was `CloseGui`.
+        closing: bool,
+    },
+}
+
+/// A marshaled GUI verb the command loop is still owed a `Reply` for.
+struct PendingGui {
+    /// The command envelope `seq` the eventual `Reply` echoes.
+    seq: u64,
+    /// The command envelope `instance` the `Reply` echoes.
+    instance: u32,
+    /// Whether the verb was `CloseGui` — forwarded to `gui_reply`.
+    closing: bool,
+}
+
 /// What a kind-specific runner supplies the shared [`serve`] loop:
 /// command dispatch, inbound-doorbell handling and teardown
 /// normalization. [`Runner`] (audio) and [`VideoRunner`] implement
@@ -456,104 +520,212 @@ fn boot_validated(output: &mut impl Write, capabilities: u32) -> Result<Vec<u8>,
 /// identical across kinds.
 trait RunnerCore {
     /// Resolves the envelope `instance` and dispatches `command`.
-    fn dispatch(&mut self, instance: u32, command: WireCommand) -> Result<WireReply, HostError>;
+    /// [`DispatchOutcome::DeferredGui`] means a GUI marshal is in
+    /// flight — the `Reply` arrives later via `gui_reply` under the
+    /// returned id instead of being written now.
+    fn dispatch(&mut self, instance: u32, command: WireCommand) -> DispatchOutcome;
     /// Handles one inbound `BlockIn` doorbell — `Some(reply)` to
     /// answer it (`BlockDone` on success, `Reply{seq, Err}` on
     /// rejection) or `None` to drop it: a kind with no doorbell data
     /// plane treats the direction-legal `BlockIn` as unattributable
     /// foreign traffic, not a protocol violation.
     fn block_in(&mut self, instance: u32, seq: u64) -> Option<Message>;
+    /// Books a deferred GUI marshal's surface bookkeeping and hands
+    /// the verdict back for the `Reply` write — the async counterpart
+    /// of the bookkeeping the synchronous `dispatch_gui` did inline.
+    /// `closing` is the verb's `CloseGui` flag. The default is a
+    /// passthrough: only the audio runner marshals GUI verbs, so a
+    /// kind that never defers never has bookkeeping to do.
+    fn gui_reply(
+        &mut self,
+        instance: u32,
+        closing: bool,
+        result: Result<WireReply, HostError>,
+    ) -> Result<WireReply, HostError> {
+        let _ = (instance, closing);
+        result
+    }
+    /// Hands the runner the loop's inbound-channel sender so a
+    /// deferred GUI marshal can post its `LoopMsg::GuiReply` back.
+    /// The default drops it: only the audio runner owns the marshal
+    /// seam, and a kind that never defers needs no reply route.
+    fn adopt_loop_tx(&mut self, _tx: mpsc::Sender<LoopMsg>) {}
     /// Best-effort lifecycle normalization of every live entry.
     fn normalize_all(&mut self);
 }
 
-/// The framed stdin/stdout command loop. `encode_buf` is the shared
-/// scratch buffer the caller already used for `Hello` — one
-/// allocation reused for every outbound frame. Returns the process
-/// exit code: `SUCCESS` on `Shutdown` or a clean EOF at a frame
-/// boundary, `FAILURE` on any transport/protocol violation (after
-/// best-effort lifecycle normalization in both cases).
+/// The framed stdin/stdout command loop. A dedicated reader thread
+/// owns stdin and pushes decoded frames onto the loop channel, so the
+/// command loop multiplexes parent frames with deferred GUI replies
+/// instead of parking inside a marshal — the separation rf#1316
+/// requires: a plugin editor hook wedged on the UI thread stalls only
+/// its own verb's `Reply`, never the `BlockIn` data plane.
+///
+/// `input` moves into the reader thread whole (`Send + 'static`); the
+/// loop itself stays the single stdout writer — `output`/`encode_buf`
+/// are borrowed exactly as before, so every `Reply`/`BlockDone` frame
+/// keeps single-writer ordering. Returns the process exit code:
+/// `SUCCESS` on `Shutdown` or a clean EOF at a frame boundary,
+/// `FAILURE` on any transport/protocol violation (after best-effort
+/// lifecycle normalization in both cases).
 fn serve(
     runner: &mut impl RunnerCore,
-    input: &mut impl Read,
+    input: impl Read + Send + 'static,
     output: &mut impl Write,
     encode_buf: &mut Vec<u8>,
 ) -> ExitCode {
-    let mut frame_buf = Vec::new();
+    let (loop_tx, loop_rx) = mpsc::channel::<LoopMsg>();
+    // The runner learns the reply route before the loop starts so a
+    // `DeferredGui` dispatch can always reach it.
+    runner.adopt_loop_tx(loop_tx.clone());
+    let reader = thread::Builder::new()
+        .name("rvf-l1-stdin".into())
+        .spawn(move || stdin_reader(input, &loop_tx));
+    if reader.is_err() {
+        eprintln!("ruviform-plugin-export: stdin reader spawn failed");
+        runner.normalize_all();
+        return ExitCode::FAILURE;
+    }
+
+    // GUI verbs the loop has dispatched but not yet answered — keyed
+    // by the marshal's `reply_id` so a `GuiReply` writes the `Reply`
+    // for exactly its command's `seq`/`instance`.
+    let mut pending_gui: HashMap<u64, PendingGui> = HashMap::new();
     loop {
-        let message = match wire::read_frame(input, &mut frame_buf) {
-            Ok(true) => match wire::decode(&frame_buf) {
-                Ok(message) => message,
-                Err(error) => {
-                    eprintln!("ruviform-plugin-export: undecodable frame: {error}");
+        // `outbound` is the frame to write this iteration — a command
+        // `Reply`, a doorbell `BlockDone`/`Reply`, or a deferred GUI
+        // verb's `Reply`. `None` means nothing to write: a deferred
+        // GUI marshal (its `Reply` comes with the `GuiReply`) or a
+        // doorbell the kind dropped.
+        let outbound = match loop_rx.recv() {
+            Ok(LoopMsg::Frame(message)) => match message {
+                Message::Command { seq, instance, cmd } => match runner.dispatch(instance, cmd) {
+                    DispatchOutcome::Answer(result) => Some(Message::Reply {
+                        seq,
+                        instance,
+                        result,
+                    }),
+                    DispatchOutcome::DeferredGui { reply_id, closing } => {
+                        pending_gui.insert(
+                            reply_id,
+                            PendingGui {
+                                seq,
+                                instance,
+                                closing,
+                            },
+                        );
+                        None
+                    }
+                },
+                // The doorbell `seq` space is disjoint from the command
+                // `seq` space by construction: the host sets
+                // `BLOCK_SEQ_FLAG` (`1 << 63`, `l1::data` in
+                // `ruviform-plugin-host`) on every `BlockIn` seq and
+                // demultiplexes the child's replies on that bit. The
+                // runner echoes the seq and instance verbatim —
+                // `BlockDone` on success, `Reply{seq, Err}` on rejection
+                // — or drops the doorbell (`block_in` → `None`, the
+                // video kind, which owns no doorbell data plane): no
+                // child-side partition work is needed either way.
+                Message::BlockIn { seq, instance } => runner.block_in(instance, seq),
+                Message::Shutdown => {
+                    runner.normalize_all();
+                    return ExitCode::SUCCESS;
+                }
+                // `Hello`/`Reply`/`BlockDone` are child → parent messages:
+                // receiving one inbound is a protocol violation. The
+                // diagnostic is a bounded kind label — a hostile payload
+                // (e.g. a max-size `Reply::State`) is never dumped whole.
+                _ => {
+                    eprintln!(
+                        "ruviform-plugin-export: protocol violation: inbound {}",
+                        inbound_label(&message)
+                    );
                     runner.normalize_all();
                     return ExitCode::FAILURE;
                 }
             },
-            Ok(false) => {
+            Ok(LoopMsg::GuiReply { reply_id, result }) => {
+                match pending_gui.remove(&reply_id) {
+                    Some(pending) => {
+                        let result = runner.gui_reply(pending.instance, pending.closing, result);
+                        Some(Message::Reply {
+                            seq: pending.seq,
+                            instance: pending.instance,
+                            result,
+                        })
+                    }
+                    // A `GuiReply` with no pending marshal is internal
+                    // bookkeeping drift, not wire traffic — drop it
+                    // rather than fail the child over a reply that
+                    // carries no host-visible frame.
+                    None => None,
+                }
+            }
+            Ok(LoopMsg::Eof) => {
                 // Clean EOF at a frame boundary — the parent is gone.
                 runner.normalize_all();
                 return ExitCode::SUCCESS;
             }
-            Err(error) => {
+            Ok(LoopMsg::IoError(error)) => {
                 eprintln!("ruviform-plugin-export: {error}");
                 runner.normalize_all();
                 return ExitCode::FAILURE;
             }
-        };
-        match message {
-            Message::Command { seq, instance, cmd } => {
-                let result = runner.dispatch(instance, cmd);
-                if wire::write_message(
-                    output,
-                    &Message::Reply {
-                        seq,
-                        instance,
-                        result,
-                    },
-                    encode_buf,
-                )
-                .is_err()
-                {
-                    eprintln!("ruviform-plugin-export: control-plane write failed");
-                    runner.normalize_all();
-                    return ExitCode::FAILURE;
-                }
-            }
-            // The doorbell `seq` space is disjoint from the command
-            // `seq` space by construction: the host sets
-            // `BLOCK_SEQ_FLAG` (`1 << 63`, `l1::data` in
-            // `ruviform-plugin-host`) on every `BlockIn` seq and
-            // demultiplexes the child's replies on that bit. The
-            // runner echoes the seq and instance verbatim —
-            // `BlockDone` on success, `Reply{seq, Err}` on rejection
-            // — or drops the doorbell (`block_in` → `None`, the
-            // video kind, which owns no doorbell data plane): no
-            // child-side partition work is needed either way.
-            Message::BlockIn { seq, instance } => {
-                if let Some(reply) = runner.block_in(instance, seq)
-                    && wire::write_message(output, &reply, encode_buf).is_err()
-                {
-                    eprintln!("ruviform-plugin-export: control-plane write failed");
-                    runner.normalize_all();
-                    return ExitCode::FAILURE;
-                }
-            }
-            Message::Shutdown => {
-                runner.normalize_all();
-                return ExitCode::SUCCESS;
-            }
-            // `Hello`/`Reply`/`BlockDone` are child → parent messages:
-            // receiving one inbound is a protocol violation. The
-            // diagnostic is a bounded kind label — a hostile payload
-            // (e.g. a max-size `Reply::State`) is never dumped whole.
-            _ => {
-                eprintln!(
-                    "ruviform-plugin-export: protocol violation: inbound {}",
-                    inbound_label(&message)
-                );
+            Ok(LoopMsg::DecodeError(error)) => {
+                eprintln!("ruviform-plugin-export: undecodable frame: {error}");
                 runner.normalize_all();
                 return ExitCode::FAILURE;
+            }
+            // Every sender is gone without a terminal frame — only
+            // reachable if the reader thread died mid-frame; treat as
+            // the transport failure it is.
+            Err(_) => {
+                eprintln!("ruviform-plugin-export: control channel closed");
+                runner.normalize_all();
+                return ExitCode::FAILURE;
+            }
+        };
+        let Some(message) = outbound else {
+            continue;
+        };
+        if wire::write_message(output, &message, encode_buf).is_err() {
+            eprintln!("ruviform-plugin-export: control-plane write failed");
+            runner.normalize_all();
+            return ExitCode::FAILURE;
+        }
+    }
+}
+
+/// The stdin reader thread body — decodes parent→child frames and
+/// pushes them onto the serve loop's channel in arrival order, then
+/// exits on a clean EOF, a decode failure, an I/O error, or the loop
+/// going away (its receiver dropped). Owning `input` here is what
+/// lets the command loop stay responsive: a blocking `read_frame`
+/// would otherwise park the whole loop — and with it every `BlockIn`
+/// doorbell — behind whatever the loop is currently doing.
+fn stdin_reader(mut input: impl Read, tx: &mpsc::Sender<LoopMsg>) {
+    let mut frame_buf = Vec::new();
+    loop {
+        match wire::read_frame(&mut input, &mut frame_buf) {
+            Ok(true) => match wire::decode(&frame_buf) {
+                Ok(message) => {
+                    if tx.send(LoopMsg::Frame(message)).is_err() {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    let _ = tx.send(LoopMsg::DecodeError(error.to_string()));
+                    return;
+                }
+            },
+            Ok(false) => {
+                let _ = tx.send(LoopMsg::Eof);
+                return;
+            }
+            Err(error) => {
+                let _ = tx.send(LoopMsg::IoError(error.to_string()));
+                return;
             }
         }
     }
@@ -586,6 +758,18 @@ struct Runner {
     /// identical to before. `Some` ⟹ a live pump; teardown joins it.
     #[cfg(windows)]
     gui: Option<gui::Ui>,
+    /// The serve loop's inbound-channel sender clone — the route a
+    /// deferred GUI marshal's `LoopMsg::GuiReply` takes back to the
+    /// command loop. `None` only before `adopt_loop_tx` runs (the
+    /// loop adopts it before the first dispatch, so a marshal always
+    /// finds `Some`).
+    #[cfg(windows)]
+    gui_reply_tx: Option<mpsc::Sender<LoopMsg>>,
+    /// Monotonic id source correlating a marshaled GUI verb with its
+    /// deferred `GuiReply` — one in-flight marshal per command, so
+    /// collisions are impossible while the map entry lives.
+    #[cfg(windows)]
+    next_gui_reply_id: u64,
     /// Shared `Event` decode scratch — `process_block` serves one
     /// block at a time, so a single buffer covers every instance.
     events_scratch: Vec<Event>,
@@ -645,16 +829,20 @@ impl Runner {
     /// `Scan`/registry verbs are runner-level, everything else goes to
     /// the entry the handle names — an unregistered handle is
     /// `Err(HostError::InvalidHandle)`, never a dead child.
-    fn dispatch(&mut self, instance: u32, command: WireCommand) -> Result<WireReply, HostError> {
+    fn dispatch(&mut self, instance: u32, command: WireCommand) -> DispatchOutcome {
         match command {
-            WireCommand::Scan => self.scan(),
+            WireCommand::Scan => DispatchOutcome::Answer(self.scan()),
             WireCommand::CreateInstance {
                 plugin_id,
                 shm_key,
                 in_depth,
                 out_depth,
-            } => self.create_instance(instance, &plugin_id, &shm_key, in_depth, out_depth),
-            WireCommand::DestroyInstance => self.destroy_instance(instance),
+            } => DispatchOutcome::Answer(
+                self.create_instance(instance, &plugin_id, &shm_key, in_depth, out_depth),
+            ),
+            WireCommand::DestroyInstance => {
+                DispatchOutcome::Answer(self.destroy_instance(instance))
+            }
             // The GUI verb family is runner-level — wire v6's
             // surface verbs, wire v8's `SetGuiFocusTarget`/
             // `SetGuiPopup` (Issue #630) and wire v17's
@@ -671,10 +859,10 @@ impl Runner {
             | WireCommand::SendGuiPointer { .. }
             | WireCommand::SetGuiFocusTarget { .. }
             | WireCommand::SetGuiPopup { .. }) => self.dispatch_gui(instance, gui_command),
-            instance_command => match self.instances.get_mut(&instance) {
+            instance_command => DispatchOutcome::Answer(match self.instances.get_mut(&instance) {
                 Some(entry) => entry.dispatch(instance_command),
                 None => Err(HostError::InvalidHandle),
-            },
+            }),
         }
     }
 
@@ -689,21 +877,23 @@ impl Runner {
     /// but `OpenGui` against a surface-less instance (`CloseGui`'s
     /// settled no-surface vocabulary, `InvalidValue`, generalized to
     /// the family) — then the marshal boundary: spawn the UI thread
-    /// lazily and hand the verb over. The `gui_handle` bookkeeping is
-    /// command-thread state: set on an `Opened` reply, cleared on a
-    /// successful `CloseGui`, so `gui_handle.is_some()` ⟹
-    /// `self.gui.is_some()`.
+    /// lazily and hand the verb over **without parking**.
+    ///
+    /// rf#1316: the marshal is asynchronous — the command loop keeps
+    /// serving `BlockIn` doorbells (and any later command) while the
+    /// plugin's editor hook runs on the UI thread, so an editor hook
+    /// that wedges stalls only this verb's `Reply`, never the audio
+    /// data plane. The `gui_handle` bookkeeping moved to
+    /// [`RunnerCore::gui_reply`], which runs when the deferred
+    /// `LoopMsg::GuiReply` lands — still before the `Reply` is
+    /// written, so the host-visible ordering is unchanged.
     #[cfg(windows)]
-    fn dispatch_gui(
-        &mut self,
-        instance: u32,
-        command: WireCommand,
-    ) -> Result<WireReply, HostError> {
+    fn dispatch_gui(&mut self, instance: u32, command: WireCommand) -> DispatchOutcome {
         let Some(entry) = self.instances.get_mut(&instance) else {
-            return Err(HostError::InvalidHandle);
+            return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
         };
         if entry.gui_handle.is_none() && !matches!(command, WireCommand::OpenGui { .. }) {
-            return Err(HostError::InvalidValue);
+            return DispatchOutcome::Answer(Err(HostError::InvalidValue));
         }
         // rf#1242: `OpenGui{Docked}` is a defined refusal that needs
         // no UI mechanism — reject it before the lazy UI-thread spawn
@@ -716,20 +906,55 @@ impl Runner {
                 ..
             }
         ) {
-            return Err(HostError::Unsupported);
+            return DispatchOutcome::Answer(Err(HostError::Unsupported));
         }
         let ui = match self.gui.as_mut() {
             Some(ui) => ui,
-            None => self.gui.insert(gui::Ui::spawn()?),
+            None => match gui::Ui::spawn() {
+                Ok(ui) => self.gui.insert(ui),
+                Err(error) => return DispatchOutcome::Answer(Err(error)),
+            },
         };
+        let Some(reply_tx) = self.gui_reply_tx.clone() else {
+            // `adopt_loop_tx` runs before the first dispatch, so a
+            // missing sender is internal drift — the defined Ipc
+            // vocabulary, never a panic.
+            return DispatchOutcome::Answer(Err(HostError::Ipc));
+        };
+        let reply_id = self.next_gui_reply_id;
+        self.next_gui_reply_id = self.next_gui_reply_id.wrapping_add(1);
         let closing = matches!(command, WireCommand::CloseGui);
-        let reply = ui.verb(instance, &mut *entry.instance, command)?;
-        match &reply {
-            WireReply::Opened { gui, .. } => entry.gui_handle = Some(*gui),
-            WireReply::Ok if closing => entry.gui_handle = None,
-            _ => {}
+        // The `&mut *entry.instance` borrow ends with this call — the
+        // UI thread's `SendPluginPtr` is the only handle the hook
+        // sees, and the command loop is free to run `process_host`
+        // (and any later command) concurrently per the plugin
+        // format's own process-vs-editor threading contract (rf#1316).
+        match ui.verb(instance, &mut *entry.instance, command, reply_id, reply_tx) {
+            Ok(()) => DispatchOutcome::DeferredGui { reply_id, closing },
+            Err(error) => DispatchOutcome::Answer(Err(error)),
         }
-        Ok(reply)
+    }
+
+    /// The deferred half of [`Runner::dispatch_gui`]'s bookkeeping —
+    /// runs on the command loop when the UI thread posts the verb's
+    /// `LoopMsg::GuiReply`, before the `Reply` is written. Sets
+    /// `gui_handle` on an `Opened`, clears it on a successful
+    /// `CloseGui`, exactly as the synchronous path did inline.
+    #[cfg(windows)]
+    fn gui_reply(
+        &mut self,
+        instance: u32,
+        closing: bool,
+        result: Result<WireReply, HostError>,
+    ) -> Result<WireReply, HostError> {
+        if let Some(entry) = self.instances.get_mut(&instance) {
+            match result.as_ref().ok() {
+                Some(WireReply::Opened { gui, .. }) => entry.gui_handle = Some(*gui),
+                Some(WireReply::Ok) if closing => entry.gui_handle = None,
+                _ => {}
+            }
+        }
+        result
     }
 
     /// The non-Windows counterpart: once the handle resolves, every
@@ -737,16 +962,12 @@ impl Runner {
     /// non-support vocabulary matching the unadvertised bit (a verb
     /// sent anyway still gets a defined answer).
     #[cfg(not(windows))]
-    fn dispatch_gui(
-        &mut self,
-        instance: u32,
-        _command: WireCommand,
-    ) -> Result<WireReply, HostError> {
-        if self.instances.contains_key(&instance) {
+    fn dispatch_gui(&mut self, instance: u32, _command: WireCommand) -> DispatchOutcome {
+        DispatchOutcome::Answer(if self.instances.contains_key(&instance) {
             Err(HostError::Unsupported)
         } else {
             Err(HostError::InvalidHandle)
-        }
+        })
     }
 
     /// `Scan`: enumerate every factory's descriptor →
@@ -892,8 +1113,23 @@ impl Runner {
 }
 
 impl RunnerCore for Runner {
-    fn dispatch(&mut self, instance: u32, command: WireCommand) -> Result<WireReply, HostError> {
+    fn dispatch(&mut self, instance: u32, command: WireCommand) -> DispatchOutcome {
         Runner::dispatch(self, instance, command)
+    }
+
+    #[cfg(windows)]
+    fn gui_reply(
+        &mut self,
+        instance: u32,
+        closing: bool,
+        result: Result<WireReply, HostError>,
+    ) -> Result<WireReply, HostError> {
+        Runner::gui_reply(self, instance, closing, result)
+    }
+
+    #[cfg(windows)]
+    fn adopt_loop_tx(&mut self, tx: mpsc::Sender<LoopMsg>) {
+        self.gui_reply_tx = Some(tx);
     }
 
     fn block_in(&mut self, instance: u32, seq: u64) -> Option<Message> {
@@ -1504,8 +1740,10 @@ impl RunnerCore for VideoRunner {
     /// `InvalidHandle`, registered → the entry catch-all's
     /// `Unsupported`), exactly as `CreateVideoInstance` does on an
     /// audio runner.
-    fn dispatch(&mut self, instance: u32, command: WireCommand) -> Result<WireReply, HostError> {
-        match command {
+    fn dispatch(&mut self, instance: u32, command: WireCommand) -> DispatchOutcome {
+        // A video child owns no GUI marshal seam — every command
+        // answers inline, so `DeferredGui` is unreachable here.
+        DispatchOutcome::Answer(match command {
             WireCommand::Scan => self.scan(),
             WireCommand::CreateVideoInstance {
                 plugin_id,
@@ -1517,7 +1755,7 @@ impl RunnerCore for VideoRunner {
                 Some(entry) => entry.dispatch(instance_command),
                 None => Err(HostError::InvalidHandle),
             },
-        }
+        })
     }
 
     fn block_in(&mut self, _instance: u32, _seq: u64) -> Option<Message> {
