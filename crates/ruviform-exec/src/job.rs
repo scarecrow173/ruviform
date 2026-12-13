@@ -34,8 +34,8 @@
 //!   body (typically an `OfflineDriver` run checking the token at
 //!   chunk boundaries, or an I/O loop calling
 //!   [`JobScope::is_cancelled`]) decides when to unwind.
-//! - The state reaches `Finished` only when the worker thread has
-//!   exited — all resources the body owned are released by then.
+//! - `Finished` means the body has returned or unwound and the outcome
+//!   is fixed; the final event and thread exit may still be pending.
 //! - [`wait`](OfflineJob::wait) joins the worker and yields the
 //!   operation result; [`try_wait`](OfflineJob::try_wait) is the
 //!   non-blocking variant, [`detach`](OfflineJob::detach) abandons the
@@ -73,9 +73,9 @@ pub(crate) const EVENT_CAPACITY: usize = 64;
 
 /// Coarse lifecycle state of an [`OfflineJob`].
 ///
-/// `Finished` is terminal and means the worker thread has exited; it is
-/// set before the operation result is published, so a `Finished` job is
-/// immediately `wait`-able without blocking.
+/// `Finished` is terminal. The operation outcome is fixed; the worker
+/// may still be delivering the terminal event. A pool worker can then
+/// process additional jobs.
 ///
 /// **RT contract:** non-RT only — `Copy` value.
 #[non_exhaustive]
@@ -86,12 +86,13 @@ pub enum JobState {
     /// [`QueuedJob`](crate::QueuedJob) — [`OfflineJob`] spawns its body
     /// immediately and never reports `Queued`.
     Queued,
-    /// The operation body is executing.
+    /// A worker has claimed the job. For queued jobs, `Started` marks
+    /// entry into the body after the final cancellation check.
     #[default]
     Running,
     /// Cancellation was requested; the body has not unwound yet.
     Cancelling,
-    /// The worker thread exited; the result is retrievable.
+    /// The body has returned, unwound, or was skipped; the result is fixed.
     Finished,
 }
 
@@ -138,7 +139,7 @@ pub enum JobEvent {
         /// Total units scheduled (`0` = indeterminate).
         total: u64,
     },
-    /// The worker exited; carries the coarse outcome.
+    /// The operation ended; carries the coarse outcome.
     Finished {
         /// How the job ended.
         outcome: JobOutcome,
@@ -283,6 +284,21 @@ pub(crate) fn state_from_u8(value: u8) -> JobState {
     }
 }
 
+/// Include cancellation requested through a cloned token without
+/// mutating state from a reader. A concurrent finish takes precedence.
+pub(crate) fn observed_state(state: &AtomicU8, cancel: &CancellationToken) -> JobState {
+    let current = state_from_u8(state.load(Ordering::Acquire));
+    if matches!(current, JobState::Queued | JobState::Running) && cancel.is_cancelled() {
+        if state.load(Ordering::Acquire) == STATE_FINISHED {
+            JobState::Finished
+        } else {
+            JobState::Cancelling
+        }
+    } else {
+        current
+    }
+}
+
 /// Shared cancel body for [`OfflineJob`] and
 /// [`QueuedJob`](crate::QueuedJob): sets the token, then moves
 /// `Queued`/`Running` → `Cancelling`. `Finished` and an
@@ -304,12 +320,13 @@ pub(crate) fn request_cancel(cancel: &CancellationToken, state: &AtomicU8) {
 }
 
 impl<T, E> OfflineJob<T, E> {
-    /// Observed lifecycle state — non-blocking atomic read.
+    /// Non-blocking snapshot including cancellation requested via a
+    /// cloned token. A terminal outcome always takes precedence.
     ///
     /// **RT contract:** non-RT only.
     #[must_use]
     pub fn state(&self) -> JobState {
-        state_from_u8(self.state.load(Ordering::Acquire))
+        observed_state(&self.state, &self.cancel)
     }
 
     /// `true` when [`state`](Self::state) reports `Finished`.

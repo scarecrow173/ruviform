@@ -63,7 +63,7 @@ use std::thread::JoinHandle;
 
 use crate::job::{
     EVENT_CAPACITY, JobError, JobEvent, JobOutcome, JobScope, JobState, STATE_FINISHED,
-    STATE_QUEUED, request_cancel, state_from_u8,
+    STATE_QUEUED, STATE_RUNNING, observed_state, request_cancel,
 };
 use crate::{CancellationToken, Progress};
 
@@ -239,7 +239,20 @@ fn run_job<F, T, E>(
     T: Send + 'static,
     E: Send + 'static,
 {
-    let (outcome, result) = if scope.is_cancelled() {
+    // The handle can win the claim by moving Queued to Cancelling.
+    // Token clones (including shutdown) never update the state, so
+    // recheck after claiming. Later cancellation is cooperative.
+    let skip = scope.is_cancelled()
+        || state
+            .compare_exchange(
+                STATE_QUEUED,
+                STATE_RUNNING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        || scope.is_cancelled();
+    let (outcome, result) = if skip {
         // Cancelled while still queued: skip the body entirely — the
         // whole point of queue-level cancellation. There is no
         // operation error to preserve, hence `JobError::Cancelled`.
@@ -595,12 +608,13 @@ impl<T, E> QueuedJob<T, E> {
     /// Observed lifecycle state — `Queued` while waiting for a worker,
     /// then `Running`/`Cancelling`/`Finished` exactly like
     /// [`OfflineJob::state`](crate::OfflineJob::state). Non-blocking
-    /// atomic read.
+    /// snapshot. Token cancellation is visible even when requested
+    /// through a clone or executor shutdown.
     ///
     /// **RT contract:** non-RT only.
     #[must_use]
     pub fn state(&self) -> JobState {
-        state_from_u8(self.state.load(Ordering::Acquire))
+        observed_state(&self.state, &self.cancel)
     }
 
     /// `true` when [`state`](Self::state) reports `Finished`.
