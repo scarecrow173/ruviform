@@ -1,0 +1,99 @@
+== merge_normal_playback_satisfies_fail_safe_without_crossing_live_order ==
+[test] $ cargo test --locked -p ruviform-plugin-core merge_normal_playback_satisfies_fail_safe_without_crossing_live_order
+   Compiling ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-core)
+warning: function `event_ledger_key` is never used
+   --> crates\ruviform-plugin-core\src\event.rs:490:4
+    |
+490 | fn event_ledger_key(event: Event) -> Option<NoteIdentity> {
+    |    ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `event_is_note_off` is never used
+   --> crates\ruviform-plugin-core\src\event.rs:499:4
+    |
+499 | fn event_is_note_off(event: Event) -> bool {
+    |    ^^^^^^^^^^^^^^^^^
+
+warning: function `event_is_note_on` is never used
+   --> crates\ruviform-plugin-core\src\event.rs:508:4
+    |
+508 | fn event_is_note_on(event: Event) -> bool {
+    |    ^^^^^^^^^^^^^^^^
+
+warning: `ruviform-plugin-core` (lib) generated 3 warnings
+warning: `ruviform-plugin-core` (lib test) generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.09s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
+
+running 1 test
+test event::tests::merge_normal_playback_satisfies_fail_safe_without_crossing_live_order ... FAILED
+
+failures:
+
+---- event::tests::merge_normal_playback_satisfies_fail_safe_without_crossing_live_order stdout ----
+
+thread 'event::tests::merge_normal_playback_satisfies_fail_safe_without_crossing_live_order' (55280) panicked at crates\ruviform-plugin-core\src\event.rs:1342:9:
+assertion `left == right` failed
+  left: [0, 1, 1]
+ right: [1, 1, 0]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    event::tests::merge_normal_playback_satisfies_fail_safe_without_crossing_live_order
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 242 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p ruviform-plugin-core --lib`
+[test] ERROR task failed
+exit=101
+== merge_generated_authored_interleave_satisfies_fail_safe_chain ==
+[test] $ cargo test --locked -p ruviform-plugin-core merge_generated_authored_interleave_satisfies_fail_safe_chain
+warning: function `event_ledger_key` is never used
+   --> crates\ruviform-plugin-core\src\event.rs:490:4
+    |
+490 | fn event_ledger_key(event: Event) -> Option<NoteIdentity> {
+    |    ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `event_is_note_off` is never used
+   --> crates\ruviform-plugin-core\src\event.rs:499:4
+    |
+499 | fn event_is_note_off(event: Event) -> bool {
+    |    ^^^^^^^^^^^^^^^^^
+
+warning: function `event_is_note_on` is never used
+   --> crates\ruviform-plugin-core\src\event.rs:508:4
+    |
+508 | fn event_is_note_on(event: Event) -> bool {
+    |    ^^^^^^^^^^^^^^^^
+
+warning: `ruviform-plugin-core` (lib) generated 3 warnings
+warning: `ruviform-plugin-core` (lib test) generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.33s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
+
+running 1 test
+test event::tests::merge_generated_authored_interleave_satisfies_fail_safe_chain ... FAILED
+
+failures:
+
+---- event::tests::merge_generated_authored_interleave_satisfies_fail_safe_chain stdout ----
+
+thread 'event::tests::merge_generated_authored_interleave_satisfies_fail_safe_chain' (34660) panicked at crates\ruviform-plugin-core\src\event.rs:1374:9:
+assertion `left == right` failed
+  left: [0, 0, 1, 1]
+ right: [1, 1, 0, 0]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    event::tests::merge_generated_authored_interleave_satisfies_fail_safe_chain
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 242 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p ruviform-plugin-core --lib`
+[test] ERROR task failed
+exit=101

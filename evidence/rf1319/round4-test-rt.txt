@@ -1,0 +1,1912 @@
+[test-rt] $ cargo test --workspace rt_
+   Compiling ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-host)
+   Compiling ruviform-plugin-export v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-export)
+warning: function `frames_to_duration` is never used
+   --> vendor\cpal-0.18.2\src\host\mod.rs:242:15
+    |
+242 | pub(crate) fn frames_to_duration(
+    |               ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `get_available_frames` is never used
+   --> vendor\cpal-0.18.2\src\host\wasapi\stream.rs:614:4
+    |
+614 | fn get_available_frames(stream: &StreamInner) -> Result<FrameCount, Error> {
+    |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: `cpal` (lib) generated 2 warnings
+   Compiling ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-test-vst3)
+   Compiling ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-test-clap)
+   Compiling ruviform-plugin-ofx v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-ofx)
+   Compiling ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-audio-plugin-bridge)
+   Compiling ruviform-audio-test v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-audio-test)
+   Compiling ruviform-plugin-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-vst3)
+   Compiling ruviform-plugin-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-clap)
+   Compiling ruviform-poc-native-dock v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-poc-native-dock)
+   Compiling ruviform-io-wav v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-io-wav)
+   Compiling ruviform-plugin-dock-test v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-dock-test)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 39.20s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio-cf353f6a82f3b76b.exe)
+
+running 8 tests
+test nonfinite_output::tests::rt_terminal_nonfinite_output_no_alloc ... ok
+test tests::rt_callback_path_no_alloc ... ok
+test tests::rt_plan_active_no_alloc ... ok
+test tests::rt_plan_drop_retire_no_alloc ... ok
+test tests::rt_plan_swap_retire_no_alloc ... ok
+test tests::rt_session_nonfinite_output_path_no_alloc ... ok
+test tests::rt_fn_node_pull_no_alloc ... ok
+test tests::rt_denormal_flush_no_alloc ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.00s
+
+     Running tests\alternate_evaluation.rs (target\debug\deps\alternate_evaluation-b6c661eddf0abdbd.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\legacy_golden.rs (target\debug\deps\legacy_golden-4927fad051972d24.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\render.rs (target\debug\deps\render-0ab3ebd3d8e09831.exe)
+
+running 1 test
+test of03_events_loop_transport_order ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.01s
+
+     Running tests\terminal_nonfinite.rs (target\debug\deps\terminal_nonfinite-8f754c11137c9d49.exe)
+
+running 2 tests
+test rt_terminal_nonfinite_processor_no_alloc ... ok
+test terminal_nonfinite_processor_reconfigures_through_non_rt_republish ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\typed_activation.rs (target\debug\deps\typed_activation-fcc41dcbadfe800f.exe)
+
+running 1 test
+test g2_04_rt_runtime_is_send_not_sync ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\typed_compiler.rs (target\debug\deps\typed_compiler-95d8fff930f7caf7.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests\typed_feedback_plan.rs (target\debug\deps\typed_feedback_plan-5091d595b7850c77.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\typed_loop_assessment.rs (target\debug\deps\typed_loop_assessment-1a0741c12e39637e.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.00s
+
+     Running tests\typed_probe.rs (target\debug\deps\typed_probe-5af2be598a546e6f.exe)
+
+running 3 tests
+test capability_report_classifies_and_is_deterministic ... ok
+test rt_probe_process_allocates_nothing ... ok
+test capture_restarts_with_fresh_budget_under_restart_policy ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.01s
+
+     Running tests\typed_probe_source.rs (target\debug\deps\typed_probe_source-77adc916ec4675e5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\typed_probe_time.rs (target\debug\deps\typed_probe_time-17d795a4c30a4dbd.exe)
+
+running 1 test
+test set_clock_mark_is_alloc_free_on_rt_path ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.00s
+
+     Running tests\typed_probe_time_align.rs (target\debug\deps\typed_probe_time_align-d763ab4f0831edd9.exe)
+
+running 1 test
+test rt_capture_process_allocates_nothing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests\typed_runtime.rs (target\debug\deps\typed_runtime-935dc0d6e699dfda.exe)
+
+running 1 test
+test rt_typed_process_no_alloc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio_analysis-84dfc73f9b5dcb23.exe)
+
+running 3 tests
+test level::tests::rt_process_allocates_nothing ... ok
+test spectrum::tests::rt_process_allocates_nothing ... ok
+test spectrum::tests::short_input_zero_pads_and_long_input_truncates ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio_core-46be6155c2db2315.exe)
+
+running 10 tests
+test tests::device_contract::port_traits_compose_as_send_boxed_trait_objects ... ok
+test tests::rt_interleaved_roundtrip_via_views ... ok
+test midi_output::tests::port_traits_compose_as_boxed_trait_objects ... ok
+test planar::tests::rt_planar_read_view_construction_and_access ... ok
+test buffer::tests::rt_view_mut_try_new_feeds_interleaved_boundary_write ... ok
+test tests::rt_sample_index_media_time_conversion ... ok
+test tests::rt_view_channel_access ... ok
+test format::tests::integer_encodings_report_width_and_sign ... ok
+test tests::device_contract::mock_backend_walks_the_port_flow ... ok
+test planar::tests::rt_planar_write_view_construction_and_access ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 60 filtered out; finished in 0.08s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio_device-d814ada87446288f.exe)
+
+running 4 tests
+test wasapi_input::tests::timestamp_types_align_with_port_contract ... ok
+test wasapi_input::tests::rt_wasapi_packet_path_allocates_nothing ... ok
+test stream::tests::rt_input_callback_path_allocates_nothing ... ok
+test stream::tests::rt_output_callback_path_allocates_nothing ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 87 filtered out; finished in 0.00s
+
+     Running tests\mock_backend.rs (target\debug\deps\mock_backend-341f0eb5346cc95d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\mock_input_backend.rs (target\debug\deps\mock_input_backend-771b613f74fa4873.exe)
+
+running 2 tests
+test rt_input_callback_handoff_allocates_nothing ... ok
+test rt_input_callback_queue_pressure_stays_bounded ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\real_input_e2e.rs (target\debug\deps\real_input_e2e-390d41a60f90a0eb.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\virtual_endpoint.rs (target\debug\deps\virtual_endpoint-4766ffad6ba40614.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio_plugin_bridge-f5f02b8c270c827e.exe)
+
+running 3 tests
+test bus::tests::bus_to_port_def_maps_role_layout_activation ... ok
+test control_delivery::tests::block_rate_always_accepted_on_transport_frame ... ok
+test control_delivery::tests::non_transport_domain_rejects_at_frame_granular_class ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out; finished in 0.00s
+
+     Running tests\control_chunk_delivery.rs (target\debug\deps\control_chunk_delivery-9021677c72ae34fc.exe)
+
+running 1 test
+test rt_chunk_plan_merge_process_does_not_alloc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.01s
+
+     Running tests\control_delivery_poc.rs (target\debug\deps\control_delivery_poc-035228f67de3214e.exe)
+
+running 1 test
+test rt_control_delivery_poc_paths_do_not_allocate ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\detach_receipt.rs (target\debug\deps\detach_receipt-f2090d62417ab35f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\e2e.rs (target\debug\deps\e2e-b479f0fcb3f77cb9.exe)
+
+running 4 tests
+test musical_transport_reaches_plugin_with_plan_ppqn_and_tempo ... ok
+test musical_transport_loop_wrap_is_rederived_per_span ... ok
+test event_offsets_are_process_start_relative ... ok
+test musical_transport_negative_controls_do_not_invent_musical_time ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.02s
+
+     Running tests\frame_base.rs (target\debug\deps\frame_base-f1588d3d9fa794c0.exe)
+
+running 1 test
+test device_restart_rebases_epoch_not_frame_base ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\frame_indexed_pcm.rs (target\debug\deps\frame_indexed_pcm-7b06c00944e06ad2.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+
+     Running tests\midi_delivery.rs (target\debug\deps\midi_delivery-2c4433d598225159.exe)
+
+running 1 test
+test rt_midi_delivery_collect_and_merge_no_alloc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests\midi_wiring.rs (target\debug\deps\midi_wiring-a8c768202b5f52b9.exe)
+
+running 3 tests
+test rt_install_boundary_chase_no_alloc ... ok
+test rt_midi_wiring_no_alloc ... ok
+test loop_wrap_restores_loop_start_controller_state ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.01s
+
+     Running tests\offline_attestation.rs (target\debug\deps\offline_attestation-696b57d0eb33b9a2.exe)
+
+running 1 test
+test runtime_transport_program_digest_match_is_exact_and_fail_closed ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests\param_delivery.rs (target\debug\deps\param_delivery-c99769c6aa1a7609.exe)
+
+running 2 tests
+test rt_param_dispatch_no_alloc ... ok
+test rt_stale_capability_plan_is_filtered_and_reported ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.01s
+
+     Running tests\process_result_observability.rs (target\debug\deps\process_result_observability-2c1a7f5c780c0d77.exe)
+
+running 4 tests
+test rt_transport_diagnostics_enabled_process_does_not_alloc ... ok
+test rt_transport_diagnostics_disabled_process_does_not_alloc ... ok
+test transport_diagnostics_exposes_exact_and_legacy_conversion ... ok
+test transport_diagnostics_loss_is_explicit ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.01s
+
+     Running tests\scheduled_control.rs (target\debug\deps\scheduled_control-cac436c38ecc4736.exe)
+
+running 2 tests
+test rt_scheduled_group_drain_stage_apply_report_no_alloc ... ok
+test scheduled_group_rt_failure_rows_have_no_partial_commit ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.03s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_audio_test-5c799296a377b9a5.exe)
+
+running 2 tests
+test clock_intervals::tests::short_interval_is_reported_unfittable ... ok
+test clock_fit::tests::alpha_beta_tracks_drift_at_short_horizon ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out; finished in 0.00s
+
+     Running tests\backend.rs (target\debug\deps\backend-d210684dc388e719.exe)
+
+running 1 test
+test start_and_stop_faults ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\backend_faults.rs (target\debug\deps\backend_faults-7c5a550a5294299e.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+
+     Running tests\clock.rs (target\debug\deps\clock-a3a2cb59813fc45a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\cpal_wasapi_clock_probe.rs (target\debug\deps\cpal_wasapi_clock_probe-7850eadfb6aa2cea.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\metadata.rs (target\debug\deps\metadata-fd9eb9a9a8b8b191.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests\midi.rs (target\debug\deps\midi-ec47d9c90d7148f4.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\midi_faults.rs (target\debug\deps\midi_faults-f32093a0ddfa5f45.exe)
+
+running 1 test
+test read_faults_report_in_arm_order_then_invalidate ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\native_wasapi_clock_probe.rs (target\debug\deps\native_wasapi_clock_probe-45cc243f1d0530b9.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\nonfinite_policy.rs (target\debug\deps\nonfinite_policy-ad875e220bf809d4.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\oracle.rs (target\debug\deps\oracle-e6cecbb5d18fe800.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running tests\os_endpoint.rs (target\debug\deps\os_endpoint-55315a3dd39762c4.exe)
+
+running 2 tests
+test backend_trace_standard_miniport_binary_decode_is_distinct ... ok
+test miniport_lifecycle_decode_counts_xrun_and_standard_ordinals ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.00s
+
+     Running tests\pcm.rs (target\debug\deps\pcm-d039b06c0c5a03a7.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\pipeline_input.rs (target\debug\deps\pipeline_input-33647fdc98bf749c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\pipeline_midi.rs (target\debug\deps\pipeline_midi-f425cc057e4e297c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\pipeline_output.rs (target\debug\deps\pipeline_output-ce126ce8b5491ccb.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\resample_compare.rs (target\debug\deps\resample_compare-15a7313f34455745.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests\rt_contract.rs (target\debug\deps\rt_contract-fcbf90d04716cf51.exe)
+
+running 9 tests
+test rt_pcm_fill_does_not_alloc ... ok
+test rt_trace_sink_span_direct_does_not_alloc ... ok
+test rt_virtual_clock_reads_do_not_alloc ... ok
+test rt_scheduler_callback_and_trace_sink_do_not_alloc ... ok
+test rt_scripted_backend_output_pump_does_not_alloc ... ok
+test rt_scripted_backend_input_pump_does_not_alloc ... ok
+test rt_pipeline_output_session_pump_does_not_alloc ... ok
+test rt_pipeline_midi_collect_does_not_alloc ... ok
+test rt_pipeline_input_capture_and_process_does_not_alloc ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_cli_sample-ca3a8847f50e1223.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\ruviform_cli_sample-8307b075571003bb.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\cli_e2e.rs (target\debug\deps\cli_e2e-a833fb917db20342.exe)
+
+running 1 test
+test run_streams_jsonl_events_on_stderr_and_report_on_stdout ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.99s
+
+     Running tests\pipeline.rs (target\debug\deps\pipeline-7ff8ed6e173263b0.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_dsp-4de477ddbf73f433.exe)
+
+running 2 tests
+test tests::rt_process_paths_do_not_allocate ... ok
+test nonfinite::tests::rt_boundary_inspect_does_not_allocate ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_edit-2d95505439aa2da2.exe)
+
+running 9 tests
+test model::tests::insert_clip_propagates_time_overflow ... ok
+test model::tests::insert_clip_rejects_base_collapsed_ranges ... ok
+test model::tests::insert_clip_rejects_kind_mismatch_and_bad_attributes ... ok
+test model::tests::insert_clip_rejects_non_positive_duration ... ok
+test eval::tests::overlap_on_equal_start_resolves_to_later_insertion ... ok
+test eval::tests::trim_clip_onto_equal_start_resolves_to_later_insertion ... ok
+test eval::tests::move_clip_onto_equal_start_resolves_to_later_insertion ... ok
+test model::tests::insert_clip_rejects_range_longer_than_source ... ok
+test model::tests::insert_clip_sorts_by_start_and_normalizes_range ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_exec-ff4ad461cf1aa8bf.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 39 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_ffi_poc-b9a70a8880ed49cf.exe)
+
+running 1 test
+test ffi_boundary_tests::bridge_versions_report_luau_revision ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\bridge.rs (target\debug\deps\bridge-5c44015d20611253.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests\faults.rs (target\debug\deps\faults-5045ba9fdeec643a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_graph-81d97e535d408fba.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\feedback_ex.rs (target\debug\deps\feedback_ex-39e4ee45af7d139b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
+
+     Running tests\poc_ex.rs (target\debug\deps\poc_ex-6b00a354e6b0d8d4.exe)
+
+running 1 test
+test poc_ex_001_port_attributes_are_orthogonal_and_preserved ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_io_archive-402f5c51dd7d984b.exe)
+
+running 1 test
+test extract::session::tests::abort_failure_produces_a_recovery_handle ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.00s
+
+     Running tests\extract_staging.rs (target\debug\deps\extract_staging-6f473f040d4f65fc.exe)
+
+running 1 test
+test abort_removes_the_staging_root ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.02s
+
+     Running tests\extract_tar.rs (target\debug\deps\extract_tar-3281ee033ddfdd6b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\extract_zip.rs (target\debug\deps\extract_zip-7b122d543672e2a0.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s
+
+     Running tests\formal_archive.rs (target\debug\deps\formal_archive-f6fb10066b40095c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.00s
+
+     Running tests\tar_reader.rs (target\debug\deps\tar_reader-9cf806b3e736edca.exe)
+
+running 1 test
+test short_payload_is_truncated_and_fails_reader ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 44 filtered out; finished in 0.00s
+
+     Running tests\tar_writer.rs (target\debug\deps\tar_writer-c63b75f76d66fb38.exe)
+
+running 1 test
+test short_payload_finish_is_size_mismatch_and_poisons ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\zip_reader.rs (target\debug\deps\zip_reader-7b5fe6c468170d65.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.00s
+
+     Running tests\zip_writer.rs (target\debug\deps\zip_writer-0a4eed8b9c010e21.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_io_avi-e0b164a366122a68.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\avi.rs (target\debug\deps\avi-7700e89f2ac40959.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_io_compression-45ff29f76f863880.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\api_surface.rs (target\debug\deps\api_surface-4167b7838969780d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\composition.rs (target\debug\deps\composition-85cd2b21f451f22b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\decoder_contract.rs (target\debug\deps\decoder_contract-cf6a193e31dba593.exe)
+
+running 2 tests
+test zstd::short_fill_bufread_roundtrip ... ok
+test gzip::short_fill_bufread_roundtrip ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.00s
+
+     Running tests\deflate_format.rs (target\debug\deps\deflate_format-fe647aed52faf276.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\encoder_contract.rs (target\debug\deps\encoder_contract-daf783f0bec5f6a8.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.00s
+
+     Running tests\gzip_format.rs (target\debug\deps\gzip_format-c6ef7713d5aca3ac.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.00s
+
+     Running tests\zstd_format.rs (target\debug\deps\zstd_format-3a4d5e626e932d17.exe)
+
+running 1 test
+test roundtrip_through_short_fill ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 33 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_io_e2e-293bf66270036dd5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\archive_compression_staged.rs (target\debug\deps\archive_compression_staged-5617bb12c87b996f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests\corpus_replay.rs (target\debug\deps\corpus_replay-17c7fb7c255f2b32.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\extraction.rs (target\debug\deps\extraction-9334b407b452e1b6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests\fault_boundary.rs (target\debug\deps\fault_boundary-3f2ef590ef38f7f6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests\fault_seam.rs (target\debug\deps\fault_seam-6e25a972978b5aa3.exe)
+
+running 1 test
+test abort_with_unknown_cleanup_reports_unknown_temp_state ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\large_staged.rs (target\debug\deps\large_staged-ee252ede30778b13.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\negative_fuzz.rs (target\debug\deps\negative_fuzz-5f8356544cecb701.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests\os_fs_probe.rs (target\debug\deps\os_fs_probe-eafd47e0640b2168.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\rooted_boundary.rs (target\debug\deps\rooted_boundary-9f8a3f469a69a342.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\staged_lifecycle.rs (target\debug\deps\staged_lifecycle-012250b084f8d24a.exe)
+
+running 2 tests
+test unsealed_drop_best_effort_removes_temp ... ok
+test sealed_abort_leaves_no_destination_and_removes_temp ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.01s
+
+     Running tests\structured_formats_staged.rs (target\debug\deps\structured_formats_staged-49517ef1143eccbb.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\structured_staged.rs (target\debug\deps\structured_staged-cf015d7429197787.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests\wav_fault.rs (target\debug\deps\wav_fault-5ac2d8631179080a.exe)
+
+running 2 tests
+test abort_after_finalize_never_publishes ... ok
+test muxer_drop_best_effort_finalize_is_not_completion_evidence ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.03s
+
+     Running tests\wav_golden.rs (target\debug\deps\wav_golden-02fdb7b76f4726d0.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\wav_staged.rs (target\debug\deps\wav_staged-6640b893370741ba.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_io_file-eb1af0a80a8343ff.exe)
+
+running 3 tests
+test staged::tests::abort_removes_temp_and_leaves_destination ... ok
+test staged::tests::abort_failure_returns_handle ... ok
+test rooted::tests::metadata_self_and_dir_report_dir_kind ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 0.00s
+
+     Running tests\os_publish.rs (target\debug\deps\os_publish-d01a1309d8f64170.exe)
+
+running 3 tests
+test abort_removes_temp ... ok
+test publish_best_effort_visibility_still_atomic_primitive ... ok
+test publish_best_effort_reports_no_evidence ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests\rooted_read.rs (target\debug\deps\rooted_read-5b0fe284622b9f64.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_io_structured-53e9d5d9168ded83.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\api_surface.rs (target\debug\deps\api_surface-c6eae1995bb7f454.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\formal_structured.rs (target\debug\deps\formal_structured-020a78996ac29cb8.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 35 filtered out; finished in 0.00s
+
+     Running tests\structured.rs (target\debug\deps\structured-f11e41cf1a6b4005.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_io_symphonia-bdb50c046f8c3705.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+
+     Running tests\borrowed.rs (target\debug\deps\borrowed-1eedc0efdd2c1951.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running tests\mp4.rs (target\debug\deps\mp4-415456a22f33c0c8.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\observation_example.rs (target\debug\deps\observation_example-3bfe911c3c648a8f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\wav_decode_poc.rs (target\debug\deps\wav_decode_poc-95efd01df7cd0761.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_io_wav-378ae42e68cea6e6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\contract.rs (target\debug\deps\contract-85a4cc663ebb4b60.exe)
+
+running 1 test
+test staged_abort_preserves_existing_destination ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.01s
+
+     Running tests\formal_wav.rs (target\debug\deps\formal_wav-a57fdad39516c81c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\roundtrip.rs (target\debug\deps\roundtrip-72986f422faef79b.exe)
+
+running 1 test
+test roundtrip_short_file ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_math-da62ed26841627db.exe)
+
+running 1 test
+test dsp::tests::rt_dsp_kernels_no_alloc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.00s
+
+     Running tests\simd_equiv.rs (target\debug\deps\simd_equiv-a6d77827710148ec.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_media_core-aab6bbe1ec17efbe.exe)
+
+running 40 tests
+test transport_schedule::tests::engine_frame_offsets_are_epoch_scoped ... ok
+test tests::rt_checked_arithmetic ... ok
+test clock_sync::tests::evaluate_sync_native_only_and_aligned_short_circuit ... ok
+test midi::tests::rt_ledger_no_alloc ... ok
+test transport_schedule::tests::degraded_apply_records_deferred_receipt ... ok
+test transport_schedule::tests::identical_plan_reinstall_is_a_noop ... ok
+test transport_schedule::tests::device_restart_vs_seek_distinct_epoch_generation ... ok
+test midi2::tests::rt_mpe_allocator_no_alloc ... ok
+test music::tests::rt_queries_no_alloc ... ok
+test midi2::tests::rt_ump_encode_no_alloc ... ok
+test tests::rt_convert_exact_and_rounding ... ok
+test tests::rt_cross_base_ordering ... ok
+test transport_schedule::tests::install_rejects_same_generation_different_plan ... ok
+test transport_schedule::tests::legacy_past_pending_applies_at_callback_start ... ok
+test transport_schedule::tests::pending_budget_rejects_overflow ... ok
+test transport_schedule::tests::plan_builder_carries_musical_halves_independently ... ok
+test transport_schedule::tests::loop_wrap_splits_at_end ... ok
+test transport_schedule::tests::min_frames_violation_degraded_defers_first_wrap_then_faults ... ok
+test midi2::tests::rt_ump_decode_no_alloc ... ok
+test transport_schedule::tests::scheduled_device_restart_rejects_stale_epoch_without_apply ... ok
+test transport_schedule::tests::scheduled_future_items_apply_exact_frame_in_fifo_order ... ok
+test midi2::tests::rt_transcode_to_midi1_no_alloc ... ok
+test tests::rt_drop_frame_roundtrip ... ok
+test timed_input::tests::rt_map_stamp_no_alloc ... ok
+test transport_schedule::tests::legal_span_len_partitions ... ok
+test transport_schedule::tests::play_then_seek_receipt_lifecycle ... ok
+test transport_schedule::tests::preflight_rejects_illegal_apply_under_exact ... ok
+test transport_schedule::tests::scheduled_single_item_boundary_fault_echoes_correlation_token ... ok
+test transport_schedule::tests::scheduled_group_public_contract_echoes_absolute_frame_and_token ... ok
+test transport_schedule::tests::rt_device_restart_no_alloc ... ok
+test transport_schedule::tests::partition_chunks_cover_len ... ok
+test transport_schedule::tests::rt_scheduled_group_stage_and_apply_no_alloc ... ok
+test transport_schedule::tests::same_frame_events_keep_source_order ... ok
+test transport_schedule::tests::min_frames_violation_exact_wrap_undeliverable ... ok
+test transport_schedule::tests::loop_events_fire_once_per_occurrence ... ok
+test transport_schedule::tests::scheduled_group_epoch_mismatch_is_atomic_and_typed ... ok
+test transport_schedule::tests::scheduled_past_apply_at_is_rejected_without_apply ... ok
+test transport_schedule::tests::rt_run_callback_no_alloc ... ok
+test transport_schedule::tests::spans_receive_their_own_active_plan_musical_source ... ok
+test transport_schedule::tests::stale_transport_generation_event_is_faulted_not_delivered ... ok
+
+test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 128 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_media_io-e352c67f241cf18d.exe)
+
+running 1 test
+test derived::tests::format_convert_loss_classification ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 49 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_media_reader-1607a6e11884e6a1.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests\borrowed_source.rs (target\debug\deps\borrowed_source-b5c4ae8c0d37c4c3.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests\prefetch.rs (target\debug\deps\prefetch-49df6aa25ae9488c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out; finished in 0.00s
+
+     Running tests\reader.rs (target\debug\deps\reader-3884d64429ee3c20.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\rt_fill.rs (target\debug\deps\rt_fill-92a495d7b8965f49.exe)
+
+running 3 tests
+test rt_consumer_underrun_fill_no_alloc ... ok
+test rt_consumer_fill_no_alloc ... ok
+test rt_consumer_discard_pending_no_alloc ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_midi_device-681034faafc69346.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.00s
+
+     Running tests\loopback.rs (target\debug\deps\loopback-f6875226bd95f0df.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\output_ports.rs (target\debug\deps\output_ports-22901a5956baec35.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests\ports.rs (target\debug\deps\ports-dcbeef85375ea525.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_numeric-04030a2784e5621b.exe)
+
+running 2 tests
+test rt_tests::rt_spectral_paths_do_not_allocate ... ok
+test rt_tests::rt_processing_paths_do_not_allocate ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_observability-d9f568879f95a23c.exe)
+
+running 57 tests
+test core::counter::tests::rt_counter_ops_allocate_nothing ... ok
+test core::gauge::tests::rt_gauge_ops_allocate_nothing ... ok
+test debug::tests::event_record_drain_reuses_rt_bridge ... ok
+test debug::tests::drain_waits_for_quiescence_then_recovers_rt_records ... ok
+test debug::tests::report_bounds_drop_items_observably ... ok
+test core::histogram::tests::rt_histogram_observe_allocates_nothing ... ok
+test debug::tests::report_carries_record_metadata_only ... ok
+test debug::tests::report_export_limits_bytes_and_deadline_truncate ... ok
+test debug::tests::report_max_items_zero_is_summaries_only ... ok
+test debug::tests::missing_inputs_report_unavailable ... ok
+test debug::tests::report_echoes_inspection_bounded ... ok
+test debug::tests::rt_debug_value_types_allocate_nothing ... ok
+test debug::tests::report_external_export_permitted_when_allowed ... ok
+test diagnostics::tests::finding_upsert_merges_worst_severity_and_latest_fields ... ok
+test diagnostics::tests::report_counts_unresolved_evidence_refs ... ok
+test diagnostics::tests::report_enforces_byte_budget ... ok
+test debug::tests::report_requires_export_authorization ... ok
+test debug::tests::unevaluated_diagnostics_report_is_not_a_generation ... ok
+test diagnostics::tests::report_rejects_unauthorized_disclosure ... ok
+test diagnostics::tests::report_truncates_findings_with_structured_count ... ok
+test diagnostics::tests::report_enforces_deadline ... ok
+test diagnostics::tests::report_withholds_over_disclosure_items_without_leaking ... ok
+test record::clock::tests::rt_clock_context_ops_allocate_nothing ... ok
+test record::event::tests::rt_record_ops_allocate_nothing ... ok
+test rt_bridge::tests::bridge_delivers_fifo_with_zero_dropped ... ok
+test rt_bridge::tests::consumer_lag_is_delay_not_loss ... ok
+test rt_bridge::tests::bridge_cross_thread_delivery ... ok
+test rt_bridge::tests::counters_survive_as_registrable_readers ... ok
+test rt_bridge::tests::endpoints_are_send ... ok
+test rt_bridge::tests::event_record_travels_the_bridge ... ok
+test rt_bridge::tests::full_ring_drops_and_reports_positional_loss ... ok
+test rt_bridge::tests::obs02_lifecycle_retire_final_drain_removed ... ok
+test rt_bridge::tests::recorder_drop_leaves_sink_drainable ... ok
+test rt_bridge::tests::rt_try_record_and_counters_allocate_nothing ... ok
+test rt_timing::bridge::tests::timing_bridge_rejects_invalid_boundaries ... ok
+test rt_timing::bridge::tests::endpoints_are_send ... ok
+test rt_bridge::tests::zero_capacity_panics - should panic ... ok
+test rt_timing::record::tests::duration_is_none_on_clock_anomaly ... ok
+test rt_timing::record::tests::record_is_small_fixed_size_copy ... ok
+test rt_timing::record::tests::record_stamps_clock_generation_and_point ... ok
+test rt_timing::record::tests::rt_record_ops_allocate_nothing ... ok
+test rt_timing::tests::bridged_records_carry_the_fixed_clock_stamp ... ok
+test rt_timing::tests::budget_utilization_and_overrun_are_accounted ... ok
+test rt_timing::tests::clock_anomaly_is_counted_not_distributed ... ok
+test rt_timing::tests::clock_is_fixed_per_bridge ... ok
+test rt_timing::tests::cumulative_stats_accumulate_across_polls ... ok
+test rt_timing::tests::drop_on_full_is_counted_and_attributed ... ok
+test rt_timing::tests::empty_poll_reports_empty_window ... ok
+test rt_timing::tests::generation_mixing_is_explicit ... ok
+test rt_timing::tests::estimated_quantile_returns_bucket_intervals ... ok
+test rt_timing::tests::pending_drops_attribute_to_the_carrier_window ... ok
+test rt_timing::tests::histogram_buckets_match_observed_durations ... ok
+test rt_timing::tests::duration_histogram_feeds_collector_metric_value ... ok
+test rt_timing::tests::record_shape_is_bounded_copy ... ok
+test rt_timing::tests::rt_record_allocates_nothing ... ok
+test rt_timing::tests::unasserted_budget_reports_none_not_zero ... ok
+test source::registrar::tests::registrar_port_is_object_safe_and_send_sync ... ok
+
+test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 164 filtered out; finished in 0.00s
+
+     Running tests\integration.rs (target\debug\deps\integration-2427e47820dcbabf.exe)
+
+running 1 test
+test debug_contract::debug_report_declares_secret_non_exposure ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_clap-2434842feaad772f.exe)
+
+running 12 tests
+test adapt::tests::adapt_transport_maps_musical_fields ... ok
+test adapt::tests::adapt_transport_maps_status_position_and_loop ... ok
+test host::tests::transport_event_prefers_exact_musical_position ... ok
+test adapt::tests::adapt_transport_musical_gates_and_unset_forms ... ok
+test gain::tests::rt_process_full_stereo_block ... ok
+test plugin::tests::lifecycle_process_before_start_is_protocol_violation ... ok
+test plugin::tests::rt_process_drives_paired_stereo_block_allocation_free ... ok
+test plugin::tests::process_accepts_transport_and_steady_time ... ok
+test plugin::tests::rt_process_on_audio_thread_passes_thread_check ... ok
+test plugin::tests::rt_process_off_audio_thread_is_defined_rejection ... ok
+test host::tests::rt_process_drives_fixture_block_allocation_free ... ok
+test host::tests::process_before_start_is_defined_error ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out; finished in 0.05s
+
+     Running unittests src\bin\ruviform-plugin-clap-artifact-runner.rs (target\debug\deps\ruviform_plugin_clap_artifact_runner-9e3b24be4e01351f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\ruviform-plugin-clap-l1-runner.rs (target\debug\deps\ruviform_plugin_clap_l1_runner-17bf9e9417e26218.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\l1_real_adapter_e2e.rs (target\debug\deps\l1_real_adapter_e2e-3eda76e6e28a1dff.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
+
+running 42 tests
+test control_delivery::tests::materialize_step_law_holds_start_value_at_every_chunk ... ok
+test event::tests::sort_events_is_stable_and_alloc_free ... ok
+test event::tests::rt_merge_call_events_no_alloc ... ok
+test event::tests::sort_events_undersized_scratch_falls_back_to_insertion ... ok
+test tests::rt_event_list_validation ... ok
+test tests::rt_lifecycle_transition_table ... ok
+test tests::rt_param_value_mapping ... ok
+test transport_bridge::tests::chase_counts_exact_position_duplicate_collapse ... ok
+test tests::rt_process_call_with_borrowed_views ... ok
+test tests::rt_transport_snapshot_accessors ... ok
+test transport_bridge::tests::call_transport_carries_loop_range ... ok
+test event::tests::rt_sort_worst_case_moves_stay_n_log_n ... ok
+test transport_bridge::tests::call_transport_musical_requires_playing_and_both_sources ... ok
+test transport_bridge::tests::call_transport_reports_position_at_offset ... ok
+test transport_bridge::tests::chase_does_not_count_ordinary_exact_position_ons_as_collapsed ... ok
+test transport_bridge::tests::chase_duplicate_pitch_paired_off_leaves_single_active_on ... ok
+test transport_bridge::tests::chase_duplicate_pitch_refires_latest_once_and_counts_defined_loss ... ok
+test transport_bridge::tests::chase_empty_when_not_playing ... ok
+test transport_bridge::tests::chase_exact_position_dead_note_does_not_silence_sustained_note ... ok
+test transport_bridge::tests::chase_exact_position_off_does_not_drop_surviving_duplicate_note ... ok
+test transport_bridge::tests::chase_exact_position_off_then_on_is_owned_by_window ... ok
+test transport_bridge::tests::chase_excludes_controller_state_at_exact_position ... ok
+test transport_bridge::tests::chase_excludes_on_at_exact_position ... ok
+test transport_bridge::tests::chase_ignores_stale_plan_generation ... ok
+test transport_bridge::tests::chase_leaves_pressure_and_program_state_unsupported ... ok
+test transport_bridge::tests::chase_reconstructs_latest_cc_and_pitch_bend_before_notes ... ok
+test transport_bridge::tests::chase_refires_only_still_sounding_keys ... ok
+test transport_bridge::tests::chase_reports_scratch_truncation ... ok
+test transport_bridge::tests::chase_separates_controller_state_by_channel_and_group ... ok
+test transport_bridge::tests::chase_skips_completed_notes_and_uses_latest_retrigger ... ok
+test transport_bridge::tests::chase_reports_controller_table_overflow ... ok
+test transport_bridge::tests::chase_tracks_identities_independently ... ok
+test transport_bridge::tests::contract_maps_process_config ... ok
+test transport_bridge::tests::event_list_offsets_are_process_relative ... ok
+test transport_bridge::tests::events_outside_call_window_are_skipped ... ok
+test transport_bridge::tests::exact_position_survives_legacy_projection_failure ... ok
+test transport_bridge::tests::ppqn_conversion_preserves_half_frame_phase ... ok
+test transport_bridge::tests::rt_chase_span_events_no_alloc ... ok
+test wire::tests::decode_rejects_short_and_truncated_frames ... ok
+test wire::tests::transport_rejects_malformed_exact_position_payloads ... ok
+test wire::tests::transport_roundtrip_minimal_and_full ... ok
+test transport_bridge::tests::chase_respects_scan_budget ... ok
+
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 201 filtered out; finished in 0.00s
+
+     Running tests\control_delivery.rs (target\debug\deps\control_delivery-8edb87ccf46b12d6.exe)
+
+running 1 test
+test rt_control_chunk_resolve_and_materialize_do_not_allocate ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests\param_snapshot.rs (target\debug\deps\param_snapshot-071d4e9f2b39b809.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\transport_scheduler.rs (target\debug\deps\transport_scheduler-9bb31a67c7c05248.exe)
+
+running 1 test
+test tt009_restart_vs_seek_epoch_generation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests\video_contract.rs (target\debug\deps\video_contract-6ccb82bdf5193a89.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_dock_test-8e7a28a60bc8c572.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running unittests src\bin\plugin-dock-console.rs (target\debug\deps\plugin_dock_console-8b44791aa27edcbd.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\plugin-dock-scenario.rs (target\debug\deps\plugin_dock_scenario-735f175ab95de263.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\console.rs (target\debug\deps\console-3aec087b917a203b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\plugin_dock.rs (target\debug\deps\plugin_dock-dd84fa492e05b458.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_export-dcba2de5d04c254e.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running unittests src\bin\ruviform-plugin-l1-runner.rs (target\debug\deps\ruviform_plugin_l1_runner-f5b107aa2b978dba.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\ruviform-plugin-l1-video-runner.rs (target\debug\deps\ruviform_plugin_l1_video_runner-860baec04c1b9c8d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\l1_runner_e2e.rs (target\debug\deps\l1_runner_e2e-144ea327ecb49e7d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 0.00s
+
+     Running tests\l1_video_runner_e2e.rs (target\debug\deps\l1_video_runner_e2e-c12a29fa7553d07e.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_host-e0be6fbb456a39fe.exe)
+
+running 17 tests
+test host::tests::shared_start_failure_rolls_back_to_activated ... ok
+test host::tests::rt_endpoint_l0_process_no_alloc ... ok
+test host::tests::rt_endpoint_process_no_alloc ... ok
+test host::tests::rt_endpoint_busy_bypass_no_alloc ... ok
+test host::tests::rt_endpoint_busy_bypass ... ok
+test l1::tests::demux_frames_inert_by_phase_and_removal ... ok
+test supervisor::tests::poll_restart_replays_recipe ... ok
+test supervisor::tests::poll_restart_checkpoint_outcomes ... ok
+test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
+test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
+test tests::rt_process_no_alloc ... ok
+test endpoint::tests::rt_endpoint_l1_process_no_alloc ... ok
+test endpoint::tests::rt_l1_endpoint_process_no_alloc ... ok
+test endpoint::tests::rt_endpoint_arm_apply_no_alloc ... ok
+test endpoint::tests::rt_l1_endpoint_arm_drain_no_alloc ... ok
+test l1::data::tests::rt_l1_arm_apply_no_alloc ... ok
+test l1::tests::rt_l1_detached_process_no_alloc ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 294 filtered out; finished in 0.03s
+
+     Running unittests src\bin\l1-test-video-worker.rs (target\debug\deps\l1_test_video_worker-bd1df5792bd525d6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\l1-test-worker.rs (target\debug\deps\l1_test_worker-609002740baae4ce.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\editor_session.rs (target\debug\deps\editor_session-366afb41eb8172fc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 58 filtered out; finished in 0.00s
+
+     Running tests\editor_session_driver.rs (target\debug\deps\editor_session_driver-1f3aa560be7a0d9e.exe)
+
+running 2 tests
+test sm03_reparent_reattach_abort_fails_then_closes ... ok
+test sm02_reparent_detach_abort_fails_then_recovers ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+
+     Running tests\editor_session_l1.rs (target\debug\deps\editor_session_l1-30e3655cb75fe176.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\gui_request.rs (target\debug\deps\gui_request-02719a02c3c23ddb.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\l1_delivery_budget_e2e.rs (target\debug\deps\l1_delivery_budget_e2e-c7ba3396d9ada3d7.exe)
+
+running 1 test
+test corrected_report_start_subtracts_lookahead_in_fixed_block_units ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\l1_detach_receipt.rs (target\debug\deps\l1_detach_receipt-625e1472deccb9e2.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests\l1_proxy_e2e.rs (target\debug\deps\l1_proxy_e2e-5b7885acae024d70.exe)
+
+running 8 tests
+test l1::tests::demux_frames_inert_by_phase_and_removal ... ok
+test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
+test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
+test rt_l1_result_leg_try_ops ... ok
+test rt_l1_process_path_no_alloc ... ok
+test l1::data::tests::rt_l1_arm_apply_no_alloc ... ok
+test l1::tests::rt_l1_detached_process_no_alloc ... ok
+test rt_l1_bundled_process_no_alloc ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.19s
+
+     Running tests\l1_scale_probe.rs (target\debug\deps\l1_scale_probe-e45ed662568036b8.exe)
+
+running 5 tests
+test l1::tests::demux_frames_inert_by_phase_and_removal ... ok
+test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
+test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
+test l1::data::tests::rt_l1_arm_apply_no_alloc ... ok
+test l1::tests::rt_l1_detached_process_no_alloc ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 163 filtered out; finished in 0.02s
+
+     Running tests\l1_supervisor_e2e.rs (target\debug\deps\l1_supervisor_e2e-bfd8e6f9b4cc337a.exe)
+
+running 3 tests
+test inert_policy_rejected ... ok
+test rt_l1_supervised_process_no_alloc ... ok
+test fail_start_processing_attempt_unwinds_activated ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.13s
+
+     Running tests\l1_video_e2e.rs (target\debug\deps\l1_video_e2e-dd6d7f57b8a0ac6e.exe)
+
+running 2 tests
+test fail_start_processing_stays_activated ... ok
+test runner_lane_invert_happy_path ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.84s
+
+     Running tests\plugin_graph_e2e.rs (target\debug\deps\plugin_graph_e2e-8e93649fc5114942.exe)
+
+running 1 test
+test rt_endpoint_graph_pull_no_alloc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_ofx-1854de95445b99e9.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\bridge_host_lease.rs (target\debug\deps\bridge_host_lease-bbad4341ff80dcbf.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running tests\bridge_min.rs (target\debug\deps\bridge_min-6a62a1802be96074.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\bridge_native.rs (target\debug\deps\bridge_native-32ef2121decf4cb5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\native_host.rs (target\debug\deps\native_host-4308e7a5428621b1.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_test_clap-2c5f24d8720491bb.exe)
+
+running 9 tests
+test block::tests::transport_info_carries_exact_song_pos_beats ... ok
+test fault::tests::rt_unarmed_block_is_alloc_free ... ok
+test plugin::tests::rt_process_drives_paired_stereo_block_allocation_free ... ok
+test editor::tests::rt_unarmed_block_is_alloc_free ... ok
+test plugin::tests::lifecycle_process_before_start_is_protocol_violation ... ok
+test editor::tests::api_support_is_win32_embedded_on_windows_only ... ok
+test stateful::tests::rt_process_drives_paired_stereo_block_allocation_free ... ok
+test instrument_core::tests::stopped_transport_produces_no_clicks ... ok
+test instrument_core::tests::playing_transport_clicks_at_beat_boundaries ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out; finished in 0.01s
+
+     Running tests\host_path.rs (target\debug\deps\host_path-063171a83e29efdc.exe)
+
+running 1 test
+test fault_rt_alloc_mode_marks_armed_block ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.10s
+
+     Running tests\l1_dynamic_params_e2e.rs (target\debug\deps\l1_dynamic_params_e2e-b8959dda9439c73b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\l1_fault_test_plugin_e2e.rs (target\debug\deps\l1_fault_test_plugin_e2e-3039f843161ea4ce.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\l1_generic_artifact_runner_e2e.rs (target\debug\deps\l1_generic_artifact_runner_e2e-687711602dedc9a0.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\l1_offline_render_test_plugin_e2e.rs (target\debug\deps\l1_offline_render_test_plugin_e2e-2b6524d3c20ce4ff.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-509df5400558158d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\l1_stateful_test_plugin_e2e.rs (target\debug\deps\l1_stateful_test_plugin_e2e-a2cc7c2d23e48081.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_test_vst3-7c7faed4ecfbd4d9.exe)
+
+running 9 tests
+test editor::tests::rt_unarmed_block_is_alloc_free ... ok
+test component::tests::rt_process_copies_gain_zero_copy ... ok
+test fault::tests::rt_unarmed_block_is_alloc_free ... ok
+test editor_view::tests::platform_support_is_hwnd_only ... ok
+test block::tests::rt_prepare_finish_block_does_not_allocate ... ok
+test component::tests::rt_param_scan_stays_bounded_when_host_counts_lie ... ok
+test stateful::tests::rt_process_through_shared_cell_is_allocation_free ... ok
+test instrument::tests::stopped_transport_produces_no_clicks ... ok
+test instrument::tests::playing_transport_clicks_at_beat_boundaries ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 0.03s
+
+     Running tests\host_path.rs (target\debug\deps\host_path-8fe58e188307536b.exe)
+
+running 1 test
+test fault_rt_alloc_mode_marks_armed_block ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.14s
+
+     Running tests\l1_dynamic_params_e2e.rs (target\debug\deps\l1_dynamic_params_e2e-1ff5f3324adce112.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\l1_fault_test_plugin_e2e.rs (target\debug\deps\l1_fault_test_plugin_e2e-049085b686765d8f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\l1_generic_artifact_runner_e2e.rs (target\debug\deps\l1_generic_artifact_runner_e2e-067f854a590b1ca9.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\l1_offline_render_test_plugin_e2e.rs (target\debug\deps\l1_offline_render_test_plugin_e2e-de9ba355f7bf2d9a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\l1_real_test_plugin_e2e.rs (target\debug\deps\l1_real_test_plugin_e2e-a6811d37314ac53e.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\l1_stateful_test_plugin_e2e.rs (target\debug\deps\l1_stateful_test_plugin_e2e-fb3e4cf9141d3918.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\os_endpoint_midi_e2e.rs (target\debug\deps\os_endpoint_midi_e2e-c8e5c5bee2c81099.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_vst3-47e35b4e065bfc04.exe)
+
+running 8 tests
+test block::tests::rt_prepare_process_finish_round_trip ... ok
+test component::tests::transport_combines_media_and_musical ... ok
+test component::tests::rt_process_copies_gain_zero_copy ... ok
+test host::tests::transport_snapshot_maps_to_process_context ... ok
+test component::tests::rt_param_scan_stays_bounded_when_host_counts_lie ... ok
+test component::tests::rt_param_scan_total_budget_bounds_worst_case ... ok
+test host::tests::process_with_transport_snapshot_is_defined ... ok
+test host::tests::process_before_start_is_defined_error ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 95 filtered out; finished in 0.04s
+
+     Running unittests src\bin\ruviform-plugin-vst3-artifact-runner.rs (target\debug\deps\ruviform_plugin_vst3_artifact_runner-f17b7dd27fec5024.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\ruviform-plugin-vst3-l1-runner.rs (target\debug\deps\ruviform_plugin_vst3_l1_runner-fd3c6f1dae6f1910.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\l1_real_adapter_e2e.rs (target\debug\deps\l1_real_adapter_e2e-4bb9365f6de5ec89.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\ruviform_poc_native_dock-14b0c77a49712353.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_rt-f771e2e9b462a02b.exe)
+
+running 24 tests
+test spsc::tests::rt_endpoint_send_bounds ... ok
+test retire::tests::rt_endpoint_send_bounds ... ok
+test retire::tests::rt_retire_then_drain_drops ... ok
+test snapshot::tests::rt_snapshot_retire_overflows_observable ... ok
+test snapshot::tests::rt_endpoint_send_bounds ... ok
+test retire::tests::rt_retire_full_forgets_not_drops ... ok
+test snapshot::tests::rt_snapshot_displaced_arc_freed_on_collect ... ok
+test snapshot::tests::rt_snapshot_guard_drop_routes_to_retire ... ok
+test snapshot::tests::rt_snapshot_publish_visibility ... ok
+test retire::tests::rt_retire_no_alloc ... ok
+test spsc::tests::rt_full_try_push_returns_value ... ok
+test retire::tests::rt_retire_teardown_collector_outlives ... ok
+test tests::rt_clock_timebase_fixed ... ok
+test tests::rt_endpoint_thread_bounds ... ok
+test spsc::tests::rt_push_pop_fifo ... ok
+test spsc::tests::rt_pop_latest_returns_newest ... ok
+test retire::tests::rt_retire_repeated_saturation_accumulates ... ok
+test snapshot::tests::rt_snapshot_read_no_alloc ... ok
+test retire::tests::rt_retire_overflow_counted_and_shared ... ok
+test snapshot::tests::rt_snapshot_reader_outlives_writer ... ok
+test spsc::tests::rt_try_push_pop_no_alloc ... ok
+test tests::rt_clock_tick_visibility ... ok
+test tests::rt_mint_token_usable ... ok
+test tests::rt_prepare_then_process ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.05s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_script-cccc075ec64954c0.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\analyzer.rs (target\debug\deps\analyzer-ce19f5df5ae3100a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\codec.rs (target\debug\deps\codec-b9442ebbe352af72.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\host_surface.rs (target\debug\deps\host_surface-4a4f2051bea223dc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\registry.rs (target\debug\deps\registry-b758d0e92ba1430a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests\session.rs (target\debug\deps\session-f8ccaf66003f8ba5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_script_luau-ded768e2d5b483b5.exe)
+
+running 1 test
+test ffi_boundary_tests::bridge_versions_report_luau_revision ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+
+     Running tests\bridge.rs (target\debug\deps\bridge-42ecda0673dead29.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.00s
+
+     Running tests\faults.rs (target\debug\deps\faults-fc98675d4710183a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\registry.rs (target\debug\deps\registry-9f0ae2689c7cec76.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\runtime.rs (target\debug\deps\runtime-ff0fdc13e943aa74.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 43 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_ui-6268db4a1f4dac85.exe)
+
+running 1 test
+test dock::tests::abort_move_restores_source_and_clears_lock ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.01s
+
+     Running tests\data_registry.rs (target\debug\deps\data_registry-dd08822db690dbba.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\dock.rs (target\debug\deps\dock-5ccfb2e494b83d2e.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\formal_ipc.rs (target\debug\deps\formal_ipc-d063c5fdaa4f7b01.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\ipc_conformance.rs (target\debug\deps\ipc_conformance-7182b7f6b267a2dd.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\multi_window.rs (target\debug\deps\multi_window-31fea0199e415b58.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests\native_slot.rs (target\debug\deps\native_slot-02c78f222fbf2843.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\runtime.rs (target\debug\deps\runtime-9cfbf665c3cd200d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_ui_gpui-5c83a12a2d5077ea.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\golden_capture.rs (target\debug\deps\golden_capture-ee0f8b1b468c7336.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\lab_story.rs (target\debug\deps\lab_story-fa6876c0d43bd7a7.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\real_window_lifecycle.rs (target\debug\deps\real_window_lifecycle-30717f5c06e1d3dc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\windowed_uitest.rs (target\debug\deps\windowed_uitest-5f28b2bd51e55691.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_ui_test-8f6726937ea792df.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 83 filtered out; finished in 0.00s
+
+     Running unittests src\bin\dummy_app.rs (target\debug\deps\dummy_app-72f772148c39a276.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\gui_boundary_guard.rs (target\debug\deps\gui_boundary_guard-51b027d6db9018ab.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\rvf_ctl.rs (target\debug\deps\rvf_ctl-2787f1951a1c2d29.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\component_view.rs (target\debug\deps\component_view-cf12c07949c96e00.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s
+
+     Running tests\driver_boundary.rs (target\debug\deps\driver_boundary-75157182d8eb602d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\driver_contract.rs (target\debug\deps\driver_contract-91d877ff2a0894fa.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\driver_parity.rs (target\debug\deps\driver_parity-17cb99620207b3be.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+
+     Running tests\e2e_process.rs (target\debug\deps\e2e_process-129bc6954835555c.exe)
+
+running 1 test
+dummy_app: Shutdown { report: CleanupReport { windows_open: 1, windows_closed: 1, exited: true, app: Object {"jobs_running": Bool(false), "windows_open": Number(1)} } }
+dummy_app: Shutdown { report: CleanupReport { windows_open: 1, windows_closed: 1, exited: true, app: Object {"jobs_running": Bool(false), "windows_open": Number(1)} } }
+test e2e_restart_issues_fresh_session ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.76s
+
+     Running tests\fake_driver.rs (target\debug\deps\fake_driver-d016f12f51ad0e76.exe)
+
+running 1 test
+test unsupported_capabilities_report_error_not_degradation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests\formal_transport.rs (target\debug\deps\formal_transport-223db8eaa687c8fa.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests\golden.rs (target\debug\deps\golden-9a9a7abf1f6f778a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\headless_contract.rs (target\debug\deps\headless_contract-ce80ebc70438e618.exe)
+
+running 1 test
+test receipts_paginate_and_report_truncation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+     Running tests\lifecycle_fixture.rs (target\debug\deps\lifecycle_fixture-33710f28f2650017.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\native_slot_contract.rs (target\debug\deps\native_slot_contract-7056ee96820910f9.exe)
+
+running 1 test
+test dock_move_abort_rolls_back_with_the_live_lease_kept ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running tests\scenario_contract.rs (target\debug\deps\scenario_contract-9ec16a04b4c83190.exe)
+
+running 1 test
+test visual_golden_check_returns_unsupported_report_not_pass ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+
+     Running tests\ui_command_params.rs (target\debug\deps\ui_command_params-6bbcde0e68e78f93.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\window_job_headless.rs (target\debug\deps\window_job_headless-905b1119c46100dc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_ui_theme-afa1307c4a4430e8.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\theme_codegen.rs (target\debug\deps\theme_codegen-684fd6ab8279dd01.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\codegen.rs (target\debug\deps\codegen-b7093159743e2dff.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests\golden.rs (target\debug\deps\golden-60747c285f5f7431.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests\pipeline.rs (target\debug\deps\pipeline-3152e6b887633e80.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.00s
+
+     Running tests\registry.rs (target\debug\deps\registry-8b0b13cbacfefd79.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_ui_webview-00e8b11cc18853d4.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_video-3d63b7e7617d45fc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_video_core-e88bf9fce35f0aab.exe)
+
+running 3 tests
+test tests::rt_plane_access_and_row_slicing ... ok
+test tests::rt_plane_mut_row_write ... ok
+test tests::rt_timestamp_access ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_video_proc-b20eed3f5c446cb0.exe)
+
+running 27 tests
+test composite::tests::rt_process_composite_over_f32_never_mutates_source ... ok
+test affine::tests::rt_process_affine_transform_never_mutates_source ... ok
+test composite::tests::rt_process_composite_over_never_mutates_source ... ok
+test affine::tests::rt_process_affine_transform_f32_never_mutates_source ... ok
+test composite::tests::rt_process_composite_over_is_repeatable_and_deterministic ... ok
+test composite::tests::rt_process_composite_over_f32_is_repeatable_and_deterministic ... ok
+test composite::tests::rt_process_crossfade_f32_is_repeatable_and_deterministic ... ok
+test affine::tests::rt_process_affine_transform_is_repeatable_and_deterministic ... ok
+test rgba_f16::tests::rt_process_to_f16_is_repeatable_and_deterministic ... ok
+test rgb_to_yuv::tests::rt_process_never_mutates_source ... ok
+test composite::tests::rt_process_crossfade_is_repeatable_and_deterministic ... ok
+test composite::tests::rt_process_crossfade_f32_never_mutates_sources ... ok
+test affine::tests::rt_process_affine_transform_f32_is_repeatable_and_deterministic ... ok
+test rgba_f16::tests::rt_process_to_f16_never_mutates_source ... ok
+test rgb_to_yuv::tests::rt_process_is_repeatable_and_deterministic ... ok
+test composite::tests::rt_process_crossfade_never_mutates_sources ... ok
+test rgba_f16::tests::rt_process_to_u8_is_repeatable_and_deterministic ... ok
+test rgba_f16::tests::rt_process_to_u8_never_mutates_source ... ok
+test tone_map::tests::rt_process_tone_map_sdr_never_mutates_source ... ok
+test transfer::tests::resolved_tables_report_the_applied_value ... ok
+test tone_map::tests::rt_process_tone_map_sdr_is_repeatable_and_deterministic ... ok
+test working_space::tests::rt_process_from_working_never_mutates_source ... ok
+test working_space::tests::rt_process_from_working_is_repeatable_and_deterministic ... ok
+test working_space::tests::rt_process_to_working_never_mutates_source ... ok
+test yuv_to_rgb::tests::rt_process_never_mutates_source ... ok
+test yuv_to_rgb::tests::rt_process_is_repeatable_and_deterministic ... ok
+test working_space::tests::rt_process_to_working_is_repeatable_and_deterministic ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\ruviform_viz-bfce45e758b6d276.exe)
+
+running 1 test
+test timeline::tests::viewport_maps_and_transforms ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out; finished in 0.00s
+
+     Running tests\viz_acceptance.rs (target\debug\deps\viz_acceptance-2a8956c2dba70481.exe)
+
+running 1 test
+test timeline_sample_timebase_and_viewport_align ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s

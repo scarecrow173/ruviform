@@ -1,0 +1,10 @@
+round4-fmt-check exit=0
+round4-check-plugin-core exit=0
+round4-lint-plugin-core exit=0
+round4-test-plugin-core exit=0
+round4-check-audio-plugin-bridge exit=0
+round4-lint-audio-plugin-bridge exit=0
+round4-test-audio-plugin-bridge exit=0
+round4-test-rt exit=0
+round4-ordering-timing exit=0
+overall=0
