@@ -50,7 +50,6 @@ Directory: `docs/specs`
 | SPEC-034QoidM48Z7Yl3Xtw57h2 | Issue #233 media-reader prefetch fill/seek/pump contract clarifications + additive discard/reopen features | approved | [issue-233-media-reader-prefetch-contract-improvements.md](./issue-233-media-reader-prefetch-contract-improvements.md) |
 | SPEC-Kn4byTEKolEb9bRq7eawMU | Issue #238 l1_proxy_e2e Windows flake — 壁時計 sleep 同期を有界 readiness/barrier 待機へ置換する | approved | [issue-238-l1-proxy-e2e-flake.md](./issue-238-l1-proxy-e2e-flake.md) |
 | SPEC-034Qx7sstYyddu4xbj5Q7d | Issue #244 media-reader prefetch contract residual wart fixes — boundary-first fault emission, reopen-failure dead generation, End commit-once | approved | [issue-244-media-reader-prefetch-contract-warts.md](./issue-244-media-reader-prefetch-contract-warts.md) |
-| SPEC-U5ytIWyq22nGIRlXTz2LIN | Issue #251 Stage W closeout — 実機 lane 証拠化と残存受入項目の検証・記録 | approved | [issue-251-stage-w-real-device-closeout.md](./issue-251-stage-w-real-device-closeout.md) |
 | SPEC-034Vj1oEP5t1a8EwNeZV4L | Issue #253 plugin→host report の host-graph consumer 配線 slice | approved | [issue-253-hostgraph-reports.md](./issue-253-hostgraph-reports.md) |
 | SPEC-034XCLrvoEmreSmTn3sL4E | Issue #253 MIDI event contract fixes — merge truncation / ledger 一本化 / anchor republish | approved | [issue-253-midi-event-contract.md](./issue-253-midi-event-contract.md) |
 | SPEC-rf253osmidibackend001 | Issue #253 OS MIDI input backend slice（Windows 実装 + macOS/Linux Unsupported 境界） | approved | [issue-253-os-midi-backend.md](./issue-253-os-midi-backend.md) |
@@ -79,8 +78,6 @@ Directory: `docs/specs`
 | SPEC-034UnxeRRp2vX35gnordF9 | Issue #291 OBS-09 Diagnostics・Evidence・Finding・Health・Report | approved | [issue-291-observability-diagnostics.md](./issue-291-observability-diagnostics.md) |
 | SPEC-tBdATMZtqYxn8MbVgZquYA | Issue #292 OBS-10 Debug Inspection・Invariant・Session・Probe連携（observability 内完結 slice） | approved | [issue-292-observability-debug-inspection.md](./issue-292-observability-debug-inspection.md) |
 | SPEC-4IC1B6yvvsvwdDR85TSYNI | Issue #293 OBS-11 Host統合 Config + ObservationRunner 生命周期 slice（observability 内完結） | approved | [issue-293-observability-integration-runner.md](./issue-293-observability-integration-runner.md) |
-| SPEC-MIToHOPFHSbRZ0H5kHB121 | Issue #294 consumer oracle lanes — consumer-verify 両 verify job への rf628 oracle lane 配線 | approved | [issue-294-consumer-oracle-lanes.md](./issue-294-consumer-oracle-lanes.md) |
-| SPEC-ko4Wl9fIvU1e2cmiVYFmwp | Issue #294 consumer-verify → ci-issue-tracker 配線 — 失敗の Issue 追跡を既存 tracker scope で実現 | proposed | [issue-294-consumer-verify-tracker-wiring.md](./issue-294-consumer-verify-tracker-wiring.md) |
 | SPEC-034S9nR4tW7xZ2cF5hJ8kM | Issue #294 Cross-Consumer候補tuple Gate — consumer-verify.yml 証拠契約・UI lane 段階拡張・候補連携接続点 | proposed | [issue-294-cross-consumer-candidate-gate.md](./issue-294-cross-consumer-candidate-gate.md) |
 | SPEC-034Ul9sCnKK1pa64jCWkdO | Issue #294 daily candidate-tuple trigger — consumer-verify tuple 判定の daily-ci 組込み（tuple-aware decide・証拠 artifact 回復・bounded retry） | proposed | [issue-294-daily-tuple-trigger.md](./issue-294-daily-tuple-trigger.md) |
 | SPEC-7DGwosr0bGXXRsfeRfhe1v | Issue #294 GUI-CONTRACT lane 接続 — ruviform 候補 tree 上の boundary guard / Fake driver semantic を consumer-verify へ | approved | [issue-294-gui-contract-lane-wiring.md](./issue-294-gui-contract-lane-wiring.md) |
@@ -95,13 +92,11 @@ Directory: `docs/specs`
 | SPEC-034RT7qvjzmpx6kytmM8O0 | Issue #302 ruviform-io-archive — ZIP Indexed Entry Reader/Writer・CRC/中央Directory検証 (IO-IMP-08) | approved | [issue-302-io-archive-zip.md](./issue-302-io-archive-zip.md) |
 | SPEC-h6TZICrhpaneHHENSs2SP8 | Issue #303 ruviform-io-archive — TAR Streaming Entry/Pending・PAX/GNU・EOF検証 (IO-IMP-09) | approved | [issue-303-io-archive-tar.md](./issue-303-io-archive-tar.md) |
 | SPEC-6UnMiBIsE4whNsJmSW8SQX | Issue #304 ruviform-io-archive — Secure Extraction・Root Capability・Path Policy・Staging Recovery (IO-IMP-10) | approved | [issue-304-io-archive-extract.md](./issue-304-io-archive-extract.md) |
-| SPEC-034UvWaV1HSJ4d8QLZI8fF | Issue #305 IO E2E slice — WAV→StagedFile Byte Golden・Fault fixture | approved | [issue-305-io-e2e-wav-golden-fault.md](./issue-305-io-e2e-wav-golden-fault.md) |
 | SPEC-P6IzbXqAJ2cgiMm8llJIIO | Issue #305 Media I/O 旧 StagedOutput 完全削除・WAV→StagedFile 移行 (IO-IMP-11) | approved | [issue-305-media-io-staged-file-cutover.md](./issue-305-media-io-staged-file-cutover.md) |
 | SPEC-lYVG6Gr07aTIBC8BSS0WKW | Issue #306 汎用 I/O 合成 E2E — StagedFile/Structured/Compression/Archive/WAV 境界試験 (IO-IMP-12) | approved | [issue-306-io-composition-e2e.md](./issue-306-io-composition-e2e.md) |
 | SPEC-kT8mQ2wX9pL4nR7vC1zB5e | Issue #306 IO E2E — OS-L1 既存 CI 証拠検査と不足 Case 補完（Slice V+T） | approved | [issue-306-io-e2e-cases.md](./issue-306-io-e2e-cases.md) |
 | SPEC-034UtxqBI7DX73fpCfjAok | Issue #306 IO E2E slice 2 — Fault/Fuzz fixture・OS/FS 実測・CI handoff | approved | [issue-306-io-e2e-fault-fuzz.md](./issue-306-io-e2e-fault-fuzz.md) |
 | SPEC-akGFe19N27efIRTF1LTQdg | Issue #306 IO E2E slice 3 — IO MSRV lane・DAG/RT 境界 audit 証跡 | approved | [issue-306-io-msrv-dag-rt-audit.md](./issue-306-io-msrv-dag-rt-audit.md) |
-| SPEC-P7W4Dz6p2EQIQNPclAQG2U | Issue #307 PluginNode attach 時 frame_base の非 RT 型付き検証（verified clock context） | approved | [issue-307-attach-frame-base-verified-context.md](./issue-307-attach-frame-base-verified-context.md) |
 | SPEC-034Ui3cZpzwuwGdf2aHCCv | Issue #308 — Generation切替時のProbe再Bindingを全件整合・部分失敗可観測にする | approved | [issue-308-probe-rebind-atomic.md](./issue-308-probe-rebind-atomic.md) |
 | SPEC-034Uwjri6KbgwOU8k9kjh0 | Issue #309 PROBE-TIME slice — 複数Probe時間アライメント fixture 検証 | approved | [issue-309-probe-time-align-fixture.md](./issue-309-probe-time-align-fixture.md) |
 | SPEC-034Uj8oH3kcr44vuCWxYrC | Issue #309 — 複数Probeの汎用Frame/Clock/Epoch/Latency整列可能性・欠落比較契約（PROBE-TIME） | approved | [issue-309-probe-time-frame-clock-epoch-alignment.md](./issue-309-probe-time-frame-clock-epoch-alignment.md) |
@@ -118,7 +113,6 @@ Directory: `docs/specs`
 | SPEC-034UevQgR6YDvj7j5Urcrc | Issue #314 slice 2 — Golden Utility と Scenario Contract の能力契約接続 | proposed | [issue-314-golden-scenario.md](./issue-314-golden-scenario.md) |
 | SPEC-034Vg7TrJqZWl7EeaAK5yu | Issue #314 slice 4 follow-up — canonical real-scenario lane + story matrix residual cells | approved | [issue-314-real-scenario-lane.md](./issue-314-real-scenario-lane.md) |
 | SPEC-314rwAd4pX9kLmN2vQ8sT | Issue #314 slice 4 residual — real-window VisualGuiTest adapter + manifest/証拠 link | approved | [issue-314-real-window-adapter.md](./issue-314-real-window-adapter.md) |
-| SPEC-034V2gKIAk9L49Yej6EXsG | Issue #314 slice 6 — Consumer-shaped semantic oracle fixtures (AudioLens/Synvelis) | proposed | [issue-314-semantic-oracle.md](./issue-314-semantic-oracle.md) |
 | SPEC-LVITTCzVKzuRSkMzcYwUmc | Issue #326 ci.yml を workflow_dispatch 専用化 — PR/push trigger 撤去（Daily Full CI 移行・RF Stage 4） | approved | [issue-326-ci-manual-only.md](./issue-326-ci-manual-only.md) |
 | SPEC-034RBJKNinKQbKocpnqqM9 | Issue #327 3リポジトリ横断CI計測Baseline・非回帰基準 仕様 | approved | [issue-327-cross-repo-ci-baseline.md](./issue-327-cross-repo-ci-baseline.md) |
 | SPEC-BbANBkZi3v9ZHthJOmnDCy | Issue #328 CI-OPT-01 PR Concurrency 制御・旧 revision CI キャンセル | approved | [issue-328-ci-pr-concurrency.md](./issue-328-ci-pr-concurrency.md) |
@@ -134,7 +128,6 @@ Directory: `docs/specs`
 | SPEC-4KMssIOpNuvh9jGgKKfp7R | Issue #368 CI failure Issue Tracker — workflow_run 完了監視で main×ci の未解決障害を 1 Issue に集約 | approved | [issue-368-ci-issue-tracker.md](./issue-368-ci-issue-tracker.md) |
 | SPEC-9R6tNeU4aiEuUseUczer9o | Issue #368 Tracker reconcile 入口 — GITHUB_TOKEN dispatch 完了の通知 gap を default-branch 定期/手動 reconcile で埋める | approved | [issue-368-tracker-reconcile.md](./issue-368-tracker-reconcile.md) |
 | SPEC-jXnvZdJj5kDVqJywcaAgiy | Issue #377 — live ViewLink の新規 QueryBinding epoch 契約整合 | approved | [issue-377-query-binding-epoch.md](./issue-377-query-binding-epoch.md) |
-| SPEC-034UhhQycxrrbYudGthyQi | Issue #378 oracle late-create binding epoch 整合 | approved | [issue-378-oracle-late-create-epoch.md](./issue-378-oracle-late-create-epoch.md) |
 | SPEC-034T6RWP3Vz7KWTjv6TILE | Driver-neutral GUI Architecture — GPUI標準Driver方針と3repo移行正本（Issue #384） | approved | [issue-384-driver-neutral-gui-architecture.md](./issue-384-driver-neutral-gui-architecture.md) |
 | SPEC-034T6SaLC8Kz85jG9rbdsJ | DTCG Design Token Interpreter — backend-neutral ResolvedTheme/Theme Registry（Issue #385） | approved | [issue-385-dtcg-resolved-theme.md](./issue-385-dtcg-resolved-theme.md) |
 | SPEC-0cG0IEArkb6RGWXH0jtA3e | Issue #386 Driver-neutral GUI Host 契約・GPUI 標準 Driver adapter・最小 Window fixture | proposed | [issue-386-driver-neutral-gui-host.md](./issue-386-driver-neutral-gui-host.md) |
@@ -143,65 +136,46 @@ Directory: `docs/specs`
 | SPEC-zrIXGa6QONDm4o1DVVUwaz | Issue #388 Driver-neutral NativeSurfaceSlot 契約（早期 Gate 設計・契約実装） | approved | [issue-388-native-surface-slot.md](./issue-388-native-surface-slot.md) |
 | SPEC-034YtuGM7OKrg9UOnR4L7V | Issue #389 editor-session real-session-terminate（real-window session lifecycle L2 case） | approved | [issue-389-editor-session.md](./issue-389-editor-session.md) |
 | SPEC-rf389-ime-verbs-01 | Issue #389 adapter editor verbs（InProcessEditorOps set_size/set_visibility/reattach production chain + rf631 lane verb 行 flip） | approved | [issue-389-ime-verbs.md](./issue-389-ime-verbs.md) |
-| SPEC-034WXSykXHx9U87oel8vLy | Issue #389 GuiParentToken → 型付き Parent Lease 公開 API 移行 | approved | [issue-389-parent-lease.md](./issue-389-parent-lease.md) |
 | SPEC-ynejrtwiz2jIJrf3DwFtAK | Issue #389 Driver-neutral PluginEditorSession（state / typed HostPort / L0-L1 接続設計） | approved | [issue-389-plugin-editor-session.md](./issue-389-plugin-editor-session.md) |
 | SPEC-rf389-real-session-lifecycle-01 | Issue #389 real session lifecycle remainder（real-window session lifecycle L2 cases） | approved | [issue-389-real-session-lifecycle.md](./issue-389-real-session-lifecycle.md) |
 | SPEC-034UnwHc80Nd7iT5pKN2Eg | Issue #389 Plugin Editor Session hardening — bounded timeout・明示 degrade・GPU cause・DComp 正直記録 | approved | [issue-389-session-hardening.md](./issue-389-session-hardening.md) |
-| SPEC-034XGr9WuDhnEjKHHcee0S | Issue #389 dock-test session-lifecycle cases（ruviform-plugin-dock-test に session lifecycle/host-terminate/open-or-degrade case 追加・issue-389 設計書 verification-status reconcile） | approved | [issue-389-session-lifecycle.md](./issue-389-session-lifecycle.md) |
 | SPEC-034T9TZQ7ztGDAPvFaz9IT | Issue #390 Driver Contract Lab — UI-DVR fixture registry・境界 Guard・GPUI なし Fake・Native Component Lab harness | proposed | [issue-390-driver-contract-lab.md](./issue-390-driver-contract-lab.md) |
-| SPEC-xCsjb8OsiMswabSn30uVVs | Issue #404/#405 NativeSurfaceSlot host 境界修復（clip 解除/再投影 + owner window teardown 伝播） | draft | [issue-404-405-native-surface-host-boundary.md](./issue-404-405-native-surface-host-boundary.md) |
-| SPEC-034UwbURsJwbo65nV81E1T | Issue #410 P2 — view command ledger retention 検証と projection correlation floor | approved | [issue-410-p2-view-ledger-correlation-hardening.md](./issue-410-p2-view-ledger-correlation-hardening.md) |
 | SPEC-034UmGsNtxrfkDz2KxieUt | Issue #410 — view command ledger の bounded retention と correlation semantics | approved | [issue-410-view-command-ledger-bounded-retention-correlation-semantics.md](./issue-410-view-command-ledger-bounded-retention-correlation-semantics.md) |
 | SPEC-Y6JWBZ3CHy6qvkcyHzSK5H | Issue #411 — ruviform-ui-test の cargo_metadata 推移依存 MSRV 1.89 不整合を修復する | approved | [issue-411-msrv-cargo-metadata-pin.md](./issue-411-msrv-cargo-metadata-pin.md) |
 | SPEC-kR4mNxQwY8vLpTzH2jFd6A | Issue #414 — authoritative projection を controlled display へ到達させる | approved | [issue-414-projection-controlled-display.md](./issue-414-projection-controlled-display.md) |
-| SPEC-034Uoh0rqjKI3fjlaRV6Fj | Issue #418 — DTCG token から ResolvedTheme 相当の静的 Rust 型を生成する codegen | approved | [issue-418-theme-codegen.md](./issue-418-theme-codegen.md) |
 | SPEC-034XPQgOgKyGN5Ydw7c93D | Issue #419 後継ADR verdict逆反映 — 決裁済み CONDITIONAL 判定の ADR 記録（docs-only slice） | proposed | [issue-419-adr-backreflection.md](./issue-419-adr-backreflection.md) |
 | SPEC-Yq7KpWx3RtNm8LbVd2HaJe | Issue #421 — Meter/TimeAxis GPUI 描画と Knob/Toggle/Meter/TimeAxis の Fake/GPUI parity | proposed | [issue-421-meter-timeaxis-gpui-parity.md](./issue-421-meter-timeaxis-gpui-parity.md) |
 | SPEC-Qm7RvT2kXc9LpW4dHs8NfA | Issue #423 WebView 側写像・GPUI Dock 実窓検証・focus capability 精緻化（#386 残 DoD） | proposed | [issue-423-webview-dock-verify.md](./issue-423-webview-dock-verify.md) |
 | SPEC-bO4Bjvhj9IWEhVO0Vo3ghA | Issue #426 GPUI lab binding・Story 2 scale × 2 theme fixture・Pixel Golden 境界・Consumer GPUI 型不使用検査 | proposed | [issue-426-gpui-lab-binding.md](./issue-426-gpui-lab-binding.md) |
 | SPEC-Wb3KqT8nLf2RvXc6HmPd9Y | Issue #429 — Consumer 観測 seam・残 Fake/GPUI 検証の公開 | proposed | [issue-429-consumer-observation-seam.md](./issue-429-consumer-observation-seam.md) |
 | SPEC-Rk4Vw9TqLb2XcJ7NhPd5Ya | Issue #431 WebView 実機 e2e・GPUI 実窓 close veto/Dock 検証・legacy trait Phase 2 判断 | proposed | [issue-431-webview-gpui-real-verify.md](./issue-431-webview-gpui-real-verify.md) |
-| SPEC-Vn3Qa7Lk2RwXe9TdYc5MbHg | Issue #434 — Spectrogram ViewSpec kind（解決済み bounded payload） | proposed | [issue-434-spectrogram-kind.md](./issue-434-spectrogram-kind.md) |
-| SPEC-Qm4Wd7Lz1RbNc8Xk3TgHs5 | Issue #436 — GpuiObserver の描画 plan（drawn）公開 | proposed | [issue-436-observer-drawn.md](./issue-436-observer-drawn.md) |
 | SPEC-Vd7Qk2LmRt9WxYc4NbHa3F | Issue #448 — 読み取り専用 Table の行選択と command 起動の ViewSpec 契約 | approved | [issue-448-table-selection-command.md](./issue-448-table-selection-command.md) |
 | SPEC-LOaygozld2Yp16xXhm1Yx5 | Issue #450 — Seek/Fader の canvas が実窓で 0 サイズになり描画されない問題の是正 | approved | [issue-450-control-canvas-size.md](./issue-450-control-canvas-size.md) |
 | SPEC-034Ue3khxUUmbPdFCx4Mbh | Issue #451 FU-1b — Tab/Shift-Tab によるフォーカス巡回の配線 | approved | [issue-451-focus-next-wiring.md](./issue-451-focus-next-wiring.md) |
 | SPEC-Kb7Tn3QwRx9LpVc2Hy5Ud8 | Issue #451 FU-1 — Tabs のキーボード切替 | approved | [issue-451-keyboard-tab-nav.md](./issue-451-keyboard-tab-nav.md) |
 | SPEC-Gt5Rw2KqZm8LxNv3TcYb7H | Issue #451 — Tabs ヘッダの pointer 切替と ViewSpec descriptor の mount 後更新契約 | approved | [issue-451-tabs-pointer-descriptor.md](./issue-451-tabs-pointer-descriptor.md) |
 | SPEC-7snPYyix2JlpoyXvP0zKwf | Issue #453 — 残 canvas 要素（Waveform/Meter/Spectrogram/TimeAxis/NativeSlot）のサイズ規則監査と是正 | approved | [issue-453-canvas-size-audit.md](./issue-453-canvas-size-audit.md) |
-| SPEC-Rk5Wq2TnBx8LmYc3VdHa9E | Issue #456 — job を伴う command の receipt を job 終端まで route する | approved | [issue-456-job-command-receipt.md](./issue-456-job-command-receipt.md) |
-| SPEC-034TXb9sMUqVVNvWbTUXkU | Issue #461 — spec サイズ比例の canvas painter の O(n²) paint を paint_layer で解消 | approved | [issue-461-canvas-paint-layer.md](./issue-461-canvas-paint-layer.md) |
-| SPEC-034U1Mw5EZAfhDMxQUUpbi | Issue #461 残課題 — TimeAxis label の O(n²) text paint を canvas 内の共有 layer で解消 | approved | [issue-461-timeaxis-label-cost.md](./issue-461-timeaxis-label-cost.md) |
-| SPEC-034U0yFY8Tr771Gyy5U4yy | Issue #463 — Spectrogram cell の intensity(alpha)が実窓で反映されない | approved | [issue-463-spectrogram-intensity.md](./issue-463-spectrogram-intensity.md) |
 | SPEC-034Uc80WBRvRmOb7dt2yeU | Issue #464 — Consumer-neutral GUI Scenario Contract | approved | [issue-464-consumer-neutral-gui-scenario-contract.md](./issue-464-consumer-neutral-gui-scenario-contract.md) |
 | SPEC-Ghn42uyLNbGNp71h5dfWyP | Issue #464 slice — Scenario Runner・Report 組み立て契約（ruviform-ui-test） | approved | [issue-464-scenario-runner.md](./issue-464-scenario-runner.md) |
 | SPEC-HvasimHE9mJVFN1ay6D68D | Issue #465 Legacy WebView 基盤の段階的廃止 P0/P1 — 文書歴史化と棚卸し | proposed | [issue-465-legacy-webview-p0p1.md](./issue-465-legacy-webview-p0p1.md) |
 | SPEC-034Uay7qlGIC70AEeDcn7u | Issue #468 RootedDir containment の canonical 前提の設計判断 | proposed | [issue-468-rooteddir-canonical-premise.md](./issue-468-rooteddir-canonical-premise.md) |
 | SPEC-z3dzJJAH4RMnLrkQfhkR0m | Issue #479 — Seek/Fader/Knob のキーボード操作（共通 key 規約） | approved | [issue-479-keyboard-value-controls.md](./issue-479-keyboard-value-controls.md) |
-| SPEC-034UiRf9jEzvH2FbreqPsA | Issue #480 — Tabs strip の FocusHandle unmount 解放 | approved | [issue-480-tab-focus-release.md](./issue-480-tab-focus-release.md) |
-| SPEC-1ZxAql6tPbxsqXhvmGvphr | Issue #490 oracle late-create query epoch 整合 | approved | [issue-490-oracle-addquery-epoch.md](./issue-490-oracle-addquery-epoch.md) |
 | SPEC-034WZDrkNL8aP1DM6LjaVq | Issue #532 DComp 合成制約 — 監査・再開条件・調査手順の文書化 | approved | [issue-532-dcomp-audit.md](./issue-532-dcomp-audit.md) |
 | SPEC-034YnxIOAi2baOZkdyPKlx | Issue #532 DComp 遮蔽層診断 slice（query-only exstyle/z-order/WindowFromPoint による根因二分） | approved | [issue-532-dcomp-occlusion.md](./issue-532-dcomp-occlusion.md) |
 | SPEC-034YeZkAuQGMGoBAAKoHTL | Issue #532 DComp 画素 regression 固定 slice（test_editor docked 画素 case + GPUI_DISABLE_DIRECT_COMPOSITION 実機観測） | approved | [issue-532-dcomp-pixel.md](./issue-532-dcomp-pixel.md) |
 | SPEC-034YxCZzURRuUuQPn2Wdgk | Issue #532 foreground/z-order 変異 probe slice（compositor-internal vs 外部 HWND stacking の二分） | approved | [issue-532-foreground-probe.md](./issue-532-foreground-probe.md) |
 | SPEC-034XAXSMzbLxf6doTfUBYY | Issue #532 GPUI DComp public-surface 監査スライス | approved | [issue-532-gpui-dcomp-surface.md](./issue-532-gpui-dcomp-surface.md) |
 | SPEC-kIDA2z7xvjXFGeni2wVkwU | Issue #532 presentation-mechanism 判別 probe slice（cover inventory・capture path variant・presentation attributes） | approved | [issue-532-presentation-probe.md](./issue-532-presentation-probe.md) |
-| SPEC-rf532sltcmp0stn1t3rp | Issue #532 スロット合成 PoC — fork-free 介入の評価と Option-A 判定 | proposed | [issue-532-slot-compositing.md](./issue-532-slot-compositing.md) |
 | SPEC-034ZaaUncoveredBaseline001 | Issue #532 uncovered-baseline bisect slice（settle 付き topmost 再観測と遮蔽なし baseline で compositor-internal occlusion を確定） | approved | [issue-532-uncovered-baseline.md](./issue-532-uncovered-baseline.md) |
-| SPEC-034VeaErc3izqznL8Ycsk6 | Issue #552 — real-OS input lane SendInput preflight（注入→実効 read-back で EnvironmentBlocked と GUI Fail を区別） | approved | [issue-552-sendinput-preflight.md](./issue-552-sendinput-preflight.md) |
 | SPEC-thW5o4Z4OMp1n1quFRk4uh | Consumer-neutral Workflow/CLI orchestration契約・両Consumer適用性レビュー（Issue #553 RF-AUTX-01） | proposed | [issue-553-workflow-orchestration.md](./issue-553-workflow-orchestration.md) |
 | SPEC-034Xe8fKEL6vpFX9pkgPU0 | Multi-backend Script/Analyzer言語非依存契約（Issue #558） | proposed | [issue-558-script-contract.md](./issue-558-script-contract.md) |
 | SPEC-034Xei1fO0DkKhCsfrRdzI | Issue #562 — Generic Alternate Evaluation Context headless 2候補比較 PoC（RF-CB-01） | approved | [issue-562-cb-poc.md](./issue-562-cb-poc.md) |
 | SPEC-4LwDFLWjvbGeZQSqW0Y93X | Issue #565 WASAPI input frame_position: IAudioClock::GetPosition の device position を port に乗せる | approved | [issue-565-wasapi-input-frame-position.md](./issue-565-wasapi-input-frame-position.md) |
-| SPEC-QDhe8xTiwyoX9UufhbVtoS | Issue #582 ci 3 lane 失敗(gpui-verify 冷キャッシュ / libc pin 喪失 / moxcms 0.9.2 drift)を修正する | approved | [issue-582-ci-lane-failures.md](./issue-582-ci-lane-failures.md) |
 | SPEC-034Wv5sDkKQHAHjQDgLKG3 | Issue #583 consumer-verify preflight の mise mr_boxington 失敗を調査・検証する | approved | [issue-583-consumer-verify-mise.md](./issue-583-consumer-verify-mise.md) |
 | SPEC-Ede97f0t7vgWfr5wdww2Ib | Issue #586 docs/impl/ir・exp の管理 index を doc-maintenance で生成可能にする | approved | [issue-586-impl-index-generation.md](./issue-586-impl-index-generation.md) |
 | SPEC-034WuVytWK4glbu9CinZwq | Issue #590 docs/impl/ir の missing-section 本文補完 | approved | [issue-590-ir-missing-sections.md](./issue-590-ir-missing-sections.md) |
-| SPEC-034XqAdHQcP0noGrfdbRqY | Issue #625 verify(ubuntu-latest) test-full 失敗 — e2e_process handshake refusal の error 分類 race を修正する | approved | [issue-625-ci-e2e-handshake-race.md](./issue-625-ci-e2e-handshake-race.md) |
 | SPEC-034XAreKCCKojmpwC7OvJR | Issue #627 仮想優先の3repo検証契約・物理Gate置換・POLICIES整合と独立Oracle | approved | [issue-627-virtual-first-verification-contract.md](./issue-627-virtual-first-verification-contract.md) |
-| SPEC-034Y3ehWbCBEZwEl47ROsE | Issue #628 close-out — RunMetadata JSON・cancellation fault・docs 整合・AC 棚卸し | approved | [issue-628-close-out.md](./issue-628-close-out.md) |
 | SPEC-034XBGBcah0yYseU6Ypekr | Issue #628 Deterministic Audio/MIDI Test Runtime first slice — deterministic core | approved | [issue-628-deterministic-test-runtime.md](./issue-628-deterministic-test-runtime.md) |
-| SPEC-RF628pwpipeline0000001 | Issue #628 pipeline wiring — scripted backend into production consumers | approved | [issue-628-pipeline-wiring.md](./issue-628-pipeline-wiring.md) |
 | SPEC-RF628sBscripted0000001 | Issue #628 scripted port-trait backend — deterministic device boundary slice | approved | [issue-628-scripted-backend.md](./issue-628-scripted-backend.md) |
 | SPEC-034XVlYdozn65zqMmYFFb5 | Issue #629 MIDI loopback round-trip verifier and probe refresh (3rd slice) | approved | [issue-629-midi-loopback.md](./issue-629-midi-loopback.md) |
 | SPEC-034XTfa1sD2K4NXS4eKDfn | Issue #629 MIDI output path — WinMM midiOut* backend (2nd slice) | approved | [issue-629-midi-output.md](./issue-629-midi-output.md) |
@@ -245,16 +219,11 @@ Directory: `docs/specs`
 | SPEC-oY0DT4RkgQbMmPjZfQUKr0 | Issue #650 bench-smoke lane coverage 拡張（numeric / io-e2e）+ dev-env residual 同期 | approved | [issue-650-bench-smoke-coverage.md](./issue-650-bench-smoke-coverage.md) |
 | SPEC-WUXVb2PmGVTsr91ylmdD5J | Issue #692 s2 Luau analyzer backend — 仕様 | approved | [issue-692-luau-backend.md](./issue-692-luau-backend.md) |
 | SPEC-034ZkLmNpQrStUvWxYzAb1 | Issue #692 RF-SCRIPT-00 script port crate first slice — 中立契約型一式 + registry/analyzer port + canonical digest | approved | [issue-692-script-port.md](./issue-692-script-port.md) |
-| SPEC-034YJhpMyzjNwAu0RkAPam | Issue #707 — MIDI input path への cancellation fault 拡張 | approved | [issue-707-midi-cancellation.md](./issue-707-midi-cancellation.md) |
 | SPEC-ankzjfsDvEl62A6zPVHgnx | Issue #716 runtime ScriptBackend — 仕様 | approved | [issue-716-runtime-backend.md](./issue-716-runtime-backend.md) |
-| SPEC-720tupleV202 | Issue #720 consumer-verify-tuple contract v1→v2 bump — spec | approved | [issue-720-consumer-tuple-v2.md](./issue-720-consumer-tuple-v2.md) |
 | SPEC-034YXxVwj3nAIfWDF2rZcG | Issue #721 post-seal temp 改竄境界 — bench-smoke 配線照合と現行契約維持の設計判断 | approved | [issue-721-post-seal-temp.md](./issue-721-post-seal-temp.md) |
-| SPEC-722vst3LifecycleAudit02 | Issue #722 production VST3 adapter lifecycle 契約監査と同型欠陥修正 | approved | [issue-722-vst3-lifecycle-audit.md](./issue-722-vst3-lifecycle-audit.md) |
 | SPEC-034YZVNYlydMg2rp3mE6v7 | Issue #725 EnvironmentKind serde 語彙 gap 解消 Phase A — deserialize alias 受容 | approved | [issue-725-serde-vocab-phase-a.md](./issue-725-serde-vocab-phase-a.md) |
 | SPEC-034Z7dKIl2FnoV81lYbnhI | Issue #725 EnvironmentKind serde 語彙 gap 解消 Phase B — emit flip（test-plugin 統一） | approved | [issue-725-serde-vocab-phase-b.md](./issue-725-serde-vocab-phase-b.md) |
-| SPEC-726clapValidatorPanic02 | Issue #726 clap-validator 0.4.1 param-fuzz panic — 根因判断と leg 扱い確定 | approved | [issue-726-clap-validator-panic.md](./issue-726-clap-validator-panic.md) |
 | SPEC-034Z0tP43L1BILteVZhtDI | Issue #727 bounded 非 RT job executor primitive の責務判断と配置 | approved | [issue-727-job-executor.md](./issue-727-job-executor.md) |
-| SPEC-732clapLifecycleAudit02 | Issue #732 production CLAP adapter lifecycle 契約監査と同型欠陥修正 | approved | [issue-732-clap-lifecycle-audit.md](./issue-732-clap-lifecycle-audit.md) |
 | SPEC-034Z78vorbxe5h4YnZofGo | Issue #744 bounded 非 RT JobExecutor 実装（ruviform-exec executor module） | approved | [issue-744-job-executor.md](./issue-744-job-executor.md) |
 | SPEC-034N3OsgUWx7hzkr8aicqq | Issue #76 フォローアップ: L1 内部クリーンアップ（frame-I/O dedup・runner_program 解決・gui_open 除去・audio-core doc 修正） | approved | [issue-76-followup-l1-internal-cleanup.md](./issue-76-followup-l1-internal-cleanup.md) |
 | SPEC-rf806frmlvrf0slice1 | Ruviform Formal Verification Specification — Wire Codec / Archive / Structured Documents / PCM WAV | approved | [formal-verification.md](./formal-verification.md) |
@@ -278,10 +247,8 @@ Directory: `docs/specs`
 | SPEC-034JZVID00000000000010 | 動画エンジン（フレームパイプライン・A/V 同期・シーク） | approved | [video-engine.md](./video-engine.md) |
 | SPEC-BXaMmK5e7X2mLZAG4xFeZv | ViewLink authoritative generation 採用 — backend attach応答epochのSDK seam | approved | [viewlink-authoritative-generation.md](./viewlink-authoritative-generation.md) |
 | SPEC-WXP3Ux78gYSf2Aj16emS6p | Issue #465 WebView 移行台帳の現行化 — 現行 main 基準の分類検証（P2 物理撤去は対象外） | approved | [wv-removal-inventory.md](./wv-removal-inventory.md) |
-| SPEC-630singleComponent01 | Issue #630 single-component slice — VST3 `test_stateful_single` spec | approved | [issue-630-single-component.md](./issue-630-single-component.md) |
 | SPEC-630faultModes01 | Issue #630 fault-modes slice — test_fault 非致命 fault mode 拡張 + test_stateful codec v2 + editor popup spec | approved | [issue-630-fault-modes.md](./issue-630-fault-modes.md) |
 | SPEC-630consumerOracle01 | Issue #630 AC7 consumer-oracle slice — fixture contract manifest + consumer oracle 対応表 + dep 非汚染 evidence spec | approved | [issue-630-consumer-oracle.md](./issue-630-consumer-oracle.md) |
-| SPEC-630clapOutputDrain01 | Issue #842 CLAP output-drain slice — plugin→host 出力イベント drain（Issue #630 残りスコープ） | approved | [issue-630-clap-output-drain.md](./issue-630-clap-output-drain.md) |
 | SPEC-034ZaaBandEscapeProbe001 | Issue #532 band-escape probe slice（container の layered/reparent presentation 変異で child pixel 脱出可否を判別） | approved | [issue-532-band-escape.md](./issue-532-band-escape.md) |
 | SPEC-034ZaaChildInventory001 | Issue #532 child-inventory slice（child HWND inventory + capture-plane 分離 + env arm 検証 + child-level layered retry） | approved | [issue-532-child-inventory.md](./issue-532-child-inventory.md) |
 | SPEC-034ZaaRasterfix000001 | Issue #532 raster-fix slice（private container class + paint drain + reparent/layered treatment arms + pixel-based fix oracle） | approved | [issue-532-rasterfix.md](./issue-532-rasterfix.md) |
@@ -319,37 +286,28 @@ Directory: `docs/specs`
 | SPEC-034TRm8kN4vWqZxYsJpCe | Issue #151 メディア観測情報・非破壊 PCM 取得契約の拡張 | implemented | [issue-151-media-observation-contract.md](./issue-151-media-observation-contract.md) |
 | SPEC-034J6OCXHiP1izKRzbMmgz | Issue #18 フォローアップ（公開 enum 方針適用・時間演算修正・改善トリアージ） | implemented | [issue-18-followup-enum-and-time-fix.md](./issue-18-followup-enum-and-time-fix.md) |
 | SPEC-034UdM9XszyXZB0hZ8wvnc | Issue #243 GPUI 実機 GUI 検証 — Windows 実窓ライフサイクル証拠（部分スコープ） | implemented | [issue-243-gpui-realwin-windows.md](./issue-243-gpui-realwin-windows.md) |
-| SPEC-034WZG9kaa77G2ljsalr6Q | Issue #243 — Window/Job 不変条件の Fake/Headless Scenario 検証（部分スコープ・後続スライス） | implemented | [issue-243-window-job-headless.md](./issue-243-window-job-headless.md) |
 | SPEC-034V4nfv1RJmI8TqYPEWcY | Issue #243 — Windows 実 OS multiwindow smoke（部分スコープ・後続スライス） | implemented | [issue-243-windows-multiwindow-smoke.md](./issue-243-windows-multiwindow-smoke.md) |
 | SPEC-034Jc9BJlI7ULEBWoIlMP2 | Issue #28 UI 技術検証 PoC（wry・描画バックエンド・フロントエンド FW・配布） | implemented | [issue-28-ui-poc.md](./issue-28-ui-poc.md) |
 | SPEC-034WXOCYjbhvL8XtAwcQYk | Issue #306 G07/G08 — fault seam 判定・契約試験 + bounded corpus-replay 入口 | implemented | [issue-306-fault-seam-fuzz.md](./issue-306-fault-seam-fuzz.md) |
 | SPEC-034XCP64zCIaWAnqXYkbFt | Issue #306 G01/G05 — 実4GiB opt-in lane + 性能 baseline lane | implemented | [issue-306-io-lane-completion.md](./issue-306-io-lane-completion.md) |
-| SPEC-0kIy1SFw7ffSK1AAi4BXHu | Issue #400 借用 sealed readback を独立 decoder へ bounded に接続する共通API | implemented | [issue-400-borrowed-readback-decoder-bridge.md](./issue-400-borrowed-readback-decoder-bridge.md) |
 | SPEC-034Tnjp8f4gexhi9BsQuq1 | Issue #409 Rooted capability の再 root 化と停止可能な bounded directory 列挙 | implemented | [issue-409-scoped-enumeration.md](./issue-409-scoped-enumeration.md) |
 | SPEC-Lk3RvQ8mTxWn5HcZb2GdYu | Issue #435 — Label/Table ViewSpec kind と Fake/GPUI parity | implemented | [issue-435-label-table-kinds.md](./issue-435-label-table-kinds.md) |
-| SPEC-Hs7Kd2Mv9QpXc4Nw1ZrTb6 | Issue #442 — GpuiObserver の描画 plan に Spectrogram / Label / Table を追加 | implemented | [issue-442-observer-drawn-spectrogram-label-table.md](./issue-442-observer-drawn-spectrogram-label-table.md) |
-| SPEC-Qm7Lr2TxVb9KdWn4HcYe8S | Issue #443 — Tile から SpectrogramColumn への写し替え規則の上流契約 | implemented | [issue-443-tile-column-contract.md](./issue-443-tile-column-contract.md) |
 | SPEC-034UetYOiYEThOr1lvUH8t | Issue #478 Fader/Knob 縦寸法契約 — h_full 兄弟押し出しのレイアウト判断 | implemented | [issue-478-fader-knob-height-contract.md](./issue-478-fader-knob-height-contract.md) |
 | SPEC-034JceNZQvAawWwMH4ct91 | 時間型拡張（FrameRate/TimeBase 意味分離・Timecode 拡張・丸め誤差累積方針） | implemented | [time-type-extension-framerate-timecode-rounding.md](./time-type-extension-framerate-timecode-rounding.md) |
 | SPEC-034N3JBtBP4dPi8ob9HwDV | video-proc RT 検証レーンへの assert_no_alloc 適用（Issue #126） | implemented | [video-proc-rt-verification-lane.md](./video-proc-rt-verification-lane.md) |
 | SPEC-034ZbbClipPart0000001 | Issue #839 GPUI fork clip-partition fix — child HWND raster を DComp 経路に載せる根本 fix | approved | [issue-839-gpui-dcomp.md](./issue-839-gpui-dcomp.md) |
 | SPEC-034ZccDcompResidual01 | Issue #532 DComp residual — 残存 Fail の class 切り分けと処遇決定（docs-only disposition） | approved | [issue-532-dcomp-residual.md](./issue-532-dcomp-residual.md) |
 | SPEC-rf857PixelOcclusion | Issue #857 pixel-occlusion — real-dcomp-pixel lane 自身 top-level window 遮蔽（class B）処遇設計 | approved | [issue-857-pixel-occlusion.md](./issue-857-pixel-occlusion.md) |
-| SPEC-01M7Y96P5ACBJBBKRPMWVQJNQC | Issue #631 real-editor-popup real-HWND harness — 設計 | approved | [issue-631-real-popup-harness.md](./issue-631-real-popup-harness.md) |
 | SPEC-rf388-virtual-first-ac-01 | Issue #388 Virtual-first AC 照合 — AC 各行の disposition 決定・検証 Scope・採否決裁形態の提案（docs-only disposition） | approved | [issue-388-virtual-first-ac.md](./issue-388-virtual-first-ac.md) |
 | SPEC-01KBZWINDOWIME0SPECDOC0000A1 | Issue #389 real-window-ime — ScenarioCapability::Ime claim + OS-level IMM32 composition drive + WM_IME_* 配達 oracle + 正直な fallback | approved | [issue-389-window-ime.md](./issue-389-window-ime.md) |
 | SPEC-Rf767SbmtDrpKm3hXwNq7Yt4 | Issue #767 — L1 submit 経路の drop(queue shedding)契約 | proposed | [issue-767-submit-drop.md](./issue-767-submit-drop.md) |
 | SPEC-rf873pluginGuiRequest | Issue #873 plugin→host GUI 要求チャンネル — spec | approved | [issue-873-plugin-gui-request.md](./issue-873-plugin-gui-request.md) |
-| SPEC-rf874rtOracle | Issue #874 実 Window RT 非干渉 oracle | approved | [issue-874-rt-oracle.md](./issue-874-rt-oracle.md) |
 | SPEC-891dirtyNoteCtrctPul1 | Issue #891 plugin→host state dirty 通知経路 — 中立語彙・pull 配送・形式別応答契約 | approved | [issue-891-dirty-notification.md](./issue-891-dirty-notification.md) |
 | SPEC-Rf895DrpSbtCse3mQ8xKw2Y7 | Issue #895 dropped_submits の条件別分離 — 原因別 counter の永続的帰属 | approved | [issue-895-dropped-submits.md](./issue-895-dropped-submits.md) |
-| SPEC-Rf999InputWidget01 | Issue #999 — ComponentSpec 任意値 text/number 入力 widget の wire 契約 | approved | [rf999-input-widget.md](./rf999-input-widget.md) |
 | SPEC-Rf1040Musical01 | Issue #1040 production PluginNode musical transport handoff | approved | [issue-1040-musical-transport-handoff.md](./issue-1040-musical-transport-handoff.md) |
 | SPEC-281OBS002 | Issue #281 OBS consumer oracle lanes — spec | approved | [issue-281-obs-consumer-oracle-lanes.md](./issue-281-obs-consumer-oracle-lanes.md) |
 | SPEC-rf1090postattachparam | rf#1090 post-attach parameter re-enumeration/removal host contract spec | proposed | [rf1090-postattach-param-contract.md](./rf1090-postattach-param-contract.md) |
 | SPEC-rf1089readonlyparam | rf#1089 read-only parameter fixture spec | proposed | [rf1089-readonly-param-fixture.md](./rf1089-readonly-param-fixture.md) |
-| SPEC-Rf1129ProcessOutcome01 | Issue #1129 ProcessResult outcome observability | proposed | [issue-1129-process-result-observability.md](./issue-1129-process-result-observability.md) |
-| SPEC-Rf1132DeliveryBudget01 | rf#1132 L1 delivery budget oracle | proposed | [rf1132-l1-delivery-budget.md](./rf1132-l1-delivery-budget.md) |
 | SPEC-Rf1118NativeSchedulingProbe01 | rf#1118 Native WASAPI scheduling-controlled timestamp probe | proposed | [rf1118-native-scheduling-probe.md](./rf1118-native-scheduling-probe.md) |
 | SPEC-Rf1118CpalRawProbe01 | rf#1118 CPAL raw scheduling probe | proposed | [rf1118-cpal-raw-probe.md](./rf1118-cpal-raw-probe.md) |
 | SPEC-Rf1118AdapterChunkAttribution01 | rf#1118 adapter chunk timestamp attribution | proposed | [rf1118-adapter-chunk-attribution.md](./rf1118-adapter-chunk-attribution.md) |

@@ -19,34 +19,6 @@ relations:
 
 この文書は、リポジトリの文書運用・エージェント作業基盤・Issue 管理に関する運用知識をまとめたものである。各記述の出典は括弧内の Issue 番号で示す。測定・観測された事実はその旨を明記し、設計判断や解釈を含む記述は方針・判断として記して区別する。
 
-## 文書の表現規約：検証済み記述と未確定事項の分離
-
-README・AGENTS.md などの利用者向け文書では、事実記述と構想・未確定事項を厳密に分離する運用が確立されている。記載できる事実は作業の一次記録で実機検証済みのものに限定し、「検証済み・構想・検討中・未確定・未検証・仮置き」の区分をラベル明示するルールを設計段階で定義した (Issue #2/#3)。実機検証は Windows 11 x64 の Git Bash 環境のみで実施されたため、macOS/Linux は未検証と明記し、「仮置き」の注記は該当する全箇所に適用する。README の Status 節は「実在・検証済み／構想（未実装）／検討中／未確定」の4区分に整理された (Issue #3)。
-
-禁止記載は項目として列挙し、レビューと自己監査で担保する。未作成のクレートや API を実在するものとして扱う記述、検証していない事項（RT-safe 断定、CI 実ディスパッチ成功など）の断定的表現、決定済みでないライセンスの表現、存在しない文書へのリンクが禁止対象として排除された (Issue #2/#3)。
-
-Quickstart に記載できるのは一次記録で実機検証済みのコマンドのみである。タスク定義に存在してもソースを書き換える破壊的タスクは一次記録の列挙外として意図的に除外した。また文書内の語彙制約（catch-all grep の対象語）への適応として、説明文では特定の語を避けて言い換える編集も行われた (Issue #3)。
-
-## テンプレート由来文書の固有化とプレースホルダースイープ
-
-汎用プロジェクトテンプレート由来の識別子をリポジトリ固有のものへ置き換える際は、まず書き換え対象集合を「docs/ 配下でも生成物でもない追跡ファイル」と定義した。docs/ 配下の spec・ADR・design・plan・task・実装記録は履歴記録、APM の lockfile 内のパッケージ由来パスは生成物として全件除外し、比較基準は非 docs/ 集合とする。除外は書き換え対象の定義であって記録対象からの除外ではなく、docs/ 側 hit の増加は回帰ではないと明記した (Issue #3)。
-
-プレースホルダー残存の計測は、catch-all パターンの grep を docs/ 除外版（書き換え対象集合の確定用）と docs/ 込み版（記録完全性の独立集計）の2回実行する。`git grep -in "project.template"` の正規表現のドットは任意1文字であり、ハイフン区切りと空白・大文字の両表記に一致することを実測で確認した (Issue #3)。
-
-リテラルパターンに一致しない意味的残存は、grep ベースのスイープでは検出不能である。設定ファイル内のテンプレート前提コメントがその例であり、個別指名で捕捉し、その確認は個別検証項目に依存するリスクとして明記した (Issue #3)。
-
-最終スイープは、事前に記録したベースラインとの hit 数比較で判定する。書き換え対象リテラルの残存が全件 0 になったこと、および除外パターン（履歴記録と生成物パス）以外の残存が 0 であることを除外フィルタ付き grep で実測してから完了とした (Issue #3)。
-
-## AGENTS.md の改稿・縮小・暫定規約の確定契約化
-
-AGENTS.md の改稿は節単位の keep/rewrite/add で行い、開発原則を述べる節は verbatim 保持を原則とする。ワークスペース構成や依存方針などの未確定事項は「暫定原則（詳細契約は別 Issue で確定）」と明記して創作を避け、新規節は前提となる記述（タスク正本の定義など）の後に挿入する (Issue #3)。
-
-暫定規約の内容は、unsafe 原則禁止と SAFETY コメント付き局所許可、default feature の最小化、依存追加時の理由記録、workspace.lints を正本とする `-D warnings` ゲート、公開 API 例の doctest 化であった (Issue #3)。
-
-暫定原則は、アーキテクチャ設計ベースラインの確定後に確定契約へ差し替えられた。確定契約の内容は、RT/オフライン分離・prepare/process 分離・RT パスでの alloc/dealloc 禁止・保証範囲は API 単位・未確定 API を RT-safe と断定しない・CI 成功は完全証明ではない・OS のハード RT 保証なし、である。設計文書が逐語確定していないため、執筆は引用元節の範囲に限定し、陳腐化した「後続タスクで確定」参照の残存は git grep で確認する検証を定義した (Issue #1)。
-
-過剰に縮小された版への対応としては、縮小前のコミット時点へ復元し、検証入口の節のみを参照行へ置換して詳細を別文書へ verbatim 移動し、AGENTS.md を16KB前後に収めた。復元は `git show <commit>^:AGENTS.md` を正とし、セクション境界は見出しで機械的に特定し、diff を旧版と比較してレビューする手法を採った (PR #350 へのフォローアップ作業)。
-
 ## 開発ツールチェーンと lockfile の運用
 
 `mise install --locked` は、global mise config がリポジトリ lockfile 外のツールを要求する環境で部分的に exit 1 になり得る。実測ではリポジトリ管理ツールは全件解決済みであり、失敗はリポジトリ外ツールの要求に起因した。判定基準は「リポジトリ管理ツールの全解決」をもって pass とし caveat を記録する運用とし、フォールバックの `mise install` を併記した (Issue #3)。
@@ -54,34 +26,6 @@ AGENTS.md の改稿は節単位の keep/rewrite/add で行い、開発原則を�
 `apm.lock.yaml` は依存パッケージの pin のみを記録し、manifest の name/description を保持しない。このため apm.yml の manifest 変更は lockfile に波及せず、main ブランチ比で無差分となる。manifest と lockfile の整合は `apm install --frozen` の exit 0 で担保する (Issue #3)。
 
 lockfile の復元は `mise install --locked` を正本とし、各 lockfile（mise.lock・apm.lock.yaml・Cargo.lock）の再生成トリガと復旧手順を表に集約する。追跡方針の記述は Git 運用の節に一元化し、既に実在する生成物の作成手順は重複記載しない (Issue #3)。
-
-## 実装記録の文書チェーン整合と status 遷移規則
-
-実装記録 (IR: implementation record) を作成する際は、文書間の参照整合を双方向で取る。spec/design 側の `derived-by` には incoming の `derives-from` 全件を記載する reciprocal 整合が必要であり、ADR/plan の編集では ADR 側に plan へのバックリンクを追加し、plan 側は `derives-from` に ADR を追加して `related` から除去する (Issue #3/#19)。
-
-実装記録の作成に伴う status 遷移規則は、spec→implemented・approach ADR→accepted・plan→completed・test-spec→approved・discovery→resolved であり、これに伴い各 README の生成索引を再生成する。生成索引は手編集せず既定の索引更新手順で再生成し、最終検証スイートはオーケストレータに委譲する分担とした (Issue #19)。
-
-task 文書と IR の役割分担として、task 文書は計画とチェックリストを保持し、検証結果の実測値は対応する IR に記録される構造が観測されている。task 文書自体に検証数値はなく、一次記録は IR 側である (Issue #276/#312 等の記録群で観測)。
-
-## 実装記録の索引生成管理と監査駆動の補完
-
-実験記録（exp）の管理 index（生成領域）は `*.jsonl` のみを対象とし、`.md` 自由形式の実験記録は hand-curated の「Reports and raw data」節（生成領域外）に列挙する慣行が複数の作業で踏襲されている (Issue #192/#419/#553)。生成 index の適用は生成領域を byte-for-byte で保持し、curated 節への1行追加は慣行どおり手動で実施する。
-
-exp 配下の `data/` サブディレクトリは、計測点ごとの raw per-run JSONL や CI 計測 rows を、flat な `*.jsonl` event-log の監査範囲外に分離するために設けられたものである。索引生成やイベント監査の対象はディレクトリ直下の `*.jsonl` に限定される。
-
-ir 文書群の索引を生成管理下に置く作業では、対象30件の front matter をスキーマ `implementationRecordSchema` に適合させた。形式のみの修正で意味は変えず、type と status の語彙を正規化し、`relations.changes` の文字列を `{type, path}` オブジェクト化（ディレクトリは `type: "directory"`）した。front matter を持たない記録には新規に追加し、id は `IMPL-<22 Base62>` で採番、created/updated は git 初回コミット日、owners はコミット author とした。両 README に generated-index marker と managed region を追加して index apply を可能にし、index apply は `--expect <planHash>` 付きで実行する (Issue #586)。
-
-監査が報告する missing-section（50ファイル・230件）に対しては、canonical 必須セクション（Summary/Context/Implementation/Related Experiments/Validation/Risks/Follow-ups）の本文を各文書の実態に沿って補完した。既存の非 canonical 見出しは内容を失わないよう rename・格下げで canonical セクションへ再配置し、front matter とファイル名は不変とした。実態が読み取れない箇所は、文書・リンク先・Issue/PR 記録に根拠を限定した簡潔記述に留め、推測による記述を禁止した。ファイル単位で独立の作業のため複数系統の並列で実施した (Issue #590)。
-
-機械的正規化は既存負債を可視化する副作用を持つ。front matter 適合後に missing-section が残ること、broken-relation-link や missing-experiment-link が作業前から存在する既存警告であることを Risks/Follow-ups に記録し、機械修正の範囲（形式のみ・意味を変えない）とスコープ外を分離して別 Issue の対象とした (Issue #586/#590)。
-
-## 文書チェーンの権威分離と版付きスナップショット
-
-複数の実装 Issue を束ねる大規模作業では、umbrella 設計文書（設計権威）・実行 Issue 本文（実行権威）・tracking canonical（状態を追跡する正本文書）の3層で権威を分離する構造を採用した。設計合意と実装・検証は分離し、未実施項目は not run/NotRun/Unsupported として記録する。これは解消すべき gap ではなく意図的な分離である (Issue #192)。承認済みの設計権威文書の本文改訂は別 Issue の判断とし、未 merge の並行文書は参照せず、既存の broken relation は範囲外として分離報告する (Issue #192/#193)。
-
-参照先の Issue 状態は変動するため、記録には snapshot 日付と取得方法を明記し、対応表の役割記述が古くなる可能性をリスクとして明記する。版付き Snapshot 節は基準日識別子 `Snapshot-YYYY-MM-DD` を版とし、Issue 状態を `gh` で実測した日を使う。既存本文は履歴 snapshot として保持し、更新は dated 節の追加で表現する append-only 方式を採る。旧 Snapshot の直接書き換えは「両文書の内容を一致させる」約束と履歴保持の原則に反するため棄却し、旧 owner 記述は dated 上書き宣言で残存扱いとした (Issue #193)。
-
-2つの canonical 文書（設計正本と計画正本）に同名節を追記する場合はバイト一致が必須であり、設計正本側を詳細正本・計画正本側を同内容の実行記録として相互参照する規則とした。相対 markdown リンクはファイル間で解決が変わるため使わず、Issue 参照は GitHub URL、文書参照はリポジトリ相対パスの inline code で記述する (Issue #193)。
 
 ## Issue 状態の census と受入 owner の記録
 
