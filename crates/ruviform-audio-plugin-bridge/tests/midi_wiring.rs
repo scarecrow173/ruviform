@@ -944,10 +944,8 @@ fn loop_wrap_restores_loop_start_controller_state() {
     rig.control.request(TransportCommand::Play, 0).unwrap();
     feed(&mut rig.rt, rig.src_out, 128);
     rig.rt.process(128, &RtContext::mint()).expect("process");
-    // The first callback conservatively has no live-plan chase snapshot
-    // while its due-0 install is being applied. From the next callback
-    // onward the snapshot is live, so the loop wraps below exercise the
-    // reconstruction path itself.
+    // The first callback stops before the loop end; the longer second
+    // callback crosses repeated wraps and exercises reconstruction.
     feed(&mut rig.rt, rig.src_out, 384);
     rig.rt.process(384, &RtContext::mint()).expect("process");
 
@@ -961,11 +959,12 @@ fn loop_wrap_restores_loop_start_controller_state() {
     );
 }
 
-/// A mid-callback plan install must not chase the callback-head stale
-/// snapshot into the next generation: the old note is released, but no
-/// retired-plan note or controller state is re-fired.
+/// A mid-callback plan install changes the span's plan generation at
+/// the install boundary. When the valid new-generation plan is empty,
+/// the old note is released but no retired-generation note or controller
+/// state is re-fired.
 #[test]
-fn mid_callback_generation_change_does_not_chase_stale_plan() {
+fn mid_callback_generation_change_does_not_chase_retired_plan() {
     let mut rig = build_rig(128, false);
     rig.control
         .install_plan(
@@ -993,6 +992,137 @@ fn mid_callback_generation_change_does_not_chase_stale_plan() {
         calls[2],
         vec![(0, Ev::Off(60))],
         "release without re-firing retired generation-1 state"
+    );
+}
+
+/// The install boundary is itself a discontinuity of the *new* valid
+/// generation. The first post-install span must chase that generation's
+/// own prefix even though the install became active inside this callback.
+#[test]
+fn mid_callback_install_chases_valid_new_generation_plan() {
+    let mut rig = build_rig(128, false);
+    rig.control
+        .install_plan(plan_with_generation(&[(0, 0, me(note_on(60)))], 1), 0)
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+    assert_eq!(events_of(&rig.rec)[0], vec![(0, Ev::On(60))]);
+
+    rig.control
+        .install_plan(
+            plan_with_generation(
+                &[
+                    (0, 0, me(note_on(62))),
+                    (10, 1, me(cc(1, 70))),
+                    (20, 2, me(bend(200))),
+                ],
+                2,
+            ),
+            64,
+        )
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(calls[1], vec![], "pre-install span keeps playing");
+    assert_eq!(
+        calls[2],
+        vec![
+            (0, Ev::Off(60)),
+            (0, Ev::Bend(200)),
+            (0, Ev::Cc(1, 70)),
+            (0, Ev::On(62)),
+        ],
+        "release, controller chase, then note chase from the valid generation-2 plan"
+    );
+}
+
+/// An exact-position retrigger owns the wire re-fire, so chase emits no
+/// duplicate Note On; the older overlapping attack is still defined
+/// loss and must be reported.
+#[test]
+fn seek_exact_position_duplicate_is_accounted() {
+    let mut rig = build_rig(128, false);
+    rig.control
+        .install_plan(
+            plan_with(&[(0, 0, me(note_on(60))), (64, 1, me(note_on(60)))]),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(64, base())), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[1],
+        vec![(0, Ev::Off(60)), (0, Ev::On(60))],
+        "release then the ordinary exact-position attack, with no duplicate chase"
+    );
+    let reports = rig.control.drain_reports();
+    assert!(
+        reports.iter().any(
+            |r| matches!(r, NodeReport::ChaseDuplicatePitchCollapsed { collapsed } if *collapsed == 1)
+        ),
+        "exact-position duplicate collapse must be observable: {reports:?}"
+    );
+}
+
+/// Exact-position `On → Off` is an authored dead note in the ordinary
+/// window. It must not silence the older sustained note reconstructed
+/// across the seek: after the dead pair one logical note remains, which
+/// the later Stop has to release.
+#[test]
+fn seek_exact_position_dead_note_preserves_sustained_note() {
+    let mut rig = build_rig(128, false);
+    rig.control
+        .install_plan(
+            plan_with(&[
+                (0, 0, me(note_on_velocity(60, 100))),
+                (64, 1, me(note_on_velocity(60, 80))),
+                (64, 2, me(note_off(60))),
+            ]),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(64, base())), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[1],
+        vec![
+            (0, Ev::Off(60)),
+            (0, Ev::On(60)),
+            (0, Ev::On(60)),
+            (0, Ev::Off(60)),
+        ],
+        "release, sustained-note chase, then the authored exact-position dead-note pair"
+    );
+
+    rig.control.request(TransportCommand::Stop, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[2],
+        vec![(0, Ev::Off(60))],
+        "the sustained pre-position note must still be active after the exact dead-note pair"
     );
 }
 
@@ -1197,9 +1327,9 @@ fn scan_budget_overflow_is_observable() {
         })
         .collect();
     rig.control.install_plan(plan_with(&entries), 0).unwrap();
-    // Let the due-0 install become the live snapshot without playing
-    // the huge prefix first; chase reconstructs from the plan, not
-    // from whether every historical attack was previously delivered.
+    // Install without playing the huge prefix first; chase reconstructs
+    // from the plan, not from whether every historical attack was
+    // previously delivered.
     feed(&mut rig.rt, rig.src_out, 64);
     rig.rt.process(64, &RtContext::mint()).expect("install");
     let _ = rig.control.drain_reports();
@@ -1262,6 +1392,38 @@ fn rt_midi_wiring_no_alloc() {
         calls[1],
         vec![(64, Ev::Off(60)), (112, Ev::Off(64))],
         "plan + live merge inside the no-alloc window: {calls:?}"
+    );
+}
+
+/// Install-boundary generation resolution and chase stay allocation-free
+/// on the RT callback: control drain, vault insert/lookup, scheduler
+/// staging/apply, release/chase, merge, and ledger feed all run inside
+/// the measured process call.
+#[test]
+#[cfg(debug_assertions)]
+fn rt_install_boundary_chase_no_alloc() {
+    let mut rig = build_rig(128, false);
+    rig.control
+        .install_plan(plan_with_generation(&[(0, 0, me(note_on(60)))], 1), 0)
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("warm");
+
+    rig.control
+        .install_plan(plan_with_generation(&[(0, 0, me(note_on(62)))], 2), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    let ctx = RtContext::mint();
+    assert_no_alloc::assert_no_alloc(|| {
+        rig.rt.process(128, &ctx).expect("process");
+    });
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[1],
+        vec![(0, Ev::Off(60)), (0, Ev::On(62))],
+        "install-boundary release plus new-generation chase inside the no-alloc window"
     );
 }
 

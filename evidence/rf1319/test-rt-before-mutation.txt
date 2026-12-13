@@ -1,230 +1,6 @@
 [test-rt] $ cargo test --workspace rt_
-   Compiling unicode-ident v1.0.27
-   Compiling memchr v2.8.3
-   Compiling log v0.4.35
-   Compiling bitflags v2.13.2
-   Compiling windows-sys v0.61.2
-   Compiling serde_core v1.0.229
-   Compiling ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-core)
-   Compiling regex-syntax v0.8.11
-   Compiling num-traits v0.2.19
-   Compiling getrandom v0.4.3
-   Compiling smallvec v1.16.5
-   Compiling simd-adler32 v0.3.10
-   Compiling ruviform-observability v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-observability)
-   Compiling adler2 v2.0.1
-   Compiling crc32fast v1.5.5
-   Compiling core_detect v1.0.0
-   Compiling proc-macro2 v1.0.107
-   Compiling jobserver v0.1.35
-   Compiling bytemuck v1.25.2
-   Compiling miniz_oxide v0.9.1
-   Compiling lazy_static v1.5.1
-   Compiling once_cell_polyfill v1.70.2
-   Compiling utf8parse v0.2.2
-   Compiling cc v1.11.1
-   Compiling anstyle-parse v1.0.0
-   Compiling colorchoice v1.0.5
-   Compiling is_terminal_polyfill v1.70.2
-   Compiling strength_reduce v0.2.4
-   Compiling num-complex v0.4.6
-   Compiling num-integer v0.1.47
-   Compiling either v1.19.0
-   Compiling aho-corasick v1.1.5
-   Compiling regex-lite v0.1.9
-   Compiling quote v1.0.47
-   Compiling strsim v0.11.1
-   Compiling syn v3.0.10
-   Compiling syn v2.0.119
-   Compiling flate2 v1.1.11
-   Compiling once_cell v1.21.4
-   Compiling primal-check v0.3.4
-   Compiling transpose v0.2.3
-   Compiling rand_core v0.10.1
-   Compiling fastrand v2.5.0
-   Compiling extended v0.1.0
-   Compiling itertools v0.13.0
-   Compiling rustfft v6.4.1
-   Compiling bit-vec v0.10.2
-   Compiling quick-error v1.2.3
-   Compiling cpufeatures v0.3.1
-   Compiling wait-timeout v0.2.1
-   Compiling fnv v1.0.7
-   Compiling chacha20 v0.10.2
-   Compiling rand v0.10.3
-   Compiling bit-set v0.11.1
-   Compiling rand_xorshift v0.5.0
-   Compiling unarray v0.1.4
-   Compiling libloading v0.8.9
-   Compiling scopeguard v1.2.0
-   Compiling regex-automata v0.4.18
-   Compiling fdeflate v0.3.7
-   Compiling miniz_oxide v0.8.9
-   Compiling base64 v0.22.1
-   Compiling serde_json v1.0.154
-   Compiling criterion-plot v0.8.2
-   Compiling camino v1.2.6
-   Compiling semver v1.0.28
-   Compiling png v0.18.1
-   Compiling windows-result v0.4.1
-   Compiling windows-strings v0.5.1
-   Compiling ruviform-io-wav v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-io-wav)
-   Compiling windows-threading v0.2.1
-   Compiling alloca v0.4.0
-   Compiling zstd-sys v2.1.2+zstd.1.5.7
-   Compiling static_assertions v1.1.0
-   Compiling tinyvec v1.13.3
-   Compiling com-scrape-types v0.1.1
-   Compiling typenum v1.20.1
-   Compiling unicode-normalization v0.1.26
-   Compiling vst3 v0.3.0
-   Compiling dasp_sample v0.11.0
-   Compiling regex v1.13.1
-   Compiling clap-sys v0.5.0
-   Compiling ruviform-ui-theme v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-ui-theme)
-   Compiling simdutf8 v0.1.5
-   Compiling zerocopy-derive v0.8.63
-   Compiling ruviform-io-file v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-io-file)
-   Compiling anstyle-wincon v3.0.11
-   Compiling anstyle-query v1.1.5
-   Compiling winapi-util v0.1.11
-   Compiling tempfile v3.27.0
-   Compiling anstream v1.0.0
-   Compiling same-file v1.0.6
-   Compiling ruviform-midi-device v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-midi-device)
-   Compiling windows-interface v0.59.3
-   Compiling walkdir v2.5.0
-   Compiling rusty-fork v0.3.1
-   Compiling clap_builder v4.6.7
-   Compiling proptest v1.12.0
-   Compiling symphonia-core v0.6.1
-   Compiling windows-implement v0.60.2
-   Compiling generic-array v0.14.7
-   Compiling ruviform-io-archive v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-io-archive)
-   Compiling audio_thread_priority v0.38.0
-   Compiling clack-common v0.2.0
-   Compiling encoding_rs v0.8.44
-   Compiling ruviform-exec v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-exec)
-   Compiling windows-core v0.62.2
-   Compiling zerocopy v0.8.63
-   Compiling crypto-common v0.1.7
-   Compiling block-buffer v0.10.4
-   Compiling serde_derive v1.0.229
-   Compiling fearless_simd_macros v0.1.0
-   Compiling clap_derive v4.6.7
-   Compiling thiserror-impl v2.0.21
-   Compiling windows-collections v0.3.2
-   Compiling windows-numerics v0.3.1
-   Compiling windows-future v0.3.2
-   Compiling clack-plugin v0.2.0
-   Compiling winnow v1.0.5
-   Compiling arraydeque v0.5.1
-   Compiling symphonia-metadata v0.6.1
-   Compiling symphonia-codec-pcm v0.6.1
-   Compiling ruviform-math v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-math)
-   Compiling symphonia-codec-adpcm v0.6.1
-   Compiling windows v0.62.2
-   Compiling unicode-width v0.2.3
-   Compiling zstd-safe v8.2.0
-   Compiling annotate-snippets v0.12.17
-   Compiling clack-host v0.2.0
-   Compiling ruviform-dsp v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-dsp)
-   Compiling symphonia-common v0.6.1
-   Compiling ruviform-audio-analysis v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-audio-analysis)
-   Compiling symphonia-format-ogg v0.6.1
-   Compiling symphonia-bundle-flac v0.6.1
-   Compiling symphonia-codec-vorbis v0.6.1
-   Compiling ruviform-audio v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-audio)
-   Compiling symphonia-format-mkv v0.6.1
-   Compiling ppv-lite86 v0.2.21
-   Compiling half v2.7.1
-   Compiling clap v4.6.7
-   Compiling symphonia-format-riff v0.6.1
-   Compiling rand_chacha v0.3.1
-   Compiling ciborium-ll v0.2.2
-   Compiling thiserror v2.0.21
-   Compiling ruviform-io-compression v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-io-compression)
-   Compiling rand v0.8.8
-   Compiling serde v1.0.229
-   Compiling symphonia v0.6.1
-   Compiling granit-parser v2.1.0
-   Compiling toml_parser v1.1.5+spec-1.1.0
-   Compiling encoding_rs_io v0.1.8
-   Compiling ruviform-io-symphonia v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-io-symphonia)
-   Compiling digest v0.10.7
-   Compiling serde_spanned v1.1.3
-   Compiling toml_datetime v1.1.3+spec-1.1.0
-   Compiling csv-core v0.1.13
-   Compiling shared_memory v0.12.4
-   Compiling cpufeatures v0.2.17
-   Compiling tinytemplate v1.2.1
-   Compiling ciborium v0.2.2
-   Compiling ruviform-ui v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-ui)
-   Compiling cargo-platform v0.1.9
-   Compiling nohash-hasher v0.2.0
    Compiling ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-host)
    Compiling ruviform-plugin-export v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-export)
-   Compiling cargo_metadata v0.19.2
-   Compiling toml_writer v1.2.0+spec-1.1.0
-   Compiling ryu v1.0.23
-   Compiling criterion v0.8.2
-   Compiling base64 v0.23.1
-   Compiling sha2 v0.10.9
-   Compiling clack-extensions v0.2.0
-   Compiling toml v1.1.8+spec-1.1.0
-   Compiling quick-xml v0.42.0
-   Compiling csv v1.4.0
-   Compiling ruviform-numeric v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-numeric)
-   Compiling serde-saphyr v2.0.0
-   Compiling ruviform-io-e2e v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-io-e2e)
-   Compiling luau0-src v0.22.0+luau740
-   Compiling ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-test-vst3)
-   Compiling mlua-sys v0.13.0
-   Compiling ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-audio-plugin-bridge)
-   Compiling parking_lot_core v0.9.12
-   Compiling ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-test-clap)
-   Compiling libc v0.2.189
-   Compiling lock_api v0.4.14
-   Compiling ruviform-ui-test v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-ui-test)
-   Compiling parking_lot v0.12.5
-   Compiling ruviform-script v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-script)
-   Compiling bstr v1.13.1
-   Compiling ruviform-audio-test v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-audio-test)
-   Compiling ruviform-io-structured v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-io-structured)
-   Compiling rustc-hash v2.1.3
-   Compiling zstd v0.14.3
-   Compiling ruviform-plugin-ofx v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-ofx)
-   Compiling ruviform-plugin-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-vst3)
-   Compiling ruviform-plugin-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-clap)
-   Compiling ruviform-script-luau v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-script-luau)
-   Compiling ruviform-io-avi v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-io-avi)
-   Compiling jiff-core v0.1.4
-   Compiling env_filter v2.0.0
-   Compiling ctrlc v3.5.2
-   Compiling ruviform-ui-gpui v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-ui-gpui)
-   Compiling ruviform-ffi-poc v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\ffi-poc)
-   Compiling tracing-core v0.1.36
-   Compiling ruviform-cli-sample v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-cli-sample)
-   Compiling ruviform-media-reader v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-media-reader)
-   Compiling jiff v0.2.42
-   Compiling tracing-log v0.2.0
-   Compiling tracing-serde v0.2.0
-   Compiling libm v0.2.16
-   Compiling multiversion-macros v0.9.2
-   Compiling nu-ansi-term v0.50.3
-   Compiling pulp-macro v0.1.1
-   Compiling sharded-slab v0.1.7
-   Compiling raw-cpuid v11.6.0
-   Compiling thread_local v1.1.10
-   Compiling reborrow v0.5.5
-   Compiling pulp-wasm-simd-flag v0.1.1
-   Compiling tracing-subscriber v0.3.23
-   Compiling approx v0.5.1
-   Compiling ruviform-viz v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-viz)
-   Compiling multiversion v0.9.2
-   Compiling env_logger v0.11.11
-   Compiling cpal v0.18.2 (G:\orca\workspaces\ruviform\rf1319-midi-chase\vendor\cpal-0.18.2)
-   Compiling pulp v0.22.3
 warning: function `frames_to_duration` is never used
    --> vendor\cpal-0.18.2\src\host\mod.rs:242:15
     |
@@ -239,30 +15,26 @@ warning: function `get_available_frames` is never used
 614 | fn get_available_frames(stream: &StreamInner) -> Result<FrameCount, Error> {
     |    ^^^^^^^^^^^^^^^^^^^^
 
-   Compiling ruviform-audio-device v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-audio-device)
-   Compiling ruviform-plugin-dock-test v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-dock-test)
 warning: `cpal` (lib) generated 2 warnings
+   Compiling ruviform-plugin-test-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-test-vst3)
+   Compiling ruviform-plugin-test-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-test-clap)
+   Compiling ruviform-plugin-ofx v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-ofx)
+   Compiling ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-audio-plugin-bridge)
+   Compiling ruviform-plugin-vst3 v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-vst3)
+   Compiling ruviform-plugin-clap v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-clap)
+   Compiling ruviform-audio-test v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-audio-test)
+   Compiling ruviform-io-wav v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-io-wav)
+   Compiling ruviform-plugin-dock-test v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-dock-test)
    Compiling ruviform-poc-native-dock v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-poc-native-dock)
-   Compiling ruviform-ui-webview v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-ui-webview)
-   Compiling mlua v0.12.2
-   Compiling ruviform-rt v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-rt)
-   Compiling ruviform-graph v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-graph)
-   Compiling ruviform-video v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-video)
-   Compiling ruviform-media-core v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-media-core)
-   Compiling ruviform-video-proc v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-video-proc)
-   Compiling ruviform-media-io v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-media-io)
-   Compiling ruviform-audio-core v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-audio-core)
-   Compiling ruviform-edit v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-edit)
-   Compiling ruviform-video-core v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-video-core)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 3m 57s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 39.42s
      Running unittests src\lib.rs (target\debug\deps\ruviform_audio-cf353f6a82f3b76b.exe)
 
 running 8 tests
 test tests::rt_denormal_flush_no_alloc ... ok
-test tests::rt_plan_drop_retire_no_alloc ... ok
-test tests::rt_fn_node_pull_no_alloc ... ok
 test nonfinite_output::tests::rt_terminal_nonfinite_output_no_alloc ... ok
 test tests::rt_plan_active_no_alloc ... ok
+test tests::rt_plan_drop_retire_no_alloc ... ok
+test tests::rt_fn_node_pull_no_alloc ... ok
 test tests::rt_callback_path_no_alloc ... ok
 test tests::rt_plan_swap_retire_no_alloc ... ok
 test tests::rt_session_nonfinite_output_path_no_alloc ... ok
@@ -328,7 +100,7 @@ test capability_report_classifies_and_is_deterministic ... ok
 test rt_probe_process_allocates_nothing ... ok
 test capture_restarts_with_fresh_budget_under_restart_policy ... ok
 
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.01s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
 
      Running tests\typed_probe_source.rs (target\debug\deps\typed_probe_source-77adc916ec4675e5.exe)
 
@@ -371,13 +143,13 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; fin
 running 10 tests
 test buffer::tests::rt_view_mut_try_new_feeds_interleaved_boundary_write ... ok
 test format::tests::integer_encodings_report_width_and_sign ... ok
-test planar::tests::rt_planar_write_view_construction_and_access ... ok
-test tests::device_contract::port_traits_compose_as_send_boxed_trait_objects ... ok
-test midi_output::tests::port_traits_compose_as_boxed_trait_objects ... ok
-test tests::rt_view_channel_access ... ok
-test tests::device_contract::mock_backend_walks_the_port_flow ... ok
 test planar::tests::rt_planar_read_view_construction_and_access ... ok
+test midi_output::tests::port_traits_compose_as_boxed_trait_objects ... ok
 test tests::rt_interleaved_roundtrip_via_views ... ok
+test tests::device_contract::mock_backend_walks_the_port_flow ... ok
+test tests::device_contract::port_traits_compose_as_send_boxed_trait_objects ... ok
+test planar::tests::rt_planar_write_view_construction_and_access ... ok
+test tests::rt_view_channel_access ... ok
 test tests::rt_sample_index_media_time_conversion ... ok
 
 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 60 filtered out; finished in 0.00s
@@ -386,8 +158,8 @@ test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 60 filtered out; fi
 
 running 4 tests
 test wasapi_input::tests::timestamp_types_align_with_port_contract ... ok
-test stream::tests::rt_output_callback_path_allocates_nothing ... ok
 test stream::tests::rt_input_callback_path_allocates_nothing ... ok
+test stream::tests::rt_output_callback_path_allocates_nothing ... ok
 test wasapi_input::tests::rt_wasapi_packet_path_allocates_nothing ... ok
 
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 87 filtered out; finished in 0.00s
@@ -422,8 +194,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 running 3 tests
 test bus::tests::bus_to_port_def_maps_role_layout_activation ... ok
-test control_delivery::tests::non_transport_domain_rejects_at_frame_granular_class ... ok
 test control_delivery::tests::block_rate_always_accepted_on_transport_frame ... ok
+test control_delivery::tests::non_transport_domain_rejects_at_frame_granular_class ... ok
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 39 filtered out; finished in 0.00s
 
@@ -450,9 +222,9 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; fini
      Running tests\e2e.rs (target\debug\deps\e2e-b479f0fcb3f77cb9.exe)
 
 running 4 tests
-test musical_transport_reaches_plugin_with_plan_ppqn_and_tempo ... ok
-test event_offsets_are_process_start_relative ... ok
 test musical_transport_loop_wrap_is_rederived_per_span ... ok
+test event_offsets_are_process_start_relative ... ok
+test musical_transport_reaches_plugin_with_plan_ppqn_and_tempo ... ok
 test musical_transport_negative_controls_do_not_invent_musical_time ... ok
 
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.02s
@@ -479,11 +251,12 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; fin
 
      Running tests\midi_wiring.rs (target\debug\deps\midi_wiring-a8c768202b5f52b9.exe)
 
-running 2 tests
-test rt_midi_wiring_no_alloc ... ok
+running 3 tests
 test loop_wrap_restores_loop_start_controller_state ... ok
+test rt_midi_wiring_no_alloc ... ok
+test rt_install_boundary_chase_no_alloc ... ok
 
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.01s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.01s
 
      Running tests\offline_attestation.rs (target\debug\deps\offline_attestation-696b57d0eb33b9a2.exe)
 
@@ -498,14 +271,14 @@ running 2 tests
 test rt_param_dispatch_no_alloc ... ok
 test rt_stale_capability_plan_is_filtered_and_reported ... ok
 
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.01s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s
 
      Running tests\process_result_observability.rs (target\debug\deps\process_result_observability-2c1a7f5c780c0d77.exe)
 
 running 4 tests
-test rt_transport_diagnostics_enabled_process_does_not_alloc ... ok
-test transport_diagnostics_exposes_exact_and_legacy_conversion ... ok
 test rt_transport_diagnostics_disabled_process_does_not_alloc ... ok
+test transport_diagnostics_exposes_exact_and_legacy_conversion ... ok
+test rt_transport_diagnostics_enabled_process_does_not_alloc ... ok
 test transport_diagnostics_loss_is_explicit ... ok
 
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.01s
@@ -516,7 +289,7 @@ running 2 tests
 test rt_scheduled_group_drain_stage_apply_report_no_alloc ... ok
 test scheduled_group_rt_failure_rows_have_no_partial_commit ... ok
 
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.02s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.01s
 
      Running unittests src\lib.rs (target\debug\deps\ruviform_audio_test-5c799296a377b9a5.exe)
 
@@ -630,10 +403,10 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; fini
 
 running 9 tests
 test rt_pcm_fill_does_not_alloc ... ok
-test rt_trace_sink_span_direct_does_not_alloc ... ok
 test rt_virtual_clock_reads_do_not_alloc ... ok
-test rt_scheduler_callback_and_trace_sink_do_not_alloc ... ok
+test rt_trace_sink_span_direct_does_not_alloc ... ok
 test rt_scripted_backend_output_pump_does_not_alloc ... ok
+test rt_scheduler_callback_and_trace_sink_do_not_alloc ... ok
 test rt_scripted_backend_input_pump_does_not_alloc ... ok
 test rt_pipeline_output_session_pump_does_not_alloc ... ok
 test rt_pipeline_midi_collect_does_not_alloc ... ok
@@ -658,7 +431,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 running 1 test
 test run_streams_jsonl_events_on_stderr_and_report_on_stdout ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.87s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.83s
 
      Running tests\pipeline.rs (target\debug\deps\pipeline-7ff8ed6e173263b0.exe)
 
@@ -918,8 +691,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; fini
      Running tests\staged_lifecycle.rs (target\debug\deps\staged_lifecycle-012250b084f8d24a.exe)
 
 running 2 tests
-test unsealed_drop_best_effort_removes_temp ... ok
 test sealed_abort_leaves_no_destination_and_removes_temp ... ok
+test unsealed_drop_best_effort_removes_temp ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
 
@@ -941,7 +714,7 @@ running 2 tests
 test abort_after_finalize_never_publishes ... ok
 test muxer_drop_best_effort_finalize_is_not_completion_evidence ... ok
 
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.01s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
 
      Running tests\wav_golden.rs (target\debug\deps\wav_golden-02fdb7b76f4726d0.exe)
 
@@ -967,8 +740,8 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; fin
      Running tests\os_publish.rs (target\debug\deps\os_publish-d01a1309d8f64170.exe)
 
 running 3 tests
-test abort_removes_temp ... ok
 test publish_best_effort_visibility_still_atomic_primitive ... ok
+test abort_removes_temp ... ok
 test publish_best_effort_reports_no_evidence ... ok
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
@@ -1076,22 +849,22 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; fin
 
 running 40 tests
 test clock_sync::tests::evaluate_sync_native_only_and_aligned_short_circuit ... ok
-test midi2::tests::rt_mpe_allocator_no_alloc ... ok
-test midi2::tests::rt_ump_encode_no_alloc ... ok
-test midi2::tests::rt_transcode_to_midi1_no_alloc ... ok
-test tests::rt_convert_exact_and_rounding ... ok
-test midi::tests::rt_ledger_no_alloc ... ok
 test midi2::tests::rt_ump_decode_no_alloc ... ok
-test music::tests::rt_queries_no_alloc ... ok
+test midi2::tests::rt_mpe_allocator_no_alloc ... ok
+test midi2::tests::rt_transcode_to_midi1_no_alloc ... ok
+test midi2::tests::rt_ump_encode_no_alloc ... ok
+test midi::tests::rt_ledger_no_alloc ... ok
 test tests::rt_checked_arithmetic ... ok
-test transport_schedule::tests::identical_plan_reinstall_is_a_noop ... ok
-test transport_schedule::tests::degraded_apply_records_deferred_receipt ... ok
-test timed_input::tests::rt_map_stamp_no_alloc ... ok
+test music::tests::rt_queries_no_alloc ... ok
 test tests::rt_cross_base_ordering ... ok
+test transport_schedule::tests::identical_plan_reinstall_is_a_noop ... ok
+test timed_input::tests::rt_map_stamp_no_alloc ... ok
+test transport_schedule::tests::legacy_past_pending_applies_at_callback_start ... ok
 test transport_schedule::tests::device_restart_vs_seek_distinct_epoch_generation ... ok
 test transport_schedule::tests::engine_frame_offsets_are_epoch_scoped ... ok
-test transport_schedule::tests::legacy_past_pending_applies_at_callback_start ... ok
+test tests::rt_convert_exact_and_rounding ... ok
 test transport_schedule::tests::install_rejects_same_generation_different_plan ... ok
+test transport_schedule::tests::degraded_apply_records_deferred_receipt ... ok
 test tests::rt_drop_frame_roundtrip ... ok
 test transport_schedule::tests::legal_span_len_partitions ... ok
 test transport_schedule::tests::loop_events_fire_once_per_occurrence ... ok
@@ -1105,14 +878,14 @@ test transport_schedule::tests::play_then_seek_receipt_lifecycle ... ok
 test transport_schedule::tests::preflight_rejects_illegal_apply_under_exact ... ok
 test transport_schedule::tests::rt_device_restart_no_alloc ... ok
 test transport_schedule::tests::rt_run_callback_no_alloc ... ok
-test transport_schedule::tests::rt_scheduled_group_stage_and_apply_no_alloc ... ok
 test transport_schedule::tests::same_frame_events_keep_source_order ... ok
+test transport_schedule::tests::rt_scheduled_group_stage_and_apply_no_alloc ... ok
 test transport_schedule::tests::scheduled_device_restart_rejects_stale_epoch_without_apply ... ok
 test transport_schedule::tests::scheduled_future_items_apply_exact_frame_in_fifo_order ... ok
 test transport_schedule::tests::scheduled_group_epoch_mismatch_is_atomic_and_typed ... ok
 test transport_schedule::tests::scheduled_group_public_contract_echoes_absolute_frame_and_token ... ok
-test transport_schedule::tests::scheduled_past_apply_at_is_rejected_without_apply ... ok
 test transport_schedule::tests::scheduled_single_item_boundary_fault_echoes_correlation_token ... ok
+test transport_schedule::tests::scheduled_past_apply_at_is_rejected_without_apply ... ok
 test transport_schedule::tests::spans_receive_their_own_active_plan_musical_source ... ok
 test transport_schedule::tests::stale_transport_generation_event_is_faulted_not_delivered ... ok
 
@@ -1153,8 +926,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; fin
 
 running 3 tests
 test rt_consumer_underrun_fill_no_alloc ... ok
-test rt_consumer_fill_no_alloc ... ok
 test rt_consumer_discard_pending_no_alloc ... ok
+test rt_consumer_fill_no_alloc ... ok
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
@@ -1196,30 +969,30 @@ running 57 tests
 test core::gauge::tests::rt_gauge_ops_allocate_nothing ... ok
 test core::counter::tests::rt_counter_ops_allocate_nothing ... ok
 test core::histogram::tests::rt_histogram_observe_allocates_nothing ... ok
-test debug::tests::drain_waits_for_quiescence_then_recovers_rt_records ... ok
+test debug::tests::report_requires_export_authorization ... ok
 test debug::tests::event_record_drain_reuses_rt_bridge ... ok
-test debug::tests::report_carries_record_metadata_only ... ok
+test debug::tests::drain_waits_for_quiescence_then_recovers_rt_records ... ok
 test debug::tests::report_bounds_drop_items_observably ... ok
+test debug::tests::report_max_items_zero_is_summaries_only ... ok
+test debug::tests::report_external_export_permitted_when_allowed ... ok
+test debug::tests::report_export_limits_bytes_and_deadline_truncate ... ok
+test debug::tests::report_carries_record_metadata_only ... ok
 test debug::tests::missing_inputs_report_unavailable ... ok
 test debug::tests::report_echoes_inspection_bounded ... ok
-test debug::tests::report_export_limits_bytes_and_deadline_truncate ... ok
-test debug::tests::report_external_export_permitted_when_allowed ... ok
-test debug::tests::unevaluated_diagnostics_report_is_not_a_generation ... ok
-test debug::tests::report_max_items_zero_is_summaries_only ... ok
-test debug::tests::report_requires_export_authorization ... ok
 test diagnostics::tests::finding_upsert_merges_worst_severity_and_latest_fields ... ok
-test diagnostics::tests::report_counts_unresolved_evidence_refs ... ok
+test debug::tests::unevaluated_diagnostics_report_is_not_a_generation ... ok
 test debug::tests::rt_debug_value_types_allocate_nothing ... ok
+test diagnostics::tests::report_counts_unresolved_evidence_refs ... ok
 test diagnostics::tests::report_enforces_byte_budget ... ok
 test diagnostics::tests::report_enforces_deadline ... ok
 test diagnostics::tests::report_rejects_unauthorized_disclosure ... ok
 test diagnostics::tests::report_truncates_findings_with_structured_count ... ok
 test diagnostics::tests::report_withholds_over_disclosure_items_without_leaking ... ok
-test record::clock::tests::rt_clock_context_ops_allocate_nothing ... ok
 test record::event::tests::rt_record_ops_allocate_nothing ... ok
-test rt_bridge::tests::bridge_delivers_fifo_with_zero_dropped ... ok
-test rt_bridge::tests::counters_survive_as_registrable_readers ... ok
+test record::clock::tests::rt_clock_context_ops_allocate_nothing ... ok
 test rt_bridge::tests::consumer_lag_is_delay_not_loss ... ok
+test rt_bridge::tests::counters_survive_as_registrable_readers ... ok
+test rt_bridge::tests::bridge_delivers_fifo_with_zero_dropped ... ok
 test rt_bridge::tests::bridge_cross_thread_delivery ... ok
 test rt_bridge::tests::endpoints_are_send ... ok
 test rt_bridge::tests::event_record_travels_the_bridge ... ok
@@ -1228,8 +1001,8 @@ test rt_bridge::tests::obs02_lifecycle_retire_final_drain_removed ... ok
 test rt_bridge::tests::recorder_drop_leaves_sink_drainable ... ok
 test rt_bridge::tests::rt_try_record_and_counters_allocate_nothing ... ok
 test rt_timing::bridge::tests::endpoints_are_send ... ok
-test rt_bridge::tests::zero_capacity_panics - should panic ... ok
 test rt_timing::bridge::tests::timing_bridge_rejects_invalid_boundaries ... ok
+test rt_bridge::tests::zero_capacity_panics - should panic ... ok
 test rt_timing::record::tests::duration_is_none_on_clock_anomaly ... ok
 test rt_timing::record::tests::record_is_small_fixed_size_copy ... ok
 test rt_timing::record::tests::record_stamps_clock_generation_and_point ... ok
@@ -1263,15 +1036,15 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; fini
      Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_clap-2434842feaad772f.exe)
 
 running 12 tests
+test adapt::tests::adapt_transport_maps_status_position_and_loop ... ok
 test adapt::tests::adapt_transport_maps_musical_fields ... ok
 test gain::tests::rt_process_full_stereo_block ... ok
-test adapt::tests::adapt_transport_maps_status_position_and_loop ... ok
-test adapt::tests::adapt_transport_musical_gates_and_unset_forms ... ok
 test host::tests::transport_event_prefers_exact_musical_position ... ok
-test plugin::tests::lifecycle_process_before_start_is_protocol_violation ... ok
-test plugin::tests::process_accepts_transport_and_steady_time ... ok
 test plugin::tests::rt_process_drives_paired_stereo_block_allocation_free ... ok
+test plugin::tests::lifecycle_process_before_start_is_protocol_violation ... ok
+test adapt::tests::adapt_transport_musical_gates_and_unset_forms ... ok
 test plugin::tests::rt_process_off_audio_thread_is_defined_rejection ... ok
+test plugin::tests::process_accepts_transport_and_steady_time ... ok
 test plugin::tests::rt_process_on_audio_thread_passes_thread_check ... ok
 test host::tests::process_before_start_is_defined_error ... ok
 test host::tests::rt_process_drives_fixture_block_allocation_free ... ok
@@ -1298,46 +1071,50 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; fini
 
      Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
 
-running 37 tests
+running 41 tests
 test control_delivery::tests::materialize_step_law_holds_start_value_at_every_chunk ... ok
-test event::tests::rt_merge_call_events_no_alloc ... ok
-test event::tests::sort_events_undersized_scratch_falls_back_to_insertion ... ok
-test tests::rt_lifecycle_transition_table ... ok
-test tests::rt_event_list_validation ... ok
 test event::tests::sort_events_is_stable_and_alloc_free ... ok
-test tests::rt_process_call_with_borrowed_views ... ok
+test event::tests::sort_events_undersized_scratch_falls_back_to_insertion ... ok
+test tests::rt_event_list_validation ... ok
+test tests::rt_lifecycle_transition_table ... ok
 test transport_bridge::tests::call_transport_carries_loop_range ... ok
-test transport_bridge::tests::call_transport_reports_position_at_offset ... ok
 test tests::rt_param_value_mapping ... ok
+test tests::rt_process_call_with_borrowed_views ... ok
 test tests::rt_transport_snapshot_accessors ... ok
-test transport_bridge::tests::call_transport_musical_requires_playing_and_both_sources ... ok
-test transport_bridge::tests::chase_duplicate_pitch_refires_latest_once_and_counts_defined_loss ... ok
-test transport_bridge::tests::chase_duplicate_pitch_paired_off_leaves_single_active_on ... ok
-test transport_bridge::tests::chase_empty_when_not_playing ... ok
-test transport_bridge::tests::chase_excludes_on_at_exact_position ... ok
-test transport_bridge::tests::chase_excludes_controller_state_at_exact_position ... ok
-test transport_bridge::tests::chase_ignores_stale_plan_generation ... ok
-test transport_bridge::tests::chase_leaves_pressure_and_program_state_unsupported ... ok
+test event::tests::rt_merge_call_events_no_alloc ... ok
 test event::tests::rt_sort_worst_case_moves_stay_n_log_n ... ok
+test transport_bridge::tests::call_transport_musical_requires_playing_and_both_sources ... ok
+test transport_bridge::tests::call_transport_reports_position_at_offset ... ok
+test transport_bridge::tests::chase_duplicate_pitch_paired_off_leaves_single_active_on ... ok
+test transport_bridge::tests::chase_duplicate_pitch_refires_latest_once_and_counts_defined_loss ... ok
+test transport_bridge::tests::chase_exact_position_dead_note_does_not_silence_sustained_note ... ok
+test transport_bridge::tests::chase_counts_exact_position_duplicate_collapse ... ok
+test transport_bridge::tests::chase_empty_when_not_playing ... ok
+test transport_bridge::tests::chase_exact_position_off_then_on_is_owned_by_window ... ok
+test transport_bridge::tests::chase_exact_position_off_does_not_drop_surviving_duplicate_note ... ok
+test transport_bridge::tests::chase_excludes_controller_state_at_exact_position ... ok
+test transport_bridge::tests::chase_excludes_on_at_exact_position ... ok
+test transport_bridge::tests::chase_leaves_pressure_and_program_state_unsupported ... ok
 test transport_bridge::tests::chase_reconstructs_latest_cc_and_pitch_bend_before_notes ... ok
+test transport_bridge::tests::chase_ignores_stale_plan_generation ... ok
 test transport_bridge::tests::chase_refires_only_still_sounding_keys ... ok
 test transport_bridge::tests::chase_reports_scratch_truncation ... ok
-test transport_bridge::tests::chase_reports_controller_table_overflow ... ok
 test transport_bridge::tests::chase_separates_controller_state_by_channel_and_group ... ok
 test transport_bridge::tests::chase_skips_completed_notes_and_uses_latest_retrigger ... ok
-test transport_bridge::tests::chase_tracks_identities_independently ... ok
 test transport_bridge::tests::contract_maps_process_config ... ok
+test transport_bridge::tests::chase_reports_controller_table_overflow ... ok
+test transport_bridge::tests::chase_tracks_identities_independently ... ok
 test transport_bridge::tests::event_list_offsets_are_process_relative ... ok
 test transport_bridge::tests::events_outside_call_window_are_skipped ... ok
 test transport_bridge::tests::exact_position_survives_legacy_projection_failure ... ok
 test transport_bridge::tests::ppqn_conversion_preserves_half_frame_phase ... ok
 test transport_bridge::tests::rt_chase_span_events_no_alloc ... ok
-test transport_bridge::tests::chase_respects_scan_budget ... ok
 test wire::tests::decode_rejects_short_and_truncated_frames ... ok
 test wire::tests::transport_rejects_malformed_exact_position_payloads ... ok
 test wire::tests::transport_roundtrip_minimal_and_full ... ok
+test transport_bridge::tests::chase_respects_scan_budget ... ok
 
-test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 190 filtered out; finished in 0.00s
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 190 filtered out; finished in 0.00s
 
      Running tests\control_delivery.rs (target\debug\deps\control_delivery-8edb87ccf46b12d6.exe)
 
@@ -1429,12 +1206,12 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; fin
 
 running 17 tests
 test host::tests::shared_start_failure_rolls_back_to_activated ... ok
+test supervisor::tests::poll_restart_replays_recipe ... ok
 test supervisor::tests::poll_restart_checkpoint_outcomes ... ok
-test host::tests::rt_endpoint_process_no_alloc ... ok
+test host::tests::rt_endpoint_busy_bypass_no_alloc ... ok
 test l1::tests::demux_frames_inert_by_phase_and_removal ... ok
 test host::tests::rt_endpoint_l0_process_no_alloc ... ok
-test supervisor::tests::poll_restart_replays_recipe ... ok
-test host::tests::rt_endpoint_busy_bypass_no_alloc ... ok
+test host::tests::rt_endpoint_process_no_alloc ... ok
 test host::tests::rt_endpoint_busy_bypass ... ok
 test tests::rt_process_no_alloc ... ok
 test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
@@ -1443,8 +1220,8 @@ test endpoint::tests::rt_endpoint_l1_process_no_alloc ... ok
 test endpoint::tests::rt_l1_endpoint_process_no_alloc ... ok
 test endpoint::tests::rt_l1_endpoint_arm_drain_no_alloc ... ok
 test endpoint::tests::rt_endpoint_arm_apply_no_alloc ... ok
-test l1::data::tests::rt_l1_arm_apply_no_alloc ... ok
 test l1::tests::rt_l1_detached_process_no_alloc ... ok
+test l1::data::tests::rt_l1_arm_apply_no_alloc ... ok
 
 test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 294 filtered out; finished in 0.01s
 
@@ -1507,8 +1284,8 @@ test l1::data::tests::rt_frame_indexed_metadata_process_no_alloc ... ok
 test l1::data::tests::rt_frame_ring_diagnostics_enabled_process_no_alloc ... ok
 test rt_l1_result_leg_try_ops ... ok
 test rt_l1_process_path_no_alloc ... ok
-test l1::tests::rt_l1_detached_process_no_alloc ... ok
 test l1::data::tests::rt_l1_arm_apply_no_alloc ... ok
+test l1::tests::rt_l1_detached_process_no_alloc ... ok
 test rt_l1_bundled_process_no_alloc ... ok
 
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.11s
@@ -1539,7 +1316,7 @@ running 2 tests
 test fail_start_processing_stays_activated ... ok
 test runner_lane_invert_happy_path ... ok
 
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.60s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.69s
 
      Running tests\plugin_graph_e2e.rs (target\debug\deps\plugin_graph_e2e-8e93649fc5114942.exe)
 
@@ -1639,10 +1416,10 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_test_vst3-7c7faed4ecfbd4d9.exe)
 
 running 9 tests
-test block::tests::rt_prepare_finish_block_does_not_allocate ... ok
-test editor::tests::rt_unarmed_block_is_alloc_free ... ok
-test fault::tests::rt_unarmed_block_is_alloc_free ... ok
 test editor_view::tests::platform_support_is_hwnd_only ... ok
+test fault::tests::rt_unarmed_block_is_alloc_free ... ok
+test editor::tests::rt_unarmed_block_is_alloc_free ... ok
+test block::tests::rt_prepare_finish_block_does_not_allocate ... ok
 test stateful::tests::rt_process_through_shared_cell_is_allocation_free ... ok
 test component::tests::rt_process_copies_gain_zero_copy ... ok
 test component::tests::rt_param_scan_stays_bounded_when_host_counts_lie ... ok
@@ -1656,7 +1433,7 @@ test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; fi
 running 1 test
 test fault_rt_alloc_mode_marks_armed_block ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.06s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.07s
 
      Running tests\l1_dynamic_params_e2e.rs (target\debug\deps\l1_dynamic_params_e2e-1ff5f3324adce112.exe)
 
@@ -1703,9 +1480,9 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_vst3-47e35b4e065bfc04.exe)
 
 running 8 tests
-test host::tests::transport_snapshot_maps_to_process_context ... ok
 test component::tests::transport_combines_media_and_musical ... ok
 test block::tests::rt_prepare_process_finish_round_trip ... ok
+test host::tests::transport_snapshot_maps_to_process_context ... ok
 test component::tests::rt_process_copies_gain_zero_copy ... ok
 test component::tests::rt_param_scan_stays_bounded_when_host_counts_lie ... ok
 test component::tests::rt_param_scan_total_budget_bounds_worst_case ... ok
@@ -1744,25 +1521,25 @@ running 24 tests
 test retire::tests::rt_endpoint_send_bounds ... ok
 test retire::tests::rt_retire_full_forgets_not_drops ... ok
 test retire::tests::rt_retire_no_alloc ... ok
-test retire::tests::rt_retire_overflow_counted_and_shared ... ok
+test snapshot::tests::rt_snapshot_displaced_arc_freed_on_collect ... ok
 test retire::tests::rt_retire_repeated_saturation_accumulates ... ok
+test retire::tests::rt_retire_teardown_collector_outlives ... ok
 test retire::tests::rt_retire_then_drain_drops ... ok
+test snapshot::tests::rt_endpoint_send_bounds ... ok
 test spsc::tests::rt_endpoint_send_bounds ... ok
 test spsc::tests::rt_full_try_push_returns_value ... ok
-test retire::tests::rt_retire_teardown_collector_outlives ... ok
 test snapshot::tests::rt_snapshot_publish_visibility ... ok
-test snapshot::tests::rt_snapshot_read_no_alloc ... ok
-test snapshot::tests::rt_snapshot_retire_overflows_observable ... ok
-test snapshot::tests::rt_snapshot_reader_outlives_writer ... ok
 test snapshot::tests::rt_snapshot_guard_drop_routes_to_retire ... ok
-test snapshot::tests::rt_endpoint_send_bounds ... ok
-test snapshot::tests::rt_snapshot_displaced_arc_freed_on_collect ... ok
+test snapshot::tests::rt_snapshot_read_no_alloc ... ok
+test retire::tests::rt_retire_overflow_counted_and_shared ... ok
+test snapshot::tests::rt_snapshot_reader_outlives_writer ... ok
 test spsc::tests::rt_pop_latest_returns_newest ... ok
+test snapshot::tests::rt_snapshot_retire_overflows_observable ... ok
 test spsc::tests::rt_push_pop_fifo ... ok
 test spsc::tests::rt_try_push_pop_no_alloc ... ok
 test tests::rt_clock_timebase_fixed ... ok
-test tests::rt_clock_tick_visibility ... ok
 test tests::rt_endpoint_thread_bounds ... ok
+test tests::rt_clock_tick_visibility ... ok
 test tests::rt_mint_token_usable ... ok
 test tests::rt_prepare_then_process ... ok
 
@@ -2080,42 +1857,42 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; fini
      Running unittests src\lib.rs (target\debug\deps\ruviform_video_core-e88bf9fce35f0aab.exe)
 
 running 3 tests
-test tests::rt_timestamp_access ... ok
 test tests::rt_plane_access_and_row_slicing ... ok
 test tests::rt_plane_mut_row_write ... ok
+test tests::rt_timestamp_access ... ok
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.00s
 
      Running unittests src\lib.rs (target\debug\deps\ruviform_video_proc-b20eed3f5c446cb0.exe)
 
 running 27 tests
+test affine::tests::rt_process_affine_transform_f32_never_mutates_source ... ok
 test composite::tests::rt_process_composite_over_f32_never_mutates_source ... ok
-test composite::tests::rt_process_composite_over_never_mutates_source ... ok
 test affine::tests::rt_process_affine_transform_never_mutates_source ... ok
+test composite::tests::rt_process_composite_over_never_mutates_source ... ok
 test composite::tests::rt_process_composite_over_is_repeatable_and_deterministic ... ok
-test rgba_f16::tests::rt_process_to_f16_is_repeatable_and_deterministic ... ok
-test composite::tests::rt_process_composite_over_f32_is_repeatable_and_deterministic ... ok
 test composite::tests::rt_process_crossfade_f32_never_mutates_sources ... ok
+test composite::tests::rt_process_composite_over_f32_is_repeatable_and_deterministic ... ok
 test affine::tests::rt_process_affine_transform_is_repeatable_and_deterministic ... ok
 test composite::tests::rt_process_crossfade_f32_is_repeatable_and_deterministic ... ok
-test composite::tests::rt_process_crossfade_never_mutates_sources ... ok
+test rgba_f16::tests::rt_process_to_f16_is_repeatable_and_deterministic ... ok
 test affine::tests::rt_process_affine_transform_f32_is_repeatable_and_deterministic ... ok
-test rgba_f16::tests::rt_process_to_f16_never_mutates_source ... ok
-test affine::tests::rt_process_affine_transform_f32_never_mutates_source ... ok
-test rgb_to_yuv::tests::rt_process_is_repeatable_and_deterministic ... ok
-test composite::tests::rt_process_crossfade_is_repeatable_and_deterministic ... ok
 test rgb_to_yuv::tests::rt_process_never_mutates_source ... ok
-test rgba_f16::tests::rt_process_to_u8_never_mutates_source ... ok
+test composite::tests::rt_process_crossfade_never_mutates_sources ... ok
+test rgba_f16::tests::rt_process_to_f16_never_mutates_source ... ok
+test rgb_to_yuv::tests::rt_process_is_repeatable_and_deterministic ... ok
 test rgba_f16::tests::rt_process_to_u8_is_repeatable_and_deterministic ... ok
+test rgba_f16::tests::rt_process_to_u8_never_mutates_source ... ok
+test composite::tests::rt_process_crossfade_is_repeatable_and_deterministic ... ok
+test tone_map::tests::rt_process_tone_map_sdr_is_repeatable_and_deterministic ... ok
 test tone_map::tests::rt_process_tone_map_sdr_never_mutates_source ... ok
 test transfer::tests::resolved_tables_report_the_applied_value ... ok
-test tone_map::tests::rt_process_tone_map_sdr_is_repeatable_and_deterministic ... ok
-test working_space::tests::rt_process_from_working_is_repeatable_and_deterministic ... ok
 test working_space::tests::rt_process_from_working_never_mutates_source ... ok
-test working_space::tests::rt_process_to_working_is_repeatable_and_deterministic ... ok
+test working_space::tests::rt_process_from_working_is_repeatable_and_deterministic ... ok
 test working_space::tests::rt_process_to_working_never_mutates_source ... ok
-test yuv_to_rgb::tests::rt_process_is_repeatable_and_deterministic ... ok
+test working_space::tests::rt_process_to_working_is_repeatable_and_deterministic ... ok
 test yuv_to_rgb::tests::rt_process_never_mutates_source ... ok
+test yuv_to_rgb::tests::rt_process_is_repeatable_and_deterministic ... ok
 
 test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 0.00s
 

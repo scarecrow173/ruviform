@@ -27,14 +27,24 @@ transport discontinuity の先頭 physical call では、旧コンテキスト�
 
 採用契約は **defined-loss normalization** である。
 
-- identity `(group, channel, key)` ごとに、plan prefix 中の effective Note On 数から Note Off 数を引いた active count が 1 以上なら、その identity は sounding とみなす。
-- chase で再発火するのは最新 Note On 1 件だけである。velocity や channel 状態の代表値はこの最新 Note On から取る。
-- active count が 2 以上でも multiplicity を再現しない。超過した active Note On 数を `ChaseStats::duplicate_pitch_collapsed` に計上する。
+- identity `(group, channel, key)` ごとに、generation が一致する plan prefix 中の effective Note On 数から Note Off 数を引いた active count が 1 以上なら、その identity は sounding とみなす。
+- chase が生成するのは position より前の最新 Note On 1 件だけである。velocity や channel 状態の代表値はこの Note On から取る。position ちょうどの Note On は通常の span event window が配送するため、chase の生成イベントとしては複写しない。
+- active count が 2 以上でも multiplicity を再現しない。超過した active Note On 数を `ChaseStats::duplicate_pitch_collapsed` に計上する。この計上は chase 自体が exact-position event の存在で suppress される場合にも行い、正規化で失われた attack を silent にしない。
 - discontinuity 解体時の `release_all` も identity ごとに 1 件の synthetic Note Off を生成する。merge の same-key note-off priority により、この Note Off は同 offset の再発火 Note On より先に配送される。
 
 multiplicity re-fire は採用しない。MIDI 1.0 の Note Off は overlapping Note On のどれを終了させたかを識別できず、bridge が複数の Note On を再発火しても後続の Note Off 列を同じ voice multiplicity へ一意に対応づけられない。保持できる wire 表現は identity あたり 1 つの論理 note なので、再発火時にだけ multiplicity を復元すると解体不能な状態を作る。
 
 silent boolean collapse も採用しない。1 件だけ再発火して超過分を何も記録しなければ、入力 plan が重複 attack を含んでいた事実と、再構成で失われた attack 数が観測できない。defined-loss normalization は wire 表現に合わせて 1 件へ正規化しつつ、失った multiplicity を `duplicate_pitch_collapsed` と bridge の `NodeReport::ChaseDuplicatePitchCollapsed` で観測可能にする。
+
+## position ちょうどの note ordering
+
+controller state と違い、Note On は冪等な状態値ではなく attack である。したがって position ちょうどの note event があるときの suppress 判定を「最新 Note On が position ちょうどか」だけで行ってはいけない。identity ごとに position ちょうどの subsequence だけを空 ledger に適用したときの終了状態で決める。
+
+- subsequence が active で終わる場合（`On` 単独、`Off → On` など）: 通常の span event window が 1 つの論理 attack を残すので、chase は Note On を生成しない。pre-position に active overlapping Note On があっても、それらは exact-position attack に代表される normalized state へ畳まれ、`duplicate_pitch_collapsed` だけは計上する。
+- subsequence が active で終わらない場合（`On → Off` の dead-note ordering、Note Off のみなど）: whole-prefix の active count が残っていれば、position より前の最新 Note On を chase する。exact-position の通常イベントはその後に authored order で適用される。例えば pre-position sustained note に対する `On → Off` では、wire は release、pre-position note の chase、exact On、exact Off の順になり、dead pair の Off が pre-position note まで消すことを防ぐ。
+- pre-position の overlapping note が exact-position の Note Off だけを差し引いても残る場合も同様に chase する。cross-source note-off priority によりその exact Off は chase の再発火より前へ寄り、正規化後の 1 論理 note が残る。
+
+この規則により、exact-position event の二重配送を避けつつ、same-position ordering で状態が終了するかどうかを whole-prefix の sounding semantics と一致させる。
 
 ## controller state 契約
 
@@ -78,6 +88,8 @@ bridge は capacity/budget 系の loss を `NodeReport::ChaseOverflow` に集約
 
 ## generation と RT 契約
 
-chase は `event_generation_matches` を通過した plan event だけを使う。bridge は callback head で active plan を snapshot し、snapshot generation が span context の live plan generation と一致しないときは chase しない。mid-callback install で retired plan の stale snapshot から note/controller state を復元することを防ぐためである。
+chase は `event_generation_matches` を通過した plan event だけを使う。bridge は span context の `plan_generation` を `PlanVault` から引き、その generation の plan prefix だけを再構成する。`PlanVault` は scheduler への install が受け入れられた plan を bridge 側で保持する authoritative keep-alive なので、due install が `run_callback` 内で適用されても、その最初の post-install span では新しい valid generation を chase できる。callback head の active-plan snapshot に依存すると、この install boundary が常に stale 判定になり、`last_ctx` 更新後は再試行されず silent loss になるため、その契約は採用しない。
+
+retired generation の event を新 generation の再構成に混ぜない fail-closed 規則は変えない。generation が一致しない event は scan 内で除外し、vault に該当 generation がなければ chase set は空である。vault lookup は固定 capacity `PLAN_VAULT_CAPACITY = 64` の bounded linear scan で、allocation しない。
 
 `chase_span_events` は fixed-size table と caller-provided scratch だけを使い、allocation しない。走査 cost は `O(min(prefix, CHASE_SCAN_BUDGET) * (NOTE_LEDGER_CAPACITY + CHASE_CONTROL_CAPACITY))` で bounded である。scan は discontinuity span ごとに最大 1 回で、生成された release/chase は先頭 physical call にだけ乗る。bridge の merge scratch は `ChaseStats::EVENT_CAPACITY` を含む worst-case union で確保し、well-formed な chase が construction 上 truncate しないようにする。

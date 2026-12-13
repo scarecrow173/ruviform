@@ -1,6 +1,6 @@
 --- a/crates/ruviform-plugin-core/src/transport_bridge.rs
 +++ b/crates/ruviform-plugin-core/src/transport_bridge.rs
-@@ -334,6 +334,7 @@
+@@ -360,6 +360,7 @@
              continue;
          };
          if let Some(control_key) = chase_control_key(midi) {

@@ -269,10 +269,12 @@ struct CallSink<'a, 'io> {
     /// Delivered-note tracker — fed from the merged list each call,
     /// released on transport discontinuity.
     ledger: &'a mut NoteLedger,
-    /// The active plan for span chase — snapshotted before
-    /// `run_callback`; a mid-callback install leaves it conservatively
-    /// stale (generation gating then yields an empty chase set).
-    plan: Option<&'a TransportPlan<EventKind>>,
+    /// Bridge-side keep-alive for every accepted transport-plan install.
+    /// Span chase resolves the span context's generation here rather
+    /// than using a callback-head active-plan snapshot, so a valid plan
+    /// installed at a boundary inside this same callback is reconstructed
+    /// by its own generation.
+    plans: &'a PlanVault,
     /// Last *deliverable* span's context identity plus the position
     /// its successor was expected to start at — the discontinuity
     /// detector's memory, persisted across callbacks. Identity alone
@@ -296,9 +298,9 @@ struct CallSink<'a, 'io> {
     /// stale param eventを落とした後の plan source用 scratch。
     gate_scratch: &'a mut [Event],
     /// The active [`ControlChunkPlan`], when one is installed —
-    /// snapshot-cloned at callback head like `plan` (the vault holds
-    /// a reference, so this clone's drop never runs the plan
-    /// destructor on the RT path).
+    /// snapshot-cloned at callback head (the chunk vault holds a
+    /// reference, so this clone's drop never runs the plan destructor
+    /// on the RT path).
     chunk_plan: Option<&'a ControlChunkPlan>,
     /// `materialize_control_chunk_call` resolved-segment scratch —
     /// [`CHUNK_PLAN_MAX_SEGMENTS`] slots, sized at attach.
@@ -616,12 +618,14 @@ impl CallSink<'_, '_> {
         // phantom notes); count with chase loss.
         let mut overflow = emitted - release_n;
         let mut chase_n = 0usize;
-        // Chase only when the snapshot IS the live plan — a
-        // mid-callback install leaves the snapshot stale, and chasing
-        // it would re-fire a retired plan's notes.
-        if let Some(plan) = self.plan
-            && plan.generation == ctx.plan_generation
-        {
+        // Resolve the generation carried by this span, not the plan that
+        // happened to be active at the callback head. A due install is
+        // applied inside `run_callback`; the vault is the bridge-side
+        // authoritative keep-alive for accepted installs, so the newly
+        // installed generation is available to its first span. Because
+        // the lookup key is the span's own generation, events from the
+        // retired generation remain fail-closed inside the chase scan.
+        if let Some(plan) = self.plans.for_generation(ctx.plan_generation) {
             let (chased, stats) = chase_span_events(plan, ctx, &mut *self.chase_scratch);
             chase_n = chased.len();
             overflow += stats.truncated
@@ -1682,12 +1686,12 @@ impl GraphProcessor for PluginNode {
         let mut in_views: [Option<InputView<'_>>; MAX_BUSES] = array::from_fn(|i| io.input(i));
         let mut out_views: [Option<OutputView<'_>>; MAX_BUSES] = array::from_fn(|i| io.output(i));
         let start = self.cursor;
-        // Snapshot the active plan for span chase — an `Arc` refcount
-        // bump only. The vault already holds a reference, so this
-        // clone's drop at callback end can never run the plan
-        // destructor on the RT path. Same discipline for the active
-        // chunk plan.
-        let plan = self.scheduler.plan().cloned();
+        // Snapshot the active chunk plan — an `Arc` refcount bump only.
+        // The vault already holds a reference, so this clone's drop at
+        // callback end can never run the plan destructor on the RT path.
+        // Transport chase resolves plans by span generation through the
+        // vault inside `CallSink` instead, because a transport install
+        // can become active inside `run_callback` itself.
         let chunk_plan = self.chunk_plan.clone();
         {
             let mut sink = CallSink {
@@ -1712,7 +1716,7 @@ impl GraphProcessor for PluginNode {
                 chase_scratch: &mut self.chase_scratch,
                 input: self.input_stage.as_mut(),
                 ledger: &mut self.ledger,
-                plan: plan.as_deref(),
+                plans: &self.vault,
                 last_ctx: &mut self.last_ctx,
                 in_views: &mut in_views,
                 out_views: &mut out_views,

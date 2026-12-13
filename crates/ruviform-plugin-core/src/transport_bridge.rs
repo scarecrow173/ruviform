@@ -248,27 +248,50 @@ fn chase_control_key(midi: MidiEvent) -> Option<ChaseControlKey> {
 /// `excess_offs` counts note-offs not yet paired with an earlier
 /// note-on; `active_ons` counts note-ons no later off consumed — the
 /// exact `NoteLedger` "ons minus offs" sounding semantics evaluated
-/// in reverse. `latest_on` is the most recent note-on (first seen
-/// walking backward), the single event re-fired on chase.
+/// in reverse. `latest_on_before_position` is the most recent note-on
+/// strictly before the chase position, the single generated event a
+/// chase may re-fire. The exact-position subsequence is tracked as an
+/// independent ledger (`exact_active_ons`/`exact_excess_offs`) so its
+/// source ordering can decide whether the ordinary event window already
+/// leaves the identity sounding.
 struct ChaseEntry {
-    latest_on: Option<(MidiEvent, i64)>,
+    latest_on_before_position: Option<MidiEvent>,
     active_ons: u32,
     excess_offs: u32,
+    exact_active_ons: u32,
+    exact_excess_offs: u32,
 }
 
 /// Reconstructs MIDI channel state at `ctx.position_ticks` from the
 /// plan prefix and writes the chase set into `scratch`: first the
-/// latest MIDI 1.0 channel Control Change / Pitch Bend state, then the
-/// latest `NoteOn` for every key still sounding, all at offset 0.
+/// latest MIDI 1.0 channel Control Change / Pitch Bend state, then at
+/// most one `NoteOn` for every key still sounding, all at offset 0.
 ///
 /// "Still sounding" follows `NoteLedger` semantics over plan events at
 /// `position <= ctx.position_ticks` whose generation tags match `ctx`
 /// ([`event_generation_matches`]): effective note-ons (including
-/// re-triggers, which bump the count) minus note-offs. A note or
-/// controller event whose latest state sits *at* the span position is
-/// not chased — the normal event window already delivers it at offset
-/// 0. Chased events are `Event::new(0, EventKind::Midi(..))` emitted
-/// in fixed-category order (controller state before notes) and in
+/// re-triggers, which bump the count) minus note-offs. A controller
+/// event whose latest state sits *at* the span position is not chased —
+/// the normal event window already delivers it at offset 0.
+///
+/// Exact-position notes need ordering-aware treatment because note-ons
+/// are attacks, not idempotent controller state. The exact-position
+/// subsequence for an identity is evaluated as its own ledger in
+/// authored order:
+///
+/// - when that subsequence itself ends active (`On`, or `Off → On`),
+///   the ordinary event window already leaves one logical attack
+///   sounding, so chase emits no duplicate Note On;
+/// - when it does not (`On → Off` dead-note ordering, or Note Offs
+///   alone) but the whole-prefix state is still sounding, chase emits
+///   the latest Note On strictly before the position. The ordinary
+///   exact-position events then apply after that reconstruction in
+///   their authored same-source order, with the merge's cross-source
+///   Note-Off priority preserving the generated release/retrigger
+///   fail-safe.
+///
+/// Chased events are `Event::new(0, EventKind::Midi(..))` emitted in
+/// fixed-category order (controller state before notes) and in
 /// backward-scan discovery order inside each category, deterministic
 /// for a given plan and position.
 ///
@@ -277,14 +300,17 @@ struct ChaseEntry {
 /// MIDI 1.0 cannot identify which overlapping Note On a later Note Off
 /// retires. Ruviform therefore treats discontinuity reconstruction as
 /// **defined loss normalization**, not multiplicity re-fire and not a
-/// silent boolean collapse: a still-sounding identity is re-fired once
-/// with its latest Note On, and every additional active overlapping
-/// Note On is counted in [`ChaseStats::duplicate_pitch_collapsed`].
-/// The bridge's generated `release_all` teardown is likewise one
-/// synthetic Note Off per identity, and merge ordering keeps that
-/// release before the re-fired attack. This is the only contract that
-/// matches the bounded wire representation without inventing voice
-/// identity the protocol does not carry.
+/// silent boolean collapse: a still-sounding identity is represented by
+/// at most one logical Note On after the discontinuity, and every
+/// additional active overlapping Note On in the generation-matching
+/// prefix is counted in [`ChaseStats::duplicate_pitch_collapsed`]. The
+/// accounting applies even when an exact-position ordinary event owns
+/// that one logical re-fire and the generated chase itself is
+/// suppressed. The bridge's generated `release_all` teardown is
+/// likewise one synthetic Note Off per identity, and merge ordering
+/// keeps that release before the re-fired attack. This is the only
+/// contract that matches the bounded wire representation without
+/// inventing voice identity the protocol does not carry.
 ///
 /// Channel Pressure, Program Change and Poly Pressure are not
 /// reconstructed by this slice; MIDI 2.0 per-note controllers,
@@ -369,9 +395,11 @@ fn scan_chase_prefix(
             *slot = Some((
                 key,
                 ChaseEntry {
-                    latest_on: None,
+                    latest_on_before_position: None,
                     active_ons: 0,
                     excess_offs: 0,
+                    exact_active_ons: 0,
+                    exact_excess_offs: 0,
                 },
             ));
             let Some((_, new_entry)) = slot else {
@@ -379,9 +407,17 @@ fn scan_chase_prefix(
             };
             new_entry
         };
+        let at_position = ev.position_ticks() == ctx.position_ticks;
         if on {
-            if entry.latest_on.is_none() {
-                entry.latest_on = Some((midi, ev.position_ticks()));
+            if !at_position && entry.latest_on_before_position.is_none() {
+                entry.latest_on_before_position = Some(midi);
+            }
+            if at_position {
+                if entry.exact_excess_offs > 0 {
+                    entry.exact_excess_offs -= 1;
+                } else {
+                    entry.exact_active_ons = entry.exact_active_ons.saturating_add(1);
+                }
             }
             if entry.excess_offs > 0 {
                 entry.excess_offs -= 1;
@@ -389,6 +425,9 @@ fn scan_chase_prefix(
                 entry.active_ons = entry.active_ons.saturating_add(1);
             }
         } else {
+            if at_position {
+                entry.exact_excess_offs = entry.exact_excess_offs.saturating_add(1);
+            }
             entry.excess_offs = entry.excess_offs.saturating_add(1);
         }
     }
@@ -420,14 +459,22 @@ fn emit_chase_events(
     }
     for slot in table.iter().flatten() {
         let (_, entry) = slot;
-        let Some((last_on, last_on_ticks)) = entry.latest_on else {
-            continue;
-        };
-        if entry.active_ons == 0 || last_on_ticks >= ctx.position_ticks {
+        if entry.active_ons > 0 {
+            stats.duplicate_pitch_collapsed +=
+                usize::try_from(entry.active_ons.saturating_sub(1)).unwrap_or(usize::MAX);
+        }
+        // Exact-position note events are delivered by the ordinary
+        // window. When that exact subsequence itself ends active (an
+        // exact `On`, including `Off → On`), it already owns the one
+        // logical re-fire and chase must not duplicate it. When it
+        // does not (`On → Off` dead-note ordering, or offs alone), a
+        // still-sounding pre-position note still needs its own re-fire.
+        if entry.active_ons == 0 || entry.exact_active_ons > 0 {
             continue;
         }
-        stats.duplicate_pitch_collapsed +=
-            usize::try_from(entry.active_ons.saturating_sub(1)).unwrap_or(usize::MAX);
+        let Some(last_on) = entry.latest_on_before_position else {
+            continue;
+        };
         if n < scratch.len() {
             scratch[n] = Event::new(0, EventKind::Midi(last_on));
             n += 1;
@@ -680,6 +727,65 @@ mod tests {
         let (chased, stats) = chase_span_events(&plan, &ctx(50), &mut scratch);
         assert_eq!(chased, []);
         assert_eq!(stats.chased, 0);
+    }
+
+    #[test]
+    fn chase_counts_exact_position_duplicate_collapse() {
+        // The exact-position attack owns the wire re-fire, so no chase
+        // event is emitted — but the older overlapping attack is still
+        // normalized away and must remain observable.
+        let plan = midi_plan_of(&[(0, 0, on(60)), (50, 1, on(60))]);
+        let mut scratch = scratch();
+        let (chased, stats) = chase_span_events(&plan, &ctx(50), &mut scratch);
+        assert_eq!(chased, []);
+        assert_eq!(stats.chased, 0);
+        assert_eq!(stats.duplicate_pitch_collapsed, 1);
+    }
+
+    #[test]
+    fn chase_exact_position_dead_note_does_not_silence_sustained_note() {
+        // The exact On→Off pair is an authored dead note owned by the
+        // ordinary window. It must not suppress the older sustained
+        // note: chase re-fires that older attack before the pair, so
+        // the pair's off retires only one overlapping logical note.
+        let plan = midi_plan_of(&[
+            (0, 0, on_velocity(60, 100)),
+            (50, 1, on_velocity(60, 80)),
+            (50, 2, off(60)),
+        ]);
+        let mut scratch = scratch();
+        let (chased, stats) = chase_span_events(&plan, &ctx(50), &mut scratch);
+        assert_eq!(observed(chased), vec![Observed::On(60, 100)]);
+        assert_eq!(stats.chased, 1);
+    }
+
+    #[test]
+    fn chase_exact_position_off_then_on_is_owned_by_window() {
+        // The exact Off→On sequence itself ends active, so the ordinary
+        // window already represents the one logical post-seek note.
+        let plan = midi_plan_of(&[(0, 0, on(60)), (50, 1, off(60)), (50, 2, on(60))]);
+        let mut scratch = scratch();
+        let (chased, stats) = chase_span_events(&plan, &ctx(50), &mut scratch);
+        assert_eq!(chased, []);
+        assert_eq!(stats.chased, 0);
+    }
+
+    #[test]
+    fn chase_exact_position_off_does_not_drop_surviving_duplicate_note() {
+        // Two pre-position attacks minus one exact off leave one
+        // sounding note. The exact off itself cannot represent that
+        // survivor, so chase re-fires the latest pre-position attack;
+        // merge ordering places the cross-source off before it.
+        let plan = midi_plan_of(&[
+            (0, 0, on_velocity(60, 100)),
+            (10, 1, on_velocity(60, 90)),
+            (50, 2, off(60)),
+        ]);
+        let mut scratch = scratch();
+        let (chased, stats) = chase_span_events(&plan, &ctx(50), &mut scratch);
+        assert_eq!(observed(chased), vec![Observed::On(60, 90)]);
+        assert_eq!(stats.chased, 1);
+        assert_eq!(stats.duplicate_pitch_collapsed, 0);
     }
 
     #[test]

@@ -1,0 +1,33 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.49s
+     Running tests\midi_wiring.rs (target\debug\deps\midi_wiring-a191e40ff194275a.exe)
+
+running 27 tests
+test real_midi_device_drives_input_tx_to_stage ... ignored, requires an OS MIDI input device; manual opt-in check
+test input_leg_rejects_zero_capacity ... ok
+test loop_refires_midi_events_per_lap ... ok
+test rt_install_boundary_chase_no_alloc ... ok
+test live_input_reaches_plugin_with_frame_offsets ... ok
+test loop_wrap_restores_loop_start_controller_state ... ok
+test live_input_waits_for_clock_anchor ... ok
+test ledger_eviction_delivers_synthetic_off ... ok
+test plan_midi_replays_at_scheduled_offsets ... ok
+test mid_callback_install_chases_valid_new_generation_plan ... ok
+test seek_chases_latest_cc_and_pitch_bend_before_note ... ok
+test rt_midi_wiring_no_alloc ... ok
+test scan_budget_overflow_is_observable ... ok
+test mock_backend_drives_input_stage_to_plugin ... ok
+test overflow_reports_are_observable ... ok
+test mid_callback_generation_change_does_not_chase_retired_plan ... ok
+test foreign_epoch_set_clock_is_rejected ... ok
+test input_leg_is_opt_in ... ok
+test seek_duplicate_pitch_normalizes_to_one_logical_note ... ok
+test seek_exact_position_controller_events_are_not_duplicated ... ok
+test set_clock_jump_triggers_release_and_chase ... ok
+test seek_releases_and_chases_sounding_notes ... ok
+test stop_releases_live_notes_too ... ok
+test stop_releases_each_note_identity ... ok
+test seek_exact_position_dead_note_preserves_sustained_note ... ok
+test stop_releases_sounding_notes ... ok
+test seek_exact_position_duplicate_is_accounted ... ok
+
+test result: ok. 26 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.05s

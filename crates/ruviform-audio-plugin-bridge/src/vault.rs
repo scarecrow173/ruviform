@@ -32,7 +32,7 @@
 
 use std::sync::Arc;
 
-use ruviform_media_core::TransportPlan;
+use ruviform_media_core::{PlanGeneration, TransportPlan};
 use ruviform_plugin_core::{ControlChunkPlan, EventKind};
 use ruviform_rt::{Producer, TryPushError};
 
@@ -94,6 +94,24 @@ impl PlanVault {
         } else {
             false
         }
+    }
+
+    /// Finds a vaulted plan by generation. The transport vault is the
+    /// bridge-side authoritative keep-alive for every install accepted
+    /// into the scheduler, so this lookup lets span chase resolve the
+    /// plan that became active inside the current callback without
+    /// relying on a callback-head snapshot.
+    ///
+    /// **RT contract:** RT-suitable — bounded linear scan of at most
+    /// the fixed vault capacity, no allocation.
+    pub(crate) fn for_generation(
+        &self,
+        generation: PlanGeneration,
+    ) -> Option<&TransportPlan<EventKind>> {
+        self.plans
+            .iter()
+            .find(|plan| plan.generation == generation)
+            .map(Arc::as_ref)
     }
 
     /// Hands a rejected install's `Arc` to the non-RT side so its

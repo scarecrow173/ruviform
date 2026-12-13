@@ -1,0 +1,39 @@
+   Compiling ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.46s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
+
+running 8 tests
+test transport_bridge::tests::chase_exact_position_off_then_on_is_owned_by_window ... ok
+test transport_bridge::tests::chase_exact_position_dead_note_does_not_silence_sustained_note ... ok
+test transport_bridge::tests::chase_counts_exact_position_duplicate_collapse ... ok
+test transport_bridge::tests::chase_excludes_controller_state_at_exact_position ... ok
+test transport_bridge::tests::chase_exact_position_off_does_not_drop_surviving_duplicate_note ... ok
+test transport_bridge::tests::chase_excludes_on_at_exact_position ... ok
+test transport_bridge::tests::exact_position_survives_legacy_projection_failure ... ok
+test wire::tests::transport_rejects_malformed_exact_position_payloads ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s
+
+     Running tests\control_delivery.rs (target\debug\deps\control_delivery-8edb87ccf46b12d6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\param_snapshot.rs (target\debug\deps\param_snapshot-071d4e9f2b39b809.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\transport_scheduler.rs (target\debug\deps\transport_scheduler-9bb31a67c7c05248.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\video_contract.rs (target\debug\deps\video_contract-6ccb82bdf5193a89.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
