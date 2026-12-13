@@ -1270,6 +1270,51 @@ fn seek_exact_position_dead_note_preserves_sustained_note() {
     );
 }
 
+/// Exact-position `Off → On` is an authored retrigger that owns the
+/// active attack at the seek target. Chase must not add a duplicate,
+/// while merge ordering keeps the generated teardown and the authored
+/// exact off before that new attack in causal order.
+#[test]
+fn seek_exact_position_off_on_retrigger_orders_release_before_new_attack() {
+    let mut rig = build_rig(64, false);
+    rig.control
+        .install_plan(
+            plan_with(&[
+                (0, 0, me(note_on_velocity(60, 100))),
+                (64, 1, me(note_off(60))),
+                (64, 2, me(note_on_velocity(60, 90))),
+            ]),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(64, base())), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[1],
+        vec![(0, Ev::Off(60)), (0, Ev::Off(60)), (0, Ev::On(60))],
+        "generated teardown, authored exact off, then the authored retrigger attack"
+    );
+
+    rig.control.request(TransportCommand::Stop, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[2],
+        vec![(0, Ev::Off(60))],
+        "the exact retrigger attack remains the one active note Stop must release"
+    );
+}
+
 /// Multiple attacks authored exactly at the seek position are ordinary
 /// plan events, not reconstruction loss: both reach the wire unchanged
 /// and no duplicate-collapse report is emitted for them.

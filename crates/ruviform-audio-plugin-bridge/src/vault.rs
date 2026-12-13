@@ -11,8 +11,9 @@
 //! closed instead of leaking silently.
 //!
 //! Transport plans are graph-swap-rate installs: [`PlanVault`] is a
-//! hold-forever bounded store — overflow rejects with `false` and the
-//! caller retires the rejected `Arc` through [`PlanVault::retire`].
+//! hold-forever bounded store — overflow or generation-identity reuse
+//! rejects through the checked install API and the caller retires the
+//! rejected `Arc` through [`PlanVault::retire`].
 //!
 //! Chunk plans install at section rate: [`ChunkPlanVault`] keeps the
 //! same bound but evicts the oldest entry when full, so per-section
@@ -73,17 +74,16 @@ impl core::fmt::Display for PlanVaultInstallRejection {
 
 impl core::error::Error for PlanVaultInstallRejection {}
 
-/// Bounded keep-alive for installed plans. `install` clones before the
-/// scheduler sees the plan; overflow or a generation-identity conflict
-/// rejects with `false` (the caller retires the rejected `Arc` through
-/// [`Self::retire`] — a defined rejection, not a silent leak or an
-/// RT-side drop). Re-installing the identical `Arc` is idempotent and
-/// does not consume another slot. A different `Arc` reusing an already
+/// Bounded keep-alive for installed plans. [`Self::install_checked`] is
+/// the only install API: it clones before the scheduler sees the plan
+/// and reports capacity exhaustion separately from a generation-identity
+/// conflict. Re-installing the identical `Arc` is idempotent and does
+/// not consume another slot. A different `Arc` reusing an already
 /// retained generation is always rejected: [`Self::for_generation`]
-/// would otherwise become ambiguous for chase. Use
-/// [`Self::install_checked`] when the caller must distinguish vault
-/// capacity from a generation conflict; it is the preferred external
-/// install API.
+/// would otherwise become ambiguous for chase. The checked input is
+/// borrowed, so rejection cannot drop the caller's last reference inside
+/// this RT path; the caller retires a rejected `Arc` through
+/// [`Self::retire`] or otherwise keeps destruction off the RT side.
 #[derive(Debug)]
 pub struct PlanVault {
     plans: Vec<Arc<TransportPlan<EventKind>>>,
@@ -109,32 +109,6 @@ impl PlanVault {
             plans: Vec::with_capacity(capacity),
             retire_tx,
             status,
-        }
-    }
-
-    /// Keeps `plan` alive for the node's lifetime — `false` when full
-    /// or when a different retained `Arc` already uses this generation.
-    /// Re-installing an already retained identical `Arc` succeeds
-    /// without consuming another slot. This legacy boolean API is
-    /// fail-closed but cannot say why rejection happened; callers that
-    /// report distinct outcomes must use [`Self::install_checked`].
-    ///
-    /// **RT contract:** RT-suitable — the `ptr_eq` scan and `push`
-    /// within `capacity` never re-allocate; the reject path drops only
-    /// the *fresh clone* (refcount decrement, never a destructor — some
-    /// other ref always exists because the caller just cloned).
-    pub fn install(&mut self, plan: Arc<TransportPlan<EventKind>>) -> bool {
-        if self.plans.iter().any(|held| Arc::ptr_eq(held, &plan)) {
-            return true;
-        }
-        if self.generation_conflict(&plan) {
-            return false;
-        }
-        if self.plans.len() < self.plans.capacity() {
-            self.plans.push(plan);
-            true
-        } else {
-            false
         }
     }
 
@@ -270,10 +244,6 @@ mod tests {
         assert_eq!(
             vault.install_checked(&conflicting),
             Err(PlanVaultInstallRejection::GenerationConflict)
-        );
-        assert!(
-            !vault.install(conflicting),
-            "the legacy boolean API is fail-closed for generation reuse"
         );
         assert_eq!(vault.len(), 1);
 
