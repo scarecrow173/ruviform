@@ -146,9 +146,24 @@ impl FakeGuiTest {
 
     /// Drains recorded non-intent [`ViewEvent`]s (gestures, projection
     /// ops, unsupported notices) — the Fake adapter's equivalent of
-    /// inspecting the host event stream directly.
+    /// inspecting the host event stream directly. Pending intents
+    /// stay available through [`SemanticGuiTest::drain_intents`]
+    /// regardless of which stream is inspected first.
     pub fn drain_view_events(&mut self) -> Vec<ViewEvent> {
-        self.pending.drain(..).collect()
+        let mut events = Vec::new();
+        // Visit each original entry once. Requeue intents at the back
+        // to preserve both FIFO orders without cloning event payloads.
+        for _ in 0..self.pending.len() {
+            let Some(event) = self.pending.pop_front() else {
+                break;
+            };
+            if matches!(event, ViewEvent::Intent { .. }) {
+                self.pending.push_back(event);
+            } else {
+                events.push(event);
+            }
+        }
+        events
     }
 
     fn host(&self, window: WindowId, view: ViewInstanceId) -> Result<&ViewHost, ScenarioError> {

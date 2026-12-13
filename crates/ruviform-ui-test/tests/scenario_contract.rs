@@ -8,11 +8,11 @@
 
 use std::collections::BTreeSet;
 
-use ruviform_ui::behavior::{CommandIntent, CommandPhase, ValueInput};
+use ruviform_ui::behavior::{CommandIntent, CommandPhase, InteractionEvent, ValueInput};
 use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::view::{
     AttachEpoch, ComponentKey, ComponentSpec, ComponentVisualState, ControlSpec, Orientation,
-    ViewSpec,
+    ViewEvent, ViewSpec,
 };
 use ruviform_ui::{Event, WindowId};
 use ruviform_ui_test::driver_lab;
@@ -106,6 +106,50 @@ fn fake_parity_gesture_mints_intents_and_commits_value() {
         Some(0.8),
         "commit promotes the previewed value"
     );
+}
+
+#[test]
+fn fake_event_and_intent_drains_are_independent_in_either_order() {
+    for events_first in [true, false] {
+        let (mut gui, _, _, target) = mounted();
+        let k = key("fader-ch1");
+        gui.dispatch_input(&target, &k, begin("g1")).expect("begin");
+        gui.dispatch_input(&target, &k, cancel("g1"))
+            .expect("cancel");
+
+        let (events, intents) = if events_first {
+            let events = gui.drain_view_events();
+            assert!(gui.drain_view_events().is_empty());
+            (events, gui.drain_intents())
+        } else {
+            let intents = gui.drain_intents();
+            assert_eq!(gui.drain_intents(), []);
+            (gui.drain_view_events(), intents)
+        };
+
+        assert_eq!(intents.len(), 2, "events_first={events_first}");
+        assert!(matches!(intents[0].intent, CommandIntent::Begin { .. }));
+        assert!(matches!(intents[1].intent, CommandIntent::Cancel { .. }));
+        assert!(matches!(events.first(), Some(ViewEvent::Op(_))));
+        assert!(
+            events
+                .iter()
+                .all(|e| !matches!(e, ViewEvent::Intent { .. }))
+        );
+        let gestures: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                ViewEvent::Gesture { key, event } => Some((key, event)),
+                _ => None,
+            })
+            .collect();
+        assert!(matches!(gestures.as_slice(), [
+            (first, InteractionEvent::Begin { .. }),
+            (last, InteractionEvent::Cancel { .. })
+        ] if *first == &k && *last == &k));
+        assert_eq!(gui.drain_intents(), []);
+        assert!(gui.drain_view_events().is_empty());
+    }
 }
 
 #[test]
