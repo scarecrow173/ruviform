@@ -66,7 +66,7 @@ pub struct FrameMap {
     pub placement: i64,
     /// Rate-ratio numerator.
     pub num: u32,
-    /// Rate-ratio denominator (non-zero).
+    /// Rate-ratio denominator. A zero denominator invalidates the map.
     pub den: u32,
 }
 
@@ -85,33 +85,34 @@ impl FrameMap {
         }
     }
 
-    /// Maps one engine frame to its source frame, or `None` when the
-    /// result lies outside the representable source range (below zero
-    /// or arithmetic overflow) — out-of-range is reported, never
-    /// clamped.
+    /// Maps one engine frame without clamping. A zero denominator or
+    /// an out-of-bounds source position returns `None`. Signed division
+    /// rounds toward zero before the clip offset is applied.
     ///
     /// **RT contract:** RT-suitable — allocation-free.
     #[must_use]
     pub fn engine_to_source(&self, engine: EngineFrame) -> Option<SourceFrame> {
         let rel = i128::from(engine.0) - i128::from(self.placement);
-        let mapped =
-            i128::from(self.clip_offset) + rel * i128::from(self.num) / i128::from(self.den);
+        // |rel| < 2^65 and num < 2^32: the product and the offset
+        // addition fit in i128. A caller can still supply a zero divisor.
+        let numerator = rel * i128::from(self.num);
+        let mapped = numerator.checked_div(i128::from(self.den))? + i128::from(self.clip_offset);
         u64::try_from(mapped).ok().map(SourceFrame)
     }
 
-    /// The half-open source range covering `frames` engine frames
-    /// starting at `engine`. `None` when the range start is not
-    /// representable (same rule as [`engine_to_source`](Self::engine_to_source)).
+    /// Maps both boundaries of `[engine, engine + frames)`. The returned
+    /// length is the source advance, not a read-ahead window: it may be
+    /// zero even for nonempty input. Returns `None` if the engine end
+    /// overflows or either boundary fails [`Self::engine_to_source`].
     ///
     /// **RT contract:** RT-suitable — allocation-free.
     #[must_use]
     pub fn source_range(&self, engine: EngineFrame, frames: u64) -> Option<RequestedRange> {
+        let stop = engine.0.checked_add(frames)?;
         let start = self.engine_to_source(engine)?;
-        let end = self.engine_to_source(EngineFrame(engine.0 + frames))?;
-        Some(RequestedRange {
-            start,
-            frames: end.0 - start.0,
-        })
+        let end = self.engine_to_source(EngineFrame(stop))?;
+        let frames = end.0.checked_sub(start.0)?;
+        Some(RequestedRange { start, frames })
     }
 }
 
