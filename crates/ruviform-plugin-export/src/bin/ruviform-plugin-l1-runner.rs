@@ -736,6 +736,19 @@ const LIFECYCLE_GATE_DIR_ENV: &str = "RUVIFORM_LIFECYCLE_GATE_DIR";
 /// failure that leaves the processor held until the audio face's
 /// `Drop` hands it back (rf#1316 round 4).
 const LIFECYCLE_PREPARE_AUDIO_FAIL_ENV: &str = "RUVIFORM_LIFECYCLE_PREPARE_AUDIO_FAIL";
+/// `RUVIFORM_LIFECYCLE_DROP_PANIC` — presence makes the control face's
+/// `Drop` panic: the UI-thread death-by-panic fixture (rf#1316 round
+/// 7). The panic unwinds through `retire_control` on the pump thread —
+/// outside every per-hook `guarded` — so only the pump's panic
+/// boundary can report it as `UiDied`.
+const LIFECYCLE_DROP_PANIC_ENV: &str = "RUVIFORM_LIFECYCLE_DROP_PANIC";
+/// `RUVIFORM_LIFECYCLE_UI_QUIT` — presence makes `restore_state` post
+/// `WM_QUIT` to its own (UI) thread queue after logging: the
+/// abnormal-pump-exit fixture (rf#1316 round 7) — `GetMessageW`
+/// returns 0 with no `Shutdown` request, the other `UiDied` trigger.
+/// Windows-only: the marshal seam it kills exists only there.
+#[cfg(windows)]
+const LIFECYCLE_UI_QUIT_ENV: &str = "RUVIFORM_LIFECYCLE_UI_QUIT";
 
 /// Serializes `LifecycleProbe::log` appends — the control face drops on
 /// the UI thread while the audio face drops on the command thread, so
@@ -754,6 +767,13 @@ struct LifecycleProbe {
     /// `RUVIFORM_LIFECYCLE_PREPARE_AUDIO_FAIL` — `prepare_audio` arms
     /// the processor then declines (rf#1316 round 4).
     prepare_audio_fail: bool,
+    /// `RUVIFORM_LIFECYCLE_DROP_PANIC` — the control face's `Drop`
+    /// panics (rf#1316 round 7 UI-death fixture).
+    drop_panic: bool,
+    /// `RUVIFORM_LIFECYCLE_UI_QUIT` — `restore_state` posts `WM_QUIT`
+    /// on the UI thread (rf#1316 round 7 abnormal-exit fixture).
+    #[cfg(windows)]
+    ui_quit: bool,
     /// The audio→control processor hand-off — set when the audio face
     /// returns a still-armed processor into the shared cell (its
     /// `Drop`, the mid-`Activate` fallback). The control face's `Drop`
@@ -768,6 +788,9 @@ impl LifecycleProbe {
             log: std::env::var_os(LIFECYCLE_LOG_ENV).map(PathBuf::from),
             gate_dir: std::env::var_os(LIFECYCLE_GATE_DIR_ENV).map(PathBuf::from),
             prepare_audio_fail: std::env::var_os(LIFECYCLE_PREPARE_AUDIO_FAIL_ENV).is_some(),
+            drop_panic: std::env::var_os(LIFECYCLE_DROP_PANIC_ENV).is_some(),
+            #[cfg(windows)]
+            ui_quit: std::env::var_os(LIFECYCLE_UI_QUIT_ENV).is_some(),
             processor_returned: AtomicBool::new(false),
         }
     }
@@ -891,6 +914,22 @@ impl ErasedControlPlugin for LifecycleControl {
         // flight deterministically (rf#1316 rounds 3/6).
         self.probe.pause("c.restore_state");
         self.probe.log("c.restore_state");
+        // rf#1316 round 7 abnormal-exit fixture: posting `WM_QUIT` to
+        // this thread's own queue makes the pump's next `GetMessageW`
+        // return 0 with no `Shutdown` request — the `UiDied` trigger
+        // that is not a panic.
+        #[cfg(windows)]
+        if self.probe.ui_quit {
+            // SAFETY: `PostQuitMessage` takes a plain exit code and
+            // posts `WM_QUIT` to the calling thread's queue — the UI
+            // thread this hook is running on. No pointers, no
+            // preconditions beyond a live thread, which the marshal
+            // guarantees.
+            #[expect(unsafe_code)]
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
+            }
+        }
         Ok(())
     }
 
@@ -959,6 +998,14 @@ impl Drop for LifecycleControl {
             "c.drop"
         };
         self.probe.log(tag);
+        // rf#1316 round 7 panic-death fixture: `Drop` runs inside
+        // `retire_control` on the UI thread — outside every per-hook
+        // `guarded` — so this panic unwinds the pump and only the
+        // panic boundary can report it as `UiDied`.
+        assert!(
+            !self.probe.drop_panic,
+            "lifecycle fixture: control-face Drop panic (rf#1316)"
+        );
     }
 }
 

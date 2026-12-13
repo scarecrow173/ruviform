@@ -1104,6 +1104,25 @@ pub enum Command {
     /// segment and remove the envelope `instance` handle from the
     /// registry → [`Reply::Ok`]. An unregistered handle is
     /// [`HostError::InvalidHandle`].
+    ///
+    /// The `Reply::Ok` is emitted only after teardown observably
+    /// completed — including the control face's UI-thread retirement
+    /// (rf#1316 round 7): a destroy that lands while instance work is
+    /// still in flight stays outstanding until the in-flight op's
+    /// bookkeeping *and* the UI-side retire finish, so a wedged retire
+    /// keeps the command unanswered for the host's `command_timeout`
+    /// → kill convergence rather than answering `Ok` into a
+    /// permanently blocked control plane.
+    ///
+    /// Destroy is terminal and **cancels the instance's queued
+    /// work**: commands the child already accepted but has not started
+    /// (held behind the in-flight transaction) are failed with
+    /// [`HostError::InvalidHandle`] when teardown begins rather than
+    /// executed — running a destroying instance's queued lifecycle
+    /// work would reintroduce the starvation this ordering exists to
+    /// prevent (rf#1316 round 7, documented per the round-6 review
+    /// decision). In-flight work still completes and reports its own
+    /// result; only not-yet-started commands are cancelled.
     DestroyInstance,
     /// `Created → Initialized` — run the plugin's init hook.
     Initialize,

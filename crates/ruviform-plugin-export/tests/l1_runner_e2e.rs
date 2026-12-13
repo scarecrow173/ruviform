@@ -30,10 +30,10 @@ use ruviform_media_core::{
 use ruviform_plugin_core::wire::{self, Command as WireCommand, Message, Reply as WireReply, shm};
 use ruviform_plugin_core::{
     Event, EventKind, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind,
-    GuiSize, HostError, LifecycleState, ParamEvent, ParamId, ParamValue,
-    ParameterEnumerationStatus, ParentLease, PluginDescriptor, ProcessConfig, ProcessStatus,
-    StateCaptureContext, StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance,
-    StateCaptureScope, StateCaptureToken, TransportInfo,
+    GuiSize, HostError, LifecycleError, LifecycleEvent, LifecycleState, ParamEvent, ParamId,
+    ParamValue, ParameterEnumerationStatus, ParentLease, PluginDescriptor, ProcessConfig,
+    ProcessStatus, StateCaptureContext, StateCaptureMode, StateCaptureOutcome,
+    StateCaptureProvenance, StateCaptureScope, StateCaptureToken, TransportInfo,
 };
 use shared_memory::{Shmem, ShmemConf};
 
@@ -2986,6 +2986,345 @@ fn e2e_destroy_cancels_held_trailing_op() {
             .iter()
             .any(|line| line.contains("drop_active") || line.contains("drop_processor")),
         "no leak signature: {lines:?}"
+    );
+}
+
+/// Asserts no child frame arrives for `window` — the outstanding-
+/// command oracle for ack-gated replies (rf#1316 round 7): while the
+/// gated hook holds the UI side, the reply it gates *cannot* arrive,
+/// so a bounded silence is a deterministic proof of ordering, not a
+/// timing guess.
+#[cfg(windows)]
+fn expect_silence(host: &mut MiniHost, window: Duration) {
+    match host.inbound.recv_timeout(window) {
+        Err(mpsc::RecvTimeoutError::Timeout) => {}
+        other => panic!("expected silence for {window:?}, got {other:?}"),
+    }
+}
+
+/// rf#1316 round 7 (REQUIRED 1): a `DestroyInstance` reply is emitted
+/// only after the control face's UI-thread retirement *acknowledges* —
+/// `deactivate_control`/`close_gui`/`Drop` all ran and `RetireDone`
+/// landed. With the retire's `deactivate_control` held at the gate the
+/// command-side teardown has already completed (`a.deactivate_audio`,
+/// processor release, `a.drop` all logged) yet the destroy `Reply`
+/// must stay outstanding — no `Ok` into a control plane whose UI half
+/// is still wedged. The command loop itself stays live (`Scan`
+/// answers), proving only the destroy is gated; releasing the gate
+/// lets the retire finish and the `Ok` lands. This is the ordering
+/// the round-6 fire-and-forget retire could not express.
+#[test]
+#[cfg(windows)]
+fn e2e_destroy_reply_waits_for_ui_retire_ack() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-retire");
+    let _segment = create_segment(&key);
+    let log_path = lifecycle_log_path("retire");
+    let log_env = log_path.to_str().expect("log path is UTF-8").to_owned();
+    let gate = gate_dir("retire");
+    let gate_env = gate.to_str().expect("gate path is UTF-8").to_owned();
+    let mut host = MiniHost::spawn_with_env(
+        &[],
+        &[
+            ("RUVIFORM_LIFECYCLE_LOG", log_env.as_str()),
+            ("RUVIFORM_LIFECYCLE_GATE_DIR", gate_env.as_str()),
+        ],
+    );
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    // Reach `Activated` — `prepare_control` is gated, so release it
+    // once it arms, then let `Activate` commit.
+    let activate_seq = host.send_command(instance, WireCommand::Activate { config });
+    wait_armed(&gate, "c.prepare_control");
+    gate_open(&gate);
+    assert_eq!(host.recv_reply(activate_seq, instance), Ok(WireReply::Ok));
+
+    // Re-arm, then destroy with no marshal in flight: command-side
+    // teardown runs at once and queues `RetireControl`; the retire's
+    // `deactivate_control` blocks at the gate on the UI thread.
+    gate_close(&gate);
+    let destroy_seq = host.send_command(instance, WireCommand::DestroyInstance);
+    wait_armed(&gate, "c.deactivate_control");
+
+    // The retire is provably wedged inside `deactivate_control`, so
+    // `RetireDone` cannot have been posted — the destroy `Reply` must
+    // stay outstanding. 500ms of silence is causally guaranteed here
+    // (the ack path is gated, not merely slow); the same absence-
+    // oracle shape the wedge tests use.
+    expect_silence(&mut host, Duration::from_millis(500));
+    // The command loop is alive and only the destroy is outstanding —
+    // `Scan` answers while the retire stays wedged.
+    assert_alive(&mut host);
+
+    // Release the retire: `deactivate_control`/`close_gui`/`Drop` run,
+    // `RetireDone` posts, and only then does the destroy `Ok` land.
+    gate_open(&gate);
+    assert_eq!(
+        host.recv_reply(destroy_seq, instance),
+        Ok(WireReply::Ok),
+        "destroy answers Ok only after the UI retire acknowledges"
+    );
+
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
+
+    // Both halves of teardown ran, command side before UI side — the
+    // descent an `Activated` destroy always performs.
+    let expected: Vec<&str> = vec![
+        "c.init",
+        "c.prepare_control",
+        "a.prepare_audio",
+        "a.deactivate_audio",
+        "a.processor.release",
+        "a.drop",
+        "c.deactivate_control",
+        "c.drop",
+    ];
+    let lines = lifecycle_log(&log_path);
+    assert_eq!(
+        lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        expected,
+        "retire-ack destroy must run the full descent in order"
+    );
+}
+
+/// rf#1316 round 7 (REQUIRED 2): per-instance serialization now covers
+/// lifecycle-affecting *non-marshal* verbs. `StartProcessing` pipelined
+/// behind `Deactivate` is held verbatim instead of bypassing the queue
+/// — without the hold it would validate against the stale `Activated`
+/// mirror, commit `Processing` over the just-released processor, and
+/// leave the instance corrupted when `finish_control`'s `Initialized`
+/// commit then failed. Held, it releases only after `Deactivate`
+/// commits and re-validates against `Initialized` — a defined
+/// `Err(Lifecycle)` whose audio hook never runs.
+#[test]
+#[cfg(windows)]
+fn e2e_held_start_processing_revalidates_after_deactivate() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-holdsp");
+    let _segment = create_segment(&key);
+    let log_path = lifecycle_log_path("holdsp");
+    let log_env = log_path.to_str().expect("log path is UTF-8").to_owned();
+    let gate = gate_dir("holdsp");
+    let gate_env = gate.to_str().expect("gate path is UTF-8").to_owned();
+    let mut host = MiniHost::spawn_with_env(
+        &[],
+        &[
+            ("RUVIFORM_LIFECYCLE_LOG", log_env.as_str()),
+            ("RUVIFORM_LIFECYCLE_GATE_DIR", gate_env.as_str()),
+        ],
+    );
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    let activate_seq = host.send_command(instance, WireCommand::Activate { config });
+    wait_armed(&gate, "c.prepare_control");
+    gate_open(&gate);
+    assert_eq!(host.recv_reply(activate_seq, instance), Ok(WireReply::Ok));
+
+    // Re-arm, then pipeline `Deactivate` + `StartProcessing`: the
+    // marshal is in flight (its `deactivate_control` blocks at the
+    // gate) and the inline verb must queue behind it — `Scan` proves
+    // both dispatched before the gate releases.
+    gate_close(&gate);
+    let deactivate_seq = host.send_command(instance, WireCommand::Deactivate);
+    let start_seq = host.send_command(instance, WireCommand::StartProcessing);
+    assert_alive(&mut host);
+    wait_armed(&gate, "c.deactivate_control");
+    gate_open(&gate);
+
+    // `Deactivate` commits `Initialized`; the held `StartProcessing`
+    // then re-validates against that mirror and is refused `Lifecycle`
+    // — never `Ok`, and its audio hook never ran.
+    let mut replies = recv_replies(&mut host, instance, &[deactivate_seq, start_seq]);
+    assert_eq!(
+        replies.remove(&deactivate_seq),
+        Some(Ok(WireReply::Ok)),
+        "Deactivate must commit Ok"
+    );
+    assert_eq!(
+        replies.remove(&start_seq),
+        Some(Err(HostError::Lifecycle(
+            LifecycleError::IllegalTransition {
+                from: LifecycleState::Initialized,
+                event: LifecycleEvent::StartProcessing,
+            }
+        ))),
+        "held StartProcessing re-validates post-Deactivate → Lifecycle"
+    );
+    assert!(replies.is_empty(), "unexpected extra replies: {replies:?}");
+
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
+
+    let lines = lifecycle_log(&log_path);
+    assert!(
+        lines.iter().any(|line| line == "a.deactivate_audio"),
+        "Deactivate's audio half must run: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line == "a.start_processing"),
+        "held StartProcessing must be refused before its hook: {lines:?}"
+    );
+}
+
+/// rf#1316 round 7 (REQUIRED 3): shutdown cancellation replies are
+/// flushed *before* the unbounded UI drain/join. A marshal wedged at
+/// the gate plus `Shutdown` makes `normalize_all` fail the in-flight
+/// op with `InvalidHandle` — that reply must reach the wire while the
+/// UI thread is still wedged (the join behind it can never return
+/// until the gate opens), proving reply emission is never queued
+/// behind a potentially infinite wait.
+#[test]
+#[cfg(windows)]
+fn e2e_shutdown_flushes_replies_before_ui_join() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-flush");
+    let _segment = create_segment(&key);
+    let gate = gate_dir("flush");
+    let gate_env = gate.to_str().expect("gate path is UTF-8").to_owned();
+    let mut host =
+        MiniHost::spawn_with_env(&[], &[("RUVIFORM_LIFECYCLE_GATE_DIR", gate_env.as_str())]);
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+
+    // Hold `restore_state` at the gate — a marshal genuinely in
+    // flight when `Shutdown` lands.
+    let restore_seq = host.send_command(instance, WireCommand::RestoreState { bytes: Vec::new() });
+    wait_armed(&gate, "c.restore_state");
+    host.send(&Message::Shutdown);
+
+    // `normalize_all` fails the wedged op with `InvalidHandle` and the
+    // flush writes it *before* `shutdown_gui` joins — the reply lands
+    // while the UI thread is still blocked, which is only possible if
+    // emission precedes the unbounded wait.
+    assert_eq!(
+        host.recv_reply(restore_seq, instance),
+        Err(HostError::InvalidHandle),
+        "shutdown must flush the cancellation reply before joining the UI thread"
+    );
+    // The join is genuinely unbounded here: the wedged marshal sits
+    // ahead of the `Shutdown` request in the UI queue, so the child
+    // cannot have exited.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        host.child.try_wait().expect("try_wait").is_none(),
+        "child must still be alive — wedged behind the UI join"
+    );
+
+    // Release the marshal: the UI thread drains `RetireControl` +
+    // `Shutdown`, the join returns, and the child exits cleanly.
+    gate_open(&gate);
+    assert_eq!(
+        host.wait_exit().code(),
+        Some(0),
+        "Shutdown must exit(0) once the UI thread drains"
+    );
+}
+
+/// rf#1316 round 7 (REQUIRED 4a): UI-thread death by *panic* is
+/// detected and converges fail-closed. The control face's `Drop`
+/// panics inside `retire_control` — outside every per-hook `guarded` —
+/// so the panic unwinds the pump; the panic boundary reports `UiDied`,
+/// `normalize_all` answers the outstanding destroy `Ok`, and the child
+/// exits `FAILURE` rather than silently leaking a face per cycle.
+#[test]
+#[cfg(windows)]
+fn e2e_ui_thread_panic_death_fails_closed() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-panidie");
+    let _segment = create_segment(&key);
+    let mut host = MiniHost::spawn_with_env(&[], &[("RUVIFORM_LIFECYCLE_DROP_PANIC", "1")]);
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+
+    // The destroy retires the control face on the UI thread; its
+    // `Drop` panics there — `UiDied` must follow and the child must
+    // exit FAILURE, not keep serving with a dead marshal seam.
+    let destroy_seq = host.send_command(instance, WireCommand::DestroyInstance);
+    assert_eq!(
+        host.recv_reply(destroy_seq, instance),
+        Ok(WireReply::Ok),
+        "normalize_all still answers the outstanding destroy on the death path"
+    );
+    assert_eq!(
+        host.wait_exit().code(),
+        Some(1),
+        "UI-thread panic death must exit FAILURE"
+    );
+}
+
+/// rf#1316 round 7 (REQUIRED 4b): UI-thread death by *abnormal pump
+/// exit* — `GetMessageW` returning `WM_QUIT`/error with no `Shutdown`
+/// request — is the other `UiDied` trigger. `restore_state` posts
+/// `WM_QUIT` to its own queue after logging; the pump exits cleanly-
+/// looking but abnormally, the serve loop converges fail-closed, and
+/// the child exits `FAILURE`.
+#[test]
+#[cfg(windows)]
+fn e2e_ui_thread_abnormal_exit_fails_closed() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-quitdie");
+    let _segment = create_segment(&key);
+    let mut host = MiniHost::spawn_with_env(&[], &[("RUVIFORM_LIFECYCLE_UI_QUIT", "1")]);
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+
+    // `restore_state` marshals, logs, then posts `WM_QUIT`: its
+    // `ControlReply` still lands (sent before the pump exits), then
+    // `UiDied` drives the fail-closed exit.
+    let restore_seq = host.send_command(instance, WireCommand::RestoreState { bytes: Vec::new() });
+    assert_eq!(host.recv_reply(restore_seq, instance), Ok(WireReply::Ok));
+    assert_eq!(
+        host.wait_exit().code(),
+        Some(1),
+        "abnormal UI-thread exit must exit FAILURE"
     );
 }
 
