@@ -1,13 +1,13 @@
 //! `plugin-dock-c3-lifecycle` — RF#1242 C2 Native Dock Phase 3
-//! (Lifecycle / Isolation) entry slice: plugin process crash and
-//! plugin process hang.
+//! (Lifecycle / Isolation) entry slice: plugin process crash, plugin
+//! process hang, editor thread hang, and editor open failure.
 //!
 //! Drives a real L1 `test_editor` child through the production
 //! `PluginHost` on a dedicated out-of-process route, arms the
-//! fixture's `Fault` parameter per case, and records independent
-//! Requirement / Verification Verdict / Runtime Outcome axes to
-//! JSONL evidence per `evidence/rf1242/poc-phase0-plan.md` §7
-//! C3.1–C3.2 (C3.3/C3.4 are a follow-up slice). The test-only
+//! fixture's `Fault` parameter (or the test-only editor env hooks)
+//! per case, and records independent Requirement / Verification
+//! Verdict / Runtime Outcome axes to JSONL evidence per
+//! `evidence/rf1242/poc-phase0-plan.md` §7 C3.1–C3.4. The test-only
 //! Win32 dock surface runs on its own UI thread so host-UI
 //! responsiveness is measured independently of the lane's blocking
 //! plugin commands.

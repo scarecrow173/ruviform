@@ -52,6 +52,21 @@
 //! `co:`/`cc:` for `ChildWindow`). The event tokens land in the same
 //! title-channel log the `f:`/`kd:` verbs already use.
 //!
+//! ## Lifecycle fault injection (RF#1242 C3 `PoC`, test-only)
+//!
+//! Two opt-in env hooks exist solely for the lifecycle/isolation
+//! measurement lane — unset means zero behavior change:
+//!
+//! * `RVF_TEST_EDITOR_ATTACH_FAIL` (non-empty) — `attached` declines
+//!   with `kResultFalse`, the fixture's defined editor-open failure
+//!   (C3.4). Read once per process.
+//! * `RVF_TEST_EDITOR_HANG_ON_KEYDOWN` — a `key_code` (decimal or
+//!   `0x` hex) whose `onKeyDown` spins forever on the calling
+//!   (editor/UI) thread — the C3.3 editor-thread-hang injection.
+//!   The hang lives inside the plugin hook on the UI thread only;
+//!   the audio path is untouched code-wise (whether the runner
+//!   isolates it is exactly what the lane measures).
+//!
 //! [`TestEditorView`] is created only through
 //! `IEditController::createView("editor")` — it is not a factory
 //! class. Interior mutability follows the `controller.rs`
@@ -62,6 +77,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::OnceLock;
 
 use vst3::Steinberg::{
     FIDString, IPlugFrame, IPlugView, IPlugViewTrait, TBool, ViewRect, kInvalidArgument,
@@ -151,6 +167,44 @@ struct ViewState {
 /// fixture's only input verb is `onKeyDown`, so the designated key
 /// stands in for the menu gesture.
 const POPUP_VK: i16 = 0x50;
+
+/// `RVF_TEST_EDITOR_ATTACH_FAIL` — non-empty means `attached`
+/// declines with `kResultFalse` (the C3.4 open-failure injection).
+/// Resolved once: the env var is fixed at process spawn.
+static ATTACH_FAIL: OnceLock<bool> = OnceLock::new();
+
+/// `RVF_TEST_EDITOR_HANG_ON_KEYDOWN` — the `key_code` whose
+/// `onKeyDown` hangs the calling (editor/UI) thread forever (the
+/// C3.3 editor-thread-hang injection). `None` disables.
+static HANG_ON_KEYDOWN: OnceLock<Option<i16>> = OnceLock::new();
+
+/// Whether the attach-failure injection is armed.
+fn attach_fail_armed() -> bool {
+    *ATTACH_FAIL
+        .get_or_init(|| std::env::var("RVF_TEST_EDITOR_ATTACH_FAIL").is_ok_and(|v| !v.is_empty()))
+}
+
+/// The hang-trigger `key_code`, or `None` when unset/empty/
+/// unparseable. Accepts decimal or `0x`-prefixed hex.
+fn hang_on_keydown() -> Option<i16> {
+    *HANG_ON_KEYDOWN.get_or_init(|| {
+        let raw = std::env::var("RVF_TEST_EDITOR_HANG_ON_KEYDOWN").ok()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let digits = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"));
+        let parsed = match digits {
+            Some(hex) => i64::from_str_radix(hex, 16).ok(),
+            None => trimmed.parse::<i64>().ok(),
+        };
+        parsed
+            .and_then(|v| i16::try_from(v).ok())
+            .filter(|&vk| vk > 0)
+    })
+}
 
 /// `test_editor`'s plug view — one instance per
 /// `createView("editor")` call; the host owns the returned COM
@@ -338,6 +392,11 @@ impl IPlugViewTrait for TestEditorView {
         if !unsafe { cstring_eq(r#type, "HWND") } {
             return kResultFalse;
         }
+        // C3.4 injection — the defined open refusal, before any
+        // state is touched.
+        if attach_fail_armed() {
+            return kResultFalse;
+        }
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return kResultFalse;
         };
@@ -396,6 +455,15 @@ impl IPlugViewTrait for TestEditorView {
     /// plugin-owned popup window and logs `po:{seq}`/`pc:{seq}`.
     #[expect(unsafe_code)]
     unsafe fn onKeyDown(&self, key: u16, key_code: i16, modifiers: i16) -> tresult {
+        // C3.3 injection — hang the calling (editor/UI) thread
+        // inside the plugin hook. Never returns; the runner's
+        // documented wedge convergence (parent `command_timeout` →
+        // kill) is what the lane measures.
+        if hang_on_keydown() == Some(key_code) {
+            loop {
+                std::hint::spin_loop();
+            }
+        }
         let result = self.record(format!("kd:{key:04x}:{key_code:04x}:{modifiers:04x}"));
         if result == kResultOk && key_code == POPUP_VK {
             self.popup_toggle()
