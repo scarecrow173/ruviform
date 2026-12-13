@@ -53,8 +53,7 @@ relations:
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/test-specs/issue-275-observability-integration-design.md"
+  related: []
   refines: []
   refined-by: []
   derives-from:

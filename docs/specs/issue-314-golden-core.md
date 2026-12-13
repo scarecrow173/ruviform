@@ -24,8 +24,6 @@ relations:
       - type: "file"
         path: "docs/tasks/issue-314-golden-core.md"
       - type: "file"
-        path: "docs/test-specs/issue-314-golden-core.md"
-      - type: "file"
         path: "crates/ruviform-ui-test/src/golden.rs"
       - type: "file"
         path: "crates/ruviform-ui-test/src/golden/key.rs"
@@ -72,8 +70,7 @@ relations:
     - "docs/specs/issue-390-driver-contract-lab.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-314-golden-core.md"
+  verified-by: []
   related:
     - "docs/designs/issue-390-driver-contract-lab.md"
     - "docs/specs/issue-310-browser-gui-test-harness.md"

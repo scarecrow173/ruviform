@@ -26,8 +26,7 @@ relations:
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/test-specs/issue-421-meter-timeaxis-gpui-parity.md"
+  related: []
 ---
 
 # Issue #429 — 検証契約

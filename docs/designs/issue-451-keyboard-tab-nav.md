@@ -22,16 +22,13 @@ relations:
     generated: []
   implements: []
   implemented-by: []
-  refines:
-    - "docs/specs/issue-451-keyboard-tab-nav.md"
+  refines: []
   depends-on:
-    - "docs/specs/issue-451-keyboard-tab-nav.md"
     - "docs/designs/issue-451-tabs-pointer-descriptor.md"
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/designs/issue-448-table-selection-command.md"
+  related: []
 ---
 
 # Issue #451 FU-1 — Tabs のキーボード切替の設計

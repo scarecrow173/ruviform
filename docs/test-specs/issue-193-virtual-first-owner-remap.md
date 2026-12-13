@@ -53,8 +53,7 @@ relations:
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/test-specs/issue-193-migration-execution-plan.md"
+  related: []
   refines: []
   refined-by: []
   derives-from:

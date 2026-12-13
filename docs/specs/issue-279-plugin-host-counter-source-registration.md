@@ -36,8 +36,7 @@ relations:
     - "docs/specs/issue-277-observability-core-source-contract.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-279-plugin-host-counter-source-tests.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/121"
     - "https://github.com/scarecrow173/ruviform/issues/289"

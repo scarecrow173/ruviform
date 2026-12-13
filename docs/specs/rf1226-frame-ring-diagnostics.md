@@ -11,7 +11,6 @@ relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/1226"
     - "docs/specs/rf1206-frame-indexed-pcm.md"
-    - "docs/specs/rf1220-ppqn-musical-transport-precision.md"
 metadata:
   issue: 1226
 ---

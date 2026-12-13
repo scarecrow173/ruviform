@@ -50,9 +50,7 @@ relations:
     - "docs/tasks/l1-bundle-e2e-and-granularity-verification.md"
     - "docs/tasks/l1-wire-v2-docs-sweep.md"
     - "docs/tasks/l1-bundle-child-final-verification.md"
-    - "docs/test-specs/issue-117-wire-v2-codec-tests.md"
     - "docs/test-specs/issue-117-bundle-failed-granularity-tests.md"
-    - "docs/test-specs/issue-117-bundle-e2e-tests.md"
     - "docs/discovery/issue-116-supervisor.md"
     - "docs/specs/issue-116-supervisor.md"
     - "docs/designs/issue-116-supervisor.md"
@@ -64,9 +62,7 @@ relations:
     - "docs/discovery/issue-121-diagnostics.md"
   verifies: []
   verified-by:
-    - "docs/test-specs/issue-117-wire-v2-codec-tests.md"
     - "docs/test-specs/issue-117-bundle-failed-granularity-tests.md"
-    - "docs/test-specs/issue-117-bundle-e2e-tests.md"
   references:
     - "https://github.com/scarecrow173/ruviform/issues/113"
     - "https://github.com/scarecrow173/ruviform/issues/115"

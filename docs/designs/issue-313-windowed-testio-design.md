@@ -36,11 +36,9 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-313-windowed-testio.md"
+  implements: []
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-313-windowed-testio.md"
     - "docs/designs/issue-314-real-window-adapter.md"
   blocks: []
   supersedes: []

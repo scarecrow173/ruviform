@@ -24,18 +24,14 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-451-tabs-pointer-descriptor.md"
+  implements: []
   implemented-by: []
-  refines:
-    - "docs/designs/issue-448-table-selection-command.md"
-  depends-on:
-    - "docs/designs/issue-448-table-selection-command.md"
+  refines: []
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/specs/issue-451-tabs-pointer-descriptor.md"
+  related: []
 ---
 
 # Issue #451 — Tabs pointer 切替と descriptor 更新の ViewSpec 契約の設計

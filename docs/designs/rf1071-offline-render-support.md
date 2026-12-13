@@ -28,16 +28,14 @@ relations:
     - "docs/specs/rf1071-offline-render-support.md"
   implemented-by:
     - "docs/impl/ir/rf1071-offline-render-support.md"
-  depends-on:
-    - "docs/designs/issue-198-sequential-offline-render.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
   related:
     - "docs/designs/engine-plugin-host-integration.md"
     - "docs/designs/ruviform-architecture-design-baseline.md"
-  refines:
-    - "docs/designs/issue-198-sequential-offline-render.md"
+  refines: []
   refined-by: []
   derives-from:
     - "docs/specs/rf1071-offline-render-support.md"

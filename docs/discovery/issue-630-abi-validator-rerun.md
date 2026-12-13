@@ -9,8 +9,6 @@ owners: ["scarecrow173"]
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/630"
-    - "docs/discovery/issue-630-abi-validator.md"
-    - "docs/discovery/issue-630-preset-spawn-fault.md"
     - "evidence/rf630/test-preset-spawn-fault-verification.md"
   related:
     - "../specs/issue-630-abi-validator-rerun.md"

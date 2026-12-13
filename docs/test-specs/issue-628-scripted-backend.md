@@ -10,7 +10,6 @@ owners:
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/628"
-    - "docs/specs/issue-628-scripted-backend.md"
     - "docs/designs/issue-628-scripted-backend.md"
     - "docs/knowledge/docs-operations-and-agent-workflow.md"
   changes:
@@ -22,8 +21,7 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-628-scripted-backend.md"
+  implements: []
   implemented-by: []
   depends-on:
     - "docs/designs/issue-628-scripted-backend.md"
@@ -35,11 +33,9 @@ relations:
   refines: []
   refined-by: []
   derives-from:
-    - "docs/specs/issue-628-scripted-backend.md"
     - "docs/designs/issue-628-scripted-backend.md"
   derived-by: []
-  verifies:
-    - "docs/specs/issue-628-scripted-backend.md"
+  verifies: []
   verified-by: []
   references: []
   defers: []

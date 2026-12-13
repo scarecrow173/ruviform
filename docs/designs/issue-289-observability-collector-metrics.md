@@ -17,8 +17,7 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-289-observability-collector-metrics.md"
+  implements: []
   implemented-by: []
   depends-on:
     - "docs/designs/issue-277-observability-core-source-contract.md"
@@ -34,12 +33,10 @@ relations:
   refines: []
   refined-by: []
   derives-from:
-    - "docs/specs/issue-289-observability-collector-metrics.md"
     - "docs/designs/issue-277-observability-core-source-contract.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-289-observability-collector-metrics-tests.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/277"
     - "https://github.com/scarecrow173/ruviform/issues/278"

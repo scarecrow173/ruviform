@@ -19,8 +19,7 @@ relations:
   implements:
     - "docs/specs/issue-308-probe-rebind-atomic.md"
   implemented-by: []
-  depends-on:
-    - "docs/designs/issue-185-generic-probe-typed-runtime-observation-rt-capture.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []

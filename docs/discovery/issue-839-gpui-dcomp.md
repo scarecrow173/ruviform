@@ -21,9 +21,7 @@ relations:
     generated: []
   implements: []
   implemented-by: []
-  depends-on:
-    - "docs/discovery/issue-532-rasterfix.md"
-    - "docs/discovery/issue-532-child-inventory.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []

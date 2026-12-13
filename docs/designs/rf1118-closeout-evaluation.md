@@ -11,7 +11,6 @@ relations:
   implements:
     - "docs/specs/rf1118-closeout-evaluation.md"
   references:
-    - "docs/designs/rf1118-output-callback-timestamp-fix.md"
     - "docs/designs/rf1118-adapter-chunk-attribution.md"
     - "evidence/rf1118/closeout-evaluation.md"
 metadata:

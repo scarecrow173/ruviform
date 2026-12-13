@@ -20,10 +20,6 @@ relations:
       - type: "file"
         path: "docs/tasks/issue-532-presentation-probe.md"
       - type: "file"
-        path: "docs/test-specs/issue-532-presentation-probe.md"
-      - type: "file"
-        path: "docs/discovery/issue-532-presentation-probe.md"
-      - type: "file"
         path: "docs/impl/ir/issue-532-presentation-probe.md"
       - type: "file"
         path: "docs/impl/exp/issue-532-presentation-probe.md"
@@ -80,14 +76,11 @@ relations:
   implemented-by: []
   depends-on:
     - "docs/specs/issue-532-foreground-probe.md"
-    - "docs/specs/issue-532-dcomp-occlusion.md"
   blocks: []
   supersedes: []
   superseded-by: []
   related:
     - "docs/specs/issue-532-foreground-probe.md"
-    - "docs/specs/issue-532-dcomp-occlusion.md"
-    - "docs/specs/issue-532-dcomp-pixel.md"
     - "docs/specs/issue-532-dcomp-native-dock.md"
     - "docs/specs/issue-631-real-window-dock.md"
     - "evidence/rf631/verification.md"
@@ -98,15 +91,11 @@ relations:
   refined-by: []
   derives-from:
     - "docs/specs/issue-532-foreground-probe.md"
-    - "docs/specs/issue-532-dcomp-occlusion.md"
   derived-by:
     - "docs/designs/issue-532-presentation-probe.md"
     - "docs/plans/issue-532-presentation-probe.md"
-    - "docs/test-specs/issue-532-presentation-probe.md"
-    - "docs/discovery/issue-532-presentation-probe.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-532-presentation-probe.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/388"
     - "https://github.com/scarecrow173/ruviform/issues/630"

@@ -29,8 +29,6 @@ relations:
   derived-by: []
   verifies:
     - "docs/specs/ofx-host-adapter.md"
-    - "docs/specs/issue-124-ofx-cross-window-h-exposure.md"
-    - "docs/specs/issue-131-ofx-uaf-residuals-non-catalog-window-leases-lifecycle-hardening.md"
     - "docs/designs/ofx-host-adapter.md"
   verified-by: []
   references: []

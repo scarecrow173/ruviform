@@ -40,8 +40,7 @@ relations:
     - "docs/discovery/issue-195-m2-typed-graph-compiler-runtime-audit.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-195-m2-typed-graph-compiler-runtime-tests.md"
+  verified-by: []
   references: []
   defers:
     - "https://github.com/scarecrow173/ruviform/issues/196"

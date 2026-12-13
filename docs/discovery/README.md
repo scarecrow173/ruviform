@@ -23,22 +23,14 @@ Directory: `docs/discovery`
 | DISC-034JbXZSba3SvOavRFfs66 | Issue #28 UI 技術検証 PoC の事前調査 | draft | [issue-28-ui-poc.md](./issue-28-ui-poc.md) |
 | DISCOVERY-034T6RWRk7Pj3Qm9vN0xF4 | Issue #387 Driver-neutral Component/View Specs + Headless Behavior + GPUI Renderer 棚卸 | proposed | [issue-387-component-view-inventory.md](./issue-387-component-view-inventory.md) |
 | DISC-034T9T71FKLbmcJ4jmuUcD | Issue #390 Driver Contract Lab 既存資産棚卸し（Fake/Boundary/Dock/Headless 現行 coverage と gap） | final | [issue-390-driver-contract-lab-inventory.md](./issue-390-driver-contract-lab-inventory.md) |
-| DISC-034YnFUCO4ivyDKz4EYxVt | Issue #532 dcomp-occlusion discovery — 遮蔽層診断の探索結果 | approved | [issue-532-dcomp-occlusion.md](./issue-532-dcomp-occlusion.md) |
-| DISC-034YxCYwvosUuX47paEbNO | Issue #532 foreground-probe discovery — 変異 probe の探索結果 | approved | [issue-532-foreground-probe.md](./issue-532-foreground-probe.md) |
-| DISC-fZWC8q6tfUQG3VuH1L9Eoz | Issue #532 presentation-probe discovery — 残余 3 候補の判別設計探索 | approved | [issue-532-presentation-probe.md](./issue-532-presentation-probe.md) |
-| DISC-034ZaaUncoveredBaseline01 | Issue #532 uncovered-baseline bisect — 調査記録 | approved | [issue-532-uncovered-baseline.md](./issue-532-uncovered-baseline.md) |
 | DISC-034XC9utDSmNZnzNq2DOds | Issue #629 Windows virtual audio/MIDI endpoint survey and capability probe | draft | [issue-629-virtual-endpoint-survey.md](./issue-629-virtual-endpoint-survey.md) |
 | DSC-630abiValidatorRerun01 | Issue #630 外部 ABI validator 再実走 slice — post-#735 surface の調査と declared-expectation 設計判断 | final | [issue-630-abi-validator-rerun.md](./issue-630-abi-validator-rerun.md) |
-| DSC-630abiValidator01 | Issue #630 外部 ABI validator slice — provisioning 調査と validator 指摘の診断 | final | [issue-630-abi-validator.md](./issue-630-abi-validator.md) |
 | DSC-630clapEditorVerbs01 | Issue #630 CLAP editor verb 実バイナリ coverage — slice 調査記録 | final | [issue-630-clap-editor-verbs.md](./issue-630-clap-editor-verbs.md) |
-| DISC-034ZCLAPED1sl1ceM3kQ2x | Issue #630 CLAP test_editor slice — exploration notes | completed | [issue-630-clap-test-editor.md](./issue-630-clap-test-editor.md) |
 | DSC-630presetDiscoveryReeval01 | Issue #630 preset-discovery 外部検証再評価 — upstream fix pin 調査 | final | [issue-630-preset-discovery-reeval.md](./issue-630-preset-discovery-reeval.md) |
-| DSC-630presetSpawnFault01 | Issue #630 test_stateful preset surface + spawn/pre-Hello fault slice — 調査記録 | final | [issue-630-preset-spawn-fault.md](./issue-630-preset-spawn-fault.md) |
 | DSC-630acInventory01 | Issue #630 umbrella AC disposition census — AC 行 verdict 写像・残件分類の調査記録 | final | [issue-630-ac-inventory.md](./issue-630-ac-inventory.md) |
 | DISC-Kd82mQxVnR4tYw6pLc3sJa | Issue #631 real-command-receipt case | draft | [issue-631-command-receipt.md](./issue-631-command-receipt.md) |
 | DISC-x7Kp2mQwR9vTn4bYc6dF | Issue #631 AC4 evidence-fields 完成 slice | draft | [issue-631-evidence-fields.md](./issue-631-evidence-fields.md) |
 | DISC-g9Hv3kLm6Qp2rT8wXc5Nb | Issue #631 AC4 'OS and GPU' display-adapter field | draft | [issue-631-gpu-field.md](./issue-631-gpu-field.md) |
-| DISC-Mx41kYpNvT8wQc6rLd9sJh | Issue #631 headless-command-receipt case | draft | [issue-631-headless-command-receipt.md](./issue-631-headless-command-receipt.md) |
 | DISC-EQytwTTrhPQ8wwzjh4tGK3 | Issue #631 real-window-close/dpi catalog flip | draft | [issue-631-real-window-catalog-flip.md](./issue-631-real-window-catalog-flip.md) |
 | DISC-034YJ08C2FLjqUQpNN0PcG | Issue #631 RealOsGuiTest window-close/DPI 観測面 | draft | [issue-631-window-surface.md](./issue-631-window-surface.md) |
 | DSC-631acInventory01 | Issue #631 umbrella AC disposition census — AC 行 verdict 写像・残件分類の調査記録 | final | [issue-631-ac-inventory.md](./issue-631-ac-inventory.md) |
@@ -70,43 +62,31 @@ Directory: `docs/discovery`
 | DISC-034Qx5mnsXSbsrFmJqSCM1 | Issue #244 media-reader prefetch contract residual warts — boundary-first fault emission, reopen-failure dead generation, End commit-once | resolved | [issue-244-media-reader-prefetch-contract-warts.md](./issue-244-media-reader-prefetch-contract-warts.md) |
 | DISC-034S9kMn2pQ7rT4vX8yB1w | Issue #294 Cross-Consumer候補Gate — consumer-verify.yml 現状監査と要件ギャップ | resolved | [issue-294-cross-consumer-candidate-gate.md](./issue-294-cross-consumer-candidate-gate.md) |
 | DISC-034XBVWijUovcdqO2rYXzx | Issue #294 virtual-first evidence schema — consumer-verify Case schema v2 現状監査 | resolved | [issue-294-virtual-first-evidence-schema.md](./issue-294-virtual-first-evidence-schema.md) |
-| DISC-UsHnmyyijB53IvR586RquN | Issue #311 RF-GT-02 IPC schema conformance / deterministic record-replay / fault matrix — contract inventory | resolved | [issue-311-ipc-conformance-inventory.md](./issue-311-ipc-conformance-inventory.md) |
 | DISC-034S312gtUiTestDiscAA11 | Issue #312 test-only GUI host lifecycle / secure control adapter — inventory and option survey | resolved | [issue-312-test-gui-host-lifecycle.md](./issue-312-test-gui-host-lifecycle.md) |
-| DISC-034RBJK2HlLAlKCKmHP5Au | Issue #327 3リポジトリ横断CI計測Baseline 前提棚卸し | resolved | [issue-327-cross-repo-ci-baseline.md](./issue-327-cross-repo-ci-baseline.md) |
-| DISC-034RC37YxqeDsq3Kad550u | Issue #330 CI-OPT-03 UI npm ci 重複・dist 依存 DAG 棚卸し | resolved | [issue-330-ui-npm-ci-inventory.md](./issue-330-ui-npm-ci-inventory.md) |
 | DISC-034RIZZ08rxXFAvXxiesKc | Issue #331 check/clippy/test 重複評価の調査・実測 | resolved | [issue-331-check-clippy-test-dedup.md](./issue-331-check-clippy-test-dedup.md) |
 | DISC-k7Pjkn8XoebpncwaTSISdf | Issue #332 CI-OPT-05 Playwright Chromium 準備・計測分離の棚卸し | resolved | [issue-332-playwright-browser-prep-inventory.md](./issue-332-playwright-browser-prep-inventory.md) |
 | DISC-3qnA5E8SxxIxxEfA9LSI1k | Issue #333 CI-OPT-06 変更影響ベース検証 DAG・Fail-Closed Required Gate の棚卸し | resolved | [issue-333-impact-classifier-inventory.md](./issue-333-impact-classifier-inventory.md) |
 | DISC-im2uskbeNbGlhxBg1mtsTR | Issue #386 Driver-neutral GUI Host: 現行契約棚卸しと WebView 前提分離案 | resolved | [issue-386-driver-neutral-gui-host-inventory.md](./issue-386-driver-neutral-gui-host-inventory.md) |
 | DISC-c2G2365EomTupKRjR3zoqt | Issue #388/#389 Native Plugin Dock 現行実装監査（GuiParentToken / L1 Unsupported / wire / Dock 契約の棚卸し） | resolved | [issue-388-389-native-dock-current-state.md](./issue-388-389-native-dock-current-state.md) |
 | DISC-034YtTASQQBBWA8Mb9PpLe | Issue #389 editor-session real-session-terminate 調査記録 | resolved | [issue-389-editor-session.md](./issue-389-editor-session.md) |
-| DISC-rf389-ime-verbs-01 | Issue #389 adapter editor verbs 調査記録 | resolved | [issue-389-ime-verbs.md](./issue-389-ime-verbs.md) |
 | DISC-rf389-real-session-lifecycle-01 | Issue #389 real session lifecycle remainder 調査記録 | resolved | [issue-389-real-session-lifecycle.md](./issue-389-real-session-lifecycle.md) |
 | DISC-PZXzzHRXfnvatIchgHgLEJ | Issue #465 Legacy WebView 基盤の棚卸し — 撤去対象・移行先・consumer 影響 | resolved | [issue-465-legacy-webview-inventory.md](./issue-465-legacy-webview-inventory.md) |
 | DISC-034WZDbDyQpBcWspeahHje | Issue #532 GPUI DComp topmost 合成制約 — 現行 L1 証拠照合・再開条件・方式 A/B/C 調査手順監査 | resolved | [issue-532-dcomp-native-dock.md](./issue-532-dcomp-native-dock.md) |
 | DISC-034XAXQbwZKvh8lVqSB9dy | Issue #532 GPUI 0.2.2 DComp public-surface 監査 — 方式A/B/C 技術入力 | resolved | [issue-532-gpui-dcomp-surface.md](./issue-532-gpui-dcomp-surface.md) |
-| DISC-034ZaaChildInvDiagnosis01 | Issue #532 child-level inventory + capture-plane 診断 — 調査記録 | approved | [issue-532-child-inventory.md](./issue-532-child-inventory.md) |
-| DISC-034ZaaRasterfix0000001 | Issue #532 raster-fix oracle — 実測調査記録 | approved | [issue-532-rasterfix.md](./issue-532-rasterfix.md) |
-| DISC-034YaXLgv895taUPDbx0B6 | Issue #631 GPUI Test Lab / Scenario Console GUI v1 + mise lane 簿記 — 調査記録 | resolved | [issue-631-test-lab.md](./issue-631-test-lab.md) |
 | DISC-qxX0PvQy0Qu34AwzZ69G5e | Issue #692 s2 Luau analyzer backend — 調査記録 | resolved | [issue-692-luau-backend.md](./issue-692-luau-backend.md) |
-| DISC-034ZkLmNpQrStUvWxYzKl6 | Issue #692 ruviform-script port crate — 調査記録 | resolved | [issue-692-script-port.md](./issue-692-script-port.md) |
 | DISC-uyGbmYQxvwiFeiFkGWSPO7 | Issue #716 runtime ScriptBackend — 調査記録 | resolved | [issue-716-runtime-backend.md](./issue-716-runtime-backend.md) |
 | DISC-034YZUNuibc7hwIC9PXWm9 | Issue #725 EnvironmentKind serde 語彙 gap — consumer 影響評価と移行方針（Phase A） | resolved | [issue-725-serde-vocab-phase-a.md](./issue-725-serde-vocab-phase-a.md) |
 | DISC-034Z7dvDpqTYOW3pCKWH8I | Issue #725 EnvironmentKind serde 語彙 gap 解消 Phase B — emit flip | resolved | [issue-725-serde-vocab-phase-b.md](./issue-725-serde-vocab-phase-b.md) |
-| DISC-034Z78u4glu94S3wActSDq | Issue #744 bounded non-RT JobExecutor — 実装 slice の探索・設計確定 | resolved | [issue-744-job-executor.md](./issue-744-job-executor.md) |
 | DISC-034L2cDWe52zQHUbLyygTw | OFX ホストアダプタ境界とバインディング方針の探索（Issue #98） | resolved | [ofx-host-adapter-boundary-and-bindings.md](./ofx-host-adapter-boundary-and-bindings.md) |
 | DISC-034LNekQmplu83WT5PUMzs | プラグイン L1 アウトプロセス分離（plugin-host L1 プロキシ + plugin-export 薄ランナー）の探索（Issue #76） | resolved | [plugin-l1-out-of-process.md](./plugin-l1-out-of-process.md) |
 | DISC-rf768staleOracle01 | Issue #768 l1_fault / l1_stateful E2E staleness oracle 監査（#763 同 class）— findings | final | [issue-768-staleness-oracle.md](./issue-768-staleness-oracle.md) |
 | DISC-rf841spawnDeadline | Issue #841 L1 spawn/handshake deadline flake（SpawnFailed{Timeout}）— 定量・分類ルール・対処方針 | resolved | [issue-841-spawn-deadline-flake.md](./issue-841-spawn-deadline-flake.md) |
 | DISC-034ZbbClipPart000000001 | Issue #839 GPUI fork clip-partition fix — 実測調査記録 | approved | [issue-839-gpui-dcomp.md](./issue-839-gpui-dcomp.md) |
 | DISC-034ZccDcompResidual01 | Issue #532 DComp residual — 根治 fix 統合後の残存 Fail class 切り分け記録 | approved | [issue-532-dcomp-residual.md](./issue-532-dcomp-residual.md) |
-| DISC-rf857PixelOcclusion | Issue #857 pixel-occlusion — real-dcomp-pixel lane 自身 top-level window 遮蔽（class B）調査記録 | approved | [issue-857-pixel-occlusion.md](./issue-857-pixel-occlusion.md) |
 | DISC-rf868hostDirtyNotice | Issue #868 production host dirty/mark_dirty 通知経路の棚卸しと実装要否の判断 | final | [issue-868-host-dirty-notification.md](./issue-868-host-dirty-notification.md) |
 | DISC-rf388-virtual-first-ac-01 | Issue #388 Virtual-first AC 照合 — canonical real-dock lane 証拠 inventory・case→AC 対応根拠・RT 非干渉 rationale | approved | [issue-388-virtual-first-ac.md](./issue-388-virtual-first-ac.md) |
-| DISC-01KBZWINDOWIME0DISCOVERY00A1 | Issue #389 real-window-ime — ホスト IME 実測、IMM32 駆動経路、oracle channel と capability claim の確定 | resolved | [issue-389-window-ime.md](./issue-389-window-ime.md) |
 | DISC-0351ujnK1guLRroTqT6pcS | Issue #872 L1 OOS editor host — docked 越境 vs child 所有 toplevel・動詞/bit 設計・fault 経路・isolation 選択の比較と却下理由 | resolved | [issue-872-l1-oos-plugin-editor-host.md](./issue-872-l1-oos-plugin-editor-host.md) |
 | DISC-Rf767SbmtDrpXv4nQyZk8Hw2 | Issue #767 dropped_submits の周期的発生 — L1 submit 経路の drop 原因調査 | resolved | [issue-767-submit-drop.md](./issue-767-submit-drop.md) |
-| DISC-rf873pluginGuiRequest | Issue #873 plugin→host GUI 要求チャンネル — 現状棚卸し | final | [issue-873-plugin-gui-request.md](./issue-873-plugin-gui-request.md) |
 | DISC-Rf895DrpSbtCse7nQ2xKw4Y9 | Issue #895 dropped_submits の条件別分離 — carrier 選定と集約 counter 扱いの調査 | resolved | [issue-895-dropped-submits.md](./issue-895-dropped-submits.md) |
 | DISC-952vEPdR1v3rSurVeyX01 | Issue #952 仮想 Audio/MIDI endpoint driver 方式調査 — signing/runner/WMS 一次根拠 | draft | [issue-952-virtual-endpoint-driver-survey.md](./issue-952-virtual-endpoint-driver-survey.md) |
 | DSC-281OBS001 | Issue #281 OBS consumer oracle lanes — 調査記録 | final | [issue-281-obs-consumer-oracle-lanes.md](./issue-281-obs-consumer-oracle-lanes.md) |

@@ -36,8 +36,7 @@ relations:
   derived-by:
     - "docs/designs/issue-253-hostgraph-reports.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-253-hostgraph-reports.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/253"
     - "https://github.com/scarecrow173/ruviform/pull/555"

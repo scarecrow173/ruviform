@@ -38,8 +38,6 @@ relations:
   superseded-by: []
   related:
     - "docs/test-specs/issue-243-gpui-realwin-windows.md"
-    - "docs/test-specs/issue-313-windows-pointer-smoke.md"
-    - "docs/test-specs/issue-313-windows-realos-smoke.md"
   refines: []
   refined-by: []
   derives-from:

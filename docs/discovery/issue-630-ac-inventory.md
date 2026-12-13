@@ -29,7 +29,6 @@ relations:
   depends-on:
     - "POLICIES.md"
     - "docs/specs/issue-630-test-plugin-suite.md"
-    - "docs/specs/issue-630-fault-modes.md"
     - "docs/specs/issue-630-consumer-oracle.md"
     - "docs/specs/issue-630-abi-validator.md"
     - "docs/specs/issue-388-virtual-first-ac.md"

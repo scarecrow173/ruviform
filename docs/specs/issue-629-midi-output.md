@@ -32,7 +32,6 @@ relations:
   superseded-by: []
   related:
     - "docs/designs/issue-629-midi-output.md"
-    - "docs/test-specs/issue-629-midi-output.md"
     - "docs/discovery/issue-629-virtual-endpoint-survey.md"
   refines: []
   refined-by: []
@@ -41,8 +40,7 @@ relations:
     - "docs/discovery/issue-629-virtual-endpoint-survey.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-629-midi-output.md"
+  verified-by: []
   references: []
   defers: []
   deferred-by: []

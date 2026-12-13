@@ -33,7 +33,6 @@ relations:
   superseded-by: []
   related:
     - "docs/designs/issue-629-wasapi-endpoint.md"
-    - "docs/test-specs/issue-629-wasapi-endpoint.md"
     - "docs/discovery/issue-629-virtual-endpoint-survey.md"
     - "docs/specs/issue-629-midi-loopback.md"
   refines: []
@@ -43,8 +42,7 @@ relations:
     - "docs/discovery/issue-629-virtual-endpoint-survey.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-629-wasapi-endpoint.md"
+  verified-by: []
   references: []
   defers: []
   deferred-by: []

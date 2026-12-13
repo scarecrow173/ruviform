@@ -38,7 +38,6 @@ relations:
   implemented-by: []
   depends-on:
     - "docs/designs/issue-306-io-e2e-cases.md"
-    - "docs/designs/issue-306-fault-seam-fuzz-design.md"
     - "docs/designs/issue-295-io-file-staged-publish.md"
     - "docs/designs/issue-296-io-file-os-backend.md"
   blocks: []
@@ -54,8 +53,7 @@ relations:
     - "docs/specs/issue-306-io-lane-completion.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-306-io-lane-completion.md"
+  verified-by: []
   references: []
   defers: []
   deferred-by: []

@@ -31,8 +31,7 @@ relations:
     - "docs/adr/public-enum-non-exhaustive-policy.md"
     - "docs/adr/issue-185-generic-probe-contract-placement-and-rt-handoff-model.md"
     - "../../AGENTS.md"
-  refines:
-    - "docs/designs/issue-185-generic-probe-typed-runtime-observation-rt-capture.md"
+  refines: []
   refined-by: []
   derives-from:
     - "docs/specs/issue-309-probe-time-frame-clock-epoch-alignment.md"

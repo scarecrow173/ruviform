@@ -35,8 +35,7 @@ relations:
   derived-by:
     - "docs/plans/implement-issue-253-os-midi-backend.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-253-os-midi-backend.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/253"
     - "https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/"

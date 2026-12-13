@@ -33,12 +33,9 @@ relations:
   derives-from:
     - "docs/discovery/issue-198-sequential-offline-render.md"
   derived-by:
-    - "docs/designs/issue-198-sequential-offline-render.md"
     - "docs/adr/issue-198-sequential-offline-render-placement-and-contracts.md"
-    - "docs/test-specs/issue-198-sequential-offline-render.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-198-sequential-offline-render.md"
+  verified-by: []
   references: []
   defers: []
   deferred-by: []

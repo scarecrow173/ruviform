@@ -23,8 +23,7 @@ relations:
     generated: []
   implements: []
   implemented-by: []
-  depends-on:
-    - "docs/test-specs/issue-198-sequential-offline-render.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []

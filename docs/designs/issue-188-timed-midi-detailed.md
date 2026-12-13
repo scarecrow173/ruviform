@@ -20,7 +20,6 @@ relations:
   depends-on:
     - "docs/designs/issue-188-timed-midi.md"
     - "docs/designs/issue-190-transport-span-scheduler.md"
-    - "docs/designs/issue-196-typed-graph-plugin-adapter-multi-bus-lifecycle-process-offset.md"
   blocks: []
   supersedes: []
   superseded-by: []

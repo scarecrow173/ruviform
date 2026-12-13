@@ -45,10 +45,8 @@ relations:
     - "docs/specs/issue-367-daily-scheduler.md"
   derived-by:
     - "docs/plans/issue-367-daily-scheduler.md"
-    - "docs/test-specs/issue-367-daily-scheduler.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-367-daily-scheduler.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/365"
     - "https://github.com/scarecrow173/ruviform/issues/368"

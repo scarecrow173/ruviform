@@ -31,7 +31,6 @@ relations:
     - "docs/designs/issue-291-observability-diagnostics.md"
   derived-by: []
   verifies:
-    - "docs/specs/issue-291-observability-diagnostics.md"
     - "docs/designs/issue-291-observability-diagnostics.md"
   verified-by: []
   references:

@@ -46,7 +46,6 @@ relations:
     - "docs/test-specs/issue-627-virtual-first-verification-contract.md"
     - "docs/specs/issue-629-midi-loopback.md"
     - "docs/designs/issue-629-midi-loopback.md"
-    - "docs/test-specs/issue-629-midi-loopback.md"
   refines: []
   refined-by: []
   derives-from:

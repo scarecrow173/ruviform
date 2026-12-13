@@ -30,7 +30,6 @@ relations:
   related:
     - "docs/designs/issue-193-migration-execution-plan.md"
     - "docs/plans/issue-193-migration-execution-plan.md"
-    - "docs/test-specs/issue-193-migration-execution-plan.md"
   refines: []
   refined-by: []
   derives-from:

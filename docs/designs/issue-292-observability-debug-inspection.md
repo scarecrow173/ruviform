@@ -17,8 +17,7 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-292-observability-debug-inspection.md"
+  implements: []
   implemented-by: []
   depends-on:
     - "docs/designs/issue-277-observability-core-source-contract.md"
@@ -38,7 +37,6 @@ relations:
   refines: []
   refined-by: []
   derives-from:
-    - "docs/specs/issue-292-observability-debug-inspection.md"
     - "docs/designs/issue-291-observability-diagnostics.md"
     - "docs/designs/issue-289-observability-collector-metrics.md"
   derived-by: []

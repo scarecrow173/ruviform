@@ -30,8 +30,7 @@ relations:
     generated: []
   implements:
     - "docs/specs/issue-429-consumer-observation-seam.md"
-  depends-on:
-    - "docs/designs/issue-421-meter-timeaxis-gpui-parity.md"
+  depends-on: []
   related:
     - "docs/designs/issue-390-driver-contract-lab.md"
 ---

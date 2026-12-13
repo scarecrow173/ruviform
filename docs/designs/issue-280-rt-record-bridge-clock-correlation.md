@@ -40,8 +40,7 @@ relations:
     - "docs/adr/obs-05-observability-leaf-primitive-deps.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-280-rt-record-bridge-tests.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/289"
     - "https://github.com/scarecrow173/ruviform/issues/278"

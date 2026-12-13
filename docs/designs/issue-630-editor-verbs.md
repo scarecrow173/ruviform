@@ -10,7 +10,6 @@ relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/630"
     - "docs/discovery/issue-630-ac-inventory.md"
-    - "docs/designs/issue-631-editor-input.md"
   changes:
     added:
       - type: "doc"
@@ -25,7 +24,6 @@ relations:
   implements: []
   implemented-by: []
   depends-on:
-    - "docs/designs/issue-631-editor-input.md"
     - "docs/designs/issue-630-fault-modes.md"
     - "docs/specs/issue-630-test-editor.md"
     - "POLICIES.md"

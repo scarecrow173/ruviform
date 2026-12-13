@@ -9,7 +9,6 @@ owners: ["scarecrow173"]
 relations:
   source:
     - "docs/specs/issue-630-abi-validator.md"
-    - "docs/discovery/issue-630-abi-validator.md"
   changes:
     added:
       - type: "file"

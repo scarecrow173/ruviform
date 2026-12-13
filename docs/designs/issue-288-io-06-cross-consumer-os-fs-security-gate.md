@@ -53,7 +53,6 @@ relations:
     - "docs/designs/issue-306-io-composition-e2e.md"
     - "docs/specs/issue-294-cross-consumer-candidate-gate.md"
     - "docs/designs/issue-294-cross-consumer-candidate-gate.md"
-    - "docs/specs/issue-305-media-io-staged-file-cutover.md"
   refines: []
   refined-by: []
   derives-from:

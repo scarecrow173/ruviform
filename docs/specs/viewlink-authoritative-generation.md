@@ -23,7 +23,6 @@ relations:
     generated: []
   implements: []
   implemented-by:
-    - "docs/designs/viewlink-authoritative-generation.md"
     - "docs/plans/viewlink-authoritative-generation.md"
   depends-on: []
   blocks: []
@@ -31,15 +30,12 @@ relations:
   superseded-by: []
   related:
     - "docs/specs/issue-181-multi-window.md"
-    - "docs/test-specs/issue-181-multi-window.md"
   refines: []
   refined-by: []
   derives-from:
     - "docs/superpowers/specs/2026-11-07-viewlink-authoritative-generation-design.md"
   derived-by:
-    - "docs/designs/viewlink-authoritative-generation.md"
     - "docs/plans/viewlink-authoritative-generation.md"
-    - "docs/specs/issue-377-query-binding-epoch.md"
   verifies: []
   verified-by: []
   references:

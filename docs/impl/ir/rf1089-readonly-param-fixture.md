@@ -9,11 +9,8 @@ owners: []
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/1089"
-  implements:
-    - "docs/specs/rf1089-readonly-param-fixture.md"
-    - "docs/designs/rf1089-readonly-param-fixture.md"
-  verified-by:
-    - "docs/test-specs/rf1089-readonly-param-fixture.md"
+  implements: []
+  verified-by: []
 metadata:
   experiments:
     adopted: []

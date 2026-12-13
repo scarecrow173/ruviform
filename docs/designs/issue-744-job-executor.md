@@ -25,8 +25,7 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-744-job-executor.md"
+  implements: []
   implemented-by: []
   depends-on:
     - "docs/designs/issue-727-bounded-nonrt-job-executor.md"
@@ -35,7 +34,6 @@ relations:
   supersedes: []
   superseded-by: []
   related:
-    - "docs/discovery/issue-744-job-executor.md"
     - "docs/plans/issue-744-job-executor.md"
     - "docs/test-specs/issue-744-job-executor.md"
   refines:
@@ -47,7 +45,6 @@ relations:
   verifies: []
   verified-by: []
   references:
-    - "docs/specs/issue-744-job-executor.md"
     - "docs/designs/issue-727-bounded-nonrt-job-executor.md"
     - "crates/ruviform-exec/src/job.rs"
     - "crates/ruviform-exec/src/offline.rs"

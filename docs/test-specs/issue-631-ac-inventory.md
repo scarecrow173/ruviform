@@ -17,11 +17,7 @@ relations:
   depends-on:
     - "docs/discovery/issue-631-ac-inventory.md"
     - "docs/specs/issue-631-scenario-catalog.md"
-    - "docs/test-specs/issue-631-plugin-dock-scenario.md"
-    - "docs/test-specs/issue-631-scenario-catalog.md"
-    - "docs/test-specs/issue-389-window-ime.md"
     - "docs/test-specs/issue-313-real-os-input-driver.md"
-    - "docs/test-specs/issue-630-clap-test-editor.md"
     - "docs/test-specs/issue-388-virtual-first-ac.md"
     - "POLICIES.md"
   verifies:

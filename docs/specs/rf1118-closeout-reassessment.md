@@ -16,8 +16,6 @@ relations:
     - "docs/test-specs/rf1118-closeout-reassessment.md"
   references:
     - "docs/specs/rf1118-closeout-evaluation.md"
-    - "docs/specs/rf1118-input-live-attribution.md"
-    - "docs/specs/rf1118-upstream-sysvad-comparison.md"
     - "evidence/rf1118/closeout-reassessment.md"
     - "POLICIES.md"
 metadata:

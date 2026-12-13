@@ -34,7 +34,6 @@ relations:
   superseded-by: []
   related:
     - "docs/specs/issue-294-cross-consumer-candidate-gate.md"
-    - "docs/specs/issue-305-media-io-staged-file-cutover.md"
     - "docs/specs/issue-306-io-composition-e2e.md"
     - "docs/designs/issue-296-io-file-os-backend.md"
   refines: []

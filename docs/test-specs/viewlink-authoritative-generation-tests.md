@@ -8,7 +8,6 @@ updated: "2026-11-07"
 owners: []
 relations:
   source:
-    - "docs/designs/viewlink-authoritative-generation.md"
     - "docs/knowledge/gui-view-contracts-and-testing.md"
   changes:
     added: []
@@ -21,8 +20,7 @@ relations:
     generated: []
   implements: []
   implemented-by: []
-  depends-on:
-    - "docs/designs/viewlink-authoritative-generation.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
@@ -30,11 +28,9 @@ relations:
     - "docs/tasks/viewlink-authoritative-generation-t1-sdk-epoch.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/designs/viewlink-authoritative-generation.md"
+  derives-from: []
   derived-by: []
-  verifies:
-    - "docs/designs/viewlink-authoritative-generation.md"
+  verifies: []
   verified-by: []
   references: []
   defers: []

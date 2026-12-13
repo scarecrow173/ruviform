@@ -10,9 +10,6 @@ owners:
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/628"
-    - "docs/specs/issue-628-scripted-backend.md"
-    - "docs/specs/issue-628-deterministic-test-runtime.md"
-    - "docs/designs/issue-628-deterministic-test-runtime-design.md"
   changes:
     added:
       - type: "file"
@@ -22,13 +19,9 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-628-scripted-backend.md"
+  implements: []
   implemented-by: []
-  depends-on:
-    - "docs/specs/issue-628-scripted-backend.md"
-    - "docs/specs/issue-628-deterministic-test-runtime.md"
-    - "docs/designs/issue-628-deterministic-test-runtime-design.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
@@ -36,9 +29,7 @@ relations:
     - "docs/test-specs/issue-628-scripted-backend.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-628-scripted-backend.md"
-    - "docs/designs/issue-628-deterministic-test-runtime-design.md"
+  derives-from: []
   derived-by: []
   verifies: []
   verified-by: []

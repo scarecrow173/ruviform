@@ -8,8 +8,7 @@ updated: "2026-12-03"
 owners:
   - "scarecrow173"
 relations:
-  implements:
-    - "docs/specs/rf1118-upstream-sysvad-comparison.md"
+  implements: []
   references:
     - "docs/designs/rf1118-adapter-chunk-attribution.md"
     - "evidence/rf1118/cpal-wasapi-raw-probe.md"

@@ -8,7 +8,6 @@ updated: "2026-11-11"
 owners: []
 relations:
   source:
-    - "docs/specs/issue-314-real-scenario-lane.md"
     - "docs/designs/issue-314-real-window-adapter.md"
   changes:
     added:
@@ -23,8 +22,7 @@ relations:
   related: []
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-314-real-scenario-lane.md"
+  derives-from: []
   derived-by: []
   verifies: []
   verified-by: []

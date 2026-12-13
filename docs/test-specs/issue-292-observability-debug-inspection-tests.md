@@ -32,7 +32,6 @@ relations:
     - "docs/designs/issue-292-observability-debug-inspection.md"
   derived-by: []
   verifies:
-    - "docs/specs/issue-292-observability-debug-inspection.md"
     - "docs/designs/issue-292-observability-debug-inspection.md"
   verified-by: []
   references:

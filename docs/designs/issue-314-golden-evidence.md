@@ -27,8 +27,7 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-314-golden-evidence.md"
+  implements: []
   implemented-by: []
   depends-on:
     - "docs/designs/issue-314-golden-scenario.md"
@@ -39,7 +38,6 @@ relations:
   supersedes: []
   superseded-by: []
   related:
-    - "docs/specs/issue-314-golden-evidence.md"
     - "docs/designs/issue-314-golden-scenario.md"
   refines: []
   refined-by: []
@@ -48,8 +46,7 @@ relations:
     - "docs/designs/issue-314-golden-core.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-314-golden-evidence.md"
+  verified-by: []
   references: []
   defers: []
   deferred-by: []

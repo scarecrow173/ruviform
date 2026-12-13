@@ -23,8 +23,6 @@ relations:
       - type: "file"
         path: "docs/tasks/issue-314-golden-scenario.md"
       - type: "file"
-        path: "docs/test-specs/issue-314-golden-scenario.md"
-      - type: "file"
         path: "crates/ruviform-ui-test/src/scenario/visual.rs"
       - type: "file"
         path: "crates/ruviform-ui-gpui/src/gpui_driver/scenario.rs"
@@ -65,8 +63,7 @@ relations:
     - "docs/specs/issue-464-consumer-neutral-gui-scenario-contract.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-314-golden-scenario.md"
+  verified-by: []
   related:
     - "docs/designs/issue-314-golden-core.md"
     - "docs/designs/issue-464-consumer-neutral-gui-scenario-contract.md"

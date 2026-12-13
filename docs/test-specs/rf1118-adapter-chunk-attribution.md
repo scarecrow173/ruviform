@@ -11,7 +11,6 @@ relations:
   verifies:
     - "docs/specs/rf1118-adapter-chunk-attribution.md"
   references:
-    - "docs/test-specs/rf1118-cpal-raw-probe.md"
     - "https://github.com/scarecrow173/ruviform/issues/1118"
 metadata:
   issue: 1118

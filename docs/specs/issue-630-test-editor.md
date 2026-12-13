@@ -21,13 +21,9 @@ relations:
       - type: "file"
         path: "docs/specs/issue-630-test-editor.md"
       - type: "file"
-        path: "docs/designs/issue-630-test-editor.md"
-      - type: "file"
         path: "docs/plans/issue-630-test-editor.md"
       - type: "file"
         path: "docs/tasks/issue-630-test-editor.md"
-      - type: "file"
-        path: "docs/test-specs/issue-630-test-editor.md"
       - type: "file"
         path: "docs/impl/ir/issue-630-test-editor-slice.md"
       - type: "file"
@@ -69,7 +65,6 @@ relations:
     - "docs/specs/issue-630-test-plugin-suite.md"
     - "docs/designs/issue-630-test-plugin-suite.md"
     - "docs/designs/issue-630-test-fault.md"
-    - "docs/test-specs/issue-630-test-plugin-suite.md"
     - "POLICIES.md"
   refines: []
   refined-by: []

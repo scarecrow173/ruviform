@@ -16,8 +16,6 @@ relations:
       - type: "file"
         path: "docs/designs/issue-308-probe-rebind-atomic.md"
       - type: "file"
-        path: "docs/test-specs/issue-308-probe-rebind-atomic.md"
-      - type: "file"
         path: "docs/plans/issue-308-probe-rebind-atomic.md"
       - type: "file"
         path: "docs/tasks/issue-308-probe-rebind-atomic.md"
@@ -35,7 +33,6 @@ relations:
   implemented-by: []
   depends-on:
     - "docs/specs/issue-185-generic-probe-rt-capture.md"
-    - "docs/designs/issue-185-generic-probe-typed-runtime-observation-rt-capture.md"
   blocks: []
   supersedes: []
   superseded-by: []
@@ -48,8 +45,7 @@ relations:
   derives-from: []
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-308-probe-rebind-atomic.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/309"
     - "https://github.com/scarecrow173/ruviform/issues/280"

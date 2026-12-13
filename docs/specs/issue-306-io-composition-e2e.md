@@ -61,8 +61,6 @@ relations:
     - "docs/specs/issue-297-io-structured-json-yaml-toml.md"
     - "docs/specs/issue-298-io-structured-csv.md"
     - "docs/specs/issue-299-io-structured-xml.md"
-    - "docs/specs/issue-300-io-compression-gzip-deflate.md"
-    - "docs/specs/issue-301-io-compression-zstd.md"
     - "docs/specs/issue-302-io-archive-zip.md"
     - "docs/specs/issue-303-io-archive-tar.md"
     - "docs/specs/issue-304-io-archive-extract.md"

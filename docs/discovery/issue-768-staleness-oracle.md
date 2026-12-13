@@ -16,7 +16,6 @@ relations:
     - "crates/ruviform-plugin-host/src/l1/data.rs"
     - "crates/ruviform-plugin-host/src/composite.rs"
     - "docs/discovery/issue-763-flaky-e2e.md"
-    - "docs/test-specs/issue-630-test-instrument.md"
     - "evidence/rf768/reproduction.md"
   changes:
     added: []
@@ -33,7 +32,6 @@ relations:
   superseded-by: []
   related:
     - "docs/discovery/issue-763-flaky-e2e.md"
-    - "docs/test-specs/issue-630-test-instrument.md"
     - "evidence/rf768/reproduction.md"
     - "evidence/rf768/verification.md"
   refines: []

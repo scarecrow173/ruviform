@@ -9,8 +9,6 @@ owners:
   - "scarecrow173"
 relations:
   source:
-    - "docs/specs/issue-629-os-endpoint-lane.md"
-    - "docs/specs/issue-629-test-runtime-wiring.md"
     - "docs/designs/issue-629-test-runtime-wiring.md"
     - "docs/designs/issue-629-virtual-endpoint-lane.md"
     - "docs/designs/issue-629-provisioning-runbook.md"
@@ -25,18 +23,15 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-629-os-endpoint-lane.md"
+  implements: []
   implemented-by: []
-  depends-on:
-    - "docs/specs/issue-629-os-endpoint-lane.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
   related:
     - "docs/plans/issue-629-os-endpoint-lane.md"
     - "docs/tasks/issue-629-os-endpoint-lane.md"
-    - "docs/test-specs/issue-629-os-endpoint-lane.md"
     - "docs/designs/issue-629-test-runtime-wiring.md"
     - "docs/designs/issue-629-virtual-endpoint-lane.md"
     - "docs/designs/issue-629-provisioning-runbook.md"
@@ -45,14 +40,12 @@ relations:
     - "docs/designs/issue-629-test-runtime-wiring.md"
   refined-by: []
   derives-from:
-    - "docs/specs/issue-629-os-endpoint-lane.md"
     - "docs/designs/issue-629-test-runtime-wiring.md"
     - "docs/designs/issue-629-virtual-endpoint-lane.md"
     - "docs/designs/issue-629-provisioning-runbook.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-629-os-endpoint-lane.md"
+  verified-by: []
   references:
     - "docs/adr/public-enum-non-exhaustive-policy.md"
   defers: []

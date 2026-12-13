@@ -33,8 +33,7 @@ relations:
   derived-by:
     - "docs/plans/implement-issue-253-vst3-midi-canonical-path.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-253-vst3-midi-canonical-path.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/253"
   defers: []

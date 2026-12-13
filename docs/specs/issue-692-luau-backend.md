@@ -33,7 +33,6 @@ relations:
   superseded-by: []
   related:
     - "docs/designs/issue-692-luau-backend.md"
-    - "docs/test-specs/issue-692-luau-backend.md"
     - "docs/discovery/issue-692-luau-backend.md"
   refines: []
   refined-by: []
@@ -41,8 +40,7 @@ relations:
     - "docs/designs/issue-558-script-contract-design.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-692-luau-backend.md"
+  verified-by: []
   references:
     - "docs/designs/issue-558-script-contract-design.md"
     - "docs/adr/public-enum-non-exhaustive-policy.md"

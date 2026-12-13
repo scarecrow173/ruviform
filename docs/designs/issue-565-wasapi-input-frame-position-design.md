@@ -16,8 +16,7 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-565-wasapi-input-frame-position.md"
+  implements: []
   implemented-by: []
   depends-on:
     - "docs/designs/audio-device-boundary-and-poc.md"

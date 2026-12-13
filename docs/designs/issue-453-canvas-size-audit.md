@@ -20,8 +20,7 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-453-canvas-size-audit.md"
+  implements: []
   implemented-by: []
   depends-on:
     - "docs/designs/issue-450-control-canvas-size.md"
@@ -30,8 +29,7 @@ relations:
   superseded-by: []
   refines:
     - "docs/designs/issue-450-control-canvas-size.md"
-  related:
-    - "docs/designs/issue-421-meter-timeaxis-gpui-parity.md"
+  related: []
 ---
 
 # Issue #453 — paint canvas のサイズ決定契約と kind 別監査

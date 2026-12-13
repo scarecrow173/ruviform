@@ -20,23 +20,17 @@ relations:
     generated: []
   implements: []
   implemented-by: []
-  depends-on:
-    - "docs/specs/issue-532-child-inventory.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
   related:
-    - "docs/specs/issue-532-child-inventory.md"
-    - "docs/designs/issue-532-child-inventory.md"
-    - "docs/discovery/issue-532-child-inventory.md"
     - "evidence/rf532/child-inventory-results.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-532-child-inventory.md"
+  derives-from: []
   derived-by: []
-  verifies:
-    - "docs/specs/issue-532-child-inventory.md"
+  verifies: []
   verified-by: []
   references: []
   defers: []

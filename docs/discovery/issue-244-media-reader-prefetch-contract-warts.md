@@ -28,7 +28,6 @@ relations:
   superseded-by: []
   related:
     - "docs/specs/issue-233-media-reader-prefetch-contract-improvements.md"
-    - "docs/designs/issue-233-media-reader-prefetch-improvements.md"
     - "docs/adr/realtime-contract-and-verification-policy.md"
   refines: []
   refined-by: []

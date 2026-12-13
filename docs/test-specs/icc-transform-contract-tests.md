@@ -30,7 +30,6 @@ relations:
   verifies:
     - "docs/specs/color-conversion-kernels.md"
     - "docs/designs/color-conversion-kernels.md"
-    - "docs/specs/issue-125-icc-lut-fixture-coverage.md"
   verified-by: []
   references: []
   defers: []

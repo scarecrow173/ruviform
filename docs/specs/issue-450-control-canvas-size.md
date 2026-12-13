@@ -16,8 +16,6 @@ relations:
       - type: "file"
         path: "docs/designs/issue-450-control-canvas-size.md"
       - type: "file"
-        path: "docs/test-specs/issue-450-control-canvas-size.md"
-      - type: "file"
         path: "docs/plans/issue-450-control-canvas-size.md"
       - type: "file"
         path: "docs/tasks/issue-450-control-canvas-size.md"
@@ -36,9 +34,7 @@ relations:
   superseded-by: []
   refines:
     - "docs/specs/issue-387-component-view-specs.md"
-  related:
-    - "docs/specs/issue-421-meter-timeaxis-gpui-parity.md"
-    - "docs/designs/issue-421-meter-timeaxis-gpui-parity.md"
+  related: []
 ---
 
 # Issue #450 — Seek/Fader の canvas が実窓で 0 サイズになり描画されない問題の是正

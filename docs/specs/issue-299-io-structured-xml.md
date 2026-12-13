@@ -52,15 +52,12 @@ relations:
   related:
     - "docs/specs/issue-297-io-structured-json-yaml-toml.md"
     - "docs/specs/issue-298-io-structured-csv.md"
-    - "docs/designs/issue-297-io-structured-json-yaml-toml.md"
-    - "docs/designs/issue-298-io-structured-csv.md"
     - "docs/designs/ruviform-architecture-design-baseline.md"
     - "docs/designs/shared-foundations-and-modularization-policy.md"
   refines: []
   refined-by: []
   derives-from:
     - "docs/specs/issue-297-io-structured-json-yaml-toml.md"
-    - "docs/designs/issue-298-io-structured-csv.md"
   derived-by: []
   verifies: []
   verified-by: []

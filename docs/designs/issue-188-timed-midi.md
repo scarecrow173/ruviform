@@ -57,7 +57,6 @@ relations:
   implemented-by: []
   depends-on:
     - "docs/designs/issue-190-transport-span-scheduler.md"
-    - "docs/designs/issue-196-typed-graph-plugin-adapter-multi-bus-lifecycle-process-offset.md"
     - "docs/designs/issue-186-param-control-events-detailed.md"
     - "docs/designs/issue-189-rational-beat-variable-ppqn-tempomap.md"
     - "docs/designs/ruviform-architecture-design-baseline.md"

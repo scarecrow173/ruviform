@@ -14,11 +14,7 @@ relations:
       - type: "file"
         path: "crates/ruviform-audio/tests/typed_probe_time_align.rs"
       - type: "file"
-        path: "docs/specs/issue-309-probe-time-align-fixture.md"
-      - type: "file"
         path: "docs/designs/issue-309-probe-time-align-fixture.md"
-      - type: "file"
-        path: "docs/test-specs/issue-309-probe-time-align-fixture.md"
       - type: "file"
         path: "docs/plans/issue-309-probe-time-align-fixture.md"
       - type: "file"
@@ -46,7 +42,6 @@ relations:
     - "https://github.com/scarecrow173/ruviform/issues/309"
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-309-probe-time-align-fixture.md"
     - "docs/specs/issue-309-probe-time-frame-clock-epoch-alignment.md"
     - "docs/designs/issue-309-probe-time-context-and-alignment.md"
   blocks: []
@@ -58,7 +53,6 @@ relations:
     - "docs/designs/issue-309-probe-time-context-and-alignment.md"
   refined-by: []
   derives-from:
-    - "docs/specs/issue-309-probe-time-align-fixture.md"
     - "docs/specs/issue-309-probe-time-frame-clock-epoch-alignment.md"
   derived-by: []
   verifies: []

@@ -43,8 +43,6 @@ relations:
   implemented-by: []
   depends-on:
     - "docs/specs/issue-286-io-04-zip-tar-archive.md"
-    - "docs/designs/issue-302-io-archive-zip.md"
-    - "docs/designs/issue-303-io-archive-tar.md"
     - "docs/designs/issue-304-io-archive-extract.md"
     - "docs/designs/issue-295-io-file-staged-publish.md"
     - "docs/designs/issue-296-io-file-os-backend.md"
@@ -54,12 +52,7 @@ relations:
   related:
     - "docs/designs/issue-288-io-06-cross-consumer-os-fs-security-gate.md"
     - "docs/designs/issue-306-io-composition-e2e.md"
-    - "docs/designs/issue-306-io-e2e-fault-fuzz.md"
-    - "docs/designs/issue-409-scoped-enumeration.md"
     - "docs/designs/rooted-read-capability.md"
-    - "docs/designs/issue-300-io-compression-gzip-deflate.md"
-    - "docs/designs/issue-301-io-compression-zstd.md"
-    - "docs/specs/issue-305-media-io-staged-file-cutover.md"
     - "docs/specs/issue-306-io-composition-e2e.md"
     - "docs/specs/issue-284-io-02-structured-formats-serde-boundary.md"
   refines: []

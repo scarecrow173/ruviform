@@ -59,9 +59,7 @@ relations:
   related:
     - "docs/designs/ruviform-architecture-design-baseline.md"
     - "docs/designs/issue-306-io-composition-e2e.md"
-    - "docs/designs/issue-306-io-e2e-fault-fuzz.md"
-  refines:
-    - "docs/designs/issue-306-io-e2e-fault-fuzz.md"
+  refines: []
   refined-by: []
   derives-from:
     - "docs/specs/issue-306-io-msrv-dag-rt-audit.md"

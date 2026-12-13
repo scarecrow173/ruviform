@@ -22,8 +22,7 @@ relations:
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/test-specs/issue-646-numeric-bench-profile.md"
+  related: []
   refines: []
   refined-by: []
   derives-from: []
