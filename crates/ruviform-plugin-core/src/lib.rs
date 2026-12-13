@@ -169,8 +169,9 @@ pub use param_write::{
 };
 pub use plain_param::{PlainParamInfo, PlainParamInfoOwned, PlainParamValue};
 pub use plugin::{
-    ErasedPlugin, GuiRequestSink, HostInput, HostOutput, Plugin, PluginFactory, erase,
-    erase_sendable,
+    AudioFaceFromErased, ControlFaceFromSendErased, ErasedAudioPlugin, ErasedControlPlugin,
+    ErasedPlugin, GuiRequestSink, HostInput, HostOutput, Plugin, PluginFactory,
+    PluginInstanceFaces, erase, erase_faces, erase_sendable,
 };
 pub use processor::{
     BufferView, BufferViewMut, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,

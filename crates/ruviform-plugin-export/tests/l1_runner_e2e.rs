@@ -2251,6 +2251,99 @@ fn e2e_gui_wedged_hook_stalls_only_its_own_reply() {
     assert!(!host.wait_exit().success());
 }
 
+/// rf#1316 teardown half: `DestroyInstance` issued while an `OpenGui`
+/// marshal is wedged in-flight must still answer `Ok` promptly. The
+/// command thread runs the audio half of teardown inline and hands the
+/// control face's owned `Box` to the UI thread's FIFO (`RetireControl`)
+/// — queued *behind* the wedged marshal, so the face's `Drop` (and any
+/// `deactivate_control`/`close_gui`) can only run after every earlier
+/// `SendControlPtr` borrow completes. Teardown/drop is therefore
+/// impossible while UI-thread use is outstanding, by construction; a
+/// wedged earlier marshal just pins the retired face (the defined leak
+/// the wedge contract accepts). Before the two-domain split the single
+/// `&mut ErasedPlugin` could not be retired safely under an outstanding
+/// marshal at all — this pins that `DestroyInstance` never blocks on
+/// the in-flight verb.
+#[test]
+#[cfg(windows)]
+fn e2e_gui_destroy_during_wedged_open_replies_ok() {
+    const WEDGE: Duration = Duration::from_secs(3);
+    let key = unique_key("gui-destroy-wedge");
+    let _segment = create_segment(&key);
+    let mut host = MiniHost::spawn_with_env(&[], &[("RUVIFORM_GUI_WEDGE", "1")]);
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, GUI_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    assert_eq!(
+        host.command(instance, WireCommand::Activate { config }),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::StartProcessing),
+        Ok(WireReply::Ok)
+    );
+
+    host.send_command(
+        instance,
+        WireCommand::OpenGui {
+            mode: wire::OpenGuiMode::Floating,
+            parent: ParentLease::new(0, 0),
+            size: GuiSize {
+                width: 0.0,
+                height: 0.0,
+            },
+        },
+    );
+    match host.inbound.recv_timeout(WEDGE) {
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            eprintln!("gui e2e: wedge observed — OpenGui marshal in flight");
+        }
+        Ok(Ok(Message::Reply {
+            result: Err(HostError::Ipc),
+            ..
+        })) => {
+            // Env-blocked — the container failed before the wedge hook,
+            // so no marshal is in flight; destroy is trivially safe but
+            // still asserted below.
+            eprintln!("gui e2e: env-blocked — no in-flight marshal to race");
+        }
+        other => panic!("expected timeout or Err(Ipc), got {other:?}"),
+    }
+
+    // The wedged `OpenGui` marshal is still outstanding on the UI
+    // thread (or was never dispatched, on the env-blocked path).
+    // `DestroyInstance` must answer `Ok` — teardown cannot be gated on
+    // the in-flight verb completing.
+    assert_eq!(
+        host.command(instance, WireCommand::DestroyInstance),
+        Ok(WireReply::Ok),
+        "destroy must not block on an in-flight wedged marshal"
+    );
+
+    // The command loop is still serving instance-independent work — a
+    // `Scan` after the destroy still enumerates factories.
+    let descriptors = expect_scanned(host.scan());
+    assert_eq!(descriptors.len(), 4, "Scan must still enumerate factories");
+
+    // The child stays alive — the wedged UI thread pins the retired
+    // control face (defined leak); the parent's kill converges it.
+    assert!(
+        host.child.try_wait().expect("try_wait").is_none(),
+        "the wedged child must still be running"
+    );
+    host.child.kill().expect("kill wedged child");
+    assert!(!host.wait_exit().success());
+}
+
 /// EOF with a live surface — `normalize_all` marshals the surface
 /// fold (plugin `close_gui` + container destroy), drains the UI
 /// thread, joins it, then exits 0. An env-blocked open leaves no

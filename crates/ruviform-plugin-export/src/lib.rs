@@ -139,14 +139,15 @@ use ruviform_media_core::MediaTime;
 use ruviform_plugin_core::GuiHandle;
 use ruviform_plugin_core::wire::{self, Command as WireCommand, Message, Reply as WireReply};
 use ruviform_plugin_core::{
-    AdapterIdentity, AdapterLoadProvenance, BufferView, BufferViewMut, DirtyNotice, ErasedPlugin,
-    ErasedVideoPlugin, Event, EventList, HostError, HostInput, HostOutput, L1ArtifactLaunch,
-    Lifecycle, LifecycleEvent, LifecycleState, OwnedPluginDescriptor, ParamId, ParamInfoOwned,
-    ParamNotice, ParameterGenerationTracker, ParameterInvalidationReason, ParameterScanResult,
-    PlainParamValue, PluginFactory, PluginProvenance, PrepareError, ProcessConfig, ProcessContext,
-    ProcessResult, ProvenanceField, RescanAspects, StateCaptureAgreementCapability,
-    StateCaptureIssuer, StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance,
-    VideoPluginFactory, VideoProcessConfig, stable_state_capture_boundary,
+    AdapterIdentity, AdapterLoadProvenance, BufferView, BufferViewMut, DirtyNotice,
+    ErasedAudioPlugin, ErasedControlPlugin, ErasedVideoPlugin, Event, EventList, HostError,
+    HostInput, HostOutput, L1ArtifactLaunch, Lifecycle, LifecycleEvent, LifecycleState,
+    OwnedPluginDescriptor, ParamId, ParamInfoOwned, ParamNotice, ParameterGenerationTracker,
+    ParameterInvalidationReason, ParameterScanResult, PlainParamValue, PluginFactory,
+    PluginProvenance, PrepareError, ProcessConfig, ProcessContext, ProcessResult, ProvenanceField,
+    RescanAspects, StateCaptureAgreementCapability, StateCaptureContext, StateCaptureIssuer,
+    StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance, StateCaptureResponse,
+    StateCaptureToken, VideoPluginFactory, VideoProcessConfig, stable_state_capture_boundary,
 };
 use ruviform_video_core::VideoFrame;
 
@@ -365,6 +366,7 @@ fn run_audio(
         gui_reply_tx: None,
         #[cfg(windows)]
         next_gui_reply_id: 0,
+        pending_control: HashMap::new(),
         events_scratch: Vec::new(),
     };
 
@@ -452,22 +454,24 @@ fn boot_validated(output: &mut impl Write, capabilities: u32) -> Result<Vec<u8>,
 }
 
 /// One item on the serve loop's inbound channel — a decoded stdin
-/// frame pushed by the reader thread, or a deferred GUI marshal's
+/// frame pushed by the reader thread, or a deferred control marshal's
 /// reply posted back by the UI thread. The command loop is the single
 /// consumer and the single stdout writer, so wire ordering and reply
 /// attribution stay exactly the single-threaded contract they were.
 pub(crate) enum LoopMsg {
     /// A decoded parent→child frame, delivered in arrival order.
     Frame(Message),
-    /// A deferred GUI marshal completed on the UI thread — carries
-    /// the marshal's correlation id and its `run_verb` verdict. The
-    /// command loop performs the `gui_handle` bookkeeping, then
+    /// A deferred control marshal completed on the UI thread —
+    /// carries the marshal's correlation id and the control face's
+    /// raw outcome. The command loop performs the per-op bookkeeping
+    /// (lifecycle mirror, parameter tracker, capture issuer, notice
+    /// backlogs, the audio half of `Activate`/`Deactivate`), then
     /// writes the matching `Reply`.
-    GuiReply {
-        /// The id [`Runner::dispatch_gui`] minted for this marshal.
+    ControlReply {
+        /// The id the marshal minted for this op.
         reply_id: u64,
-        /// The verb's verdict — `Opened`/`Ok`/defined `Err`.
-        result: Result<WireReply, HostError>,
+        /// The op's outcome on the control face.
+        result: Result<ControlResult, HostError>,
     },
     /// stdin reached a clean EOF at a frame boundary — the parent is
     /// gone.
@@ -480,37 +484,134 @@ pub(crate) enum LoopMsg {
     DecodeError(String),
 }
 
-/// What [`RunnerCore::dispatch`] resolved a `Command` to. GUI verbs
-/// marshal asynchronously now (rf#1316): the command loop must keep
-/// serving `BlockIn` doorbells while a plugin editor hook is in
-/// flight — including one wedged forever — so a marshaled verb
-/// reports [`DispatchOutcome::DeferredGui`] and its `Reply` is
-/// produced later when the UI thread posts the matching
-/// [`LoopMsg::GuiReply`].
+/// What [`RunnerCore::dispatch`] resolved a `Command` to. Control-plane
+/// verbs marshal asynchronously (rf#1316, and the rf#1316 two-domain
+/// split): the command loop must keep serving `BlockIn` doorbells
+/// while a control/editor hook is in flight — including one wedged
+/// forever — so a marshaled verb reports
+/// [`DispatchOutcome::DeferredControl`] and its `Reply` is produced
+/// later when the UI thread posts the matching [`LoopMsg::ControlReply`].
 enum DispatchOutcome {
     /// Answer now — the loop writes `Reply { seq, instance, result }`
     /// for the command's `seq`.
     Answer(Result<WireReply, HostError>),
-    /// A GUI marshal is in flight under `reply_id`; `closing` records
-    /// whether the verb was `CloseGui` so the deferred `gui_reply`
-    /// bookkeeping can fold the surface exactly as the synchronous
-    /// path did. No `Reply` is written until the `GuiReply` lands.
-    DeferredGui {
-        /// Correlation id the UI thread echoes in `LoopMsg::GuiReply`.
-        reply_id: u64,
-        /// `true` when the marshaled verb was `CloseGui`.
-        closing: bool,
-    },
+    /// A control marshal is in flight; no `Reply` is written until the
+    /// `ControlReply` lands and `control_reply` finishes the op's
+    /// bookkeeping. The runner already recorded seq/instance/op under
+    /// the marshal's `reply_id`, so the outcome needs no payload.
+    DeferredControl,
 }
 
-/// A marshaled GUI verb the command loop is still owed a `Reply` for.
-struct PendingGui {
+/// The raw outcome a marshaled control op produced on the UI thread —
+/// the material the command loop turns into a `WireReply` plus its
+/// bookkeeping. Every variant carries the plugin-call verdict as a
+/// `Result<_, HostError>` (a hook error or panic already mapped), so
+/// the command side never re-derives success from a bare payload.
+pub(crate) enum ControlResult {
+    /// A GUI verb, or an op whose wire reply is already final.
+    Reply(Result<WireReply, HostError>),
+    /// `Initialize` finished: the `init` verdict plus — only when it
+    /// succeeded — the complete parameter scan (`Ok(rows)` is the
+    /// full table including the static `params()` fallback, `Err` a
+    /// failed scan). `scan` is `None` when `init` failed.
+    Initialized {
+        /// `init` verdict.
+        init: Result<(), HostError>,
+        /// Post-init parameter scan — `None` when `init` failed.
+        scan: Option<Result<Vec<ParamInfoOwned>, HostError>>,
+    },
+    /// `Activate` phase-1 (`prepare_control`) verdict.
+    Prepared(Result<(), HostError>),
+    /// `Deactivate` phase-2 (`deactivate_control`) verdict.
+    Deactivated(Result<(), HostError>),
+    /// `save_state` bytes — `SaveState` and `CaptureState::AdHoc`.
+    StateBytes(Result<Vec<u8>, HostError>),
+    /// `restore_state` verdict.
+    Restored(Result<(), HostError>),
+    /// `enumerate_parameters` rows.
+    Enumerated(Result<Vec<ParamInfoOwned>, HostError>),
+    /// `drain_dirty_notices` since-last-drain batch.
+    DirtyDrained(Result<Vec<DirtyNotice>, HostError>),
+    /// `drain_param_notices` since-last-drain batch.
+    ParamDrained(Result<Vec<ParamNotice>, HostError>),
+    /// `begin_state_capture` ack.
+    CaptureBegan(Result<(), HostError>),
+    /// `capture_state_with_agreement` response — the echoed token is
+    /// validated command-side against the consumed host token.
+    CaptureAgreed(Result<StateCaptureResponse, HostError>),
+}
+
+/// A control op the command loop dispatched but has not yet answered —
+/// everything `control_reply` needs to finish the bookkeeping once the
+/// UI thread's [`ControlResult`] lands.
+struct PendingControl {
     /// The command envelope `seq` the eventual `Reply` echoes.
     seq: u64,
     /// The command envelope `instance` the `Reply` echoes.
     instance: u32,
-    /// Whether the verb was `CloseGui` — forwarded to `gui_reply`.
-    closing: bool,
+    /// Which op ran — selects the completion bookkeeping.
+    op: PendingOp,
+}
+
+/// The per-op completion bookkeeping `control_reply` applies. The
+/// variants mirror the commands that marshal; the payloads are the
+/// runner-minted or command-decoded values the completion needs that
+/// the wire reply alone cannot carry. Every payload is `Copy`, so the
+/// op itself is.
+#[derive(Copy, Clone)]
+enum PendingOp {
+    /// A GUI verb — `closing` records `CloseGui` so the surface folds
+    /// exactly as the synchronous path did.
+    Gui {
+        /// `true` when the marshaled verb was `CloseGui`.
+        closing: bool,
+    },
+    /// `Initialize` — lifecycle commit + parameter scan application.
+    Initialize,
+    /// `Activate` — phase-2 `prepare_audio` runs command-side on the
+    /// `Prepared` verdict, then the lifecycle commits.
+    Activate {
+        /// The `Activate` config, replayed into `prepare_audio`.
+        config: ProcessConfig,
+    },
+    /// `Deactivate` — phase-1 `deactivate_audio` already ran
+    /// command-side before the marshal; only the lifecycle commit
+    /// remains.
+    Deactivate,
+    /// `SaveState`.
+    SaveState,
+    /// `RestoreState`.
+    RestoreState,
+    /// `BeginStateCapture` — `context` is the runner-minted token the
+    /// completion echoes in `StateCaptureAgreement`.
+    BeginStateCapture {
+        /// The minted capture context.
+        context: StateCaptureContext,
+    },
+    /// `CaptureState::AdHoc` — byte capture, `AdHoc` provenance.
+    /// `boundary` is the lifecycle state read at dispatch — the
+    /// provenance boundary the synchronous path captured inline.
+    CaptureAdHoc {
+        /// The lifecycle boundary at dispatch time.
+        boundary: LifecycleState,
+    },
+    /// `CaptureState::Agreed` — `token` is the host token the plugin
+    /// response must echo; the minted `context` already rode the
+    /// `ControlRequest` to the face, so only the bookkeeping values
+    /// live here. `boundary` is the lifecycle state read at dispatch
+    /// for the verified-agreement provenance.
+    CaptureAgreed {
+        /// The host token the plugin response must echo.
+        token: StateCaptureToken,
+        /// The lifecycle boundary at dispatch time.
+        boundary: LifecycleState,
+    },
+    /// `ReenumerateParameters` — apply the scan to the tracker.
+    ReenumerateParameters,
+    /// `DrainDirtyNotices` — backlog + chunk.
+    DrainDirtyNotices,
+    /// `DrainParamNotices` — backlog + invalidate + chunk.
+    DrainParamNotices,
 }
 
 /// What a kind-specific runner supplies the shared [`serve`] loop:
@@ -520,35 +621,38 @@ struct PendingGui {
 /// identical across kinds.
 trait RunnerCore {
     /// Resolves the envelope `instance` and dispatches `command`.
-    /// [`DispatchOutcome::DeferredGui`] means a GUI marshal is in
-    /// flight — the `Reply` arrives later via `gui_reply` under the
-    /// returned id instead of being written now.
-    fn dispatch(&mut self, instance: u32, command: WireCommand) -> DispatchOutcome;
+    /// `seq` is the command's wire sequence number — a deferred
+    /// control op's `control_reply` echoes it in the eventual `Reply`,
+    /// so the runner records it under `reply_id` at dispatch time.
+    /// [`DispatchOutcome::DeferredControl`] means a control marshal is
+    /// in flight — the `Reply` arrives later via `control_reply` under
+    /// the returned id instead of being written now.
+    fn dispatch(&mut self, seq: u64, instance: u32, command: WireCommand) -> DispatchOutcome;
     /// Handles one inbound `BlockIn` doorbell — `Some(reply)` to
     /// answer it (`BlockDone` on success, `Reply{seq, Err}` on
     /// rejection) or `None` to drop it: a kind with no doorbell data
     /// plane treats the direction-legal `BlockIn` as unattributable
     /// foreign traffic, not a protocol violation.
     fn block_in(&mut self, instance: u32, seq: u64) -> Option<Message>;
-    /// Books a deferred GUI marshal's surface bookkeeping and hands
-    /// the verdict back for the `Reply` write — the async counterpart
-    /// of the bookkeeping the synchronous `dispatch_gui` did inline.
-    /// `closing` is the verb's `CloseGui` flag. The default is a
-    /// passthrough: only the audio runner marshals GUI verbs, so a
-    /// kind that never defers never has bookkeeping to do.
-    fn gui_reply(
+    /// Finishes a deferred control marshal: applies the op's
+    /// bookkeeping and returns the `Reply` message to write — the
+    /// async counterpart of the bookkeeping the synchronous dispatch
+    /// did inline. `None` means the reply is dropped (the marshal's
+    /// bookkeeping drifted or its instance is already gone). The
+    /// default drops every deferred reply: only the audio runner
+    /// marshals control verbs, so a kind that never defers never has
+    /// bookkeeping to do.
+    fn control_reply(
         &mut self,
-        instance: u32,
-        closing: bool,
-        result: Result<WireReply, HostError>,
-    ) -> Result<WireReply, HostError> {
-        let _ = (instance, closing);
-        result
+        _reply_id: u64,
+        _result: Result<ControlResult, HostError>,
+    ) -> Option<Message> {
+        None
     }
     /// Hands the runner the loop's inbound-channel sender so a
-    /// deferred GUI marshal can post its `LoopMsg::GuiReply` back.
-    /// The default drops it: only the audio runner owns the marshal
-    /// seam, and a kind that never defers needs no reply route.
+    /// deferred control marshal can post its `LoopMsg::ControlReply`
+    /// back. The default drops it: only the audio runner owns the
+    /// marshal seam, and a kind that never defers needs no reply route.
     fn adopt_loop_tx(&mut self, _tx: mpsc::Sender<LoopMsg>) {}
     /// Best-effort lifecycle normalization of every live entry.
     fn normalize_all(&mut self);
@@ -576,7 +680,9 @@ fn serve(
 ) -> ExitCode {
     let (loop_tx, loop_rx) = mpsc::channel::<LoopMsg>();
     // The runner learns the reply route before the loop starts so a
-    // `DeferredGui` dispatch can always reach it.
+    // `DeferredControl` dispatch can always reach it. Deferred-reply
+    // bookkeeping (seq/instance/op) lives inside the runner's
+    // `pending_control` map — the loop only routes the correlation id.
     runner.adopt_loop_tx(loop_tx.clone());
     let reader = thread::Builder::new()
         .name("rvf-l1-stdin".into())
@@ -587,36 +693,28 @@ fn serve(
         return ExitCode::FAILURE;
     }
 
-    // GUI verbs the loop has dispatched but not yet answered — keyed
-    // by the marshal's `reply_id` so a `GuiReply` writes the `Reply`
-    // for exactly its command's `seq`/`instance`.
-    let mut pending_gui: HashMap<u64, PendingGui> = HashMap::new();
     loop {
         // `outbound` is the frame to write this iteration — a command
-        // `Reply`, a doorbell `BlockDone`/`Reply`, or a deferred GUI
-        // verb's `Reply`. `None` means nothing to write: a deferred
-        // GUI marshal (its `Reply` comes with the `GuiReply`) or a
+        // `Reply`, a doorbell `BlockDone`/`Reply`, or a deferred
+        // control op's `Reply`. `None` means nothing to write: a
+        // deferred control marshal whose reply has not landed, or a
         // doorbell the kind dropped.
         let outbound = match loop_rx.recv() {
             Ok(LoopMsg::Frame(message)) => match message {
-                Message::Command { seq, instance, cmd } => match runner.dispatch(instance, cmd) {
-                    DispatchOutcome::Answer(result) => Some(Message::Reply {
-                        seq,
-                        instance,
-                        result,
-                    }),
-                    DispatchOutcome::DeferredGui { reply_id, closing } => {
-                        pending_gui.insert(
-                            reply_id,
-                            PendingGui {
-                                seq,
-                                instance,
-                                closing,
-                            },
-                        );
-                        None
+                Message::Command { seq, instance, cmd } => {
+                    match runner.dispatch(seq, instance, cmd) {
+                        DispatchOutcome::Answer(result) => Some(Message::Reply {
+                            seq,
+                            instance,
+                            result,
+                        }),
+                        // A control marshal is in flight — its `Reply`
+                        // arrives via `control_reply` when the UI thread
+                        // posts the `ControlReply`. The runner already
+                        // recorded seq/instance/op under `reply_id`.
+                        DispatchOutcome::DeferredControl => None,
                     }
-                },
+                }
                 // The doorbell `seq` space is disjoint from the command
                 // `seq` space by construction: the host sets
                 // `BLOCK_SEQ_FLAG` (`1 << 63`, `l1::data` in
@@ -645,22 +743,13 @@ fn serve(
                     return ExitCode::FAILURE;
                 }
             },
-            Ok(LoopMsg::GuiReply { reply_id, result }) => {
-                match pending_gui.remove(&reply_id) {
-                    Some(pending) => {
-                        let result = runner.gui_reply(pending.instance, pending.closing, result);
-                        Some(Message::Reply {
-                            seq: pending.seq,
-                            instance: pending.instance,
-                            result,
-                        })
-                    }
-                    // A `GuiReply` with no pending marshal is internal
-                    // bookkeeping drift, not wire traffic — drop it
-                    // rather than fail the child over a reply that
-                    // carries no host-visible frame.
-                    None => None,
-                }
+            Ok(LoopMsg::ControlReply { reply_id, result }) => {
+                // `control_reply` owns the pending bookkeeping — it
+                // returns the fully-formed `Reply` to write, or `None`
+                // when the marshal's bookkeeping drifted or its
+                // instance is already gone (a defined drop, never a
+                // protocol violation).
+                runner.control_reply(reply_id, result)
             }
             Ok(LoopMsg::Eof) => {
                 // Clean EOF at a frame boundary — the parent is gone.
@@ -765,20 +854,57 @@ struct Runner {
     /// finds `Some`).
     #[cfg(windows)]
     gui_reply_tx: Option<mpsc::Sender<LoopMsg>>,
-    /// Monotonic id source correlating a marshaled GUI verb with its
-    /// deferred `GuiReply` — one in-flight marshal per command, so
-    /// collisions are impossible while the map entry lives.
+    /// Monotonic id source correlating a marshaled control op with its
+    /// deferred `ControlReply` — the reply id is unique while its
+    /// `pending_control` entry lives.
     #[cfg(windows)]
     next_gui_reply_id: u64,
+    /// Deferred control ops the command loop has dispatched but not
+    /// yet answered — keyed by the marshal's `reply_id` so a
+    /// `ControlReply` finishes exactly its command's bookkeeping.
+    /// Populated only on Windows (the marshal seam); always empty
+    /// elsewhere, so the field stays unconditional for the teardown
+    /// paths that purge it.
+    pending_control: HashMap<u64, PendingControl>,
     /// Shared `Event` decode scratch — `process_block` serves one
     /// block at a time, so a single buffer covers every instance.
     events_scratch: Vec<Event>,
 }
 
-/// One registered instance: the plugin object, its lifecycle mirror,
-/// its own attached shm segment and reusable block staging.
+/// One registered instance: the two plugin faces, its lifecycle
+/// mirror, its own attached shm segment and reusable block staging.
+///
+/// rf#1316 two-domain split: `control` is the editor/control face —
+/// every non-audio verb. On Windows it is only ever dereferenced on
+/// the UI thread (the marshal seam hands it over as a raw pointer);
+/// the command thread treats the `Box` as opaque storage and never
+/// forms a reference to it. `audio` is the `process_host` face — it
+/// stays on the command thread for the whole life of the entry.
 struct InstanceEntry {
-    instance: Box<dyn ErasedPlugin>,
+    /// The control/editor face — UI-thread-resident on Windows. An
+    /// `Option` because teardown *takes* the `Box` and hands it to the
+    /// UI thread (`RetireControl`) so it drops there, never on the
+    /// command thread; `None` only after that hand-off.
+    control: Option<Box<dyn ErasedControlPlugin>>,
+    /// The control face's raw address, captured **once** at create while
+    /// no marshal is in flight. Windows marshals copy this `*mut` into
+    /// the `SendControlPtr` handoff rather than reborrowing `control`,
+    /// so the command thread never forms a `&mut`/`&` to the face while
+    /// a UI-thread borrow may still be live — the exclusivity the
+    /// marshal's SAFETY contract relies on (rf#1316). Meaningful only
+    /// while `control` is `Some`; teardown removes the whole entry
+    /// before the face drops, so it can never dangle for a live entry.
+    #[cfg(windows)]
+    control_ptr: *mut dyn ErasedControlPlugin,
+    /// The audio face — command-thread-resident everywhere.
+    audio: Box<dyn ErasedAudioPlugin>,
+    /// Control marshals currently in flight for this instance
+    /// (async verbs and control ops whose `ControlReply` has not yet
+    /// landed). `DestroyInstance`/teardown must not drop `control`
+    /// while this is non-zero — the UI thread may still hold its raw
+    /// pointer. Tracked independently of `gui_handle`, which only
+    /// records an *opened* surface.
+    inflight_control: u32,
     /// Owned descriptor snapshot captured from the creating factory.
     descriptor: OwnedPluginDescriptor,
     /// Adapter/loader facts measured by the factory, when it is an
@@ -828,8 +954,10 @@ impl Runner {
     /// Resolves the envelope `instance` and dispatches `command`:
     /// `Scan`/registry verbs are runner-level, everything else goes to
     /// the entry the handle names — an unregistered handle is
-    /// `Err(HostError::InvalidHandle)`, never a dead child.
-    fn dispatch(&mut self, instance: u32, command: WireCommand) -> DispatchOutcome {
+    /// `Err(HostError::InvalidHandle)`, never a dead child. `seq` is
+    /// recorded under the marshal's `reply_id` so a deferred control
+    /// op's `Reply` echoes it.
+    fn dispatch(&mut self, seq: u64, instance: u32, command: WireCommand) -> DispatchOutcome {
         match command {
             WireCommand::Scan => DispatchOutcome::Answer(self.scan()),
             WireCommand::CreateInstance {
@@ -858,12 +986,102 @@ impl Runner {
             | WireCommand::SendGuiKey { .. }
             | WireCommand::SendGuiPointer { .. }
             | WireCommand::SetGuiFocusTarget { .. }
-            | WireCommand::SetGuiPopup { .. }) => self.dispatch_gui(instance, gui_command),
-            instance_command => DispatchOutcome::Answer(match self.instances.get_mut(&instance) {
-                Some(entry) => entry.dispatch(instance_command),
-                None => Err(HostError::InvalidHandle),
-            }),
+            | WireCommand::SetGuiPopup { .. }) => self.dispatch_gui(seq, instance, gui_command),
+            instance_command => {
+                let Some(entry) = self.instances.get_mut(&instance) else {
+                    return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
+                };
+                match entry.dispatch(instance_command) {
+                    EntryDispatch::Answer(result) => DispatchOutcome::Answer(result),
+                    EntryDispatch::Control { request, op } => {
+                        self.dispatch_control(seq, instance, request, op)
+                    }
+                }
+            }
         }
+    }
+
+    /// The control-command leg of [`Runner::dispatch`]: run `request`
+    /// on the instance's control face — marshaled to the UI thread on
+    /// Windows (the same deferred-reply contract as a GUI verb), or
+    /// inline on the command thread elsewhere (no UI thread exists to
+    /// race, so the face is simply called and finished on the spot) —
+    /// then finish the op's bookkeeping via [`InstanceEntry::finish_control`].
+    #[cfg(windows)]
+    fn dispatch_control(
+        &mut self,
+        seq: u64,
+        instance: u32,
+        request: ControlRequest,
+        op: PendingOp,
+    ) -> DispatchOutcome {
+        // Destructure for disjoint field borrows: `instances` (the
+        // entry's control face) and the marshal bookkeeping fields are
+        // all touched in one breath.
+        let Self {
+            instances,
+            gui,
+            pending_control,
+            gui_reply_tx,
+            next_gui_reply_id,
+            ..
+        } = self;
+        let Some(entry) = instances.get_mut(&instance) else {
+            return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
+        };
+        // `control.is_none()` only after the face was retired — the
+        // entry is removed at teardown, so a live entry always has
+        // `Some`; treat `None` as internal drift, the defined
+        // vocabulary. `control_ptr` is the stored raw address — copied,
+        // never reborrowed into a `&mut` (rf#1316 exclusivity).
+        if entry.control.is_none() {
+            return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
+        }
+        let control_ptr = entry.control_ptr;
+        let ui = match gui.as_mut() {
+            Some(ui) => ui,
+            None => match gui::Ui::spawn() {
+                Ok(ui) => gui.insert(ui),
+                Err(error) => return DispatchOutcome::Answer(Err(error)),
+            },
+        };
+        let Some(reply_tx) = gui_reply_tx.clone() else {
+            return DispatchOutcome::Answer(Err(HostError::Ipc));
+        };
+        let reply_id = *next_gui_reply_id;
+        *next_gui_reply_id = next_gui_reply_id.wrapping_add(1);
+        entry.inflight_control += 1;
+        match ui.control(control_ptr, request, reply_id, reply_tx) {
+            Ok(()) => {
+                pending_control.insert(reply_id, PendingControl { seq, instance, op });
+                DispatchOutcome::DeferredControl
+            }
+            Err(error) => {
+                entry.inflight_control -= 1;
+                DispatchOutcome::Answer(Err(error))
+            }
+        }
+    }
+
+    /// The non-Windows control leg: no UI thread exists, so the
+    /// control face runs inline on the command thread and finishes
+    /// immediately — there is no concurrency to marshal around.
+    #[cfg(not(windows))]
+    fn dispatch_control(
+        &mut self,
+        _seq: u64,
+        instance: u32,
+        request: ControlRequest,
+        op: PendingOp,
+    ) -> DispatchOutcome {
+        let Some(entry) = self.instances.get_mut(&instance) else {
+            return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
+        };
+        let Some(control) = entry.control.as_deref_mut() else {
+            return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
+        };
+        let result = run_control_on_face(control, &request);
+        DispatchOutcome::Answer(entry.finish_control(op, result))
     }
 
     /// The GUI leg of [`Runner::dispatch`] (Windows — the wire-v6 UI
@@ -884,12 +1102,23 @@ impl Runner {
     /// plugin's editor hook runs on the UI thread, so an editor hook
     /// that wedges stalls only this verb's `Reply`, never the audio
     /// data plane. The `gui_handle` bookkeeping moved to
-    /// [`RunnerCore::gui_reply`], which runs when the deferred
-    /// `LoopMsg::GuiReply` lands — still before the `Reply` is
-    /// written, so the host-visible ordering is unchanged.
+    /// [`InstanceEntry::finish_control`] under [`PendingOp::Gui`],
+    /// which runs when the deferred `LoopMsg::ControlReply` lands —
+    /// still before the `Reply` is written, so the host-visible
+    /// ordering is unchanged.
     #[cfg(windows)]
-    fn dispatch_gui(&mut self, instance: u32, command: WireCommand) -> DispatchOutcome {
-        let Some(entry) = self.instances.get_mut(&instance) else {
+    fn dispatch_gui(&mut self, seq: u64, instance: u32, command: WireCommand) -> DispatchOutcome {
+        // Destructure for disjoint field borrows — the entry's control
+        // face and the marshal bookkeeping fields are touched together.
+        let Self {
+            instances,
+            gui,
+            pending_control,
+            gui_reply_tx,
+            next_gui_reply_id,
+            ..
+        } = self;
+        let Some(entry) = instances.get_mut(&instance) else {
             return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
         };
         if entry.gui_handle.is_none() && !matches!(command, WireCommand::OpenGui { .. }) {
@@ -908,53 +1137,83 @@ impl Runner {
         ) {
             return DispatchOutcome::Answer(Err(HostError::Unsupported));
         }
-        let ui = match self.gui.as_mut() {
+        // `control.is_none()` only after the face was retired — the
+        // entry is removed at teardown, so a live entry always has
+        // `Some`; treat `None` as internal drift, the defined
+        // vocabulary. `control_ptr` is the stored raw address — copied,
+        // never reborrowed into a `&mut` (rf#1316 exclusivity).
+        if entry.control.is_none() {
+            return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
+        }
+        let control_ptr = entry.control_ptr;
+        let ui = match gui.as_mut() {
             Some(ui) => ui,
             None => match gui::Ui::spawn() {
-                Ok(ui) => self.gui.insert(ui),
+                Ok(ui) => gui.insert(ui),
                 Err(error) => return DispatchOutcome::Answer(Err(error)),
             },
         };
-        let Some(reply_tx) = self.gui_reply_tx.clone() else {
+        let Some(reply_tx) = gui_reply_tx.clone() else {
             // `adopt_loop_tx` runs before the first dispatch, so a
             // missing sender is internal drift — the defined Ipc
             // vocabulary, never a panic.
             return DispatchOutcome::Answer(Err(HostError::Ipc));
         };
-        let reply_id = self.next_gui_reply_id;
-        self.next_gui_reply_id = self.next_gui_reply_id.wrapping_add(1);
+        let reply_id = *next_gui_reply_id;
+        *next_gui_reply_id = next_gui_reply_id.wrapping_add(1);
         let closing = matches!(command, WireCommand::CloseGui);
-        // The `&mut *entry.instance` borrow ends with this call — the
-        // UI thread's `SendPluginPtr` is the only handle the hook
-        // sees, and the command loop is free to run `process_host`
-        // (and any later command) concurrently per the plugin
-        // format's own process-vs-editor threading contract (rf#1316).
-        match ui.verb(instance, &mut *entry.instance, command, reply_id, reply_tx) {
-            Ok(()) => DispatchOutcome::DeferredGui { reply_id, closing },
-            Err(error) => DispatchOutcome::Answer(Err(error)),
+        entry.inflight_control += 1;
+        // The stored `*mut` is only ever copied — the command loop
+        // forms no reference to the control face, so it stays free to
+        // run `process_host` on the *audio* face (and any later
+        // command) concurrently with an in-flight marshal. The UI
+        // thread's `SendControlPtr` is the only handle the hook sees,
+        // and it dereferences the *control* face only — the two-domain
+        // split (rf#1316) makes that overlap sound by construction.
+        match ui.verb(instance, control_ptr, command, reply_id, reply_tx) {
+            Ok(()) => {
+                pending_control.insert(
+                    reply_id,
+                    PendingControl {
+                        seq,
+                        instance,
+                        op: PendingOp::Gui { closing },
+                    },
+                );
+                DispatchOutcome::DeferredControl
+            }
+            Err(error) => {
+                entry.inflight_control -= 1;
+                DispatchOutcome::Answer(Err(error))
+            }
         }
     }
 
-    /// The deferred half of [`Runner::dispatch_gui`]'s bookkeeping —
-    /// runs on the command loop when the UI thread posts the verb's
-    /// `LoopMsg::GuiReply`, before the `Reply` is written. Sets
-    /// `gui_handle` on an `Opened`, clears it on a successful
-    /// `CloseGui`, exactly as the synchronous path did inline.
+    /// The deferred half of a marshaled control op — runs on the
+    /// command loop when the UI thread posts the op's
+    /// `LoopMsg::ControlReply`, before the `Reply` is written. Pops the
+    /// pending bookkeeping, releases the instance's in-flight marshal
+    /// count, finishes the op via [`InstanceEntry::finish_control`]
+    /// (lifecycle mirror, parameter tracker, capture issuer, notice
+    /// backlogs, the audio half of `Activate`/`Deactivate`, and the
+    /// `gui_handle` set/clear for [`PendingOp::Gui`]), then returns the
+    /// `Reply` message to write. `None` drops the reply — the marshal
+    /// drifted or its instance is already gone.
     #[cfg(windows)]
-    fn gui_reply(
+    fn control_reply(
         &mut self,
-        instance: u32,
-        closing: bool,
-        result: Result<WireReply, HostError>,
-    ) -> Result<WireReply, HostError> {
-        if let Some(entry) = self.instances.get_mut(&instance) {
-            match result.as_ref().ok() {
-                Some(WireReply::Opened { gui, .. }) => entry.gui_handle = Some(*gui),
-                Some(WireReply::Ok) if closing => entry.gui_handle = None,
-                _ => {}
-            }
-        }
-        result
+        reply_id: u64,
+        result: Result<ControlResult, HostError>,
+    ) -> Option<Message> {
+        let pending = self.pending_control.remove(&reply_id)?;
+        let entry = self.instances.get_mut(&pending.instance)?;
+        entry.inflight_control = entry.inflight_control.saturating_sub(1);
+        let result = entry.finish_control(pending.op, result);
+        Some(Message::Reply {
+            seq: pending.seq,
+            instance: pending.instance,
+            result,
+        })
     }
 
     /// The non-Windows counterpart: once the handle resolves, every
@@ -962,7 +1221,7 @@ impl Runner {
     /// non-support vocabulary matching the unadvertised bit (a verb
     /// sent anyway still gets a defined answer).
     #[cfg(not(windows))]
-    fn dispatch_gui(&mut self, instance: u32, _command: WireCommand) -> DispatchOutcome {
+    fn dispatch_gui(&mut self, _seq: u64, instance: u32, _command: WireCommand) -> DispatchOutcome {
         DispatchOutcome::Answer(if self.instances.contains_key(&instance) {
             Err(HostError::Unsupported)
         } else {
@@ -1020,12 +1279,40 @@ impl Runner {
             shm::Segment::attach(shm_key, in_depth, out_depth).map_err(|_| HostError::Ipc)?;
         let descriptor = OwnedPluginDescriptor::from(self.factories[index].descriptor());
         let adapter_load = self.factories[index].adapter_load_provenance();
-        let plugin = catch_unwind(AssertUnwindSafe(|| self.factories[index].create()))
-            .map_err(|_| HostError::PluginFailed)?;
+        // `create_faces` yields the two-domain split — the control
+        // face the UI thread owns and the audio face the command
+        // thread owns. The out-of-process runner *requires* the split:
+        // a factory that only implements `create()` returns `None`,
+        // and its single-threaded `ErasedPlugin` is neither `Send`
+        // (it cannot reach the UI thread) nor splittable, so the
+        // defined verdict is `Unsupported` rather than a silent
+        // unsound fallback. `create_faces` is plugin code — the same
+        // `catch_unwind` guard class as `create()`.
+        let faces = catch_unwind(AssertUnwindSafe(|| self.factories[index].create_faces()))
+            .map_err(|_| HostError::PluginFailed)?
+            .ok_or(HostError::Unsupported)?;
+        // rf#1316: on Windows capture the control face's raw address
+        // once, while no marshal is in flight, so `dispatch_control`/
+        // `dispatch_gui` hand `SendControlPtr` a copy of the pointer
+        // instead of reborrowing `control` into a `&mut` that could
+        // alias a still-live UI-thread borrow. The `*mut` borrows
+        // nothing — `control` moves into the entry freely afterward.
+        #[cfg(windows)]
+        let (control, control_ptr) = {
+            let mut control = faces.control;
+            let control_ptr: *mut dyn ErasedControlPlugin = &mut *control;
+            (control, control_ptr)
+        };
+        #[cfg(not(windows))]
+        let control = faces.control;
         self.instances.insert(
             instance,
             InstanceEntry {
-                instance: plugin,
+                control: Some(control),
+                #[cfg(windows)]
+                control_ptr,
+                audio: faces.audio,
+                inflight_control: 0,
                 descriptor,
                 adapter_load,
                 lifecycle: Lifecycle::new(),
@@ -1046,27 +1333,27 @@ impl Runner {
         Ok(WireReply::Ok)
     }
 
-    /// `DestroyInstance`: fold a live GUI surface first (best-effort
-    /// close on the UI thread), then normalize the entry's lifecycle,
-    /// detach its segment (drop) and remove the handle → `Reply::Ok`.
-    /// An unregistered handle is `Err(InvalidHandle)`.
+    /// `DestroyInstance`: run the audio-side teardown on the command
+    /// thread, retire the control face on its owning thread (the UI
+    /// thread via `RetireControl` on Windows — the `Box` drops there
+    /// after every earlier marshal drains, so an in-flight verb's raw
+    /// borrow can never outlive the face), detach the segment and
+    /// remove the handle → `Reply::Ok`. An unregistered handle is
+    /// `Err(InvalidHandle)`.
     fn destroy_instance(&mut self, instance: u32) -> Result<WireReply, HostError> {
         let Some(mut entry) = self.instances.remove(&instance) else {
             return Err(HostError::InvalidHandle);
         };
-        #[cfg(windows)]
-        if entry.gui_handle.is_some()
-            && let Some(ui) = self.gui.as_mut()
-        {
-            // The GUI surface folds with its instance — best-effort:
-            // the plugin's `close_gui` and the container destroy both
-            // run regardless of the hook's verdict (teardown never
-            // fails).
-            ui.close_surface(instance, &mut *entry.instance);
-            entry.gui_handle = None;
-        }
         entry.capture_issuer.invalidate();
-        entry.normalize();
+        let needs_deactivate_control = entry.teardown_command_side();
+        self.retire_control_face(instance, &mut entry, needs_deactivate_control);
+        // Drop any pending bookkeeping for the destroyed instance —
+        // its in-flight marshals may still post `ControlReply`s, but
+        // `control_reply` finds no entry and drops them (the defined
+        // "instance already gone" path). Purging here just frees the
+        // map entries a wedged marshal would otherwise pin forever.
+        self.pending_control
+            .retain(|_, pending| pending.instance != instance);
         Ok(WireReply::Ok)
     }
 
@@ -1086,45 +1373,82 @@ impl Runner {
     /// never fails, so sibling instances are normalized even when one
     /// plugin's hooks panic.
     fn normalize_all(&mut self) {
-        // GUI teardown precedes the lifecycle walk: every live
-        // surface folds on the UI thread (plugin `close_gui` +
-        // container destroy), then the UI thread itself drains and
-        // joins — a wedged one never returns from this, which the
-        // wedge contract accepts: the child stays put and the
-        // parent's `command_timeout` → kill converges it.
+        // Take the registry out so `self` stays usable for the GUI
+        // seam while each entry tears down — the entries are owned
+        // locals now and drop at the end of their iteration.
+        let entries: Vec<(u32, InstanceEntry)> =
+            std::mem::take(&mut self.instances).into_iter().collect();
+        for (instance, mut entry) in entries {
+            entry.capture_issuer.invalidate();
+            let needs_deactivate_control = entry.teardown_command_side();
+            self.retire_control_face(instance, &mut entry, needs_deactivate_control);
+            // `entry` drops here: the audio face, segment and
+            // descriptor release on the command thread.
+        }
+        self.pending_control.clear();
+        // GUI teardown: every retired control face queued its
+        // `RetireControl` behind outstanding marshals, then the UI
+        // thread drains and joins — a wedged one never returns from
+        // `shutdown`, which the wedge contract accepts: the child
+        // stays put and the parent's `command_timeout` → kill
+        // converges it.
         #[cfg(windows)]
-        {
-            if let Some(ui) = self.gui.as_mut() {
-                for (instance, entry) in &mut self.instances {
-                    if entry.gui_handle.is_some() {
-                        ui.close_surface(*instance, &mut *entry.instance);
-                        entry.gui_handle = None;
-                    }
-                }
-            }
-            if let Some(ui) = self.gui.take() {
-                ui.shutdown();
-            }
+        if let Some(ui) = self.gui.take() {
+            ui.shutdown();
         }
-        for entry in self.instances.values_mut() {
-            entry.normalize();
+    }
+
+    /// Retires `entry`'s control face on its owning thread after
+    /// [`InstanceEntry::teardown_command_side`] ran the audio half.
+    /// `needs_deactivate_control` says the instance had activated, so
+    /// the control half of `deactivate` still owes the face.
+    ///
+    /// Windows with a live UI thread hands the owned `Box` to
+    /// [`gui::Ui::retire_control`] — the request queues FIFO behind
+    /// every earlier marshal for the instance, so the face's `Drop`
+    /// (and its `deactivate_control`/`close_gui`) runs only after all
+    /// outstanding `SendControlPtr` borrows complete: teardown/drop is
+    /// impossible while UI-thread use is outstanding, by construction.
+    /// A wedged earlier marshal holds the retire (and the face)
+    /// forever — the defined leak the wedge contract accepts.
+    ///
+    /// With no UI thread (non-Windows, or a Windows instance that
+    /// never ran a control command) the face is command-thread
+    /// resident and holds no UI-created objects, so `deactivate_control`
+    /// runs inline and the `Box` drops here.
+    fn retire_control_face(
+        &mut self,
+        instance: u32,
+        entry: &mut InstanceEntry,
+        needs_deactivate_control: bool,
+    ) {
+        let Some(mut control) = entry.control.take() else {
+            return;
+        };
+        #[cfg(windows)]
+        if let Some(ui) = self.gui.as_ref() {
+            ui.retire_control(instance, control, needs_deactivate_control);
+            return;
         }
+        if needs_deactivate_control {
+            let _ = guarded(&mut *control, ErasedControlPlugin::deactivate_control);
+        }
+        drop(control);
     }
 }
 
 impl RunnerCore for Runner {
-    fn dispatch(&mut self, instance: u32, command: WireCommand) -> DispatchOutcome {
-        Runner::dispatch(self, instance, command)
+    fn dispatch(&mut self, seq: u64, instance: u32, command: WireCommand) -> DispatchOutcome {
+        Runner::dispatch(self, seq, instance, command)
     }
 
     #[cfg(windows)]
-    fn gui_reply(
+    fn control_reply(
         &mut self,
-        instance: u32,
-        closing: bool,
-        result: Result<WireReply, HostError>,
-    ) -> Result<WireReply, HostError> {
-        Runner::gui_reply(self, instance, closing, result)
+        reply_id: u64,
+        result: Result<ControlResult, HostError>,
+    ) -> Option<Message> {
+        Runner::control_reply(self, reply_id, result)
     }
 
     #[cfg(windows)]
@@ -1187,8 +1511,129 @@ fn guarded<R, P: ?Sized>(plugin: &mut P, hook: impl FnOnce(&mut P) -> R) -> Resu
 
 /// Owned copy of the legacy static table — the static-only fallback,
 /// never evidence that a live post-attach ABI scan ran.
-fn static_parameter_rows(plugin: &dyn ErasedPlugin) -> Vec<ParamInfoOwned> {
+fn static_parameter_rows(plugin: &dyn ErasedControlPlugin) -> Vec<ParamInfoOwned> {
     plugin.params().iter().map(ParamInfoOwned::from).collect()
+}
+
+/// One marshaled control request — the wire `command` plus the
+/// runner-minted capture `context` the command alone cannot carry
+/// (the context is issued child-side by [`StateCaptureIssuer`], not
+/// decoded from the wire). Sent to the UI thread on Windows, or run
+/// inline on the command thread off Windows.
+pub(crate) struct ControlRequest {
+    /// The wire command being serviced.
+    pub command: WireCommand,
+    /// The minted capture context for `BeginStateCapture` and
+    /// `CaptureState::Agreed`; `None` for every other op.
+    pub context: Option<StateCaptureContext>,
+}
+
+/// Runs one non-GUI control command against the control face and
+/// produces its [`ControlResult`]. This is the single dispatch both
+/// control executors share: the Windows UI thread (via the marshal
+/// seam) and the non-Windows command thread (inline — with no UI
+/// thread there is no concurrency, so the face is simply called on the
+/// spot). GUI verbs never reach here — they need the surface map and
+/// go through `gui::run_verb` instead.
+///
+/// Every plugin call runs under [`guarded`]: a panic maps to
+/// `HostError::PluginFailed` inside the variant's verdict, never a
+/// process kill. The function itself is total over the control
+/// command set — an unexpected variant (a runner-level or audio-face
+/// command that should never marshal) is the defined `Unsupported`.
+pub(crate) fn run_control_on_face(
+    control: &mut (dyn ErasedControlPlugin + 'static),
+    request: &ControlRequest,
+) -> Result<ControlResult, HostError> {
+    match &request.command {
+        WireCommand::Initialize => {
+            let init = guarded(control, ErasedControlPlugin::init).and_then(|inner| inner);
+            // The post-attach scan rides the same marshal so the whole
+            // `Initialize` is one UI-thread round-trip: enumerate, and
+            // on `Unsupported` fall back to the static `params()` table
+            // exactly as `scan_initial_parameters` did.
+            let scan = if init.is_ok() {
+                Some(
+                    match guarded(control, ErasedControlPlugin::enumerate_parameters)
+                        .and_then(|inner| inner)
+                    {
+                        Ok(rows) => Ok(rows),
+                        Err(HostError::Unsupported) => Ok(static_parameter_rows(control)),
+                        Err(error) => Err(error),
+                    },
+                )
+            } else {
+                None
+            };
+            Ok(ControlResult::Initialized { init, scan })
+        }
+        WireCommand::Activate { config } => Ok(ControlResult::Prepared(
+            guarded(control, |plugin| {
+                plugin.prepare_control(config).map_err(HostError::Prepare)
+            })
+            .and_then(|inner| inner),
+        )),
+        WireCommand::Deactivate => Ok(ControlResult::Deactivated(
+            guarded(control, ErasedControlPlugin::deactivate_control).and_then(|inner| inner),
+        )),
+        WireCommand::SaveState => Ok(ControlResult::StateBytes(
+            guarded(control, ErasedControlPlugin::save_state).and_then(|inner| inner),
+        )),
+        WireCommand::RestoreState { bytes } => Ok(ControlResult::Restored(
+            guarded(control, |plugin| plugin.restore_state(bytes)).and_then(|inner| inner),
+        )),
+        WireCommand::BeginStateCapture => {
+            let context = request.context.ok_or(HostError::Ipc)?;
+            // Capability gate first (same order as the synchronous
+            // path): an undeclared agreement is `Unsupported` before
+            // the plugin's begin hook runs.
+            let capability = guarded(control, |plugin| plugin.state_capture_capability())?;
+            if capability.agreement != StateCaptureAgreementCapability::Declared {
+                return Ok(ControlResult::CaptureBegan(Err(HostError::Unsupported)));
+            }
+            Ok(ControlResult::CaptureBegan(
+                guarded(control, |plugin| plugin.begin_state_capture(context))
+                    .and_then(|inner| inner),
+            ))
+        }
+        WireCommand::CaptureState { mode } => match mode {
+            StateCaptureMode::AdHoc => Ok(ControlResult::StateBytes(
+                guarded(control, ErasedControlPlugin::save_state).and_then(|inner| inner),
+            )),
+            StateCaptureMode::Agreed { .. } => {
+                let context = request.context.ok_or(HostError::Ipc)?;
+                let capability = guarded(control, |plugin| plugin.state_capture_capability())?;
+                if capability.agreement != StateCaptureAgreementCapability::Declared {
+                    return Ok(ControlResult::CaptureAgreed(Err(HostError::Unsupported)));
+                }
+                Ok(ControlResult::CaptureAgreed(
+                    guarded(control, |plugin| {
+                        plugin.capture_state_with_agreement(context)
+                    })
+                    .and_then(|inner| inner),
+                ))
+            }
+            _ => Err(HostError::Unsupported),
+        },
+        WireCommand::ReenumerateParameters => Ok(ControlResult::Enumerated(
+            guarded(control, ErasedControlPlugin::enumerate_parameters).and_then(|inner| inner),
+        )),
+        WireCommand::DrainDirtyNotices => {
+            let mut batch = Vec::new();
+            guarded(control, |plugin| plugin.drain_dirty_notices(&mut batch))?;
+            Ok(ControlResult::DirtyDrained(Ok(batch)))
+        }
+        WireCommand::DrainParamNotices => {
+            let mut batch = Vec::new();
+            guarded(control, |plugin| plugin.drain_param_notices(&mut batch))?;
+            Ok(ControlResult::ParamDrained(Ok(batch)))
+        }
+        // GUI verbs are dispatched to `gui::run_verb` (they need the
+        // surface map); audio-face and runner-level commands never
+        // marshal. Anything else reaching the control face is a
+        // defined `Unsupported`, never a panic.
+        _ => Err(HostError::Unsupported),
+    }
 }
 
 /// Conservative structural-rescan classification matching the L0 host:
@@ -1213,12 +1658,36 @@ fn invalidate_for_param_notices(tracker: &mut ParameterGenerationTracker, draine
     }
 }
 
+/// What [`InstanceEntry::dispatch`] resolved an instance-scoped
+/// command to. Commands that reach the plugin's control/editor face
+/// come back as [`EntryDispatch::Control`] carrying the request to run
+/// there plus the [`PendingOp`] the runner stores for completion —
+/// the runner then either marshals it to the UI thread (Windows) or
+/// runs it inline on the command thread (elsewhere, where no UI
+/// thread exists to race) and finishes via
+/// [`InstanceEntry::finish_control`]. Everything else is an immediate
+/// `Answer`.
+enum EntryDispatch {
+    /// Answer now — command-side-only work or a validation rejection.
+    Answer(Result<WireReply, HostError>),
+    /// Run `request` on the control face, then `finish_control(op, result)`.
+    Control {
+        /// The marshaled control request.
+        request: ControlRequest,
+        /// The completion bookkeeping the runner stores.
+        op: PendingOp,
+    },
+}
+
 impl InstanceEntry {
-    /// Dispatches one instance-scoped `wire::Command`, mirroring
-    /// the L0 `InProcessHost` semantics. Plugin hooks run under
-    /// `catch_unwind`: a panic becomes `Err(HostError::PluginFailed)`
-    /// and never kills the child.
-    fn dispatch(&mut self, command: WireCommand) -> Result<WireReply, HostError> {
+    /// Dispatches one instance-scoped `wire::Command`, mirroring the
+    /// L0 `InProcessHost` semantics across the two-domain split:
+    /// control/editor verbs produce [`EntryDispatch::Control`] for the
+    /// runner to run on the control face, while audio-face and
+    /// bookkeeping verbs answer inline on the command thread. Plugin
+    /// hooks run under `catch_unwind`: a panic becomes
+    /// `Err(HostError::PluginFailed)` and never kills the child.
+    fn dispatch(&mut self, command: WireCommand) -> EntryDispatch {
         let invalidates_capture = matches!(
             &command,
             WireCommand::Initialize
@@ -1232,37 +1701,395 @@ impl InstanceEntry {
             self.capture_issuer.invalidate();
         }
         match command {
-            WireCommand::Initialize => self.initialize(),
-            WireCommand::Activate { config } => self.activate(&config),
-            WireCommand::StartProcessing => self.start_processing(),
-            WireCommand::StopProcessing => self.stop_processing(),
-            WireCommand::Deactivate => self.deactivate(),
-            WireCommand::SaveState => guarded(&mut *self.instance, ErasedPlugin::save_state)
-                .and_then(|inner| inner)
-                .map(|bytes| WireReply::State { bytes }),
-            WireCommand::BeginStateCapture => self.begin_state_capture(),
-            WireCommand::CaptureState { mode } => self.capture_state(mode),
-            WireCommand::QueryProvenance => Ok(WireReply::Provenance {
+            // ---- control-face commands → marshal / inline ----
+            WireCommand::Initialize => self.prep_initialize(),
+            WireCommand::Activate { config } => self.prep_activate(config),
+            WireCommand::Deactivate => self.prep_deactivate(),
+            WireCommand::SaveState => EntryDispatch::Control {
+                request: ControlRequest {
+                    command: WireCommand::SaveState,
+                    context: None,
+                },
+                op: PendingOp::SaveState,
+            },
+            WireCommand::RestoreState { bytes } => EntryDispatch::Control {
+                request: ControlRequest {
+                    command: WireCommand::RestoreState { bytes },
+                    context: None,
+                },
+                op: PendingOp::RestoreState,
+            },
+            WireCommand::BeginStateCapture => self.prep_begin_capture(),
+            WireCommand::CaptureState { mode } => self.prep_capture_state(mode),
+            WireCommand::ReenumerateParameters => EntryDispatch::Control {
+                request: ControlRequest {
+                    command: WireCommand::ReenumerateParameters,
+                    context: None,
+                },
+                op: PendingOp::ReenumerateParameters,
+            },
+            WireCommand::DrainDirtyNotices => EntryDispatch::Control {
+                request: ControlRequest {
+                    command: WireCommand::DrainDirtyNotices,
+                    context: None,
+                },
+                op: PendingOp::DrainDirtyNotices,
+            },
+            WireCommand::DrainParamNotices => EntryDispatch::Control {
+                request: ControlRequest {
+                    command: WireCommand::DrainParamNotices,
+                    context: None,
+                },
+                op: PendingOp::DrainParamNotices,
+            },
+            // ---- audio-face + bookkeeping → command thread ----
+            WireCommand::StartProcessing => EntryDispatch::Answer(self.start_processing()),
+            WireCommand::StopProcessing => EntryDispatch::Answer(self.stop_processing()),
+            WireCommand::DrainOutputReports => EntryDispatch::Answer(self.drain_output_reports()),
+            WireCommand::QueryProvenance => EntryDispatch::Answer(Ok(WireReply::Provenance {
                 provenance: Box::new(self.provenance()),
-            }),
-            WireCommand::GetParameterSnapshot => Ok(WireReply::ParameterSnapshot {
-                status: self.parameter_tracker.status().clone(),
-            }),
-            WireCommand::ReenumerateParameters => self.reenumerate_parameters(),
-            WireCommand::RestoreState { bytes } => {
-                guarded(&mut *self.instance, |plugin| plugin.restore_state(&bytes))
-                    .and_then(|inner| inner)
-                    .map(|()| WireReply::Ok)
+            })),
+            WireCommand::GetParameterSnapshot => {
+                EntryDispatch::Answer(Ok(WireReply::ParameterSnapshot {
+                    status: self.parameter_tracker.status().clone(),
+                }))
             }
-            WireCommand::DrainOutputReports => self.drain_output_reports(),
-            WireCommand::DrainDirtyNotices => self.drain_dirty_notices(),
-            WireCommand::DrainParamNotices => self.drain_param_notices(),
             // `#[non_exhaustive]` — the wire-v3 video verbs are the
             // cross-kind defined rejection on an audio entry, as is
             // any verb a later WIRE_VERSION adds. The wire-v6 GUI
             // family never reaches here — `Runner::dispatch`
             // intercepts it for the marshal leg first.
-            _ => Err(HostError::Unsupported),
+            _ => EntryDispatch::Answer(Err(HostError::Unsupported)),
+        }
+    }
+
+    /// `Initialize` prep: lifecycle validation only — the `init` hook,
+    /// the post-attach scan and the lifecycle commit all defer to
+    /// [`Self::finish_control`] so the whole verb is one control-face
+    /// round-trip.
+    fn prep_initialize(&mut self) -> EntryDispatch {
+        if let Err(error) = self
+            .lifecycle
+            .state()
+            .transition(LifecycleEvent::Initialize)
+            .map_err(HostError::Lifecycle)
+        {
+            return EntryDispatch::Answer(Err(error));
+        }
+        EntryDispatch::Control {
+            request: ControlRequest {
+                command: WireCommand::Initialize,
+                context: None,
+            },
+            op: PendingOp::Initialize,
+        }
+    }
+
+    /// `Activate` prep: lifecycle validation and the wire-ceiling
+    /// bound-check run command-side; `prepare_control` (control face)
+    /// then `prepare_audio` (audio face) complete in
+    /// [`Self::finish_control`].
+    fn prep_activate(&mut self, config: ProcessConfig) -> EntryDispatch {
+        if let Err(error) = self
+            .lifecycle
+            .state()
+            .transition(LifecycleEvent::Activate)
+            .map_err(HostError::Lifecycle)
+        {
+            return EntryDispatch::Answer(Err(error));
+        }
+        if config.max_frames() > wire::WIRE_MAX_FRAMES {
+            let _ = self.lifecycle.transition(LifecycleEvent::ActivateFailed);
+            return EntryDispatch::Answer(Err(HostError::Prepare(PrepareError::UnsupportedConfig)));
+        }
+        EntryDispatch::Control {
+            request: ControlRequest {
+                command: WireCommand::Activate { config },
+                context: None,
+            },
+            op: PendingOp::Activate { config },
+        }
+    }
+
+    /// `Deactivate` prep: lifecycle validation, then the audio half
+    /// (`deactivate_audio`) runs command-side *before* the control
+    /// marshal — the same order [`FacesPlugin`](ruviform_plugin_core)
+    /// `deactivate` uses, so a processor hand-back the control half
+    /// collects is already staged. A failure here skips the marshal
+    /// exactly as the combined hook short-circuited.
+    fn prep_deactivate(&mut self) -> EntryDispatch {
+        if let Err(error) = self
+            .lifecycle
+            .state()
+            .transition(LifecycleEvent::Deactivate)
+            .map_err(HostError::Lifecycle)
+        {
+            return EntryDispatch::Answer(Err(error));
+        }
+        if let Err(error) =
+            guarded(&mut *self.audio, ErasedAudioPlugin::deactivate_audio).and_then(|inner| inner)
+        {
+            return EntryDispatch::Answer(Err(error));
+        }
+        EntryDispatch::Control {
+            request: ControlRequest {
+                command: WireCommand::Deactivate,
+                context: None,
+            },
+            op: PendingOp::Deactivate,
+        }
+    }
+
+    /// `BeginStateCapture` prep: mint the candidate token command-side
+    /// (the issuer's stable-boundary check stays here); the capability
+    /// gate and the plugin's `begin_state_capture` run on the control
+    /// face. A later failure invalidates the candidate in
+    /// [`Self::finish_control`], matching the synchronous path's
+    /// mint-then-acknowledge order closely enough — the only
+    /// difference is a token minted-then-invalidated vs never minted,
+    /// which is unobservable (tokens are opaque and single-use).
+    fn prep_begin_capture(&mut self) -> EntryDispatch {
+        match self.capture_issuer.begin(self.lifecycle.state()) {
+            Ok(context) => EntryDispatch::Control {
+                request: ControlRequest {
+                    command: WireCommand::BeginStateCapture,
+                    context: Some(context),
+                },
+                op: PendingOp::BeginStateCapture { context },
+            },
+            Err(error) => EntryDispatch::Answer(Err(error)),
+        }
+    }
+
+    /// `CaptureState` prep: `AdHoc` needs no issuer work; `Agreed`
+    /// consumes the single-use token command-side *before* the marshal
+    /// (the plugin must never see an unconsumed token), exactly as the
+    /// synchronous path did. `boundary` is the lifecycle read at
+    /// dispatch — the provenance boundary the deferred reply reports.
+    fn prep_capture_state(&mut self, mode: StateCaptureMode) -> EntryDispatch {
+        let boundary = self.lifecycle.state();
+        match mode {
+            StateCaptureMode::AdHoc => EntryDispatch::Control {
+                request: ControlRequest {
+                    command: WireCommand::CaptureState { mode },
+                    context: None,
+                },
+                op: PendingOp::CaptureAdHoc { boundary },
+            },
+            StateCaptureMode::Agreed { token } => {
+                match self.capture_issuer.take_for_capture(token, boundary) {
+                    Ok(context) => EntryDispatch::Control {
+                        request: ControlRequest {
+                            command: WireCommand::CaptureState { mode },
+                            context: Some(context),
+                        },
+                        op: PendingOp::CaptureAgreed { token, boundary },
+                    },
+                    Err(error) => EntryDispatch::Answer(Err(error)),
+                }
+            }
+            _ => EntryDispatch::Answer(Err(HostError::Unsupported)),
+        }
+    }
+
+    /// The completion half of a marshaled control op: applies the
+    /// per-op bookkeeping the synchronous dispatch did inline —
+    /// lifecycle commits/failures, the parameter tracker, the capture
+    /// issuer, the notice backlogs, and the audio half of
+    /// `Activate`/`Deactivate` — then produces the `WireReply` the
+    /// serve loop writes. `result` is the control face's
+    /// [`ControlResult`]; an outer `Err` is a marshal-level fault that
+    /// [`Self::finish_control_error`] maps onto the op's failure path.
+    #[expect(clippy::too_many_lines)]
+    fn finish_control(
+        &mut self,
+        op: PendingOp,
+        result: Result<ControlResult, HostError>,
+    ) -> Result<WireReply, HostError> {
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => return self.finish_control_error(op, error),
+        };
+        match (op, result) {
+            (PendingOp::Gui { closing }, ControlResult::Reply(result)) => {
+                #[cfg(windows)]
+                {
+                    match result.as_ref().ok() {
+                        Some(WireReply::Opened { gui, .. }) => self.gui_handle = Some(*gui),
+                        Some(WireReply::Ok) if closing => self.gui_handle = None,
+                        _ => {}
+                    }
+                }
+                let _ = closing;
+                result
+            }
+            (PendingOp::Initialize, ControlResult::Initialized { init, scan }) => match init {
+                Ok(()) => {
+                    self.lifecycle
+                        .transition(LifecycleEvent::Initialize)
+                        .map_err(HostError::Lifecycle)?;
+                    if let Some(scan) = scan {
+                        let scan = match scan {
+                            Ok(rows) => ParameterScanResult::Complete(rows),
+                            Err(_) => ParameterScanResult::Failed,
+                        };
+                        let _ = self.parameter_tracker.apply_scan(scan);
+                    }
+                    Ok(WireReply::Ok)
+                }
+                Err(error) => {
+                    let _ = self.lifecycle.transition(LifecycleEvent::InitFailed);
+                    Err(error)
+                }
+            },
+            (PendingOp::Activate { config }, ControlResult::Prepared(prepared)) => {
+                match prepared {
+                    Ok(()) => {
+                        // Phase-2: the audio half runs command-side now
+                        // that `prepare_control` succeeded — the same
+                        // order `FacesPlugin::prepare` uses.
+                        let context = &mut self.context;
+                        match guarded(&mut *self.audio, |audio| {
+                            audio.prepare_audio(&config, context)
+                        }) {
+                            Ok(Ok(())) => {
+                                self.lifecycle
+                                    .transition(LifecycleEvent::Activate)
+                                    .map_err(HostError::Lifecycle)?;
+                                self.activated_max_frames = Some(config.max_frames());
+                                Ok(WireReply::Ok)
+                            }
+                            Ok(Err(error)) => {
+                                let _ = self.lifecycle.transition(LifecycleEvent::ActivateFailed);
+                                Err(HostError::Prepare(error))
+                            }
+                            Err(panic) => {
+                                let _ = self.lifecycle.transition(LifecycleEvent::ActivateFailed);
+                                Err(panic)
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let _ = self.lifecycle.transition(LifecycleEvent::ActivateFailed);
+                        Err(error)
+                    }
+                }
+            }
+            (PendingOp::Deactivate, ControlResult::Deactivated(deactivated)) => match deactivated {
+                Ok(()) => {
+                    self.lifecycle
+                        .transition(LifecycleEvent::Deactivate)
+                        .map_err(HostError::Lifecycle)?;
+                    self.activated_max_frames = None;
+                    Ok(WireReply::Ok)
+                }
+                // A control-half failure leaves the lifecycle
+                // uncommitted — the synchronous path did the same.
+                Err(error) => Err(error),
+            },
+            (PendingOp::SaveState, ControlResult::StateBytes(bytes)) => {
+                bytes.map(|bytes| WireReply::State { bytes })
+            }
+            (PendingOp::RestoreState, ControlResult::Restored(restored)) => {
+                restored.map(|()| WireReply::Ok)
+            }
+            (PendingOp::BeginStateCapture { context }, ControlResult::CaptureBegan(began)) => {
+                match began {
+                    Ok(()) => Ok(WireReply::StateCaptureAgreement { context }),
+                    Err(error) => {
+                        self.capture_issuer.invalidate();
+                        Err(error)
+                    }
+                }
+            }
+            (PendingOp::CaptureAdHoc { boundary }, ControlResult::StateBytes(bytes)) => {
+                let bytes = bytes?;
+                Ok(WireReply::CapturedState {
+                    outcome: StateCaptureOutcome {
+                        bytes,
+                        provenance: capture_provenance(boundary),
+                    },
+                })
+            }
+            (
+                PendingOp::CaptureAgreed {
+                    token, boundary, ..
+                },
+                ControlResult::CaptureAgreed(response),
+            ) => {
+                let response = response?;
+                if response.token != token {
+                    return Err(HostError::PluginFailed);
+                }
+                Ok(WireReply::CapturedState {
+                    outcome: StateCaptureOutcome {
+                        bytes: response.bytes,
+                        provenance: StateCaptureProvenance::VerifiedAgreement {
+                            token,
+                            lifecycle: boundary,
+                        },
+                    },
+                })
+            }
+            (PendingOp::ReenumerateParameters, ControlResult::Enumerated(rows)) => {
+                let rows = rows?;
+                self.parameter_tracker
+                    .apply_scan(ParameterScanResult::Complete(rows))
+                    .map_err(|_| HostError::PluginFailed)?;
+                Ok(WireReply::ParameterSnapshot {
+                    status: self.parameter_tracker.status().clone(),
+                })
+            }
+            (PendingOp::DrainDirtyNotices, ControlResult::DirtyDrained(drained)) => {
+                let batch = drained?;
+                self.dirty_backlog.extend(batch);
+                let take = self
+                    .dirty_backlog
+                    .len()
+                    .min(wire::WIRE_MAX_DIRTY_NOTICES as usize);
+                let notices: Vec<DirtyNotice> = self.dirty_backlog.drain(..take).collect();
+                Ok(WireReply::DirtyNotices { notices })
+            }
+            (PendingOp::DrainParamNotices, ControlResult::ParamDrained(drained)) => {
+                let batch = drained?;
+                invalidate_for_param_notices(&mut self.parameter_tracker, &batch);
+                self.param_backlog.extend(batch);
+                let take = self
+                    .param_backlog
+                    .len()
+                    .min(wire::WIRE_MAX_PARAM_NOTICES as usize);
+                let notices: Vec<ParamNotice> = self.param_backlog.drain(..take).collect();
+                Ok(WireReply::ParamNotices { notices })
+            }
+            // An op/result mismatch is internal drift — the defined
+            // `Ipc` vocabulary, never a panic.
+            _ => Err(HostError::Ipc),
+        }
+    }
+
+    /// The failure half of [`Self::finish_control`] for a marshal-level
+    /// `Err` (the control-face call faulted before producing a
+    /// verdict). Each op maps it onto the same bookkeeping its
+    /// synchronous hook-error path took.
+    fn finish_control_error(
+        &mut self,
+        op: PendingOp,
+        error: HostError,
+    ) -> Result<WireReply, HostError> {
+        match op {
+            PendingOp::Initialize => {
+                let _ = self.lifecycle.transition(LifecycleEvent::InitFailed);
+                Err(error)
+            }
+            PendingOp::Activate { .. } => {
+                let _ = self.lifecycle.transition(LifecycleEvent::ActivateFailed);
+                Err(error)
+            }
+            PendingOp::BeginStateCapture { .. } => {
+                self.capture_issuer.invalidate();
+                Err(error)
+            }
+            _ => Err(error),
         }
     }
 
@@ -1299,105 +2126,40 @@ impl InstanceEntry {
         }
     }
 
-    /// `BeginStateCapture`: only a plugin that declares the agreement
-    /// hooks can receive a candidate token. The issuer enforces the
-    /// stable non-processing boundary; hook failure or panic invalidates
-    /// the candidate before the error returns.
-    fn begin_state_capture(&mut self) -> Result<WireReply, HostError> {
-        let capability = guarded(&mut *self.instance, |plugin| {
-            plugin.state_capture_capability()
-        })?;
-        if capability.agreement != StateCaptureAgreementCapability::Declared {
-            return Err(HostError::Unsupported);
+    /// `StartProcessing` (audio face): commit first; a hook failure
+    /// rolls back to `Activated`.
+    fn start_processing(&mut self) -> Result<WireReply, HostError> {
+        self.lifecycle
+            .transition(LifecycleEvent::StartProcessing)
+            .map_err(HostError::Lifecycle)?;
+        match guarded(&mut *self.audio, ErasedAudioPlugin::start_processing).and_then(|inner| inner)
+        {
+            Ok(()) => Ok(WireReply::Ok),
+            Err(error) => {
+                let _ = self.lifecycle.transition(LifecycleEvent::StopProcessing);
+                Err(error)
+            }
         }
-        let context = self.capture_issuer.begin(self.lifecycle.state())?;
-        let acknowledged = guarded(&mut *self.instance, |plugin| {
-            plugin.begin_state_capture(context)
-        })
-        .and_then(|inner| inner);
-        if let Err(error) = acknowledged {
-            self.capture_issuer.invalidate();
-            return Err(error);
-        }
-        Ok(WireReply::StateCaptureAgreement { context })
     }
 
-    /// `CaptureState`: `AdHoc` uses the byte capture hook without
-    /// promoting its provenance, while `Agreed` consumes the token
-    /// before plugin code runs and accepts only an exact token echo.
-    fn capture_state(&mut self, mode: StateCaptureMode) -> Result<WireReply, HostError> {
-        let lifecycle = self.lifecycle.state();
-        let (bytes, provenance) = match mode {
-            StateCaptureMode::AdHoc => {
-                let bytes = guarded(&mut *self.instance, ErasedPlugin::save_state)
-                    .and_then(|inner| inner)?;
-                (bytes, capture_provenance(lifecycle))
-            }
-            StateCaptureMode::Agreed { token } => {
-                let context = self.capture_issuer.take_for_capture(token, lifecycle)?;
-                let capability = guarded(&mut *self.instance, |plugin| {
-                    plugin.state_capture_capability()
-                })?;
-                if capability.agreement != StateCaptureAgreementCapability::Declared {
-                    return Err(HostError::Unsupported);
-                }
-                let response = guarded(&mut *self.instance, |plugin| {
-                    plugin.capture_state_with_agreement(context)
-                })
-                .and_then(|inner| inner)?;
-                if response.token != token {
-                    return Err(HostError::PluginFailed);
-                }
-                (
-                    response.bytes,
-                    StateCaptureProvenance::VerifiedAgreement { token, lifecycle },
-                )
-            }
-            _ => return Err(HostError::Unsupported),
-        };
-        Ok(WireReply::CapturedState {
-            outcome: StateCaptureOutcome { bytes, provenance },
-        })
+    /// `StopProcessing` (audio face): commit first — a hook failure is
+    /// advisory (the lifecycle has already left `Processing`).
+    fn stop_processing(&mut self) -> Result<WireReply, HostError> {
+        self.lifecycle
+            .transition(LifecycleEvent::StopProcessing)
+            .map_err(HostError::Lifecycle)?;
+        guarded(&mut *self.audio, ErasedAudioPlugin::stop_processing).and_then(|inner| inner)?;
+        Ok(WireReply::Ok)
     }
 
-    /// Initial post-attach scan attempt. Scan failure leaves `Unknown`
-    /// without turning a successful lifecycle transition into a scan
-    /// verdict; explicit refresh is the retry surface. `Unsupported`
-    /// means static-only, so generation 1 is assembled from `params()`.
-    fn scan_initial_parameters(&mut self) {
-        let scan = match guarded(&mut *self.instance, ErasedPlugin::enumerate_parameters) {
-            Ok(Ok(rows)) => ParameterScanResult::Complete(rows),
-            Ok(Err(HostError::Unsupported)) => {
-                ParameterScanResult::Complete(static_parameter_rows(&*self.instance))
-            }
-            Ok(Err(_)) | Err(_) => ParameterScanResult::Failed,
-        };
-        let _ = self.parameter_tracker.apply_scan(scan);
-    }
-
-    /// Explicit non-RT re-enumeration: only a complete hook result is
-    /// offered to the tracker; hook failure/panic and invalid publication
-    /// never mutate the prior snapshot.
-    fn reenumerate_parameters(&mut self) -> Result<WireReply, HostError> {
-        let rows = guarded(&mut *self.instance, ErasedPlugin::enumerate_parameters)
-            .and_then(|inner| inner)?;
-        self.parameter_tracker
-            .apply_scan(ParameterScanResult::Complete(rows))
-            .map_err(|_| HostError::PluginFailed)?;
-        Ok(WireReply::ParameterSnapshot {
-            status: self.parameter_tracker.status().clone(),
-        })
-    }
-
-    /// `DrainOutputReports` (wire v4, Issue #253): pull the plugin's
-    /// since-last-drain reports into the entry backlog, then answer
-    /// the oldest `WIRE_MAX_EVENTS` — producer order preserved, the
-    /// remainder stays queued for the next drain so one host-level
-    /// pull loops over successive verbs. Lifecycle-ungated: the
-    /// report buffer is plugin state, matching the L0 drain.
+    /// `DrainOutputReports` (wire v4, Issue #253, audio face): pull the
+    /// plugin's since-last-drain reports into the entry backlog, then
+    /// answer the oldest `WIRE_MAX_EVENTS` — producer order preserved,
+    /// the remainder stays queued. Lifecycle-ungated: the report
+    /// buffer is plugin state, matching the L0 drain.
     fn drain_output_reports(&mut self) -> Result<WireReply, HostError> {
-        guarded(&mut *self.instance, |plugin| {
-            plugin.drain_output_reports(&mut self.report_backlog);
+        guarded(&mut *self.audio, |audio| {
+            audio.drain_output_reports(&mut self.report_backlog);
         })?;
         let take = self
             .report_backlog
@@ -1405,147 +2167,6 @@ impl InstanceEntry {
             .min(wire::WIRE_MAX_EVENTS as usize);
         let events: Vec<Event> = self.report_backlog.drain(..take).collect();
         Ok(WireReply::Reports { events })
-    }
-
-    /// `DrainDirtyNotices` (wire v7, Issue #891): pull the plugin's
-    /// since-last-drain dirty notifications into the entry backlog,
-    /// then answer the oldest `WIRE_MAX_DIRTY_NOTICES` — the same
-    /// chunked, lifecycle-ungated contract as
-    /// [`Self::drain_output_reports`].
-    fn drain_dirty_notices(&mut self) -> Result<WireReply, HostError> {
-        guarded(&mut *self.instance, |plugin| {
-            plugin.drain_dirty_notices(&mut self.dirty_backlog);
-        })?;
-        let take = self
-            .dirty_backlog
-            .len()
-            .min(wire::WIRE_MAX_DIRTY_NOTICES as usize);
-        let notices: Vec<DirtyNotice> = self.dirty_backlog.drain(..take).collect();
-        Ok(WireReply::DirtyNotices { notices })
-    }
-
-    /// `DrainParamNotices` (wire v9, Issue #912): pull the plugin's
-    /// since-last-drain param notifications into the entry backlog,
-    /// then answer the oldest `WIRE_MAX_PARAM_NOTICES` — the same
-    /// chunked, lifecycle-ungated contract as
-    /// [`Self::drain_output_reports`].
-    fn drain_param_notices(&mut self) -> Result<WireReply, HostError> {
-        let before = self.param_backlog.len();
-        guarded(&mut *self.instance, |plugin| {
-            plugin.drain_param_notices(&mut self.param_backlog);
-        })?;
-        invalidate_for_param_notices(&mut self.parameter_tracker, &self.param_backlog[before..]);
-        let take = self
-            .param_backlog
-            .len()
-            .min(wire::WIRE_MAX_PARAM_NOTICES as usize);
-        let notices: Vec<ParamNotice> = self.param_backlog.drain(..take).collect();
-        Ok(WireReply::ParamNotices { notices })
-    }
-
-    /// `Created → Initialized`: validate first (`InitFailed` is only
-    /// legal from `Created`), run the hook, then commit.
-    fn initialize(&mut self) -> Result<WireReply, HostError> {
-        self.lifecycle
-            .state()
-            .transition(LifecycleEvent::Initialize)
-            .map_err(HostError::Lifecycle)?;
-        match guarded(&mut *self.instance, ErasedPlugin::init) {
-            Ok(Ok(())) => {
-                self.lifecycle
-                    .transition(LifecycleEvent::Initialize)
-                    .map_err(HostError::Lifecycle)?;
-                self.scan_initial_parameters();
-                Ok(WireReply::Ok)
-            }
-            Ok(Err(error)) => {
-                let _ = self.lifecycle.transition(LifecycleEvent::InitFailed);
-                Err(error)
-            }
-            Err(panic) => {
-                let _ = self.lifecycle.transition(LifecycleEvent::InitFailed);
-                Err(panic)
-            }
-        }
-    }
-
-    /// `Initialized → Activated`: validate, bound-check the config
-    /// against the wire ceiling, run `prepare`, then commit.
-    fn activate(&mut self, config: &ProcessConfig) -> Result<WireReply, HostError> {
-        self.lifecycle
-            .state()
-            .transition(LifecycleEvent::Activate)
-            .map_err(HostError::Lifecycle)?;
-        if config.max_frames() > wire::WIRE_MAX_FRAMES {
-            let _ = self.lifecycle.transition(LifecycleEvent::ActivateFailed);
-            return Err(HostError::Prepare(PrepareError::UnsupportedConfig));
-        }
-        let context = &mut self.context;
-        let prepared = guarded(&mut *self.instance, |plugin| {
-            plugin.prepare(config, context)
-        });
-        match prepared {
-            Ok(Ok(())) => {
-                self.lifecycle
-                    .transition(LifecycleEvent::Activate)
-                    .map_err(HostError::Lifecycle)?;
-                self.activated_max_frames = Some(config.max_frames());
-                Ok(WireReply::Ok)
-            }
-            Ok(Err(error)) => {
-                let _ = self.lifecycle.transition(LifecycleEvent::ActivateFailed);
-                Err(HostError::Prepare(error))
-            }
-            Err(panic) => {
-                let _ = self.lifecycle.transition(LifecycleEvent::ActivateFailed);
-                Err(panic)
-            }
-        }
-    }
-
-    /// `Activated → Processing`: commit first; a hook failure rolls
-    /// back to `Activated`.
-    fn start_processing(&mut self) -> Result<WireReply, HostError> {
-        self.lifecycle
-            .transition(LifecycleEvent::StartProcessing)
-            .map_err(HostError::Lifecycle)?;
-        match guarded(&mut *self.instance, ErasedPlugin::start_processing) {
-            Ok(Ok(())) => Ok(WireReply::Ok),
-            Ok(Err(error)) => {
-                let _ = self.lifecycle.transition(LifecycleEvent::StopProcessing);
-                Err(error)
-            }
-            Err(panic) => {
-                let _ = self.lifecycle.transition(LifecycleEvent::StopProcessing);
-                Err(panic)
-            }
-        }
-    }
-
-    /// `Processing → Activated`: commit first — a hook failure is
-    /// advisory (the lifecycle has already left `Processing`).
-    fn stop_processing(&mut self) -> Result<WireReply, HostError> {
-        self.lifecycle
-            .transition(LifecycleEvent::StopProcessing)
-            .map_err(HostError::Lifecycle)?;
-        match guarded(&mut *self.instance, ErasedPlugin::stop_processing) {
-            Ok(Ok(())) => Ok(WireReply::Ok),
-            Ok(Err(error)) => Err(error),
-            Err(panic) => Err(panic),
-        }
-    }
-
-    fn deactivate(&mut self) -> Result<WireReply, HostError> {
-        self.lifecycle
-            .state()
-            .transition(LifecycleEvent::Deactivate)
-            .map_err(HostError::Lifecycle)?;
-        guarded(&mut *self.instance, ErasedPlugin::deactivate)??;
-        self.lifecycle
-            .transition(LifecycleEvent::Deactivate)
-            .map_err(HostError::Lifecycle)?;
-        self.activated_max_frames = None;
-        Ok(WireReply::Ok)
     }
 
     /// `BlockIn { seq, instance }`: the `process` equivalent.
@@ -1624,12 +2245,15 @@ impl InstanceEntry {
         let inputs = [HostInput(&in_view)];
         let mut outputs = [HostOutput(&mut out_view)];
 
-        // Disjoint field borrows: `plugin`/`context`/`in`/`out`/events
+        // Disjoint field borrows: `audio`/`context`/`in`/`out`/events
         // scratch never alias, so the unwind guard can hold them all.
-        let plugin = &mut *self.instance;
+        // The audio face is the only object `process_host` ever runs
+        // on — the control/editor face is a different object the UI
+        // thread owns, so a wedged editor hook cannot alias this call.
+        let audio = &mut *self.audio;
         let context = &mut self.context;
         let Ok(result) = catch_unwind(AssertUnwindSafe(|| {
-            plugin.process_host(&inputs, &mut outputs, events, transport, context)
+            audio.process_host(&inputs, &mut outputs, events, transport, context)
         })) else {
             return Err(HostError::PluginFailed);
         };
@@ -1638,17 +2262,26 @@ impl InstanceEntry {
         Ok(result)
     }
 
-    /// Best-effort lifecycle normalization before exit (`Shutdown` /
-    /// stdin EOF / fatal error): `Processing → Activated → Initialized
-    /// → Destroyed`, as far as the state machine allows. Hook errors
-    /// and panics are ignored — teardown never fails.
-    fn normalize(&mut self) {
+    /// Command-side half of teardown (`DestroyInstance`/`normalize_all`):
+    /// the processor-side `stop_processing`/`deactivate_audio` and the
+    /// lifecycle `Destroy` transition — everything that never touches
+    /// the control face. Returns whether the control face still owes a
+    /// `deactivate_control` (the instance had reached `Activated`) so
+    /// the caller can fold it into the UI-side retire request. All
+    /// hook calls are best-effort — teardown never fails.
+    fn teardown_command_side(&mut self) -> bool {
         if self.lifecycle.state() == LifecycleState::Processing {
             let _ = self.lifecycle.transition(LifecycleEvent::StopProcessing);
-            let _ = guarded(&mut *self.instance, ErasedPlugin::stop_processing);
+            let _ = guarded(&mut *self.audio, ErasedAudioPlugin::stop_processing)
+                .and_then(|inner| inner);
         }
+        let mut needs_deactivate_control = false;
         if self.lifecycle.state() == LifecycleState::Activated {
-            let _ = self.deactivate();
+            needs_deactivate_control = true;
+            let _ = guarded(&mut *self.audio, ErasedAudioPlugin::deactivate_audio)
+                .and_then(|inner| inner);
+            let _ = self.lifecycle.transition(LifecycleEvent::Deactivate);
+            self.activated_max_frames = None;
         }
         if matches!(
             self.lifecycle.state(),
@@ -1656,6 +2289,7 @@ impl InstanceEntry {
         ) {
             let _ = self.lifecycle.transition(LifecycleEvent::Destroy);
         }
+        needs_deactivate_control
     }
 }
 
@@ -1740,9 +2374,9 @@ impl RunnerCore for VideoRunner {
     /// `InvalidHandle`, registered → the entry catch-all's
     /// `Unsupported`), exactly as `CreateVideoInstance` does on an
     /// audio runner.
-    fn dispatch(&mut self, instance: u32, command: WireCommand) -> DispatchOutcome {
+    fn dispatch(&mut self, _seq: u64, instance: u32, command: WireCommand) -> DispatchOutcome {
         // A video child owns no GUI marshal seam — every command
-        // answers inline, so `DeferredGui` is unreachable here.
+        // answers inline, so `DeferredControl` is unreachable here.
         DispatchOutcome::Answer(match command {
             WireCommand::Scan => self.scan(),
             WireCommand::CreateVideoInstance {

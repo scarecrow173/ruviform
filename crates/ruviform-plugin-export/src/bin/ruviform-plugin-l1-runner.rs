@@ -48,14 +48,16 @@
 //! the host picks a plugin id per `CreateInstance`.
 
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 
 use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, Event, EventKind, EventList, GuiFocusTarget, GuiHandle, GuiKeyEvent,
-    GuiPopupKind, GuiSize, HostError, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParentLease,
-    Plugin, PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, ProcessConfig,
+    AudioFaceFromErased, BufferView, BufferViewMut, ControlFaceFromSendErased, Event, EventKind,
+    EventList, GuiFocusTarget, GuiHandle, GuiKeyEvent, GuiPopupKind, GuiSize, HostError,
+    ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParentLease, Plugin, PluginDescriptor,
+    PluginFactory, PluginInstanceFaces, PluginProcessor, PrepareError, ProcessConfig,
     ProcessContext, ProcessResult, StateCaptureCapability, StateCaptureContext,
-    StateCaptureResponse, StateCaptureToken, TransportInfo, erase,
+    StateCaptureResponse, StateCaptureToken, TransportInfo, erase, erase_sendable,
 };
 
 fn main() -> ExitCode {
@@ -98,10 +100,15 @@ const STATE_MAGIC: &[u8; 4] = b"RFG1";
 const GAIN_CAPTURE_WRONG_ECHO_ENV: &str = "RUVIFORM_GAIN_CAPTURE_WRONG_ECHO";
 
 /// The mock gain plugin — multiplies every input channel by the
-/// current gain.
+/// current gain. `gain` is an `Arc<Mutex<f32>>` shared cell: the
+/// two-domain split (rf#1316) gives `create_faces` a control-face
+/// instance and an audio-face instance, and the value the audio side
+/// writes through `ParamValue` events is the value `save_state`/
+/// `restore_state` on the control side must observe — the cell is the
+/// only place that crosses the thread boundary.
 struct GainPlugin {
-    /// Plain-domain gain multiplier.
-    gain: f32,
+    /// Plain-domain gain multiplier, shared across the two faces.
+    gain: Arc<Mutex<f32>>,
     /// Whether the test-only wrong-echo fixture mode is enabled.
     wrong_capture_echo: bool,
     /// Reports queued for the next `drain_output_reports` pull:
@@ -115,12 +122,39 @@ struct GainPlugin {
 
 impl GainPlugin {
     fn new() -> Self {
+        Self::sharing(
+            Arc::new(Mutex::new(1.0)),
+            std::env::var_os(GAIN_CAPTURE_WRONG_ECHO_ENV).is_some(),
+        )
+    }
+
+    /// One face of a `create_faces` pair: `gain` is the shared cell
+    /// both faces hold; `wrong_capture_echo` is control-side fixture
+    /// state (only `capture_state_with_agreement` reads it).
+    fn sharing(gain: Arc<Mutex<f32>>, wrong_capture_echo: bool) -> Self {
         Self {
-            gain: 1.0,
-            wrong_capture_echo: std::env::var_os(GAIN_CAPTURE_WRONG_ECHO_ENV).is_some(),
+            gain,
+            wrong_capture_echo,
             pending_reports: Vec::new(),
             blocks: 0,
         }
+    }
+
+    /// Reads the shared gain — the lock is held only for the copy, so
+    /// a `process` panic can never poison it across a block.
+    fn gain_value(&self) -> f32 {
+        *self
+            .gain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Writes the shared gain — same brief-lock discipline.
+    fn set_gain_value(&self, gain: f32) {
+        *self
+            .gain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = gain;
     }
 
     /// The deterministic per-block `Midi` marker — `None` only if a
@@ -179,7 +213,7 @@ impl PluginProcessor for GainPlugin {
                 // mock needs; denormalize is the ParamInfo contract.
                 #[expect(clippy::cast_possible_truncation)]
                 {
-                    self.gain = GAIN_PARAMS[0].denormalize(param.value) as f32;
+                    self.set_gain_value(GAIN_PARAMS[0].denormalize(param.value) as f32);
                 }
             }
         }
@@ -190,13 +224,16 @@ impl PluginProcessor for GainPlugin {
         let (Some(input), Some(output)) = (inputs.first(), outputs.first_mut()) else {
             return ProcessResult::CONTINUE;
         };
+        // Read the shared gain once — the cell is the cross-face
+        // state, so the sample loop uses a plain `f32` copy.
+        let gain = self.gain_value();
         for channel in 0..input.channels().min(output.channels()) {
             let (Some(src), Some(dst)) = (input.channel(channel), output.channel_mut(channel))
             else {
                 continue;
             };
             for (input_sample, output_sample) in src.iter().zip(dst.iter_mut()) {
-                *output_sample = *input_sample * self.gain;
+                *output_sample = *input_sample * gain;
             }
         }
         ProcessResult::CONTINUE
@@ -223,7 +260,7 @@ impl Plugin for GainPlugin {
     fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
         let mut bytes = Vec::with_capacity(STATE_MAGIC.len() + 4);
         bytes.extend_from_slice(STATE_MAGIC);
-        bytes.extend_from_slice(&self.gain.to_le_bytes());
+        bytes.extend_from_slice(&self.gain_value().to_le_bytes());
         Ok(bytes)
     }
 
@@ -238,7 +275,7 @@ impl Plugin for GainPlugin {
         if !gain.is_finite() {
             return Err(HostError::PluginFailed);
         }
-        self.gain = gain;
+        self.set_gain_value(gain);
         Ok(())
     }
 
@@ -281,6 +318,26 @@ impl PluginFactory for GainFactory {
 
     fn create(&self) -> Box<dyn ruviform_plugin_core::ErasedPlugin> {
         erase(GainPlugin::new())
+    }
+
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
+        // Two `GainPlugin` instances sharing the `gain` cell — the
+        // mock's only cross-domain state. `wrong_capture_echo` is
+        // control-side fixture state; the audio instance's copy is
+        // dormant (its capture hooks are never reached through the
+        // audio face). `pending_reports`/`blocks` are audio-local and
+        // start empty on both.
+        let gain = Arc::new(Mutex::new(1.0));
+        let wrong_capture_echo = std::env::var_os(GAIN_CAPTURE_WRONG_ECHO_ENV).is_some();
+        Some(PluginInstanceFaces {
+            control: Box::new(ControlFaceFromSendErased(erase_sendable(
+                GainPlugin::sharing(gain.clone(), wrong_capture_echo),
+            ))),
+            audio: Box::new(AudioFaceFromErased(erase(GainPlugin::sharing(
+                gain,
+                wrong_capture_echo,
+            )))),
+        })
     }
 }
 
@@ -359,6 +416,24 @@ impl PluginFactory for PanicFactory {
             "ruviform-plugin-l1-runner: PanicFactory::create (deterministic E2E fixture)"
         );
         erase(PanicPlugin)
+    }
+
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
+        // Same env-gated panic as `create()` — the runner calls
+        // `create_faces`, so the fixture gate must live here for the
+        // `CreateInstance` `catch_unwind` to normalize it to
+        // `Err(PluginFailed)`.
+        assert!(
+            std::env::var_os("RUVIFORM_PANIC_CREATE").is_none(),
+            "ruviform-plugin-l1-runner: PanicFactory::create_faces (deterministic E2E fixture)"
+        );
+        // `PanicPlugin` is stateless — the control face's `init`
+        // panic is the fixture; the audio face's `process` is a
+        // `CONTINUE` no-op. No shared cell is needed.
+        Some(PluginInstanceFaces {
+            control: Box::new(ControlFaceFromSendErased(erase_sendable(PanicPlugin))),
+            audio: Box::new(AudioFaceFromErased(erase(PanicPlugin))),
+        })
     }
 }
 
@@ -440,6 +515,20 @@ impl PluginFactory for UnderwriteFactory {
 
     fn create(&self) -> Box<dyn ruviform_plugin_core::ErasedPlugin> {
         erase(UnderwritePlugin { processed: 0 })
+    }
+
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
+        // `processed` is audio-local (only `process` reads/writes it)
+        // — the control face needs no share of it, so the two faces
+        // are independent instances.
+        Some(PluginInstanceFaces {
+            control: Box::new(ControlFaceFromSendErased(erase_sendable(
+                UnderwritePlugin { processed: 0 },
+            ))),
+            audio: Box::new(AudioFaceFromErased(erase(UnderwritePlugin {
+                processed: 0,
+            }))),
+        })
     }
 }
 
@@ -588,6 +677,23 @@ impl PluginFactory for GuiFactory {
         erase(GuiPlugin {
             view: None,
             gui_seq: 0,
+        })
+    }
+
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
+        // `view`/`gui_seq` are control-local — every GUI hook runs on
+        // the control face (the UI thread), and the audio face's
+        // `process` is a `CONTINUE` no-op that never touches them, so
+        // the two faces are independent instances.
+        Some(PluginInstanceFaces {
+            control: Box::new(ControlFaceFromSendErased(erase_sendable(GuiPlugin {
+                view: None,
+                gui_seq: 0,
+            }))),
+            audio: Box::new(AudioFaceFromErased(erase(GuiPlugin {
+                view: None,
+                gui_seq: 0,
+            }))),
         })
     }
 }

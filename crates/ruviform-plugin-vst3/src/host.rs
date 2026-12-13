@@ -216,8 +216,8 @@ use std::ffi::{c_char, c_void};
 use std::fmt;
 use std::path::Path;
 use std::ptr;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use libloading::Library;
 use ruviform_audio_core::{ChannelLayout, SpeakerMask};
@@ -225,14 +225,15 @@ use ruviform_media_core::{Rounding, TimeBase, TransportStatus};
 use ruviform_plugin_core::wire::{WIRE_MAX_FRAMES, WIRE_MAX_STATE_BYTES};
 use ruviform_plugin_core::{
     AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor,
-    BusDirection as NeutralBusDirection, BusRole, DirtyNotice, DirtyNoticeQueue, ErasedPlugin,
-    Event, EventKind, EventList, GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent,
-    GuiModifiers, GuiPopupKind, GuiRequest, GuiRequestSink, GuiRequestVerdict, GuiSize, HostError,
-    LifecycleState, ParamEvent, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice,
-    ParamNoticeQueue, ParamQuantization, ParentLease, Plugin, PluginArtifactIdentity,
-    PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
-    ProcessResult, ProcessStatus, RescanAspects, StateCaptureCapability, StateCaptureContext,
-    StateCaptureResponse, StateCaptureScope, TransportInfo, erase, sha256_hex,
+    BusDirection as NeutralBusDirection, BusRole, DirtyNotice, DirtyNoticeQueue, ErasedAudioPlugin,
+    ErasedControlPlugin, ErasedPlugin, Event, EventKind, EventList, GuiFocusTarget, GuiHandle,
+    GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind, GuiRequest, GuiRequestSink,
+    GuiRequestVerdict, GuiSize, HostError, HostInput, HostOutput, LifecycleState, ParamEvent,
+    ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice, ParamNoticeQueue,
+    ParamQuantization, ParentLease, Plugin, PluginArtifactIdentity, PluginDescriptor,
+    PluginFactory, PluginInstanceFaces, PluginProcessor, PrepareError, ProcessConfig,
+    ProcessContext, ProcessResult, ProcessStatus, RescanAspects, StateCaptureCapability,
+    StateCaptureContext, StateCaptureResponse, StateCaptureScope, TransportInfo, erase, sha256_hex,
 };
 use vst3::Steinberg::IBStream_::IStreamSeekMode_::{kIBSeekCur, kIBSeekEnd, kIBSeekSet};
 use vst3::Steinberg::KeyModifier_::{kAlternateKey, kCommandKey, kControlKey, kShiftKey};
@@ -783,10 +784,15 @@ impl IHostApplicationTrait for BridgeHostApplication {
 /// `docs/designs/issue-389-vst3-l0-editor-attach.md` D2, updated by
 /// `docs/designs/issue-873-plugin-gui-request.md`).
 struct BridgePlugFrame {
-    /// Shared cell mirroring `Vst3Plugin`'s request-sink slot — the
-    /// session installs `Some` at open and detaches at close; `None`
-    /// inside keeps `resizeView` at the defined refusal.
-    request_sink: Rc<RefCell<Option<Box<GuiRequestSink>>>>,
+    /// Shared cell mirroring the control face's request-sink slot —
+    /// the session installs `Some` at open and detaches at close;
+    /// `None` inside keeps `resizeView` at the defined refusal. An
+    /// `Arc<Mutex>` because the plugin may call `resizeView` from a
+    /// thread other than the control face's (the editor's own
+    /// message pump), so the cell must be genuinely thread-safe —
+    /// the same reason the notice queues moved off `Rc<RefCell>`
+    /// (rf#1316).
+    request_sink: Arc<Mutex<Option<Box<GuiRequestSink>>>>,
 }
 
 impl Class for BridgePlugFrame {
@@ -804,10 +810,11 @@ impl IPlugFrameTrait for BridgePlugFrame {
         if view.is_null() || new_size.is_null() {
             return kInvalidArgument;
         }
-        // `try_borrow_mut` — a re-entrant request (e.g. a plugin
-        // calling `resizeView` from inside `onSize`) gets the defined
-        // refusal, never a `RefCell` panic across the ABI.
-        let Ok(mut slot) = self.request_sink.try_borrow_mut() else {
+        // `try_lock` — a re-entrant request (e.g. a plugin calling
+        // `resizeView` from inside `onSize`, or a second thread
+        // mid-request) gets the defined refusal, never a `Mutex`
+        // deadlock across the ABI.
+        let Ok(mut slot) = self.request_sink.try_lock() else {
             return kResultFalse;
         };
         let Some(sink) = slot.as_mut() else {
@@ -870,22 +877,24 @@ impl IPlugFrameTrait for BridgePlugFrame {
 /// `restartComponent` refuses what the bridge cannot perform even
 /// though the request itself is delivered.
 struct BridgeComponentHandler {
-    /// The instance's pending dirty-notification queue — shared with
-    /// the owning `Vst3Plugin` (`Rc`/`RefCell`: every VST3 handler
-    /// call runs on the single runner command thread the whole
-    /// bridge lives on).
-    dirty_notices: Rc<RefCell<DirtyNoticeQueue>>,
-    /// The instance's pending param-report queue — shared with the
-    /// owning `Vst3Plugin` under the same single-thread contract.
-    param_notices: Rc<RefCell<ParamNoticeQueue>>,
+    /// The control face's pending dirty-notification queue — shared
+    /// with it through an `Arc<Mutex>` because the plugin may call
+    /// `performEdit`/`setDirty`/`restartComponent` from its audio
+    /// thread during `process`, not only the control face's thread
+    /// (rf#1316 — the single-threaded `Rc<RefCell>` contract the old
+    /// combined instance relied on no longer holds).
+    dirty_notices: Arc<Mutex<DirtyNoticeQueue>>,
+    /// The control face's pending param-report queue — shared under
+    /// the same cross-thread contract.
+    param_notices: Arc<Mutex<ParamNoticeQueue>>,
 }
 
 impl BridgeComponentHandler {
-    /// A handler enqueueing into the owning plugin's
+    /// A handler enqueueing into the owning control face's
     /// `dirty_notices`/`param_notices` cells.
     fn new(
-        dirty_notices: Rc<RefCell<DirtyNoticeQueue>>,
-        param_notices: Rc<RefCell<ParamNoticeQueue>>,
+        dirty_notices: Arc<Mutex<DirtyNoticeQueue>>,
+        param_notices: Arc<Mutex<ParamNoticeQueue>>,
     ) -> Self {
         Self {
             dirty_notices,
@@ -893,20 +902,20 @@ impl BridgeComponentHandler {
         }
     }
 
-    /// Best-effort enqueue — a `borrow_mut` conflict means a
-    /// re-entrant call while the queue is mid-drain on this same
-    /// thread, which the VST3 contract does not produce; the defined
-    /// drop keeps the answer honest rather than deadlocking.
+    /// Best-effort enqueue — a `try_lock` conflict means a re-entrant
+    /// call while the queue is mid-drain on this thread, or a second
+    /// thread mid-enqueue; the defined drop keeps the answer honest
+    /// rather than deadlocking across the ABI.
     fn enqueue_dirty(&self, notice: DirtyNotice) {
-        if let Ok(mut queue) = self.dirty_notices.try_borrow_mut() {
+        if let Ok(mut queue) = self.dirty_notices.try_lock() {
             queue.enqueue(notice);
         }
     }
 
     /// Best-effort enqueue on the param-report queue — the same
-    /// re-entrancy rule as [`Self::enqueue_dirty`].
+    /// re-entrancy/contention rule as [`Self::enqueue_dirty`].
     fn enqueue_param(&self, notice: ParamNotice) {
-        if let Ok(mut queue) = self.param_notices.try_borrow_mut() {
+        if let Ok(mut queue) = self.param_notices.try_lock() {
             queue.enqueue(notice);
         }
     }
@@ -2098,6 +2107,26 @@ impl PluginFactory for Vst3PluginFactory {
         ))
     }
 
+    /// The out-of-process runner's two-face split — the control face
+    /// (`Send`, UI/command thread) and the audio face (`!Send`, RT
+    /// command thread) over one [`Vst3Shared`] cell set, so a wedged
+    /// editor hook cannot starve `process_host` (rf#1316). Both faces
+    /// come from the same [`dormant_faces`] construction `create`
+    /// funnels through, so descriptor- and behavior-equivalence with
+    /// [`PluginFactory::create`] holds by construction.
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
+        let (control, audio) = dormant_faces(
+            self.descriptor,
+            self.params,
+            self.cid,
+            Arc::clone(&self.library),
+        );
+        Some(PluginInstanceFaces {
+            control: Box::new(control),
+            audio: Box::new(audio),
+        })
+    }
+
     // `create_sendable` keeps its `None` default — the plugin holds
     // raw channel pointers (`!Send`), so a `Send` erased plugin
     // cannot be honestly produced.
@@ -2110,16 +2139,43 @@ impl PluginFactory for Vst3PluginFactory {
 /// The instance lifecycle — mirrors the fixture's `Initialized →
 /// Activated → Processing` chain; `Drop` walks it back down (the
 /// ordering is pinned by the component's strict transitions).
+///
+/// The discriminants double as the `Vst3Shared` `AtomicU8` payload:
+/// the control and audio faces advance the same state machine from
+/// different threads (rf#1316), so the phase cannot live on either
+/// face's `&mut` — it is stored lock-free and read back through
+/// [`Phase::from_u8`]. Declaration order still drives `Ord`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
 enum Phase {
     /// `create()` — dormant; no COM objects yet.
-    Dormant,
+    Dormant = 0,
     /// `init` — component+controller instantiated and `initialize`d.
-    Initialized,
+    Initialized = 1,
     /// `prepare` — `setActive(true)` + `setupProcessing` accepted.
-    Activated,
+    Activated = 2,
     /// `start_processing` — `setProcessing(true)` accepted.
-    Processing,
+    Processing = 3,
+}
+
+impl Phase {
+    /// The `AtomicU8` payload for this phase.
+    fn to_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// Reads a stored phase back. Only `0..=3` is ever written; an
+    /// out-of-range value (impossible through the faces) decodes to
+    /// `Dormant` — the most restrictive phase, which refuses every
+    /// verb rather than admitting a wrong-state `process`.
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Initialized,
+            2 => Self::Activated,
+            3 => Self::Processing,
+            _ => Self::Dormant,
+        }
+    }
 }
 
 /// VST3 speaker bits that have a verified neutral speaker-position
@@ -2262,11 +2318,14 @@ fn enumerate_bus_table(
 /// Bridge [`Plugin`] over the dormant COM objects — `create()` only
 /// wires identity; the `createInstance` + `initialize` chain runs in
 /// `init` per the lifecycle table in the module docs.
-struct Vst3Plugin {
-    descriptor: PluginDescriptor,
-    params: &'static [ParamInfo],
-    /// Instantiation CID for the audio-module class.
-    cid: TUID,
+/// The live COM objects `init` publishes — the only instance state
+/// both faces reach. Held behind [`Vst3Shared::objects`] so `init`
+/// (control face) writes them once and every later reader clones the
+/// `ComPtr`s it needs (an `add_ref`, cheap and thread-safe) instead of
+/// sharing a `&mut`. The audio face never touches this cell on the RT
+/// path — it clones `processor`/`component`/`midi_mapping` out once at
+/// `prepare_audio`.
+struct Vst3Objects {
     /// `IComponent` — `None` until `init`.
     component: Option<ComPtr<IComponent>>,
     /// `IAudioProcessor` on the same object — `None` until `init`.
@@ -2284,10 +2343,178 @@ struct Vst3Plugin {
     /// (a plugin may retain the `initialize` context / handler).
     host_app: Option<ComPtr<IHostApplication>>,
     handler: Option<ComPtr<IComponentHandler>>,
+    /// The component↔controller connection pair, when both objects
+    /// expose `IConnectionPoint` (distributed plugins only). Held so
+    /// teardown can `disconnect` before `terminate` — the VST3
+    /// contract wants the link released while both objects are still
+    /// live.
+    component_cp: Option<ComPtr<IConnectionPoint>>,
+    controller_cp: Option<ComPtr<IConnectionPoint>>,
+    /// The controller's `IMidiMapping` interface — queried at `init`
+    /// (non-RT) and kept so `prepare` can snapshot the assignment
+    /// table. `None` when the plugin declares no mapping surface.
+    midi_mapping: Option<ComPtr<IMidiMapping>>,
+}
+
+/// The cells both faces genuinely share — the cross-domain state the
+/// rf#1316 split requires. Every field is `Send + Sync` so the `Arc`
+/// crosses to the control face's UI thread: COM pointers are `Send +
+/// Sync` (the vst3 interfaces are, and COM calls take `&self`), the
+/// phase is a lock-free `AtomicU8` read every `process` block, and
+/// the routing table is a `Mutex` locked only at the two non-RT
+/// endpoints (`enumerate_parameters`, `prepare_channels`).
+struct Vst3Shared {
+    /// Live COM objects published by `init` — cloned out per use.
+    objects: Mutex<Vst3Objects>,
+    /// The `Dormant → Initialized → Activated → Processing` state
+    /// machine as a [`Phase`] discriminant.
+    phase: AtomicU8,
+    /// Param ids the controller's scan resolved — written by
+    /// `enumerate_parameters` (control), read by `prepare_channels`
+    /// (audio) to size the per-param queues.
+    routing_param_ids: Mutex<Vec<ParamId>>,
+    /// Shared module ownership — declared last so the `Arc` releases
+    /// after the COM pointers in `objects` (drop order keeps the
+    /// module mapped through the final `release`).
+    library: Arc<LibraryInner>,
+}
+
+impl Vst3Shared {
+    /// A dormant shared cell set: identity-independent, phase
+    /// `Dormant`, routing seeded from the declared params, module
+    /// handle retained.
+    fn new(params: &'static [ParamInfo], library: Arc<LibraryInner>) -> Self {
+        Self {
+            objects: Mutex::new(Vst3Objects {
+                component: None,
+                processor: None,
+                controller: None,
+                single_component: false,
+                host_app: None,
+                handler: None,
+                component_cp: None,
+                controller_cp: None,
+                midi_mapping: None,
+            }),
+            phase: AtomicU8::new(Phase::Dormant.to_u8()),
+            routing_param_ids: Mutex::new(params.iter().map(|info| info.id).collect()),
+            library,
+        }
+    }
+
+    /// The live-objects guard — poison-tolerant like the rest of the
+    /// bridge's shared cells (a panicking holder must not wedge the
+    /// surviving face).
+    fn objects(&self) -> MutexGuard<'_, Vst3Objects> {
+        self.objects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The current lifecycle phase — a lock-free read safe on the RT
+    /// path.
+    fn phase(&self) -> Phase {
+        Phase::from_u8(self.phase.load(Ordering::SeqCst))
+    }
+
+    /// Advances the lifecycle phase — written only at the serialized
+    /// lifecycle transitions, never on the RT path.
+    fn set_phase(&self, phase: Phase) {
+        self.phase.store(phase.to_u8(), Ordering::SeqCst);
+    }
+
+    /// The resolved routing param ids — cloned out so callers never
+    /// hold the guard across a COM call.
+    fn routing_param_ids(&self) -> Vec<ParamId> {
+        self.routing_param_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replaces the resolved routing param ids after a controller
+    /// scan (control face, non-RT).
+    fn set_routing_param_ids(&self, ids: Vec<ParamId>) {
+        *self
+            .routing_param_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ids;
+    }
+}
+
+/// Builds the dormant control/audio face pair over one shared cell
+/// set — the single construction path `create`/`create_faces` and
+/// the test-facing [`Vst3Plugin::dormant`] all funnel through.
+fn dormant_faces(
+    descriptor: PluginDescriptor,
+    params: &'static [ParamInfo],
+    cid: TUID,
+    library: Arc<LibraryInner>,
+) -> (Vst3ControlPlugin, Vst3AudioPlugin) {
+    let shared = Arc::new(Vst3Shared::new(params, library));
+    let control = Vst3ControlPlugin {
+        shared: Arc::clone(&shared),
+        descriptor,
+        params,
+        cid,
+        bus_cache: None,
+        view: None,
+        plug_frame: None,
+        gui_request_sink: Arc::new(Mutex::new(None)),
+        gui_parent: None,
+        gui_attached: false,
+        gui_seq: 0,
+        dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
+        param_notices: Arc::new(Mutex::new(ParamNoticeQueue::new())),
+    };
+    let audio = Vst3AudioPlugin {
+        shared,
+        processor: None,
+        max_frames: 0,
+        sample_rate: 0,
+        in_channels: 0,
+        out_channels: 0,
+        input_scratch: Vec::new(),
+        output_scrap: Vec::new(),
+        input_ptrs: Vec::new(),
+        output_ptrs: Vec::new(),
+        event_queues: Vec::new(),
+        param_changes: None,
+        event_list: None,
+        input_events: None,
+        output_queues: Vec::new(),
+        output_param_changes: None,
+        output_event_list: None,
+        output_events: None,
+        midi_map: None,
+        pending_reports: Vec::new(),
+        report_event_scratch: Vec::new(),
+        report_stats: MidiBridgeStats::new(),
+        midi_stats: MidiBridgeStats::new(),
+    };
+    (control, audio)
+}
+
+/// The control/editor face — every non-audio verb. `Send`: it lives
+/// on the runner's UI thread (Windows) or command thread (elsewhere),
+/// so every field is `Send`. The COM pointers reach it through
+/// [`Vst3Shared::objects`]; the `Rc<RefCell>` notice/sink cells became
+/// `Arc<Mutex>` because the plugin's handler/frame callbacks can run
+/// on the plugin's own thread (rf#1316).
+struct Vst3ControlPlugin {
+    /// Cells shared with the audio face.
+    shared: Arc<Vst3Shared>,
+    descriptor: PluginDescriptor,
+    params: &'static [ParamInfo],
+    /// Instantiation CID for the audio-module class.
+    cid: TUID,
+    /// Faithful bus topology projected once at successful `init` —
+    /// `None` when any part of the ABI query/projection is unavailable.
+    bus_cache: Option<Vec<BusDescriptor>>,
     /// The open editor view (`IPlugView`) — `None` until `open_gui`.
     /// Must be `removed()` + released before `controller` can
     /// `terminate` (the VST3 view-lifetime rule enforced by
-    /// [`Vst3Plugin::close_view`] and `Drop`).
+    /// [`Vst3ControlPlugin::close_view`] and `Drop`).
     view: Option<ComPtr<IPlugView>>,
     /// The bridge-owned `IPlugFrame` handed to `setFrame` — kept for
     /// the view's open lifetime and released with it.
@@ -2296,32 +2523,49 @@ struct Vst3Plugin {
     /// shared with `BridgePlugFrame` so `resizeView` reaches the
     /// arbiter (Issue #873). `None` keeps `resizeView` at the
     /// defined `kResultFalse` refusal.
-    gui_request_sink: Rc<RefCell<Option<Box<GuiRequestSink>>>>,
-    /// The redeemed parent lease + platform the open view last
-    /// attached to — `set_gui_parent`/`set_gui_visibility` re-`attach`
-    /// after a `removed()` need both.
-    gui_parent: Option<(ParentLease, vst3::Steinberg::FIDString)>,
+    gui_request_sink: Arc<Mutex<Option<Box<GuiRequestSink>>>>,
+    /// The redeemed parent lease the open view last attached to —
+    /// `set_gui_parent`/`set_gui_visibility` re-`attach` after a
+    /// `removed()` need it. The platform is always
+    /// [`EDITOR_PLATFORM_TYPE`] (the only surface `open_gui`/
+    /// `set_gui_parent` ever attach under), re-derived at each
+    /// re-attach rather than stored — `FIDString` is a `*const c_char`
+    /// and would make this `Send` face `!Send` (rf#1316).
+    gui_parent: Option<ParentLease>,
     /// `true` while the open view is `attached` — `false` after a
     /// hide/`removed` that left the view open but detached, so
     /// `close_view` never double-`removed`s.
     gui_attached: bool,
-    /// The component↔controller connection pair, when both objects
-    /// expose `IConnectionPoint` (distributed plugins only). Held so
-    /// `Drop` can `disconnect` before `terminate` — the VST3 contract
-    /// wants the link released while both objects are still live.
-    component_cp: Option<ComPtr<IConnectionPoint>>,
-    controller_cp: Option<ComPtr<IConnectionPoint>>,
     /// Mint counter for [`GuiHandle`] values — instance-local,
     /// monotonically increasing.
     gui_seq: u32,
-    phase: Phase,
-    routing_param_ids: Vec<ParamId>,
+    /// Pending plugin→host dirty notifications — shared with the
+    /// instance's `BridgeComponentHandler`, whose
+    /// `performEdit`/`setDirty`/`restartComponent` enqueue from the
+    /// plugin's calls (Issue #891). `drain_dirty_notices` moves the
+    /// notices out.
+    dirty_notices: Arc<Mutex<DirtyNoticeQueue>>,
+    /// Pending plugin→host param reports — shared with the same
+    /// handler, whose `performEdit`/`beginEdit`/`endEdit`/
+    /// `restartComponent` enqueue from the plugin's calls (Issue
+    /// #912). `drain_param_notices` moves the notices out.
+    param_notices: Arc<Mutex<ParamNoticeQueue>>,
+}
+
+/// The audio face — `process_host` plus the processor-side lifecycle
+/// and the plugin→host report drain. Not `Send`: it owns the
+/// `*mut f32` channel-pointer scratch and never leaves the runner's
+/// command thread, so no cross-thread move is required and the raw
+/// pointers keep their native affinity.
+struct Vst3AudioPlugin {
+    /// `IAudioProcessor` clone taken at `prepare_audio` — the RT path
+    /// uses this local `ComPtr`, never the shared `objects` cell, so
+    /// `process` performs no lock and cannot be stalled by a control
+    /// verb (rf#1316).
+    processor: Option<ComPtr<IAudioProcessor>>,
     /// Negotiated max block + rate from `setupProcessing`.
     max_frames: usize,
     sample_rate: u32,
-    /// Faithful bus topology projected once at successful `init` —
-    /// `None` when any part of the ABI query/projection is unavailable.
-    bus_cache: Option<Vec<BusDescriptor>>,
     /// Negotiated bus channel counts (`prepare`-time `getBusInfo`).
     in_channels: usize,
     out_channels: usize,
@@ -2364,13 +2608,9 @@ struct Vst3Plugin {
     /// performs table lookups only, never plugin COM calls (the JUCE
     /// `StoredMidiMapping` precedent).
     midi_map: Option<MidiAssignmentTable>,
-    /// The controller's `IMidiMapping` interface — queried at `init`
-    /// (non-RT) and kept so `prepare` can snapshot the assignment
-    /// table. `None` when the plugin declares no mapping surface.
-    midi_mapping: Option<ComPtr<IMidiMapping>>,
     /// Plugin→host reports collected from the output channels after
     /// each `process` — drained through
-    /// [`PluginProcessor::drain_output_reports`]. Capacity reserved
+    /// [`ErasedAudioPlugin::drain_output_reports`]. Capacity reserved
     /// at `prepare`; pushes stay inside it (defined drop past it).
     pending_reports: Vec<Event>,
     /// Scratch the `outputEvents` entries are copied into before
@@ -2381,24 +2621,26 @@ struct Vst3Plugin {
     /// direction — null channels, out-of-block offsets, unwritable
     /// queues and untranslatable events.
     report_stats: MidiBridgeStats,
-    /// Pending plugin→host dirty notifications — shared with the
-    /// instance's `BridgeComponentHandler`, whose
-    /// `performEdit`/`setDirty`/`restartComponent` enqueue from the
-    /// plugin's calls (Issue #891). `drain_dirty_notices` moves the
-    /// notices out.
-    dirty_notices: Rc<RefCell<DirtyNoticeQueue>>,
-    /// Pending plugin→host param reports — shared with the same
-    /// handler, whose `performEdit`/`beginEdit`/`endEdit`/
-    /// `restartComponent` enqueue from the plugin's calls (Issue
-    /// #912). `drain_param_notices` moves the notices out.
-    param_notices: Rc<RefCell<ParamNoticeQueue>>,
     /// Cumulative MIDI translation counters — the observable side of
     /// the defined-skip policy (`crate::midi` module docs).
     midi_stats: MidiBridgeStats,
-    /// Shared module ownership — declared last so the `Arc` releases
-    /// after every COM pointer above (drop order keeps the module
-    /// mapped through the final `release`).
-    library: Arc<LibraryInner>,
+    /// Cells shared with the control face — declared **last** so the
+    /// `Arc` releases after every field above: the plugin-DLL COM
+    /// clones (`processor`, the `IParameterChanges`/`IEventList`
+    /// pointers) must `Release` while `Vst3Shared.library` still keeps
+    /// the module mapped, or their vtable calls land in unmapped code
+    /// (rf#1316 teardown ordering).
+    shared: Arc<Vst3Shared>,
+}
+
+/// The combined single-threaded view — the in-process (`create()`)
+/// companion of the runner's two-face split. Delegates to the faces
+/// in the same order [`FacesPlugin`](ruviform_plugin_core) uses;
+/// kept concrete so unit tests can build it via [`Vst3Plugin::dormant`]
+/// and reach the control face's view directly.
+struct Vst3Plugin {
+    control: Vst3ControlPlugin,
+    audio: Vst3AudioPlugin,
 }
 
 impl Vst3Plugin {
@@ -2410,88 +2652,12 @@ impl Vst3Plugin {
         cid: TUID,
         library: Arc<LibraryInner>,
     ) -> Self {
-        Self {
-            descriptor,
-            params,
-            cid,
-            component: None,
-            processor: None,
-            controller: None,
-            single_component: false,
-            host_app: None,
-            handler: None,
-            view: None,
-            plug_frame: None,
-            gui_request_sink: Rc::new(RefCell::new(None)),
-            gui_parent: None,
-            gui_attached: false,
-            component_cp: None,
-            controller_cp: None,
-            gui_seq: 0,
-            phase: Phase::Dormant,
-            routing_param_ids: params.iter().map(|info| info.id).collect(),
-            max_frames: 0,
-            sample_rate: 0,
-            bus_cache: None,
-            in_channels: 0,
-            out_channels: 0,
-            input_scratch: Vec::new(),
-            output_scrap: Vec::new(),
-            input_ptrs: Vec::new(),
-            output_ptrs: Vec::new(),
-            event_queues: Vec::new(),
-            param_changes: None,
-            event_list: None,
-            input_events: None,
-            output_queues: Vec::new(),
-            output_param_changes: None,
-            output_event_list: None,
-            output_events: None,
-            midi_map: None,
-            midi_mapping: None,
-            pending_reports: Vec::new(),
-            report_event_scratch: Vec::new(),
-            report_stats: MidiBridgeStats::new(),
-            dirty_notices: Rc::new(RefCell::new(DirtyNoticeQueue::new())),
-            param_notices: Rc::new(RefCell::new(ParamNoticeQueue::new())),
-            midi_stats: MidiBridgeStats::new(),
-            library,
-        }
+        let (control, audio) = dormant_faces(descriptor, params, cid, library);
+        Self { control, audio }
     }
+}
 
-    /// Channel count of the first audio bus in `dir` — `None` when the
-    /// component cannot describe it (`getBusInfo` not honored).
-    #[expect(unsafe_code)]
-    fn bus_channels(&self, dir: BusDirection) -> Option<usize> {
-        let component = self.component.as_ref()?;
-        // SAFETY: `component` is a live `IComponent`; `info` is a
-        // valid `BusInfo` out-param.
-        unsafe {
-            if component.getBusCount(sdk_enum_i32(MediaTypes_::kAudio), dir) < 1 {
-                return None;
-            }
-            let mut info = BusInfo {
-                mediaType: 0,
-                direction: 0,
-                channelCount: 0,
-                name: [0; 128],
-                busType: 0,
-                flags: 0,
-            };
-            if component.getBusInfo(sdk_enum_i32(MediaTypes_::kAudio), dir, 0, &raw mut info)
-                != kResultOk
-            {
-                return None;
-            }
-            // `channelCount` is plugin-reported — clamp before it
-            // multiplies the per-channel scratch at `prepare`.
-            usize::try_from(info.channelCount)
-                .ok()
-                .filter(|&n| n > 0)
-                .map(|n| n.min(MAX_SCAN_CHANNELS))
-        }
-    }
-
+impl Vst3ControlPlugin {
     /// Tears down the open editor view, if any: `removed()` then
     /// release the view and frame. The VST3 lifetime rule — a view
     /// must be `removed`ed and released before its controller can
@@ -2519,10 +2685,13 @@ impl Vst3Plugin {
         self.gui_parent = None;
         // The request route dies with the view — a stale `resizeView`
         // must meet the defined refusal, not an arbiter for a dead
-        // session. A shared `RefCell` borrow from an in-flight
-        // request is released before `close_view` can run, so a plain
-        // `borrow_mut` cannot panic here.
-        *self.gui_request_sink.borrow_mut() = None;
+        // session. A shared `Mutex` guard from an in-flight request
+        // is released before `close_view` can run, so a plain `lock`
+        // cannot deadlock here.
+        *self
+            .gui_request_sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         drop(self.plug_frame.take());
     }
 
@@ -2545,10 +2714,10 @@ impl Vst3Plugin {
     #[cfg(target_os = "windows")]
     #[expect(unsafe_code)]
     fn focus_host_window(
-        gui_parent: Option<(ParentLease, vst3::Steinberg::FIDString)>,
+        gui_parent: Option<ParentLease>,
         view: &ComPtr<IPlugView>,
     ) -> Result<(), HostError> {
-        let Some((parent, _platform)) = gui_parent else {
+        let Some(parent) = gui_parent else {
             return Err(HostError::Unsupported);
         };
         let hwnd = parent.payload() as *mut c_void;
@@ -2567,12 +2736,46 @@ impl Vst3Plugin {
     /// OS surface — the defined refusal.
     #[cfg(not(target_os = "windows"))]
     fn focus_host_window(
-        _gui_parent: Option<(ParentLease, vst3::Steinberg::FIDString)>,
+        _gui_parent: Option<ParentLease>,
         _view: &ComPtr<IPlugView>,
     ) -> Result<(), HostError> {
         Err(HostError::Unsupported)
     }
+}
 
+/// Channel count of the first audio bus in `dir` — `None` when the
+/// component cannot describe it (`getBusInfo` not honored).
+#[expect(unsafe_code)]
+fn bus_channel_count(component: &ComPtr<IComponent>, dir: BusDirection) -> Option<usize> {
+    // SAFETY: `component` is a live `IComponent`; `info` is a
+    // valid `BusInfo` out-param.
+    unsafe {
+        if component.getBusCount(sdk_enum_i32(MediaTypes_::kAudio), dir) < 1 {
+            return None;
+        }
+        let mut info = BusInfo {
+            mediaType: 0,
+            direction: 0,
+            channelCount: 0,
+            name: [0; 128],
+            busType: 0,
+            flags: 0,
+        };
+        if component.getBusInfo(sdk_enum_i32(MediaTypes_::kAudio), dir, 0, &raw mut info)
+            != kResultOk
+        {
+            return None;
+        }
+        // `channelCount` is plugin-reported — clamp before it
+        // multiplies the per-channel scratch at `prepare`.
+        usize::try_from(info.channelCount)
+            .ok()
+            .filter(|&n| n > 0)
+            .map(|n| n.min(MAX_SCAN_CHANNELS))
+    }
+}
+
+impl Vst3AudioPlugin {
     /// Builds the per-`prepare` channel objects `process` drives:
     /// read-only input param queues + `IParameterChanges`, their
     /// writable output mirrors for `outputParameterChanges`, the
@@ -2581,12 +2784,19 @@ impl Vst3Plugin {
     /// — `process` only clears/fills inside capacity (the module
     /// docs' no-allocation RT contract). Non-RT: allocation is legal
     /// here.
-    fn prepare_channels(&mut self) {
+    ///
+    /// `midi_mapping` is the controller's `IMidiMapping` clone taken
+    /// at `prepare_audio`; `routing` is the resolved param-id table
+    /// cloned out of the shared cell.
+    fn prepare_channels(
+        &mut self,
+        routing: &[ParamId],
+        midi_mapping: Option<&ComPtr<IMidiMapping>>,
+    ) {
         // One preallocated queue per declared param plus the
         // `IParameterChanges` shell — `process` only fills inside
         // capacity (the module docs' no-allocation RT contract).
-        self.event_queues = self
-            .routing_param_ids
+        self.event_queues = routing
             .iter()
             .map(|id| {
                 ComWrapper::new(BridgeParamQueue {
@@ -2613,8 +2823,7 @@ impl Vst3Plugin {
         // The writable mirror for `ProcessData.outputParameterChanges`
         // — same declared-param queue set, plugin-filled. Built once
         // here; `process` clears/collects inside capacity.
-        self.output_queues = self
-            .routing_param_ids
+        self.output_queues = routing
             .iter()
             .map(|id| {
                 ComWrapper::new(BridgeParamQueue {
@@ -2654,7 +2863,7 @@ impl Vst3Plugin {
         // Snapshot the `IMidiMapping` table off the RT path — the
         // plugin may change assignments between `prepare` calls, so
         // the capture repeats here rather than at `init`.
-        self.midi_map = self.midi_mapping.as_ref().map(MidiAssignmentTable::capture);
+        self.midi_map = midi_mapping.map(MidiAssignmentTable::capture);
         // Report collection buffers — reserved once; `process` pushes
         // inside capacity (defined drop past it).
         self.pending_reports.clear();
@@ -2792,13 +3001,19 @@ impl Vst3Plugin {
     }
 }
 
-impl Drop for Vst3Plugin {
-    /// Best-effort teardown while `library` (the last field) still
-    /// keeps the module mapped:
+impl Drop for Vst3ControlPlugin {
+    /// Best-effort teardown while `library` (the last shared field)
+    /// still keeps the module mapped:
     /// `setProcessing(false)` → `setActive(false)` → `terminate` on
     /// both objects. The fixture rejects `setActive(false)` while
     /// `Processing` and `terminate` while `Activated`, so the descent
     /// order is pinned.
+    ///
+    /// The COM pointers are cloned out of the shared cell once, then
+    /// driven outside the `objects` lock — the audio face may still
+    /// hold its own `processor` clone, but the cell's originals keep
+    /// every object alive until this `terminate` has run and the last
+    /// `Arc<Vst3Shared>` releases.
     #[expect(unsafe_code)]
     fn drop(&mut self) {
         // The VST3 view-lifetime rule pins this first: a view must be
@@ -2806,33 +3021,43 @@ impl Drop for Vst3Plugin {
         // `terminate` — `close_gui` may already have done it, so the
         // helper is a defined no-op then.
         self.close_view();
-        // SAFETY: each `Option` COM pointer is a live object owned by
-        // `self`; calls are skipped (not made) when absent.
+        let phase = self.shared.phase();
+        let (processor, component, controller, cps, single_component) = {
+            let objects = self.shared.objects();
+            (
+                objects.processor.clone(),
+                objects.component.clone(),
+                objects.controller.clone(),
+                (objects.component_cp.clone(), objects.controller_cp.clone()),
+                objects.single_component,
+            )
+        };
+        // SAFETY: each `Option` COM pointer is a live object kept alive
+        // by the shared cell and this clone; calls are skipped (not
+        // made) when absent.
         unsafe {
             // Each call's tresult is asserted in debug builds — the
             // fixture pins every legal descent transition to
             // `kResultOk`, so a declined step (a wrong order, a
             // non-compliant plugin) surfaces in tests while release
             // stays best-effort.
-            if self.phase == Phase::Processing
-                && let Some(processor) = &self.processor
+            if phase == Phase::Processing
+                && let Some(processor) = &processor
             {
                 let result = processor.setProcessing(0);
                 debug_assert_eq!(result, kResultOk, "setProcessing(false) declined");
             }
-            if self.phase >= Phase::Activated
-                && let Some(component) = &self.component
+            if phase >= Phase::Activated
+                && let Some(component) = &component
             {
                 let result = component.setActive(0);
                 debug_assert_eq!(result, kResultOk, "setActive(false) declined");
             }
-            if self.phase >= Phase::Initialized {
+            if phase >= Phase::Initialized {
                 // Release the component↔controller link while both
                 // objects are still live — the connection contract's
                 // own teardown order (disconnect before terminate).
-                if let (Some(c_cp), Some(e_cp)) =
-                    (self.component_cp.take(), self.controller_cp.take())
-                {
+                if let (Some(c_cp), Some(e_cp)) = cps {
                     let _ = e_cp.disconnect(c_cp.as_ptr());
                     let _ = c_cp.disconnect(e_cp.as_ptr());
                 }
@@ -2840,13 +3065,11 @@ impl Drop for Vst3Plugin {
                 // its own `terminate`; a single-component plugin
                 // shares the component's — terminating the shared
                 // object twice would decline the second call.
-                if !self.single_component
-                    && let Some(controller) = &self.controller
-                {
+                if !single_component && let Some(controller) = &controller {
                     let result = controller.terminate();
                     debug_assert_eq!(result, kResultOk, "controller.terminate declined");
                 }
-                if let Some(component) = &self.component {
+                if let Some(component) = &component {
                     let result = component.terminate();
                     debug_assert_eq!(result, kResultOk, "component.terminate declined");
                 }
@@ -3019,96 +3242,21 @@ fn map_process_context(
     Some(context)
 }
 
-impl PluginProcessor for Vst3Plugin {
-    /// `prepare` → `setActive(true)` → `setupProcessing` — in that
-    /// order, pinned by the component's `Activated` precondition —
-    /// then sizes every buffer the RT call needs: input bounce
-    /// scratch (`in_channels × max_frames`), output scrap, the
-    /// channel-pointer arrays and the param-change objects.
-    ///
-    /// **RT contract:** non-RT only — allocates.
-    ///
-    /// # Errors
-    ///
-    /// [`PrepareError::UnsupportedConfig`] when `max_frames` exceeds
-    /// the wire protocol's [`WIRE_MAX_FRAMES`] ceiling — the
-    /// negotiated bound sizes the scratch, so it is rejected before
-    /// it can drive an oversized allocation;
-    /// [`PrepareError::ActivationFailed`] when the instance is not
-    /// `Initialized` or `setActive`/`setupProcessing` declines.
-    #[expect(unsafe_code)]
-    fn prepare(
-        &mut self,
-        config: &ProcessConfig,
-        _context: &mut ProcessContext,
-    ) -> Result<(), PrepareError> {
-        if self.phase != Phase::Initialized {
-            return Err(PrepareError::ActivationFailed);
-        }
-        let (Some(component), Some(processor)) = (self.component.as_ref(), self.processor.as_ref())
-        else {
-            return Err(PrepareError::ActivationFailed);
-        };
-        // The negotiated bound sizes `input_scratch`/`output_scrap`
-        // below — reject above the wire ceiling before it can drive
-        // an oversized allocation (same bound the CLAP bridge pins).
-        if config.max_frames() > WIRE_MAX_FRAMES {
-            return Err(PrepareError::UnsupportedConfig);
-        }
-        // `max_frames` ≤ `WIRE_MAX_FRAMES` (8_192) — the `i32`
-        // conversion cannot fail.
-        let max_samples = i32::try_from(config.max_frames()).unwrap_or(i32::MAX);
-        // SAFETY: `component`/`processor` are live COM objects;
-        // `setup` is a valid `ProcessSetup` in-param for the call.
-        unsafe {
-            if component.setActive(1) != kResultOk {
-                return Err(PrepareError::ActivationFailed);
-            }
-            let mut setup = ProcessSetup {
-                processMode: sdk_enum_i32(ProcessModes_::kRealtime),
-                symbolicSampleSize: sdk_enum_i32(SymbolicSampleSizes_::kSample32),
-                maxSamplesPerBlock: max_samples,
-                sampleRate: f64::from(config.sample_rate().get()),
-            };
-            if processor.setupProcessing(&raw mut setup) != kResultOk {
-                // Roll the activation back so the component is left in
-                // a legal state — teardown requires `Initialized`.
-                let _ = component.setActive(0);
-                return Err(PrepareError::ActivationFailed);
-            }
-        }
-        self.phase = Phase::Activated;
-        self.max_frames = usize::try_from(config.max_frames()).unwrap_or(usize::MAX);
-        self.sample_rate = config.sample_rate().get();
-        let in_channels = self
-            .bus_channels(sdk_enum_i32(BusDirections_::kInput))
-            .unwrap_or(CHANNELS_PER_BUS);
-        let out_channels = self
-            .bus_channels(sdk_enum_i32(BusDirections_::kOutput))
-            .unwrap_or(CHANNELS_PER_BUS);
-        self.in_channels = in_channels;
-        self.out_channels = out_channels;
-        self.input_scratch = (0..in_channels)
-            .map(|_| vec![0.0; self.max_frames])
-            .collect();
-        self.output_scrap = (0..out_channels)
-            .map(|_| vec![0.0; self.max_frames])
-            .collect();
-        self.input_ptrs = vec![ptr::null_mut(); in_channels];
-        self.output_ptrs = vec![ptr::null_mut(); out_channels];
-        self.prepare_channels();
-        Ok(())
-    }
-
+impl Vst3AudioPlugin {
     /// `process` → `IAudioProcessor::process(ProcessData)` — see the
     /// module docs for the input bounce, direct output wiring, event
     /// queues and `processContext` mapping. Exactly one input bus and
     /// one output bus, `kSample32`, `kRealtime`.
     ///
+    /// Runs entirely on this face's own state: the local `processor`
+    /// clone taken at `prepare_audio`, the pre-sized scratch, and the
+    /// lock-free `phase` read — no shared-cell lock, so a control verb
+    /// on the UI thread cannot stall the RT path (rf#1316).
+    ///
     /// **RT contract:** RT-suitable — bounded copies into pre-sized
     /// scratch, no allocation, no blocking.
     #[expect(unsafe_code)]
-    fn process<I, O>(
+    fn process_buffers<I, O>(
         &mut self,
         inputs: &[I],
         outputs: &mut [O],
@@ -3121,7 +3269,7 @@ impl PluginProcessor for Vst3Plugin {
         O: BufferViewMut,
     {
         let error = || ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE);
-        if self.phase != Phase::Processing {
+        if self.shared.phase() != Phase::Processing {
             // `process` outside Processing — a defined rejection, not
             // a fabricated transition.
             return error();
@@ -3239,6 +3387,204 @@ impl PluginProcessor for Vst3Plugin {
         } else {
             error()
         }
+    }
+}
+
+impl ErasedAudioPlugin for Vst3AudioPlugin {
+    /// The processor half of `prepare` — `setupProcessing` plus the
+    /// RT scratch sizing. The control face's `prepare_control` has
+    /// already run `IComponent::setActive(1)`; on a `setupProcessing`
+    /// decline this rolls that activation back so the component is
+    /// left in a legal `Initialized` state, exactly as the combined
+    /// `prepare` did.
+    ///
+    /// **RT contract:** non-RT only — allocates.
+    ///
+    /// # Errors
+    ///
+    /// [`PrepareError::UnsupportedConfig`] when `max_frames` exceeds
+    /// the wire protocol's [`WIRE_MAX_FRAMES`] ceiling — the
+    /// negotiated bound sizes the scratch, so it is rejected before
+    /// it can drive an oversized allocation;
+    /// [`PrepareError::ActivationFailed`] when the instance is not
+    /// `Initialized` or `setupProcessing` declines.
+    #[expect(unsafe_code)]
+    fn prepare_audio(
+        &mut self,
+        config: &ProcessConfig,
+        _context: &mut ProcessContext,
+    ) -> Result<(), PrepareError> {
+        if self.shared.phase() != Phase::Initialized {
+            return Err(PrepareError::ActivationFailed);
+        }
+        // Clone the COM pointers this half needs out of the shared
+        // cell — non-RT, so the `objects` lock is uncontended here;
+        // the RT path never comes back through it.
+        let (component, processor, midi_mapping) = {
+            let objects = self.shared.objects();
+            (
+                objects.component.clone(),
+                objects.processor.clone(),
+                objects.midi_mapping.clone(),
+            )
+        };
+        let (Some(component), Some(processor)) = (component, processor) else {
+            return Err(PrepareError::ActivationFailed);
+        };
+        // The negotiated bound sizes `input_scratch`/`output_scrap`
+        // below — reject above the wire ceiling before it can drive
+        // an oversized allocation (same bound the CLAP bridge pins).
+        if config.max_frames() > WIRE_MAX_FRAMES {
+            return Err(PrepareError::UnsupportedConfig);
+        }
+        // `max_frames` ≤ `WIRE_MAX_FRAMES` (8_192) — the `i32`
+        // conversion cannot fail.
+        let max_samples = i32::try_from(config.max_frames()).unwrap_or(i32::MAX);
+        // SAFETY: `processor`/`component` are live COM objects;
+        // `setup` is a valid `ProcessSetup` in-param for the call.
+        unsafe {
+            let mut setup = ProcessSetup {
+                processMode: sdk_enum_i32(ProcessModes_::kRealtime),
+                symbolicSampleSize: sdk_enum_i32(SymbolicSampleSizes_::kSample32),
+                maxSamplesPerBlock: max_samples,
+                sampleRate: f64::from(config.sample_rate().get()),
+            };
+            if processor.setupProcessing(&raw mut setup) != kResultOk {
+                // Roll the activation back so the component is left in
+                // a legal state — teardown requires `Initialized`.
+                let _ = component.setActive(0);
+                return Err(PrepareError::ActivationFailed);
+            }
+        }
+        self.shared.set_phase(Phase::Activated);
+        self.max_frames = usize::try_from(config.max_frames()).unwrap_or(usize::MAX);
+        self.sample_rate = config.sample_rate().get();
+        let in_channels = bus_channel_count(&component, sdk_enum_i32(BusDirections_::kInput))
+            .unwrap_or(CHANNELS_PER_BUS);
+        let out_channels = bus_channel_count(&component, sdk_enum_i32(BusDirections_::kOutput))
+            .unwrap_or(CHANNELS_PER_BUS);
+        self.in_channels = in_channels;
+        self.out_channels = out_channels;
+        self.input_scratch = (0..in_channels)
+            .map(|_| vec![0.0; self.max_frames])
+            .collect();
+        self.output_scrap = (0..out_channels)
+            .map(|_| vec![0.0; self.max_frames])
+            .collect();
+        self.input_ptrs = vec![ptr::null_mut(); in_channels];
+        self.output_ptrs = vec![ptr::null_mut(); out_channels];
+        let routing = self.shared.routing_param_ids();
+        self.prepare_channels(&routing, midi_mapping.as_ref());
+        // Publish the local `processor` clone the RT path drives —
+        // held for the `Activated`/`Processing` window and released
+        // at `deactivate_audio`.
+        self.processor = Some(processor);
+        Ok(())
+    }
+
+    /// `process_host` → `IAudioProcessor::process(ProcessData)` — the
+    /// RT entry the runner's command thread owns.
+    ///
+    /// **RT contract:** RT-suitable — bounded copies into pre-sized
+    /// scratch, no allocation, no blocking.
+    fn process_host(
+        &mut self,
+        inputs: &[HostInput<'_>],
+        outputs: &mut [HostOutput<'_>],
+        events: EventList<'_>,
+        transport: Option<TransportInfo>,
+        context: &mut ProcessContext,
+    ) -> ProcessResult {
+        self.process_buffers(inputs, outputs, events, transport, context)
+    }
+
+    /// `start_processing` → `setProcessing(true)` (`Activated` →
+    /// `Processing`).
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::PluginFailed`] when the instance is not activated
+    /// or `setProcessing` declines.
+    #[expect(unsafe_code)]
+    fn start_processing(&mut self) -> Result<(), HostError> {
+        if self.shared.phase() != Phase::Activated {
+            return Err(HostError::PluginFailed);
+        }
+        let Some(processor) = self.processor.as_ref() else {
+            return Err(HostError::PluginFailed);
+        };
+        // SAFETY: `processor` is a live `IAudioProcessor`.
+        if unsafe { processor.setProcessing(1) } == kResultOk {
+            self.shared.set_phase(Phase::Processing);
+            Ok(())
+        } else {
+            Err(HostError::PluginFailed)
+        }
+    }
+
+    /// `stop_processing` → `setProcessing(false)` (`Processing` →
+    /// `Activated`).
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::PluginFailed`] — advisory; the lifecycle has
+    /// already left `Processing` or `setProcessing` declined.
+    #[expect(unsafe_code)]
+    fn stop_processing(&mut self) -> Result<(), HostError> {
+        if self.shared.phase() != Phase::Processing {
+            return Err(HostError::PluginFailed);
+        }
+        let Some(processor) = self.processor.as_ref() else {
+            return Err(HostError::PluginFailed);
+        };
+        // SAFETY: `processor` is a live `IAudioProcessor`.
+        if unsafe { processor.setProcessing(0) } == kResultOk {
+            self.shared.set_phase(Phase::Activated);
+            Ok(())
+        } else {
+            Err(HostError::PluginFailed)
+        }
+    }
+
+    /// The audio half of `deactivate` — releases the RT scratch and
+    /// the local `processor` clone. The control face's
+    /// `deactivate_control` runs after this and performs the
+    /// `IComponent::setActive(0)` + phase descent, matching the order
+    /// [`FacesPlugin`](ruviform_plugin_core) `deactivate` uses.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::PluginFailed`] when the instance is not `Activated`.
+    fn deactivate_audio(&mut self) -> Result<(), HostError> {
+        if self.shared.phase() != Phase::Activated {
+            return Err(HostError::PluginFailed);
+        }
+        self.max_frames = 0;
+        self.sample_rate = 0;
+        self.in_channels = 0;
+        self.out_channels = 0;
+        self.input_scratch = Vec::new();
+        self.output_scrap = Vec::new();
+        self.input_ptrs = Vec::new();
+        self.output_ptrs = Vec::new();
+        self.param_changes = None;
+        self.event_queues = Vec::new();
+        self.input_events = None;
+        self.event_list = None;
+        self.output_param_changes = None;
+        self.output_queues = Vec::new();
+        self.output_events = None;
+        self.output_event_list = None;
+        self.midi_map = None;
+        self.report_event_scratch = Vec::new();
+        self.processor = None;
+        Ok(())
     }
 
     /// Moves the reports collected from the plugin's
@@ -3869,7 +4215,7 @@ fn restore_component_state(
     state_result(unsafe { controller.setState(ctrl_in_ptr.as_ptr()) })
 }
 
-impl Plugin for Vst3Plugin {
+impl ErasedControlPlugin for Vst3ControlPlugin {
     fn descriptor(&self) -> PluginDescriptor {
         self.descriptor
     }
@@ -3878,10 +4224,23 @@ impl Plugin for Vst3Plugin {
         self.params
     }
 
+    /// `enumerate_parameters` → `scan_parameter_rows` on the live
+    /// controller, then publishes the resolved routing ids into the
+    /// shared cell the audio face's `prepare_channels` reads (the
+    /// [`Vst3Shared::routing_param_ids`] hand-off — non-RT both ends).
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::PluginFailed`] before `init` or when the scan
+    /// declines.
     fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
-        let controller = self.controller.as_ref().ok_or(HostError::PluginFailed)?;
+        let controller = self.shared.objects().controller.clone();
+        let controller = controller.as_ref().ok_or(HostError::PluginFailed)?;
         let rows = scan_parameter_rows(controller)?;
-        self.routing_param_ids = rows.iter().map(|row| row.id).collect();
+        self.shared
+            .set_routing_param_ids(rows.iter().map(|row| row.id).collect());
         Ok(rows)
     }
 
@@ -3900,6 +4259,12 @@ impl Plugin for Vst3Plugin {
     /// → `initialize(context)` (once for a shared object) →
     /// `setComponentHandler`. `create()` never instantiates.
     ///
+    /// The live COM objects are published into [`Vst3Shared::objects`]
+    /// on success — the audio face clones `processor`/`component`/
+    /// `midi_mapping` out at `prepare_audio`, and `Drop` reads them for
+    /// the lifecycle descent. A failed `init` leaves the cell empty
+    /// and the phase `Dormant`, exactly like the combined instance.
+    ///
     /// **RT contract:** non-RT only — instantiates the COM objects.
     ///
     /// # Errors
@@ -3909,10 +4274,10 @@ impl Plugin for Vst3Plugin {
     /// best-effort `terminate`d and released before returning.
     #[expect(unsafe_code)]
     fn init(&mut self) -> Result<(), HostError> {
-        if self.phase != Phase::Dormant {
+        if self.shared.phase() != Phase::Dormant {
             return Err(HostError::PluginFailed);
         }
-        let Some(factory) = self.library.factory.as_ref() else {
+        let Some(factory) = self.shared.library.factory.as_ref() else {
             return Err(HostError::PluginFailed);
         };
         // SAFETY: `factory` is a live `IPluginFactory`; out-params are
@@ -3956,8 +4321,8 @@ impl Plugin for Vst3Plugin {
                 return Err(HostError::PluginFailed);
             }
             let handler = ComWrapper::new(BridgeComponentHandler::new(
-                Rc::clone(&self.dirty_notices),
-                Rc::clone(&self.param_notices),
+                Arc::clone(&self.dirty_notices),
+                Arc::clone(&self.param_notices),
             ));
             let Some(handler_ptr) = handler.to_com_ptr::<IComponentHandler>() else {
                 if !single_component {
@@ -3978,21 +4343,21 @@ impl Plugin for Vst3Plugin {
             // directions — a controller that never sees its component
             // can legitimately refuse `createView`. Single-component
             // plugins expose no pair to connect.
+            let mut component_cp = None;
+            let mut controller_cp = None;
             if !single_component {
-                let component_cp = component.cast::<IConnectionPoint>();
-                let controller_cp = controller.cast::<IConnectionPoint>();
-                if let (Some(c_cp), Some(e_cp)) = (component_cp, controller_cp) {
-                    if c_cp.connect(e_cp.as_ptr()) != kResultOk
-                        || e_cp.connect(c_cp.as_ptr()) != kResultOk
-                    {
-                        let _ = e_cp.disconnect(c_cp.as_ptr());
-                        let _ = c_cp.disconnect(e_cp.as_ptr());
+                let c_cp = component.cast::<IConnectionPoint>();
+                let e_cp = controller.cast::<IConnectionPoint>();
+                if let (Some(c), Some(e)) = (c_cp, e_cp) {
+                    if c.connect(e.as_ptr()) != kResultOk || e.connect(c.as_ptr()) != kResultOk {
+                        let _ = e.disconnect(c.as_ptr());
+                        let _ = c.disconnect(e.as_ptr());
                         let _ = controller.terminate();
                         let _ = component.terminate();
                         return Err(HostError::PluginFailed);
                     }
-                    self.component_cp = Some(c_cp);
-                    self.controller_cp = Some(e_cp);
+                    component_cp = Some(c);
+                    controller_cp = Some(e);
                 }
             }
             // `IMidiMapping` lives on the edit controller (a
@@ -4002,102 +4367,95 @@ impl Plugin for Vst3Plugin {
             // ordinary event path.
             let midi_mapping = controller.cast::<IMidiMapping>();
             let bus_cache = enumerate_bus_table(&component, &processor);
-            self.component = Some(component);
-            self.processor = Some(processor);
-            self.controller = Some(controller);
+            // Publish the live objects into the shared cell — the audio
+            // face clones `processor`/`component`/`midi_mapping` out at
+            // `prepare_audio`, `Drop` reads them for teardown. The host
+            // context must outlive the plugin objects — the plugin may
+            // retain it past `initialize`, so `host_app` publishes last
+            // (its `ComPtr` keeps the bridge object alive).
+            {
+                let mut objects = self.shared.objects();
+                objects.component = Some(component);
+                objects.processor = Some(processor);
+                objects.controller = Some(controller);
+                objects.single_component = single_component;
+                objects.handler = Some(handler_ptr);
+                objects.component_cp = component_cp;
+                objects.controller_cp = controller_cp;
+                objects.midi_mapping = midi_mapping;
+                objects.host_app = host_app.to_com_ptr::<IHostApplication>();
+            }
             self.bus_cache = bus_cache;
-            self.single_component = single_component;
-            self.handler = Some(handler_ptr);
-            self.midi_mapping = midi_mapping;
-            // The host context must outlive the plugin objects — the
-            // plugin may retain it past `initialize`.
-            self.host_app = host_app.to_com_ptr::<IHostApplication>();
-            self.phase = Phase::Initialized;
+            self.shared.set_phase(Phase::Initialized);
             Ok(())
         }
     }
 
-    /// `start_processing` → `setProcessing(true)` (`Activated` →
-    /// `Processing`).
+    /// The control half of `prepare` — `IComponent::setActive(1)`, the
+    /// plugin-entry activation the audio face cannot reach. Runs after
+    /// `init` (`Initialized`) and before the runner calls
+    /// `prepare_audio`; the negotiated `max_frames` ceiling is rejected
+    /// here, ahead of activation, matching the combined `prepare`'s
+    /// ordering.
     ///
     /// **RT contract:** non-RT only.
     ///
     /// # Errors
     ///
-    /// [`HostError::PluginFailed`] when the instance is not activated
-    /// or `setProcessing` declines.
+    /// [`PrepareError::UnsupportedConfig`] when `max_frames` exceeds
+    /// the wire protocol's [`WIRE_MAX_FRAMES`] ceiling;
+    /// [`PrepareError::ActivationFailed`] when the instance is not
+    /// `Initialized`, the component is absent, or `setActive` declines.
     #[expect(unsafe_code)]
-    fn start_processing(&mut self) -> Result<(), HostError> {
-        if self.phase != Phase::Activated {
-            return Err(HostError::PluginFailed);
+    fn prepare_control(&mut self, config: &ProcessConfig) -> Result<(), PrepareError> {
+        if self.shared.phase() != Phase::Initialized {
+            return Err(PrepareError::ActivationFailed);
         }
-        let Some(processor) = self.processor.as_ref() else {
-            return Err(HostError::PluginFailed);
+        let component = self.shared.objects().component.clone();
+        let Some(component) = component else {
+            return Err(PrepareError::ActivationFailed);
         };
-        // SAFETY: `processor` is a live `IAudioProcessor`.
-        if unsafe { processor.setProcessing(1) } == kResultOk {
-            self.phase = Phase::Processing;
-            Ok(())
-        } else {
-            Err(HostError::PluginFailed)
+        // The negotiated bound sizes the audio scratch `prepare_audio`
+        // allocates — reject above the wire ceiling before activation
+        // (the combined `prepare` checked this ahead of `setActive`).
+        if config.max_frames() > WIRE_MAX_FRAMES {
+            return Err(PrepareError::UnsupportedConfig);
         }
+        // SAFETY: `component` is a live `IComponent` kept alive by the
+        // shared cell and this clone.
+        if unsafe { component.setActive(1) } != kResultOk {
+            return Err(PrepareError::ActivationFailed);
+        }
+        Ok(())
     }
 
-    /// `stop_processing` → `setProcessing(false)` (`Processing` →
-    /// `Activated`).
+    /// The control half of `deactivate` — `IComponent::setActive(0)`
+    /// and the `Activated → Initialized` descent. Runs after the audio
+    /// face's `deactivate_audio` has released the processor and RT
+    /// scratch (the [`FacesPlugin`](ruviform_plugin_core) order), so
+    /// the component is no longer processing when it deactivates.
     ///
     /// **RT contract:** non-RT only.
     ///
     /// # Errors
     ///
-    /// [`HostError::PluginFailed`] — advisory; the lifecycle has
-    /// already left `Processing` or `setProcessing` declined.
+    /// [`HostError::PluginFailed`] when the instance is not `Activated`
+    /// or `setActive` declines.
     #[expect(unsafe_code)]
-    fn stop_processing(&mut self) -> Result<(), HostError> {
-        if self.phase != Phase::Processing {
+    fn deactivate_control(&mut self) -> Result<(), HostError> {
+        if self.shared.phase() != Phase::Activated {
             return Err(HostError::PluginFailed);
         }
-        let Some(processor) = self.processor.as_ref() else {
+        let component = self.shared.objects().component.clone();
+        let Some(component) = component else {
             return Err(HostError::PluginFailed);
         };
-        // SAFETY: `processor` is a live `IAudioProcessor`.
-        if unsafe { processor.setProcessing(0) } == kResultOk {
-            self.phase = Phase::Activated;
-            Ok(())
-        } else {
-            Err(HostError::PluginFailed)
-        }
-    }
-
-    #[expect(unsafe_code)]
-    fn deactivate(&mut self) -> Result<(), HostError> {
-        if self.phase != Phase::Activated {
-            return Err(HostError::PluginFailed);
-        }
-        let component = self.component.as_ref().ok_or(HostError::PluginFailed)?;
-        // SAFETY: the component is live and no longer processing.
+        // SAFETY: `component` is a live `IComponent`; the audio face has
+        // already stopped processing and released its scratch.
         if unsafe { component.setActive(0) } != kResultOk {
             return Err(HostError::PluginFailed);
         }
-        self.phase = Phase::Initialized;
-        self.max_frames = 0;
-        self.sample_rate = 0;
-        self.in_channels = 0;
-        self.out_channels = 0;
-        self.input_scratch = Vec::new();
-        self.output_scrap = Vec::new();
-        self.input_ptrs = Vec::new();
-        self.output_ptrs = Vec::new();
-        self.param_changes = None;
-        self.event_queues = Vec::new();
-        self.input_events = None;
-        self.event_list = None;
-        self.output_param_changes = None;
-        self.output_queues = Vec::new();
-        self.output_events = None;
-        self.output_event_list = None;
-        self.midi_map = None;
-        self.report_event_scratch = Vec::new();
+        self.shared.set_phase(Phase::Initialized);
         Ok(())
     }
 
@@ -4116,16 +4474,23 @@ impl Plugin for Vst3Plugin {
     /// state failure; [`HostError::Unsupported`] when the plugin
     /// answers `kNotImplemented` — the honest capability decline.
     fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
-        if self.phase < Phase::Initialized {
+        if self.shared.phase() < Phase::Initialized {
             // Same bad-state convention as `open_gui` — the state
             // verbs are only legal on an initialized component.
             return Err(HostError::PluginFailed);
         }
-        let Some(component) = self.component.as_ref() else {
+        let (component, controller, single_component) = {
+            let objects = self.shared.objects();
+            (
+                objects.component.clone(),
+                objects.controller.clone(),
+                objects.single_component,
+            )
+        };
+        let Some(component) = component else {
             return Err(HostError::PluginFailed);
         };
-        let (comp, ctrl) =
-            save_component_state(component, self.controller.as_ref(), self.single_component)?;
+        let (comp, ctrl) = save_component_state(&component, controller.as_ref(), single_component)?;
         Ok(frame_state(&comp, &ctrl))
     }
 
@@ -4144,18 +4509,21 @@ impl Plugin for Vst3Plugin {
     /// short to be this adapter's framing are foreign state and are
     /// delegated to the plugin unchanged.
     fn restore_state(&mut self, state: &[u8]) -> Result<(), HostError> {
-        if self.phase < Phase::Initialized {
+        if self.shared.phase() < Phase::Initialized {
             return Err(HostError::PluginFailed);
         }
-        let Some(component) = self.component.as_ref() else {
+        let (component, controller, single_component) = {
+            let objects = self.shared.objects();
+            (
+                objects.component.clone(),
+                objects.controller.clone(),
+                objects.single_component,
+            )
+        };
+        let Some(component) = component else {
             return Err(HostError::PluginFailed);
         };
-        restore_component_state(
-            component,
-            self.controller.as_ref(),
-            self.single_component,
-            state,
-        )
+        restore_component_state(&component, controller.as_ref(), single_component, state)
     }
 
     /// `state_capture_capability` — `Declared` only when the live
@@ -4164,13 +4532,14 @@ impl Plugin for Vst3Plugin {
     /// other ruviform-private seams and uninitialized instances never
     /// promote to `Declared`.
     fn state_capture_capability(&self) -> StateCaptureCapability {
-        if self.phase < Phase::Initialized {
+        if self.shared.phase() < Phase::Initialized {
             return StateCaptureCapability::unsupported();
         }
-        let Some(component) = self.component.as_ref() else {
+        let component = self.shared.objects().component.clone();
+        let Some(component) = component else {
             return StateCaptureCapability::unsupported();
         };
-        if capture_seam(component).is_some() {
+        if capture_seam(&component).is_some() {
             StateCaptureCapability::declared()
         } else {
             StateCaptureCapability::unsupported()
@@ -4190,13 +4559,14 @@ impl Plugin for Vst3Plugin {
     /// the encoding itself cannot be represented.
     #[expect(unsafe_code)]
     fn begin_state_capture(&mut self, context: StateCaptureContext) -> Result<(), HostError> {
-        if self.phase < Phase::Initialized {
+        if self.shared.phase() < Phase::Initialized {
             return Err(HostError::PluginFailed);
         }
-        let Some(component) = self.component.as_ref() else {
+        let component = self.shared.objects().component.clone();
+        let Some(component) = component else {
             return Err(HostError::PluginFailed);
         };
-        let Some(seam) = capture_seam(component) else {
+        let Some(seam) = capture_seam(&component) else {
             return Err(HostError::Unsupported);
         };
         let token = context.token();
@@ -4238,7 +4608,7 @@ impl Plugin for Vst3Plugin {
         &mut self,
         context: StateCaptureContext,
     ) -> Result<StateCaptureResponse, HostError> {
-        if self.phase < Phase::Initialized {
+        if self.shared.phase() < Phase::Initialized {
             return Err(HostError::PluginFailed);
         }
         let token = context.token();
@@ -4249,10 +4619,11 @@ impl Plugin for Vst3Plugin {
             return Err(HostError::InvalidValue);
         };
         {
-            let Some(component) = self.component.as_ref() else {
+            let component = self.shared.objects().component.clone();
+            let Some(component) = component else {
                 return Err(HostError::PluginFailed);
             };
-            let Some(seam) = capture_seam(component) else {
+            let Some(seam) = capture_seam(&component) else {
                 return Err(HostError::Unsupported);
             };
             let mut echo_generation = 0_u64;
@@ -4295,8 +4666,9 @@ impl Plugin for Vst3Plugin {
     /// `docs/designs/issue-389-vst3-l0-editor-attach.md` D1/D4/D6).
     ///
     /// **Thread contract:** non-RT — must run on the thread owning
-    /// the parent HWND's message pump (the L0 caller's UI thread);
-    /// the adapter owns no pump and spawns no thread.
+    /// the parent HWND's message pump (the L0 caller's UI thread, or
+    /// the runner's marshaled UI thread); the adapter owns no pump and
+    /// spawns no thread.
     ///
     /// # Errors
     ///
@@ -4306,7 +4678,7 @@ impl Plugin for Vst3Plugin {
     /// exists or the platform type is unsupported.
     #[expect(unsafe_code)]
     fn open_gui(&mut self, parent: ParentLease) -> Result<GuiHandle, HostError> {
-        if self.phase < Phase::Initialized {
+        if self.shared.phase() < Phase::Initialized {
             // `createView` is only legal on an initialized
             // controller — the same bad-state convention as
             // `init`/`start_processing` misuse.
@@ -4321,16 +4693,17 @@ impl Plugin for Vst3Plugin {
         let Some(platform) = EDITOR_PLATFORM_TYPE else {
             return Err(HostError::Unsupported);
         };
-        let Some(controller) = self.controller.as_ref() else {
+        let controller = self.shared.objects().controller.clone();
+        let Some(controller) = controller else {
             // `phase >= Initialized` implies `controller` — defensive
             // only (an empty `else` would hide a broken invariant).
             return Err(HostError::PluginFailed);
         };
-        // SAFETY: `controller` is a live `IEditController` owned by
-        // `self`; all calls run on the caller's UI thread per the doc
-        // contract. `createView` returns an owned interface pointer
-        // (or null) and COM objects released on scope exit below
-        // leak nothing.
+        // SAFETY: `controller` is a live `IEditController` kept alive
+        // by the shared cell and this clone; all calls run on the
+        // caller's UI thread per the doc contract. `createView`
+        // returns an owned interface pointer (or null) and COM objects
+        // released on scope exit below leak nothing.
         let view = unsafe { ComPtr::from_raw(controller.createView(ViewType::kEditor)) };
         let Some(view) = view else {
             // `createView` null — the plugin ships no editor.
@@ -4340,7 +4713,7 @@ impl Plugin for Vst3Plugin {
             return Err(HostError::Unsupported);
         }
         let frame_wrapper = ComWrapper::new(BridgePlugFrame {
-            request_sink: Rc::clone(&self.gui_request_sink),
+            request_sink: Arc::clone(&self.gui_request_sink),
         });
         let Some(frame) = frame_wrapper.to_com_ptr::<IPlugFrame>() else {
             return Err(HostError::PluginFailed);
@@ -4358,7 +4731,7 @@ impl Plugin for Vst3Plugin {
         }
         self.gui_seq = self.gui_seq.wrapping_add(1);
         self.plug_frame = Some(frame);
-        self.gui_parent = Some((parent, platform));
+        self.gui_parent = Some(parent);
         self.gui_attached = true;
         self.view = Some(view);
         Ok(GuiHandle::new(self.gui_seq))
@@ -4432,7 +4805,7 @@ impl Plugin for Vst3Plugin {
         let Some(view) = self.view.as_ref() else {
             return Err(HostError::Unsupported);
         };
-        let Some((parent, platform)) = self.gui_parent else {
+        let Some(parent) = self.gui_parent else {
             return Err(HostError::PluginFailed);
         };
         if visible == self.gui_attached {
@@ -4451,6 +4824,11 @@ impl Plugin for Vst3Plugin {
         {
             return Err(HostError::PluginFailed);
         }
+        // The re-attach platform is the same surface `open_gui` used —
+        // re-derived, never stored (the `FIDString` is a raw pointer).
+        let Some(platform) = EDITOR_PLATFORM_TYPE else {
+            return Err(HostError::Unsupported);
+        };
         let parent_ptr = parent.payload() as *mut c_void;
         // SAFETY: live `IPlugView` + live parent HWND on the caller's
         // UI thread — the same contract `open_gui` runs under.
@@ -4490,12 +4868,12 @@ impl Plugin for Vst3Plugin {
         if unsafe { view.attached(parent_ptr, platform) } != kResultOk {
             // Best-effort restore: a declined re-parent must not
             // strand the view detached under a dead lease.
-            if let Some((old_parent, _)) = previous {
+            if let Some(old_parent) = previous {
                 let _ = unsafe { view.attached(old_parent.payload() as *mut c_void, platform) };
             }
             return Err(HostError::PluginFailed);
         }
-        self.gui_parent = Some((parent, platform));
+        self.gui_parent = Some(parent);
         self.gui_attached = true;
         Ok(())
     }
@@ -4640,36 +5018,233 @@ impl Plugin for Vst3Plugin {
         Ok(())
     }
 
-    /// `set_gui_request_sink` — stores the session-installed route
-    /// in the shared cell `BridgePlugFrame` reads on `resizeView`
-    /// (Issue #873). `try_borrow_mut` is the defined guard against a
+    /// `set_gui_request_sink` — stores the session-installed route in
+    /// the shared cell `BridgePlugFrame` reads on `resizeView`
+    /// (Issue #873). `try_lock` is the defined guard against a
     /// re-entrant install while a request is in flight.
     fn set_gui_request_sink(&mut self, sink: Option<Box<GuiRequestSink>>) {
-        if let Ok(mut slot) = self.gui_request_sink.try_borrow_mut() {
+        if let Ok(mut slot) = self.gui_request_sink.try_lock() {
             *slot = sink;
         }
     }
 
     /// `drain_dirty_notices` — moves the shared queue's pending
     /// plugin→host dirty notifications into `out` (Issue #891). A
-    /// `borrow_mut` conflict means a plugin handler call is in flight
-    /// on this thread — the queued notices survive for the next pull,
-    /// so the drain yields nothing rather than panicking.
+    /// `try_lock` conflict means a plugin handler call is in flight on
+    /// the plugin's thread — the queued notices survive for the next
+    /// pull, so the drain yields nothing rather than blocking.
     fn drain_dirty_notices(&mut self, out: &mut Vec<DirtyNotice>) {
-        if let Ok(mut queue) = self.dirty_notices.try_borrow_mut() {
+        if let Ok(mut queue) = self.dirty_notices.try_lock() {
             queue.drain(out);
         }
     }
 
     /// `drain_param_notices` — moves the shared queue's pending
     /// plugin→host param reports into `out` (Issue #912) under the
-    /// same rule as `drain_dirty_notices`: a `borrow_mut` conflict
+    /// same rule as `drain_dirty_notices`: a `try_lock` conflict
     /// leaves the notices queued for the next pull and yields
     /// nothing.
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
-        if let Ok(mut queue) = self.param_notices.try_borrow_mut() {
+        if let Ok(mut queue) = self.param_notices.try_lock() {
             queue.drain(out);
         }
+    }
+}
+
+impl PluginProcessor for Vst3Plugin {
+    /// `prepare` → control `setActive(1)` then audio
+    /// `setupProcessing` + scratch sizing — the same order the
+    /// combined `prepare` ran, split across the two faces exactly as
+    /// [`FacesPlugin`](ruviform_plugin_core) delegates it. The
+    /// in-process single thread calls them back-to-back, so the
+    /// ordering guarantee is unchanged.
+    ///
+    /// **RT contract:** non-RT only — allocates.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`PrepareError`] from whichever half declines.
+    fn prepare(
+        &mut self,
+        config: &ProcessConfig,
+        context: &mut ProcessContext,
+    ) -> Result<(), PrepareError> {
+        self.control.prepare_control(config)?;
+        self.audio.prepare_audio(config, context)
+    }
+
+    /// `process` → `IAudioProcessor::process(ProcessData)` on the audio
+    /// face — see [`Vst3AudioPlugin::process_buffers`] for the input
+    /// bounce, direct output wiring, event queues and `processContext`
+    /// mapping. Exactly one input bus and one output bus,
+    /// `kSample32`, `kRealtime`.
+    ///
+    /// **RT contract:** RT-suitable — bounded copies into pre-sized
+    /// scratch, no allocation, no blocking.
+    fn process<I, O>(
+        &mut self,
+        inputs: &[I],
+        outputs: &mut [O],
+        events: EventList<'_>,
+        transport: Option<TransportInfo>,
+        context: &mut ProcessContext,
+    ) -> ProcessResult
+    where
+        I: BufferView,
+        O: BufferViewMut,
+    {
+        self.audio
+            .process_buffers(inputs, outputs, events, transport, context)
+    }
+
+    /// Drains plugin→host reports queued by `process` calls — the
+    /// audio face's `pending_reports`.
+    ///
+    /// **RT contract:** non-RT only — the `out` append may allocate.
+    fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
+        self.audio.drain_output_reports(out);
+    }
+}
+
+impl Plugin for Vst3Plugin {
+    fn descriptor(&self) -> PluginDescriptor {
+        self.control.descriptor()
+    }
+
+    fn params(&self) -> &[ParamInfo] {
+        self.control.params()
+    }
+
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        self.control.enumerate_parameters()
+    }
+
+    fn buses(&self) -> Option<&[BusDescriptor]> {
+        self.control.buses()
+    }
+
+    /// `process_host` — the RT entry the host invokes per block.
+    /// Forwards straight to the audio face's `process_buffers`, no
+    /// erased-view bridging allocation (the same direct path
+    /// [`FacesPlugin`](ruviform_plugin_core) takes).
+    ///
+    /// **RT contract:** RT-suitable — bounded copies into pre-sized
+    /// scratch, no allocation, no blocking.
+    fn process_host(
+        &mut self,
+        inputs: &[HostInput<'_>],
+        outputs: &mut [HostOutput<'_>],
+        events: EventList<'_>,
+        transport: Option<TransportInfo>,
+        context: &mut ProcessContext,
+    ) -> ProcessResult {
+        self.audio
+            .process_buffers(inputs, outputs, events, transport, context)
+    }
+
+    fn init(&mut self) -> Result<(), HostError> {
+        self.control.init()
+    }
+
+    fn start_processing(&mut self) -> Result<(), HostError> {
+        self.audio.start_processing()
+    }
+
+    fn stop_processing(&mut self) -> Result<(), HostError> {
+        self.audio.stop_processing()
+    }
+
+    /// `deactivate` → audio `deactivate_audio` (processor + scratch
+    /// release) then control `deactivate_control` (`setActive(0)` +
+    /// phase descent) — the [`FacesPlugin`](ruviform_plugin_core)
+    /// order, preserved on the single in-process thread.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`HostError`] from whichever half declines; on an
+    /// audio-half failure the control half is skipped (the component
+    /// stays `Activated`, matching the combined `deactivate`'s early
+    /// return on a non-`Activated` phase).
+    fn deactivate(&mut self) -> Result<(), HostError> {
+        self.audio.deactivate_audio()?;
+        self.control.deactivate_control()
+    }
+
+    fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
+        self.control.save_state()
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), HostError> {
+        self.control.restore_state(state)
+    }
+
+    fn state_capture_capability(&self) -> StateCaptureCapability {
+        self.control.state_capture_capability()
+    }
+
+    fn begin_state_capture(&mut self, context: StateCaptureContext) -> Result<(), HostError> {
+        self.control.begin_state_capture(context)
+    }
+
+    fn capture_state_with_agreement(
+        &mut self,
+        context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError> {
+        self.control.capture_state_with_agreement(context)
+    }
+
+    fn open_gui(&mut self, parent: ParentLease) -> Result<GuiHandle, HostError> {
+        self.control.open_gui(parent)
+    }
+
+    fn close_gui(&mut self) -> Result<(), HostError> {
+        self.control.close_gui()
+    }
+
+    fn set_gui_size(&mut self, size: GuiSize) -> Result<(), HostError> {
+        self.control.set_gui_size(size)
+    }
+
+    fn set_gui_visibility(&mut self, visible: bool) -> Result<(), HostError> {
+        self.control.set_gui_visibility(visible)
+    }
+
+    fn set_gui_parent(&mut self, parent: ParentLease) -> Result<(), HostError> {
+        self.control.set_gui_parent(parent)
+    }
+
+    fn set_gui_focus(&mut self, focused: bool) -> Result<(), HostError> {
+        self.control.set_gui_focus(focused)
+    }
+
+    fn send_gui_key(&mut self, event: GuiKeyEvent) -> Result<(), HostError> {
+        self.control.send_gui_key(event)
+    }
+
+    fn set_gui_focus_target(&mut self, target: GuiFocusTarget) -> Result<(), HostError> {
+        self.control.set_gui_focus_target(target)
+    }
+
+    fn set_gui_popup(&mut self, kind: GuiPopupKind, open: bool) -> Result<(), HostError> {
+        self.control.set_gui_popup(kind, open)
+    }
+
+    fn set_gui_request_sink(&mut self, sink: Option<Box<GuiRequestSink>>) {
+        self.control.set_gui_request_sink(sink);
+    }
+
+    fn drain_gui_requests(&mut self, out: &mut Vec<GuiRequest>) {
+        self.control.drain_gui_requests(out);
+    }
+
+    fn drain_dirty_notices(&mut self, out: &mut Vec<DirtyNotice>) {
+        self.control.drain_dirty_notices(out);
+    }
+
+    fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
+        self.control.drain_param_notices(out);
     }
 }
 
@@ -4795,6 +5370,18 @@ mod tests {
     use std::rc::Rc;
     use vst3::ComRef;
     use vst3::Steinberg::Vst::RoutingInfo;
+
+    /// rf#1316: the control face is the object the runner marshals to
+    /// the UI thread — it must be `Send`. `create_faces` already
+    /// enforces this by boxing it as `Box<dyn ErasedControlPlugin>`
+    /// (`ErasedControlPlugin: Send`), but pin the concrete type so a
+    /// future `!Send` field (`Rc`, a stored `FIDString`, …) fails
+    /// compilation here rather than silently breaking the marshal.
+    #[test]
+    fn control_face_is_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Vst3ControlPlugin>();
+    }
 
     const FRAMES: usize = 64;
     const FRAMES_U32: u32 = 64;
@@ -5286,7 +5873,7 @@ mod tests {
             factory.cid,
             Arc::clone(&factory.library),
         );
-        plugin.view = wrapper.to_com_ptr::<IPlugView>();
+        plugin.control.view = wrapper.to_com_ptr::<IPlugView>();
         plugin
     }
 
@@ -5443,10 +6030,7 @@ mod tests {
             // A stored lease whose payload is not a live HWND — the
             // `GetFocus` oracle answers `false` → `PluginFailed`, and
             // the plugin sees no `onFocus(false)` notification.
-            plugin.gui_parent = Some((
-                ParentLease::new(0, 0xDEAD),
-                vst3::Steinberg::kPlatformTypeHWND,
-            ));
+            plugin.control.gui_parent = Some(ParentLease::new(0, 0xDEAD));
             assert_eq!(
                 plugin.set_gui_focus_target(GuiFocusTarget::HostWindow),
                 Err(HostError::PluginFailed)
@@ -6408,9 +6992,11 @@ mod tests {
         }
     }
 
-    /// The shared request-sink cell — `Vst3Plugin`'s side in
-    /// production, held directly by the test.
-    type SinkCell = Rc<RefCell<Option<Box<GuiRequestSink>>>>;
+    /// The shared request-sink cell — `Vst3ControlPlugin`'s side in
+    /// production, held directly by the test. `Arc<Mutex>` matches the
+    /// face's cell (rf#1316) — the frame's `resizeView` may run on the
+    /// plugin's thread.
+    type SinkCell = Arc<Mutex<Option<Box<GuiRequestSink>>>>;
 
     /// A `BridgePlugFrame` COM pair plus a view double sharing the
     /// request-sink cell — the same shape `open_gui` wires.
@@ -6425,9 +7011,9 @@ mod tests {
     }
 
     fn plug_frame_pair() -> PlugFrameFixture {
-        let cell: SinkCell = Rc::new(RefCell::new(None));
+        let cell: SinkCell = Arc::new(Mutex::new(None));
         let frame_wrapper = ComWrapper::new(BridgePlugFrame {
-            request_sink: Rc::clone(&cell),
+            request_sink: Arc::clone(&cell),
         });
         let frame = frame_wrapper
             .to_com_ptr::<IPlugFrame>()
@@ -6462,7 +7048,10 @@ mod tests {
     fn plug_frame_resize_accept_runs_onsize_roundtrip() {
         let fixture = plug_frame_pair();
         // Scripted route — accepts with the corrected 320×240.
-        *fixture.cell.borrow_mut() = Some(Box::new(|request| {
+        *fixture
+            .cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(|request| {
             assert_eq!(
                 request,
                 GuiRequest::Resize {
@@ -6498,7 +7087,10 @@ mod tests {
     fn plug_frame_resize_accept_verbatim_onsize() {
         let fixture = plug_frame_pair();
         // `granted: None` — the requested size applies verbatim.
-        *fixture.cell.borrow_mut() =
+        *fixture
+            .cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(Box::new(|_| GuiRequestVerdict::Accepted { granted: None }));
         let mut rect = request_rect();
         // SAFETY: live COM objects + a live `ViewRect` for the call.
@@ -6529,9 +7121,13 @@ mod tests {
         );
         // Routed refusal — the arbiter declines: still `kResultFalse`,
         // still no `onSize`.
-        *fixture.cell.borrow_mut() = Some(Box::new(|_| GuiRequestVerdict::Refused {
-            reason: GuiRequestRefusal::Rejected,
-        }));
+        *fixture
+            .cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(Box::new(|_| GuiRequestVerdict::Refused {
+                reason: GuiRequestRefusal::Rejected,
+            }));
         // SAFETY: live COM objects + a live `ViewRect` for the call.
         assert_eq!(
             unsafe {
@@ -6544,7 +7140,10 @@ mod tests {
         // Re-entrant — the cell is borrowed elsewhere when the
         // request arrives: the defined refusal, never a `RefCell`
         // panic across the ABI.
-        let guard = fixture.cell.borrow_mut();
+        let guard = fixture
+            .cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: live COM objects + a live `ViewRect` for the call.
         assert_eq!(
             unsafe {
@@ -6587,10 +7186,10 @@ mod tests {
     #[test]
     #[expect(unsafe_code)]
     fn component_handler_dirty_surfaces_enqueue_notices() {
-        let notices = Rc::new(RefCell::new(DirtyNoticeQueue::new()));
+        let notices = Arc::new(Mutex::new(DirtyNoticeQueue::new()));
         let wrapper = ComWrapper::new(BridgeComponentHandler::new(
-            Rc::clone(&notices),
-            Rc::new(RefCell::new(ParamNoticeQueue::new())),
+            Arc::clone(&notices),
+            Arc::new(Mutex::new(ParamNoticeQueue::new())),
         ));
         let handler = wrapper.to_com_ptr::<IComponentHandler>().unwrap();
         let handler2 = handler.cast::<IComponentHandler2>().unwrap();
@@ -6635,7 +7234,10 @@ mod tests {
         assert_eq!(unsafe { handler2.finishGroupEdit() }, kNotImplemented);
 
         let mut out = Vec::new();
-        notices.borrow_mut().drain(&mut out);
+        notices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(&mut out);
         assert_eq!(
             out,
             vec![
@@ -6651,13 +7253,19 @@ mod tests {
         // divergence is still reported, never silently dropped.
         assert_eq!(unsafe { handler.performEdit(7, f64::NAN) }, kResultOk);
         let mut out = Vec::new();
-        notices.borrow_mut().drain(&mut out);
+        notices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(&mut out);
         assert_eq!(out, vec![DirtyNotice::StateDirty]);
 
         // `restartComponent` with unhandled bits enqueued nothing —
         // the refusal did not dirty the queue.
         let mut out = Vec::new();
-        notices.borrow_mut().drain(&mut out);
+        notices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(&mut out);
         assert_eq!(out, []);
     }
 
@@ -6670,27 +7278,34 @@ mod tests {
     /// aspects while the answer keeps its honest boundary.
     #[test]
     #[expect(unsafe_code)]
+    #[expect(clippy::too_many_lines)]
     fn component_handler_param_surfaces_enqueue_notices() {
         use vst3::Steinberg::Vst::RestartFlags_::{
             kIoChanged, kKeyswitchChanged, kLatencyChanged, kMidiCCAssignmentChanged,
             kParamTitlesChanged, kParamValuesChanged, kReloadComponent, kRoutingInfoChanged,
         };
 
-        let dirty = Rc::new(RefCell::new(DirtyNoticeQueue::new()));
-        let params = Rc::new(RefCell::new(ParamNoticeQueue::new()));
+        let dirty = Arc::new(Mutex::new(DirtyNoticeQueue::new()));
+        let params = Arc::new(Mutex::new(ParamNoticeQueue::new()));
         let wrapper = ComWrapper::new(BridgeComponentHandler::new(
-            Rc::clone(&dirty),
-            Rc::clone(&params),
+            Arc::clone(&dirty),
+            Arc::clone(&params),
         ));
         let handler = wrapper.to_com_ptr::<IComponentHandler>().unwrap();
         let drain_dirty = || {
             let mut out = Vec::new();
-            dirty.borrow_mut().drain(&mut out);
+            dirty
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .drain(&mut out);
             out
         };
         let drain_params = || {
             let mut out = Vec::new();
-            params.borrow_mut().drain(&mut out);
+            params
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .drain(&mut out);
             out
         };
         let rescan = |set: &[RescanAspects]| ParamNotice::RescanRequested {
