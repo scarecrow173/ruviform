@@ -3046,16 +3046,21 @@ impl Drop for Vst3ControlPlugin {
         // by the shared cell and this clone; calls are skipped (not
         // made) when absent.
         unsafe {
-            // Each call's tresult is asserted in debug builds — the
-            // fixture pins every legal descent transition to
-            // `kResultOk`, so a declined step (a wrong order, a
-            // non-compliant plugin) surfaces in tests while release
-            // stays best-effort.
+            // rf#1316 round 4: the descent is best-effort and its
+            // result gates `terminate`. A declined `setProcessing` /
+            // `setActive` leaves the component live, and `terminate`
+            // on a still-active component is the illegal call the wedge
+            // design refuses — so a failed descent converges to a
+            // defined leak (the shared cell keeps the objects alive
+            // until the last `Arc<Vst3Shared>` releases) instead of
+            // knowingly violating the state machine. `terminate` is
+            // reached only once the descent succeeded, so its own
+            // decline remains a real bug the `debug_assert` still pins.
+            let mut may_terminate = true;
             if phase == Phase::Processing
                 && let Some(processor) = &processor
             {
-                let result = processor.setProcessing(0);
-                debug_assert_eq!(result, kResultOk, "setProcessing(false) declined");
+                may_terminate &= processor.setProcessing(0) == kResultOk;
             }
             // `Activating` counts: `prepare_control` already ran
             // `setActive(1)`, so a face dropped before `prepare_audio`
@@ -3065,10 +3070,9 @@ impl Drop for Vst3ControlPlugin {
             if phase >= Phase::Activating
                 && let Some(component) = &component
             {
-                let result = component.setActive(0);
-                debug_assert_eq!(result, kResultOk, "setActive(false) declined");
+                may_terminate &= component.setActive(0) == kResultOk;
             }
-            if phase >= Phase::Initialized {
+            if may_terminate && phase >= Phase::Initialized {
                 // Release the component↔controller link while both
                 // objects are still live — the connection contract's
                 // own teardown order (disconnect before terminate).
@@ -7476,15 +7480,33 @@ mod tests {
         deactivate_calls: Cell<u32>,
         /// Decline the first `setActive(0)` — the rollback failure.
         fail_first_deactivate: bool,
+        /// Decline *every* `setActive(0)` — `prepare_audio`'s rollback
+        /// and `Drop`'s retry both fail, so the descent can never reach
+        /// `Initialized` and `terminate` must be skipped (rf#1316
+        /// round 4 persistent-decline).
+        decline_all_deactivate: bool,
     }
 
     impl TestLifecycleComponent {
         fn new(fail_first_deactivate: bool) -> Self {
+            Self::with_deactivate_policy(fail_first_deactivate, false)
+        }
+
+        /// Every `setActive(0)` declines — the persistent-decline case.
+        fn new_persistent_decline() -> Self {
+            Self::with_deactivate_policy(false, true)
+        }
+
+        fn with_deactivate_policy(
+            fail_first_deactivate: bool,
+            decline_all_deactivate: bool,
+        ) -> Self {
             Self {
                 events: RefCell::new(Vec::new()),
                 setup_result: Cell::new(kResultFalse),
                 deactivate_calls: Cell::new(0),
                 fail_first_deactivate,
+                decline_all_deactivate,
             }
         }
     }
@@ -7565,8 +7587,10 @@ mod tests {
                     .push("component.setActive:0".to_owned());
                 // The scripted rollback failure: decline the first
                 // `setActive(0)` so `prepare_audio` cannot reset the
-                // phase, then accept the `Drop` retry.
-                if self.fail_first_deactivate && call == 0 {
+                // phase, then accept the `Drop` retry. `decline_all`
+                // declines every call — the persistent-decline case
+                // where `Drop`'s retry also fails.
+                if self.decline_all_deactivate || (self.fail_first_deactivate && call == 0) {
                     return kResultFalse;
                 }
             } else {
@@ -7717,6 +7741,80 @@ mod tests {
                 "component.terminate",
             ],
             "declined rollback must be retried by Drop before terminate"
+        );
+    }
+
+    /// rf#1316 round 4: the persistent-decline case — `setActive(0)` is
+    /// declined on *every* call, so `prepare_audio`'s rollback fails and
+    /// `Drop`'s retry fails too. The descent can never reach
+    /// `Initialized`, so `Drop` must converge to a defined leak: it
+    /// retries `setActive(0)` but skips `terminate` rather than
+    /// illegally terminating a still-active component. Asserts the
+    /// `setActive` descent ran twice and `terminate` was never called.
+    #[test]
+    fn drop_persistent_deactivate_decline_skips_terminate() {
+        let library = load_fixture();
+        let factories = library.factories();
+        let factory = &factories[0];
+        let mut plugin = Vst3Plugin::dormant(
+            factory.descriptor,
+            factory.params,
+            factory.cid,
+            Arc::clone(&factory.library),
+        );
+
+        let component_wrapper = ComWrapper::new(TestLifecycleComponent::new_persistent_decline());
+        let component = component_wrapper
+            .to_com_ptr::<IComponent>()
+            .expect("component exposes IComponent");
+        let processor = component_wrapper
+            .to_com_ptr::<IAudioProcessor>()
+            .expect("component exposes IAudioProcessor");
+        {
+            let mut objects = plugin.control.shared.objects();
+            objects.component = Some(component);
+            objects.processor = Some(processor);
+            objects.single_component = true;
+        }
+        plugin.control.shared.set_phase(Phase::Initialized);
+
+        let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+        plugin
+            .control
+            .prepare_control(&config)
+            .expect("prepare_control activates the component");
+        assert_eq!(plugin.control.shared.phase(), Phase::Activating);
+
+        // `setupProcessing` declines → the rollback `setActive(0)` is
+        // declined (persistent) → `prepare_audio` fails, phase stays
+        // `Activating`.
+        let result = plugin
+            .audio
+            .prepare_audio(&config, &mut ProcessContext::new());
+        assert!(
+            matches!(result, Err(PrepareError::ActivationFailed)),
+            "declined setupProcessing must surface ActivationFailed, got {result:?}"
+        );
+        assert_eq!(plugin.control.shared.phase(), Phase::Activating);
+
+        drop(plugin.control);
+        drop(plugin.audio);
+
+        let events = component_wrapper.events.borrow().clone();
+        assert_eq!(
+            events,
+            vec![
+                "component.setActive:1",
+                "processor.setupProcessing",
+                "component.setActive:0",
+                "component.setActive:0",
+            ],
+            "persistent decline must retry setActive(0) then leak — \
+             terminate on a still-active component is illegal"
+        );
+        assert!(
+            !events.iter().any(|event| event == "component.terminate"),
+            "terminate must be skipped when the descent never reaches Initialized: {events:?}"
         );
     }
 }

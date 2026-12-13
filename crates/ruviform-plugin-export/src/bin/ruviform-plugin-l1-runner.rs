@@ -50,6 +50,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -726,29 +727,64 @@ const LIFECYCLE_LOG_ENV: &str = "RUVIFORM_LIFECYCLE_LOG";
 /// in-flight window so `DestroyInstance` lands deterministically
 /// mid-transaction. `0`/absent → no delay.
 const LIFECYCLE_DELAY_ENV: &str = "RUVIFORM_LIFECYCLE_DELAY_MS";
+/// `RUVIFORM_LIFECYCLE_AUDIO_DROP_DELAY_MS` — sleep inside the audio
+/// face's `Drop`, *before* it hands a still-armed processor back.
+/// Widening this window is what lets the E2E prove the runner completes
+/// the audio teardown/hand-back before the control face's retirement
+/// reaches the UI thread (rf#1316 round 4) — without it the two drops
+/// race and the ordering is scheduling luck, not a guarantee.
+const LIFECYCLE_AUDIO_DROP_DELAY_ENV: &str = "RUVIFORM_LIFECYCLE_AUDIO_DROP_DELAY_MS";
+/// `RUVIFORM_LIFECYCLE_PREPARE_AUDIO_FAIL` — presence makes
+/// `prepare_audio` arm the processor then decline: the mid-`Activate`
+/// failure that leaves the processor held until the audio face's
+/// `Drop` hands it back (rf#1316 round 4).
+const LIFECYCLE_PREPARE_AUDIO_FAIL_ENV: &str = "RUVIFORM_LIFECYCLE_PREPARE_AUDIO_FAIL";
 
 /// Serializes `LifecycleProbe::log` appends — the control face drops on
 /// the UI thread while the audio face drops on the command thread, so
 /// without a lock their final `Drop` tags can interleave mid-line.
 static LIFECYCLE_LOG_LOCK: Mutex<()> = Mutex::new(());
 
-/// Shared probe the two faces record through — the log path and the
-/// control-hook delay, read once from the child environment at
-/// `create_faces`.
+/// Shared probe the two faces record through — the log path, the
+/// control-hook delay, the audio-drop delay, the mid-`Activate` failure
+/// switch and the processor hand-off flag, read once from the child
+/// environment at `create_faces`.
 struct LifecycleProbe {
     log: Option<PathBuf>,
     delay: Duration,
+    /// `RUVIFORM_LIFECYCLE_AUDIO_DROP_DELAY_MS` — sleep inside the
+    /// audio face's `Drop` before it hands a still-armed processor
+    /// back (rf#1316 round 4).
+    audio_drop_delay: Duration,
+    /// `RUVIFORM_LIFECYCLE_PREPARE_AUDIO_FAIL` — `prepare_audio` arms
+    /// the processor then declines (rf#1316 round 4).
+    prepare_audio_fail: bool,
+    /// The audio→control processor hand-off — set when the audio face
+    /// returns a still-armed processor into the shared cell (its
+    /// `Drop`, the mid-`Activate` fallback). The control face's `Drop`
+    /// collects it: still `entry_active` with the cell empty is the
+    /// leak signature (rf#1316 round 4).
+    processor_returned: AtomicBool,
+}
+
+/// Reads a `*_DELAY_MS`-style env var as a `Duration` — absent or
+/// unparsable → zero (no delay).
+fn delay_env(name: &str) -> Duration {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or_default()
 }
 
 impl LifecycleProbe {
     fn from_env() -> Self {
         Self {
             log: std::env::var_os(LIFECYCLE_LOG_ENV).map(PathBuf::from),
-            delay: std::env::var(LIFECYCLE_DELAY_ENV)
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                .map(Duration::from_millis)
-                .unwrap_or_default(),
+            delay: delay_env(LIFECYCLE_DELAY_ENV),
+            audio_drop_delay: delay_env(LIFECYCLE_AUDIO_DROP_DELAY_ENV),
+            prepare_audio_fail: std::env::var_os(LIFECYCLE_PREPARE_AUDIO_FAIL_ENV).is_some(),
+            processor_returned: AtomicBool::new(false),
         }
     }
 
@@ -903,19 +939,29 @@ impl Drop for LifecycleControl {
     fn drop(&mut self) {
         // `c.drop_active` is the leak signature: the face dropped while
         // its plugin-entry activation was still live — `deactivate_control`
-        // never ran for it.
-        self.probe.log(if self.entry_active {
-            "c.drop_active"
+        // never ran for it. rf#1316 round 4: an active drop can still
+        // descend honestly *if* the audio face already handed its
+        // processor back into the shared cell — the control face
+        // collects it and deactivates (`c.deactivate_fallback`). An
+        // active drop with the cell still empty means the runner
+        // retired this face before the audio teardown completed, so the
+        // processor leaks.
+        let tag = if self.entry_active {
+            if self.probe.processor_returned.swap(false, Ordering::SeqCst) {
+                "c.deactivate_fallback"
+            } else {
+                "c.drop_active"
+            }
         } else {
             "c.drop"
-        });
+        };
+        self.probe.log(tag);
     }
 }
 
 /// The audio face — owns the processor token. `prepare_audio` arms it,
-/// `deactivate_audio` releases it; `Drop` logs `a.drop_processor` when
-/// it is still held — the signature of an audio half torn down without
-/// its deactivation.
+/// `deactivate_audio` releases it; `Drop` hands a still-armed processor
+/// back into the shared cell before the face is gone (rf#1316 round 4).
 struct LifecycleAudio {
     probe: Arc<LifecycleProbe>,
     processor: Option<ProcessorToken>,
@@ -931,6 +977,14 @@ impl ErasedAudioPlugin for LifecycleAudio {
         self.processor = Some(ProcessorToken {
             probe: self.probe.clone(),
         });
+        // rf#1316 round 4: the mid-`Activate` failure — arm the
+        // processor then decline, leaving it held until the audio
+        // face's `Drop` hands it back. This is the path that exposes
+        // whether the runner completes the audio teardown before the
+        // control retirement.
+        if self.probe.prepare_audio_fail {
+            return Err(PrepareError::ActivationFailed);
+        }
         Ok(())
     }
 
@@ -966,11 +1020,22 @@ impl ErasedAudioPlugin for LifecycleAudio {
 
 impl Drop for LifecycleAudio {
     fn drop(&mut self) {
-        self.probe.log(if self.processor.is_some() {
-            "a.drop_processor"
-        } else {
-            "a.drop"
-        });
+        // rf#1316 round 4: the audio face's teardown/hand-back. A
+        // still-armed processor is returned into the shared cell the
+        // control face's `Drop` collects — this completion is what the
+        // runner must order before the control retirement reaches the
+        // UI thread. `audio_drop_delay` widens the window so the E2E
+        // proves the ordering structurally rather than by scheduling
+        // luck.
+        if !self.probe.audio_drop_delay.is_zero() {
+            std::thread::sleep(self.probe.audio_drop_delay);
+        }
+        if let Some(processor) = self.processor.take() {
+            self.probe.processor_returned.store(true, Ordering::SeqCst);
+            self.probe.log("a.handoff");
+            drop(processor);
+        }
+        self.probe.log("a.drop");
     }
 }
 

@@ -205,16 +205,23 @@ impl Ui {
         plugin: Box<dyn ErasedControlPlugin>,
         deactivate_control: bool,
     ) {
-        if self
-            .tx
-            .send(GuiRequest::RetireControl {
-                instance,
-                plugin,
-                deactivate_control,
-            })
-            .is_ok()
-        {
-            wake_ui_thread(self.tid);
+        match self.tx.send(GuiRequest::RetireControl {
+            instance,
+            plugin,
+            deactivate_control,
+        }) {
+            Ok(()) => wake_ui_thread(self.tid),
+            Err(send_error) => {
+                // The UI thread is gone, so the failed send hands the
+                // request — and its boxed control face — back on the
+                // command thread. Dropping the face here would run its
+                // `Drop` (which may tear down UI-owned objects) on the
+                // wrong thread, violating the owning-thread contract.
+                // Leak the request instead: a defined leak is strictly
+                // safer than a wrong-thread teardown, and the channel
+                // being closed means the process is already exiting.
+                std::mem::forget(send_error.0);
+            }
         }
     }
 

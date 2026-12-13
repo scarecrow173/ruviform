@@ -905,21 +905,17 @@ struct InstanceEntry {
     /// pointer. Tracked independently of `gui_handle`, which only
     /// records an *opened* surface.
     inflight_control: u32,
-    /// A `DestroyInstance` arrived while an `Activate`/`Deactivate`
-    /// transaction was still marshaled: teardown is deferred until the
-    /// instance's lifecycle transactions have *all* committed —
-    /// [`Runner::control_reply`] runs [`Runner::teardown_instance`]
-    /// only once a reply leaves no `Activate`/`Deactivate` still
-    /// pending for this instance, so the destroy descends from the
-    /// post-transaction state instead of retiring against the
-    /// pre-activation lifecycle and leaking the in-flight activation
-    /// (rf#1316 round 2). Gating on lifecycle-quiescence rather than
-    /// "any reply" is what keeps an unrelated earlier marshal
-    /// completing first from tearing the instance down while the
-    /// transaction is still queued on the UI thread (rf#1316 round
-    /// 3). `true` also rejects new commands on the dead handle. Only
-    /// ever set on Windows — off Windows the control op finishes
-    /// inline and no transaction window exists.
+    /// A `DestroyInstance` arrived while a control op was still
+    /// marshaled: teardown is deferred until the instance's ops have
+    /// *all* drained — [`Runner::control_reply`] runs
+    /// [`Runner::teardown_instance`] only once a reply leaves no op
+    /// still pending for this instance, so the destroy descends from
+    /// the post-transaction state, no accepted command is orphaned,
+    /// and an unrelated earlier marshal completing first cannot tear
+    /// the instance down while ops are still queued on the UI thread
+    /// (rf#1316 rounds 2–4). `true` also rejects new commands on the
+    /// dead handle. Only ever set on Windows — off Windows the control
+    /// op finishes inline and no transaction window exists.
     destroy_pending: bool,
     /// Owned descriptor snapshot captured from the creating factory.
     descriptor: OwnedPluginDescriptor,
@@ -1237,27 +1233,40 @@ impl Runner {
     ) -> Option<Message> {
         let pending = self.pending_control.remove(&reply_id)?;
         let instance = pending.instance;
-        let (result, deferred_destroy) = {
-            let entry = self.instances.get_mut(&instance)?;
+        // rf#1316 round 4: an op whose instance was destroyed while its
+        // marshal was still in flight still gets a defined reply — the
+        // handle names no live instance, so `InvalidHandle` is the
+        // honest answer — rather than the reply dropping silently (the
+        // "accepted command neither completes observably nor receives a
+        // defined cancellation" hole). There is no entry left to finish
+        // against, so the bookkeeping half is skipped entirely.
+        let finished = self.instances.get_mut(&instance).map(|entry| {
             entry.inflight_control = entry.inflight_control.saturating_sub(1);
             let result = entry.finish_control(pending.op, result);
             (result, entry.destroy_pending)
+        });
+        let Some((result, deferred_destroy)) = finished else {
+            return Some(Message::Reply {
+                seq: pending.seq,
+                instance,
+                result: Err(HostError::InvalidHandle),
+            });
         };
-        // rf#1316 round 2/3: a `DestroyInstance` deferred behind an
-        // in-flight lifecycle transaction runs only once this reply
-        // leaves the instance with *no* `Activate`/`Deactivate` still
-        // marshaled — the lifecycle-quiescence gate. An unrelated
-        // earlier marshal completing first leaves the transaction
-        // pending and must not tear the instance down while it is
-        // still queued on the UI thread (which would let it activate
-        // the control face after the audio face and registry entry are
+        // rf#1316 round 2/3/4: a `DestroyInstance` deferred behind an
+        // in-flight control op runs only once this reply leaves the
+        // instance with *no* op still marshaled — the full-quiescence
+        // gate. An unrelated earlier marshal completing first leaves
+        // ops pending and must not tear the instance down while they
+        // are still queued on the UI thread (which would orphan their
+        // bookkeeping and, for a lifecycle op, let it activate the
+        // control face after the audio face and registry entry are
         // gone). `teardown_instance` then descends from the
         // post-transaction lifecycle, so an `Activate` that just
         // landed tears down as `Activated` (full `deactivate` descent)
         // instead of leaking the activation the pre-transaction read
         // would have skipped. A success or a defined failure both count
         // as the transaction completing.
-        if deferred_destroy && !self.pending_lifecycle_transaction(instance) {
+        if deferred_destroy && !self.has_pending_control(instance) {
             self.teardown_instance(instance);
         }
         Some(Message::Reply {
@@ -1393,20 +1402,22 @@ impl Runner {
     /// remove the handle → `Reply::Ok`. An unregistered handle is
     /// `Err(InvalidHandle)`.
     ///
-    /// rf#1316 round 2: when an `Activate`/`Deactivate` transaction is
-    /// still marshaled, retiring now would run teardown against the
-    /// *pre-transaction* lifecycle — the op's `ControlReply` would
-    /// then find no entry, its completion (the lifecycle commit and
-    /// the paired audio half) would drop, and the activation the
-    /// control half already performed would leak. Instead the destroy
-    /// is deferred: the entry is marked `destroy_pending` and the
-    /// `Reply::Ok` still answers promptly, while [`Runner::control_reply`]
-    /// runs [`Runner::teardown_instance`] once the instance's lifecycle
-    /// transactions have all committed — never on an unrelated earlier
-    /// marshal's reply (rf#1316 round 3), which would tear the instance
-    /// down while a transaction is still queued on the UI thread.
+    /// rf#1316 round 2: when a control op is still marshaled,
+    /// retiring now would run teardown against entries whose
+    /// `ControlReply` has not landed — the op's completion (a
+    /// lifecycle commit and its paired audio half, a `gui_handle`
+    /// update, a tracker/backlog drain) would find no entry and drop.
+    /// Instead the destroy is deferred: the entry is marked
+    /// `destroy_pending` and the `Reply::Ok` still answers promptly,
+    /// while [`Runner::control_reply`] runs [`Runner::teardown_instance`]
+    /// once the instance's control ops have *all* drained — full
+    /// quiescence, never an unrelated earlier marshal's reply
+    /// (rf#1316 round 3) and never while a non-lifecycle op is still
+    /// queued (rf#1316 round 4). Gating on every pending op — not just
+    /// `Activate`/`Deactivate` — means no accepted command is ever
+    /// orphaned: each completes observably, then teardown runs.
     fn destroy_instance(&mut self, instance: u32) -> Result<WireReply, HostError> {
-        if self.pending_lifecycle_transaction(instance) {
+        if self.has_pending_control(instance) {
             if let Some(entry) = self.instances.get_mut(&instance) {
                 entry.destroy_pending = true;
             }
@@ -1419,46 +1430,57 @@ impl Runner {
         Ok(WireReply::Ok)
     }
 
-    /// Whether `instance` has an `Activate`/`Deactivate` control op
-    /// still in flight — its lifecycle commit and paired audio half
-    /// have not landed, so the lifecycle mirror still reads the
-    /// pre-transaction state and teardown must wait for the
-    /// transactions to drain rather than fire on the first reply that
-    /// happens to arrive (rf#1316 round 3). Off Windows
-    /// `pending_control` is always empty (control ops finish inline),
-    /// so this is never true there.
-    fn pending_lifecycle_transaction(&self, instance: u32) -> bool {
-        self.pending_control.values().any(|pending| {
-            pending.instance == instance
-                && matches!(
-                    pending.op,
-                    PendingOp::Activate { .. } | PendingOp::Deactivate
-                )
-        })
+    /// Whether `instance` has *any* control op still in flight — its
+    /// `ControlReply` has not landed, so `finish_control`'s bookkeeping
+    /// (lifecycle commit, `gui_handle`, trackers, backlogs) still needs
+    /// the entry. Teardown must wait for the instance's ops to drain to
+    /// quiescence rather than fire on the first reply that happens to
+    /// arrive, which would orphan every op still marshaled (rf#1316
+    /// round 4). Off Windows `pending_control` is always empty (control
+    /// ops finish inline), so this is never true there.
+    fn has_pending_control(&self, instance: u32) -> bool {
+        self.pending_control
+            .values()
+            .any(|pending| pending.instance == instance)
     }
 
     /// Removes `instance`'s entry and runs the full teardown descent —
     /// [`InstanceEntry::teardown_command_side`] on the command thread,
-    /// then the control face's `RetireControl` on its owning thread —
-    /// plus the `pending_control` purge for the handle. Shared by
+    /// the audio face's `Drop` (its teardown/hand-back), then the
+    /// control face's `RetireControl` on its owning thread — plus the
+    /// `pending_control` bookkeeping for the handle. Shared by
     /// [`Runner::destroy_instance`] and the deferred destroy
     /// [`Runner::control_reply`] runs once an in-flight
     /// `Activate`/`Deactivate` commits. A no-op on an unregistered
     /// handle (teardown never fails, so there is no `Err` to return).
+    ///
+    /// rf#1316 round 4 — the required invariant: the audio face's
+    /// teardown/hand-back must COMPLETE before the control face's
+    /// retirement becomes visible to the UI thread. `deactivate_audio`
+    /// already ran inside [`InstanceEntry::teardown_command_side`] for
+    /// an `Activated` instance; `Drop` is the fallback that returns a
+    /// still-armed processor (a mid-`Activate` retire) into the
+    /// adapter's shared hand-off cell the control face's `Drop`
+    /// collects. Dropping the audio `Box` here — before `RetireControl`
+    /// is even queued — makes that hand-back synchronous and ordered,
+    /// not a scheduling race the UI thread could win.
     fn teardown_instance(&mut self, instance: u32) {
         let Some(mut entry) = self.instances.remove(&instance) else {
             return;
         };
         entry.capture_issuer.invalidate();
         let needs_deactivate_control = entry.teardown_command_side();
-        self.retire_control_face(instance, &mut entry, needs_deactivate_control);
-        // Drop any pending bookkeeping for the destroyed instance —
-        // its in-flight marshals may still post `ControlReply`s, but
-        // `control_reply` finds no entry and drops them (the defined
-        // "instance already gone" path). Purging here just frees the
-        // map entries a wedged marshal would otherwise pin forever.
-        self.pending_control
-            .retain(|_, pending| pending.instance != instance);
+        drop(entry.audio);
+        let control = entry.control.take();
+        self.retire_control_face(instance, control, needs_deactivate_control);
+        // rf#1316 round 4: `pending_control` is deliberately NOT purged.
+        // An op still marshaled for this instance keeps its
+        // `PendingControl` so its `ControlReply` can still answer the
+        // accepted command — `control_reply` finds the entry gone and
+        // replies the defined `InvalidHandle` rather than dropping the
+        // reply silently. Entries for wedged marshals leak with the
+        // rest of the instance, exactly the wedge contract's defined
+        // leak.
     }
 
     /// `BlockIn`: resolve the instance and run its block. An
@@ -1489,8 +1511,13 @@ impl Runner {
         for (instance, mut entry) in entries {
             entry.capture_issuer.invalidate();
             let needs_deactivate_control = entry.teardown_command_side();
-            self.retire_control_face(instance, &mut entry, needs_deactivate_control);
-            // `entry` drops here: the audio face, segment and
+            // Same ordering invariant as `teardown_instance`: the audio
+            // face's teardown/hand-back completes before the control
+            // face's retirement reaches the UI thread.
+            drop(entry.audio);
+            let control = entry.control.take();
+            self.retire_control_face(instance, control, needs_deactivate_control);
+            // `entry`'s remaining fields drop here: the segment and
             // descriptor release on the command thread.
         }
         self.pending_control.clear();
@@ -1506,10 +1533,14 @@ impl Runner {
         }
     }
 
-    /// Retires `entry`'s control face on its owning thread after
-    /// [`InstanceEntry::teardown_command_side`] ran the audio half.
-    /// `needs_deactivate_control` says the instance had activated, so
-    /// the control half of `deactivate` still owes the face.
+    /// Retires `instance`'s control face on its owning thread after
+    /// [`InstanceEntry::teardown_command_side`] ran the audio half and
+    /// the audio `Box` dropped (its teardown/hand-back). The caller
+    /// passes the owned `control` face directly so the ordering is
+    /// fixed by construction, not by which field of `entry` drops
+    /// first. `needs_deactivate_control` says the instance had
+    /// activated, so the control half of `deactivate` still owes the
+    /// face.
     ///
     /// Windows with a live UI thread hands the owned `Box` to
     /// [`gui::Ui::retire_control`] — the request queues FIFO behind
@@ -1527,10 +1558,10 @@ impl Runner {
     fn retire_control_face(
         &mut self,
         instance: u32,
-        entry: &mut InstanceEntry,
+        control: Option<Box<dyn ErasedControlPlugin>>,
         needs_deactivate_control: bool,
     ) {
-        let Some(mut control) = entry.control.take() else {
+        let Some(mut control) = control else {
             return;
         };
         #[cfg(windows)]

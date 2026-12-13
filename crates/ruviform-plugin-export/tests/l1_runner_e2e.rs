@@ -2392,6 +2392,39 @@ fn expect_ok_replies(host: &mut MiniHost, instance: u32, seqs: &[u64]) {
     }
 }
 
+/// Collects the `Reply` frames for `seqs` (matched by envelope `seq`,
+/// order-independent) into a seq → result map — for assertions that
+/// need each reply's *value*, not just "all `Ok`" (e.g. the defined
+/// `InvalidHandle` an orphaned pipelined op must receive, rf#1316
+/// round 4).
+#[cfg(windows)]
+fn recv_replies(
+    host: &mut MiniHost,
+    instance: u32,
+    seqs: &[u64],
+) -> std::collections::HashMap<u64, Result<WireReply, HostError>> {
+    let mut remaining: std::collections::HashSet<u64> = seqs.iter().copied().collect();
+    let mut replies = std::collections::HashMap::new();
+    while !remaining.is_empty() {
+        match host.recv() {
+            Message::Reply {
+                seq,
+                instance: got_instance,
+                result,
+            } => {
+                assert_eq!(got_instance, instance, "reply instance echo");
+                assert!(
+                    remaining.remove(&seq),
+                    "unexpected reply seq {seq} for instance {instance}"
+                );
+                replies.insert(seq, result);
+            }
+            other => panic!("expected Reply, got {other:?}"),
+        }
+    }
+    replies
+}
+
 /// rf#1316 round 2: `DestroyInstance` landing while an `Activate`
 /// transaction is still marshaled must not retire the instance against
 /// the pre-activation lifecycle. The destroy defers until the
@@ -2625,6 +2658,191 @@ fn e2e_destroy_waits_for_lifecycle_transaction_not_unrelated_reply() {
         lines.iter().map(String::as_str).collect::<Vec<_>>(),
         expected,
         "deferred destroy must wait for the lifecycle transaction, not an unrelated reply"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("drop_active") || line.contains("drop_processor")),
+        "no leak signature: {lines:?}"
+    );
+}
+
+/// rf#1316 round 4: the required invariant — the audio face's
+/// teardown/hand-back must COMPLETE before the control face's
+/// retirement reaches the UI thread. `prepare_audio` arms the
+/// processor then fails (`RUVIFORM_LIFECYCLE_PREPARE_AUDIO_FAIL`), so
+/// the lifecycle mirror stays non-`Activated`, `teardown_command_side`
+/// skips `deactivate_audio`, and the processor is still held when the
+/// instance is destroyed. `RUVIFORM_LIFECYCLE_AUDIO_DROP_DELAY_MS`
+/// parks the audio face's `Drop` so a retire queued first would let
+/// the control face observe an empty hand-off cell — the defined leak.
+/// Dropping the audio `Box` before `RetireControl` is queued makes
+/// `a.handoff`/`a.drop` land before `c.deactivate_fallback`
+/// deterministically, not by scheduling luck.
+#[test]
+#[cfg(windows)]
+fn e2e_destroy_after_failed_prepare_audio_hands_processor_before_control_drop() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-midact");
+    let _segment = create_segment(&key);
+    let log_path = lifecycle_log_path("midact");
+    let log_env = log_path.to_str().expect("log path is UTF-8").to_owned();
+    let mut host = MiniHost::spawn_with_env(
+        &[],
+        &[
+            ("RUVIFORM_LIFECYCLE_LOG", log_env.as_str()),
+            ("RUVIFORM_LIFECYCLE_PREPARE_AUDIO_FAIL", "1"),
+            ("RUVIFORM_LIFECYCLE_AUDIO_DROP_DELAY_MS", "300"),
+        ],
+    );
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    // `prepare_control` activates the control half; `prepare_audio`
+    // arms the processor then declines → `ActivateFailed` → the
+    // lifecycle mirror stays non-`Activated` and the processor is held.
+    let activate_seq = host.send_command(instance, WireCommand::Activate { config });
+    let activate_result = host.recv_reply(activate_seq, instance);
+    assert!(
+        matches!(activate_result, Err(HostError::Prepare(_))),
+        "declined prepare_audio must surface Prepare, got {activate_result:?}"
+    );
+
+    // No lifecycle op is pending, so the destroy tears down at once —
+    // from the `Failed` mirror, skipping `deactivate_audio`. The audio
+    // face still holds the processor; its `Drop` must hand it back
+    // before the control face's retirement reaches the UI thread.
+    let destroy_seq = host.send_command(instance, WireCommand::DestroyInstance);
+    assert_eq!(host.recv_reply(destroy_seq, instance), Ok(WireReply::Ok));
+
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
+
+    // The audio teardown/hand-back completes before the control
+    // retirement: `a.handoff` + `a.drop` precede `c.deactivate_fallback`
+    // (the control face collected the returned processor and
+    // deactivated). `c.drop_active` — the empty-cell leak — is absent.
+    let expected: Vec<&str> = vec![
+        "c.init",
+        "c.prepare_control",
+        "a.prepare_audio",
+        "a.handoff",
+        "a.processor.release",
+        "a.drop",
+        "c.deactivate_fallback",
+    ];
+    let lines = lifecycle_log(&log_path);
+    assert_eq!(
+        lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        expected,
+        "audio teardown/hand-back must complete before control retirement"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("drop_active")),
+        "no leak signature: {lines:?}"
+    );
+}
+
+/// rf#1316 round 4: an accepted command must never complete
+/// unobservably. `Activate` → `RestoreState` → `DestroyInstance`
+/// pipelines a non-lifecycle marshal *behind* the lifecycle
+/// transaction; the deferred destroy's full-quiescence gate holds
+/// teardown until `RestoreState`'s `ControlReply` lands too — so the
+/// trailing op completes `Ok` (never orphaned) and teardown then
+/// descends from the committed `Activated` lifecycle. This is the
+/// stronger resolution of the "zombie pipelined op" finding: there is
+/// no cancellation to define because no op is ever left behind.
+#[test]
+#[cfg(windows)]
+fn e2e_destroy_waits_for_trailing_non_lifecycle_op() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-orphan");
+    let _segment = create_segment(&key);
+    let log_path = lifecycle_log_path("orphan");
+    let log_env = log_path.to_str().expect("log path is UTF-8").to_owned();
+    let mut host = MiniHost::spawn_with_env(
+        &[],
+        &[
+            ("RUVIFORM_LIFECYCLE_LOG", log_env.as_str()),
+            ("RUVIFORM_LIFECYCLE_DELAY_MS", "250"),
+        ],
+    );
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    // Pipeline `Activate` → `RestoreState` → `DestroyInstance`. The
+    // destroy defers behind `Activate`; `Activate` commits first but
+    // `RestoreState` is still marshaled, so full quiescence holds
+    // teardown until the trailing op's reply lands — it answers `Ok`,
+    // then the destroy descends.
+    let activate_seq = host.send_command(instance, WireCommand::Activate { config });
+    let restore_seq = host.send_command(instance, WireCommand::RestoreState { bytes: Vec::new() });
+    let destroy_seq = host.send_command(instance, WireCommand::DestroyInstance);
+
+    let mut replies = recv_replies(
+        &mut host,
+        instance,
+        &[activate_seq, restore_seq, destroy_seq],
+    );
+    assert_eq!(
+        replies.remove(&activate_seq),
+        Some(Ok(WireReply::Ok)),
+        "Activate must commit Ok"
+    );
+    assert_eq!(
+        replies.remove(&restore_seq),
+        Some(Ok(WireReply::Ok)),
+        "the trailing op must complete Ok — never orphaned"
+    );
+    assert_eq!(
+        replies.remove(&destroy_seq),
+        Some(Ok(WireReply::Ok)),
+        "the deferred destroy must answer Ok"
+    );
+
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
+
+    // `c.restore_state` runs before teardown (its reply is what releases
+    // the quiescence gate), the full `Activated` descent follows, and
+    // the audio teardown still completes before the control retirement
+    // (`a.drop` precedes `c.deactivate_control`).
+    let expected: Vec<&str> = vec![
+        "c.init",
+        "c.prepare_control",
+        "a.prepare_audio",
+        "c.restore_state",
+        "a.deactivate_audio",
+        "a.processor.release",
+        "a.drop",
+        "c.deactivate_control",
+        "c.drop",
+    ];
+    let lines = lifecycle_log(&log_path);
+    assert_eq!(
+        lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        expected,
+        "destroy must wait for every pending op, then descend cleanly"
     );
     assert!(
         !lines
