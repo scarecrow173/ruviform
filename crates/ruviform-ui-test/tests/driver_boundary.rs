@@ -73,6 +73,56 @@ fn negative_direct_dep_detected() {
     assert!(codes.contains(&"forbidden-dep-transitive"), "{codes:?}");
 }
 
+/// 実 ruleset では GPUI の分割 crate も backend 専用。Cargo の
+/// package 名はハイフンとアンダースコアを区別し、依存側で別名を
+/// 与えても宣言検査・解決グラフ検査のどちらにも実名を使う。
+#[test]
+fn live_ruleset_covers_gpui_package_families() {
+    let ruleset = driver_boundary::load_ruleset(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/driver-lab/boundary.json"),
+    )
+    .expect("repo ruleset");
+    let fixture = MetadataCommand::new()
+        .manifest_path(fixture_dir("negative/direct-dep").join("Cargo.toml"))
+        .other_options(vec!["--offline".to_string()])
+        .exec()
+        .expect("direct-dep fixture");
+
+    // 既存の common → gpui の辺と opaque ID を保ち、実 package 名だけを
+    // 差し替える。依存キー・resolve node の crate 名は gpui のまま。
+    for (name, forbidden) in [
+        ("gpui_platform", true),
+        ("gpui_util", true),
+        ("gpui-macros", true),
+        ("gpui", true),
+        ("gpuitools", false),
+        ("client_gpui", false),
+    ] {
+        let mut metadata = fixture.clone();
+        for pkg in &mut metadata.packages {
+            if pkg.name == "gpui" {
+                pkg.name = name.to_owned();
+            }
+            for dep in &mut pkg.dependencies {
+                if dep.name == "gpui" && name != "gpui" {
+                    dep.rename = Some("gpui".to_owned());
+                    dep.name = name.to_owned();
+                }
+            }
+        }
+        let findings = driver_boundary::check_dep_graph(&ruleset, &metadata);
+        for code in ["forbidden-dep-direct", "forbidden-dep-transitive"] {
+            assert_eq!(
+                findings
+                    .iter()
+                    .any(|f| f.package == "common" && f.code == code),
+                forbidden,
+                "{name}: {code}: {findings:?}"
+            );
+        }
+    }
+}
+
 /// negative: 中間 crate 経由の transitive 到達（direct 宣言なし）。
 #[test]
 fn negative_transitive_dep_detected() {

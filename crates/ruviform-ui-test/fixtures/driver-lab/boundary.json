@@ -5,6 +5,7 @@
   "forbiddenDepRoots": [
     "gpui",
     "gpui-*",
+    "gpui_*",
     "wry",
     "tao",
     "winit",
