@@ -14,7 +14,7 @@
 //! | ---- | --------- | ------------------- |
 //! | C3.1 `abort`/`exit-42` | armed `Fault` `abort` / `exit(42)` | child death → defined `Failed`/`InstanceFailed`/session `Terminated{HostLost}` convergence, host+audio+surface survival, zero orphans |
 //! | C3.2 `process-hang` | armed `Fault` `hang` | wedged `process()` → host UI stays responsive, audio degrades to defined pass-through, `command_timeout` watchdog fires `Failed{Timeout}` |
-//! | C3.3 `editor-keydown-hang` | `RVF_TEST_EDITOR_HANG_ON_KEYDOWN=0x58` + `SendGuiKey` | editor/UI-thread-only hang → does DSP/audio continue? measured by a checked-out `PluginEndpoint` pumped on a second thread *while* the key command blocks — `Observed` provenance is the only real-render evidence |
+//! | C3.3 `editor-keydown-hang` | `RVF_TEST_EDITOR_HANG_ON_KEYDOWN=0x58` + `SendGuiKey` | editor/UI-thread-only hang → does DSP/audio continue? measured by a checked-out `PluginEndpoint` pumped on a second thread *while* the key command blocks — `Observed` provenance is the only real-render evidence; window `Observed` splits into carryover stragglers vs native renders so one in-flight block cannot pass as DSP continuation |
 //! | C3.4 `attach-fail-open` | `RVF_TEST_EDITOR_ATTACH_FAIL=1` | `attached` refusal → defined `Err`/`Failed{PluginFailed}` session convergence, no audio/sibling-instance propagation |
 //!
 //! Honest scope: the only attach mode on this wire is `Floating`
@@ -115,6 +115,28 @@ const C3_PUMP_READY_CALLS: u64 = 8;
 /// Bound on the whole pre-trigger readiness wait (pump cadence +
 /// both probe threads parked on their triggers).
 const C3_READY_BOUND: Duration = Duration::from_secs(2);
+/// C3.3 carryover bound — the first this-many calls of the
+/// during-trigger window can still be pre-park renders: the
+/// `c0`-snapshot → `SendGuiKey` issue → child serve-loop park gap
+/// (IPC write + `ui.verb` marshal + UI dispatch — single-digit ms
+/// typical) plus the in-flight block depth (~1). At the 5 ms pump
+/// cadence 8 calls ≈ 40 ms — several× the expected gap and <10% of
+/// the ~95-call window. `Observed` inside it is a measurement-
+/// timing straggler, never evidence of during-wedge DSP.
+const C3_CARRYOVER_CALLS: usize = 8;
+/// Minimum during-window calls before the audio plane can carry a
+/// product verdict — well-formed windows measure ~93–98 calls; a
+/// shorter slice means the measurement threads missed the wedge
+/// (lane artifact), which classifies `inconclusive`, not `starved`.
+const C3_MIN_WINDOW_CALLS: usize = 16;
+/// `continued` requires BOTH at least this many native renders AND
+/// at least this fraction of the post-carryover zone. Measured
+/// healthy runs observe ~55–80% of pump calls while the wedge
+/// window observes 0–1 total — the regimes are bimodal, so 8
+/// absolute / 1-in-4 rate sits >20× above the straggler floor and
+/// ~2–3× below the healthy rate.
+const C3_CONTINUED_MIN_NATIVE: u64 = 8;
+const C3_CONTINUED_MIN_RATE: (u64, u64) = (1, 4);
 /// Editor-UI-thread dispatch probe timeout inside the C3.3 wedge.
 /// The probe starts ~80 ms after the trigger and must resolve
 /// *before* the ~500 ms `command_timeout` kill — a longer timeout
@@ -1408,6 +1430,108 @@ fn prov_histogram(prov: &[Prov]) -> serde_json::Value {
     json!(counts)
 }
 
+/// The during-wedge audio-plane classification — the redesigned
+/// C3.3 oracle's verdict input. Window `Observed` provenance splits
+/// into *carryover* (the first [`C3_CARRYOVER_CALLS`] calls —
+/// pre-park renders and in-flight stragglers, i.e. measurement
+/// timing) and *native* (renders the child produced after the wedge
+/// should have parked the serve loop). Only native renders evidence
+/// DSP continuation; the previous `during_observed > 0` oracle
+/// counted a single straggler as continuation and flapped
+/// Pass/Fail on scheduling luck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum C3AudioPlane {
+    /// Sustained native renders — the editor hang did not stop DSP.
+    Continued,
+    /// Zero native renders and every window call sits inside the
+    /// starvation signature — the serve-loop `ui.verb` park
+    /// starving `BlockIn` (PR #1314's confirmed mechanism).
+    Starved,
+    /// Some native renders but below the continuation bar — real
+    /// mid-wedge output without sustained DSP.
+    Sporadic,
+    /// The window cannot support a product verdict: too short, a
+    /// provenance bucket outside the starvation signature, or no
+    /// pump report.
+    Inconclusive,
+}
+
+impl C3AudioPlane {
+    /// Stable metric string for the evidence row.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Continued => "continued",
+            Self::Starved => "starved",
+            Self::Sporadic => "sporadic",
+            Self::Inconclusive => "inconclusive",
+        }
+    }
+}
+
+/// The evaluated window components the evidence row records.
+struct C3PlaneEval {
+    class: C3AudioPlane,
+    carryover_calls: usize,
+    native_zone_calls: usize,
+    observed_carryover: u64,
+    observed_native: u64,
+    unexpected_provenance: bool,
+}
+
+/// Provenance buckets a starved wedge window can legitimately
+/// contain: carryover `Observed` renders, submit-queue backpressure
+/// drops, lookahead misses, and the post-kill `Failed` convergence.
+/// Any other bucket is provenance the starvation signature does not
+/// explain → the window classifies `inconclusive`, never folds into
+/// `starved`.
+fn starvation_signature(kind: Prov) -> bool {
+    matches!(
+        kind,
+        Prov::Observed | Prov::SubmitDropped | Prov::UnobsMissing | Prov::FailedConv
+    )
+}
+
+/// Classifies one during-trigger window — pure over the [`Prov`]
+/// slice so the threshold behavior is unit-testable.
+fn eval_c3_audio_plane(window: &[Prov]) -> C3PlaneEval {
+    let carryover_calls = C3_CARRYOVER_CALLS.min(window.len());
+    let native_zone = &window[carryover_calls..];
+    let observed_carryover = u64::try_from(
+        window[..carryover_calls]
+            .iter()
+            .filter(|&&k| k == Prov::Observed)
+            .count(),
+    )
+    .unwrap_or(u64::MAX);
+    let observed_native =
+        u64::try_from(native_zone.iter().filter(|&&k| k == Prov::Observed).count())
+            .unwrap_or(u64::MAX);
+    let unexpected_provenance = window.iter().any(|&k| !starvation_signature(k));
+    let class = if window.len() < C3_MIN_WINDOW_CALLS || unexpected_provenance {
+        C3AudioPlane::Inconclusive
+    } else if observed_native == 0 {
+        C3AudioPlane::Starved
+    } else {
+        let zone_calls = u64::try_from(native_zone.len()).unwrap_or(u64::MAX);
+        let continued = observed_native >= C3_CONTINUED_MIN_NATIVE
+            && observed_native.saturating_mul(C3_CONTINUED_MIN_RATE.1)
+                >= zone_calls.saturating_mul(C3_CONTINUED_MIN_RATE.0);
+        if continued {
+            C3AudioPlane::Continued
+        } else {
+            C3AudioPlane::Sporadic
+        }
+    };
+    C3PlaneEval {
+        class,
+        carryover_calls,
+        native_zone_calls: native_zone.len(),
+        observed_carryover,
+        observed_native,
+        unexpected_provenance,
+    }
+}
+
 /// What the C3.3 pump observed — the per-call [`Prov`] sequence
 /// plus aggregates. `prov[i]` is call `i`'s bucket; the caller
 /// slices `[c0, c1)` for the during-trigger window.
@@ -1491,6 +1615,98 @@ fn c3_endpoint_pump(
         non_continue,
         max_call_ms,
         wall_ms: wall.elapsed().as_secs_f64() * 1000.0,
+    }
+}
+
+/// The pump evidence sliced at the trigger bounds — the
+/// pre-trigger baseline histogram, the during-window detail, pump
+/// totals, and the audio-plane classification. A missing pump
+/// report yields empty metrics plus `inconclusive` — the oracle
+/// never ran, which the row's `pump_ok`/`dsp_continued` fail
+/// honestly while the class keeps the reason visible.
+struct C3WindowMetrics {
+    pre_trigger: serde_json::Value,
+    during_trigger: serde_json::Value,
+    pump: serde_json::Value,
+    plane_metrics: serde_json::Value,
+    plane: C3AudioPlane,
+    dsp_continued: bool,
+}
+
+fn c3_window_metrics(report: Option<&C3PumpReport>, c0: u64, c1: u64) -> C3WindowMetrics {
+    let Some(r) = report else {
+        return C3WindowMetrics {
+            pre_trigger: json!({}),
+            during_trigger: json!({
+                "calls": 0,
+                "observed": 0,
+                "histogram": {},
+            }),
+            pump: json!({}),
+            plane_metrics: json!({
+                "class": C3AudioPlane::Inconclusive.as_str(),
+                "reason": "pump report missing",
+            }),
+            plane: C3AudioPlane::Inconclusive,
+            dsp_continued: false,
+        };
+    };
+    let end = usize::try_from(c1).unwrap_or(0).min(r.prov.len());
+    let start = usize::try_from(c0).unwrap_or(0).min(end);
+    let pre = &r.prov[..start];
+    let window = &r.prov[start..end];
+    let eval = eval_c3_audio_plane(window);
+    let pre_observed =
+        u64::try_from(pre.iter().filter(|&&k| k == Prov::Observed).count()).unwrap_or(u64::MAX);
+    let during_observed =
+        u64::try_from(window.iter().filter(|&&k| k == Prov::Observed).count()).unwrap_or(u64::MAX);
+    // Window-relative positions of `Observed` calls (capped) — the
+    // straggler-vs-native evidence: carryover renders cluster at
+    // the window head, native renders spread through it.
+    let observed_positions: Vec<usize> = window
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &k)| (k == Prov::Observed).then_some(i))
+        .take(32)
+        .collect();
+    C3WindowMetrics {
+        pre_trigger: json!({
+            "calls": pre.len(),
+            "observed": pre_observed,
+            "histogram": prov_histogram(pre),
+        }),
+        during_trigger: json!({
+            "calls": window.len(),
+            "observed": during_observed,
+            "observed_carryover": eval.observed_carryover,
+            "observed_native": eval.observed_native,
+            "observed_positions": observed_positions,
+            "histogram": prov_histogram(window),
+        }),
+        pump: json!({
+            "calls": r.calls,
+            "errors": r.errors,
+            "non_continue": r.non_continue,
+            "max_call_ms": r.max_call_ms,
+            "wall_ms": r.wall_ms,
+            "histogram": prov_histogram(&r.prov),
+        }),
+        plane_metrics: json!({
+            "class": eval.class.as_str(),
+            "carryover_calls": eval.carryover_calls,
+            "native_zone_calls": eval.native_zone_calls,
+            "observed_carryover": eval.observed_carryover,
+            "observed_native": eval.observed_native,
+            "unexpected_provenance": eval.unexpected_provenance,
+            "min_window_calls": C3_MIN_WINDOW_CALLS,
+            "continued_min_native": C3_CONTINUED_MIN_NATIVE,
+            "continued_min_rate": format!(
+                "{}/{}",
+                C3_CONTINUED_MIN_RATE.0, C3_CONTINUED_MIN_RATE.1
+            ),
+        }),
+        plane: eval.class,
+        dsp_continued: eval.class == C3AudioPlane::Continued,
     }
 }
 
@@ -1821,44 +2037,19 @@ fn case_c3_3(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
         }
         Err(_) => None, // pump never reported — verdict fails honestly
     };
-    let (during_calls, during_observed, during_hist, pump_metrics) =
-        report
-            .as_ref()
-            .map_or((0_u64, 0_u64, json!({}), json!({})), |r| {
-                let end = usize::try_from(c1).unwrap_or(0).min(r.prov.len());
-                let start = usize::try_from(c0).unwrap_or(0).min(end);
-                let window = &r.prov[start..end];
-                let observed =
-                    u64::try_from(window.iter().filter(|&&k| k == Prov::Observed).count())
-                        .unwrap_or(u64::MAX);
-                (
-                    u64::try_from(window.len()).unwrap_or(u64::MAX),
-                    observed,
-                    prov_histogram(window),
-                    json!({
-                        "calls": r.calls,
-                        "errors": r.errors,
-                        "non_continue": r.non_continue,
-                        "max_call_ms": r.max_call_ms,
-                        "wall_ms": r.wall_ms,
-                        "histogram": prov_histogram(&r.prov),
-                    }),
-                )
-            });
-    metrics.insert(
-        "during_trigger".into(),
-        json!({
-            "calls": during_calls,
-            "observed": during_observed,
-            "histogram": during_hist,
-        }),
-    );
-    metrics.insert("pump".into(), pump_metrics);
-    // The DSP-isolation property: `Observed` blocks inside the
-    // trigger window are real child `process()` output produced
-    // while the editor/UI thread was wedged — the only honest
-    // "DSP continued" evidence.
-    metrics.insert("dsp_continued".into(), json!(during_observed > 0));
+    let window_metrics = c3_window_metrics(report.as_ref(), c0, c1);
+    metrics.insert("pre_trigger".into(), window_metrics.pre_trigger);
+    metrics.insert("during_trigger".into(), window_metrics.during_trigger);
+    metrics.insert("audio_plane".into(), window_metrics.plane_metrics);
+    metrics.insert("pump".into(), window_metrics.pump);
+    // The DSP-isolation property, redefined: *sustained* native
+    // `Observed` renders inside the wedge. Carryover stragglers —
+    // in-flight blocks completing inside the window — are
+    // measurement timing, not continuation; the previous
+    // `during_observed > 0` oracle let a single one flip the
+    // verdict.
+    metrics.insert("dsp_continued".into(), json!(window_metrics.dsp_continued));
+    let audio_plane = window_metrics.plane;
 
     // --- convergence --------------------------------------------------------
     let (failed_ok, notification, other_notifications) = wait_failed_and_notification(host, handle);
@@ -1931,10 +2122,11 @@ fn case_c3_3(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
         && ui_during_ok
         && ui_failures_after == 0
         && pump_ok;
-    // The DSP-isolation property: real child `process()` output
-    // (`Observed` provenance) inside the trigger window while the
-    // editor/UI thread was wedged.
-    let dsp_ok = during_observed > 0;
+    // The DSP-isolation property: the during-wedge audio plane must
+    // classify `continued` — sustained native `Observed` renders
+    // after the carryover zone. `starved`/`sporadic`/
+    // `inconclusive` all fail honestly; the class names which.
+    let dsp_ok = audio_plane == C3AudioPlane::Continued;
     let verdict = if dsp_ok && convergence_ok {
         "Pass"
     } else {
@@ -1952,9 +2144,10 @@ fn case_c3_3(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
         Some("Attached"),
         serde_json::Value::Object(metrics),
         "editor-thread hang via SendGuiKey(0x58) → onKeyDown spin on the child's UI thread; \
-         DSP isolation is measured by `Observed` provenance on the checked-out RT leg during the \
-         ~command_timeout wedge (the lane thread is blocked inside SendGuiKey, so the pump runs \
-         concurrently); host-UI latency and the editor-thread dispatch probe run concurrently too",
+         the during-wedge audio plane is classified from `Observed` provenance on the checked-out \
+         RT leg — the first 8 window calls are carryover (pre-park renders + in-flight stragglers, \
+         measurement timing), only native renders count toward `continued`; host-UI latency and the \
+         editor-thread dispatch probe run concurrently too",
     );
 }
 
@@ -2212,4 +2405,117 @@ fn case_c3_4(host: &mut PluginHost, rec: &mut Recorder, _dock_hwnd: u64, plugin_
         "attached() refused via RVF_TEST_EDITOR_ATTACH_FAIL → OpenGui Err(PluginFailed), \
          session Failed{PluginFailed}; audio/instance/sibling unaffected, zero orphans",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The measured starvation signature — ~93 dropped submits, ~3
+    /// lookahead misses, 0–1 carryover straggler inside the first
+    /// [`C3_CARRYOVER_CALLS`] calls — must classify `starved`
+    /// identically whether the straggler landed or not. This is the
+    /// flap the redesign removes: the old `during_observed > 0`
+    /// oracle passed on the straggler run and failed on the clean
+    /// one.
+    #[test]
+    fn c3_audio_plane_starvation_signature_is_stable() {
+        for stragglers in 0..=1_usize {
+            let mut window = vec![Prov::SubmitDropped; 93];
+            window.extend(std::iter::repeat_n(Prov::UnobsMissing, 3));
+            for slot in window.iter_mut().take(stragglers) {
+                *slot = Prov::Observed;
+            }
+            let eval = eval_c3_audio_plane(&window);
+            assert_eq!(eval.class, C3AudioPlane::Starved, "stragglers={stragglers}");
+            assert_eq!(eval.observed_native, 0);
+            assert_eq!(eval.observed_carryover, stragglers as u64);
+        }
+    }
+
+    /// `Observed` spread through the native zone at roughly the
+    /// measured ~60% healthy rate classifies `continued` — the only
+    /// class that satisfies the DSP-isolation property.
+    #[test]
+    fn c3_audio_plane_sustained_renders_continue() {
+        let window: Vec<Prov> = (0..96_usize)
+            .map(|i| {
+                if i % 5 < 3 {
+                    Prov::Observed
+                } else {
+                    Prov::SubmitDropped
+                }
+            })
+            .collect();
+        let eval = eval_c3_audio_plane(&window);
+        assert_eq!(eval.class, C3AudioPlane::Continued);
+        assert!(eval.observed_native >= C3_CONTINUED_MIN_NATIVE);
+    }
+
+    /// A handful of mid-wedge renders is `sporadic` — real native
+    /// output but below the continuation bar, so neither `continued`
+    /// nor `starved`.
+    #[test]
+    fn c3_audio_plane_below_threshold_is_sporadic() {
+        let mut window = vec![Prov::SubmitDropped; 96];
+        for i in [10_usize, 40, 70] {
+            window[i] = Prov::Observed;
+        }
+        let eval = eval_c3_audio_plane(&window);
+        assert_eq!(eval.class, C3AudioPlane::Sporadic);
+        assert_eq!(eval.observed_native, 3);
+        assert_eq!(eval.observed_carryover, 0);
+    }
+
+    /// A short window is a lane artifact — `inconclusive`, never a
+    /// product verdict, even when every call observed.
+    #[test]
+    fn c3_audio_plane_short_window_is_inconclusive() {
+        let window = vec![Prov::Observed; C3_MIN_WINDOW_CALLS - 1];
+        let eval = eval_c3_audio_plane(&window);
+        assert_eq!(eval.class, C3AudioPlane::Inconclusive);
+    }
+
+    /// Provenance outside the starvation signature makes the window
+    /// unexplainable — `inconclusive`, never folded into `starved`.
+    #[test]
+    fn c3_audio_plane_unexpected_provenance_is_inconclusive() {
+        for kind in [
+            Prov::Warmup,
+            Prov::FailedConv,
+            Prov::InvalidAct,
+            Prov::UnobsRejected,
+            Prov::UnobsMismatch,
+            Prov::Other,
+            Prov::Err,
+        ] {
+            // `FailedConv` is signature-legal (kill boundary); the
+            // rest must each force inconclusive on their own.
+            let mut window = vec![Prov::SubmitDropped; 96];
+            window[50] = kind;
+            let eval = eval_c3_audio_plane(&window);
+            if kind == Prov::FailedConv {
+                assert_eq!(eval.class, C3AudioPlane::Starved, "{kind:?}");
+            } else {
+                assert_eq!(eval.class, C3AudioPlane::Inconclusive, "{kind:?}");
+                assert!(eval.unexpected_provenance);
+            }
+        }
+    }
+
+    /// Position, not just count, drives the carryover/native split:
+    /// one straggler at the window head plus one late render is
+    /// `sporadic` with `observed_native == 1` — the late render is
+    /// real mid-wedge output the old count-only oracle could not
+    /// name.
+    #[test]
+    fn c3_audio_plane_late_single_render_is_native() {
+        let mut window = vec![Prov::SubmitDropped; 96];
+        window[0] = Prov::Observed;
+        window[90] = Prov::Observed;
+        let eval = eval_c3_audio_plane(&window);
+        assert_eq!(eval.class, C3AudioPlane::Sporadic);
+        assert_eq!(eval.observed_carryover, 1);
+        assert_eq!(eval.observed_native, 1);
+    }
 }
