@@ -499,6 +499,10 @@ fn parse_color(v: &Value, path: &str) -> Result<ResolvedValue, TokenError> {
 
 fn parse_hex_color(text: &str) -> Option<(f64, f64, f64, f64)> {
     let hex = text.strip_prefix('#')?;
+    // from_str_radix also accepts a leading '+', which is not a hex digit.
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let digit = |i: usize| u8::from_str_radix(hex.get(i..=i)?, 16).ok();
     let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
     let (red, green, blue, alpha) = match hex.len() {
