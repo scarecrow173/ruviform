@@ -1,10 +1,10 @@
 {
   "schema": "rf630-abi-validator-run/2",
-  "startedAt": "2026-12-11T16:41:39.473Z",
-  "finishedAt": "2026-12-11T16:41:45.846Z",
+  "startedAt": "2026-12-13T04:52:20.543Z",
+  "finishedAt": "2026-12-13T04:52:40.380Z",
   "repo": {
-    "root": "G:\\orca\\workspaces\\ruviform\\rf1283-validator-fixture",
-    "head": "3ad20b0854caa5ac28525be5a0bd61cf6efe0225",
+    "root": "G:\\orca\\workspaces\\ruviform\\rf867-clap-validator",
+    "head": "60519d022002566c737d53eb7994baef61b3cd4f",
     "platform": "win32/x64",
     "osRelease": "MINGW64_NT-10.0-26300 3.6.7-fb42d713.x86_64",
     "node": "v26.12.1"
@@ -21,13 +21,13 @@
   },
   "artifacts": {
     "clapDll": {
-      "path": "G:\\orca\\workspaces\\ruviform\\rf1283-validator-fixture\\target\\debug\\ruviform_plugin_test_clap.dll",
-      "sha256": "53e1e679fdf02ff03a331ecc35ed8bb45cda53f69bfddc12b0f7a4fdf24a2c20"
+      "path": "G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\target\\debug\\ruviform_plugin_test_clap.dll",
+      "sha256": "05975990289ce0c31577d0003b8c56a8783748a0504a97b882aaef14f4fe8f13"
     },
     "clapProductionDll": null,
     "vst3Dll": {
-      "path": "G:\\orca\\workspaces\\ruviform\\rf1283-validator-fixture\\target\\debug\\ruviform_plugin_test_vst3.dll",
-      "sha256": "4a7c31c4da53bdddd70e62c9dcc3c677e24e30b9b58af1d28c042b112ef16faf"
+      "path": "G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\target\\debug\\ruviform_plugin_test_vst3.dll",
+      "sha256": "52069e4762b8859ae6d6b63d7855098b5e89dc75c8d8092beff4444a720125d4"
     },
     "vst3Package": "ruviform-plugin-test-vst3",
     "vst3Bundle": "ruviform-plugin-test-vst3.vst3"
@@ -37,15 +37,15 @@
     "command": "cargo build -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3",
     "exitCode": 0,
     "ok": true,
-    "tail": "Compiling com-scrape-types v0.1.1\n   Compiling windows-sys v0.61.2\n   Compiling clack-extensions v0.2.0\n   Compiling vst3 v0.3.0\n   Compiling ruviform-plugin-test-clap v0.1.0 (G:\\orca\\workspaces\\ruviform\\rf1283-validator-fixture\\crates\\ruviform-plugin-test-clap)\n   Compiling ruviform-plugin-test-vst3 v0.1.0 (G:\\orca\\workspaces\\ruviform\\rf1283-validator-fixture\\crates\\ruviform-plugin-test-vst3)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.79s\nmbx[cache]: 4 hits, 0 misses, 2 incremental, 2 bypassed; 0 B downloaded, 0 B uploaded, 0 B stored locally\nmbx[savings]: 30.8 TiB logical of target/ belonged to checkouts that no longer exist. neither does it."
+    "tail": "Compiling ruviform-media-core v0.1.0 (G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\crates\\ruviform-media-core)\n   Compiling clap-sys v0.5.0\n   Compiling bitflags v2.13.2\n   Compiling windows-link v0.2.1\n   Compiling com-scrape-types v0.1.1\n   Compiling windows-sys v0.61.2\n   Compiling vst3 v0.3.0\n   Compiling clack-common v0.2.0\n   Compiling clack-plugin v0.2.0\n   Compiling ruviform-audio-core v0.1.0 (G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\crates\\ruviform-audio-core)\n   Compiling ruviform-video-core v0.1.0 (G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\crates\\ruviform-video-core)\n   Compiling clack-extensions v0.2.0\n   Compiling ruviform-plugin-core v0.1.0 (G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\crates\\ruviform-plugin-core)\n   Compiling ruviform-plugin-test-vst3 v0.1.0 (G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\crates\\ruviform-plugin-test-vst3)\n   Compiling ruviform-plugin-test-clap v0.1.0 (G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\crates\\ruviform-plugin-test-clap)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 13.62s"
   },
   "legs": [
     {
       "kind": "clap-validator",
       "plugin": "test_gain",
       "pluginId": "org.ruviform-test.clap-test-gain",
-      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --plugin-id org.ruviform-test.clap-test-gain G:\\orca\\workspaces\\ruviform\\rf1283-validator-fixture\\target\\debug\\ruviform_plugin_test_clap.dll",
-      "durationMs": 566,
+      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --plugin-id org.ruviform-test.clap-test-gain G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\target\\debug\\ruviform_plugin_test_clap.dll",
+      "durationMs": 886,
       "exitCode": 0,
       "signal": null,
       "counts": {
@@ -57,7 +57,7 @@
       },
       "failedCases": [],
       "warnings": [
-        "The plugin took 2.75x longer to process denormals, you should set flush-to-zero flags or avoid denormals in some other way."
+        "The plugin took 2.34x longer to process denormals, you should set flush-to-zero flags or avoid denormals in some other way."
       ],
       "skipped": 14,
       "status": "Passed",
@@ -67,8 +67,8 @@
       "kind": "clap-validator",
       "plugin": "test_fault",
       "pluginId": "org.ruviform-test.clap-test-fault",
-      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --exclude param-(set|fuzz) --plugin-id org.ruviform-test.clap-test-fault G:\\orca\\workspaces\\ruviform\\rf1283-validator-fixture\\target\\debug\\ruviform_plugin_test_clap.dll",
-      "durationMs": 257,
+      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --exclude param-(set|fuzz) --plugin-id org.ruviform-test.clap-test-fault G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\target\\debug\\ruviform_plugin_test_clap.dll",
+      "durationMs": 733,
       "exitCode": 0,
       "signal": null,
       "counts": {
@@ -80,7 +80,7 @@
       },
       "failedCases": [],
       "warnings": [
-        "The plugin took 2.00x longer to process denormals, you should set flush-to-zero flags or avoid denormals in some other way."
+        "The plugin took 2.01x longer to process denormals, you should set flush-to-zero flags or avoid denormals in some other way."
       ],
       "skipped": 9,
       "status": "Passed",
@@ -96,8 +96,8 @@
       "kind": "clap-validator",
       "plugin": "test_stateful",
       "pluginId": "org.ruviform-test.clap-test-stateful",
-      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --plugin-id org.ruviform-test.clap-test-stateful G:\\orca\\workspaces\\ruviform\\rf1283-validator-fixture\\target\\debug\\ruviform_plugin_test_clap.dll",
-      "durationMs": 290,
+      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --plugin-id org.ruviform-test.clap-test-stateful G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\target\\debug\\ruviform_plugin_test_clap.dll",
+      "durationMs": 601,
       "exitCode": 0,
       "signal": null,
       "counts": {
@@ -109,7 +109,7 @@
       },
       "failedCases": [],
       "warnings": [
-        "The plugin took 3.46x longer to process denormals, you should set flush-to-zero flags or avoid denormals in some other way."
+        "The plugin took 2.54x longer to process denormals, you should set flush-to-zero flags or avoid denormals in some other way."
       ],
       "skipped": 9,
       "status": "Passed",
@@ -119,8 +119,8 @@
       "kind": "clap-validator",
       "plugin": "test_instrument",
       "pluginId": "org.ruviform-test.clap-test-instrument",
-      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --plugin-id org.ruviform-test.clap-test-instrument G:\\orca\\workspaces\\ruviform\\rf1283-validator-fixture\\target\\debug\\ruviform_plugin_test_clap.dll",
-      "durationMs": 309,
+      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --plugin-id org.ruviform-test.clap-test-instrument G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\target\\debug\\ruviform_plugin_test_clap.dll",
+      "durationMs": 974,
       "exitCode": 0,
       "signal": null,
       "counts": {
@@ -140,24 +140,22 @@
       "kind": "clap-validator",
       "plugin": "test_editor",
       "pluginId": "org.ruviform-test.clap-test-editor",
-      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --exclude param-(set|fuzz) --plugin-id org.ruviform-test.clap-test-editor G:\\orca\\workspaces\\ruviform\\rf1283-validator-fixture\\target\\debug\\ruviform_plugin_test_clap.dll",
-      "durationMs": 267,
+      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --exclude param-(set|fuzz) --plugin-id org.ruviform-test.clap-test-editor G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\target\\debug\\ruviform_plugin_test_clap.dll",
+      "durationMs": 458,
       "exitCode": 0,
       "signal": null,
       "counts": {
-        "success": 22,
+        "success": 23,
         "skipped": 14,
-        "warning": 1,
+        "warning": 0,
         "failed": 0,
         "crashed": 0
       },
       "failedCases": [],
-      "warnings": [
-        "The plugin took 3.56x longer to process denormals, you should set flush-to-zero flags or avoid denormals in some other way."
-      ],
+      "warnings": [],
       "skipped": 14,
       "status": "Passed",
-      "details": "22 passed, 14 skipped, 1 warning(s), 0 failed",
+      "details": "23 passed, 14 skipped, 0 warning(s), 0 failed",
       "exclusions": [
         {
           "pattern": "param-(set|fuzz)",
@@ -169,8 +167,8 @@
       "kind": "clap-validator",
       "plugin": "test_spawn_fail",
       "pluginId": "org.ruviform-test.clap-test-spawn-fail",
-      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --plugin-id org.ruviform-test.clap-test-spawn-fail G:\\orca\\workspaces\\ruviform\\rf1283-validator-fixture\\target\\debug\\ruviform_plugin_test_clap.dll",
-      "durationMs": 287,
+      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --plugin-id org.ruviform-test.clap-test-spawn-fail G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\target\\debug\\ruviform_plugin_test_clap.dll",
+      "durationMs": 472,
       "exitCode": 1,
       "signal": null,
       "counts": {
@@ -373,14 +371,14 @@
       "kind": "clap-validator",
       "plugin": "test_fault",
       "pluginId": "org.ruviform-test.clap-test-fault",
-      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --plugin-id org.ruviform-test.clap-test-fault G:\\orca\\workspaces\\ruviform\\rf1283-validator-fixture\\target\\debug\\ruviform_plugin_test_clap.dll",
-      "durationMs": 480,
+      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\pin-47e2424\\clap-validator.exe validate --json --plugin-id org.ruviform-test.clap-test-fault G:\\orca\\workspaces\\ruviform\\rf867-clap-validator\\target\\debug\\ruviform_plugin_test_clap.dll",
+      "durationMs": 984,
       "exitCode": 1,
       "signal": null,
       "counts": {
-        "success": 29,
+        "success": 30,
         "skipped": 9,
-        "warning": 1,
+        "warning": 0,
         "failed": 1,
         "crashed": 4
       },
@@ -411,9 +409,7 @@
           "details": "The plugin returned 'CLAP_PROCESS_ERROR' from 'clap_plugin::process()'."
         }
       ],
-      "warnings": [
-        "The plugin took 2.14x longer to process denormals, you should set flush-to-zero flags or avoid denormals in some other way."
-      ],
+      "warnings": [],
       "skipped": 9,
       "status": "Failed",
       "details": "unfiltered run (fault param cases included): Failed — 1 failed, 4 crashed test case(s) (expected: fatal fault modes are armed by param-mutating cases)",
@@ -423,8 +419,8 @@
       "kind": "vst3-sdk-validator",
       "plugin": "ruviform-plugin-test-vst3.vst3",
       "pluginId": null,
-      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\vst3sdk-build\\bin\\Release\\validator.exe C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf630-vst3-kJQOFB\\ruviform-plugin-test-vst3.vst3",
-      "durationMs": 538,
+      "command": "C:\\Users\\akiyoshi\\AppData\\Local\\ruviform\\plugin-abi-validator\\vst3sdk-build\\bin\\Release\\validator.exe C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf630-vst3-2RDXve\\ruviform-plugin-test-vst3.vst3",
+      "durationMs": 919,
       "exitCode": 0,
       "signal": null,
       "counts": {
@@ -436,8 +432,8 @@
       "skipped": 0,
       "status": "Passed",
       "details": "329 passed, 0 failed",
-      "bundle": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf630-vst3-kJQOFB\\ruviform-plugin-test-vst3.vst3",
-      "innerBinary": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf630-vst3-kJQOFB\\ruviform-plugin-test-vst3.vst3\\Contents\\x86_64-win\\ruviform-plugin-test-vst3.vst3",
+      "bundle": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf630-vst3-2RDXve\\ruviform-plugin-test-vst3.vst3",
+      "innerBinary": "C:\\Users\\akiyoshi\\AppData\\Local\\Temp\\rf630-vst3-2RDXve\\ruviform-plugin-test-vst3.vst3\\Contents\\x86_64-win\\ruviform-plugin-test-vst3.vst3",
       "package": "ruviform-plugin-test-vst3",
       "declaredUncreatable": [
         {
