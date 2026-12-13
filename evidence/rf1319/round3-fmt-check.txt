@@ -1,0 +1,4 @@
+## fmt-check
+command: mise run fmt-check
+[fmt-check] $ cargo fmt --all -- --check
+exit=0

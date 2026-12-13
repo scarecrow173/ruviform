@@ -1,0 +1,8 @@
+fmt-check exit=0
+check-plugin-core exit=0
+lint-plugin-core exit=0
+test-plugin-core exit=0
+check-audio-plugin-bridge exit=0
+lint-audio-plugin-bridge exit=0
+test-audio-plugin-bridge exit=0
+test-rt exit=0

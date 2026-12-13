@@ -1,0 +1,258 @@
+## round-3 ordering after-fix focused core tests (final tree)
+### merge_generated_two_key_exact_offs_reach_their_chase_ons
+[test] $ cargo test --locked -p ruviform-plugin-core merge_generated_two_key_exact_offs_reach_their_chase_ons
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.55s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
+
+running 1 test
+test event::tests::merge_generated_two_key_exact_offs_reach_their_chase_ons ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 237 filtered out; finished in 0.00s
+
+     Running tests\control_delivery.rs (target\debug\deps\control_delivery-8edb87ccf46b12d6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\param_snapshot.rs (target\debug\deps\param_snapshot-071d4e9f2b39b809.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\transport_scheduler.rs (target\debug\deps\transport_scheduler-9bb31a67c7c05248.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\video_contract.rs (target\debug\deps\video_contract-6ccb82bdf5193a89.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+exit=0
+### merge_generated_chase_moves_after_exact_off_without_crossing_plan_order
+[test] $ cargo test --locked -p ruviform-plugin-core merge_generated_chase_moves_after_exact_off_without_crossing_plan_order
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
+
+running 1 test
+test event::tests::merge_generated_chase_moves_after_exact_off_without_crossing_plan_order ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 237 filtered out; finished in 0.00s
+
+     Running tests\control_delivery.rs (target\debug\deps\control_delivery-8edb87ccf46b12d6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\param_snapshot.rs (target\debug\deps\param_snapshot-071d4e9f2b39b809.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\transport_scheduler.rs (target\debug\deps\transport_scheduler-9bb31a67c7c05248.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\video_contract.rs (target\debug\deps\video_contract-6ccb82bdf5193a89.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+exit=0
+### merge_generated_chase_after_authored_dead_pair_is_satisfiable
+[test] $ cargo test --locked -p ruviform-plugin-core merge_generated_chase_after_authored_dead_pair_is_satisfiable
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.62s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
+
+running 1 test
+test event::tests::merge_generated_chase_after_authored_dead_pair_is_satisfiable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 237 filtered out; finished in 0.00s
+
+     Running tests\control_delivery.rs (target\debug\deps\control_delivery-8edb87ccf46b12d6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\param_snapshot.rs (target\debug\deps\param_snapshot-071d4e9f2b39b809.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\transport_scheduler.rs (target\debug\deps\transport_scheduler-9bb31a67c7c05248.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\video_contract.rs (target\debug\deps\video_contract-6ccb82bdf5193a89.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+exit=0
+### merge_authored_two_key_offs_reach_their_cross_source_ons
+[test] $ cargo test --locked -p ruviform-plugin-core merge_authored_two_key_offs_reach_their_cross_source_ons
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.64s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
+
+running 1 test
+test event::tests::merge_authored_two_key_offs_reach_their_cross_source_ons ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 237 filtered out; finished in 0.00s
+
+     Running tests\control_delivery.rs (target\debug\deps\control_delivery-8edb87ccf46b12d6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\param_snapshot.rs (target\debug\deps\param_snapshot-071d4e9f2b39b809.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\transport_scheduler.rs (target\debug\deps\transport_scheduler-9bb31a67c7c05248.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\video_contract.rs (target\debug\deps\video_contract-6ccb82bdf5193a89.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+exit=0
+### merge_normal_playback_preserves_unrelated_authored_live_order
+[test] $ cargo test --locked -p ruviform-plugin-core merge_normal_playback_preserves_unrelated_authored_live_order
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.73s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
+
+running 1 test
+test event::tests::merge_normal_playback_preserves_unrelated_authored_live_order ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 237 filtered out; finished in 0.00s
+
+     Running tests\control_delivery.rs (target\debug\deps\control_delivery-8edb87ccf46b12d6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\param_snapshot.rs (target\debug\deps\param_snapshot-071d4e9f2b39b809.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\transport_scheduler.rs (target\debug\deps\transport_scheduler-9bb31a67c7c05248.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\video_contract.rs (target\debug\deps\video_contract-6ccb82bdf5193a89.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+exit=0
+### merge_off_priority_does_not_cross_unrelated_authored_same_source_key
+[test] $ cargo test --locked -p ruviform-plugin-core merge_off_priority_does_not_cross_unrelated_authored_same_source_key
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.50s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
+
+running 1 test
+test event::tests::merge_off_priority_does_not_cross_unrelated_authored_same_source_key ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 237 filtered out; finished in 0.00s
+
+     Running tests\control_delivery.rs (target\debug\deps\control_delivery-8edb87ccf46b12d6.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests\param_snapshot.rs (target\debug\deps\param_snapshot-071d4e9f2b39b809.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\transport_scheduler.rs (target\debug\deps\transport_scheduler-9bb31a67c7c05248.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\video_contract.rs (target\debug\deps\video_contract-6ccb82bdf5193a89.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+exit=0
+## round-3 ordering/accounting after-fix focused bridge tests (final tree)
+### seek_exact_position_off_after_unrelated_key_preserves_chased_survivor
+[test] $ cargo test --locked -p ruviform-audio-plugin-bridge --test midi_wiring seek_exact_position_off_after_unrelated_key_preserves_chased_survivor
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.89s
+     Running tests\midi_wiring.rs (target\debug\deps\midi_wiring-a191e40ff194275a.exe)
+
+running 1 test
+test seek_exact_position_off_after_unrelated_key_preserves_chased_survivor ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 33 filtered out; finished in 0.01s
+
+exit=0
+### seek_exact_position_dead_note_preserves_sustained_note
+[test] $ cargo test --locked -p ruviform-audio-plugin-bridge --test midi_wiring seek_exact_position_dead_note_preserves_sustained_note
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.04s
+     Running tests\midi_wiring.rs (target\debug\deps\midi_wiring-a191e40ff194275a.exe)
+
+running 1 test
+test seek_exact_position_dead_note_preserves_sustained_note ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 33 filtered out; finished in 0.01s
+
+exit=0
+### seek_two_key_exact_offs_preserve_both_chased_survivors
+[test] $ cargo test --locked -p ruviform-audio-plugin-bridge --test midi_wiring seek_two_key_exact_offs_preserve_both_chased_survivors
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.93s
+     Running tests\midi_wiring.rs (target\debug\deps\midi_wiring-a191e40ff194275a.exe)
+
+running 1 test
+test seek_two_key_exact_offs_preserve_both_chased_survivors ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 33 filtered out; finished in 0.01s
+
+exit=0
+### seek_pre_position_survivor_collapse_counts_with_two_exact_position_ons
+[test] $ cargo test --locked -p ruviform-audio-plugin-bridge --test midi_wiring seek_pre_position_survivor_collapse_counts_with_two_exact_position_ons
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.96s
+     Running tests\midi_wiring.rs (target\debug\deps\midi_wiring-a191e40ff194275a.exe)
+
+running 1 test
+test seek_pre_position_survivor_collapse_counts_with_two_exact_position_ons ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 33 filtered out; finished in 0.01s
+
+exit=0
