@@ -28,7 +28,7 @@ function fixture(t) {
 }
 
 for (const path of [
-  "plans/a.md", "docs/archive/a.zip", "Docs/PlAnS/notes.json", "notes/Archived/shot.png",
+  "notes/implementation-plans/story.md", "docs/ARCHIVE-2027/x", "plans/a.md", "docs/archive/a.zip", "Docs/PlAnS/notes.json", "notes/Archived/shot.png",
   "a space/.planning/note", "crates/my-lib/src/plan/note.md", ".agents/ARCHIVES/file",
 ]) {
   test("reject tracked " + path, (t) => {
