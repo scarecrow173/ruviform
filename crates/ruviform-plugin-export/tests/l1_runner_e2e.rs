@@ -288,7 +288,7 @@ fn expect_scanned(reply: Result<WireReply, HostError>) -> Vec<wire::Descriptor> 
 /// defined rejection" oracle the v2 registry contract pins.
 fn assert_alive(host: &mut MiniHost) {
     let descriptors = expect_scanned(host.scan());
-    assert_eq!(descriptors.len(), 4, "Scan must still enumerate factories");
+    assert_eq!(descriptors.len(), 5, "Scan must still enumerate factories");
 }
 
 /// Rings the assertions on one `BlockDone`: `seq` and `instance`
@@ -2226,7 +2226,7 @@ fn e2e_gui_wedged_hook_stalls_only_its_own_reply() {
     // rf#1316: the wedged marshal no longer parks the command loop —
     // a `Scan` after the `OpenGui` still gets its `Scanned` reply.
     let descriptors = expect_scanned(host.scan());
-    assert_eq!(descriptors.len(), 4, "Scan must still enumerate factories");
+    assert_eq!(descriptors.len(), 5, "Scan must still enumerate factories");
 
     // And the audio data plane keeps serving: a `BlockIn` doorbell
     // still produces its `BlockDone` while the editor hook is wedged —
@@ -2332,7 +2332,7 @@ fn e2e_gui_destroy_during_wedged_open_replies_ok() {
     // The command loop is still serving instance-independent work — a
     // `Scan` after the destroy still enumerates factories.
     let descriptors = expect_scanned(host.scan());
-    assert_eq!(descriptors.len(), 4, "Scan must still enumerate factories");
+    assert_eq!(descriptors.len(), 5, "Scan must still enumerate factories");
 
     // The child stays alive — the wedged UI thread pins the retired
     // control face (defined leak); the parent's kill converges it.
@@ -2342,6 +2342,214 @@ fn e2e_gui_destroy_during_wedged_open_replies_ok() {
     );
     host.child.kill().expect("kill wedged child");
     assert!(!host.wait_exit().success());
+}
+
+/// A unique temp-file path for the lifecycle fixture's hook log —
+/// removed first so a stale file never leaks into the assertion.
+#[cfg(windows)]
+fn lifecycle_log_path(tag: &str) -> std::path::PathBuf {
+    let path =
+        std::env::temp_dir().join(format!("rvpe-lifecycle-{}-{tag}.log", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+/// Reads the lifecycle fixture's hook-tag log after the child exited —
+/// every line the two faces appended, in write order.
+#[cfg(windows)]
+fn lifecycle_log(path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .expect("read lifecycle log")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Collects the `Reply` frames for `seqs` (matched by envelope `seq`,
+/// order-independent) and asserts each carried `Ok`. Used for the
+/// pipelined `Activate`/`Deactivate` + `DestroyInstance` pairs whose
+/// replies land out of dispatch order — the deferred destroy answers
+/// first, the transaction's reply follows its `ControlReply`.
+#[cfg(windows)]
+fn expect_ok_replies(host: &mut MiniHost, instance: u32, seqs: &[u64]) {
+    let mut remaining: std::collections::HashSet<u64> = seqs.iter().copied().collect();
+    while !remaining.is_empty() {
+        match host.recv() {
+            Message::Reply {
+                seq,
+                instance: got_instance,
+                result,
+            } => {
+                assert_eq!(got_instance, instance, "reply instance echo");
+                assert!(
+                    remaining.remove(&seq),
+                    "unexpected reply seq {seq} for instance {instance}"
+                );
+                assert_eq!(result, Ok(WireReply::Ok), "seq {seq} must answer Ok");
+            }
+            other => panic!("expected Reply, got {other:?}"),
+        }
+    }
+}
+
+/// rf#1316 round 2: `DestroyInstance` landing while an `Activate`
+/// transaction is still marshaled must not retire the instance against
+/// the pre-activation lifecycle. The destroy defers until the
+/// transaction commits, then runs the full teardown descent —
+/// `prepare_control` → `prepare_audio` → `deactivate_audio` →
+/// `deactivate_control` → drops — with the processor released before
+/// the control face finishes. Asserts the hook-tag log, not just the
+/// reply, so a skipped deactivation or a leaked processor fails here.
+#[test]
+#[cfg(windows)]
+fn e2e_destroy_during_inflight_activate_runs_full_teardown() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-act");
+    let _segment = create_segment(&key);
+    let log_path = lifecycle_log_path("act");
+    let log_env = log_path.to_str().expect("log path is UTF-8").to_owned();
+    let mut host = MiniHost::spawn_with_env(
+        &[],
+        &[
+            ("RUVIFORM_LIFECYCLE_LOG", log_env.as_str()),
+            ("RUVIFORM_LIFECYCLE_DELAY_MS", "250"),
+        ],
+    );
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    // Pipeline `Activate` + `DestroyInstance`: `prepare_control` sleeps
+    // on the UI thread, so the destroy is read while the transaction is
+    // genuinely in flight and must defer rather than retire early.
+    let activate_seq = host.send_command(instance, WireCommand::Activate { config });
+    let destroy_seq = host.send_command(instance, WireCommand::DestroyInstance);
+    expect_ok_replies(&mut host, instance, &[activate_seq, destroy_seq]);
+
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
+
+    // The deferred destroy ran the full descent from the committed
+    // `Activated` lifecycle: entry activated (`c.prepare_control`),
+    // processor armed (`a.prepare_audio`), then deactivated
+    // (`a.deactivate_audio` + processor release + `c.deactivate_control`)
+    // before either face dropped — no `drop_active`/`drop_processor`.
+    let expected: Vec<&str> = vec![
+        "c.init",
+        "c.prepare_control",
+        "a.prepare_audio",
+        "a.deactivate_audio",
+        "a.processor.release",
+        "a.drop",
+        "c.deactivate_control",
+        "c.drop",
+    ];
+    let lines = lifecycle_log(&log_path);
+    assert_eq!(
+        lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        expected,
+        "destroy-during-Activate must run the full teardown descent in order"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("drop_active") || line.contains("drop_processor")),
+        "no leak signature: {lines:?}"
+    );
+}
+
+/// rf#1316 round 2: the `Deactivate` mirror — `DestroyInstance` landing
+/// while `deactivate_control` is still marshaled defers until the
+/// transaction commits, then tears down from the post-`Deactivate`
+/// (`Initialized`) lifecycle. `deactivate_audio` already ran command-side
+/// before the marshal and `deactivate_control` ran once inside it, so
+/// the deferred destroy must not deactivate a second time — the log
+/// shows each half exactly once and both faces drop clean.
+#[test]
+#[cfg(windows)]
+fn e2e_destroy_during_inflight_deactivate_runs_full_teardown() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-deact");
+    let _segment = create_segment(&key);
+    let log_path = lifecycle_log_path("deact");
+    let log_env = log_path.to_str().expect("log path is UTF-8").to_owned();
+    let mut host = MiniHost::spawn_with_env(
+        &[],
+        &[
+            ("RUVIFORM_LIFECYCLE_LOG", log_env.as_str()),
+            ("RUVIFORM_LIFECYCLE_DELAY_MS", "250"),
+        ],
+    );
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    assert_eq!(
+        host.command(instance, WireCommand::Activate { config }),
+        Ok(WireReply::Ok)
+    );
+
+    // Pipeline `Deactivate` + `DestroyInstance`: `deactivate_control`
+    // sleeps on the UI thread, so the destroy lands mid-transaction.
+    let deactivate_seq = host.send_command(instance, WireCommand::Deactivate);
+    let destroy_seq = host.send_command(instance, WireCommand::DestroyInstance);
+    expect_ok_replies(&mut host, instance, &[deactivate_seq, destroy_seq]);
+
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
+
+    // `deactivate_audio` ran command-side before the marshal and
+    // `deactivate_control` ran once inside it; the deferred destroy then
+    // descended from `Initialized` — no second deactivation, no leak.
+    // The two face `Drop`s land on different threads and race, so only
+    // their set is pinned; every hook before them is strictly ordered.
+    let lines = lifecycle_log(&log_path);
+    let expected_prefix: Vec<&str> = vec![
+        "c.init",
+        "c.prepare_control",
+        "a.prepare_audio",
+        "a.deactivate_audio",
+        "a.processor.release",
+        "c.deactivate_control",
+    ];
+    assert_eq!(
+        lines
+            .iter()
+            .take(expected_prefix.len())
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        expected_prefix,
+        "destroy-during-Deactivate must not double-deactivate or leak"
+    );
+    let mut tail: Vec<&str> = lines[expected_prefix.len()..]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    tail.sort_unstable();
+    assert_eq!(tail, vec!["a.drop", "c.drop"], "both faces must drop clean");
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("drop_active") || line.contains("drop_processor")),
+        "no leak signature: {lines:?}"
+    );
 }
 
 /// EOF with a live surface — `normalize_all` marshals the surface

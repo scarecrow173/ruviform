@@ -47,17 +47,21 @@
 //! Wire v2 takes no spawn arguments — the binary is spawned bare and
 //! the host picks a plugin id per `CreateInstance`.
 
+use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
 use ruviform_plugin_core::{
-    AudioFaceFromErased, BufferView, BufferViewMut, ControlFaceFromSendErased, Event, EventKind,
-    EventList, GuiFocusTarget, GuiHandle, GuiKeyEvent, GuiPopupKind, GuiSize, HostError,
-    ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParentLease, Plugin, PluginDescriptor,
-    PluginFactory, PluginInstanceFaces, PluginProcessor, PrepareError, ProcessConfig,
-    ProcessContext, ProcessResult, StateCaptureCapability, StateCaptureContext,
-    StateCaptureResponse, StateCaptureToken, TransportInfo, erase, erase_sendable,
+    AudioFaceFromErased, BufferView, BufferViewMut, BusDescriptor, ControlFaceFromSendErased,
+    ErasedAudioPlugin, ErasedControlPlugin, Event, EventKind, EventList, GuiFocusTarget, GuiHandle,
+    GuiKeyEvent, GuiPopupKind, GuiSize, HostError, HostInput, HostOutput, ParamFlags, ParamId,
+    ParamInfo, ParamInfoOwned, ParentLease, Plugin, PluginDescriptor, PluginFactory,
+    PluginInstanceFaces, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
+    ProcessResult, StateCaptureCapability, StateCaptureContext, StateCaptureResponse,
+    StateCaptureToken, TransportInfo, erase, erase_sendable,
 };
 
 fn main() -> ExitCode {
@@ -66,6 +70,7 @@ fn main() -> ExitCode {
         Box::new(PanicFactory),
         Box::new(UnderwriteFactory),
         Box::new(GuiFactory),
+        Box::new(LifecycleFactory),
     ])
 }
 
@@ -694,6 +699,305 @@ impl PluginFactory for GuiFactory {
                 view: None,
                 gui_seq: 0,
             }))),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle-teardown fixture (rf#1316 round 2)
+// ---------------------------------------------------------------------------
+
+const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+
+const LIFECYCLE_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
+    id: LIFECYCLE_ID,
+    name: "Lifecycle",
+    vendor: "Ruviform",
+    version: "1.0.0",
+    features: &["test-fixture"],
+};
+
+/// `RUVIFORM_LIFECYCLE_LOG` — append-target file every hook tag lands
+/// in, so the E2E reads the teardown descent order across the process
+/// boundary. Absent → recording disabled.
+const LIFECYCLE_LOG_ENV: &str = "RUVIFORM_LIFECYCLE_LOG";
+/// `RUVIFORM_LIFECYCLE_DELAY_MS` — sleep applied to the *marshaled*
+/// control hooks (`prepare_control`/`deactivate_control`), widening the
+/// in-flight window so `DestroyInstance` lands deterministically
+/// mid-transaction. `0`/absent → no delay.
+const LIFECYCLE_DELAY_ENV: &str = "RUVIFORM_LIFECYCLE_DELAY_MS";
+
+/// Serializes `LifecycleProbe::log` appends — the control face drops on
+/// the UI thread while the audio face drops on the command thread, so
+/// without a lock their final `Drop` tags can interleave mid-line.
+static LIFECYCLE_LOG_LOCK: Mutex<()> = Mutex::new(());
+
+/// Shared probe the two faces record through — the log path and the
+/// control-hook delay, read once from the child environment at
+/// `create_faces`.
+struct LifecycleProbe {
+    log: Option<PathBuf>,
+    delay: Duration,
+}
+
+impl LifecycleProbe {
+    fn from_env() -> Self {
+        Self {
+            log: std::env::var_os(LIFECYCLE_LOG_ENV).map(PathBuf::from),
+            delay: std::env::var(LIFECYCLE_DELAY_ENV)
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .map(Duration::from_millis)
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Appends one hook tag — open-append-write-close per line so the
+    /// UI-thread (control) and command-thread (audio) writers never
+    /// share a handle and every line is durable the moment it lands.
+    /// `LOG_LOCK` serializes the open/write/close so two faces dropping
+    /// concurrently cannot interleave a line.
+    fn log(&self, tag: &str) {
+        let Some(path) = &self.log else {
+            return;
+        };
+        let _guard = LIFECYCLE_LOG_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{tag}");
+        }
+    }
+
+    /// The in-flight window: sleeps the marshaled control hooks.
+    fn pause(&self) {
+        if !self.delay.is_zero() {
+            std::thread::sleep(self.delay);
+        }
+    }
+}
+
+/// The armed audio processor — `prepare_audio` mints it,
+/// `deactivate_audio` releases it. Its `Drop` logs the release so the
+/// E2E can prove the processor is freed before the instance's control
+/// face finishes tearing down.
+struct ProcessorToken {
+    probe: Arc<LifecycleProbe>,
+}
+
+impl Drop for ProcessorToken {
+    fn drop(&mut self) {
+        self.probe.log("a.processor.release");
+    }
+}
+
+/// The control face — owns the plugin-entry activation state. Every
+/// lifecycle hook logs its tag; `prepare_control`/`deactivate_control`
+/// additionally sleep `delay` so the E2E can land `DestroyInstance`
+/// while the marshal is genuinely in flight.
+struct LifecycleControl {
+    probe: Arc<LifecycleProbe>,
+    /// `prepare_control` set / `deactivate_control` cleared — `Drop`
+    /// logs `c.drop_active` when still set, the signature of a control
+    /// half torn down without its deactivation.
+    entry_active: bool,
+}
+
+impl ErasedControlPlugin for LifecycleControl {
+    fn descriptor(&self) -> PluginDescriptor {
+        LIFECYCLE_DESCRIPTOR
+    }
+
+    fn params(&self) -> &[ParamInfo] {
+        &[]
+    }
+
+    fn buses(&self) -> Option<&[BusDescriptor]> {
+        None
+    }
+
+    fn init(&mut self) -> Result<(), HostError> {
+        self.probe.log("c.init");
+        Ok(())
+    }
+
+    fn prepare_control(&mut self, _config: &ProcessConfig) -> Result<(), PrepareError> {
+        self.probe.pause();
+        self.probe.log("c.prepare_control");
+        self.entry_active = true;
+        Ok(())
+    }
+
+    fn deactivate_control(&mut self) -> Result<(), HostError> {
+        self.probe.pause();
+        self.probe.log("c.deactivate_control");
+        self.entry_active = false;
+        Ok(())
+    }
+
+    fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
+        Ok(Vec::new())
+    }
+
+    fn restore_state(&mut self, _state: &[u8]) -> Result<(), HostError> {
+        Ok(())
+    }
+
+    fn state_capture_capability(&self) -> StateCaptureCapability {
+        StateCaptureCapability::unsupported()
+    }
+
+    fn begin_state_capture(&mut self, _context: StateCaptureContext) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn capture_state_with_agreement(
+        &mut self,
+        _context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn open_gui(&mut self, _parent: ParentLease) -> Result<GuiHandle, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn close_gui(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
+
+    fn set_gui_size(&mut self, _size: GuiSize) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn set_gui_visibility(&mut self, _visible: bool) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn set_gui_parent(&mut self, _parent: ParentLease) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn set_gui_focus(&mut self, _focused: bool) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn send_gui_key(&mut self, _event: GuiKeyEvent) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+}
+
+impl Drop for LifecycleControl {
+    fn drop(&mut self) {
+        // `c.drop_active` is the leak signature: the face dropped while
+        // its plugin-entry activation was still live — `deactivate_control`
+        // never ran for it.
+        self.probe.log(if self.entry_active {
+            "c.drop_active"
+        } else {
+            "c.drop"
+        });
+    }
+}
+
+/// The audio face — owns the processor token. `prepare_audio` arms it,
+/// `deactivate_audio` releases it; `Drop` logs `a.drop_processor` when
+/// it is still held — the signature of an audio half torn down without
+/// its deactivation.
+struct LifecycleAudio {
+    probe: Arc<LifecycleProbe>,
+    processor: Option<ProcessorToken>,
+}
+
+impl ErasedAudioPlugin for LifecycleAudio {
+    fn prepare_audio(
+        &mut self,
+        _config: &ProcessConfig,
+        _context: &mut ProcessContext,
+    ) -> Result<(), PrepareError> {
+        self.probe.log("a.prepare_audio");
+        self.processor = Some(ProcessorToken {
+            probe: self.probe.clone(),
+        });
+        Ok(())
+    }
+
+    fn process_host(
+        &mut self,
+        _inputs: &[HostInput<'_>],
+        _outputs: &mut [HostOutput<'_>],
+        _events: EventList<'_>,
+        _transport: Option<TransportInfo>,
+        _context: &mut ProcessContext,
+    ) -> ProcessResult {
+        ProcessResult::CONTINUE
+    }
+
+    fn start_processing(&mut self) -> Result<(), HostError> {
+        self.probe.log("a.start_processing");
+        Ok(())
+    }
+
+    fn stop_processing(&mut self) -> Result<(), HostError> {
+        self.probe.log("a.stop_processing");
+        Ok(())
+    }
+
+    fn deactivate_audio(&mut self) -> Result<(), HostError> {
+        self.probe.log("a.deactivate_audio");
+        // `None` drops the token → `a.processor.release` logs the
+        // release before the instance's control face finishes.
+        self.processor = None;
+        Ok(())
+    }
+}
+
+impl Drop for LifecycleAudio {
+    fn drop(&mut self) {
+        self.probe.log(if self.processor.is_some() {
+            "a.drop_processor"
+        } else {
+            "a.drop"
+        });
+    }
+}
+
+/// The factory — `create_faces` is the only path the audio runner
+/// drives, so `create` is unreachable here and panics loudly rather
+/// than silently half-serve a split it cannot express.
+struct LifecycleFactory;
+
+impl PluginFactory for LifecycleFactory {
+    fn descriptor(&self) -> PluginDescriptor {
+        LIFECYCLE_DESCRIPTOR
+    }
+
+    fn create(&self) -> Box<dyn ruviform_plugin_core::ErasedPlugin> {
+        panic!("LifecycleFactory is create_faces-only (rf#1316 fixture)")
+    }
+
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
+        // The two faces implement `ErasedControlPlugin`/`ErasedAudioPlugin`
+        // *directly* — the `…FromSendErased` adapters leave
+        // `prepare_control`/`deactivate_control` as no-op defaults, which
+        // would hide exactly the control-half activation this fixture
+        // exists to observe. Both faces share the probe `Arc` for
+        // logging; the control face additionally owns `entry_active`,
+        // the audio face owns the processor token.
+        let probe = Arc::new(LifecycleProbe::from_env());
+        Some(PluginInstanceFaces {
+            control: Box::new(LifecycleControl {
+                probe: probe.clone(),
+                entry_active: false,
+            }),
+            audio: Box::new(LifecycleAudio {
+                probe,
+                processor: None,
+            }),
         })
     }
 }

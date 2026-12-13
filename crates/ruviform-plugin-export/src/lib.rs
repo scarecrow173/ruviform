@@ -905,6 +905,15 @@ struct InstanceEntry {
     /// pointer. Tracked independently of `gui_handle`, which only
     /// records an *opened* surface.
     inflight_control: u32,
+    /// A `DestroyInstance` arrived while an `Activate`/`Deactivate`
+    /// transaction was still marshaled: teardown is deferred until
+    /// that op's `ControlReply` commits the lifecycle and runs the
+    /// audio half, so the destroy descends from the post-transaction
+    /// state instead of retiring against the pre-activation lifecycle
+    /// and leaking the in-flight activation (rf#1316 round 2). Only
+    /// ever set on Windows — off Windows the control op finishes
+    /// inline and no transaction window exists.
+    destroy_pending: bool,
     /// Owned descriptor snapshot captured from the creating factory.
     descriptor: OwnedPluginDescriptor,
     /// Adapter/loader facts measured by the factory, when it is an
@@ -991,6 +1000,14 @@ impl Runner {
                 let Some(entry) = self.instances.get_mut(&instance) else {
                     return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
                 };
+                // rf#1316 round 2: a deferred destroy already answered
+                // `Ok` — the handle is dead to the host, so no new
+                // command (a second lifecycle op above all) may start
+                // another transaction the teardown would have to
+                // chase. `InvalidHandle` is the defined vocabulary.
+                if entry.destroy_pending {
+                    return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
+                }
                 match entry.dispatch(instance_command) {
                     EntryDispatch::Answer(result) => DispatchOutcome::Answer(result),
                     EntryDispatch::Control { request, op } => {
@@ -1121,6 +1138,12 @@ impl Runner {
         let Some(entry) = instances.get_mut(&instance) else {
             return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
         };
+        // rf#1316 round 2: a deferred destroy already answered `Ok` —
+        // the handle is dead to the host, so no new GUI verb may
+        // marshal against the face the pending teardown will retire.
+        if entry.destroy_pending {
+            return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
+        }
         if entry.gui_handle.is_none() && !matches!(command, WireCommand::OpenGui { .. }) {
             return DispatchOutcome::Answer(Err(HostError::InvalidValue));
         }
@@ -1209,6 +1232,16 @@ impl Runner {
         let entry = self.instances.get_mut(&pending.instance)?;
         entry.inflight_control = entry.inflight_control.saturating_sub(1);
         let result = entry.finish_control(pending.op, result);
+        // rf#1316 round 2: a `DestroyInstance` deferred behind this op
+        // runs now that the transaction committed (or failed closed) —
+        // `teardown_instance` descends from the post-transaction
+        // lifecycle, so an `Activate` that just landed tears down as
+        // `Activated` (full `deactivate` descent) instead of leaking
+        // the activation the pre-transaction read would have skipped.
+        let deferred_destroy = entry.destroy_pending;
+        if deferred_destroy {
+            self.teardown_instance(pending.instance);
+        }
         Some(Message::Reply {
             seq: pending.seq,
             instance: pending.instance,
@@ -1313,6 +1346,7 @@ impl Runner {
                 control_ptr,
                 audio: faces.audio,
                 inflight_control: 0,
+                destroy_pending: false,
                 descriptor,
                 adapter_load,
                 lifecycle: Lifecycle::new(),
@@ -1340,9 +1374,56 @@ impl Runner {
     /// borrow can never outlive the face), detach the segment and
     /// remove the handle → `Reply::Ok`. An unregistered handle is
     /// `Err(InvalidHandle)`.
+    ///
+    /// rf#1316 round 2: when an `Activate`/`Deactivate` transaction is
+    /// still marshaled, retiring now would run teardown against the
+    /// *pre-transaction* lifecycle — the op's `ControlReply` would
+    /// then find no entry, its completion (the lifecycle commit and
+    /// the paired audio half) would drop, and the activation the
+    /// control half already performed would leak. Instead the destroy
+    /// is deferred: the entry is marked `destroy_pending` and the
+    /// `Reply::Ok` still answers promptly, while [`Runner::control_reply`]
+    /// runs [`Runner::teardown_instance`] once the transaction lands.
     fn destroy_instance(&mut self, instance: u32) -> Result<WireReply, HostError> {
-        let Some(mut entry) = self.instances.remove(&instance) else {
+        if self.pending_lifecycle_transaction(instance) {
+            if let Some(entry) = self.instances.get_mut(&instance) {
+                entry.destroy_pending = true;
+            }
+            return Ok(WireReply::Ok);
+        }
+        if !self.instances.contains_key(&instance) {
             return Err(HostError::InvalidHandle);
+        }
+        self.teardown_instance(instance);
+        Ok(WireReply::Ok)
+    }
+
+    /// Whether `instance` has an `Activate`/`Deactivate` control op
+    /// still in flight — its lifecycle commit and paired audio half
+    /// have not landed, so the lifecycle mirror still reads the
+    /// pre-transaction state. Off Windows `pending_control` is always
+    /// empty (control ops finish inline), so this is never true there.
+    fn pending_lifecycle_transaction(&self, instance: u32) -> bool {
+        self.pending_control.values().any(|pending| {
+            pending.instance == instance
+                && matches!(
+                    pending.op,
+                    PendingOp::Activate { .. } | PendingOp::Deactivate
+                )
+        })
+    }
+
+    /// Removes `instance`'s entry and runs the full teardown descent —
+    /// [`InstanceEntry::teardown_command_side`] on the command thread,
+    /// then the control face's `RetireControl` on its owning thread —
+    /// plus the `pending_control` purge for the handle. Shared by
+    /// [`Runner::destroy_instance`] and the deferred destroy
+    /// [`Runner::control_reply`] runs once an in-flight
+    /// `Activate`/`Deactivate` commits. A no-op on an unregistered
+    /// handle (teardown never fails, so there is no `Err` to return).
+    fn teardown_instance(&mut self, instance: u32) {
+        let Some(mut entry) = self.instances.remove(&instance) else {
+            return;
         };
         entry.capture_issuer.invalidate();
         let needs_deactivate_control = entry.teardown_command_side();
@@ -1354,7 +1435,6 @@ impl Runner {
         // map entries a wedged marshal would otherwise pin forever.
         self.pending_control
             .retain(|_, pending| pending.instance != instance);
-        Ok(WireReply::Ok)
     }
 
     /// `BlockIn`: resolve the instance and run its block. An
@@ -1363,6 +1443,10 @@ impl Runner {
     fn process_block(&mut self, instance: u32, seq: u64) -> Result<ProcessResult, HostError> {
         let events_scratch = &mut self.events_scratch;
         match self.instances.get_mut(&instance) {
+            // rf#1316 round 2: a deferred destroy already answered
+            // `Ok` — the handle is dead, so no block runs against the
+            // audio face the pending teardown is about to release.
+            Some(entry) if entry.destroy_pending => Err(HostError::InvalidHandle),
             Some(entry) => entry.process_block(seq, events_scratch),
             None => Err(HostError::InvalidHandle),
         }

@@ -2137,8 +2137,10 @@ impl PluginFactory for Vst3PluginFactory {
 // ---------------------------------------------------------------------------
 
 /// The instance lifecycle — mirrors the fixture's `Initialized →
-/// Activated → Processing` chain; `Drop` walks it back down (the
-/// ordering is pinned by the component's strict transitions).
+/// Activating → Activated → Processing` chain (`Activating` is the
+/// `setActive(1)`-done/`setupProcessing`-pending window the two-domain
+/// split exposes); `Drop` walks it back down (the ordering is pinned by
+/// the component's strict transitions).
 ///
 /// The discriminants double as the `Vst3Shared` `AtomicU8` payload:
 /// the control and audio faces advance the same state machine from
@@ -2152,10 +2154,17 @@ enum Phase {
     Dormant = 0,
     /// `init` — component+controller instantiated and `initialize`d.
     Initialized = 1,
+    /// `prepare_control` accepted `setActive(1)` but `prepare_audio`
+    /// has not yet run `setupProcessing` — the component is *live and
+    /// activated* even though the runner's lifecycle mirror still reads
+    /// `Initialized`. `Drop` must still descend `setActive(0)` from
+    /// here or an instance torn down mid-`Activate` leaks the active
+    /// component (rf#1316 round 2).
+    Activating = 2,
     /// `prepare` — `setActive(true)` + `setupProcessing` accepted.
-    Activated = 2,
+    Activated = 3,
     /// `start_processing` — `setProcessing(true)` accepted.
-    Processing = 3,
+    Processing = 4,
 }
 
 impl Phase {
@@ -2164,15 +2173,16 @@ impl Phase {
         self as u8
     }
 
-    /// Reads a stored phase back. Only `0..=3` is ever written; an
+    /// Reads a stored phase back. Only `0..=4` is ever written; an
     /// out-of-range value (impossible through the faces) decodes to
     /// `Dormant` — the most restrictive phase, which refuses every
     /// verb rather than admitting a wrong-state `process`.
     fn from_u8(value: u8) -> Self {
         match value {
             1 => Self::Initialized,
-            2 => Self::Activated,
-            3 => Self::Processing,
+            2 => Self::Activating,
+            3 => Self::Activated,
+            4 => Self::Processing,
             _ => Self::Dormant,
         }
     }
@@ -3047,7 +3057,12 @@ impl Drop for Vst3ControlPlugin {
                 let result = processor.setProcessing(0);
                 debug_assert_eq!(result, kResultOk, "setProcessing(false) declined");
             }
-            if phase >= Phase::Activated
+            // `Activating` counts: `prepare_control` already ran
+            // `setActive(1)`, so a face dropped before `prepare_audio`
+            // (a mid-`Activate` teardown) still owes the component its
+            // `setActive(0)` descent — skipping it would `terminate` a
+            // live activated component (rf#1316 round 2).
+            if phase >= Phase::Activating
                 && let Some(component) = &component
             {
                 let result = component.setActive(0);
@@ -3407,14 +3422,18 @@ impl ErasedAudioPlugin for Vst3AudioPlugin {
     /// negotiated bound sizes the scratch, so it is rejected before
     /// it can drive an oversized allocation;
     /// [`PrepareError::ActivationFailed`] when the instance is not
-    /// `Initialized` or `setupProcessing` declines.
+    /// `Activating` (the `prepare_control` half has not run) or
+    /// `setupProcessing` declines.
     #[expect(unsafe_code)]
     fn prepare_audio(
         &mut self,
         config: &ProcessConfig,
         _context: &mut ProcessContext,
     ) -> Result<(), PrepareError> {
-        if self.shared.phase() != Phase::Initialized {
+        // `prepare_control` must have run `setActive(1)` first — the
+        // phase is `Activating` (not `Initialized`) in the window
+        // between the two halves (rf#1316 round 2).
+        if self.shared.phase() != Phase::Activating {
             return Err(PrepareError::ActivationFailed);
         }
         // Clone the COM pointers this half needs out of the shared
@@ -3451,8 +3470,11 @@ impl ErasedAudioPlugin for Vst3AudioPlugin {
             };
             if processor.setupProcessing(&raw mut setup) != kResultOk {
                 // Roll the activation back so the component is left in
-                // a legal state — teardown requires `Initialized`.
+                // a legal state — teardown requires `Initialized`, and
+                // the phase must follow the rollback or `Drop` would
+                // descend `setActive(0)` a second time.
                 let _ = component.setActive(0);
+                self.shared.set_phase(Phase::Initialized);
                 return Err(PrepareError::ActivationFailed);
             }
         }
@@ -4426,6 +4448,11 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
         if unsafe { component.setActive(1) } != kResultOk {
             return Err(PrepareError::ActivationFailed);
         }
+        // The component is now *activated* even though `setupProcessing`
+        // has not run — record `Activating` so a teardown that lands
+        // before `prepare_audio` still descends `setActive(0)` instead
+        // of terminating a live component (rf#1316 round 2).
+        self.shared.set_phase(Phase::Activating);
         Ok(())
     }
 

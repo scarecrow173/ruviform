@@ -1866,6 +1866,33 @@ impl ClapShared {
             param_notices: Arc::new(Mutex::new(ParamNoticeQueue::new())),
         })
     }
+
+    /// The `Stopped` processor `instance.deactivate` consumes —
+    /// `deactivate_audio`/audio-`Drop` stage it into `deactivation`.
+    /// When the audio half never ran — a destroy retiring the instance
+    /// mid-`Activate`, or `prepare_audio` failing after `prepare_control`
+    /// staged the hand-off — `deactivation` is empty but `activation`
+    /// still holds the never-consumed `Stopped` processor and the
+    /// instance stays `is_active()`. Draining `activation` here is what
+    /// keeps that activated-then-abandoned instance from leaking its
+    /// processor handle: clack requires the handle reach
+    /// `instance.deactivate` before the `PluginInstance` drops
+    /// (rf#1316 round 2).
+    fn take_stopped_processor(&self) -> Option<StoppedPluginAudioProcessor<BridgeHandlers>> {
+        if let Some(stopped) = self
+            .deactivation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            return Some(stopped);
+        }
+        self.activation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .map(|activation| activation.processor.into_stopped())
+    }
 }
 
 /// Process-unique key source for [`CLAP_INSTANCES`] — one per control
@@ -2284,28 +2311,18 @@ impl ErasedControlPlugin for ClapControlPlugin {
     }
 
     /// The control half of `deactivate`: takes the `Stopped` processor
-    /// `deactivate_audio` released and hands it to
-    /// `instance.deactivate`, then clears the staged activation.
+    /// `deactivate_audio` released — or, when the audio half never ran,
+    /// the never-consumed `activation` hand-off — and hands it to
+    /// `instance.deactivate`.
     fn deactivate_control(&mut self) -> Result<(), HostError> {
         with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
             if !instance.is_active() {
                 return Err(HostError::PluginFailed);
             }
-            let Some(stopped) = self
-                .shared
-                .deactivation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-            else {
+            let Some(stopped) = self.shared.take_stopped_processor() else {
                 return Err(HostError::PluginFailed);
             };
             instance.deactivate(stopped);
-            *self
-                .shared
-                .activation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             Ok(())
         })
     }
@@ -2682,19 +2699,15 @@ impl Drop for ClapControlPlugin {
             self.teardown_gui(gui);
         }
         // Fallback for an instance dropped before normal
-        // deactivation: recover a `Stopped` processor the audio face
-        // released into the shared cell and deactivate honestly. When
-        // the runner sequenced `deactivate_audio` → `deactivate_control`
-        // this is already a no-op (`deactivation` is `None`, the
-        // instance is no longer active).
+        // deactivation: recover the `Stopped` processor — from
+        // `deactivation` when the audio face released it, or from the
+        // never-consumed `activation` hand-off when the instance was
+        // retired mid-`Activate` — and deactivate honestly. When the
+        // runner sequenced `deactivate_audio` → `deactivate_control`
+        // this is already a no-op (`is_active()` is false).
         let _ = with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
             if instance.is_active()
-                && let Some(stopped) = self
-                    .shared
-                    .deactivation
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take()
+                && let Some(stopped) = self.shared.take_stopped_processor()
             {
                 instance.deactivate(stopped);
             }
