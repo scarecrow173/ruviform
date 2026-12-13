@@ -21,6 +21,12 @@ pub struct NodeStatus {
     frame_ring_diagnostics_overflows: AtomicU64,
     transport_diagnostics_enabled: AtomicU64,
     vault_overflows: AtomicU64,
+    /// Plan `Arc`s forgotten because a plan-retirement channel was
+    /// saturated — the counted leak-on-full signal of
+    /// [`crate::PlanVault::retire`].
+    plan_retire_overflows: AtomicU64,
+    /// Same signal for [`crate::ChunkPlanVault::retire`].
+    chunk_plan_retire_overflows: AtomicU64,
     physical_calls: AtomicU64,
     /// `NoteOff`s emitted by the delivered-note ledger on transport
     /// discontinuity.
@@ -117,6 +123,14 @@ pub struct NodeStatusSnapshot {
     pub frame_ring_diagnostics_overflows: u64,
     /// Plan installs rejected by a full [`crate::PlanVault`].
     pub vault_overflows: u64,
+    /// Transport-plan `Arc`s leaked because the retirement channel was
+    /// saturated — nonzero means `drain_reports` cadence is undersized
+    /// for the reject rate.
+    pub plan_retire_overflows: u64,
+    /// Chunk-plan `Arc`s leaked because the retirement channel was
+    /// saturated — same saturation signal for
+    /// [`crate::ChunkPlanVault::retire`].
+    pub chunk_plan_retire_overflows: u64,
     /// Physical `process` calls issued.
     pub physical_calls: u64,
     /// `NoteOff`s emitted on transport discontinuity by the
@@ -254,6 +268,8 @@ impl NodeStatus {
             Counter::TransportDiagnosticsOverflow => &self.transport_diagnostics_overflows,
             Counter::FrameRingDiagnosticsOverflow => &self.frame_ring_diagnostics_overflows,
             Counter::VaultOverflow => &self.vault_overflows,
+            Counter::PlanRetireOverflow => &self.plan_retire_overflows,
+            Counter::ChunkPlanRetireOverflow => &self.chunk_plan_retire_overflows,
             Counter::PhysicalCall => &self.physical_calls,
             Counter::NotesReleased => &self.notes_released,
             Counter::NotesChased => &self.notes_chased,
@@ -293,6 +309,8 @@ impl NodeStatus {
             transport_diagnostics_enabled: load(&self.transport_diagnostics_enabled) != 0,
             frame_ring_diagnostics_overflows: load(&self.frame_ring_diagnostics_overflows),
             vault_overflows: load(&self.vault_overflows),
+            plan_retire_overflows: load(&self.plan_retire_overflows),
+            chunk_plan_retire_overflows: load(&self.chunk_plan_retire_overflows),
             physical_calls: load(&self.physical_calls),
             notes_released: load(&self.notes_released),
             notes_chased: load(&self.notes_chased),
@@ -340,6 +358,11 @@ pub(crate) enum Counter {
     TransportDiagnosticsOverflow,
     FrameRingDiagnosticsOverflow,
     VaultOverflow,
+    /// A rejected plan `Arc` could not be handed to the retirement
+    /// channel and was leaked — counted saturation, never an RT drop.
+    PlanRetireOverflow,
+    /// Same signal for the chunk-plan retirement channel.
+    ChunkPlanRetireOverflow,
     PhysicalCall,
     NotesReleased,
     NotesChased,
