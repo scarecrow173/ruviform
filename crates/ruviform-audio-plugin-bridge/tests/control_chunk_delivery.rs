@@ -12,7 +12,8 @@ use ruviform_audio::typed::{Compiler, CompilerConfig, DEFAULT_ALIGNMENT, GraphRu
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_audio_plugin_bridge::{
     AttachConfig, CHUNK_MAX_EVENTS_PER_CALL, CHUNK_PLAN_MAX_SEGMENTS, CHUNK_PLAN_VAULT_CAPACITY,
-    InstallChunkPlanError, NodeReport, PluginNodeControl, PluginNodeFactory, attach,
+    InstallChunkPlanError, NodeReport, PLAN_VAULT_CAPACITY, PluginNodeControl, PluginNodeFactory,
+    attach,
 };
 use ruviform_graph::{
     Activation, Availability, ConnDef, Direction, EdgeDelay, GraphBuilder, Multiplicity, NodeDef,
@@ -20,7 +21,7 @@ use ruviform_graph::{
 };
 use ruviform_media_core::{
     DeliveryPolicy, MediaTime, PlanGeneration, ScheduleBudget, TimeBase, TransportCommand,
-    TransportPlanBuilder,
+    TransportPlan, TransportPlanBuilder,
 };
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ControlChunkGrid,
@@ -808,12 +809,13 @@ fn install_chunk_plan_defined_rejections() {
         .unwrap();
 }
 
-/// AC — the vault is a hold-forever keep-alive bounded at
-/// [`CHUNK_PLAN_VAULT_CAPACITY`]: the 65th applied install is a
-/// defined `ChunkPlanVaultExceeded` report + counter, and the
-/// previously installed plan keeps delivering.
+/// AC — the vault is a bounded keep-alive at
+/// [`CHUNK_PLAN_VAULT_CAPACITY`] with oldest-first eviction: the
+/// install past the bound evicts the oldest plan through the non-RT
+/// retirement channel (freed by `drain_reports`, no overflow counter),
+/// and the newest plan stays the active slot.
 #[test]
-fn chunk_vault_overflow_is_defined_rejection_and_active_plan_survives() {
+fn chunk_vault_evicts_oldest_at_capacity_boundary() {
     let mut rig = build_rig(64, 512);
     play_gen1(&mut rig);
     process(&mut rig, 512); // drain plan+Play controls
@@ -830,37 +832,44 @@ fn chunk_vault_overflow_is_defined_rejection_and_active_plan_survives() {
             64,
         )
     };
-    // Exactly CHUNK_PLAN_VAULT_CAPACITY installs fill the control
-    // queue; two callbacks drain them into the vault.
+    // Exactly CHUNK_PLAN_VAULT_CAPACITY installs fill the vault;
+    // two callbacks drain them into it.
+    let mut weaks = Vec::with_capacity(CHUNK_PLAN_VAULT_CAPACITY + 1);
     for _ in 0..CHUNK_PLAN_VAULT_CAPACITY {
-        rig.control.install_chunk_plan(plan()).unwrap();
+        let candidate = plan();
+        weaks.push(Arc::downgrade(&candidate));
+        rig.control.install_chunk_plan(candidate).unwrap();
     }
     process(&mut rig, 512);
     process(&mut rig, 512);
     assert_eq!(rig.control.snapshot().chunk_vault_overflows, 0);
 
-    // The next install is accepted onto the queue but rejected at
-    // apply time — vault capacity is the RT-side bound.
-    rig.control.install_chunk_plan(plan()).unwrap();
+    // The next install evicts the oldest vaulted plan — accepted, not
+    // rejected: eviction is the defined retention policy past the bound.
+    let candidate = plan();
+    let newest = Arc::downgrade(&candidate);
+    rig.control.install_chunk_plan(candidate).unwrap();
     process(&mut rig, 512);
+    let _ = rig.control.drain_reports();
 
     let snap = rig.control.snapshot();
-    assert_eq!(snap.chunk_vault_overflows, 1);
+    assert_eq!(snap.chunk_vault_overflows, 0);
     assert!(
-        rig.control
-            .drain_reports()
-            .iter()
-            .any(|r| matches!(r, NodeReport::ChunkPlanVaultExceeded)),
-        "vault overflow must surface as a defined report"
+        weaks[0].upgrade().is_none(),
+        "the oldest plan was evicted and freed off-RT"
     );
-    // The 64th plan is still the active slot and still delivers.
+    assert!(
+        newest.upgrade().is_some(),
+        "the newest plan is vaulted and active"
+    );
+    // The active slot delivers the newest plan's values.
     let calls = rig.calls.lock().unwrap();
     let last = calls.last().expect("a call ran");
     assert!(
         last.events
             .iter()
             .any(|&(_, p, v)| p == 1 && v.to_bits() == 0.5f64.to_bits()),
-        "active chunk plan survives the rejected install"
+        "active chunk plan survives the evicting install"
     );
 }
 
@@ -968,4 +977,215 @@ fn rt_chunk_plan_merge_process_does_not_alloc() {
         "chunk events reached the plugin inside the no-alloc window"
     );
     assert_eq!(rig.control.snapshot().chunk_calls, 2);
+}
+
+fn process_rt(rig: &mut RtRig, frames: usize) {
+    feed(&mut rig.rt, rig.src_out, frames);
+    rig.rt.process(frames, &RtContext::mint()).expect("process");
+}
+
+fn transport_plan(generation: u64) -> Arc<TransportPlan<EventKind>> {
+    Arc::new(
+        TransportPlanBuilder::<EventKind>::new(frame_base(), PlanGeneration::new(generation))
+            .build(),
+    )
+}
+
+fn play_gen1_rt(rig: &mut RtRig) {
+    rig.control.install_plan(transport_plan(1), 0).unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+}
+
+/// AC — a `PlanVault`-full `install_plan` reject must never run the
+/// rejected plan's destructor on the RT thread: the message `Arc` is
+/// handed to the bounded non-RT retirement channel, stays alive until
+/// `drain_reports`, and is freed there. The no-alloc window proves no
+/// heap traffic ran inside the callback.
+#[test]
+fn plan_vault_full_reject_retires_plan_off_rt() {
+    let mut rig = build_rt_rig(64, 512);
+    let mut installed = 0usize;
+    while installed < PLAN_VAULT_CAPACITY {
+        let batch = (PLAN_VAULT_CAPACITY - installed).min(32);
+        for index in 0..batch {
+            let generation = 100 + u64::try_from(installed + index).unwrap();
+            rig.control
+                .install_plan(transport_plan(generation), 0)
+                .unwrap();
+        }
+        process_rt(&mut rig, 512);
+        installed += batch;
+    }
+    let _ = rig.control.drain_reports();
+
+    let rejected = transport_plan(10_000);
+    let weak = Arc::downgrade(&rejected);
+    rig.control.install_plan(rejected, 0).unwrap();
+
+    let zeros = [0.0f32; 512];
+    assert_no_alloc::assert_no_alloc(|| {
+        {
+            let mut slot = rig.rt.input_writer(rig.src_out, 512).expect("input bound");
+            for ch in 0..2 {
+                slot.data.channel_mut(ch).expect("channel")[..512].copy_from_slice(&zeros);
+            }
+        }
+        rig.rt.process(512, &RtContext::mint()).expect("process");
+    });
+
+    let snap = rig.control.snapshot();
+    assert_eq!(snap.vault_overflows, 1);
+    assert!(
+        weak.upgrade().is_some(),
+        "the rejected plan must still be alive — its last ref moved off-RT"
+    );
+    let reports = rig.control.drain_reports();
+    assert!(
+        reports
+            .iter()
+            .any(|r| matches!(r, NodeReport::VaultExceeded)),
+        "vault-full install stays a defined rejection: {reports:?}"
+    );
+    assert!(
+        weak.upgrade().is_none(),
+        "drain_reports frees the retired plan on the non-RT side"
+    );
+}
+
+/// AC — `ChunkPlanVault` evicts the oldest vaulted plan through the
+/// non-RT retirement channel once the bound is reached: per-section
+/// reinstalls cannot permanently exhaust install capacity, evicted
+/// plans are freed by `drain_reports`, and the newest plan stays
+/// active.
+#[test]
+fn chunk_vault_evicts_oldest_without_exhaustion() {
+    let mut rig = build_rt_rig(64, 512);
+    play_gen1_rt(&mut rig);
+    process_rt(&mut rig, 512);
+
+    let plan = || {
+        chunk_plan(
+            vec![segment(
+                1,
+                0,
+                4096,
+                1,
+                shape(0.5, 0.5, ControlInterpolation::Step),
+            )],
+            64,
+        )
+    };
+    // More than two vault-capacities of distinct installs, draining
+    // reports each batch so the retirement channel never saturates.
+    let total = 2 * CHUNK_PLAN_VAULT_CAPACITY + 8;
+    let mut weaks = Vec::with_capacity(total);
+    let mut installed = 0usize;
+    while installed < total {
+        let batch = (total - installed).min(32);
+        for _ in 0..batch {
+            let candidate = plan();
+            weaks.push(Arc::downgrade(&candidate));
+            rig.control.install_chunk_plan(candidate).unwrap();
+        }
+        process_rt(&mut rig, 512);
+        let _ = rig.control.drain_reports();
+        installed += batch;
+    }
+
+    let snap = rig.control.snapshot();
+    assert_eq!(
+        snap.chunk_vault_overflows, 0,
+        "eviction must absorb installs beyond the vault bound"
+    );
+    // Install #k evicts plan #k-64 once the vault is full: after
+    // `total` installs, plans 1..=total-64 are retired and freed.
+    let evicted = total - CHUNK_PLAN_VAULT_CAPACITY;
+    assert!(
+        weaks[0].upgrade().is_none(),
+        "the oldest plan was evicted and freed off-RT"
+    );
+    assert!(
+        weaks[evicted - 1].upgrade().is_none(),
+        "every plan past the eviction watermark is gone"
+    );
+    assert!(
+        weaks[evicted].upgrade().is_some(),
+        "the first still-vaulted plan survives"
+    );
+    assert!(
+        weaks[total - 1].upgrade().is_some(),
+        "the newest plan is vaulted and active"
+    );
+    assert!(
+        rig.param_events.load(Ordering::Relaxed) > 0,
+        "the active chunk plan still delivers"
+    );
+}
+
+/// AC — `ChunkPlanVaultExceeded` remains the defined rejection once
+/// the retirement channel is saturated too: the vault bound and the
+/// handoff bound are both finite, the active plan keeps delivering,
+/// and the rejected plan is counted as a retire overflow instead of
+/// being dropped on the RT thread.
+#[test]
+fn chunk_vault_rejects_when_retirement_channel_saturated() {
+    let mut rig = build_rt_rig(64, 512);
+    play_gen1_rt(&mut rig);
+    process_rt(&mut rig, 512);
+
+    let plan = || {
+        chunk_plan(
+            vec![segment(
+                1,
+                0,
+                4096,
+                1,
+                shape(0.5, 0.5, ControlInterpolation::Step),
+            )],
+            64,
+        )
+    };
+    // CHUNK_PLAN_VAULT_CAPACITY installs fill the vault; as many
+    // again each evict one plan into the retirement channel. Reports
+    // are never drained, so the channel stays saturated.
+    let fill = 2 * CHUNK_PLAN_VAULT_CAPACITY;
+    let mut installed = 0usize;
+    while installed < fill {
+        let batch = (fill - installed).min(32);
+        for _ in 0..batch {
+            rig.control.install_chunk_plan(plan()).unwrap();
+        }
+        process_rt(&mut rig, 512);
+        installed += batch;
+    }
+
+    let rejected = plan();
+    rig.control.install_chunk_plan(rejected).unwrap();
+    let zeros = [0.0f32; 512];
+    assert_no_alloc::assert_no_alloc(|| {
+        {
+            let mut slot = rig.rt.input_writer(rig.src_out, 512).expect("input bound");
+            for ch in 0..2 {
+                slot.data.channel_mut(ch).expect("channel")[..512].copy_from_slice(&zeros);
+            }
+        }
+        rig.rt.process(512, &RtContext::mint()).expect("process");
+    });
+
+    let snap = rig.control.snapshot();
+    assert_eq!(snap.chunk_vault_overflows, 1);
+    assert!(
+        rig.control
+            .drain_reports()
+            .iter()
+            .any(|r| matches!(r, NodeReport::ChunkPlanVaultExceeded)),
+        "saturated vault stays a defined rejection"
+    );
+    // The newest accepted plan (install #128) is still active.
+    let before = rig.param_events.load(Ordering::Relaxed);
+    process_rt(&mut rig, 512);
+    assert!(
+        rig.param_events.load(Ordering::Relaxed) > before,
+        "the active chunk plan survives the rejected install"
+    );
 }

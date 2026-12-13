@@ -1078,10 +1078,12 @@ pub struct PluginNode {
     /// stale parameter event filter用の preallocated scratch。
     gate_scratch: Vec<Event>,
     /// The single active [`ControlChunkPlan`] — replaced on each
-    /// `InstallChunkPlan` apply; the vault keeps every installed plan
-    /// alive so this slot's drop never runs a destructor on RT.
+    /// `InstallChunkPlan` apply; the vault keeps installed plans alive
+    /// (evicting oldest through the retirement channel when full) so
+    /// this slot's drop never runs a destructor on RT.
     chunk_plan: Option<Arc<ControlChunkPlan>>,
-    /// Hold-forever keep-alive for installed chunk plans.
+    /// Bounded keep-alive for installed chunk plans — oldest-first
+    /// eviction through the non-RT retirement channel.
     chunk_vault: ChunkPlanVault,
     /// `materialize_control_chunk_call` resolved-segment scratch —
     /// [`CHUNK_PLAN_MAX_SEGMENTS`] slots allocated once at attach
@@ -1122,6 +1124,8 @@ impl PluginNode {
         transport_diagnostics_tx: Producer<TransportDiagnosticsRecord>,
         frame_ring_diagnostics_tx: Producer<FrameRingDiagnosticsRecord>,
         frame_ring_identity: FrameRingEndpointIdentity,
+        plan_retire_tx: Producer<Arc<TransportPlan<EventKind>>>,
+        chunk_retire_tx: Producer<Arc<ControlChunkPlan>>,
         status: Arc<NodeStatus>,
         scratch_frames: usize,
         input_stage: Option<InputStage>,
@@ -1182,6 +1186,7 @@ impl PluginNode {
             + 3 * NOTE_LEDGER_CAPACITY
             + CHUNK_PLAN_MAX_SEGMENTS
             + CHUNK_MAX_EVENTS_PER_CALL;
+        let vault_status = Arc::clone(&status);
         Self {
             endpoint,
             scheduler: TransportScheduler::new(frame_base, contract, policy, budget),
@@ -1213,11 +1218,19 @@ impl PluginNode {
             silent: (0..silent_channels.max(1))
                 .map(|_| vec![0.0; scratch_frames])
                 .collect(),
-            vault: PlanVault::new(PLAN_VAULT_CAPACITY),
+            vault: PlanVault::new(
+                PLAN_VAULT_CAPACITY,
+                plan_retire_tx,
+                Arc::clone(&vault_status),
+            ),
             param_stamps: Vec::with_capacity(PLAN_VAULT_CAPACITY),
             gate_scratch: vec![event_seed; per_span],
             chunk_plan: None,
-            chunk_vault: ChunkPlanVault::new(CHUNK_PLAN_VAULT_CAPACITY),
+            chunk_vault: ChunkPlanVault::new(
+                CHUNK_PLAN_VAULT_CAPACITY,
+                chunk_retire_tx,
+                vault_status,
+            ),
             chunk_resolved: vec![resolved_seed; CHUNK_PLAN_MAX_SEGMENTS],
             chunk_priming: vec![event_seed; CHUNK_PLAN_MAX_SEGMENTS],
             chunk_events: vec![event_seed; CHUNK_MAX_EVENTS_PER_CALL],
@@ -1490,6 +1503,7 @@ impl PluginNode {
                         if self.report_tx.try_push(NodeReport::VaultExceeded).is_err() {
                             self.status.bump(Counter::ReportOverflow);
                         }
+                        self.vault.retire(plan);
                     }
                 }
                 NodeControl::InstallPlanStamped {
@@ -1541,6 +1555,7 @@ impl PluginNode {
                             if self.report_tx.try_push(NodeReport::VaultExceeded).is_err() {
                                 self.status.bump(Counter::ReportOverflow);
                             }
+                            self.vault.retire(plan);
                         }
                     }
                 }
@@ -1591,8 +1606,10 @@ impl PluginNode {
     /// Applies one `InstallChunkPlan` control — single active slot,
     /// install replaces. The vault clone lands first so the outgoing
     /// active `Arc`'s drop can never run the plan destructor on the
-    /// RT path; a full vault is a defined rejection that leaves the
-    /// previous plan delivering.
+    /// RT path; a full vault evicts the oldest entry through the
+    /// retirement channel, and a saturated channel is a defined
+    /// rejection that retires the refused `Arc` instead of dropping
+    /// it — the previous plan keeps delivering either way.
     fn apply_install_chunk_plan(&mut self, plan: Arc<ControlChunkPlan>) {
         if self.chunk_vault.install(plan.clone()) {
             self.chunk_plan = Some(plan);
@@ -1605,6 +1622,7 @@ impl PluginNode {
             {
                 self.status.bump(Counter::ReportOverflow);
             }
+            self.chunk_vault.retire(plan);
         }
     }
 
@@ -1721,6 +1739,7 @@ mod tests {
 
     use super::*;
     use crate::control::{PluginNodeControl, PluginNodeDiagnostics};
+    use crate::vault::{CHUNK_PLAN_RETIRE_CAPACITY, PLAN_RETIRE_CAPACITY};
 
     fn observation(
         coverage: FrameRingCoverage,
@@ -1740,7 +1759,18 @@ mod tests {
         let (transport_tx, transport_rx) = channel::<TransportDiagnosticsRecord>(4);
         let (frame_ring_tx, frame_ring_rx) =
             channel::<FrameRingDiagnosticsRecord>(FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY);
-        drop((control_rx, report_tx, outcome_tx, transport_tx));
+        let (plan_retire_tx, plan_retire_rx) =
+            channel::<Arc<TransportPlan<EventKind>>>(PLAN_RETIRE_CAPACITY);
+        let (chunk_retire_tx, chunk_retire_rx) =
+            channel::<Arc<ControlChunkPlan>>(CHUNK_PLAN_RETIRE_CAPACITY);
+        drop((
+            control_rx,
+            report_tx,
+            outcome_tx,
+            transport_tx,
+            plan_retire_tx,
+            chunk_retire_tx,
+        ));
         let diagnostics = PluginNodeDiagnostics::new(
             transport_rx,
             frame_ring_rx,
@@ -1751,6 +1781,8 @@ mod tests {
             report_rx,
             outcome_rx,
             diagnostics,
+            plan_retire_rx,
+            chunk_retire_rx,
             Arc::new(NodeStatus::default()),
             TimeBase::sample_rate(48_000).unwrap(),
             512,

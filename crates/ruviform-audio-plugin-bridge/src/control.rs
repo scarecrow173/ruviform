@@ -63,8 +63,10 @@ pub const CHUNK_PLAN_MAX_SEGMENTS: usize = 32;
 pub const CHUNK_MAX_EVENTS_PER_CALL: usize = 4096;
 
 /// Installed [`ControlChunkPlan`]s kept alive in the node's
-/// [`crate::ChunkPlanVault`] — mirrors [`crate::PLAN_VAULT_CAPACITY`]'s
-/// hold-forever rule for transport plans.
+/// [`crate::ChunkPlanVault`] — the bounded retained set. Installs past
+/// the bound evict the oldest entry through the non-RT retirement
+/// channel ([`crate::CHUNK_PLAN_RETIRE_CAPACITY`]); a saturated
+/// channel rejects with [`NodeReport::ChunkPlanVaultExceeded`].
 pub const CHUNK_PLAN_VAULT_CAPACITY: usize = 64;
 
 /// A control message the RT node applies at callback head.
@@ -144,7 +146,9 @@ pub enum NodeControl {
     /// not scheduler state, and per-segment `plan_generation` binding
     /// already fails closed against transport-plan ordering). The
     /// node vault-clones the `Arc` before activating so no RT-side
-    /// apply/reject/restart can run the plan destructor.
+    /// apply/reject/restart can run the plan destructor; past the
+    /// vault bound the oldest entry is evicted through the non-RT
+    /// retirement channel.
     ///
     /// Replaces any previously installed chunk plan — the merge
     /// source budget ([`ruviform_plugin_core::MAX_MERGE_SOURCES`])
@@ -867,6 +871,11 @@ pub struct PluginNodeControl {
     endpoint_detach_token: Option<EndpointDetachToken>,
     next_scheduled_group: u64,
     scheduled_retention: Vec<(u64, Arc<TransportPlan<EventKind>>)>,
+    /// Consuming ends of the plan-retirement channels — vault-evicted
+    /// and reject-path `Arc`s land here so their destructors run on
+    /// this non-RT side ([`Self::drain_reports_with_loss`] drains).
+    plan_retire_rx: Consumer<Arc<TransportPlan<EventKind>>>,
+    chunk_retire_rx: Consumer<Arc<ControlChunkPlan>>,
 }
 
 impl PluginNodeControl {
@@ -876,6 +885,8 @@ impl PluginNodeControl {
         rx: Consumer<NodeReport>,
         outcome_rx: Consumer<ProcessOutcomeReport>,
         diagnostics: PluginNodeDiagnostics,
+        plan_retire_rx: Consumer<Arc<TransportPlan<EventKind>>>,
+        chunk_retire_rx: Consumer<Arc<ControlChunkPlan>>,
         status: Arc<NodeStatus>,
         frame_base: TimeBase,
         max_frames: u32,
@@ -892,6 +903,8 @@ impl PluginNodeControl {
             endpoint_detach_token,
             next_scheduled_group: 1,
             scheduled_retention: Vec::with_capacity(SCHEDULED_PLAN_RETENTION_CAPACITY),
+            plan_retire_rx,
+            chunk_retire_rx,
         }
     }
 
@@ -1146,8 +1159,9 @@ impl PluginNodeControl {
     /// Installs `plan` as the node's single active
     /// [`ControlChunkPlan`] — the Event Chunks wire of Issue #318.
     /// Applied at the next callback head; the previously installed
-    /// plan is replaced (its `Arc` stays vault-kept, so no RT-side
-    /// drop runs its destructor).
+    /// plan is replaced (its `Arc` stays vault-kept until evicted
+    /// through the non-RT retirement channel, so no RT-side drop runs
+    /// its destructor).
     ///
     /// `plan.frame_base` is verified against the attach-time frame
     /// base and the plan's activation-time scratch bounds are
@@ -1229,6 +1243,10 @@ impl PluginNodeControl {
             }
             reports.push(report);
         }
+        // Retired plan `Arc`s are dropped here so their destructors
+        // run on the non-RT side — the guarantee the node vaults make.
+        while self.plan_retire_rx.try_pop().is_ok() {}
+        while self.chunk_retire_rx.try_pop().is_ok() {}
         let report_overflows_after = self.status.snapshot().report_overflows;
         NodeReportBatch {
             reports,

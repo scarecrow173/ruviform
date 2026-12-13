@@ -12,12 +12,15 @@ use std::sync::Arc;
 use ruviform_audio::render::TailSpec;
 use ruviform_audio::typed::OfflineRenderSupport;
 use ruviform_audio_core::midi_input::TimedMidiInput;
-use ruviform_media_core::{DeliveryPolicy, InBlockTransportSupport, ScheduleBudget, TimeBase};
+use ruviform_media_core::{
+    DeliveryPolicy, InBlockTransportSupport, ScheduleBudget, TimeBase, TransportPlan,
+};
 use ruviform_plugin_core::{
-    BusDescriptor, FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY, FrameIndexedPcmBudget,
-    FrameRingDiagnosticsRecord, L1PcmDeliveryContract, LifecycleState, PluginArtifactIdentity,
-    PluginHostMode, PluginProvenance, ProcessConfig, ProvenanceAuthority, ProvenanceField,
-    StateCaptureAgreementCapability, contract_from_process_config, stable_state_capture_boundary,
+    BusDescriptor, ControlChunkPlan, EventKind, FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY,
+    FrameIndexedPcmBudget, FrameRingDiagnosticsRecord, L1PcmDeliveryContract, LifecycleState,
+    PluginArtifactIdentity, PluginHostMode, PluginProvenance, ProcessConfig, ProvenanceAuthority,
+    ProvenanceField, StateCaptureAgreementCapability, contract_from_process_config,
+    stable_state_capture_boundary,
 };
 use ruviform_plugin_host::{
     BusReport, EndpointAttachOptions, EndpointBounds, HostCommand, HostError, HostReply,
@@ -32,6 +35,7 @@ use crate::control::{
 use crate::input::{INPUT_STAGE_CAPACITY, InputConfig, InputStage, InputTx};
 use crate::node::{CONTROL_CHANNEL_CAPACITY, PluginNode, REPORT_CHANNEL_CAPACITY};
 use crate::status::NodeStatus;
+use crate::vault::{CHUNK_PLAN_RETIRE_CAPACITY, PLAN_RETIRE_CAPACITY};
 use ruviform_graph::PortDef;
 
 /// 検証対象だった plugin binary/ABI の識別子。
@@ -1750,6 +1754,14 @@ fn attach_inner(
     let status = Arc::new(NodeStatus::default());
     let epoch = ruviform_media_core::ClockEpochId::new(0);
     let (input_stage, input_rx, input_tx) = input_parts(cfg.input, cfg.frame_base)?;
+    // Plan-retirement channels: the node vaults hold the `Producer`
+    // halves (RT side); `PluginNodeControl` holds the `Consumer`
+    // halves and drains them on `drain_reports`, so evicted and
+    // reject-path plan `Arc`s are freed off the RT thread.
+    let (plan_retire_tx, plan_retire_rx) =
+        channel::<Arc<TransportPlan<EventKind>>>(PLAN_RETIRE_CAPACITY);
+    let (chunk_retire_tx, chunk_retire_rx) =
+        channel::<Arc<ControlChunkPlan>>(CHUNK_PLAN_RETIRE_CAPACITY);
     let node = PluginNode::new(
         endpoint,
         &cfg.buses,
@@ -1764,6 +1776,8 @@ fn attach_inner(
         diag_tx,
         frame_ring_diag_tx,
         frame_ring_identity,
+        plan_retire_tx,
+        chunk_retire_tx,
         Arc::clone(&status),
         cfg.bounds.max_frames as usize,
         input_stage,
@@ -1780,6 +1794,8 @@ fn attach_inner(
         report_rx,
         outcome_report_rx,
         diagnostics,
+        plan_retire_rx,
+        chunk_retire_rx,
         status,
         cfg.frame_base,
         contract.max_frames,
