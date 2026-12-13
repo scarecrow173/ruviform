@@ -139,7 +139,7 @@ pub use descriptor::{
 };
 pub use event::{
     Event, EventKind, EventList, MAX_MERGE_SOURCES, MergeError, MergeOutcome, ParamEvent,
-    merge_call_events, sort_events_by_frame_offset,
+    merge_call_events, merge_call_events_with_generated_sources, sort_events_by_frame_offset,
 };
 pub use frame_ring_diagnostics::{
     FRAME_RING_DIAGNOSTICS_BATCH_CAPACITY, FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY,

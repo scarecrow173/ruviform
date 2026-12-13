@@ -1030,6 +1030,18 @@ impl PluginNodeControl {
     /// never reaches the scheduler; this asynchronous rejection is the
     /// defined contract even when the original generation has retired.
     ///
+    /// Retry semantics are intentionally generation-strict once the RT
+    /// control has drained: a direct install vaults the accepted `Arc`
+    /// before scheduler staging, and that vault entry is not rolled back
+    /// if the scheduler later rejects the due install. Such a retry must
+    /// either reuse the identical `Arc` or mint a fresh plan generation;
+    /// rebuilding a different `Arc` with the same generation remains a
+    /// permanent [`NodeReport::PlanGenerationConflict`] for this node.
+    /// Scheduled groups are different: core staging is validated before
+    /// vault commit, so a group rejected before
+    /// [`NodeReport::ScheduledControlAccepted`] has no vault/stamp effect
+    /// and may be corrected and retried as a new group.
+    ///
     /// # Errors
     ///
     /// [`InstallPlanError::FrameBaseMismatch`] when `plan.frame_base`
@@ -1060,9 +1072,20 @@ impl PluginNodeControl {
 
     /// validation済み capability generationに紐付けて plan installをstageする。
     ///
-    /// `plan.frame_base`検査と queue overflow semanticsは [`Self::install_plan`] と同じ。
+    /// `plan.frame_base`検査、queue overflow semantics、vault-global plan
+    /// generation identity、retry semanticsは [`Self::install_plan`] と同じ。
     /// production parameter write pathではこの stamped APIを使い、無印 installは
     /// legacy/unstampedとして扱う。
+    ///
+    /// The stamp namespace is intentionally stricter than the vault
+    /// identity rule: a plan generation may be stamped at most once for
+    /// a node. Re-stamping even the identical `Arc` is rejected with
+    /// [`NodeReport::ParamStampConflict`] because the stamp records the
+    /// capability-validation provenance consumed by RT gating; replacing
+    /// it could silently reinterpret already validated parameter writes.
+    /// A revised dynamic-parameter plan must use a fresh plan generation
+    /// (and current capability generation). When both namespaces would
+    /// conflict, the more specific stamp conflict keeps precedence.
     ///
     /// # Errors
     ///

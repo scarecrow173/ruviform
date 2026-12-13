@@ -89,7 +89,10 @@ pub use target::{
     ParamRouteRejection, ParamTargetTable, ParamWriteToken, ParamWriteValidationError,
     ParameterObservationError, TargetId, TargetResolution,
 };
-pub use vault::{CHUNK_PLAN_RETIRE_CAPACITY, ChunkPlanVault, PLAN_RETIRE_CAPACITY, PlanVault};
+pub use vault::{
+    CHUNK_PLAN_RETIRE_CAPACITY, ChunkPlanVault, PLAN_RETIRE_CAPACITY, PlanVault,
+    PlanVaultInstallRejection,
+};
 
 // The host-owned receipt token type is re-exported so control consumers do
 // not need a direct dependency edge merely to name the returned value.

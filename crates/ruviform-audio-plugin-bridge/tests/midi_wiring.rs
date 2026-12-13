@@ -1253,10 +1253,10 @@ fn seek_exact_position_dead_note_preserves_sustained_note() {
         vec![
             (0, Ev::Off(60)),
             (0, Ev::On(60)),
-            (0, Ev::On(60)),
             (0, Ev::Off(60)),
+            (0, Ev::On(60)),
         ],
-        "release, sustained-note chase, then the authored exact-position dead-note pair"
+        "release, the authored exact-position dead-note pair in authored order, then sustained-note chase"
     );
 
     rig.control.request(TransportCommand::Stop, 0).unwrap();
@@ -1311,9 +1311,9 @@ fn seek_multiple_exact_position_ons_are_not_reported_as_collapsed() {
 }
 
 /// A surviving pre-position duplicate must remain sound when the exact
-/// off is not the first same-tick plan event. The exact off's priority
-/// over the chased re-fire outranks authored order relative to the
-/// unrelated same-source key.
+/// off is not the first same-tick plan event. The generated chase moves
+/// behind the authored exact off instead of crossing unrelated authored
+/// order inside the plan source.
 #[test]
 fn seek_exact_position_off_after_unrelated_key_preserves_chased_survivor() {
     let mut rig = build_rig(64, false);
@@ -1347,11 +1347,11 @@ fn seek_exact_position_off_after_unrelated_key_preserves_chased_survivor() {
         calls[1],
         vec![
             (0, Ev::Off(60)),
+            (0, Ev::On(64)),
             (0, Ev::Off(60)),
             (0, Ev::On(60)),
-            (0, Ev::On(64)),
         ],
-        "both offs must land before the chased survivor despite the unrelated authored On64"
+        "authored On64/Off60 order is preserved and both offs still land before the chased survivor"
     );
 
     rig.control.request(TransportCommand::Stop, 0).unwrap();
@@ -1362,6 +1362,119 @@ fn seek_exact_position_off_after_unrelated_key_preserves_chased_survivor() {
         calls[2].contains(&(0, Ev::Off(60))),
         "the chased survivor must still be active enough for Stop to release it: {:?}",
         calls[2]
+    );
+}
+
+/// Two independent overlapping keys must both survive exact-position
+/// releases. This is the end-to-end form of the key-insensitive frontier
+/// regression: resolving key 64 must not consume the ordering freedom
+/// needed by key 60, and Stop must still own one active note per key.
+#[test]
+fn seek_two_key_exact_offs_preserve_both_chased_survivors() {
+    let mut rig = build_rig(64, false);
+    rig.control
+        .install_plan(
+            plan_with(&[
+                (0, 0, me(note_on_velocity(60, 100))),
+                (1, 1, me(note_on_velocity(60, 90))),
+                (2, 2, me(note_on_velocity(64, 100))),
+                (3, 3, me(note_on_velocity(64, 90))),
+                (64, 4, me(note_off(64))),
+                (64, 5, me(note_off(60))),
+            ]),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(64, base())), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    let call = &calls[1];
+    assert_eq!(call.iter().filter(|(_, ev)| *ev == Ev::On(60)).count(), 1);
+    assert_eq!(call.iter().filter(|(_, ev)| *ev == Ev::On(64)).count(), 1);
+    assert_eq!(call.iter().filter(|(_, ev)| *ev == Ev::Off(60)).count(), 2);
+    assert_eq!(call.iter().filter(|(_, ev)| *ev == Ev::Off(64)).count(), 2);
+    let on60 = call.iter().position(|(_, ev)| *ev == Ev::On(60)).unwrap();
+    let on64 = call.iter().position(|(_, ev)| *ev == Ev::On(64)).unwrap();
+    for (index, (_, ev)) in call.iter().enumerate() {
+        if *ev == Ev::Off(60) {
+            assert!(
+                index < on60,
+                "every key-60 off must precede its chased survivor: {call:?}"
+            );
+        }
+        if *ev == Ev::Off(64) {
+            assert!(
+                index < on64,
+                "every key-64 off must precede its chased survivor: {call:?}"
+            );
+        }
+    }
+    let reports = rig.control.drain_reports();
+    assert!(
+        !reports
+            .iter()
+            .any(|r| matches!(r, NodeReport::ChaseDuplicatePitchCollapsed { .. })),
+        "each exact off retires one overlapping attack, leaving one uncollapsed survivor per key: {reports:?}"
+    );
+
+    rig.control.request(TransportCommand::Stop, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+    let calls = events_of(&rig.rec);
+    assert!(
+        calls[2].contains(&(0, Ev::Off(60))) && calls[2].contains(&(0, Ev::Off(64))),
+        "Stop must release both chased survivors: {:?}",
+        calls[2]
+    );
+}
+
+/// Exact-position attacks remain ordinary wire events, but a surviving
+/// pre-position attack they replace is still defined reconstruction
+/// loss. Here two exact attacks are delivered while the one older
+/// survivor is counted as collapsed.
+#[test]
+fn seek_pre_position_survivor_collapse_counts_with_two_exact_position_ons() {
+    let mut rig = build_rig(64, false);
+    rig.control
+        .install_plan(
+            plan_with(&[
+                (0, 0, me(note_on_velocity(60, 100))),
+                (64, 1, me(note_on_velocity(60, 80))),
+                (64, 2, me(note_on_velocity(60, 90))),
+            ]),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(64, base())), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[1],
+        vec![(0, Ev::Off(60)), (0, Ev::On(60)), (0, Ev::On(60))],
+        "the ordinary window delivers both exact attacks and chase adds no third attack"
+    );
+    let reports = rig.control.drain_reports();
+    assert!(
+        reports.iter().any(
+            |r| matches!(r, NodeReport::ChaseDuplicatePitchCollapsed { collapsed } if *collapsed == 1)
+        ),
+        "the one suppressed pre-position survivor must remain observable: {reports:?}"
     );
 }
 

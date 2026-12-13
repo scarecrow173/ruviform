@@ -527,15 +527,22 @@ fn event_is_note_on(event: Event) -> bool {
 /// ## Note-Off priority
 ///
 /// Within a same-offset run, a MIDI note-off that shares its
-/// [`NoteIdentity`] with a note-on from a **different** source
-/// is emitted **before** that note-on — the stuck-note fail-safe and
+/// [`NoteIdentity`] with a note-on from a **different** source should be
+/// emitted **before** that note-on — the stuck-note fail-safe and
 /// retrigger convention: a generated release must land before a new
 /// attack on the same key. The convention applies only across sources
-/// for the colliding identity. Same-source authored order remains
-/// authoritative for that identity, so an explicit same-frame
-/// play-then-release pair keeps its dead-note semantics, but it does
-/// not outrank the fail-safe for unrelated events (even unrelated keys
-/// in the off's own source). Velocity-zero Note-Ons count as note-offs
+/// for the colliding identity. Same-source authored order is causal
+/// input and is never crossed for any event, including unrelated keys;
+/// the legacy [`merge_call_events`] wrapper treats every source as
+/// authored, so ordinary plan/live playback keeps byte-identical
+/// same-source order. Callers that can prove a source is synthesized
+/// use [`merge_call_events_with_generated_sources`], where the generated
+/// note events are the reorderable degree of freedom. If a degenerate
+/// same-identity generated order makes the constraints jointly
+/// impossible, the unresolved remainder keeps stable order rather than
+/// inverting causality. Independent keys do not share a key-insensitive
+/// move frontier: one key's resolution never consumes another key's
+/// fail-safe ordering freedom. Velocity-zero Note-Ons count as note-offs
 /// per the MIDI 1.0 running-status convention.
 ///
 /// `scratch` and `src_scratch` bound the merge output: at most
@@ -586,6 +593,30 @@ pub fn merge_call_events<'a>(
     scratch: &'a mut [Event],
     src_scratch: &mut [u8],
 ) -> core::result::Result<MergeOutcome<'a>, MergeError> {
+    merge_call_events_with_generated_sources(sources, 0, scratch, src_scratch)
+}
+
+/// Variant of [`merge_call_events`] for callers that can distinguish
+/// synthesized sources from authored plan/live sources. Bit `i` of
+/// `generated_sources` marks `sources[i]` as generated; generated note
+/// events may move relative to unrelated events to satisfy the
+/// release/retrigger constraint, while authored same-source order is
+/// never crossed. This provenance bit is the caller's correctness
+/// contract: mark only streams synthesized inside the adapter (for
+/// example release/eviction/chase reconstruction), never user-authored
+/// plan or live input. Generated streams still keep same-identity note
+/// causality internally; movement across their unrelated events is only
+/// deterministic merge output ordering, not authored causality.
+///
+/// Bits outside the supplied source range are ignored. Scratch,
+/// truncation, complexity, and error semantics are exactly those of
+/// [`merge_call_events`].
+pub fn merge_call_events_with_generated_sources<'a>(
+    sources: &[&[Event]],
+    generated_sources: u32,
+    scratch: &'a mut [Event],
+    src_scratch: &mut [u8],
+) -> core::result::Result<MergeOutcome<'a>, MergeError> {
     if sources.len() > MAX_MERGE_SOURCES {
         return Err(MergeError::TooManySources {
             count: sources.len(),
@@ -620,20 +651,18 @@ pub fn merge_call_events<'a>(
         w += 1;
     }
     debug_assert_eq!(w, emitted);
-    apply_note_off_priority(out, out_src);
+    apply_note_off_priority(out, out_src, generated_sources);
     Ok(MergeOutcome {
         events: out,
         truncated: needed - emitted,
     })
 }
 
-/// Applies the same-offset Note-Off-priority convention in place:
-/// inside each maximal same-offset run, every note-off that collides
-/// with a same-key note-on from a different source is moved before
-/// that note-on. Same-identity authored order within one source remains
-/// invariant; unrelated events may be crossed only as required by that
-/// fail-safe priority.
-fn apply_note_off_priority(events: &mut [Event], event_src: &mut [u8]) {
+/// Applies the same-offset Note-Off-priority constraints in place.
+/// Authored source order is a hard causal constraint; generated note
+/// events are the reorderable degree of freedom used for discontinuity
+/// reconstruction.
+fn apply_note_off_priority(events: &mut [Event], event_src: &mut [u8], generated_sources: u32) {
     let mut start = 0usize;
     while start < events.len() {
         let offset = events[start].frame_offset();
@@ -641,48 +670,101 @@ fn apply_note_off_priority(events: &mut [Event], event_src: &mut [u8]) {
         while end < events.len() && events[end].frame_offset() == offset {
             end += 1;
         }
-        note_off_priority_run(&mut events[start..end], &mut event_src[start..end]);
+        note_off_priority_run(
+            &mut events[start..end],
+            &mut event_src[start..end],
+            generated_sources,
+        );
         start = end;
     }
 }
 
-/// Within one same-offset run, move a colliding note-off left past
-/// events until it precedes the first colliding note-on. A note-off
-/// "collides" when a note-on with the same [`NoteIdentity`] from a
-/// **different** source precedes it in the run.
+fn source_is_generated(generated_sources: u32, source: u8) -> bool {
+    generated_sources & (1u32 << source) != 0
+}
+
+/// Resolves same-offset cross-source note-off/note-on collisions as a
+/// constraint problem with three explicit classes:
 ///
-/// The ordering priority is explicit: same-identity authored order
-/// within one source is causal and is never crossed (a same-frame
-/// `[on, off]` pair keeps its dead-note semantics); the cross-source
-/// stuck-note fail-safe outranks authored order relative to unrelated
-/// events, including unrelated keys from the off's own source. Those
-/// unrelated orderings carry no same-key causality, while failing to
-/// lift the off can permanently erase a chased survivor.
+/// 1. same-source authored order is hard and is never crossed;
+/// 2. a generated re-fire may move right behind a colliding exact off —
+///    generated ordering carries no authored causality for unrelated
+///    events, and moving right cannot create a new off-before-on hole;
+/// 3. when no generated event can satisfy the constraint, an authored
+///    off may move left to the earliest position allowed by its own
+///    source order, provided that position still precedes the first
+///    colliding on and the move crosses no event from its own source.
+///
+/// There is no key-insensitive frontier: one key's resolution never
+/// consumes ordering freedom needed by another key. If a degenerate
+/// generated source makes the constraints impossible without inverting
+/// same-identity generated order, the unresolved remainder keeps stable
+/// order — authored/same-identity causality wins over the fail-safe.
 ///
 /// `run` and `run_src` are parallel views (event plus its source
 /// index); both are rotated together so provenance stays aligned.
-fn note_off_priority_run(run: &mut [Event], run_src: &mut [u8]) {
-    // Position after the last off moved by this pass — later moved
-    // offs land after it so moved offs keep their relative order.
-    let mut frontier = 0usize;
+fn note_off_priority_run(run: &mut [Event], run_src: &mut [u8], generated_sources: u32) {
+    move_generated_note_ons_right(run, run_src, generated_sources);
+    move_generated_note_offs_left(run, run_src, generated_sources);
+    move_authored_note_offs_left(run, run_src, generated_sources);
+}
+
+/// Moves generated note-ons behind later colliding cross-source offs.
+/// Reverse iteration is intentional: a generated on can move across
+/// unrelated generated events, but never across a same-source event for
+/// the same note identity. Unrelated generated ordering is deterministic
+/// output order, not authored causality.
+fn move_generated_note_ons_right(run: &mut [Event], run_src: &mut [u8], generated_sources: u32) {
+    let mut i = run.len();
+    while i > 0 {
+        i -= 1;
+        if !source_is_generated(generated_sources, run_src[i]) || !event_is_note_on(run[i]) {
+            continue;
+        }
+        let Some(on_key) = event_ledger_key(run[i]) else {
+            continue;
+        };
+        let mut latest_colliding_off = None;
+        for j in (i + 1)..run.len() {
+            if run_src[j] == run_src[i] && event_ledger_key(run[j]) == Some(on_key) {
+                break;
+            }
+            if run_src[j] != run_src[i]
+                && event_is_note_off(run[j])
+                && event_ledger_key(run[j]) == Some(on_key)
+            {
+                latest_colliding_off = Some(j);
+            }
+        }
+        if let Some(target) = latest_colliding_off {
+            let on = run[i];
+            let src = run_src[i];
+            run.copy_within((i + 1)..=target, i);
+            run_src.copy_within((i + 1)..=target, i);
+            run[target] = on;
+            run_src[target] = src;
+        }
+    }
+}
+
+/// Moves generated note-offs ahead of earlier colliding cross-source
+/// ons when same-identity generated order permits it. Node-generated
+/// release/evict streams normally already precede every re-fire, so
+/// this phase is the general role-aware completion rather than the
+/// common discontinuity path.
+fn move_generated_note_offs_left(run: &mut [Event], run_src: &mut [u8], generated_sources: u32) {
     for i in 0..run.len() {
-        if !event_is_note_off(run[i]) {
+        if !source_is_generated(generated_sources, run_src[i]) || !event_is_note_off(run[i]) {
             continue;
         }
         let Some(off_key) = event_ledger_key(run[i]) else {
             continue;
         };
-        // Earliest colliding on: different source, same key, before
-        // the off. The off needs to move only as far as that first
-        // collision, preserving unrelated earlier order (notably the
-        // owed release). Only same-source events for that same note
-        // identity can impose a later bound; unrelated same-source
-        // events do not outrank the release/retrigger fail-safe.
-        let mut target = 0usize;
         let mut first_collision = None;
+        let mut same_identity_bound = 0usize;
         for (j, event) in run.iter().enumerate().take(i) {
             if run_src[j] == run_src[i] && event_ledger_key(*event) == Some(off_key) {
-                target = j + 1;
+                same_identity_bound = j + 1;
             } else if first_collision.is_none()
                 && event_is_note_on(*event)
                 && event_ledger_key(*event) == Some(off_key)
@@ -690,17 +772,55 @@ fn note_off_priority_run(run: &mut [Event], run_src: &mut [u8]) {
                 first_collision = Some(j);
             }
         }
-        if let Some(collision) = first_collision {
-            target = target.max(collision).max(frontier);
-            if target < i {
-                let off = run[i];
-                let src = run_src[i];
-                run.copy_within(target..i, target + 1);
-                run_src.copy_within(target..i, target + 1);
-                run[target] = off;
-                run_src[target] = src;
-                frontier = target + 1;
+        if let Some(collision) = first_collision
+            && same_identity_bound <= collision
+            && same_identity_bound < i
+        {
+            let off = run[i];
+            let src = run_src[i];
+            run.copy_within(same_identity_bound..i, same_identity_bound + 1);
+            run_src.copy_within(same_identity_bound..i, same_identity_bound + 1);
+            run[same_identity_bound] = off;
+            run_src[same_identity_bound] = src;
+        }
+    }
+}
+
+/// Legacy authored/authored collision resolution. This preserves the
+/// pre-existing retrigger convention when it is locally satisfiable,
+/// but unlike the round-2 mutation it never crosses *any* same-source
+/// authored event — including unrelated keys — because that order is
+/// causal input rather than merge freedom.
+fn move_authored_note_offs_left(run: &mut [Event], run_src: &mut [u8], generated_sources: u32) {
+    for i in 0..run.len() {
+        if source_is_generated(generated_sources, run_src[i]) || !event_is_note_off(run[i]) {
+            continue;
+        }
+        let Some(off_key) = event_ledger_key(run[i]) else {
+            continue;
+        };
+        let mut first_collision = None;
+        let mut authored_bound = 0usize;
+        for (j, event) in run.iter().enumerate().take(i) {
+            if run_src[j] == run_src[i] {
+                authored_bound = j + 1;
+            } else if first_collision.is_none()
+                && event_is_note_on(*event)
+                && event_ledger_key(*event) == Some(off_key)
+            {
+                first_collision = Some(j);
             }
+        }
+        if let Some(collision) = first_collision
+            && authored_bound <= collision
+            && authored_bound < i
+        {
+            let off = run[i];
+            let src = run_src[i];
+            run.copy_within(authored_bound..i, authored_bound + 1);
+            run_src.copy_within(authored_bound..i, authored_bound + 1);
+            run[authored_bound] = off;
+            run_src[authored_bound] = src;
         }
     }
 }
@@ -907,8 +1027,8 @@ mod tests {
 
     #[test]
     fn merge_call_events_note_off_priority_same_key() {
-        // Live NoteOn then generated release NoteOff at the same offset
-        // and key: the off must be emitted first.
+        // Live NoteOn then a cross-source release NoteOff at the same
+        // offset and key: the off must be emitted first.
         let on = midi_event(
             0,
             MidiKind::NoteOn {
@@ -994,14 +1114,62 @@ mod tests {
         ));
     }
 
-    /// The exact-off-before-chase fail-safe outranks authored order
-    /// relative to an unrelated key in the off's own source, but moves
-    /// no farther left than the first colliding cross-source on. Source
-    /// provenance makes the two same-key offs distinguishable here:
-    /// release (source 0) stays first, then the plan off (source 2),
-    /// then the chased survivor (source 1), then unrelated `On64`.
+    /// Independent keys are independent constraints even in the legacy
+    /// all-authored merge. Moving the first live off must leave enough
+    /// ordering freedom for the second live off while both source-local
+    /// authored orders remain intact.
     #[test]
-    fn merge_off_priority_crosses_unrelated_same_source_key() {
+    fn merge_authored_two_key_offs_reach_their_cross_source_ons() {
+        let off60 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(60),
+                velocity: 0,
+            },
+        );
+        let off64 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(64),
+                velocity: 0,
+            },
+        );
+        let on60 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(60),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let on64 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(64),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let plan = [on60, on64];
+        let live = [off64, off60];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome = merge_call_events(&[&plan, &live], &mut scratch, &mut src_scratch).unwrap();
+        assert_eq!(src_scratch[..4], [1, 1, 0, 0]);
+        assert!(matches!(
+            outcome.events[0].kind(),
+            EventKind::Midi(m) if m.ledger_key().is_some_and(|id| id.key == key(64))
+        ));
+        assert!(matches!(
+            outcome.events[1].kind(),
+            EventKind::Midi(m) if m.ledger_key().is_some_and(|id| id.key == key(60))
+        ));
+    }
+
+    /// Legacy all-authored merging never crosses an unrelated event in
+    /// the off's own source. Source order is causal for authored input;
+    /// if the fail-safe cannot be satisfied without breaking it, the
+    /// stable authored order wins explicitly.
+    #[test]
+    fn merge_off_priority_does_not_cross_unrelated_authored_same_source_key() {
         let off60 = midi_event(
             0,
             MidiKind::NoteOff {
@@ -1031,15 +1199,212 @@ mod tests {
         let outcome =
             merge_call_events(&[&release, &chase, &plan], &mut scratch, &mut src_scratch).unwrap();
         assert_eq!(outcome.events.len(), 4);
-        assert_eq!(src_scratch[..4], [0, 2, 1, 2]);
+        assert_eq!(src_scratch[..4], [0, 1, 2, 2]);
+    }
+
+    /// Normal playback has no generated discontinuity source at all:
+    /// the pre-existing stable merge order must remain byte-identical
+    /// when satisfying a cross-source collision would reverse authored
+    /// same-frame order inside live input.
+    #[test]
+    fn merge_normal_playback_preserves_unrelated_authored_live_order() {
+        let on60 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(60),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let on64 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(64),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let off60 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(60),
+                velocity: 0,
+            },
+        );
+        let plan = [on60];
+        let live = [on64, off60];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome = merge_call_events(&[&plan, &live], &mut scratch, &mut src_scratch).unwrap();
+        assert_eq!(src_scratch[..3], [0, 1, 1]);
         assert!(matches!(
-            outcome.events[2].kind(),
+            outcome.events[0].kind(),
             EventKind::Midi(m) if matches!(m.kind, MidiKind::NoteOn { key: k, .. } if k == key(60))
         ));
         assert!(matches!(
-            outcome.events[3].kind(),
+            outcome.events[1].kind(),
             EventKind::Midi(m) if matches!(m.kind, MidiKind::NoteOn { key: k, .. } if k == key(64))
         ));
+        assert!(matches!(
+            outcome.events[2].kind(),
+            EventKind::Midi(m) if m.is_note_off()
+        ));
+    }
+
+    /// When the re-fired attack is generated, the ordering degree of
+    /// freedom moves that generated event instead of crossing authored
+    /// plan order. The unrelated authored `On64` stays before the
+    /// authored exact `Off60`, and that off still lands before the
+    /// chased survivor.
+    #[test]
+    fn merge_generated_chase_moves_after_exact_off_without_crossing_plan_order() {
+        let off60 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(60),
+                velocity: 0,
+            },
+        );
+        let on60 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(60),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let on64 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(64),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let release = [off60];
+        let chase = [on60];
+        let plan = [on64, off60];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome = merge_call_events_with_generated_sources(
+            &[&release, &chase, &plan],
+            0b011,
+            &mut scratch,
+            &mut src_scratch,
+        )
+        .unwrap();
+        assert_eq!(src_scratch[..4], [0, 2, 2, 1]);
+        assert!(matches!(
+            outcome.events[3].kind(),
+            EventKind::Midi(m) if matches!(m.kind, MidiKind::NoteOn { key: k, .. } if k == key(60))
+        ));
+    }
+
+    /// A generated dead-pair retrigger is jointly satisfiable: the
+    /// authored exact `On → Off` pair keeps its causal order and the
+    /// chased survivor moves after that pair instead of forcing the
+    /// authored off across it.
+    #[test]
+    fn merge_generated_chase_after_authored_dead_pair_is_satisfiable() {
+        let off60 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(60),
+                velocity: 0,
+            },
+        );
+        let on60 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(60),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let release = [off60];
+        let chase = [on60];
+        let plan = [on60, off60];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome = merge_call_events_with_generated_sources(
+            &[&release, &chase, &plan],
+            0b011,
+            &mut scratch,
+            &mut src_scratch,
+        )
+        .unwrap();
+        assert_eq!(outcome.events.len(), 4);
+        assert_eq!(src_scratch[..4], [0, 2, 2, 1]);
+    }
+
+    /// Two colliding keys are independent constraints: moving the
+    /// generated `On64` for the exact `Off64` must not block the
+    /// generated `On60` from moving after the exact `Off60`.
+    #[test]
+    fn merge_generated_two_key_exact_offs_reach_their_chase_ons() {
+        let off60 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(60),
+                velocity: 0,
+            },
+        );
+        let off64 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(64),
+                velocity: 0,
+            },
+        );
+        let on60 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(60),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let on64 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(64),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let release = [off60, off64];
+        let chase = [on60, on64];
+        let plan = [off64, off60];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome = merge_call_events_with_generated_sources(
+            &[&release, &chase, &plan],
+            0b011,
+            &mut scratch,
+            &mut src_scratch,
+        )
+        .unwrap();
+        assert_eq!(outcome.events.len(), 6);
+        let position = |source: u8, key_byte: u8, want_on: bool| {
+            outcome
+                .events
+                .iter()
+                .zip(src_scratch.iter())
+                .position(|(event, src)| {
+                    *src == source
+                        && matches!(
+                            event.kind(),
+                            EventKind::Midi(m)
+                                if m.ledger_key().is_some_and(|id| id.key.get() == key_byte)
+                                    && (want_on && event_is_note_on(*event)
+                                        || !want_on && event_is_note_off(*event))
+                        )
+                })
+                .unwrap()
+        };
+        let plan_off64 = position(2, 64, false);
+        let plan_off60 = position(2, 60, false);
+        let chase_on64 = position(1, 64, true);
+        let chase_on60 = position(1, 60, true);
+        assert!(plan_off64 < chase_on64);
+        assert!(plan_off60 < chase_on60);
+        assert!(
+            plan_off64 < plan_off60,
+            "exact-plan authored order is preserved"
+        );
     }
 
     #[test]

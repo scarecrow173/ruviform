@@ -52,7 +52,7 @@ use ruviform_plugin_core::{
 };
 use ruviform_plugin_core::{
     ChaseStats, build_call_event_list, call_transport_info, calls_for_span, chase_span_events,
-    merge_call_events, sort_events_by_frame_offset,
+    merge_call_events_with_generated_sources, sort_events_by_frame_offset,
 };
 use ruviform_plugin_host::{HostError, PluginEndpoint};
 use ruviform_rt::RtContext;
@@ -66,7 +66,7 @@ use crate::control::{
 };
 use crate::input::InputStage;
 use crate::status::{Counter, NodeStatus};
-use crate::vault::{ChunkPlanVault, PlanVault};
+use crate::vault::{ChunkPlanVault, PlanVault, PlanVaultInstallRejection};
 
 /// Maximum buses of one direction the node can present — matches the
 /// wire bound (`WIRE_MAX_CHANNELS`/`WIRE_MAX_FRAMES` family).
@@ -715,7 +715,16 @@ impl CallSink<'_, '_> {
         status: &NodeStatus,
         overflow: &mut bool,
     ) -> &'a mut [Event] {
-        if let Ok(outcome) = merge_call_events(sources, scratch, src_scratch) {
+        // Source bits 0..=2 are bridge-synthesized eviction, release, and
+        // chase streams. Plan/chunk/live sources are authored input whose
+        // same-source causal order the merge must not cross.
+        const GENERATED_SOURCES: u32 = (1 << 0) | (1 << 1) | (1 << 2);
+        if let Ok(outcome) = merge_call_events_with_generated_sources(
+            sources,
+            GENERATED_SOURCES,
+            scratch,
+            src_scratch,
+        ) {
             if outcome.truncated > 0 {
                 // Partial delivery still ran — the incident is
                 // reported like any event-window loss; the amount
@@ -1521,7 +1530,7 @@ impl PluginNode {
 
         for item in group.iter() {
             if let Some(plan) = item.plan() {
-                let installed = self.vault.install(Arc::clone(plan));
+                let installed = self.vault.install_checked(plan).is_ok();
                 debug_assert!(installed, "validated vault capacity must not regress");
                 if let Some(capability_generation) = item.capability_generation() {
                     self.param_stamps.push(PlanParamStamp {
@@ -1538,17 +1547,21 @@ impl PluginNode {
     /// Applies one unstamped plan install after the vault-global
     /// generation identity check.
     fn apply_install_plan(&mut self, plan: Arc<TransportPlan<EventKind>>, due_frames: u64) {
-        if self.vault.generation_conflict(&plan) {
-            self.reject_plan_generation_conflict(plan);
-        } else if self.vault.install(plan.clone()) {
-            let due = self.cursor.advance(due_frames);
-            let _ = self.scheduler.install_plan(plan, due);
-        } else {
-            self.status.bump(Counter::VaultOverflow);
-            if self.report_tx.try_push(NodeReport::VaultExceeded).is_err() {
-                self.status.bump(Counter::ReportOverflow);
+        match self.vault.install_checked(&plan) {
+            Ok(()) => {
+                let due = self.cursor.advance(due_frames);
+                let _ = self.scheduler.install_plan(plan, due);
             }
-            self.vault.retire(plan);
+            Err(PlanVaultInstallRejection::GenerationConflict) => {
+                self.reject_plan_generation_conflict(plan);
+            }
+            Err(PlanVaultInstallRejection::Full) => {
+                self.status.bump(Counter::VaultOverflow);
+                if self.report_tx.try_push(NodeReport::VaultExceeded).is_err() {
+                    self.status.bump(Counter::ReportOverflow);
+                }
+                self.vault.retire(plan);
+            }
         }
     }
 
@@ -1590,28 +1603,28 @@ impl PluginNode {
             self.vault.retire(plan);
             return;
         }
-        if self.vault.generation_conflict(&plan) {
-            self.reject_plan_generation_conflict(plan);
-            return;
-        }
-        self.param_stamps.push(PlanParamStamp {
-            plan_generation: generation,
-            capability_generation: capability_generation.get(),
-        });
-        if self.vault.install(plan.clone()) {
-            let due = self.cursor.advance(due_frames);
-            if self.scheduler.install_plan(plan, due).is_err() {
-                self.param_stamps
-                    .retain(|stamp| stamp.plan_generation != generation);
+        match self.vault.install_checked(&plan) {
+            Ok(()) => {
+                self.param_stamps.push(PlanParamStamp {
+                    plan_generation: generation,
+                    capability_generation: capability_generation.get(),
+                });
+                let due = self.cursor.advance(due_frames);
+                if self.scheduler.install_plan(plan, due).is_err() {
+                    self.param_stamps
+                        .retain(|stamp| stamp.plan_generation != generation);
+                }
             }
-        } else {
-            self.param_stamps
-                .retain(|stamp| stamp.plan_generation != generation);
-            self.status.bump(Counter::VaultOverflow);
-            if self.report_tx.try_push(NodeReport::VaultExceeded).is_err() {
-                self.status.bump(Counter::ReportOverflow);
+            Err(PlanVaultInstallRejection::GenerationConflict) => {
+                self.reject_plan_generation_conflict(plan);
             }
-            self.vault.retire(plan);
+            Err(PlanVaultInstallRejection::Full) => {
+                self.status.bump(Counter::VaultOverflow);
+                if self.report_tx.try_push(NodeReport::VaultExceeded).is_err() {
+                    self.status.bump(Counter::ReportOverflow);
+                }
+                self.vault.retire(plan);
+            }
         }
     }
 
