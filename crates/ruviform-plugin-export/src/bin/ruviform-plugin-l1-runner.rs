@@ -47,15 +47,22 @@
 //! Wire v2 takes no spawn arguments — the binary is spawned bare and
 //! the host picks a plugin id per `CreateInstance`.
 
+use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, Event, EventKind, EventList, GuiFocusTarget, GuiHandle, GuiKeyEvent,
-    GuiPopupKind, GuiSize, HostError, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParentLease,
-    Plugin, PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, ProcessConfig,
-    ProcessContext, ProcessResult, StateCaptureCapability, StateCaptureContext,
-    StateCaptureResponse, StateCaptureToken, TransportInfo, erase,
+    AudioFaceFromErased, BufferView, BufferViewMut, BusDescriptor, ControlFaceFromSendErased,
+    ErasedAudioPlugin, ErasedControlPlugin, Event, EventKind, EventList, GuiFocusTarget, GuiHandle,
+    GuiKeyEvent, GuiPopupKind, GuiSize, HostError, HostInput, HostOutput, ParamFlags, ParamId,
+    ParamInfo, ParamInfoOwned, ParentLease, Plugin, PluginDescriptor, PluginFactory,
+    PluginInstanceFaces, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
+    ProcessResult, StateCaptureCapability, StateCaptureContext, StateCaptureResponse,
+    StateCaptureToken, TransportInfo, erase, erase_sendable,
 };
 
 fn main() -> ExitCode {
@@ -64,6 +71,7 @@ fn main() -> ExitCode {
         Box::new(PanicFactory),
         Box::new(UnderwriteFactory),
         Box::new(GuiFactory),
+        Box::new(LifecycleFactory),
     ])
 }
 
@@ -98,10 +106,15 @@ const STATE_MAGIC: &[u8; 4] = b"RFG1";
 const GAIN_CAPTURE_WRONG_ECHO_ENV: &str = "RUVIFORM_GAIN_CAPTURE_WRONG_ECHO";
 
 /// The mock gain plugin — multiplies every input channel by the
-/// current gain.
+/// current gain. `gain` is an `Arc<Mutex<f32>>` shared cell: the
+/// two-domain split (rf#1316) gives `create_faces` a control-face
+/// instance and an audio-face instance, and the value the audio side
+/// writes through `ParamValue` events is the value `save_state`/
+/// `restore_state` on the control side must observe — the cell is the
+/// only place that crosses the thread boundary.
 struct GainPlugin {
-    /// Plain-domain gain multiplier.
-    gain: f32,
+    /// Plain-domain gain multiplier, shared across the two faces.
+    gain: Arc<Mutex<f32>>,
     /// Whether the test-only wrong-echo fixture mode is enabled.
     wrong_capture_echo: bool,
     /// Reports queued for the next `drain_output_reports` pull:
@@ -115,12 +128,39 @@ struct GainPlugin {
 
 impl GainPlugin {
     fn new() -> Self {
+        Self::sharing(
+            Arc::new(Mutex::new(1.0)),
+            std::env::var_os(GAIN_CAPTURE_WRONG_ECHO_ENV).is_some(),
+        )
+    }
+
+    /// One face of a `create_faces` pair: `gain` is the shared cell
+    /// both faces hold; `wrong_capture_echo` is control-side fixture
+    /// state (only `capture_state_with_agreement` reads it).
+    fn sharing(gain: Arc<Mutex<f32>>, wrong_capture_echo: bool) -> Self {
         Self {
-            gain: 1.0,
-            wrong_capture_echo: std::env::var_os(GAIN_CAPTURE_WRONG_ECHO_ENV).is_some(),
+            gain,
+            wrong_capture_echo,
             pending_reports: Vec::new(),
             blocks: 0,
         }
+    }
+
+    /// Reads the shared gain — the lock is held only for the copy, so
+    /// a `process` panic can never poison it across a block.
+    fn gain_value(&self) -> f32 {
+        *self
+            .gain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Writes the shared gain — same brief-lock discipline.
+    fn set_gain_value(&self, gain: f32) {
+        *self
+            .gain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = gain;
     }
 
     /// The deterministic per-block `Midi` marker — `None` only if a
@@ -179,7 +219,7 @@ impl PluginProcessor for GainPlugin {
                 // mock needs; denormalize is the ParamInfo contract.
                 #[expect(clippy::cast_possible_truncation)]
                 {
-                    self.gain = GAIN_PARAMS[0].denormalize(param.value) as f32;
+                    self.set_gain_value(GAIN_PARAMS[0].denormalize(param.value) as f32);
                 }
             }
         }
@@ -190,13 +230,16 @@ impl PluginProcessor for GainPlugin {
         let (Some(input), Some(output)) = (inputs.first(), outputs.first_mut()) else {
             return ProcessResult::CONTINUE;
         };
+        // Read the shared gain once — the cell is the cross-face
+        // state, so the sample loop uses a plain `f32` copy.
+        let gain = self.gain_value();
         for channel in 0..input.channels().min(output.channels()) {
             let (Some(src), Some(dst)) = (input.channel(channel), output.channel_mut(channel))
             else {
                 continue;
             };
             for (input_sample, output_sample) in src.iter().zip(dst.iter_mut()) {
-                *output_sample = *input_sample * self.gain;
+                *output_sample = *input_sample * gain;
             }
         }
         ProcessResult::CONTINUE
@@ -223,7 +266,7 @@ impl Plugin for GainPlugin {
     fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
         let mut bytes = Vec::with_capacity(STATE_MAGIC.len() + 4);
         bytes.extend_from_slice(STATE_MAGIC);
-        bytes.extend_from_slice(&self.gain.to_le_bytes());
+        bytes.extend_from_slice(&self.gain_value().to_le_bytes());
         Ok(bytes)
     }
 
@@ -238,7 +281,7 @@ impl Plugin for GainPlugin {
         if !gain.is_finite() {
             return Err(HostError::PluginFailed);
         }
-        self.gain = gain;
+        self.set_gain_value(gain);
         Ok(())
     }
 
@@ -281,6 +324,26 @@ impl PluginFactory for GainFactory {
 
     fn create(&self) -> Box<dyn ruviform_plugin_core::ErasedPlugin> {
         erase(GainPlugin::new())
+    }
+
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
+        // Two `GainPlugin` instances sharing the `gain` cell — the
+        // mock's only cross-domain state. `wrong_capture_echo` is
+        // control-side fixture state; the audio instance's copy is
+        // dormant (its capture hooks are never reached through the
+        // audio face). `pending_reports`/`blocks` are audio-local and
+        // start empty on both.
+        let gain = Arc::new(Mutex::new(1.0));
+        let wrong_capture_echo = std::env::var_os(GAIN_CAPTURE_WRONG_ECHO_ENV).is_some();
+        Some(PluginInstanceFaces {
+            control: Box::new(ControlFaceFromSendErased(erase_sendable(
+                GainPlugin::sharing(gain.clone(), wrong_capture_echo),
+            ))),
+            audio: Box::new(AudioFaceFromErased(erase(GainPlugin::sharing(
+                gain,
+                wrong_capture_echo,
+            )))),
+        })
     }
 }
 
@@ -359,6 +422,24 @@ impl PluginFactory for PanicFactory {
             "ruviform-plugin-l1-runner: PanicFactory::create (deterministic E2E fixture)"
         );
         erase(PanicPlugin)
+    }
+
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
+        // Same env-gated panic as `create()` — the runner calls
+        // `create_faces`, so the fixture gate must live here for the
+        // `CreateInstance` `catch_unwind` to normalize it to
+        // `Err(PluginFailed)`.
+        assert!(
+            std::env::var_os("RUVIFORM_PANIC_CREATE").is_none(),
+            "ruviform-plugin-l1-runner: PanicFactory::create_faces (deterministic E2E fixture)"
+        );
+        // `PanicPlugin` is stateless — the control face's `init`
+        // panic is the fixture; the audio face's `process` is a
+        // `CONTINUE` no-op. No shared cell is needed.
+        Some(PluginInstanceFaces {
+            control: Box::new(ControlFaceFromSendErased(erase_sendable(PanicPlugin))),
+            audio: Box::new(AudioFaceFromErased(erase(PanicPlugin))),
+        })
     }
 }
 
@@ -440,6 +521,20 @@ impl PluginFactory for UnderwriteFactory {
 
     fn create(&self) -> Box<dyn ruviform_plugin_core::ErasedPlugin> {
         erase(UnderwritePlugin { processed: 0 })
+    }
+
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
+        // `processed` is audio-local (only `process` reads/writes it)
+        // — the control face needs no share of it, so the two faces
+        // are independent instances.
+        Some(PluginInstanceFaces {
+            control: Box::new(ControlFaceFromSendErased(erase_sendable(
+                UnderwritePlugin { processed: 0 },
+            ))),
+            audio: Box::new(AudioFaceFromErased(erase(UnderwritePlugin {
+                processed: 0,
+            }))),
+        })
     }
 }
 
@@ -588,6 +683,463 @@ impl PluginFactory for GuiFactory {
         erase(GuiPlugin {
             view: None,
             gui_seq: 0,
+        })
+    }
+
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
+        // `view`/`gui_seq` are control-local — every GUI hook runs on
+        // the control face (the UI thread), and the audio face's
+        // `process` is a `CONTINUE` no-op that never touches them, so
+        // the two faces are independent instances.
+        Some(PluginInstanceFaces {
+            control: Box::new(ControlFaceFromSendErased(erase_sendable(GuiPlugin {
+                view: None,
+                gui_seq: 0,
+            }))),
+            audio: Box::new(AudioFaceFromErased(erase(GuiPlugin {
+                view: None,
+                gui_seq: 0,
+            }))),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle-teardown fixture (rf#1316 round 2)
+// ---------------------------------------------------------------------------
+
+const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+
+const LIFECYCLE_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
+    id: LIFECYCLE_ID,
+    name: "Lifecycle",
+    vendor: "Ruviform",
+    version: "1.0.0",
+    features: &["test-fixture"],
+};
+
+/// `RUVIFORM_LIFECYCLE_LOG` — append-target file every hook tag lands
+/// in, so the E2E reads the teardown descent order across the process
+/// boundary. Absent → recording disabled.
+const LIFECYCLE_LOG_ENV: &str = "RUVIFORM_LIFECYCLE_LOG";
+/// `RUVIFORM_LIFECYCLE_GATE_DIR` — directory the gated control hooks
+/// rendezvous through (rf#1316 round 6). Each gated hook appends its
+/// tag to `<dir>/armed` — the E2E's "this hook is genuinely in flight"
+/// signal — then blocks until `<dir>/go` exists. The E2E polls
+/// `armed` for the tag it needs in flight and creates `go` to release
+/// it: a deterministic barrier that replaces the fixed-ms sleeps,
+/// which made the deferred/held interleavings probabilistic rather
+/// than structural. Absent → hooks run straight through.
+const LIFECYCLE_GATE_DIR_ENV: &str = "RUVIFORM_LIFECYCLE_GATE_DIR";
+/// `RUVIFORM_LIFECYCLE_PREPARE_AUDIO_FAIL` — presence makes
+/// `prepare_audio` arm the processor then decline: the mid-`Activate`
+/// failure that leaves the processor held until the audio face's
+/// `Drop` hands it back (rf#1316 round 4).
+const LIFECYCLE_PREPARE_AUDIO_FAIL_ENV: &str = "RUVIFORM_LIFECYCLE_PREPARE_AUDIO_FAIL";
+/// `RUVIFORM_LIFECYCLE_DROP_PANIC` — presence makes the control face's
+/// `Drop` panic: the UI-thread death-by-panic fixture (rf#1316 round
+/// 7). The panic unwinds through `retire_control` on the pump thread —
+/// outside every per-hook `guarded` — so only the pump's panic
+/// boundary can report it as `UiDied`.
+const LIFECYCLE_DROP_PANIC_ENV: &str = "RUVIFORM_LIFECYCLE_DROP_PANIC";
+/// `RUVIFORM_LIFECYCLE_UI_QUIT` — presence makes `restore_state` post
+/// `WM_QUIT` to its own (UI) thread queue after logging: the
+/// abnormal-pump-exit fixture (rf#1316 round 7) — `GetMessageW`
+/// returns 0 with no `Shutdown` request, the other `UiDied` trigger.
+/// Windows-only: the marshal seam it kills exists only there.
+#[cfg(windows)]
+const LIFECYCLE_UI_QUIT_ENV: &str = "RUVIFORM_LIFECYCLE_UI_QUIT";
+
+/// Serializes `LifecycleProbe::log` appends — the control face drops on
+/// the UI thread while the audio face drops on the command thread, so
+/// without a lock their final `Drop` tags can interleave mid-line.
+static LIFECYCLE_LOG_LOCK: Mutex<()> = Mutex::new(());
+
+/// Shared probe the two faces record through — the log path, the
+/// gated-hook barrier directory, the mid-`Activate` failure switch and
+/// the processor hand-off flag, read once from the child environment
+/// at `create_faces`.
+struct LifecycleProbe {
+    log: Option<PathBuf>,
+    /// `RUVIFORM_LIFECYCLE_GATE_DIR` — the gated-hook rendezvous
+    /// directory (rf#1316 round 6).
+    gate_dir: Option<PathBuf>,
+    /// `RUVIFORM_LIFECYCLE_PREPARE_AUDIO_FAIL` — `prepare_audio` arms
+    /// the processor then declines (rf#1316 round 4).
+    prepare_audio_fail: bool,
+    /// `RUVIFORM_LIFECYCLE_DROP_PANIC` — the control face's `Drop`
+    /// panics (rf#1316 round 7 UI-death fixture).
+    drop_panic: bool,
+    /// `RUVIFORM_LIFECYCLE_UI_QUIT` — `restore_state` posts `WM_QUIT`
+    /// on the UI thread (rf#1316 round 7 abnormal-exit fixture).
+    #[cfg(windows)]
+    ui_quit: bool,
+    /// The audio→control processor hand-off — set when the audio face
+    /// returns a still-armed processor into the shared cell (its
+    /// `Drop`, the mid-`Activate` fallback). The control face's `Drop`
+    /// collects it: still `entry_active` with the cell empty is the
+    /// leak signature (rf#1316 round 4).
+    processor_returned: AtomicBool,
+}
+
+impl LifecycleProbe {
+    fn from_env() -> Self {
+        Self {
+            log: std::env::var_os(LIFECYCLE_LOG_ENV).map(PathBuf::from),
+            gate_dir: std::env::var_os(LIFECYCLE_GATE_DIR_ENV).map(PathBuf::from),
+            prepare_audio_fail: std::env::var_os(LIFECYCLE_PREPARE_AUDIO_FAIL_ENV).is_some(),
+            drop_panic: std::env::var_os(LIFECYCLE_DROP_PANIC_ENV).is_some(),
+            #[cfg(windows)]
+            ui_quit: std::env::var_os(LIFECYCLE_UI_QUIT_ENV).is_some(),
+            processor_returned: AtomicBool::new(false),
+        }
+    }
+
+    /// Appends one hook tag — open-append-write-close per line so the
+    /// UI-thread (control) and command-thread (audio) writers never
+    /// share a handle and every line is durable the moment it lands.
+    /// `LOG_LOCK` serializes the open/write/close so two faces dropping
+    /// concurrently cannot interleave a line.
+    fn log(&self, tag: &str) {
+        let Some(path) = &self.log else {
+            return;
+        };
+        let _guard = LIFECYCLE_LOG_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{tag}");
+        }
+    }
+
+    /// The in-flight barrier for the marshaled control hooks. With
+    /// `RUVIFORM_LIFECYCLE_GATE_DIR` set, appends `tag` to
+    /// `<dir>/armed` — telling the E2E this hook is genuinely in
+    /// flight — then blocks until `<dir>/go` exists. The E2E polls
+    /// `armed` for the tag it needs blocked, queues the commands that
+    /// must land mid-transaction, then creates `go`: a rendezvous the
+    /// child and test meet deterministically, with no fixed-ms sleep
+    /// deciding whether the interleaving under test actually happened
+    /// (rf#1316 round 6). With no gate dir the hook runs straight
+    /// through.
+    fn pause(&self, tag: &str) {
+        let Some(dir) = &self.gate_dir else {
+            return;
+        };
+        if let Ok(mut armed) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("armed"))
+        {
+            let _ = writeln!(armed, "{tag}");
+        }
+        while !dir.join("go").exists() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+/// The armed audio processor — `prepare_audio` mints it,
+/// `deactivate_audio` releases it. Its `Drop` logs the release so the
+/// E2E can prove the processor is freed before the instance's control
+/// face finishes tearing down.
+struct ProcessorToken {
+    probe: Arc<LifecycleProbe>,
+}
+
+impl Drop for ProcessorToken {
+    fn drop(&mut self) {
+        self.probe.log("a.processor.release");
+    }
+}
+
+/// The control face — owns the plugin-entry activation state. Every
+/// lifecycle hook logs its tag; `prepare_control`/`deactivate_control`/
+/// `restore_state` additionally pass the gated-hook barrier so the E2E
+/// can hold the marshal genuinely in flight (rf#1316 round 6).
+struct LifecycleControl {
+    probe: Arc<LifecycleProbe>,
+    /// `prepare_control` set / `deactivate_control` cleared — `Drop`
+    /// logs `c.drop_active` when still set, the signature of a control
+    /// half torn down without its deactivation.
+    entry_active: bool,
+    /// `enumerate_parameters` invocations seen. Call #1 is
+    /// `Initialize`'s post-attach scan — it must never gate or every
+    /// lifecycle E2E would deadlock at `Initialize`; only call #2+
+    /// (`ReenumerateParameters`, the sole re-enumeration wire path)
+    /// passes the gated-hook barrier (rf#1316 round 8).
+    enumerate_calls: usize,
+}
+
+impl ErasedControlPlugin for LifecycleControl {
+    fn descriptor(&self) -> PluginDescriptor {
+        LIFECYCLE_DESCRIPTOR
+    }
+
+    fn params(&self) -> &[ParamInfo] {
+        &[]
+    }
+
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        // Call #1 rides `Initialize`'s post-attach scan and must run
+        // ungated; call #2+ is `ReenumerateParameters` — the only
+        // wire path that re-enumerates — and passes the same
+        // gated-hook barrier as the lifecycle hooks so the E2E can
+        // hold the publish genuinely in flight (rf#1316 round 8).
+        self.enumerate_calls += 1;
+        if self.enumerate_calls > 1 {
+            self.probe.pause("c.enumerate_parameters");
+            self.probe.log("c.enumerate_parameters");
+        }
+        Ok(Vec::new())
+    }
+
+    fn buses(&self) -> Option<&[BusDescriptor]> {
+        None
+    }
+
+    fn init(&mut self) -> Result<(), HostError> {
+        self.probe.log("c.init");
+        Ok(())
+    }
+
+    fn prepare_control(&mut self, _config: &ProcessConfig) -> Result<(), PrepareError> {
+        self.probe.pause("c.prepare_control");
+        self.probe.log("c.prepare_control");
+        self.entry_active = true;
+        Ok(())
+    }
+
+    fn deactivate_control(&mut self) -> Result<(), HostError> {
+        self.probe.pause("c.deactivate_control");
+        self.probe.log("c.deactivate_control");
+        self.entry_active = false;
+        Ok(())
+    }
+
+    fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
+        Ok(Vec::new())
+    }
+
+    fn restore_state(&mut self, _state: &[u8]) -> Result<(), HostError> {
+        // A non-lifecycle control op the E2E pipelines ahead of
+        // `Activate`: it marshals like any other verb but commits no
+        // lifecycle transition, so its `ControlReply` is exactly the
+        // op the deferred destroy must not mistake for the transaction
+        // it waits on. `pause` gates it so the E2E can hold it in
+        // flight deterministically (rf#1316 rounds 3/6).
+        self.probe.pause("c.restore_state");
+        self.probe.log("c.restore_state");
+        // rf#1316 round 7 abnormal-exit fixture: posting `WM_QUIT` to
+        // this thread's own queue makes the pump's next `GetMessageW`
+        // return 0 with no `Shutdown` request — the `UiDied` trigger
+        // that is not a panic.
+        #[cfg(windows)]
+        if self.probe.ui_quit {
+            // SAFETY: `PostQuitMessage` takes a plain exit code and
+            // posts `WM_QUIT` to the calling thread's queue — the UI
+            // thread this hook is running on. No pointers, no
+            // preconditions beyond a live thread, which the marshal
+            // guarantees.
+            #[expect(unsafe_code)]
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
+            }
+        }
+        Ok(())
+    }
+
+    fn state_capture_capability(&self) -> StateCaptureCapability {
+        StateCaptureCapability::unsupported()
+    }
+
+    fn begin_state_capture(&mut self, _context: StateCaptureContext) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn capture_state_with_agreement(
+        &mut self,
+        _context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn open_gui(&mut self, _parent: ParentLease) -> Result<GuiHandle, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn close_gui(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
+
+    fn set_gui_size(&mut self, _size: GuiSize) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn set_gui_visibility(&mut self, _visible: bool) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn set_gui_parent(&mut self, _parent: ParentLease) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn set_gui_focus(&mut self, _focused: bool) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    fn send_gui_key(&mut self, _event: GuiKeyEvent) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+}
+
+impl Drop for LifecycleControl {
+    fn drop(&mut self) {
+        // `c.drop_active` is the leak signature: the face dropped while
+        // its plugin-entry activation was still live — `deactivate_control`
+        // never ran for it. rf#1316 round 4: an active drop can still
+        // descend honestly *if* the audio face already handed its
+        // processor back into the shared cell — the control face
+        // collects it and deactivates (`c.deactivate_fallback`). An
+        // active drop with the cell still empty means the runner
+        // retired this face before the audio teardown completed, so the
+        // processor leaks.
+        let tag = if self.entry_active {
+            if self.probe.processor_returned.swap(false, Ordering::SeqCst) {
+                "c.deactivate_fallback"
+            } else {
+                "c.drop_active"
+            }
+        } else {
+            "c.drop"
+        };
+        self.probe.log(tag);
+        // rf#1316 round 7 panic-death fixture: `Drop` runs inside
+        // `retire_control` on the UI thread — outside every per-hook
+        // `guarded` — so this panic unwinds the pump and only the
+        // panic boundary can report it as `UiDied`.
+        assert!(
+            !self.probe.drop_panic,
+            "lifecycle fixture: control-face Drop panic (rf#1316)"
+        );
+    }
+}
+
+/// The audio face — owns the processor token. `prepare_audio` arms it,
+/// `deactivate_audio` releases it; `Drop` hands a still-armed processor
+/// back into the shared cell before the face is gone (rf#1316 round 4).
+struct LifecycleAudio {
+    probe: Arc<LifecycleProbe>,
+    processor: Option<ProcessorToken>,
+}
+
+impl ErasedAudioPlugin for LifecycleAudio {
+    fn prepare_audio(
+        &mut self,
+        _config: &ProcessConfig,
+        _context: &mut ProcessContext,
+    ) -> Result<(), PrepareError> {
+        self.probe.log("a.prepare_audio");
+        self.processor = Some(ProcessorToken {
+            probe: self.probe.clone(),
+        });
+        // rf#1316 round 4: the mid-`Activate` failure — arm the
+        // processor then decline, leaving it held until the audio
+        // face's `Drop` hands it back. This is the path that exposes
+        // whether the runner completes the audio teardown before the
+        // control retirement.
+        if self.probe.prepare_audio_fail {
+            return Err(PrepareError::ActivationFailed);
+        }
+        Ok(())
+    }
+
+    fn process_host(
+        &mut self,
+        _inputs: &[HostInput<'_>],
+        _outputs: &mut [HostOutput<'_>],
+        _events: EventList<'_>,
+        _transport: Option<TransportInfo>,
+        _context: &mut ProcessContext,
+    ) -> ProcessResult {
+        ProcessResult::CONTINUE
+    }
+
+    fn start_processing(&mut self) -> Result<(), HostError> {
+        self.probe.log("a.start_processing");
+        Ok(())
+    }
+
+    fn stop_processing(&mut self) -> Result<(), HostError> {
+        self.probe.log("a.stop_processing");
+        Ok(())
+    }
+
+    fn deactivate_audio(&mut self) -> Result<(), HostError> {
+        self.probe.log("a.deactivate_audio");
+        // `None` drops the token → `a.processor.release` logs the
+        // release before the instance's control face finishes.
+        self.processor = None;
+        Ok(())
+    }
+}
+
+impl Drop for LifecycleAudio {
+    fn drop(&mut self) {
+        // rf#1316 round 4: the audio face's teardown/hand-back. A
+        // still-armed processor is returned into the shared cell the
+        // control face's `Drop` collects — this completion is what the
+        // runner must order before the control retirement reaches the
+        // UI thread. The runner drops this `Box` synchronously before
+        // queueing `RetireControl`, so `a.handoff`/`a.drop` precede the
+        // control face's retirement by construction (rf#1316 round 6 —
+        // no sleep needed to prove a structural ordering).
+        if let Some(processor) = self.processor.take() {
+            self.probe.processor_returned.store(true, Ordering::SeqCst);
+            self.probe.log("a.handoff");
+            drop(processor);
+        }
+        self.probe.log("a.drop");
+    }
+}
+
+/// The factory — `create_faces` is the only path the audio runner
+/// drives, so `create` is unreachable here and panics loudly rather
+/// than silently half-serve a split it cannot express.
+struct LifecycleFactory;
+
+impl PluginFactory for LifecycleFactory {
+    fn descriptor(&self) -> PluginDescriptor {
+        LIFECYCLE_DESCRIPTOR
+    }
+
+    fn create(&self) -> Box<dyn ruviform_plugin_core::ErasedPlugin> {
+        panic!("LifecycleFactory is create_faces-only (rf#1316 fixture)")
+    }
+
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
+        // The two faces implement `ErasedControlPlugin`/`ErasedAudioPlugin`
+        // *directly* — the `…FromSendErased` adapters leave
+        // `prepare_control`/`deactivate_control` as no-op defaults, which
+        // would hide exactly the control-half activation this fixture
+        // exists to observe. Both faces share the probe `Arc` for
+        // logging; the control face additionally owns `entry_active`,
+        // the audio face owns the processor token.
+        let probe = Arc::new(LifecycleProbe::from_env());
+        Some(PluginInstanceFaces {
+            control: Box::new(LifecycleControl {
+                probe: probe.clone(),
+                entry_active: false,
+                enumerate_calls: 0,
+            }),
+            audio: Box::new(LifecycleAudio {
+                probe,
+                processor: None,
+            }),
         })
     }
 }

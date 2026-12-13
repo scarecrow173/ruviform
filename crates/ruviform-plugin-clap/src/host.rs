@@ -186,10 +186,12 @@
 //!   ports, per-port channels) are clamped to `MAX_SCAN_*` caps before
 //!   they can size an allocation or a scan loop.
 
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_void};
 use std::fmt;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use clack_common::events::event_types::{
@@ -227,7 +229,9 @@ use clack_host::plugin::{
 use clack_host::process::audio_buffers::{
     AudioPortBuffer, AudioPortBufferType, AudioPorts, InputChannel,
 };
-use clack_host::process::{PluginAudioConfiguration, PluginAudioProcessor};
+use clack_host::process::{
+    PluginAudioConfiguration, PluginAudioProcessor, StoppedPluginAudioProcessor,
+};
 use clack_plugin::extensions::prelude::clap_plugin;
 
 use ruviform_audio_core::ChannelLayout;
@@ -237,13 +241,14 @@ use ruviform_media_core::{
 use ruviform_plugin_core::wire::{WIRE_MAX_FRAMES, WIRE_MAX_STRING_BYTES};
 use ruviform_plugin_core::{
     AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole,
-    ClearAspects, DirtyNotice, DirtyNoticeQueue, ErasedPlugin, Event, EventKind, EventList,
-    GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiPopupKind, GuiRequest, GuiSize,
-    HostError, LifecycleState, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice,
-    ParamNoticeQueue, ParamQuantization, ParentLease, Plugin, PluginArtifactIdentity,
-    PluginDescriptor, PluginFactory, PluginProcessor, PrepareError, PresetLocation, ProcessConfig,
-    ProcessContext, ProcessResult, ProcessStatus, RescanAspects, StateCaptureCapability,
-    StateCaptureContext, StateCaptureResponse, StateCaptureScope, TransportInfo, erase, sha256_hex,
+    ClearAspects, DirtyNotice, DirtyNoticeQueue, ErasedAudioPlugin, ErasedControlPlugin,
+    ErasedPlugin, Event, EventKind, EventList, GuiFocusTarget, GuiHandle, GuiKeyDirection,
+    GuiKeyEvent, GuiPopupKind, GuiRequest, GuiSize, HostError, HostInput, HostOutput,
+    LifecycleState, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice, ParamNoticeQueue,
+    ParamQuantization, ParentLease, PluginArtifactIdentity, PluginDescriptor, PluginFactory,
+    PluginInstanceFaces, PrepareError, PresetLocation, ProcessConfig, ProcessContext,
+    ProcessResult, ProcessStatus, RescanAspects, StateCaptureCapability, StateCaptureContext,
+    StateCaptureResponse, StateCaptureScope, TransportInfo, erase_faces, sha256_hex,
     sort_events_by_frame_offset,
 };
 
@@ -1158,396 +1163,34 @@ impl PluginFactory for ClapPluginFactory {
     }
 
     fn create(&self) -> Box<dyn ErasedPlugin> {
-        erase(ClapPlugin::dormant(
+        // The in-process host drives one instance on a single thread;
+        // `erase_faces` presents the same two faces the out-of-process
+        // runner splits as one `ErasedPlugin`.
+        match self.create_faces() {
+            Some(faces) => erase_faces(faces),
+            None => unreachable!("ClapPluginFactory always produces faces"),
+        }
+    }
+
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
+        let shared = ClapShared::new(
             self.descriptor,
             self.params,
+            self.host_info.clone(),
             self.entry.clone(),
             self.plugin_id.clone(),
-            self.host_info.clone(),
-        ))
+        );
+        Some(PluginInstanceFaces {
+            control: Box::new(ClapControlPlugin::dormant(Arc::clone(&shared))),
+            audio: Box::new(ClapAudioPlugin::dormant(shared)),
+        })
     }
 
-    // `create_sendable` keeps its `None` default — `PluginInstance` is
-    // `!Send`, so a `Send` erased plugin cannot be honestly produced.
-}
-
-// ---------------------------------------------------------------------------
-// Instance
-// ---------------------------------------------------------------------------
-
-/// Bridge [`Plugin`] over a dormant [`PluginInstance`] — `create()`
-/// only wires identity; CLAP instantiate+`plugin.init` runs in `init`
-/// per the lifecycle table in the module docs.
-struct ClapPlugin {
-    descriptor: PluginDescriptor,
-    params: &'static [ParamInfo],
-    routing_params: Option<Vec<ParamInfo>>,
-    host_info: HostInfo,
-    entry: PluginEntry,
-    plugin_id: CString,
-    instance: Option<PluginInstance<BridgeHandlers>>,
-    /// `Stopped`/`Started` processor produced by `activate` — `None`
-    /// until `prepare`.
-    processor: Option<PluginAudioProcessor<BridgeHandlers>>,
-    /// Faithful audio-port topology projected once at successful
-    /// `init` — `None` when a present extension's query/projection is
-    /// inconsistent or unrepresentable.
-    bus_cache: Option<Vec<BusDescriptor>>,
-    /// Negotiated block-size bounds — `process` rejects a block whose
-    /// declared length falls outside `[min_frames, max_frames]`, the
-    /// must-bound the plugin agreed to at `activate`.
-    min_frames: usize,
-    max_frames: usize,
-    /// Input bounce: `ports → channels → max_frames`, allocated at
-    /// `prepare` (see module docs for why inputs cannot alias).
-    input_scratch: Vec<Vec<Vec<f32>>>,
-    /// Output bounce: same shape — copied back to `HostOutput` after
-    /// each block (see module docs for why outputs cannot alias either).
-    output_scratch: Vec<Vec<Vec<f32>>>,
-    /// Persistent port-descriptor storage for `with_input_buffers` —
-    /// Vec-backed, so it must live outside the RT call to avoid
-    /// per-block reallocation.
-    input_ports: AudioPorts,
-    output_ports: AudioPorts,
-    /// Persistent input event buffer — capacity-bounded at `prepare`,
-    /// cleared per block.
-    input_events: EventBuffer,
-    /// Persistent plugin→host output store — a [`BoundedOutputBuffer`]
-    /// wrapping an [`EventBuffer`] reserved at `prepare`, cleared per
-    /// block. The plugin's `try_push` is refused past the count/byte
-    /// bounds, so the backing `Vec` never grows on the RT path.
-    output_events: BoundedOutputBuffer,
-    /// Canonical output reports collected after each `process` —
-    /// accumulated across blocks until [`PluginProcessor::
-    /// drain_output_reports`] moves them into the caller's `Vec`.
-    /// Reserved at `prepare`; a full buffer is a defined drop counted
-    /// in `report_stats.skipped` (the VST3 bridge's back-pressure
-    /// bound).
-    pending_reports: Vec<Event>,
-    /// Merge-sort scratch for `pending_reports` — the stable,
-    /// allocation-free [`sort_events_by_frame_offset`] needs a
-    /// caller-provided buffer at least `pending_reports.len()` long.
-    /// Reserved at `prepare` beside `pending_reports`. Stability is
-    /// load-bearing, not cosmetic: the `UmpDecoder` emits a note's
-    /// `NoteAttribute` immediately before the note at the same frame
-    /// stamp, and the canonical contract requires that causal order
-    /// to survive to the consumer — an unstable sort may reorder
-    /// equal-offset reports (Issue #317).
-    report_sort_scratch: Vec<Event>,
-    /// Report-path skip/refusal counters — see [`ReportStats`].
-    report_stats: ReportStats,
-    /// Input-path MIDI skip counters — see [`InputMidiStats`].
-    input_midi_stats: InputMidiStats,
-    /// Param notices produced on the `process` path (gesture output
-    /// events, Issue #912) — accumulated across blocks until
-    /// `drain_param_notices` moves them out. Reserved at `prepare`
-    /// like `pending_reports`; never the shared queue, whose lock the
-    /// RT path must not take.
-    pending_param_notices: Vec<ParamNotice>,
-    /// Gesture notices refused at `pending_param_notices`' capacity
-    /// since the last drain — surfaced as one [`ParamNotice::Dropped`]
-    /// ahead of the RT stream, then reset.
-    pending_param_notices_dropped: usize,
-    /// The plugin's `clap.ext.gui` extension handle — `Some` only
-    /// while a GUI created by `open_gui` is alive. GUI teardown
-    /// (`hide` best-effort + `destroy`) runs in `close_gui` and at
-    /// the head of `Drop`, before the instance descent (design D3).
-    gui: Option<PluginGui>,
-    /// The session-redeemed container parent this GUI is attached
-    /// under — `Some` while `gui` is `Some` (written by `open_gui`/
-    /// `set_gui_parent`, cleared by `close_gui`). `GuiFocusTarget::
-    /// HostWindow` directs `SetFocus` at its `payload()` HWND — the
-    /// same `self.gui_parent` convention the VST3 adapter keeps.
-    gui_parent: Option<ParentLease>,
-    /// Pending plugin→host GUI requests — shared with the instance's
-    /// `BridgeShared`, whose `HostGuiImpl` enqueues from arbitrary
-    /// threads (Issue #873). `drain_gui_requests` moves them out.
-    gui_requests: GuiRequestQueue,
-    /// Pending plugin→host dirty notifications — shared with the
-    /// instance's `BridgeShared`, whose `[main-thread]`
-    /// `HostStateImpl::mark_dirty` latches the flag (Issue #891).
-    /// `drain_dirty_notices` moves the notices out.
-    dirty_notices: DirtyNoticeQueueShared,
-    /// Pending main-thread/lifecycle param notices — shared with the
-    /// instance's `BridgeShared`, whose `clap_host_params`/
-    /// `clap_host_preset_load` impls enqueue (Issue #912).
-    /// `drain_param_notices` moves the notices out.
-    param_notices: ParamNoticeQueueShared,
-    /// Instance-local mint counter for [`GuiHandle`] tokens — the
-    /// same `gui_seq` convention the VST3 adapter uses.
-    gui_seq: u32,
-    /// Per-port UMP group-dialect state for the plugin's *output*
-    /// event stream — one [`UmpDecoderPool`] slot per CLAP
-    /// `port_index`, reset at `prepare` (new processing session). The
-    /// same decode authority the plugin-input path uses, so both
-    /// directions share masking, per-note/attribute expansion and
-    /// per-port dialect tracking.
-    out_ump: UmpDecoderPool,
-}
-
-impl ClapPlugin {
-    /// A dormant instance: identity wired, no CLAP instance yet (the
-    /// fused instantiate+`plugin.init` belongs to `init`).
-    fn dormant(
-        descriptor: PluginDescriptor,
-        params: &'static [ParamInfo],
-        entry: PluginEntry,
-        plugin_id: CString,
-        host_info: HostInfo,
-    ) -> Self {
-        Self {
-            descriptor,
-            params,
-            routing_params: None,
-            host_info,
-            entry,
-            plugin_id,
-            instance: None,
-            processor: None,
-            bus_cache: None,
-            min_frames: 0,
-            max_frames: 0,
-            input_scratch: Vec::new(),
-            output_scratch: Vec::new(),
-            input_ports: AudioPorts::with_capacity(0, 0),
-            output_ports: AudioPorts::with_capacity(0, 0),
-            input_events: EventBuffer::new(),
-            output_events: BoundedOutputBuffer::with_capacity(0),
-            pending_reports: Vec::new(),
-            report_sort_scratch: Vec::new(),
-            report_stats: ReportStats::new(),
-            input_midi_stats: InputMidiStats::new(),
-            pending_param_notices: Vec::new(),
-            pending_param_notices_dropped: 0,
-            gui: None,
-            gui_parent: None,
-            gui_requests: Arc::new(Mutex::new(VecDeque::new())),
-            dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
-            param_notices: Arc::new(Mutex::new(ParamNoticeQueue::new())),
-            gui_seq: 0,
-            out_ump: UmpDecoderPool::new(),
-        }
-    }
-
-    /// Tears down an open `clap.ext.gui` GUI: `hide` best-effort,
-    /// then `destroy` — the symmetric pair `close_gui` runs and
-    /// `Drop` repeats before the instance descent. `destroy` frees
-    /// the plugin's GUI resources and is infallible; a declined
-    /// `hide` must not skip it.
-    fn teardown_gui(&mut self, gui: PluginGui) {
-        let Some(instance) = self.instance.as_mut() else {
-            // `gui` is only ever set while `instance` is `Some` — an
-            // absent instance here would be a broken invariant, and
-            // without a live plugin the extension calls cannot run.
-            return;
-        };
-        let handle = instance.plugin_handle();
-        let _ = gui.hide(&handle);
-        gui.destroy(&handle);
-    }
-
-    /// The plugin's `ruviform.editor-ops` extension handle plus its
-    /// main-thread handle — the private seam the GUI key/focus/popup
-    /// verbs deliver through (Issue #630 K1; [`RuviformEditorOps`]
-    /// documents the ABI contract). Both defined declines land on
-    /// `Err(Unsupported)`: no open GUI (the verbs only ever act on
-    /// the live surface — the same gate `set_gui_size` applies) and a
-    /// plugin that ships no `ruviform.editor-ops` extension — the
-    /// never-claimed honesty the adapter keeps.
-    fn editor_ops(&mut self) -> Result<(PluginMainThreadHandle<'_>, RuviformEditorOps), HostError> {
-        let (Some(_), Some(instance)) = (self.gui.as_ref(), self.instance.as_mut()) else {
-            return Err(HostError::Unsupported);
-        };
-        let handle = instance.plugin_handle();
-        let ops = handle
-            .get_extension::<RuviformEditorOps>()
-            .ok_or(HostError::Unsupported)?;
-        Ok((handle, ops))
-    }
-
-    /// `apply_focus` delivery — the focus half of the private seam,
-    /// shared by `set_gui_focus`, the `Editor`/`EditorElement` arms
-    /// of `set_gui_focus_target`, and `HostWindow`'s focus-loss
-    /// notification. `focused` is strict `{0,1}`; `target`/`element`
-    /// are the discriminant + payload the vtable documents.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Unsupported`] on the [`Self::editor_ops`] gate or
-    /// a vtable slot the plugin left null; [`HostError::PluginFailed`]
-    /// when the plugin declines.
-    #[expect(unsafe_code)]
-    fn apply_editor_focus(
-        &mut self,
-        focused: u8,
-        target: u8,
-        element: u32,
-    ) -> Result<(), HostError> {
-        let (handle, ops) = self.editor_ops()?;
-        let Some(apply_focus) = handle.use_extension(&ops.0).apply_focus else {
-            return Err(HostError::Unsupported);
-        };
-        // SAFETY: `handle` is the live plugin instance the extension
-        // pointer came from; the signature is the documented
-        // `ruviform.editor-ops` ABI contract.
-        if unsafe { apply_focus(handle.as_raw(), focused, target, element) } {
-            Ok(())
-        } else {
-            Err(HostError::PluginFailed)
-        }
-    }
-
-    /// `GuiFocusTarget::HostWindow` — the adapter-owned leg of the
-    /// target verb: `SetFocus` on the session-redeemed container HWND
-    /// (best-effort — the OS may refuse focus to a hidden container,
-    /// and the lane's `GetFocus()` oracle is what observes the move),
-    /// then the plugin's `apply_focus(false, Editor)` notification so
-    /// its `f:0` delivery record stays honest.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Unsupported`] on the [`Self::editor_ops`] gate
-    /// (no open GUI, or no `ruviform.editor-ops` for the
-    /// notification); [`HostError::PluginFailed`] on a dead container
-    /// or a declined notification.
-    #[cfg(target_os = "windows")]
-    #[expect(unsafe_code)]
-    fn focus_host_window(this: &mut Self) -> Result<(), HostError> {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
-        // The GUI-open gate and the container read must precede
-        // `editor_ops` — its handle borrow lasts the whole call.
-        if this.gui.is_none() {
-            return Err(HostError::Unsupported);
-        }
-        let Some(parent) = this.gui_parent else {
-            // An open GUI always records its container — a missing
-            // lease here is a broken invariant, not a capability
-            // answer.
-            return Err(HostError::PluginFailed);
-        };
-        let (handle, ops) = this.editor_ops()?;
-        let hwnd = parent.payload() as *mut c_void;
-        // SAFETY: `IsWindow` is a pure handle-validity query, safe on
-        // any value.
-        if unsafe { IsWindow(hwnd) } == 0 {
-            return Err(HostError::PluginFailed);
-        }
-        // SAFETY: `hwnd` is the session-redeemed container the caller
-        // keeps alive for the GUI's lifetime (the `set_parent`
-        // contract), and this verb runs on that HWND's pump thread —
-        // `open_gui`'s thread contract. `SetFocus` is best-effort:
-        // its refusal (e.g. a hidden container) stays the lane's
-        // `GetFocus()` observation, not a delivery failure.
-        unsafe {
-            SetFocus(hwnd);
-        }
-        let Some(apply_focus) = handle.use_extension(&ops.0).apply_focus else {
-            return Err(HostError::Unsupported);
-        };
-        // SAFETY: same contract as `apply_editor_focus`.
-        if unsafe { apply_focus(handle.as_raw(), 0, EDITOR_OPS_TARGET_EDITOR, 0) } {
-            Ok(())
-        } else {
-            Err(HostError::PluginFailed)
-        }
-    }
-
-    /// Non-Windows — no HWND container exists, so the `HostWindow`
-    /// leg is the ops-level `Unsupported` the design assigns it.
-    ///
-    /// # Errors
-    ///
-    /// Always [`HostError::Unsupported`].
-    #[cfg(not(target_os = "windows"))]
-    fn focus_host_window(_this: &mut Self) -> Result<(), HostError> {
-        Err(HostError::Unsupported)
-    }
-
-    /// Translates the plugin's buffered output events into canonical
-    /// [`Event`] reports appended to `pending_reports` — the
-    /// [`translate_output_event`] dispatch for single-event kinds
-    /// (`ParamValue` → `EventKind::ParamValue`, note events →
-    /// `EventKind::Midi`) plus the [`decode_clap_midi`] batch for
-    /// `Midi`/`Midi2` (one input event can yield several canonical
-    /// events — attribute → note pairs, multi-message UMP packets).
-    /// Runs inside `process` (still the RT path): bounded iteration
-    /// over preallocated storage, pushes inside reserved capacity —
-    /// an untranslatable entry, a decode-level defined skip, or a
-    /// full `pending_reports` is counted in `report_stats`, never an
-    /// allocation. Reports accumulate across blocks until drained —
-    /// the bounded `pending_reports` capacity is the back-pressure
-    /// bound the neutral contract declares (the VST3 bridge's
-    /// `collect_output_reports` shape). Gesture edges are not
-    /// reports: [`translate_output_notice`] routes them into
-    /// `pending_param_notices` under the same capacity law, a refusal
-    /// counted in `pending_param_notices_dropped` (Issue #912).
-    ///
-    /// **RT contract:** RT-suitable — bounded scan, no allocation.
-    fn collect_output_reports(&mut self) {
-        let params = self.routing_params.as_deref().unwrap_or(self.params);
-        self.report_stats.refused += self.output_events.take_refused();
-        for unknown in self.output_events.iter() {
-            match unknown.as_core_event() {
-                Some(CoreEventSpace::Midi(_) | CoreEventSpace::Midi2(_)) => {
-                    collect_midi_reports(
-                        unknown,
-                        &mut self.out_ump,
-                        &mut self.pending_reports,
-                        &mut self.report_stats,
-                    );
-                }
-                _ => {
-                    if let Some(event) = translate_output_event(unknown, params) {
-                        push_report(&mut self.pending_reports, &mut self.report_stats, event);
-                    } else if let Some(notice) = translate_output_notice(unknown, params) {
-                        if self.pending_param_notices.len() < self.pending_param_notices.capacity()
-                        {
-                            self.pending_param_notices.push(notice);
-                        } else {
-                            self.pending_param_notices_dropped += 1;
-                        }
-                    } else {
-                        self.report_stats.skipped += 1;
-                    }
-                }
-            }
-        }
-        // Canonical consumers expect frame-ordered reports; the sort
-        // must be *stable* — the decoder's attribute→note causal
-        // order lives at equal frame stamps, and `sort_unstable` may
-        // reorder equal keys (Issue #317). The shared merge sort is
-        // allocation-free over the `prepare`-reserved scratch; the
-        // scratch is refilled to the report count so it satisfies the
-        // `len >= events.len()` precondition (the `adapt.rs`
-        // `event_sort_scratch` law).
-        self.report_sort_scratch.clear();
-        self.report_sort_scratch
-            .extend_from_slice(&self.pending_reports);
-        sort_events_by_frame_offset(&mut self.pending_reports, &mut self.report_sort_scratch);
-    }
-}
-
-impl Drop for ClapPlugin {
-    fn drop(&mut self) {
-        // GUI teardown precedes the instance descent: `gui.destroy`
-        // frees the plugin's window resources while the instance's
-        // main-thread handle is still alive — CLAP requires GUI
-        // destruction before `plugin.destroy` (design D3). A
-        // `close_gui` that already ran makes this a defined no-op.
-        if let Some(gui) = self.gui.take() {
-            self.teardown_gui(gui);
-        }
-        // Fallback for an instance dropped before normal deactivation.
-        if let Some(processor) = self.processor.take() {
-            let stopped = processor.into_stopped();
-            if let Some(instance) = self.instance.as_mut()
-                && instance.is_active()
-            {
-                instance.deactivate(stopped);
-            }
-        }
-    }
+    // `create_sendable` keeps its `None` default — the control face
+    // is already `Send`, but the audio face owns the CLAP audio
+    // processor whose thread affinity the runner pins to the command
+    // thread, so a single `Send` erased plugin is not honestly
+    // produced here.
 }
 
 /// Validates the neutral equal-length contract against the declared
@@ -2123,71 +1766,1063 @@ impl OutputEventBuffer for BoundedOutputBuffer {
     }
 }
 
-impl PluginProcessor for ClapPlugin {
-    /// `prepare` → `activate`: stores the `StoppedPluginAudioProcessor`
-    /// `activate` returns and pre-sizes every buffer the RT call needs
-    /// — input/output scratch (`declared channels × max_frames`), the
-    /// Vec-backed [`AudioPorts`]/`EventBuffer` fields — so `process`
-    /// never allocates.
+// ---------------------------------------------------------------------------
+// Two-domain faces (rf#1316)
+// ---------------------------------------------------------------------------
+//
+// The out-of-process runner splits one plugin instance into a control
+// face ([`ClapControlPlugin`], `Send`, owned by the UI thread) and an
+// audio face ([`ClapAudioPlugin`], owned by the command thread). The
+// CLAP threading model already separates the plugin entry point
+// (`plugin.*`, main thread) from the audio processor
+// (`audio_processor.*`, audio thread); these faces map that split onto
+// the runner's two threads so a wedged editor hook can never starve
+// `process`. The faces share only genuinely cross-domain cells — the
+// processor hand-off, the negotiated parameter table, and the
+// plugin→host notice queues — through [`ClapShared`]'s `Arc`/`Mutex`
+// cells; they never share a `&mut` to the same object.
+
+/// The processor plus the declared port topology `prepare_control`
+/// negotiates on the control thread and `prepare_audio` consumes on
+/// the command thread. `processor` is always the `Stopped` variant at
+/// a hand-off boundary — the enum's `Started` state only ever lives
+/// on the audio face between `start_processing` and `stop_processing`.
+struct ClapActivation {
+    processor: PluginAudioProcessor<BridgeHandlers>,
+    in_channels: Vec<u32>,
+    out_channels: Vec<u32>,
+}
+
+/// RT-produced gesture notices ([`ParamNotice`]s the `process` path
+/// collects) plus their capacity-overflow counter — shared so the
+/// control face's `drain_param_notices` can merge them with the
+/// main-thread `param_notices` queue. Written only by the audio face
+/// (one producer), drained only by the control face; the lock is
+/// uncontended and taken only when a gesture notice is actually
+/// produced, never per-block on the steady path.
+#[derive(Default)]
+struct GestureNotices {
+    pending: Vec<ParamNotice>,
+    dropped: usize,
+}
+
+/// Cells shared between the control and audio faces of one CLAP
+/// instance. Created once by the factory and `Arc`-cloned into both
+/// faces; every field is either read-only identity or a `Mutex` cell
+/// whose critical section is short and non-RT.
+struct ClapShared {
+    descriptor: PluginDescriptor,
+    params: &'static [ParamInfo],
+    host_info: HostInfo,
+    entry: PluginEntry,
+    plugin_id: CString,
+    /// `prepare_control` → `prepare_audio` hand-off: the activated
+    /// (still `Stopped`) processor plus the port channel counts the
+    /// main-thread-only `audio-ports` queries produced. `None` outside
+    /// an in-flight `Activate`.
+    activation: Mutex<Option<ClapActivation>>,
+    /// The processor handed back by `deactivate_audio` for
+    /// `deactivate_control`'s `instance.deactivate(stopped)` — always
+    /// the `Stopped` variant. `None` outside an in-flight `Deactivate`.
+    deactivation: Mutex<Option<StoppedPluginAudioProcessor<BridgeHandlers>>>,
+    /// The live-table parameter routing metadata `enumerate_parameters`
+    /// (control) publishes and `process` (audio) reads — snapshotted
+    /// once into the audio face at `prepare_audio`, so the per-block
+    /// read never takes this lock (re-enumeration is refused while the
+    /// instance is active, so the table is frozen for the whole
+    /// processing window).
+    routing_params: Mutex<Option<Vec<ParamInfo>>>,
+    /// RT-produced gesture notices — see [`GestureNotices`].
+    gesture_notices: Mutex<GestureNotices>,
+    /// Plugin→host GUI-request queue — shared with the instance's
+    /// `BridgeShared`; the control face drains it.
+    gui_requests: GuiRequestQueue,
+    /// Plugin→host dirty-notification queue — shared with `BridgeShared`.
+    dirty_notices: DirtyNoticeQueueShared,
+    /// Plugin→host param-notification queue — shared with `BridgeShared`.
+    param_notices: ParamNoticeQueueShared,
+}
+
+impl ClapShared {
+    fn new(
+        descriptor: PluginDescriptor,
+        params: &'static [ParamInfo],
+        host_info: HostInfo,
+        entry: PluginEntry,
+        plugin_id: CString,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            descriptor,
+            params,
+            host_info,
+            entry,
+            plugin_id,
+            activation: Mutex::new(None),
+            deactivation: Mutex::new(None),
+            routing_params: Mutex::new(None),
+            gesture_notices: Mutex::new(GestureNotices::default()),
+            gui_requests: Arc::new(Mutex::new(VecDeque::new())),
+            dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
+            param_notices: Arc::new(Mutex::new(ParamNoticeQueue::new())),
+        })
+    }
+
+    /// The `Stopped` processor `instance.deactivate` consumes —
+    /// `deactivate_audio`/audio-`Drop` stage it into `deactivation`.
+    /// When the audio half never ran — a destroy retiring the instance
+    /// mid-`Activate`, or `prepare_audio` failing after `prepare_control`
+    /// staged the hand-off — `deactivation` is empty but `activation`
+    /// still holds the never-consumed `Stopped` processor and the
+    /// instance stays `is_active()`. Draining `activation` here is what
+    /// keeps that activated-then-abandoned instance from leaking its
+    /// processor handle: clack requires the handle reach
+    /// `instance.deactivate` before the `PluginInstance` drops
+    /// (rf#1316 round 2).
+    fn take_stopped_processor(&self) -> Option<StoppedPluginAudioProcessor<BridgeHandlers>> {
+        if let Some(stopped) = self
+            .deactivation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            return Some(stopped);
+        }
+        self.activation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .map(|activation| activation.processor.into_stopped())
+    }
+}
+
+/// Process-unique key source for [`CLAP_INSTANCES`] — one per control
+/// face, minted at `dormant` so two faces on the same thread never
+/// collide.
+static NEXT_INSTANCE_KEY: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// The live [`PluginInstance`]s owned by this thread, keyed by each
+    /// control face's `instance_key`.
     ///
-    /// **RT contract:** non-RT only — allocates.
-    ///
-    /// # Errors
-    ///
-    /// [`PrepareError::UnsupportedConfig`] for frame bounds clack
-    /// rejects outright (`min_frames == 0`, `max_frames == 0` —
-    /// `PluginAudioConfiguration::validate` would panic) or a
-    /// `max_frames` above the wire protocol's [`WIRE_MAX_FRAMES`]
-    /// ceiling; [`PrepareError::ActivationFailed`] when the instance
-    /// is missing, already activated/processing, or `plugin.activate`
-    /// declines.
-    fn prepare(
+    /// clack marks `PluginInstance` `!Send` (`_no_send`) on purpose: the
+    /// CLAP `plugin.*` main-thread entry points must stay on the one
+    /// thread that created the instance. Every control-face verb runs
+    /// on that single owning thread — the runner's UI thread on Windows,
+    /// the command thread elsewhere — so the instance is born in `init`,
+    /// used by the verbs, and dropped by `Drop`, all on the owning
+    /// thread, and can never cross. Thread-local storage is the honest
+    /// expression of that affinity: it is not a `Send` claim the type
+    /// cannot keep, it is the type kept off every other thread.
+    static CLAP_INSTANCES: RefCell<HashMap<u64, PluginInstance<BridgeHandlers>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn next_instance_key() -> u64 {
+    NEXT_INSTANCE_KEY.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Runs `f` against this thread's `PluginInstance` for `key` — the
+/// shared read/write half of the [`CLAP_INSTANCES`] store. `absent` is
+/// the error the caller maps a missing instance (no `init`, or a face
+/// belonging to another thread — unreachable under the runner's marshal
+/// contract) onto.
+fn with_instance<R, E>(
+    key: u64,
+    absent: E,
+    f: impl FnOnce(&PluginInstance<BridgeHandlers>) -> Result<R, E>,
+) -> Result<R, E> {
+    CLAP_INSTANCES.with(|cell| match cell.borrow().get(&key) {
+        Some(instance) => f(instance),
+        None => Err(absent),
+    })
+}
+
+/// The `&mut` half of [`with_instance`] — for `plugin_handle()` and the
+/// activate/deactivate verbs that need exclusive access.
+fn with_instance_mut<R, E>(
+    key: u64,
+    absent: E,
+    f: impl FnOnce(&mut PluginInstance<BridgeHandlers>) -> Result<R, E>,
+) -> Result<R, E> {
+    CLAP_INSTANCES.with(|cell| match cell.borrow_mut().get_mut(&key) {
+        Some(instance) => f(instance),
+        None => Err(absent),
+    })
+}
+
+/// The control/editor face of a split CLAP instance — owns the
+/// `PluginInstance` (the `plugin.*` main-thread entry point), the GUI
+/// surface, the bus projection and every non-audio verb. `Send`: the
+/// runner moves it to the UI thread, where all CLAP main-thread calls
+/// belong. The `!Send` `PluginInstance` itself never rides in the face —
+/// it lives in [`CLAP_INSTANCES`] on the owning thread, reached through
+/// `instance_key`, so the face stays `Send` without claiming the
+/// instance is.
+struct ClapControlPlugin {
+    shared: Arc<ClapShared>,
+    /// Key locating this face's `PluginInstance` in the owning thread's
+    /// [`CLAP_INSTANCES`] — populated by `init`, absent until then.
+    instance_key: u64,
+    /// Faithful audio-port topology projected once at successful
+    /// `init` — `None` when a present extension's query/projection is
+    /// inconsistent or unrepresentable.
+    bus_cache: Option<Vec<BusDescriptor>>,
+    /// The plugin's `clap.ext.gui` extension handle — `Some` only
+    /// while a GUI created by `open_gui` is alive.
+    gui: Option<PluginGui>,
+    /// The session-redeemed container parent this GUI is attached
+    /// under — `Some` while `gui` is `Some`.
+    gui_parent: Option<ParentLease>,
+    /// Instance-local mint counter for [`GuiHandle`] tokens.
+    gui_seq: u32,
+}
+
+/// The audio face of a split CLAP instance — owns the
+/// `PluginAudioProcessor` and every RT buffer the `process` path
+/// touches. Stays on the runner's command thread; a wedged editor hook
+/// on the control face can never reach it.
+struct ClapAudioPlugin {
+    shared: Arc<ClapShared>,
+    /// `Stopped`/`Started` processor produced by `prepare` — `None`
+    /// until `prepare_audio` takes it from the activation hand-off.
+    processor: Option<PluginAudioProcessor<BridgeHandlers>>,
+    /// Negotiated block-size bounds from `prepare`.
+    min_frames: usize,
+    max_frames: usize,
+    /// Routing metadata snapshotted from `shared.routing_params` at
+    /// `prepare_audio` — frozen for the processing window.
+    routing_params: Option<Vec<ParamInfo>>,
+    /// Input bounce scratch — `ports → channels → max_frames`.
+    input_scratch: Vec<Vec<Vec<f32>>>,
+    /// Output bounce scratch — same shape.
+    output_scratch: Vec<Vec<Vec<f32>>>,
+    /// Persistent port-descriptor storage for `with_input_buffers`.
+    input_ports: AudioPorts,
+    output_ports: AudioPorts,
+    /// Persistent input event buffer.
+    input_events: EventBuffer,
+    /// Persistent plugin→host output store (`BoundedOutputBuffer`).
+    output_events: BoundedOutputBuffer,
+    /// Canonical output reports collected after each `process`.
+    pending_reports: Vec<Event>,
+    /// Merge-sort scratch for `pending_reports`.
+    report_sort_scratch: Vec<Event>,
+    /// Report-path skip/refusal counters.
+    report_stats: ReportStats,
+    /// Input-path MIDI skip counters.
+    input_midi_stats: InputMidiStats,
+    /// Per-port UMP group-dialect state for the plugin's output stream.
+    out_ump: UmpDecoderPool,
+}
+
+impl ClapControlPlugin {
+    fn dormant(shared: Arc<ClapShared>) -> Self {
+        Self {
+            shared,
+            instance_key: next_instance_key(),
+            bus_cache: None,
+            gui: None,
+            gui_parent: None,
+            gui_seq: 0,
+        }
+    }
+
+    /// Tears down an open `clap.ext.gui` GUI: `hide` best-effort,
+    /// then `destroy` — the symmetric pair `close_gui` runs and `Drop`
+    /// repeats before the instance descent (design D3). `destroy` frees
+    /// the plugin's GUI resources and is infallible; a declined
+    /// `hide` must not skip it.
+    fn teardown_gui(&mut self, gui: PluginGui) {
+        // `gui` is only ever set while the instance is live; a missing
+        // instance means `init` never ran on this thread — `gui` drops.
+        let _ = with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
+            let handle = instance.plugin_handle();
+            let _ = gui.hide(&handle);
+            gui.destroy(&handle);
+            Ok(())
+        });
+    }
+
+    /// Runs `f` with this face's `ruviform.editor-ops` extension and the
+    /// live main-thread handle — the private seam the GUI key/focus/
+    /// popup verbs deliver through (Issue #630 K1). Both defined
+    /// declines land on `Err(Unsupported)`: no open GUI and a plugin
+    /// that ships no `ruviform.editor-ops` extension. The handle borrows
+    /// the thread-local instance, so it can only live inside `f`.
+    fn with_editor_ops<R>(
         &mut self,
-        config: &ProcessConfig,
-        _context: &mut ProcessContext,
-    ) -> Result<(), PrepareError> {
+        f: impl FnOnce(PluginMainThreadHandle<'_>, RuviformEditorOps) -> Result<R, HostError>,
+    ) -> Result<R, HostError> {
+        if self.gui.is_none() {
+            return Err(HostError::Unsupported);
+        }
+        with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
+            let handle = instance.plugin_handle();
+            let ops = handle
+                .get_extension::<RuviformEditorOps>()
+                .ok_or(HostError::Unsupported)?;
+            f(handle, ops)
+        })
+    }
+
+    /// `apply_focus` delivery — the focus half of the private seam,
+    /// shared by `set_gui_focus`, the `Editor`/`EditorElement` arms
+    /// of `set_gui_focus_target`, and `HostWindow`'s focus-loss
+    /// notification.
+    #[expect(unsafe_code)]
+    fn apply_editor_focus(
+        &mut self,
+        focused: u8,
+        target: u8,
+        element: u32,
+    ) -> Result<(), HostError> {
+        self.with_editor_ops(|handle, ops| {
+            let Some(apply_focus) = handle.use_extension(&ops.0).apply_focus else {
+                return Err(HostError::Unsupported);
+            };
+            // SAFETY: `handle` is the live plugin instance the extension
+            // pointer came from; the signature is the documented
+            // `ruviform.editor-ops` ABI contract.
+            if unsafe { apply_focus(handle.as_raw(), focused, target, element) } {
+                Ok(())
+            } else {
+                Err(HostError::PluginFailed)
+            }
+        })
+    }
+
+    /// `GuiFocusTarget::HostWindow` — the adapter-owned leg of the
+    /// target verb: `SetFocus` on the session-redeemed container HWND
+    /// (best-effort), then the plugin's `apply_focus(false, Editor)`
+    /// notification so its `f:0` delivery record stays honest.
+    #[cfg(target_os = "windows")]
+    #[expect(unsafe_code)]
+    fn focus_host_window(this: &mut Self) -> Result<(), HostError> {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+        // The GUI-open gate and the container read must precede
+        // `with_editor_ops` — its handle borrow lasts the whole call.
+        if this.gui.is_none() {
+            return Err(HostError::Unsupported);
+        }
+        let Some(parent) = this.gui_parent else {
+            return Err(HostError::PluginFailed);
+        };
+        this.with_editor_ops(|handle, ops| {
+            let hwnd = parent.payload() as *mut c_void;
+            // SAFETY: `IsWindow` is a pure handle-validity query.
+            if unsafe { IsWindow(hwnd) } == 0 {
+                return Err(HostError::PluginFailed);
+            }
+            // SAFETY: `hwnd` is the session-redeemed container the caller
+            // keeps alive for the GUI's lifetime; this verb runs on that
+            // HWND's pump thread. `SetFocus` is best-effort.
+            unsafe {
+                SetFocus(hwnd);
+            }
+            let Some(apply_focus) = handle.use_extension(&ops.0).apply_focus else {
+                return Err(HostError::Unsupported);
+            };
+            // SAFETY: same contract as `apply_editor_focus`.
+            if unsafe { apply_focus(handle.as_raw(), 0, EDITOR_OPS_TARGET_EDITOR, 0) } {
+                Ok(())
+            } else {
+                Err(HostError::PluginFailed)
+            }
+        })
+    }
+
+    /// Non-Windows — no HWND container exists.
+    #[cfg(not(target_os = "windows"))]
+    fn focus_host_window(_this: &mut Self) -> Result<(), HostError> {
+        Err(HostError::Unsupported)
+    }
+}
+
+impl ErasedControlPlugin for ClapControlPlugin {
+    fn descriptor(&self) -> PluginDescriptor {
+        self.shared.descriptor
+    }
+
+    fn params(&self) -> &[ParamInfo] {
+        self.shared.params
+    }
+
+    fn buses(&self) -> Option<&[BusDescriptor]> {
+        self.bus_cache.as_deref()
+    }
+
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
+            // stop_processing alone does not deactivate a CLAP instance.
+            if instance.is_active() {
+                return Err(HostError::PluginFailed);
+            }
+            let handle = instance.plugin_handle();
+            if handle.as_raw().get_extension.is_none() {
+                return Err(HostError::PluginFailed);
+            }
+            let Some(ScanParams(params)) = handle.get_extension::<ScanParams>() else {
+                // No parameter extension: its live table is empty.
+                *self
+                    .shared
+                    .routing_params
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Vec::new());
+                return Ok(Vec::new());
+            };
+            let params = params.ok_or(HostError::PluginFailed)?;
+            let count = params.count(&handle);
+            if count > MAX_SCAN_PARAMS {
+                return Err(HostError::PluginFailed);
+            }
+            let mut rows = Vec::new();
+            for index in 0..count {
+                let mut buffer = ParamInfoBuffer::new();
+                let info = params
+                    .get_info(&handle, index, &mut buffer)
+                    .ok_or(HostError::PluginFailed)?;
+                if !(info.min_value..=info.max_value).contains(&info.default_value) {
+                    return Err(HostError::PluginFailed);
+                }
+                rows.push(ParamInfoOwned {
+                    id: ParamId(info.id.get()),
+                    name: String::from_utf8_lossy(info.name).into_owned(),
+                    unit: String::new(),
+                    min_value: info.min_value,
+                    max_value: info.max_value,
+                    default_value: info.default_value,
+                    flags: map_param_flags(info.flags),
+                    quantization: map_param_quantization(info.flags),
+                });
+            }
+            ruviform_plugin_core::validate_parameter_table(&rows)
+                .map_err(|_| HostError::PluginFailed)?;
+            // Event translation needs numeric metadata, not display strings.
+            *self
+                .shared
+                .routing_params
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(
+                rows.iter()
+                    .map(|row| ParamInfo {
+                        id: row.id,
+                        name: "",
+                        unit: "",
+                        min_value: row.min_value,
+                        max_value: row.max_value,
+                        default_value: row.default_value,
+                        flags: row.flags,
+                    })
+                    .collect(),
+            );
+            Ok(rows)
+        })
+    }
+
+    /// `init` → `PluginInstance::new` — the fused CLAP
+    /// instantiate+`plugin.init`. `create()` never instantiates.
+    fn init(&mut self) -> Result<(), HostError> {
+        if CLAP_INSTANCES.with(|cell| cell.borrow().contains_key(&self.instance_key)) {
+            return Err(HostError::PluginFailed);
+        }
+        let gui_requests = Arc::clone(&self.shared.gui_requests);
+        let dirty_notices = Arc::clone(&self.shared.dirty_notices);
+        let param_notices = Arc::clone(&self.shared.param_notices);
+        let mut instance = PluginInstance::<BridgeHandlers>::new(
+            move |()| BridgeShared {
+                gui_requests,
+                dirty_notices,
+                param_notices,
+            },
+            |shared| BridgeMainThread { shared },
+            &self.shared.entry,
+            &self.shared.plugin_id,
+            &self.shared.host_info,
+        )
+        .map_err(|_| HostError::PluginFailed)?;
+        let bus_cache = enumerate_bus_table(instance.plugin_handle());
+        let key = self.instance_key;
+        CLAP_INSTANCES.with(|cell| {
+            cell.borrow_mut().insert(key, instance);
+        });
+        self.bus_cache = bus_cache;
+        Ok(())
+    }
+
+    /// The control half of `prepare` → `activate`: validates the
+    /// config, queries the declared port topology while still
+    /// deactivated (the `audio-ports` extension is main-thread-only),
+    /// runs `plugin.activate` to mint the `Stopped` processor, and
+    /// stages the [`ClapActivation`] hand-off `prepare_audio` consumes.
+    fn prepare_control(&mut self, config: &ProcessConfig) -> Result<(), PrepareError> {
         if config.min_frames() == 0
             || config.max_frames() == 0
             || config.max_frames() > WIRE_MAX_FRAMES
         {
             return Err(PrepareError::UnsupportedConfig);
         }
-        let Some(instance) = self.instance.as_mut() else {
-            // `prepare` before `init` — a lifecycle violation, reported
-            // as an activation failure rather than silently ignored.
-            return Err(PrepareError::ActivationFailed);
+        with_instance_mut(
+            self.instance_key,
+            PrepareError::ActivationFailed,
+            |instance| {
+                if instance.is_active() {
+                    return Err(PrepareError::ActivationFailed);
+                }
+                if self
+                    .shared
+                    .activation
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some()
+                {
+                    // A previous `Activate` left a staged hand-off — a protocol
+                    // violation, rejected before touching the instance.
+                    return Err(PrepareError::ActivationFailed);
+                }
+
+                // Declared topology sizes the scratch — queried while still
+                // deactivated (main-thread handle, before activate).
+                let in_channels = port_channel_counts(instance.plugin_handle(), true);
+                let out_channels = port_channel_counts(instance.plugin_handle(), false);
+
+                let stopped = instance
+                    .activate(
+                        |_, _| BridgeAudioProcessor,
+                        PluginAudioConfiguration {
+                            sample_rate: f64::from(config.sample_rate().get()),
+                            min_frames_count: config.min_frames(),
+                            max_frames_count: config.max_frames(),
+                        },
+                    )
+                    .map_err(|_| PrepareError::ActivationFailed)?;
+                *self
+                    .shared
+                    .activation
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ClapActivation {
+                    processor: PluginAudioProcessor::Stopped(stopped),
+                    in_channels,
+                    out_channels,
+                });
+                Ok(())
+            },
+        )
+    }
+
+    /// The control half of `deactivate`: takes the `Stopped` processor
+    /// `deactivate_audio` released — or, when the audio half never ran,
+    /// the never-consumed `activation` hand-off — and hands it to
+    /// `instance.deactivate`.
+    fn deactivate_control(&mut self) -> Result<(), HostError> {
+        with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
+            if !instance.is_active() {
+                return Err(HostError::PluginFailed);
+            }
+            let Some(stopped) = self.shared.take_stopped_processor() else {
+                return Err(HostError::PluginFailed);
+            };
+            instance.deactivate(stopped);
+            Ok(())
+        })
+    }
+
+    /// `save_state` → `clap.ext.state` `PluginState::save` — the
+    /// plugin-defined bytes pass through unchanged.
+    fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
+        with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
+            let handle = instance.plugin_handle();
+            let Some(state) = handle.get_extension::<PluginState>() else {
+                return Err(HostError::Unsupported);
+            };
+            let permission = handle.get_extension::<RuviformStatePermission>();
+            let before = permission.and_then(|ops| state_permission_snapshot(handle, ops));
+            let mut bytes = Vec::new();
+            if let Err(_error) = state.save(&handle, &mut bytes) {
+                let after = permission.and_then(|ops| state_permission_snapshot(handle, ops));
+                return Err(classify_state_failure(before, after));
+            }
+            Ok(bytes)
+        })
+    }
+
+    /// `restore_state` → `clap.ext.state` `PluginState::load` — the
+    /// adapter forwards the blob unchanged.
+    fn restore_state(&mut self, state_bytes: &[u8]) -> Result<(), HostError> {
+        with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
+            let handle = instance.plugin_handle();
+            let Some(state) = handle.get_extension::<PluginState>() else {
+                return Err(HostError::Unsupported);
+            };
+            let permission = handle.get_extension::<RuviformStatePermission>();
+            let before = permission.and_then(|ops| state_permission_snapshot(handle, ops));
+            let mut reader = std::io::Cursor::new(state_bytes);
+            if let Err(_error) = state.load(&handle, &mut reader) {
+                let after = permission.and_then(|ops| state_permission_snapshot(handle, ops));
+                return Err(classify_state_failure(before, after));
+            }
+            Ok(())
+        })
+    }
+
+    /// `state_capture_capability` — `Declared` only when the live
+    /// instance exposes the fixture-private `ruviform.state-capture`
+    /// extension.
+    fn state_capture_capability(&self) -> StateCaptureCapability {
+        CLAP_INSTANCES.with(|cell| match cell.borrow().get(&self.instance_key) {
+            Some(instance) => {
+                if capture_seam(instance.plugin_shared_handle()).is_some() {
+                    StateCaptureCapability::declared()
+                } else {
+                    StateCaptureCapability::unsupported()
+                }
+            }
+            None => StateCaptureCapability::unsupported(),
+        })
+    }
+
+    /// `begin_state_capture` — passes the host-minted context through
+    /// to the private seam unchanged.
+    #[expect(unsafe_code)]
+    fn begin_state_capture(&mut self, context: StateCaptureContext) -> Result<(), HostError> {
+        with_instance(self.instance_key, HostError::PluginFailed, |instance| {
+            let handle = instance.plugin_shared_handle();
+            let Some(seam) = capture_seam(handle) else {
+                return Err(HostError::Unsupported);
+            };
+            let token = context.token();
+            let (Some(scope), Some(boundary)) = (
+                capture_scope_abi(token.scope()),
+                capture_boundary_abi(context.boundary()),
+            ) else {
+                return Err(HostError::InvalidValue);
+            };
+            // SAFETY: `handle` is the live plugin instance the extension
+            // pointer came from; the signature is the documented ABI.
+            let acknowledged = unsafe {
+                (seam.begin_state_capture)(
+                    handle.as_raw(),
+                    token.generation(),
+                    token.nonce(),
+                    scope,
+                    boundary,
+                    token.expires_at_ticks(),
+                    0,
+                )
+            };
+            if acknowledged {
+                Ok(())
+            } else {
+                Err(HostError::PluginFailed)
+            }
+        })
+    }
+
+    /// `capture_state_with_agreement` — requests the exact echo
+    /// through the seam, verifies it field-by-field, then reads the
+    /// state bytes through `clap.ext.state`.
+    #[expect(unsafe_code)]
+    fn capture_state_with_agreement(
+        &mut self,
+        context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError> {
+        let token = context.token();
+        let (Some(scope), Some(boundary)) = (
+            capture_scope_abi(token.scope()),
+            capture_boundary_abi(context.boundary()),
+        ) else {
+            return Err(HostError::InvalidValue);
         };
-        if self.processor.is_some() || instance.is_active() {
-            // `prepare` while activated/processing — a protocol
-            // violation rejected *before* the port queries below:
-            // `audio-ports` `get`/`count` are main-thread-only
-            // extension calls that must never run while the plugin
-            // processes.
-            return Err(PrepareError::ActivationFailed);
+        with_instance(self.instance_key, HostError::PluginFailed, |instance| {
+            let handle = instance.plugin_shared_handle();
+            let Some(seam) = capture_seam(handle) else {
+                return Err(HostError::Unsupported);
+            };
+            let mut echo_generation = 0_u64;
+            let mut echo_nonce = 0_u64;
+            let mut echo_scope = 0_u32;
+            let mut echo_expires = 0_u64;
+            // SAFETY: `handle` is the live plugin instance the extension
+            // pointer came from; the out pointers are live stack slots.
+            let echoed = unsafe {
+                (seam.capture_state_echo)(
+                    handle.as_raw(),
+                    token.generation(),
+                    token.nonce(),
+                    scope,
+                    boundary,
+                    token.expires_at_ticks(),
+                    0,
+                    &raw mut echo_generation,
+                    &raw mut echo_nonce,
+                    &raw mut echo_scope,
+                    &raw mut echo_expires,
+                )
+            };
+            if !echoed
+                || echo_generation != token.generation()
+                || echo_nonce != token.nonce()
+                || echo_scope != scope
+                || echo_expires != token.expires_at_ticks()
+            {
+                return Err(HostError::PluginFailed);
+            }
+            Ok(())
+        })?;
+        let bytes = self.save_state()?;
+        Ok(StateCaptureResponse { bytes, token })
+    }
+
+    /// `open_gui` → `clap.ext.gui` negotiation → `create` →
+    /// `set_parent` → `show` — Windows `win32` embedded attach only.
+    #[expect(unsafe_code)]
+    fn open_gui(&mut self, parent: ParentLease) -> Result<GuiHandle, HostError> {
+        if self.gui.is_some() {
+            return Err(HostError::PluginFailed);
         }
+        let Some(api_type) = EDITOR_GUI_API else {
+            return Err(HostError::Unsupported);
+        };
+        let gui = with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
+            let handle = instance.plugin_handle();
+            let Some(gui) = handle.get_extension::<PluginGui>() else {
+                return Err(HostError::Unsupported);
+            };
+            // Embedded only — `is_floating = false`.
+            let configuration = GuiConfiguration {
+                api_type,
+                is_floating: false,
+            };
+            if !gui.is_api_supported(&handle, configuration) {
+                return Err(HostError::Unsupported);
+            }
+            gui.create(&handle, configuration)
+                .map_err(|_| HostError::PluginFailed)?;
+            // SAFETY: the payload is the session-redeemed parent HWND the
+            // caller keeps alive for the GUI's lifetime.
+            let window = unsafe { Window::from_win32_hwnd(parent.payload() as *mut c_void) };
+            if unsafe { gui.set_parent(&handle, window) }.is_err() {
+                gui.destroy(&handle);
+                return Err(HostError::PluginFailed);
+            }
+            if gui.show(&handle).is_err() {
+                gui.destroy(&handle);
+                return Err(HostError::PluginFailed);
+            }
+            Ok(gui)
+        })?;
+        self.gui_seq = self.gui_seq.wrapping_add(1);
+        self.gui = Some(gui);
+        self.gui_parent = Some(parent);
+        Ok(GuiHandle::new(self.gui_seq))
+    }
 
-        // Declared topology sizes the scratch — queried while still
-        // deactivated (main-thread handle, before activate).
-        let in_channels = port_channel_counts(instance.plugin_handle(), true);
-        let out_channels = port_channel_counts(instance.plugin_handle(), false);
+    /// `close_gui` → `hide` (best-effort) → `destroy`.
+    fn close_gui(&mut self) -> Result<(), HostError> {
+        let Some(gui) = self.gui.take() else {
+            return Err(HostError::Unsupported);
+        };
+        self.gui_parent = None;
+        self.teardown_gui(gui);
+        Ok(())
+    }
 
-        let stopped = instance
-            .activate(
-                |_, _| BridgeAudioProcessor,
-                PluginAudioConfiguration {
-                    sample_rate: f64::from(config.sample_rate().get()),
-                    min_frames_count: config.min_frames(),
-                    max_frames_count: config.max_frames(),
+    /// `set_gui_size` → `can_resize` gate → `set_size`.
+    fn set_gui_size(&mut self, size: GuiSize) -> Result<(), HostError> {
+        let Some(gui) = self.gui.as_ref() else {
+            return Err(HostError::Unsupported);
+        };
+        with_instance_mut(self.instance_key, HostError::Unsupported, |instance| {
+            let handle = instance.plugin_handle();
+            if !gui.can_resize(&handle) {
+                return Err(HostError::Unsupported);
+            }
+            gui.set_size(
+                &handle,
+                ClapGuiSize {
+                    width: gui_size_component(size.width),
+                    height: gui_size_component(size.height),
                 },
             )
-            .map_err(|_| PrepareError::ActivationFailed)?;
-        self.processor = Some(PluginAudioProcessor::Stopped(stopped));
+            .map_err(|_| HostError::PluginFailed)
+        })
+    }
 
-        // Both bounds are `u32` and `max` is already ≤
-        // `WIRE_MAX_FRAMES`; `usize` conversion cannot fail.
-        self.min_frames = usize::try_from(config.min_frames()).unwrap_or(usize::MAX);
+    /// `set_gui_visibility` → `hide`/`show`.
+    fn set_gui_visibility(&mut self, visible: bool) -> Result<(), HostError> {
+        let Some(gui) = self.gui.as_ref() else {
+            return Err(HostError::Unsupported);
+        };
+        with_instance_mut(self.instance_key, HostError::Unsupported, |instance| {
+            let handle = instance.plugin_handle();
+            let result = if visible {
+                gui.show(&handle)
+            } else {
+                gui.hide(&handle)
+            };
+            result.map_err(|_| HostError::PluginFailed)
+        })
+    }
+
+    /// `set_gui_parent` → `set_parent` — re-embeds the live GUI under
+    /// a freshly redeemed parent HWND.
+    #[expect(unsafe_code)]
+    fn set_gui_parent(&mut self, parent: ParentLease) -> Result<(), HostError> {
+        let Some(gui) = self.gui.as_ref() else {
+            return Err(HostError::Unsupported);
+        };
+        with_instance_mut(self.instance_key, HostError::Unsupported, |instance| {
+            let handle = instance.plugin_handle();
+            // SAFETY: the payload is the session-redeemed parent HWND the
+            // caller keeps alive for the GUI's lifetime.
+            let window = unsafe { Window::from_win32_hwnd(parent.payload() as *mut c_void) };
+            // SAFETY: `window` wraps the live redeemed HWND above.
+            unsafe { gui.set_parent(&handle, window) }.map_err(|_| HostError::PluginFailed)?;
+            Ok(())
+        })?;
+        self.gui_parent = Some(parent);
+        Ok(())
+    }
+
+    /// `set_gui_focus` → `ruviform.editor-ops` `apply_focus`.
+    fn set_gui_focus(&mut self, focused: bool) -> Result<(), HostError> {
+        self.apply_editor_focus(u8::from(focused), EDITOR_OPS_TARGET_EDITOR, 0)
+    }
+
+    /// `send_gui_key` → `ruviform.editor-ops` `deliver_key`.
+    #[expect(unsafe_code)]
+    fn send_gui_key(&mut self, event: GuiKeyEvent) -> Result<(), HostError> {
+        let key = u16::try_from(u32::from(event.key)).map_err(|_| HostError::InvalidValue)?;
+        let direction: u8 = match event.direction {
+            GuiKeyDirection::Down => EDITOR_OPS_KEY_DOWN,
+            GuiKeyDirection::Up => EDITOR_OPS_KEY_UP,
+            _ => return Err(HostError::InvalidValue),
+        };
+        self.with_editor_ops(|handle, ops| {
+            let Some(deliver_key) = handle.use_extension(&ops.0).deliver_key else {
+                return Err(HostError::Unsupported);
+            };
+            // SAFETY: `handle` is the live plugin instance the extension
+            // pointer came from; the signature is the documented ABI.
+            let accepted = unsafe {
+                deliver_key(
+                    handle.as_raw(),
+                    direction,
+                    u32::from(key),
+                    u32::from(event.key_code.cast_unsigned()),
+                    u32::from(event.modifiers.bits),
+                )
+            };
+            if accepted {
+                Ok(())
+            } else {
+                Err(HostError::PluginFailed)
+            }
+        })
+    }
+
+    /// `set_gui_focus_target` → `ruviform.editor-ops` `apply_focus`.
+    fn set_gui_focus_target(&mut self, target: GuiFocusTarget) -> Result<(), HostError> {
+        match target {
+            GuiFocusTarget::Editor => self.apply_editor_focus(1, EDITOR_OPS_TARGET_EDITOR, 0),
+            GuiFocusTarget::EditorElement { element } => {
+                self.apply_editor_focus(1, EDITOR_OPS_TARGET_ELEMENT, element)
+            }
+            GuiFocusTarget::HostWindow => Self::focus_host_window(self),
+            _ => Err(HostError::InvalidValue),
+        }
+    }
+
+    /// `set_gui_popup` → `ruviform.editor-ops` `popup`.
+    #[expect(unsafe_code)]
+    fn set_gui_popup(&mut self, kind: GuiPopupKind, open: bool) -> Result<(), HostError> {
+        let kind: u8 = match kind {
+            GuiPopupKind::ChildWindow => EDITOR_OPS_POPUP_CHILD,
+            GuiPopupKind::Dialog => EDITOR_OPS_POPUP_DIALOG,
+            _ => return Err(HostError::InvalidValue),
+        };
+        self.with_editor_ops(|handle, ops| {
+            let Some(popup) = handle.use_extension(&ops.0).popup else {
+                return Err(HostError::Unsupported);
+            };
+            // SAFETY: `handle` is the live plugin instance the extension
+            // pointer came from; the signature is the documented ABI.
+            if unsafe { popup(handle.as_raw(), kind, u8::from(open)) } {
+                Ok(())
+            } else {
+                Err(HostError::PluginFailed)
+            }
+        })
+    }
+
+    /// `drain_gui_requests` — moves the shared queue's pending
+    /// plugin→host requests into `out` (Issue #873).
+    fn drain_gui_requests(&mut self, out: &mut Vec<GuiRequest>) {
+        drain_gui_request_queue(&self.shared.gui_requests, out);
+    }
+
+    /// `drain_dirty_notices` — moves the shared queue's pending
+    /// plugin→host dirty notifications into `out` (Issue #891).
+    fn drain_dirty_notices(&mut self, out: &mut Vec<DirtyNotice>) {
+        drain_dirty_notice_queue(&self.shared.dirty_notices, out);
+    }
+
+    /// `drain_param_notices` — merges the RT-produced gesture stream
+    /// (a [`ParamNotice::Dropped`] ahead of it when the RT buffer
+    /// refused notices since the last drain) with the shared
+    /// main-thread/lifecycle queue (Issue #912).
+    fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
+        let mut gesture = self
+            .shared
+            .gesture_notices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if gesture.dropped > 0 {
+            let count = u32::try_from(gesture.dropped).unwrap_or(u32::MAX);
+            out.push(ParamNotice::Dropped { count });
+            gesture.dropped = 0;
+        }
+        out.append(&mut gesture.pending);
+        drop(gesture);
+        drain_param_notice_queue(&self.shared.param_notices, out);
+    }
+}
+
+impl Drop for ClapControlPlugin {
+    fn drop(&mut self) {
+        // GUI teardown precedes the instance descent: `gui.destroy`
+        // frees the plugin's window resources while the instance's
+        // main-thread handle is still alive — CLAP requires GUI
+        // destruction before `plugin.destroy` (design D3). A
+        // `close_gui` that already ran makes this a defined no-op.
+        if let Some(gui) = self.gui.take() {
+            self.teardown_gui(gui);
+        }
+        // Fallback for an instance dropped before normal
+        // deactivation: recover the `Stopped` processor — from
+        // `deactivation` when the audio face released it, or from the
+        // never-consumed `activation` hand-off when the instance was
+        // retired mid-`Activate` — and deactivate honestly. When the
+        // runner sequenced `deactivate_audio` → `deactivate_control`
+        // this is already a no-op (`is_active()` is false).
+        let _ = with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
+            if instance.is_active()
+                && let Some(stopped) = self.shared.take_stopped_processor()
+            {
+                instance.deactivate(stopped);
+            }
+            Ok(())
+        });
+        // Releasing the thread-local entry drops the `PluginInstance`
+        // here — on its owning thread — running `plugin.destroy` after
+        // the GUI descent above, the CLAP-required order (design D3).
+        CLAP_INSTANCES.with(|cell| {
+            cell.borrow_mut().remove(&self.instance_key);
+        });
+    }
+}
+
+impl ClapAudioPlugin {
+    fn dormant(shared: Arc<ClapShared>) -> Self {
+        Self {
+            shared,
+            processor: None,
+            min_frames: 0,
+            max_frames: 0,
+            routing_params: None,
+            input_scratch: Vec::new(),
+            output_scratch: Vec::new(),
+            input_ports: AudioPorts::with_capacity(0, 0),
+            output_ports: AudioPorts::with_capacity(0, 0),
+            input_events: EventBuffer::new(),
+            output_events: BoundedOutputBuffer::with_capacity(0),
+            pending_reports: Vec::new(),
+            report_sort_scratch: Vec::new(),
+            report_stats: ReportStats::new(),
+            input_midi_stats: InputMidiStats::new(),
+            out_ump: UmpDecoderPool::new(),
+        }
+    }
+
+    /// Translates the plugin's buffered output events into canonical
+    /// [`Event`] reports appended to `pending_reports`. Gesture edges
+    /// are not reports: [`translate_output_notice`] routes them into
+    /// the shared `gesture_notices` cell under the same capacity law.
+    ///
+    /// **RT contract:** RT-suitable — bounded scan; the only lock is
+    /// `gesture_notices`, taken solely when a gesture notice is
+    /// produced (rare) and never contended (single producer).
+    fn collect_output_reports(&mut self) {
+        let params = self.routing_params.as_deref().unwrap_or(self.shared.params);
+        self.report_stats.refused += self.output_events.take_refused();
+        for unknown in self.output_events.iter() {
+            match unknown.as_core_event() {
+                Some(CoreEventSpace::Midi(_) | CoreEventSpace::Midi2(_)) => {
+                    collect_midi_reports(
+                        unknown,
+                        &mut self.out_ump,
+                        &mut self.pending_reports,
+                        &mut self.report_stats,
+                    );
+                }
+                _ => {
+                    if let Some(event) = translate_output_event(unknown, params) {
+                        push_report(&mut self.pending_reports, &mut self.report_stats, event);
+                    } else if let Some(notice) = translate_output_notice(unknown, params) {
+                        let mut notices = self
+                            .shared
+                            .gesture_notices
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if notices.pending.len() < notices.pending.capacity() {
+                            notices.pending.push(notice);
+                        } else {
+                            notices.dropped += 1;
+                        }
+                    } else {
+                        self.report_stats.skipped += 1;
+                    }
+                }
+            }
+        }
+        self.report_sort_scratch.clear();
+        self.report_sort_scratch
+            .extend_from_slice(&self.pending_reports);
+        sort_events_by_frame_offset(&mut self.pending_reports, &mut self.report_sort_scratch);
+    }
+}
+
+impl ErasedAudioPlugin for ClapAudioPlugin {
+    /// The audio half of `prepare` → takes the staged
+    /// [`ClapActivation`] (the `Stopped` processor plus declared port
+    /// topology), sizes every RT buffer, and snapshots the routing
+    /// parameter table — all under `config`, non-RT.
+    fn prepare_audio(
+        &mut self,
+        config: &ProcessConfig,
+        _context: &mut ProcessContext,
+    ) -> Result<(), PrepareError> {
+        let Some(activation) = self
+            .shared
+            .activation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        else {
+            // `prepare_control` did not stage an activation — a
+            // lifecycle violation, reported as an activation failure.
+            return Err(PrepareError::ActivationFailed);
+        };
+        let ClapActivation {
+            processor,
+            in_channels,
+            out_channels,
+        } = activation;
+
         let max_frames = usize::try_from(config.max_frames()).unwrap_or(usize::MAX);
+        self.min_frames = usize::try_from(config.min_frames()).unwrap_or(usize::MAX);
         self.max_frames = max_frames;
+        self.processor = Some(processor);
         self.input_scratch = in_channels
             .iter()
             .map(|&count| vec![vec![0.0; max_frames]; usize::try_from(count).unwrap_or(0)])
@@ -2209,15 +2844,34 @@ impl PluginProcessor for ClapPlugin {
         self.input_events = EventBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
         self.output_events = BoundedOutputBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
         // Report collection buffers — reserved once; `process` pushes
-        // inside capacity (defined drop past it). `report_stats`
-        // stays cumulative across activations (the VST3 bridge's
-        // `MidiBridgeStats` law).
+        // inside capacity (defined drop past it).
         self.pending_reports.clear();
         self.pending_reports.reserve(MAX_EVENTS_PER_BLOCK);
         self.report_sort_scratch.clear();
         self.report_sort_scratch.reserve(MAX_EVENTS_PER_BLOCK);
-        self.pending_param_notices.clear();
-        self.pending_param_notices.reserve(MAX_EVENTS_PER_BLOCK);
+        // The shared gesture-notice buffer's capacity bound is
+        // reserved once here so `collect_output_reports`' capacity law
+        // matches the retired `pending_param_notices` exactly.
+        {
+            let mut notices = self
+                .shared
+                .gesture_notices
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            notices.pending.clear();
+            notices.pending.reserve(MAX_EVENTS_PER_BLOCK);
+            notices.dropped = 0;
+        }
+        // Snapshot the routing table — frozen for the whole processing
+        // window (re-enumeration is refused while active), so the
+        // per-block read never touches the shared lock.
+        self.routing_params.clone_from(
+            &self
+                .shared
+                .routing_params
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         // A new processing session restarts the plugin's output
         // stream — dialect state must not leak across activations.
         self.out_ump.reset();
@@ -2230,42 +2884,28 @@ impl PluginProcessor for ClapPlugin {
     ///
     /// **RT contract:** RT-suitable — bounded copies into pre-sized
     /// scratch, no allocation, no blocking.
-    fn process<I, O>(
+    fn process_host(
         &mut self,
-        inputs: &[I],
-        outputs: &mut [O],
+        inputs: &[HostInput<'_>],
+        outputs: &mut [HostOutput<'_>],
         events: EventList<'_>,
         transport: Option<TransportInfo>,
         _context: &mut ProcessContext,
-    ) -> ProcessResult
-    where
-        I: BufferView,
-        O: BufferViewMut,
-    {
+    ) -> ProcessResult {
         let Some(PluginAudioProcessor::Started(started)) = self.processor.as_mut() else {
-            // `process` outside Processing — a defined rejection, not a
-            // fabricated transition.
+            // `process` outside Processing — a defined rejection.
             return ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE);
         };
 
         let frames = usize::try_from(events.block_frames()).unwrap_or(usize::MAX);
         if !(self.min_frames..=self.max_frames).contains(&frames) {
-            // A block outside the negotiated `[min,max]` must-bound
-            // must not reach `clap_process` — the plugin only agreed
-            // to that interval, and `frames == 0` would silently drop
-            // every event offset besides. Defined rejection, like the
-            // plugin-side adapter's own oversized-block path.
             return ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE);
         }
         if !channels_match_declared(inputs, outputs, frames) {
-            // A wired channel whose slice length differs from the
-            // declared block length is a caller bug (equal-length
-            // contract) — reported honestly, never silently clamped.
             return ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE);
         }
 
-        // Bounce the immutable host input into scratch (see the module
-        // docs for why inputs cannot alias `*mut` CLAP buffers).
+        // Bounce the immutable host input into scratch.
         bounce_input(&mut self.input_scratch, inputs, frames);
         let input_buffers = self
             .input_ports
@@ -2293,7 +2933,7 @@ impl PluginProcessor for ClapPlugin {
                     }
                 }));
 
-        let params = self.routing_params.as_deref().unwrap_or(self.params);
+        let params = self.routing_params.as_deref().unwrap_or(self.shared.params);
         push_events(
             &mut self.input_events,
             params,
@@ -2302,17 +2942,10 @@ impl PluginProcessor for ClapPlugin {
             &mut self.input_midi_stats,
         );
         let input_events = self.input_events.as_input();
-        // Plugin output events land in the persistent bounded buffer —
-        // pushes past the count/byte bounds are refused (the plugin
-        // sees `try_push` `Err`), so the backing store never grows on
-        // the RT path. Translated into `pending_reports` after the
-        // call.
         self.output_events.clear();
         let mut output_events = OutputEvents::from_buffer(&mut self.output_events);
-        // `steady_time` stays `None` (no monotonic counter is tracked
-        // — see the module docs); `transport` maps the neutral
-        // snapshot to a CLAP `clap_event_transport` when the caller
-        // supplies one.
+        // `steady_time` stays `None`; `transport` maps the neutral
+        // snapshot to a CLAP `clap_event_transport` when supplied.
         let clap_transport = transport.map(|info| transport_event(&info));
 
         let status = started.process(
@@ -2340,132 +2973,7 @@ impl PluginProcessor for ClapPlugin {
         }
     }
 
-    /// Moves the accumulated canonical reports into `out` — a non-RT
-    /// verb per the neutral contract (caller-owned `Vec` append, the
-    /// same shape the VST3 bridge drains).
-    fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
-        out.append(&mut self.pending_reports);
-    }
-}
-
-impl Plugin for ClapPlugin {
-    fn descriptor(&self) -> PluginDescriptor {
-        self.descriptor
-    }
-
-    fn params(&self) -> &[ParamInfo] {
-        self.params
-    }
-
-    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
-        let instance = self.instance.as_mut().ok_or(HostError::PluginFailed)?;
-        // stop_processing alone does not deactivate a CLAP instance.
-        if instance.is_active() {
-            return Err(HostError::PluginFailed);
-        }
-        let handle = instance.plugin_handle();
-        if handle.as_raw().get_extension.is_none() {
-            return Err(HostError::PluginFailed);
-        }
-        let Some(ScanParams(params)) = handle.get_extension::<ScanParams>() else {
-            // No parameter extension on this instance: its live table is empty.
-            self.routing_params = Some(Vec::new());
-            return Ok(Vec::new());
-        };
-        let params = params.ok_or(HostError::PluginFailed)?;
-        let count = params.count(&handle);
-        if count > MAX_SCAN_PARAMS {
-            return Err(HostError::PluginFailed);
-        }
-        let mut rows = Vec::new();
-        for index in 0..count {
-            let mut buffer = ParamInfoBuffer::new();
-            let info = params
-                .get_info(&handle, index, &mut buffer)
-                .ok_or(HostError::PluginFailed)?;
-            if !(info.min_value..=info.max_value).contains(&info.default_value) {
-                return Err(HostError::PluginFailed);
-            }
-            rows.push(ParamInfoOwned {
-                id: ParamId(info.id.get()),
-                name: String::from_utf8_lossy(info.name).into_owned(),
-                unit: String::new(),
-                min_value: info.min_value,
-                max_value: info.max_value,
-                default_value: info.default_value,
-                flags: map_param_flags(info.flags),
-                quantization: map_param_quantization(info.flags),
-            });
-        }
-        ruviform_plugin_core::validate_parameter_table(&rows)
-            .map_err(|_| HostError::PluginFailed)?;
-        // Event translation needs numeric metadata, not display strings.
-        self.routing_params = Some(
-            rows.iter()
-                .map(|row| ParamInfo {
-                    id: row.id,
-                    name: "",
-                    unit: "",
-                    min_value: row.min_value,
-                    max_value: row.max_value,
-                    default_value: row.default_value,
-                    flags: row.flags,
-                })
-                .collect(),
-        );
-        Ok(rows)
-    }
-
-    /// The cached faithful audio-port projection captured at successful
-    /// `init` — input ports then output ports, each in ABI index order.
-    /// `None` before initialization and whenever a present extension's
-    /// query/projection was inconsistent or unrepresentable.
-    fn buses(&self) -> Option<&[BusDescriptor]> {
-        self.bus_cache.as_deref()
-    }
-
-    /// `init` → `PluginInstance::new` — the fused CLAP
-    /// instantiate+`plugin.init`. `create()` never instantiates.
-    ///
-    /// **RT contract:** non-RT only — instantiates the plugin.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::PluginFailed`] on a second `init` or when the CLAP
-    /// instantiate/`plugin.init` path declines.
-    fn init(&mut self) -> Result<(), HostError> {
-        if self.instance.is_some() {
-            return Err(HostError::PluginFailed);
-        }
-        let gui_requests = Arc::clone(&self.gui_requests);
-        let dirty_notices = Arc::clone(&self.dirty_notices);
-        let param_notices = Arc::clone(&self.param_notices);
-        let mut instance = PluginInstance::<BridgeHandlers>::new(
-            move |()| BridgeShared {
-                gui_requests,
-                dirty_notices,
-                param_notices,
-            },
-            |shared| BridgeMainThread { shared },
-            &self.entry,
-            &self.plugin_id,
-            &self.host_info,
-        )
-        .map_err(|_| HostError::PluginFailed)?;
-        let bus_cache = enumerate_bus_table(instance.plugin_handle());
-        self.instance = Some(instance);
-        self.bus_cache = bus_cache;
-        Ok(())
-    }
-
-    /// `start_processing` → `Stopped` → `Started` processor transition.
-    ///
-    /// **RT contract:** non-RT only.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::PluginFailed`] when the instance is not activated
-    /// or `plugin.start_processing` declines.
+    /// `start_processing` → `Stopped` → `Started` transition.
     fn start_processing(&mut self) -> Result<(), HostError> {
         let Some(processor) = self.processor.as_mut() else {
             return Err(HostError::PluginFailed);
@@ -2476,14 +2984,7 @@ impl Plugin for ClapPlugin {
             .map_err(|_| HostError::PluginFailed)
     }
 
-    /// `stop_processing` → `Started` → `Stopped` processor transition.
-    ///
-    /// **RT contract:** non-RT only.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::PluginFailed`] — advisory; the instance is already
-    /// out of `Processing` or was never started.
+    /// `stop_processing` → `Started` → `Stopped` transition.
     fn stop_processing(&mut self) -> Result<(), HostError> {
         let Some(processor) = self.processor.as_mut() else {
             return Err(HostError::PluginFailed);
@@ -2494,20 +2995,22 @@ impl Plugin for ClapPlugin {
             .map_err(|_| HostError::PluginFailed)
     }
 
-    fn deactivate(&mut self) -> Result<(), HostError> {
-        let instance = self.instance.as_mut().ok_or(HostError::PluginFailed)?;
-        if !instance.is_active() {
-            return Err(HostError::PluginFailed);
-        }
-        let Some(PluginAudioProcessor::Stopped(stopped)) = self
-            .processor
-            .take_if(|processor| matches!(processor, PluginAudioProcessor::Stopped(_)))
-        else {
+    /// The audio half of `deactivate`: releases the processor back to
+    /// the shared `deactivation` cell as `Stopped` (for the control
+    /// face's `instance.deactivate`) and frees every RT buffer.
+    fn deactivate_audio(&mut self) -> Result<(), HostError> {
+        let Some(processor) = self.processor.take() else {
             return Err(HostError::PluginFailed);
         };
-        instance.deactivate(stopped);
+        let stopped = processor.into_stopped();
+        *self
+            .shared
+            .deactivation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stopped);
         self.min_frames = 0;
         self.max_frames = 0;
+        self.routing_params = None;
         self.input_scratch = Vec::new();
         self.output_scratch = Vec::new();
         self.input_ports = AudioPorts::with_capacity(0, 0);
@@ -2517,525 +3020,27 @@ impl Plugin for ClapPlugin {
         Ok(())
     }
 
-    /// `save_state` → `clap.ext.state` `PluginState::save` into a
-    /// byte buffer — the plugin-defined bytes pass through unchanged
-    /// (design `docs/designs/issue-630-adapter-state-bridge.md`).
-    ///
-    /// **RT contract:** non-RT only — the `Vec` allocates inside this
-    /// call and never touches the `process` path.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::PluginFailed`] before `init` or when the plugin's
-    /// `save` declines; [`HostError::Unsupported`] when the plugin
-    /// ships no `clap.ext.state` extension — the honest capability
-    /// decline.
-    fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
-        let Some(instance) = self.instance.as_mut() else {
-            // Same bad-state convention as `open_gui` — the state
-            // verbs are only legal on an initialized instance.
-            return Err(HostError::PluginFailed);
-        };
-        let handle = instance.plugin_handle();
-        let Some(state) = handle.get_extension::<PluginState>() else {
-            return Err(HostError::Unsupported);
-        };
-        let permission = handle.get_extension::<RuviformStatePermission>();
-        let before = permission.and_then(|ops| state_permission_snapshot(handle, ops));
-        let mut bytes = Vec::new();
-        if let Err(_error) = state.save(&handle, &mut bytes) {
-            let after = permission.and_then(|ops| state_permission_snapshot(handle, ops));
-            return Err(classify_state_failure(before, after));
+    /// Moves the accumulated canonical reports into `out`.
+    fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
+        out.append(&mut self.pending_reports);
+    }
+}
+
+impl Drop for ClapAudioPlugin {
+    fn drop(&mut self) {
+        // Return an in-flight processor to the shared cell as `Stopped`
+        // so the control face's `Drop`/`deactivate_control` can hand it
+        // to `instance.deactivate`. On the runner's sequenced teardown
+        // `deactivate_audio` already ran, so this is a defined no-op;
+        // it is the backstop for an instance dropped mid-activation.
+        if let Some(processor) = self.processor.take() {
+            let stopped = processor.into_stopped();
+            *self
+                .shared
+                .deactivation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stopped);
         }
-        Ok(bytes)
-    }
-
-    /// `restore_state` → `clap.ext.state` `PluginState::load` from
-    /// the supplied bytes — the plugin owns state-format validation;
-    /// the adapter forwards the blob unchanged.
-    ///
-    /// **RT contract:** non-RT only — may allocate.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::PluginFailed`] before `init` or when the plugin's
-    /// `load` declines; [`HostError::Unsupported`] when the plugin
-    /// ships no `clap.ext.state` extension.
-    fn restore_state(&mut self, state_bytes: &[u8]) -> Result<(), HostError> {
-        let Some(instance) = self.instance.as_mut() else {
-            return Err(HostError::PluginFailed);
-        };
-        let handle = instance.plugin_handle();
-        let Some(state) = handle.get_extension::<PluginState>() else {
-            return Err(HostError::Unsupported);
-        };
-        let permission = handle.get_extension::<RuviformStatePermission>();
-        let before = permission.and_then(|ops| state_permission_snapshot(handle, ops));
-        let mut reader = std::io::Cursor::new(state_bytes);
-        if let Err(_error) = state.load(&handle, &mut reader) {
-            let after = permission.and_then(|ops| state_permission_snapshot(handle, ops));
-            return Err(classify_state_failure(before, after));
-        }
-        Ok(())
-    }
-
-    /// `state_capture_capability` — `Declared` only when the live
-    /// instance exposes the fixture-private `ruviform.state-capture`
-    /// extension with a complete vtable and a successful version
-    /// handshake. Standard `clap.ext.state`, other ruviform-private
-    /// seams and uninitialized instances never promote to `Declared`.
-    fn state_capture_capability(&self) -> StateCaptureCapability {
-        let Some(instance) = self.instance.as_ref() else {
-            return StateCaptureCapability::unsupported();
-        };
-        if capture_seam(instance.plugin_shared_handle()).is_some() {
-            StateCaptureCapability::declared()
-        } else {
-            StateCaptureCapability::unsupported()
-        }
-    }
-
-    /// `begin_state_capture` — passes the host-minted context through
-    /// to the private seam unchanged. The adapter never mints, reuses
-    /// or validates tokens; a seam rejection surfaces as
-    /// [`HostError::PluginFailed`], never as success.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Unsupported`] when the seam is absent, incomplete
-    /// or version-incompatible; [`HostError::PluginFailed`] before
-    /// `init` or on a seam rejection; [`HostError::InvalidValue`] when
-    /// the encoding itself cannot be represented.
-    #[expect(unsafe_code)]
-    fn begin_state_capture(&mut self, context: StateCaptureContext) -> Result<(), HostError> {
-        let Some(instance) = self.instance.as_mut() else {
-            return Err(HostError::PluginFailed);
-        };
-        let handle = instance.plugin_shared_handle();
-        let Some(seam) = capture_seam(handle) else {
-            return Err(HostError::Unsupported);
-        };
-        let token = context.token();
-        let (Some(scope), Some(boundary)) = (
-            capture_scope_abi(token.scope()),
-            capture_boundary_abi(context.boundary()),
-        ) else {
-            return Err(HostError::InvalidValue);
-        };
-        // SAFETY: `handle` is the live plugin instance the extension
-        // pointer came from; the signature is the documented ABI and
-        // the call runs on this host's serialized control thread.
-        let acknowledged = unsafe {
-            (seam.begin_state_capture)(
-                handle.as_raw(),
-                token.generation(),
-                token.nonce(),
-                scope,
-                boundary,
-                token.expires_at_ticks(),
-                0,
-            )
-        };
-        if acknowledged {
-            Ok(())
-        } else {
-            Err(HostError::PluginFailed)
-        }
-    }
-
-    /// `capture_state_with_agreement` — requests the exact echo through
-    /// the seam, verifies it field-by-field, then reads the state bytes
-    /// through `clap.ext.state` so capture bytes are byte-identical to
-    /// `save_state`. An echo mismatch, seam rejection or byte failure
-    /// is never collapsed into success.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Unsupported`] when the seam is absent;
-    /// [`HostError::PluginFailed`] on echo mismatch, seam rejection or
-    /// byte-capture failure; [`HostError::InvalidValue`] when the
-    /// encoding cannot be represented.
-    #[expect(unsafe_code)]
-    fn capture_state_with_agreement(
-        &mut self,
-        context: StateCaptureContext,
-    ) -> Result<StateCaptureResponse, HostError> {
-        let token = context.token();
-        let (Some(scope), Some(boundary)) = (
-            capture_scope_abi(token.scope()),
-            capture_boundary_abi(context.boundary()),
-        ) else {
-            return Err(HostError::InvalidValue);
-        };
-        {
-            let Some(instance) = self.instance.as_mut() else {
-                return Err(HostError::PluginFailed);
-            };
-            let handle = instance.plugin_shared_handle();
-            let Some(seam) = capture_seam(handle) else {
-                return Err(HostError::Unsupported);
-            };
-            let mut echo_generation = 0_u64;
-            let mut echo_nonce = 0_u64;
-            let mut echo_scope = 0_u32;
-            let mut echo_expires = 0_u64;
-            // SAFETY: `handle` is the live plugin instance the extension
-            // pointer came from; the out pointers are live stack slots
-            // for the call's duration.
-            let echoed = unsafe {
-                (seam.capture_state_echo)(
-                    handle.as_raw(),
-                    token.generation(),
-                    token.nonce(),
-                    scope,
-                    boundary,
-                    token.expires_at_ticks(),
-                    0,
-                    &raw mut echo_generation,
-                    &raw mut echo_nonce,
-                    &raw mut echo_scope,
-                    &raw mut echo_expires,
-                )
-            };
-            if !echoed
-                || echo_generation != token.generation()
-                || echo_nonce != token.nonce()
-                || echo_scope != scope
-                || echo_expires != token.expires_at_ticks()
-            {
-                return Err(HostError::PluginFailed);
-            }
-        }
-        let bytes = self.save_state()?;
-        Ok(StateCaptureResponse { bytes, token })
-    }
-
-    /// `open_gui` → `clap.ext.gui` negotiation → `create` →
-    /// `set_parent` → `show` — Windows `win32` embedded attach only
-    /// (design `docs/designs/issue-389-clap-l0-editor-attach.md`
-    /// D1/D4/D6).
-    ///
-    /// **Thread contract:** non-RT — must run on the thread owning
-    /// the parent HWND's message pump (the L0 caller's UI thread,
-    /// the same thread `init` ran on); the adapter owns no pump and
-    /// spawns no thread. All `PluginGui` calls go through
-    /// [`PluginMainThreadHandle`], never the shared handle.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::PluginFailed`] when the instance is not yet
-    /// initialized, a GUI is already open, or a `create`/`set_parent`/
-    /// `show` call declines (a `create`-success failure is rolled back
-    /// with `destroy` before returning); [`HostError::Unsupported`]
-    /// when this OS has no implemented GUI API, the plugin ships no
-    /// `clap.ext.gui` extension, or `win32` embedded is unsupported.
-    #[expect(unsafe_code)]
-    fn open_gui(&mut self, parent: ParentLease) -> Result<GuiHandle, HostError> {
-        let Some(instance) = self.instance.as_mut() else {
-            // `open_gui` before `init` — the same bad-state convention
-            // as `prepare`/`start_processing` misuse.
-            return Err(HostError::PluginFailed);
-        };
-        if self.gui.is_some() {
-            // One live GUI per instance — the session contract's 1:1
-            // rule; a second `open_gui` is a misuse, not a capability
-            // answer.
-            return Err(HostError::PluginFailed);
-        }
-        let Some(api_type) = EDITOR_GUI_API else {
-            return Err(HostError::Unsupported);
-        };
-        let handle = instance.plugin_handle();
-        let Some(gui) = handle.get_extension::<PluginGui>() else {
-            // The plugin ships no `clap.ext.gui` extension.
-            return Err(HostError::Unsupported);
-        };
-        // Embedded only — `is_floating = false` (design D7: floating
-        // windows, `set_transient`, `suggest_title` stay out of scope).
-        let configuration = GuiConfiguration {
-            api_type,
-            is_floating: false,
-        };
-        if !gui.is_api_supported(&handle, configuration) {
-            return Err(HostError::Unsupported);
-        }
-        gui.create(&handle, configuration)
-            .map_err(|_| HostError::PluginFailed)?;
-        // `parent.payload()` is the redeemed raw platform handle —
-        // re-widened inside the OS adapter boundary only;
-        // `generation` is issuer metadata the OS layer never
-        // interprets. SAFETY: the payload is the session-redeemed
-        // parent HWND the caller keeps alive for the GUI's lifetime —
-        // the `set_parent` contract requires the window to outlive
-        // `destroy`, which the lease's session teardown guarantees.
-        let window = unsafe { Window::from_win32_hwnd(parent.payload() as *mut c_void) };
-        if unsafe { gui.set_parent(&handle, window) }.is_err() {
-            gui.destroy(&handle);
-            return Err(HostError::PluginFailed);
-        }
-        if gui.show(&handle).is_err() {
-            gui.destroy(&handle);
-            return Err(HostError::PluginFailed);
-        }
-        self.gui_seq = self.gui_seq.wrapping_add(1);
-        self.gui = Some(gui);
-        self.gui_parent = Some(parent);
-        Ok(GuiHandle::new(self.gui_seq))
-    }
-
-    /// `close_gui` → `hide` (best-effort) → `destroy`.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Unsupported`] when no GUI is open — closing an
-    /// unopened GUI is not a no-op success.
-    fn close_gui(&mut self) -> Result<(), HostError> {
-        let Some(gui) = self.gui.take() else {
-            return Err(HostError::Unsupported);
-        };
-        self.gui_parent = None;
-        self.teardown_gui(gui);
-        Ok(())
-    }
-
-    /// `set_gui_size` → `can_resize` gate → `set_size` — CLAP's
-    /// honest resize negotiation: a plugin that reports
-    /// `can_resize == false` gets the defined `Unsupported`, and a
-    /// declined `set_size` is `PluginFailed`. `GuiSize` logical
-    /// units round to the nearest `u32` pixel `clap.ext.gui`
-    /// speaks, saturating into `[0, u32::MAX]` — the boundary
-    /// contract `gui_size_component` documents (Issue #759).
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Unsupported`] when no GUI is open or the plugin
-    /// reports it cannot resize; [`HostError::PluginFailed`] when a
-    /// GUI call declines.
-    fn set_gui_size(&mut self, size: GuiSize) -> Result<(), HostError> {
-        let (Some(gui), Some(instance)) = (self.gui.as_ref(), self.instance.as_mut()) else {
-            return Err(HostError::Unsupported);
-        };
-        let handle = instance.plugin_handle();
-        if !gui.can_resize(&handle) {
-            return Err(HostError::Unsupported);
-        }
-        gui.set_size(
-            &handle,
-            ClapGuiSize {
-                width: gui_size_component(size.width),
-                height: gui_size_component(size.height),
-            },
-        )
-        .map_err(|_| HostError::PluginFailed)
-    }
-
-    /// `set_gui_visibility` → `hide`/`show` — CLAP's real
-    /// hide/show verbs; the embedded window stays alive but
-    /// invisible, unlike the VST3 detach/re-compose path.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Unsupported`] when no GUI is open;
-    /// [`HostError::PluginFailed`] when a GUI call declines.
-    fn set_gui_visibility(&mut self, visible: bool) -> Result<(), HostError> {
-        let (Some(gui), Some(instance)) = (self.gui.as_ref(), self.instance.as_mut()) else {
-            return Err(HostError::Unsupported);
-        };
-        let handle = instance.plugin_handle();
-        let result = if visible {
-            gui.show(&handle)
-        } else {
-            gui.hide(&handle)
-        };
-        result.map_err(|_| HostError::PluginFailed)
-    }
-
-    /// `set_gui_parent` → `set_parent` — re-embeds the live GUI
-    /// under a freshly redeemed parent HWND. Whether the plugin
-    /// accepts re-embedding an already-parented GUI is its own
-    /// honest answer (a decline surfaces as `PluginFailed`).
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Unsupported`] when no GUI is open;
-    /// [`HostError::PluginFailed`] when `set_parent` declines.
-    #[expect(unsafe_code)]
-    fn set_gui_parent(&mut self, parent: ParentLease) -> Result<(), HostError> {
-        let (Some(gui), Some(instance)) = (self.gui.as_ref(), self.instance.as_mut()) else {
-            return Err(HostError::Unsupported);
-        };
-        let handle = instance.plugin_handle();
-        // SAFETY: the payload is the session-redeemed parent HWND the
-        // caller keeps alive for the GUI's lifetime — the same
-        // contract `open_gui`'s `set_parent` runs under.
-        let window = unsafe { Window::from_win32_hwnd(parent.payload() as *mut c_void) };
-        // SAFETY: `window` wraps the live redeemed HWND above.
-        unsafe { gui.set_parent(&handle, window) }.map_err(|_| HostError::PluginFailed)?;
-        self.gui_parent = Some(parent);
-        Ok(())
-    }
-
-    /// `set_gui_focus` → `ruviform.editor-ops` `apply_focus` — the
-    /// `GuiFocusTarget::Editor` shorthand delivered through the
-    /// private seam (Issue #630 K1). Synthetic verb delivery: the
-    /// flag reaches the plugin's vtable, never OS focus routing.
-    ///
-    /// **Thread contract:** same as `open_gui` — the thread owning
-    /// the parent HWND's message pump.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Unsupported`] when no GUI is open or the plugin
-    /// ships no `ruviform.editor-ops`; [`HostError::PluginFailed`]
-    /// when the plugin declines.
-    fn set_gui_focus(&mut self, focused: bool) -> Result<(), HostError> {
-        self.apply_editor_focus(u8::from(focused), EDITOR_OPS_TARGET_EDITOR, 0)
-    }
-
-    /// `send_gui_key` → `ruviform.editor-ops` `deliver_key` — the
-    /// boundary `GuiKeyEvent` maps onto the seam's slots: `key` is
-    /// the UTF-16 code unit, `key_code` the Win32 virtual-key bit
-    /// pattern, `modifiers` the `GuiModifiers` bitmask (Issue #630
-    /// K1). Synthetic verb delivery: the values reach the plugin's
-    /// vtable — no OS input queue or focus routing is exercised.
-    ///
-    /// **Thread contract:** same as `open_gui`.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Unsupported`] when no GUI is open or the plugin
-    /// ships no `ruviform.editor-ops`; [`HostError::InvalidValue`]
-    /// for a supplementary-plane `key` (one UTF-16 code unit is the
-    /// contract — the same BMP check the VST3 adapter applies) or an
-    /// unknown `direction`; [`HostError::PluginFailed`] when the
-    /// plugin declines.
-    #[expect(unsafe_code)]
-    fn send_gui_key(&mut self, event: GuiKeyEvent) -> Result<(), HostError> {
-        let (handle, ops) = self.editor_ops()?;
-        let key = u16::try_from(u32::from(event.key)).map_err(|_| HostError::InvalidValue)?;
-        let direction: u8 = match event.direction {
-            GuiKeyDirection::Down => EDITOR_OPS_KEY_DOWN,
-            GuiKeyDirection::Up => EDITOR_OPS_KEY_UP,
-            // `GuiKeyDirection` is `#[non_exhaustive]` — an unknown
-            // direction has no defined seam discriminant.
-            _ => return Err(HostError::InvalidValue),
-        };
-        let Some(deliver_key) = handle.use_extension(&ops.0).deliver_key else {
-            return Err(HostError::Unsupported);
-        };
-        // SAFETY: `handle` is the live plugin instance the extension
-        // pointer came from; the signature is the documented
-        // `ruviform.editor-ops` ABI contract.
-        let accepted = unsafe {
-            deliver_key(
-                handle.as_raw(),
-                direction,
-                u32::from(key),
-                u32::from(event.key_code.cast_unsigned()),
-                u32::from(event.modifiers.bits),
-            )
-        };
-        if accepted {
-            Ok(())
-        } else {
-            Err(HostError::PluginFailed)
-        }
-    }
-
-    /// `set_gui_focus_target` → `ruviform.editor-ops` `apply_focus`
-    /// (Issue #630 F2): `Editor` is `apply_focus(true, Editor)` (the
-    /// `set_gui_focus(true)` destination), `EditorElement` carries
-    /// the opaque element id (synthetic delivery — no OS-focus
-    /// claim), and `HostWindow` is the adapter-side leg (`SetFocus`
-    /// on the container HWND + the plugin's `f:0` notification).
-    ///
-    /// **Thread contract:** same as `open_gui`.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Unsupported`] when no GUI is open, the plugin
-    /// ships no `ruviform.editor-ops`, or (`HostWindow`) the build
-    /// has no HWND container; [`HostError::InvalidValue`] on an
-    /// unknown target (`GuiFocusTarget` is `#[non_exhaustive]`);
-    /// [`HostError::PluginFailed`] when the plugin declines.
-    fn set_gui_focus_target(&mut self, target: GuiFocusTarget) -> Result<(), HostError> {
-        match target {
-            GuiFocusTarget::Editor => self.apply_editor_focus(1, EDITOR_OPS_TARGET_EDITOR, 0),
-            GuiFocusTarget::EditorElement { element } => {
-                self.apply_editor_focus(1, EDITOR_OPS_TARGET_ELEMENT, element)
-            }
-            GuiFocusTarget::HostWindow => Self::focus_host_window(self),
-            _ => Err(HostError::InvalidValue),
-        }
-    }
-
-    /// `set_gui_popup` → `ruviform.editor-ops` `popup` — the plugin
-    /// owns the popup surface (`ChildWindow` under its editor child,
-    /// `Dialog` a plugin-owned top level); the verb only delivers
-    /// the kind + open edge (Issue #630 P1).
-    ///
-    /// **Thread contract:** same as `open_gui`.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Unsupported`] when no GUI is open or the plugin
-    /// ships no `ruviform.editor-ops`; [`HostError::InvalidValue`]
-    /// on an unknown `GuiPopupKind` (`#[non_exhaustive]`);
-    /// [`HostError::PluginFailed`] when the plugin declines.
-    #[expect(unsafe_code)]
-    fn set_gui_popup(&mut self, kind: GuiPopupKind, open: bool) -> Result<(), HostError> {
-        let (handle, ops) = self.editor_ops()?;
-        let kind: u8 = match kind {
-            GuiPopupKind::ChildWindow => EDITOR_OPS_POPUP_CHILD,
-            GuiPopupKind::Dialog => EDITOR_OPS_POPUP_DIALOG,
-            _ => return Err(HostError::InvalidValue),
-        };
-        let Some(popup) = handle.use_extension(&ops.0).popup else {
-            return Err(HostError::Unsupported);
-        };
-        // SAFETY: `handle` is the live plugin instance the extension
-        // pointer came from; the signature is the documented
-        // `ruviform.editor-ops` ABI contract.
-        if unsafe { popup(handle.as_raw(), kind, u8::from(open)) } {
-            Ok(())
-        } else {
-            Err(HostError::PluginFailed)
-        }
-    }
-
-    /// `drain_gui_requests` — moves the shared queue's pending
-    /// plugin→host requests into `out` (Issue #873) — the body lives
-    /// in [`drain_gui_request_queue`] so the testable surface does
-    /// not need a `ClapPlugin` (a `PluginEntry` requires a real
-    /// binary).
-    fn drain_gui_requests(&mut self, out: &mut Vec<GuiRequest>) {
-        drain_gui_request_queue(&self.gui_requests, out);
-    }
-
-    /// `drain_dirty_notices` — moves the shared queue's pending
-    /// plugin→host dirty notifications into `out` (Issue #891) —
-    /// the body lives in [`drain_dirty_notice_queue`] so the testable
-    /// surface does not need a `ClapPlugin`.
-    fn drain_dirty_notices(&mut self, out: &mut Vec<DirtyNotice>) {
-        drain_dirty_notice_queue(&self.dirty_notices, out);
-    }
-
-    /// `drain_param_notices` — merges the two producers (Issue #912):
-    /// the RT-produced gesture stream first (a
-    /// [`ParamNotice::Dropped`] ahead of it when the RT buffer
-    /// refused notices since the last drain), then the shared
-    /// main-thread/lifecycle queue via [`drain_param_notice_queue`].
-    /// Order within each source is occurrence order; order across
-    /// the two sources is approximate by nature — neither carries a
-    /// sequence the other could be merged against.
-    fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
-        if self.pending_param_notices_dropped > 0 {
-            let count = u32::try_from(self.pending_param_notices_dropped).unwrap_or(u32::MAX);
-            out.push(ParamNotice::Dropped { count });
-            self.pending_param_notices_dropped = 0;
-        }
-        out.append(&mut self.pending_param_notices);
-        drain_param_notice_queue(&self.param_notices, out);
     }
 }
 
@@ -3440,6 +3445,20 @@ mod tests {
     use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
     use ruviform_plugin_core::{Event, HostInput, HostOutput, ParamEvent, ParamValue};
     use std::path::PathBuf;
+
+    /// rf#1316: the control face is the object the runner marshals to
+    /// the UI thread — it must be `Send`. `create_faces` already
+    /// enforces this by boxing it as `Box<dyn ErasedControlPlugin>`
+    /// (`ErasedControlPlugin: Send`), but pin the concrete type so a
+    /// future `!Send` field fails compilation here rather than
+    /// silently breaking the marshal. The `!Send` `PluginInstance`
+    /// itself stays out of this face — it lives in the thread-local
+    /// `CLAP_INSTANCES` store, keyed by `instance_id`.
+    #[test]
+    fn control_face_is_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<ClapControlPlugin>();
+    }
 
     const FRAMES: usize = 64;
     const FRAMES_U32: u32 = 64;
@@ -4338,6 +4357,7 @@ mod tests {
     /// out-of-order stamps prove decode order is preserved, not just
     /// frame order (Issue #317).
     #[test]
+    #[expect(clippy::too_many_lines)]
     fn collect_output_reports_preserves_attribute_note_causal_order() {
         use clack_common::events::Event as _;
         use clack_common::events::event_types::Midi2Event;
@@ -4351,7 +4371,7 @@ mod tests {
         // the buffers are sized exactly as `prepare` reserves them.
         let entry = PluginEntry::load_from_clack::<SinglePluginEntry<GainClapPlugin>>(c"gain.clap")
             .expect("in-crate fixture entry loads");
-        let mut plugin = ClapPlugin::dormant(
+        let shared = ClapShared::new(
             PluginDescriptor {
                 id: "org.ruviform.test.report-order",
                 name: "Report Order",
@@ -4360,10 +4380,11 @@ mod tests {
                 features: &[],
             },
             &[],
+            bridge_host_info(),
             entry,
             CString::new("org.ruviform.test.report-order").expect("NUL-free id"),
-            bridge_host_info(),
         );
+        let mut plugin = ClapAudioPlugin::dormant(shared);
         plugin.output_events = BoundedOutputBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
         plugin.pending_reports.reserve(MAX_EVENTS_PER_BLOCK);
         plugin.report_sort_scratch.reserve(MAX_EVENTS_PER_BLOCK);
