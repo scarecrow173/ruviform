@@ -534,11 +534,22 @@ pub enum NodeReport {
     /// The delivered-note ledger force-released an entry on overflow —
     /// an active note was cut early (bounded-table defined loss).
     LedgerOverflow,
-    /// Chase could not re-fire every key sounding at a span's start —
-    /// `dropped` keys stayed silent (scratch or tracker-table bound).
+    /// Chase could not reconstruct every note/controller state at a
+    /// span's start — `dropped` counts capacity/budget loss (scratch or
+    /// tracker-table truncation, plus one incident for an incomplete
+    /// bounded scan). Duplicate-pitch normalization is reported
+    /// separately so capacity loss remains distinguishable.
     ChaseOverflow {
-        /// Sounding-or-unknown keys not re-fired.
+        /// State events or reconstruction incidents not delivered.
         dropped: u64,
+    },
+    /// Duplicate-pitch discontinuity reconstruction normalized active
+    /// overlapping Note Ons down to the one logical Note On the MIDI
+    /// wire can represent. This is intentional defined loss, not a
+    /// capacity/budget overflow.
+    ChaseDuplicatePitchCollapsed {
+        /// Excess active overlapping Note Ons not re-fired.
+        collapsed: u64,
     },
     /// invalidation済み capability generationに stampされた parameter eventを
     /// RT pathで適用せず落とした。`start`/`end`は発生した span、`dropped`は

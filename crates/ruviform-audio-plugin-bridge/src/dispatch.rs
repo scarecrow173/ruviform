@@ -284,8 +284,9 @@ impl ParamDispatchLedger {
     /// errors drop the entries dispatched into the *most recently
     /// projected call*; a scheduler `Fault` drops every still-pending
     /// entry (`Scheduled`/`Dispatched`) as `ScheduleFault`. Receipts
-    /// and the MIDI-side faults (`LedgerOverflow`/`ChaseOverflow` —
-    /// they carry no dispatch attribution) affect no entries.
+    /// and the MIDI-side chase/ledger reports (`LedgerOverflow`,
+    /// `ChaseOverflow`, `ChaseDuplicatePitchCollapsed` — they carry no
+    /// dispatch attribution) affect no entries.
     ///
     /// **RT contract:** non-RT — bounded scans, no allocation.
     pub fn apply_report(&mut self, report: &NodeReport) -> usize {
@@ -377,6 +378,7 @@ impl ParamDispatchLedger {
             NodeReport::Receipt(_)
             | NodeReport::LedgerOverflow
             | NodeReport::ChaseOverflow { .. }
+            | NodeReport::ChaseDuplicatePitchCollapsed { .. }
             | NodeReport::ScheduledControlAccepted { .. }
             | NodeReport::ScheduledControlRejected { .. }
             | NodeReport::StaleEpochControl

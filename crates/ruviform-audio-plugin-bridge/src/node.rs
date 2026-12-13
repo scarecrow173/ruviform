@@ -51,7 +51,7 @@ use ruviform_plugin_core::{
     ResolvedControlSegment, TransportInfo, materialize_control_chunk_call,
 };
 use ruviform_plugin_core::{
-    build_call_event_list, call_transport_info, calls_for_span, chase_span_events,
+    ChaseStats, build_call_event_list, call_transport_info, calls_for_span, chase_span_events,
     merge_call_events, sort_events_by_frame_offset,
 };
 use ruviform_plugin_host::{HostError, PluginEndpoint};
@@ -624,7 +624,15 @@ impl CallSink<'_, '_> {
         {
             let (chased, stats) = chase_span_events(plan, ctx, &mut *self.chase_scratch);
             chase_n = chased.len();
-            overflow += stats.truncated + stats.untracked + usize::from(stats.incomplete);
+            overflow += stats.truncated
+                + stats.untracked
+                + stats.controller_untracked
+                + usize::from(stats.incomplete);
+            if stats.duplicate_pitch_collapsed > 0 {
+                self.emit(NodeReport::ChaseDuplicatePitchCollapsed {
+                    collapsed: u64::try_from(stats.duplicate_pitch_collapsed).unwrap_or(u64::MAX),
+                });
+            }
             self.status
                 .bump_by(Counter::NotesChased, stats.chased as u64);
         }
@@ -862,7 +870,8 @@ impl CallSink<'_, '_> {
         // Merge sources, each already sorted by `frame_offset`:
         // `[evict, release, chase, plan, priming, chunks, live]` —
         // owed teardown first (ledger evictions, then the old
-        // context's release), then the chase re-fires, the scheduled
+        // context's release), then the chase re-fires controller state
+        // before note state inside its single source, the scheduled
         // window, the chunk stream's held-value priming and chunks
         // (priming before chunks per the wire contract), and live
         // input last. The defined choice vs unrelated sources: the
@@ -1174,16 +1183,17 @@ impl PluginNode {
         let per_span = budget.max_events_per_span as usize;
         // The merge output holds the worst-case union of every
         // bounded source: plan window + live input (each
-        // `max_events_per_span`) plus evict + release + chase (each
-        // `NOTE_LEDGER_CAPACITY`) plus the chunk wire's priming
-        // (≤ `CHUNK_PLAN_MAX_SEGMENTS`) and chunk events (≤
-        // `CHUNK_MAX_EVENTS_PER_CALL`). Sizing to the exact union
-        // keeps the never-truncate-by-construction invariant: a
-        // source can only exceed its bound through a contract bug,
-        // which `merge_call_events` still reports as defined
-        // truncation.
+        // `max_events_per_span`) plus evict + release (each
+        // `NOTE_LEDGER_CAPACITY`) plus chase (`ChaseStats::EVENT_CAPACITY`)
+        // plus the chunk wire's priming (≤ `CHUNK_PLAN_MAX_SEGMENTS`)
+        // and chunk events (≤ `CHUNK_MAX_EVENTS_PER_CALL`). Sizing to
+        // the exact union keeps the never-truncate-by-construction
+        // invariant: a source can only exceed its bound through a
+        // contract bug, which `merge_call_events` still reports as
+        // defined truncation.
         let merge_capacity = 2 * per_span
-            + 3 * NOTE_LEDGER_CAPACITY
+            + 2 * NOTE_LEDGER_CAPACITY
+            + ChaseStats::EVENT_CAPACITY
             + CHUNK_PLAN_MAX_SEGMENTS
             + CHUNK_MAX_EVENTS_PER_CALL;
         let vault_status = Arc::clone(&status);
@@ -1210,7 +1220,7 @@ impl PluginNode {
             release_events: vec![event_seed; NOTE_LEDGER_CAPACITY],
             evict_midi: vec![midi_seed; NOTE_LEDGER_CAPACITY],
             evict_events: vec![event_seed; NOTE_LEDGER_CAPACITY],
-            chase_scratch: vec![event_seed; NOTE_LEDGER_CAPACITY],
+            chase_scratch: vec![event_seed; ChaseStats::EVENT_CAPACITY],
             input_stage,
             input_rx,
             ledger: NoteLedger::new(),

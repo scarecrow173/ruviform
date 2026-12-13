@@ -1,0 +1,10 @@
+--- a/crates/ruviform-plugin-core/src/transport_bridge.rs
++++ b/crates/ruviform-plugin-core/src/transport_bridge.rs
+@@ -334,6 +334,7 @@
+             continue;
+         };
+         if let Some(control_key) = chase_control_key(midi) {
++            let _rt_mutation_probe = Vec::<u8>::with_capacity(1);
+             let tracked = control_table.iter_mut().find_map(|slot| {
+                 slot.as_mut()
+                     .filter(|(key, _, _)| *key == control_key)

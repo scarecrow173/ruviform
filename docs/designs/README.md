@@ -373,3 +373,4 @@ Directory: `docs/designs`
 | DESIGN-Rf1118InputCallbackTimestampFix01 | rf#1118 input callback timestamp contract fix 設計 | proposed | [rf1118-input-callback-timestamp-fix.md](./rf1118-input-callback-timestamp-fix.md) |
 | DESIGN-Rf1118InputLiveAttribution01 | rf#1118 input live attribution evidence 設計 | proposed | [rf1118-input-live-attribution.md](./rf1118-input-live-attribution.md) |
 | DESIGN-rf1220-ppqn-musical-transport-precision | rf#1220 PPQN musical transport precision 設計 | draft | [rf1220-ppqn-musical-transport-precision.md](./rf1220-ppqn-musical-transport-precision.md) |
+| DESIGN-rf1319-midi-state-reconstruction | rf#1319 transport discontinuity MIDI state reconstruction 設計 | approved | [rf1319-transport-midi-state-reconstruction.md](./rf1319-transport-midi-state-reconstruction.md) |

@@ -38,9 +38,9 @@ use ruviform_media_core::{
     TransportCommand, TransportPlanBuilder,
 };
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ErasedPlugin, EventKind,
-    EventList, ParamInfo, Plugin, PluginDescriptor, PluginFactory, PluginProcessor, PrepareError,
-    ProcessConfig, ProcessContext, ProcessResult, TransportInfo, erase_sendable,
+    BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ChaseStats, ErasedPlugin,
+    EventKind, EventList, ParamInfo, Plugin, PluginDescriptor, PluginFactory, PluginProcessor,
+    PrepareError, ProcessConfig, ProcessContext, ProcessResult, TransportInfo, erase_sendable,
 };
 use ruviform_plugin_host::{EndpointBounds, HostCommand, HostReply, PluginHost};
 use ruviform_rt::RtContext;
@@ -75,12 +75,16 @@ const BUSES: [BusDescriptor; 2] = [
 // ---------------------------------------------------------------------------
 
 fn note_on(key: u8) -> MidiEvent {
+    note_on_velocity(key, 100)
+}
+
+fn note_on_velocity(key: u8, velocity: u8) -> MidiEvent {
     MidiEvent {
         group: MidiGroup::ZERO,
         channel: MidiChannel::new(0).unwrap(),
         kind: MidiKind::NoteOn {
             key: NoteKey::new(key).unwrap(),
-            velocity: MidiValue::from_u7(100),
+            velocity: MidiValue::from_u7(velocity),
         },
     }
 }
@@ -126,6 +130,14 @@ fn cc(ctrl: u8, v: u8) -> MidiEvent {
             controller: MidiController::new(ctrl).unwrap(),
             value: MidiValue::from_u7(v),
         },
+    }
+}
+
+fn bend(value: i32) -> MidiEvent {
+    MidiEvent {
+        group: MidiGroup::ZERO,
+        channel: MidiChannel::new(0).unwrap(),
+        kind: MidiKind::PitchBend { value },
     }
 }
 
@@ -204,7 +216,8 @@ enum Ev {
     Off(u8),
     OnAt(u8, u8, u8),
     OffAt(u8, u8, u8),
-    Cc(u8),
+    Cc(u8, u8),
+    Bend(i32),
     Param(u32),
     Other,
 }
@@ -230,7 +243,10 @@ fn classify(e: &ruviform_plugin_core::Event) -> Ev {
                         Ev::OffAt(m.group.get(), m.channel.get(), key.get())
                     }
                 }
-                MidiKind::ControlChange { controller, .. } => Ev::Cc(controller.get()),
+                MidiKind::ControlChange { controller, value } => {
+                    Ev::Cc(controller.get(), MidiValue::as_u7(value))
+                }
+                MidiKind::PitchBend { value } => Ev::Bend(value),
                 _ => Ev::Other,
             }
         }
@@ -479,7 +495,14 @@ fn base() -> TimeBase {
 fn plan_with(
     entries: &[(u64, u64, EventKind)],
 ) -> Arc<ruviform_media_core::TransportPlan<EventKind>> {
-    let mut b = TransportPlanBuilder::<EventKind>::new(base(), PlanGeneration::new(1));
+    plan_with_generation(entries, 1)
+}
+
+fn plan_with_generation(
+    entries: &[(u64, u64, EventKind)],
+    generation: u64,
+) -> Arc<ruviform_media_core::TransportPlan<EventKind>> {
+    let mut b = TransportPlanBuilder::<EventKind>::new(base(), PlanGeneration::new(generation));
     for &(pos, seq, k) in entries {
         b.event(MediaTime::new(i64::try_from(pos).unwrap(), base()), seq, k)
             .unwrap();
@@ -567,7 +590,7 @@ fn live_input_reaches_plugin_with_frame_offsets() {
     );
     assert_eq!(
         calls[1],
-        vec![(64, Ev::On(62)), (64, Ev::Cc(64))],
+        vec![(64, Ev::On(62)), (64, Ev::Cc(64, 127))],
         "call [128,256): pos 192 lands at call-relative offset 64, same-tick order kept"
     );
 }
@@ -708,7 +731,7 @@ fn plan_midi_replays_at_scheduled_offsets() {
     let calls = events_of(&rig.rec);
     assert_eq!(
         calls[0],
-        vec![(64, Ev::On(60)), (96, Ev::Cc(1))],
+        vec![(64, Ev::On(60)), (96, Ev::Cc(1, 64))],
         "call [0,128)"
     );
     assert_eq!(
@@ -807,6 +830,219 @@ fn seek_releases_and_chases_sounding_notes() {
             (16, Ev::On(64)),
         ],
         "release before chase before in-window events"
+    );
+}
+
+/// Seeking into a sustained note reconstructs the latest skipped MIDI
+/// 1.0 channel state as offset-0 chase before the note re-fire.
+#[test]
+fn seek_chases_latest_cc_and_pitch_bend_before_note() {
+    let mut rig = build_rig(128, false);
+    rig.control
+        .install_plan(
+            plan_with(&[
+                (0, 0, me(note_on(60))),
+                (10, 1, me(cc(1, 10))),
+                (20, 2, me(bend(-100))),
+                (30, 3, me(cc(1, 40))),
+                (40, 4, me(bend(300))),
+            ]),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+    assert_eq!(
+        events_of(&rig.rec)[0],
+        vec![
+            (0, Ev::On(60)),
+            (10, Ev::Cc(1, 10)),
+            (20, Ev::Bend(-100)),
+            (30, Ev::Cc(1, 40)),
+            (40, Ev::Bend(300)),
+        ]
+    );
+
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(64, base())), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[1],
+        vec![
+            (0, Ev::Off(60)),
+            (0, Ev::Bend(300)),
+            (0, Ev::Cc(1, 40)),
+            (0, Ev::On(60)),
+        ],
+        "release, controller chase, then note chase at the discontinuity head"
+    );
+}
+
+/// Exact-position controller events are delivered once by the ordinary
+/// plan window; the older values they supersede are not chased.
+#[test]
+fn seek_exact_position_controller_events_are_not_duplicated() {
+    let mut rig = build_rig(128, false);
+    rig.control
+        .install_plan(
+            plan_with(&[
+                (10, 0, me(cc(1, 10))),
+                (20, 1, me(bend(-100))),
+                (64, 2, me(cc(1, 90))),
+                (64, 3, me(bend(400))),
+            ]),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(64, base())), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[1],
+        vec![(0, Ev::Cc(1, 90)), (0, Ev::Bend(400))],
+        "each exact-at-position controller event arrives exactly once"
+    );
+}
+
+/// A loop wrap reconstructs the controller state current at the loop
+/// start, not the later in-loop value left over from the previous lap.
+#[test]
+fn loop_wrap_restores_loop_start_controller_state() {
+    let mut rig = build_rig(128, false);
+    rig.control
+        .install_plan(
+            plan_with(&[
+                (0, 0, me(cc(1, 10))),
+                (32, 1, me(cc(1, 20))),
+                (80, 2, me(cc(1, 80))),
+            ]),
+            0,
+        )
+        .unwrap();
+    rig.control
+        .request(
+            TransportCommand::SetLoop(MediaRange::new(
+                MediaTime::new(64, base()),
+                MediaDuration::new(128, base()),
+            )),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+    // The first callback conservatively has no live-plan chase snapshot
+    // while its due-0 install is being applied. From the next callback
+    // onward the snapshot is live, so the loop wraps below exercise the
+    // reconstruction path itself.
+    feed(&mut rig.rt, rig.src_out, 384);
+    rig.rt.process(384, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert!(
+        calls
+            .iter()
+            .skip(1)
+            .any(|call| { call.starts_with(&[(0, Ev::Cc(1, 20)), (16, Ev::Cc(1, 80))]) }),
+        "a later lap must begin with the loop-start CC value before the in-loop CC: {calls:?}"
+    );
+}
+
+/// A mid-callback plan install must not chase the callback-head stale
+/// snapshot into the next generation: the old note is released, but no
+/// retired-plan note or controller state is re-fired.
+#[test]
+fn mid_callback_generation_change_does_not_chase_stale_plan() {
+    let mut rig = build_rig(128, false);
+    rig.control
+        .install_plan(
+            plan_with_generation(&[(0, 0, me(note_on(60))), (10, 1, me(cc(1, 70)))], 1),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+    assert_eq!(
+        events_of(&rig.rec)[0],
+        vec![(0, Ev::On(60)), (10, Ev::Cc(1, 70))]
+    );
+
+    rig.control
+        .install_plan(plan_with_generation(&[], 2), 64)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(calls[1], vec![], "pre-install span keeps playing");
+    assert_eq!(
+        calls[2],
+        vec![(0, Ev::Off(60))],
+        "release without re-firing retired generation-1 state"
+    );
+}
+
+/// Overlapping duplicate-pitch notes use the discontinuity defined-loss
+/// contract: one teardown off, one latest-on re-fire, and an observable
+/// collapsed-multiplicity report.
+#[test]
+fn seek_duplicate_pitch_normalizes_to_one_logical_note() {
+    let mut rig = build_rig(128, false);
+    rig.control
+        .install_plan(
+            plan_with(&[
+                (0, 0, me(note_on_velocity(60, 100))),
+                (10, 1, me(note_on_velocity(60, 90))),
+            ]),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+    assert_eq!(
+        events_of(&rig.rec)[0],
+        vec![(0, Ev::On(60)), (10, Ev::On(60))]
+    );
+
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(20, base())), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[1],
+        vec![(0, Ev::Off(60)), (0, Ev::On(60))],
+        "duplicate multiplicity collapses to one logical note across the discontinuity"
+    );
+    let reports = rig.control.drain_reports();
+    assert!(
+        reports.iter().any(
+            |r| matches!(r, NodeReport::ChaseDuplicatePitchCollapsed { collapsed } if *collapsed == 1)
+        ),
+        "collapsed duplicate multiplicity must be observable: {reports:?}"
+    );
+    assert!(
+        !reports
+            .iter()
+            .any(|r| matches!(r, NodeReport::ChaseOverflow { .. })),
+        "duplicate normalization is not capacity/budget overflow: {reports:?}"
     );
 }
 
@@ -943,6 +1179,44 @@ fn overflow_reports_are_observable() {
             .iter()
             .any(|r| matches!(r, NodeReport::ChaseOverflow { dropped } if *dropped > 0)),
         "chase table bound must report its loss: {reports:?}"
+    );
+}
+
+/// A prefix longer than the bounded backward scan reports the budget
+/// incident through `ChaseOverflow`; repeated same-key attacks keep the
+/// note table out of the way so `dropped == 1` is specifically the
+/// incomplete-scan incident.
+#[test]
+fn scan_budget_overflow_is_observable() {
+    let mut rig = build_rig(128, false);
+    let total = ChaseStats::SCAN_BUDGET + 1;
+    let entries: Vec<(u64, u64, EventKind)> = (0..total)
+        .map(|i| {
+            let i = u64::try_from(i).unwrap();
+            (i, i, me(note_on(60)))
+        })
+        .collect();
+    rig.control.install_plan(plan_with(&entries), 0).unwrap();
+    // Let the due-0 install become the live snapshot without playing
+    // the huge prefix first; chase reconstructs from the plan, not
+    // from whether every historical attack was previously delivered.
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("install");
+    let _ = rig.control.drain_reports();
+
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(10_000, base())), 0)
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    let reports = rig.control.drain_reports();
+    assert!(
+        reports
+            .iter()
+            .any(|r| matches!(r, NodeReport::ChaseOverflow { dropped } if *dropped == 1)),
+        "scan-budget loss must be one observable incident: {reports:?}"
     );
 }
 
