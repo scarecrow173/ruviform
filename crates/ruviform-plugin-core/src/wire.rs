@@ -1114,6 +1114,17 @@ pub enum Command {
     /// → kill convergence rather than answering `Ok` into a
     /// permanently blocked control plane.
     ///
+    /// The `Ok` guarantee is absolute in both directions (rf#1316
+    /// round 8): `Reply::Ok` is only ever sent when teardown
+    /// observably finished. If the process exits — `Shutdown`, EOF,
+    /// transport failure, or UI-thread death — while a destroy's
+    /// retire acknowledgement is still outstanding or could never be
+    /// delivered, the destroy replies with a defined
+    /// [`HostError::Ipc`] before exit instead of a false `Ok`: an
+    /// unconfirmed teardown is reported as the failure it is, never
+    /// silently dropped (which would leave the host waiting on
+    /// `command_timeout`) and never claimed successful.
+    ///
     /// Destroy is terminal and **cancels the instance's queued
     /// work**: commands the child already accepted but has not started
     /// (held behind the in-flight transaction) are failed with

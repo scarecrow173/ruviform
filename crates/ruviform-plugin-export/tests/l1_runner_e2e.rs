@@ -3250,12 +3250,16 @@ fn e2e_shutdown_flushes_replies_before_ui_join() {
     );
 }
 
-/// rf#1316 round 7 (REQUIRED 4a): UI-thread death by *panic* is
+/// rf#1316 round 7/8 (REQUIRED 4a): UI-thread death by *panic* is
 /// detected and converges fail-closed. The control face's `Drop`
 /// panics inside `retire_control` — outside every per-hook `guarded` —
 /// so the panic unwinds the pump; the panic boundary reports `UiDied`,
-/// `normalize_all` answers the outstanding destroy `Ok`, and the child
-/// exits `FAILURE` rather than silently leaking a face per cycle.
+/// `normalize_all` drains the outstanding destroy's parked seqs, and
+/// the child exits `FAILURE` rather than silently leaking a face per
+/// cycle. The destroy reply is the defined `Err(Ipc)`, never `Ok`:
+/// the retire's `RetireDone` ack can no longer arrive, so UI-side
+/// teardown is unconfirmed and the destroy contract forbids claiming
+/// it finished (rf#1316 round 8).
 #[test]
 #[cfg(windows)]
 fn e2e_ui_thread_panic_death_fails_closed() {
@@ -3276,13 +3280,15 @@ fn e2e_ui_thread_panic_death_fails_closed() {
     );
 
     // The destroy retires the control face on the UI thread; its
-    // `Drop` panics there — `UiDied` must follow and the child must
-    // exit FAILURE, not keep serving with a dead marshal seam.
+    // `Drop` panics there — `RetireDone` never posts, `UiDied` must
+    // follow, and the parked destroy seqs drain to the defined error
+    // on the death path: unconfirmed teardown is `Err(Ipc)`, never a
+    // false `Ok`.
     let destroy_seq = host.send_command(instance, WireCommand::DestroyInstance);
     assert_eq!(
         host.recv_reply(destroy_seq, instance),
-        Ok(WireReply::Ok),
-        "normalize_all still answers the outstanding destroy on the death path"
+        Err(HostError::Ipc),
+        "an unacknowledged retire must never produce destroy Ok on the death path"
     );
     assert_eq!(
         host.wait_exit().code(),
@@ -3360,4 +3366,153 @@ fn e2e_gui_surface_folds_on_eof() {
         Some(0),
         "EOF with a GUI surface must still exit(0)"
     );
+}
+
+/// rf#1316 round 8: a wedged retire plus `Shutdown` must never
+/// produce destroy `Ok`. The retire's `deactivate_control` is held at
+/// the gate so `RetireDone` can never land and the destroy seqs stay
+/// parked in `pending_retires`; `normalize_all` drains them to the
+/// defined `Err(Ipc)` and the flush writes it *before* the unbounded
+/// UI join — the reply arrives while the pump is still wedged, which
+/// is only possible if emission precedes the wait and the answer is
+/// the honest error rather than a false `Ok` or a silent drop.
+#[test]
+#[cfg(windows)]
+fn e2e_wedged_retire_shutdown_never_answers_ok() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-wedged");
+    let _segment = create_segment(&key);
+    let gate = gate_dir("wedged");
+    let gate_env = gate.to_str().expect("gate path is UTF-8").to_owned();
+    let mut host =
+        MiniHost::spawn_with_env(&[], &[("RUVIFORM_LIFECYCLE_GATE_DIR", gate_env.as_str())]);
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    // Reach `Activated` — `prepare_control` is gated, so release it
+    // once it arms, then let `Activate` commit.
+    let activate_seq = host.send_command(instance, WireCommand::Activate { config });
+    wait_armed(&gate, "c.prepare_control");
+    gate_open(&gate);
+    assert_eq!(host.recv_reply(activate_seq, instance), Ok(WireReply::Ok));
+
+    // Re-arm, then destroy with no marshal in flight: command-side
+    // teardown runs at once and queues `RetireControl`; the retire's
+    // `deactivate_control` wedges at the gate on the UI thread, so
+    // `RetireDone` can never post and the destroy seqs stay parked.
+    gate_close(&gate);
+    let destroy_seq = host.send_command(instance, WireCommand::DestroyInstance);
+    wait_armed(&gate, "c.deactivate_control");
+
+    // `Shutdown` exits through `normalize_all`: the parked destroy
+    // seqs drain to `Err(Ipc)` — UI-side teardown unconfirmed at exit
+    // is the defined error, never `Ok` — and the flush writes it
+    // before the join the wedged pump can never satisfy.
+    host.send(&Message::Shutdown);
+    assert_eq!(
+        host.recv_reply(destroy_seq, instance),
+        Err(HostError::Ipc),
+        "a wedged retire must never produce destroy Ok on the shutdown path"
+    );
+    // The reply landed while teardown is still wedged — the join
+    // behind it cannot have returned, so the child is provably alive.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        host.child.try_wait().expect("try_wait").is_none(),
+        "child must still be alive — wedged behind the UI join"
+    );
+
+    // Release the retire: the pump finishes `deactivate_control`/
+    // `close_gui`/`Drop`, drains the queued `Shutdown` request, and
+    // the join returns — clean exit 0.
+    gate_open(&gate);
+    assert_eq!(
+        host.wait_exit().code(),
+        Some(0),
+        "Shutdown must exit(0) once the UI thread drains"
+    );
+}
+
+/// rf#1316 round 8: `GetParameterSnapshot` pipelined behind
+/// `ReenumerateParameters` is held verbatim and reads the *post-scan*
+/// tracker state — the ordering the broadened serialization exists to
+/// guarantee. The re-enumerate's `enumerate_parameters` is held at the
+/// gate so the publish is genuinely in flight; the snapshot query must
+/// not answer the pre-scan revision while it is.
+#[test]
+#[cfg(windows)]
+fn e2e_snapshot_query_held_behind_reenumerate() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-snapord");
+    let _segment = create_segment(&key);
+    let gate = gate_dir("snapord");
+    let gate_env = gate.to_str().expect("gate path is UTF-8").to_owned();
+    let mut host =
+        MiniHost::spawn_with_env(&[], &[("RUVIFORM_LIFECYCLE_GATE_DIR", gate_env.as_str())]);
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+
+    // Baseline: `Initialize`'s post-attach scan published revision 1
+    // (`enumerate_parameters` call #1 runs ungated by design).
+    let initial = match host.command(instance, WireCommand::GetParameterSnapshot) {
+        Ok(WireReply::ParameterSnapshot {
+            status: ParameterEnumerationStatus::Current(snapshot),
+        }) => snapshot,
+        other => panic!("expected current ParameterSnapshot, got {other:?}"),
+    };
+    assert_eq!(initial.enumeration_revision(), 1);
+
+    // Hold `ReenumerateParameters`' `enumerate_parameters` at the
+    // gate — the publish is genuinely in flight on the UI thread.
+    let reenum_seq = host.send_command(instance, WireCommand::ReenumerateParameters);
+    wait_armed(&gate, "c.enumerate_parameters");
+
+    // The snapshot query pipelines behind it: held verbatim, it must
+    // not answer the stale pre-scan revision. `Scan` still answers —
+    // the command loop is alive and only the instance transaction is
+    // busy — and the silence proves neither reply emitted early.
+    let snap_seq = host.send_command(instance, WireCommand::GetParameterSnapshot);
+    assert_alive(&mut host);
+    expect_silence(&mut host, Duration::from_millis(300));
+
+    gate_open(&gate);
+    let refreshed = match host.recv_reply(reenum_seq, instance) {
+        Ok(WireReply::ParameterSnapshot {
+            status: ParameterEnumerationStatus::Current(snapshot),
+        }) => snapshot,
+        other => panic!("expected refreshed ParameterSnapshot, got {other:?}"),
+    };
+    assert_eq!(refreshed.enumeration_revision(), 2);
+    let held = match host.recv_reply(snap_seq, instance) {
+        Ok(WireReply::ParameterSnapshot {
+            status: ParameterEnumerationStatus::Current(snapshot),
+        }) => snapshot,
+        other => panic!("expected held ParameterSnapshot, got {other:?}"),
+    };
+    assert_eq!(
+        held.enumeration_revision(),
+        refreshed.enumeration_revision(),
+        "the held snapshot query must read post-scan state, not the pre-scan revision"
+    );
+
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
 }

@@ -867,6 +867,12 @@ struct LifecycleControl {
     /// logs `c.drop_active` when still set, the signature of a control
     /// half torn down without its deactivation.
     entry_active: bool,
+    /// `enumerate_parameters` invocations seen. Call #1 is
+    /// `Initialize`'s post-attach scan — it must never gate or every
+    /// lifecycle E2E would deadlock at `Initialize`; only call #2+
+    /// (`ReenumerateParameters`, the sole re-enumeration wire path)
+    /// passes the gated-hook barrier (rf#1316 round 8).
+    enumerate_calls: usize,
 }
 
 impl ErasedControlPlugin for LifecycleControl {
@@ -876,6 +882,20 @@ impl ErasedControlPlugin for LifecycleControl {
 
     fn params(&self) -> &[ParamInfo] {
         &[]
+    }
+
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        // Call #1 rides `Initialize`'s post-attach scan and must run
+        // ungated; call #2+ is `ReenumerateParameters` — the only
+        // wire path that re-enumerates — and passes the same
+        // gated-hook barrier as the lifecycle hooks so the E2E can
+        // hold the publish genuinely in flight (rf#1316 round 8).
+        self.enumerate_calls += 1;
+        if self.enumerate_calls > 1 {
+            self.probe.pause("c.enumerate_parameters");
+            self.probe.log("c.enumerate_parameters");
+        }
+        Ok(Vec::new())
     }
 
     fn buses(&self) -> Option<&[BusDescriptor]> {
@@ -1114,6 +1134,7 @@ impl PluginFactory for LifecycleFactory {
             control: Box::new(LifecycleControl {
                 probe: probe.clone(),
                 entry_active: false,
+                enumerate_calls: 0,
             }),
             audio: Box::new(LifecycleAudio {
                 probe,

@@ -581,6 +581,34 @@ fn is_instance_entry_command(command: &WireCommand) -> bool {
     )
 }
 
+/// What [`Runner::retire_control_face`] could establish about the
+/// control face's UI-side teardown — the fact a `DestroyInstance`
+/// reply is allowed to claim (rf#1316 round 8). Only [`Self::Complete`]
+/// may ever produce `Reply::Ok`: an unacknowledged or undeliverable
+/// retire means teardown observably did *not* finish, and the destroy
+/// contract answers a defined error instead of a false `Ok`.
+// `Queued`/`Undeliverable` are constructed only inside the
+// `#[cfg(windows)]` marshal seam — off Windows every retire runs
+// inline and completes, so the enum stays whole for the shared
+// teardown paths without dead-variant warnings.
+#[cfg_attr(not(windows), allow(dead_code))]
+enum RetireOutcome {
+    /// UI-side teardown observably finished — no control face
+    /// existed, or the retire ran inline on the command thread
+    /// (non-Windows / no UI thread was ever spawned).
+    Complete,
+    /// The `RetireControl` queued on the UI thread and its
+    /// `LoopMsg::RetireDone { retire_id }` acknowledgement is still
+    /// owed — the destroy seqs park in `pending_retires` until it
+    /// lands, or convert to the defined error on an exit path.
+    Queued(u64),
+    /// The retire could not be delivered: the send failed and the
+    /// face was deliberately leaked rather than dropped on the wrong
+    /// thread — UI-side teardown is unachievable because the UI
+    /// thread is already dead (`UiDied` is inbound). Never `Ok`.
+    Undeliverable,
+}
+
 /// The raw outcome a marshaled control op produced on the UI thread —
 /// the material the command loop turns into a `WireReply` plus its
 /// bookkeeping. Every variant carries the plugin-call verdict as a
@@ -1798,18 +1826,24 @@ impl Runner {
         let needs_deactivate_control = entry.teardown_command_side();
         drop(entry.audio);
         let control = entry.control.take();
-        let retire_id = self.retire_control_face(instance, control, needs_deactivate_control);
-        // rf#1316 round 6/7: the handle is gone — answer everything it
-        // still owed rather than dropping replies silently. Commands
-        // held behind the last in-flight op never ran, so each gets the
-        // defined `InvalidHandle` (destroy is terminal — not-yet-started
-        // work does not run). Every deferred `DestroyInstance` gets its
-        // `Ok` only once teardown *fully* finished — and "fully" now
-        // includes the UI half: when `retire_control_face` queued a
-        // `RetireControl` its `RetireDone` ack has not landed yet, so
-        // the seqs park in `pending_retires` under the retire's unique
-        // token for `retire_done` to answer; an inline/no-face retire
-        // means the whole teardown already ran and the seqs answer now.
+        let retire = self.retire_control_face(instance, control, needs_deactivate_control);
+        // rf#1316 round 6/7/8: the handle is gone — answer everything
+        // it still owed rather than dropping replies silently.
+        // Commands held behind the last in-flight op never ran, so
+        // each gets the defined `InvalidHandle` (destroy is terminal —
+        // not-yet-started work does not run). Every deferred
+        // `DestroyInstance` gets its `Ok` only once teardown *fully*
+        // finished — and "fully" now includes the UI half: when
+        // `retire_control_face` queued a `RetireControl` its
+        // `RetireDone` ack has not landed yet, so the seqs park in
+        // `pending_retires` under the retire's unique token for
+        // `retire_done` to answer; an inline/no-face retire
+        // ([`RetireOutcome::Complete`]) means the whole teardown
+        // already ran and the seqs answer `Ok` now. An undeliverable
+        // retire ([`RetireOutcome::Undeliverable`]) means UI-side
+        // teardown can never run — the face was leaked with the pump
+        // already dead — so the seqs take the same defined error an
+        // unacked retire gets on an exit path, never a false `Ok`.
         // Both ride `ready_replies` because teardown yields several
         // replies at once, more than one `Reply` per bookkeeping step.
         for held in entry.held_control.drain(..) {
@@ -1819,12 +1853,21 @@ impl Runner {
                 result: Err(HostError::InvalidHandle),
             });
         }
-        match retire_id {
-            Some(retire_id) if !entry.pending_destroy_seqs.is_empty() => {
+        match retire {
+            RetireOutcome::Queued(retire_id) if !entry.pending_destroy_seqs.is_empty() => {
                 self.pending_retires.insert(
                     retire_id,
                     (instance, std::mem::take(&mut entry.pending_destroy_seqs)),
                 );
+            }
+            RetireOutcome::Undeliverable => {
+                for seq in entry.pending_destroy_seqs.drain(..) {
+                    self.ready_replies.push_back(Message::Reply {
+                        seq,
+                        instance,
+                        result: Err(HostError::Ipc),
+                    });
+                }
             }
             _ => {
                 for seq in entry.pending_destroy_seqs.drain(..) {
@@ -1866,28 +1909,30 @@ impl Runner {
     /// never fails, so sibling instances are normalized even when one
     /// plugin's hooks panic.
     ///
-    /// rf#1316 round 6/7 — quiescence is *answered*, not bypassed, and
-    /// every generated reply is queued for the exit path's flush
+    /// rf#1316 round 6/7/8 — quiescence is *answered*, not bypassed,
+    /// and every generated reply is queued for the exit path's flush
     /// *before* any unbounded wait runs. `Shutdown` is a defined
     /// completion, not a silent drop: every command the child accepted
     /// but never finished gets an explicit error reply before the exit
     /// path unwinds. Commands still held behind an in-flight op never
     /// ran, so each is cancelled with `InvalidHandle`; a deferred
-    /// `DestroyInstance`'s teardown *is* completing here, so it answers
-    /// `Ok` — including seqs parked in `pending_retires` whose
-    /// `RetireDone` ack can no longer be awaited because the process
-    /// is exiting (the UI half drains under `shutdown_gui` after the
-    /// flush); and each still-marshaled op in `pending_control` —
-    /// whose hook may be running on the UI thread or wedged — is
-    /// failed with `InvalidHandle` since its bookkeeping can never run
-    /// against a torn-down entry. The replies ride `ready_replies`,
-    /// which every exit path flushes *before* `shutdown_gui` joins the
-    /// UI thread, so a wedged UI pump can never hold generated replies
-    /// unwritten (rf#1316 round 7). EOF and fatal paths share this, so
-    /// the only replies that can still drop are ones the host never
-    /// gave us time to send (a wedged `control_reply` whose `Reply`
-    /// was never produced) — the defined wedge contract, not an
-    /// orphan.
+    /// `DestroyInstance` answers `Ok` only when its retire observably
+    /// completed inline ([`RetireOutcome::Complete`]) — a queued or
+    /// undeliverable retire means teardown was still in flight (or
+    /// unachievable) when the process exited, so its seqs get the
+    /// defined `Err(Ipc)` instead of a false `Ok`, including seqs
+    /// parked in `pending_retires` whose `RetireDone` ack can no
+    /// longer be awaited; and each still-marshaled op in
+    /// `pending_control` — whose hook may be running on the UI thread
+    /// or wedged — is failed with `InvalidHandle` since its
+    /// bookkeeping can never run against a torn-down entry. The
+    /// replies ride `ready_replies`, which every exit path flushes
+    /// *before* `shutdown_gui` joins the UI thread, so a wedged UI
+    /// pump can never hold generated replies unwritten (rf#1316 round
+    /// 7). EOF and fatal paths share this, so the only replies that
+    /// can still drop are ones the host never gave us time to send (a
+    /// wedged `control_reply` whose `Reply` was never produced) — the
+    /// defined wedge contract, not an orphan.
     fn normalize_all(&mut self) {
         // Take the registry out so `self` stays usable for the GUI
         // seam while each entry tears down — the entries are owned
@@ -1902,14 +1947,17 @@ impl Runner {
             // face's retirement reaches the UI thread.
             drop(entry.audio);
             let control = entry.control.take();
-            self.retire_control_face(instance, control, needs_deactivate_control);
-            // rf#1316 round 6/7: answer what the handle still owed —
-            // held commands cancelled, deferred destroys completed.
-            // The destroy `Ok` is emitted unconditionally here, even
-            // when the retire was queued: no `RetireDone` will be read
-            // on an exit path, and `shutdown_gui`'s UI drain is the
-            // teardown's last step after the replies are already
-            // flushed.
+            let retire = self.retire_control_face(instance, control, needs_deactivate_control);
+            // rf#1316 round 6/7/8: answer what the handle still owed —
+            // held commands cancelled, deferred destroys answered by
+            // what the retire observably achieved. `Queued` seqs park
+            // in `pending_retires` like the live path and the drain
+            // below converts them to the defined error — no `RetireDone`
+            // will be read on an exit path. `Complete` means teardown
+            // already finished inline, so `Ok` is honest; `Undeliverable`
+            // means UI-side teardown can never run, so `Err(Ipc)` —
+            // never a false `Ok` for teardown the process could not
+            // confirm.
             for held in entry.held_control.drain(..) {
                 self.ready_replies.push_back(Message::Reply {
                     seq: held.seq,
@@ -1917,12 +1965,31 @@ impl Runner {
                     result: Err(HostError::InvalidHandle),
                 });
             }
-            for seq in entry.pending_destroy_seqs.drain(..) {
-                self.ready_replies.push_back(Message::Reply {
-                    seq,
-                    instance,
-                    result: Ok(WireReply::Ok),
-                });
+            match retire {
+                RetireOutcome::Queued(retire_id) if !entry.pending_destroy_seqs.is_empty() => {
+                    self.pending_retires.insert(
+                        retire_id,
+                        (instance, std::mem::take(&mut entry.pending_destroy_seqs)),
+                    );
+                }
+                RetireOutcome::Undeliverable => {
+                    for seq in entry.pending_destroy_seqs.drain(..) {
+                        self.ready_replies.push_back(Message::Reply {
+                            seq,
+                            instance,
+                            result: Err(HostError::Ipc),
+                        });
+                    }
+                }
+                _ => {
+                    for seq in entry.pending_destroy_seqs.drain(..) {
+                        self.ready_replies.push_back(Message::Reply {
+                            seq,
+                            instance,
+                            result: Ok(WireReply::Ok),
+                        });
+                    }
+                }
             }
             // `entry`'s remaining fields drop here: the segment and
             // descriptor release on the command thread.
@@ -1946,9 +2013,12 @@ impl Runner {
             });
         }
         // Deferred destroys whose `RetireDone` ack never landed before
-        // the exit path — same defined `Ok`: command-side teardown did
-        // complete, and the queued `RetireControl`s drain (or wedge)
-        // under `shutdown_gui`, after this flush.
+        // the exit path — the defined `Err(Ipc)`, never `Ok`: the ack
+        // can no longer be awaited, so UI-side teardown is unconfirmed
+        // at reply time and the destroy contract forbids claiming it
+        // finished (rf#1316 round 8). This covers seqs parked by live
+        // teardowns *and* the `Queued` retires `normalize_all` just
+        // dispatched above.
         let orphaned_retires: Vec<(u32, Vec<u64>)> = self
             .pending_retires
             .drain()
@@ -1959,7 +2029,7 @@ impl Runner {
                 self.ready_replies.push_back(Message::Reply {
                     seq,
                     instance,
-                    result: Ok(WireReply::Ok),
+                    result: Err(HostError::Ipc),
                 });
             }
         }
@@ -1993,33 +2063,43 @@ impl Runner {
     /// resident and holds no UI-created objects, so `deactivate_control`
     /// runs inline and the `Box` drops here.
     ///
-    /// Returns `Some(retire_id)` only when the retire was queued on the
-    /// UI thread and a `LoopMsg::RetireDone` acknowledgement for that
-    /// exact retire is therefore still owed — the deferred
-    /// `DestroyInstance` reply waits on it (rf#1316 round 7). `None`
-    /// means teardown already observably finished (inline retire, no
-    /// face, or a failed send whose `UiDied` is inbound), so destroy
-    /// replies may answer immediately.
+    /// Returns [`RetireOutcome::Queued`] only when the retire was
+    /// queued on the UI thread and a `LoopMsg::RetireDone`
+    /// acknowledgement for that exact retire is therefore still owed —
+    /// the deferred `DestroyInstance` reply waits on it (rf#1316 round
+    /// 7). [`RetireOutcome::Complete`] means teardown observably
+    /// finished (inline retire, no face) and destroy replies may
+    /// answer `Ok` immediately. [`RetireOutcome::Undeliverable`] means
+    /// the send failed and the face was deliberately leaked rather
+    /// than dropped on the wrong thread — UI-side teardown is
+    /// unachievable because the UI thread is already dead (`UiDied`
+    /// is inbound), the opposite of "already finished", so destroy
+    /// replies take the same defined-error path as an unacked retire
+    /// on an exit path (rf#1316 round 8).
     fn retire_control_face(
         &mut self,
         instance: u32,
         control: Option<Box<dyn ErasedControlPlugin>>,
         needs_deactivate_control: bool,
-    ) -> Option<u64> {
-        let mut control = control?;
+    ) -> RetireOutcome {
+        let Some(mut control) = control else {
+            return RetireOutcome::Complete;
+        };
         #[cfg(windows)]
         if let Some(ui) = self.gui.as_ref() {
             let retire_id = self.next_retire_id;
             self.next_retire_id = self.next_retire_id.wrapping_add(1);
-            return ui
-                .retire_control(instance, control, needs_deactivate_control, retire_id)
-                .then_some(retire_id);
+            return if ui.retire_control(instance, control, needs_deactivate_control, retire_id) {
+                RetireOutcome::Queued(retire_id)
+            } else {
+                RetireOutcome::Undeliverable
+            };
         }
         if needs_deactivate_control {
             let _ = guarded(&mut *control, ErasedControlPlugin::deactivate_control);
         }
         drop(control);
-        None
+        RetireOutcome::Complete
     }
 
     /// A `LoopMsg::RetireDone` landed: the retire's control face
