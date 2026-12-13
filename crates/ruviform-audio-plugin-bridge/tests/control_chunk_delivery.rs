@@ -12,8 +12,8 @@ use ruviform_audio::typed::{Compiler, CompilerConfig, DEFAULT_ALIGNMENT, GraphRu
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_audio_plugin_bridge::{
     AttachConfig, CHUNK_MAX_EVENTS_PER_CALL, CHUNK_PLAN_MAX_SEGMENTS, CHUNK_PLAN_VAULT_CAPACITY,
-    InstallChunkPlanError, NodeReport, PLAN_VAULT_CAPACITY, PluginNodeControl, PluginNodeFactory,
-    attach,
+    ChunkPlanVault, InstallChunkPlanError, NodeReport, NodeStatus, PLAN_VAULT_CAPACITY,
+    PluginNodeControl, PluginNodeFactory, attach,
 };
 use ruviform_graph::{
     Activation, Availability, ConnDef, Direction, EdgeDelay, GraphBuilder, Multiplicity, NodeDef,
@@ -31,7 +31,7 @@ use ruviform_plugin_core::{
     ProcessResult, TransportInfo, erase_sendable,
 };
 use ruviform_plugin_host::{EndpointBounds, HostCommand, HostReply, PluginHost};
-use ruviform_rt::RtContext;
+use ruviform_rt::{RtContext, channel};
 
 #[cfg(debug_assertions)]
 #[global_allocator]
@@ -1187,5 +1187,102 @@ fn chunk_vault_rejects_when_retirement_channel_saturated() {
     assert!(
         rig.param_events.load(Ordering::Relaxed) > before,
         "the active chunk plan survives the rejected install"
+    );
+}
+
+fn any_chunk_plan() -> Arc<ControlChunkPlan> {
+    chunk_plan(
+        vec![segment(
+            1,
+            0,
+            4096,
+            1,
+            shape(0.5, 0.5, ControlInterpolation::Step),
+        )],
+        64,
+    )
+}
+
+/// AC — regression for the capacity-1 eviction hazard: a vault holding
+/// a single plan must never evict it. That entry is the active plan's
+/// only keep-alive besides the node's `chunk_plan` slot — pre-fix,
+/// `install` evicted it into the retirement channel, and once the
+/// non-RT drain freed that copy the RT-side slot swap dropped the
+/// plan's last ref, running its destructor on the RT thread.
+#[test]
+fn chunk_vault_capacity_one_never_evicts_the_active_plan() {
+    let (retire_tx, mut retire_rx) = channel::<Arc<ControlChunkPlan>>(4);
+    let status = Arc::new(NodeStatus::default());
+    let mut vault = ChunkPlanVault::new(1, retire_tx, status);
+
+    // `plan_a` plays the node's active-slot reference; the vault holds
+    // its clone.
+    let plan_a = any_chunk_plan();
+    let weak_a = Arc::downgrade(&plan_a);
+    assert!(vault.install(Arc::clone(&plan_a)));
+
+    let plan_b = any_chunk_plan();
+    let accepted = vault.install(Arc::clone(&plan_b));
+
+    // The non-RT drain can win the race the moment `install` returns —
+    // it frees whatever the vault retired before the node's slot swap.
+    while let Ok(evicted) = retire_rx.try_pop() {
+        assert!(
+            !Arc::ptr_eq(&evicted, &plan_a),
+            "the still-active plan must never be the eviction victim"
+        );
+        drop(evicted);
+    }
+    // The RT side finishes the apply: swapping the active slot drops
+    // the outgoing plan's last ref — a real destructor inside this
+    // no-alloc window aborts the test.
+    assert_no_alloc::assert_no_alloc(|| drop(plan_a));
+    assert!(
+        !accepted,
+        "a lone vault entry is the active plan's keep-alive — reject, don't evict"
+    );
+    assert!(
+        weak_a.upgrade().is_some(),
+        "the rejected install left the active plan vaulted"
+    );
+}
+
+/// AC — at capacity ≥ 2 the FIFO eviction still works and still never
+/// touches the newest entry: each install evicts exactly the oldest
+/// vaulted plan while the just-installed plan stays retained.
+#[test]
+fn chunk_vault_capacity_two_evicts_oldest_keeps_newest() {
+    let (retire_tx, mut retire_rx) = channel::<Arc<ControlChunkPlan>>(4);
+    let status = Arc::new(NodeStatus::default());
+    let mut vault = ChunkPlanVault::new(2, retire_tx, status);
+
+    let plan_a = any_chunk_plan();
+    let plan_b = any_chunk_plan();
+    let plan_c = any_chunk_plan();
+    let plan_d = any_chunk_plan();
+    let weak_d = Arc::downgrade(&plan_d);
+
+    assert!(vault.install(Arc::clone(&plan_a)));
+    assert!(vault.install(Arc::clone(&plan_b)));
+    assert!(vault.install(Arc::clone(&plan_c)), "evicts plan_a");
+    assert!(vault.install(Arc::clone(&plan_d)), "evicts plan_b");
+
+    for expected in [&plan_a, &plan_b] {
+        let evicted = retire_rx.try_pop().expect("an eviction was retired");
+        assert!(
+            Arc::ptr_eq(&evicted, expected),
+            "eviction is strictly oldest-first"
+        );
+        drop(evicted);
+    }
+    assert!(
+        retire_rx.try_pop().is_err(),
+        "exactly one eviction per install past the bound"
+    );
+    assert_eq!(vault.len(), 2);
+    drop(plan_d);
+    assert!(
+        weak_d.upgrade().is_some(),
+        "the newest install stays vaulted — it is the active plan's keep-alive"
     );
 }

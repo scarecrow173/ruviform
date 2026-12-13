@@ -174,8 +174,9 @@ impl ChunkPlanVault {
     }
 
     /// Keeps `plan` alive — evicting the oldest entry when full.
-    /// `false` only when the retirement channel is saturated: a
-    /// defined, retryable rejection.
+    /// `false` when there is no safe eviction victim (a lone entry is
+    /// the active plan's keep-alive) or the retirement channel is
+    /// saturated: defined, retryable rejections.
     ///
     /// **RT contract:** RT-suitable — the `ptr_eq` scan and in-capacity
     /// `Vec` moves never allocate; `try_push` is wait-free.
@@ -191,7 +192,15 @@ impl ChunkPlanVault {
             self.plans.push(plan);
             return true;
         }
-        if self.plans.is_empty() {
+        // Eviction needs a victim that is not the active plan's
+        // keep-alive: the back entry is always the just-installed
+        // (about-to-be-activated) plan, so with a single entry front
+        // == back and evicting it would let the non-RT drain free the
+        // channel copy before the node's slot swap — leaving the
+        // swap's drop as the plan's last ref on the RT thread. An
+        // empty vault (capacity 0) has no victim either. Reject:
+        // defined and retryable, vault unchanged.
+        if self.plans.len() <= 1 {
             return false;
         }
         let evicted = self.plans.remove(0);
