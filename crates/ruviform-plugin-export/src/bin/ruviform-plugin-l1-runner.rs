@@ -844,6 +844,14 @@ impl ErasedControlPlugin for LifecycleControl {
     }
 
     fn restore_state(&mut self, _state: &[u8]) -> Result<(), HostError> {
+        // A non-lifecycle control op the E2E pipelines ahead of
+        // `Activate`: it marshals like any other verb but commits no
+        // lifecycle transition, so its `ControlReply` is exactly the
+        // "unrelated earlier reply" the deferred destroy must not
+        // mistake for the transaction it waits on (rf#1316 round 3).
+        // `pause` keeps it genuinely in flight on the UI thread.
+        self.probe.pause();
+        self.probe.log("c.restore_state");
         Ok(())
     }
 

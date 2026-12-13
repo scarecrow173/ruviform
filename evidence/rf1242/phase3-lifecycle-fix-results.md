@@ -1,14 +1,14 @@
 # RF#1316 C3.3 editor-keydown-hang starvation — two-domain split + activation/teardown race 修正 slice 実測結果
 
 - 実施日: 2026-12-13
-- 実行者: Orca Worker（round 1: task_3dbb17bcb733 / dispatch ctx_907204a42363、round 2: task_c46618ce69e9 / dispatch ctx_83cd1eb124fd — judge reject round 1/2・round 2/2 対応）
-- directive: Issue #1316。PR #1318 で Judge が指摘した async GUI marshal の soundness hole を、Coordinator 承認の option A（control/audio two-domain split）で根本原因から再設計し、round 2 で新たに指摘された activation/teardown race を owning layer で修正する。oracle（`ruviform-plugin-dock-test`）は正しい計測として一切変更しない
+- 実行者: Orca Worker（round 1: task_3dbb17bcb733 / dispatch ctx_907204a42363、round 2: task_c46618ce69e9 / dispatch ctx_83cd1eb124fd、round 3: task_4cf5c9521d7c / dispatch ctx_543ee6a19ee9 — judge reject round 1/2/3 対応）
+- directive: Issue #1316。PR #1318 で Judge が指摘した async GUI marshal の soundness hole を、Coordinator 承認の option A（control/audio two-domain split）で根本原因から再設計し、round 2 で新たに指摘された activation/teardown race、round 3 で指摘された deferred-teardown ordering hole と VST3 rollback 失敗 path を owning layer で修正する。oracle（`ruviform-plugin-dock-test`）は正しい計測として一切変更しない
 - 実機環境: Windows 11 x64、DISPLAY1 + DISPLAY2（各 1920×1080）、対話 console session（実 Win32 window + 実 child process spawn）
 - Build: `--release`（`cargo build --release -p ruviform-plugin-test-vst3 --features l1-runner` + `cargo build --release -p ruviform-plugin-dock-test --features c2-poc --bin plugin-dock-c3-lifecycle`）
-- 生 evidence: `evidence/rf1242/phase3-lifecycle-split-run{1..6}.jsonl`（round 1 two-domain split、全 6 run）+ `evidence/rf1242/phase3-lifecycle-race-run{1..6}.jsonl`（round 2 activation/teardown race fix、全 6 run）
+- 生 evidence: `evidence/rf1242/phase3-lifecycle-split-run{1..6}.jsonl`（round 1 two-domain split、全 6 run）+ `evidence/rf1242/phase3-lifecycle-race-run{1..6}.jsonl`（round 2→3 activation/teardown race fix + deferred-teardown ordering gate + VST3 rollback fix、全 6 run を round 3 head で再採取）
 - Lane: `plugin-dock-c3-lifecycle`（test-only bin、feature `c2-poc`。oracle/test 側は無変更）
 - 判定集計: 両 slice の 6+6 run 全てで **C3.1/C3.2/C3.4 Pass、C3.3 `class=continued` → verdict Pass**。host error は全 window・全 run で 0
-- 先行 slice との関係: round 1 slice は judge round 1 で棄却された単一 `ErasedPlugin` async marshal（`DeferredGui`/`pending_gui`/`SendPluginPtr`、reader thread `rvf-l1-stdin` は踏襲）を、soundness を満たす two-domain face split に置き換えた。round 2 slice はその上で、deferred completion path の activation/teardown race を修正した最終形。棄却版の機構詳細は本書では扱わない
+- 先行 slice との関係: round 1 slice は judge round 1 で棄却された単一 `ErasedPlugin` async marshal（`DeferredGui`/`pending_gui`/`SendPluginPtr`、reader thread `rvf-l1-stdin` は踏襲）を、soundness を満たす two-domain face split に置き換えた。round 2 slice はその上で、deferred completion path の activation/teardown race を修正。round 3 slice は deferred teardown が「任意の control reply」で発火する ordering hole を lifecycle-quiescence gate で閉じ、VST3 rollback 失敗 path を phase 保持で閉じた最終形。棄却版の機構詳細は本書では扱わない
 
 ## Judge 指摘と根本原因
 
@@ -44,6 +44,24 @@ round 1 の aliasing hole は解消済みと確認されたが、deferred comple
 ### round 2 fail-safe の二重化
 
 `destroy_pending`（Runner）は live process での `DestroyInstance`-during-transaction を「commit 後に post-transaction state から降下」させる主経路。`Phase::Activating`/`take_stopped_processor`（adapter）は **あらゆる** mid-activation drop — `normalize_all`（Shutdown/EOF）が in-flight transaction 中に entry を即 teardown する経路を含む — で face `Drop` 自身が必須 descent（`setActive(0)`/`instance.deactivate`）を行うことを保証する backstop。judge の要求した「transaction-aware lifecycle」+「activation-in-flight を表現できる phase/lifecycle で Drop/retire が必須 descent を skip しない」の両 prong を満たす。
+
+## round 3 — deferred-teardown ordering hole + VST3 rollback 失敗 path
+
+round 2 の deferral は「`Activate`/`Deactivate` が pending のとき `DestroyInstance` を defer」までを実装したが、teardown の **発火条件**に fatal な ordering hole が残っていた:
+
+1. **`control_reply` が ANY control reply で deferred teardown を発火する** — `dispatch_control` は marshal を `pending_control` に即記録するため、同一 instance に複数の control op が outstanding になり得る。`destroy_instance` は lifecycle op pending で defer するが、`control_reply` は着弾した reply が lifecycle transaction のものかを区別せず `destroy_pending` を見て teardown を走らせていた。具体的 interleaving: slow な無関係 op `S`（例 `SaveState`）→ `Activate A` を pipeline、`S` 実行中に `DestroyInstance` → `A` pending で defer → **`S` が先に完了しその reply が teardown を誘発**（`A` は未 commit・UI thread queue に残存）→ teardown が entry を remove し `pending_control` から `A` を purge → `A` は audio face/registry 消失後に control face を activate し得て、その reply は破棄されるため lifecycle commit と paired `prepare_audio` が一切走らない。FIFO `RetireControl` は use-after-free は防ぐが、この ordering 違反は防げず、adapter `Drop` backstop は任意 face の runner lifecycle 契約の代替にならない
+2. **VST3 `prepare_audio` rollback 失敗 path** — `setupProcessing` 失敗時の rollback が `component.setActive(0)` の戻り値を無視し phase を無条件 `Initialized` に reset していた。`setActive(1)` 成功後に rollback が decline されると、`Drop` の `phase >= Activating` guard が唯一の後続 `setActive(0)` retry を skip し、live activated component を `terminate` してしまう
+3. **test gap** — lifecycle e2e が lifecycle op の前に無関係な先行 marshal を queue せず、上記 interleaving を再現していなかった。VST3 rollback 失敗 path の coverage も無かった
+
+### round 3 修正内容（owning layer）
+
+- **Runner（`ruviform-plugin-export`）— lifecycle-quiescence gate**: `control_reply` は着弾 reply を `pending_control` から remove し `finish_control` で lifecycle commit / audio half を走らせた後、**`deferred_destroy && !pending_lifecycle_transaction(instance)`** のときに限り `teardown_instance` を実行する。すなわち deferred destroy は「その reply が instance の `Activate`/`Deactivate` を全て drain し、lifecycle が quiescent になった」ときにだけ発火する — 無関係な先行 marshal の reply では絶対に teardown しない。これは「any reply で発火」という boolean 条件の継ぎ足しではなく、**teardown を lifecycle transaction 集合の枯渇（quiescence）に gate する transaction boundary** であり、reply の到着順に依らず正しい。単一 op・pipelined unrelated op・（lifecycle mirror が reply 時のみ commit するため起こり得る）多重 lifecycle op のいずれでも、最後の lifecycle reply が quiescence を確認してから post-transaction state で降下する。`Activate`/`Deactivate` を他 control op に対し exclusive 化する案は採らなかった — host の legitimate な pipelining を拒否する behavioral regression を生み、かつ quiescence gate が既に reply 順非依存の transaction boundary を与えるため不要
+- **VST3 adapter**: `prepare_audio` の `setupProcessing` 失敗 rollback を `if component.setActive(0) == kResultOk { self.shared.set_phase(Phase::Initialized); }` に変更 — rollback が `kResultOk` を返したときだけ phase を `Initialized` に戻し、decline された場合は `Activating` を保持する。これで `Drop` の `phase >= Activating` guard が後続の `setActive(0)` retry を必ず走らせ、live activated component を `terminate` 前に確実に deactivate する
+
+### round 3 regression tests（runner contract level + adapter unit）
+
+- **`e2e_destroy_waits_for_lifecycle_transaction_not_unrelated_reply`**（`l1_runner_e2e.rs`）: `LifecycleFactory` mock の `restore_state` に pause を入れ、`RestoreState`（無関係 op `S`）を `Activate` の**前**に pipeline → `DestroyInstance` で defer → `RestoreState` の reply が `Activate` より先に land する interleaving を再現。期待 reply 系列 `[restore, activate, destroy]` 全て `Ok` を assert — restore reply が先に着いても teardown が走らず、`Activate` の commit + paired `prepare_audio` + その後の deferred teardown が正しく走ることを file-log の hook 順序で観測。**buggy code（any-reply gate）では `Activate` の reply が premature teardown に破棄され host が hang する（15 s timeout）ことを mutation 検証済み**
+- **`prepare_audio_rollback_failure_keeps_phase_for_drop_retry`**（`ruviform-plugin-vst3` host tests）: scripted mock `IComponent`+`IAudioProcessor`（`events: RefCell<Vec<String>>` で call log）を `Vst3Shared` に注入し、`setupProcessing` 失敗 + `setActive(0)` rollback decline を script。実 `prepare_control`→`prepare_audio`→control `Drop` 系列を駆動し、rollback decline 後も phase が `Activating` に残り `Drop` が `setActive(0)` を retry することを assert。**buggy code（無条件 `Initialized` reset）では phase が `Initialized` に戻り assertion が fail することを mutation 検証済み**
 
 ## fail-fast 判定
 
@@ -81,18 +99,18 @@ round 1 の aliasing hole は解消済みと確認されたが、deferred comple
 | split-run5 | continued | true | 47 | 74 | 4 | 8 | true（259.4 ms） |
 | split-run6 | continued | true | 52 | 76 | 6 | 8 | true（259.2 ms） |
 
-round 2（activation/teardown race fix 適用後）の 6 run も同一結論 — `observed_native` 53–59、全 run `continued`:
+round 3（deferred-teardown ordering gate + VST3 rollback fix 適用後、race-run を round 3 head で再採取）の 6 run も同一結論 — `observed_native` 38–59、全 run `continued`:
 
 | run | class | dsp_continued | observed_native | native_zone_calls | observed_carryover | carryover_calls | editor_probe wedged |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| race-run1 | continued | true | 59 | 89 | 6 | 8 | true（252.2 ms） |
-| race-run2 | continued | true | 57 | 90 | 5 | 8 | true（261.1 ms） |
-| race-run3 | continued | true | 55 | 90 | 6 | 8 | true（260.1 ms） |
-| race-run4 | continued | true | 53 | 91 | 7 | 8 | true（263.0 ms） |
-| race-run5 | continued | true | 53 | 89 | 5 | 8 | true（254.2 ms） |
-| race-run6 | continued | true | 57 | 88 | 5 | 8 | true（251.5 ms） |
+| race-run1 | continued | true | 54 | 83 | 5 | 8 | true（253.1 ms） |
+| race-run2 | continued | true | 59 | 86 | 6 | 8 | true（255.9 ms） |
+| race-run3 | continued | true | 48 | 66 | 6 | 8 | true（270.2 ms） |
+| race-run4 | continued | true | 52 | 85 | 6 | 8 | true（264.8 ms） |
+| race-run5 | continued | true | 38 | 62 | 6 | 8 | true（254.2 ms） |
+| race-run6 | continued | true | 49 | 81 | 6 | 8 | true（256.3 ms） |
 
-`observed_native` の絶対値は run 間で 47–59 と揺れるが、`continued` 閾値（`>= 8` かつ `>= native_zone_calls/4` ≈ 15–23）を全 run で十分に上回り、分類は安定。pre-trigger baseline と同じ regime に復帰したことを示す。round 2 の activation/teardown 変更は activate/deactivate/drop のみで `process` の RT hot path に触れないため、data plane の継続性は round 1 と同等に保たれた。
+`observed_native` の絶対値は run 間で 38–59 と揺れるが、`continued` 閾値（`>= 8` かつ `>= native_zone_calls/4` ≈ 15–22）を全 run で十分に上回り、分類は安定。pre-trigger baseline と同じ regime に復帰したことを示す。round 2/3 の activation/teardown・ordering 変更は activate/deactivate/destroy/rollback のみで `process` の RT hot path に触れないため、data plane の継続性は round 1 と同等に保たれた。
 
 ### 3. 回帰 — C3.1/C3.2/C3.4 は全 run で Pass 維持
 
@@ -107,14 +125,14 @@ two-domain split は control/audio の verb 経路のみを変更し、crash/han
 | `cargo clippy --locked -p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --all-targets --features …/host,…/l1-runner -- -D warnings` | Pass |
 | `cargo clippy --locked --all-targets -p ruviform-plugin-host -- -D warnings` | Pass |
 | `cargo test -p ruviform-plugin-core` | Pass |
-| `cargo test -p ruviform-plugin-export` | Pass（lib 11 + l1_runner_e2e 32 + l1_video_runner_e2e 20 + doctest 2） |
-| `cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host` | Pass（CLAP 103 + VST3 104、`control_face_is_send` 含む） |
+| `cargo test -p ruviform-plugin-export` | Pass（lib 11 + l1_runner_e2e 33 + l1_video_runner_e2e 20 + doctest 2） |
+| `cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host` | Pass（CLAP 103 + VST3 105、`control_face_is_send` + round 3 rollback test 含む） |
 | `mise run test-l1-real-plugin` | Pass（real CLAP/VST3 adapter + fixture の全 `#[ignore]` e2e suite、30 suite・0 failure） |
 | `cargo check --workspace --all-targets` | Pass |
 | `plugin-dock-c3-lifecycle` × 6 run（split） | Pass（C3.1–C3.4 全 case、C3.3 `class=continued`） |
 | `plugin-dock-c3-lifecycle` × 6 run（race） | Pass（C3.1–C3.4 全 case、C3.3 `class=continued`） |
 
-regression test（`l1_runner_e2e.rs`）: round 1 の `e2e_gui_wedged_hook_stalls_only_its_own_reply`（wedged `open_gui` 中に `Scan`+`BlockIn` が応答）と `e2e_gui_destroy_during_wedged_open_replies_ok`（in-flight wedged `OpenGui` 中の `DestroyInstance` が `Ok` を即返し、UI FIFO 経由の `RetireControl` teardown が marshal drain を待つことを pin）に加え、round 2 で **`e2e_destroy_during_inflight_activate_runs_full_teardown`** と **`e2e_destroy_during_inflight_deactivate_runs_full_teardown`** を追加。`LifecycleFactory` mock が両 face trait を直接実装し hook tag を file log に記録、`RUVIFORM_LIFECYCLE_DELAY_MS` で marshaled control hook を sleep させて `Activate`/`Deactivate`+`DestroyInstance` を pipeline — deferred destroy が transaction commit 後に full teardown descent（`prepare_control`→`prepare_audio`→`deactivate_audio`→processor release→`deactivate_control`→両 face drop、順序厳密・leak signature なし）を走らせることを log で assert する（responsiveness だけでなく teardown 正しさを観測）。両 adapter に `control_face_is_send` の `Send` pin test を追加。
+regression test（`l1_runner_e2e.rs`）: round 1 の `e2e_gui_wedged_hook_stalls_only_its_own_reply`（wedged `open_gui` 中に `Scan`+`BlockIn` が応答）と `e2e_gui_destroy_during_wedged_open_replies_ok`（in-flight wedged `OpenGui` 中の `DestroyInstance` が `Ok` を即返し、UI FIFO 経由の `RetireControl` teardown が marshal drain を待つことを pin）に加え、round 2 で **`e2e_destroy_during_inflight_activate_runs_full_teardown`** と **`e2e_destroy_during_inflight_deactivate_runs_full_teardown`** を追加。`LifecycleFactory` mock が両 face trait を直接実装し hook tag を file log に記録、`RUVIFORM_LIFECYCLE_DELAY_MS` で marshaled control hook を sleep させて `Activate`/`Deactivate`+`DestroyInstance` を pipeline — deferred destroy が transaction commit 後に full teardown descent（`prepare_control`→`prepare_audio`→`deactivate_audio`→processor release→`deactivate_control`→両 face drop、順序厳密・leak signature なし）を走らせることを log で assert する（responsiveness だけでなく teardown 正しさを観測）。round 3 で **`e2e_destroy_waits_for_lifecycle_transaction_not_unrelated_reply`** を追加 — `restore_state` に pause を入れて無関係 op `S` を `Activate` の前に pipeline し、`S` の reply が先に land しても lifecycle-quiescence gate が teardown を抑止し `[restore, activate, destroy]` 全 `Ok` + commit/paired audio half が走ることを assert（buggy any-reply gate では `Activate` reply 破棄→host hang を mutation 確認）。VST3 側に **`prepare_audio_rollback_failure_keeps_phase_for_drop_retry`** を追加 — scripted mock component/processor で `setupProcessing` 失敗 + `setActive(0)` rollback decline を再現し、phase が `Activating` に残り `Drop` が retry することを assert（buggy 無条件 reset では `Initialized` に戻り fail を mutation 確認）。両 adapter に `control_face_is_send` の `Send` pin test を追加。
 
 ## 未検証範囲
 

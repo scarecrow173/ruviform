@@ -3470,11 +3470,15 @@ impl ErasedAudioPlugin for Vst3AudioPlugin {
             };
             if processor.setupProcessing(&raw mut setup) != kResultOk {
                 // Roll the activation back so the component is left in
-                // a legal state — teardown requires `Initialized`, and
-                // the phase must follow the rollback or `Drop` would
-                // descend `setActive(0)` a second time.
-                let _ = component.setActive(0);
-                self.shared.set_phase(Phase::Initialized);
+                // a legal state — teardown requires `Initialized`. The
+                // phase must follow the rollback's *result*: when
+                // `setActive(0)` is declined the component may still be
+                // active, so keep `Activating` and let `Drop` retry the
+                // descent rather than `terminate` a live activated
+                // component (rf#1316 round 3).
+                if component.setActive(0) == kResultOk {
+                    self.shared.set_phase(Phase::Initialized);
+                }
                 return Err(PrepareError::ActivationFailed);
             }
         }
@@ -7449,5 +7453,270 @@ mod tests {
             .with_musical(musical);
         let context = map_process_context(Some(legacy), 48_000).unwrap();
         assert_eq!(context.projectTimeMusic, 3_802.0 / 480.0);
+    }
+
+    // -------------------------------------------------------------------
+    // rf#1316 round 3 — `setupProcessing` rollback-failure descent
+    // -------------------------------------------------------------------
+
+    /// A fabricated single-object `IComponent` + `IAudioProcessor` pair
+    /// for the rollback test: `setupProcessing` declines on command so
+    /// `prepare_audio` enters its `setActive(0)` rollback, and the
+    /// *first* `setActive(0)` also declines (`fail_first_deactivate`)
+    /// so the rollback itself fails. `Drop` must then retry the
+    /// descent — the phase must stay `Activating` rather than reset to
+    /// `Initialized`, or `Drop` would skip `setActive(0)` and
+    /// `terminate` a still-active component. `events` records the
+    /// descent order.
+    struct TestLifecycleComponent {
+        events: RefCell<Vec<String>>,
+        /// `setupProcessing`'s scripted return.
+        setup_result: Cell<tresult>,
+        /// `setActive(0)` calls observed so far.
+        deactivate_calls: Cell<u32>,
+        /// Decline the first `setActive(0)` — the rollback failure.
+        fail_first_deactivate: bool,
+    }
+
+    impl TestLifecycleComponent {
+        fn new(fail_first_deactivate: bool) -> Self {
+            Self {
+                events: RefCell::new(Vec::new()),
+                setup_result: Cell::new(kResultFalse),
+                deactivate_calls: Cell::new(0),
+                fail_first_deactivate,
+            }
+        }
+    }
+
+    impl Class for TestLifecycleComponent {
+        type Interfaces = (IComponent, IAudioProcessor);
+    }
+
+    impl IPluginBaseTrait for TestLifecycleComponent {
+        #[expect(unsafe_code)]
+        unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
+            kResultOk
+        }
+
+        #[expect(unsafe_code)]
+        unsafe fn terminate(&self) -> tresult {
+            self.events
+                .borrow_mut()
+                .push("component.terminate".to_owned());
+            kResultOk
+        }
+    }
+
+    #[expect(unsafe_code)]
+    impl IComponentTrait for TestLifecycleComponent {
+        unsafe fn getControllerClassId(&self, class_id: *mut TUID) -> tresult {
+            if class_id.is_null() {
+                return kInvalidArgument;
+            }
+            // SAFETY: null-checked above; a CID distinct from any
+            // component CID — the distributed-plugin shape.
+            unsafe { class_id.write([0x5A; 16]) };
+            kResultOk
+        }
+
+        unsafe fn setIoMode(&self, _mode: i32) -> tresult {
+            kResultOk
+        }
+
+        unsafe fn getBusCount(&self, _media_type: i32, _dir: i32) -> i32 {
+            0
+        }
+
+        unsafe fn getBusInfo(
+            &self,
+            _media_type: i32,
+            _dir: i32,
+            _index: i32,
+            _bus: *mut BusInfo,
+        ) -> tresult {
+            kResultFalse
+        }
+
+        unsafe fn getRoutingInfo(
+            &self,
+            _in_info: *mut RoutingInfo,
+            _out_info: *mut RoutingInfo,
+        ) -> tresult {
+            kResultFalse
+        }
+
+        unsafe fn activateBus(
+            &self,
+            _media_type: i32,
+            _dir: i32,
+            _index: i32,
+            _state: u8,
+        ) -> tresult {
+            kResultOk
+        }
+
+        unsafe fn setActive(&self, state: u8) -> tresult {
+            if state == 0 {
+                let call = self.deactivate_calls.get();
+                self.deactivate_calls.set(call + 1);
+                self.events
+                    .borrow_mut()
+                    .push("component.setActive:0".to_owned());
+                // The scripted rollback failure: decline the first
+                // `setActive(0)` so `prepare_audio` cannot reset the
+                // phase, then accept the `Drop` retry.
+                if self.fail_first_deactivate && call == 0 {
+                    return kResultFalse;
+                }
+            } else {
+                self.events
+                    .borrow_mut()
+                    .push("component.setActive:1".to_owned());
+            }
+            kResultOk
+        }
+
+        unsafe fn setState(&self, _state: *mut IBStream) -> tresult {
+            kResultOk
+        }
+
+        unsafe fn getState(&self, _state: *mut IBStream) -> tresult {
+            kResultOk
+        }
+    }
+
+    #[expect(unsafe_code)]
+    impl IAudioProcessorTrait for TestLifecycleComponent {
+        unsafe fn setBusArrangements(
+            &self,
+            _inputs: *mut SpeakerArrangement,
+            _num_ins: i32,
+            _outputs: *mut SpeakerArrangement,
+            _num_outs: i32,
+        ) -> tresult {
+            kResultOk
+        }
+
+        unsafe fn getBusArrangement(
+            &self,
+            _dir: BusDirection,
+            _index: i32,
+            _arr: *mut SpeakerArrangement,
+        ) -> tresult {
+            kResultFalse
+        }
+
+        unsafe fn canProcessSampleSize(&self, _symbolic_sample_size: i32) -> tresult {
+            kResultTrue
+        }
+
+        unsafe fn getLatencySamples(&self) -> u32 {
+            0
+        }
+
+        unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {
+            self.events
+                .borrow_mut()
+                .push("processor.setupProcessing".to_owned());
+            self.setup_result.get()
+        }
+
+        unsafe fn setProcessing(&self, _state: u8) -> tresult {
+            self.events
+                .borrow_mut()
+                .push("processor.setProcessing".to_owned());
+            kResultOk
+        }
+
+        unsafe fn process(&self, _data: *mut ProcessData) -> tresult {
+            kResultOk
+        }
+
+        unsafe fn getTailSamples(&self) -> u32 {
+            0
+        }
+    }
+
+    /// rf#1316 round 3: when `setupProcessing` fails *and* the
+    /// `setActive(0)` rollback is declined, the phase must stay
+    /// `Activating` so `Drop` retries the descent — never `terminate`
+    /// a still-active component. Drives the real two-face sequence
+    /// (`prepare_control` → `prepare_audio` → control `Drop`) over a
+    /// scripted component and asserts the `setActive` descent order.
+    #[test]
+    fn prepare_audio_rollback_failure_keeps_phase_for_drop_retry() {
+        let library = load_fixture();
+        let factories = library.factories();
+        let factory = &factories[0];
+        let mut plugin = Vst3Plugin::dormant(
+            factory.descriptor,
+            factory.params,
+            factory.cid,
+            Arc::clone(&factory.library),
+        );
+
+        // Inject the scripted component as both the `IComponent` and
+        // `IAudioProcessor` faces reach — the single-component shape.
+        let component_wrapper = ComWrapper::new(TestLifecycleComponent::new(true));
+        let component = component_wrapper
+            .to_com_ptr::<IComponent>()
+            .expect("component exposes IComponent");
+        let processor = component_wrapper
+            .to_com_ptr::<IAudioProcessor>()
+            .expect("component exposes IAudioProcessor");
+        {
+            let mut objects = plugin.control.shared.objects();
+            objects.component = Some(component);
+            objects.processor = Some(processor);
+            objects.single_component = true;
+        }
+        // Post-`init` precondition: `prepare_control` requires
+        // `Initialized`.
+        plugin.control.shared.set_phase(Phase::Initialized);
+
+        let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+        plugin
+            .control
+            .prepare_control(&config)
+            .expect("prepare_control activates the component");
+        assert_eq!(plugin.control.shared.phase(), Phase::Activating);
+
+        // `setupProcessing` declines → the rollback `setActive(0)` is
+        // itself declined → `prepare_audio` fails and the phase must
+        // NOT reset to `Initialized` (the component may still be live).
+        let result = plugin
+            .audio
+            .prepare_audio(&config, &mut ProcessContext::new());
+        assert!(
+            matches!(result, Err(PrepareError::ActivationFailed)),
+            "declined setupProcessing must surface ActivationFailed, got {result:?}"
+        );
+        assert_eq!(
+            plugin.control.shared.phase(),
+            Phase::Activating,
+            "a declined rollback must keep the phase so Drop retries setActive(0)"
+        );
+
+        // `Drop` on the control face must retry `setActive(0)` before
+        // `terminate` — the second `setActive:0` is the retry the
+        // unconditional `Initialized` reset would have skipped. The
+        // `ComWrapper` keeps the class data alive for inspection after
+        // the faces drop.
+        drop(plugin.control);
+        drop(plugin.audio);
+
+        let events = component_wrapper.events.borrow().clone();
+        assert_eq!(
+            events,
+            vec![
+                "component.setActive:1",
+                "processor.setupProcessing",
+                "component.setActive:0",
+                "component.setActive:0",
+                "component.terminate",
+            ],
+            "declined rollback must be retried by Drop before terminate"
+        );
     }
 }

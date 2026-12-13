@@ -2552,6 +2552,88 @@ fn e2e_destroy_during_inflight_deactivate_runs_full_teardown() {
     );
 }
 
+/// rf#1316 round 3: the fatal ordering hole — a deferred destroy must
+/// wait for the instance's *lifecycle transaction*, never fire on an
+/// unrelated earlier marshal's reply. A slow non-lifecycle
+/// `RestoreState` is pipelined ahead of `Activate`; FIFO marshal order
+/// lands its `ControlReply` first while `Activate` is still queued on
+/// the UI thread. Firing teardown there would let `Activate` run
+/// `prepare_control` after the audio face and registry entry are gone.
+/// The lifecycle-quiescence gate holds teardown until `Activate`
+/// commits, then runs the same full descent as the simple case.
+#[test]
+#[cfg(windows)]
+fn e2e_destroy_waits_for_lifecycle_transaction_not_unrelated_reply() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-pipe");
+    let _segment = create_segment(&key);
+    let log_path = lifecycle_log_path("pipe");
+    let log_env = log_path.to_str().expect("log path is UTF-8").to_owned();
+    let mut host = MiniHost::spawn_with_env(
+        &[],
+        &[
+            ("RUVIFORM_LIFECYCLE_LOG", log_env.as_str()),
+            ("RUVIFORM_LIFECYCLE_DELAY_MS", "250"),
+        ],
+    );
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    // Pipeline the unrelated op → `Activate` → `DestroyInstance`. The
+    // restore marshal is queued first on the UI thread, so its reply
+    // lands before `Activate`'s — the exact interleaving that fired
+    // the premature teardown.
+    let restore_seq = host.send_command(instance, WireCommand::RestoreState { bytes: Vec::new() });
+    let activate_seq = host.send_command(instance, WireCommand::Activate { config });
+    let destroy_seq = host.send_command(instance, WireCommand::DestroyInstance);
+    expect_ok_replies(
+        &mut host,
+        instance,
+        &[restore_seq, activate_seq, destroy_seq],
+    );
+
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
+
+    // `c.restore_state` completes first but commits no lifecycle
+    // transition — teardown must not run on its reply. Only after
+    // `Activate` commits (`a.prepare_audio`) does the deferred destroy
+    // descend: full deactivate + clean drops, no leak signature.
+    let expected: Vec<&str> = vec![
+        "c.init",
+        "c.restore_state",
+        "c.prepare_control",
+        "a.prepare_audio",
+        "a.deactivate_audio",
+        "a.processor.release",
+        "a.drop",
+        "c.deactivate_control",
+        "c.drop",
+    ];
+    let lines = lifecycle_log(&log_path);
+    assert_eq!(
+        lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        expected,
+        "deferred destroy must wait for the lifecycle transaction, not an unrelated reply"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("drop_active") || line.contains("drop_processor")),
+        "no leak signature: {lines:?}"
+    );
+}
+
 /// EOF with a live surface — `normalize_all` marshals the surface
 /// fold (plugin `close_gui` + container destroy), drains the UI
 /// thread, joins it, then exits 0. An env-blocked open leaves no

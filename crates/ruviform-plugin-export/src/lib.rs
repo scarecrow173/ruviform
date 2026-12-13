@@ -906,11 +906,18 @@ struct InstanceEntry {
     /// records an *opened* surface.
     inflight_control: u32,
     /// A `DestroyInstance` arrived while an `Activate`/`Deactivate`
-    /// transaction was still marshaled: teardown is deferred until
-    /// that op's `ControlReply` commits the lifecycle and runs the
-    /// audio half, so the destroy descends from the post-transaction
-    /// state instead of retiring against the pre-activation lifecycle
-    /// and leaking the in-flight activation (rf#1316 round 2). Only
+    /// transaction was still marshaled: teardown is deferred until the
+    /// instance's lifecycle transactions have *all* committed —
+    /// [`Runner::control_reply`] runs [`Runner::teardown_instance`]
+    /// only once a reply leaves no `Activate`/`Deactivate` still
+    /// pending for this instance, so the destroy descends from the
+    /// post-transaction state instead of retiring against the
+    /// pre-activation lifecycle and leaking the in-flight activation
+    /// (rf#1316 round 2). Gating on lifecycle-quiescence rather than
+    /// "any reply" is what keeps an unrelated earlier marshal
+    /// completing first from tearing the instance down while the
+    /// transaction is still queued on the UI thread (rf#1316 round
+    /// 3). `true` also rejects new commands on the dead handle. Only
     /// ever set on Windows — off Windows the control op finishes
     /// inline and no transaction window exists.
     destroy_pending: bool,
@@ -1229,22 +1236,33 @@ impl Runner {
         result: Result<ControlResult, HostError>,
     ) -> Option<Message> {
         let pending = self.pending_control.remove(&reply_id)?;
-        let entry = self.instances.get_mut(&pending.instance)?;
-        entry.inflight_control = entry.inflight_control.saturating_sub(1);
-        let result = entry.finish_control(pending.op, result);
-        // rf#1316 round 2: a `DestroyInstance` deferred behind this op
-        // runs now that the transaction committed (or failed closed) —
-        // `teardown_instance` descends from the post-transaction
-        // lifecycle, so an `Activate` that just landed tears down as
-        // `Activated` (full `deactivate` descent) instead of leaking
-        // the activation the pre-transaction read would have skipped.
-        let deferred_destroy = entry.destroy_pending;
-        if deferred_destroy {
-            self.teardown_instance(pending.instance);
+        let instance = pending.instance;
+        let (result, deferred_destroy) = {
+            let entry = self.instances.get_mut(&instance)?;
+            entry.inflight_control = entry.inflight_control.saturating_sub(1);
+            let result = entry.finish_control(pending.op, result);
+            (result, entry.destroy_pending)
+        };
+        // rf#1316 round 2/3: a `DestroyInstance` deferred behind an
+        // in-flight lifecycle transaction runs only once this reply
+        // leaves the instance with *no* `Activate`/`Deactivate` still
+        // marshaled — the lifecycle-quiescence gate. An unrelated
+        // earlier marshal completing first leaves the transaction
+        // pending and must not tear the instance down while it is
+        // still queued on the UI thread (which would let it activate
+        // the control face after the audio face and registry entry are
+        // gone). `teardown_instance` then descends from the
+        // post-transaction lifecycle, so an `Activate` that just
+        // landed tears down as `Activated` (full `deactivate` descent)
+        // instead of leaking the activation the pre-transaction read
+        // would have skipped. A success or a defined failure both count
+        // as the transaction completing.
+        if deferred_destroy && !self.pending_lifecycle_transaction(instance) {
+            self.teardown_instance(instance);
         }
         Some(Message::Reply {
             seq: pending.seq,
-            instance: pending.instance,
+            instance,
             result,
         })
     }
@@ -1383,7 +1401,10 @@ impl Runner {
     /// control half already performed would leak. Instead the destroy
     /// is deferred: the entry is marked `destroy_pending` and the
     /// `Reply::Ok` still answers promptly, while [`Runner::control_reply`]
-    /// runs [`Runner::teardown_instance`] once the transaction lands.
+    /// runs [`Runner::teardown_instance`] once the instance's lifecycle
+    /// transactions have all committed — never on an unrelated earlier
+    /// marshal's reply (rf#1316 round 3), which would tear the instance
+    /// down while a transaction is still queued on the UI thread.
     fn destroy_instance(&mut self, instance: u32) -> Result<WireReply, HostError> {
         if self.pending_lifecycle_transaction(instance) {
             if let Some(entry) = self.instances.get_mut(&instance) {
@@ -1401,8 +1422,11 @@ impl Runner {
     /// Whether `instance` has an `Activate`/`Deactivate` control op
     /// still in flight — its lifecycle commit and paired audio half
     /// have not landed, so the lifecycle mirror still reads the
-    /// pre-transaction state. Off Windows `pending_control` is always
-    /// empty (control ops finish inline), so this is never true there.
+    /// pre-transaction state and teardown must wait for the
+    /// transactions to drain rather than fire on the first reply that
+    /// happens to arrive (rf#1316 round 3). Off Windows
+    /// `pending_control` is always empty (control ops finish inline),
+    /// so this is never true there.
     fn pending_lifecycle_transaction(&self, instance: u32) -> bool {
         self.pending_control.values().any(|pending| {
             pending.instance == instance
