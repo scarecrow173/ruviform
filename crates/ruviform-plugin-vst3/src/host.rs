@@ -3046,33 +3046,33 @@ impl Drop for Vst3ControlPlugin {
         // by the shared cell and this clone; calls are skipped (not
         // made) when absent.
         unsafe {
-            // rf#1316 round 4: the descent is best-effort and its
-            // result gates `terminate`. A declined `setProcessing` /
-            // `setActive` leaves the component live, and `terminate`
-            // on a still-active component is the illegal call the wedge
-            // design refuses — so a failed descent converges to a
-            // defined leak (the shared cell keeps the objects alive
-            // until the last `Arc<Vst3Shared>` releases) instead of
-            // knowingly violating the state machine. `terminate` is
-            // reached only once the descent succeeded, so its own
-            // decline remains a real bug the `debug_assert` still pins.
-            let mut may_terminate = true;
+            // rf#1316 round 5: the descent is strictly ordered — each
+            // step's success gates the next, because a declined call
+            // leaves the component in a state where the following call
+            // is itself illegal. A declined `setProcessing` leaves the
+            // processor running, so `setActive(0)` would be the illegal
+            // still-`Processing` transition; a declined `setActive`
+            // leaves the component active, so `terminate` is illegal.
+            // `descended` false therefore stops the descent at the first
+            // declined step rather than merely skipping `terminate`.
+            let mut descended = true;
             if phase == Phase::Processing
                 && let Some(processor) = &processor
             {
-                may_terminate &= processor.setProcessing(0) == kResultOk;
+                descended = processor.setProcessing(0) == kResultOk;
             }
             // `Activating` counts: `prepare_control` already ran
             // `setActive(1)`, so a face dropped before `prepare_audio`
             // (a mid-`Activate` teardown) still owes the component its
             // `setActive(0)` descent — skipping it would `terminate` a
             // live activated component (rf#1316 round 2).
-            if phase >= Phase::Activating
+            if descended
+                && phase >= Phase::Activating
                 && let Some(component) = &component
             {
-                may_terminate &= component.setActive(0) == kResultOk;
+                descended = component.setActive(0) == kResultOk;
             }
-            if may_terminate && phase >= Phase::Initialized {
+            if descended && phase >= Phase::Initialized {
                 // Release the component↔controller link while both
                 // objects are still live — the connection contract's
                 // own teardown order (disconnect before terminate).
@@ -3092,6 +3092,20 @@ impl Drop for Vst3ControlPlugin {
                     let result = component.terminate();
                     debug_assert_eq!(result, kResultOk, "component.terminate declined");
                 }
+            }
+            if !descended {
+                // A declined descent step left the component live —
+                // still `Processing` or still `Active` — so its COM
+                // objects must NOT be released: dropping the last
+                // `Arc<Vst3Shared>` here would run `Vst3Objects`'s drop
+                // and `Release` an active, unterminated component —
+                // destruction while live, not a leak. Retain the shared
+                // cell instead: forgetting one `Arc` clone keeps the
+                // strong count above zero forever, so `Vst3Shared` (and
+                // with it `objects`'s COM pointers and `library`'s module
+                // mapping) is never dropped — a defined, intentional
+                // leak the process simply carries (rf#1316 round 5).
+                std::mem::forget(Arc::clone(&self.shared));
             }
         }
     }
@@ -7478,6 +7492,8 @@ mod tests {
         setup_result: Cell<tresult>,
         /// `setActive(0)` calls observed so far.
         deactivate_calls: Cell<u32>,
+        /// `setProcessing` calls observed so far.
+        set_processing_calls: Cell<u32>,
         /// Decline the first `setActive(0)` — the rollback failure.
         fail_first_deactivate: bool,
         /// Decline *every* `setActive(0)` — `prepare_audio`'s rollback
@@ -7485,6 +7501,11 @@ mod tests {
         /// `Initialized` and `terminate` must be skipped (rf#1316
         /// round 4 persistent-decline).
         decline_all_deactivate: bool,
+        /// Decline every `setProcessing` — `Drop`'s descent stops at the
+        /// processor step: still `Processing`, so `setActive(0)` is the
+        /// illegal still-processing transition and must be skipped too
+        /// (rf#1316 round 5).
+        decline_set_processing: bool,
     }
 
     impl TestLifecycleComponent {
@@ -7497,16 +7518,32 @@ mod tests {
             Self::with_deactivate_policy(false, true)
         }
 
+        /// Every `setProcessing` declines — the still-processing
+        /// persistent-decline case.
+        fn new_set_processing_decline() -> Self {
+            Self::with_policies(false, false, true)
+        }
+
         fn with_deactivate_policy(
             fail_first_deactivate: bool,
             decline_all_deactivate: bool,
+        ) -> Self {
+            Self::with_policies(fail_first_deactivate, decline_all_deactivate, false)
+        }
+
+        fn with_policies(
+            fail_first_deactivate: bool,
+            decline_all_deactivate: bool,
+            decline_set_processing: bool,
         ) -> Self {
             Self {
                 events: RefCell::new(Vec::new()),
                 setup_result: Cell::new(kResultFalse),
                 deactivate_calls: Cell::new(0),
+                set_processing_calls: Cell::new(0),
                 fail_first_deactivate,
                 decline_all_deactivate,
+                decline_set_processing,
             }
         }
     }
@@ -7647,9 +7684,14 @@ mod tests {
         }
 
         unsafe fn setProcessing(&self, _state: u8) -> tresult {
+            let calls = self.set_processing_calls.get();
+            self.set_processing_calls.set(calls + 1);
             self.events
                 .borrow_mut()
                 .push("processor.setProcessing".to_owned());
+            if self.decline_set_processing {
+                return kResultFalse;
+            }
             kResultOk
         }
 
@@ -7726,9 +7768,11 @@ mod tests {
         // `terminate` — the second `setActive:0` is the retry the
         // unconditional `Initialized` reset would have skipped. The
         // `ComWrapper` keeps the class data alive for inspection after
-        // the faces drop.
-        drop(plugin.control);
+        // the faces drop. Faces drop in production order — audio first
+        // (`drop(entry.audio)`), then control (`retire_control_face`)
+        // — matching the runner's teardown.
         drop(plugin.audio);
+        drop(plugin.control);
 
         let events = component_wrapper.events.borrow().clone();
         assert_eq!(
@@ -7797,8 +7841,12 @@ mod tests {
         );
         assert_eq!(plugin.control.shared.phase(), Phase::Activating);
 
-        drop(plugin.control);
+        // Faces drop in production order — audio first, then control —
+        // and a probe `Arc` lets the test observe the shared cell's
+        // final retention after both faces are gone.
+        let shared_probe = Arc::clone(&plugin.control.shared);
         drop(plugin.audio);
+        drop(plugin.control);
 
         let events = component_wrapper.events.borrow().clone();
         assert_eq!(
@@ -7815,6 +7863,80 @@ mod tests {
         assert!(
             !events.iter().any(|event| event == "component.terminate"),
             "terminate must be skipped when the descent never reaches Initialized: {events:?}"
+        );
+        // The failed descent is a *real* retention, not just a skipped
+        // `terminate`: `Drop` forgot one `Arc<Vst3Shared>` clone, so the
+        // strong count stays at the probe plus that leaked reference —
+        // the shared cell (and its live COM objects) is never released.
+        assert_eq!(
+            Arc::strong_count(&shared_probe),
+            2,
+            "the declined descent must retain Vst3Shared — one forgotten \
+             Arc plus this probe — rather than release an active component"
+        );
+    }
+
+    /// rf#1316 round 5: the still-`Processing` persistent-decline case —
+    /// `setProcessing(0)` is declined, so the descent must stop there:
+    /// `setActive(0)` while the processor is still running is the illegal
+    /// transition the contract rejects, and `terminate` on a live
+    /// component is illegal too. `Drop` skips both and retains the
+    /// shared cell — a defined leak, never a release-while-live.
+    #[test]
+    fn drop_set_processing_decline_skips_active_and_terminates() {
+        let library = load_fixture();
+        let factories = library.factories();
+        let factory = &factories[0];
+        let plugin = Vst3Plugin::dormant(
+            factory.descriptor,
+            factory.params,
+            factory.cid,
+            Arc::clone(&factory.library),
+        );
+
+        let component_wrapper =
+            ComWrapper::new(TestLifecycleComponent::new_set_processing_decline());
+        let component = component_wrapper
+            .to_com_ptr::<IComponent>()
+            .expect("component exposes IComponent");
+        let processor = component_wrapper
+            .to_com_ptr::<IAudioProcessor>()
+            .expect("component exposes IAudioProcessor");
+        {
+            let mut objects = plugin.control.shared.objects();
+            objects.component = Some(component);
+            objects.processor = Some(processor);
+            objects.single_component = true;
+        }
+        // Armed processor: the descent's first step is `setProcessing(0)`.
+        plugin.control.shared.set_phase(Phase::Processing);
+        let shared_probe = Arc::clone(&plugin.control.shared);
+
+        // Production teardown order — audio face first, then control.
+        drop(plugin.audio);
+        drop(plugin.control);
+
+        let events = component_wrapper.events.borrow().clone();
+        assert!(
+            events
+                .iter()
+                .any(|event| event == "processor.setProcessing"),
+            "the descent must attempt setProcessing(0): {events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| event == "component.setActive:0"),
+            "setActive(0) while still Processing is illegal — it must be \
+             skipped after a declined setProcessing: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| event == "component.terminate"),
+            "terminate must be skipped on a still-processing component: {events:?}"
+        );
+        assert_eq!(
+            Arc::strong_count(&shared_probe),
+            2,
+            "the declined descent must retain Vst3Shared — one forgotten \
+             Arc plus this probe — rather than release a live component"
         );
     }
 }

@@ -125,7 +125,7 @@
 //! `docs/designs/issue-872-l1-oos-plugin-editor-host.md` (wire v6
 //! GUI floating — slice 2, Issue #883).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -367,6 +367,7 @@ fn run_audio(
         #[cfg(windows)]
         next_gui_reply_id: 0,
         pending_control: HashMap::new(),
+        ready_replies: VecDeque::new(),
         events_scratch: Vec::new(),
     };
 
@@ -473,6 +474,15 @@ pub(crate) enum LoopMsg {
         /// The op's outcome on the control face.
         result: Result<ControlResult, HostError>,
     },
+    /// The GUI/UI thread's pump exited without a `Shutdown` request —
+    /// `GetMessageW` returned `WM_QUIT` or an error, so the marshal
+    /// seam is dead. Every control/editor command marshals through that
+    /// thread, so the child can no longer serve its control plane:
+    /// fail-closed, the serve loop normalizes and exits rather than
+    /// keep serving audio while silently leaking a control face per
+    /// create/destroy cycle (rf#1316 round 6).
+    #[cfg(windows)]
+    UiDied,
     /// stdin reached a clean EOF at a frame boundary — the parent is
     /// gone.
     Eof,
@@ -495,11 +505,67 @@ enum DispatchOutcome {
     /// Answer now — the loop writes `Reply { seq, instance, result }`
     /// for the command's `seq`.
     Answer(Result<WireReply, HostError>),
-    /// A control marshal is in flight; no `Reply` is written until the
-    /// `ControlReply` lands and `control_reply` finishes the op's
-    /// bookkeeping. The runner already recorded seq/instance/op under
-    /// the marshal's `reply_id`, so the outcome needs no payload.
+    /// A deferred outcome is in flight; no `Reply` is written this
+    /// iteration. Two shapes share it: a control marshal the runner
+    /// recorded under a `reply_id` whose `Reply` arrives via
+    /// `control_reply`, and an accepted-but-held command (queued behind
+    /// the instance's in-flight transaction, or a `DestroyInstance`
+    /// whose teardown reply is deferred) whose `Reply` is produced
+    /// later by the bookkeeping that releases it.
     DeferredControl,
+}
+
+/// A control/GUI command accepted while its instance already had a
+/// transaction in flight — queued verbatim (unvalidated, un-marshaled)
+/// so it can be re-dispatched at its serialized position once the
+/// prior op's `finish_control` bookkeeping completes (rf#1316 round 6
+/// per-instance transaction serialization). Holding the raw
+/// [`WireCommand`] — not a prepared request — is what lets lifecycle
+/// validation run against the post-transaction state rather than the
+/// stale pre-transaction one.
+struct HeldCommand {
+    /// The command envelope `seq` the eventual `Reply` echoes.
+    seq: u64,
+    /// The wire command, re-dispatched verbatim on release.
+    command: WireCommand,
+}
+
+/// Whether `command` can marshal to the instance's control face or GUI
+/// surface — the commands whose completion bookkeeping is deferred to a
+/// later `control_reply` and therefore serialized per instance
+/// (rf#1316 round 6). This is exactly the set that produces
+/// [`EntryDispatch::Control`] or reaches [`Runner::dispatch_gui`]'s
+/// marshal leg: the ten control ops plus the nine GUI verbs. Every
+/// other command — audio face, bookkeeping reads, `Scan`/`Create`/
+/// `Destroy`, the video verbs — answers inline on the command thread
+/// and is never held, so it cannot interleave with a marshal's
+/// bookkeeping. Off Windows a control op finishes inline and a GUI verb
+/// answers `Unsupported`, so nothing marshals and serialization is
+/// trivially satisfied.
+#[cfg(windows)]
+fn is_marshal_candidate(command: &WireCommand) -> bool {
+    matches!(
+        command,
+        WireCommand::Initialize
+            | WireCommand::Activate { .. }
+            | WireCommand::Deactivate
+            | WireCommand::SaveState
+            | WireCommand::RestoreState { .. }
+            | WireCommand::BeginStateCapture
+            | WireCommand::CaptureState { .. }
+            | WireCommand::ReenumerateParameters
+            | WireCommand::DrainDirtyNotices
+            | WireCommand::DrainParamNotices
+            | WireCommand::OpenGui { .. }
+            | WireCommand::CloseGui
+            | WireCommand::SetGuiSize { .. }
+            | WireCommand::SetGuiVisibility { .. }
+            | WireCommand::SetGuiFocus { .. }
+            | WireCommand::SendGuiKey { .. }
+            | WireCommand::SendGuiPointer { .. }
+            | WireCommand::SetGuiFocusTarget { .. }
+            | WireCommand::SetGuiPopup { .. }
+    )
 }
 
 /// The raw outcome a marshaled control op produced on the UI thread —
@@ -654,6 +720,18 @@ trait RunnerCore {
     /// back. The default drops it: only the audio runner owns the
     /// marshal seam, and a kind that never defers needs no reply route.
     fn adopt_loop_tx(&mut self, _tx: mpsc::Sender<LoopMsg>) {}
+    /// Pops the next `Reply` the runner produced as a bookkeeping side
+    /// effect — a held command released after a marshal completed that
+    /// answered synchronously, a deferred `DestroyInstance`'s
+    /// post-teardown `Ok`, or an op/held command failed at shutdown.
+    /// One bookkeeping step can yield several replies, more than the
+    /// single `Option<Message>` a `dispatch`/`control_reply` returns,
+    /// so the serve loop drains this queue ahead of the next inbound
+    /// frame. The default is empty: only the audio runner marshals
+    /// control verbs and owns deferred bookkeeping.
+    fn poll_ready_reply(&mut self) -> Option<Message> {
+        None
+    }
     /// Best-effort lifecycle normalization of every live entry.
     fn normalize_all(&mut self);
 }
@@ -690,10 +768,24 @@ fn serve(
     if reader.is_err() {
         eprintln!("ruviform-plugin-export: stdin reader spawn failed");
         runner.normalize_all();
+        flush_ready_replies(runner, output, encode_buf);
         return ExitCode::FAILURE;
     }
 
     loop {
+        // Replies the runner produced as bookkeeping side effects — a
+        // held command released after a marshal completed that answered
+        // synchronously, a deferred `DestroyInstance`'s post-teardown
+        // `Ok`, or an op failed at shutdown — are written ahead of the
+        // next inbound frame. One bookkeeping step can yield several,
+        // so the whole queue drains here each iteration.
+        while let Some(message) = runner.poll_ready_reply() {
+            if wire::write_message(output, &message, encode_buf).is_err() {
+                eprintln!("ruviform-plugin-export: control-plane write failed");
+                runner.normalize_all();
+                return ExitCode::FAILURE;
+            }
+        }
         // `outbound` is the frame to write this iteration — a command
         // `Reply`, a doorbell `BlockDone`/`Reply`, or a deferred
         // control op's `Reply`. `None` means nothing to write: a
@@ -728,6 +820,7 @@ fn serve(
                 Message::BlockIn { seq, instance } => runner.block_in(instance, seq),
                 Message::Shutdown => {
                     runner.normalize_all();
+                    flush_ready_replies(runner, output, encode_buf);
                     return ExitCode::SUCCESS;
                 }
                 // `Hello`/`Reply`/`BlockDone` are child → parent messages:
@@ -740,6 +833,7 @@ fn serve(
                         inbound_label(&message)
                     );
                     runner.normalize_all();
+                    flush_ready_replies(runner, output, encode_buf);
                     return ExitCode::FAILURE;
                 }
             },
@@ -751,19 +845,36 @@ fn serve(
                 // protocol violation).
                 runner.control_reply(reply_id, result)
             }
+            // The UI thread's pump died without a `Shutdown` — every
+            // control/editor marshal rides that thread, so the child
+            // can no longer serve its control plane. Fail closed:
+            // normalize (which also fails every pending/held op with a
+            // defined reply) and exit rather than keep serving audio
+            // while each create/destroy leaks another control face
+            // (rf#1316 round 6).
+            #[cfg(windows)]
+            Ok(LoopMsg::UiDied) => {
+                eprintln!("ruviform-plugin-export: GUI thread exited unexpectedly");
+                runner.normalize_all();
+                flush_ready_replies(runner, output, encode_buf);
+                return ExitCode::FAILURE;
+            }
             Ok(LoopMsg::Eof) => {
                 // Clean EOF at a frame boundary — the parent is gone.
                 runner.normalize_all();
+                flush_ready_replies(runner, output, encode_buf);
                 return ExitCode::SUCCESS;
             }
             Ok(LoopMsg::IoError(error)) => {
                 eprintln!("ruviform-plugin-export: {error}");
                 runner.normalize_all();
+                flush_ready_replies(runner, output, encode_buf);
                 return ExitCode::FAILURE;
             }
             Ok(LoopMsg::DecodeError(error)) => {
                 eprintln!("ruviform-plugin-export: undecodable frame: {error}");
                 runner.normalize_all();
+                flush_ready_replies(runner, output, encode_buf);
                 return ExitCode::FAILURE;
             }
             // Every sender is gone without a terminal frame — only
@@ -772,6 +883,7 @@ fn serve(
             Err(_) => {
                 eprintln!("ruviform-plugin-export: control channel closed");
                 runner.normalize_all();
+                flush_ready_replies(runner, output, encode_buf);
                 return ExitCode::FAILURE;
             }
         };
@@ -781,7 +893,27 @@ fn serve(
         if wire::write_message(output, &message, encode_buf).is_err() {
             eprintln!("ruviform-plugin-export: control-plane write failed");
             runner.normalize_all();
+            flush_ready_replies(runner, output, encode_buf);
             return ExitCode::FAILURE;
+        }
+    }
+}
+
+/// Drains every reply the runner queued as a bookkeeping side effect —
+/// held-command releases, deferred-`DestroyInstance` completions and
+/// shutdown failures — writing each before the process exits. Called
+/// once `normalize_all` has run on every exit path so an accepted
+/// command still gets its defined `Reply` even while the child is
+/// going away (rf#1316 round 6). Best-effort: the first write failure
+/// stops the drain — the exit code is already decided.
+fn flush_ready_replies(
+    runner: &mut impl RunnerCore,
+    output: &mut impl Write,
+    encode_buf: &mut Vec<u8>,
+) {
+    while let Some(message) = runner.poll_ready_reply() {
+        if wire::write_message(output, &message, encode_buf).is_err() {
+            break;
         }
     }
 }
@@ -866,6 +998,16 @@ struct Runner {
     /// elsewhere, so the field stays unconditional for the teardown
     /// paths that purge it.
     pending_control: HashMap<u64, PendingControl>,
+    /// `Reply` messages the runner produced as bookkeeping side
+    /// effects rather than a single `dispatch`/`control_reply` return —
+    /// a held command released after a marshal completed that answered
+    /// synchronously, a deferred `DestroyInstance`'s post-teardown
+    /// `Ok`, or an op/held command failed during `normalize_all`. The
+    /// serve loop drains this ahead of the next inbound frame (and once
+    /// more after `normalize_all` on every exit path) so no accepted
+    /// command's reply is lost when one bookkeeping step yields several
+    /// (rf#1316 round 6).
+    ready_replies: VecDeque<Message>,
     /// Shared `Event` decode scratch — `process_block` serves one
     /// block at a time, so a single buffer covers every instance.
     events_scratch: Vec<Event>,
@@ -917,6 +1059,22 @@ struct InstanceEntry {
     /// dead handle. Only ever set on Windows — off Windows the control
     /// op finishes inline and no transaction window exists.
     destroy_pending: bool,
+    /// `seq`s of `DestroyInstance` commands accepted while
+    /// `destroy_pending` was already set (or set by them) whose `Reply`
+    /// is deferred until [`Runner::teardown_instance`] completes — the
+    /// wire contract replies `Ok` only after normalize/detach/remove,
+    /// never early (rf#1316 round 6). `teardown_instance` emits one
+    /// `Reply::Ok` per stored seq once teardown finishes; empty for an
+    /// immediate (uncontended) destroy, which answers inline instead.
+    pending_destroy_seqs: Vec<u64>,
+    /// Control/GUI commands accepted while this instance already had a
+    /// transaction in flight — held verbatim (unvalidated, un-marshaled)
+    /// and re-dispatched at their serialized position once the prior
+    /// op's `finish_control` bookkeeping completes (rf#1316 round 6
+    /// per-instance transaction serialization). Only populated on
+    /// Windows (the marshal seam); always empty elsewhere, where a
+    /// control op finishes inline and serializes by construction.
+    held_control: VecDeque<HeldCommand>,
     /// Owned descriptor snapshot captured from the creating factory.
     descriptor: OwnedPluginDescriptor,
     /// Adapter/loader facts measured by the factory, when it is an
@@ -970,6 +1128,29 @@ impl Runner {
     /// recorded under the marshal's `reply_id` so a deferred control
     /// op's `Reply` echoes it.
     fn dispatch(&mut self, seq: u64, instance: u32, command: WireCommand) -> DispatchOutcome {
+        // rf#1316 round 6 — per-instance transaction serialization. A
+        // control/GUI marshal candidate arriving while the instance
+        // already has a transaction in flight is held verbatim
+        // (unvalidated, un-marshaled) and re-dispatched once the prior
+        // op's `finish_control` bookkeeping completes, so no op's hook
+        // or bookkeeping ever runs against a half-finished predecessor
+        // — the UI FIFO serializes hook *starts*, not complete
+        // transactions, without this gate. Non-marshal commands
+        // (audio face, bookkeeping reads) answer inline and are never
+        // held; off Windows a control op finishes inline and serializes
+        // by construction.
+        #[cfg(windows)]
+        if is_marshal_candidate(&command)
+            && self.has_pending_control(instance)
+            && let Some(entry) = self.instances.get_mut(&instance)
+        {
+            entry.held_control.push_back(HeldCommand { seq, command });
+            return DispatchOutcome::DeferredControl;
+        }
+        // Reaching here means the command is not a held marshal
+        // candidate — either nothing was in flight, the handle already
+        // vanished (the normal dispatch below answers the defined
+        // `InvalidHandle`), or the command marshals/answers inline.
         match command {
             WireCommand::Scan => DispatchOutcome::Answer(self.scan()),
             WireCommand::CreateInstance {
@@ -980,9 +1161,7 @@ impl Runner {
             } => DispatchOutcome::Answer(
                 self.create_instance(instance, &plugin_id, &shm_key, in_depth, out_depth),
             ),
-            WireCommand::DestroyInstance => {
-                DispatchOutcome::Answer(self.destroy_instance(instance))
-            }
+            WireCommand::DestroyInstance => self.destroy_instance(seq, instance),
             // The GUI verb family is runner-level — wire v6's
             // surface verbs, wire v8's `SetGuiFocusTarget`/
             // `SetGuiPopup` (Issue #630) and wire v17's
@@ -1058,15 +1237,18 @@ impl Runner {
             return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
         }
         let control_ptr = entry.control_ptr;
+        let Some(reply_tx) = gui_reply_tx.clone() else {
+            return DispatchOutcome::Answer(Err(HostError::Ipc));
+        };
         let ui = match gui.as_mut() {
             Some(ui) => ui,
-            None => match gui::Ui::spawn() {
+            // `reply_tx` doubles as the UI thread's death-notification
+            // channel — an abnormal pump exit posts `LoopMsg::UiDied`
+            // so the serve loop converges fail-closed (rf#1316 round 6).
+            None => match gui::Ui::spawn(reply_tx.clone()) {
                 Ok(ui) => gui.insert(ui),
                 Err(error) => return DispatchOutcome::Answer(Err(error)),
             },
-        };
-        let Some(reply_tx) = gui_reply_tx.clone() else {
-            return DispatchOutcome::Answer(Err(HostError::Ipc));
         };
         let reply_id = *next_gui_reply_id;
         *next_gui_reply_id = next_gui_reply_id.wrapping_add(1);
@@ -1172,18 +1354,21 @@ impl Runner {
             return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
         }
         let control_ptr = entry.control_ptr;
-        let ui = match gui.as_mut() {
-            Some(ui) => ui,
-            None => match gui::Ui::spawn() {
-                Ok(ui) => gui.insert(ui),
-                Err(error) => return DispatchOutcome::Answer(Err(error)),
-            },
-        };
         let Some(reply_tx) = gui_reply_tx.clone() else {
             // `adopt_loop_tx` runs before the first dispatch, so a
             // missing sender is internal drift — the defined Ipc
             // vocabulary, never a panic.
             return DispatchOutcome::Answer(Err(HostError::Ipc));
+        };
+        let ui = match gui.as_mut() {
+            Some(ui) => ui,
+            // `reply_tx` doubles as the UI thread's death-notification
+            // channel — an abnormal pump exit posts `LoopMsg::UiDied`
+            // so the serve loop converges fail-closed (rf#1316 round 6).
+            None => match gui::Ui::spawn(reply_tx.clone()) {
+                Ok(ui) => gui.insert(ui),
+                Err(error) => return DispatchOutcome::Answer(Err(error)),
+            },
         };
         let reply_id = *next_gui_reply_id;
         *next_gui_reply_id = next_gui_reply_id.wrapping_add(1);
@@ -1252,28 +1437,68 @@ impl Runner {
                 result: Err(HostError::InvalidHandle),
             });
         };
-        // rf#1316 round 2/3/4: a `DestroyInstance` deferred behind an
-        // in-flight control op runs only once this reply leaves the
-        // instance with *no* op still marshaled — the full-quiescence
-        // gate. An unrelated earlier marshal completing first leaves
-        // ops pending and must not tear the instance down while they
-        // are still queued on the UI thread (which would orphan their
-        // bookkeeping and, for a lifecycle op, let it activate the
-        // control face after the audio face and registry entry are
-        // gone). `teardown_instance` then descends from the
-        // post-transaction lifecycle, so an `Activate` that just
-        // landed tears down as `Activated` (full `deactivate` descent)
-        // instead of leaking the activation the pre-transaction read
-        // would have skipped. A success or a defined failure both count
-        // as the transaction completing.
-        if deferred_destroy && !self.has_pending_control(instance) {
-            self.teardown_instance(instance);
+        // rf#1316 round 6: per-instance serialization means this reply
+        // leaves the instance transaction-free whenever
+        // `has_pending_control` is false — `finish_control` just
+        // completed this op's whole transaction (hook + bookkeeping),
+        // so a later marshal is now safe to start. A pending destroy
+        // tears down here (emitting its deferred `Ok` replies and
+        // cancelling still-held commands with `InvalidHandle`); with no
+        // destroy, the next held command releases into the freed slot.
+        // `has_pending_control` staying true is the defensive case —
+        // wait for the last op rather than release into a busy slot.
+        if !self.has_pending_control(instance) {
+            if deferred_destroy {
+                self.teardown_instance(instance);
+            } else {
+                self.release_held(instance);
+            }
         }
         Some(Message::Reply {
             seq: pending.seq,
             instance,
             result,
         })
+    }
+
+    /// Releases `instance`'s held commands while it stays
+    /// transaction-free: each popped [`HeldCommand`] is re-dispatched at
+    /// its serialized position — a marshal candidate makes the instance
+    /// busy again (stop), a synchronous validation answer queues its
+    /// `Reply` into `ready_replies` and the next held command releases
+    /// in turn. Runs from [`Runner::control_reply`] once an op's
+    /// `finish_control` bookkeeping completes (rf#1316 round 6), and
+    /// from nowhere else — a held command only ever releases into a
+    /// provably idle instance.
+    #[cfg(windows)]
+    fn release_held(&mut self, instance: u32) {
+        loop {
+            if self.has_pending_control(instance) {
+                break; // a released op marshaled — the instance is busy
+            }
+            let held = self
+                .instances
+                .get_mut(&instance)
+                .and_then(|entry| entry.held_control.pop_front());
+            let Some(HeldCommand { seq, command }) = held else {
+                break; // queue drained
+            };
+            match self.dispatch(seq, instance, command) {
+                // Marshaled to the UI thread — `pending_control` now
+                // holds it, so the instance is busy again.
+                DispatchOutcome::DeferredControl => break,
+                DispatchOutcome::Answer(result) => {
+                    // A validation reject or non-marshal command that
+                    // answered inline — its reply is ready now; keep
+                    // releasing while the slot stays free.
+                    self.ready_replies.push_back(Message::Reply {
+                        seq,
+                        instance,
+                        result,
+                    });
+                }
+            }
+        }
     }
 
     /// The non-Windows counterpart: once the handle resolves, every
@@ -1374,6 +1599,8 @@ impl Runner {
                 audio: faces.audio,
                 inflight_control: 0,
                 destroy_pending: false,
+                pending_destroy_seqs: Vec::new(),
+                held_control: VecDeque::new(),
                 descriptor,
                 adapter_load,
                 lifecycle: Lifecycle::new(),
@@ -1402,32 +1629,45 @@ impl Runner {
     /// remove the handle → `Reply::Ok`. An unregistered handle is
     /// `Err(InvalidHandle)`.
     ///
-    /// rf#1316 round 2: when a control op is still marshaled,
+    /// rf#1316 round 2/6: when a control op is still marshaled,
     /// retiring now would run teardown against entries whose
     /// `ControlReply` has not landed — the op's completion (a
     /// lifecycle commit and its paired audio half, a `gui_handle`
     /// update, a tracker/backlog drain) would find no entry and drop.
     /// Instead the destroy is deferred: the entry is marked
-    /// `destroy_pending` and the `Reply::Ok` still answers promptly,
-    /// while [`Runner::control_reply`] runs [`Runner::teardown_instance`]
-    /// once the instance's control ops have *all* drained — full
-    /// quiescence, never an unrelated earlier marshal's reply
-    /// (rf#1316 round 3) and never while a non-lifecycle op is still
-    /// queued (rf#1316 round 4). Gating on every pending op — not just
-    /// `Activate`/`Deactivate` — means no accepted command is ever
-    /// orphaned: each completes observably, then teardown runs.
-    fn destroy_instance(&mut self, instance: u32) -> Result<WireReply, HostError> {
+    /// `destroy_pending`, its `seq` is parked in
+    /// `pending_destroy_seqs`, and **no reply is sent yet** — the wire
+    /// contract answers `Ok` only after normalize/detach/remove, so the
+    /// reply is emitted by [`Runner::teardown_instance`] once the last
+    /// in-flight op drains (rf#1316 round 6: answering early let the
+    /// host remint the handle while the instance still lived). Any
+    /// command still held behind the in-flight op is cancelled with a
+    /// defined `InvalidHandle` at teardown — destroy is terminal, so
+    /// not-yet-started work does not run. [`Runner::control_reply`]
+    /// runs [`Runner::teardown_instance`] once the instance's control
+    /// ops have *all* drained — full quiescence, never an unrelated
+    /// earlier marshal's reply (rf#1316 round 3) and never while a
+    /// non-lifecycle op is still queued (rf#1316 round 4). If the last
+    /// op wedges forever the reply never lands and the host's existing
+    /// `command_timeout` → kill converges it — the defined wedge
+    /// semantics, not a protocol violation.
+    fn destroy_instance(&mut self, seq: u64, instance: u32) -> DispatchOutcome {
+        if !self.instances.contains_key(&instance) {
+            return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
+        }
         if self.has_pending_control(instance) {
+            // Defer both teardown and the reply: `destroy_pending`
+            // rejects new commands, `pending_destroy_seqs` parks this
+            // `seq` for `teardown_instance` to answer `Ok` once the
+            // last in-flight op's bookkeeping completes.
             if let Some(entry) = self.instances.get_mut(&instance) {
                 entry.destroy_pending = true;
+                entry.pending_destroy_seqs.push(seq);
             }
-            return Ok(WireReply::Ok);
-        }
-        if !self.instances.contains_key(&instance) {
-            return Err(HostError::InvalidHandle);
+            return DispatchOutcome::DeferredControl;
         }
         self.teardown_instance(instance);
-        Ok(WireReply::Ok)
+        DispatchOutcome::Answer(Ok(WireReply::Ok))
     }
 
     /// Whether `instance` has *any* control op still in flight — its
@@ -1473,6 +1713,29 @@ impl Runner {
         drop(entry.audio);
         let control = entry.control.take();
         self.retire_control_face(instance, control, needs_deactivate_control);
+        // rf#1316 round 6: the handle is gone — answer everything it
+        // still owed rather than dropping replies silently. Commands
+        // held behind the last in-flight op never ran, so each gets the
+        // defined `InvalidHandle` (destroy is terminal — not-yet-started
+        // work does not run); every deferred `DestroyInstance` gets its
+        // `Ok` now that normalize/detach/remove actually completed, the
+        // wire contract's reply-after-teardown ordering. Both ride
+        // `ready_replies` because teardown yields several replies at
+        // once, more than one `Reply` per bookkeeping step.
+        for held in entry.held_control.drain(..) {
+            self.ready_replies.push_back(Message::Reply {
+                seq: held.seq,
+                instance,
+                result: Err(HostError::InvalidHandle),
+            });
+        }
+        for seq in entry.pending_destroy_seqs.drain(..) {
+            self.ready_replies.push_back(Message::Reply {
+                seq,
+                instance,
+                result: Ok(WireReply::Ok),
+            });
+        }
         // rf#1316 round 4: `pending_control` is deliberately NOT purged.
         // An op still marshaled for this instance keeps its
         // `PendingControl` so its `ControlReply` can still answer the
@@ -1502,6 +1765,22 @@ impl Runner {
     /// before exit (`Shutdown` / stdin EOF / fatal error) — teardown
     /// never fails, so sibling instances are normalized even when one
     /// plugin's hooks panic.
+    ///
+    /// rf#1316 round 6 — quiescence is *answered*, not bypassed.
+    /// `Shutdown` is a defined completion, not a silent drop: every
+    /// command the child accepted but never finished gets an explicit
+    /// error reply before the exit path unwinds. Commands still held
+    /// behind an in-flight op never ran, so each is cancelled with
+    /// `InvalidHandle`; a deferred `DestroyInstance`'s teardown *is*
+    /// completing here, so it answers `Ok`; and each still-marshaled op
+    /// in `pending_control` — whose hook may be running on the UI
+    /// thread or wedged — is failed with `InvalidHandle` since its
+    /// bookkeeping can never run against a torn-down entry. The replies
+    /// ride `ready_replies`, which every exit path flushes before
+    /// returning. EOF and fatal paths share this, so the only replies
+    /// that can still drop are ones the host never gave us time to
+    /// send (a wedged `control_reply` whose `Reply` was never produced)
+    /// — the defined wedge contract, not an orphan.
     fn normalize_all(&mut self) {
         // Take the registry out so `self` stays usable for the GUI
         // seam while each entry tears down — the entries are owned
@@ -1517,10 +1796,43 @@ impl Runner {
             drop(entry.audio);
             let control = entry.control.take();
             self.retire_control_face(instance, control, needs_deactivate_control);
+            // rf#1316 round 6: answer what the handle still owed —
+            // held commands cancelled, deferred destroys completed.
+            for held in entry.held_control.drain(..) {
+                self.ready_replies.push_back(Message::Reply {
+                    seq: held.seq,
+                    instance,
+                    result: Err(HostError::InvalidHandle),
+                });
+            }
+            for seq in entry.pending_destroy_seqs.drain(..) {
+                self.ready_replies.push_back(Message::Reply {
+                    seq,
+                    instance,
+                    result: Ok(WireReply::Ok),
+                });
+            }
             // `entry`'s remaining fields drop here: the segment and
             // descriptor release on the command thread.
         }
-        self.pending_control.clear();
+        // Still-marshaled ops: their hooks may be running on the UI
+        // thread (or wedged), but the child is exiting and no entry
+        // remains for `finish_control` — fail each with a defined
+        // `InvalidHandle` rather than dropping the reply silently. The
+        // pending bookkeeping is consumed here so nothing outlives the
+        // runner.
+        let orphaned: Vec<PendingControl> = self
+            .pending_control
+            .drain()
+            .map(|(_, pending)| pending)
+            .collect();
+        for pending in orphaned {
+            self.ready_replies.push_back(Message::Reply {
+                seq: pending.seq,
+                instance: pending.instance,
+                result: Err(HostError::InvalidHandle),
+            });
+        }
         // GUI teardown: every retired control face queued its
         // `RetireControl` behind outstanding marshals, then the UI
         // thread drains and joins — a wedged one never returns from
@@ -1593,6 +1905,10 @@ impl RunnerCore for Runner {
     #[cfg(windows)]
     fn adopt_loop_tx(&mut self, tx: mpsc::Sender<LoopMsg>) {
         self.gui_reply_tx = Some(tx);
+    }
+
+    fn poll_ready_reply(&mut self) -> Option<Message> {
+        self.ready_replies.pop_front()
     }
 
     fn block_in(&mut self, instance: u32, seq: u64) -> Option<Message> {

@@ -722,18 +722,15 @@ const LIFECYCLE_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
 /// in, so the E2E reads the teardown descent order across the process
 /// boundary. Absent → recording disabled.
 const LIFECYCLE_LOG_ENV: &str = "RUVIFORM_LIFECYCLE_LOG";
-/// `RUVIFORM_LIFECYCLE_DELAY_MS` — sleep applied to the *marshaled*
-/// control hooks (`prepare_control`/`deactivate_control`), widening the
-/// in-flight window so `DestroyInstance` lands deterministically
-/// mid-transaction. `0`/absent → no delay.
-const LIFECYCLE_DELAY_ENV: &str = "RUVIFORM_LIFECYCLE_DELAY_MS";
-/// `RUVIFORM_LIFECYCLE_AUDIO_DROP_DELAY_MS` — sleep inside the audio
-/// face's `Drop`, *before* it hands a still-armed processor back.
-/// Widening this window is what lets the E2E prove the runner completes
-/// the audio teardown/hand-back before the control face's retirement
-/// reaches the UI thread (rf#1316 round 4) — without it the two drops
-/// race and the ordering is scheduling luck, not a guarantee.
-const LIFECYCLE_AUDIO_DROP_DELAY_ENV: &str = "RUVIFORM_LIFECYCLE_AUDIO_DROP_DELAY_MS";
+/// `RUVIFORM_LIFECYCLE_GATE_DIR` — directory the gated control hooks
+/// rendezvous through (rf#1316 round 6). Each gated hook appends its
+/// tag to `<dir>/armed` — the E2E's "this hook is genuinely in flight"
+/// signal — then blocks until `<dir>/go` exists. The E2E polls
+/// `armed` for the tag it needs in flight and creates `go` to release
+/// it: a deterministic barrier that replaces the fixed-ms sleeps,
+/// which made the deferred/held interleavings probabilistic rather
+/// than structural. Absent → hooks run straight through.
+const LIFECYCLE_GATE_DIR_ENV: &str = "RUVIFORM_LIFECYCLE_GATE_DIR";
 /// `RUVIFORM_LIFECYCLE_PREPARE_AUDIO_FAIL` — presence makes
 /// `prepare_audio` arm the processor then decline: the mid-`Activate`
 /// failure that leaves the processor held until the audio face's
@@ -746,16 +743,14 @@ const LIFECYCLE_PREPARE_AUDIO_FAIL_ENV: &str = "RUVIFORM_LIFECYCLE_PREPARE_AUDIO
 static LIFECYCLE_LOG_LOCK: Mutex<()> = Mutex::new(());
 
 /// Shared probe the two faces record through — the log path, the
-/// control-hook delay, the audio-drop delay, the mid-`Activate` failure
-/// switch and the processor hand-off flag, read once from the child
-/// environment at `create_faces`.
+/// gated-hook barrier directory, the mid-`Activate` failure switch and
+/// the processor hand-off flag, read once from the child environment
+/// at `create_faces`.
 struct LifecycleProbe {
     log: Option<PathBuf>,
-    delay: Duration,
-    /// `RUVIFORM_LIFECYCLE_AUDIO_DROP_DELAY_MS` — sleep inside the
-    /// audio face's `Drop` before it hands a still-armed processor
-    /// back (rf#1316 round 4).
-    audio_drop_delay: Duration,
+    /// `RUVIFORM_LIFECYCLE_GATE_DIR` — the gated-hook rendezvous
+    /// directory (rf#1316 round 6).
+    gate_dir: Option<PathBuf>,
     /// `RUVIFORM_LIFECYCLE_PREPARE_AUDIO_FAIL` — `prepare_audio` arms
     /// the processor then declines (rf#1316 round 4).
     prepare_audio_fail: bool,
@@ -767,22 +762,11 @@ struct LifecycleProbe {
     processor_returned: AtomicBool,
 }
 
-/// Reads a `*_DELAY_MS`-style env var as a `Duration` — absent or
-/// unparsable → zero (no delay).
-fn delay_env(name: &str) -> Duration {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .map(Duration::from_millis)
-        .unwrap_or_default()
-}
-
 impl LifecycleProbe {
     fn from_env() -> Self {
         Self {
             log: std::env::var_os(LIFECYCLE_LOG_ENV).map(PathBuf::from),
-            delay: delay_env(LIFECYCLE_DELAY_ENV),
-            audio_drop_delay: delay_env(LIFECYCLE_AUDIO_DROP_DELAY_ENV),
+            gate_dir: std::env::var_os(LIFECYCLE_GATE_DIR_ENV).map(PathBuf::from),
             prepare_audio_fail: std::env::var_os(LIFECYCLE_PREPARE_AUDIO_FAIL_ENV).is_some(),
             processor_returned: AtomicBool::new(false),
         }
@@ -809,10 +793,29 @@ impl LifecycleProbe {
         }
     }
 
-    /// The in-flight window: sleeps the marshaled control hooks.
-    fn pause(&self) {
-        if !self.delay.is_zero() {
-            std::thread::sleep(self.delay);
+    /// The in-flight barrier for the marshaled control hooks. With
+    /// `RUVIFORM_LIFECYCLE_GATE_DIR` set, appends `tag` to
+    /// `<dir>/armed` — telling the E2E this hook is genuinely in
+    /// flight — then blocks until `<dir>/go` exists. The E2E polls
+    /// `armed` for the tag it needs blocked, queues the commands that
+    /// must land mid-transaction, then creates `go`: a rendezvous the
+    /// child and test meet deterministically, with no fixed-ms sleep
+    /// deciding whether the interleaving under test actually happened
+    /// (rf#1316 round 6). With no gate dir the hook runs straight
+    /// through.
+    fn pause(&self, tag: &str) {
+        let Some(dir) = &self.gate_dir else {
+            return;
+        };
+        if let Ok(mut armed) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("armed"))
+        {
+            let _ = writeln!(armed, "{tag}");
+        }
+        while !dir.join("go").exists() {
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 }
@@ -832,9 +835,9 @@ impl Drop for ProcessorToken {
 }
 
 /// The control face — owns the plugin-entry activation state. Every
-/// lifecycle hook logs its tag; `prepare_control`/`deactivate_control`
-/// additionally sleep `delay` so the E2E can land `DestroyInstance`
-/// while the marshal is genuinely in flight.
+/// lifecycle hook logs its tag; `prepare_control`/`deactivate_control`/
+/// `restore_state` additionally pass the gated-hook barrier so the E2E
+/// can hold the marshal genuinely in flight (rf#1316 round 6).
 struct LifecycleControl {
     probe: Arc<LifecycleProbe>,
     /// `prepare_control` set / `deactivate_control` cleared — `Drop`
@@ -862,14 +865,14 @@ impl ErasedControlPlugin for LifecycleControl {
     }
 
     fn prepare_control(&mut self, _config: &ProcessConfig) -> Result<(), PrepareError> {
-        self.probe.pause();
+        self.probe.pause("c.prepare_control");
         self.probe.log("c.prepare_control");
         self.entry_active = true;
         Ok(())
     }
 
     fn deactivate_control(&mut self) -> Result<(), HostError> {
-        self.probe.pause();
+        self.probe.pause("c.deactivate_control");
         self.probe.log("c.deactivate_control");
         self.entry_active = false;
         Ok(())
@@ -883,10 +886,10 @@ impl ErasedControlPlugin for LifecycleControl {
         // A non-lifecycle control op the E2E pipelines ahead of
         // `Activate`: it marshals like any other verb but commits no
         // lifecycle transition, so its `ControlReply` is exactly the
-        // "unrelated earlier reply" the deferred destroy must not
-        // mistake for the transaction it waits on (rf#1316 round 3).
-        // `pause` keeps it genuinely in flight on the UI thread.
-        self.probe.pause();
+        // op the deferred destroy must not mistake for the transaction
+        // it waits on. `pause` gates it so the E2E can hold it in
+        // flight deterministically (rf#1316 rounds 3/6).
+        self.probe.pause("c.restore_state");
         self.probe.log("c.restore_state");
         Ok(())
     }
@@ -1024,12 +1027,10 @@ impl Drop for LifecycleAudio {
         // still-armed processor is returned into the shared cell the
         // control face's `Drop` collects — this completion is what the
         // runner must order before the control retirement reaches the
-        // UI thread. `audio_drop_delay` widens the window so the E2E
-        // proves the ordering structurally rather than by scheduling
-        // luck.
-        if !self.probe.audio_drop_delay.is_zero() {
-            std::thread::sleep(self.probe.audio_drop_delay);
-        }
+        // UI thread. The runner drops this `Box` synchronously before
+        // queueing `RetireControl`, so `a.handoff`/`a.drop` precede the
+        // control face's retirement by construction (rf#1316 round 6 —
+        // no sleep needed to prove a structural ordering).
         if let Some(processor) = self.processor.take() {
             self.probe.processor_returned.store(true, Ordering::SeqCst);
             self.probe.log("a.handoff");

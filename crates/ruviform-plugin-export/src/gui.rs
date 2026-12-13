@@ -116,14 +116,18 @@ impl Ui {
     /// Spawns the UI thread and waits for its message queue to exist —
     /// a `PostThreadMessageW` before the queue exists is dropped, so
     /// the thread reports its id only after `PeekMessageW` forced the
-    /// queue into being. `Err(Ipc)` on a spawn/startup failure — the
-    /// same child-side OS-resource vocabulary as shm attach.
-    pub(crate) fn spawn() -> Result<Self, HostError> {
+    /// queue into being. `death` is the serve loop's inbound channel —
+    /// the thread posts `LoopMsg::UiDied` on it if the pump exits
+    /// without a `Shutdown` request, so the command loop can converge
+    /// fail-closed instead of leaking a control face per create/destroy
+    /// cycle (rf#1316 round 6). `Err(Ipc)` on a spawn/startup failure —
+    /// the same child-side OS-resource vocabulary as shm attach.
+    pub(crate) fn spawn(death: mpsc::Sender<crate::LoopMsg>) -> Result<Self, HostError> {
         let (tx, rx) = mpsc::channel::<GuiRequest>();
         let (ready_tx, ready_rx) = mpsc::channel::<u32>();
         let join = thread::Builder::new()
             .name("rvf-l1-gui".into())
-            .spawn(move || ui_thread_main(rx, ready_tx))
+            .spawn(move || ui_thread_main(rx, ready_tx, death))
             .map_err(|_| HostError::Ipc)?;
         let tid = ready_rx.recv().map_err(|_| HostError::Ipc)?;
         Ok(Self { tx, tid, join })
@@ -212,14 +216,16 @@ impl Ui {
         }) {
             Ok(()) => wake_ui_thread(self.tid),
             Err(send_error) => {
-                // The UI thread is gone, so the failed send hands the
-                // request — and its boxed control face — back on the
-                // command thread. Dropping the face here would run its
-                // `Drop` (which may tear down UI-owned objects) on the
-                // wrong thread, violating the owning-thread contract.
-                // Leak the request instead: a defined leak is strictly
-                // safer than a wrong-thread teardown, and the channel
-                // being closed means the process is already exiting.
+                // The UI thread is gone — its pump already posted
+                // `LoopMsg::UiDied`, so the serve loop is converging
+                // fail-closed and this leaked face dies with the
+                // process. Dropping the face here would run its `Drop`
+                // (which may tear down UI-owned objects) on the wrong
+                // thread, violating the owning-thread contract, so the
+                // failed send's request — and its boxed control face —
+                // is leaked instead: a defined, process-bounded leak is
+                // strictly safer than a wrong-thread teardown (rf#1316
+                // round 6).
                 std::mem::forget(send_error.0);
             }
         }
@@ -359,11 +365,15 @@ unsafe impl Send for SendControlPtr {}
 
 /// The UI thread body: the instance → container bookkeeping and the
 /// pump that serves both Win32 messages and the marshal channel.
-/// `rx`/`ready` are owned — the `move`d spawn closure transfers
+/// `rx`/`ready`/`death` are owned — the `move`d spawn closure transfers
 /// them; channel ops borrow `&self` so nothing here "consumes" them
 /// by value-shape, hence the scoped permit.
 #[expect(clippy::needless_pass_by_value)]
-fn ui_thread_main(rx: mpsc::Receiver<GuiRequest>, ready: mpsc::Sender<u32>) {
+fn ui_thread_main(
+    rx: mpsc::Receiver<GuiRequest>,
+    ready: mpsc::Sender<u32>,
+    death: mpsc::Sender<crate::LoopMsg>,
+) {
     // Force the thread's message queue into existence before
     // reporting readiness — `PostThreadMessageW` against a thread
     // with no queue is silently dropped.
@@ -442,10 +452,16 @@ fn ui_thread_main(rx: mpsc::Receiver<GuiRequest>, ready: mpsc::Sender<u32>) {
             }
         }
     }
-    // The pump exited without a `Shutdown` request — best-effort
-    // container cleanup; the defined path always exits through
-    // `Shutdown` above.
+    // The pump exited without a `Shutdown` request — `GetMessageW`
+    // returned `WM_QUIT` or an error, so the marshal seam is dead.
+    // Best-effort container cleanup, then tell the serve loop: the
+    // child can no longer serve its control plane, so it must converge
+    // fail-closed rather than keep running audio while each
+    // create/destroy cycle leaks another control face (rf#1316 round
+    // 6). The send is best-effort — if the loop is already gone the
+    // child is exiting anyway and the death is moot.
     destroy_all(&mut surfaces);
+    let _ = death.send(crate::LoopMsg::UiDied);
 }
 
 /// Runs one GUI verb on the UI thread and produces its wire reply.
