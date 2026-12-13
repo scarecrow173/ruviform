@@ -21,6 +21,9 @@ pub struct NodeStatus {
     frame_ring_diagnostics_overflows: AtomicU64,
     transport_diagnostics_enabled: AtomicU64,
     vault_overflows: AtomicU64,
+    /// Plan installs rejected because a different retained plan `Arc`
+    /// already used their generation.
+    plan_generation_conflicts: AtomicU64,
     /// Plan `Arc`s forgotten because a plan-retirement channel was
     /// saturated — the counted leak-on-full signal of
     /// [`crate::PlanVault::retire`].
@@ -123,6 +126,9 @@ pub struct NodeStatusSnapshot {
     pub frame_ring_diagnostics_overflows: u64,
     /// Plan installs rejected by a full [`crate::PlanVault`].
     pub vault_overflows: u64,
+    /// Plan installs rejected because generation reuse by a different
+    /// retained plan `Arc` would make vault lookup ambiguous.
+    pub plan_generation_conflicts: u64,
     /// Transport-plan `Arc`s leaked because the retirement channel was
     /// saturated — nonzero means `drain_reports` cadence is undersized
     /// for the reject rate.
@@ -268,6 +274,7 @@ impl NodeStatus {
             Counter::TransportDiagnosticsOverflow => &self.transport_diagnostics_overflows,
             Counter::FrameRingDiagnosticsOverflow => &self.frame_ring_diagnostics_overflows,
             Counter::VaultOverflow => &self.vault_overflows,
+            Counter::PlanGenerationConflict => &self.plan_generation_conflicts,
             Counter::PlanRetireOverflow => &self.plan_retire_overflows,
             Counter::ChunkPlanRetireOverflow => &self.chunk_plan_retire_overflows,
             Counter::PhysicalCall => &self.physical_calls,
@@ -309,6 +316,7 @@ impl NodeStatus {
             transport_diagnostics_enabled: load(&self.transport_diagnostics_enabled) != 0,
             frame_ring_diagnostics_overflows: load(&self.frame_ring_diagnostics_overflows),
             vault_overflows: load(&self.vault_overflows),
+            plan_generation_conflicts: load(&self.plan_generation_conflicts),
             plan_retire_overflows: load(&self.plan_retire_overflows),
             chunk_plan_retire_overflows: load(&self.chunk_plan_retire_overflows),
             physical_calls: load(&self.physical_calls),
@@ -358,6 +366,8 @@ pub(crate) enum Counter {
     TransportDiagnosticsOverflow,
     FrameRingDiagnosticsOverflow,
     VaultOverflow,
+    /// A plan install reused a retained generation with a different `Arc`.
+    PlanGenerationConflict,
     /// A rejected plan `Arc` could not be handed to the retirement
     /// channel and was leaked — counted saturation, never an RT drop.
     PlanRetireOverflow,

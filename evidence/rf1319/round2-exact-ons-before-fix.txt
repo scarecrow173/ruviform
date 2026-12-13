@@ -1,0 +1,25 @@
+[test] $ cargo test --locked -p ruviform-plugin-core chase_does_not_count_ordinary_exact_position_ons_as_collapsed
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.37s
+     Running unittests src\lib.rs (target\debug\deps\ruviform_plugin_core-332c39cd8d4c5b03.exe)
+
+running 1 test
+test transport_bridge::tests::chase_does_not_count_ordinary_exact_position_ons_as_collapsed ... FAILED
+
+failures:
+
+---- transport_bridge::tests::chase_does_not_count_ordinary_exact_position_ons_as_collapsed stdout ----
+
+thread 'transport_bridge::tests::chase_does_not_count_ordinary_exact_position_ons_as_collapsed' (34608) panicked at crates\ruviform-plugin-core\src\transport_bridge.rs:755:9:
+assertion `left == right` failed
+  left: 1
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    transport_bridge::tests::chase_does_not_count_ordinary_exact_position_ons_as_collapsed
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 231 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p ruviform-plugin-core --lib`
+[test] ERROR task failed

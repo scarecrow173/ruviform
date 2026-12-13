@@ -1177,6 +1177,36 @@ fn scheduled_mixed_sequence_correlates_by_caller_token() {
     );
 }
 
+/// Scheduled groups use the same global generation-identity contract as
+/// legacy installs: a different `Arc` may not reuse a generation retained
+/// in the hold-forever vault, even after that generation retired.
+#[test]
+fn scheduled_group_rejects_retained_generation_reuse() {
+    let mut rig = build_rig(64, 128);
+    rig.control.install_plan(empty_plan(710), 0).unwrap();
+    process(&mut rig, 128);
+    rig.control.install_plan(empty_plan(711), 0).unwrap();
+    process(&mut rig, 128);
+    let _ = rig.control.drain_reports();
+
+    let mut group = ScheduledControlGroup::new();
+    group
+        .push_install_plan(empty_plan(710), at(384), tok(710))
+        .unwrap();
+    rig.control.schedule_control_group(group).unwrap();
+    process(&mut rig, 128);
+
+    let reports = rig.control.drain_reports();
+    assert_terminal_group_rejections(
+        &reports,
+        1,
+        0,
+        ScheduledControlRejectionKind::PlanGenerationConflict,
+        710,
+        "retained generation reuse",
+    );
+}
+
 #[test]
 #[cfg(debug_assertions)]
 fn rt_scheduled_group_drain_stage_apply_report_no_alloc() {

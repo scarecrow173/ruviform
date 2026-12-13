@@ -1,0 +1,8 @@
+[test] $ cargo test --locked -p ruviform-audio-plugin-bridge --test midi_wiring mid_callback_install_duplicate_pitch_normalizes_and_reports
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.84s
+     Running tests\midi_wiring.rs (target\debug\deps\midi_wiring-a191e40ff194275a.exe)
+
+running 1 test
+test mid_callback_install_duplicate_pitch_normalizes_and_reports ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.01s

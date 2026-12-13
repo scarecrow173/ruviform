@@ -1,0 +1,25 @@
+[test] $ cargo test --locked -p ruviform-audio-plugin-bridge --test midi_wiring seek_exact_position_off_after_unrelated_key_preserves_chased_survivor
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.43s
+     Running tests\midi_wiring.rs (target\debug\deps\midi_wiring-a191e40ff194275a.exe)
+
+running 1 test
+test seek_exact_position_off_after_unrelated_key_preserves_chased_survivor ... FAILED
+
+failures:
+
+---- seek_exact_position_off_after_unrelated_key_preserves_chased_survivor stdout ----
+
+thread 'seek_exact_position_off_after_unrelated_key_preserves_chased_survivor' (20908) panicked at crates\ruviform-audio-plugin-bridge\tests\midi_wiring.rs:1202:5:
+assertion `left == right` failed: both offs must land before the chased survivor despite the unrelated authored On64
+  left: [(0, Off(60)), (0, On(60)), (0, On(64)), (0, Off(60))]
+ right: [(0, Off(60)), (0, Off(60)), (0, On(60)), (0, On(64))]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    seek_exact_position_off_after_unrelated_key_preserves_chased_survivor
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 28 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p ruviform-audio-plugin-bridge --test midi_wiring`
+[test] ERROR task failed

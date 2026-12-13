@@ -96,6 +96,9 @@ pub enum DropReason {
     PlanReplaced,
     /// The plan never installed — the [`crate::PlanVault`] was full.
     VaultExceeded,
+    /// The plan never installed — a different retained plan `Arc`
+    /// already used its generation.
+    PlanGenerationConflict,
     /// install前またはcallback中に stale/invalidated capability generationと判定された。
     StaleCapabilityGeneration,
 }
@@ -275,6 +278,19 @@ impl ParamDispatchLedger {
         dispatched
     }
 
+    /// Drops every still-`Scheduled` entry for a plan-level install
+    /// rejection whose report cannot identify individual entries.
+    fn drop_scheduled_entries(&mut self, reason: DropReason) -> usize {
+        let mut dropped = 0usize;
+        for entry in &mut self.entries {
+            if matches!(entry.stage, DispatchStage::Scheduled) {
+                entry.stage = DispatchStage::Dropped { reason };
+                dropped += 1;
+            }
+        }
+        dropped
+    }
+
     /// Maps a drained [`NodeReport`] onto entries it can be
     /// attributed to — returns how many entries moved to `Dropped`.
     ///
@@ -341,17 +357,9 @@ impl ParamDispatchLedger {
                 }
                 dropped
             }
-            NodeReport::VaultExceeded => {
-                let mut dropped = 0usize;
-                for entry in &mut self.entries {
-                    if matches!(entry.stage, DispatchStage::Scheduled) {
-                        entry.stage = DispatchStage::Dropped {
-                            reason: DropReason::VaultExceeded,
-                        };
-                        dropped += 1;
-                    }
-                }
-                dropped
+            NodeReport::VaultExceeded => self.drop_scheduled_entries(DropReason::VaultExceeded),
+            NodeReport::PlanGenerationConflict { .. } => {
+                self.drop_scheduled_entries(DropReason::PlanGenerationConflict)
             }
             NodeReport::StaleParamEvents { .. }
             | NodeReport::ParamStampConflict

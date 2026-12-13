@@ -300,17 +300,21 @@ struct ChaseEntry {
 /// MIDI 1.0 cannot identify which overlapping Note On a later Note Off
 /// retires. Ruviform therefore treats discontinuity reconstruction as
 /// **defined loss normalization**, not multiplicity re-fire and not a
-/// silent boolean collapse: a still-sounding identity is represented by
-/// at most one logical Note On after the discontinuity, and every
-/// additional active overlapping Note On in the generation-matching
-/// prefix is counted in [`ChaseStats::duplicate_pitch_collapsed`]. The
-/// accounting applies even when an exact-position ordinary event owns
-/// that one logical re-fire and the generated chase itself is
-/// suppressed. The bridge's generated `release_all` teardown is
-/// likewise one synthetic Note Off per identity, and merge ordering
-/// keeps that release before the re-fired attack. This is the only
-/// contract that matches the bounded wire representation without
-/// inventing voice identity the protocol does not carry.
+/// silent boolean collapse: reconstruction represents a still-sounding
+/// identity by at most one logical Note On after the discontinuity.
+/// [`ChaseStats::duplicate_pitch_collapsed`] counts only the active
+/// overlapping Note Ons strictly before the position that this
+/// reconstruction suppresses — the excess when one generated chase is
+/// emitted, or every surviving pre-position attack when an active-ending
+/// exact-position subsequence owns the ordinary wire re-fire. Note
+/// attacks exactly at the position are ordinary authored plan events:
+/// they are delivered unchanged by the plan window, never rewritten by
+/// chase, and never counted as reconstruction collapse. The bridge's
+/// generated `release_all` teardown is likewise one synthetic Note Off
+/// per identity, and merge ordering keeps that release before the
+/// re-fired attack. This is the only contract that matches the bounded
+/// wire representation without inventing voice identity the protocol
+/// does not carry.
 ///
 /// Channel Pressure, Program Change and Poly Pressure are not
 /// reconstructed by this slice; MIDI 2.0 per-note controllers,
@@ -459,10 +463,19 @@ fn emit_chase_events(
     }
     for slot in table.iter().flatten() {
         let (_, entry) = slot;
-        if entry.active_ons > 0 {
-            stats.duplicate_pitch_collapsed +=
-                usize::try_from(entry.active_ons.saturating_sub(1)).unwrap_or(usize::MAX);
-        }
+        // Exact-position attacks are delivered unchanged by the ordinary
+        // plan window, so they are never part of collapse accounting. Count only
+        // pre-position active attacks the reconstruction suppresses:
+        // when an exact active subsequence owns the logical attack every
+        // surviving pre-position attack is lost; otherwise one generated
+        // chase represents the first and only the excess is lost.
+        let pre_position_active_ons = entry.active_ons.saturating_sub(entry.exact_active_ons);
+        let collapsed = if entry.exact_active_ons > 0 {
+            pre_position_active_ons
+        } else {
+            pre_position_active_ons.saturating_sub(1)
+        };
+        stats.duplicate_pitch_collapsed += usize::try_from(collapsed).unwrap_or(usize::MAX);
         // Exact-position note events are delivered by the ordinary
         // window. When that exact subsequence itself ends active (an
         // exact `On`, including `Off → On`), it already owns the one
@@ -740,6 +753,19 @@ mod tests {
         assert_eq!(chased, []);
         assert_eq!(stats.chased, 0);
         assert_eq!(stats.duplicate_pitch_collapsed, 1);
+    }
+
+    #[test]
+    fn chase_does_not_count_ordinary_exact_position_ons_as_collapsed() {
+        // Two attacks exactly at the position are both delivered by the
+        // ordinary plan window. Chase neither emits nor normalizes them,
+        // so reporting a collapse would be false observability.
+        let plan = midi_plan_of(&[(50, 1, on_velocity(60, 80)), (50, 2, on_velocity(60, 90))]);
+        let mut scratch = scratch();
+        let (chased, stats) = chase_span_events(&plan, &ctx(50), &mut scratch);
+        assert_eq!(chased, []);
+        assert_eq!(stats.chased, 0);
+        assert_eq!(stats.duplicate_pitch_collapsed, 0);
     }
 
     #[test]

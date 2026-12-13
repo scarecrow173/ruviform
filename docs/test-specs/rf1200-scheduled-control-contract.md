@@ -55,6 +55,7 @@ test名は実装時に多少調整してよいが、ACとの対応が evidence�
 | `VaultExceeded` | vault残量不足の install group | group全体の typed rejection、offending itemは `VaultExceeded` | scheduler/vault/stamp/apply |
 | `CapabilityStale` | invalidation済み generationの stamped install | group全体の typed rejection、offending itemは `CapabilityStale` | scheduler/vault/stamp/apply |
 | stamp conflict | 同一plan generationの stamped install競合 | `CapabilityStale`ではなく `ParamStampConflict` | scheduler/vault/stamp/apply |
+| plan generation conflict | 異なる `Arc` が vault retained generation を reuse | `PlanGenerationConflict`、Applied receipt なし | scheduler/vault/stamp/apply |
 | stamp table full | stamp table残量不足 | scheduled group では独立rowを設けない。現行 invariant では stamped installも vault slotを使い、table/vault容量が同じなので vault不足が先に確定する。`ParamStampOverflow` は legacy stamped install pathの typed reportとして扱う | scheduled group固有の追加観測なし |
 | `InvalidEpoch` | foreign epochの `apply_at` | typed `InvalidEpoch` report/receipt | apply/state/event |
 | `ApplyInPast` | drain時 `apply_at < callback_start` | typed `ApplyInPast` report/receipt | apply/state/event/vault/stamp |

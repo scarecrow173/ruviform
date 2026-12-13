@@ -29,7 +29,8 @@ transport discontinuity の先頭 physical call では、旧コンテキスト�
 
 - identity `(group, channel, key)` ごとに、generation が一致する plan prefix 中の effective Note On 数から Note Off 数を引いた active count が 1 以上なら、その identity は sounding とみなす。
 - chase が生成するのは position より前の最新 Note On 1 件だけである。velocity や channel 状態の代表値はこの Note On から取る。position ちょうどの Note On は通常の span event window が配送するため、chase の生成イベントとしては複写しない。
-- active count が 2 以上でも multiplicity を再現しない。超過した active Note On 数を `ChaseStats::duplicate_pitch_collapsed` に計上する。この計上は chase 自体が exact-position event の存在で suppress される場合にも行い、正規化で失われた attack を silent にしない。
+- position ちょうどの attack は chase の再構成対象ではなく、通常 window の authored event である。したがって chase はそれらを書き換えず、複数の exact-position Note On があれば通常配送どおり両方 wire に出る。それらを `duplicate_pitch_collapsed` に計上してはいけない。
+- reconstruction normalization の計上対象は position より前の active attack のうち再構成で suppress されたものだけである。chase が 1 件を生成する場合は超過分 `pre_position_active - 1` を計上し、active で終わる exact-position subsequence が通常 window の attack を所有して chase を suppress する場合は、残っていた pre-position attack すべてを計上する。これにより exact-position の通常配送を二重に畳んだという偽の report と、pre-position survivor の silent loss の両方を防ぐ。
 - discontinuity 解体時の `release_all` も identity ごとに 1 件の synthetic Note Off を生成する。merge の same-key note-off priority により、この Note Off は同 offset の再発火 Note On より先に配送される。
 
 multiplicity re-fire は採用しない。MIDI 1.0 の Note Off は overlapping Note On のどれを終了させたかを識別できず、bridge が複数の Note On を再発火しても後続の Note Off 列を同じ voice multiplicity へ一意に対応づけられない。保持できる wire 表現は identity あたり 1 つの論理 note なので、再発火時にだけ multiplicity を復元すると解体不能な状態を作る。
@@ -43,6 +44,8 @@ controller state と違い、Note On は冪等な状態値ではなく attack �
 - subsequence が active で終わる場合（`On` 単独、`Off → On` など）: 通常の span event window が 1 つの論理 attack を残すので、chase は Note On を生成しない。pre-position に active overlapping Note On があっても、それらは exact-position attack に代表される normalized state へ畳まれ、`duplicate_pitch_collapsed` だけは計上する。
 - subsequence が active で終わらない場合（`On → Off` の dead-note ordering、Note Off のみなど）: whole-prefix の active count が残っていれば、position より前の最新 Note On を chase する。exact-position の通常イベントはその後に authored order で適用される。例えば pre-position sustained note に対する `On → Off` では、wire は release、pre-position note の chase、exact On、exact Off の順になり、dead pair の Off が pre-position note まで消すことを防ぐ。
 - pre-position の overlapping note が exact-position の Note Off だけを差し引いても残る場合も同様に chase する。cross-source note-off priority によりその exact Off は chase の再発火より前へ寄り、正規化後の 1 論理 note が残る。
+
+same-offset collision の優先順位は次で固定する。第一に、同一 source 内の同一 `NoteIdentity` の authored order は causal なので崩さない。これは `On → Off` の dead-note pair を反転させないことを意味する。第二に、cross-source の colliding Note Off は最初に衝突する cross-source Note On の直前へ移動し、exact Off を chase の再発火より先へ置く。第三に、無関係な event の相対順はこれらの条件を満たす範囲でのみ保つ。したがって exact Off が同 source の無関係 key（例えば `On64`）より後に書かれていても、その Off は無関係 key を越えて chase `On60` の前へ移動する。無関係 event の順序を守って exact Off を chase の後へ残すと、 survivor が wire 上で消え、bridge ledger は inactive と判断して以後の Stop release も出さない。この stuck-note loss を防ぐことを無関係な same-source ordering より優先する。
 
 この規則により、exact-position event の二重配送を避けつつ、same-position ordering で状態が終了するかどうかを whole-prefix の sounding semantics と一致させる。
 
@@ -91,5 +94,7 @@ bridge は capacity/budget 系の loss を `NodeReport::ChaseOverflow` に集約
 chase は `event_generation_matches` を通過した plan event だけを使う。bridge は span context の `plan_generation` を `PlanVault` から引き、その generation の plan prefix だけを再構成する。`PlanVault` は scheduler への install が受け入れられた plan を bridge 側で保持する authoritative keep-alive なので、due install が `run_callback` 内で適用されても、その最初の post-install span では新しい valid generation を chase できる。callback head の active-plan snapshot に依存すると、この install boundary が常に stale 判定になり、`last_ctx` 更新後は再試行されず silent loss になるため、その契約は採用しない。
 
 retired generation の event を新 generation の再構成に混ぜない fail-closed 規則は変えない。generation が一致しない event は scan 内で除外し、vault に該当 generation がなければ chase set は空である。vault lookup は固定 capacity `PLAN_VAULT_CAPACITY = 64` の bounded linear scan で、allocation しない。
+
+plan generation は node lifetime を通じた plan identity とする。`PlanVault` が hold-forever である以上、retired plan が残っていると generation だけでは plan を一意に決められない。したがって generation reuse は **同一 `Arc` の再 install に限り valid** とし、異なる `Arc` が既に vault へ保持された generation を再利用する install は scheduler へ渡す前に拒否する。legacy/unstamped install は `NodeReport::PlanGenerationConflict`、atomic scheduled group は `ScheduledControlRejectionKind::PlanGenerationConflict` を返し、どちらも Applied receipt を出さない。stamped install または stamped group item が同じ generation で既存 stamp namespace にも衝突する場合は、従来のより具体的な `ParamStampConflict` を優先する。いずれの typed rejection でも scheduler/vault/stamp へ partial effect を残さない。同一 `Arc` の再 install は vault 上 idempotent で追加 slot を消費せず、reactivation 後は同じ plan prefix を chaseできる。scheduler が live plan に対して行う same-generation different-plan rejection は残すが、bridge の vault-global rejection が retired generation collision を含む authoritative contract である。
 
 `chase_span_events` は fixed-size table と caller-provided scratch だけを使い、allocation しない。走査 cost は `O(min(prefix, CHASE_SCAN_BUDGET) * (NOTE_LEDGER_CAPACITY + CHASE_CONTROL_CAPACITY))` で bounded である。scan は discontinuity span ごとに最大 1 回で、生成された release/chase は先頭 physical call にだけ乗る。bridge の merge scratch は `ChaseStats::EVENT_CAPACITY` を含む worst-case union で確保し、well-formed な chase が construction 上 truncate しないようにする。

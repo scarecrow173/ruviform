@@ -52,7 +52,11 @@ pub const CHUNK_PLAN_RETIRE_CAPACITY: usize = crate::control::CHUNK_PLAN_VAULT_C
 /// scheduler sees the plan; overflow rejects with `false` (the caller
 /// reports `VaultExceeded` and retires the rejected `Arc` through
 /// [`Self::retire`] — a defined rejection, not a silent leak or an
-/// RT-side drop).
+/// RT-side drop). Re-installing the identical `Arc` is idempotent and
+/// does not consume another slot. A different `Arc` reusing an already
+/// retained generation is a contract violation the caller must reject
+/// before install: [`Self::for_generation`] would otherwise become
+/// ambiguous for chase.
 #[derive(Debug)]
 pub struct PlanVault {
     plans: Vec<Arc<TransportPlan<EventKind>>>,
@@ -82,18 +86,38 @@ impl PlanVault {
     }
 
     /// Keeps `plan` alive for the node's lifetime — `false` when full.
+    /// Re-installing an already retained identical `Arc` succeeds
+    /// without consuming another slot.
     ///
-    /// **RT contract:** RT-suitable — `push` within `capacity` never
-    /// re-allocates; the reject path drops only the *fresh clone*
-    /// (refcount decrement, never a destructor — some other ref always
-    /// exists because the caller just cloned).
+    /// **RT contract:** RT-suitable — the `ptr_eq` scan and `push`
+    /// within `capacity` never re-allocate; the reject path drops only
+    /// the *fresh clone* (refcount decrement, never a destructor — some
+    /// other ref always exists because the caller just cloned).
     pub fn install(&mut self, plan: Arc<TransportPlan<EventKind>>) -> bool {
+        if self.plans.iter().any(|held| Arc::ptr_eq(held, &plan)) {
+            return true;
+        }
         if self.plans.len() < self.plans.capacity() {
             self.plans.push(plan);
             true
         } else {
             false
         }
+    }
+
+    /// Whether `plan` is already retained as the identical `Arc`.
+    pub(crate) fn contains_arc(&self, plan: &Arc<TransportPlan<EventKind>>) -> bool {
+        self.plans.iter().any(|held| Arc::ptr_eq(held, plan))
+    }
+
+    /// Whether a different retained `Arc` already uses `plan`'s
+    /// generation. Generation reuse is valid only for the identical
+    /// `Arc`; accepting a different plan would make [`Self::for_generation`]
+    /// ambiguous because the vault is hold-forever.
+    pub(crate) fn generation_conflict(&self, plan: &Arc<TransportPlan<EventKind>>) -> bool {
+        self.plans
+            .iter()
+            .any(|held| held.generation == plan.generation && !Arc::ptr_eq(held, plan))
     }
 
     /// Finds a vaulted plan by generation. The transport vault is the

@@ -81,6 +81,7 @@ legacy wrapper が内部で absolute frame を計算することは許容され�
 | `FrameBaseMismatch` | non-RT enqueue | typed error |
 | `CapabilityStale` | RT drain | typed group rejection |
 | stamp generation conflict | RT drain | `CapabilityStale` と区別した typed group rejection |
+| plan generation identity conflict | RT drain | vault/group 内の異なる `Arc` reuse に対する `PlanGenerationConflict`。stamp namespace にも衝突する stamped item では `ParamStampConflict` を優先 |
 | stamp table full | RT drain | scheduled groupでは vault容量不足が先に確定するため独立した到達可能経路はない。legacy stamped install pathでは `ParamStampOverflow` を保持する |
 
 ## 受入条件との対応

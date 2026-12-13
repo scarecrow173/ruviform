@@ -456,6 +456,9 @@ pub enum ScheduledControlRejectionKind {
     },
     /// The bounded plan vault could not hold every install in the group.
     VaultExceeded,
+    /// An install reused a retained plan generation with a different
+    /// plan `Arc`; only identical-`Arc` re-install is valid.
+    PlanGenerationConflict,
     /// A plan frame base did not match the node frame base.
     FrameBaseMismatch,
     /// A stamped install named an invalidated capability generation.
@@ -508,6 +511,14 @@ pub enum NodeReport {
     /// A plan install was rejected because the [`crate::PlanVault`]
     /// is full — the scheduler never saw it.
     VaultExceeded,
+    /// A plan install was rejected because a different retained plan
+    /// `Arc` already used the same generation. Generation reuse is valid
+    /// only for the identical `Arc`; the scheduler never saw the
+    /// conflicting install, so no Applied receipt can exist for it.
+    PlanGenerationConflict {
+        /// Generation whose reuse was rejected.
+        generation: PlanGeneration,
+    },
     /// A scheduled control group was validated, committed, and its inline
     /// envelope retired on the RT side. This is resolution evidence for
     /// non-RT plan retention, not a per-item apply receipt.
@@ -1011,6 +1022,14 @@ impl PluginNodeControl {
     /// staged, queued, or counted; the installed plan and node state
     /// are untouched.
     ///
+    /// Plan generation is plan identity for the node's lifetime. Because
+    /// the RT plan vault is hold-forever, a generation already retained
+    /// for one plan `Arc` may later be reused only by the identical
+    /// `Arc`. A different `Arc` reusing it is rejected when the install
+    /// control drains with [`NodeReport::PlanGenerationConflict`] and
+    /// never reaches the scheduler; this asynchronous rejection is the
+    /// defined contract even when the original generation has retired.
+    ///
     /// # Errors
     ///
     /// [`InstallPlanError::FrameBaseMismatch`] when `plan.frame_base`
@@ -1076,6 +1095,16 @@ impl PluginNodeControl {
     /// frame plus epoch before enqueueing. Typed late rejection is Exact
     /// evidence that an item did not apply and must not be treated as an
     /// approximate application.
+    ///
+    /// Plan installs in the group follow the same lifetime generation
+    /// identity contract as [`Self::install_plan`]: reuse is valid only
+    /// for the identical `Arc`. A different-`Arc` collision, whether
+    /// against the retained vault or an earlier install in the same
+    /// group, rejects atomically. When the item is stamped and the
+    /// generation also conflicts in the stamp namespace, the existing
+    /// [`ScheduledControlRejectionKind::ParamStampConflict`] keeps its
+    /// more specific precedence; otherwise the rejection is
+    /// [`ScheduledControlRejectionKind::PlanGenerationConflict`].
     ///
     /// **RT contract:** non-RT control-surface operation. The group
     /// payload is fixed inline storage; plan references are cloned into a

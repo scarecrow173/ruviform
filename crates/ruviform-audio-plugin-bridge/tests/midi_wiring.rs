@@ -1039,6 +1039,150 @@ fn mid_callback_install_chases_valid_new_generation_plan() {
     );
 }
 
+/// Install-boundary chase uses the newly installed generation's plan
+/// *and* applies duplicate-pitch normalization there: two overlapping
+/// pre-position attacks produce one re-fire plus one observable defined
+/// loss, not two wire attacks or a silent collapse.
+#[test]
+fn mid_callback_install_duplicate_pitch_normalizes_and_reports() {
+    let mut rig = build_rig(128, false);
+    rig.control
+        .install_plan(plan_with_generation(&[(0, 0, me(note_on(60)))], 1), 0)
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+    assert_eq!(events_of(&rig.rec)[0], vec![(0, Ev::On(60))]);
+
+    rig.control
+        .install_plan(
+            plan_with_generation(
+                &[
+                    (0, 0, me(note_on_velocity(60, 100))),
+                    (10, 1, me(note_on_velocity(60, 90))),
+                ],
+                2,
+            ),
+            64,
+        )
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(calls[1], vec![], "pre-install span keeps playing");
+    assert_eq!(
+        calls[2],
+        vec![(0, Ev::Off(60)), (0, Ev::On(60))],
+        "release then one normalized duplicate-pitch chase from the newly installed generation"
+    );
+    let reports = rig.control.drain_reports();
+    assert!(
+        reports.iter().any(
+            |r| matches!(r, NodeReport::ChaseDuplicatePitchCollapsed { collapsed } if *collapsed == 1)
+        ),
+        "install-boundary duplicate normalization must be observable: {reports:?}"
+    );
+}
+
+/// Generation reuse by a different plan `Arc` is invalid even after the
+/// original generation retired: the hold-forever vault would otherwise
+/// resolve the generation ambiguously. The conflicting install is
+/// rejected before the scheduler, so no chased prefix from the retired
+/// plan can be mixed with the conflicting plan's ordinary events.
+#[test]
+fn retained_generation_reuse_by_different_plan_is_rejected() {
+    let mut rig = build_rig(64, false);
+    let plan_a = plan_with_generation(&[(0, 0, me(note_on(60)))], 1);
+    rig.control.install_plan(plan_a, 0).unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+    assert_eq!(events_of(&rig.rec)[0], vec![(0, Ev::On(60))]);
+
+    rig.control
+        .install_plan(plan_with_generation(&[], 2), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+    assert_eq!(
+        events_of(&rig.rec)[1],
+        vec![(0, Ev::Off(60))],
+        "generation 2 retires generation 1 before the conflicting reuse attempt"
+    );
+    let _ = rig.control.drain_reports();
+
+    rig.control
+        .install_plan(plan_with_generation(&[(128, 0, me(note_on(64)))], 1), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[2],
+        vec![],
+        "the conflicting generation-1 plan must never activate or mix with the retired plan"
+    );
+    let reports = rig.control.drain_reports();
+    assert!(
+        reports.iter().any(
+            |r| matches!(r, NodeReport::PlanGenerationConflict { generation } if generation.get() == 1)
+        ),
+        "the global generation conflict must be observable: {reports:?}"
+    );
+    assert!(
+        !reports.iter().any(
+            |r| matches!(r, NodeReport::Receipt(receipt) if receipt.plan_generation.get() == 1)
+        ),
+        "the conflicting install must not receive a scheduler receipt as generation 1: {reports:?}"
+    );
+    assert_eq!(
+        rig.control.status().snapshot().plan_generation_conflicts,
+        1,
+        "the rejection must remain visible even if report contents are lost"
+    );
+}
+
+/// The sole valid generation reuse is re-installing the identical plan
+/// `Arc`. Vault lookup then remains unambiguous and the reactivated
+/// generation can chase its own prefix at the install boundary.
+#[test]
+fn retained_generation_reuse_by_identical_arc_is_valid() {
+    let mut rig = build_rig(64, false);
+    let plan_a = plan_with_generation(&[(0, 0, me(note_on(60)))], 1);
+    rig.control.install_plan(Arc::clone(&plan_a), 0).unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+    assert_eq!(events_of(&rig.rec)[0], vec![(0, Ev::On(60))]);
+
+    rig.control
+        .install_plan(plan_with_generation(&[], 2), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+    assert_eq!(events_of(&rig.rec)[1], vec![(0, Ev::Off(60))]);
+
+    rig.control.install_plan(plan_a, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[2],
+        vec![(0, Ev::On(60))],
+        "identical-Arc generation reuse reactivates and chases the same unambiguous plan"
+    );
+    let reports = rig.control.drain_reports();
+    assert!(
+        !reports
+            .iter()
+            .any(|r| matches!(r, NodeReport::PlanGenerationConflict { .. })),
+        "identical-Arc reuse is not a generation conflict: {reports:?}"
+    );
+}
+
 /// An exact-position retrigger owns the wire re-fire, so chase emits no
 /// duplicate Note On; the older overlapping attack is still defined
 /// loss and must be reported.
@@ -1123,6 +1267,101 @@ fn seek_exact_position_dead_note_preserves_sustained_note() {
         calls[2],
         vec![(0, Ev::Off(60))],
         "the sustained pre-position note must still be active after the exact dead-note pair"
+    );
+}
+
+/// Multiple attacks authored exactly at the seek position are ordinary
+/// plan events, not reconstruction loss: both reach the wire unchanged
+/// and no duplicate-collapse report is emitted for them.
+#[test]
+fn seek_multiple_exact_position_ons_are_not_reported_as_collapsed() {
+    let mut rig = build_rig(64, false);
+    rig.control
+        .install_plan(
+            plan_with(&[
+                (64, 1, me(note_on_velocity(60, 80))),
+                (64, 2, me(note_on_velocity(60, 90))),
+            ]),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(64, base())), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[1],
+        vec![(0, Ev::On(60)), (0, Ev::On(60))],
+        "ordinary exact-position attacks remain authored wire events"
+    );
+    let reports = rig.control.drain_reports();
+    assert!(
+        !reports
+            .iter()
+            .any(|r| matches!(r, NodeReport::ChaseDuplicatePitchCollapsed { .. })),
+        "ordinarily delivered exact-position attacks are not reconstruction loss: {reports:?}"
+    );
+}
+
+/// A surviving pre-position duplicate must remain sound when the exact
+/// off is not the first same-tick plan event. The exact off's priority
+/// over the chased re-fire outranks authored order relative to the
+/// unrelated same-source key.
+#[test]
+fn seek_exact_position_off_after_unrelated_key_preserves_chased_survivor() {
+    let mut rig = build_rig(64, false);
+    rig.control
+        .install_plan(
+            plan_with(&[
+                (0, 0, me(note_on_velocity(60, 100))),
+                (10, 1, me(note_on_velocity(60, 90))),
+                (64, 2, me(note_on(64))),
+                (64, 3, me(note_off(60))),
+            ]),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+    assert_eq!(
+        events_of(&rig.rec)[0],
+        vec![(0, Ev::On(60)), (10, Ev::On(60))]
+    );
+
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(64, base())), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+
+    let calls = events_of(&rig.rec);
+    assert_eq!(
+        calls[1],
+        vec![
+            (0, Ev::Off(60)),
+            (0, Ev::Off(60)),
+            (0, Ev::On(60)),
+            (0, Ev::On(64)),
+        ],
+        "both offs must land before the chased survivor despite the unrelated authored On64"
+    );
+
+    rig.control.request(TransportCommand::Stop, 0).unwrap();
+    feed(&mut rig.rt, rig.src_out, 64);
+    rig.rt.process(64, &RtContext::mint()).expect("process");
+    let calls = events_of(&rig.rec);
+    assert!(
+        calls[2].contains(&(0, Ev::Off(60))),
+        "the chased survivor must still be active enough for Stop to release it: {:?}",
+        calls[2]
     );
 }
 
