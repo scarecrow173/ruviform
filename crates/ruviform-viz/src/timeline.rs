@@ -184,6 +184,92 @@ impl FrameGrid {
     pub fn frame_at(&self, sample: i64) -> i64 {
         (sample - self.first_start).div_euclid(self.hop as i64)
     }
+
+    // Number of stored starts <= sample, after validating the grid. Invert
+    // the progression instead of multiplying a potentially huge index by hop.
+    // The signed sample offsets fit in i128 even for i64::MIN and u64::MAX.
+    fn stored_starts_through(&self, sample: i128, frame_count: u64) -> u64 {
+        let offset = sample - i128::from(self.first_start);
+        let count = offset.div_euclid(i128::from(self.hop)) + 1;
+        // Negative counts mean the sample precedes frame zero.
+        u64::try_from(count.min(i128::from(frame_count))).unwrap_or(0)
+    }
+
+    /// Stored frame indices in `0..frame_count` whose windows overlap
+    /// `samples` by a positive length. Both ranges are half-open.
+    ///
+    /// An empty result is anchored at the first stored frame ending strictly
+    /// after `samples.start`, or at `frame_count` if none does. This also
+    /// applies to zero-length queries. With no stored frames, returns `0..0`.
+    ///
+    /// **RT contract:** non-RT only. Constant time, no allocation.
+    ///
+    /// # Errors
+    /// [`VizError::Invalid`] for zero `window`, zero `hop`, or reversed
+    /// `samples`, even when `frame_count` is zero.
+    ///
+    /// # Examples
+    /// Only fall back to a display frame when the exact range is empty:
+    ///
+    /// ```
+    /// use ruviform_viz::FrameGrid;
+    ///
+    /// let grid = FrameGrid::new(2, 4, 0)?;
+    /// let samples = 2..4; // gap between [0, 2) and [4, 6)
+    /// let hits = grid.intersecting_frames(samples.clone(), 3)?;
+    /// assert_eq!(hits, 1..1);
+    /// let display = if hits.is_empty() {
+    ///     grid.frame_at_clamped(samples.start, 3)?.map(|i| i..i + 1)
+    /// } else {
+    ///     Some(hits)
+    /// };
+    /// assert_eq!(display, Some(0..1));
+    /// # Ok::<(), ruviform_viz::VizError>(())
+    /// ```
+    pub fn intersecting_frames(
+        &self,
+        samples: std::ops::Range<u64>,
+        frame_count: u64,
+    ) -> Result<std::ops::Range<u64>> {
+        let grid = Self::new(self.window, self.hop, self.first_start)?;
+        if samples.start > samples.end {
+            return Err(VizError::Invalid("samples"));
+        }
+        if frame_count == 0 {
+            return Ok(0..0);
+        }
+
+        // Skip windows ending <= s, i.e. starting <= s - window.
+        let cutoff = i128::from(samples.start) - i128::from(grid.window);
+        let first = grid.stored_starts_through(cutoff, frame_count);
+        if samples.is_empty() {
+            return Ok(first..first);
+        }
+        // Include only starts < e. Subtract in the widened domain.
+        let end = grid.stored_starts_through(i128::from(samples.end) - 1, frame_count);
+        Ok(first..end.max(first))
+    }
+
+    /// Latest stored frame starting at or before `sample`, clamped to the
+    /// first or last stored index. Returns `None` if `frame_count == 0`.
+    ///
+    /// This display fallback does not require window coverage: in a gap it
+    /// selects the preceding frame. For actual overlap, use
+    /// [`Self::intersecting_frames`].
+    ///
+    /// **RT contract:** non-RT only. Constant time, no allocation.
+    ///
+    /// # Errors
+    /// [`VizError::Invalid`] for zero `window` or zero `hop`, even when
+    /// `frame_count` is zero.
+    pub fn frame_at_clamped(&self, sample: u64, frame_count: u64) -> Result<Option<u64>> {
+        let grid = Self::new(self.window, self.hop, self.first_start)?;
+        if frame_count == 0 {
+            return Ok(None);
+        }
+        let count = grid.stored_starts_through(i128::from(sample), frame_count);
+        Ok(Some(count.saturating_sub(1)))
+    }
 }
 
 /// A visible span on one axis mapped to pixels.
@@ -539,5 +625,188 @@ mod tests {
         assert_eq!(hit_test(&items, 4.0, 1.5), Some(1));
         assert_eq!(hit_test(&items, 1.0, 0.5), Some(0));
         assert_eq!(hit_test(&items, 3.0, 0.5), None);
+    }
+
+    #[test]
+    fn validates_public_fields_and_range_before_empty_storage() {
+        let mut grid = FrameGrid {
+            window: 0,
+            hop: 0,
+            first_start: 0,
+        };
+        let reversed = std::ops::Range { start: 2, end: 1 };
+        assert!(matches!(
+            grid.intersecting_frames(reversed.clone(), 0),
+            Err(VizError::Invalid("window"))
+        ));
+        assert!(matches!(
+            grid.frame_at_clamped(0, 0),
+            Err(VizError::Invalid("window"))
+        ));
+        grid.window = 1;
+        assert!(matches!(
+            grid.intersecting_frames(reversed.clone(), 0),
+            Err(VizError::Invalid("hop"))
+        ));
+        assert!(matches!(
+            grid.frame_at_clamped(0, 0),
+            Err(VizError::Invalid("hop"))
+        ));
+        grid.hop = 1;
+        assert!(matches!(
+            grid.intersecting_frames(reversed, 0),
+            Err(VizError::Invalid("samples"))
+        ));
+        assert_eq!(grid.intersecting_frames(0..1, 0).unwrap(), 0..0);
+        assert_eq!(grid.frame_at_clamped(0, 0).unwrap(), None);
+    }
+
+    #[test]
+    fn distinguishes_overlap_empty_queries_and_display_fallback() {
+        let grid = FrameGrid::new(4, 2, -2).unwrap();
+        assert_eq!(grid.intersecting_frames(0..2, 4).unwrap(), 0..2);
+        assert_eq!(grid.intersecting_frames(2..3, 4).unwrap(), 1..3);
+        assert_eq!(grid.intersecting_frames(3..3, 4).unwrap(), 1..1);
+        assert_eq!(grid.frame_at_clamped(3, 4).unwrap(), Some(2));
+
+        let grid = FrameGrid::new(2, 5, 3).unwrap();
+        assert_eq!(grid.intersecting_frames(0..3, 2).unwrap(), 0..0);
+        assert_eq!(grid.frame_at_clamped(0, 2).unwrap(), Some(0));
+        assert_eq!(grid.intersecting_frames(5..8, 2).unwrap(), 1..1);
+        assert_eq!(grid.frame_at_clamped(7, 2).unwrap(), Some(0));
+        assert_eq!(grid.frame_at_clamped(8, 2).unwrap(), Some(1));
+        assert_eq!(grid.intersecting_frames(10..20, 2).unwrap(), 2..2);
+        assert_eq!(grid.frame_at_clamped(20, 2).unwrap(), Some(1));
+    }
+
+    #[test]
+    fn handles_extreme_offsets_and_counts_without_forming_frame_products() {
+        let max = u64::MAX;
+        let grid = FrameGrid::new(1, 1, 0).unwrap();
+        assert_eq!(
+            grid.intersecting_frames(max - 1..max, max).unwrap(),
+            max - 1..max
+        );
+        assert_eq!(grid.frame_at_clamped(max, max).unwrap(), Some(max - 1));
+
+        let grid = FrameGrid::new(1, 1, i64::MIN).unwrap();
+        let zero = i64::MIN.unsigned_abs();
+        assert_eq!(grid.intersecting_frames(0..1, max).unwrap(), zero..zero + 1);
+        assert_eq!(
+            grid.intersecting_frames(max - 1..max, max).unwrap(),
+            max..max
+        );
+        assert_eq!(grid.frame_at_clamped(max, max).unwrap(), Some(max - 1));
+
+        // The offset exceeds u64::MAX but the quotient is a stored index.
+        let grid = FrameGrid::new(1, 2, i64::MIN).unwrap();
+        let index = 3 * (1_u64 << 62) - 1;
+        let hits = grid.intersecting_frames(max - 1..max, max).unwrap();
+        assert_eq!(hits, index..index + 1);
+        assert_eq!(grid.frame_at_clamped(max, max).unwrap(), Some(index));
+
+        let grid = FrameGrid::new(max, max, i64::MIN).unwrap();
+        let edge = max / 2;
+        assert_eq!(grid.intersecting_frames(edge - 1..edge, max).unwrap(), 0..1);
+        assert_eq!(grid.intersecting_frames(edge..max, max).unwrap(), 1..2);
+        assert_eq!(grid.frame_at_clamped(max, max).unwrap(), Some(1));
+
+        let grid = FrameGrid::new(max, 1, i64::MAX).unwrap();
+        assert_eq!(
+            grid.intersecting_frames(max - 1..max, max).unwrap(),
+            0..zero
+        );
+        assert_eq!(grid.frame_at_clamped(max, max).unwrap(), Some(zero));
+    }
+
+    fn compare_with_scan(grid: FrameGrid, n: u64) {
+        let start = |i: u64| i128::from(grid.first_start) + i128::from(i) * i128::from(grid.hop);
+        let end = |i: u64| start(i) + i128::from(grid.window);
+        for s in 0..=16 {
+            let left = i128::from(s);
+            let anchor = (0..n).find(|&i| end(i) > left).unwrap_or(n);
+            let latest = (0..n).rev().find(|&i| start(i) <= left).unwrap_or(0);
+            assert_eq!(
+                grid.frame_at_clamped(s, n).unwrap(),
+                (n > 0).then_some(latest),
+                "{grid:?}, n={n}, sample={s}"
+            );
+            for e in s..=16 {
+                let right = i128::from(e);
+                let last = (0..n)
+                    .rev()
+                    .find(|&i| start(i).max(left) < end(i).min(right));
+                let expected = anchor..last.map_or(anchor, |i| i + 1);
+                assert_eq!(
+                    grid.intersecting_frames(s..e, n).unwrap(),
+                    expected,
+                    "{grid:?}, n={n}, samples={s}..{e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn exhaustive_small_grids_match_window_scan() {
+        for first_start in -6..=6 {
+            for window in 1..=7 {
+                for hop in 1..=8 {
+                    let grid = FrameGrid::new(window, hop, first_start).unwrap();
+                    for n in 0..=7 {
+                        compare_with_scan(grid, n);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uncentered_and_centered_queries_preserve_empty_intersections() {
+        let time = SampleTimebase::new(48_000).unwrap();
+        let sample = |seconds| time.seconds_to_sample(seconds);
+        let grid = FrameGrid::new(2048, 1024, 0).unwrap();
+        assert_eq!(
+            grid.intersecting_frames(sample(10.0)..sample(20.0), 2000)
+                .unwrap(),
+            467..938
+        );
+        assert_eq!(
+            grid.intersecting_frames(48_000..48_000, 2000).unwrap(),
+            45..45
+        );
+        assert_eq!(grid.frame_at_clamped(48_000, 2000).unwrap(), Some(46));
+        assert_eq!(
+            grid.intersecting_frames(48_000..96_000, 10).unwrap(),
+            10..10
+        );
+        assert_eq!(grid.frame_at_clamped(48_000, 10).unwrap(), Some(9));
+
+        let centered = FrameGrid::new(2048, 1024, -1024).unwrap();
+        assert_eq!(
+            centered.intersecting_frames(0..sample(1.0), 2000).unwrap(),
+            0..48
+        );
+        assert_eq!(
+            centered.intersecting_frames(48_000..48_000, 2000).unwrap(),
+            46..46
+        );
+        assert_eq!(centered.frame_at_clamped(48_000, 2000).unwrap(), Some(47));
+    }
+
+    #[test]
+    fn touching_edges_are_excluded_even_with_a_maximum_hop() {
+        let dense = FrameGrid::new(4, 2, 0).unwrap();
+        assert_eq!(dense.intersecting_frames(4..6, 10).unwrap(), 1..3);
+        let sparse = FrameGrid::new(2, 4, 0).unwrap();
+        assert_eq!(sparse.intersecting_frames(2..4, 10).unwrap(), 1..1);
+        let edge = 1_u64 << 63;
+        let grid = FrameGrid::new(1, u64::MAX, i64::MIN).unwrap();
+        assert_eq!(
+            grid.intersecting_frames(edge - 1..edge, u64::MAX).unwrap(),
+            1..2
+        );
+        let grid = FrameGrid::new(1, 1, i64::MIN).unwrap();
+        let n = u64::MAX;
+        assert_eq!(grid.intersecting_frames(n - 1..n, n).unwrap(), n..n);
     }
 }
