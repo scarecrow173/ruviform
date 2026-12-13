@@ -47,8 +47,8 @@ use ruviform_plugin_core::{
     BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, CapabilityGeneration,
     ControlChunkCallScratch, ControlChunkPlan, ControlInterpolation, ControlShape, Event,
     EventKind, EventList, FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1, FrameRingDiagnosticsRecord,
-    FrameRingEndpointIdentity, HostInput, HostOutput, ParamEvent, ParamId, ParamValue,
-    ResolvedControlSegment, TransportInfo, materialize_control_chunk_call,
+    FrameRingEndpointIdentity, HostInput, HostOutput, MERGE_ORDER_SCRATCH_U16_LEN, ParamEvent,
+    ParamId, ParamValue, ResolvedControlSegment, TransportInfo, materialize_control_chunk_call,
 };
 use ruviform_plugin_core::{
     ChaseStats, build_call_event_list, call_transport_info, calls_for_span, chase_span_events,
@@ -259,6 +259,8 @@ struct CallSink<'a, 'io> {
     /// Merge-output provenance scratch — each emitted event's source
     /// index (the note-off-priority collision pass's input).
     src_scratch: &'a mut [u8],
+    /// Explicit fixed-size ordering solver scratch for the merge.
+    order_scratch: &'a mut [u16],
     /// `NoteLedger::drain_evicted` emission scratch (`MidiEvent`s) —
     /// synthetic offs owed by capacity-evicted keys.
     evict_midi: &'a mut [MidiEvent],
@@ -704,14 +706,19 @@ impl CallSink<'_, '_> {
     /// Merges the ordered call sources into the call scratch.
     /// Over-budget scratch is defined truncation inside the merge —
     /// the retained prefix is delivered and the shortfall is counted
-    /// on [`Counter::EventMergeTruncated`]; `TooManySources` is the
-    /// only rejection and yields an empty delivery plus `overflow`.
+    /// on [`Counter::EventMergeTruncated`]. Solver overflow is not
+    /// event loss: oversized constrained same-offset runs remain in
+    /// stable order and are counted on
+    /// [`Counter::EventMergeOrderingOverflow`]. Merge API rejections
+    /// are unreachable with the node's fixed source count/scratch but
+    /// still fail closed to empty delivery plus `overflow`.
     ///
     /// **RT contract:** RT-suitable — bounded, no allocation.
     fn merge_window<'a>(
         sources: &[&[Event]],
         scratch: &'a mut [Event],
         src_scratch: &mut [u8],
+        order_scratch: &mut [u16],
         status: &NodeStatus,
         overflow: &mut bool,
     ) -> &'a mut [Event] {
@@ -724,6 +731,7 @@ impl CallSink<'_, '_> {
             GENERATED_SOURCES,
             scratch,
             src_scratch,
+            order_scratch,
         ) {
             if outcome.truncated > 0 {
                 // Partial delivery still ran — the incident is
@@ -732,6 +740,16 @@ impl CallSink<'_, '_> {
                 *overflow = true;
                 status.bump_by(Counter::EventMergeTruncated, outcome.truncated as u64);
             }
+            if outcome.ordering_overflow > 0 {
+                status.bump_by(
+                    Counter::EventMergeOrderingOverflow,
+                    outcome.ordering_overflow as u64,
+                );
+            }
+            status.bump_by(
+                Counter::EventMergeFailSafeSacrificed,
+                outcome.fail_safe_sacrificed as u64,
+            );
             outcome.events
         } else {
             *overflow = true;
@@ -905,6 +923,7 @@ impl CallSink<'_, '_> {
             &sources,
             &mut *self.scratch,
             &mut *self.src_scratch,
+            &mut *self.order_scratch,
             self.status,
             &mut overflow,
         );
@@ -1071,6 +1090,7 @@ pub struct PluginNode {
     bus_out: Vec<BusMeta>,
     event_scratch: Vec<Event>,
     event_src_scratch: Vec<u8>,
+    event_order_scratch: Vec<u16>,
     plan_scratch: Vec<Event>,
     live_scratch: Vec<Event>,
     sort_scratch: Vec<Event>,
@@ -1226,6 +1246,7 @@ impl PluginNode {
             bus_out,
             event_scratch: vec![event_seed; merge_capacity],
             event_src_scratch: vec![0; merge_capacity],
+            event_order_scratch: vec![0; MERGE_ORDER_SCRATCH_U16_LEN],
             plan_scratch: vec![event_seed; per_span],
             live_scratch: vec![event_seed; per_span],
             sort_scratch: vec![event_seed; per_span],
@@ -1789,6 +1810,7 @@ impl GraphProcessor for PluginNode {
                 release_midi: &mut self.release_midi,
                 release_events: &mut self.release_events,
                 src_scratch: &mut self.event_src_scratch,
+                order_scratch: &mut self.event_order_scratch,
                 evict_midi: &mut self.evict_midi,
                 evict_events: &mut self.evict_events,
                 chase_scratch: &mut self.chase_scratch,

@@ -44,6 +44,12 @@ pub struct NodeStatus {
     /// truncation — the amount, not just the incident (which
     /// `event_scratch_overflows` still counts once per call).
     event_merge_truncated: AtomicU64,
+    /// Merged events delivered in stable order because their same-offset
+    /// run exceeded the ordering solver's documented hard bound.
+    event_merge_ordering_overflow: AtomicU64,
+    /// Cross-source note fail-safe ordering edges sacrificed by the
+    /// solver's defined cycle fallback.
+    event_merge_fail_safe_sacrificed: AtomicU64,
     /// Mirrored [`InputStage`] counters — stored whole, never
     /// incremented (the stage is the authority).
     input_mapped: AtomicU64,
@@ -153,6 +159,12 @@ pub struct NodeStatusSnapshot {
     /// Events `merge_call_events` truncated to fit the per-call
     /// scratch — cumulative, observable loss.
     pub event_merge_truncated: u64,
+    /// Merged events delivered in stable order because their same-offset
+    /// run exceeded the ordering solver's documented hard bound.
+    pub event_merge_ordering_overflow: u64,
+    /// Cross-source note fail-safe ordering edges sacrificed by the
+    /// solver's defined cycle fallback.
+    pub event_merge_fail_safe_sacrificed: u64,
     /// structural invalidationが及ぶ最大 capability generation（0 = なし）。
     pub param_capability_invalidated_through: u64,
     /// invalidation済み stampのためRT適用を抑止した parameter event数。
@@ -283,6 +295,8 @@ impl NodeStatus {
             Counter::ChaseOverflow => &self.chase_overflows,
             Counter::LedgerOverflow => &self.ledger_overflows,
             Counter::EventMergeTruncated => &self.event_merge_truncated,
+            Counter::EventMergeOrderingOverflow => &self.event_merge_ordering_overflow,
+            Counter::EventMergeFailSafeSacrificed => &self.event_merge_fail_safe_sacrificed,
             Counter::StaleEpochControl => &self.stale_epoch_controls,
             Counter::StaleParamEvent => &self.stale_param_events,
             Counter::ParamStampConflict => &self.param_stamp_conflicts,
@@ -326,6 +340,8 @@ impl NodeStatus {
             ledger_overflows: load(&self.ledger_overflows),
             stale_epoch_controls: load(&self.stale_epoch_controls),
             event_merge_truncated: load(&self.event_merge_truncated),
+            event_merge_ordering_overflow: load(&self.event_merge_ordering_overflow),
+            event_merge_fail_safe_sacrificed: load(&self.event_merge_fail_safe_sacrificed),
             param_capability_invalidated_through: load(&self.param_capability_invalidated_through),
             stale_param_events: load(&self.stale_param_events),
             param_stamp_conflicts: load(&self.param_stamp_conflicts),
@@ -379,6 +395,8 @@ pub(crate) enum Counter {
     ChaseOverflow,
     LedgerOverflow,
     EventMergeTruncated,
+    EventMergeOrderingOverflow,
+    EventMergeFailSafeSacrificed,
     StaleEpochControl,
     StaleParamEvent,
     ParamStampConflict,

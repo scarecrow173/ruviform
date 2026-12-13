@@ -2354,8 +2354,14 @@ mod tests {
         let sources = delivery.merge_sources();
         let mut merge_out = priming_scratch::<16>();
         let mut src_scratch = [0_u8; 16];
-        let outcome = crate::merge_call_events(&sources, &mut merge_out, &mut src_scratch)
-            .expect("two bounded sources");
+        let mut order_scratch = vec![0u16; crate::MERGE_ORDER_SCRATCH_U16_LEN];
+        let outcome = crate::merge_call_events(
+            &sources,
+            &mut merge_out,
+            &mut src_scratch,
+            &mut order_scratch,
+        )
+        .expect("two bounded sources");
         assert_eq!(outcome.truncated, 0);
         let offset_zero: Vec<Event> = outcome
             .events

@@ -92,6 +92,7 @@ mod event;
 mod frame_ring_diagnostics;
 mod l1_artifact;
 mod lifecycle;
+mod merge_order;
 mod param;
 mod param_snapshot;
 mod param_write;
@@ -138,8 +139,9 @@ pub use descriptor::{
     ProvenanceAuthority, ProvenanceField, sha256_hex,
 };
 pub use event::{
-    Event, EventKind, EventList, MAX_MERGE_SOURCES, MergeError, MergeOutcome, ParamEvent,
-    merge_call_events, merge_call_events_with_generated_sources, sort_events_by_frame_offset,
+    Event, EventKind, EventList, MAX_MERGE_SOURCES, MAX_SOLVED_SAME_OFFSET_RUN,
+    MERGE_ORDER_SCRATCH_U16_LEN, MergeError, MergeOutcome, ParamEvent, merge_call_events,
+    merge_call_events_with_generated_sources, sort_events_by_frame_offset,
 };
 pub use frame_ring_diagnostics::{
     FRAME_RING_DIAGNOSTICS_BATCH_CAPACITY, FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY,

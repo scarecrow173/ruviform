@@ -25,7 +25,8 @@ use ruviform_audio_core::midi_input::{
 };
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_audio_plugin_bridge::{
-    AttachConfig, AttachError, InputConfig, InputTx, NodeReport, PluginNodeFactory, attach,
+    AttachConfig, AttachError, InputConfig, InputTx, MAX_NODE_EVENTS_PER_SPAN, NodeReport,
+    PluginNodeFactory, attach,
 };
 use ruviform_graph::{
     Activation, Availability, ConnDef, Direction, EdgeDelay, GraphBuilder, Multiplicity, NodeDef,
@@ -559,6 +560,37 @@ fn input_leg_rejects_zero_capacity() {
     assert!(matches!(
         attach(&mut host, handle, &cfg),
         Err(AttachError::InputConfig)
+    ));
+}
+
+/// An arbitrary `u32` span-event budget is not accepted into the RT
+/// merge path: over-bound values are a typed attach rejection.
+#[test]
+fn attach_rejects_span_event_budget_above_rt_bound() {
+    let calls = Arc::new(Mutex::new(Recording::new()));
+    let mut host = PluginHost::new();
+    host.register_factory(Box::new(RecFactory { rec: calls }));
+    let HostReply::Instantiated { handle } = host
+        .execute(HostCommand::Instantiate {
+            plugin_id: DESCRIPTOR.id.to_owned(),
+        })
+        .unwrap()
+    else {
+        panic!("Instantiate")
+    };
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    let mut cfg = attach_config(128, None);
+    cfg.budget = ScheduleBudget::new(64, MAX_NODE_EVENTS_PER_SPAN + 1, 16, 4096);
+    host.execute(HostCommand::Activate {
+        handle,
+        config: cfg.process_config,
+    })
+    .unwrap();
+    host.execute(HostCommand::StartProcessing { handle })
+        .unwrap();
+    assert!(matches!(
+        attach(&mut host, handle, &cfg),
+        Err(AttachError::BudgetConfig)
     ));
 }
 
