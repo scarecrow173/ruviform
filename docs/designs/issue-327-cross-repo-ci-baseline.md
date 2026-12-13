@@ -9,7 +9,6 @@ owners: []
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/327"
-    - "docs/specs/issue-327-cross-repo-ci-baseline.md"
   changes:
     added:
       - type: "directory"
@@ -19,11 +18,9 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-327-cross-repo-ci-baseline.md"
+  implements: []
   implemented-by: []
   depends-on:
-    - "docs/discovery/issue-327-cross-repo-ci-baseline.md"
     - "docs/adr/cross-repo-ci-revision.md"
   blocks: []
   supersedes: []
@@ -32,12 +29,10 @@ relations:
     - "docs/discovery/issue-219-consumer-cross-repo-ci.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-327-cross-repo-ci-baseline.md"
+  derives-from: []
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-327-cross-repo-ci-baseline.md"
+  verified-by: []
   references:
     - "https://docs.github.com/en/rest/actions/workflow-runs"
     - "https://docs.github.com/en/rest/actions/workflow-jobs"

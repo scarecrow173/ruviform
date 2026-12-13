@@ -9,7 +9,6 @@ owners: []
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/294"
-    - "docs/specs/issue-294-gui-contract-lane-wiring.md"
   changes:
     added: []
     modified:
@@ -23,26 +22,21 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-294-gui-contract-lane-wiring.md"
+  implements: []
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-294-gui-contract-lane-wiring.md"
     - "docs/designs/issue-294-cross-consumer-candidate-gate.md"
   blocks: []
   supersedes: []
   superseded-by: []
   related:
     - "docs/designs/issue-390-driver-contract-lab.md"
-    - "docs/test-specs/issue-294-gui-contract-lane-wiring.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-294-gui-contract-lane-wiring.md"
+  derives-from: []
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-294-gui-contract-lane-wiring.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/390"
   defers: []

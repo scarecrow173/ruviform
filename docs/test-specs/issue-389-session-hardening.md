@@ -18,8 +18,7 @@ relations:
     generated: []
   implements: []
   implemented-by: []
-  depends-on:
-    - "docs/designs/issue-389-session-hardening.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
@@ -27,12 +26,9 @@ relations:
     - "docs/test-specs/issue-388-389-native-dock-contract.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/designs/issue-389-session-hardening.md"
+  derives-from: []
   derived-by: []
-  verifies:
-    - "docs/designs/issue-389-session-hardening.md"
-    - "docs/specs/issue-389-session-hardening.md"
+  verifies: []
   verified-by: []
   references: []
   defers: []

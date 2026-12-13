@@ -26,13 +26,10 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-313-real-os-input-driver.md"
+  implements: []
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-313-real-os-input-driver.md"
     - "docs/designs/issue-313-real-os-input-driver-design.md"
-    - "docs/test-specs/issue-313-windows-pointer-smoke.md"
   blocks: []
   supersedes: []
   superseded-by: []
@@ -42,8 +39,7 @@ relations:
   refined-by: []
   derives-from: []
   derived-by: []
-  verifies:
-    - "docs/specs/issue-313-real-os-input-driver.md"
+  verifies: []
   verified-by: []
   references: []
   defers: []

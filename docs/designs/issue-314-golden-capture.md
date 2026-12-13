@@ -47,8 +47,7 @@ relations:
     - "docs/designs/issue-314-golden-core.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-314-golden-capture.md"
+  verified-by: []
   references: []
   defers: []
   deferred-by: []

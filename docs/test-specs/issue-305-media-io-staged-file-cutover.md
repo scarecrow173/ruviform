@@ -7,8 +7,7 @@ created: "2026-11-07"
 updated: "2026-11-07"
 owners: []
 relations:
-  source:
-    - "docs/specs/issue-305-media-io-staged-file-cutover.md"
+  source: []
   changes:
     added: []
     modified:
@@ -34,8 +33,7 @@ relations:
   derives-from:
     - "docs/designs/issue-305-media-io-staged-file-cutover.md"
   derived-by: []
-  verifies:
-    - "docs/specs/issue-305-media-io-staged-file-cutover.md"
+  verifies: []
   verified-by: []
   references: []
   defers: []

@@ -31,7 +31,6 @@ relations:
   superseded-by: []
   related:
     - "docs/plans/issue-629-wasapi-endpoint.md"
-    - "docs/test-specs/issue-629-wasapi-endpoint.md"
     - "docs/discovery/issue-629-virtual-endpoint-survey.md"
     - "POLICIES.md"
   refines: []

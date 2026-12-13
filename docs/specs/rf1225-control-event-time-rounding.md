@@ -14,10 +14,8 @@ relations:
     - "https://github.com/scarecrow173/ruviform/issues/1225"
   depends-on:
     - "docs/specs/issue-186-param-control-events.md"
-  verified-by:
-    - "docs/test-specs/rf1225-control-event-time-rounding.md"
+  verified-by: []
   references:
-    - "docs/discovery/rf1225-control-rounding-inventory.md"
     - "docs/designs/rf1225-control-rounding-contract-judgment.md"
 metadata:
   issue: 1225

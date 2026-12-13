@@ -22,8 +22,6 @@ relations:
       - type: "file"
         path: "evidence/rf313-os-capability-matrix/verdict-windows.json"
       - type: "file"
-        path: "docs/test-specs/issue-313-windows-realos-smoke.md"
-      - type: "file"
         path: "docs/plans/issue-313-windows-realos-smoke.md"
       - type: "file"
         path: "docs/tasks/issue-313-windows-realos-smoke.md"
@@ -44,7 +42,6 @@ relations:
   depends-on:
     - "docs/specs/issue-313-windows-realos-smoke.md"
     - "docs/specs/issue-479-keyboard-value-controls.md"
-    - "docs/specs/issue-451-keyboard-tab-nav.md"
   blocks: []
   supersedes: []
   superseded-by: []
@@ -58,8 +55,7 @@ relations:
     - "docs/specs/issue-313-windows-realos-smoke.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-313-windows-realos-smoke.md"
+  verified-by: []
   references: []
   defers: []
   deferred-by: []

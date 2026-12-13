@@ -34,8 +34,7 @@ relations:
   derives-from: []
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-277-observability-core-source-tests.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/289"
     - "https://github.com/scarecrow173/ruviform/issues/278"

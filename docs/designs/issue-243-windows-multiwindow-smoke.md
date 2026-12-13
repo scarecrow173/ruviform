@@ -46,7 +46,6 @@ relations:
   superseded-by: []
   related:
     - "docs/designs/issue-243-gpui-realwin-windows.md"
-    - "docs/designs/issue-313-windows-pointer-smoke.md"
     - "docs/designs/issue-181-multi-window.md"
     - "docs/designs/issue-182-dock-tree.md"
   refines: []

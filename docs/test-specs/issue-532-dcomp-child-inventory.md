@@ -28,8 +28,6 @@ relations:
   superseded-by: []
   related:
     - "docs/test-specs/issue-532-child-inventory.md"
-    - "docs/specs/issue-532-child-inventory.md"
-    - "docs/discovery/issue-532-child-inventory.md"
     - "docs/specs/issue-532-dcomp-residual.md"
     - "docs/discovery/issue-532-dcomp-residual.md"
     - "docs/test-specs/issue-532-dcomp-residual.md"

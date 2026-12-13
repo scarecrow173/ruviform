@@ -19,8 +19,7 @@ relations:
   implements: []
   implemented-by:
     - "docs/impl/ir/issue-562-cb-poc.md"
-  depends-on:
-    - "docs/specs/issue-562-cb-poc.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
@@ -29,11 +28,9 @@ relations:
     - "../../POLICIES.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/designs/issue-562-cb-poc-design.md"
+  derives-from: []
   derived-by: []
-  verifies:
-    - "docs/specs/issue-562-cb-poc.md"
+  verifies: []
   verified-by: []
   references: []
   defers: []

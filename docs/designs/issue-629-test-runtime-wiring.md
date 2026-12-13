@@ -9,7 +9,6 @@ owners:
   - "scarecrow173"
 relations:
   source:
-    - "docs/specs/issue-629-test-runtime-wiring.md"
     - "docs/specs/issue-629-virtual-endpoint-lane.md"
     - "docs/designs/issue-629-virtual-endpoint-lane.md"
     - "docs/designs/issue-629-wasapi-endpoint.md"
@@ -25,11 +24,9 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-629-test-runtime-wiring.md"
+  implements: []
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-629-test-runtime-wiring.md"
     - "docs/specs/issue-629-virtual-endpoint-lane.md"
     - "docs/designs/issue-629-virtual-endpoint-lane.md"
   blocks: []
@@ -38,16 +35,13 @@ relations:
   related:
     - "docs/plans/issue-629-test-runtime-wiring.md"
     - "docs/tasks/issue-629-test-runtime-wiring.md"
-    - "docs/test-specs/issue-629-test-runtime-wiring.md"
     - "docs/discovery/issue-629-virtual-endpoint-survey.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-629-test-runtime-wiring.md"
+  derives-from: []
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-629-test-runtime-wiring.md"
+  verified-by: []
   references:
     - "docs/adr/public-enum-non-exhaustive-policy.md"
   defers: []

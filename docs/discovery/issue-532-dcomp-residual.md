@@ -23,7 +23,6 @@ relations:
   implemented-by: []
   depends-on:
     - "docs/discovery/issue-839-gpui-dcomp.md"
-    - "docs/discovery/issue-532-child-inventory.md"
     - "docs/discovery/issue-532-band-escape.md"
   blocks: []
   supersedes: []

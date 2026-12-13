@@ -41,12 +41,10 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-305-media-io-staged-file-cutover.md"
+  implements: []
   implemented-by:
     - "docs/plans/issue-305-media-io-staged-file-cutover.md"
   depends-on:
-    - "docs/specs/issue-305-media-io-staged-file-cutover.md"
     - "docs/designs/issue-295-io-file-staged-publish.md"
     - "docs/designs/issue-296-io-file-os-backend.md"
     - "docs/designs/ruviform-architecture-design-baseline.md"
@@ -55,11 +53,9 @@ relations:
   superseded-by: []
   related:
     - "docs/adr/issue-191-pcm-wav-output-backend-ruviform-io-wav-crate-mediasink-port-staged-pub.md"
-    - "docs/designs/issue-198-sequential-offline-render.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-305-media-io-staged-file-cutover.md"
+  derives-from: []
   derived-by: []
   verifies: []
   verified-by: []

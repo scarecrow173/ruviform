@@ -10,7 +10,6 @@ relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/630"
     - "docs/specs/issue-630-test-plugin-suite.md"
-    - "docs/specs/issue-630-fault-modes.md"
   changes:
     modified:
       - type: "file"
@@ -36,11 +35,9 @@ relations:
     - "docs/designs/issue-630-consumer-oracle.md"
   depends-on:
     - "docs/specs/issue-630-test-plugin-suite.md"
-    - "docs/specs/issue-630-fault-modes.md"
     - "POLICIES.md"
   related:
     - "docs/specs/issue-630-test-plugin-suite.md"
-    - "docs/test-specs/issue-630-test-plugin-suite.md"
     - "evidence/rf630/consumer-oracle-verification.md"
     - "evidence/rf630/consumer-oracle/manifest.json"
 ---

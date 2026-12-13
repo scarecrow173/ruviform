@@ -22,12 +22,9 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-313-real-os-input-driver.md"
+  implements: []
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-313-real-os-input-driver.md"
-    - "docs/designs/issue-313-windows-pointer-smoke.md"
     - "docs/designs/issue-314-real-window-adapter.md"
   blocks: []
   supersedes: []

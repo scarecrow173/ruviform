@@ -19,8 +19,7 @@ relations:
   implements:
     - "https://github.com/scarecrow173/ruviform/issues/290"
   implemented-by: []
-  depends-on:
-    - "docs/specs/issue-290-observability-allocation-probe.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
@@ -34,8 +33,7 @@ relations:
     - "docs/adr/obs-05-observability-leaf-primitive-deps.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-290-observability-allocation-probe.md"
+  derives-from: []
   derived-by: []
   verifies: []
   verified-by: []

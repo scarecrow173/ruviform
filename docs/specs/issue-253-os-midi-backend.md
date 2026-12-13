@@ -35,8 +35,7 @@ relations:
   derived-by:
     - "docs/designs/issue-253-os-midi-backend.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-253-os-midi-backend.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/188"
     - "https://github.com/scarecrow173/ruviform/issues/253"

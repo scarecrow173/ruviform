@@ -30,8 +30,7 @@ relations:
     - "docs/specs/issue-1040-musical-transport-handoff.md"
     - "docs/designs/issue-1040-musical-transport-handoff.md"
   implemented-by: []
-  depends-on:
-    - "docs/test-specs/issue-630-test-instrument.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []

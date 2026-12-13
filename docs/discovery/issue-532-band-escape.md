@@ -20,22 +20,17 @@ relations:
     generated: []
   implements: []
   implemented-by: []
-  depends-on:
-    - "docs/discovery/issue-532-uncovered-baseline.md"
-    - "docs/discovery/issue-532-presentation-probe.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
   related:
-    - "docs/specs/issue-532-band-escape.md"
-    - "docs/designs/issue-532-band-escape.md"
     - "docs/test-specs/issue-532-band-escape.md"
     - "evidence/rf532/band-escape-results.md"
     - "evidence/rf532/uncovered-baseline-bisect.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-532-band-escape.md"
+  derives-from: []
   derived-by: []
   verifies: []
   verified-by: []

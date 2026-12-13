@@ -30,7 +30,6 @@ relations:
   related:
     - "docs/specs/issue-532-dcomp-residual.md"
     - "docs/discovery/issue-532-dcomp-residual.md"
-    - "docs/test-specs/issue-532-dcomp-pixel.md"
     - "docs/test-specs/issue-532-dcomp-band-escape.md"
     - "docs/test-specs/issue-532-dcomp-child-inventory.md"
     - "evidence/rf532/residual-disposition.md"

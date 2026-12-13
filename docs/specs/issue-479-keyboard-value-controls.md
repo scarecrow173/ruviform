@@ -14,8 +14,6 @@ relations:
       - type: "file"
         path: "docs/designs/issue-479-keyboard-value-controls.md"
       - type: "file"
-        path: "docs/test-specs/issue-479-keyboard-value-controls.md"
-      - type: "file"
         path: "docs/plans/issue-479-keyboard-value-controls.md"
       - type: "file"
         path: "docs/tasks/issue-479-keyboard-value-controls.md"
@@ -36,16 +34,12 @@ relations:
     generated: []
   implements: []
   implemented-by: []
-  refines:
-    - "docs/specs/issue-451-keyboard-tab-nav.md"
-  depends-on:
-    - "docs/specs/issue-451-keyboard-tab-nav.md"
-    - "docs/specs/issue-451-focus-next-wiring.md"
+  refines: []
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/specs/issue-448-table-selection-command.md"
+  related: []
 ---
 
 # Issue #479 — Seek/Fader/Knob のキーボード操作（共通 key 規約）

@@ -19,21 +19,17 @@ relations:
   implements: []
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-388-native-dock-windowing-slice3.md"
     - "docs/designs/issue-388-native-surface-slot.md"
   blocks: []
   supersedes: []
   superseded-by: []
   related:
     - "docs/plans/implement-issue-388-native-dock-windowing-slice3.md"
-    - "docs/test-specs/issue-388-native-dock-windowing-slice3.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-388-native-dock-windowing-slice3.md"
+  derives-from: []
   derived-by: []
-  verifies:
-    - "docs/specs/issue-388-native-dock-windowing-slice3.md"
+  verifies: []
   verified-by: []
   references: []
   defers: []

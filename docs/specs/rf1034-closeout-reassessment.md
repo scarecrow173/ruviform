@@ -17,7 +17,6 @@ relations:
   references:
     - "docs/specs/issue-1034-render-timestamp-contract.md"
     - "docs/specs/rf1118-output-callback-timestamp-fix.md"
-    - "docs/specs/rf1118-input-callback-timestamp-fix.md"
     - "evidence/rf1034/closeout-reassessment.md"
     - "POLICIES.md"
 metadata:

@@ -23,7 +23,6 @@ relations:
   depends-on:
     - "docs/discovery/issue-532-dcomp-residual.md"
     - "docs/specs/issue-532-dcomp-residual.md"
-    - "docs/specs/issue-857-pixel-occlusion.md"
   blocks: []
   supersedes: []
   superseded-by: []
@@ -32,7 +31,6 @@ relations:
     - "docs/test-specs/issue-388-virtual-first-ac.md"
     - "docs/specs/issue-388-native-surface-slot.md"
     - "docs/discovery/issue-532-dcomp-residual.md"
-    - "docs/specs/issue-857-pixel-occlusion.md"
     - "evidence/rf631/plugin-dock-real-scenario.jsonl"
     - "evidence/rf857/run-record.md"
     - "evidence/rf388-virtual-first-ac/run-record.md"

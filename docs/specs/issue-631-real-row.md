@@ -15,10 +15,6 @@ relations:
       - type: "doc"
         path: "docs/specs/issue-631-real-row.md"
       - type: "doc"
-        path: "docs/designs/issue-631-real-row.md"
-      - type: "doc"
-        path: "docs/test-specs/issue-631-real-row.md"
-      - type: "doc"
         path: "docs/plans/issue-631-real-row.md"
       - type: "doc"
         path: "docs/tasks/issue-631-real-row.md"
@@ -59,7 +55,6 @@ relations:
         path: "docs/impl/exp/README.md"
   implements: []
   implemented-by:
-    - "docs/designs/issue-631-real-row.md"
     - "docs/plans/issue-631-real-row.md"
   depends-on:
     - "docs/specs/issue-631-real-window-dock.md"
@@ -69,8 +64,6 @@ relations:
   supersedes: []
   superseded-by: []
   related:
-    - "docs/designs/issue-631-real-row.md"
-    - "docs/test-specs/issue-631-real-row.md"
     - "POLICIES.md"
   refines: []
   refined-by: []
@@ -78,8 +71,7 @@ relations:
     - "https://github.com/scarecrow173/ruviform/issues/631"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-631-real-row.md"
+  verified-by: []
   references:
     - "evidence/rf631/verification.md"
   defers: []

@@ -19,8 +19,6 @@ relations:
       - type: "doc"
         path: "docs/tasks/issue-631-plugin-dock-scenario.md"
       - type: "doc"
-        path: "docs/test-specs/issue-631-plugin-dock-scenario.md"
-      - type: "doc"
         path: "docs/impl/ir/issue-631-plugin-dock-scenario.md"
       - type: "dir"
         path: "crates/ruviform-plugin-dock-test"
@@ -72,7 +70,6 @@ relations:
   supersedes: []
   superseded-by: []
   related:
-    - "docs/test-specs/issue-631-plugin-dock-scenario.md"
     - "crates/ruviform-plugin-test-vst3/README.md"
     - "crates/ruviform-poc-native-dock/Cargo.toml"
     - "POLICIES.md"

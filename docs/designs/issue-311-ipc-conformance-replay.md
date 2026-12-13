@@ -48,7 +48,6 @@ relations:
   refined-by: []
   derives-from:
     - "docs/specs/issue-311-ipc-conformance-replay.md"
-    - "docs/discovery/issue-311-ipc-conformance-inventory.md"
   derived-by: []
   verifies: []
   verified-by: []

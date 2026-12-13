@@ -9,7 +9,6 @@ owners: ["scarecrow173"]
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/630"
-    - "docs/specs/issue-630-l1-runner.md"
     - "docs/designs/issue-630-test-plugin-suite.md"
     - "docs/designs/issue-114-real-adapter-l1-e2e.md"
   changes:
@@ -37,11 +36,9 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-630-l1-runner.md"
+  implements: []
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-630-l1-runner.md"
     - "docs/specs/issue-630-test-plugin-suite.md"
     - "docs/designs/issue-630-test-plugin-suite.md"
     - "docs/designs/issue-114-real-adapter-l1-e2e.md"
@@ -60,8 +57,7 @@ relations:
     - "POLICIES.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-630-l1-runner.md"
+  derives-from: []
   derived-by: []
   verifies: []
   verified-by: []

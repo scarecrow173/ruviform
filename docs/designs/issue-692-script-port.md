@@ -10,7 +10,6 @@ owners:
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/692"
-    - "docs/specs/issue-692-script-port.md"
     - "docs/designs/issue-558-script-contract-design.md"
   changes:
     added:
@@ -21,22 +20,17 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-692-script-port.md"
+  implements: []
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-692-script-port.md"
     - "docs/designs/issue-558-script-contract-design.md"
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/test-specs/issue-692-script-port.md"
-    - "docs/discovery/issue-692-script-port.md"
+  related: []
   refines: []
   refined-by: []
   derives-from:
-    - "docs/specs/issue-692-script-port.md"
     - "docs/designs/issue-558-script-contract-design.md"
   derived-by: []
   verifies: []

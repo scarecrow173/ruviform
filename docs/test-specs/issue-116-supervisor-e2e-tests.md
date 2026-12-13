@@ -30,7 +30,6 @@ relations:
   superseded-by: []
   related:
     - "docs/test-specs/issue-116-supervisor-core-tests.md"
-    - "docs/test-specs/issue-117-bundle-e2e-tests.md"
     - "docs/test-specs/plugin-l1-proxy-contract-tests.md"
     - "docs/plans/implement-issue-116-supervisor.md"
     - "docs/tasks/l1-test-worker-fault-flags.md"

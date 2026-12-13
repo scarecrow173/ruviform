@@ -19,7 +19,6 @@ relations:
     - "docs/designs/issue-630-consumer-oracle.md"
   implemented-by: []
   depends-on:
-    - "docs/test-specs/issue-630-test-plugin-suite.md"
     - "POLICIES.md"
   related:
     - "docs/discovery/issue-630-consumer-oracle.md"

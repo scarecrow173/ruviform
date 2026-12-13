@@ -23,8 +23,6 @@ relations:
       - type: "file"
         path: "docs/tasks/issue-314-golden-capture.md"
       - type: "file"
-        path: "docs/test-specs/issue-314-golden-capture.md"
-      - type: "file"
         path: "crates/ruviform-ui-gpui/src/gpui_driver/capture.rs"
       - type: "file"
         path: "crates/ruviform-ui-gpui/tests/golden_capture.rs"
@@ -69,8 +67,7 @@ relations:
     - "docs/specs/issue-314-golden-core.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-314-golden-capture.md"
+  verified-by: []
   references: []
   defers: []
   deferred-by: []

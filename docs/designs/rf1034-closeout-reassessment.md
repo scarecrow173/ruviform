@@ -11,8 +11,6 @@ relations:
   implements:
     - "docs/specs/rf1034-closeout-reassessment.md"
   references:
-    - "docs/designs/rf1118-output-callback-timestamp-fix.md"
-    - "docs/designs/rf1118-input-callback-timestamp-fix.md"
     - "evidence/rf1034/closeout-reassessment.md"
 metadata:
   issue: 1034

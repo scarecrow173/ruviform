@@ -55,7 +55,6 @@ relations:
   derived-by: []
   verifies: []
   verified-by:
-    - "docs/test-specs/issue-193-migration-execution-plan.md"
     - "docs/test-specs/issue-193-migration-plan-update.md"
   references:
     - "https://github.com/scarecrow173/ruviform/issues/181"

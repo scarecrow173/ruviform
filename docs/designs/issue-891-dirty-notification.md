@@ -9,16 +9,13 @@ owners: ["scarecrow173"]
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/891"
-    - "docs/specs/issue-891-dirty-notification.md"
     - "docs/discovery/issue-868-host-dirty-notification.md"
   changes:
     added:
       - type: "file"
         path: "docs/designs/issue-891-dirty-notification.md"
-  implements:
-    - "docs/specs/issue-891-dirty-notification.md"
-  implemented-by:
-    - "docs/test-specs/issue-891-dirty-notification.md"
+  implements: []
+  implemented-by: []
   depends-on:
     - "docs/designs/issue-873-plugin-gui-request.md"
     - "docs/specs/issue-630-adapter-state-bridge.md"

@@ -9,20 +9,14 @@ owners: ["scarecrow173"]
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/630"
-    - "docs/discovery/issue-630-preset-spawn-fault.md"
-    - "docs/specs/issue-630-test-stateful.md"
-    - "docs/specs/issue-630-test-fault.md"
   changes:
     added:
       - type: "file"
         path: "docs/specs/issue-630-preset-spawn-fault.md"
-  implements:
-    - "docs/discovery/issue-630-preset-spawn-fault.md"
+  implements: []
   implemented-by:
     - "docs/designs/issue-630-preset-spawn-fault.md"
-  depends-on:
-    - "docs/specs/issue-630-test-stateful.md"
-    - "docs/specs/issue-630-test-fault.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []

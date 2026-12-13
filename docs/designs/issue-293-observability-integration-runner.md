@@ -16,8 +16,7 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-293-observability-integration-runner.md"
+  implements: []
   implemented-by: []
   depends-on:
     - "docs/designs/issue-289-observability-collector-metrics.md"
@@ -35,14 +34,12 @@ relations:
   refines: []
   refined-by: []
   derives-from:
-    - "docs/specs/issue-293-observability-integration-runner.md"
     - "docs/designs/issue-289-observability-collector-metrics.md"
     - "docs/designs/issue-291-observability-diagnostics.md"
     - "docs/designs/issue-292-observability-debug-inspection.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-293-observability-integration-runner-tests.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/275"
     - "https://github.com/scarecrow173/ruviform/issues/293"

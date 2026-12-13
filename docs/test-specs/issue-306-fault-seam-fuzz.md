@@ -26,8 +26,7 @@ relations:
     generated: []
   implements: []
   implemented-by: []
-  depends-on:
-    - "docs/designs/issue-306-fault-seam-fuzz-design.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
@@ -35,12 +34,9 @@ relations:
   refines:
     - "docs/test-specs/issue-306-io-e2e-fault-fuzz.md"
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-306-fault-seam-fuzz.md"
+  derives-from: []
   derived-by: []
-  verifies:
-    - "docs/specs/issue-306-fault-seam-fuzz.md"
-    - "docs/designs/issue-306-fault-seam-fuzz-design.md"
+  verifies: []
   verified-by: []
   references: []
   defers: []

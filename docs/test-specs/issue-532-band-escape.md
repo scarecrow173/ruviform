@@ -24,24 +24,18 @@ relations:
     generated: []
   implements: []
   implemented-by: []
-  depends-on:
-    - "docs/test-specs/issue-532-uncovered-baseline.md"
-    - "docs/specs/issue-532-band-escape.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
   related:
-    - "docs/specs/issue-532-band-escape.md"
-    - "docs/designs/issue-532-band-escape.md"
     - "docs/discovery/issue-532-band-escape.md"
     - "evidence/rf532/band-escape-results.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-532-band-escape.md"
+  derives-from: []
   derived-by: []
-  verifies:
-    - "docs/specs/issue-532-band-escape.md"
+  verifies: []
   verified-by: []
   references: []
   defers: []

@@ -16,11 +16,9 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-290-observability-rt-timing.md"
+  implements: []
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-290-observability-rt-timing.md"
     - "docs/designs/issue-290-observability-allocation-probe.md"
   blocks: []
   supersedes: []
@@ -30,11 +28,9 @@ relations:
     - "docs/designs/foundation-observability-minimal-api.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-290-observability-rt-timing.md"
+  derives-from: []
   derived-by: []
-  verifies:
-    - "docs/test-specs/issue-290-observability-rt-timing-tests.md"
+  verifies: []
   verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/275"

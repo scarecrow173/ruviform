@@ -28,7 +28,6 @@ relations:
   supersedes: []
   superseded-by: []
   related:
-    - "docs/designs/issue-421-meter-timeaxis-gpui-parity.md"
     - "docs/designs/issue-387-component-view-specs.md"
 ---
 

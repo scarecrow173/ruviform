@@ -25,8 +25,6 @@ relations:
       - type: "file"
         path: "docs/specs/issue-306-io-e2e-fault-fuzz.md"
       - type: "file"
-        path: "docs/designs/issue-306-io-e2e-fault-fuzz.md"
-      - type: "file"
         path: "docs/test-specs/issue-306-io-e2e-fault-fuzz.md"
       - type: "file"
         path: "docs/plans/issue-306-io-e2e-fault-fuzz.md"

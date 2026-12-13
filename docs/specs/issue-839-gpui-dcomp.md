@@ -22,9 +22,7 @@ relations:
   implements: []
   implemented-by:
     - "docs/designs/issue-839-gpui-dcomp.md"
-  depends-on:
-    - "docs/specs/issue-532-rasterfix.md"
-    - "docs/specs/issue-532-child-inventory.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
@@ -36,8 +34,7 @@ relations:
     - "evidence/rf532/pinned-dep-results.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-532-rasterfix.md"
+  derives-from: []
   derived-by:
     - "docs/designs/issue-839-gpui-dcomp.md"
     - "docs/discovery/issue-839-gpui-dcomp.md"

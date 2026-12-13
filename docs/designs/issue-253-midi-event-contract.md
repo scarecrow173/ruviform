@@ -26,7 +26,6 @@ relations:
   superseded-by: []
   related:
     - "docs/designs/issue-188-timed-midi-detailed.md"
-    - "docs/designs/issue-253-unsupported-transparency-design.md"
     - "docs/impl/ir/issue-188-midi-node-wiring-and-chase.md"
   refines: []
   refined-by: []

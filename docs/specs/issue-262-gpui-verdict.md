@@ -73,7 +73,6 @@ relations:
     - "docs/designs/issue-388-native-surface-slot.md"
     - "docs/designs/issue-465-legacy-webview-p0p1.md"
     - "docs/specs/issue-465-legacy-webview-p0p1.md"
-    - "docs/designs/ci-os-l1-gpui-macos.md"
     - "evidence/rf388-os-l1-ci/report.md"
     - "evidence/rf465/README.md"
   refines: []

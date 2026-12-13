@@ -35,21 +35,15 @@ relations:
   implemented-by: []
   depends-on:
     - "docs/specs/issue-532-presentation-probe.md"
-    - "docs/designs/issue-532-foreground-probe.md"
-    - "docs/designs/issue-532-dcomp-occlusion.md"
   blocks: []
   supersedes: []
   superseded-by: []
   related:
     - "docs/specs/issue-532-presentation-probe.md"
-    - "docs/designs/issue-532-foreground-probe.md"
-    - "docs/designs/issue-532-dcomp-occlusion.md"
-    - "docs/designs/issue-532-dcomp-pixel.md"
     - "docs/specs/issue-532-dcomp-native-dock.md"
   refines: []
   refined-by: []
   derives-from:
-    - "docs/designs/issue-532-foreground-probe.md"
     - "docs/specs/issue-532-foreground-probe.md"
   derived-by:
     - "docs/plans/issue-532-presentation-probe.md"

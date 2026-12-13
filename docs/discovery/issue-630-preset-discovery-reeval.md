@@ -10,7 +10,6 @@ relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/630"
     - "docs/discovery/issue-630-abi-validator-rerun.md"
-    - "docs/specs/issue-630-abi-validator-rerun.md"
   related:
     - "../specs/issue-630-preset-discovery-reeval.md"
 ---

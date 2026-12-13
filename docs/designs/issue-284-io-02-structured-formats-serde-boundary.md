@@ -43,9 +43,6 @@ relations:
   implemented-by: []
   depends-on:
     - "docs/specs/issue-284-io-02-structured-formats-serde-boundary.md"
-    - "docs/designs/issue-297-io-structured-json-yaml-toml.md"
-    - "docs/designs/issue-298-io-structured-csv.md"
-    - "docs/designs/issue-299-io-structured-xml.md"
     - "docs/designs/issue-295-io-file-staged-publish.md"
     - "docs/designs/issue-296-io-file-os-backend.md"
   blocks: []
@@ -54,8 +51,6 @@ relations:
   related:
     - "docs/designs/issue-288-io-06-cross-consumer-os-fs-security-gate.md"
     - "docs/designs/issue-306-io-composition-e2e.md"
-    - "docs/designs/issue-409-scoped-enumeration.md"
-    - "docs/specs/issue-305-media-io-staged-file-cutover.md"
     - "docs/specs/issue-306-io-composition-e2e.md"
   refines: []
   refined-by: []

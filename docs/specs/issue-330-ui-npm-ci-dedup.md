@@ -40,8 +40,7 @@ relations:
     - "docs/designs/issue-311-ipc-conformance-replay.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/discovery/issue-330-ui-npm-ci-inventory.md"
+  derives-from: []
   derived-by:
     - "docs/designs/issue-330-ui-npm-ci-dedup.md"
     - "docs/plans/issue-330-ui-npm-ci-dedup.md"

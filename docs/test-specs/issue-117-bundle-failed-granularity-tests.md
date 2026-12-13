@@ -25,8 +25,6 @@ relations:
   supersedes: []
   superseded-by: []
   related:
-    - "docs/test-specs/issue-117-bundle-e2e-tests.md"
-    - "docs/test-specs/issue-117-wire-v2-codec-tests.md"
     - "docs/test-specs/plugin-l1-proxy-contract-tests.md"
   refines: []
   refined-by: []

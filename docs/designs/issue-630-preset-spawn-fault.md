@@ -9,7 +9,6 @@ owners: ["scarecrow173"]
 relations:
   source:
     - "docs/specs/issue-630-preset-spawn-fault.md"
-    - "docs/discovery/issue-630-preset-spawn-fault.md"
   changes:
     added:
       - type: "file"

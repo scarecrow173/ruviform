@@ -20,8 +20,6 @@ relations:
       - type: "file"
         path: "docs/tasks/issue-464-scenario-runner.md"
       - type: "file"
-        path: "docs/test-specs/issue-464-scenario-runner.md"
-      - type: "file"
         path: "crates/ruviform-ui-test/src/scenario/runner.rs"
     modified:
       - type: "file"
@@ -48,8 +46,7 @@ relations:
     - "docs/specs/issue-464-consumer-neutral-gui-scenario-contract.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-464-scenario-runner.md"
+  verified-by: []
   references: []
   defers: []
   deferred-by: []

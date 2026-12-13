@@ -16,8 +16,6 @@ relations:
       - type: "file"
         path: "docs/designs/issue-285-io-03-compression-contract-audit.md"
       - type: "file"
-        path: "docs/test-specs/issue-285-io-03-compression-contract-audit.md"
-      - type: "file"
         path: "docs/plans/issue-285-io-03-compression-contract-audit.md"
       - type: "file"
         path: "docs/tasks/issue-285-t1-contract-audit.md"

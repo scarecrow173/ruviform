@@ -36,16 +36,12 @@ relations:
     - "docs/specs/issue-297-io-structured-json-yaml-toml.md"
     - "docs/specs/issue-298-io-structured-csv.md"
     - "docs/specs/issue-299-io-structured-xml.md"
-    - "docs/designs/issue-297-io-structured-json-yaml-toml.md"
-    - "docs/designs/issue-298-io-structured-csv.md"
-    - "docs/designs/issue-299-io-structured-xml.md"
     - "docs/specs/issue-295-io-file-staged-publish-contract.md"
     - "docs/designs/issue-295-io-file-staged-publish.md"
     - "docs/specs/issue-296-io-file-os-backend.md"
     - "docs/specs/issue-288-io-06-cross-consumer-os-fs-security-gate.md"
     - "docs/designs/issue-288-io-06-cross-consumer-os-fs-security-gate.md"
     - "docs/specs/issue-306-io-composition-e2e.md"
-    - "docs/designs/issue-409-scoped-enumeration.md"
   refines: []
   refined-by: []
   derives-from:

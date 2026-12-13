@@ -8,7 +8,6 @@ updated: "2026-11-10"
 owners: []
 relations:
   source:
-    - "docs/specs/issue-314-real-window-adapter.md"
     - "docs/designs/issue-314-golden-scenario.md"
     - "docs/designs/issue-314-golden-capture.md"
   changes:
