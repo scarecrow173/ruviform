@@ -611,31 +611,7 @@ impl PrefetchProducer {
                     // the ring behind the new boundary.
                     self.pending.clear();
                 }
-                match self.reader.seek_source_frame(SourceFrame(first)) {
-                    Ok(_) => {
-                        self.pending.push_back(PrefetchItem::Boundary {
-                            generation,
-                            first_frame: self.reader.position().0,
-                        });
-                    }
-                    Err(_error) => {
-                        // A rejected seek keeps the old position; the
-                        // boundary still lands first so the consumer
-                        // adopts the generation, then reports the
-                        // fault — never a stale drop ahead of the
-                        // boundary.
-                        self.pending.push_back(PrefetchItem::Boundary {
-                            generation,
-                            first_frame: self.reader.position().0,
-                        });
-                        self.pending.push_back(PrefetchItem::Fault {
-                            generation,
-                            kind: SourceFault::Unseekable,
-                            first_frame: first,
-                            frames: 0,
-                        });
-                    }
-                }
+                self.seek_generation(generation, first);
             }
             PrefetchCmd::Reopen {
                 generation,
@@ -655,28 +631,7 @@ impl PrefetchProducer {
                                     first_frame: 0,
                                 });
                             }
-                            Some(target) => {
-                                match self.reader.seek_source_frame(SourceFrame(target)) {
-                                    Ok(_) => {
-                                        self.pending.push_back(PrefetchItem::Boundary {
-                                            generation,
-                                            first_frame: self.reader.position().0,
-                                        });
-                                    }
-                                    Err(_error) => {
-                                        self.pending.push_back(PrefetchItem::Boundary {
-                                            generation,
-                                            first_frame: self.reader.position().0,
-                                        });
-                                        self.pending.push_back(PrefetchItem::Fault {
-                                            generation,
-                                            kind: SourceFault::Unseekable,
-                                            first_frame: target,
-                                            frames: 0,
-                                        });
-                                    }
-                                }
-                            }
+                            Some(target) => self.seek_generation(generation, target),
                         }
                     }
                     Err(error) => {
@@ -699,6 +654,38 @@ impl PrefetchProducer {
                     }
                 }
             }
+        }
+    }
+
+    // Rejecting seek does not move the stream. After acceptance, a
+    // failing flush/decode cannot resume from an old position.
+    fn seek_generation(&mut self, generation: u64, first: u64) {
+        let target = SourceFrame(first);
+        let failure = match self.reader.begin_seek(target) {
+            Err(_) => Some(SourceFault::Unseekable),
+            Ok(()) => match self.reader.finish_seek(target) {
+                Ok(_) => None,
+                Err(error) => {
+                    self.stream_ended = true;
+                    Some(SourceFault::of_kind(error.kind()))
+                }
+            },
+        };
+        self.pending.push_back(PrefetchItem::Boundary {
+            generation,
+            first_frame: if self.stream_ended {
+                first
+            } else {
+                self.reader.position().0
+            },
+        });
+        if let Some(kind) = failure {
+            self.pending.push_back(PrefetchItem::Fault {
+                generation,
+                kind,
+                first_frame: first,
+                frames: 0,
+            });
         }
     }
 
@@ -1664,13 +1651,14 @@ impl PrefetchHandle {
     /// `Boundary` at the actual landed position — the fused form of
     /// `reopen` + `seek` for mid-stream source replacement.
     ///
-    /// If the post-reopen seek fails, the `Boundary` at the reopened
+    /// If the post-reopen seek is rejected, the `Boundary` at the reopened
     /// position lands first, then the [`SourceFault::Unseekable`]
     /// fault — the consumer adopts the generation, counts the fault,
     /// and re-anchors at the reopened position; the same observable
     /// shape as `seek` on a rejected seek. Whether the replacement
     /// source is seekable is not pre-checked.
     ///
+    /// A later flush/decode error ends the generation with its actual fault.
     /// If `open`/`reopen` itself fails, the `reopen` failure path
     /// applies: `Boundary{gen, 0}` → `Fault{gen, of_kind}` →
     /// `End{gen}` — the dead generation terminates observably.
