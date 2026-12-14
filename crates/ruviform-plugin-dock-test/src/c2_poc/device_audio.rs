@@ -1,0 +1,758 @@
+//! RF #1242: opt-in shared-mode WASAPI render probe. The render loop is
+//! event-driven; the existing paced C4.1 worker is not the device oracle.
+//! A separate ETW trace and a positive detector control are mandatory.
+//! The bounded samples below never claim that silence from the driver
+//! means zero underruns. The device receives *only* validated tiny signals.
+use crate::dock_device_signal::{RATE, WARMUP, deadline, matches, sample, stamp, token};
+use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut};
+use ruviform_plugin_core::{EventList, HostInput, HostOutput, ProcessStatus};
+use ruviform_plugin_host::{
+    PluginEndpoint, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
+    ProcessOutcomeUnobservability,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Media::Audio::{
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, IAudioClient3, IAudioClock,
+    IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
+    WAVEFORMATEXTENSIBLE, eConsole, eRender,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateGuid, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize,
+};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Threading::{
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
+    WaitForSingleObject,
+};
+use windows::core::{GUID, Interface, w};
+
+type Endpoints = (PluginEndpoint, Option<PluginEndpoint>);
+type Completed = Result<(PluginEndpoint, Option<PluginEndpoint>, Value), String>;
+
+pub(super) struct DeviceArm {
+    cancel: Arc<AtomicBool>,
+    start: Arc<AtomicU64>,
+    worker: Option<JoinHandle<Result<(Endpoints, Trace), String>>>,
+    path: PathBuf,
+}
+
+impl DeviceArm {
+    pub(super) fn start(
+        endpoint: PluginEndpoint,
+        sibling: Option<PluginEndpoint>,
+        seconds: u32,
+        path: PathBuf,
+    ) -> Result<Self, String> {
+        if !matches!(seconds, 60 | 1800) || path.exists() {
+            return Err("WASAPI needs 60 or 1800 seconds and a fresh sample file".into());
+        }
+        let ready = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let started = ready.clone();
+        let stop = cancel.clone();
+        let worker = thread::Builder::new()
+            .name("c4-wasapi".to_owned())
+            .spawn(move || {
+                let mut legs = (endpoint, sibling);
+                let trace = collect(&mut legs, seconds, &started, &stop)?;
+                Ok((legs, trace))
+            })
+            .map_err(|e| e.to_string())?;
+        let arm = Self {
+            cancel,
+            worker: Some(worker),
+            start: ready,
+            path,
+        };
+        let timeout = Instant::now() + Duration::from_secs(5);
+        while arm.start_qpc() == 0 {
+            if arm.is_finished() {
+                return Err(arm
+                    .stop()
+                    .err()
+                    .unwrap_or_else(|| "stream stopped at startup".into()));
+            }
+            if Instant::now() >= timeout {
+                arm.cancel();
+                return Err("WASAPI open or warm-up timed out".into());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(arm)
+    }
+
+    pub(super) fn start_qpc(&self) -> u64 {
+        self.start.load(Ordering::Acquire)
+    }
+
+    // Invoked separately, after all measurement arms, only if explicitly
+    // enabled. Do not import this stream's glitch into any measured arm.
+    pub(super) fn control() -> Result<Value, String> {
+        let limit = Instant::now() + Duration::from_secs(5);
+        let worker = thread::Builder::new()
+            .name("c4-etw-control".to_owned())
+            .spawn(move || detector_control(limit))
+            .map_err(|e| e.to_string())?;
+        while !worker.is_finished() {
+            if Instant::now() >= limit {
+                return Err("WASAPI detector control timed out".into());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        worker.join().map_err(|_| "detector control panic")?
+    }
+
+    pub(super) fn is_finished(&self) -> bool {
+        self.worker.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    pub(super) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+
+    pub(super) fn stop(mut self) -> Completed {
+        let timeout = Instant::now() + Duration::from_secs(3);
+        while !self.is_finished() {
+            if Instant::now() >= timeout {
+                self.cancel();
+                return Err("WASAPI render join timed out".into());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let ((primary, sibling), trace) = self
+            .worker
+            .take()
+            .ok_or("worker missing")?
+            .join()
+            .map_err(|_| "WASAPI panic")??;
+        let report = trace
+            .write(&self.path, sibling.is_some())
+            .map_err(|e| e.to_string())?;
+        Ok((primary, sibling, report))
+    }
+}
+
+impl Drop for DeviceArm {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+enum Status {
+    #[default]
+    Missing,
+    Dropped,
+    Observed,
+    Mismatch,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Row {
+    submitted: u64,
+    start: u64,
+    end: u64,
+    deadline: u64,
+    position: u64,
+    position_qpc: u64,
+    padding: u32,
+    frames: u32,
+    legs: [Status; 2],
+}
+
+struct Trace {
+    rows: Vec<Row>,
+    info: Value,
+    problem: Option<&'static str>,
+}
+
+impl Trace {
+    // Only serialise after the entire capture + stream shutdown, outside RT.
+    fn write(mut self, path: &std::path::Path, pair: bool) -> std::io::Result<Value> {
+        let mut hash = Sha256::new();
+        let mut file = BufWriter::new(File::create_new(path)?);
+        let mut buf = Vec::with_capacity(1024);
+        let mut ticks = Vec::with_capacity(self.rows.len());
+        let mut late = 0_u64;
+        let routes = if pair { 2 } else { 1 };
+        let mut counts = [[0_u64; 3]; 2];
+        for (seq, r) in self.rows.iter().enumerate() {
+            ticks.push(r.end.saturating_sub(r.start));
+            late += u64::from(r.end > r.deadline);
+            let legs: Vec<_> = r
+                .legs
+                .iter()
+                .take(routes)
+                .enumerate()
+                .map(|(i, s)| {
+                    let route = if i == 0 { "primary" } else { "sibling" };
+                    let status = match s {
+                        Status::Observed => {
+                            counts[i][0] += 1;
+                            "Observed"
+                        }
+                        Status::Dropped => {
+                            counts[i][1] += 1;
+                            "SubmitDropped"
+                        }
+                        Status::Missing => {
+                            counts[i][2] += 1;
+                            "Missing"
+                        }
+                        Status::Mismatch => "SignalMismatch",
+                    };
+                    let block = seq + WARMUP as usize;
+                    json!({"status":status,"stimulus":route,"stimulus_block":block,
+                    "output":matches!(s,Status::Observed).then_some(route),
+                    "output_block":matches!(s,Status::Observed).then_some(block-2)})
+                })
+                .collect();
+            buf.clear();
+            serde_json::to_writer(
+                &mut buf,
+                &json!({
+                    "seq":seq,"frames":r.frames,"submitted":r.submitted,
+                    "start_qpc":r.start,"end_qpc":r.end,"deadline_qpc":r.deadline,
+                    "position":r.position,"position_qpc":r.position_qpc,"padding":r.padding,
+                    "legs":legs
+                }),
+            )?;
+            buf.push(b'\n');
+            file.write_all(&buf)?;
+            hash.update(&buf);
+        }
+        file.flush()?;
+        self.info["samples_file"] = json!(path.file_name().and_then(|s| s.to_str()));
+        self.info["samples_sha256"] = json!(format!("{:x}", hash.finalize()));
+        let legs: Vec<_> = counts[..routes]
+            .iter()
+            .map(|c| {
+                json!({
+                    "Observed":c[0],"SubmitDropped":c[1],"Missing":c[2]
+                })
+            })
+            .collect();
+        self.info["acquisition"] = json!({
+            "callback_ticks":crate::dock_bench::quantiles(&mut ticks),"late":late,"legs":legs
+        });
+        self.info["sample_count"] = json!(self.rows.len());
+        self.info["epoch_qpc"] = json!(self.rows.first().map(|r| r.position_qpc));
+        self.info["epoch_frame"] = json!(self.rows.first().map(|r| r.position));
+        self.info["reason"] = json!(self.problem);
+        self.info["complete"] = json!(self.problem.is_none() && !self.rows.is_empty());
+        Ok(self.info)
+    }
+}
+
+// Each block ends with ReleaseBuffer on the same worker thread. Construct
+// views directly over bounded arrays, not over shared mutable storage.
+fn render_leg(
+    endpoint: &mut PluginEndpoint,
+    sibling: bool,
+    block: u32,
+    dst: &mut [f32],
+) -> Result<Status, &'static str> {
+    let n = dst.len() / 2;
+    let level = token(sibling, block);
+    let mut left = [0_f32; 512];
+    let mut right = [0_f32; 512];
+    for i in 0..n {
+        left[i] = sample(level, n, i);
+        right[i] = -left[i];
+    }
+    let input_channels = [&left[..n], &right[..n]];
+    let input = PlanarBufferView::new(&input_channels).map_err(|_| "input view")?;
+    let mut out_l = [0_f32; 512];
+    let mut out_r = [0_f32; 512];
+    let mut output_channels = [&mut out_l[..n], &mut out_r[..n]];
+    let mut output = PlanarBufferViewMut::new(&mut output_channels).map_err(|_| "output view")?;
+    let reply = endpoint
+        .process_with_provenance(
+            &[HostInput(&input)],
+            &mut [HostOutput(&mut output)],
+            EventList::empty(u32::try_from(n).map_err(|_| "frames")?),
+            None,
+        )
+        .map_err(|_| "endpoint processing failed")?;
+    if reply.result.status != ProcessStatus::Continue {
+        return Err("endpoint stopped");
+    }
+    match reply.provenance {
+        ProcessOutcomeProvenance::Observed => {
+            if block < WARMUP {
+                return Ok(Status::Observed);
+            }
+            if !matches(sibling, block, &out_l[..n], &out_r[..n]) {
+                return Ok(Status::Mismatch);
+            }
+            for (i, stereo) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                stereo[0] += out_l[i];
+                stereo[1] += out_r[i];
+            }
+            Ok(Status::Observed)
+        }
+        ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped) => {
+            Ok(Status::Dropped)
+        }
+        ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup)
+            if block < WARMUP =>
+        {
+            Ok(Status::Missing)
+        }
+        ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing) => {
+            Ok(Status::Missing)
+        }
+        _ => Err("unexpected endpoint provenance"),
+    }
+}
+
+struct Apartment;
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: matched successful CoInitializeEx, same worker thread.
+        unsafe { CoUninitialize() }
+    }
+}
+struct Event(HANDLE);
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: unique event handle, after the audio client is dropped.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+struct AudioTask(HANDLE);
+impl Drop for AudioTask {
+    fn drop(&mut self) {
+        // SAFETY: valid task registered on this thread, reverted once.
+        unsafe {
+            let _ = AvRevertMmThreadCharacteristics(self.0);
+        }
+    }
+}
+struct Format(*mut WAVEFORMATEX);
+impl Drop for Format {
+    fn drop(&mut self) {
+        // SAFETY: WASAPI returns its format buffers via the COM allocator.
+        unsafe {
+            CoTaskMemFree(Some(self.0.cast()));
+        }
+    }
+}
+impl Format {
+    fn validate(&self) -> Result<(), String> {
+        // SAFETY: owned format from IAudioClient. Check the extended size
+        // before reading the subtype. Require stereo interleaved f32.
+        unsafe {
+            let f = self.0.as_ref().ok_or("missing WASAPI format")?;
+            if f.nChannels != 2
+                || f.nSamplesPerSec != RATE
+                || f.nBlockAlign != 8
+                || f.wBitsPerSample != 32
+            {
+                return Err("requires 48 kHz stereo f32 shared device".into());
+            }
+            let float = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+            let ieee_float = f.wFormatTag == 3
+                || (f.wFormatTag == 0xfffe && f.cbSize >= 22 && {
+                    let subtype = (*self.0.cast::<WAVEFORMATEXTENSIBLE>()).SubFormat;
+                    subtype == float
+                });
+            if !ieee_float {
+                return Err("requires IEEE float PCM".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Session {
+    client: IAudioClient3,
+    render: IAudioRenderClient,
+    clock: IAudioClock,
+    event: Event,
+    capacity: u32,
+    frames: u32,
+    qpc_hz: u64,
+    clock_hz: u64,
+}
+
+impl Session {
+    fn open() -> Result<(Self, Value), String> {
+        // SAFETY: all interfaces and task allocations are acquired and
+        // released in the same initialized apartment. Never export handles.
+        unsafe {
+            let err = |e: windows::core::Error| format!("WASAPI setup: {e}");
+            let event = Event(CreateEventW(None, false, false, None).map_err(err)?);
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(err)?;
+            let device = enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .map_err(err)?;
+            let id = device.GetId().map_err(err)?;
+            let name = id.to_string();
+            CoTaskMemFree(Some(id.0.cast()));
+            let endpoint_hash = format!(
+                "{:x}",
+                Sha256::digest(name.map_err(|_| "invalid endpoint id")?.as_bytes())
+            );
+            let client: IAudioClient3 = device.Activate(CLSCTX_ALL, None).map_err(err)?;
+            let format = Format(client.GetMixFormat().map_err(err)?);
+            format.validate()?;
+            let (mut default, mut step, mut min, mut max) = (0, 0, 0, 0);
+            client
+                .GetSharedModeEnginePeriod(
+                    format.0,
+                    &raw mut default,
+                    &raw mut step,
+                    &raw mut min,
+                    &raw mut max,
+                )
+                .map_err(err)?;
+            let requested = (256u32..=512)
+                .filter(|&n| step != 0 && n.is_multiple_of(step) && n >= min && n <= max)
+                .min_by_key(|&n| n.abs_diff(default))
+                .ok_or("no supported shared period in 256..512 frames")?;
+            let guid = CoCreateGuid().map_err(err)?;
+            client
+                .InitializeSharedAudioStream(
+                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                    requested,
+                    format.0,
+                    Some(&raw const guid),
+                )
+                .map_err(err)?;
+            let mut actual = std::ptr::null_mut();
+            let mut frames = 0;
+            client
+                .GetCurrentSharedModeEnginePeriod(&raw mut actual, &raw mut frames)
+                .map_err(err)?;
+            let actual = Format(actual);
+            actual.validate()?;
+            let capacity = client.GetBufferSize().map_err(err)?;
+            if frames != requested || capacity < frames {
+                return Err("unexpected shared engine geometry".into());
+            }
+            client.SetEventHandle(event.0).map_err(err)?;
+            let render: IAudioRenderClient = client.GetService().map_err(err)?;
+            let clock: IAudioClock = client.GetService().map_err(err)?;
+            let clock_hz = clock.GetFrequency().map_err(err)?;
+            let mut freq = 0;
+            QueryPerformanceFrequency(&raw mut freq).map_err(err)?;
+            let qpc_hz = u64::try_from(freq).map_err(|_| "negative QPC frequency")?;
+            if clock_hz == 0 || qpc_hz == 0 {
+                return Err("missing clock rate".into());
+            }
+            let info = json!({"backend":"wasapi-shared","rate":RATE,"channels":2,"host_pid":std::process::id(),
+                "session_guid":format!("{guid:?}"),"endpoint_hash":endpoint_hash,"requested_frames":requested,
+                "buffer_frames":capacity,"period_frames":frames,"warmup":WARMUP,
+                "clock_hz":clock_hz,"qpc_hz":qpc_hz,"device_xruns":null,"underruns":null});
+            Ok((
+                Self {
+                    client,
+                    render,
+                    clock,
+                    event,
+                    capacity,
+                    frames,
+                    qpc_hz,
+                    clock_hz,
+                },
+                info,
+            ))
+        }
+    }
+
+    fn tick(
+        &self,
+        legs: &mut Endpoints,
+        block: u32,
+        submitted: u64,
+        epoch: Option<u64>,
+    ) -> Result<Row, &'static str> {
+        // SAFETY: one render worker, same COM apartment. All service calls
+        // are bounded to a single negotiated period. No wait inside buffer
+        // ownership. The only wait here is *before* the callback begins.
+        unsafe {
+            if WaitForSingleObject(self.event.0, 1_000) != WAIT_OBJECT_0 {
+                return Err("WASAPI render event unavailable");
+            }
+            let start = qpc()?;
+            let mut position = 0;
+            let mut hns = 0;
+            // The convenience wrapper collapses S_FALSE (inaccurate)
+            // into Ok; do not count it as a device clock observation.
+            let hr = (self.clock.vtable().GetPosition)(
+                self.clock.as_raw(),
+                &raw mut position,
+                &raw mut hns,
+            );
+            if hr.0 != 0 || hns == 0 {
+                return Err("device clock unavailable or inaccurate");
+            }
+            let position_qpc = stamp(hns, self.qpc_hz).ok_or("device stamp overflow")?;
+            let padding = self
+                .client
+                .GetCurrentPadding()
+                .map_err(|_| "padding unavailable")?;
+            if self
+                .capacity
+                .checked_sub(padding)
+                .is_none_or(|free| free < self.frames)
+            {
+                return Err("event did not expose a full engine period");
+            }
+            let deadline = deadline(
+                epoch.unwrap_or(position),
+                submitted + u64::from(self.frames),
+                position,
+                position_qpc,
+                self.clock_hz,
+                self.qpc_hz,
+            )
+            .ok_or("deadline overflow")?;
+            let ptr = self
+                .render
+                .GetBuffer(self.frames)
+                .map_err(|_| "render buffer unavailable")?;
+            // The negotiated period is at most 512 stereo f32 frames.
+            // Keep the mix local, without relying on endpoint alignment.
+            if ptr.is_null() {
+                let _ = self.render.ReleaseBuffer(0, 0);
+                return Err("invalid audio buffer");
+            }
+            let mut mix = [0.0_f32; 1024];
+            let dst = &mut mix[..self.frames as usize * 2];
+            let first = render_leg(&mut legs.0, false, block, dst);
+            let second = legs
+                .1
+                .as_mut()
+                .map_or(Ok(Status::Missing), |b| render_leg(b, true, block, dst));
+            // Never play unverified audio, even if an endpoint fails.
+            let flags = if first.is_err() || second.is_err() {
+                AUDCLNT_BUFFERFLAGS_SILENT.0.unsigned_abs()
+            } else {
+                // SAFETY: GetBuffer granted exactly n frames of stereo
+                // f32 storage, disjoint from this local scratch buffer.
+                ptr.copy_from_nonoverlapping(dst.as_ptr().cast::<u8>(), size_of_val(dst));
+                0
+            };
+            self.render
+                .ReleaseBuffer(self.frames, flags)
+                .map_err(|_| "WASAPI submit error")?;
+            let end = qpc()?;
+            Ok(Row {
+                start,
+                end,
+                deadline,
+                submitted,
+                position,
+                position_qpc,
+                padding,
+                frames: self.frames,
+                legs: [first?, second?],
+            })
+        }
+    }
+
+    fn run(
+        &self,
+        legs: &mut Endpoints,
+        rows: &mut [Row],
+        ready: &AtomicU64,
+        cancel: &AtomicBool,
+        used: &mut usize,
+    ) -> Result<(), &'static str> {
+        for block in 0..WARMUP {
+            if cancel.load(Ordering::Acquire) {
+                return Err("cancelled");
+            }
+            self.tick(legs, block, 0, None)?;
+        }
+        ready.store(qpc()?, Ordering::Release);
+        let mut epoch = None;
+        let mut submitted = 0;
+        for (seq, row) in rows.iter_mut().enumerate() {
+            if cancel.load(Ordering::Acquire) {
+                return Err("cancelled");
+            }
+            let block = WARMUP + u32::try_from(seq).map_err(|_| "too many callbacks")?;
+            *row = self.tick(legs, block, submitted, epoch)?;
+            *used += 1;
+            epoch.get_or_insert(row.position);
+            submitted += u64::from(self.frames);
+            if row.legs.iter().any(|s| matches!(s, Status::Mismatch)) {
+                return Err("stale, silent or cross-routed L1 signal");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn qpc() -> Result<u64, &'static str> {
+    let mut now = 0;
+    // SAFETY: stack output for QueryPerformanceCounter.
+    unsafe { QueryPerformanceCounter(&raw mut now) }.map_err(|_| "QPC unavailable")?;
+    u64::try_from(now).map_err(|_| "negative QPC")
+}
+
+fn collect(
+    legs: &mut Endpoints,
+    seconds: u32,
+    ready: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<Trace, String> {
+    // SAFETY: private COM MTA, interfaces not sent across threads.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .ok()
+        .map_err(|e| e.to_string())?;
+    let _apartment = Apartment;
+    let (stream, info) = Session::open()?;
+    let count = (seconds * RATE).div_ceil(stream.frames);
+    let mut rows = vec![Row::default(); count as usize];
+    let mut used = 0;
+    // SAFETY: prime the endpoint with silence then start exactly once.
+    unsafe {
+        stream
+            .render
+            .GetBuffer(stream.capacity)
+            .map_err(|e| e.to_string())?;
+        stream
+            .render
+            .ReleaseBuffer(stream.capacity, AUDCLNT_BUFFERFLAGS_SILENT.0.unsigned_abs())
+            .map_err(|e| e.to_string())?;
+    }
+    let mut index = 0;
+    // SAFETY: one registration on this worker, paired with revert on drop.
+    let task = AudioTask(
+        unsafe { AvSetMmThreadCharacteristicsW(w!("Audio"), &raw mut index) }
+            .map_err(|e| e.to_string())?,
+    );
+    // SAFETY: session is primed, event assigned, COM thread owns all handles.
+    unsafe { stream.client.Start() }.map_err(|e| e.to_string())?;
+    let outcome = stream.run(legs, &mut rows, ready, cancel, &mut used);
+    // SAFETY: stop on the owning worker on both normal and interrupted runs.
+    let stopped = unsafe { stream.client.Stop() };
+    drop(task);
+    rows.truncate(used);
+    let problem = outcome
+        .err()
+        .or_else(|| stopped.is_err().then_some("WASAPI stop failed"));
+    if used == 0 && problem.is_some() {
+        return Err(problem.unwrap_or("stopped").into());
+    }
+    Ok(Trace {
+        rows,
+        info,
+        problem,
+    })
+}
+
+// Deliberately starve *only our own* throwaway stream with a bounded
+// computation on its normal-priority thread. No priority manipulation,
+// machine-wide burner or intentional miss on the measured MMCSS path.
+// Actual glitch detection remains the independent trace's responsibility.
+fn detector_control(limit: Instant) -> Result<Value, String> {
+    // SAFETY: this private worker owns its COM interfaces throughout.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .ok()
+        .map_err(|e| e.to_string())?;
+    let _apartment = Apartment;
+    let (stream, mut info) = Session::open()?;
+    if Instant::now() >= limit {
+        return Err("detector control setup timed out".into());
+    }
+    let n = stream.frames as usize;
+    let mut probe = [0.0_f32; 1024];
+    for (i, pair) in probe[..2 * n].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let v = sample(token(false, 0), n, i);
+        *pair = [v, -v];
+    }
+    let service = |duration| -> Result<(), String> {
+        let until = Instant::now() + duration;
+        let mut sent = false;
+        while Instant::now() < until {
+            if Instant::now() >= limit {
+                return Err("detector control expired".into());
+            }
+            // SAFETY: one block copied from the local stereo probe, on
+            // the owning COM thread. Never write past available frames.
+            unsafe {
+                if WaitForSingleObject(stream.event.0, 500) != WAIT_OBJECT_0 {
+                    return Err("detector control event unavailable".into());
+                }
+                let pad = stream
+                    .client
+                    .GetCurrentPadding()
+                    .map_err(|e| e.to_string())?;
+                if stream.capacity.saturating_sub(pad) < stream.frames {
+                    continue;
+                }
+                let ptr = stream
+                    .render
+                    .GetBuffer(stream.frames)
+                    .map_err(|e| e.to_string())?;
+                if ptr.is_null() {
+                    let _ = stream.render.ReleaseBuffer(0, 0);
+                    return Err("invalid control buffer".into());
+                }
+                ptr.copy_from_nonoverlapping(probe.as_ptr().cast::<u8>(), n * 8);
+                stream
+                    .render
+                    .ReleaseBuffer(stream.frames, 0)
+                    .map_err(|e| e.to_string())?;
+                sent = true;
+            }
+        }
+        if sent {
+            Ok(())
+        } else {
+            Err("no detector control packets".into())
+        }
+    };
+    // SAFETY: prime the stream before Start on this same service thread.
+    unsafe {
+        stream
+            .render
+            .GetBuffer(stream.capacity)
+            .map_err(|e| e.to_string())?;
+        stream
+            .render
+            .ReleaseBuffer(stream.capacity, AUDCLNT_BUFFERFLAGS_SILENT.0.unsigned_abs())
+            .map_err(|e| e.to_string())?;
+        stream.client.Start().map_err(|e| e.to_string())?;
+    }
+    let result = (|| {
+        info["kind"] = json!("wasapi-private-cpu");
+        info["start_qpc"] = json!(qpc()?);
+        service(Duration::from_millis(250))?;
+        info["load_start_qpc"] = json!(qpc()?);
+        let until = (Instant::now() + Duration::from_millis(150)).min(limit);
+        let mut x = 1_u64;
+        while Instant::now() < until {
+            for _ in 0..1024 {
+                x = std::hint::black_box(x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
+            }
+        }
+        info["load_end_qpc"] = json!(qpc()?);
+        service(Duration::from_millis(500))?;
+        info["end_qpc"] = json!(qpc()?);
+        Ok::<_, String>(info)
+    })();
+    // SAFETY: Stop paired with successful Start, also upon observer error.
+    unsafe { stream.client.Stop() }.map_err(|e| e.to_string())?;
+    result
+}

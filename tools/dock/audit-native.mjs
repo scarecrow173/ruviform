@@ -59,6 +59,45 @@ function impulses(row, activity) {
   else check(activity.keys.length > 0 && activity.clicks.length > 0, arm + ': missing key/click');
 }
 
+function ownership(row, runs) {
+  const arm = row.arm;
+  const n = two(arm) ? 2 : 1;
+  const open = !['closed','closed2'].includes(arm);
+  const dock = ['composed','resize','keys','pair'].includes(arm);
+  const pids = [row.pid, row.sibling_pid].slice(0,n);
+  const bits = [row.gui_mask, row.sibling_gui_mask].slice(0,n);
+  check(bits.every(v => natural(v) && v <= 0xffffffff && (v & 0x11) === 1),
+    arm + ': not floating-only');
+  const streams = row.audio?.streams;
+  const previous = Object.values(runs).at(-1);
+  check(Array.isArray(streams) && streams.length === n &&
+    streams.every((s,i) => typeof s.host_run === 'string' && /^\d+$/.test(s.host_run) &&
+      natural(s.slot) && positive(s.attach_sequence) &&
+      s.host_run === (runs.closed ?? row).audio.streams[0].host_run &&
+      s.slot === ((i ? runs.closed2 : runs.closed) ?? row).audio.streams[i].slot &&
+      s.attach_sequence > (i ? streams[0].attach_sequence :
+        previous?.audio.streams.at(-1).attach_sequence ?? 0)) &&
+    (n === 1 || streams[0].slot !== streams[1].slot), arm + ': alias or reused endpoint attachment');
+  const before = row.ownership_before, after = row.ownership_after;
+  const idle = v => positive(v?.qpc) && natural(v.registered) && v.released === v.registered &&
+    v.routes?.length === 0 && v.sessions?.length === 0;
+  check(idle(before) && idle(after) && before.qpc < row.start_qpc && after.qpc > row.end_qpc &&
+    (!previous || previous.ownership_after.registered === before.registered) &&
+    after.registered === before.registered + (dock ? n : 0), arm + ': session or dock not reclaimed');
+  const samples = row.resources?.ownership;
+  check(Array.isArray(samples) && samples.length > 0, arm + ': missing ownership samples');
+  for (const [i,s] of samples.entries()) {
+    check(positive(s.qpc) && s.qpc >= row.start_qpc && s.qpc <= row.end_qpc &&
+      (!i || s.qpc > samples[i-1].qpc) && s.registered === after.registered &&
+      s.released === before.released && s.sessions.length === (open ? n : 0) &&
+      s.routes.length === (dock ? n : 0) &&
+      s.sessions.every((v,j) => v.pid === pids[j] && natural(v.slot) && natural(v.generation) &&
+        v.slot === samples[0].sessions[j].slot && v.generation === samples[0].sessions[j].generation) &&
+      s.routes.every((v,j) => v.pid === pids[j] && v.hwnd === (j ? row.sibling_dock_hwnd : row.dock_hwnd) &&
+        v.generation === (j ? row.sibling_generation : row.generation)), arm + ': changed session or route');
+  }
+}
+
 function checkArm(h, row, runs) {
   const name = row.arm;
   check(row.error === null && row.endpoint_returned === true && row.run_id === h.run_id &&
@@ -69,6 +108,7 @@ function checkArm(h, row, runs) {
   name + ': identity or arm bounds');
   check(Object.values(runs).every(r => r.audio.session_guid !== row.audio?.session_guid),
     name + ': repeated WASAPI session');
+  ownership(row, runs);
   impulses(row, row.activity);
   const base = runs.closed;
   if (base) {
@@ -138,6 +178,8 @@ export async function audit(dir) {
   }
   check(end, 'incomplete end manifest');
   const recorded = Object.keys(runs);
+  check(recorded.every((arm,i) => runs[arm].halt === (i === recorded.length - 1 ? end.error : null)),
+    'unconfirmed early stop: arm/end mismatch');
   const metrics = Object.fromEntries(recorded.map(a => [a, runs[a].measured]));
   let display = null, resource = null;
   if (end.error !== null) {

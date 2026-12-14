@@ -62,6 +62,14 @@ pub(crate) struct CapturedFrame {
     pub seq: u64,
 }
 
+#[cfg(feature = "c4-device")]
+pub(crate) struct Arrival {
+    pub(crate) seq: u64,
+    pub(crate) qpc: i64,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
 /// Shared latest-frame slot + counters the capture thread writes and
 /// the orchestrator reads.
 pub(crate) struct FrameSink {
@@ -76,6 +84,8 @@ pub(crate) struct FrameSink {
     /// delivery measurements read. Drained oldest-half past the cap;
     /// `PoC` rates never approach it.
     arrivals: Mutex<Vec<Instant>>,
+    #[cfg(feature = "c4-device")]
+    trace: std::sync::OnceLock<Mutex<Option<Vec<Arrival>>>>,
     /// Set to request capture shutdown from `on_frame_arrived`.
     stop_requested: AtomicBool,
     /// The capture thread's id — recorded so the orchestrator can
@@ -99,11 +109,32 @@ impl FrameSink {
             frames: AtomicU64::new(0),
             first_frame_at: Mutex::new(None),
             arrivals: Mutex::new(Vec::new()),
+            #[cfg(feature = "c4-device")]
+            trace: std::sync::OnceLock::new(),
             stop_requested: AtomicBool::new(false),
             thread_id: std::sync::OnceLock::new(),
             done: AtomicBool::new(false),
             error: Mutex::new(None),
         }
+    }
+
+    #[cfg(feature = "c4-device")]
+    pub(crate) fn begin_trace(&self, seconds: u32) -> Result<(), String> {
+        let capacity = (seconds as usize + 5) * 240;
+        self.trace
+            .set(Mutex::new(Some(Vec::with_capacity(capacity))))
+            .map_err(|_| "WGC trace already started".to_owned())
+    }
+
+    #[cfg(feature = "c4-device")]
+    pub(crate) fn end_trace(&self) -> Result<Vec<Arrival>, String> {
+        self.trace
+            .get()
+            .ok_or("WGC trace missing")?
+            .lock()
+            .map_err(|_| "WGC trace poisoned")?
+            .take()
+            .ok_or_else(|| "WGC trace stopped".to_owned())
     }
 
     /// Latest frame clone (cheap enough at `PoC` rates — frames are
@@ -120,7 +151,7 @@ impl FrameSink {
     /// Arrival `Instant`s, oldest-first — the fps interval oracle.
     /// Callers filter to their measurement window.
     pub(crate) fn arrival_times(&self) -> Vec<Instant> {
-        self.arrivals.lock().map(|v| v.clone()).unwrap_or_default()
+        self.arrivals.lock().map_or_default(|v| v.clone())
     }
 
     pub(super) fn finished(&self) -> bool {
@@ -159,6 +190,23 @@ impl GraphicsCaptureApiHandler for WgcHandler {
         capture_control: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
         let seq = self.sink.frames.fetch_add(1, Ordering::Relaxed) + 1;
+        #[cfg(feature = "c4-device")]
+        if let Some(trace) = self.sink.trace.get() {
+            let mut qpc = 0;
+            // SAFETY: single writable stack slot, no pointer retained.
+            unsafe { windows::Win32::System::Performance::QueryPerformanceCounter(&raw mut qpc) }?;
+            if let Some(entries) = trace.lock().map_err(|_| "WGC trace lock")?.as_mut() {
+                if entries.len() >= entries.capacity() {
+                    return Err("WGC trace full".into());
+                }
+                entries.push(Arrival {
+                    seq,
+                    qpc,
+                    width: frame.width(),
+                    height: frame.height(),
+                });
+            }
+        }
         {
             let mut first = self.sink.first_frame_at.lock().unwrap();
             if first.is_none() {
