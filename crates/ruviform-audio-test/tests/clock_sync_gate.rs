@@ -184,3 +184,88 @@ fn native_only_and_aligned_do_not_create_a_conversion() {
     );
     assert!(matches!(g.admit(&block()), Ok(Admission::Aligned { .. })));
 }
+
+#[test]
+fn admitted_ratio_uses_distinct_pcm_and_never_reuses_old_history() {
+    use ruviform_numeric::resample::{RatioSpan, VariableResampler};
+    let mut limits = request();
+    limits.budget.max_buffer_frames = 128;
+    limits.budget.max_latency_frames = 64;
+    let model = ClockRateModel::tracked(0, 160, 147, 120, 1, 0, 128).unwrap();
+    let measured = ClockRelation::estimated(
+        model,
+        1,
+        ClockEvidence::Measurement {
+            observations: 128,
+            span_ticks: 127,
+        },
+    )
+    .unwrap();
+    let new_gate = |epoch| {
+        SyncGate::new(
+            DOMAIN,
+            epoch,
+            measured,
+            limits.clone(),
+            None::<VariableResampler>,
+        )
+    };
+    let mut gate = new_gate(EPOCH);
+    let observed = BlockObservation {
+        epoch: EPOCH,
+        domain: DOMAIN,
+        ticks: 0..64,
+        latency_frames: Some(50),
+        buffered_frames: 64,
+        gap: None,
+    };
+    let native = [16_777_217.0; 64];
+    let saved = native;
+    let mut derived = [0.; 256];
+    let convert = |gate: &mut SyncGate<Option<VariableResampler>>,
+                   obs: &BlockObservation,
+                   pcm: &[f64],
+                   output: &mut [f64]| {
+        let Admission::Derived(admitted) = gate.admit(obs).unwrap() else {
+            panic!()
+        };
+        let (num, den) = admitted.input_step().unwrap();
+        let span = RatioSpan {
+            output_end: 256,
+            input_num: u64::try_from(num).unwrap(),
+            input_den: u64::try_from(den).unwrap(),
+        };
+        // This fixture has zero offset and a single constant-ratio epoch.
+        let resampler = admitted
+            .history
+            .get_or_insert_with(|| VariableResampler::new((0, 1), &[span], 64, 8).unwrap());
+        resampler.push(pcm, output).unwrap()
+    };
+    let n = convert(&mut gate, &observed, &native, &mut derived);
+    assert!(n > 0 && derived[..n].iter().all(|v| v.abs() > 1.));
+    assert_eq!(native.map(f64::to_bits), saved.map(f64::to_bits));
+    let gap = ClockGap {
+        at_source_ticks: 64,
+        ticks: 1,
+        kind: ClockGapKind::Overload,
+    };
+    assert!(matches!(
+        gate.admit(&BlockObservation {
+            ticks: 64..128,
+            gap: Some(gap),
+            ..observed.clone()
+        }),
+        Err(SyncStop::Gap)
+    ));
+    assert!(matches!(gate.admit(&observed), Err(SyncStop::Expired)));
+    let epoch = ClockEpochId::new(10);
+    let mut recovered = new_gate(epoch);
+    let count = convert(
+        &mut recovered,
+        &BlockObservation { epoch, ..observed },
+        &[0.; 64],
+        &mut derived,
+    );
+    assert_eq!(n, count);
+    assert!(derived[..count].iter().all(|v| v.abs() <= f64::EPSILON));
+}
