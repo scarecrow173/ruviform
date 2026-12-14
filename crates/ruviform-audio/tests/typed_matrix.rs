@@ -212,3 +212,121 @@ fn rt_matrix_mono_duplication_and_surround_remap() {
         }
     }
 }
+
+#[test]
+fn matrix_rejects_non_f32_and_checks_exact_mac_and_port_bounds() {
+    use ruviform_audio::typed::{GraphProcessor, MatrixError, OfflineRenderSupport};
+    use ruviform_audio_core::SampleFormat;
+    let stereo = fmt(48_000, ChannelLayout::Stereo);
+    let rows = [row(0.5, 0.5), row(0.5, -0.5)];
+    for &sample_format in SampleFormat::ALL {
+        if sample_format == SampleFormat::F32 {
+            continue;
+        }
+        let other = ruviform_audio_core::AudioFormat {
+            sample_format,
+            ..stereo
+        };
+        for (input, output) in [(stereo, other), (other, stereo)] {
+            assert_eq!(
+                Matrix::prepare(input, output, &rows, budget()).unwrap_err(),
+                MatrixError::Format
+            );
+        }
+    }
+    for max_taps in [3, 4, 5] {
+        for max_macs_per_block in [255, 256, 257] {
+            let limit = MatrixBudget {
+                max_taps,
+                max_macs_per_block,
+                ..budget()
+            };
+            let result = Matrix::prepare(stereo, stereo, &rows, limit);
+            assert_eq!(result.is_ok(), max_taps >= 4 && max_macs_per_block >= 256);
+        }
+    }
+    let chain = chain();
+    let matrix = Matrix::prepare(stereo, stereo, &rows, budget()).unwrap();
+    assert_eq!(matrix.offline_support(), OfflineRenderSupport::Unknown);
+    assert!(
+        matrix
+            .for_node(chain.spec.node(chain.src).unwrap())
+            .is_err()
+    );
+    let other = fmt(44_100, ChannelLayout::Stereo);
+    let mismatched = Matrix::prepare(other, other, &rows, budget()).unwrap();
+    assert!(
+        mismatched
+            .for_node(chain.spec.node(chain.proc).unwrap())
+            .is_err()
+    );
+}
+
+#[test]
+fn rt_matrix_single_rounding_and_failed_edit_preserve_live_coefficients() {
+    let c = chain();
+    let g = validate(&c.spec);
+    let (mut graph, mut rt) = GraphRuntime::new(&config(64), 8, 8);
+    let compiler = Compiler::new(config(64));
+    // The 2^-30 residue vanishes if either product is first rounded to f32.
+    let mut factory = Factory([row(1. + 2f64.powi(-30), -1.), row(2., 0.)]);
+    let plan = compiler
+        .compile(&g, &mut factory, graph.registry(), graph.allocator(), 1)
+        .unwrap();
+    graph.publish(plan).unwrap();
+    let mut left = [1.; 64];
+    let mut right = [1.; 64];
+    left[17] = f32::MAX;
+    right[17] = 0.;
+    right[35] = f32::NAN;
+    for split in [&[64usize][..], &[1, 3, 13, 18, 29], &[1usize; 64]] {
+        let mut base = 0;
+        for &n in split {
+            if base == 17 {
+                let mut wrong_rate = |node: &NodeSpec, _: Option<&InstalledInfo>| {
+                    if node.kind() != NodeKind::Processor {
+                        return Ok(PrepareOutcome::Boundary);
+                    }
+                    let other = fmt(44_100, ChannelLayout::Stereo);
+                    Matrix::prepare(other, other, &[row(0., 1.), row(1., 0.)], budget())
+                        .unwrap()
+                        .for_node(node)
+                };
+                assert!(
+                    compiler
+                        .compile(&g, &mut wrong_rate, graph.registry(), graph.allocator(), 2)
+                        .is_err()
+                );
+                assert_eq!(graph.generation(), 1);
+            }
+            let end = base + n;
+            assert_no_alloc::assert_no_alloc(|| {
+                feed(&mut rt, c.src_out, &[&left[base..end], &right[base..end]]);
+                rt.process(n, &RtContext::mint()).unwrap();
+            });
+            let out = drain(&mut rt, c.sink_in);
+            for (i, (a, b)) in out[0][..n].iter().zip(&out[1]).enumerate() {
+                match base + i {
+                    17 => {
+                        assert_eq!(a.to_bits(), f32::MAX.to_bits());
+                        assert_eq!(b.to_bits(), f32::INFINITY.to_bits());
+                    }
+                    35 => {
+                        assert!(a.is_nan());
+                        assert_eq!(b.to_bits(), 2f32.to_bits());
+                    }
+                    _ => {
+                        assert_eq!(a.to_bits(), 2f32.powi(-30).to_bits());
+                        assert_eq!(b.to_bits(), 2f32.to_bits());
+                    }
+                }
+            }
+            graph.collect();
+            base = end;
+        }
+        assert_eq!(base, 64);
+        let status = graph.status().snapshot();
+        assert_eq!(status.active_generation, 1);
+        assert_eq!(status.fault_flags, 0);
+    }
+}
