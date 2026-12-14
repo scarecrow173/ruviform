@@ -675,3 +675,6 @@ fn send_sync_packets(name: &str) {
     assert_eq!(results, [0; 7]);
     assert_eq!(closed, 0);
 }
+
+#[path = "loopback/ump.rs"]
+mod ump;
