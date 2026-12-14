@@ -21,11 +21,25 @@ const CUES: u32 = 0x1c53_bb6b;
 const SEEK_HEAD: u32 = 0x114d_9b74;
 const TAGS: u32 = 0x1254_c367;
 
-struct Budget<'a> {
+pub(super) struct Budget<'a> {
     elements: usize,
     metadata: usize,
     cancel: Option<&'a AtomicBool>,
 }
+pub(super) fn complete_unknown(bytes: &[u8], cancel: &AtomicBool) -> bool {
+    prove(bytes, Some(cancel)).is_some()
+}
+
+impl<'a> Budget<'a> {
+    pub(super) fn for_observation(cancel: &'a AtomicBool) -> Self {
+        Self {
+            elements: 131_072,
+            metadata: 2 * 1024 * 1024,
+            cancel: Some(cancel),
+        }
+    }
+}
+
 impl Budget<'_> {
     fn charge(&mut self, n: usize) -> Option<()> {
         if self.cancel.is_some_and(|f| f.load(Ordering::Acquire)) {
@@ -34,7 +48,7 @@ impl Budget<'_> {
         self.metadata = self.metadata.checked_sub(n)?;
         Some(())
     }
-    fn vint(&mut self, bytes: &mut &[u8], id: bool) -> Option<(u64, usize)> {
+    pub(super) fn vint(&mut self, bytes: &mut &[u8], id: bool) -> Option<(u64, usize)> {
         let width = bytes.first()?.leading_zeros() as usize + 1;
         if width > 8 || id && width > 4 {
             return None;
@@ -50,13 +64,13 @@ impl Budget<'_> {
         }
         Some((if id { raw } else { val }, width))
     }
-    fn header(&mut self, bytes: &mut &[u8]) -> Option<(u32, u64, usize)> {
+    pub(super) fn header(&mut self, bytes: &mut &[u8]) -> Option<(u32, u64, usize)> {
         self.elements = self.elements.checked_sub(1)?;
         let id = u32::try_from(self.vint(bytes, true)?.0).ok()?;
         let (size, width) = self.vint(bytes, false)?;
         Some((id, size, width))
     }
-    fn element<'b>(&mut self, bytes: &mut &'b [u8]) -> Option<(u32, &'b [u8])> {
+    pub(super) fn element<'b>(&mut self, bytes: &mut &'b [u8]) -> Option<(u32, &'b [u8])> {
         let (id, size, width) = self.header(bytes)?;
         if size == maximum(width) {
             return None;

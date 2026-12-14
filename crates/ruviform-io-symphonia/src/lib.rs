@@ -79,6 +79,7 @@ mod flac;
 mod isobmff;
 mod map;
 mod matroska;
+pub mod matroska_opus;
 pub mod ogg_opus;
 mod opus;
 mod source;
