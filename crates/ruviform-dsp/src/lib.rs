@@ -50,6 +50,7 @@ pub mod partitioned_fir;
 pub mod quantize;
 pub use quantize::{QuantizeCounts, TpdfS16V1};
 pub mod resample;
+pub mod stretch;
 pub mod window;
 
 pub use biquad::{BiquadDesign, BiquadFilter};
