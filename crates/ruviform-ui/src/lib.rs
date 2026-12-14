@@ -103,6 +103,7 @@ pub mod native_slot;
 pub mod render;
 pub mod runtime;
 pub mod service;
+pub mod text_edit;
 pub mod view;
 pub mod window;
 

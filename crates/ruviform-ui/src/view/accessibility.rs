@@ -169,6 +169,11 @@ impl ViewHost {
                 n.enabled = self.input_enabled(k);
                 n.decorate(&v.a11y, &v.visual)
             }
+            C::TextArea(v) => {
+                let mut n = Node::from_static(Id::Component(k.clone()), s.a11y_node()?);
+                n.enabled = self.input_enabled(k);
+                n.decorate(&v.a11y, &v.visual)
+            }
             C::Input(v) => {
                 let mut n = Node::from_static(Id::Component(k.clone()), s.a11y_node()?);
                 n.enabled = self.input_enabled(k);

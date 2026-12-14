@@ -14,6 +14,9 @@
 //! **RT contract:** non-RT only.
 
 mod accessibility;
+mod edit;
+pub use crate::text_edit::TextAreaSpec;
+use crate::text_edit::TextDraft;
 pub use accessibility::{VisibleA11yId, VisibleA11yNode};
 
 use std::collections::{HashMap, VecDeque};
@@ -746,6 +749,9 @@ pub enum ComponentSpec {
     /// Free-form text/number input — submits the entered value as one
     /// discrete `Action` intent (Issue #999).
     Input(InputSpec),
+    /// Versioned, range-editable multi-line draft. Not a single-line input.
+    #[serde(rename = "text_area")]
+    TextArea(TextAreaSpec),
 }
 
 impl ComponentSpec {
@@ -765,6 +771,7 @@ impl ComponentSpec {
             Self::Table(s) => &s.key,
             Self::Button(s) => &s.key,
             Self::Input(s) => &s.key,
+            Self::TextArea(s) => &s.key,
         }
     }
 
@@ -786,6 +793,12 @@ impl ComponentSpec {
                 Some(s.a11y.label.clone().unwrap_or_else(|| s.label.clone())),
                 None,
                 Vec::new(),
+            )),
+            Self::TextArea(s) => Some(A11yNode::new(
+                s.a11y.role.unwrap_or(A11yRole::TextBox),
+                Some(s.a11y.label.clone().unwrap_or_else(|| s.label.clone())),
+                None,
+                vec![],
             )),
             Self::Input(s) => Some(A11yNode::new(
                 s.a11y.role.unwrap_or_else(|| s.value.a11y_role()),
@@ -816,6 +829,7 @@ impl ComponentSpec {
             Self::Table(_) => "table",
             Self::Button(_) => "button",
             Self::Input(_) => "input",
+            Self::TextArea(_) => "text_area",
         }
     }
 
@@ -1024,6 +1038,7 @@ fn action_binding_id(node: &ComponentSpec) -> Option<ControlId> {
     match node {
         ComponentSpec::Button(b) => Some(b.key.0.clone()),
         ComponentSpec::Input(i) => Some(i.key.0.clone()),
+        ComponentSpec::TextArea(i) => Some(i.key.0.clone()),
         ComponentSpec::Table(t) if t.selection.is_some() => Some(t.key.0.clone()),
         ComponentSpec::Tabs(t) if t.selection.is_some() => Some(t.key.0.clone()),
         _ => None,
@@ -1195,6 +1210,8 @@ pub struct ViewHost {
     mount_epoch: u64,
     spec: Option<ViewSpec>,
     mounted: HashMap<ComponentKey, Mounted>,
+    drafts: HashMap<ComponentKey, TextDraft>,
+    text_detached: bool,
     dispatcher: InteractionDispatcher,
     bindings: HashMap<ControlId, CommandBinding>,
     /// `command_id` → owning control. Receipts arrive through the IPC
@@ -1239,6 +1256,8 @@ impl ViewHost {
             mount_epoch: 0,
             spec: None,
             mounted: HashMap::new(),
+            drafts: HashMap::new(),
+            text_detached: false,
             dispatcher: InteractionDispatcher::new(),
             bindings: HashMap::new(),
             command_index: HashMap::new(),
@@ -1544,6 +1563,11 @@ impl ViewHost {
         let owner = self.command_index.remove(command_id);
         self.selection_undo.remove(command_id);
         if let Some(owner) = owner {
+            if let Some(draft) = self.drafts.get_mut(&ComponentKey(owner.clone()))
+                && draft.is_pending(command_id)
+            {
+                draft.abandon();
+            }
             if let Some(binding) = self.bindings.get_mut(&owner) {
                 binding.expire_command(command_id);
             }
@@ -1614,6 +1638,7 @@ impl ViewHost {
     fn check_command(node: &ComponentSpec) -> Result<(), ViewError> {
         let invalid = match node {
             ComponentSpec::Button(b) => b.target.is_empty() || b.action.is_empty(),
+            ComponentSpec::TextArea(i) => i.target.is_empty() || i.action.is_empty(),
             ComponentSpec::Input(i) => i.target.is_empty() || i.action.is_empty(),
             ComponentSpec::Table(t) => t.selection.as_ref().is_some_and(|s| s.target.is_empty()),
             ComponentSpec::Tabs(t) => t.selection.as_ref().is_some_and(|s| s.target.is_empty()),
@@ -1631,28 +1656,31 @@ impl ViewHost {
         Ok(())
     }
 
+    fn check_tabs(t: &TabsSpec) -> Result<(), ViewError> {
+        if t.tabs.is_empty() {
+            return Err(ViewError::InvalidSpec {
+                detail: format!("tabs {} has no tabs", t.key),
+            });
+        }
+        if t.active >= t.tabs.len() {
+            return Err(ViewError::InvalidSpec {
+                detail: format!(
+                    "tabs {} active {} out of range {}",
+                    t.key,
+                    t.active,
+                    t.tabs.len()
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// Per-node structural checks: kind payload bounds and descriptor rules.
     fn check_node(node: &ComponentSpec) -> Result<(), ViewError> {
         Self::check_viz(node)?;
         Self::check_command(node)?;
         match node {
-            ComponentSpec::Tabs(t) => {
-                if t.tabs.is_empty() {
-                    return Err(ViewError::InvalidSpec {
-                        detail: format!("tabs {} has no tabs", t.key),
-                    });
-                }
-                if t.active >= t.tabs.len() {
-                    return Err(ViewError::InvalidSpec {
-                        detail: format!(
-                            "tabs {} active {} out of range {}",
-                            t.key,
-                            t.active,
-                            t.tabs.len()
-                        ),
-                    });
-                }
-            }
+            ComponentSpec::Tabs(t) => Self::check_tabs(t)?,
             ComponentSpec::Toggle(c) => {
                 let d = &c.descriptor;
                 let binary = d.min.total_cmp(&0.0).is_eq()
@@ -1712,6 +1740,13 @@ impl ViewHost {
                         detail: format!("table {} has a non-finite cell", t.key),
                     });
                 }
+            }
+            ComponentSpec::TextArea(s)
+                if s.document_id.trim().is_empty() || s.text.len() > s.max_bytes =>
+            {
+                return Err(ViewError::InvalidSpec {
+                    detail: format!("{}: invalid document identity or size", s.key),
+                });
             }
             ComponentSpec::Input(i) => Self::check_input(i)?,
             _ => {}
@@ -1992,6 +2027,8 @@ impl ViewHost {
             }
             self.mounted.insert((*key).clone(), mounted_node(node));
         }
+        self.text_detached = false;
+        self.sync_drafts(&flat);
         self.spec = Some(spec);
         for op in &ops {
             self.push_event(ViewEvent::Op(op.clone()));
@@ -2027,6 +2064,7 @@ impl ViewHost {
             return Err(ViewError::NotMounted);
         }
         let flat = Self::validate_spec(&spec)?;
+        self.check_text_projections(&flat)?;
         let mut ops = Vec::new();
         let next_keys: std::collections::HashSet<ComponentKey> =
             flat.iter().map(|(k, _)| (*k).clone()).collect();
@@ -2098,6 +2136,7 @@ impl ViewHost {
                 }
             }
         }
+        self.sync_drafts(&flat);
         self.spec = Some(spec);
         for op in &ops {
             self.push_event(ViewEvent::Op(op.clone()));
@@ -2117,6 +2156,7 @@ impl ViewHost {
             let key = self.key_for_control(&event.meta().control_id);
             self.emit_gesture(&key, event);
         }
+        self.drafts.clear();
         self.mounted.clear();
         self.spec = None;
         self.dispatcher = InteractionDispatcher::new();
@@ -2148,6 +2188,10 @@ impl ViewHost {
     /// unreachable in practice; an honest failure beats silently
     /// wrapping the order.
     pub fn detach(&mut self, reason: &str) -> u64 {
+        self.text_detached = true;
+        for draft in self.drafts.values_mut() {
+            draft.abandon();
+        }
         let events = self.dispatcher.detach_all(reason);
         for event in events {
             let key = self.key_for_control(&event.meta().control_id);
@@ -2170,6 +2214,7 @@ impl ViewHost {
     /// Re-attaches a detached view (same `ViewInstanceId`, new epoch
     /// already minted by `detach`). Bindings accept replies again.
     pub fn attach(&mut self) {
+        self.text_detached = false;
         for b in self.bindings.values_mut() {
             b.attach();
         }
@@ -2445,6 +2490,9 @@ impl ViewHost {
             ComponentSpec::Button(_) | ComponentSpec::Input(_) | ComponentSpec::NativeSlot(_) => {
                 true
             }
+            ComponentSpec::TextArea(t) => {
+                !self.text_detached && self.drafts.get(&t.key).is_some_and(TextDraft::editable)
+            }
             ComponentSpec::Table(t) => t.selection.is_some(),
             ComponentSpec::Tabs(t) => t.selection.is_some(),
             ComponentSpec::Fader(_)
@@ -2515,6 +2563,9 @@ impl ViewHost {
             return false;
         };
         binding.on_receipt(receipt);
+        if let Some(draft) = self.drafts.get_mut(&ComponentKey(owner)) {
+            draft.receipt(receipt);
+        }
         if matches!(
             receipt.status,
             ReceiptStatus::Rejected | ReceiptStatus::Unsupported

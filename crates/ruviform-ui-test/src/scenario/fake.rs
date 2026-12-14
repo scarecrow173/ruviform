@@ -54,6 +54,48 @@ impl Default for FakeGuiTest {
 }
 
 impl FakeGuiTest {
+    /// Apply a document-pinned edit. This tests draft semantics, not IME.
+    ///
+    /// # Errors
+    /// Stale pins, a replaced document or a host validation error.
+    pub fn edit_text(
+        &mut self,
+        target: &ScenarioTarget,
+        key: &ComponentKey,
+        document_id: &str,
+        base_revision: u64,
+        op: ruviform_ui::text_edit::EditOp,
+    ) -> Result<(), ScenarioError> {
+        self.check_target(target)?;
+        let host = self.host_mut(target.window, target.view)?;
+        if host
+            .text_draft(key)
+            .is_none_or(|d| d.document_id() != document_id)
+        {
+            return Err(ScenarioError::Driver(
+                "text document no longer mounted".into(),
+            ));
+        }
+        host.edit_text(target.generation, key, base_revision, op)?;
+        self.absorb(target.window, target.view);
+        Ok(())
+    }
+
+    /// Read one attached draft, excluding any renderer-owned marked text.
+    ///
+    /// # Errors
+    /// Reject stale pins or an unknown text owner.
+    pub fn text_draft(
+        &self,
+        target: &ScenarioTarget,
+        key: &ComponentKey,
+    ) -> Result<&ruviform_ui::text_edit::TextDraft, ScenarioError> {
+        self.check_target(target)?;
+        self.host(target.window, target.view)?
+            .text_draft(key)
+            .ok_or_else(|| ScenarioError::UnknownComponent { key: key.clone() })
+    }
+
     /// An empty adapter with no windows.
     #[must_use]
     pub fn new() -> Self {
