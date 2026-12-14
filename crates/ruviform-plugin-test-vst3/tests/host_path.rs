@@ -746,6 +746,21 @@ fn editor_reports_fault_param_in_plain_domain() {
     assert_eq!(fault.default_value, 0.0);
 }
 
+#[cfg(feature = "c3-fixture")]
+#[test]
+fn editor_state_survives_real_abi_change_restore_and_rejection() {
+    let mut plugin = prepared_editor_plugin();
+    let initial = plugin.save_state().expect("unarmed editor state");
+    assert_eq!(initial.len(), 48);
+    let _ = drive_block(&mut *plugin, &[fault_arm(0.5 / 9.0)]);
+    let changed = plugin.save_state().expect("inert editor state");
+    assert_ne!(changed, initial);
+    plugin.restore_state(&initial).unwrap();
+    assert_eq!(plugin.save_state(), Ok(initial.clone()));
+    assert!(plugin.restore_state(&[0; 2]).is_err());
+    assert_eq!(plugin.save_state(), Ok(initial));
+}
+
 /// `test_editor` audio through the production path: unarmed the
 /// class is pure pass-through — `out == in` bitwise — and a
 /// `ParamValue` event on a foreign parameter id (anything but the
@@ -1466,6 +1481,7 @@ fn single_component_restore_rejects_malformed_blob() {
 fn stateless_classes_decline_state_verbs() {
     for mut plugin in [
         prepared_plugin(),
+        #[cfg(not(feature = "c3-fixture"))]
         prepared_editor_plugin(),
         prepared_instrument_plugin(),
     ] {
@@ -1786,4 +1802,91 @@ fn readonly_param_typed_reject_positive_control_and_isolation() {
     assert_eq!(other_right, vec![-0.25_f32; FRAMES]);
 
     assert_identity_invariant(&mut *plugin, &oracle, &descriptor_before, &params_before);
+}
+/// Isolate the state plane from C3.12's Windows-only display oracle.
+/// Build the matching c3-fixture cdylib next to the runner first.
+#[cfg(feature = "c3-fixture")]
+#[test]
+#[ignore = "requires separately built matching c3-fixture runner and cdylib"]
+fn editor_state_round_trips_twice_over_dedicated_l1() {
+    use ruviform_plugin_host::{OutOfProcessIsolation, OutOfProcessSpec};
+    let library = load_library();
+    let descriptor = *library
+        .descriptors()
+        .iter()
+        .find(|d| d.name == "test_editor")
+        .unwrap();
+    let mut host = PluginHost::new();
+    let mut spec = OutOfProcessSpec::new(
+        descriptor,
+        env!("CARGO_BIN_EXE_ruviform-plugin-test-vst3-l1-runner").into(),
+    );
+    spec.isolation = OutOfProcessIsolation::Dedicated;
+    host.register_out_of_process(spec).unwrap();
+    let HostReply::Instantiated { handle } = host
+        .execute(HostCommand::Instantiate {
+            plugin_id: descriptor.id.to_owned(),
+        })
+        .unwrap()
+    else {
+        panic!("instance missing")
+    };
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, FRAMES_U32).unwrap();
+    for cmd in [
+        HostCommand::Initialize { handle },
+        HostCommand::Activate { handle, config },
+        HostCommand::StartProcessing { handle },
+    ] {
+        host.execute(cmd).unwrap();
+    }
+    let snapshot = |host: &mut PluginHost| {
+        let HostReply::State { bytes } = host.execute(HostCommand::SaveState { handle }).unwrap()
+        else {
+            panic!("state missing")
+        };
+        bytes
+    };
+    let original = snapshot(&mut host);
+    assert_eq!(original.len(), 48);
+    let a = [0.5_f32; FRAMES];
+    let inputs = [&a[..], &a[..]];
+    let input = PlanarBufferView::new(&inputs).unwrap();
+    for _ in 0..2 {
+        let events = [fault_arm(0.5 / 9.0)];
+        for i in 0..16 {
+            let mut left = [0.0; FRAMES];
+            let mut right = [0.0; FRAMES];
+            let mut views = [&mut left[..], &mut right[..]];
+            let mut output = PlanarBufferViewMut::new(&mut views).unwrap();
+            let list = if i == 0 {
+                EventList::new(&events, FRAMES_U32).unwrap()
+            } else {
+                EventList::empty(FRAMES_U32)
+            };
+            host.process(
+                handle,
+                &[HostInput(&input)],
+                &mut [HostOutput(&mut output)],
+                list,
+                None,
+            )
+            .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_ne!(snapshot(&mut host), original);
+        host.execute(HostCommand::RestoreState {
+            handle,
+            bytes: original.clone(),
+        })
+        .unwrap();
+        assert_eq!(snapshot(&mut host), original);
+    }
+    for cmd in [
+        HostCommand::StopProcessing { handle },
+        HostCommand::Deactivate { handle },
+        HostCommand::Destroy { handle },
+    ] {
+        host.execute(cmd).unwrap();
+    }
+    assert_eq!(host.lifecycle_state(handle), None);
 }

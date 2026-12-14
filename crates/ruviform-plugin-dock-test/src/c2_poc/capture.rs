@@ -122,6 +122,10 @@ impl FrameSink {
         self.arrivals.lock().map(|v| v.clone()).unwrap_or_default()
     }
 
+    pub(super) fn finished(&self) -> bool {
+        self.done.load(Ordering::Acquire)
+    }
+
     /// Requests shutdown; the next `on_frame_arrived` calls
     /// `capture_control.stop()`. For a target that stopped producing
     /// frames entirely the orchestrator pairs this with

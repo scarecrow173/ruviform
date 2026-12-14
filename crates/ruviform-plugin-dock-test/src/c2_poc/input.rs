@@ -378,40 +378,48 @@ fn pump_relay(ctx: &mut Ctx, ms: u64) {
         if !win32::pump_messages() {
             return;
         }
-        let shared = &ctx.dock.shared;
-        let batch = shared.queue.take();
-        for PendingKey {
-            route,
-            event,
-            msg,
-            vk,
-        } in batch
-        {
-            if route.instance != ctx.handle || !shared.relay.get() || !shared.accepts(Some(&route))
-            {
-                shared.stale_inputs.set(shared.stale_inputs.get() + 1);
-                continue;
-            }
-            let result = ctx.host.execute(HostCommand::SendGuiKey {
-                handle: route.instance,
-                event,
-            });
-            let outcome = match result {
-                Ok(_) => "Ok".to_owned(),
-                Err(e) => format!("Err({e:?})"),
-            };
-            if let Ok(mut inputs) = shared.inputs.lock()
-                && inputs.len() < 8192
-            {
-                inputs.push(format!(
-                    "relay {} vk=0x{vk:02x} key={:?} mods=0x{:04x} -> {outcome}",
-                    dock_message_name(msg).unwrap_or("?"),
-                    event.key,
-                    event.modifiers.bits,
-                ));
-            }
-        }
+        let batch = ctx.dock.shared.queue.take();
+        dispatch_batch(&mut ctx.host, ctx.handle, &ctx.dock, batch);
         std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+pub(super) fn dispatch_batch(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    dock: &Dock,
+    batch: Vec<PendingKey>,
+) {
+    let shared = &dock.shared;
+    for PendingKey {
+        route,
+        event,
+        msg,
+        vk,
+    } in batch
+    {
+        if route.instance != handle || !shared.relay.get() || !shared.accepts(Some(&route)) {
+            shared.stale_inputs.set(shared.stale_inputs.get() + 1);
+            continue;
+        }
+        let result = host.execute(HostCommand::SendGuiKey {
+            handle: route.instance,
+            event,
+        });
+        let outcome = match result {
+            Ok(_) => "Ok".to_owned(),
+            Err(e) => format!("Err({e:?})"),
+        };
+        if let Ok(mut inputs) = shared.inputs.lock()
+            && inputs.len() < 8192
+        {
+            inputs.push(format!(
+                "relay {} vk=0x{vk:02x} key={:?} mods=0x{:04x} -> {outcome}",
+                dock_message_name(msg).unwrap_or("?"),
+                event.key,
+                event.modifiers.bits,
+            ));
+        }
     }
 }
 

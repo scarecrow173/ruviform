@@ -17,6 +17,11 @@
 //! fixture first:
 //! `cargo build --release -p ruviform-plugin-test-vst3 --features l1-runner`.
 //!
+//! Set `RVF_C3_EXTENDED=1` for C3.3 stale display and C3.5–8/10–13.
+//! Use a clean output path and a matching fixture built with
+//! `--features c3-fixture` instead of `l1-runner`, on an interactive
+//! Windows x64 desktop with space for two unobscured docks.
+//!
 //! **RT contract:** non-RT only. **Test-only:** nothing here ships.
 
 #[cfg(windows)]

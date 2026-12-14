@@ -59,9 +59,92 @@ function validFallback(m) {
     && Array.isArray(m.close_events) && m.close_events.length === 1 && m.close_events[0] === 'Closed';
 }
 
-export function auditRun(text, name, withFallback = false) {
+// Each augmented row has a fixed, independently selected evidence schema.
+// Runtime=Attached refers exclusively to the floating VST3 editor.
+const extra = new Map([
+  ['C3.5/surface-recreate', 'Attached'],
+  ['C3.6/retired-frame-input', 'Attached'],
+  ['C3.6/numeric-hwnd-reuse', null],
+  ['C3.7/lease-refused-recover', 'Attached'],
+  ['C3.8/during-close', 'Attached'],
+  ['C3.8/during-resize', 'Attached'],
+  ['C3.8/during-popup', 'Attached'],
+  ['C3.10/capture-stopped', 'Attached'],
+  ['C3.10/device-removed', null],
+  ['C3.11/host-window-close', 'Attached'],
+  ['C3.12/restore-reopen', 'Attached'],
+  ['C3.13/sibling-isolation', 'Attached'],
+]);
+const whole = n => Number.isSafeInteger(n) && n >= 0;
+const positive = n => whole(n) && n > 0;
+const validFrame = f => positive(f?.surface) && positive(f.generation) && positive(f.seq)
+  && f.seq === f.painted && Number.isFinite(f.green) && f.green > 0.4 && f.green <= 1;
+const blank = f => Number.isFinite(f?.green) && f.green >= 0 && f.green < 0.01
+  && Number.isFinite(f.slate) && f.slate > 0.95 && f.slate <= 1
+  && f.stale_rejected === true && whole(f.cleared_ms);
+const clean = c => c?.closed_once === true && c.destroyed === true
+  && c.pid_gone === true && c.lease_retired === true && whole(c.ms);
+const identity = m => positive(m?.pid) && positive(m.editor) && positive(m.container)
+  && m.editor !== m.container && clean(m.cleanup);
+const newFrame = (a,b) => validFrame(a) && validFrame(b) && a.generation < b.generation;
+const validAudio = a => a?.class === 'continued' && classify(a) === a.class
+  && a.native_zone_calls >= 40 && a.errors === 0 && a.non_continue === 0 && positive(a.trigger_calls);
+const validExit = (e,code) => e?.expected === code && e.observed === code && e.failed === true && e.unrelated === 0;
+const validId = id => whole(id?.slot) && whole(id.generation);
+
+export function extendedEvidence(key, m) {
+  if (!extra.has(key) || m?.mode !== 'Floating' || m.native_dock_pass !== false
+      || !identity(m) || !validId(m.session) || !validFrame(m.before)
+      || !positive(m.registered) || m.registered !== m.released || 'stop_reason' in m) return false;
+  switch (key) {
+    case 'C3.5/surface-recreate':
+    case 'C3.6/retired-frame-input':
+      return newFrame(m.before,m.after) && m.retired?.frames === 1 && m.retired.keys === 2
+        && (key.startsWith('C3.5/') ? m.registered === 2 :
+          m.registered === 1 && m.before.surface === m.after.surface);
+    case 'C3.7/lease-refused-recover':
+      return newFrame(m.before,m.after) && m.injected === 'LeaseRejected' && m.registered === 2;
+    case 'C3.8/during-close': return blank(m.lost) && validExit(m.exit,81);
+    case 'C3.8/during-resize': return blank(m.lost) && validExit(m.exit,82);
+    case 'C3.8/during-popup': return blank(m.lost) && validExit(m.exit,42) && positive(m.popup);
+    case 'C3.10/capture-stopped':
+      return whole(m.stop_ms) && m.failure === 'GraphicsLost' && validAudio(m.audio) && blank(m.lost);
+    case 'C3.11/host-window-close': return m.window_closed === true;
+    case 'C3.12/restore-reopen': {
+      let prior = m.before;
+      let id = m.session;
+      if (m.registered !== 3 || !Array.isArray(m.rounds) || m.rounds.length !== 2) return false;
+      for (const r of m.rounds) {
+        if (!newFrame(r?.before,r?.after) || prior.generation !== r.before.generation
+          || prior.surface !== r.before.surface || !positive(r.bytes) || !whole(r.repaint_ms)
+          || r.mutated !== true || r.restored !== true || !validId(r.session)
+          || (r.session.slot === id.slot && r.session.generation === id.generation)) return false;
+        prior = r.after;
+        id = r.session;
+      }
+      return true;
+    }
+    case 'C3.13/sibling-isolation': {
+      const b = m.other;
+      return identity(b) && m.pid !== b.pid && m.editor !== b.editor && m.container !== b.container
+        && m.registered === 2 && newFrame(m.before,b.frame) && b.frame.surface !== m.before.surface
+        && validFrame(m.survivor) && b.frame.generation === m.survivor.generation
+        && b.frame.surface === m.survivor.surface && b.frame.seq < m.survivor.seq
+        && validExit(m.exit,42) && validAudio(m.audio) && blank(m.lost)
+        && Array.isArray(m.titles) && m.titles.length === 2 && m.titles.every(nonempty)
+        && m.titles[0].includes('kd:0061:0041') && !m.titles[0].includes('kd:0062:0042')
+        && m.titles[1].includes('kd:0062:0042') && !m.titles[1].includes('kd:0061:0041')
+        && m.titles.every(title => !title.includes(':004a:'));
+    }
+    // No real recycled-handle or device-loss observer in this runner.
+    default: return false;
+  }
+}
+
+export function auditRun(text, name, withFallback = false, extended = false) {
   const required = new Map(historical);
-  if (withFallback) required.set('C3.9/explicit-floating-fallback', 'Degraded');
+  if (extended) for (const [k,v] of extra) required.set(k,v);
+  if (withFallback || extended) required.set('C3.9/explicit-floating-fallback', 'Degraded');
   const seen = new Map();
   const errors = [];
   let native = null;
@@ -110,6 +193,8 @@ export function auditRun(text, name, withFallback = false) {
       || m.session_failed_plugin_failed_state !== true || m.session_closed !== true
       || m.destroyed !== true || m.orphans !== 0 || m.sibling_open_ok !== true
       || m.sibling_instance_ok !== true)) errors.push(key + ': open failure evidence');
+    if (extended && extra.has(key) && !extendedEvidence(key, m)) errors.push(key + ': invalid lifecycle evidence');
+    if (extended && row.case === 'C3.3' && !blank(m.lost)) errors.push(key + ': stale pixels not excluded');
     if (row.case === 'C3.9' && !validFallback(m)) errors.push(key + ': invalid fallback contract');
     if (row.case === 'C3.3') {
       const p = m.audio_plane ?? {};
@@ -137,13 +222,14 @@ export function auditRun(text, name, withFallback = false) {
 
 if (import.meta.main) {
   const withFallback = process.argv[2] === '--with-fallback';
-  const paths = process.argv.slice(withFallback ? 3 : 2);
+  const extended = process.argv[2] === '--extended';
+  const paths = process.argv.slice(withFallback || extended ? 3 : 2);
   if (!paths.length) {
-    console.error('usage: node tools/dock/audit-c3.mjs [--with-fallback] <phase3-lifecycle.jsonl> [...]');
+    console.error('usage: node tools/dock/audit-c3.mjs [--with-fallback|--extended] <phase3-lifecycle.jsonl> [...]');
     process.exitCode = 2;
   }
   for (const path of paths) {
-    const report = auditRun(readFileSync(path, 'utf8'), basename(path), withFallback);
+    const report = auditRun(readFileSync(path, 'utf8'), basename(path), withFallback, extended);
     console.log(JSON.stringify(report));
     if (!report.complete) process.exitCode = 1;
   }

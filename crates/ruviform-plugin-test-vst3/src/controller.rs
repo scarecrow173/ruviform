@@ -551,8 +551,8 @@ impl ParamController {
 /// parameter surface (Issue #885). Every parameter/state verb
 /// delegates to the same [`ParamController`] law `test_fault` binds
 /// (`getParameterCount` → `1`, the stepped `Fault` descriptor, the
-/// `ParamInfo` domain mapping, honest `kNotImplemented` state
-/// streams); `createView` stays this class's own: it returns the
+/// `ParamInfo` domain mapping, the optional `c3-fixture` `RFFD` codec for inert
+/// editor-state round trips); `createView` stays this class's own: it returns the
 /// owned [`IPlugView`] for `"editor"` only — the real child-HWND
 /// surface the production host's `open_gui` attaches.
 pub(crate) struct TestEditorController {
@@ -570,7 +570,13 @@ impl TestEditorController {
     /// surface `test_fault`'s controller reports.
     pub(crate) fn new() -> Self {
         Self {
+            #[cfg(not(feature = "c3-fixture"))]
             params: ParamController::new(
+                &crate::fault::FAULT_PARAM,
+                crate::fault::FAULT_STEP_COUNT,
+            ),
+            #[cfg(feature = "c3-fixture")]
+            params: ParamController::new_fault_stateful(
                 &crate::fault::FAULT_PARAM,
                 crate::fault::FAULT_STEP_COUNT,
             ),

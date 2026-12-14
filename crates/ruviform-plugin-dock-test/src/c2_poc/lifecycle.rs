@@ -29,6 +29,9 @@
 #![expect(unsafe_code)]
 #![expect(clippy::too_many_lines)]
 
+#[path = "lifecycle_extra.rs"]
+mod extra;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -514,7 +517,10 @@ fn prepare_instance(
     spawn_env: &[(&'static str, &'static str)],
 ) -> Result<(PluginHandle, u32, u32), String> {
     let (handle, runner_pid) = with_spawn_env(spawn_env, || instantiate(host, plugin_id))?;
-    drive_to_processing(host, handle)?;
+    if let Err(error) = drive_to_processing(host, handle) {
+        let destroyed = destroy_instance(host, handle);
+        return Err(format!("{error}; destroyed={destroyed}"));
+    }
     // Warmup — drain lookahead substitution before the baseline.
     let _ = clean_matched(host, handle, 4);
     let baseline = clean_matched(host, handle, 8);
@@ -646,6 +652,13 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
 
 fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
     let mut rec = Recorder::create(evidence_path)?;
+    let extended = std::env::var("RVF_C3_EXTENDED").as_deref() == Ok("1");
+    if std::env::var_os("RVF_C3_EXIT_DURING").is_some() {
+        return Err(
+            "RVF_C3_EXIT_DURING is reserved for dedicated callback probes; unset and rerun"
+                .to_owned(),
+        );
+    }
 
     // -- environment ---------------------------------------------------
     let monitors = win32::display_monitors();
@@ -672,6 +685,9 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
     let (dock_hwnd, dock_stop, dock_join) = match spawn_dock_ui() {
         Ok(parts) => parts,
         Err(error) => {
+            if extended {
+                extra::skipped(&mut rec, "C3 setup failed; see primary case rows");
+            }
             for case in ["C3.1", "C3.2", "C3.3", "C3.4", "C3.9"] {
                 row(
                     &mut rec,
@@ -710,6 +726,9 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
             fixture_path.display(),
             runner_path.display(),
         );
+        if extended {
+            extra::skipped(&mut rec, "C3 setup failed; see primary case rows");
+        }
         for case in ["C3.1", "C3.2", "C3.3", "C3.4", "C3.9"] {
             row(
                 &mut rec,
@@ -728,6 +747,9 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
     let library = match Vst3Library::load(&fixture_path) {
         Ok(l) => l,
         Err(e) => {
+            if extended {
+                extra::skipped(&mut rec, "C3 setup failed; see primary case rows");
+            }
             for case in ["C3.1", "C3.2", "C3.3", "C3.4", "C3.9"] {
                 row(
                     &mut rec,
@@ -750,6 +772,9 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
         .find(|d| d.name == "test_editor")
         .copied()
     else {
+        if extended {
+            extra::skipped(&mut rec, "C3 setup failed; see primary case rows");
+        }
         for case in ["C3.1", "C3.2", "C3.3", "C3.4", "C3.9"] {
             row(
                 &mut rec,
@@ -771,6 +796,9 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
     spec.isolation = OutOfProcessIsolation::Dedicated;
     spec.command_timeout = COMMAND_TIMEOUT;
     if let Err(e) = host.register_out_of_process(spec) {
+        if extended {
+            extra::skipped(&mut rec, "C3 setup failed; see primary case rows");
+        }
         for case in ["C3.1", "C3.2", "C3.3", "C3.4", "C3.9"] {
             row(
                 &mut rec,
@@ -821,7 +849,7 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
     );
     case_c3_2(&mut host, &mut rec, dock_hwnd, descriptor.id);
     if super::capture::ensure_clean().is_ok() {
-        case_c3_3(&mut host, &mut rec, dock_hwnd, descriptor.id);
+        case_c3_3(&mut host, &mut rec, dock_hwnd, descriptor.id, extended);
     }
     if super::capture::ensure_clean().is_ok() {
         case_c3_4(&mut host, &mut rec, dock_hwnd, descriptor.id);
@@ -838,6 +866,14 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
         );
     }
 
+    if extended {
+        if super::capture::ensure_clean().is_ok() {
+            extra::run(&mut host, &mut rec, descriptor.id);
+        } else {
+            extra::skipped(&mut rec, "prior capture cleanup failure");
+        }
+    }
+
     // -- lane teardown ----------------------------------------------------
     dock_stop.store(true, Ordering::Relaxed);
     let _ = dock_join.join();
@@ -849,7 +885,7 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
         "Pass",
         None,
         json!({}),
-        "C3.1–C3.4 and C3.9 sequence finished; verdicts are per-case rows",
+        "requested C3 sequence finished; verdicts are per-case rows",
     );
     Ok(0)
 }
@@ -1727,7 +1763,13 @@ fn c3_window_metrics(report: Option<&C3PumpReport>, c0: u64, c1: u64) -> C3Windo
     }
 }
 
-fn case_c3_3(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_id: &str) {
+fn case_c3_3(
+    host: &mut PluginHost,
+    rec: &mut Recorder,
+    dock_hwnd: u64,
+    plugin_id: &str,
+    extended: bool,
+) {
     let case = "C3.3";
     let sub = "editor-keydown-hang";
     let mut steps: Vec<serde_json::Value> = Vec::new();
@@ -1793,7 +1835,31 @@ fn case_c3_3(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
     steps.push(json!({"step": "control_key", "ok": control_ok}));
 
     // WGC baseline for the stale-frame oracle.
-    let capture = WgcCapture::start(container).ok();
+    let mut active = if extended {
+        match extra::Surface::start(handle, runner_pid, container, editor, 24) {
+            Ok(surface) => Some(surface),
+            Err(error) => {
+                let destroyed = destroy_instance(host, handle);
+                row(
+                    rec,
+                    case,
+                    sub,
+                    "Fail",
+                    None,
+                    json!({"error":error,"destroyed":destroyed}),
+                    "stale-pixel control unavailable",
+                );
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let capture = if let Some(surface) = active.as_mut() {
+        surface.capture.take()
+    } else {
+        WgcCapture::start(container).ok()
+    };
     let wgc_sink = capture.as_ref().map(|c| Arc::clone(c.sink()));
     let wgc_baseline = wgc_sink.as_ref().map(|sink| {
         let before = sink.frame_count();
@@ -2040,9 +2106,21 @@ fn case_c3_3(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
         _ => None,
     };
     metrics.insert("wgc_frames_during_trigger".into(), json!(wgc_during));
-    if let Some(c) = capture {
-        let _ = c.stop();
-    }
+    let clear_ok = if let Some(surface) = active.as_mut() {
+        surface.capture = capture;
+        match surface.blank() {
+            Ok(evidence) => {
+                metrics.insert("lost".into(), evidence);
+                true
+            }
+            Err(error) => {
+                metrics.insert("lost_error".into(), json!(error));
+                false
+            }
+        }
+    } else {
+        capture.is_none_or(|c| c.stop().is_ok())
+    };
 
     // --- stop the pump; slice the during-trigger window -------------
     stop.store(true, Ordering::Relaxed);
@@ -2123,7 +2201,8 @@ fn case_c3_3(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
     let pump_ok = report
         .as_ref()
         .is_some_and(|r| r.errors == 0 && r.calls > 0);
-    let convergence_ok = control_ok
+    let convergence_ok = clear_ok
+        && control_ok
         && timeout_fired
         && editor_ui_wedged
         && failed_ok
