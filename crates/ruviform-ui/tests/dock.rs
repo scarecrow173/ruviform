@@ -139,7 +139,7 @@ fn geometry(x: i32, y: i32, w: u32, h: u32) -> WindowGeometry {
 }
 
 fn view_ids(ws: &DockWorkspace, w: WindowId) -> Vec<ViewInstanceId> {
-    ws.tree(w).map(|t| t.views().collect()).unwrap_or_default()
+    ws.tree(w).map_or_default(|t| t.views().collect())
 }
 
 // ---------- tests ----------

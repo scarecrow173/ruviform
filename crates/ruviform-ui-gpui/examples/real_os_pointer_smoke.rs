@@ -645,7 +645,7 @@ fn verdict_doc(st: &Smoke, verdict: &str, reasons: &[String], seen: &[IntentSeen
         .inject_report
         .as_ref()
         .and_then(|r| r.as_ref().ok())
-        .map(|r| {
+        .map_or_default(|r| {
             r.reads
                 .iter()
                 .map(|c| {
@@ -659,8 +659,7 @@ fn verdict_doc(st: &Smoke, verdict: &str, reasons: &[String], seen: &[IntentSeen
                     })
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let cursor_ok = st
         .inject_report
         .as_ref()

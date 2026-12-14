@@ -261,8 +261,7 @@ fn open_view(
         .map_err(map_error)?;
     let container = sniffed
         .lock()
-        .map(|sniffed| map::container_info(sniffed.prefix()))
-        .unwrap_or_default();
+        .map_or_default(|sniffed| map::container_info(sniffed.prefix()));
     let mut demux = SymphoniaDemuxer::new(reader, container, seekable, container_observation);
     demux.restart = restart;
     Ok(demux)

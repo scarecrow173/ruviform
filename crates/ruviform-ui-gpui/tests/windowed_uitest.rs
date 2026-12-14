@@ -172,14 +172,12 @@ fn wait_all_ready(d: &mut TestDriver) -> Result<Vec<WindowMeta>, DriverError> {
 }
 
 fn receipts_of(d: &mut TestDriver) -> Vec<(Direction, String, Option<u64>)> {
-    d.observe_receipts(0, 4096)
-        .map(|p| {
-            p.entries
-                .iter()
-                .map(|e| (e.direction, e.kind.clone(), e.window))
-                .collect()
-        })
-        .unwrap_or_default()
+    d.observe_receipts(0, 4096).map_or_default(|p| {
+        p.entries
+            .iter()
+            .map(|e| (e.direction, e.kind.clone(), e.window))
+            .collect()
+    })
 }
 
 /// Drains buffered `Notify` payloads — async notices attach to the

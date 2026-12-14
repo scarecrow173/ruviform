@@ -2466,8 +2466,7 @@ impl ViewHost {
         let events = self
             .dispatcher
             .control_mut(&meta.control_id)
-            .map(|c| c.set_availability(flags))
-            .unwrap_or_default();
+            .map_or_default(|c| c.set_availability(flags));
         for event in &events {
             self.emit_gesture(key, event.clone());
         }

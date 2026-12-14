@@ -41,8 +41,7 @@ fn check_findings<'a>(report: &'a GuardReport, check: &str) -> Vec<&'a driver_bo
         .checks
         .iter()
         .find(|c| c.id == check)
-        .map(|c| c.findings.iter().collect())
-        .unwrap_or_default()
+        .map_or_default(|c| c.findings.iter().collect())
 }
 
 /// positive: allowlisted adapter が optional+feature 経由で

@@ -250,8 +250,7 @@ pub fn check_dep_graph(ruleset: &Ruleset, metadata: &Metadata) -> Vec<Finding> {
     let nodes: HashMap<&PackageId, &cargo_metadata::Node> = metadata
         .resolve
         .as_ref()
-        .map(|r| r.nodes.iter().map(|n| (&n.id, n)).collect())
-        .unwrap_or_default();
+        .map_or_default(|r| r.nodes.iter().map(|n| (&n.id, n)).collect());
 
     let allowlisted_ids: HashSet<PackageId> = metadata
         .workspace_members
@@ -618,8 +617,7 @@ fn check_transitive(
         .allowlist
         .iter()
         .find(|g| g.package == root.name.as_str())
-        .map(|g| g.allowed_deps.iter().cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|g| g.allowed_deps.iter().cloned().collect());
     let mandatory = reach_set(
         root,
         packages,
@@ -758,21 +756,18 @@ fn unit_deps(
     match unit {
         ReachUnit::Resolve(pid) => {
             let pkg = packages.get(pid)?;
-            let edges = nodes
-                .get(pid)
-                .map(|n| {
-                    n.deps
-                        .iter()
-                        .filter(|d| {
-                            d.dep_kinds.is_empty()
-                                || d.dep_kinds
-                                    .iter()
-                                    .any(|dk| is_root || dk.kind != DependencyKind::Development)
-                        })
-                        .map(|d| d.pkg.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
+            let edges = nodes.get(pid).map_or_default(|n| {
+                n.deps
+                    .iter()
+                    .filter(|d| {
+                        d.dep_kinds.is_empty()
+                            || d.dep_kinds
+                                .iter()
+                                .any(|dk| is_root || dk.kind != DependencyKind::Development)
+                    })
+                    .map(|d| d.pkg.clone())
+                    .collect()
+            });
             Some((pkg.dependencies.clone(), edges))
         }
         ReachUnit::Manifest(dir) => {
@@ -853,16 +848,13 @@ fn mdep_target(
     let rel = mdep.path.as_ref()?;
     let base = match unit {
         ReachUnit::Manifest(dir) => dir.clone(),
-        ReachUnit::Resolve(pid) => packages
-            .get(pid)
-            .map(|p| {
-                p.manifest_path
-                    .as_std_path()
-                    .parent()
-                    .unwrap_or_else(|| Path::new(""))
-                    .to_path_buf()
-            })
-            .unwrap_or_default(),
+        ReachUnit::Resolve(pid) => packages.get(pid).map_or_default(|p| {
+            p.manifest_path
+                .as_std_path()
+                .parent()
+                .unwrap_or_else(|| Path::new(""))
+                .to_path_buf()
+        }),
     };
     let dir = base.join(rel.as_std_path());
     Some((

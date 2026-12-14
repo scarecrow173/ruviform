@@ -322,14 +322,11 @@ fn diagnostic_from_json(d: &serde_json::Value, revision: SourceRevision) -> Opti
             Some("type") => DiagnosticKind::Type,
             _ => DiagnosticKind::Other,
         },
-        code: d
-            .get("code")
-            .map(|c| match c {
-                serde_json::Value::String(s) => s.clone(),
-                serde_json::Value::Number(n) => n.to_string(),
-                _ => String::new(),
-            })
-            .unwrap_or_default(),
+        code: d.get("code").map_or_default(|c| match c {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        }),
         message: d
             .get("message")
             .and_then(serde_json::Value::as_str)
@@ -384,12 +381,11 @@ fn parse_analyze_json(
     let diagnostics = value
         .get("diagnostics")
         .and_then(serde_json::Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter_map(|d| diagnostic_from_json(d, revision))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
 
     let completions = if want_completions {
         value
