@@ -221,3 +221,53 @@ fn unresolvable_document_fails() {
     assert!(!out.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn strict_preflight_precedes_resolution_and_never_writes_on_failure() {
+    let dir = temp_dir("strict");
+    let manifest = dir.join("manifest.json");
+    let out = dir.join("output.rs");
+    std::fs::write(
+        &manifest,
+        r#"{"themes":[{"name":"aa","mode":"dark","documents":["z.json","a.json","z.json"]}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("a.json"),
+        r#"{"a.b":{"$value":"private example"}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("z.json"), r#"{"a":{"$value":10,"$value":20}}"#).unwrap();
+    let check = || {
+        let result = run_codegen(&[
+            "--strict-input",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ]);
+        assert_eq!(result.status.code(), Some(1));
+        let diag = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(diag.matches("DuplicateMember").count(), 1);
+        assert!(!diag.contains("private example"));
+        assert!(
+            diag.find("a.json:/a.b:NonPortableName").unwrap()
+                < diag.find("z.json:/a/$value:DuplicateMember").unwrap()
+        );
+    };
+    check();
+    assert!(!out.exists());
+    std::fs::write(&out, "untouched").unwrap();
+    check();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "untouched");
+    let result = run_codegen(&[
+        "--manifest",
+        MANIFEST,
+        "--out",
+        GENERATED,
+        "--check",
+        "--strict-input",
+    ]);
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert_eq!(run_codegen(&["--strict-input"]).status.code(), Some(2));
+}
