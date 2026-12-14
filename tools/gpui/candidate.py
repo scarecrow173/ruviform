@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""GPUI #1414/#1406 trial only. Use Python 3.11+, rustup run 1.100.0 python
-tools/gpui/candidate.py <new-path> [--validate | --windows-dock].
+"""GPUI #1414/#1406/#1600 trial only. Use Python 3.11+, rustup run 1.100.0 python
+tools/gpui/candidate.py <new-path> [--fork] [--validate | --windows-dock].
 Without flags, generate both disposable checkouts and audit dependency trees.
 Only --windows-dock opens native windows and sends input; use an isolated,
 interactive Windows desktop. The checkout containing this script is never
@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,9 @@ ROOT = Path(__file__).resolve().parents[2]
 UI = "ruviform-ui-gpui"
 DOCK = "ruviform-plugin-dock-test"
 RF2 = "b3144f286b942fbb5f478da73db13a826cef054a"
+FORK = "https://github.com/scarecrow173/gpui-standalone"
+FORK_REV = "7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+CHILD = "native-child-windows"
 CHECKSUM = {
     "gpui": "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c",
     "gpui_platform": "7efcdfacb024cdf0e542353fb81900d74208ccf616cae844d9e7442a106d42d1",
@@ -50,7 +54,27 @@ def run(cwd, *args, capture=False, extra=None):
                           stdout=subprocess.PIPE if capture else None).stdout
 
 
-def lock_guard(packages, candidate):
+def fork_pin(rev):
+    require(re.fullmatch("[0-9a-f]{40}", rev) and rev != "0" * 40, "expected full fork SHA")
+    return f'git = "{FORK}", rev = "{rev}"'
+
+
+def pin_candidate(text, rev):
+    # Only rewrite the two exact optional deps installed by adapter.patch in B.
+    pin = fork_pin(rev)
+    for name in ("gpui", "gpui_platform"):
+        start = name + ' = { version = "=0.3.0", optional = true'
+        before = start + (' }' if name == "gpui" else
+                          ', default-features = false, features = ["x11", "wayland", "font-kit"] }')
+        require(text.splitlines().count(before) == 1, f"unexpected {name} adapter manifest")
+        after = before.replace("version =", pin + ", version =", 1)
+        if name == "gpui_platform":
+            after = after.replace('"]', '", "' + CHILD + '"]')
+        text = text.replace(before, after, 1)
+    return text
+
+
+def lock_guard(packages, candidate, fork_rev=None):
     gpui = [p for p in packages if p["name"] == "gpui"]
     require(len(gpui) == 1, "expected exactly one gpui source")
     if not candidate:
@@ -58,17 +82,22 @@ def lock_guard(packages, candidate):
                 "git+https://github.com/scarecrow173/gpui?tag=v0.2.2-rf2#" + RF2,
                 "not the current rf2 control")
         return
+    source = "registry+https://github.com/rust-lang/crates.io-index"
+    if fork_rev is not None:
+        fork_pin(fork_rev)
+        source = f"git+{FORK}?rev={fork_rev}#{fork_rev}"
     for name, sha in CHECKSUM.items():
         matches = [p for p in packages if p["name"] == name]
-        require(len(matches) == 1 and matches[0]["checksum"] == sha, name)
+        require(len(matches) == 1, name)
+        if fork_rev is None:
+            require(matches[0].get("checksum") == sha, name)
     for p in packages:
         if p["name"] == "gpui" or p["name"].startswith(("gpui_", "gpui-")):
-            require(p["version"] == "0.3.0" and p["source"] ==
-                    "registry+https://github.com/rust-lang/crates.io-index",
+            require(p["version"] == "0.3.0" and p.get("source") == source,
                     f"mixed GPUI family: {p['name']}")
 
 
-def feature_guard(tree, target, profile):
+def feature_guard(tree, target, profile, fork=False):
     features = {}
     threading = False
     for line in tree.splitlines():
@@ -89,7 +118,15 @@ def feature_guard(tree, target, profile):
                 f"test-support leaked via {name}")
         require(not flags.intersection({"multithreaded", "screen-capture"}),
                 f"unexpected {name} features")
+    require((CHILD in features["gpui_platform"]) == fork, "unexpected child feature selection")
+    if target != TARGETS[0]:
+        require(not {"gpui_platform_windows", "gpui_renderer_d3d11"}.intersection(features),
+                f"Windows backend leaked into {target}")
     if target == TARGETS[0]:
+        if fork:
+            for name in ("gpui_platform_windows", "gpui_renderer_d3d11"):
+                require(CHILD in features.get(name, ()), f"missing {name}/{CHILD}")
+            require("d3d11" in features["gpui_platform_windows"], "missing Windows D3D11 edge")
         require(threading, "standalone IME path needs windows-sys/Win32_System_Threading")
         require("windows-manifest" in features["gpui"] and "gpui_renderer_d3d11" in features,
                 "missing manifest or D3D11")
@@ -99,9 +136,12 @@ def feature_guard(tree, target, profile):
         require("font-kit" in features["gpui_platform_macos"], "missing macOS font backend")
 
 
-def prepare(out):
+def prepare(out, fork_rev=None):
     sha = run(ROOT, "git", "rev-parse", "HEAD", capture=True).strip()
     receipt = {"base": sha, "production": "keep-rf2"}
+    if fork_rev is not None:
+        fork_pin(fork_rev)
+        receipt["candidate"] = {"git": FORK, "rev": fork_rev, "feature": CHILD}
     a, b = out / "A", out / "B"
     for cwd in (a, b):
         run(out, "git", "clone", "--no-checkout", ROOT, cwd)
@@ -113,10 +153,18 @@ def prepare(out):
             receipt["patch"] = digest(patch)
             run(cwd, "git", "apply", "--check", patch)
             run(cwd, "git", "apply", patch)
-            # Only the initial isolated resolution may change a lock.
-            run(cwd, "cargo", "tree", "-p", UI, "--features", "gpui", "--depth", "0")
+            if fork_rev is not None:
+                manifest = cwd / "crates" / UI / "Cargo.toml"
+                manifest.write_text(pin_candidate(manifest.read_text("utf-8"), fork_rev),
+                                    encoding="utf-8", newline="\n")
+                receipt["manifest"] = digest(manifest)
+                # The git workspace requires ^4.8.0. Cargo can retain the
+                # control's incompatible 4.7.1 via accesskit_unix on first resolve.
+                run(cwd, "cargo", "update", "-p", "async-task", "--precise", "4.8.0")
+            else:
+                run(cwd, "cargo", "tree", "-p", UI, "--features", "gpui", "--depth", "0")
         lock = cwd / "Cargo.lock"
-        lock_guard(tomllib.loads(lock.read_text("utf-8"))["package"], cwd == b)
+        lock_guard(tomllib.loads(lock.read_text("utf-8"))["package"], cwd == b, fork_rev)
         receipt[cwd.name] = digest(lock)
         for target in TARGETS:
             for profile in PROFILES:
@@ -126,7 +174,7 @@ def prepare(out):
                            "--target", target, *args, capture=True)
                 (out / f"{cwd.name}-{target}-{profile or 'off'}.tree").write_text(tree, "utf-8")
                 if cwd == b or not profile:
-                    feature_guard(tree, target, profile)
+                    feature_guard(tree, target, profile, fork_rev is not None)
     (out / "sources.json").write_text(json.dumps(receipt, indent=2), "utf-8")
     return a, b
 
@@ -201,6 +249,8 @@ def windows_dock(a, b):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("new_path", type=Path)
+    parser.add_argument("--fork", action="store_true",
+                        help=f"test {FORK} at {FORK_REV} in B instead of the registry release")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--validate", action="store_true", help="run adapter checks, no OS input")
     mode.add_argument("--windows-dock", action="store_true",
@@ -217,7 +267,7 @@ def main():
         require(run(ROOT, tool, "--version", capture=True).split()[1] == "1.100.0",
                 f"use isolated {tool} 1.100.0")
     out.mkdir(parents=True)
-    a, b = prepare(out)
+    a, b = prepare(out, FORK_REV if args.fork else None)
     if args.validate or args.windows_dock:
         validate(b)
     if args.windows_dock:

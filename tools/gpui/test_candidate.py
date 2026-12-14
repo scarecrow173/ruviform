@@ -23,6 +23,8 @@ class CandidateTests(unittest.TestCase):
             (tree, win, ""),
             (tree, win, "gpui"),
             (tree + d3d, win, "gpui-test"),
+            (tree + d3d + "gpui_platform_linux v0.3.0|x11,wayland", linux, "gpui"),
+            (tree + d3d + "gpui_platform_macos v0.3.0|font-kit", mac, "uitest"),
             (tree + d3d + "gpui v0.3.0|test-support (*)", win, "real-scenario"),
             (tree + d3d + "gpui v0.3.0|screen-capture", win, "uitest"),
             (tree + d3d + "gpui_platform v0.3.0|multithreaded", win, "gpui"),
@@ -44,6 +46,56 @@ class CandidateTests(unittest.TestCase):
             candidate.lock_guard(packages + packages[:1], True)
         with self.assertRaises(ValueError):
             candidate.lock_guard(packages, False)
+
+    def test_trial_pins_both_optional_adapter_dependencies_only(self):
+        changes = Path(candidate.ROOT, "tools/gpui/adapter.patch").read_text("utf-8")
+        manifest = "\n".join(line[1:] for line in changes.splitlines()
+                             if line.startswith(("+gpui =", "+gpui_platform =")))
+        rev = candidate.FORK_REV
+        deps = candidate.tomllib.loads(candidate.pin_candidate(manifest, rev))
+        self.assertEqual(set(deps), {"gpui", "gpui_platform"})
+        for dep in deps.values():
+            self.assertTrue(dep["optional"])
+            self.assertEqual((dep["git"], dep["rev"], dep["version"]),
+                             (candidate.FORK, rev, "=0.3.0"))
+        self.assertFalse(deps["gpui_platform"]["default-features"])
+        self.assertEqual(deps["gpui_platform"]["features"],
+                         ["x11", "wayland", "font-kit", "native-child-windows"])
+        for bad in ("", "0" * 40, "main", rev[:8], rev + "0", rev.upper(), rev + '"'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "full fork SHA"):
+                candidate.pin_candidate(manifest, bad)
+        with self.assertRaisesRegex(ValueError, "adapter manifest"):
+            candidate.pin_candidate(manifest.replace("wayland", "other"), rev)
+
+    def test_trial_requires_a_single_exact_fork_source_across_the_family(self):
+        rev = "b2" * 20
+        source = f"git+{candidate.FORK}?rev={rev}#{rev}"
+        packages = [dict(name=name, version="0.3.0", source=source)
+                    for name in (*candidate.CHECKSUM, "gpui_scheduler")]
+        candidate.lock_guard(packages, True, rev)
+        for bad in (source.replace("gpui-standalone", "gpui"), source[:-1] + "f",
+                    "registry+https://github.com/rust-lang/crates.io-index", None):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "gpui_scheduler"):
+                candidate.lock_guard([*packages[:-1], dict(packages[-1], source=bad)], True, rev)
+        with self.assertRaises(ValueError):
+            candidate.lock_guard(packages[1:], True, rev)
+        with self.assertRaises(ValueError):
+            candidate.lock_guard(packages, True)
+
+    def test_child_feature_must_reach_the_windows_renderer_only_in_fork_mode(self):
+        tree = ("gpui v0.3.0|windows-manifest\nwindows-sys v0.61.2|Win32_System_Threading\n"
+                "gpui_platform v0.3.0|native-child-windows\n"
+                "gpui_platform_windows v0.3.0|d3d11,native-child-windows\n"
+                "gpui_renderer_d3d11 v0.3.0|native-child-windows")
+        target = candidate.TARGETS[0]
+        candidate.feature_guard(tree, target, "real-scenario", True)
+        with self.assertRaises(ValueError):
+            candidate.feature_guard(tree, target, "real-scenario")
+        for line in (2, 3, 4):
+            lines = tree.splitlines()
+            lines[line] = lines[line].replace("native-child-windows", "")
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                candidate.feature_guard("\n".join(lines), target, "real-scenario", True)
 
     def test_serial_unassisted_comparison_still_runs_a2_after_b_fails(self):
         with TemporaryDirectory() as tmp:

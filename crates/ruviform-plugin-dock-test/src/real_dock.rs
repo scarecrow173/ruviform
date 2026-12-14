@@ -8118,7 +8118,7 @@ fn record_inventory_row(
 ///    `real-dcomp-present` records).
 /// 4. `ci_dcomp_env` — the honest env-arm record:
 ///    `GPUI_DISABLE_DIRECT_COMPOSITION` presence vs the root's
-///    `WS_EX_NOREDIRECTIONBITMAP` — the fork applies that exstyle
+///    `WS_EX_NOREDIRECTIONBITMAP` — the backend applies that exstyle
 ///    only when the env var did NOT reach platform init, so a set
 ///    var with the bit present proves the arm never engaged.
 /// 5. `ci_layered` — the residual band-escape experiment at child
@@ -8281,7 +8281,7 @@ fn childinv_probe_children(
         );
     }
 
-    // Stage 4 — the honest env arm. The fork applies
+    // Stage 4 — the honest env arm. The backend applies
     // `WS_EX_NOREDIRECTIONBITMAP` to the top-level window only when
     // `GPUI_DISABLE_DIRECT_COMPOSITION` did NOT reach platform init
     // (gpui window.rs:409), and skips the DirectComposition visual
@@ -8309,7 +8309,7 @@ fn childinv_probe_children(
         "env_value": env_value,
         "root_exstyle_noredirectionbitmap": noredir,
         "inferred_dcomp_path": inferred,
-        "note": "the fork's env arm only gates the DirectComposition \
+        "note": "the backend's env arm only gates the DirectComposition \
                  visual and the noredirectionbitmap exstyle; the \
                  swap-chain present runs on both branches, so \
                  child-content compositing is unchanged either way",

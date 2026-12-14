@@ -70,7 +70,7 @@
 //! `CS_PARENTDC` semantics, splits child raster (`PrintWindow` flag
 //! variants + window DC) from screen-composited pixels, records
 //! whether `GPUI_DISABLE_DIRECT_COMPOSITION` actually reached the
-//! fork (env-set vs root `WS_EX_NOREDIRECTIONBITMAP`), and runs a
+//! backend (env-set vs root `WS_EX_NOREDIRECTIONBITMAP`), and runs a
 //! bounded child-level `WS_EX_LAYERED`/desktop-reparent retry with
 //! verified restore; `real-dcomp-rasterfix` (Issue #532
 //! capture-plane fix-oracle slice) is the *verdict-level* fix

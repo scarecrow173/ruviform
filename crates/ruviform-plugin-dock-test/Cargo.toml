@@ -31,8 +31,8 @@ os-probe = ["os-pix"]
 # `src/c2_poc/` + the `plugin-dock-c2-poc`/`plugin-dock-c2-input`
 # bins drive a real L1 `test_editor` child through production
 # `PluginHost`. Phase 1 captures its container window via
-# `windows-capture` (WGC — already in Cargo.lock at 1.5.0 as the gpui
-# fork's `zed-scap` dep; same locked version, no new tree) with a
+# `windows-capture` (WGC — already in Cargo.lock at 1.5.0 as the GPUI
+# copy's `zed-scap` dep; same locked version, no new tree) with a
 # DWM-thumbnail comparison arm, and composites frames into a minimal
 # test-only Win32 dock surface. Phase 2 measures input delivery under
 # the same dock-occlusion concealment: wire `SendGuiKey`/focus verbs
@@ -216,7 +216,7 @@ windows-sys = { version = "0.61", optional = true, features = [
 # - windows-capture 1.5 (optional; `c2-poc` feature only — RF#1242
 #   Phase 1): `Windows.Graphics.Capture` (WGC) window capture for the
 #   C1.x feasibility cases. Version 1.5.0 is already resolved in
-#   Cargo.lock as the gpui fork's `zed-scap` dependency — this edge
+#   Cargo.lock as the pre-split gpui copy's `zed-scap` dependency — this edge
 #   reuses the locked version rather than adding a new supply-chain
 #   surface. Windows-targeted so the dep never enters non-Windows
 #   builds; optional so every other lane's tree is unchanged.
