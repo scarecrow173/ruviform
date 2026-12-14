@@ -326,6 +326,92 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_demux_does_not_enable_an_opus_codec() {
+        use ruviform_media_io::{DecodeMode, Demuxer, ErrorKind};
+        let d = crate::open_demuxer(std::io::Cursor::new(fixture())).unwrap();
+        for mode in [DecodeMode::Canonical, DecodeMode::Native] {
+            assert_eq!(
+                Demuxer::make_decoder(&d, d.streams()[0].stream.id, mode)
+                    .err()
+                    .unwrap()
+                    .kind(),
+                ErrorKind::Unsupported
+            );
+        }
+    }
+
+    #[cfg(feature = "opus-decode")]
+    #[test]
+    fn explicit_factory_delivers_raw_frames_for_exactly_one_window_projection() {
+        use ruviform_media_core::StreamId;
+        use ruviform_media_io::{DecodeMode, Demuxer, ErrorKind, Frame};
+        let make = || crate::open_demuxer(std::io::Cursor::new(fixture())).unwrap();
+        let source = make();
+        let timeline = OggOpusTimeline::scan(&fixture(), &job()).unwrap();
+        let id = source.streams()[0].stream.id;
+        assert_eq!(
+            crate::UntrimmedOpusDemuxer::new(make(), StreamId(0))
+                .err()
+                .unwrap()
+                .kind(),
+            ErrorKind::InvalidValue
+        );
+        let mut d = crate::UntrimmedOpusDemuxer::new(source, id).unwrap();
+        assert!(d.make_decoder(id, DecodeMode::Native).is_err());
+        assert!(d.make_decoder(StreamId(0), DecodeMode::Canonical).is_err());
+        let mut decoder = d.make_decoder(id, DecodeMode::Canonical).unwrap();
+        let mut raw = 0;
+        let mut kept = 0;
+        for window in timeline.packets {
+            let p = d.read_packet().unwrap().unwrap();
+            decoder.send_packet(p).unwrap();
+            let Some(Frame::Audio(f)) = decoder.receive_frame().unwrap() else {
+                panic!("missing canonical frame")
+            };
+            assert_eq!(raw, window.raw.start);
+            let actual = u64::try_from(f.buffer().frames()).unwrap();
+            assert_eq!(actual, window.raw.frames().unwrap());
+            raw += actual;
+            let selection = window.project(Some(window.raw), 0).unwrap().unwrap();
+            assert_eq!(selection.presentation_start, kept);
+            kept += selection.frames;
+        }
+        assert!(d.read_packet().unwrap().is_none());
+        decoder.drain().unwrap();
+        assert!(decoder.receive_frame().unwrap().is_none());
+        assert_eq!((raw, kept), (48960, 48000));
+    }
+
+    #[cfg(feature = "opus-decode")]
+    #[test]
+    fn a_second_link_cannot_extend_the_bound_decoder() {
+        use ruviform_media_io::{Demuxer, ErrorKind};
+        let mut next = fixture();
+        let mut pages = &mut next[..];
+        while !pages.is_empty() {
+            let header = 27 + usize::from(pages[26]);
+            let body = pages[27..header]
+                .iter()
+                .map(|&n| usize::from(n))
+                .sum::<usize>();
+            let (p, tail) = pages.split_at_mut(header + body);
+            p[14..18].copy_from_slice(&43u32.to_le_bytes());
+            let checksum = crc(p);
+            p[22..26].copy_from_slice(&checksum.to_le_bytes());
+            pages = tail;
+        }
+        let source = crate::open_demuxer(std::io::Cursor::new([fixture(), next].concat())).unwrap();
+        let id = source.streams()[0].stream.id;
+        let mut d = crate::UntrimmedOpusDemuxer::new(source, id).unwrap();
+        for _ in 0..51 {
+            assert_eq!(d.read_packet().unwrap().unwrap().stream, id);
+        }
+        for _ in 0..2 {
+            assert_eq!(d.read_packet().unwrap_err().kind(), ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
     fn decoded_and_trimmed_agree_through_seek() {
         let t = OggOpusTimeline::scan(&fixture(), &job()).unwrap();
         assert_eq!(
