@@ -31,6 +31,8 @@
 
 #[path = "lifecycle_extra.rs"]
 mod extra;
+#[cfg(feature = "c4-device")]
+pub use extra::performance::device::run as run_device;
 pub use extra::performance::run as run_perf;
 
 use std::path::{Path, PathBuf};

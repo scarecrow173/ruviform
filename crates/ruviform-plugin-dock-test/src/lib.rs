@@ -127,6 +127,12 @@ mod clap_controls;
 #[cfg(any(test, all(windows, feature = "c2-poc")))]
 #[path = "c2_poc/bench.rs"]
 mod dock_bench;
+#[cfg(any(test, all(windows, feature = "c4-device")))]
+#[path = "c2_poc/device_plan.rs"]
+mod dock_device_plan;
+#[cfg(any(test, all(windows, feature = "c4-device")))]
+#[path = "c2_poc/device_signal.rs"]
+mod dock_device_signal;
 #[cfg(any(test, all(windows, feature = "c2-poc")))]
 #[path = "c2_poc/fallback.rs"]
 mod dock_fallback;

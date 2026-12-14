@@ -36,18 +36,29 @@ function arm(name) {
   const start = (arms.indexOf(name) + 1) * 62 * qpc_hz;
   const open = !name.startsWith('closed');
   const generation = arms.indexOf(name) + 5;
+  const count = two(name) ? 2 : 1;
+  const active = streams.slice(0,count).map((s,i) => ({...s,host_run:'1',slot:i,
+    attach_sequence:1+2*arms.indexOf(name)+i}));
+  const dock = ['composed','resize','keys','pair'].includes(name);
+  const before = [0,0,0,1,2,3,3,3][arms.indexOf(name)];
+  const after = before + (dock ? count : 0);
+  const idle = (qpc,n) => ({qpc,registered:n,released:n,sessions:[],routes:[]});
   const activity = {steps:3600, resizes:name === 'resize' ? 600 : 0, key_pairs:open ? 1 : 0,
     keys:open ? [{id:1,qpc:start+1}] : [], clicks:open ? [{id:2,qpc:start+2}] : []};
   return {kind: 'arm', arm: name, run_id, qpc_hz, start_qpc: start, end_qpc: start + 61 * qpc_hz,
     ...streams[0], sibling_pid: two(name) ? 25 : null, sibling_handle: two(name) ? 'instance 2' : null,
-    endpoint_returned:true, error:null, generation, sibling_generation:generation+1, dock_hwnd:1,
+    halt:null, gui_mask:1, sibling_gui_mask:1, endpoint_returned:true, error:null, generation, sibling_generation:generation+1, dock_hwnd:1,
     sibling_dock_hwnd:2, editor_hwnd:100, sibling_editor_hwnd:200,
+    ownership_before:idle(start-1,before),ownership_after:idle(start+61*qpc_hz+1,after),
+    resources:{ownership:[{qpc:start+qpc_hz, registered:after,released:before,
+      sessions:open?active.map(s=>({pid:s.pid,slot:0,generation})):[],
+      routes:dock?active.map((s,i)=>({pid:s.pid,hwnd:i+1,generation:generation+i})):[]}]},
     activity, sibling_activity:two(name) ? structuredClone(activity) : null,
     visual: {display: screen(1, generation), sibling: two(name) ? screen(2, generation+1) : null},
     audio: {warmup:8, complete:true, reason:null, backend: 'wasapi-shared', rate: 48000, host_pid: 17, channels: 2, requested_frames: 480,
       period_frames: 480, buffer_frames: 960, clock_hz: 48000, qpc_hz, epoch_frame: 3840, epoch_qpc: start,
       session_guid: '1AB23456-0000-0000-0000-123456789AB' + arms.indexOf(name),
-      endpoint_hash: '9'.repeat(64), streams: streams.slice(0, two(name) ? 2 : 1),
+      endpoint_hash: '9'.repeat(64), streams:active,
       samples_file: name + '.audio.jsonl', device_xruns: null, underruns: null}};
 }
 
@@ -104,6 +115,10 @@ test('eight complete WASAPI windows with no independent telemetry stay incomplet
   assert.equal(report.metrics.closed.callback_ticks.p99, 50);
   const file = join(dir, 'run.jsonl');
   for (const edit of [
+    rows => rows[1].gui_mask=17, rows => rows[1].ownership_after.sessions.push({}),
+    rows => rows[2].audio.streams[0].attach_sequence=1, rows => rows[2].audio.streams[0].host_run='2',
+    rows => rows[6].audio.streams[1].slot=0, rows => rows[8].resources.ownership[0].routes.pop(),
+    rows => rows[3].resources.ownership[0].sessions.pop(),
     rows => rows[0].abi = 'clap', rows => rows[0].native_dock_pass = true,
     rows => rows[0].synthetic = true, rows => rows[1].run_id = 'other',
     rows => rows[2].audio.streams[0] = {...rows[2].audio.streams[0],generation:2},
@@ -140,6 +155,7 @@ test('early budget stop must exactly match first raw regression; do not hide the
   rows[2].audio.acquisition.callback_ticks = {n:6000,p5:56,p50:56,p95:56,p99:56,max:56};
   const stop = {kind:'end', run_id, qpc_hz, cleanup:clean, error:'composed: callback p99 > closed + 10%'};
   const check = () => {
+    rows[2].halt = stop.error;
     writeFileSync(join(dir,'run.jsonl'),jsonl([header,...rows,stop]));
     return audit(dir);
   };

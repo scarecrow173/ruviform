@@ -1,5 +1,8 @@
 //! Real C3 lifecycle cases. Only the test-owned window composites a
 //! floating child; none of these observations advertise `GUI_DOCKED`.
+#[cfg(feature = "c4-device")]
+#[path = "device_audio.rs"]
+mod device_audio;
 #[path = "performance.rs"]
 pub(super) mod performance;
 

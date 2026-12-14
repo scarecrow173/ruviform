@@ -95,7 +95,7 @@ pub fn read(img: &[u8], pitch: usize, pid: u32, hint: &mut (usize, usize)) -> Op
                 return None;
             }
             if on {
-                data[bit / 8] |= 1 << (bit % 8)
+                data[bit / 8] |= 1 << (bit % 8);
             }
         }
         Token::parse(&data, pid)

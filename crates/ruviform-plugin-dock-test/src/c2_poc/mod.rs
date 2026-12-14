@@ -34,6 +34,8 @@ mod win32;
 
 pub use input::run as run_input;
 pub use lifecycle::run as run_lifecycle;
+#[cfg(feature = "c4-device")]
+pub use lifecycle::run_device;
 pub use lifecycle::run_perf;
 
 use crate::dock_routing::{Delivery, Registry, Route};
@@ -603,8 +605,7 @@ impl Dock {
         self.shared
             .inputs
             .lock()
-            .map(|mut g| std::mem::take(&mut *g))
-            .unwrap_or_default()
+            .map_or_default(|mut g| std::mem::take(&mut *g))
     }
 
     fn finish(self) -> Result<serde_json::Value, String> {
@@ -2814,7 +2815,7 @@ fn case_c1_5(
     // Identity facts before regeneration.
     let container_before = win32::container(runner_pid);
     let editor_before = container_before.and_then(|c| win32::editor(c, runner_pid));
-    let title_before = editor_before.map(win32::window_text).unwrap_or_default();
+    let title_before = editor_before.map_or_default(win32::window_text);
 
     // Foreign overlay — the container is first moved to a *visible*
     // spot so the real WGC path stays live (a concealed/occluded
@@ -2947,7 +2948,7 @@ fn case_c1_5(
     } else {
         None
     };
-    let title_after = editor_after.map(win32::window_text).unwrap_or_default();
+    let title_after = editor_after.map_or_default(win32::window_text);
 
     // Re-apply concealment to the (possibly new) container.
     if container_after != 0 {

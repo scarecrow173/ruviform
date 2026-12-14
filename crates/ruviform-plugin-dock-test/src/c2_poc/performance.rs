@@ -1,5 +1,9 @@
 //! Opt-in Windows C4 performance controls. No device, GPU, end-to-end
 //! paint latency, or Native Dock acceptance can be inferred from these.
+#[cfg(feature = "c4-device")]
+#[path = "device.rs"]
+pub(crate) mod device;
+
 use super::{Live, Surface, editor_size, open_floating_session, require, send_key, win32};
 use crate::c2_poc::{Recorder, capture, fixture_lib_name, runner_file_name, settle};
 use crate::dock_bench::{Budget, Report, measure, quantiles};
