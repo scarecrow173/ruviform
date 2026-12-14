@@ -216,7 +216,7 @@ use std::ffi::{c_char, c_void};
 use std::fmt;
 use std::path::Path;
 use std::ptr;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use libloading::Library;
@@ -988,6 +988,12 @@ impl IComponentHandlerTrait for BridgeComponentHandler {
     /// would promise a resend that never lands).
     #[expect(unsafe_code)]
     unsafe fn restartComponent(&self, flags: i32) -> tresult {
+        // Program changes may arrive through kParamValuesChanged alone.
+        // Preserve invalidation even if another bit requires refusal or
+        // either bounded notice queue drops this callback.
+        if flags & (RestartFlags_::kParamValuesChanged | RestartFlags_::kReloadComponent) != 0 {
+            self.facts.invalidate_tail();
+        }
         if flags & RestartFlags_::kLatencyChanged != 0 {
             self.facts.invalidate_latency();
         }
@@ -2399,6 +2405,9 @@ struct PreparedActivation {
 /// endpoints (`enumerate_parameters`, `prepare_control`).
 struct Vst3Shared {
     facts: Arc<ActivationFacts>,
+    /// Monotone within an activation. An observation can veto, never
+    /// replace, the declaration sampled on the owner at Setup Done.
+    tail_conflict: AtomicBool,
     /// Live COM objects published by `init` — cloned out per use.
     objects: Mutex<Vst3Objects>,
     /// The `Dormant → Initialized → Activated → Processing` state
@@ -2421,6 +2430,7 @@ impl Vst3Shared {
     fn new(params: &'static [ParamInfo], library: Arc<LibraryInner>) -> Self {
         Self {
             facts: Arc::default(),
+            tail_conflict: AtomicBool::new(false),
             objects: Mutex::new(Vst3Objects {
                 prepared: None,
                 component: None,
@@ -2507,6 +2517,7 @@ fn dormant_faces(
     };
     let audio = Vst3AudioPlugin {
         shared,
+        setup_tail: None,
         processor: None,
         max_frames: 0,
         sample_rate: 0,
@@ -2598,6 +2609,8 @@ struct Vst3ControlPlugin {
 /// command thread, so no cross-thread move is required and the raw
 /// pointers keep their native affinity.
 struct Vst3AudioPlugin {
+    /// Non-RT copy of the setup value, never used to synthesize block results.
+    setup_tail: Option<TailFact>,
     /// `IAudioProcessor` clone consumed at `prepare_audio` — the RT path
     /// uses this local `ComPtr`, never the shared `objects` cell, so
     /// `process` performs no lock and cannot be stalled by a control
@@ -3437,6 +3450,17 @@ impl Vst3AudioPlugin {
                     .as_ref()
                     .map_or(0, |processor| processor.getTailSamples())
             };
+            // The legacy block report is not a setup-time proof. If it
+            // contradicts the owner, latch Stale until a fresh activation,
+            // even if the next block reports the original value again.
+            // No new COM query, lock, retry loop or change to ProcessResult.
+            if self
+                .setup_tail
+                .is_some_and(|fact| fact != vst_tail(Some(tail)))
+            {
+                self.shared.tail_conflict.store(true, Ordering::Release);
+                self.setup_tail = None;
+            }
             ProcessResult::new(ProcessStatus::Continue, tail)
         } else {
             error()
@@ -3491,7 +3515,12 @@ impl ErasedAudioPlugin for Vst3AudioPlugin {
         // at `deactivate_audio`.
         self.processor = Some(processor);
         self.shared.set_phase(Phase::Activated);
+        self.shared.tail_conflict.store(false, Ordering::Release);
         self.shared.facts.publish(*config);
+        self.setup_tail = match self.shared.facts.tail() {
+            DeclaredTail::Snapshot(snapshot) => Some(snapshot.fact),
+            _ => None,
+        };
         Ok(())
     }
 
@@ -5113,7 +5142,13 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
         {
             return Err(HostError::PluginFailed);
         }
-        Ok(self.shared.facts.tail())
+        let value = self.shared.facts.tail();
+        if matches!(value, DeclaredTail::Snapshot(_))
+            && self.shared.tail_conflict.load(Ordering::Acquire)
+        {
+            return Ok(DeclaredTail::Stale);
+        }
+        Ok(value)
     }
 
     fn invalidate_tail(&mut self) -> Result<(), HostError> {
@@ -7871,6 +7906,50 @@ mod tests {
     }
 
     #[test]
+    fn program_changes_veto_the_setup_tail_even_on_a_refused_mixed_restart() {
+        let library = load_fixture();
+        let mut plugin = strict_plugin(&library.factories()[0]);
+        let c = ComWrapper::new(TestLifecycleComponent::new(false));
+        bind_strict(&mut plugin.control, &c);
+        let handler = BridgeComponentHandler::new(
+            Arc::clone(&plugin.control.dirty_notices),
+            Arc::clone(&plugin.control.param_notices),
+            Arc::clone(&plugin.control.shared.facts),
+        );
+        for (flags, result) in [
+            (RestartFlags_::kParamValuesChanged, kResultOk),
+            (RestartFlags_::kReloadComponent, kNotImplemented),
+            (
+                RestartFlags_::kParamValuesChanged | RestartFlags_::kParamTitlesChanged,
+                kNotImplemented,
+            ),
+        ] {
+            plugin
+                .prepare(&setup_config(48_000, 64), &mut ProcessContext::new())
+                .unwrap();
+            assert!(matches!(
+                plugin.declared_tail(),
+                Ok(DeclaredTail::Snapshot(_))
+            ));
+            std::thread::scope(|scope| {
+                let control = &mut plugin.control;
+                let wrong = scope.spawn(move || control.declared_tail());
+                assert_eq!(wrong.join().unwrap(), Err(HostError::PluginFailed));
+            });
+            // SAFETY: the handler is live on its owner for this call.
+            #[expect(unsafe_code)]
+            let actual = unsafe { handler.restartComponent(flags) };
+            assert_eq!(actual, result);
+            assert_eq!(plugin.declared_tail(), Ok(DeclaredTail::Stale));
+            assert_eq!(
+                plugin.processor_latency(),
+                Ok(ProcessorLatency::Reported(512))
+            );
+            plugin.deactivate().unwrap();
+        }
+    }
+
+    #[test]
     fn declaration_reads_are_owner_scoped_and_invalidate_before_notice_drain() {
         use std::num::NonZeroU32;
         let finite = |n| TailFact::Finite(NonZeroU32::new(n).unwrap());
@@ -8082,33 +8161,40 @@ mod tests {
             mut control,
             mut audio,
         } = strict_plugin(&library.factories()[0]);
-        let cfg = setup_config(48000, 64);
+        let configs = [(48_000, 64), (44_100, 128), (48_000, 8192), (44_100, 128)]
+            .map(|(rate, max)| setup_config(rate, max));
         let (ready, receive) = std::sync::mpsc::sync_channel(0);
         let (done, finish) = std::sync::mpsc::sync_channel(0);
         std::thread::scope(move |scope| {
             scope.spawn(move || {
                 let c = ComWrapper::new(TestLifecycleComponent::new(false));
                 bind_strict(&mut control, &c);
-                control.prepare_control(&cfg).unwrap();
-                let probes = c.probes.get();
-                assert!(probes > 2, "both buses and MIDI map probed");
-                ready.send(()).unwrap();
-                finish.recv().unwrap();
-                assert_eq!(c.probes.get(), probes);
-                assert_eq!(c.violations.load(Ordering::Relaxed), 0);
-                control.deactivate_control().unwrap();
+                for cfg in configs {
+                    control.prepare_control(&cfg).unwrap();
+                    let probes = c.probes.get();
+                    assert!(probes > 2, "both buses and MIDI map probed");
+                    ready.send(()).unwrap();
+                    finish.recv().unwrap();
+                    assert_eq!(c.probes.get(), probes);
+                    assert_eq!(c.violations.load(Ordering::Relaxed), 0);
+                    control.deactivate_control().unwrap();
+                }
+                assert_eq!(c.deactivate_calls.get(), 4);
+                assert_eq!(c.setups.borrow().len(), 4);
                 drop(control);
                 assert!(!c.active.get());
             });
-            receive.recv().unwrap();
-            audio
-                .prepare_audio(&cfg, &mut ProcessContext::new())
-                .unwrap();
-            assert!(audio.midi_map.is_some());
-            audio.start_processing().unwrap();
-            audio.stop_processing().unwrap();
-            audio.deactivate_audio().unwrap();
-            done.send(()).unwrap();
+            for cfg in configs {
+                receive.recv().unwrap();
+                audio
+                    .prepare_audio(&cfg, &mut ProcessContext::new())
+                    .unwrap();
+                assert!(audio.midi_map.is_some());
+                audio.start_processing().unwrap();
+                audio.stop_processing().unwrap();
+                audio.deactivate_audio().unwrap();
+                done.send(()).unwrap();
+            }
         });
     }
 

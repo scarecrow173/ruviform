@@ -664,7 +664,12 @@ fn fault_rt_alloc_mode_marks_armed_block() {
 /// zero-tail truth.
 #[test]
 fn fault_bad_time_mode_claims_infinite_tail() {
+    use ruviform_plugin_core::{DeclaredTail, TailFact};
     let mut plugin = prepared_fault_plugin();
+    let DeclaredTail::Snapshot(initial) = plugin.declared_tail().unwrap() else {
+        panic!("expected an activation-bound snapshot")
+    };
+    assert_eq!(initial.fact, TailFact::Zero);
 
     let (result, _out) = drive_block(&mut *plugin, &[fault_arm(0.75)]);
     assert!(matches!(
@@ -677,8 +682,23 @@ fn fault_bad_time_mode_claims_infinite_tail() {
         "bad_time must claim TAIL_INFINITE on getTailSamples"
     );
 
+    assert_eq!(plugin.declared_tail(), Ok(DeclaredTail::Stale));
     let (result, _out) = drive_block(&mut *plugin, &[fault_arm(0.0)]);
     assert_eq!(result.tail_frames, 0, "disarm restores a zero tail");
+
+    assert_eq!(plugin.declared_tail(), Ok(DeclaredTail::Stale));
+    plugin.stop_processing().unwrap();
+    plugin.deactivate().unwrap();
+    assert_eq!(plugin.declared_tail(), Ok(DeclaredTail::Unavailable));
+    let config = ProcessConfig::new(SampleRate::new(44_100).unwrap(), 1, FRAMES_U32).unwrap();
+    plugin.prepare(&config, &mut ProcessContext::new()).unwrap();
+    let DeclaredTail::Snapshot(next) = plugin.declared_tail().unwrap() else {
+        panic!("re-preparation must establish a new activation")
+    };
+    assert_eq!(next.fact, initial.fact);
+    assert_ne!(next.generation, initial.generation);
+    assert_eq!(next.rate_hz.get(), 44_100);
+    plugin.deactivate().unwrap();
 }
 
 /// `test_fault` `invalid` mode through the real ABI: normalized
