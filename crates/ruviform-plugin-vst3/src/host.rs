@@ -10,7 +10,7 @@
 //! | Neutral verb | VST3 calls |
 //! | --- | --- |
 //! | [`Plugin::init`] | `createInstance`(component CID) → QI `IComponent`/`IAudioProcessor` → `getControllerClassId` → `createInstance`(controller CID) — or QI `IEditController` on the component itself when it reports its own CID (single-component plugin) → `initialize(context)` (once on a shared object) → `setComponentHandler` |
-//! | [`PluginProcessor::prepare`] | `IComponent::setActive(true)` → `IAudioProcessor::setupProcessing(ProcessSetup)` — the fixture rejects `setupProcessing` below `Activated` (`component.rs`), so the order is pinned |
+//! | [`PluginProcessor::prepare`] | `canProcessSampleSize(kSample32)` → `setupProcessing` while inactive → `setActive(true)` on the control owner → one-shot audio handoff (the export also accepts post-activation setup for compatibility) |
 //! | [`Plugin::start_processing`] | `IAudioProcessor::setProcessing(true)` |
 //! | [`PluginProcessor::process`] | `IAudioProcessor::process(ProcessData)` |
 //! | [`Plugin::stop_processing`] | `IAudioProcessor::setProcessing(false)` |
@@ -2138,7 +2138,7 @@ impl PluginFactory for Vst3PluginFactory {
 
 /// The instance lifecycle — mirrors the fixture's `Initialized →
 /// Activating → Activated → Processing` chain (`Activating` is the
-/// `setActive(1)`-done/`setupProcessing`-pending window the two-domain
+/// `setActive(1)`-done/audio-handoff-pending window the two-domain
 /// split exposes); `Drop` walks it back down (the ordering is pinned by
 /// the component's strict transitions).
 ///
@@ -2155,13 +2155,13 @@ enum Phase {
     /// `init` — component+controller instantiated and `initialize`d.
     Initialized = 1,
     /// `prepare_control` accepted `setActive(1)` but `prepare_audio`
-    /// has not yet run `setupProcessing` — the component is *live and
+    /// has not yet taken the prepared resources — the component is *live and
     /// activated* even though the runner's lifecycle mirror still reads
     /// `Initialized`. `Drop` must still descend `setActive(0)` from
     /// here or an instance torn down mid-`Activate` leaks the active
     /// component (rf#1316 round 2).
     Activating = 2,
-    /// `prepare` — `setActive(true)` + `setupProcessing` accepted.
+    /// `prepare` — owner setup, activation and audio handoff complete.
     Activated = 3,
     /// `start_processing` — `setProcessing(true)` accepted.
     Processing = 4,
@@ -2333,9 +2333,10 @@ fn enumerate_bus_table(
 /// (control face) writes them once and every later reader clones the
 /// `ComPtr`s it needs (an `add_ref`, cheap and thread-safe) instead of
 /// sharing a `&mut`. The audio face never touches this cell on the RT
-/// path — it clones `processor`/`component`/`midi_mapping` out once at
-/// `prepare_audio`.
+/// path — it takes only the prepared handoff at `prepare_audio`.
 struct Vst3Objects {
+    /// Immutable preparation results, taken at most once by the audio face.
+    prepared: Option<PreparedActivation>,
     /// `IComponent` — `None` until `init`.
     component: Option<ComPtr<IComponent>>,
     /// `IAudioProcessor` on the same object — `None` until `init`.
@@ -2366,13 +2367,24 @@ struct Vst3Objects {
     midi_mapping: Option<ComPtr<IMidiMapping>>,
 }
 
+/// Owner-only negotiation yields this complete, configuration-bound handoff.
+/// Only the processor interface crosses to the audio face.
+struct PreparedActivation {
+    config: ProcessConfig,
+    processor: ComPtr<IAudioProcessor>,
+    in_channels: usize,
+    out_channels: usize,
+    routing: Vec<ParamId>,
+    midi_map: Option<MidiAssignmentTable>,
+}
+
 /// The cells both faces genuinely share — the cross-domain state the
 /// rf#1316 split requires. Every field is `Send + Sync` so the `Arc`
 /// crosses to the control face's UI thread: COM pointers are `Send +
 /// Sync` (the vst3 interfaces are, and COM calls take `&self`), the
 /// phase is a lock-free `AtomicU8` read every `process` block, and
 /// the routing table is a `Mutex` locked only at the two non-RT
-/// endpoints (`enumerate_parameters`, `prepare_channels`).
+/// endpoints (`enumerate_parameters`, `prepare_control`).
 struct Vst3Shared {
     /// Live COM objects published by `init` — cloned out per use.
     objects: Mutex<Vst3Objects>,
@@ -2380,8 +2392,8 @@ struct Vst3Shared {
     /// machine as a [`Phase`] discriminant.
     phase: AtomicU8,
     /// Param ids the controller's scan resolved — written by
-    /// `enumerate_parameters` (control), read by `prepare_channels`
-    /// (audio) to size the per-param queues.
+    /// `enumerate_parameters` and frozen at owner negotiation for
+    /// the audio half to size its per-param queues.
     routing_param_ids: Mutex<Vec<ParamId>>,
     /// Shared module ownership — declared last so the `Arc` releases
     /// after the COM pointers in `objects` (drop order keeps the
@@ -2396,6 +2408,7 @@ impl Vst3Shared {
     fn new(params: &'static [ParamInfo], library: Arc<LibraryInner>) -> Self {
         Self {
             objects: Mutex::new(Vst3Objects {
+                prepared: None,
                 component: None,
                 processor: None,
                 controller: None,
@@ -2463,6 +2476,7 @@ fn dormant_faces(
 ) -> (Vst3ControlPlugin, Vst3AudioPlugin) {
     let shared = Arc::new(Vst3Shared::new(params, library));
     let control = Vst3ControlPlugin {
+        owner: None,
         shared: Arc::clone(&shared),
         descriptor,
         params,
@@ -2512,6 +2526,8 @@ fn dormant_faces(
 /// `Arc<Mutex>` because the plugin's handler/frame callbacks can run
 /// on the plugin's own thread (rf#1316).
 struct Vst3ControlPlugin {
+    /// Bound when initialization succeeds, not when the factory is scanned.
+    owner: Option<std::thread::ThreadId>,
     /// Cells shared with the audio face.
     shared: Arc<Vst3Shared>,
     descriptor: PluginDescriptor,
@@ -2568,7 +2584,7 @@ struct Vst3ControlPlugin {
 /// command thread, so no cross-thread move is required and the raw
 /// pointers keep their native affinity.
 struct Vst3AudioPlugin {
-    /// `IAudioProcessor` clone taken at `prepare_audio` — the RT path
+    /// `IAudioProcessor` clone consumed at `prepare_audio` — the RT path
     /// uses this local `ComPtr`, never the shared `objects` cell, so
     /// `process` performs no lock and cannot be stalled by a control
     /// verb (rf#1316).
@@ -2795,14 +2811,8 @@ impl Vst3AudioPlugin {
     /// docs' no-allocation RT contract). Non-RT: allocation is legal
     /// here.
     ///
-    /// `midi_mapping` is the controller's `IMidiMapping` clone taken
-    /// at `prepare_audio`; `routing` is the resolved param-id table
-    /// cloned out of the shared cell.
-    fn prepare_channels(
-        &mut self,
-        routing: &[ParamId],
-        midi_mapping: Option<&ComPtr<IMidiMapping>>,
-    ) {
+    /// Both routing and MIDI assignments were captured by the control owner.
+    fn prepare_channels(&mut self, routing: &[ParamId], midi_map: Option<MidiAssignmentTable>) {
         // One preallocated queue per declared param plus the
         // `IParameterChanges` shell — `process` only fills inside
         // capacity (the module docs' no-allocation RT contract).
@@ -2870,10 +2880,7 @@ impl Vst3AudioPlugin {
         let output_event_list = ComWrapper::new(BridgeEventList::with_capacity());
         self.output_events = output_event_list.to_com_ptr::<IEventList>();
         self.output_event_list = Some(output_event_list);
-        // Snapshot the `IMidiMapping` table off the RT path — the
-        // plugin may change assignments between `prepare` calls, so
-        // the capture repeats here rather than at `init`.
-        self.midi_map = midi_mapping.map(MidiAssignmentTable::capture);
+        self.midi_map = midi_map;
         // Report collection buffers — reserved once; `process` pushes
         // inside capacity (defined drop past it).
         self.pending_reports.clear();
@@ -3424,89 +3431,36 @@ impl Vst3AudioPlugin {
 }
 
 impl ErasedAudioPlugin for Vst3AudioPlugin {
-    /// The processor half of `prepare` — `setupProcessing` plus the
-    /// RT scratch sizing. The control face's `prepare_control` has
-    /// already run `IComponent::setActive(1)`; on a `setupProcessing`
-    /// decline this rolls that activation back so the component is
-    /// left in a legal `Initialized` state, exactly as the combined
-    /// `prepare` did.
-    ///
-    /// **RT contract:** non-RT only — allocates.
-    ///
-    /// # Errors
-    ///
-    /// [`PrepareError::UnsupportedConfig`] when `max_frames` exceeds
-    /// the wire protocol's [`WIRE_MAX_FRAMES`] ceiling — the
-    /// negotiated bound sizes the scratch, so it is rejected before
-    /// it can drive an oversized allocation;
-    /// [`PrepareError::ActivationFailed`] when the instance is not
-    /// `Activating` (the `prepare_control` half has not run) or
-    /// `setupProcessing` declines.
-    #[expect(unsafe_code)]
+    /// Non-RT: consume the owner's configuration once and size local scratch.
+    /// A failed or abandoned transfer stays active for owner rollback or Drop.
     fn prepare_audio(
         &mut self,
         config: &ProcessConfig,
         _context: &mut ProcessContext,
     ) -> Result<(), PrepareError> {
-        // `prepare_control` must have run `setActive(1)` first — the
-        // phase is `Activating` (not `Initialized`) in the window
-        // between the two halves (rf#1316 round 2).
         if self.shared.phase() != Phase::Activating {
             return Err(PrepareError::ActivationFailed);
         }
-        // Clone the COM pointers this half needs out of the shared
-        // cell — non-RT, so the `objects` lock is uncontended here;
-        // the RT path never comes back through it.
-        let (component, processor, midi_mapping) = {
-            let objects = self.shared.objects();
-            (
-                objects.component.clone(),
-                objects.processor.clone(),
-                objects.midi_mapping.clone(),
-            )
-        };
-        let (Some(component), Some(processor)) = (component, processor) else {
+        let prepared = self
+            .shared
+            .objects()
+            .prepared
+            .take()
+            .ok_or(PrepareError::ActivationFailed)?;
+        if prepared.config != *config {
             return Err(PrepareError::ActivationFailed);
-        };
-        // The negotiated bound sizes `input_scratch`/`output_scrap`
-        // below — reject above the wire ceiling before it can drive
-        // an oversized allocation (same bound the CLAP bridge pins).
-        if config.max_frames() > WIRE_MAX_FRAMES {
-            return Err(PrepareError::UnsupportedConfig);
         }
-        // `max_frames` ≤ `WIRE_MAX_FRAMES` (8_192) — the `i32`
-        // conversion cannot fail.
-        let max_samples = i32::try_from(config.max_frames()).unwrap_or(i32::MAX);
-        // SAFETY: `processor`/`component` are live COM objects;
-        // `setup` is a valid `ProcessSetup` in-param for the call.
-        unsafe {
-            let mut setup = ProcessSetup {
-                processMode: sdk_enum_i32(ProcessModes_::kRealtime),
-                symbolicSampleSize: sdk_enum_i32(SymbolicSampleSizes_::kSample32),
-                maxSamplesPerBlock: max_samples,
-                sampleRate: f64::from(config.sample_rate().get()),
-            };
-            if processor.setupProcessing(&raw mut setup) != kResultOk {
-                // Roll the activation back so the component is left in
-                // a legal state — teardown requires `Initialized`. The
-                // phase must follow the rollback's *result*: when
-                // `setActive(0)` is declined the component may still be
-                // active, so keep `Activating` and let `Drop` retry the
-                // descent rather than `terminate` a live activated
-                // component (rf#1316 round 3).
-                if component.setActive(0) == kResultOk {
-                    self.shared.set_phase(Phase::Initialized);
-                }
-                return Err(PrepareError::ActivationFailed);
-            }
-        }
-        self.shared.set_phase(Phase::Activated);
-        self.max_frames = usize::try_from(config.max_frames()).unwrap_or(usize::MAX);
+        let PreparedActivation {
+            in_channels,
+            out_channels,
+            processor,
+            routing,
+            midi_map,
+            ..
+        } = prepared;
+        self.max_frames =
+            usize::try_from(config.max_frames()).map_err(|_| PrepareError::UnsupportedConfig)?;
         self.sample_rate = config.sample_rate().get();
-        let in_channels = bus_channel_count(&component, sdk_enum_i32(BusDirections_::kInput))
-            .unwrap_or(CHANNELS_PER_BUS);
-        let out_channels = bus_channel_count(&component, sdk_enum_i32(BusDirections_::kOutput))
-            .unwrap_or(CHANNELS_PER_BUS);
         self.in_channels = in_channels;
         self.out_channels = out_channels;
         self.input_scratch = (0..in_channels)
@@ -3517,12 +3471,12 @@ impl ErasedAudioPlugin for Vst3AudioPlugin {
             .collect();
         self.input_ptrs = vec![ptr::null_mut(); in_channels];
         self.output_ptrs = vec![ptr::null_mut(); out_channels];
-        let routing = self.shared.routing_param_ids();
-        self.prepare_channels(&routing, midi_mapping.as_ref());
+        self.prepare_channels(&routing, midi_map);
         // Publish the local `processor` clone the RT path drives —
         // held for the `Activated`/`Processing` window and released
         // at `deactivate_audio`.
         self.processor = Some(processor);
+        self.shared.set_phase(Phase::Activated);
         Ok(())
     }
 
@@ -4270,7 +4224,7 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
 
     /// `enumerate_parameters` → `scan_parameter_rows` on the live
     /// controller, then publishes the resolved routing ids into the
-    /// shared cell the audio face's `prepare_channels` reads (the
+    /// shared cell the control owner snapshots before handoff (the
     /// [`Vst3Shared::routing_param_ids`] hand-off — non-RT both ends).
     ///
     /// **RT contract:** non-RT only.
@@ -4304,8 +4258,8 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
     /// `setComponentHandler`. `create()` never instantiates.
     ///
     /// The live COM objects are published into [`Vst3Shared::objects`]
-    /// on success — the audio face clones `processor`/`component`/
-    /// `midi_mapping` out at `prepare_audio`, and `Drop` reads them for
+    /// on success — the owner negotiates the audio handoff in
+    /// `prepare_control`, and `Drop` reads them for
     /// the lifecycle descent. A failed `init` leaves the cell empty
     /// and the phase `Dormant`, exactly like the combined instance.
     ///
@@ -4411,9 +4365,7 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
             // ordinary event path.
             let midi_mapping = controller.cast::<IMidiMapping>();
             let bus_cache = enumerate_bus_table(&component, &processor);
-            // Publish the live objects into the shared cell — the audio
-            // face clones `processor`/`component`/`midi_mapping` out at
-            // `prepare_audio`, `Drop` reads them for teardown. The host
+            // Publish the live objects for negotiation and teardown. The host
             // context must outlive the plugin objects — the plugin may
             // retain it past `initialize`, so `host_app` publishes last
             // (its `ComPtr` keeps the bridge object alive).
@@ -4430,56 +4382,73 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
                 objects.host_app = host_app.to_com_ptr::<IHostApplication>();
             }
             self.bus_cache = bus_cache;
+            self.owner = Some(std::thread::current().id());
             self.shared.set_phase(Phase::Initialized);
             Ok(())
         }
     }
 
-    /// The control half of `prepare` — `IComponent::setActive(1)`, the
-    /// plugin-entry activation the audio face cannot reach. Runs after
-    /// `init` (`Initialized`) and before the runner calls
-    /// `prepare_audio`; the negotiated `max_frames` ceiling is rejected
-    /// here, ahead of activation, matching the combined `prepare`'s
-    /// ordering.
-    ///
-    /// **RT contract:** non-RT only.
-    ///
-    /// # Errors
-    ///
-    /// [`PrepareError::UnsupportedConfig`] when `max_frames` exceeds
-    /// the wire protocol's [`WIRE_MAX_FRAMES`] ceiling;
-    /// [`PrepareError::ActivationFailed`] when the instance is not
-    /// `Initialized`, the component is absent, or `setActive` declines.
+    /// Non-RT control owner: negotiate f32 setup while inactive, then
+    /// activate and snapshot routing. No foreign method holds the object lock.
     #[expect(unsafe_code)]
     fn prepare_control(&mut self, config: &ProcessConfig) -> Result<(), PrepareError> {
-        if self.shared.phase() != Phase::Initialized {
+        if self.shared.phase() != Phase::Initialized
+            || self.owner != Some(std::thread::current().id())
+        {
             return Err(PrepareError::ActivationFailed);
         }
-        let component = self.shared.objects().component.clone();
-        let Some(component) = component else {
-            return Err(PrepareError::ActivationFailed);
-        };
-        // The negotiated bound sizes the audio scratch `prepare_audio`
-        // allocates — reject above the wire ceiling before activation
-        // (the combined `prepare` checked this ahead of `setActive`).
         if config.max_frames() > WIRE_MAX_FRAMES {
             return Err(PrepareError::UnsupportedConfig);
         }
-        // SAFETY: `component` is a live `IComponent` kept alive by the
-        // shared cell and this clone.
-        if unsafe { component.setActive(1) } != kResultOk {
+        let (component, processor, mapping) = {
+            let objects = self.shared.objects();
+            (
+                objects.component.clone(),
+                objects.processor.clone(),
+                objects.midi_mapping.clone(),
+            )
+        };
+        let (Some(component), Some(processor)) = (component, processor) else {
             return Err(PrepareError::ActivationFailed);
+        };
+        let sample_size = sdk_enum_i32(SymbolicSampleSizes_::kSample32);
+        let mut setup = ProcessSetup {
+            processMode: sdk_enum_i32(ProcessModes_::kRealtime),
+            symbolicSampleSize: sample_size,
+            maxSamplesPerBlock: i32::try_from(config.max_frames())
+                .map_err(|_| PrepareError::UnsupportedConfig)?,
+            sampleRate: f64::from(config.sample_rate().get()),
+        };
+        // SAFETY: initialized interfaces stay live via the clones; setup is
+        // writable for the duration of the call on the initialization owner.
+        unsafe {
+            if processor.canProcessSampleSize(sample_size) != kResultTrue {
+                return Err(PrepareError::UnsupportedConfig);
+            }
+            if processor.setupProcessing(&raw mut setup) != kResultOk
+                || component.setActive(1) != kResultOk
+            {
+                return Err(PrepareError::ActivationFailed);
+            }
         }
-        // The component is now *activated* even though `setupProcessing`
-        // has not run — record `Activating` so a teardown that lands
-        // before `prepare_audio` still descends `setActive(0)` instead
-        // of terminating a live component (rf#1316 round 2).
+        // From here even an interrupted handoff requires owner deactivation.
         self.shared.set_phase(Phase::Activating);
+        let prepared = PreparedActivation {
+            config: *config,
+            processor,
+            in_channels: bus_channel_count(&component, sdk_enum_i32(BusDirections_::kInput))
+                .unwrap_or(CHANNELS_PER_BUS),
+            out_channels: bus_channel_count(&component, sdk_enum_i32(BusDirections_::kOutput))
+                .unwrap_or(CHANNELS_PER_BUS),
+            midi_map: mapping.as_ref().map(MidiAssignmentTable::capture),
+            routing: self.shared.routing_param_ids(),
+        };
+        self.shared.objects().prepared = Some(prepared);
         Ok(())
     }
 
     /// The control half of `deactivate` — `IComponent::setActive(0)`
-    /// and the `Activated → Initialized` descent. Runs after the audio
+    /// and the `Activated` or failed-handoff `Activating` descent. Runs after the audio
     /// face's `deactivate_audio` has released the processor and RT
     /// scratch (the [`FacesPlugin`](ruviform_plugin_core) order), so
     /// the component is no longer processing when it deactivates.
@@ -4492,9 +4461,15 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
     /// or `setActive` declines.
     #[expect(unsafe_code)]
     fn deactivate_control(&mut self) -> Result<(), HostError> {
-        if self.shared.phase() != Phase::Activated {
+        if !matches!(self.shared.phase(), Phase::Activated | Phase::Activating)
+            || self.owner != Some(std::thread::current().id())
+        {
             return Err(HostError::PluginFailed);
         }
+        // A cancelled handoff is never available again, even if setActive
+        // declines. Drop retries descent but may not terminate a live object.
+        let pending = self.shared.objects().prepared.take();
+        drop(pending);
         let component = self.shared.objects().component.clone();
         let Some(component) = component else {
             return Err(HostError::PluginFailed);
@@ -5101,9 +5076,8 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
 }
 
 impl PluginProcessor for Vst3Plugin {
-    /// `prepare` → control `setActive(1)` then audio
-    /// `setupProcessing` + scratch sizing — the same order the
-    /// combined `prepare` ran, split across the two faces exactly as
+    /// `prepare` → control setup then activation, followed by audio
+    /// scratch sizing. Both faces run in the same order as
     /// [`FacesPlugin`](ruviform_plugin_core) delegates it. The
     /// in-process single thread calls them back-to-back, so the
     /// ordering guarantee is unchanged.
@@ -5119,7 +5093,11 @@ impl PluginProcessor for Vst3Plugin {
         context: &mut ProcessContext,
     ) -> Result<(), PrepareError> {
         self.control.prepare_control(config)?;
-        self.audio.prepare_audio(config, context)
+        let result = self.audio.prepare_audio(config, context);
+        if result.is_err() {
+            let _ = self.control.deactivate_control();
+        }
+        result
     }
 
     /// `process` → `IAudioProcessor::process(ProcessData)` on the audio
@@ -5418,7 +5396,7 @@ mod tests {
     use std::path::PathBuf;
     use std::rc::Rc;
     use vst3::ComRef;
-    use vst3::Steinberg::Vst::RoutingInfo;
+    use vst3::Steinberg::Vst::{IMidiMappingTrait, RoutingInfo};
 
     /// rf#1316: the control face is the object the runner marshals to
     /// the UI thread — it must be `Send`. `create_faces` already
@@ -7474,20 +7452,20 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
-    // rf#1316 round 3 — `setupProcessing` rollback-failure descent
+    // rf#1316 / #1374: strict control-owner setup and rollback.
     // -------------------------------------------------------------------
 
-    /// A fabricated single-object `IComponent` + `IAudioProcessor` pair
-    /// for the rollback test: `setupProcessing` declines on command so
-    /// `prepare_audio` enters its `setActive(0)` rollback, and the
-    /// *first* `setActive(0)` also declines (`fail_first_deactivate`)
-    /// so the rollback itself fails. `Drop` must then retry the
-    /// descent — the phase must stay `Activating` rather than reset to
-    /// `Initialized`, or `Drop` would skip `setActive(0)` and
-    /// `terminate` a still-active component. `events` records the
-    /// descent order.
+    /// Scripted COM component. Owner violations become errors rather than
+    /// assertions inside foreign calls; the Rust test inspects the trace.
     struct TestLifecycleComponent {
         events: RefCell<Vec<String>>,
+        owner: std::thread::ThreadId,
+        active: Cell<bool>,
+        can32: Cell<tresult>,
+        activate: Cell<tresult>,
+        setups: RefCell<Vec<(i32, u64)>>,
+        violations: std::sync::atomic::AtomicUsize,
+        probes: Cell<u32>,
         /// `setupProcessing`'s scripted return.
         setup_result: Cell<tresult>,
         /// `setActive(0)` calls observed so far.
@@ -7496,7 +7474,7 @@ mod tests {
         set_processing_calls: Cell<u32>,
         /// Decline the first `setActive(0)` — the rollback failure.
         fail_first_deactivate: bool,
-        /// Decline *every* `setActive(0)` — `prepare_audio`'s rollback
+        /// Decline *every* `setActive(0)` — the owner rollback
         /// and `Drop`'s retry both fail, so the descent can never reach
         /// `Initialized` and `terminate` must be skipped (rf#1316
         /// round 4 persistent-decline).
@@ -7509,6 +7487,14 @@ mod tests {
     }
 
     impl TestLifecycleComponent {
+        fn on_owner(&self) -> bool {
+            if std::thread::current().id() == self.owner {
+                return true;
+            }
+            self.violations.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+
         fn new(fail_first_deactivate: bool) -> Self {
             Self::with_deactivate_policy(fail_first_deactivate, false)
         }
@@ -7538,7 +7524,14 @@ mod tests {
         ) -> Self {
             Self {
                 events: RefCell::new(Vec::new()),
-                setup_result: Cell::new(kResultFalse),
+                owner: std::thread::current().id(),
+                active: Cell::new(false),
+                can32: Cell::new(kResultTrue),
+                activate: Cell::new(kResultOk),
+                setups: RefCell::new(Vec::new()),
+                violations: std::sync::atomic::AtomicUsize::new(0),
+                probes: Cell::new(0),
+                setup_result: Cell::new(kResultOk),
                 deactivate_calls: Cell::new(0),
                 set_processing_calls: Cell::new(0),
                 fail_first_deactivate,
@@ -7549,7 +7542,23 @@ mod tests {
     }
 
     impl Class for TestLifecycleComponent {
-        type Interfaces = (IComponent, IAudioProcessor);
+        type Interfaces = (IComponent, IAudioProcessor, IMidiMapping);
+    }
+
+    impl IMidiMappingTrait for TestLifecycleComponent {
+        #[expect(unsafe_code)]
+        unsafe fn getMidiControllerAssignment(
+            &self,
+            _bus: i32,
+            _ch: i16,
+            _cc: i16,
+            _id: *mut u32,
+        ) -> tresult {
+            if self.on_owner() {
+                self.probes.set(self.probes.get() + 1);
+            }
+            kResultFalse
+        }
     }
 
     impl IPluginBaseTrait for TestLifecycleComponent {
@@ -7584,7 +7593,7 @@ mod tests {
         }
 
         unsafe fn getBusCount(&self, _media_type: i32, _dir: i32) -> i32 {
-            0
+            i32::from(self.on_owner())
         }
 
         unsafe fn getBusInfo(
@@ -7594,6 +7603,9 @@ mod tests {
             _index: i32,
             _bus: *mut BusInfo,
         ) -> tresult {
+            if self.on_owner() {
+                self.probes.set(self.probes.get() + 1);
+            }
             kResultFalse
         }
 
@@ -7616,6 +7628,9 @@ mod tests {
         }
 
         unsafe fn setActive(&self, state: u8) -> tresult {
+            if !self.on_owner() {
+                return kResultFalse;
+            }
             if state == 0 {
                 let call = self.deactivate_calls.get();
                 self.deactivate_calls.set(call + 1);
@@ -7623,7 +7638,7 @@ mod tests {
                     .borrow_mut()
                     .push("component.setActive:0".to_owned());
                 // The scripted rollback failure: decline the first
-                // `setActive(0)` so `prepare_audio` cannot reset the
+                // `setActive(0)` so the owner cannot reset the
                 // phase, then accept the `Drop` retry. `decline_all`
                 // declines every call — the persistent-decline case
                 // where `Drop`'s retry also fails.
@@ -7634,7 +7649,11 @@ mod tests {
                 self.events
                     .borrow_mut()
                     .push("component.setActive:1".to_owned());
+                if self.active.get() || self.activate.get() != kResultOk {
+                    return kResultFalse;
+                }
             }
+            self.active.set(state != 0);
             kResultOk
         }
 
@@ -7668,15 +7687,35 @@ mod tests {
             kResultFalse
         }
 
-        unsafe fn canProcessSampleSize(&self, _symbolic_sample_size: i32) -> tresult {
-            kResultTrue
+        unsafe fn canProcessSampleSize(&self, symbolic_sample_size: i32) -> tresult {
+            if !self.on_owner()
+                || self.active.get()
+                || symbolic_sample_size != sdk_enum_i32(SymbolicSampleSizes_::kSample32)
+            {
+                return kResultFalse;
+            }
+            self.events.borrow_mut().push("processor.can32".to_owned());
+            self.can32.get()
         }
 
         unsafe fn getLatencySamples(&self) -> u32 {
             0
         }
 
-        unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {
+        unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
+            if !self.on_owner() || self.active.get() || setup.is_null() {
+                return kResultFalse;
+            }
+            // SAFETY: non-null pointer supplied by our host for this call.
+            let setup = unsafe { &*setup };
+            if setup.processMode != sdk_enum_i32(ProcessModes_::kRealtime)
+                || setup.symbolicSampleSize != sdk_enum_i32(SymbolicSampleSizes_::kSample32)
+            {
+                return kResultFalse;
+            }
+            self.setups
+                .borrow_mut()
+                .push((setup.maxSamplesPerBlock, setup.sampleRate.to_bits()));
             self.events
                 .borrow_mut()
                 .push("processor.setupProcessing".to_owned());
@@ -7704,11 +7743,198 @@ mod tests {
         }
     }
 
-    /// rf#1316 round 3: when `setupProcessing` fails *and* the
+    fn strict_plugin(factory: &Vst3PluginFactory) -> Vst3Plugin {
+        Vst3Plugin::dormant(
+            factory.descriptor,
+            factory.params,
+            factory.cid,
+            Arc::clone(&factory.library),
+        )
+    }
+
+    fn bind_strict(
+        control: &mut Vst3ControlPlugin,
+        component: &ComWrapper<TestLifecycleComponent>,
+    ) {
+        let mut objects = control.shared.objects();
+        objects.component = component.to_com_ptr::<IComponent>();
+        objects.processor = component.to_com_ptr::<IAudioProcessor>();
+        objects.midi_mapping = component.to_com_ptr::<IMidiMapping>();
+        objects.single_component = true;
+        control.owner = Some(std::thread::current().id());
+        control.shared.set_phase(Phase::Initialized);
+    }
+
+    fn setup_config(rate: u32, max: u32) -> ProcessConfig {
+        ProcessConfig::new(SampleRate::new(rate).unwrap(), 1, max).unwrap()
+    }
+
+    #[test]
+    fn owner_prepare_refusal_prefixes_and_retirement_matrix() {
+        let library = load_fixture();
+        let factory = &library.factories()[0];
+        let mut totals = [0; 5];
+        for bits in 0_u8..64 {
+            let [can, setup, active, transfer, deactivate, retry] =
+                [1, 2, 4, 8, 16, 32].map(|b| bits & b != 0);
+            let mut plugin = strict_plugin(factory);
+            let c = ComWrapper::new(TestLifecycleComponent::with_deactivate_policy(
+                !deactivate,
+                !deactivate && !retry,
+            ));
+            if !can {
+                c.can32.set(kResultFalse);
+            }
+            if !setup {
+                c.setup_result.set(kResultFalse);
+            }
+            if !active {
+                c.activate.set(kResultFalse);
+            }
+            bind_strict(&mut plugin.control, &c);
+            let cfg = setup_config(48000, 64);
+            let mut trace = vec!["processor.can32"];
+            let result = plugin.control.prepare_control(&cfg);
+            if can {
+                trace.push("processor.setupProcessing");
+            }
+            if can && setup {
+                trace.push("component.setActive:1");
+            }
+            if !can {
+                totals[0] += 1;
+                assert!(matches!(result, Err(PrepareError::UnsupportedConfig)));
+            } else if !setup || !active {
+                totals[if setup { 2 } else { 1 }] += 1;
+                assert!(matches!(result, Err(PrepareError::ActivationFailed)));
+            } else {
+                result.unwrap();
+                totals[if transfer { 4 } else { 3 }] += 1;
+                assert_eq!(plugin.control.shared.phase(), Phase::Activating);
+                let supplied = if transfer {
+                    cfg
+                } else {
+                    setup_config(48000, 128)
+                };
+                let prepared = plugin
+                    .audio
+                    .prepare_audio(&supplied, &mut ProcessContext::new());
+                assert_eq!(prepared.is_ok(), transfer);
+                assert!(
+                    plugin
+                        .audio
+                        .prepare_audio(&cfg, &mut ProcessContext::new())
+                        .is_err()
+                );
+                if transfer {
+                    plugin.audio.deactivate_audio().unwrap();
+                } else {
+                    assert!(plugin.audio.start_processing().is_err());
+                }
+                trace.push("component.setActive:0");
+                assert_eq!(plugin.control.deactivate_control().is_ok(), deactivate);
+                if !deactivate {
+                    trace.push("component.setActive:0");
+                }
+            }
+            drop(plugin.audio);
+            drop(plugin.control);
+            if !(can && setup && active) || deactivate || retry {
+                trace.push("component.terminate");
+            }
+            assert_eq!(&*c.events.borrow(), &trace, "bits {bits}");
+            assert_eq!(c.violations.load(Ordering::Relaxed), 0);
+        }
+        assert_eq!(totals, [32, 16, 8, 4, 4]);
+    }
+
+    #[test]
+    fn inactive_setup_repeats_and_an_abandoned_handoff_is_retired() {
+        let library = load_fixture();
+        let mut plugin = strict_plugin(&library.factories()[0]);
+        let c = ComWrapper::new(TestLifecycleComponent::new(false));
+        bind_strict(&mut plugin.control, &c);
+        std::thread::scope(|scope| {
+            let control = &mut plugin.control;
+            let wrong = scope.spawn(move || control.prepare_control(&setup_config(48000, 64)));
+            assert!(matches!(
+                wrong.join().unwrap(),
+                Err(PrepareError::ActivationFailed)
+            ));
+        });
+        assert_eq!(c.violations.load(Ordering::Relaxed), 0);
+        let too_many = setup_config(48000, 8193);
+        assert!(matches!(
+            plugin.prepare(&too_many, &mut ProcessContext::new()),
+            Err(PrepareError::UnsupportedConfig)
+        ));
+        assert!(c.events.borrow().is_empty());
+        let mut expected = Vec::new();
+        for (rate, max) in [(48000, 64), (44100, 128), (48000, 8192), (44100, 128)] {
+            let cfg = setup_config(rate, max);
+            plugin.prepare(&cfg, &mut ProcessContext::new()).unwrap();
+            assert_eq!(plugin.audio.sample_rate, rate);
+            assert_eq!(plugin.audio.max_frames, usize::try_from(max).unwrap());
+            plugin.start_processing().unwrap();
+            plugin.stop_processing().unwrap(); // permitted without process
+            plugin.deactivate().unwrap();
+            expected.push((i32::try_from(max).unwrap(), f64::from(rate).to_bits()));
+        }
+        assert_eq!(*c.setups.borrow(), expected);
+        plugin
+            .control
+            .prepare_control(&setup_config(48000, 64))
+            .unwrap();
+        assert!(plugin.audio.start_processing().is_err());
+        drop(plugin.audio);
+        drop(plugin.control);
+        assert_eq!(c.deactivate_calls.get(), 5);
+        assert!(!c.active.get());
+        assert_eq!(c.events.borrow().last().unwrap(), "component.terminate");
+    }
+
+    #[test]
+    fn split_audio_face_consumes_mapping_without_owner_calls() {
+        let library = load_fixture();
+        let Vst3Plugin {
+            mut control,
+            mut audio,
+        } = strict_plugin(&library.factories()[0]);
+        let cfg = setup_config(48000, 64);
+        let (ready, receive) = std::sync::mpsc::sync_channel(0);
+        let (done, finish) = std::sync::mpsc::sync_channel(0);
+        std::thread::scope(move |scope| {
+            scope.spawn(move || {
+                let c = ComWrapper::new(TestLifecycleComponent::new(false));
+                bind_strict(&mut control, &c);
+                control.prepare_control(&cfg).unwrap();
+                let probes = c.probes.get();
+                assert!(probes > 2, "both buses and MIDI map probed");
+                ready.send(()).unwrap();
+                finish.recv().unwrap();
+                assert_eq!(c.probes.get(), probes);
+                assert_eq!(c.violations.load(Ordering::Relaxed), 0);
+                control.deactivate_control().unwrap();
+                drop(control);
+                assert!(!c.active.get());
+            });
+            receive.recv().unwrap();
+            audio
+                .prepare_audio(&cfg, &mut ProcessContext::new())
+                .unwrap();
+            assert!(audio.midi_map.is_some());
+            audio.start_processing().unwrap();
+            audio.stop_processing().unwrap();
+            audio.deactivate_audio().unwrap();
+            done.send(()).unwrap();
+        });
+    }
+
+    /// rf#1316 round 3: when the active handoff fails *and* the
     /// `setActive(0)` rollback is declined, the phase must stay
     /// `Activating` so `Drop` retries the descent — never `terminate`
     /// a still-active component. Drives the real two-face sequence
-    /// (`prepare_control` → `prepare_audio` → control `Drop`) over a
+    /// (`prepare_control` → handoff error → owner rollback → `Drop`) over a
     /// scripted component and asserts the `setActive` descent order.
     #[test]
     fn prepare_audio_rollback_failure_keeps_phase_for_drop_retry() {
@@ -7739,6 +7965,7 @@ mod tests {
         }
         // Post-`init` precondition: `prepare_control` requires
         // `Initialized`.
+        plugin.control.owner = Some(std::thread::current().id());
         plugin.control.shared.set_phase(Phase::Initialized);
 
         let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
@@ -7748,16 +7975,17 @@ mod tests {
             .expect("prepare_control activates the component");
         assert_eq!(plugin.control.shared.phase(), Phase::Activating);
 
-        // `setupProcessing` declines → the rollback `setActive(0)` is
-        // itself declined → `prepare_audio` fails and the phase must
-        // NOT reset to `Initialized` (the component may still be live).
-        let result = plugin
-            .audio
-            .prepare_audio(&config, &mut ProcessContext::new());
-        assert!(
-            matches!(result, Err(PrepareError::ActivationFailed)),
-            "declined setupProcessing must surface ActivationFailed, got {result:?}"
-        );
+        // Deliberately consume the prepared slot with a stale config.
+        // Neither failure nor a duplicate take may invoke control methods.
+        let stale = ProcessConfig::new(SampleRate::new(44100).unwrap(), 1, 512).unwrap();
+        for cfg in [stale, config] {
+            assert!(matches!(
+                plugin.audio.prepare_audio(&cfg, &mut ProcessContext::new()),
+                Err(PrepareError::ActivationFailed)
+            ));
+            assert!(plugin.audio.start_processing().is_err());
+        }
+        assert!(plugin.control.deactivate_control().is_err());
         assert_eq!(
             plugin.control.shared.phase(),
             Phase::Activating,
@@ -7778,8 +8006,9 @@ mod tests {
         assert_eq!(
             events,
             vec![
-                "component.setActive:1",
+                "processor.can32",
                 "processor.setupProcessing",
+                "component.setActive:1",
                 "component.setActive:0",
                 "component.setActive:0",
                 "component.terminate",
@@ -7789,7 +8018,7 @@ mod tests {
     }
 
     /// rf#1316 round 4: the persistent-decline case — `setActive(0)` is
-    /// declined on *every* call, so `prepare_audio`'s rollback fails and
+    /// declined on *every* call, so the owner rollback fails and
     /// `Drop`'s retry fails too. The descent can never reach
     /// `Initialized`, so `Drop` must converge to a defined leak: it
     /// retries `setActive(0)` but skips `terminate` rather than
@@ -7820,6 +8049,7 @@ mod tests {
             objects.processor = Some(processor);
             objects.single_component = true;
         }
+        plugin.control.owner = Some(std::thread::current().id());
         plugin.control.shared.set_phase(Phase::Initialized);
 
         let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
@@ -7829,16 +8059,17 @@ mod tests {
             .expect("prepare_control activates the component");
         assert_eq!(plugin.control.shared.phase(), Phase::Activating);
 
-        // `setupProcessing` declines → the rollback `setActive(0)` is
-        // declined (persistent) → `prepare_audio` fails, phase stays
-        // `Activating`.
-        let result = plugin
-            .audio
-            .prepare_audio(&config, &mut ProcessContext::new());
-        assert!(
-            matches!(result, Err(PrepareError::ActivationFailed)),
-            "declined setupProcessing must surface ActivationFailed, got {result:?}"
-        );
+        // Deliberately consume the prepared slot with a stale config.
+        // Neither failure nor a duplicate take may invoke control methods.
+        let stale = ProcessConfig::new(SampleRate::new(44100).unwrap(), 1, 512).unwrap();
+        for cfg in [stale, config] {
+            assert!(matches!(
+                plugin.audio.prepare_audio(&cfg, &mut ProcessContext::new()),
+                Err(PrepareError::ActivationFailed)
+            ));
+            assert!(plugin.audio.start_processing().is_err());
+        }
+        assert!(plugin.control.deactivate_control().is_err());
         assert_eq!(plugin.control.shared.phase(), Phase::Activating);
 
         // Faces drop in production order — audio first, then control —
@@ -7852,8 +8083,9 @@ mod tests {
         assert_eq!(
             events,
             vec![
-                "component.setActive:1",
+                "processor.can32",
                 "processor.setupProcessing",
+                "component.setActive:1",
                 "component.setActive:0",
                 "component.setActive:0",
             ],
