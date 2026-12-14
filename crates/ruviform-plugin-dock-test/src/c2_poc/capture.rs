@@ -51,6 +51,7 @@ use crate::c2_poc::win32;
 #[derive(Debug, Clone)]
 pub(crate) struct CapturedFrame {
     pub(crate) route: Option<Route>,
+    pub(crate) copied: Instant,
     /// Frame width in pixels.
     pub width: u32,
     /// Frame height in pixels.
@@ -177,6 +178,7 @@ impl GraphicsCaptureApiHandler for WgcHandler {
         let pixels = buffer.as_nopadding_buffer()?;
         let frame_out = CapturedFrame {
             route: self.sink.route.clone(),
+            copied: Instant::now(),
             width,
             height,
             bgra: pixels.to_vec(),

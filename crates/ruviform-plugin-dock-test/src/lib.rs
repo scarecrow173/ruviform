@@ -122,6 +122,9 @@ pub mod artifact;
 #[cfg(feature = "c2-poc")]
 pub mod c2_poc;
 #[cfg(any(test, all(windows, feature = "c2-poc")))]
+#[path = "c2_poc/bench.rs"]
+mod dock_bench;
+#[cfg(any(test, all(windows, feature = "c2-poc")))]
 #[path = "c2_poc/fallback.rs"]
 mod dock_fallback;
 #[cfg(any(test, all(windows, feature = "c2-poc")))]

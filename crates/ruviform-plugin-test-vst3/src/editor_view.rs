@@ -265,6 +265,12 @@ impl TestEditorView {
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return kResultFalse;
         };
+        // The 30-minute key arm generates 72,000 title updates. Don't
+        // turn fixture diagnostics into a growing allocation/workload.
+        #[cfg(feature = "c3-fixture")]
+        if state.events.len() >= 64 {
+            state.events.drain(..32);
+        }
         state.events.push(token);
         if let Some(hwnd) = state.hwnd {
             win32::set_title(hwnd, &state.window_title());
@@ -1184,6 +1190,17 @@ mod tests {
     use super::*;
     use vst3::Steinberg::Vst::ViewType;
     use vst3::{ComPtr, ComWrapper};
+
+    #[cfg(feature = "c3-fixture")]
+    #[test]
+    fn key_soak_keeps_recent_tokens_without_unbounded_title_growth() {
+        let view = TestEditorView::new();
+        for n in 0..72_000 {
+            assert_eq!(view.record(format!("k:{n}")), kResultOk);
+            assert!(view.state.borrow().events.len() <= 64);
+        }
+        assert!(view.state.borrow().window_title().ends_with("k:71999"));
+    }
 
     /// `createView`-equivalent: a fresh view behind its real COM
     /// pointer, driven through the vtbl — the same dispatch a host
