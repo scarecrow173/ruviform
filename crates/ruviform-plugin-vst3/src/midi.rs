@@ -820,6 +820,8 @@ pub(crate) fn fill_event_list(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "host")]
+    mod identified;
     use super::*;
     use vst3::Steinberg::Vst::{
         Event_::EventTypes_::*, Event__type0, NoteOffEvent, NoteOnEvent, PolyPressureEvent,
