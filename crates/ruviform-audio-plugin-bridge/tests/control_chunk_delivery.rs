@@ -1456,3 +1456,264 @@ fn looping_reuses_transport_ticks_not_callback_indices() {
         }
     }
 }
+
+mod strict_audio_rate {
+    use super::*;
+    use ruviform_audio_plugin_bridge::{
+        AudioRateAdmission, AudioRateError, CapabilityLevel, ControlDeliveryCapability,
+        ControlDeliveryRejection, ControlResourceBudget, DomainSupport, RateBudget,
+        replay_control_chunks_offline,
+    };
+    use ruviform_media_core::ScheduleCorrelationToken;
+    use ruviform_plugin_core::{ControlDeliveryClass, ParamFlags, ParamWriteRejection};
+
+    fn capable() -> ControlDeliveryCapability {
+        let domain = ControlRateDomain::TransportFrame;
+        ControlDeliveryCapability {
+            audio_rate_delivery: CapabilityLevel::Verified,
+            frame_accurate_events: CapabilityLevel::Verified,
+            frame_base: Some(frame_base()),
+            supported_domains: DomainSupport::single(domain),
+            max_rate: Some(RateBudget {
+                domain,
+                updates_per_second: 48_000,
+            }),
+            latency_frames: Some(128),
+            precision: ControlDeliveryClass::AudioRateStream,
+            resource_budget: ControlResourceBudget {
+                max_streams_per_block: 1,
+                max_values_per_block: 66,
+            },
+        }
+    }
+
+    fn admission(capability: &ControlDeliveryCapability) -> AudioRateAdmission<'_> {
+        AudioRateAdmission {
+            mode: ruviform_audio_plugin_bridge::AudioRateMode::WireOnly,
+            capability,
+            params: &PARAMS,
+            generation: PlanGeneration::new(1),
+            max_latency_frames: 128,
+            other_events: 1,
+            correlation: ScheduleCorrelationToken::new(2),
+        }
+    }
+
+    fn ramp() -> ControlStreamSegment {
+        segment(
+            1,
+            0,
+            4096,
+            1,
+            shape(0.25, 0.75, ControlInterpolation::Linear),
+        )
+    }
+
+    #[test]
+    fn queue_acceptance_is_not_activation_or_pcm() {
+        let cap = capable();
+        let mut rig = build_rt_rig(1, 64);
+        play_gen1_rt(&mut rig);
+        let plan = chunk_plan(vec![ramp()], 1);
+        assert_eq!(
+            rig.control.install_audio_rate_plan(plan, admission(&cap)),
+            Ok(cap.resource_budget)
+        );
+        assert!(rig.control.drain_reports().is_empty());
+        feed(&mut rig.rt, rig.src_out, 64);
+        assert_no_alloc::assert_no_alloc(|| rig.rt.process(64, &RtContext::mint())).unwrap();
+        let batch = rig.control.drain_reports_with_loss();
+        assert_eq!(batch.report_overflows_after, 0);
+        assert!(
+            batch
+                .reports
+                .iter()
+                .any(|r| matches!(r, NodeReport::AudioRateActivation {
+            correlation, generation, at, installed:true,
+        } if correlation.get()==2 && *generation==PlanGeneration::new(1) && at.frame()==0))
+        );
+        assert_eq!(rig.param_events.load(Ordering::Relaxed), 64);
+        assert_eq!(rig.control.snapshot().chunk_calls, 1);
+    }
+
+    #[test]
+    fn rejects_incomplete_or_over_budget_requests_without_touching_queue() {
+        let mut rig = build_rt_rig(1, 64);
+        let cap = capable();
+        let plan = chunk_plan(vec![ramp()], 1);
+        let mut submit = |req| rig.control.install_audio_rate_plan(Arc::clone(&plan), req);
+        let mut one_more = admission(&cap);
+        one_more.other_events += 1;
+        assert_eq!(
+            submit(one_more),
+            Err(AudioRateError::Capability(
+                ControlDeliveryRejection::BudgetExceeded
+            ))
+        );
+        one_more.other_events = u32::MAX;
+        assert_eq!(submit(one_more), Err(AudioRateError::WireCapacity));
+        let mut req = admission(&cap);
+        req.generation = PlanGeneration::new(2);
+        assert!(matches!(submit(req),Err(AudioRateError::Unresolved(s)) if s.stale_segments==1));
+        let mut req = admission(&cap);
+        req.params = &[];
+        assert_eq!(submit(req), Err(AudioRateError::Target(ParamId(1))));
+        let mut req = admission(&cap);
+        let mut read_only = PARAMS;
+        read_only[0].flags = ParamFlags::READONLY;
+        req.params = &read_only;
+        assert_eq!(
+            submit(req),
+            Err(AudioRateError::Write(
+                ParamId(1),
+                ParamWriteRejection::ReadOnly
+            ))
+        );
+        let mut slow = cap;
+        slow.max_rate.as_mut().unwrap().updates_per_second -= 1;
+        assert_eq!(
+            submit(admission(&slow)),
+            Err(AudioRateError::Capability(
+                ControlDeliveryRejection::RateUnsupported
+            ))
+        );
+        let mut late = cap;
+        late.latency_frames = None;
+        assert_eq!(
+            submit(admission(&late)),
+            Err(AudioRateError::Capability(
+                ControlDeliveryRejection::LatencyUnsupported
+            ))
+        );
+        let mut unknown = cap;
+        unknown.frame_base = None;
+        assert_eq!(
+            submit(admission(&unknown)),
+            Err(AudioRateError::InvalidWindow)
+        );
+        let mut declared = cap;
+        declared.audio_rate_delivery = CapabilityLevel::Declared;
+        assert_eq!(
+            submit(admission(&declared)),
+            Err(AudioRateError::Write(
+                ParamId(1),
+                ParamWriteRejection::UnsupportedPrecision
+            ))
+        );
+        assert!(matches!(
+            rig.control
+                .install_audio_rate_plan(chunk_plan(vec![ramp()], 8), admission(&cap)),
+            Err(AudioRateError::Capability(
+                ControlDeliveryRejection::PrecisionUnsupported { .. }
+            ))
+        ));
+        process_rt(&mut rig, 64);
+        assert_eq!(rig.control.snapshot().chunk_calls, 0);
+        assert!(rig.control.drain_reports().is_empty());
+    }
+
+    #[test]
+    fn realtime_profile_is_admitted_only_at_the_observed_geometry_and_limits() {
+        use ruviform_audio_plugin_bridge::{AudioRateMode, AudioRateObservation};
+        let cap = capable();
+        let mut rig = build_rt_rig(1, 64);
+        let valid = AudioRateObservation {
+            sample_rate: 48_000,
+            frames: 64,
+            latency_frames: 128,
+            verified_calls: 64,
+            workload: cap.resource_budget,
+            had_failures: false,
+            peak_callback_ns: 1_333_333,
+            peak_resident_bytes: 8_000_000,
+        };
+        let mut submit = |observation| {
+            let mut req = admission(&cap);
+            req.mode = AudioRateMode::Measured {
+                observation,
+                max_resident_bytes: 8_000_000,
+            };
+            rig.control
+                .install_audio_rate_plan(chunk_plan(vec![ramp()], 1), req)
+        };
+        for invalid in [
+            AudioRateObservation {
+                frames: 65,
+                ..valid
+            },
+            AudioRateObservation {
+                sample_rate: 44_100,
+                ..valid
+            },
+            AudioRateObservation {
+                latency_frames: 512,
+                ..valid
+            },
+            AudioRateObservation {
+                verified_calls: 0,
+                ..valid
+            },
+            AudioRateObservation {
+                had_failures: true,
+                ..valid
+            },
+            AudioRateObservation {
+                workload: ControlResourceBudget::default(),
+                ..valid
+            },
+            AudioRateObservation {
+                peak_callback_ns: 0,
+                ..valid
+            },
+            AudioRateObservation {
+                peak_callback_ns: 1_333_334,
+                ..valid
+            },
+            AudioRateObservation {
+                peak_callback_ns: u64::MAX,
+                ..valid
+            },
+            AudioRateObservation {
+                peak_resident_bytes: 0,
+                ..valid
+            },
+            AudioRateObservation {
+                peak_resident_bytes: 8_000_001,
+                ..valid
+            },
+        ] {
+            assert_eq!(submit(invalid), Err(AudioRateError::UnverifiedProfile));
+        }
+        assert_eq!(submit(valid), Ok(cap.resource_budget));
+    }
+
+    #[test]
+    fn offline_rejection_is_atomic() {
+        let good = ramp();
+        let bad = ControlStreamSegment {
+            plan_generation: PlanGeneration::new(2),
+            ..good
+        };
+        let plan = chunk_plan(vec![good, bad], 1);
+        let replay = |start, frames| {
+            replay_control_chunks_offline(&plan, start, frames, PlanGeneration::new(1))
+        };
+        let start = MediaTime::new(4, frame_base());
+        assert!(
+            matches!(replay(start,511), Err(AudioRateError::Unresolved(s)) if s.resolved==1 && s.stale_segments==1)
+        );
+        assert_eq!(
+            replay(start, 512).unwrap_err(),
+            AudioRateError::WireCapacity
+        );
+        assert_eq!(replay(start, 0).unwrap_err(), AudioRateError::InvalidWindow);
+        assert_eq!(
+            replay(MediaTime::new(i64::MAX, frame_base()), 1).unwrap_err(),
+            AudioRateError::InvalidWindow
+        );
+        assert_eq!(
+            replay(MediaTime::new(4, TimeBase::sample_rate(44_100).unwrap()), 1).unwrap_err(),
+            AudioRateError::InvalidWindow
+        );
+    }
+}

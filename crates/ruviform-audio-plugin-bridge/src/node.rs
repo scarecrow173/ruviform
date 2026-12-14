@@ -1687,6 +1687,20 @@ impl PluginNode {
                 NodeControl::InstallChunkPlan { plan } => {
                     self.apply_install_chunk_plan(plan);
                 }
+                NodeControl::InstallAudioRatePlan {
+                    plan,
+                    correlation,
+                    generation,
+                } => {
+                    let installed = self.apply_install_chunk_plan(plan);
+                    let receipt = NodeReport::AudioRateActivation {
+                        correlation,
+                        generation,
+                        at: self.cursor,
+                        installed,
+                    };
+                    self.push_control_report(receipt);
+                }
                 NodeControl::ScheduledGroup { sequence, group } => {
                     self.apply_scheduled_group(sequence, group);
                 }
@@ -1735,9 +1749,10 @@ impl PluginNode {
     /// retirement channel, and a saturated channel is a defined
     /// rejection that retires the refused `Arc` instead of dropping
     /// it — the previous plan keeps delivering either way.
-    fn apply_install_chunk_plan(&mut self, plan: Arc<ControlChunkPlan>) {
+    fn apply_install_chunk_plan(&mut self, plan: Arc<ControlChunkPlan>) -> bool {
         if self.chunk_vault.install(plan.clone()) {
             self.chunk_plan = Some(plan);
+            true
         } else {
             self.status.bump(Counter::ChunkVaultOverflow);
             if self
@@ -1748,6 +1763,7 @@ impl PluginNode {
                 self.status.bump(Counter::ReportOverflow);
             }
             self.chunk_vault.retire(plan);
+            false
         }
     }
 

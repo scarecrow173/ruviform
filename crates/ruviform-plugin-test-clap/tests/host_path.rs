@@ -1895,3 +1895,9 @@ fn readonly_param_typed_reject_positive_control_and_isolation() {
 
     assert_identity_invariant(&mut *plugin, &oracle, &descriptor_before, &params_before);
 }
+
+mod offline_control {
+    use super::*;
+    const DYNAMIC_INDEX: usize = 6;
+    include!("../../ruviform-audio-plugin-bridge/tests/support/offline_chunk_pcm.rs");
+}

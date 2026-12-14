@@ -159,6 +159,16 @@ pub enum NodeControl {
         /// The compiled chunk plan.
         plan: Arc<ControlChunkPlan>,
     },
+    /// Preflighted, fail-stop audio-rate plan; unlike a raw install it
+    /// carries an activation correlation, not an audible-delivery claim.
+    InstallAudioRatePlan {
+        /// The compiled chunk plan.
+        plan: Arc<ControlChunkPlan>,
+        /// Caller-owned correlation.
+        correlation: ScheduleCorrelationToken,
+        /// Generation required by every segment.
+        generation: PlanGeneration,
+    },
 }
 
 /// One absolute-due scheduled control item.
@@ -587,6 +597,19 @@ pub enum NodeReport {
     /// [`crate::ChunkPlanVault`] is full — the previously installed
     /// plan keeps delivering.
     ChunkPlanVaultExceeded,
+    /// Result of the checked swap at callback head. Even a successful
+    /// swap does not establish a Playing span, current transport plan,
+    /// endpoint delivery, deadline compliance or audible PCM.
+    AudioRateActivation {
+        /// Opaque token from the checked install.
+        correlation: ScheduleCorrelationToken,
+        /// Required generation; stale segments still fail closed per span.
+        generation: PlanGeneration,
+        /// Engine epoch and frame at the swap attempt.
+        at: EngineFrame,
+        /// False if the vault rejected the plan; the old plan stays active.
+        installed: bool,
+    },
     /// `materialize_control_chunk_call` rejected a physical call —
     /// the activation-time scratch bound was undersized. Unreachable
     /// by construction (install validates
@@ -1278,6 +1301,39 @@ impl PluginNodeControl {
         self.tx
             .try_push(NodeControl::InstallChunkPlan { plan })
             .map_err(|_| InstallChunkPlanError::QueueFull(self.queue_full()))
+    }
+
+    /// Strict V1 audio-rate admission. Derives the maximum stream, value
+    /// and update-rate requirements from the frozen plan and attachment,
+    /// including held priming and caller-reserved coevents. Queue success
+    /// is not activation: inspect [`NodeReport::AudioRateActivation`] and
+    /// [`Self::drain_reports_with_loss`]. Reinstall on capability changes.
+    ///
+    /// **RT contract:** non-RT only; never waits on the callback.
+    ///
+    /// # Errors
+    ///
+    /// Rejects before enqueueing on unverified timebase/precision, stale
+    /// segments, unsupported targets, excessive load or a full queue.
+    pub fn install_audio_rate_plan(
+        &mut self,
+        plan: Arc<ControlChunkPlan>,
+        admission: crate::AudioRateAdmission<'_>,
+    ) -> Result<crate::ControlResourceBudget, crate::AudioRateError> {
+        self.check_frame_base(plan.frame_base())
+            .map_err(InstallChunkPlanError::FrameBaseMismatch)
+            .map_err(crate::AudioRateError::Install)?;
+        let budget = crate::audio_rate::admit(&plan, self.max_frames, admission)?;
+        self.tx
+            .try_push(NodeControl::InstallAudioRatePlan {
+                plan,
+                correlation: admission.correlation,
+                generation: admission.generation,
+            })
+            .map_err(|_| {
+                crate::AudioRateError::Install(InstallChunkPlanError::QueueFull(self.queue_full()))
+            })?;
+        Ok(budget)
     }
 
     /// Drains every pending report — non-RT.

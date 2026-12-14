@@ -1890,3 +1890,9 @@ fn editor_state_round_trips_twice_over_dedicated_l1() {
     }
     assert_eq!(host.lifecycle_state(handle), None);
 }
+
+mod offline_control {
+    use super::*;
+    const DYNAMIC_INDEX: usize = 7;
+    include!("../../ruviform-audio-plugin-bridge/tests/support/offline_chunk_pcm.rs");
+}

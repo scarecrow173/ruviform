@@ -26,6 +26,7 @@
 #![forbid(unsafe_code)]
 
 mod attach;
+mod audio_rate;
 mod bus;
 mod cap;
 mod control;
@@ -52,6 +53,10 @@ pub use attach::{
     OfflineRenderEvidenceRef, OfflineRenderScope, attach,
     attach_with_frame_indexed_attestation_and_options, attach_with_offline_attestation,
     attach_with_offline_attestation_and_options, attach_with_options,
+};
+pub use audio_rate::{
+    AudioRateAdmission, AudioRateError, AudioRateMode, AudioRateObservation,
+    replay_control_chunks_offline,
 };
 pub use bus::{BusError, bus_to_port_def, role_to_port_role, validate_buses};
 pub use cap::{

@@ -390,6 +390,7 @@ impl ParamDispatchLedger {
             | NodeReport::ScheduledControlAccepted { .. }
             | NodeReport::ScheduledControlRejected { .. }
             | NodeReport::StaleEpochControl
+            | NodeReport::AudioRateActivation { .. }
             | NodeReport::ChunkPlanVaultExceeded
             | NodeReport::ChunkCallRejected => 0,
         }
