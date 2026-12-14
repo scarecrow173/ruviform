@@ -175,6 +175,7 @@ struct DockShared {
     relay: Cell<bool>,
     route: RefCell<Option<Route>>,
     queue: RefCell<Vec<input::PendingKey>>,
+    pointer: RefCell<Option<Vec<crate::dock_pointer::Sample>>>,
     stale_frames: Cell<usize>,
     stale_inputs: Cell<usize>,
 }
@@ -225,6 +226,9 @@ impl DockShared {
             route.retire();
         }
         let pending = self.queue.take();
+        if let Some(trace) = self.pointer.take() {
+            self.stale_inputs.set(self.stale_inputs.get() + trace.len());
+        }
         self.stale_inputs
             .set(self.stale_inputs.get() + pending.len());
         self.latest.lock().unwrap().take();
@@ -516,6 +520,7 @@ impl Dock {
             relay: Cell::new(false),
             route: RefCell::new(None),
             queue: RefCell::new(Vec::new()),
+            pointer: RefCell::new(None),
             stale_frames: Cell::new(0),
             stale_inputs: Cell::new(0),
         });

@@ -125,6 +125,9 @@ pub mod c2_poc;
 #[path = "c2_poc/fallback.rs"]
 mod dock_fallback;
 #[cfg(any(test, all(windows, feature = "c2-poc")))]
+#[path = "c2_poc/pointer.rs"]
+mod dock_pointer;
+#[cfg(any(test, all(windows, feature = "c2-poc")))]
 #[path = "c2_poc/routing.rs"]
 mod dock_routing;
 #[cfg(any(test, all(windows, feature = "c2-poc")))]

@@ -61,6 +61,7 @@ use super::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, coverage_facts, exposure_facts, fixture_lib_name, instantiate,
     park_behind_dock, poll_until, runner_file_name, settle, teardown,
 };
+use crate::dock_pointer::{Action, Geometry, Sample};
 
 /// Fixture env var naming the child-side raw message log — must be
 /// set before the L1 runner spawns so the plugin inherits it.
@@ -76,6 +77,7 @@ struct Ctx {
     host: PluginHost,
     handle: PluginHandle,
     container: u64,
+    runner_pid: u32,
     editor: u64,
     /// Owning thread of the editor child HWND — the thread whose
     /// `GetGUIThreadInfo` reports the plugin-side focus state (the
@@ -429,6 +431,32 @@ pub(super) fn observe_dock_input(hwnd: u64, msg: u32, wparam: usize, lparam: isi
         && inputs.len() < 8192
     {
         inputs.push(record);
+    }
+    // This is separate from the key relay. Acquisition and dispatch are
+    // separated by the no-relay control's observation interval.
+    let action = match msg {
+        0x0201 => Some(Action::Down),
+        0x0202 => Some(Action::Up),
+        0x0200 => Some(Action::Move),
+        0x0215 | 0x0008 => Some(Action::Lost),
+        _ => None,
+    };
+    if let Some(action) = action
+        && let Some(trace) = shared.pointer.borrow_mut().as_mut()
+        && let Some(route) = shared.route.borrow().clone()
+    {
+        if trace.len() < 256 {
+            trace.push(Sample {
+                route,
+                action,
+                client: lp_xy(lparam as u32),
+                buttons: wparam as u32,
+            });
+        } else {
+            // Poison the whole sample rather than replaying a prefix.
+            trace.clear();
+            route.retire();
+        }
     }
     if msg != win32::WM_KEYDOWN_MSG && msg != win32::WM_KEYUP_MSG {
         return;
@@ -1160,6 +1188,99 @@ fn case_c2_3_keyboard(ctx: &mut Ctx) {
 // C2.2 — mouse/pointer: real OS input vs the wire's missing verbs
 // ---------------------------------------------------------------------
 
+fn pointer_geometry(ctx: &Ctx) -> Option<Geometry> {
+    let dock = ctx.dock.hwnd();
+    if dock == 0 || win32::editor(ctx.container, ctx.runner_pid) != Some(ctx.editor) {
+        return None;
+    }
+    let display = win32::client_rect(dock).ok()?;
+    let container = win32::client_rect(ctx.container).ok()?;
+    let editor = win32::client_screen_rect(ctx.editor).ok()?;
+    let editor_origin = win32::screen_to_client(ctx.container, editor.left, editor.top)?;
+    Some(Geometry {
+        display: (display.width(), display.height()),
+        container: (container.width(), container.height()),
+        editor: (editor.width(), editor.height()),
+        editor_origin,
+        dpi: [
+            win32::dpi_for_window(dock),
+            win32::dpi_for_window(ctx.container),
+            win32::dpi_for_window(ctx.editor),
+        ],
+    })
+}
+
+// Replay only the already observed dock gesture; there is no second OS
+// injection. Never start replay on incomplete or unowned input. No pointer
+// capture, focus change or system-wide cursor interaction is introduced.
+fn replay_trace(
+    ctx: &mut Ctx,
+    route: &crate::dock_routing::Route,
+    geometry: Option<Geometry>,
+    drag: bool,
+    control_clean: bool,
+) -> Result<serde_json::Value, String> {
+    let g = geometry.ok_or("missing geometry")?;
+    let trace = ctx.dock.shared.pointer.take().ok_or("retired trace")?;
+    if !control_clean {
+        return Err("control reached child without relay".into());
+    }
+    let steps = crate::dock_pointer::plan(route, g, &trace, drag)?;
+    let mut delivered = Vec::new();
+    let mark = ctx.child_mark();
+    for step in &steps {
+        let kind = match step.action {
+            Action::Down => GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+            Action::Move => GuiPointerKind::Move,
+            Action::Up => GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+            Action::Lost => return Err("lost capture".into()),
+        };
+        if pointer_geometry(ctx) != Some(g)
+            || route.instance != ctx.handle
+            || !ctx.dock.shared.accepts(Some(route))
+        {
+            return Err("geometry, DPI or target changed".into());
+        }
+        wire_pointer(
+            ctx,
+            kind,
+            f64::from(step.surface.0),
+            f64::from(step.surface.1),
+            GuiModifiers::NONE,
+        )
+        .map_err(|e| format!("wire error: {e:?}"))?;
+        delivered.push(json!({"action":format!("{:?}",step.action),"container":step.surface,"editor":step.child}));
+    }
+    settle(300);
+    let messages = child_msgs_decoded(ctx, ctx.editor, mark);
+    let actual = messages
+        .iter()
+        .filter(|m| {
+            matches!(
+                m.msg.as_str(),
+                "WM_LBUTTONDOWN" | "WM_MOUSEMOVE" | "WM_LBUTTONUP"
+            )
+        })
+        .collect::<Vec<_>>();
+    let exact = pointer_geometry(ctx) == Some(g)
+        && ctx.dock.shared.accepts(Some(route))
+        && actual.len() == steps.len()
+        && actual.iter().zip(&steps).all(|(m, s)| {
+            let expected = match s.action {
+                Action::Down => "WM_LBUTTONDOWN",
+                Action::Move => "WM_MOUSEMOVE",
+                Action::Up => "WM_LBUTTONUP",
+                Action::Lost => return false,
+            };
+            m.msg == expected && lp_xy(m.lp) == s.child && m.wp == u32::from(s.action != Action::Up)
+        });
+    Ok(
+        json!({"exact":exact,"display":g.display,"container":g.container,"editor_origin":g.editor_origin,
+        "dpi":g.dpi,"trace":delivered,"child_msgs":msgs_json(&messages),
+        "control_clean":control_clean,"live_capture":false,"pixels_verified":false}),
+    )
+}
+
 /// One real-OS mouse probe: move to `point`, run `act`, then record
 /// dock-side journal + child-side recorder + title delta. The verdict
 /// stays `Unsupported` — real OS input still cannot reach the
@@ -1167,8 +1288,13 @@ fn case_c2_3_keyboard(ctx: &mut Ctx) {
 /// *synthetic* arm, covered by `case_c2_2_pointer`, not an OS-input
 /// delivery path) — while the metrics carry the honest dock-side
 /// receipt.
-fn mouse_probe(ctx: &mut Ctx, sub: &str, point: (i32, i32), act: impl FnOnce()) {
+fn mouse_probe(ctx: &mut Ctx, sub: &str, point: (i32, i32), act: impl FnOnce()) -> bool {
     ctx.dock.take_inputs();
+    let replay = matches!(sub, "mouse-left-click" | "mouse-drag").then(|| {
+        let route = ctx.dock.bind(ctx.handle);
+        ctx.dock.shared.pointer.replace(Some(Vec::new()));
+        (route, pointer_geometry(ctx))
+    });
     let child_mark = ctx.child_mark();
     let event_mark = ctx.event_mark();
     let title_before = window_title(ctx.editor);
@@ -1210,10 +1336,39 @@ fn mouse_probe(ctx: &mut Ctx, sub: &str, point: (i32, i32), act: impl FnOnce()) 
         }),
         "real OS mouse input lands on the topmost dock surface (journal records it) — the concealed plugin HWND cannot be hit-tested by a physical cursor, so no OS-input delivery path to the plugin exists (the wire v17 SendGuiPointer synthetic arm is measured separately in wire-pointer-*)",
     );
+    if let Some((route, geometry)) = replay {
+        let clean = !child_msgs
+            .iter()
+            .any(|name| name.starts_with("WM_LBUTTON") || name == "WM_MOUSEMOVE");
+        let result = replay_trace(ctx, &route, geometry, sub == "mouse-drag", clean);
+        ctx.dock.clear_relay();
+        let (verdict, metrics) = match result {
+            Ok(metrics) => (
+                if metrics["exact"] == true {
+                    "Pass"
+                } else {
+                    "Fail"
+                },
+                metrics,
+            ),
+            Err(reason) => ("Fail", json!({"reason":reason})),
+        };
+        ctx.row(
+            "C2.2",
+            &format!("dock-replay-{sub}"),
+            "Required",
+            verdict,
+            Some("Attached"),
+            metrics,
+            "observed dock trace replayed once through SendGuiPointer; exact child messages only, not live capture or pixel acceptance",
+        );
+        return verdict == "Pass";
+    }
+    true
 }
 
 #[expect(clippy::too_many_lines)]
-fn case_c2_2_mouse(ctx: &mut Ctx) {
+fn case_c2_2_mouse(ctx: &mut Ctx) -> bool {
     let dock_rect = win32::window_rect(ctx.dock.hwnd()).ok();
     let Some(dock_rect) = dock_rect else {
         ctx.row(
@@ -1225,7 +1380,7 @@ fn case_c2_2_mouse(ctx: &mut Ctx) {
             json!({"reason": "dock rect unavailable"}),
             "cannot place mouse probes without the dock rect",
         );
-        return;
+        return false;
     };
     let (cx, cy) = rect_center(&dock_rect);
     let left_third = dock_rect.left + (dock_rect.width() / 3);
@@ -1273,11 +1428,13 @@ fn case_c2_2_mouse(ctx: &mut Ctx) {
     );
 
     // -- left click --
-    mouse_probe(ctx, "mouse-left-click", (cx, cy), || {
+    if !mouse_probe(ctx, "mouse-left-click", (cx, cy), || {
         let _ = win32::inject_mouse_button(MouseButton::Left, true);
         settle(60);
         let _ = win32::inject_mouse_button(MouseButton::Left, false);
-    });
+    }) {
+        return false;
+    }
 
     // -- right click --
     mouse_probe(ctx, "mouse-right-click", (cx, cy), || {
@@ -1299,7 +1456,7 @@ fn case_c2_2_mouse(ctx: &mut Ctx) {
     });
 
     // -- drag across the dock --
-    mouse_probe(ctx, "mouse-drag", (cx, cy), || {
+    if !mouse_probe(ctx, "mouse-drag", (cx, cy), || {
         let _ = win32::inject_mouse_button(MouseButton::Left, true);
         settle(60);
         for x in [left_third, cx, right_third] {
@@ -1307,7 +1464,9 @@ fn case_c2_2_mouse(ctx: &mut Ctx) {
             settle(60);
         }
         let _ = win32::inject_mouse_button(MouseButton::Left, false);
-    });
+    }) {
+        return false;
+    }
 
     // -- wheel --
     mouse_probe(ctx, "mouse-wheel", (cx, cy), || {
@@ -1348,14 +1507,10 @@ fn case_c2_2_mouse(ctx: &mut Ctx) {
         let _ = win32::inject_mouse_button(MouseButton::Left, false);
     });
 
-    // -- click outside the dock entirely -- lands on whatever window
-    // owns that point (desktop/other app), never the plugin.
-    let off_point = (dock_rect.left - 200, dock_rect.bottom + 120);
-    mouse_probe(ctx, "mouse-click-outside-dock", off_point, || {
-        let _ = win32::inject_mouse_button(MouseButton::Left, true);
-        settle(50);
-        let _ = win32::inject_mouse_button(MouseButton::Left, false);
-    });
+    // Never click an unrelated desktop window for a negative control.
+    ctx.row("C2.2","mouse-click-outside-dock","Required","NotRun",Some("Attached"),
+        json!({"reason":"requires an isolated owned second surface; outside coordinates rejected by replay planner"}),
+        "no desktop click outside the fixture");
 
     // -- posted-mouse control -- PostMessage reaches the editor HWND
     // proc (recorder sees it) with zero OS-input involvement.
@@ -1398,6 +1553,7 @@ fn case_c2_2_mouse(ctx: &mut Ctx) {
         }),
         "no mouse delivery path exists, so capture semantics are unobservable — deferred",
     );
+    true
 }
 
 // ---------------------------------------------------------------------
@@ -2747,13 +2903,39 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         handle,
         container,
         editor,
+        runner_pid,
         editor_tid: win32::window_thread_id(editor),
         child_log,
     };
 
     case_c2_1_wire(&mut ctx);
     case_c2_3_keyboard(&mut ctx);
-    case_c2_2_mouse(&mut ctx);
+    if !case_c2_2_mouse(&mut ctx) {
+        // Do not send more gestures if a button may have remained held.
+        for (case, sub) in [
+            ("C2.2", "remaining-pointer-arms"),
+            ("C2.7", "all"),
+            ("C2.4", "all"),
+            ("C2.1", "remaining-stale-arm"),
+            ("C2.5", "all"),
+            ("C2.6", "all"),
+        ] {
+            ctx.row(case,sub,"Required","NotRun",None,
+                json!({"reason":"C2.2 basic click or drag failed; rerun after fixing the first failure"}),
+                "Phase 2 stop condition");
+        }
+        teardown(&mut ctx.host, ctx.handle, &mut ctx.rec);
+        ctx.rec.row_json(
+            "lane",
+            "aborted",
+            "Required",
+            "Fail",
+            None,
+            json!({"routing":ctx.dock.finish()?}),
+            "C2.2 replay failure",
+        );
+        return Ok(1);
+    }
     case_c2_2_pointer(&mut ctx);
     case_c2_7_focus(&mut ctx);
     // Popup runs after every other GUI-dependent case: a transport-

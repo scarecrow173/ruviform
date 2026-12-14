@@ -202,8 +202,8 @@ pub(crate) fn client_screen_rect(hwnd: u64) -> Result<WinRect, String> {
         y: client.top,
     };
     // SAFETY: `origin` is a valid in/out POINT; `hwnd` is opaque.
-    unsafe {
-        ClientToScreen(hwnd as HWND, &raw mut origin);
+    if unsafe { ClientToScreen(hwnd as HWND, &raw mut origin) } == 0 {
+        return Err(last_error("ClientToScreen"));
     }
     Ok(WinRect {
         left: origin.x,
