@@ -87,8 +87,20 @@ impl RuntimeName for Args {
     const NAME: &'static str = "Windows.Devices.Midi2.MidiMessageReceivedEventArgs";
 }
 impl RuntimeType for Args {
-    const SIGNATURE: ConstBuffer = ConstBuffer::for_class::<Self, Self>();
+    // Args projects both the runtime class and its default interface.
+    // Embed the interface IID, not the class signature recursively.
+    const SIGNATURE: ConstBuffer = ConstBuffer::from_slice(b"rc(")
+        .push_slice(Self::NAME.as_bytes())
+        .push_slice(b";")
+        .push_other(ConstBuffer::for_interface::<Self>())
+        .push_slice(b")");
 }
+
+// Independent UUIDv5 over the WinRT pinterface signature from the two
+// pinned IDL UUIDs. Force evaluation even when checking without codegen.
+const _: () = assert!(
+    TypedEventHandler::<Events, Args>::IID.to_u128() == 0x3c0d41fa_1439_538f_b525_c8767aae16a6
+);
 
 pub(super) struct Apartment(std::marker::PhantomData<Raw>);
 impl Apartment {
