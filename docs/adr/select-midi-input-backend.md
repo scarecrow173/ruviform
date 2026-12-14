@@ -160,6 +160,12 @@ port 型への additive 変更）は
   の domain を明示し、分解能を実行時の 1 / TimestampFrequency 秒とする。
   JR は別の sender clock。実測時は送受の時刻、queue 深さ、drop、unsupported
   を各方向別に保持し、混雑通知は欠落数に加算しない。
+- 手動診断のみ：他の送受信を止めた実 Windows で `RVF_WMS_DIAGNOSTICS=1` を設定し、
+  `cargo test -p ruviform-midi-device --test loopback diagnostic_ump_round_trip -- --ignored --nocapture`。
+  [Microsoft の組込み診断 A/B](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/samples/csharp-net/basics/Program.cs)
+  に限り `SendSingleMessageWordArray` → `FillWords` を双方向で再接続前後に照合する。
+  送信からコールバックまでの経過時間とプローブ内キューは OS の片道遅延・内部キューではない。
+  `NotRun`、対象テスト 0 件、クロスビルドだけでは採用不可。
 
 ## Consequences
 
