@@ -78,6 +78,7 @@ const PARAMS: [ParamInfo; 1] = [ParamInfo {
 /// by order.
 #[derive(Debug)]
 struct CallRec {
+    tick: i64,
     frames: usize,
     events: Vec<(u32, u32, f64)>,
 }
@@ -100,7 +101,7 @@ impl PluginProcessor for RecPlugin {
         inputs: &[I],
         outputs: &mut [O],
         events: EventList<'_>,
-        _transport: Option<TransportInfo>,
+        transport: Option<TransportInfo>,
         _context: &mut ProcessContext,
     ) -> ProcessResult
     where
@@ -114,6 +115,10 @@ impl PluginProcessor for RecPlugin {
             }
         }
         self.calls.lock().unwrap().push(CallRec {
+            tick: transport
+                .expect("playing or stopped clock")
+                .position()
+                .value(),
             frames: outputs.first().map_or(0, BufferView::frames),
             events: seen,
         });
@@ -1285,4 +1290,169 @@ fn chunk_vault_capacity_two_evicts_oldest_keeps_newest() {
         weak_d.upgrade().is_some(),
         "the newest install stays vaulted — it is the active plan's keep-alive"
     );
+}
+
+/// Observe the applied value at every physical sample. Each new process
+/// call starts with no held value here, requiring the bridge to re-prime.
+fn trace(calls: &[CallRec]) -> Vec<(usize, i64, f64)> {
+    let mut out = Vec::new();
+    for call in calls {
+        let mut iter = call.events.iter().peekable();
+        let mut held = None;
+        for frame in 0..call.frames {
+            while let Some(&(_, id, value)) =
+                iter.next_if(|&&(offset, _, _)| usize::try_from(offset).unwrap() == frame)
+            {
+                assert_eq!(id, 1);
+                held = Some(value);
+            }
+            out.push((
+                out.len(),
+                call.tick + i64::try_from(frame).unwrap(),
+                held.expect("priming or aligned update"),
+            ));
+        }
+        assert!(iter.next().is_none());
+    }
+    out
+}
+
+#[test]
+fn held_samples_match_floor_grid_across_legal_calls_and_tempo_maps() {
+    use ruviform_media_core::{
+        BeatPosition, ClockEpochId, TempoEvent, TempoMapBuilder, TempoMapRevision,
+    };
+    use ruviform_plugin_core::ParamQuantization;
+    for (min, max, t, bpm) in [
+        (1, 12, 13, 120_000),
+        (2, 4, 13, 153_000),
+        (3, 6, 16, 88_000),
+    ] {
+        for stride in [1, 8] {
+            for law in [ControlInterpolation::Linear, ControlInterpolation::Step] {
+                let mut rig = build_rig(min, max);
+                let mut tempo = TempoMapBuilder::new();
+                tempo.add_tempo_event(TempoEvent::at(BeatPosition::from_int(0), bpm));
+                let plan =
+                    TransportPlanBuilder::<EventKind>::new(frame_base(), PlanGeneration::new(1))
+                        .with_tempo_map(
+                            Arc::new(tempo.build().unwrap()),
+                            TempoMapRevision::new(u64::from(bpm)),
+                        )
+                        .build();
+                rig.control.install_plan(Arc::new(plan), 0).unwrap();
+                rig.control.request(TransportCommand::Play, 0).unwrap();
+                rig.control
+                    .request(TransportCommand::Seek(MediaTime::new(t, frame_base())), 0)
+                    .unwrap();
+                rig.control.set_clock(ClockEpochId::new(7), 1234).unwrap();
+                let current = segment(1, 0, 64, 1, shape(0.0, 1.0, law));
+                let audio = ControlStreamSegment {
+                    domain: ControlRateDomain::AudioSample,
+                    ..current
+                };
+                let stale = ControlStreamSegment {
+                    plan_generation: PlanGeneration::new(2),
+                    ..audio
+                };
+                let other = ControlStreamSegment {
+                    domain: ControlRateDomain::DeclaredControlTick,
+                    ..current
+                };
+                let enumerated = ControlStreamSegment {
+                    shape: ControlShape {
+                        quantization: Some(ParamQuantization::Enumerated),
+                        ..current.shape
+                    },
+                    ..current
+                };
+                rig.control
+                    .install_chunk_plan(chunk_plan(
+                        vec![current, stale, audio, other, enumerated],
+                        stride,
+                    ))
+                    .unwrap();
+                process(&mut rig, 12);
+                let calls = rig.calls.lock().unwrap();
+                let n = u64::try_from(calls.len()).unwrap();
+                assert_eq!(n, 12 / u64::from(max));
+                let mut expected = vec![];
+                for physical in 0..12 {
+                    let tick = t + i64::try_from(physical).unwrap();
+                    let step = i64::from(stride);
+                    let grid = tick.div_euclid(step) * step;
+                    let value = if law == ControlInterpolation::Step {
+                        0.0
+                    } else {
+                        f64::from(i32::try_from(grid).unwrap()) / 64.0
+                    };
+                    expected.push((physical, tick, value));
+                }
+                assert_eq!(trace(&calls), expected);
+                if max == 12 && stride == 8 && law == ControlInterpolation::Linear {
+                    assert_eq!(
+                        calls[0].events,
+                        [(0, 1, 0.125), (3, 1, 0.25), (11, 1, 0.375)]
+                    );
+                }
+                let snap = rig.control.snapshot();
+                assert_eq!(snap.chunk_calls, n);
+                assert_eq!(snap.chunk_stale_segments, n);
+                assert_eq!(snap.chunk_unsupported_domain_segments, 2 * n);
+                assert_eq!(snap.chunk_unmaterializable_segments, n);
+                assert_eq!(snap.chunk_calls_rejected, 0);
+                assert_eq!(snap.stale_epoch_controls, 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn looping_reuses_transport_ticks_not_callback_indices() {
+    use ruviform_media_core::{MediaDuration, MediaRange};
+    for min in [1, 7] {
+        let mut rig = build_rig(min, 12);
+        play_gen1(&mut rig);
+        rig.control
+            .request(
+                TransportCommand::SetLoop(MediaRange::new(
+                    MediaTime::new(0, frame_base()),
+                    MediaDuration::new(6, frame_base()),
+                )),
+                0,
+            )
+            .unwrap();
+        rig.control
+            .install_chunk_plan(chunk_plan(
+                vec![segment(
+                    1,
+                    0,
+                    64,
+                    1,
+                    shape(0.0, 1.0, ControlInterpolation::Linear),
+                )],
+                1,
+            ))
+            .unwrap();
+        process(&mut rig, 12);
+        let calls = rig.calls.lock().unwrap();
+        if min == 1 {
+            let expected: Vec<_> = (0..12)
+                .map(|index| {
+                    let tick = i32::try_from(index % 6).unwrap();
+                    (index, i64::from(tick), f64::from(tick) / 64.0)
+                })
+                .collect();
+            assert_eq!(trace(&calls), expected);
+            assert_eq!(rig.control.snapshot().chunk_calls, 2);
+        } else {
+            assert!(calls.is_empty());
+            assert!(
+                rig.control
+                    .drain_reports()
+                    .iter()
+                    .any(|r| matches!(r, NodeReport::UndeliverableSpan { .. }))
+            );
+        }
+    }
 }
