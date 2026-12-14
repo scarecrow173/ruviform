@@ -1077,7 +1077,9 @@ mod backend {
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
     use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HRGN, SetWindowRgn};
+    use windows_sys::Win32::Graphics::Gdi::{
+        BLACK_BRUSH, CreateRectRgn, DeleteObject, GetStockObject, HRGN, SetWindowRgn,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -1103,9 +1105,12 @@ mod backend {
     static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 
     /// The private container class — NUL-terminated
-    /// `"RuviformSlotContainer"`. The embedded editor covers the
-    /// client area, so the container itself stays a plain no-paint
-    /// child surface.
+    /// `"RuviformSlotContainer"`. The embedded editor normally covers
+    /// the client area, but hide/teardown and partial coverage leave
+    /// container-owned pixels exposed; the class therefore carries a
+    /// deterministic black background instead of an undefined no-paint
+    /// surface. `WS_CLIPCHILDREN` keeps that backing out of the embedded
+    /// child's area while the child is present.
     fn container_class() -> Vec<u16> {
         "RuviformSlotContainer"
             .encode_utf16()
@@ -1122,8 +1127,10 @@ mod backend {
     /// raster under `DirectComposition`. This class registers
     /// `style: 0` — no DC-ownership flag — and
     /// `lpfnWndProc = DefWindowProcW`, so no crate code lives inside
-    /// the class and the class behaves like the no-paint surface the
-    /// slot contract assumes.
+    /// the class. The black stock brush is process-global and needs no
+    /// lifetime management; it makes every container-owned pixel
+    /// deterministic instead of recycling stale screen contents when an
+    /// editor is hidden or destroyed.
     ///
     /// A second registration attempt hits
     /// `ERROR_CLASS_ALREADY_EXISTS`; the class is then confirmed via
@@ -1151,7 +1158,7 @@ mod backend {
                     hInstance: hinstance,
                     hIcon: ptr::null_mut(),
                     hCursor: ptr::null_mut(),
-                    hbrBackground: ptr::null_mut(),
+                    hbrBackground: GetStockObject(BLACK_BRUSH) as _,
                     lpszMenuName: ptr::null(),
                     lpszClassName: name.as_ptr(),
                 };
@@ -1444,10 +1451,12 @@ mod tests {
     use std::ptr;
 
     use windows_sys::Win32::Foundation::{HWND, RECT};
-    use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, GetRgnBox, GetWindowRgn};
+    use windows_sys::Win32::Graphics::Gdi::{
+        BLACK_BRUSH, CreateRectRgn, DeleteObject, GetRgnBox, GetStockObject, GetWindowRgn,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GCL_STYLE, GetClassLongPtrW, GetClassNameW, WS_DISABLED,
-        WS_POPUP,
+        CreateWindowExW, DestroyWindow, GCL_HBRBACKGROUND, GCL_STYLE, GetClassLongPtrW,
+        GetClassNameW, WS_DISABLED, WS_POPUP,
     };
 
     use ruviform_ui::{
@@ -1632,7 +1641,7 @@ mod tests {
         let hwnd = container.token() as HWND;
         // SAFETY: `hwnd` is a live window this test just created;
         // `name` is a writable buffer for the class-name copy.
-        let (name, class_style) = unsafe {
+        let (name, class_style, background) = unsafe {
             let mut name = [0u16; 64];
             let len = GetClassNameW(
                 hwnd,
@@ -1643,6 +1652,7 @@ mod tests {
             (
                 String::from_utf16_lossy(&name[..usize::try_from(len).expect("len asserted > 0")]),
                 GetClassLongPtrW(hwnd, GCL_STYLE) as u64,
+                GetClassLongPtrW(hwnd, GCL_HBRBACKGROUND) as usize,
             )
         };
         assert_eq!(name, "RuviformSlotContainer");
@@ -1650,6 +1660,11 @@ mod tests {
             class_style & 0x0080,
             0,
             "CS_PARENTDC (0x0080) must be absent from the private class"
+        );
+        assert_eq!(
+            background,
+            unsafe { GetStockObject(BLACK_BRUSH) as usize },
+            "empty container-owned pixels must erase to the deterministic black backing"
         );
     }
 
