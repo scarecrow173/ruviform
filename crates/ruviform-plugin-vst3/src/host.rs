@@ -224,16 +224,17 @@ use ruviform_audio_core::{ChannelLayout, SpeakerMask};
 use ruviform_media_core::{Rounding, TimeBase, TransportStatus};
 use ruviform_plugin_core::wire::{WIRE_MAX_FRAMES, WIRE_MAX_STATE_BYTES};
 use ruviform_plugin_core::{
-    AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor,
-    BusDirection as NeutralBusDirection, BusRole, DirtyNotice, DirtyNoticeQueue, ErasedAudioPlugin,
-    ErasedControlPlugin, ErasedPlugin, Event, EventKind, EventList, GuiFocusTarget, GuiHandle,
-    GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind, GuiRequest, GuiRequestSink,
-    GuiRequestVerdict, GuiSize, HostError, HostInput, HostOutput, LifecycleState, ParamEvent,
-    ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice, ParamNoticeQueue,
-    ParamQuantization, ParentLease, Plugin, PluginArtifactIdentity, PluginDescriptor,
-    PluginFactory, PluginInstanceFaces, PluginProcessor, PrepareError, ProcessConfig,
-    ProcessContext, ProcessResult, ProcessStatus, RescanAspects, StateCaptureCapability,
-    StateCaptureContext, StateCaptureResponse, StateCaptureScope, TransportInfo, erase, sha256_hex,
+    ActivationFacts, AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor,
+    BusDirection as NeutralBusDirection, BusRole, DeclaredTail, DirtyNotice, DirtyNoticeQueue,
+    ErasedAudioPlugin, ErasedControlPlugin, ErasedPlugin, Event, EventKind, EventList,
+    GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind,
+    GuiRequest, GuiRequestSink, GuiRequestVerdict, GuiSize, HostError, HostInput, HostOutput,
+    LifecycleState, ParamEvent, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice,
+    ParamNoticeQueue, ParamQuantization, ParentLease, Plugin, PluginArtifactIdentity,
+    PluginDescriptor, PluginFactory, PluginInstanceFaces, PluginProcessor, PrepareError,
+    ProcessConfig, ProcessContext, ProcessResult, ProcessStatus, ProcessorLatency, RescanAspects,
+    StateCaptureCapability, StateCaptureContext, StateCaptureResponse, StateCaptureScope, TailFact,
+    TransportInfo, erase, sha256_hex,
 };
 use vst3::Steinberg::IBStream_::IStreamSeekMode_::{kIBSeekCur, kIBSeekEnd, kIBSeekSet};
 use vst3::Steinberg::KeyModifier_::{kAlternateKey, kCommandKey, kControlKey, kShiftKey};
@@ -877,6 +878,7 @@ impl IPlugFrameTrait for BridgePlugFrame {
 /// `restartComponent` refuses what the bridge cannot perform even
 /// though the request itself is delivered.
 struct BridgeComponentHandler {
+    facts: Arc<ActivationFacts>,
     /// The control face's pending dirty-notification queue — shared
     /// with it through an `Arc<Mutex>` because the plugin may call
     /// `performEdit`/`setDirty`/`restartComponent` from its audio
@@ -895,8 +897,10 @@ impl BridgeComponentHandler {
     fn new(
         dirty_notices: Arc<Mutex<DirtyNoticeQueue>>,
         param_notices: Arc<Mutex<ParamNoticeQueue>>,
+        facts: Arc<ActivationFacts>,
     ) -> Self {
         Self {
+            facts,
             dirty_notices,
             param_notices,
         }
@@ -984,6 +988,10 @@ impl IComponentHandlerTrait for BridgeComponentHandler {
     /// would promise a resend that never lands).
     #[expect(unsafe_code)]
     unsafe fn restartComponent(&self, flags: i32) -> tresult {
+        if flags & RestartFlags_::kLatencyChanged != 0 {
+            self.facts.invalidate_latency();
+        }
+
         self.enqueue_param(ParamNotice::RescanRequested {
             aspects: rescan_aspects(flags),
         });
@@ -995,6 +1003,10 @@ impl IComponentHandlerTrait for BridgeComponentHandler {
         }
         kResultOk
     }
+}
+
+fn vst_tail(raw: Option<u32>) -> TailFact {
+    TailFact::from_samples(raw, std::num::NonZeroU32::MAX)
 }
 
 /// The VST3 `RestartFlags` bits with a neutral [`RescanAspects`]
@@ -2386,6 +2398,7 @@ struct PreparedActivation {
 /// the routing table is a `Mutex` locked only at the two non-RT
 /// endpoints (`enumerate_parameters`, `prepare_control`).
 struct Vst3Shared {
+    facts: Arc<ActivationFacts>,
     /// Live COM objects published by `init` — cloned out per use.
     objects: Mutex<Vst3Objects>,
     /// The `Dormant → Initialized → Activated → Processing` state
@@ -2407,6 +2420,7 @@ impl Vst3Shared {
     /// handle retained.
     fn new(params: &'static [ParamInfo], library: Arc<LibraryInner>) -> Self {
         Self {
+            facts: Arc::default(),
             objects: Mutex::new(Vst3Objects {
                 prepared: None,
                 component: None,
@@ -3477,6 +3491,7 @@ impl ErasedAudioPlugin for Vst3AudioPlugin {
         // at `deactivate_audio`.
         self.processor = Some(processor);
         self.shared.set_phase(Phase::Activated);
+        self.shared.facts.publish(*config);
         Ok(())
     }
 
@@ -3560,6 +3575,7 @@ impl ErasedAudioPlugin for Vst3AudioPlugin {
     ///
     /// [`HostError::PluginFailed`] when the instance is not `Activated`.
     fn deactivate_audio(&mut self) -> Result<(), HostError> {
+        self.shared.facts.clear();
         if self.shared.phase() != Phase::Activated {
             return Err(HostError::PluginFailed);
         }
@@ -4321,6 +4337,7 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
             let handler = ComWrapper::new(BridgeComponentHandler::new(
                 Arc::clone(&self.dirty_notices),
                 Arc::clone(&self.param_notices),
+                Arc::clone(&self.shared.facts),
             ));
             let Some(handler_ptr) = handler.to_com_ptr::<IComponentHandler>() else {
                 if !single_component {
@@ -4392,6 +4409,7 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
     /// activate and snapshot routing. No foreign method holds the object lock.
     #[expect(unsafe_code)]
     fn prepare_control(&mut self, config: &ProcessConfig) -> Result<(), PrepareError> {
+        self.shared.facts.clear();
         if self.shared.phase() != Phase::Initialized
             || self.owner != Some(std::thread::current().id())
         {
@@ -4425,9 +4443,18 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
             if processor.canProcessSampleSize(sample_size) != kResultTrue {
                 return Err(PrepareError::UnsupportedConfig);
             }
-            if processor.setupProcessing(&raw mut setup) != kResultOk
-                || component.setActive(1) != kResultOk
-            {
+            if processor.setupProcessing(&raw mut setup) != kResultOk {
+                return Err(PrepareError::ActivationFailed);
+            }
+            // UI thread + Setup Done: neither getter belongs in the audio handoff.
+            self.shared.facts.stage(*config, || {
+                (
+                    Ok(ProcessorLatency::Reported(processor.getLatencySamples())),
+                    vst_tail(Some(processor.getTailSamples())),
+                )
+            });
+            if component.setActive(1) != kResultOk {
+                self.shared.facts.clear();
                 return Err(PrepareError::ActivationFailed);
             }
         }
@@ -4461,6 +4488,7 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
     /// or `setActive` declines.
     #[expect(unsafe_code)]
     fn deactivate_control(&mut self) -> Result<(), HostError> {
+        self.shared.facts.clear();
         if !matches!(self.shared.phase(), Phase::Activated | Phase::Activating)
             || self.owner != Some(std::thread::current().id())
         {
@@ -4533,6 +4561,7 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
     /// short to be this adapter's framing are foreign state and are
     /// delegated to the plugin unchanged.
     fn restore_state(&mut self, state: &[u8]) -> Result<(), HostError> {
+        self.shared.facts.invalidate_generation();
         if self.shared.phase() < Phase::Initialized {
             return Err(HostError::PluginFailed);
         }
@@ -5073,6 +5102,24 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
             queue.drain(out);
         }
     }
+    fn processor_latency(&mut self) -> Result<ProcessorLatency, HostError> {
+        self.shared.facts.latency()
+    }
+
+    fn declared_tail(&mut self) -> Result<DeclaredTail, HostError> {
+        if self
+            .owner
+            .is_some_and(|owner| owner != std::thread::current().id())
+        {
+            return Err(HostError::PluginFailed);
+        }
+        Ok(self.shared.facts.tail())
+    }
+
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        self.shared.facts.invalidate_tail();
+        Ok(())
+    }
 }
 
 impl PluginProcessor for Vst3Plugin {
@@ -5272,6 +5319,15 @@ impl Plugin for Vst3Plugin {
 
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         self.control.drain_param_notices(out);
+    }
+    fn processor_latency(&mut self) -> Result<ProcessorLatency, HostError> {
+        self.control.processor_latency()
+    }
+    fn declared_tail(&mut self) -> Result<DeclaredTail, HostError> {
+        self.control.declared_tail()
+    }
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        self.control.invalidate_tail()
     }
 }
 
@@ -7217,6 +7273,7 @@ mod tests {
         let wrapper = ComWrapper::new(BridgeComponentHandler::new(
             Arc::clone(&notices),
             Arc::new(Mutex::new(ParamNoticeQueue::new())),
+            Arc::default(),
         ));
         let handler = wrapper.to_com_ptr::<IComponentHandler>().unwrap();
         let handler2 = handler.cast::<IComponentHandler2>().unwrap();
@@ -7317,6 +7374,7 @@ mod tests {
         let wrapper = ComWrapper::new(BridgeComponentHandler::new(
             Arc::clone(&dirty),
             Arc::clone(&params),
+            Arc::default(),
         ));
         let handler = wrapper.to_com_ptr::<IComponentHandler>().unwrap();
         let drain_dirty = || {
@@ -7699,7 +7757,13 @@ mod tests {
         }
 
         unsafe fn getLatencySamples(&self) -> u32 {
-            0
+            if !self.on_owner() || self.active.get() {
+                return 0;
+            }
+            self.events
+                .borrow_mut()
+                .push("processor.latency".to_owned());
+            512
         }
 
         unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
@@ -7739,7 +7803,11 @@ mod tests {
         }
 
         unsafe fn getTailSamples(&self) -> u32 {
-            0
+            if !self.on_owner() || self.active.get() {
+                return 0;
+            }
+            self.events.borrow_mut().push("processor.tail".to_owned());
+            96
         }
     }
 
@@ -7767,6 +7835,83 @@ mod tests {
 
     fn setup_config(rate: u32, max: u32) -> ProcessConfig {
         ProcessConfig::new(SampleRate::new(rate).unwrap(), 1, max).unwrap()
+    }
+
+    #[test]
+    fn declaration_reads_are_owner_scoped_and_invalidate_before_notice_drain() {
+        use std::num::NonZeroU32;
+        let finite = |n| TailFact::Finite(NonZeroU32::new(n).unwrap());
+        assert_eq!(
+            [
+                None,
+                Some(0),
+                Some(1),
+                Some(0x7fff_fffe),
+                Some(0x7fff_ffff),
+                Some(0xffff_fffe),
+                Some(u32::MAX)
+            ]
+            .map(vst_tail),
+            [
+                TailFact::Unavailable,
+                TailFact::Zero,
+                finite(1),
+                finite(0x7fff_fffe),
+                finite(0x7fff_ffff),
+                finite(0xffff_fffe),
+                TailFact::Unbounded
+            ]
+        );
+        let library = load_fixture();
+        let mut plugin = strict_plugin(&library.factories()[0]);
+        let c = ComWrapper::new(TestLifecycleComponent::new(false));
+        bind_strict(&mut plugin.control, &c);
+        let handler = BridgeComponentHandler::new(
+            Arc::clone(&plugin.control.dirty_notices),
+            Arc::clone(&plugin.control.param_notices),
+            Arc::clone(&plugin.control.shared.facts),
+        );
+        for rate in [48000, 44100] {
+            let config = setup_config(rate, 64);
+            plugin.control.prepare_control(&config).unwrap();
+            assert_eq!(plugin.processor_latency(), Ok(ProcessorLatency::NotReady));
+            plugin
+                .audio
+                .prepare_audio(&config, &mut ProcessContext::new())
+                .unwrap();
+            assert_eq!(
+                plugin.processor_latency(),
+                Ok(ProcessorLatency::Reported(512))
+            );
+            let Ok(DeclaredTail::Snapshot(tail)) = plugin.declared_tail() else {
+                panic!()
+            };
+            assert_eq!(tail.rate_hz.get(), rate);
+            assert_eq!(tail.fact, finite(96));
+            // SAFETY: this is the live component handler on its owner thread.
+            #[expect(unsafe_code)]
+            unsafe {
+                handler.restartComponent(RestartFlags_::kLatencyChanged);
+            }
+            assert_eq!(plugin.processor_latency(), Ok(ProcessorLatency::Stale));
+            let mut notices = Vec::new();
+            plugin.drain_param_notices(&mut notices);
+            assert_eq!(notices.len(), 1);
+            assert_eq!(plugin.processor_latency(), Ok(ProcessorLatency::Stale));
+            plugin.invalidate_tail().unwrap();
+            assert_eq!(plugin.declared_tail(), Ok(DeclaredTail::Stale));
+            plugin.audio.deactivate_audio().unwrap();
+            plugin.control.deactivate_control().unwrap();
+            assert_eq!(plugin.processor_latency(), Ok(ProcessorLatency::NotReady));
+        }
+        assert_eq!(
+            c.events
+                .borrow()
+                .iter()
+                .filter(|v| *v == "processor.latency")
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -7799,7 +7944,11 @@ mod tests {
                 trace.push("processor.setupProcessing");
             }
             if can && setup {
-                trace.push("component.setActive:1");
+                trace.extend([
+                    "processor.latency",
+                    "processor.tail",
+                    "component.setActive:1",
+                ]);
             }
             if !can {
                 totals[0] += 1;
@@ -8008,6 +8157,8 @@ mod tests {
             vec![
                 "processor.can32",
                 "processor.setupProcessing",
+                "processor.latency",
+                "processor.tail",
                 "component.setActive:1",
                 "component.setActive:0",
                 "component.setActive:0",
@@ -8085,6 +8236,8 @@ mod tests {
             vec![
                 "processor.can32",
                 "processor.setupProcessing",
+                "processor.latency",
+                "processor.tail",
                 "component.setActive:1",
                 "component.setActive:0",
                 "component.setActive:0",

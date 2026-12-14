@@ -87,6 +87,7 @@
 mod boundary;
 mod bus;
 mod control_delivery;
+mod declarations;
 mod descriptor;
 mod event;
 mod frame_ring_diagnostics;
@@ -132,6 +133,7 @@ pub use control_delivery::{
     ResolvedControlSegment, materialize_control_chunk_call, materialize_control_chunk_priming,
     materialize_control_chunks, resolve_control_segments,
 };
+pub use declarations::{ActivationFacts, DeclaredTail, ProcessorLatency, TailFact, TailSnapshot};
 pub use descriptor::{
     AdapterLoadProvenance, OwnedPluginDescriptor, PluginArtifactIdentity, PluginDescriptor,
     PluginDescriptorView, PluginHostMode, PluginInstanceIdentity, PluginProvenance,
