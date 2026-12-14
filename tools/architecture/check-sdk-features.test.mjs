@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { inspect, parseTree, profiles } from './check-sdk-features.mjs';
+
+const root = 'ruviform';
+const minimal = profiles[1];
+const tree = names => names.map(n => n + ' v0.1.0').join('\r\n');
+const mock = (row, names) => inspect(row, '.', () => ({ status: 0, stdout: tree(names) }));
+
+test('one invocation per row; defaults are not the same argv as no defaults', () => {
+  assert.equal(profiles.length, 10);
+  const calls = [];
+  for (const row of profiles) {
+    inspect(row, '.', (bin, argv) => {
+      assert.equal(bin, 'cargo');
+      assert.deepEqual(argv.slice(0, 12), ['tree', '--locked', '-p', row.root,
+        '--edges', 'normal,build', '--prefix', 'none', '--format', '{p}', '--color', 'never']);
+      calls.push(argv.slice(12));
+      return { status: 0, stdout: tree(row.required) };
+    });
+  }
+  assert.equal(calls.length, 10);
+  assert.deepEqual(calls[0], []);
+  assert.deepEqual(calls[1], ['--no-default-features']);
+  assert.deepEqual(calls[8], ['--no-default-features', '--features', 'ui']);
+});
+
+test('CRLF, build heading, spaces, prereleases and duplicate package names', () => {
+  const stdout = 'ruviform v0.1.0 (/my sdk)\r\n[build-dependencies]\r\nx v1.0.0-beta.1+metadata\r\nx v0.1.0 (*)\r\n';
+  assert.deepEqual([...parseTree(stdout, root)], ['ruviform', 'x']);
+});
+
+test('empty input, unknown text, wrong first line and tool failures are not success', () => {
+  for (const bad of ['', '[build-dependencies]', 'bad', 'bad v0.1.0', tree([root]) + '\n?']) {
+    assert.throws(() => parseTree(bad, root));
+  }
+  for (const bad of [{ status: 1 }, { signal: 'SIGTERM', status: null }, { error: Error('missing') }]) {
+    assert.throws(() => inspect(minimal, '.', () => ({ stdout: tree([root]), ...bad })));
+  }
+});
+
+for (const [id, leak] of [[3, 'ruviform-plugin-host'], [8, 'ruviform-audio-test'],
+  [7, 'ruviform-plugin-test-clap'], [4, 'ruviform-io-wav'], [9, 'ruviform'],
+  [2, 'other'], [3, 'cpal'], [4, 'ruviform-test'], [7, 'ruviform-plugin-vst3']]) {
+  const row = profiles[id];
+  test(row.root + ':' + row.features + ' rejects ' + leak, () => {
+    assert.throws(() => mock(row, [...row.required, leak]), new RegExp('(forbidden|unexpected) ' + leak));
+  });
+}
+
+test('missing required names fail; the audio fixture may include the host', () => {
+  assert.throws(() => mock(profiles[4], [root]), /missing ruviform-graph/);
+  mock(profiles[7], [...profiles[7].required, 'ruviform-audio-plugin-bridge', 'ruviform-plugin-host']);
+});
+
+for (const optional of [false, true]) {
+  test(optional ? 'real tree: disabled optional and enabled leak' : 'real tree: dev-only dependency', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sdk fixture '));
+    try {
+      writeFileSync(join(dir, 'Cargo.toml'), '[workspace]\nresolver="2"\nmembers=["ruviform","ruviform-test"]\n');
+      for (const pkg of ['ruviform', 'ruviform-test']) {
+        mkdirSync(join(dir, pkg, 'src'), { recursive: true });
+        writeFileSync(join(dir, pkg, 'src/lib.rs'), '');
+        let manifest = '[package]\nname="' + pkg + '"\nversion="0.1.0"\nedition="2021"\n';
+        if (pkg === root) {
+          manifest += optional
+            ? '[dependencies]\nruviform-test={path="../ruviform-test",optional=true}\n[features]\nleak=["dep:ruviform-test"]\n'
+            : '[dev-dependencies]\nruviform-test={path="../ruviform-test"}\n';
+        }
+        writeFileSync(join(dir, pkg, 'Cargo.toml'), manifest);
+      }
+      execFileSync('cargo', ['generate-lockfile', '--offline'], { cwd: dir });
+      assert.deepEqual([...inspect(minimal, dir)], [root]);
+      if (optional) {
+        assert.throws(() => inspect({ ...minimal, features: 'leak' }, dir), /forbidden ruviform-test/);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
