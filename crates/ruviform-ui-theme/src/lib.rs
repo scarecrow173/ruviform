@@ -43,6 +43,7 @@ mod errors;
 mod registry;
 mod resolve;
 mod snapshot;
+pub mod view_roles;
 
 // Generated static theme types (Issue #418). Do not edit by hand —
 // regenerate with `mise run codegen-theme`. (`//` not `///`: the file has
