@@ -59,6 +59,8 @@ pub struct SymphoniaDemuxer {
     seekable: bool,
     /// Next packet index per stream (decode order) — `Packet::index`.
     indices: HashMap<u32, u64>,
+    /// A proved Matroska snapshot can restart from fresh EBML iterator state.
+    pub(crate) restart: Option<crate::matroska::Snapshot>,
 }
 
 impl SymphoniaDemuxer {
@@ -85,6 +87,7 @@ impl SymphoniaDemuxer {
             container_observation,
             seekable,
             indices: HashMap::new(),
+            restart: None,
         }
     }
 
@@ -231,15 +234,27 @@ impl Demuxer for SymphoniaDemuxer {
     /// scan the source.
     fn seek(&mut self, position: MediaTime) -> Result<()> {
         let time = media_time_to_time(position)?;
-        self.reader
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time,
-                    track_id: None,
-                },
-            )
-            .map_err(map_error)?;
+        let request = SeekTo::Time {
+            time,
+            track_id: None,
+        };
+        if let Some(snapshot) = &self.restart {
+            // The MKV iterator may already have popped Segment on EOF.
+            // Re-probe only the same proven bytes, retaining the old reader
+            // until any nonzero backend seek succeeds.
+            let mut fresh = crate::open_view((snapshot.stream(), None), Fact::NotDeclared)?;
+            if position.value() != 0 {
+                fresh
+                    .reader
+                    .seek(SeekMode::Accurate, request)
+                    .map_err(map_error)?;
+            }
+            self.reader = fresh.reader;
+        } else {
+            self.reader
+                .seek(SeekMode::Accurate, request)
+                .map_err(map_error)?;
+        }
         Ok(())
     }
 
