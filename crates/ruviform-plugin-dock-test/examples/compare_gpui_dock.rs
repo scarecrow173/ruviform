@@ -6,9 +6,12 @@
 //! ```
 //! Each directory contains vst3.jsonl + clap.jsonl in that order. Run both
 //! native lanes with `RUVIFORM_DOCK_COMPARE_UNASSISTED=1` for comparison.
-//! A matching result only covers these catalog rows. It never proves
-//! equal GPU/display sessions, pristine source, fresh builds, the origin of
-//! each measurement, adapter/link readiness or approval to migrate.
+//! `real-dcomp-rasterfix` counts as an A control only when its hit test is
+//! the editor child and the bounded read-only baseline wait confirms two
+//! consecutive screen samples. A matching result only covers these catalog
+//! rows. It never proves equal GPU/display sessions, pristine source,
+//! fresh builds, the origin of each measurement, adapter/link readiness
+//! or approval to migrate.
 #[allow(dead_code)]
 #[path = "../src/real_catalog.rs"]
 mod real_catalog;
@@ -237,13 +240,48 @@ fn oracle(case: &str, observed: &Value) -> Result<()> {
         "real-clap-dcomp-pixel" => screen(observed, "blue"),
         "real-dcomp-rasterfix" => {
             let raster = &observed["rasterfix_oracle"];
+            let baseline = raster["screen_green"]["baseline"]
+                .as_f64()
+                .ok_or("missing raster baseline fraction")?;
             require(
                 raster["fix_arm"] == "baseline"
                     && raster["screen_green_threshold"] == 0.5
-                    && raster["screen_green"]["baseline"]
-                        .as_f64()
-                        .is_some_and(|n| (0.5..=1.).contains(&n)),
+                    && (0.5..=1.).contains(&baseline),
                 "unassisted raster baseline missing",
+            )?;
+            let initial = step(observed, "rf_observe_baseline")?;
+            let child = initial["hwnd"]
+                .as_u64()
+                .filter(|hwnd| *hwnd != 0)
+                .ok_or("missing raster baseline child hwnd")?;
+            require(
+                initial["hits"].as_array().is_some_and(|hits| {
+                    !hits.is_empty() && hits.iter().all(|hit| hit["hwnd"] == child)
+                }),
+                "raster baseline hit test is not the editor child",
+            )?;
+            let wait = step(observed, "rf_baseline_wait")?;
+            let attempts = wait["attempts"]
+                .as_u64()
+                .ok_or("missing raster baseline wait attempts")?;
+            let fractions = wait["fractions"]
+                .as_array()
+                .ok_or("missing raster baseline sample series")?;
+            let final_fraction = fractions
+                .last()
+                .and_then(Value::as_f64)
+                .ok_or("missing final raster baseline sample")?;
+            require(
+                wait["ready"] == true
+                    && wait["max_attempts"] == 48
+                    && wait["interval_ms"] == 25
+                    && wait["deadline_ms"] == 1200
+                    && wait["confirmed_samples"] == 2
+                    && wait["consecutive"].as_u64().is_some_and(|n| n >= 2)
+                    && (2..=48).contains(&attempts)
+                    && fractions.len() as u64 == attempts
+                    && (final_fraction - baseline).abs() < 1e-9,
+                "raster baseline was not bounded first-frame evidence",
             )
         }
         _ => Ok(()),
@@ -513,7 +551,9 @@ mod tests {
                     {"step":"editor_redock_refusal","verdict":"pass"},{"step":"begin_session_gen2","verdict":"pass"},{"step":"editor_redock_reopen","verdict":"pass"},
                     {"step":"screen_pixels","hwnd":9,"backend":"win32-bitblt-screen","verdict":"pass","width":2,"height":2,"total_pixels":4,"capture_sha256":"b".repeat(64),"threshold":0.5,(format!("{color}_pixels")):3,(format!("{color}_fraction")):0.75},
                     {"step":"deocclusion_unassisted","root":11,"mutation":false},
-                    {"step":"occlusion_exstyle","root":11,"exstyle":{"topmost":false,"layered":false}}],
+                    {"step":"occlusion_exstyle","root":11,"exstyle":{"topmost":false,"layered":false}},
+                    {"step":"rf_observe_baseline","hwnd":9,"root":11,"hits":[{"x":1,"y":1,"hwnd":9,"role":"editor_child"}]},
+                    {"step":"rf_baseline_wait","verdict":"note","ready":true,"attempts":2,"max_attempts":48,"interval_ms":25,"deadline_ms":1200,"confirmed_samples":2,"consecutive":2,"fractions":[0.75,0.75],"elapsed_ms":25}],
                 "rasterfix_oracle":{"fix_arm":"baseline","screen_green_threshold":0.5,"screen_green":{"baseline":0.75}}
             });
             if d.case.ends_with("editor-visibility") {
@@ -595,6 +635,14 @@ mod tests {
                 "real-dcomp-rasterfix",
                 "/rasterfix_oracle/screen_green/baseline",
                 json!(0.49),
+            ),
+            ("real-dcomp-rasterfix", "/steps/9/hits/0/hwnd", json!(99)),
+            ("real-dcomp-rasterfix", "/steps/10/ready", json!(false)),
+            ("real-dcomp-rasterfix", "/steps/10/attempts", json!(1)),
+            (
+                "real-dcomp-rasterfix",
+                "/steps/10/fractions",
+                json!([0.75, 0.0]),
             ),
         ] {
             let mut changed = base.clone();
