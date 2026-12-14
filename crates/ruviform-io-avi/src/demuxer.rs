@@ -54,19 +54,20 @@ const AUDS: [u8; 4] = *b"auds";
 /// Per-stream playback state — the boundary snapshot lives in
 /// `AviDemuxer::streams`; this record keeps what only the backend needs
 /// (`strh` timing fields and the probe-time decode classification).
-struct StreamState {
-    head: Option<StreamHead>,
+pub(crate) struct StreamState {
+    pub(crate) head: Option<StreamHead>,
     /// Cached decode classification so `make_decoder` agrees exactly
     /// with the reported `decodable` fact.
-    params: StreamParams,
+    pub(crate) params: StreamParams,
 }
 
 /// Per-stream derived-clock state for `movi` playback.
-struct Clock {
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Clock {
     /// Next packet's start tick (`dwStart * dwScale` initially).
-    next: u64,
+    pub(crate) next: u64,
     /// Fractional `(bytes * scale) % sample_size` carry between chunks.
-    rem: u128,
+    pub(crate) rem: u128,
 }
 
 /// AVI demuxer — streams packets in `LIST movi` order.
@@ -83,6 +84,9 @@ pub struct AviDemuxer {
     /// Per-stream derived clocks and emitted-packet ordinals.
     clocks: Vec<Clock>,
     ordinals: Vec<u64>,
+    observation: Fact<ruviform_media_io::ContainerObservation>,
+    index: Option<crate::index::VideoIndex>,
+    faulted: bool,
 }
 
 impl AviDemuxer {
@@ -192,6 +196,9 @@ impl AviDemuxer {
             pos: movi_begin,
             clocks,
             ordinals,
+            observation: Fact::Unsupported,
+            index: None,
+            faulted: false,
         })
     }
 
@@ -262,7 +269,34 @@ impl AviDemuxer {
     }
 }
 
+impl AviDemuxer {
+    pub(crate) fn indexed(mut self, video: StreamId) -> Result<Self, Error> {
+        let index = crate::index::build(
+            self.source.as_mut(),
+            &self.state,
+            self.pos,
+            self.movi_end,
+            video,
+        )?;
+        crate::observation::jump(self.source.as_mut(), self.pos)?;
+        self.index = Some(index);
+        Ok(self)
+    }
+
+    pub(crate) fn with_observation(mut self) -> Result<Self, Error> {
+        self.observation = crate::observation::observe(self.source.as_mut(), self.pos)?;
+        Ok(self)
+    }
+}
 impl Demuxer for AviDemuxer {
+    fn container_observation(&self) -> Fact<&ruviform_media_io::ContainerObservation> {
+        match &self.observation {
+            Fact::Known(o) => Fact::Known(o),
+            Fact::Malformed => Fact::Malformed,
+            Fact::NotDeclared => Fact::NotDeclared,
+            _ => Fact::Unsupported,
+        }
+    }
     fn container(&self) -> &ContainerInfo {
         &self.container
     }
@@ -289,6 +323,9 @@ impl Demuxer for AviDemuxer {
     ///   (multi-segment AVI this backend does not implement).
     /// - [`ErrorKind::Io`] — underlying source failure.
     fn read_packet(&mut self) -> Result<Option<Packet>, Error> {
+        if self.faulted {
+            return Err(Error::from_kind(ErrorKind::Io));
+        }
         loop {
             if self.pos >= self.movi_end {
                 return Ok(None);
@@ -376,25 +413,35 @@ impl Demuxer for AviDemuxer {
         }
     }
 
-    /// AVI seek is not implemented: without consulting `idx1` the
-    /// demuxer cannot map a `MediaTime` onto a `movi` offset, and a
-    /// fabricated linear scan would misreport capability.
-    fn seek(&mut self, _position: MediaTime) -> Result<(), Error> {
-        Err(err(
-            ErrorKind::Unsupported,
-            "avi: seeking is not implemented",
-        ))
+    /// Only the separately verified classic index can restore all stream clocks.
+    fn seek(&mut self, position: MediaTime) -> Result<(), Error> {
+        if self.faulted {
+            return Err(Error::from_kind(ErrorKind::Io));
+        }
+        let index = self
+            .index
+            .as_ref()
+            .ok_or_else(|| Error::from_kind(ErrorKind::Unsupported))?;
+        let state = index.find(position)?;
+        if let Err(e) = crate::observation::jump(self.source.as_mut(), state.pos) {
+            self.faulted = crate::observation::jump(self.source.as_mut(), self.pos).is_err();
+            return Err(e);
+        }
+        let count = self.state.len();
+        self.pos = state.pos;
+        self.clocks.copy_from_slice(&state.clocks[..count]);
+        self.ordinals.copy_from_slice(&state.ordinals[..count]);
+        Ok(())
     }
 
-    /// Seek is declared `Unsupported` up front — the same capability
-    /// `seek` reports, as a construction-time fact.
     fn seekable(&self) -> Fact<()> {
-        Fact::Unsupported
+        if self.index.is_some() && !self.faulted {
+            Fact::Known(())
+        } else {
+            Fact::Unsupported
+        }
     }
 
-    /// Builds a boundary [`Decoder`] for stream `id` in `mode` —
-    /// `Canonical` dispatches to [`make_decoder`](Self::make_decoder)
-    /// and `Native` to [`make_native_decoder`](Self::make_native_decoder).
     fn make_decoder(&self, id: StreamId, mode: DecodeMode) -> Result<Box<dyn Decoder>, Error> {
         match mode {
             DecodeMode::Canonical => Ok(Box::new(self.make_decoder(id)?)),
@@ -418,7 +465,7 @@ fn advance_clock(clock: &mut Clock, advance: u64) -> Result<u64, Error> {
 /// al-media derivation: `body_bytes * dwScale / dwSampleSize` on
 /// `dwSampleSize` streams (fractional remainder persisted), `dwScale`
 /// ticks otherwise.
-fn tick_advance(head: ChunkHead, stream: Option<StreamHead>, clock: &mut Clock) -> u64 {
+pub(crate) fn tick_advance(head: ChunkHead, stream: Option<StreamHead>, clock: &mut Clock) -> u64 {
     let Some(stream) = stream else { return 0 };
     if stream.sample_size != 0 {
         let numerator = u128::from(head.size) * u128::from(stream.scale) + clock.rem;
@@ -431,7 +478,7 @@ fn tick_advance(head: ChunkHead, stream: Option<StreamHead>, clock: &mut Clock) 
 
 /// `true` when a `movi` chunk is a media packet the boundary emits:
 /// `wb` on `auds`, `db`/`dc` on `vids`.
-fn emits(head: ChunkHead, stream: Option<StreamHead>) -> bool {
+pub(crate) fn emits(head: ChunkHead, stream: Option<StreamHead>) -> bool {
     let kind = &head.id[2..];
     match stream.map(|stream| stream.fcc_type) {
         Some(AUDS) => kind == b"wb",

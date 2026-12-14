@@ -17,10 +17,14 @@
 //! thread resolves the handle and the surface bookkeeping
 //! (`InstanceEntry::gui_handle`), then marshals the verb here: the UI
 //! thread owns every window object and every plugin GUI hook call.
-//! The reply waits are **unbounded** by design — the bound lives on
-//! the parent side (`command_timeout` → kill); a child-side GUI-op
-//! deadline would only hide a wedged hook whose editor is already
-//! lost (design, Risks and Trade-offs).
+//! The marshal is **asynchronous** (rf#1316): `Ui::verb` queues the
+//! request and returns, so the command loop keeps serving `BlockIn`
+//! doorbells — and any later command — while a plugin editor hook
+//! runs (or wedges) here; the verdict returns on the serve loop's
+//! channel as a deferred `Reply`. The bound on that wait is
+//! unchanged — the parent's `command_timeout` → kill still converges
+//! a wedged hook — but the child no longer stalls its whole command
+//! loop (and with it the audio data plane) waiting for the editor.
 //!
 //! The container is an owned toplevel (`WS_OVERLAPPED` family),
 //! **never** `SetParent`/`WS_CHILD` — the cross-process child
@@ -40,13 +44,14 @@
 //!
 //! `unsafe` stays inside this module (`#[expect(unsafe_code)]` on the
 //! `mod` declaration in lib.rs): the Win32 calls below, and the one
-//! [`SendPluginPtr`] handoff — see its SAFETY comment for the
+//! [`SendControlPtr`] handoff — see its SAFETY comment for the
 //! exclusive-borrow argument.
 //!
 //! **RT contract:** everything here is non-RT only — the UI thread
 //! serves the control plane, never the audio leg.
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Once, mpsc};
@@ -54,7 +59,7 @@ use std::thread::{self, JoinHandle};
 
 use ruviform_plugin_core::wire::{self, Command as WireCommand, Reply as WireReply};
 use ruviform_plugin_core::{
-    ErasedPlugin, GuiModifiers, GuiPointerButton, GuiPointerEvent, GuiPointerKind, GuiSize,
+    ErasedControlPlugin, GuiModifiers, GuiPointerButton, GuiPointerEvent, GuiPointerKind, GuiSize,
     HostError, ParentLease,
 };
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, POINT};
@@ -79,7 +84,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// declaration order (`dock`/`float`/`resize`/`hide_show`/`reparent`/
 /// `ime`/`popup`/`close`/`input`/`focus`). Both bits are
 /// runner-mechanism facts — an accepted open proves the child can
-/// float and close — so the value is constant: `ErasedPlugin`
+/// float and close — so the value is constant: `ErasedControlPlugin`
 /// carries no per-plugin capability query hook (`open_gui` returns a
 /// bare `GuiHandle`), and per-plugin `resize`/`hide_show`/`input`/
 /// `focus` support stays unclaimed until the verb executes — the L0
@@ -109,75 +114,163 @@ pub(crate) struct Ui {
 }
 
 impl Ui {
+    #[cfg(test)]
+    pub(crate) fn disconnected() -> Self {
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        Self {
+            tx,
+            tid: 0,
+            join: thread::spawn(|| {}),
+        }
+    }
+
     /// Spawns the UI thread and waits for its message queue to exist —
     /// a `PostThreadMessageW` before the queue exists is dropped, so
     /// the thread reports its id only after `PeekMessageW` forced the
-    /// queue into being. `Err(Ipc)` on a spawn/startup failure — the
-    /// same child-side OS-resource vocabulary as shm attach.
-    pub(crate) fn spawn() -> Result<Self, HostError> {
+    /// queue into being. `loop_tx` is the serve loop's inbound channel —
+    /// the thread posts `LoopMsg::UiDied` on it if the pump exits
+    /// without a `Shutdown` request (or dies by panic), and
+    /// `LoopMsg::RetireDone` when a `RetireControl` teardown completes,
+    /// so the command loop can converge fail-closed and gate destroy
+    /// replies on the UI half of teardown finishing (rf#1316 rounds
+    /// 6–7). `Err(Ipc)` on a spawn/startup failure — the same
+    /// child-side OS-resource vocabulary as shm attach.
+    pub(crate) fn spawn(loop_tx: mpsc::Sender<crate::LoopMsg>) -> Result<Self, HostError> {
         let (tx, rx) = mpsc::channel::<GuiRequest>();
         let (ready_tx, ready_rx) = mpsc::channel::<u32>();
         let join = thread::Builder::new()
             .name("rvf-l1-gui".into())
-            .spawn(move || ui_thread_main(rx, ready_tx))
+            .spawn(move || ui_thread_main(rx, ready_tx, loop_tx))
             .map_err(|_| HostError::Ipc)?;
         let tid = ready_rx.recv().map_err(|_| HostError::Ipc)?;
         Ok(Self { tx, tid, join })
     }
 
-    /// Marshals one GUI verb onto the UI thread and parks until its
-    /// reply arrives — unbounded by design (the bound is the parent's
-    /// `command_timeout`; a wedged hook stalls this wait and the
-    /// child with it, which is the documented wedge convergence).
-    /// `Err(Ipc)` when the marshal transport is gone (dead UI thread —
-    /// its dropped reply sender ends the wait either way).
+    /// Marshals one GUI verb onto the UI thread **without parking** —
+    /// rf#1316: the command loop must keep serving `BlockIn` doorbells
+    /// while a plugin editor hook runs (or wedges) on the UI thread,
+    /// so the verb's verdict returns asynchronously as a
+    /// `LoopMsg::ControlReply` on `reply`, correlated by `reply_id`.
+    /// The bound on the wait is unchanged — the parent's
+    /// `command_timeout` → kill still converges a wedged hook; what
+    /// changed is that the child no longer stalls its whole command
+    /// loop waiting for it. `Err(Ipc)` only when the marshal transport
+    /// itself is gone (dead UI thread — the send fails before any
+    /// request queues).
     pub(crate) fn verb(
         &self,
         instance: u32,
-        plugin: &mut (dyn ErasedPlugin + 'static),
+        plugin: *mut dyn ErasedControlPlugin,
         command: WireCommand,
-    ) -> Result<WireReply, HostError> {
-        let (reply_tx, reply_rx) = mpsc::channel();
+        reply_id: u64,
+        reply: mpsc::Sender<crate::LoopMsg>,
+    ) -> Result<(), HostError> {
         self.tx
             .send(GuiRequest::Verb {
                 instance,
-                plugin: SendPluginPtr(plugin),
+                plugin: SendControlPtr(plugin),
                 command,
-                reply: reply_tx,
+                reply_id,
+                reply,
             })
             .map_err(|_| HostError::Ipc)?;
         wake_ui_thread(self.tid);
-        reply_rx.recv().map_err(|_| HostError::Ipc)?
+        Ok(())
     }
 
-    /// Marshals a best-effort surface teardown for `instance`
-    /// (`DestroyInstance`/`normalize_all`): the plugin's `close_gui`
-    /// plus the container destroy. Never fails — a dead UI thread
-    /// simply skips the marshal, and a wedged one holds this wait
-    /// forever, which the wedge contract accepts: the process stays
-    /// and the parent's `command_timeout` → kill converges it.
-    pub(crate) fn close_surface(&self, instance: u32, plugin: &mut (dyn ErasedPlugin + 'static)) {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        if self
-            .tx
-            .send(GuiRequest::CloseSurface {
-                instance,
-                plugin: SendPluginPtr(plugin),
-                reply: reply_tx,
+    /// Marshals one non-GUI control command (initialize/activate/
+    /// state/capture/parameter/notices) onto the UI thread — the same
+    /// asynchronous contract as [`Ui::verb`], producing a
+    /// `ControlResult` the command loop finishes into a `Reply`.
+    /// `plugin` is the instance's [`ErasedControlPlugin`] face address —
+    /// the runner's stored raw pointer, borrowed for this request only;
+    /// the audio face never crosses.
+    pub(crate) fn control(
+        &self,
+        plugin: *mut dyn ErasedControlPlugin,
+        request: crate::OwnerRequest,
+        reply_id: u64,
+        reply: mpsc::Sender<crate::LoopMsg>,
+    ) -> Result<(), HostError> {
+        self.tx
+            .send(GuiRequest::Control {
+                plugin: SendControlPtr(plugin),
+                request,
+                reply_id,
+                reply,
             })
-            .is_err()
-        {
-            return;
-        }
+            .map_err(|_| HostError::Ipc)?;
         wake_ui_thread(self.tid);
-        let _ = reply_rx.recv();
+        Ok(())
+    }
+
+    /// Hands `instance`'s control face to the UI thread for teardown —
+    /// `deactivate_control` (when the instance had activated), the
+    /// best-effort `close_gui` + container fold, then the face's own
+    /// `Drop`, all on the thread that owns it. The request queues
+    /// behind every earlier marshal for the instance, so the FIFO
+    /// drain guarantees no outstanding `SendControlPtr` borrow
+    /// outlives the face — teardown/drop is impossible while
+    /// UI-thread use is outstanding by construction, never a
+    /// use-after-free. A wedged earlier marshal holds this request
+    /// (and the face) forever, which the wedge contract accepts: the
+    /// process stays and the parent's `command_timeout` → kill
+    /// converges it.
+    ///
+    /// `retire_id` is the caller's unique token for *this* retire —
+    /// echoed back in `LoopMsg::RetireDone` so a stale ack for an
+    /// earlier retire of a reused instance id can never release the
+    /// wrong destroy replies (rf#1316 round 7).
+    ///
+    /// Returns `true` when the request queued — the UI thread will
+    /// post `LoopMsg::RetireDone` once the face's teardown observably
+    /// completes, which is the acknowledgement a deferred
+    /// `DestroyInstance` reply waits on (rf#1316 round 7). `false`
+    /// means no ack is coming: the send failed (the UI thread is
+    /// already dead — its `UiDied` is inbound) and the face was
+    /// leaked rather than dropped on the wrong thread.
+    pub(crate) fn retire_control(
+        &self,
+        instance: u32,
+        plugin: Box<dyn ErasedControlPlugin>,
+        deactivate_control: bool,
+        retire_id: u64,
+    ) -> bool {
+        match self.tx.send(GuiRequest::RetireControl {
+            instance,
+            plugin,
+            deactivate_control,
+            retire_id,
+        }) {
+            Ok(()) => {
+                wake_ui_thread(self.tid);
+                true
+            }
+            Err(send_error) => {
+                // The UI thread is gone — its pump already posted
+                // `LoopMsg::UiDied`, so the serve loop is converging
+                // fail-closed and this leaked face dies with the
+                // process. Dropping the face here would run its `Drop`
+                // (which may tear down UI-owned objects) on the wrong
+                // thread, violating the owning-thread contract, so the
+                // failed send's request — and its boxed control face —
+                // is leaked instead: a defined, process-bounded leak is
+                // strictly safer than a wrong-thread teardown (rf#1316
+                // round 6).
+                std::mem::forget(send_error.0);
+                false
+            }
+        }
     }
 
     /// Drains the UI thread — every remaining container is destroyed —
-    /// then joins it. Called once from `normalize_all` on every exit
-    /// path; a wedged UI thread never returns from this (the wedged-
-    /// join specification: the child stays put for the parent to
-    /// kill).
+    /// then joins it. Called once from the serve loop's
+    /// `shutdown_gui` on every exit path, *after* the ready replies
+    /// are flushed so this unbounded wait can never hold generated
+    /// replies unwritten (rf#1316 round 7); a wedged UI thread never
+    /// returns from this (the wedged-join specification: the child
+    /// stays put for the parent to kill).
     pub(crate) fn shutdown(self) {
         let (reply_tx, reply_rx) = mpsc::channel();
         if self
@@ -207,27 +300,66 @@ fn wake_ui_thread(tid: u32) {
 /// One marshal request from the command thread to the UI thread.
 enum GuiRequest {
     /// A GUI verb to run against `instance`'s surface — or to open
-    /// one (`OpenGui`). Carries the plugin pointer for the hook calls.
+    /// one (`OpenGui`). Carries the control-face pointer for the hook
+    /// calls.
     Verb {
         /// The wire envelope `instance` — the surfaces map key.
         instance: u32,
-        /// The instance's plugin, hand-borrowed for this request.
-        plugin: SendPluginPtr,
+        /// The instance's control face, hand-borrowed for this
+        /// request — dereferenced only here on the UI thread.
+        plugin: SendControlPtr,
         /// The GUI `wire::Command` variant verbatim.
         command: WireCommand,
-        /// Oneshot the reply rides back on.
-        reply: mpsc::Sender<Result<WireReply, HostError>>,
+        /// Correlates the deferred reply with the command loop's
+        /// pending map — echoed back inside `LoopMsg::ControlReply`.
+        reply_id: u64,
+        /// The serve loop's inbound channel — the deferred verdict
+        /// rides it back as `LoopMsg::ControlReply` so the command
+        /// loop (the single stdout writer) emits the `Reply` itself.
+        reply: mpsc::Sender<crate::LoopMsg>,
     },
-    /// Best-effort teardown of `instance`'s surface — plugin
-    /// `close_gui` plus container destroy — for `DestroyInstance` and
-    /// `normalize_all`.
-    CloseSurface {
+    /// A non-GUI control command to run against the instance's control
+    /// face — the same deferred-reply contract as [`GuiRequest::Verb`],
+    /// producing a [`crate::ControlResult`] instead of a bare wire
+    /// reply so the command loop can finish the op's bookkeeping. No
+    /// `instance` key: control ops never touch the surfaces map, so
+    /// the face pointer alone names the target.
+    Control {
+        /// The instance's control face, hand-borrowed for this
+        /// request — dereferenced only here on the UI thread.
+        plugin: SendControlPtr,
+        /// The control request — the wire command plus any
+        /// runner-minted capture context.
+        request: crate::OwnerRequest,
+        /// Correlates the deferred reply with the command loop's
+        /// pending map — echoed back inside `LoopMsg::ControlReply`.
+        reply_id: u64,
+        /// The serve loop's inbound channel — the deferred verdict
+        /// rides it back as `LoopMsg::ControlReply`.
+        reply: mpsc::Sender<crate::LoopMsg>,
+    },
+    /// Teardown of `instance`'s control face — runs `deactivate_control`
+    /// (when the instance had activated), the best-effort `close_gui`
+    /// + container fold, then drops the face **on this thread**.
+    ///
+    /// The face arrives by value: ownership moved here at marshal time,
+    /// so every earlier `SendControlPtr` borrow is guaranteed drained
+    /// (FIFO) before the `Drop` runs — no outstanding UI-thread use can
+    /// ever outlive the object.
+    RetireControl {
         /// The wire envelope `instance` — the surfaces map key.
         instance: u32,
-        /// The instance's plugin, hand-borrowed for this request.
-        plugin: SendPluginPtr,
-        /// Oneshot signaling the teardown finished.
-        reply: mpsc::Sender<()>,
+        /// The instance's control face, owned — dropped at the end of
+        /// this request's handling.
+        plugin: Box<dyn ErasedControlPlugin>,
+        /// `true` when the instance had activated — run the control
+        /// half of `deactivate` before the fold.
+        deactivate_control: bool,
+        /// The caller's unique token for this retire — echoed back in
+        /// `LoopMsg::RetireDone` so the command loop releases exactly
+        /// the destroy replies this ack covers, never a stale or
+        /// reused-instance-id one (rf#1316 round 7).
+        retire_id: u64,
     },
     /// Process teardown — destroy every remaining container and end
     /// the pump so `shutdown`'s join returns.
@@ -237,33 +369,61 @@ enum GuiRequest {
     },
 }
 
-/// A `*mut dyn ErasedPlugin` handoff between the command thread and
-/// the UI thread. `Box<dyn ErasedPlugin>` is deliberately not `Send`
-/// (adapters hold thread-affine state — `create_sendable` is opt-in
-/// and VST3-class plugins decline it), so the marshal needs this
-/// scoped wrapper; `thread::scope` cannot cover a persistent thread.
+/// A `*mut dyn ErasedControlPlugin` handoff between the command thread
+/// and the UI thread. `ErasedControlPlugin` is `Send` (the concrete
+/// face is movable), but the runner keeps the boxed face as opaque
+/// command-side storage and only ever dereferences it here — so the
+/// marshal copies the face's stored raw address per request rather
+/// than moving ownership or reborrowing a reference. `thread::scope`
+/// cannot cover a persistent thread.
 #[derive(Copy, Clone)]
-struct SendPluginPtr(*mut dyn ErasedPlugin);
+struct SendControlPtr(*mut dyn ErasedControlPlugin);
 
-// SAFETY: the command thread is parked on the request's reply
-// oneshot for the entire lifetime of the handoff — only inside that
-// parked window does the UI thread dereference the pointer, and it
-// holds the exclusive borrow for exactly the request's duration,
-// discarding the pointer when the reply sends and never touching it
-// again. While a marshal is in flight the single-threaded command
-// loop services no other command, so no other access to the same
-// `InstanceEntry` can exist. If a hook wedges, the process dies with
-// the parent's `command_timeout` → kill convergence, so the pointer
-// can never dangle.
-unsafe impl Send for SendPluginPtr {}
+// SAFETY: the two-domain split (rf#1316) is what makes this borrow
+// sound, and the stored-pointer handoff is what keeps it exclusive.
+// The command thread captures the face's `*mut` **once** at instance
+// create — while no marshal is in flight — and thereafter only ever
+// *copies* that raw address into each `SendControlPtr`; it never forms
+// a `&mut` or `&` to the face again, so no command-side reference can
+// alias a live UI-thread borrow. On the UI thread the face is
+// dereferenced **only** here — every GUI verb and every non-audio
+// control command reaches it through this marshal — and the pump
+// services requests strictly one at a time, so the `&mut *plugin`
+// formed in `run_verb`/`run_control_on_face`/`retire_control` is
+// exclusive: at most one such borrow is ever live. The command
+// thread's `process_host`/`BlockIn` work runs on the *audio* face — a
+// different object — so the wedged-editor-hook case that motivated
+// rf#1316 can never alias the control face at all. The pointer can
+// never dangle: the owning `InstanceEntry` outlives every in-flight
+// marshal because teardown never drops the face command-side — it
+// hands the `Box` to [`GuiRequest::RetireControl`], which the FIFO
+// drain runs only after every earlier borrow completes. A wedged
+// earlier marshal holds the retire request (and the face) forever —
+// the defined leak the wedge contract accepts, converged by the
+// parent's `command_timeout` → kill.
+unsafe impl Send for SendControlPtr {}
 
 /// The UI thread body: the instance → container bookkeeping and the
 /// pump that serves both Win32 messages and the marshal channel.
-/// `rx`/`ready` are owned — the `move`d spawn closure transfers
-/// them; channel ops borrow `&self` so nothing here "consumes" them
-/// by value-shape, hence the scoped permit.
+/// `rx`/`ready`/`loop_tx` are owned — the `move`d spawn closure
+/// transfers them; channel ops borrow `&self` so nothing here
+/// "consumes" them by value-shape, hence the scoped permit.
+///
+/// rf#1316 round 7 — the pump runs under a panic boundary. ANY unwind
+/// inside it — a plugin control-face `Drop` panicking in
+/// `retire_control`, a Win32 wrapper bug, anything — is a UI-thread
+/// death just as `GetMessageW` returning `WM_QUIT`/error is: the
+/// marshal seam is gone, so the death is *reported* (`UiDied` → the
+/// serve loop converges fail-closed) instead of killing the thread
+/// silently and leaving every later `retire_control` send-failure to
+/// leak a face. The panic is then resumed so the thread still dies by
+/// it and the default hook reports the payload.
 #[expect(clippy::needless_pass_by_value)]
-fn ui_thread_main(rx: mpsc::Receiver<GuiRequest>, ready: mpsc::Sender<u32>) {
+fn ui_thread_main(
+    rx: mpsc::Receiver<GuiRequest>,
+    ready: mpsc::Sender<u32>,
+    loop_tx: mpsc::Sender<crate::LoopMsg>,
+) {
     // Force the thread's message queue into existence before
     // reporting readiness — `PostThreadMessageW` against a thread
     // with no queue is silently dropped.
@@ -278,53 +438,120 @@ fn ui_thread_main(rx: mpsc::Receiver<GuiRequest>, ready: mpsc::Sender<u32>) {
     let _ = ready.send(tid);
 
     let mut surfaces: HashMap<u32, GuiSurface> = HashMap::new();
-    loop {
-        // SAFETY: `msg` is a valid out-pointer; NULL hwnd receives
-        // this thread's window and thread-queue messages.
-        let got = unsafe { GetMessageW(&raw mut msg, ptr::null_mut(), 0, 0) };
-        if got <= 0 {
-            // WM_QUIT (0) or an error (-1) — no normal path posts
-            // either; leave the loop for the drain below.
-            break;
-        }
-        // SAFETY: `msg` holds the message `GetMessageW` just
-        // delivered; both calls are the standard pump shape.
-        unsafe {
-            TranslateMessage(&raw const msg);
-            DispatchMessageW(&raw const msg);
-        }
-        // Any message — the wake post included — is a drain point:
-        // every queued marshal request is serviced, oldest first.
-        while let Ok(request) = rx.try_recv() {
-            match request {
-                GuiRequest::Verb {
-                    instance,
-                    plugin,
-                    command,
-                    reply,
-                } => {
-                    let _ = reply.send(run_verb(&mut surfaces, instance, plugin, command));
-                }
-                GuiRequest::CloseSurface {
-                    instance,
-                    plugin,
-                    reply,
-                } => {
-                    close_surface(&mut surfaces, instance, plugin);
-                    let _ = reply.send(());
-                }
-                GuiRequest::Shutdown { reply } => {
-                    destroy_all(&mut surfaces);
-                    let _ = reply.send(());
-                    return;
+    // The pump loop returns `true` only on a clean `Shutdown` request —
+    // every other exit (a `GetMessageW` `WM_QUIT`/error, or a caught
+    // panic) is a death the serve loop must hear about.
+    let pump = catch_unwind(AssertUnwindSafe(|| -> bool {
+        loop {
+            // SAFETY: `msg` is a valid out-pointer; NULL hwnd receives
+            // this thread's window and thread-queue messages.
+            let got = unsafe { GetMessageW(&raw mut msg, ptr::null_mut(), 0, 0) };
+            if got <= 0 {
+                // WM_QUIT (0) or an error (-1) — no normal path posts
+                // either; leave the loop for the death report below.
+                break;
+            }
+            // SAFETY: `msg` holds the message `GetMessageW` just
+            // delivered; both calls are the standard pump shape.
+            unsafe {
+                TranslateMessage(&raw const msg);
+                DispatchMessageW(&raw const msg);
+            }
+            // Any message — the wake post included — is a drain point:
+            // every queued marshal request is serviced, oldest first.
+            while let Ok(request) = rx.try_recv() {
+                match request {
+                    GuiRequest::Verb {
+                        instance,
+                        plugin,
+                        command,
+                        reply_id,
+                        reply,
+                    } => {
+                        let result = run_verb(&mut surfaces, instance, plugin, command);
+                        // The deferred verdict rides the serve loop's
+                        // channel — the command loop (single stdout
+                        // writer) emits the `Reply` itself, so a wedged
+                        // verb stalls only its own reply, never the loop.
+                        let _ = reply.send(crate::LoopMsg::ControlReply {
+                            reply_id,
+                            result: Ok(crate::ControlResult::Reply(result)),
+                        });
+                    }
+                    GuiRequest::Control {
+                        plugin,
+                        request,
+                        reply_id,
+                        reply,
+                        ..
+                    } => {
+                        // SAFETY: same `SendControlPtr` contract as
+                        // `run_verb` — the control face is dereferenced
+                        // only here; the request is consumed by this call.
+                        let control = unsafe { &mut *plugin.0 };
+                        let result = match request {
+                            crate::OwnerRequest::Wire(command) => {
+                                crate::run_control_on_face(control, &command)
+                            }
+                            crate::OwnerRequest::Service => {
+                                crate::run_service(control).map(crate::ControlResult::Serviced)
+                            }
+                        };
+                        let _ = reply.send(crate::LoopMsg::ControlReply { reply_id, result });
+                    }
+                    GuiRequest::RetireControl {
+                        instance,
+                        plugin,
+                        deactivate_control,
+                        retire_id,
+                    } => {
+                        retire_control(&mut surfaces, instance, plugin, deactivate_control);
+                        // The UI half of instance teardown observably
+                        // finished — acknowledge so a deferred
+                        // `DestroyInstance` reply can land (rf#1316
+                        // round 7). `retire_id` pins the ack to *this*
+                        // retire so a reused instance id's stale ack
+                        // can never release the wrong replies.
+                        // Best-effort: if the serve loop is already
+                        // gone the child is exiting and the ack is moot.
+                        let _ = loop_tx.send(crate::LoopMsg::RetireDone { retire_id });
+                    }
+                    GuiRequest::Shutdown { reply } => {
+                        destroy_all(&mut surfaces);
+                        let _ = reply.send(());
+                        return true;
+                    }
                 }
             }
         }
+        false
+    }));
+    if let Ok(true) = pump {
+        // A clean `Shutdown` drained the pump — normal process exit,
+        // no death to report.
+    } else {
+        // The pump exited without a `Shutdown` request — `GetMessageW`
+        // returned `WM_QUIT` or an error — OR it died by panic. Either
+        // way the marshal seam is dead: best-effort container cleanup,
+        // then tell the serve loop so the child converges fail-closed
+        // rather than keep running audio while each create/destroy
+        // cycle leaks another control face (rf#1316 rounds 6–7). The
+        // send is best-effort — if the loop is already gone the child
+        // is exiting anyway and the death is moot.
+        // `destroy_all` drops control faces whose `Drop` may itself
+        // panic — the very death being reported can originate there
+        // — so cleanup runs under its own boundary: a second panic
+        // must never swallow the `UiDied` that follows.
+        let _ = catch_unwind(AssertUnwindSafe(|| destroy_all(&mut surfaces)));
+        let _ = loop_tx.send(crate::LoopMsg::UiDied);
     }
-    // The pump exited without a `Shutdown` request — best-effort
-    // container cleanup; the defined path always exits through
-    // `Shutdown` above.
-    destroy_all(&mut surfaces);
+    // A caught panic still kills the thread — resume it so the default
+    // hook reports the payload and the join observes the death. The
+    // `UiDied` above was already sent, so the serve loop converges
+    // regardless of how the unwind propagates.
+    if let Err(payload) = pump {
+        resume_unwind(payload);
+    }
 }
 
 /// Runs one GUI verb on the UI thread and produces its wire reply.
@@ -336,13 +563,12 @@ fn ui_thread_main(rx: mpsc::Receiver<GuiRequest>, ready: mpsc::Sender<u32>) {
 fn run_verb(
     surfaces: &mut HashMap<u32, GuiSurface>,
     instance: u32,
-    plugin: SendPluginPtr,
+    plugin: SendControlPtr,
     command: WireCommand,
 ) -> Result<WireReply, HostError> {
-    // SAFETY: the command thread is parked on this request's reply
-    // oneshot — the exclusive-borrow window the `SendPluginPtr`
-    // SAFETY contract licenses. The reference lives only inside this
-    // call and is never stored.
+    // SAFETY: the `SendControlPtr` contract licenses this borrow — the
+    // control face is dereferenced only on this UI thread, so the
+    // `&mut` is exclusive for the call's duration and never stored.
     let plugin = unsafe { &mut *plugin.0 };
     // rf#1242: `OpenGui{Docked}` is refused on the command thread
     // before marshal — keep the identical defined verdict here as a
@@ -372,7 +598,7 @@ fn run_verb(
             if !surfaces.contains_key(&instance) {
                 return Err(HostError::InvalidValue);
             }
-            crate::guarded(plugin, ErasedPlugin::close_gui).and_then(|inner| inner)?;
+            crate::guarded(plugin, ErasedControlPlugin::close_gui).and_then(|inner| inner)?;
             if let Some(surface) = surfaces.remove(&instance) {
                 destroy_container(surface.hwnd);
             }
@@ -464,7 +690,7 @@ fn run_verb(
 fn open_floating(
     surfaces: &mut HashMap<u32, GuiSurface>,
     instance: u32,
-    plugin: &mut dyn ErasedPlugin,
+    plugin: &mut (dyn ErasedControlPlugin + 'static),
     parent: ParentLease,
     size: GuiSize,
 ) -> Result<WireReply, HostError> {
@@ -524,21 +750,31 @@ fn open_floating(
     }
 }
 
-/// `CloseSurface`/`Shutdown` workhorse — best-effort: the plugin's
-/// `close_gui` runs (its `Err` is advisory here, the surface folds
-/// regardless), the container is destroyed when one exists, the map entry
-/// clears.
-fn close_surface(surfaces: &mut HashMap<u32, GuiSurface>, instance: u32, plugin: SendPluginPtr) {
-    if !surfaces.contains_key(&instance) {
-        return;
+/// `RetireControl` workhorse — the instance's control-face teardown,
+/// all best-effort and all on this (owning) thread: the control half
+/// of `deactivate` when the instance had activated, the plugin's
+/// `close_gui` plus the container fold when a surface exists, then the
+/// face's own `Drop`. Because the request carried the `Box` by value
+/// and the channel is FIFO, every earlier `SendControlPtr` borrow for
+/// this instance has already completed — the `Drop` here is the only
+/// drop the face ever gets, on the thread its thread-affine objects
+/// were created for.
+fn retire_control(
+    surfaces: &mut HashMap<u32, GuiSurface>,
+    instance: u32,
+    mut plugin: Box<dyn ErasedControlPlugin>,
+    deactivate_control: bool,
+) {
+    if deactivate_control {
+        let _ = crate::guarded(&mut *plugin, ErasedControlPlugin::deactivate_control);
     }
-    // SAFETY: same parked-command-thread exclusive borrow as
-    // `run_verb` — scoped to this call only.
-    let plugin = unsafe { &mut *plugin.0 };
-    let _ = crate::guarded(plugin, ErasedPlugin::close_gui);
-    if let Some(surface) = surfaces.remove(&instance) {
-        destroy_container(surface.hwnd);
+    if surfaces.contains_key(&instance) {
+        let _ = crate::guarded(&mut *plugin, ErasedControlPlugin::close_gui);
+        if let Some(surface) = surfaces.remove(&instance) {
+            destroy_container(surface.hwnd);
+        }
     }
+    drop(plugin);
 }
 
 /// Destroys every live container — `Shutdown`/abnormal pump exit.

@@ -11,7 +11,6 @@ relations:
     - "https://github.com/scarecrow173/ruviform/issues/630"
     - "https://github.com/scarecrow173/ruviform/pull/754"
     - "G:/repositry/audio-products/.devin/dispatch-specs/rf630-residual.explore.json"
-    - "docs/discovery/issue-630-clap-test-editor.md"
     - "docs/discovery/issue-630-abi-validator-rerun.md"
     - "evidence/rf630/abi-validator/run.json"
   derived-by:

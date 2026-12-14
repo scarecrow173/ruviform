@@ -39,15 +39,13 @@ relations:
     - "docs/designs/issue-366-full-ci-stage1.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/discovery/issue-327-cross-repo-ci-baseline.md"
+  derives-from: []
   derived-by:
     - "docs/designs/issue-368-ci-issue-tracker.md"
     - "docs/plans/issue-368-ci-issue-tracker.md"
     - "docs/specs/issue-368-tracker-reconcile.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-368-ci-issue-tracker.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/367"
     - "https://github.com/scarecrow173/ruviform/issues/294"

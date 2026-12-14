@@ -54,7 +54,6 @@ relations:
   related:
     - "docs/designs/ruviform-architecture-design-baseline.md"
     - "docs/adr/public-enum-non-exhaustive-policy.md"
-    - "docs/specs/issue-300-io-compression-gzip-deflate.md"
   refines: []
   refined-by: []
   derives-from: []

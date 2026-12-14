@@ -15,13 +15,9 @@ relations:
       - type: "file"
         path: "docs/specs/issue-414-projection-controlled-display.md"
       - type: "file"
-        path: "docs/designs/issue-414-projection-controlled-display.md"
-      - type: "file"
         path: "docs/plans/issue-414-projection-controlled-display.md"
       - type: "file"
         path: "docs/tasks/issue-414-projection-controlled-display.md"
-      - type: "file"
-        path: "docs/test-specs/issue-414-projection-controlled-display.md"
       - type: "file"
         path: "docs/impl/ir/issue-414-projection-controlled-display.md"
     modified:
@@ -54,9 +50,7 @@ relations:
   derives-from:
     - "https://github.com/scarecrow173/ruviform/issues/414"
   derived-by:
-    - "docs/designs/issue-414-projection-controlled-display.md"
     - "docs/plans/issue-414-projection-controlled-display.md"
-    - "docs/test-specs/issue-414-projection-controlled-display.md"
   verifies: []
   verified-by: []
   references: []

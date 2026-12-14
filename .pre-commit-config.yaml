@@ -20,6 +20,19 @@ repos:
 
   - repo: local
     hooks:
+      # Check the index, not the working copy. A deletion may pass no filenames.
+      - id: tracked-lockfiles
+        name: Keep root dependency lockfiles tracked
+        language: system
+        entry: git rev-parse :mise.lock :mise.ci.lock :apm.lock.yaml :Cargo.lock --
+        always_run: true
+        pass_filenames: false
+      - id: tracked-doc-paths
+        name: Keep plans and archives out of Git
+        language: system
+        entry: git -c 'alias.guard-docs=!bash ci/check-doc-paths.sh' guard-docs
+        always_run: true
+        pass_filenames: false
       # Only staged GitHub Actions workflow files: no workspace-wide scan on commit.
       # The Full CI's prek --all-files run covers all workflows.
       - id: actionlint

@@ -50,7 +50,6 @@ relations:
     - "docs/designs/issue-629-midi-loopback.md"
     - "docs/designs/issue-629-midi-output.md"
     - "docs/designs/issue-629-test-runtime-wiring.md"
-    - "docs/designs/issue-253-virtual-midi-e2e.md"
   refines: []
   refined-by: []
   derives-from:

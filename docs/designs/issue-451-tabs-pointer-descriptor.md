@@ -24,18 +24,14 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-451-tabs-pointer-descriptor.md"
+  implements: []
   implemented-by: []
-  refines:
-    - "docs/designs/issue-448-table-selection-command.md"
-  depends-on:
-    - "docs/designs/issue-448-table-selection-command.md"
+  refines: []
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/specs/issue-451-tabs-pointer-descriptor.md"
+  related: []
 ---
 
 # Issue #451 — Tabs pointer 切替と descriptor 更新の ViewSpec 契約の設計
@@ -66,8 +62,8 @@ relations:
 - `TAB_SELECT_ACTION = "tab-select"`。params は `{"index": n}`。intent は `CommandIntent::Action { target, control_id: key, action, params }` で、receipt 契約は既存の `CommandBinding` に従う。
 - `ViewHost::select_tab(generation, key, index)` を追加する。`select_row` と同じ検査順序（epoch → 存在 → selectable → 範囲）で、拒否は intent を出さずに `ViewError::InvalidInput` 等を返す。
 - 表示タブは `Mounted.selected` に持つ。Tabs は常に表示タブを持つ（selection の有無に関わらず spec の `active` で初期化）。`ComponentSnapshot.selected` が表示タブを返す。
-- 同一 key の update の採用規則: spec の `active` が前回から変わったら表示を新しい `active` にする。変わらなければ利用者が選んだ表示タブを保持する（範囲外になったら `active` に戻す）。
-- `selection_undo` と `settle_selection` は Table と共有する。rejected / unsupported で直前のタブへ戻す。
+- 同一 key の update では、操作可能（`selection: Some`）かつ `active` が変わらず表示中の index が範囲内なら、表示タブと未決の undo を保持する。それ以外（`selection: None`、`active` 変更、表示タブ消失）では spec の `active` を採用する。
+- `selection_undo` と `settle_selection` は Table と共有する。rejected / unsupported で直前のタブへ戻す。ただし spec の `active` を再採用した場合、その strip の更新前の undo のみ破棄する。旧 receipt は引き続き binding に配送するが表示は戻さない。
 - binding id は key（`action_binding_id`）。`release` で receipt routing を解放する。
 
 #### 共通化

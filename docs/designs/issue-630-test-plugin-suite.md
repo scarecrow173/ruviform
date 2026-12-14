@@ -31,7 +31,6 @@ relations:
   supersedes: []
   superseded-by: []
   related:
-    - "docs/test-specs/issue-630-test-plugin-suite.md"
     - "crates/ruviform-plugin-vst3/README.md"
     - "POLICIES.md"
   refines: []
@@ -40,10 +39,8 @@ relations:
     - "docs/specs/issue-630-test-plugin-suite.md"
   derived-by:
     - "docs/plans/issue-630-test-plugin-suite.md"
-    - "docs/test-specs/issue-630-test-plugin-suite.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-630-test-plugin-suite.md"
+  verified-by: []
   references:
     - "evidence/rf630/verification.md"
   defers: []

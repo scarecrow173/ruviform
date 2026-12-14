@@ -4,7 +4,7 @@ type: "adr"
 status: "proposed"
 title: "issue-315 clock sync estimator・resampler backend・budget 決定（RF-CLK-F01 Slice 1-4 PoC）"
 created: "2026-12-11"
-updated: "2026-12-12"
+updated: "2026-12-14"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -168,11 +168,11 @@ Slice 3 で online weighted LSQ（`EstimatorKind::Online`/`OnlineLeastSquares` �
 * **Endpoint は棄却**（clamp/jitter/不連続に脆弱、計測で破綻を確認）。**AlphaBeta 固定 gain は棄却**（定常 wander、計測で確認）。再検討は適応 gain/PLL 再設計 + sub-tick 時刻が前提。
 * **不連続処理**: `ClockGap`/`observe_timing` の `discontinuities` で系列を区間分割してから fit する。単一モデルで jump/epoch reset を跨がない — `ClockRelation::Estimated` の `valid_from`/`valid_until` が区間を保証する。**Slice 2 で実装済み**: `ruviform-audio-test::clock_intervals` の `detect_gaps`（記録済み `ClockGap` + `observe_timing` discontinuities の 2 系統を同一 cut index 空間に解決）→ `fit_intervals`（gap-free 区間ごとに `fit_samples`+`relation_from_fit`）。実測（`interval_catalog_report`、`cargo test -p ruviform-audio-test --lib clock_intervals::tests::interval_catalog_report -- --nocapture` で再現）: clock_jump d1 は全区間 LSQ +312 500 ppm/最大残差 18 280 frame → 区間分割後 2 区間とも 0.00 ppm・`error_budget=1`。epoch_reset d1 は −749 349 ppm/229 530 frame → 同様に 0.00 ppm・`error_budget=1`。observation_gap/overload d1 は drift=0 の clean clock のため全区間 fit でも勾配は壊れないが、分割により validity window が gap を跨がなくなり honesty が構造的に保証される（`opened_by` が区間を開いた `ClockGap` を保持）。ただしこの保証には3つの限定がある: (a) anchor（`at_source_ticks`）が観測 tick に一致しない記録 gap は cut を出さず fit が hole を跨ぎうる残存 miss リスクがある（module doc に明記、runner は最後に emit した sample tick を anchor に使うことで自らの記録では回避）; (b) `observe_timing` は interval ≥ 2×median または負のみを discontinuity とするため、median 以上 2×median 未満を含む前方跳躍は timing cut にならない; (c) `ClockRateModel::Tracked` の `valid_from`/`valid_until` は数値 tick window であり epoch 識別子を持たない — epoch reset で再利用される tick 値は区間を跨いで見分けられず、epoch 同一性の判断は consumer が `ClockSyncStatus::epoch` で行う責務である。
 
-### D2: Resampler backend — derived path は f64 polyphase（`ResamplePlan`）を静的有理比に採用、drift 用 variable-step は次 Slice で新設
+### D2: Resampler backend — derived path は f64 polyphase（`ResamplePlan`）を静的有理比に採用、有限区間の variable-step は D8
 
 * 静的レート変換（例: 44.1 k↔48 k、デバイス native rate ↔ engine rate）には **`ResamplePlan`（f64 polyphase）を採用**する。`resample_into` は RT-suitable（alloc 無し・有界）、f64 で native fidelity を維持し、−116 dBFS の品質は LinearResampler（−31 dBFS, f32）を大きく上回る。係数表は plan 共有で per-stream コストを抑えられる。
 * **`LinearResampler`（f32）は derived/fidelity path から除外**する。f32 量子化と線形補間の品質が Issue の f64 fidelity 要件を満たさない。既存 dsp primitive としての存続は妨げない。
-* **drift 追従（時間変動比）は現行候補では不可能**と計測で確定 — 任意 ppm の polyphase 係数表は ~13 MB に膨張し、整数 rate 近似は ppm 未満の誤差を持つ。次 Slice で (a) variable-step f64 resampler、または (b) resample = 整数有理 polyphase + fractional-delay の 2 段構成を設計する。**本 Slice では drift resampling を「未実装・要設計」と正直に記録する。**
+* 任意 ppm の静的 polyphase 係数表は ~13 MB に膨張し、整数 rate 近似は誤差を持つ。区間単位で有理数の入力位相を引き継ぐ方式は D8。
 * streaming 化のため `ResamplePlan` の block-wise `resample_into` には overlap/history 管理が必要 — per-stream の履歴バッファは `radius` 入力 frame + block 端処理で有界（D5 参照）。**Slice 4 で実装済み**: `ruviform-numeric::resample::StreamingResampler`（`ResamplePlan::streaming(max_input_block)` は `Result` 返し — 履歴容量の checked 算術と `Vec` 確保上限を超える引数は `Error::InvalidValue` で拒否、`push`/`finish`/`reset` は RT-suitable API）。履歴は `[f(next_out) − radius, seen)` に有界（quiescent 時 `≤ 2·radius`、push 中は `+ max_input_block`）、alloc なしで `assert_no_alloc` lane に登録済み。同一入力列の block 分割出力は one-shot `resample_into` と **bit 単位で一致**する（係数表・位相計算・積和順・両端ゼロ拡張規則が共通 helper に集約され、`to_bits` 比較で検証 — 6 rate 対 × 10 系列長 × 5 block サイズの有限検証で確認、一般の block 分割・長さへの証明ではない）。debug profile・単一実行の計測（44.1k→48k・1 s・512 sample block・87 push）では one-shot 93.0 ms / streaming 81.5 ms（ratio 0.876）・max history 64 sample（512 B）・履歴 capacity 584 sample — **debug・単一実行の指標値であり RT 予算の証拠ではない**。
 
 ### D3: Time domain — 参照グリッド上の engine frame を権威とし、device tick → engine frame を `ClockRateModel` で写像
@@ -210,13 +210,13 @@ Slice 3 で online weighted LSQ（`EstimatorKind::Online`/`OnlineLeastSquares` �
 | max drift | `max_drift_ppm = 2000` 提案（実測 ±2000 で <0.75 ppm、clean） | drift_stress 実測 |
 | buffer/latency 予算 | **未確定・要実測** — 推定器側の観測要件は計測済み（catalog jitter で正符号 ~0.5-1 s・~1 ppm 級 ~4-5 s、単一の必要 span 数は存在しない）だが、実 backend の timestamp 分解能・delivery ジッタ・真の latency は未計測で buffer 下限は確定できない | 実 2-Device scenario |
 | 採用 backend（cross-device clock evidence を報告できる backend） | **未決・要実測** — capability 型は実装済みだが、どの backend が `domain_identification`/`timestamp_reporting`/`drift_observability`/`cross_clock_evidence` を報告できるかは未計測 | 実 2-Device scenario（次 Slice） |
-| drift resampling 実装 | **未実装・要設計** — variable-step f64 resampler or 2 段構成が必要（D2） | 次 Slice |
+| drift resampling 実装 | 有限区間の f64 variable-step は D8。実機の動的な再計画は別途必要 | #1327 |
 
 ## Consequences
 
 * 契約骨格（`ClockRelation`/`Capability`/`Budget`/`FailStop`/`DegradeWithExplicitConsent`/非 RT `Epoch`/`Gap`/`Confidence`/`Latency` 照会）は additive に着地済みで、本 ADR の数値はその `SyncResourceBudget`/`error_budget`/`validity window` を実測で裏付ける。
 * streaming 推定の jitter 耐性候補として Slice 3 の Online weighted LSQ（λ=1.0= batch 等価の O(1)-state 参照 / λ<1= 指数 forgetting）を計測した — この計測 sweep では windowed の aliasing による壊滅的破綻は観測されなかったが（単一 jitter 実現・有限 λ grid の範囲での観測）、誤差は実効 memory に対し滑らかであるものの**単調ではなく最適 λ は scenario 依存**（overload・clamp plateau 系列では長 memory が悪化）。観測 span が精度の下限（catalog jitter で正符号 ~0.5-1 s・~1 ppm 級 ~4-5 s）であり、buffer 予算の確定は実 backend 実測を依然待つ。
-* drift resampling は「現行 resampler では不可能」が計測で確定したため、次 Slice の設計タスクが明確になった（variable-step f64 resampler / 2 段構成 / re-plan+crossfade の比較）。
+* 静的変換の係数・stable ID はそのままに、時間変動比の入力だけを明示的に別経路で扱う（D8）。
 * alpha-beta/Endpoint の棄却は「固定 gain servo・端点比は本 stamp 形（整数 tick・1 ms 間隔）では使えない」という再現可能な負の結果として記録され、将来 sub-tick 時刻や適応 gain を導入する際の比較基準になる。
 * Slice 2 で `ClockGap` 駆動の区間分割パイプライン（`clock_intervals`）が実装され、検出された不連続は区間ごとの `Estimated` relation（各々の validity window 内のみ有効）に分解され、記録 gap と tick 系列観測の 2 系統の証拠が `opened_by`/`cuts` に残る。ただし区間保証は検出された cut に限る — anchor 不一致の記録 gap（残存 miss）や 2×median 未満の前方跳躍（median 以上を含む）は timing cut を経ず区間を跨ぎうる。また `Tracked` の validity window は数値 tick 範囲のみで epoch を区別しないため、epoch reset で tick 値が再利用される場合の epoch 同一性は consumer の `ClockSyncStatus::epoch` 照合に委ねられる。残る未解決は jitter 耐性推定器の製品化判断と、区間分割の製品化判断（現状は PoC/reference 実装）。
 * Slice 3 で jitter 耐性 streaming 推定器（`OnlineLeastSquares`/`EstimatorKind::Online`）を PoC 実装・計測: λ=1.0 は batch LSQ の O(1)-state 等価（全 scenario で一致）、指数 forgetting（λ<1）は実効 memory ~1/(1−λ) pairs に対し滑らかな誤差曲線を持ち、この計測 sweep では windowed の aliasing による壊滅的破綻は観測されなかったが（単一 jitter 実現の範囲）、**最適 λ は scenario 依存で単調収束ではない**（jitter_pair は最長 memory が最良 ~0.84 ppm、overload は eff~2048→0.30 ppm の後 cumulative 1.84 ppm に悪化、drift_pair d0 は eff~512→0.32 ppm の後 cumulative 4.34 ppm に悪化）。観測 span の下限は prefix 計測で判明（正符号 ~0.5-1 s・~1 ppm 級 ~4-5 s、重い jitter では ~1 ppm 未達もありうる）し、`max_buffer_frames` の確定は実 backend jitter 実測待ちのまま。忘却による病的領域の減衰は長所でもあり短所（事実 7）— 製品化（media-core 昇格・λ 既定値/選択規則・validity 意味論）は未決。
@@ -225,8 +225,30 @@ Slice 3 で online weighted LSQ（`EstimatorKind::Online`/`OnlineLeastSquares` �
 ## Leftover（次 Slice 以降）
 
 1. 実 2-Device scenario での backend capability 実測（`clock_sync_capability` が `Unsupported`/`Unknown` に留まるかを実機で確認）→ `max_buffer_frames`/`max_latency_frames`/`max_drift_ppm` の確定値。
-2. drift 追従 resampler の設計・実装（variable-step f64 / 2 段構成の比較 PoC）。
+2. drift 追従の実機時刻・遅延予算を検証し、有限の比率列（D8）の再計画を評価する。
 3. ~~`ResamplePlan` block-wise → streaming overlap 管理の RT 経路実装（bounded history の実測 CPU/latency）~~ → **Slice 4 で実装済み**: `ruviform-numeric::resample::StreamingResampler` — `push`/`finish`/`reset` の RT-suitable API（alloc なし・有界、`assert_no_alloc` lane 登録済み）、構築は `Result` 返しで容量算術 overflow・確保上限超過を `Error::InvalidValue` 拒否、履歴 `≤ 2·radius`（quiescent）+ `max_input_block`（push 中）に構造的に有界、one-shot との `to_bits` bit 一致を 6 rate 対 × 10 系列長 × 5 block サイズで確認。CPU/履歴の実測値は Budgets 表に記録（debug 単一実行の指標値 — RT 予算の確定には release/実機計測が別途必要）。
 4. ~~jitter 耐性を持つ streaming 推定器の設計~~ → **Slice 3 で計測済み・ただし λ 選択は未解決**: `OnlineLeastSquares`（`EstimatorKind::Online`）— λ=1.0 は batch LSQ の O(1)-state 等価、λ<1 の指数 forgetting は滑らかな誤差曲線を持ち、この計測 sweep では windowed の aliasing による壊滅的破綻は観測されなかったが（単一 jitter 実現の範囲）、最適 λ は scenario 依存（jitter_pair は最長 memory・overload は eff~2048・drift_pair d0 は eff~512 が各々最良）で単調収束ではない。残るのは製品化・選択規則の判断: media-core への昇格形（contract 型に online estimator を持ち込むか consumer/engine 責務のままか）、λ の既定値・適応/選択規則（対象 jitter/履歴特性での sweep 前提）、forgetting の validity window 意味論（`used_range` は全区間を主張するが実効重みは末尾 ~1/(1−λ) pairs）、実 backend jitter での再評価、および Windowed LSQ の適応 window・区間分割 fit の製品化判断。
 
 ~~旧 Leftover 4（`observe_timing` discontinuities → `ClockGap` 区間分割パイプライン）は Slice 2 で `ruviform-audio-test::clock_intervals` として実装済み~~ — `detect_gaps`/`fit_intervals`、9 scenario catalog での区間分割実測（`interval_catalog_report`）を含む。
+
+### D7 (#1328): 有限の観測窓と失効
+
+D1 の選択保留は有限窓について解消。`ruviform_audio::clock_sync::calibrate` は前半だけで累積 LSQ（λ=1）・batch・λ=511/512・2047/2048 を学習する。後半を含む全点で連続予測と整数写像の両方が上限内の候補から最大誤差最小を選び、同点は列挙順。窓外へは延長しない。絶対 tick の f64 変換は 2^63 近傍で傾きを壊すため、整数原点を引いてから秒へ変換する。合成9シナリオと大原点の対照は `clock_fit_anchor`、許可と区間・資源の反例は `clock_sync_gate`。同点域 1e-9 frame は候補間の選択用であり、許容残差に足さない。時計推定・同意判定は非RT。既知の連続軸が失われたら、補間履歴を含む計画は再較正まで再利用しない。
+
+仮想経路の同一rate・時刻の近さは共通epochの証拠ではない。初回稼働中の正の callback 間隔最小値と、前ブロック長÷公称rate（ns切上げ）からの最大絶対差を記録する。各方向では初回callbackを原点に `max |(t_ns−t0_ns)×rate−先行frame累計×10^9|`（10⁻⁹ frame単位）も記録する。エラー・時刻逆行/停滞・既知の入力位置飛び/ドメイン変更・算術範囲外では値を破棄する。これは公称rateと到着時刻の差であって異時計の同期残差ではない。収録ハンドオフ最大保持量はデバイスキュー占有ではない。Windows実機・物理2時計は今回 NotRun。分解能・対応点・独立性・遅延の未観測値は未確定とし、±2000 ppm や合成64 frameの検査値を製品の既定保証には採用しない。
+
+仮想 mono 44.1→48 kHz の有限区間に限る採用値（`rt_virtual_drift_budget_keeps_the_prepared_f64_path_bounded`）：128 入力を 64 ずつ渡し、±120 ppm、誤差上限 2 frame、遅延上限 64 frame、保持上限 128 frame とする。後二者は注入値であり 65 / 129 なら停止する。実測の端点遅延ではない。非 RT で準備した 1 区間の係数・履歴・比率表は 1025×64×8 + 64×8 + 32 = 525344 byte 以下、入出力領域は別。先読み 32 入力、各 push / finish は最大 128 出力×64 tap = 8192 項と有限の検査・コピー。無割当、出力 35 + 70 + 35、位相、原音不変を検査する。これは演算量上限であり、壁時計時間や物理バックエンドの採用予算ではない。
+
+### D8 (#1327): 有限の比率列を f64 で直接補間
+
+`VariableResampler` は出力境界で「入力/出力」の正の有理 step を変更し、現在位相で出力してから加算する。初期位相と区間の既約分母の LCM は u64、終端位相は u128 に収まることを事前検査する。step は [1/2, 2]、区間数 1..=4096、最大入力ブロックは 2^20 以下。44.1→48 kHz、入力 88,200、出力各 48,000 で写像 +120→−120 ppm のとき、次位相は 7875000000000/89285713。整数 frame に丸めてはいけない。
+
+Linux x86_64 Rust 1.99、`cargo test --locked --release -p ruviform-audio-test --test resample_compare -- --nocapture`。2 秒 mono、440/5000/15000 Hz、0/±120/±2000 ppm、1 秒で符号反転、両端各 128 frame を誤差対象外とする。以下は +120→−120 の RMSE / 最大誤差 / 処理 µs（準備を除く単発値、保証ではない）。
+
+| kHz | 直接 | 静的 polyphase + 可変 delay |
+|---|---|---|
+| 44.1→48 | 1.495730e−6 / 4.310561e−6 / 124456 | 2.674793e−6 / 7.805951e−6 / 135535 |
+| 48→48 | 1.274612e−6 / 3.567385e−6 / 114973 | 1.274612e−6 / 3.567385e−6 / 110568 |
+| 48→44.1、23.5 kHz 折返し | 1.055952e−4 / 2.107486e−4 / 86188 | 6.984557e−5 / 1.098024e−4 / 99142 |
+
+両候補の分割一致を前提に、誤差、先読み、CPU の順に比較。44.1→48 では直接補間の誤差が小さく先読みは入力 32 frame（2段は入力32 + 中間32）。使用量は係数 1025×64×8 + 履歴 64×8 + 区間 2×32 = 525376 B 対 608576 B（比較用の中間 PCM 768000 B は別）。48→48 は静的段が恒等なので誤差は同じ。これらの可変比には直接補間を採用する。折返し例では2段が優位で、任意の帯域や downsample の品質は保証しない。実機の経路選択・予算は未確定。

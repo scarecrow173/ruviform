@@ -299,6 +299,22 @@ fn fb_007_domain_isolation_dsp_feedback_does_not_enable_control() {
     b.connect(&cb);
     let spec = b.build();
 
+    let (audio, control) = spec
+        .split_disjoint(SignalDomain::Audio, SignalDomain::Control)
+        .unwrap();
+    assert_eq!([audio.nodes()[0].id(), audio.nodes()[1].id()], [a1, a2]);
+    assert_eq!([control.nodes()[0].id(), control.nodes()[1].id()], [c1, c2]);
+    assert_eq!(control.connections()[1].id(), spec.connections()[3].id());
+    assert_eq!(control.connections()[1].to(), pref(c1, c1p[0]));
+    assert!(
+        spec.split_disjoint(SignalDomain::Audio, SignalDomain::TimedEvent)
+            .is_none()
+    );
+    assert!(
+        spec.split_disjoint(SignalDomain::Control, SignalDomain::Control)
+            .is_none()
+    );
+
     // Audio permitted only → the Control cycle is rejected under
     // (Control, ControlModulation); the Audio cycle contributes no
     // error.
@@ -317,6 +333,21 @@ fn fb_007_domain_isolation_dsp_feedback_does_not_enable_control() {
         e,
         ValidationError::FeedbackNotPermitted {
             domain: SignalDomain::Audio,
+            ..
+        }
+    )));
+
+    // Control-only is not authorization to activate the Audio half either.
+    let controls =
+        FeedbackCapabilities::new().permit(SignalDomain::Control, FeedbackClass::ControlModulation);
+    let denied = FeedbackValidator::new(controls)
+        .validate(&spec)
+        .unwrap_err();
+    assert!(has_error(&denied, |e| matches!(
+        e,
+        ValidationError::FeedbackNotPermitted {
+            domain: SignalDomain::Audio,
+            class: FeedbackClass::DspFeedback,
             ..
         }
     )));

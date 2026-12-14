@@ -46,8 +46,7 @@ relations:
   refines:
     - "docs/test-specs/issue-306-io-composition-e2e.md"
   refined-by: []
-  derives-from:
-    - "docs/designs/issue-306-io-e2e-fault-fuzz.md"
+  derives-from: []
   derived-by: []
   verifies:
     - "docs/specs/issue-306-io-e2e-fault-fuzz.md"

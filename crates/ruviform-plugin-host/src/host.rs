@@ -1578,6 +1578,97 @@ impl InProcessHost {
         }
         result
     }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn service_token(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<Option<ruviform_plugin_core::ServiceToken>, HostError> {
+        let instance = self.instance_mut(handle)?;
+        match &mut instance.slot {
+            InstanceSlot::Plain { plugin, .. } => plugin.service_token(),
+            InstanceSlot::Shared(slot) => {
+                Self::shared_verb(slot, &mut instance.lifecycle, |_, _, core| {
+                    core.plugin.service_token()
+                })
+            }
+        }
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn service_control(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<Option<ruviform_plugin_core::ControlService>, HostError> {
+        let instance = self.instance_mut(handle)?;
+        match &mut instance.slot {
+            InstanceSlot::Plain { plugin, .. } => plugin.service_control(),
+            InstanceSlot::Shared(slot) => {
+                Self::shared_verb(slot, &mut instance.lifecycle, |_, _, core| {
+                    core.plugin.service_control()
+                })
+            }
+        }
+    }
+
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn processor_latency(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<ruviform_plugin_core::ProcessorLatency, HostError> {
+        let instance = self.instance_mut(handle)?;
+        match &mut instance.slot {
+            InstanceSlot::Plain { plugin, .. } => plugin.processor_latency(),
+            InstanceSlot::Shared(slot) => {
+                Self::shared_verb(slot, &mut instance.lifecycle, |_, _, core| {
+                    core.plugin.processor_latency()
+                })
+            }
+        }
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn declared_tail(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<ruviform_plugin_core::DeclaredTail, HostError> {
+        let instance = self.instance_mut(handle)?;
+        match &mut instance.slot {
+            InstanceSlot::Plain { plugin, .. } => plugin.declared_tail(),
+            InstanceSlot::Shared(slot) => {
+                Self::shared_verb(slot, &mut instance.lifecycle, |_, _, core| {
+                    core.plugin.declared_tail()
+                })
+            }
+        }
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn invalidate_tail(&mut self, handle: PluginHandle) -> Result<(), HostError> {
+        let instance = self.instance_mut(handle)?;
+        match &mut instance.slot {
+            InstanceSlot::Plain { plugin, .. } => plugin.invalidate_tail(),
+            InstanceSlot::Shared(slot) => {
+                Self::shared_verb(slot, &mut instance.lifecycle, |_, _, core| {
+                    core.plugin.invalidate_tail()
+                })
+            }
+        }
+    }
 
     fn restore_state(
         &mut self,

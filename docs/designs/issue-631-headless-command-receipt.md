@@ -26,7 +26,6 @@ relations:
   refined-by: []
   derives-from:
     - "docs/specs/issue-631-headless-command-receipt.md"
-    - "docs/discovery/issue-631-headless-command-receipt.md"
   derived-by: []
   verifies: []
   verified-by: []

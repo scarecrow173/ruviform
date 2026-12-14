@@ -212,7 +212,7 @@ use ruviform_ui_test::{
     CaseId, MintedIntent, RunId, ScenarioCapability, ScenarioDriver, ScenarioEntry, ScenarioError,
     ScenarioId, ScenarioOutcome, ScenarioReport, ScenarioSpec, ScenarioSpecExtras, ScenarioTarget,
     ScenarioVerdict, SemanticGuiTest, TargetQuery, parity_gesture_scenario, run_entries,
-    run_scenario, settle_until, sv_fader_dock_fixture,
+    run_scenario, settle_until, sv_fader_dock_fixture, try_settle_until,
 };
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -229,6 +229,7 @@ use sha2::{Digest, Sha256};
 
 use crate::LaneEnvironment;
 use crate::artifact;
+mod idle;
 use crate::osgpu;
 use crate::osmut;
 use crate::osoccl;
@@ -1330,15 +1331,12 @@ fn real_slot_spec(window: WindowId, view: ViewInstanceId) -> SlotSpec {
 /// `true` once the renderer's per-frame projection has published a
 /// `Visible` spec with non-empty geometry for `slot` — the
 /// precondition `lease_parent` needs for a real container rect.
-fn slot_projected(gui: &RealOsGuiTest, slot: SurfaceSlotId) -> bool {
-    gui.native_slot_spec(slot)
-        .ok()
-        .flatten()
-        .is_some_and(|spec| {
-            matches!(spec.visibility, SlotVisibility::Visible)
-                && spec.geometry.rect.width > 0.0
-                && spec.geometry.rect.height > 0.0
-        })
+fn slot_projected(gui: &RealOsGuiTest, slot: SurfaceSlotId) -> Result<bool, ScenarioError> {
+    Ok(gui.native_slot_spec(slot)?.is_some_and(|spec| {
+        matches!(spec.visibility, SlotVisibility::Visible)
+            && spec.geometry.rect.width > 0.0
+            && spec.geometry.rect.height > 0.0
+    }))
 }
 
 /// Runs `op`, pushes a `pass`/`fail` step row into `steps`, and
@@ -1460,7 +1458,7 @@ fn lease_real_slot(
         bail_slot(gui, window, &key, slot, None);
         return Err(detail);
     }
-    let projected = match settle_until(gui, |g| slot_projected(g, slot), 120) {
+    let projected = match try_settle_until(gui, |g| slot_projected(g, slot), 120) {
         Ok(projected) => projected,
         Err(error) => {
             steps.push(json!({
@@ -3881,6 +3879,18 @@ fn deocclusion_promote(
         "root": root,
         "snapshot": snapshot_json(&baseline),
     }));
+    // A migration measurement must not repair a hidden editor by
+    // changing the root's z order. Leave the existing screen capture
+    // and occlusion checks intact: an obstructed sample remains NotRun.
+    if idle::enabled() {
+        steps.push(json!({
+            "step": "deocclusion_unassisted",
+            "verdict": "note",
+            "root": root,
+            "mutation": false,
+        }));
+        return None;
+    }
     let raise = osmut::raise_to_top(root);
     steps.push(json!({
         "step": "deocclusion_apply_raise",
@@ -14107,6 +14117,8 @@ fn observe_editor_visibility_lifecycle(
         .map(|child| child.title.clone())
         .collect();
 
+    let idle_probe =
+        idle::Probe::start(PluginFormat::Vst3, container, &observation.children, steps);
     let mut landing = OpLanding::Other;
     let mut effect_confirmed = false;
     // An accepted cycle whose hide/show oracle observed a mismatch
@@ -14227,6 +14239,9 @@ fn observe_editor_visibility_lifecycle(
                     effect_ok = false;
                 }
             }
+            if let Some(probe) = &idle_probe {
+                probe.hidden(steps);
+            }
             // Show half — the same verb surface in reverse. A show
             // refusal after an accepted hide is a contract break.
             match sessions.session_mut(session_id).map(|session| {
@@ -14298,6 +14313,9 @@ fn observe_editor_visibility_lifecycle(
                             } else {
                                 effect_ok = false;
                             }
+                        }
+                        if let Some(probe) = &idle_probe {
+                            probe.shown(&reshown.children, steps);
                         }
                         observation = reshown;
                     }
@@ -17709,6 +17727,8 @@ fn observe_clap_visibility_lifecycle(
         .map(|child| child.hwnd)
         .collect();
 
+    let idle_probe =
+        idle::Probe::start(PluginFormat::Clap, container, &observation.children, steps);
     let mut landing = OpLanding::Other;
     let mut effect_confirmed = false;
     let mut effect_ok = true;
@@ -17845,6 +17865,9 @@ fn observe_clap_visibility_lifecycle(
                     effect_ok = false;
                 }
             }
+            if let Some(probe) = &idle_probe {
+                probe.hidden(steps);
+            }
             // Show half — the same verb surface in reverse.
             match sessions.session_mut(session_id).map(|session| {
                 let mut ops = real_editor_ops(gui, host, handle);
@@ -17915,6 +17938,9 @@ fn observe_clap_visibility_lifecycle(
                                  or contract failed)",
                             );
                             effect_ok = false;
+                        }
+                        if let Some(probe) = &idle_probe {
+                            probe.shown(&reshown.children, steps);
                         }
                         observation = reshown;
                     }

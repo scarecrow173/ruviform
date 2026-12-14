@@ -26,8 +26,6 @@ relations:
         path: "evidence/rf532/residual-disposition.md"
     modified:
       - type: "file"
-        path: "docs/test-specs/issue-532-dcomp-pixel.md"
-      - type: "file"
         path: "evidence/rf532/pinned-dep-results.md"
     deleted: []
     renamed: []
@@ -37,7 +35,6 @@ relations:
   implemented-by: []
   depends-on:
     - "docs/specs/issue-839-gpui-dcomp.md"
-    - "docs/specs/issue-532-rasterfix.md"
   blocks: []
   supersedes: []
   superseded-by: []

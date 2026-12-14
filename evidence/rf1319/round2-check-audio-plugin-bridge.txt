@@ -1,3 +1,0 @@
-[check] $ cargo check --locked --all-targets -p ruviform-audio-plugin-bridge
-    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-audio-plugin-bridge)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.58s

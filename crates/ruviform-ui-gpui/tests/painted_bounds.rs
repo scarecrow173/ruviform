@@ -232,8 +232,10 @@ fn git_output(args: &[&str]) -> String {
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .unwrap_or_else(|| "unknown".to_string())
+        .map_or_else(
+            || "unknown".to_string(),
+            |output| String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        )
 }
 
 fn write_positive_evidence(window: WindowId, records: &[Value]) {
@@ -779,4 +781,41 @@ fn bound_native_slot_bounds_stay_available() {
         .expect("native slot input target");
     assert_eq!(painted.status, PaintedComponentStatus::Ready);
     assert_current_geometry(&painted);
+}
+
+#[test]
+fn transport_button_has_a_measured_input_target_until_retirement() {
+    let mut o = GpuiObserver::new();
+    let spec: ViewSpec = serde_json::from_str(include_str!(
+        "../../ruviform-ui-test/tests/support/transport.json"
+    ))
+    .unwrap();
+    let host = host_for(spec, 7);
+    let window = WindowSpec {
+        logical_size: ruviform_ui::LogicalSize::new(320, 200),
+        ..WindowSpec::default()
+    };
+    let w = o
+        .driver_mut()
+        .create_view_window(&window, ViewMount { host, theme: None })
+        .unwrap();
+    o.settle(|_, _| {});
+    let k = key("transport_play");
+    let painted = o.driver().painted_input_target(w, &k).unwrap();
+    assert_eq!(painted.component, k);
+    assert!(painted.enabled);
+    assert_eq!(painted.status, PaintedComponentStatus::Ready);
+    assert_current_geometry(&painted);
+    let r = painted.bounds.unwrap().window_logical;
+    assert!(
+        [r.x, r.y, r.width, r.height]
+            .into_iter()
+            .all(f64::is_finite)
+    );
+    assert!(r.x < 320.0 && r.y < 200.0 && r.x + r.width > 0.0 && r.y + r.height > 0.0);
+    o.driver()
+        .update_view(w, panel(vec![button("different")]))
+        .unwrap();
+    o.settle(|_, _| {});
+    assert!(o.driver().painted_input_target(w, &k).is_err());
 }

@@ -53,8 +53,7 @@ relations:
     - "docs/designs/issue-368-tracker-reconcile.md"
     - "docs/plans/issue-368-tracker-reconcile.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-368-tracker-reconcile.md"
+  verified-by: []
   references:
     - "https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow"
     - "https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows"

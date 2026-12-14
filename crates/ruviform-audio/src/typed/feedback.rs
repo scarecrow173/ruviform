@@ -167,7 +167,7 @@ pub enum StabilityClaim {
 /// specific conditions it was verified under (gain range, sample
 /// rate, block geometry, ... — chosen by the attesting party).
 ///
-/// Like [`OfflineRenderSupport::Verified`]'s scoped attestation, the
+/// Like [`crate::typed::OfflineRenderSupport::Verified`]'s scoped attestation, the
 /// compiler records and compares scope identity but never
 /// interprets its contents; scope semantics belong to the
 /// attestation evidence, not this crate.
@@ -597,8 +597,8 @@ pub struct FeedbackPlan {
 /// the agreed declared `(domain, class)` pair against its
 /// [`FeedbackCapabilities`], composes the declared [`GainBound`]s,
 /// and enforces [`FeedbackResourceBudget`]. The result is pure
-/// analysis — **the compiler and runtime never call it**: the
-/// compile path still rejects every non-zero-delay edge with
+/// analysis. Only the explicit audio feedback compiler uses it; the
+/// default compile path still rejects every non-zero-delay edge with
 /// [`CompileError::UnsupportedEdgeDelay`](crate::typed::CompileError),
 /// so an assessment can never open an execution path by itself.
 ///

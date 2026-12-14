@@ -312,6 +312,22 @@ enum BodyEnd<R> {
     Panic(Box<dyn std::any::Any + Send>),
 }
 
+/// Real multiline-editor oracle. Text and coordinates are the neutral
+/// draft; composition counts come from the actual GPUI input handler.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextAreaObservation {
+    /// Draft (excludes provisional IME text).
+    pub text: String,
+    /// Directional UTF-8 byte selection.
+    pub selection: ruviform_ui::text_edit::TextSelection,
+    /// Successful marked-text deliveries in this mounted editor.
+    pub marked_updates: u64,
+    /// A composition is still active.
+    pub composing: bool,
+    /// A paint pass completed after the last edit. Not a pixel oracle.
+    pub painted: bool,
+}
+
 impl RealOsGuiTest {
     /// Upper bound for one command's reply — a live-but-stalled app
     /// thread surfaces as [`ScenarioError::Driver`], never a hang.
@@ -743,6 +759,41 @@ impl RealOsGuiTest {
     ) -> Result<OsInputOutcome, ScenarioError> {
         self.os_keyboard(target, "key-press", &format!("key {}", key.name()), || {
             os_input::press_key(key)
+        })
+    }
+
+    /// Sends the text-area commit chord to the foreground target.
+    ///
+    /// # Errors
+    /// Same target and partial-injection errors as [`Self::os_press_key`].
+    pub fn os_commit_text_area(
+        &mut self,
+        target: &ScenarioTarget,
+    ) -> Result<OsInputOutcome, ScenarioError> {
+        self.os_keyboard(
+            target,
+            "text-area-commit",
+            "Ctrl+Enter",
+            os_input::commit_text_area,
+        )
+    }
+
+    /// Inspects a multiline editor on the pinned window, not its sibling.
+    ///
+    /// # Errors
+    /// Stale target, missing component or failed session.
+    pub fn text_area_state(
+        &self,
+        target: &ScenarioTarget,
+        key: &ComponentKey,
+    ) -> Result<Option<TextAreaObservation>, ScenarioError> {
+        let (target, key) = (target.clone(), key.clone());
+        self.call(move |reply| {
+            Box::new(move |inner, driver, cx| {
+                let value = checked_view(inner, driver, cx, &target, &key)
+                    .map(|mounted| mounted.entity.read(cx).area_observation(&key));
+                let _ = reply.send(value);
+            })
         })
     }
 

@@ -209,6 +209,22 @@ impl UmpDecoder {
         }
     }
 
+    /// Walk one message-aligned callback, decoding each UMP independently.
+    /// The receiver observes the original words and their own utility/skip
+    /// counters before the next message is decoded. An incomplete final
+    /// message is delivered once as a skip; fragments are never retained.
+    ///
+    /// **RT contract:** bounded by the caller's word count; no allocation.
+    /// The visitor must obey the caller's thread contract.
+    pub fn visit_messages(&mut self, mut words: &[u32], mut visit: impl FnMut(&[u32], UmpDecode)) {
+        while let Some(&first) = words.first() {
+            let n = ump_word_count(first.to_be_bytes()[0] >> 4).min(words.len());
+            let (packet, rest) = words.split_at(n);
+            visit(packet, self.decode_packet(packet));
+            words = rest;
+        }
+    }
+
     /// Decodes one UMP word slice into canonical events.
     ///
     /// Messages are self-delimiting by message type (Table 4 word
@@ -3638,6 +3654,28 @@ mod tests {
             let out = dec.decode_packet(&words);
             core::hint::black_box((out.event_count, out.skipped, out.timestamp, out.utility))
         });
+    }
+
+    #[test]
+    fn rt_message_framing_no_alloc_handles_every_mt_width() {
+        let widths = [1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4];
+        let mut words = Vec::new();
+        for (mt, width) in widths.into_iter().enumerate() {
+            words.push(u32::try_from(mt).unwrap() << 28);
+            words.extend(std::iter::repeat_n(0, width - 1));
+        }
+        let mut decoder = UmpDecoder::new();
+        let mut sizes = [0; 16];
+        let mut index = 0;
+        assert_no_alloc::assert_no_alloc(|| {
+            decoder.visit_messages(&words, |message, decoded| {
+                sizes[index] = message.len();
+                index += 1;
+                core::hint::black_box(decoded);
+            });
+        });
+        assert_eq!(index, 16);
+        assert_eq!(sizes, widths);
     }
 
     /// RT contract: `encode` scans only the fixed pending-attribute

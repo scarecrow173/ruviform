@@ -75,13 +75,25 @@ mod borrowed;
 mod decoder;
 mod demuxer;
 mod error;
+mod flac;
 mod isobmff;
 mod map;
+mod matroska;
+pub mod matroska_opus;
+pub mod ogg_opus;
+mod opus;
+#[cfg(feature = "opus-decode")]
+mod opus_decoder;
 mod source;
+mod wav_observation;
 
 pub use borrowed::with_borrowed_demuxer;
 pub use decoder::SymphoniaDecoder;
 pub use demuxer::SymphoniaDemuxer;
+pub use flac::{FlacBlock, FlacCheckedReader, FlacFacts, FlacIntegrity, FlacLength, FlacReceipt};
+pub use opus::{OpusHead, packet_frames_48k, parse_opus_head};
+#[cfg(feature = "opus-decode")]
+pub use opus_decoder::{OpusCanonicalDecoder, UntrimmedOpusDemuxer};
 
 use ruviform_media_io::{
     Capabilities, CodecId, Encoder, Error, ErrorKind, Features, MediaSource, Muxer, Result,
@@ -188,8 +200,51 @@ pub fn capabilities() -> Capabilities {
 pub fn open_demuxer(source: impl MediaSource + 'static) -> Result<SymphoniaDemuxer> {
     let mut source = source;
     let container_observation = isobmff::observe_source(&mut source);
+    open_probed(source, container_observation)
+}
+
+/// Observe classic RIFF declaration facts without reading PCM payloads in
+/// the structural pass. Non-WAVE input retains the usual MP4 observation.
+/// Non-RT: seeks and allocates bounded chunk metadata before ordinary probing.
+///
+/// # Errors
+/// Failure to restore the source position or an ordinary demux probe failure.
+pub fn open_demuxer_with_wav_observation(
+    mut source: impl MediaSource + 'static,
+) -> Result<SymphoniaDemuxer> {
+    let obs = wav_observation::observe(&mut source)?;
+    open_probed(source, obs)
+}
+fn open_probed(
+    source: impl MediaSource + 'static,
+    container_observation: ruviform_media_core::Fact<ruviform_media_io::ContainerObservation>,
+) -> Result<SymphoniaDemuxer> {
+    open_view(matroska::view(source, None), container_observation)
+}
+
+/// Open an owned Matroska/WebM snapshot with a cancellable structural preflight.
+/// Returns no demuxer on cancellation. Only the proof pass polls the flag;
+/// synchronous backend calls cannot be interrupted. Non-RT.
+///
+/// # Errors
+/// An ordinary demux probe failure. Inconclusive proof retains normal backend behavior.
+pub fn open_matroska_snapshot(
+    bytes: Vec<u8>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Option<SymphoniaDemuxer>> {
+    let source = matroska::view(std::io::Cursor::new(bytes), Some(cancel));
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Ok(None);
+    }
+    open_view(source, ruviform_media_core::Fact::NotDeclared).map(Some)
+}
+
+fn open_view(
+    (source, restart): (Box<dyn MediaSource>, Option<matroska::Snapshot>),
+    container_observation: ruviform_media_core::Fact<ruviform_media_io::ContainerObservation>,
+) -> Result<SymphoniaDemuxer> {
     let sniffed = std::sync::Arc::new(std::sync::Mutex::new(Sniffed::new()));
-    let adapter = SourceAdapter::new(Box::new(source));
+    let adapter = SourceAdapter::new(source);
     // Capture the construction-time seekability probe before the
     // adapter moves into the stream chain — the demuxer declares it
     // through `Demuxer::seekable`.
@@ -210,12 +265,9 @@ pub fn open_demuxer(source: impl MediaSource + 'static) -> Result<SymphoniaDemux
         .lock()
         .map(|sniffed| map::container_info(sniffed.prefix()))
         .unwrap_or_default();
-    Ok(SymphoniaDemuxer::new(
-        reader,
-        container,
-        seekable,
-        container_observation,
-    ))
+    let mut demux = SymphoniaDemuxer::new(reader, container, seekable, container_observation);
+    demux.restart = restart;
+    Ok(demux)
 }
 
 /// Requests a [`Muxer`] from this backend — always reports unsupported.

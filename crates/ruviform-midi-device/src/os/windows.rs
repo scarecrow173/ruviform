@@ -24,12 +24,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ruviform_audio_core::device::{DeviceError, DeviceResult};
 use ruviform_audio_core::midi_input::{
-    MidiInput, MidiInputInfo, MidiInputPort, MidiPortCapabilities, MidiPortOrigin, MidiReadStats,
-    TimedMidiInput,
+    MidiInput, MidiInputInfo, MidiInputPort, MidiLiveInput, MidiPortCapabilities, MidiPortOrigin,
+    MidiReadStats, TimedMidiInput,
 };
-use ruviform_media_core::{
-    ClockDomainId, InputStamp, MidiEvent, TimeBase, TimedInputEvent, TimestampProvenance,
-};
+use ruviform_media_core::{ClockDomainId, TimedMidiLive1};
 use windows_sys::Win32::Media::Audio::{
     self, CALLBACK_FUNCTION, HMIDIIN, MHDR_DONE, MIDI_IO_STATUS, MIDIHDR, MIDIINCAPSW,
 };
@@ -41,8 +39,7 @@ use windows_sys::Win32::Media::{
     MMSYSERR_ALLOCATED, MMSYSERR_BADDEVICEID, MMSYSERR_NODRIVER, MMSYSERR_NOERROR,
 };
 
-use crate::midi;
-use crate::queue::Shared;
+use crate::queue::{InputMode, Shared};
 
 /// Private clock-domain base for `WinMM` subscriptions. Because the
 /// timestamp epoch resets on every `midiInStart`, each open subscription
@@ -54,8 +51,7 @@ const DOMAIN_BASE: u64 = u64::from_be_bytes(*b"RUVMIDI1");
 static NEXT_DOMAIN: AtomicU64 = AtomicU64::new(DOMAIN_BASE);
 
 /// Number of `SysEx` buffers registered per input — enough for typical
-/// `SysEx` bursts while bounding memory; overflow surfaces as
-/// `MIM_MOREDATA` → `dropped`; `MIM_ERROR`/`MIM_LONGERROR` →
+/// `SysEx` bursts while bounding memory; `MIM_ERROR`/`MIM_LONGERROR` →
 /// `unsupported`.
 const SYSEX_BUFFER_COUNT: usize = 4;
 /// Per-buffer `SysEx` capacity in bytes (u32 because `dwBufferLength`
@@ -153,9 +149,22 @@ impl WinMmPort {
         }
     }
 
-    fn open_inner(&self) -> DeviceResult<Box<dyn MidiInput>> {
-        let index = self.resolve_index()?;
-        open_at_index(index, self.domain)
+    fn open_inner(&self, mode: InputMode) -> DeviceResult<Box<Subscription>> {
+        if self.opened.swap(true, Ordering::AcqRel) {
+            return Err(DeviceError::DeviceBusy);
+        }
+        match self
+            .resolve_index()
+            .and_then(|i| open_at_index(i, self.domain, mode))
+        {
+            Ok(input) => Ok(input),
+            Err(err) => {
+                // A failed open never started a subscription, so the
+                // one-open rule is not consumed — allow a retry.
+                self.opened.store(false, Ordering::Release);
+                Err(err)
+            }
+        }
     }
 }
 
@@ -171,18 +180,10 @@ impl MidiInputPort for WinMmPort {
     ///
     /// **RT contract:** non-RT only — calls OS APIs and allocates.
     fn open(&self) -> DeviceResult<Box<dyn MidiInput>> {
-        if self.opened.swap(true, Ordering::AcqRel) {
-            return Err(DeviceError::DeviceBusy);
-        }
-        match self.open_inner() {
-            Ok(input) => Ok(input),
-            Err(err) => {
-                // A failed open never started a subscription, so the
-                // one-open rule is not consumed — allow a retry.
-                self.opened.store(false, Ordering::Release);
-                Err(err)
-            }
-        }
+        Ok(self.open_inner(InputMode::VoiceOnly)?)
+    }
+    fn open_with_sync(&self) -> DeviceResult<Box<dyn MidiLiveInput>> {
+        Ok(self.open_inner(InputMode::VoiceAndSync)?)
     }
 }
 
@@ -307,8 +308,12 @@ impl SysexBuffer {
 
 /// Opens a `CALLBACK_FUNCTION | MIDI_IO_STATUS` subscription on the
 /// device at `index`.
-fn open_at_index(index: u32, domain: ClockDomainId) -> DeviceResult<Box<dyn MidiInput>> {
-    let shared = Arc::new(Shared::new(domain));
+fn open_at_index(
+    index: u32,
+    domain: ClockDomainId,
+    mode: InputMode,
+) -> DeviceResult<Box<Subscription>> {
+    let shared = Arc::new(Shared::new(domain, mode));
     let shared_ptr = Arc::as_ptr(&shared);
 
     let mut handle: HMIDIIN = core::ptr::null_mut();
@@ -435,29 +440,10 @@ extern "system" fn midi_in_proc(
         return;
     }
     match msg {
-        MM_MIM_DATA => {
-            // dwParam1: byte0=status, byte1=data1, byte2=data2,
-            // byte3 unused (MSDN `MIM_DATA`).
-            let dw = param1 as u32;
-            let status = (dw & 0xFF) as u8;
-            let data1 = ((dw >> 8) & 0xFF) as u8;
-            let data2 = ((dw >> 16) & 0xFF) as u8;
-            match midi::decode_message(status, data1, data2) {
-                Some(event) => shared.push(stamp_event(
-                    param2 as u64,
-                    shared.domain,
-                    shared.stamp_base,
-                    event,
-                )),
-                // SysEx fragments, system common/realtime and malformed
-                // bytes are received-but-untranslatable — counted, not
-                // silently dropped.
-                None => shared.push_unsupported(),
-            }
+        // MIM_MOREDATA carries the message and timestamp, not a loss.
+        MM_MIM_DATA | MM_MIM_MOREDATA => {
+            shared.short(param1 as u32, param2 as u64, msg == MM_MIM_MOREDATA);
         }
-        // Driver-side queue overflow — the message itself was lost
-        // before reaching us (same packed args, content irrelevant).
-        MM_MIM_MOREDATA => shared.push_dropped(),
         // Received-but-untranslatable traffic, all counted as
         // unsupported rather than dropped (none is overload loss):
         // `MIM_ERROR`/`MIM_LONGERROR` are driver-reported malformed
@@ -467,26 +453,6 @@ extern "system" fn midi_in_proc(
         MM_MIM_ERROR | MM_MIM_LONGERROR | MM_MIM_LONGDATA => shared.push_unsupported(),
         MM_MIM_CLOSE => shared.mark_dead(),
         _ => {}
-    }
-}
-
-/// Builds the stamped envelope for one decoded event. `ticks` is the
-/// raw `dwParam2` value — milliseconds since `midiInStart` — carried
-/// unchanged; conversion to the audio clock is the engine's job.
-fn stamp_event(
-    ticks: u64,
-    domain: ClockDomainId,
-    base: TimeBase,
-    event: MidiEvent,
-) -> TimedMidiInput {
-    TimedInputEvent {
-        stamp: InputStamp {
-            ticks,
-            base,
-            domain,
-            provenance: TimestampProvenance::Carried,
-        },
-        event,
     }
 }
 
@@ -566,6 +532,25 @@ impl MidiInput for Subscription {
     }
 }
 
+impl MidiLiveInput for Subscription {
+    fn read(
+        &mut self,
+        out: &mut Vec<TimedMidiLive1>,
+        max_events: usize,
+    ) -> DeviceResult<MidiReadStats> {
+        if self.closed {
+            return Err(DeviceError::StreamInvalidated);
+        }
+        let stats = self.shared.drain_live(out, max_events)?;
+        for buffer in &mut self.buffers {
+            buffer.requeue_if_done(self.handle);
+        }
+        Ok(stats)
+    }
+    fn close(&mut self) {
+        self.shutdown();
+    }
+}
 impl Drop for Subscription {
     fn drop(&mut self) {
         self.shutdown();
@@ -628,25 +613,52 @@ mod tests {
 
     #[test]
     fn stamp_event_preserves_raw_ticks_and_declares_carried_provenance() {
-        let event = MidiEvent {
-            group: ruviform_media_core::MidiGroup::ZERO,
-            channel: ruviform_media_core::MidiChannel::new(0).unwrap(),
-            kind: ruviform_media_core::MidiKind::NoteOn {
-                key: ruviform_media_core::NoteKey::new(60).unwrap(),
-                velocity: ruviform_media_core::MidiValue::from_u7(100),
-            },
-        };
-        let stamped = stamp_event(
-            1234,
-            ClockDomainId::new(42),
-            TimeBase::new(1, 1_000).unwrap(),
-            event,
+        use ruviform_media_core::{TimeBase, TimestampProvenance};
+        let shared = Shared::new(ClockDomainId::new(42), InputMode::VoiceOnly);
+        let ptr = std::ptr::from_ref(&shared) as usize;
+        for (msg, data, tick) in [
+            (MM_MIM_DATA, 0x0064_3c90, 1234),
+            (MM_MIM_MOREDATA, 0x0040_3c80, 1235),
+        ] {
+            midi_in_proc(std::ptr::null_mut(), msg, ptr, data, tick);
+        }
+        shared.closing.store(true, Ordering::Release);
+        midi_in_proc(
+            std::ptr::null_mut(),
+            MM_MIM_MOREDATA,
+            ptr,
+            0x0064_3c90,
+            1236,
         );
-        assert_eq!(stamped.stamp.ticks, 1234);
-        assert_eq!(stamped.stamp.base, TimeBase::new(1, 1_000).unwrap());
-        assert_eq!(stamped.stamp.domain, ClockDomainId::new(42));
-        assert_eq!(stamped.stamp.provenance, TimestampProvenance::Carried);
-        assert_eq!(stamped.event, event);
+        let mut out = Vec::new();
+        assert_eq!(
+            shared.drain(&mut out, 8).unwrap(),
+            MidiReadStats::with_pressure(0, 0, 1)
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].stamp.ticks, 1234);
+        assert_eq!(out[0].stamp.base, TimeBase::new(1, 1000).unwrap());
+        assert_eq!(out[0].stamp.domain, ClockDomainId::new(42));
+        assert_eq!(out[0].stamp.provenance, TimestampProvenance::Carried);
+        assert_eq!(
+            crate::midi::encode_message(out[0].event),
+            Some((0x90, 60, 100))
+        );
+        assert_eq!(
+            crate::midi::encode_message(out[1].event),
+            Some((0x80, 60, 64))
+        );
+        assert_eq!(out[1].stamp.ticks, 1235);
+    }
+    #[test]
+    fn both_modes_share_one_guard() {
+        let port = test_port(PortKey::Interface("no-such-interface-id".to_owned()));
+        port.opened.store(true, Ordering::Release);
+        assert!(matches!(
+            port.open_with_sync(),
+            Err(DeviceError::DeviceBusy)
+        ));
+        assert!(matches!(port.open(), Err(DeviceError::DeviceBusy)));
     }
 
     /// Manual real-device check: `cargo test -p ruviform-midi-device

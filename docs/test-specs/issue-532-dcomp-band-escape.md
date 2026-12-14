@@ -28,7 +28,6 @@ relations:
   superseded-by: []
   related:
     - "docs/test-specs/issue-532-band-escape.md"
-    - "docs/specs/issue-532-band-escape.md"
     - "docs/specs/issue-532-dcomp-residual.md"
     - "docs/discovery/issue-532-dcomp-residual.md"
     - "docs/test-specs/issue-532-dcomp-residual.md"

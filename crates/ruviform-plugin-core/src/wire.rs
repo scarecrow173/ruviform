@@ -1089,6 +1089,9 @@ pub enum Command {
     /// [`HostError::Ipc`] (shm attach failure or a duplicate
     /// `instance` handle) or [`HostError::PluginFailed`] (factory
     /// panic) — the child stays alive on every defined failure.
+    /// The sender must not reuse an ID until the previous destroy reply.
+    /// Registry removal alone is not confirmation: no receiver-side
+    /// tombstone or early-reuse rejection is guaranteed.
     CreateInstance {
         /// Registered plugin id (matched against `factory.descriptor().id`).
         plugin_id: String,
@@ -1104,6 +1107,39 @@ pub enum Command {
     /// segment and remove the envelope `instance` handle from the
     /// registry → [`Reply::Ok`]. An unregistered handle is
     /// [`HostError::InvalidHandle`].
+    ///
+    /// Do not pipeline a new `CreateInstance` for this ID before its
+    /// destroy reply. An abrupt process failure may preclude any reply.
+    ///
+    /// The `Reply::Ok` is emitted only after teardown observably
+    /// completed — including the control face's UI-thread retirement
+    /// (rf#1316 round 7): a destroy that lands while instance work is
+    /// still in flight stays outstanding until the in-flight op's
+    /// bookkeeping *and* the UI-side retire finish, so a wedged retire
+    /// keeps the command unanswered for the host's `command_timeout`
+    /// → kill convergence rather than answering `Ok` into a
+    /// permanently blocked control plane.
+    ///
+    /// The `Ok` guarantee is absolute in both directions (rf#1316
+    /// round 8): `Reply::Ok` is only ever sent when teardown
+    /// observably finished. If the process exits — `Shutdown`, EOF,
+    /// transport failure, or UI-thread death — while a destroy's
+    /// retire acknowledgement is still outstanding or could never be
+    /// delivered, the destroy replies with a defined
+    /// [`HostError::Ipc`] before exit instead of a false `Ok`: an
+    /// unconfirmed teardown is reported as the failure it is, never
+    /// silently dropped (which would leave the host waiting on
+    /// `command_timeout`) and never claimed successful.
+    ///
+    /// Destroy is terminal and **cancels the instance's queued
+    /// work**: commands the child already accepted but has not started
+    /// (held behind the in-flight transaction) are failed with
+    /// [`HostError::InvalidHandle`] when teardown begins rather than
+    /// executed — running a destroying instance's queued lifecycle
+    /// work would reintroduce the starvation this ordering exists to
+    /// prevent (rf#1316 round 7, documented per the round-6 review
+    /// decision). In-flight work still completes and reports its own
+    /// result; only not-yet-started commands are cancelled.
     DestroyInstance,
     /// `Created → Initialized` — run the plugin's init hook.
     Initialize,

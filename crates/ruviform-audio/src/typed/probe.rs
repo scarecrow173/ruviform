@@ -574,7 +574,7 @@ pub struct ProbeCounts {
     pub unbound: u64,
 }
 
-/// RT half — lives inside [`RtRuntime`], driven by `process`.
+/// RT half — lives inside [`crate::typed::RtRuntime`], driven by `process`.
 ///
 /// **RT contract:** every method is RT-suitable — no allocation, no
 /// blocking, no destructors. `bindings` is a fixed-capacity arena

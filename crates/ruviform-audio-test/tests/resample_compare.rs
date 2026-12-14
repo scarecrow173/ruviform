@@ -201,3 +201,6 @@ fn resampler_latency_characteristics() {
     assert_eq!(plan.taps(), 2 * plan.radius() + 1);
     assert!(plan.memory_bytes() > 0);
 }
+
+#[path = "resample_compare/variable.rs"]
+mod variable;

@@ -16,8 +16,9 @@
 //!   `WAVEFORMATEXTENSIBLE` with the layout's speaker mask.
 //! - **One stream**: exactly one audio stream per file; stream time
 //!   base is `1/rate` (PCM units are interleaved frames).
-//! - **Classic RIFF only**: `data` chunks cap at `u32::MAX` — RF64 and
-//!   BWF `bext` are explicitly `Unsupported`.
+//! - **Classic RIFF by default**. Use [`WavMuxer::with_options`] for RF64
+//!   or a time-only bext. Use [`plan_wav`] for exact per-stream size limits.
+//! - The separate opt-in `rf64-read` feature provides raw packets, not a decoder.
 //! - **Not provided**: demux/decode (use `ruviform-io-symphonia`),
 //!   dither (upstream processing), resampling, channel remapping.
 //!
@@ -32,7 +33,7 @@
 //!
 //! ## Completion contract
 //!
-//! [`WavMuxer::finalize`] is the **only** checked completion path:
+//! [`WavMuxer::finalize`] is the muxer completion path:
 //! pad → size backpatch → flush → [`WavReceipt`]. `Drop` is
 //! best-effort cleanup and never a receipt. Durability (sync + atomic
 //! publish + recovery) belongs to `ruviform-io-file`'s
@@ -57,13 +58,24 @@
 //! [`F32`]: ruviform_audio_core::SampleFormat::F32
 //! [`AudioFrame`]: ruviform_media_io::AudioFrame
 
+mod bext;
 mod convert;
 mod encoder;
 mod muxer;
+mod native_f64;
+mod position;
+#[cfg(feature = "rf64-read")]
+mod rf64_reader;
+mod size;
 mod wav;
 
+pub use bext::{BextTimeReference, BextTiming, observe_bext_timing, parse_bext_timing};
 pub use encoder::WavEncoder;
 pub use muxer::{BoxedWavMuxer, WavMuxer, WavReceipt, open_boxed_muxer};
+pub use native_f64::NativeF64WavWriter;
+#[cfg(feature = "rf64-read")]
+pub use rf64_reader::{Rf64Facts, Rf64PcmReader, observe_rf64_format};
+pub use size::{WavContainer, WavSizePlan, WavWriteOptions, plan_wav};
 
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_media_core::{Fact, StreamDescriptor, StreamId, StreamKind};
@@ -91,11 +103,11 @@ pub struct WavCapabilities {
     pub container: ruviform_media_io::ContainerFormat,
     /// Wire sample encodings accepted in `native_format`.
     pub sample_formats: &'static [SampleFormat],
-    /// `false` — RF64 (>4 GiB) output is `Unsupported`.
+    /// False for legacy output. RF64 requires explicit options.
     pub rf64: bool,
-    /// `false` — BWF `bext` metadata is `Unsupported`.
+    /// No general BWF support; options expose only a time reference.
     pub bwf: bool,
-    /// Maximum `data` chunk size (`u32::MAX`, classic RIFF).
+    /// Field width ceiling only. Use [`plan_wav`] for writable capacity.
     pub max_data_bytes: u64,
     /// Maximum streams per file — WAV output is single-stream.
     pub max_streams: usize,

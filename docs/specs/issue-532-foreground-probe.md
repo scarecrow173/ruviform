@@ -48,30 +48,22 @@ relations:
         path: "docs/impl/exp/README.md"
   implements: []
   implemented-by: []
-  depends-on:
-    - "docs/specs/issue-532-dcomp-occlusion.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
   related:
-    - "docs/specs/issue-532-dcomp-occlusion.md"
-    - "docs/specs/issue-532-dcomp-pixel.md"
     - "docs/specs/issue-532-dcomp-native-dock.md"
     - "docs/specs/issue-631-real-window-dock.md"
     - "evidence/rf631/verification.md"
     - "evidence/rf532/gpui-public-surface-audit.md"
-  refines:
-    - "docs/specs/issue-532-dcomp-occlusion.md"
+  refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-532-dcomp-occlusion.md"
+  derives-from: []
   derived-by:
-    - "docs/designs/issue-532-foreground-probe.md"
     - "docs/plans/issue-532-foreground-probe.md"
-    - "docs/test-specs/issue-532-foreground-probe.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-532-foreground-probe.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/388"
     - "https://github.com/scarecrow173/ruviform/issues/630"

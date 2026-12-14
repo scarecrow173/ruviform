@@ -1222,3 +1222,643 @@ fn of06_publish_lifecycle() {
         assert_no_output(&scratch, &dest);
     }
 }
+
+#[test]
+fn collect_plan_across_blocks() {
+    let (_scratch, dest) = Scratch::new("collect-many");
+    let c = chain();
+    let mut p = prepared(&c, OnePole::new(0));
+    let weak = Arc::downgrade(p.plan());
+    let mut t = transport::<u32>(4);
+    play_at(&mut t, 0);
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    let progress = Progress::new();
+    let receipt = render(
+        &mut p,
+        &mut t,
+        &spec(&c, (0, 64), TailSpec::None, (0, 64), 64),
+        &mut SignalFeeder {
+            data: vec![vec![1.]; 2],
+        },
+        capture_output(&dest, Arc::clone(&captured), NO_OVERWRITE),
+        &progress,
+        &CancellationToken::new(),
+        &mut no_events,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            receipt.blocks_processed,
+            receipt.frames_emitted,
+            progress.completed()
+        ),
+        (16, 64, 64)
+    );
+    let out = captured.lock().unwrap();
+    assert_eq!(out.runs, (0..16).map(|i| (i * 4, 4)).collect::<Vec<_>>());
+    let expected = (0..64).map(|i| 0.5f32.powi(i)).collect::<Vec<_>>();
+    assert_eq!(out.planes, vec![expected; 2]);
+    drop(p);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn collect_plan_many_inputs() {
+    use common::{conn, node, port, pref, stereo};
+    use ruviform_graph::{Direction, GraphBuilder, NodeKind, PortRole};
+    let mut b = GraphBuilder::new();
+    let (sink, inputs) = b.add_node(&node(
+        NodeKind::Sink,
+        vec![port(Direction::Input, PortRole::Main, stereo())],
+    ));
+    for _ in 0..5 {
+        let (src, outputs) = b.add_node(&node(
+            NodeKind::Source,
+            vec![port(Direction::Output, PortRole::Main, stereo())],
+        ));
+        b.connect(&conn(pref(src, outputs[0]), pref(sink, inputs[0])));
+    }
+    let mut p = PreparedRender::compile(
+        &validate(&b.build()),
+        &mut MockFactory::default(),
+        config(4),
+        8,
+        8,
+    )
+    .unwrap();
+    assert_eq!(p.plan().inputs.len(), 5);
+    let weak = Arc::downgrade(p.plan());
+    let mut t = transport::<u32>(4);
+    play_at(&mut t, 0);
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    let (_scratch, dest) = Scratch::new("collect-five");
+    let sp = RenderSpec {
+        output_port: inputs[0],
+        ..spec(&chain(), (0, 4), TailSpec::None, (0, 4), 4)
+    };
+    render(
+        &mut p,
+        &mut t,
+        &sp,
+        &mut SignalFeeder {
+            data: vec![vec![0.125; 4]; 2],
+        },
+        capture_output(&dest, Arc::clone(&captured), NO_OVERWRITE),
+        &Progress::new(),
+        &CancellationToken::new(),
+        &mut no_events,
+    )
+    .unwrap();
+    assert_eq!(captured.lock().unwrap().planes, vec![vec![0.625; 4]; 2]);
+    drop(p);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn collect_plan_on_abort() {
+    let c = chain();
+    for cancel_early in [true, false] {
+        let (scratch, dest) = Scratch::new("collect-abort");
+        let mut p = prepared(&c, OnePole::new(0));
+        let weak = Arc::downgrade(p.plan());
+        let mut t = transport::<u32>(if cancel_early { 4 } else { 128 });
+        play_at(&mut t, 0);
+        let cancel = CancellationToken::new();
+        let mut progress = Progress::new();
+        if cancel_early {
+            let token = cancel.clone();
+            progress.set_listener(move |n, _| {
+                if n == 8 {
+                    token.cancel();
+                }
+            });
+        }
+        let output = fail_output(&dest, wire_spec(), u64::MAX, true);
+        let err = render(
+            &mut p,
+            &mut t,
+            &spec(&c, (0, 512), TailSpec::None, (0, 512), 512),
+            &mut SignalFeeder {
+                data: signal(2, 512),
+            },
+            output,
+            &progress,
+            &cancel,
+            &mut no_events,
+        )
+        .unwrap_err();
+        if cancel_early {
+            assert!(matches!(err, RenderError::Cancelled { phase: "process" }));
+            assert_eq!(progress.completed(), 8);
+        } else {
+            assert!(matches!(
+                err,
+                RenderError::Output { .. } | RenderError::Finalize { .. }
+            ));
+        }
+        assert_no_output(&scratch, &dest);
+        drop(p);
+        assert!(weak.upgrade().is_none());
+    }
+}
+
+#[test]
+fn offline_matrix_matches_realtime_oracle() {
+    use ruviform_audio::typed::{ChannelMatrixProcessor, MatrixBudget, MatrixRow, Tap};
+    // Scope the offline attestation to this fixture, not all caller matrices.
+    struct Tested(ChannelMatrixProcessor);
+    impl GraphProcessor for Tested {
+        fn io_geometry(&self) -> ruviform_audio::typed::ProcessorIoGeometry {
+            self.0.io_geometry()
+        }
+        fn offline_support(&self) -> OfflineRenderSupport {
+            OfflineRenderSupport::Verified
+        }
+        fn process(&mut self, io: &mut NodeIo<'_>, ctx: &RtContext) {
+            self.0.process(io, ctx);
+        }
+    }
+    let format = common::fmt(48_000, ChannelLayout::Stereo);
+    let rows = [0.5, -0.5]
+        .map(|gain| MatrixRow::Sum(vec![Tap { src: 0, gain: 0.5 }, Tap { src: 1, gain }]));
+    let matrix = ChannelMatrixProcessor::prepare(
+        format,
+        format,
+        &rows,
+        MatrixBudget {
+            max_frames: 768,
+            max_inputs: 2,
+            max_outputs: 2,
+            max_taps: 4,
+            max_macs_per_block: 3072,
+        },
+    )
+    .unwrap();
+    assert_eq!(matrix.offline_support(), OfflineRenderSupport::Unknown);
+    let c = chain();
+    let mut p = prepared(&c, Tested(matrix));
+    let mut t = transport::<u32>(2);
+    play_at(&mut t, 0);
+    let (_scratch, dest) = Scratch::new("matrix");
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    render(
+        &mut p,
+        &mut t,
+        &spec(&c, (0, 3), TailSpec::None, (0, 3), 3),
+        &mut SignalFeeder {
+            data: vec![vec![1., 0., 1.], vec![0., 1., -1.]],
+        },
+        capture_output(&dest, Arc::clone(&captured), NO_OVERWRITE),
+        &Progress::new(),
+        &CancellationToken::new(),
+        &mut no_events,
+    )
+    .unwrap();
+    assert_eq!(
+        captured.lock().unwrap().planes,
+        vec![vec![0.5, 0.5, 0.], vec![0.5, -0.5, 1.]]
+    );
+}
+
+fn check_one_pole_oracle(planes: &[Vec<f32>]) {
+    let expected = [
+        1f32,
+        0.5,
+        0.25,
+        0.125,
+        0.0625,
+        0.03125,
+        0.015_625,
+        0.007_812_5,
+    ];
+    assert_eq!(planes.len(), 2);
+    for (plane, scale) in planes.iter().zip([1., -0.5]) {
+        assert_eq!(plane.len(), 8);
+        for (&v, want) in plane.iter().zip(expected) {
+            assert_eq!(v.to_bits(), (scale * want).to_bits());
+        }
+    }
+}
+
+#[test]
+fn sdk_stateful_lifecycle_parity() {
+    use ruviform_audio::{AudioNode, Graph, GraphPlan};
+    use ruviform_audio_core::AudioBufferViewMut;
+
+    struct LegacyPole([f32; 2]);
+    impl AudioNode for LegacyPole {
+        fn pull(&mut self, out: &mut AudioBufferViewMut<'_, f32>, _: &RtContext) {
+            for (ch, state) in self.0.iter_mut().enumerate() {
+                for sample in out.channel_mut(ch).unwrap() {
+                    *state = *sample + 0.5 * *state;
+                    *sample = *state;
+                }
+            }
+        }
+    }
+
+    let c = chain();
+    let input = [
+        [1., 0., 0., 0., 0., 0., 0., 0.],
+        [-0.5, 0., 0., 0., 0., 0., 0., 0.],
+    ];
+    let (mut runtime, mut rt) = GraphRuntime::new(&config(4), 8, 8);
+    let mut factory = MockFactory::default();
+    factory.pending.insert(c.proc, Box::new(OnePole::new(0)));
+    let plan = Compiler::new(config(4))
+        .compile(
+            &validate(&c.spec),
+            &mut factory,
+            runtime.registry(),
+            runtime.allocator(),
+            1,
+        )
+        .unwrap();
+    runtime.publish(plan).unwrap();
+    assert_eq!(runtime.generation(), 1);
+    assert_eq!(runtime.status().snapshot().active_generation, 0);
+    let mut typed = [vec![], vec![]];
+    let mut start = 0;
+    for frames in [3, 1, 4] {
+        let end = start + frames;
+        common::feed(
+            &mut rt,
+            c.src_out,
+            &[&input[0][start..end], &input[1][start..end]],
+        );
+        rt.process(frames, &RtContext::mint()).unwrap();
+        assert_eq!(runtime.status().snapshot().active_generation, 1);
+        for (dst, src) in typed.iter_mut().zip(common::drain(&mut rt, c.sink_in)) {
+            dst.extend_from_slice(&src[..frames]);
+        }
+        runtime.collect();
+        start = end;
+    }
+    drop(rt);
+    runtime.collect();
+    let stats = runtime.status().snapshot();
+    assert_eq!(stats.retire_overflows, 0);
+    assert_eq!(stats.plan_retire_overflows, 0);
+    assert_eq!(stats.fault_flags, 0);
+    check_one_pole_oracle(&typed);
+
+    let (_scratch, dest) = Scratch::new("lifecycle");
+    let mut offline = prepared(&c, OnePole::new(0));
+    let mut timeline = transport::<u32>(5);
+    play_at(&mut timeline, 0);
+    let progress = Progress::new();
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    let receipt = render(
+        &mut offline,
+        &mut timeline,
+        &spec(&c, (0, 8), TailSpec::None, (0, 8), 5),
+        &mut SignalFeeder {
+            data: input.iter().map(|p| p.to_vec()).collect(),
+        },
+        capture_output(&dest, Arc::clone(&captured), NO_OVERWRITE),
+        &progress,
+        &CancellationToken::new(),
+        &mut no_events,
+    )
+    .unwrap();
+    assert_eq!(receipt.frames_emitted, 8);
+    assert_eq!(progress.completed(), 8);
+    let saved = captured.lock().unwrap();
+    assert_eq!(saved.runs, [(0, 5), (5, 3)]);
+    check_one_pole_oracle(&saved.planes);
+    drop(saved);
+
+    let mut graph = Graph::new();
+    graph.push(Box::new(LegacyPole([0.; 2])));
+    let plan = GraphPlan::new(graph);
+    let mut legacy = [vec![], vec![]];
+    for offset in [0, 4] {
+        let mut buf = [0.; 8];
+        for ch in 0..2 {
+            buf[ch * 4..(ch + 1) * 4].copy_from_slice(&input[ch][offset..offset + 4]);
+        }
+        plan.drive(
+            &mut AudioBufferViewMut::try_new(&mut buf, 2, 4).unwrap(),
+            &RtContext::mint(),
+        );
+        for ch in 0..2 {
+            legacy[ch].extend_from_slice(&buf[ch * 4..(ch + 1) * 4]);
+        }
+    }
+    check_one_pole_oracle(&legacy);
+}
+
+mod aligned_taps {
+    use super::*;
+    use common::{conn, fmt, node, port, pref};
+    use ruviform_audio::render::{TapRenderSpec, TapSink, TapSpec, TapView, render_taps};
+    use ruviform_graph::{Direction, GraphBuilder, NodeKind, PortFormat, PortRole};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RealDelay {
+        history: Vec<f32>,
+        delay: u32,
+        cursor: usize,
+        calls: Arc<AtomicUsize>,
+    }
+    impl RealDelay {
+        fn new(delay: u32, calls: Arc<AtomicUsize>) -> Self {
+            Self {
+                history: vec![0.; delay as usize * 2],
+                delay,
+                cursor: 0,
+                calls,
+            }
+        }
+    }
+    impl GraphProcessor for RealDelay {
+        fn latency(&self) -> u32 {
+            self.delay
+        }
+        fn offline_support(&self) -> OfflineRenderSupport {
+            OfflineRenderSupport::Verified
+        }
+        fn process(&mut self, io: &mut NodeIo<'_>, _: &RtContext) {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let input = io.input(0).unwrap();
+            let mut output = io.output(0).unwrap();
+            let delay = self.delay as usize;
+            for ch in 0..output.channels() {
+                let source = input.channel(ch).unwrap();
+                for (i, x) in output.channel_mut(ch).unwrap().iter_mut().enumerate() {
+                    *x = if delay == 0 {
+                        source[i]
+                    } else {
+                        let slot = ch * delay + (self.cursor + i) % delay;
+                        std::mem::replace(&mut self.history[slot], source[i])
+                    };
+                }
+            }
+            if delay > 0 {
+                self.cursor = (self.cursor + input.channel(0).unwrap().len()) % delay;
+            }
+        }
+    }
+
+    fn branches(delays: &[u32]) -> (PreparedRender, Vec<TapSpec>, Arc<AtomicUsize>) {
+        let mut builder = GraphBuilder::new();
+        let mut factory = MockFactory::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut taps = vec![];
+        for (i, &delay) in delays.iter().enumerate() {
+            let layout = if i % 2 == 0 {
+                ChannelLayout::Mono
+            } else {
+                ChannelLayout::Stereo
+            };
+            let format = PortFormat::Audio(fmt(48000, layout));
+            let input = || port(Direction::Input, PortRole::Main, format);
+            let output = || port(Direction::Output, PortRole::Main, format);
+            let (src, from) = builder.add_node(&node(NodeKind::Source, vec![output()]));
+            let (proc, middle) =
+                builder.add_node(&node(NodeKind::Processor, vec![input(), output()]));
+            let (sink, to) = builder.add_node(&node(NodeKind::Sink, vec![input()]));
+            builder.connect(&conn(pref(src, from[0]), pref(proc, middle[0])));
+            builder.connect(&conn(pref(proc, middle[1]), pref(sink, to[0])));
+            factory
+                .pending
+                .insert(proc, Box::new(RealDelay::new(delay, Arc::clone(&calls))));
+            taps.push(TapSpec {
+                port: to[0],
+                layout,
+            });
+        }
+        let graph = PreparedRender::compile(
+            &validate(&builder.build()),
+            &mut factory,
+            config(257),
+            16,
+            8,
+        )
+        .unwrap();
+        (graph, taps, calls)
+    }
+
+    #[derive(Default)]
+    struct Groups {
+        runs: Vec<(i64, usize)>,
+        planes: Vec<Vec<f32>>,
+        fail: Option<usize>,
+    }
+    impl TapSink for Groups {
+        fn write_group(
+            &mut self,
+            start: MediaTime,
+            frames: u32,
+            views: &[TapView<'_>],
+        ) -> Result<(), RenderError> {
+            if self.fail == Some(self.runs.len()) {
+                return Err(RenderError::Process {
+                    detail: "sink failure".into(),
+                });
+            }
+            assert_eq!(start.base(), base());
+            self.runs.push((start.value(), frames as usize));
+            let mut plane = 0;
+            for tap in views {
+                let width = tap.spec.layout.channels() as usize;
+                assert!(tap.channel(width).is_none());
+                for channel in 0..width {
+                    let samples = tap.channel(channel).unwrap();
+                    assert_eq!(samples.len(), frames as usize);
+                    if self.planes.len() == plane {
+                        self.planes.push(vec![]);
+                    }
+                    self.planes[plane].extend_from_slice(samples);
+                    plane += 1;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn job(taps: &[TapSpec], block_frames: u32, max: u32) -> TapRenderSpec<'_> {
+        TapRenderSpec {
+            sample_rate: rate(),
+            range_start: 0,
+            range_end: 1000,
+            tail: TailSpec::None,
+            job_start: 0,
+            job_end: 1000 + u64::from(max),
+            block_frames,
+            scratch_budget: usize::MAX,
+            taps,
+        }
+    }
+    fn pulse() -> SignalFeeder {
+        let mut left = vec![0.; 1000];
+        for i in [0, 123, 999] {
+            left[i] = 1.;
+        }
+        SignalFeeder {
+            data: vec![left.clone(), left.iter().map(|x| -x).collect()],
+        }
+    }
+    #[test]
+    fn twelve_partitions_match_declared_physical_delays() {
+        for delays in [&[0, 7][..], &[0, 0, 7], &[5, 9, 12]] {
+            for chunk in [1, 7, 64, 257] {
+                let (plan, taps, calls) = branches(delays);
+                let spec = job(&taps, chunk, *delays.last().unwrap());
+                let mut groups = Groups::default();
+                let count = render_taps(
+                    plan,
+                    &spec,
+                    &mut pulse(),
+                    &mut groups,
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+                assert_eq!(count, 1000);
+                assert_eq!(
+                    calls.load(Ordering::Relaxed),
+                    usize::try_from(spec.job_end.div_ceil(u64::from(chunk))).unwrap()
+                        * delays.len()
+                );
+                let expected = pulse().data;
+                assert_eq!(groups.planes.len(), delays.len() + 1);
+                for (i, plane) in groups.planes.iter().enumerate() {
+                    assert_eq!(
+                        plane,
+                        &expected[usize::from(i == 2)],
+                        "delays={delays:?}, chunk={chunk}, plane={i}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subset_nonzero_range_tail_and_budget() {
+        for budget in [135, 136] {
+            let (plan, taps, calls) = branches(&[5, 9, 12]);
+            let selected = [taps[1], taps[0]];
+            let spec = TapRenderSpec {
+                range_start: 122,
+                tail: TailSpec::Known(5),
+                job_end: 1017,
+                scratch_budget: budget,
+                ..job(&selected, 7, 12)
+            };
+            let mut groups = Groups::default();
+            let result = render_taps(
+                plan,
+                &spec,
+                &mut pulse(),
+                &mut groups,
+                &CancellationToken::new(),
+            );
+            if budget == 135 {
+                assert!(result.is_err());
+                assert_eq!(calls.load(Ordering::Relaxed), 0);
+                continue;
+            }
+            assert_eq!(result.unwrap(), 883);
+            assert_eq!(groups.runs[0].0, 122);
+            let mut expected = pulse().data;
+            for channel in &mut expected {
+                channel.extend([0.; 5]);
+            }
+            for (plane, ch) in groups.planes.iter().zip([0, 1, 0]) {
+                assert_eq!(plane, &expected[ch][122..]);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_ports_cancel_and_sink_failure_stop_the_job() {
+        for case in 0..6 {
+            let (plan, mut taps, calls) = branches(&[0, 7]);
+            let cancel = CancellationToken::new();
+            let mut groups = Groups::default();
+            match case {
+                0 => taps[1] = taps[0],
+                1 => taps[0].port = plan.plan().inputs[0].0,
+                2 => taps[0].layout = ChannelLayout::Stereo,
+                3 => cancel.cancel(),
+                4 => groups.fail = Some(1),
+                _ => taps.clear(),
+            }
+            let spec = job(&taps, 64, 7);
+            let result = render_taps(plan, &spec, &mut pulse(), &mut groups, &cancel);
+            assert!(result.is_err());
+            assert_eq!(calls.load(Ordering::Relaxed), if case == 4 { 4 } else { 0 });
+            assert_eq!(groups.runs.len(), usize::from(case == 4));
+        }
+    }
+
+    #[test]
+    fn single_tap_matches_existing_render_pcm_and_time() {
+        let c = chain();
+        let make = || prepared(&c, RealDelay::new(7, Arc::new(AtomicUsize::new(0))));
+        let (_scratch, dest) = Scratch::new("tap-parity");
+        let mut timeline = transport::<u32>(64);
+        play_at(&mut timeline, 0);
+        let captured = Arc::new(Mutex::new(Captured::default()));
+        render(
+            &mut make(),
+            &mut timeline,
+            &spec(&c, (0, 1000), TailSpec::None, (0, 1007), 64),
+            &mut pulse(),
+            capture_output(&dest, Arc::clone(&captured), NO_OVERWRITE),
+            &Progress::new(),
+            &CancellationToken::new(),
+            &mut no_events,
+        )
+        .unwrap();
+        let mut groups = Groups::default();
+        let ports = [TapSpec {
+            port: c.sink_in,
+            layout: ChannelLayout::Stereo,
+        }];
+        render_taps(
+            make(),
+            &job(&ports, 64, 7),
+            &mut pulse(),
+            &mut groups,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let old = captured.lock().unwrap();
+        assert_eq!(old.runs, groups.runs);
+        assert_eq!(old.planes, groups.planes);
+    }
+
+    #[test]
+    fn no_double_compensation_on_mixed_output() {
+        let merge = common::merge();
+        let mut factory = MockFactory::default();
+        for (node, delay) in [(merge.a, 0), (merge.b, 7)] {
+            factory.pending.insert(
+                node,
+                Box::new(RealDelay::new(delay, Arc::new(AtomicUsize::new(0)))),
+            );
+        }
+        let plan = PreparedRender::compile(&validate(&merge.spec), &mut factory, config(64), 8, 8)
+            .unwrap();
+        let ports = [TapSpec {
+            port: merge.sink_in,
+            layout: ChannelLayout::Stereo,
+        }];
+        let mut groups = Groups::default();
+        render_taps(
+            plan,
+            &job(&ports, 64, 7),
+            &mut pulse(),
+            &mut groups,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        for (plane, src) in groups.planes.iter().zip(pulse().data) {
+            assert_eq!(plane.len(), 1000);
+            for (&x, y) in plane.iter().zip(src) {
+                assert!((x - 2. * y).abs() < 1e-7);
+            }
+        }
+    }
+}

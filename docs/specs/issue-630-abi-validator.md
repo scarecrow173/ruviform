@@ -9,7 +9,6 @@ owners: ["scarecrow173"]
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/630"
-    - "docs/discovery/issue-630-abi-validator.md"
     - "docs/designs/issue-630-test-plugin-suite.md"
   changes:
     added:
@@ -21,8 +20,7 @@ relations:
         path: "ci/plugin-abi-validator/tests/run.test.mjs"
       - type: "file"
         path: "evidence/rf630/abi-validator/run.json"
-  implements:
-    - "docs/discovery/issue-630-abi-validator.md"
+  implements: []
   implemented-by:
     - "docs/designs/issue-630-abi-validator.md"
   depends-on:

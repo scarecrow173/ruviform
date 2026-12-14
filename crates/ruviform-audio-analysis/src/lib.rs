@@ -33,7 +33,15 @@
 //! [`WaveformPeaks::peaks`] are non-RT only (allocation).
 
 pub mod level;
+pub mod loudness;
+pub mod loudness_range;
+pub use loudness::{LoudnessMeter, LoudnessReport, LoudnessState};
+pub use loudness_range::{LoudnessRangeMeter, LoudnessRangeReport};
 pub mod peaks;
+pub mod silence;
+pub mod true_peak;
+pub use silence::{SilenceDetector, SilenceRun};
+pub use true_peak::{TruePeak4x, TruePeakReport};
 pub mod spectrum;
 
 pub use level::{ChannelLevel, LevelMeter};

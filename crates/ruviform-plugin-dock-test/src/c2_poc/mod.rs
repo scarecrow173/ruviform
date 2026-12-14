@@ -33,9 +33,12 @@ mod win32;
 pub use input::run as run_input;
 pub use lifecycle::run as run_lifecycle;
 
+use crate::dock_routing::{Delivery, Registry, Route};
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -96,7 +99,7 @@ impl Recorder {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
         }
-        let file = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
+        let file = File::create_new(path).map_err(|e| format!("create {}: {e}", path.display()))?;
         Ok(Self {
             out: BufWriter::new(file),
         })
@@ -160,7 +163,7 @@ impl Recorder {
 
 struct DockShared {
     latest: Mutex<Option<CapturedFrame>>,
-    dib: Mutex<Option<DibState>>,
+    dib: RefCell<Option<Rc<DibState>>>,
     notes: Mutex<Vec<String>>,
     presented_seq: AtomicU64,
     /// Latest `WM_SIZE` client dims — drained by the orchestrator to
@@ -169,24 +172,16 @@ struct DockShared {
     /// Real OS input messages `dock_wndproc` observed — the dock-side
     /// half of the Phase 2 input oracles (the lane drains per case).
     inputs: Mutex<Vec<String>>,
-    /// Phase 2 wire relay — `Some` routes real `WM_KEYDOWN`/`WM_KEYUP`
-    /// on the dock to `HostCommand::SendGuiKey`, the host-surface
-    /// stand-in for what a production C2 dock must do with surface
-    /// input. `None` (Phase 1's lane) records input without relaying.
-    relay: Mutex<Option<Relay>>,
-}
-
-/// Relay target for the Phase 2 input lane — the raw `PluginHost`
-/// pointer is only dereferenced inside `dock_wndproc` on the
-/// orchestrator thread while that thread is inside `pump_messages`,
-/// a point where no other `&mut PluginHost` is live (host commands
-/// are synchronous and never interleave with message dispatch).
-struct Relay {
-    host: *mut PluginHost,
-    handle: PluginHandle,
+    relay: Cell<bool>,
+    route: RefCell<Option<Route>>,
+    queue: RefCell<Vec<input::PendingKey>>,
+    pointer: RefCell<Option<Vec<crate::dock_pointer::Sample>>>,
+    stale_frames: Cell<usize>,
+    stale_inputs: Cell<usize>,
 }
 
 struct DibState {
+    previous: usize,
     bitmap: usize,
     dc: usize,
     bits: *mut u8,
@@ -195,16 +190,66 @@ struct DibState {
     stride: usize,
 }
 
-// SAFETY: `bits` is only dereferenced on the orchestrator thread —
-// WM_PAINT runs there because the window is created and pumped on
-// the same thread.
-unsafe impl Send for DibState {}
+impl Drop for DibState {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Graphics::Gdi::{DeleteDC, DeleteObject, SelectObject};
+        // SAFETY: all three handles belong to this UI-thread allocation.
+        // Restore the stock bitmap before deleting the selected DIB.
+        unsafe {
+            SelectObject(self.dc as _, self.previous as _);
+            DeleteObject(self.bitmap as _);
+            DeleteDC(self.dc as _);
+        }
+    }
+}
 
-static DOCK: AtomicU64 = AtomicU64::new(0); // *const DockShared
+thread_local! {
+    static DOCKS: RefCell<Registry<DockShared>> = RefCell::new(Registry::new());
+}
 
-fn dock_shared() -> Option<&'static DockShared> {
-    let ptr = DOCK.load(Ordering::Relaxed);
-    (ptr != 0).then(|| unsafe { &*(ptr as *const DockShared) })
+fn dock_shared(hwnd: u64) -> Option<Rc<DockShared>> {
+    DOCKS.with(|map| map.borrow().lookup(hwnd))
+}
+
+fn detach_dock(hwnd: u64) {
+    let prior = DOCKS.with(|map| map.borrow_mut().detach(hwnd));
+    if let Some(shared) = prior {
+        shared.invalidate();
+        drop(shared.dib.take());
+    }
+}
+
+impl DockShared {
+    fn invalidate(&self) {
+        self.relay.set(false);
+        if let Some(route) = self.route.borrow_mut().take() {
+            route.retire();
+        }
+        let pending = self.queue.take();
+        if let Some(trace) = self.pointer.take() {
+            self.stale_inputs.set(self.stale_inputs.get() + trace.len());
+        }
+        self.stale_inputs
+            .set(self.stale_inputs.get() + pending.len());
+        self.latest.lock().unwrap().take();
+        self.presented_seq.store(0, Ordering::Relaxed);
+    }
+
+    fn accepts(&self, incoming: Option<&Route>) -> bool {
+        self.route
+            .borrow()
+            .as_ref()
+            .zip(incoming)
+            .is_some_and(|(active, item)| active.accepts(item))
+    }
+
+    fn accepts_frame(&self, frame: &CapturedFrame) -> bool {
+        if self.accepts(frame.route.as_ref()) {
+            return true;
+        }
+        self.stale_frames.set(self.stale_frames.get() + 1);
+        false
+    }
 }
 
 unsafe extern "system" fn dock_wndproc(
@@ -214,26 +259,28 @@ unsafe extern "system" fn dock_wndproc(
     lparam: isize,
 ) -> isize {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_MOVE, WM_PAINT,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_MOVE, WM_NCDESTROY, WM_PAINT,
         WM_SETTINGCHANGE, WM_SIZE,
     };
-    // Phase 2: record every input-relevant message the dock receives
-    // and forward key events through the wire relay when installed —
-    // recording is unconditional, relaying is opt-in per lane.
+    if msg == WM_NCDESTROY {
+        detach_dock(hwnd as u64);
+        return unsafe { win32::def_window_proc(hwnd, msg, wparam, lparam) };
+    }
+    // Creation and teardown dispatch can run outside the registration.
+    let Some(shared) = dock_shared(hwnd as u64) else {
+        return unsafe { win32::def_window_proc(hwnd, msg, wparam, lparam) };
+    };
     input::observe_dock_input(hwnd as u64, msg, wparam, lparam);
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
-            let Some(shared) = dock_shared() else {
-                return unsafe { win32::def_window_proc(hwnd, msg, wparam, lparam) };
-            };
             let mut ps = windows_sys::Win32::Graphics::Gdi::PAINTSTRUCT::default();
             // SAFETY: `ps` valid out-param; `hwnd` is ours.
             let hdc = unsafe { windows_sys::Win32::Graphics::Gdi::BeginPaint(hwnd, &raw mut ps) };
             if hdc.is_null() {
                 return 0;
             }
-            paint_frame(shared, hdc as usize);
+            paint_frame(&shared, hdc as usize);
             // SAFETY: paired with BeginPaint.
             unsafe {
                 windows_sys::Win32::Graphics::Gdi::EndPaint(hwnd, &raw const ps);
@@ -241,7 +288,7 @@ unsafe extern "system" fn dock_wndproc(
             0
         }
         WM_SIZE | WM_MOVE | WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
-            if let Some(shared) = dock_shared() {
+            {
                 if msg == WM_SIZE {
                     // LOWORD/HIWORD of lparam = new client w/h.
                     let lp = lparam as u32;
@@ -260,12 +307,6 @@ unsafe extern "system" fn dock_wndproc(
                 }
             }
             unsafe { win32::def_window_proc(hwnd, msg, wparam, lparam) }
-        }
-        WM_DESTROY => {
-            unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
-            }
-            0
         }
         _ => unsafe { win32::def_window_proc(hwnd, msg, wparam, lparam) },
     }
@@ -290,27 +331,29 @@ fn paint_frame(shared: &DockShared, hdc: usize) {
         fill_background(hdc);
         return;
     };
+    if !shared.accepts_frame(&frame) {
+        fill_background(hdc);
+        return;
+    }
     let (w, h) = (frame.width, frame.height);
-    if w == 0 || h == 0 {
+    if w == 0
+        || h == 0
+        || w > i32::MAX as u32
+        || h > i32::MAX as u32
+        || (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+            != Some(frame.bgra.len())
+    {
         return;
     }
     let need_rebuild = shared
         .dib
-        .lock()
-        .unwrap()
+        .borrow()
         .as_ref()
         .is_none_or(|d| d.width != w || d.height != h);
     if need_rebuild {
-        let mut dib_slot = shared.dib.lock().unwrap();
-        if let Some(old) = dib_slot.take() {
-            // SAFETY: objects created by this module on this thread;
-            // the mem DC is deleted with its bitmap still selected —
-            // bounded leak, test-only lane.
-            unsafe {
-                DeleteDC(old.dc as HDC);
-                DeleteObject(old.bitmap as _);
-            }
-        }
+        drop(shared.dib.take());
         let mut bmi = windows_sys::Win32::Graphics::Gdi::BITMAPINFO::default();
         bmi.bmiHeader.biSize =
             u32::try_from(size_of::<windows_sys::Win32::Graphics::Gdi::BITMAPINFOHEADER>())
@@ -323,6 +366,9 @@ fn paint_frame(shared: &DockShared, hdc: usize) {
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
         // SAFETY: null HWND → screen DC supplies the pixel format.
         let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
+        if screen_dc.is_null() {
+            return;
+        }
         let mem_dc = unsafe { CreateCompatibleDC(screen_dc) };
         if mem_dc.is_null() {
             unsafe {
@@ -346,15 +392,24 @@ fn paint_frame(shared: &DockShared, hdc: usize) {
         }
         if bitmap.is_null() || bits.is_null() {
             unsafe {
+                if !bitmap.is_null() {
+                    DeleteObject(bitmap);
+                }
                 DeleteDC(mem_dc);
             }
             return;
         }
         // SAFETY: `bitmap` is our live DIB; `mem_dc` a live DC.
-        unsafe {
-            SelectObject(mem_dc, bitmap);
+        let previous = unsafe { SelectObject(mem_dc, bitmap) };
+        if previous.is_null() {
+            unsafe {
+                DeleteObject(bitmap);
+                DeleteDC(mem_dc);
+            }
+            return;
         }
-        *dib_slot = Some(DibState {
+        let fresh = Rc::new(DibState {
+            previous: previous as usize,
             bitmap: bitmap as usize,
             dc: mem_dc as usize,
             bits: bits.cast::<u8>(),
@@ -362,22 +417,32 @@ fn paint_frame(shared: &DockShared, hdc: usize) {
             height: h,
             stride: w as usize * 4,
         });
+        if !shared.accepts_frame(&frame) {
+            return;
+        }
+        drop(shared.dib.replace(Some(fresh)));
+    }
+    // Pin this DC across any reentrant dispatch without borrowing the slot.
+    let Some(dib) = shared.dib.borrow().clone() else {
+        return;
+    };
+    if dib.width != w || dib.height != h {
+        return;
     }
     {
-        let dib = shared.dib.lock().unwrap();
-        if let Some(d) = dib.as_ref() {
-            let row_bytes = w as usize * 4;
-            for y in 0..h as usize {
-                let src = &frame.bgra[y * row_bytes..(y + 1) * row_bytes];
-                // SAFETY: `src` and the DIB row are both `row_bytes`
-                // long and non-overlapping.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        src.as_ptr(),
-                        d.bits.add(y * d.stride),
-                        row_bytes,
-                    );
-                }
+        // SAFETY: synchronize earlier GDI operations on this UI thread
+        // before CPU writes to the shared DIB memory.
+        if unsafe { windows_sys::Win32::Graphics::Gdi::GdiFlush() } == 0 {
+            return;
+        }
+        let d = &dib;
+        let row_bytes = w as usize * 4;
+        for y in 0..h as usize {
+            let src = &frame.bgra[y * row_bytes..(y + 1) * row_bytes];
+            // SAFETY: `src` and the DIB row are both `row_bytes`
+            // long and non-overlapping.
+            unsafe {
+                std::ptr::copy_nonoverlapping(src.as_ptr(), d.bits.add(y * d.stride), row_bytes);
             }
         }
     }
@@ -387,12 +452,12 @@ fn paint_frame(shared: &DockShared, hdc: usize) {
     // SAFETY: `client` valid out-param; `owner` may be null.
     if !owner.is_null()
         && unsafe { GetClientRect(owner, &raw mut client) } != 0
-        && let Some(dib) = shared.dib.lock().unwrap().as_ref()
+        && shared.accepts_frame(&frame)
     {
         // SAFETY: both DCs live for the call's duration.
         unsafe {
             SetStretchBltMode(hdc as HDC, HALFTONE);
-            StretchBlt(
+            if StretchBlt(
                 hdc as HDC,
                 0,
                 0,
@@ -404,10 +469,13 @@ fn paint_frame(shared: &DockShared, hdc: usize) {
                 i32::try_from(dib.width).unwrap_or(0),
                 i32::try_from(dib.height).unwrap_or(0),
                 SRCCOPY,
-            );
+            ) != 0
+                && shared.accepts_frame(&frame)
+            {
+                shared.presented_seq.store(frame.seq, Ordering::Relaxed);
+            }
         }
     }
-    shared.presented_seq.store(frame.seq, Ordering::Relaxed);
 }
 
 /// Opaque stand-in fill for the no-frame state — keeps the dock a
@@ -437,23 +505,26 @@ fn fill_background(hdc: usize) {
 
 struct Dock {
     window: DockWindow,
-    shared: &'static DockShared,
+    shared: Rc<DockShared>,
 }
 
 impl Dock {
     fn create(x: i32, y: i32, w: i32, h: i32) -> Result<Self, String> {
-        let shared: &'static DockShared = Box::leak(Box::new(DockShared {
+        let shared = Rc::new(DockShared {
             latest: Mutex::new(None),
-            dib: Mutex::new(None),
+            dib: RefCell::new(None),
             notes: Mutex::new(Vec::new()),
             presented_seq: AtomicU64::new(0),
             pending_size: Mutex::new(None),
             inputs: Mutex::new(Vec::new()),
-            relay: Mutex::new(None),
-        }));
-        DOCK.store(std::ptr::from_ref(shared) as u64, Ordering::Relaxed);
-        // SAFETY: `dock_wndproc` is a valid WNDPROC touching only the
-        // leaked `DockShared`.
+            relay: Cell::new(false),
+            route: RefCell::new(None),
+            queue: RefCell::new(Vec::new()),
+            pointer: RefCell::new(None),
+            stale_frames: Cell::new(0),
+            stale_inputs: Cell::new(0),
+        });
+        // SAFETY: the creating thread owns registration, dispatch and teardown.
         let window = unsafe {
             DockWindow::create(
                 "RuviformC2PocDock",
@@ -465,6 +536,9 @@ impl Dock {
                 dock_wndproc,
             )?
         };
+        if !DOCKS.with(|map| map.borrow_mut().attach(window.hwnd, Rc::clone(&shared))) {
+            return Err("duplicate dock registration".to_owned());
+        }
         win32::show_window(window.hwnd, win32::SHOW_SHOW);
         // Topmost measurement surface — the dock-pixel oracle reads
         // the screen rect, which any overlapping user window would
@@ -486,14 +560,26 @@ impl Dock {
     /// Pushes the newest captured frame into the present slot and
     /// repaints — the deterministic present path.
     fn present(&self, frame: CapturedFrame) {
+        if !self.shared.accepts_frame(&frame) {
+            return;
+        }
         if let Ok(mut slot) = self.shared.latest.lock() {
             *slot = Some(frame);
         }
-        win32::invalidate_now(self.hwnd());
+        // InvalidateRect(NULL, ..) would invalidate the entire desktop.
+        let hwnd = self.hwnd();
+        if hwnd != 0 {
+            win32::invalidate_now(hwnd);
+        }
     }
 
     fn hwnd(&self) -> u64 {
-        self.window.hwnd
+        let id = self.window.hwnd;
+        if DOCKS.with(|map| map.borrow().owns(id, &self.shared)) {
+            id
+        } else {
+            0
+        }
     }
 
     /// Drains the newest `WM_SIZE` client dims, if any.
@@ -516,21 +602,63 @@ impl Dock {
             .unwrap_or_default()
     }
 
-    /// Installs the Phase 2 key relay — real dock `WM_KEYDOWN`/
-    /// `WM_KEYUP` forward to `SendGuiKey` on `handle`.
-    fn set_relay(&self, host: &mut PluginHost, handle: PluginHandle) {
-        if let Ok(mut slot) = self.shared.relay.lock() {
-            *slot = Some(Relay {
-                host: std::ptr::from_mut(host),
-                handle,
-            });
+    fn finish(self) -> Result<serde_json::Value, String> {
+        let shared = Rc::clone(&self.shared);
+        drop(self);
+        let (registered, released) = DOCKS.with(|map| {
+            let registry = map.borrow();
+            (registry.registered, registry.released)
+        });
+        if registered != released
+            || shared.route.borrow().is_some()
+            || shared.dib.borrow().is_some()
+        {
+            return Err(format!(
+                "dock teardown incomplete: registered={registered} released={released}"
+            ));
         }
+        Ok(
+            serde_json::json!({"registered":registered,"released":released,
+            "discarded_frames": shared.stale_frames.get(), "discarded_inputs":shared.stale_inputs.get()}),
+        )
     }
 
-    /// Removes the relay — later input is recorded but not forwarded.
+    fn bind(&self, handle: PluginHandle) -> Route {
+        self.shared.invalidate();
+        let route = Route::begin(handle, self.hwnd());
+        self.shared.route.replace(Some(route.clone()));
+        route
+    }
+
+    fn capture(&self, handle: PluginHandle, target: u64) -> Result<WgcCapture, String> {
+        if self.hwnd() == 0 {
+            return Err("dock already destroyed".to_owned());
+        }
+        let route = self.bind(handle);
+        let result = WgcCapture::start_routed(target, Some(route));
+        if result.is_err() {
+            self.shared.invalidate();
+        }
+        result
+    }
+
+    fn set_relay(&self, handle: PluginHandle) {
+        self.bind(handle);
+        self.shared.relay.set(true);
+    }
+
     fn clear_relay(&self) {
-        if let Ok(mut slot) = self.shared.relay.lock() {
-            *slot = None;
+        self.shared.relay.set(false);
+        self.shared.invalidate();
+    }
+}
+
+impl Drop for Dock {
+    fn drop(&mut self) {
+        // WM_CLOSE may already have destroyed this window and the OS may
+        // have reused its numeric value for a different registration.
+        if self.hwnd() == 0 {
+            self.window.hwnd = 0;
         }
     }
 }
@@ -897,8 +1025,12 @@ fn audio_block(host: &mut PluginHost, handle: PluginHandle, call: u32) -> BlockO
 /// Never in practice — the `unwrap`s inside are on
 /// infallible-by-construction values (fixed buffer views,
 /// `ProcessConfig` bounds already validated).
-#[expect(clippy::too_many_lines)]
 pub fn run(evidence_path: &Path) -> Result<i32, String> {
+    capture::checked_run(evidence_path, run_capture)
+}
+
+#[expect(clippy::too_many_lines)]
+fn run_capture(evidence_path: &Path) -> Result<i32, String> {
     let mut rec = Recorder::create(evidence_path)?;
 
     // -- environment -----------------------------------------------------
@@ -1021,7 +1153,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         bail_all(&mut rec, "Fail", &format!("register_out_of_process: {e}"));
         return Ok(0);
     }
-    let handle = match instantiate(&mut host, descriptor.id) {
+    let (handle, runner_pid) = match instantiate(&mut host, descriptor.id) {
         Ok(h) => h,
         Err(e) => {
             bail_all(&mut rec, "Fail", &format!("Instantiate: {e}"));
@@ -1127,8 +1259,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
 
     // -- locate container + editor child HWNDs -------------------------
     let container = poll_until(Duration::from_secs(10), Duration::from_millis(50), || {
-        let found = win32::find_all_by_class(CONTAINER_CLASS);
-        (found.len() == 1).then_some(found[0])
+        win32::container(runner_pid)
     });
     let Some((container, _)) = container else {
         rec.row_json(
@@ -1144,7 +1275,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         return Ok(0);
     };
     let editor = poll_until(Duration::from_secs(10), Duration::from_millis(50), || {
-        win32::find_child_by_class(container, EDITOR_CLASS)
+        win32::editor(container, runner_pid)
     });
     let Some((editor, _)) = editor else {
         rec.row_json(
@@ -1201,7 +1332,8 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
     case_c1_1(&mut host, handle, descriptor.id, &mut rec);
 
     // ================= C1.2 — capture → dock ==========================
-    let mut capture = case_c1_2(&dock, container, editor, &mut rec);
+    let mut capture = case_c1_2(&dock, handle, container, editor, &mut rec);
+    capture::ensure_clean()?;
 
     // Fail-fast (§5.7): without a working capture path the pixel
     // cases cannot run — record NotRun, not fabricated verdicts.
@@ -1220,7 +1352,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         }
         teardown(&mut host, handle, &mut rec);
         if let Some(cap) = capture.take() {
-            cap.stop();
+            cap.stop()?;
         }
         return Ok(0);
     }
@@ -1290,6 +1422,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
 
     // ================= C1.3 — live update + latency ===================
     capture = case_c1_3(&mut host, handle, &dock, capture, &mut rec);
+    capture::ensure_clean()?;
 
     // ================= C1.4 — non-exposure ============================
     case_c1_4(
@@ -1303,10 +1436,27 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
 
     // ================= C1.5 — identity + stale ========================
     if let Some(cap) = capture.take() {
-        cap.stop();
+        cap.stop()?;
     }
-    let capture = case_c1_5(&mut host, handle, &dock, gui_handle, &mut rec);
-    let container = win32::find_window_by_class(CONTAINER_CLASS).unwrap_or(container);
+    let capture = case_c1_5(&mut host, handle, &dock, gui_handle, runner_pid, &mut rec);
+    capture::ensure_clean()?;
+    let Some(container) =
+        win32::container(runner_pid).filter(|&c| win32::editor(c, runner_pid).is_some())
+    else {
+        for case in ["C1.6", "C1.7"] {
+            rec.row_json(
+                case,
+                "all",
+                "Required",
+                "NotRun",
+                None,
+                serde_json::json!({"runner_pid":runner_pid}),
+                "reopened fixture HWNDs not uniquely attributable",
+            );
+        }
+        teardown(&mut host, handle, &mut rec);
+        return Ok(1);
+    };
 
     // ================= C1.6 — resize ==================================
     case_c1_6(
@@ -1314,7 +1464,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         handle,
         &dock,
         container,
-        editor,
+        runner_pid,
         capture.as_ref(),
         &mut rec,
     );
@@ -1357,7 +1507,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
 
     teardown(&mut host, handle, &mut rec);
     if let Some(cap) = capture {
-        cap.stop();
+        cap.stop()?;
     }
     rec.row_json(
         "lane",
@@ -1365,7 +1515,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         "Required",
         "Pass",
         None,
-        serde_json::json!({}),
+        serde_json::json!({"routing": dock.finish()?}),
         "C1.1–C1.7 sequence finished; verdicts are per-case rows",
     );
     Ok(0)
@@ -1387,12 +1537,22 @@ fn bail_all(rec: &mut Recorder, verdict: &str, reason: &str) {
 
 /// `Instantiate` with the bounded `SpawnFailed{Timeout}` retry the
 /// `real_dock` lane established (rf#841 signature).
-fn instantiate(host: &mut PluginHost, plugin_id: &str) -> Result<PluginHandle, String> {
+fn instantiate(host: &mut PluginHost, plugin_id: &str) -> Result<(PluginHandle, u32), String> {
     for attempt in 0..=3 {
+        let before = win32::fixture_runners()?;
         match host.execute(HostCommand::Instantiate {
             plugin_id: plugin_id.to_owned(),
         }) {
-            Ok(HostReply::Instantiated { handle }) => return Ok(handle),
+            Ok(HostReply::Instantiated { handle }) => {
+                let pid = win32::fixture_runners().and_then(|after| {
+                    crate::dock_routing::new_runner(&before, &after)
+                        .ok_or_else(|| "dedicated fixture PID absent or ambiguous".to_string())
+                });
+                if pid.is_err() {
+                    let _ = host.execute(HostCommand::Destroy { handle });
+                }
+                return pid.map(|id| (handle, id));
+            }
             Ok(other) => return Err(format!("Instantiate replied {other:?}")),
             Err(HostError::SpawnFailed {
                 cause: ruviform_plugin_core::FailureCause::Timeout,
@@ -1497,7 +1657,7 @@ fn case_c1_1_negative(
     plugin_id: &str,
     rec: &mut Recorder,
 ) {
-    let handle_b = match instantiate(host, plugin_id) {
+    let (handle_b, _) = match instantiate(host, plugin_id) {
         Ok(h) => h,
         Err(e) => {
             rec.row_json(
@@ -1571,7 +1731,13 @@ fn case_c1_1_negative(
 }
 
 #[expect(clippy::too_many_lines)]
-fn case_c1_2(dock: &Dock, container: u64, editor: u64, rec: &mut Recorder) -> Option<WgcCapture> {
+fn case_c1_2(
+    dock: &Dock,
+    handle: PluginHandle,
+    container: u64,
+    editor: u64,
+    rec: &mut Recorder,
+) -> Option<WgcCapture> {
     // Child-side rasters first (diagnostic axes, no dependence on
     // capture backend).
     let editor_print = print_window_capture(editor).ok();
@@ -1582,7 +1748,7 @@ fn case_c1_2(dock: &Dock, container: u64, editor: u64, rec: &mut Recorder) -> Op
     let container_print_frac = container_print.as_ref().map(green_fraction);
 
     // WGC primary backend.
-    let capture = match WgcCapture::start(container) {
+    let capture = match dock.capture(handle, container) {
         Ok(c) => c,
         Err(e) => {
             rec.row_json(
@@ -1612,7 +1778,7 @@ fn case_c1_2(dock: &Dock, container: u64, editor: u64, rec: &mut Recorder) -> Op
             serde_json::json!({"error": err, "frames": sink.frame_count()}),
             "no WGC frame within 8s",
         );
-        capture.stop();
+        capture.stop().ok()?;
         return None;
     };
     let first_at = sink.first_frame_at.lock().ok().and_then(|f| *f);
@@ -1774,23 +1940,52 @@ fn dwm_arm(dock: &Dock, container: u64, rec: &mut Recorder) -> serde_json::Value
     }
 }
 
+/// A control can receive `WM_CLOSE` while a sibling is still pumping.
+/// Keep the control separate from the real dock registry and invalidate
+/// its owner on `WM_NCDESTROY`, before the numeric HWND can be reused.
+struct ForeignWindow {
+    window: DockWindow,
+    owner: Rc<()>,
+}
+
+thread_local! {
+    static CONTROLS: RefCell<Registry<()>> = RefCell::new(Registry::new());
+}
+
+impl ForeignWindow {
+    fn create(class: &str, title: &str, x: i32, y: i32, w: i32, h: i32) -> Result<Self, String> {
+        // SAFETY: the control procedure has the WNDPROC ABI and retains no pointers.
+        let window = unsafe { DockWindow::create(class, title, x, y, w, h, foreign_wndproc) }?;
+        let owner = Rc::new(());
+        if !CONTROLS.with(|controls| controls.borrow_mut().attach(window.hwnd, Rc::clone(&owner))) {
+            return Err("duplicate control window".into());
+        }
+        Ok(Self { window, owner })
+    }
+
+    fn hwnd(&self) -> Option<u64> {
+        let id = self.window.hwnd;
+        CONTROLS
+            .with(|controls| controls.borrow().owns(id, &self.owner))
+            .then_some(id)
+    }
+}
+
+impl Drop for ForeignWindow {
+    fn drop(&mut self) {
+        if self.hwnd().is_none() {
+            self.window.hwnd = 0;
+        }
+    }
+}
+
 /// Foreign-window negative control — creates an unrelated window,
 /// captures its screen rect, and records its signature vs the dock's.
 /// Returns the foreign window's green fraction.
 fn foreign_control(dock: &Dock, rec: &mut Recorder) -> Option<f64> {
     // Place a small foreign window on the primary monitor away from
     // the dock — its content is whatever DefWindowProc paints.
-    let foreign = unsafe {
-        DockWindow::create(
-            "RuviformC2PocForeign",
-            "RF1242 foreign",
-            60,
-            60,
-            220,
-            160,
-            foreign_wndproc,
-        )
-    };
+    let foreign = ForeignWindow::create("RuviformC2PocForeign", "RF1242 foreign", 60, 60, 220, 160);
     let Ok(foreign) = foreign else {
         rec.row_json(
             "C1.2",
@@ -1803,9 +1998,13 @@ fn foreign_control(dock: &Dock, rec: &mut Recorder) -> Option<f64> {
         );
         return None;
     };
-    win32::show_window(foreign.hwnd, win32::SHOW_SHOW);
+    if let Some(hwnd) = foreign.hwnd() {
+        win32::show_window(hwnd, win32::SHOW_SHOW);
+    }
     settle(200);
-    let shot = screen_capture_client(foreign.hwnd).ok();
+    let shot = foreign
+        .hwnd()
+        .and_then(|hwnd| screen_capture_client(hwnd).ok());
     let frac = shot.as_ref().map(green_fraction);
     let sig = shot.as_ref().map(pixel_signature);
     let dock_sig = screen_capture_client(dock.hwnd())
@@ -1841,12 +2040,9 @@ unsafe extern "system" fn foreign_wndproc(
     wparam: usize,
     lparam: isize,
 ) -> isize {
-    use windows_sys::Win32::UI::WindowsAndMessaging::WM_DESTROY;
-    if msg == WM_DESTROY {
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
-        }
-        return 0;
+    if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_NCDESTROY {
+        // WM_QUIT belongs to the owning thread, never to a control window.
+        CONTROLS.with(|controls| controls.borrow_mut().detach(hwnd as u64));
     }
     unsafe { win32::def_window_proc(hwnd, msg, wparam, lparam) }
 }
@@ -2229,9 +2425,9 @@ fn case_c1_3(
     // capture-lifecycle constraint this case exists to surface.
     if resume.is_none() {
         if let Some(old) = capture.take() {
-            old.stop();
+            old.stop().ok()?;
         }
-        if let Ok(nc) = WgcCapture::start(target_hwnd) {
+        if let Ok(nc) = dock.capture(handle, target_hwnd) {
             let nsink = Arc::clone(nc.sink());
             if let Some((frame, d)) =
                 poll_until(Duration::from_secs(8), Duration::from_millis(50), || {
@@ -2607,11 +2803,12 @@ fn case_c1_5(
     handle: PluginHandle,
     dock: &Dock,
     gui_before: GuiHandle,
+    runner_pid: u32,
     rec: &mut Recorder,
 ) -> Option<WgcCapture> {
     // Identity facts before regeneration.
-    let container_before = win32::find_window_by_class(CONTAINER_CLASS);
-    let editor_before = container_before.and_then(|c| win32::find_child_by_class(c, EDITOR_CLASS));
+    let container_before = win32::container(runner_pid);
+    let editor_before = container_before.and_then(|c| win32::editor(c, runner_pid));
     let title_before = editor_before.map(win32::window_text).unwrap_or_default();
 
     // Foreign overlay — the container is first moved to a *visible*
@@ -2623,7 +2820,7 @@ fn case_c1_5(
     // container's own surface.
     let mut overlay_clean = false;
     let mut overlay_oracle = "not-run";
-    let mut overlay_frame_fresh = false;
+    let mut delivery = Delivery::default();
     let mut foreign = None;
     if let Some(cb) = container_before {
         let _ = win32::set_window_pos(
@@ -2644,33 +2841,36 @@ fn case_c1_5(
         });
         let fw = (c_rect.width() * 6 / 10).max(80);
         let fh = (c_rect.height() * 6 / 10).max(80);
-        let f = unsafe {
-            DockWindow::create(
-                "RuviformC2PocForeign2",
-                "RF1242 foreign overlay",
-                c_rect.left + c_rect.width() / 5,
-                c_rect.top + c_rect.height() / 5,
-                fw,
-                fh,
-                foreign_wndproc,
-            )
-        };
-        if let Ok(foreign_win) = &f {
-            win32::show_window(foreign_win.hwnd, win32::SHOW_SHOW);
+        let f = ForeignWindow::create(
+            "RuviformC2PocForeign2",
+            "RF1242 foreign overlay",
+            c_rect.left + c_rect.width() / 5,
+            c_rect.top + c_rect.height() / 5,
+            fw,
+            fh,
+        );
+        if let Ok(foreign_win) = &f
+            && let Some(hwnd) = foreign_win.hwnd()
+        {
+            win32::show_window(hwnd, win32::SHOW_SHOW);
             settle(300);
             // Fresh-frame oracle on the real capture path: repaint
             // the container under the foreign overlap and read the
             // newest delivered frame.
             if let Ok(tmp) = WgcCapture::start(cb) {
                 let tsink = Arc::clone(tmp.sink());
-                let seq0 = tsink.frame_count();
+                delivery.overlay_start = tsink.frame_count();
                 let _ = repaint_burst(&tsink, cb, Duration::from_millis(600));
-                overlay_frame_fresh = tsink.frame_count() > seq0;
                 if let Some(fr) = tsink.latest() {
+                    delivery.overlay_frame = Some(fr.seq);
                     overlay_clean = green_fraction(&captured_to_pixel(&fr)) > 0.4;
-                    overlay_oracle = "wgc-fresh-frame";
+                    overlay_oracle = if delivery.fresh_overlay() {
+                        "wgc-fresh-frame"
+                    } else {
+                        "wgc-stale-frame"
+                    };
                 }
-                tmp.stop();
+                tmp.stop().ok()?;
             }
             if overlay_oracle == "not-run"
                 && let Ok(px) = print_window_capture(cb)
@@ -2689,16 +2889,18 @@ fn case_c1_5(
     // oracle must NOT see editor-green (identity discrimination).
     let mut foreign_capture_clean = false;
     if let Some(f) = &foreign
-        && let Ok(fc) = WgcCapture::start(f.hwnd)
+        && let Some(hwnd) = f.hwnd()
+        && let Ok(fc) = WgcCapture::start(hwnd)
     {
         let fsink = Arc::clone(fc.sink());
         let fframe = poll_until(Duration::from_secs(5), Duration::from_millis(50), || {
             fsink.latest()
         });
         if let Some((fr, _)) = fframe {
-            foreign_capture_clean = green_fraction(&captured_to_pixel(&fr)) < 0.1;
+            foreign_capture_clean =
+                f.hwnd() == Some(hwnd) && green_fraction(&captured_to_pixel(&fr)) < 0.1;
         }
-        fc.stop();
+        fc.stop().ok()?;
     }
     drop(foreign);
 
@@ -2706,8 +2908,9 @@ fn case_c1_5(
     let _ = host.execute(HostCommand::CloseGui { handle });
     settle(300);
     let container_gone = poll_until(Duration::from_secs(5), Duration::from_millis(50), || {
-        win32::find_window_by_class(CONTAINER_CLASS)
-            .is_none()
+        win32::find_all_by_class(CONTAINER_CLASS)
+            .into_iter()
+            .all(|hwnd| win32::window_pid(hwnd) != runner_pid)
             .then_some(())
     });
     let reopen_t0 = Instant::now();
@@ -2728,12 +2931,12 @@ fn case_c1_5(
         Err(e) => format!("Err({e})"),
     };
     let container_after = poll_until(Duration::from_secs(10), Duration::from_millis(50), || {
-        win32::find_all_by_class(CONTAINER_CLASS).into_iter().next()
+        win32::container(runner_pid)
     });
     let (container_after, _) = container_after.unwrap_or((0, Duration::ZERO));
     let editor_after = if container_after != 0 {
         poll_until(Duration::from_secs(10), Duration::from_millis(50), || {
-            win32::find_child_by_class(container_after, EDITOR_CLASS)
+            win32::editor(container_after, runner_pid)
         })
         .map(|(e, _)| e)
     } else {
@@ -2757,7 +2960,7 @@ fn case_c1_5(
     let mut new_capture = None;
     let mut stale_ms = None;
     if container_after != 0
-        && let Ok(cap) = WgcCapture::start(container_after)
+        && let Ok(cap) = dock.capture(handle, container_after)
     {
         let sink = Arc::clone(cap.sink());
         if let Some((frame, _latency)) =
@@ -2766,12 +2969,17 @@ fn case_c1_5(
             })
         {
             stale_ms = Some(reopen_t0.elapsed().as_secs_f64() * 1000.0);
+            delivery.reopened_frame = Some(frame.seq);
+            delivery.reopened_green = Some(green_fraction(&captured_to_pixel(&frame)));
             dock.present(frame);
             settle(120);
         }
         new_capture = Some(cap);
     }
-    let hwnd_changed = container_before != Some(container_after) || container_after == 0;
+    delivery.presented = dock.shared.presented_seq.load(Ordering::Relaxed);
+    let overlay_frame_fresh = delivery.fresh_overlay();
+    let hwnd_changed =
+        container_before.is_some_and(|before| before != container_after && container_after != 0);
     // Attach-generation token — parsed from the fixture title, not
     // inferred from string inequality (the events log suffix can
     // differ independently of the generation).
@@ -2790,7 +2998,8 @@ fn case_c1_5(
         && container_after != 0
         && overlay_clean
         && foreign_capture_clean
-        && new_capture.is_some()
+        && delivery.confirmed()
+        && container_gone.is_some()
         && hwnd_changed;
     rec.row_json(
         "C1.5",
@@ -2817,6 +3026,11 @@ fn case_c1_5(
             "foreign_overlay_clean": overlay_clean,
             "foreign_overlay_oracle": overlay_oracle,
             "foreign_overlay_frame_fresh": overlay_frame_fresh,
+            "overlay_start_seq": delivery.overlay_start,
+            "overlay_copied_seq": delivery.overlay_frame,
+            "reopened_copied_seq": delivery.reopened_frame,
+            "reopened_green_fraction": delivery.reopened_green,
+            "reopened_presented_seq": delivery.presented,
             "foreign_wgc_not_editor": foreign_capture_clean,
             "stale_ms_reopen_to_first_frame": stale_ms,
             "capture_restarted": new_capture.is_some(),
@@ -2850,7 +3064,7 @@ fn case_c1_6(
     handle: PluginHandle,
     dock: &Dock,
     container: u64,
-    _editor: u64,
+    runner_pid: u32,
     capture: Option<&WgcCapture>,
     rec: &mut Recorder,
 ) {
@@ -2968,8 +3182,8 @@ fn case_c1_6(
         let latency_ms = changed.map(|(_, d)| d.as_secs_f64() * 1000.0);
         let frame_dims = sink.latest().map(|f| [f.width, f.height]);
         // Geometry receipt — editor child window size.
-        let editor_rect = win32::find_child_by_class(container, EDITOR_CLASS)
-            .and_then(|e| win32::window_rect(e).ok());
+        let editor_rect =
+            win32::editor(container, runner_pid).and_then(|e| win32::window_rect(e).ok());
         let editor_size = editor_rect.map(|r| [r.width(), r.height()]);
         // Dock pixel dims after present.
         if let Some(f) = sink.latest() {
@@ -3296,4 +3510,125 @@ fn case_c1_7(
         "uniform-DPI environment observed — DPI-mixed sub-case requires per-monitor differing scale factors",
     );
     let _ = dpis;
+}
+
+// This is an explicit desktop test, not part of a headless success count.
+// Posted keys check routing, not physical input. The frame markers here are
+// synthetic; the release WGC / ABI lanes are still independent obligations.
+#[cfg(test)]
+mod native_routes {
+    use super::*;
+
+    fn marker(route: &Route, green: bool, side: u32) -> CapturedFrame {
+        let pixel = if green {
+            [0, 255, 0, 255]
+        } else {
+            [255, 0, 0, 255]
+        };
+        CapturedFrame {
+            route: Some(route.clone()),
+            width: side,
+            height: side,
+            bgra: pixel.repeat((side * side) as usize),
+            seq: 1,
+        }
+    }
+
+    fn assert_color(dock: &Dock, green: bool) {
+        let seen = poll_until(Duration::from_secs(2), Duration::from_millis(30), || {
+            let shot = screen_capture_client(dock.hwnd()).ok()?;
+            let ratio = if green {
+                green_fraction(&shot)
+            } else {
+                color_fraction(&shot, |r, g, b| b > 150 && b > g + 60 && b > r + 60)
+            };
+            (ratio > 0.95).then_some(())
+        });
+        assert!(seen.is_some(), "expected green={green} marker");
+    }
+
+    #[test]
+    #[ignore = "Windows desktop; creates two hidden controls"]
+    fn foreign_controls_do_not_quit_the_shared_pump() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE;
+        let new =
+            || ForeignWindow::create("RuviformC2PocForeign", "control", 0, 0, 100, 100).unwrap();
+        let a = new();
+        let b = new();
+        let keep = b.hwnd().unwrap();
+        assert!(win32::post_message(a.hwnd().unwrap(), WM_CLOSE, 0, 0));
+        assert!(win32::pump_messages());
+        assert_eq!(a.hwnd(), None);
+        drop(a);
+        assert_eq!(b.hwnd(), Some(keep));
+        assert!(win32::is_window(keep));
+        drop(b);
+        assert!(win32::pump_messages());
+        assert!(!win32::is_window(keep));
+        CONTROLS.with(|map| {
+            let controls = map.borrow();
+            assert_eq!(controls.registered, controls.released);
+        });
+    }
+
+    #[test]
+    #[ignore = "interactive Windows desktop, two visible non-overlapping windows"]
+    fn two_docks_recreate_one_and_keep_the_other_pumping() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE;
+        let a = Dock::create(40, 60, 260, 180).unwrap();
+        let b = Dock::create(360, 60, 260, 180).unwrap();
+        let handle = PluginHandle::new(1, 0);
+        let old = a.bind(handle);
+        let keep = b.bind(PluginHandle::new(2, 0));
+        a.present(marker(&old, true, 24));
+        b.present(marker(&keep, false, 24));
+        assert_color(&a, true);
+        assert_color(&b, false);
+        a.set_relay(handle);
+        let weak = Rc::downgrade(&a.shared);
+        assert!(win32::post_message(
+            a.hwnd(),
+            win32::WM_KEYDOWN_MSG,
+            0x41,
+            1
+        ));
+        assert!(win32::post_message(a.hwnd(), WM_CLOSE, 0, 0));
+        settle(80);
+        assert_eq!(a.hwnd(), 0);
+        assert_eq!(a.shared.stale_inputs.get(), 1);
+        assert!(a.shared.dib.borrow().is_none());
+        assert!(win32::pump_messages());
+        drop(a);
+        assert!(weak.upgrade().is_none());
+
+        let next_a = Dock::create(40, 60, 260, 180).unwrap();
+        let fresh = next_a.bind(handle);
+        next_a.present(marker(&fresh, true, 28));
+        next_a.present(marker(&old, false, 28));
+        b.present(marker(&old, true, 28));
+        b.present(marker(&keep, false, 32));
+        assert!(win32::post_message(
+            b.hwnd(),
+            win32::WM_KEYDOWN_MSG,
+            0x42,
+            1
+        ));
+        settle(100);
+        assert_color(&next_a, true);
+        assert_color(&b, false);
+        assert_eq!(b.shared.stale_frames.get(), 1);
+        assert_eq!(next_a.shared.stale_frames.get(), 1);
+        assert!(b.take_inputs().iter().any(|s| s.starts_with("WM_KEYDOWN ")));
+        assert!(
+            !next_a
+                .take_inputs()
+                .iter()
+                .any(|s| s.starts_with("WM_KEYDOWN "))
+        );
+        drop(next_a);
+        let counts = b.finish().unwrap();
+        assert_eq!(counts["registered"], counts["released"]);
+        assert!(!fresh.accepts(&fresh));
+        assert!(!keep.accepts(&keep));
+    }
 }

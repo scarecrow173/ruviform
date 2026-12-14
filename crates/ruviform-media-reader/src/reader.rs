@@ -4,7 +4,7 @@
 //! The reader owns both ports for one selected stream: it feeds the
 //! stream's packets to the decoder, pulls decoded frames, and exposes
 //! two consumption shapes — [`next_frame`](SourceReader::next_frame)
-//! for whole-frame observation (canonical or native per the open
+//! for frame observation (unread canonical tail or whole native per the open
 //! [`DecodeMode`]) and [`read_planar`](SourceReader::read_planar) for
 //! contiguous canonical `f32` windows.
 //!
@@ -20,7 +20,11 @@
 //! **RT contract:** non-RT only — every method may allocate, block on
 //! source I/O and run unbounded codec work.
 
-use ruviform_media_core::{Fact, MediaTime, Rounding, StreamId, TimeBase, TimestampProvenance};
+use ruviform_audio_core::{AudioBuffer, BufferSpec};
+use ruviform_media_core::{
+    Fact, MediaDuration, MediaTime, MediaTimestamp, Rounding, StreamId, TimeBase,
+    TimestampProvenance,
+};
 use ruviform_media_io::{DecodeMode, Decoder, Demuxer, Error, ErrorKind, Frame, Result};
 
 use crate::mapping::SourceFrame;
@@ -45,8 +49,8 @@ pub struct ReadOutcome {
 
 /// What a [`SourceReader::seek_source_frame`] actually landed on.
 ///
-/// `landed` is the pts-derived source frame of the first sample the
-/// reader will deliver after the seek. When the demuxer lands *past*
+/// `landed` reports the first landing before canonical trimming.
+/// Use `position()` for the next delivered sample. When the demuxer lands *past*
 /// the request (`landed > requested`) the reader reports the gap
 /// rather than pretending the request landed — positions are never
 /// silently fabricated.
@@ -56,7 +60,7 @@ pub struct ReadOutcome {
 pub struct SeekReceipt {
     /// The requested target.
     pub requested: SourceFrame,
-    /// The first source frame that will be delivered.
+    /// Initial landing, or the later actual first sample if a gap crosses the target.
     pub landed: SourceFrame,
     /// Where `landed` came from: `Carried`/`Derived` when a frame
     /// timestamp anchored it, `Estimated` when extrapolated or when
@@ -102,8 +106,58 @@ struct Pending {
     frame: Frame,
     /// Source-frame index of the frame's first sample.
     anchor: u64,
+    provenance: TimestampProvenance,
     /// Samples already consumed (per-channel frame units).
     cursor: usize,
+}
+
+impl Pending {
+    // A decoded block can have a consumed prefix even on the first frame
+    // pull after a seek. Copy just its unread planes, never a native frame.
+    fn into_unread(mut self) -> Result<Frame> {
+        let Frame::Audio(audio) = &mut self.frame else {
+            return Ok(self.frame);
+        };
+        if self.cursor == 0 && audio.pts().provenance != TimestampProvenance::Estimated {
+            return Ok(self.frame);
+        }
+        let overflow = || Error::from_kind(ErrorKind::TimeOverflow);
+        let bad = || Error::from_kind(ErrorKind::InvalidData);
+        let src = audio.buffer();
+        let base = TimeBase::sample_rate(src.sample_rate().get()).map_err(|_| bad())?;
+        let frames = src.frames().checked_sub(self.cursor).ok_or_else(bad)?;
+        let start = self
+            .anchor
+            .checked_add(self.cursor as u64)
+            .ok_or_else(overflow)?;
+        let time = MediaTime::new(i64::try_from(start).map_err(|_| overflow())?, base);
+        if self.cursor != 0 {
+            let mut dst = AudioBuffer::try_new(BufferSpec {
+                layout: src.layout(),
+                sample_rate: src.sample_rate(),
+                frames,
+            })
+            .map_err(|_| bad())?;
+            for ch in 0..src.channels() {
+                dst.channel_mut(ch)
+                    .ok_or_else(bad)?
+                    .copy_from_slice(&src.channel(ch).ok_or_else(bad)?[self.cursor..]);
+            }
+            *audio.buffer_mut() = dst;
+        }
+        audio.set_pts(if self.provenance == TimestampProvenance::Estimated {
+            MediaTimestamp::estimated(time)
+        } else {
+            MediaTimestamp::derived(time)
+        });
+        if audio.duration().is_some() {
+            audio.set_duration(Some(MediaDuration::new(
+                i64::try_from(frames).map_err(|_| overflow())?,
+                base,
+            )));
+        }
+        Ok(self.frame)
+    }
 }
 
 impl<'a> SourceReader<'a> {
@@ -189,6 +243,10 @@ impl<'a> SourceReader<'a> {
     /// `Frame::Audio` for [`DecodeMode::Canonical`],
     /// `Frame::NativeAudio` for [`DecodeMode::Native`].
     ///
+    /// After a seek or a partial planar pull, canonical output includes
+    /// only the unread samples. Trimmed timestamps and known durations
+    /// use sample-rate units. Native frames retain the original raw PTS.
+    ///
     /// `Ok(None)` is the normal end-of-stream report; the reader is
     /// then [`finished`](Self::finished) and stays empty until a seek
     /// or reopen.
@@ -201,12 +259,34 @@ impl<'a> SourceReader<'a> {
     /// [`ErrorKind::UnexpectedEos`], corrupt data
     /// [`ErrorKind::InvalidData`], source failures [`ErrorKind::Io`].
     pub fn next_frame(&mut self) -> Result<Option<Frame>> {
-        if let Some(pending) = self.pending.take() {
-            return Ok(Some(pending.frame));
-        }
+        let pending = if let Some(pending) = self.pending.take() {
+            pending
+        } else {
+            let Some(frame) = self.decode_frame()? else {
+                return Ok(None);
+            };
+            self.block(frame, self.position)
+        };
+        let count = match &pending.frame {
+            Frame::Audio(audio) => audio.buffer().frames(),
+            Frame::NativeAudio(audio) => audio.frames(),
+            _ => return Err(Error::from_kind(ErrorKind::InvalidData)),
+        };
+        let end = pending
+            .anchor
+            .checked_add(count as u64)
+            .ok_or_else(|| Error::from_kind(ErrorKind::TimeOverflow))?;
+        let provenance = pending.provenance;
+        let frame = pending.into_unread()?;
+        self.position = end;
+        self.position_provenance = provenance;
+        Ok(Some(frame))
+    }
+
+    // Fetching a block is not delivery: only consumption advances position.
+    fn decode_frame(&mut self) -> Result<Option<Frame>> {
         loop {
             if let Some(frame) = self.decoder.receive_frame()? {
-                self.anchor_frame(&frame);
                 return Ok(Some(frame));
             }
             if self.drained {
@@ -257,14 +337,9 @@ impl<'a> SourceReader<'a> {
         let mut written = 0usize;
         while written < frames {
             let Some(pending) = self.pending.as_mut() else {
-                match self.next_frame()? {
+                match self.decode_frame()? {
                     Some(frame @ Frame::Audio(_)) => {
-                        let anchor = self.frame_anchor(&frame).unwrap_or(self.position);
-                        self.pending = Some(Pending {
-                            frame,
-                            anchor,
-                            cursor: 0,
-                        });
+                        self.pending = Some(self.block(frame, self.position));
                         continue;
                     }
                     Some(_other) => {
@@ -283,8 +358,15 @@ impl<'a> SourceReader<'a> {
             if buffer.channels() != channels {
                 return Err(Error::from_kind(ErrorKind::Unsupported));
             }
+            if buffer.frames() == 0 {
+                return Err(Error::from_kind(ErrorKind::InvalidData));
+            }
             let available = buffer.frames() - pending.cursor;
             let take = available.min(frames - written);
+            let end = pending
+                .anchor
+                .checked_add((pending.cursor + take) as u64)
+                .ok_or_else(|| Error::from_kind(ErrorKind::TimeOverflow))?;
             for (channel, out) in dst.iter_mut().enumerate() {
                 let src = buffer
                     .channel(channel)
@@ -294,7 +376,8 @@ impl<'a> SourceReader<'a> {
             }
             pending.cursor += take;
             written += take;
-            self.position = pending.anchor + pending.cursor as u64;
+            self.position = end;
+            self.position_provenance = pending.provenance;
             if pending.cursor >= buffer.frames() {
                 self.pending = None;
             }
@@ -316,7 +399,7 @@ impl<'a> SourceReader<'a> {
     /// enough.
     ///
     /// **RT contract:** non-RT only — demuxer seek + decoder flush +
-    /// bounded decode-discard.
+    /// a variable number of decode/discard steps.
     ///
     /// # Errors
     ///
@@ -324,6 +407,13 @@ impl<'a> SourceReader<'a> {
     /// [`ErrorKind::InvalidValue`]/[`ErrorKind::Io`] (demuxer seek),
     /// [`ErrorKind::TimeOverflow`] (frame→time conversion).
     pub fn seek_source_frame(&mut self, target: SourceFrame) -> Result<SeekReceipt> {
+        self.begin_seek(target)?;
+        self.finish_seek(target)
+    }
+
+    // Preserve the distinction between a rejected command and a decode
+    // failure after the demuxer already accepted the new generation.
+    pub(crate) fn begin_seek(&mut self, target: SourceFrame) -> Result<()> {
         if matches!(self.meta.seekable, Fact::Unsupported) {
             return Err(Error::from_kind(ErrorKind::Unsupported));
         }
@@ -332,46 +422,63 @@ impl<'a> SourceReader<'a> {
         let ticks =
             i64::try_from(target.0).map_err(|_| Error::from_kind(ErrorKind::TimeOverflow))?;
         self.demuxer.seek(MediaTime::new(ticks, base))?;
-        self.decoder.flush()?;
         self.pending = None;
         self.drained = false;
         self.finished = false;
+        self.position = target.0;
+        self.position_provenance = TimestampProvenance::Estimated;
+        Ok(())
+    }
 
-        // Pump until the first post-seek frame reports where we
-        // actually landed — or the stream ends first.
-        if let Some(frame) = self.next_frame()? {
-            let anchor = self.frame_anchor(&frame);
-            let (landed, provenance) = match anchor {
-                Some(a) => (a, Self::frame_provenance(&frame)),
-                None => (target.0, TimestampProvenance::Estimated),
+    pub(crate) fn finish_seek(&mut self, target: SourceFrame) -> Result<SeekReceipt> {
+        self.decoder.flush()?;
+        let mut first = None;
+        let mut previous_end = None;
+        while let Some(frame) = self.decode_frame()? {
+            let mut block = self.block(frame, previous_end.unwrap_or(target.0));
+            let (start, provenance) = (block.anchor, block.provenance);
+            let landing = *first.get_or_insert((start, provenance));
+            let cursor = match (&block.frame, self.mode) {
+                (Frame::Audio(audio), DecodeMode::Canonical) => {
+                    let count = audio.buffer().frames();
+                    if count == 0 || previous_end.is_some_and(|end| start < end) {
+                        return Err(Error::from_kind(ErrorKind::InvalidData));
+                    }
+                    let end = start
+                        .checked_add(count as u64)
+                        .ok_or_else(|| Error::from_kind(ErrorKind::TimeOverflow))?;
+                    if end <= target.0 {
+                        previous_end = Some(end);
+                        continue;
+                    }
+                    usize::try_from(target.0.saturating_sub(start))
+                        .map_err(|_| Error::from_kind(ErrorKind::TimeOverflow))?
+                }
+                (Frame::NativeAudio(_), DecodeMode::Native) => 0,
+                _ => return Err(Error::from_kind(ErrorKind::InvalidData)),
             };
-            // Canonical windows discard forward inside the
-            // landing frame; native whole-frame delivery keeps
-            // the frame whole and reports the real landing.
-            let skip = if landed <= target.0 && matches!(self.mode, DecodeMode::Canonical) {
-                target.0 - landed
-            } else {
-                0
-            };
-            self.position = landed + skip;
+            self.position = start + cursor as u64;
             self.position_provenance = provenance;
-            self.hold_frame(frame, skip);
-            Ok(SeekReceipt {
+            block.cursor = cursor;
+            self.pending = Some(block);
+            let (landed, landing_provenance) = if start > target.0 {
+                (start, provenance)
+            } else {
+                landing
+            };
+            return Ok(SeekReceipt {
                 requested: target,
                 landed: SourceFrame(landed),
-                landing_provenance: provenance,
-            })
-        } else {
-            // Stream ended before any frame landed — position
-            // holds at the request and EOF is reported.
-            self.position = target.0;
-            self.position_provenance = TimestampProvenance::Estimated;
-            Ok(SeekReceipt {
-                requested: target,
-                landed: target,
-                landing_provenance: TimestampProvenance::Estimated,
-            })
+                landing_provenance,
+            });
         }
+        self.position = target.0;
+        self.position_provenance = TimestampProvenance::Estimated;
+        Ok(SeekReceipt {
+            requested: target,
+            landed: target,
+            landing_provenance: self.position_provenance,
+        })
     }
 
     /// Re-opens the reader on a freshly-probed demuxer — the reopen
@@ -399,23 +506,6 @@ impl<'a> SourceReader<'a> {
         self.drained = false;
         self.finished = false;
         Ok(())
-    }
-
-    /// Keeps a just-pumped frame as pending with `skip` leading samples
-    /// already accounted — used by seek to stash the landing frame.
-    fn hold_frame(&mut self, frame: Frame, skip: u64) {
-        let anchor = self.position.saturating_sub(skip);
-        let frames = match &frame {
-            Frame::Audio(audio) => audio.buffer().frames(),
-            Frame::NativeAudio(native) => native.frames(),
-            _ => usize::MAX,
-        };
-        let cursor = usize::try_from(skip).unwrap_or(usize::MAX).min(frames);
-        self.pending = Some(Pending {
-            frame,
-            anchor,
-            cursor,
-        });
     }
 
     /// The pts-derived source-frame index of a frame's first sample —
@@ -446,12 +536,26 @@ impl<'a> SourceReader<'a> {
         }
     }
 
-    /// Advances the position anchor when `next_frame` emits a frame —
-    /// pts-anchored when possible, sequential estimate otherwise.
-    fn anchor_frame(&mut self, frame: &Frame) {
-        if let Some(anchor) = self.frame_anchor(frame) {
-            self.position = anchor;
-            self.position_provenance = Self::frame_provenance(frame);
+    // An unanchored decoder may synthesize zero on flush. For canonical
+    // samples the request (then the previous decoded end) is our estimate;
+    // never discard PCM on the authority of an estimated decoder clock.
+    fn block(&self, frame: Frame, fallback: u64) -> Pending {
+        let provenance = Self::frame_provenance(&frame);
+        let anchor =
+            if matches!(&frame, Frame::Audio(_)) && provenance == TimestampProvenance::Estimated {
+                None
+            } else {
+                self.frame_anchor(&frame)
+            };
+        Pending {
+            frame,
+            anchor: anchor.unwrap_or(fallback),
+            provenance: if anchor.is_some() {
+                provenance
+            } else {
+                TimestampProvenance::Estimated
+            },
+            cursor: 0,
         }
     }
 }

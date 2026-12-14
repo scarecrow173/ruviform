@@ -168,8 +168,8 @@ fn modeless_document_reaches_alias_resolution_not_mode_gate() {
 }
 
 #[test]
-fn non_ascii_hex_color_is_invalid_value_not_panic() {
-    for bad in ["#日", "#é1", "#1é"] {
+fn malformed_hex_color_is_invalid_value_not_panic() {
+    for bad in ["#+10000", "#ff+f00", "#010203+4", "#日", "#é1", "#1é"] {
         let json = format!(
             r#"{{
               "$extensions": {{ "dev.ruviform.dtcg-profile": {{
@@ -242,6 +242,29 @@ fn unknown_reference_is_error() {
     match ThemeResolver::resolve(&docs, "m").unwrap_err() {
         ResolveError::UnknownReference { path, reference } => {
             assert_eq!(path, "a.x");
+            assert_eq!(reference, "a.missing");
+        }
+        other => panic!("expected UnknownReference, got {other:?}"),
+    }
+}
+
+#[test]
+fn nested_unknown_reference_identifies_the_broken_edge_after_mode_selection() {
+    let json = r##"{
+      "$extensions": { "dev.ruviform.dtcg-profile": {
+        "profile": "rvf-dtcg-profile.v1", "layer": "primitive", "id": "t",
+        "modes": ["light", "dark"] } },
+      "a": { "$type": "color",
+        "entry": { "$value": "{a.middle}" },
+        "middle": { "$value": "#fFaAbBcC",
+          "$extensions": { "dev.ruviform.modes": { "dark": "{a.missing}" } } } }
+    }"##;
+    let docs = [TokenDocument::from_json(json).unwrap()];
+    let light = ThemeResolver::resolve(&docs, "light").unwrap();
+    assert_eq!(light.color("a.entry").unwrap().alpha, 204.0 / 255.0);
+    match ThemeResolver::resolve(&docs, "dark").unwrap_err() {
+        ResolveError::UnknownReference { path, reference } => {
+            assert_eq!(path, "a.middle");
             assert_eq!(reference, "a.missing");
         }
         other => panic!("expected UnknownReference, got {other:?}"),

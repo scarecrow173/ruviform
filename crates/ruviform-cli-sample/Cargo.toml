@@ -37,3 +37,8 @@ ctrlc = "3.4"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+ruviform-numeric = { path = "../ruviform-numeric" }
+ruviform-audio-analysis = { path = "../ruviform-audio-analysis" }
+ruviform-dsp = { path = "../ruviform-dsp" }

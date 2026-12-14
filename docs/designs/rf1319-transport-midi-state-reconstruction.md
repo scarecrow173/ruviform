@@ -4,7 +4,7 @@ type: "design"
 status: "approved"
 title: "rf#1319 transport discontinuity MIDI state reconstruction 設計"
 created: "2026-12-13"
-updated: "2026-12-13"
+updated: "2026-12-14"
 owners:
   - "scarecrow173"
 relations:
@@ -97,9 +97,9 @@ bridge は capacity/budget 系の loss を `NodeReport::ChaseOverflow` に集約
 
 ## generation と RT 契約
 
-chase は `event_generation_matches` を通過した plan event だけを使う。bridge は span context の `plan_generation` を `PlanVault` から引き、その generation の plan prefix だけを再構成する。`PlanVault` は scheduler への install が受け入れられた plan を bridge 側で保持する authoritative keep-alive なので、due install が `run_callback` 内で適用されても、その最初の post-install span では新しい valid generation を chase できる。callback head の active-plan snapshot に依存すると、この install boundary が常に stale 判定になり、`last_ctx` 更新後は再試行されず silent loss になるため、その契約は採用しない。
+scheduler は `SpanSink::span_with_plan` に各 span で実際に有効な plan を貸し出す。既存 sink は既定実装から従来どおり `span` を 1 回受け取る。bridge は context と一致する有効な plan のみを使い、個々の event でも `event_generation_matches` を確認する。
 
-retired generation の event を新 generation の再構成に混ぜない fail-closed 規則は変えない。generation が一致しない event は scan 内で除外し、vault に該当 generation がなければ chase set は空である。vault lookup は固定 capacity `PLAN_VAULT_CAPACITY = 64` の bounded linear scan で、allocation しない。
+callback 冒頭の snapshot では途中で有効になった plan の最初の再構成を逃す。一方、vault は寿命を保証するだけで、未来の install や staging 失敗時の参照も保持する。特に初期値 0 と有効な generation 0 は数値だけでは区別できない。そこで未導入 `None` から実際の導入 `Some(0)` への遷移も不連続点とする。これにより、先行再生せず境界で 1 回だけ再構成できる。
 
 plan generation は node lifetime を通じた plan identity とする。`PlanVault` が hold-forever である以上、retired plan が残っていると generation だけでは plan を一意に決められない。したがって generation reuse は **同一 `Arc` の再 install に限り valid** とし、異なる `Arc` が既に vault へ保持された generation を再利用する install は scheduler へ渡す前に拒否する。legacy/unstamped install は `NodeReport::PlanGenerationConflict`、atomic scheduled group は `ScheduledControlRejectionKind::PlanGenerationConflict` を返し、どちらも Applied receipt を出さない。stamped install または stamped group item が同じ generation で既存 stamp namespace にも衝突する場合は、従来のより具体的な `ParamStampConflict` を優先する。いずれの typed rejection でも scheduler/vault/stamp へ partial effect を残さない。同一 `Arc` の再 install は vault 上 idempotent で追加 slot を消費せず、reactivation 後は同じ plan prefix を chaseできる。scheduler が live plan に対して行う same-generation different-plan rejection は残すが、bridge の vault-global rejection が retired generation collision を含む authoritative contract である。`PlanVault::install_checked` はこの identity rule を強制する唯一の install API であり、capacity full と generation conflict を区別できる。所有 `Arc` を consume して rejection 理由を失う legacy boolean API は公開面に残さない。checked API は input を borrow するので、rejection が caller の最後の参照を RT path で drop することもない。
 

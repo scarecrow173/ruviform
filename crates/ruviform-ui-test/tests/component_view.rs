@@ -1133,3 +1133,6 @@ fn ui_dvr_09_projection_detach_reattach() {
     ));
     assert!((display_of(&host, "fader-ch1").normalized - 0.95).abs() < 1e-9);
 }
+
+#[path = "component_view/visible.rs"]
+mod visible;

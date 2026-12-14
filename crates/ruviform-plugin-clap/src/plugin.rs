@@ -158,7 +158,14 @@ pub(crate) struct GainMainThread<'a> {
     shared: &'a GainShared,
 }
 
-impl<'a> PluginMainThread<'a, GainShared> for GainMainThread<'a> {}
+#[cfg(all(test, feature = "host"))]
+thread_local! { pub(crate) static CALLBACK_COUNT:std::cell::Cell<u32>=const {std::cell::Cell::new(0)}; }
+impl<'a> PluginMainThread<'a, GainShared> for GainMainThread<'a> {
+    #[cfg(all(test, feature = "host"))]
+    fn on_main_thread(&self) {
+        CALLBACK_COUNT.set(CALLBACK_COUNT.get() + 1);
+    }
+}
 
 /// The audio-thread object (`[audio-thread]`): owns the neutral
 /// [`GainProcessor`], its context and all per-block scratch.
@@ -187,9 +194,38 @@ impl Plugin for GainClapPlugin {
     type MainThread<'a> = GainMainThread<'a>;
 
     fn declare_extensions(builder: &mut PluginExtensions<Self>, _shared: Option<&GainShared>) {
+        #[cfg(all(test, feature = "host"))]
+        builder
+            .register::<clack_extensions::latency::PluginLatency>()
+            .register::<clack_extensions::tail::PluginTail>();
         builder
             .register::<PluginAudioPorts>()
             .register::<PluginParams>();
+    }
+}
+
+// Only the linked test entry declares synthetic values. The shipped cdylib
+// intentionally lacks both extensions and exercises the unavailable path.
+#[cfg(all(test, feature = "host"))]
+thread_local! {
+    // The linked fixture can report one CLAP_PROCESS_TAIL without changing the cdylib.
+    pub(crate) static REPORT_TAIL_ONCE: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+    pub(crate) static DECLARATION_QUERIES: std::cell::Cell<(u32,u32)> = const {std::cell::Cell::new((0,0))};
+}
+#[cfg(all(test, feature = "host"))]
+impl clack_extensions::latency::PluginLatencyImpl for GainMainThread<'_> {
+    fn get(&self) -> u32 {
+        let (l, t) = DECLARATION_QUERIES.get();
+        DECLARATION_QUERIES.set((l + 1, t));
+        23
+    }
+}
+#[cfg(all(test, feature = "host"))]
+impl clack_extensions::tail::PluginTailImpl for GainAudioProcessor<'_> {
+    fn get(&self) -> clack_extensions::tail::TailLength {
+        let (l, t) = DECLARATION_QUERIES.get();
+        DECLARATION_QUERIES.set((l, t + 1));
+        clack_extensions::tail::TailLength::Finite(96)
     }
 }
 
@@ -209,11 +245,18 @@ impl clack_plugin::entry::DefaultPluginFactory for GainClapPlugin {
     }
 
     fn new_main_thread<'a>(
-        _host: HostMainThreadHandle<'a>,
+        host: HostMainThreadHandle<'a>,
         shared: &'a GainShared,
     ) -> Result<GainMainThread<'a>, PluginError> {
+        #[cfg(not(all(test, feature = "host")))]
+        let _ = host;
         // Nothing fallible here — but the failure arm documents the
         // `InitFailed` mapping for future fallible init work.
+        #[cfg(all(test, feature = "host"))]
+        {
+            host.shared().request_callback();
+            host.shared().request_process();
+        }
         Ok(GainMainThread { shared })
     }
 }
@@ -481,7 +524,12 @@ impl<'a> PluginAudioProcessor<'a, GainShared, GainMainThread<'a>> for GainAudioP
             &mut self.context,
         );
         self.shared.gain_mirror.store(self.processor.gain_plain());
-        adapt::map_process_result(result)
+        let status = adapt::map_process_result(result)?;
+        #[cfg(all(test, feature = "host"))]
+        if REPORT_TAIL_ONCE.replace(false) {
+            return Ok(ClapProcessStatus::Tail);
+        }
+        Ok(status)
     }
 
     fn deactivate(self, _main_thread: &GainMainThread<'a>) {

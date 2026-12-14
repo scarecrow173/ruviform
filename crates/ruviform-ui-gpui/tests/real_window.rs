@@ -46,6 +46,9 @@
 
 #![cfg(all(any(windows, target_os = "linux"), feature = "real-scenario"))]
 
+#[path = "real_window/receipts.rs"]
+mod receipts;
+
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::sync::{Mutex, MutexGuard};
@@ -61,9 +64,10 @@ use ruviform_ui::view::{
 use ruviform_ui::{Event, UiError, WindowId, WindowSpec};
 use ruviform_ui_gpui::os_input::{self, OsInputOutcome, OsKey, PreflightReport, PreflightScope};
 use ruviform_ui_gpui::{
-    CaptureMeta, OsForegroundState, OsWindowGeometry, PaintedComponent, RealOsGuiTest,
-    RealWindowMount, RealWindowOptions, ViewMount,
+    CaptureMeta, OsForegroundState, RealOsGuiTest, RealWindowMount, RealWindowOptions, ViewMount,
 };
+#[cfg(windows)]
+use ruviform_ui_gpui::{OsWindowGeometry, PaintedComponent};
 use ruviform_ui_test::driver_lab;
 use ruviform_ui_test::golden::{
     BaselineApproval, BaselineStore, CapturePath, ChannelTolerance, DiffPolicy, EnvironmentMeta,
@@ -74,7 +78,7 @@ use ruviform_ui_test::scenario::visual::{CaptureOutcome, VisualGuiTest};
 use ruviform_ui_test::{
     RunId, ScenarioCapability, ScenarioError, ScenarioId, ScenarioOutcome, ScenarioReport,
     ScenarioSpec, ScenarioTarget, ScenarioVerdict, SemanticGuiTest, TargetQuery,
-    record_golden_step, run_scenario, settle_until,
+    record_golden_step, run_scenario, try_settle_until,
 };
 use ruviform_ui_theme::{ResolvedTheme, ScaleContext, ThemeResolver, TokenDocument};
 use serde_json::{Value, json};
@@ -1040,12 +1044,12 @@ fn real_os_input_widget() {
                 inject_probe!(gui.os_type_text(&target, draft));
                 let expected = Some((draft.to_string(), None));
                 assert!(
-                    settle_until(
+                    try_settle_until(
                         gui,
-                        |g| g.input_state(&target, &key).expect("input state") == expected,
+                        |g| g.input_state(&target, &key).map(|value| value == expected),
                         40
                     )
-                    .expect("settle until draft"),
+                    .expect("observe or settle until draft"),
                     "OS text did not reach the focused field: {draft}",
                 );
                 assert!(gui.drain_intents().is_empty(), "editing must not submit");
@@ -1848,12 +1852,12 @@ fn assert_os_clipboard_paste(gui: &mut RealOsGuiTest, target: &ScenarioTarget) {
     assert_injected(gui.os_paste(target));
     let expected = Some((format!("{draft}{TEXT}"), None));
     assert!(
-        settle_until(
+        try_settle_until(
             gui,
-            |g| g.input_state(target, &key).expect("paste draft") == expected,
+            |g| g.input_state(target, &key).map(|value| value == expected),
             40
         )
-        .expect("settle until paste"),
+        .expect("observe or settle until paste"),
         "expected the prepared clipboard text {TEXT:?} in {key}",
     );
     assert!(gui.drain_intents().is_empty(), "paste must not submit");
@@ -1975,11 +1979,7 @@ fn acquire_os_foreground(
         return gui.os_foreground_state(window);
     }
     gui.request_focus(window, true)?;
-    settle_until(
-        gui,
-        |g| g.window_os_foreground(window).unwrap_or(false),
-        120,
-    )?;
+    try_settle_until(gui, |g| g.window_os_foreground(window), 120)?;
     gui.os_foreground_state(window)
 }
 
@@ -2408,4 +2408,426 @@ fn os_input_receipt_leg(
         problems.push("no expect_receipt commit for seek — receipt leg unproven".to_string());
     }
     Ok(receipts)
+}
+
+/// Real keyboard only. Never substitute semantic actions when activation,
+/// foreground or keyboard preflight is unavailable.
+#[cfg(windows)]
+#[test]
+fn real_os_input_button_table_keyboard() {
+    let _guard = real_os_input_lock();
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../ruviform-ui-test/fixtures/driver-lab/parity/selection-command.json"
+    ))
+    .unwrap();
+    let view = ViewInstanceId::new(1403).unwrap();
+    let mut host = ViewHost::new(view, AttachEpochAllocator::new().mint());
+    host.mount(serde_json::from_value(fx["view"].clone()).unwrap())
+        .unwrap();
+    host.drain_events();
+    let record = |verdict: &str, note: &str| {
+        driver_lab::emit_evidence(
+            "rf1403-button-table-keyboard",
+            "real-os",
+            "pass",
+            verdict,
+            OS_INPUT_MECHANISM,
+            note,
+        );
+    };
+    let result = RealOsGuiTest::run(
+        vec![RealWindowMount {
+            window: WindowSpec::default(),
+            view: ViewMount { host, theme: None },
+        }],
+        RealWindowOptions::default(),
+        move |gui| {
+            let w = gui.windows()[0];
+            let target = gui.resolve_target(&TargetQuery::new(w, view)).unwrap();
+            if !gui
+                .capabilities()
+                .contains(&ScenarioCapability::RealOsPointerOrKeyboard)
+            {
+                return record("unsupported", "no real keyboard capability");
+            }
+            if !acquire_os_foreground(gui, w).is_ok_and(|fg| fg.is_target)
+                || !gui.os_input_preflight(PreflightScope::Keyboard).effective
+            {
+                return record(
+                    "environment_blocked",
+                    "foreground or keyboard preflight unavailable",
+                );
+            }
+            gui.settle().unwrap();
+            assert_eq!(gui.drain_intents().len(), 0);
+            let mut counts = [0; 6];
+            let mut intents = Vec::new();
+            for (count, k) in counts.iter_mut().zip([
+                OsKey::Tab,
+                OsKey::Down,
+                OsKey::Enter,
+                OsKey::Tab,
+                OsKey::Space,
+                OsKey::Enter,
+            ]) {
+                if !gui.window_os_foreground(w).unwrap_or(false) {
+                    return record("not_run", "foreground lost");
+                }
+                match gui.os_press_key(&target, k).expect("OS key transport") {
+                    OsInputOutcome::Injected { .. } => {}
+                    other => return record("not_run", &format!("{}: {other:?}", k.name())),
+                }
+                gui.settle().unwrap();
+                gui.settle().unwrap();
+                let step = gui.drain_intents();
+                *count = step.len();
+                intents.extend(step);
+            }
+            let observed = gui.observe(&target, &ComponentKey::from("jobs")).unwrap();
+            let table = json!({"kind":"action","control_id":"jobs","target":"jobs.select","action":"select","params":{"row":1}});
+            let button = json!({"kind":"action","control_id":"run","target":"run.start","action":"start","params":{"dataset":"ds-1"}});
+            let ok = receipts::keyboard_counts_match(counts)
+                && observed.selected == Some(1)
+                && intents.iter().all(|i| i.expect_receipt)
+                && action_rows(&intents) == [table, button.clone(), button];
+            record(
+                if ok { "pass" } else { "fail" },
+                &format!(
+                    "actions={} per_key={counts:?} selected={:?}",
+                    intents.len(),
+                    observed.selected
+                ),
+            );
+            assert!(ok, "real keyboard did not produce the expected actions");
+        },
+    );
+    if let Err(e) = result {
+        record("environment_blocked", &format!("session unavailable: {e}"));
+    }
+}
+
+/// Native-only lane. Each measurement has its own verdict; a missing IME,
+/// second DPI or framebuffer must not be counted as a passing check.
+#[cfg(windows)]
+#[test]
+fn real_os_input_text_area() {
+    let _guard = real_os_input_lock();
+    let view = ViewInstanceId::new(1352).unwrap();
+    let mut epochs = AttachEpochAllocator::new();
+    let mounts = (0..2)
+        .map(|index| {
+            let mut host = ViewHost::new(view, epochs.mint());
+            host.mount(
+                serde_json::from_value(json!({"root":{
+                   "type":"text_area","key":"body","document_id":"doc","revision":1,
+                   "text":"A😀\nあ","target":"doc","action":"write","read_only":false,
+                   "label":"Script","a11y":{},"max_bytes":128,"history_bytes":1024
+                }}))
+                .unwrap(),
+            )
+            .unwrap();
+            host.drain_events();
+            RealWindowMount {
+                window: WindowSpec {
+                    title: format!("TextArea {index}"),
+                    ..WindowSpec::default()
+                },
+                view: ViewMount { host, theme: None },
+            }
+        })
+        .collect();
+    let mut legs = receipts::TextAreaLegs::default();
+    let result = RealOsGuiTest::run(mounts, RealWindowOptions::default(), |gui| {
+        let windows = gui.windows();
+        assert_eq!(windows.len(), 2);
+        let targets = windows
+            .iter()
+            .map(|w| gui.resolve_target(&TargetQuery::new(*w, view)).unwrap())
+            .collect::<Vec<_>>();
+        let saved = os_input::cursor_position().ok();
+        let result = drive_text_area(gui, &targets, &mut legs);
+        if let Some((x, y)) = saved {
+            let _ = os_input::move_to(x, y);
+        }
+        result
+    });
+    let (verdict, note) = match result {
+        Ok(Ok(())) => (
+            "pass",
+            "two pinned windows; physical selection and exact Ctrl+Enter action".to_string(),
+        ),
+        Ok(Err(reason)) => ("not_run", reason),
+        Err(error) => ("environment_blocked", error.to_string()),
+    };
+    for (leg, observed, detail) in legs.complete(&note) {
+        text_area_evidence(leg, observed, &detail);
+    }
+    text_area_evidence("keyboard", verdict, &note);
+}
+
+#[cfg(windows)]
+fn text_area_evidence(leg: &str, verdict: &str, note: &str) {
+    driver_lab::emit_evidence(
+        &format!("rf1352-text-area-{leg}"),
+        "real-os",
+        "pass",
+        verdict,
+        OS_INPUT_MECHANISM,
+        note,
+    );
+}
+
+#[cfg(windows)]
+fn require_real_injection(outcome: Result<OsInputOutcome, ScenarioError>) -> Result<(), String> {
+    match outcome.expect("OS input transport") {
+        OsInputOutcome::Injected { .. } => Ok(()),
+        other => Err(format!("OS input unavailable: {other:?}")),
+    }
+}
+
+#[cfg(windows)]
+fn measure_text_area_selection(
+    gui: &mut RealOsGuiTest,
+    targets: &[ScenarioTarget],
+    key: &ComponentKey,
+) -> Result<(&'static str, String), String> {
+    let mut scales = Vec::new();
+    for target in targets {
+        if !acquire_os_foreground(gui, target.window).is_ok_and(|s| s.is_target)
+            || !gui
+                .os_input_preflight(PreflightScope::PointerAndKeyboard)
+                .effective
+        {
+            return Err("foreground or input preflight unavailable".into());
+        }
+        gui.settle().unwrap();
+        scales.push(
+            gui.window_geometry(target.window)
+                .map_err(|e| e.to_string())?
+                .scale_factor,
+        );
+        // Right of the last glyph on the first row must collapse at byte 5.
+        require_real_injection(gui.os_pointer_move_to(target, key, (0.75, 0.06)))?;
+        require_real_injection(gui.os_mouse_down(target))?;
+        require_real_injection(gui.os_mouse_up(target))?;
+        assert!(
+            try_settle_until(
+                gui,
+                |g| g
+                    .text_area_state(target, key)
+                    .map(|state| state.is_some_and(|s| s.painted
+                        && s.selection == ruviform_ui::text_edit::TextSelection::caret(5))),
+                40
+            )
+            .unwrap(),
+            "pointer did not select first-line end"
+        );
+    }
+    Ok(if scales[0].to_bits() == scales[1].to_bits() {
+        ("not_run", format!("same measured scale: {scales:?}"))
+    } else {
+        ("pass", format!("both measured selections at {scales:?}"))
+    })
+}
+
+#[cfg(windows)]
+fn drive_text_area(
+    gui: &mut RealOsGuiTest,
+    targets: &[ScenarioTarget],
+    legs: &mut receipts::TextAreaLegs,
+) -> Result<(), String> {
+    let key = ComponentKey::from("body");
+    legs.dpi = Some(measure_text_area_selection(gui, targets, &key)?);
+    let (sibling, target) = (&targets[0], &targets[1]);
+    let before = gui
+        .text_area_state(sibling, &key)
+        .unwrap()
+        .expect("sibling");
+    let frame = gui.capture_frame(target).unwrap();
+    require_real_injection(gui.os_press_key(target, OsKey::Enter))?;
+    assert!(
+        try_settle_until(
+            gui,
+            |g| g
+                .text_area_state(target, &key)
+                .map(|s| s.is_some_and(|s| s.text == "A😀\n\nあ" && s.selection.head == 6)),
+            40
+        )
+        .unwrap(),
+        "Enter must add a newline"
+    );
+    let (outcome, delivery) = gui.os_compose_input(target, "漢").unwrap();
+    let (text, caret) = if matches!(
+        outcome,
+        ruviform_ui_gpui::os_ime::OsImeOutcome::Injected { .. }
+    ) {
+        assert!(delivery.commit_confirmed(), "{delivery:?}");
+        assert!(
+            try_settle_until(
+                gui,
+                |g| g
+                    .text_area_state(target, &key)
+                    .map(|s| s.is_some_and(|s| s.painted
+                        && s.marked_updates > 0
+                        && !s.composing
+                        && s.text == "A😀\n漢\nあ"
+                        && s.selection.head == 9)),
+                40
+            )
+            .unwrap(),
+            "composition and final draft not both observed"
+        );
+        legs.ime = Some((
+            "pass",
+            "marked update, IMM32 delivery, committed draft and byte caret".into(),
+        ));
+        ("A😀\n漢\nあ", 9)
+    } else {
+        legs.ime = Some(("not_run", format!("{outcome:?}")));
+        ("A😀\n\nあ", 6)
+    };
+    gui.settle().unwrap();
+    if let (CaptureOutcome::Captured(a), CaptureOutcome::Captured(b)) =
+        (frame, gui.capture_frame(target).unwrap())
+    {
+        assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+        assert_ne!(a.pixels(), b.pixels(), "no visual change");
+        legs.pixels = Some((
+            "pass",
+            "equal-sized before/after frames differ; text and selection checked separately".into(),
+        ));
+    } else {
+        legs.pixels = Some(("not_run", "one or both real captures unavailable".into()));
+    }
+    assert!(gui.drain_intents().is_empty(), "input must not submit");
+    require_real_injection(gui.os_commit_text_area(target))?;
+    gui.settle().unwrap();
+    gui.settle().unwrap();
+    let intents = gui.drain_intents();
+    assert_eq!(intents.len(), 1);
+    assert!(intents[0].expect_receipt);
+    let intent = serde_json::to_value(&intents[0].intent).unwrap();
+    assert_eq!(intent["kind"], "action");
+    assert_eq!(intent["control_id"], "body");
+    assert_eq!(intent["target"], "doc");
+    assert_eq!(intent["action"], "write");
+    assert_eq!(
+        intent["params"],
+        json!({"document_id":"doc","base_revision":"1","text":text,"anchor":caret,"head":caret})
+    );
+    assert_eq!(gui.text_area_state(sibling, &key).unwrap(), Some(before));
+    Ok(())
+}
+
+/// Retire and re-create a captured control before releasing the actual
+/// pointer. Semantic dispatch cannot prove focus traversal on the OS queue.
+#[cfg(windows)]
+#[test]
+fn real_os_input_reconcile_drag() {
+    let _guard = real_os_input_lock();
+    let view = ViewInstanceId::new(1399).unwrap();
+    let mut host = ViewHost::new(view, AttachEpochAllocator::new().mint());
+    host.mount(os_input_spec()).unwrap();
+    host.drain_events();
+    let record = |verdict: &str, note: &str| {
+        driver_lab::emit_evidence(
+            "rf1399-reconcile-drag",
+            "real-os",
+            "pass",
+            verdict,
+            OS_INPUT_MECHANISM,
+            note,
+        );
+    };
+    let result = RealOsGuiTest::run(
+        vec![RealWindowMount {
+            window: WindowSpec::default(),
+            view: ViewMount { host, theme: None },
+        }],
+        RealWindowOptions::default(),
+        move |gui| {
+            let window = gui.windows()[0];
+            if !acquire_os_foreground(gui, window).is_ok_and(|fg| fg.is_target)
+                || !gui
+                    .os_input_preflight(PreflightScope::PointerAndKeyboard)
+                    .effective
+            {
+                return record("not_run", "foreground or input preflight unavailable");
+            }
+            let target = gui.resolve_target(&TargetQuery::new(window, view)).unwrap();
+            gui.settle().unwrap();
+            let saved = os_input::cursor_position().ok();
+            let result = retire_during_pointer_capture(gui, &target);
+            if let Some((x, y)) = saved {
+                let _ = os_input::move_to(x, y);
+            }
+            match result {
+                Ok(()) => record(
+                    "pass",
+                    "gain: one drag begin; removed, restored, released without commit; one keyboard commit after Tab",
+                ),
+                Err(note) => record("not_run", &note),
+            }
+        },
+    );
+    if let Err(error) = result {
+        record("environment_blocked", &error.to_string());
+    }
+}
+
+#[cfg(windows)]
+fn retire_during_pointer_capture(
+    gui: &mut RealOsGuiTest,
+    target: &ScenarioTarget,
+) -> Result<(), String> {
+    let mut replacement = os_input_spec();
+    let ComponentSpec::Panel(panel) = &mut replacement.root else {
+        unreachable!()
+    };
+    panel.children.remove(0);
+    require_real_injection(gui.os_pointer_move_to(target, &key("gain"), (0.5, 0.6)))?;
+    require_real_injection(gui.os_mouse_down(target))?;
+    // Do not panic on a failed update/settle while the pointer is down.
+    let mutation = (|| -> Result<(), ScenarioError> {
+        gui.settle()?;
+        gui.update_view(target.window, replacement)?;
+        gui.settle()?;
+        gui.update_view(target.window, os_input_spec())?;
+        gui.settle()?;
+        Ok(())
+    })();
+    let gesture = gui.drain_intents();
+    require_real_injection(gui.os_mouse_up(target))?;
+    mutation.expect("apply replacement and restore");
+    gui.settle().unwrap();
+    gui.settle().unwrap();
+    assert!(
+        gui.drain_intents().is_empty(),
+        "release revived a retired operation"
+    );
+    let begins = begin_rows(&gesture);
+    assert_eq!(begins.len(), 1);
+    assert_eq!(begins[0].0, "gain");
+    assert!(!begins[0].2);
+    assert!(
+        commit_rows(&gesture).is_empty(),
+        "release revived stale drag"
+    );
+    require_real_injection(gui.os_press_key(target, OsKey::Tab))?;
+    gui.settle().unwrap();
+    assert!(gui.drain_intents().is_empty(), "Tab emitted a command");
+    require_real_injection(gui.os_press_key(target, OsKey::Right))?;
+    gui.settle().unwrap();
+    gui.settle().unwrap();
+    let keys = gui.drain_intents();
+    let commits = commit_rows(&keys);
+    let begins = begin_rows(&keys);
+    assert_eq!(begins.len(), 1);
+    assert_eq!(commits.len(), 1);
+    assert_eq!(begins[0].0, "gain");
+    assert!(begins[0].2);
+    assert_eq!(begins[0].3, commits[0].3);
+    assert!(commits[0].2);
+    assert_eq!(commits[0].0, "gain");
+    Ok(())
 }

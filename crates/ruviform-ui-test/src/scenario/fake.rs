@@ -30,7 +30,7 @@ use super::{
 /// Windows are opened with [`open_window`](Self::open_window) and
 /// views mounted with [`mount_view`](Self::mount_view); both mint
 /// stable ids the consumer then addresses through [`TargetQuery`].
-/// The adapter claims `SemanticAction` + `MultiWindow` only — it is
+/// The adapter claims `SemanticAction`, `SemanticTextEntry` and `MultiWindow` — it is
 /// semantic evidence, never pointer/OS/pixel proof.
 pub struct FakeGuiTest {
     /// `WindowId → ViewInstanceId → ViewHost`.
@@ -54,6 +54,48 @@ impl Default for FakeGuiTest {
 }
 
 impl FakeGuiTest {
+    /// Apply a document-pinned edit. This tests draft semantics, not IME.
+    ///
+    /// # Errors
+    /// Stale pins, a replaced document or a host validation error.
+    pub fn edit_text(
+        &mut self,
+        target: &ScenarioTarget,
+        key: &ComponentKey,
+        document_id: &str,
+        base_revision: u64,
+        op: ruviform_ui::text_edit::EditOp,
+    ) -> Result<(), ScenarioError> {
+        self.check_target(target)?;
+        let host = self.host_mut(target.window, target.view)?;
+        if host
+            .text_draft(key)
+            .is_none_or(|d| d.document_id() != document_id)
+        {
+            return Err(ScenarioError::Driver(
+                "text document no longer mounted".into(),
+            ));
+        }
+        host.edit_text(target.generation, key, base_revision, op)?;
+        self.absorb(target.window, target.view);
+        Ok(())
+    }
+
+    /// Read one attached draft, excluding any renderer-owned marked text.
+    ///
+    /// # Errors
+    /// Reject stale pins or an unknown text owner.
+    pub fn text_draft(
+        &self,
+        target: &ScenarioTarget,
+        key: &ComponentKey,
+    ) -> Result<&ruviform_ui::text_edit::TextDraft, ScenarioError> {
+        self.check_target(target)?;
+        self.host(target.window, target.view)?
+            .text_draft(key)
+            .ok_or_else(|| ScenarioError::UnknownComponent { key: key.clone() })
+    }
+
     /// An empty adapter with no windows.
     #[must_use]
     pub fn new() -> Self {
@@ -146,9 +188,24 @@ impl FakeGuiTest {
 
     /// Drains recorded non-intent [`ViewEvent`]s (gestures, projection
     /// ops, unsupported notices) — the Fake adapter's equivalent of
-    /// inspecting the host event stream directly.
+    /// inspecting the host event stream directly. Pending intents
+    /// stay available through [`SemanticGuiTest::drain_intents`]
+    /// regardless of which stream is inspected first.
     pub fn drain_view_events(&mut self) -> Vec<ViewEvent> {
-        self.pending.drain(..).collect()
+        let mut events = Vec::new();
+        // Visit each original entry once. Requeue intents at the back
+        // to preserve both FIFO orders without cloning event payloads.
+        for _ in 0..self.pending.len() {
+            let Some(event) = self.pending.pop_front() else {
+                break;
+            };
+            if matches!(event, ViewEvent::Intent { .. }) {
+                self.pending.push_back(event);
+            } else {
+                events.push(event);
+            }
+        }
+        events
     }
 
     fn host(&self, window: WindowId, view: ViewInstanceId) -> Result<&ViewHost, ScenarioError> {
@@ -210,6 +267,7 @@ impl SemanticGuiTest for FakeGuiTest {
     fn capabilities(&self) -> BTreeSet<ScenarioCapability> {
         BTreeSet::from([
             ScenarioCapability::SemanticAction,
+            ScenarioCapability::SemanticTextEntry,
             ScenarioCapability::MultiWindow,
         ])
     }
@@ -264,6 +322,19 @@ impl SemanticGuiTest for FakeGuiTest {
         Ok(())
     }
 
+    fn submit_text(
+        &mut self,
+        target: &ScenarioTarget,
+        key: &ComponentKey,
+        text: &str,
+    ) -> Result<(), ScenarioError> {
+        self.observe(target, key)?;
+        self.host_mut(target.window, target.view)?
+            .submit_input(target.generation, key, text)?;
+        self.absorb(target.window, target.view);
+        Ok(())
+    }
+
     fn select_row(
         &mut self,
         target: &ScenarioTarget,
@@ -293,10 +364,9 @@ impl SemanticGuiTest for FakeGuiTest {
     }
 
     fn invoke(&mut self, target: &ScenarioTarget, key: &ComponentKey) -> Result<(), ScenarioError> {
-        self.check_target(target)?;
-        let generation = self.host(target.window, target.view)?.generation();
+        self.observe(target, key)?;
         self.host_mut(target.window, target.view)?
-            .invoke(generation, key)?;
+            .invoke(target.generation, key)?;
         self.absorb(target.window, target.view);
         Ok(())
     }

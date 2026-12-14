@@ -262,79 +262,6 @@ struct ChaseEntry {
     exact_excess_offs: u32,
 }
 
-/// Reconstructs MIDI channel state at `ctx.position_ticks` from the
-/// plan prefix and writes the chase set into `scratch`: first the
-/// latest MIDI 1.0 channel Control Change / Pitch Bend state, then at
-/// most one `NoteOn` for every key still sounding, all at offset 0.
-///
-/// "Still sounding" follows `NoteLedger` semantics over plan events at
-/// `position <= ctx.position_ticks` whose generation tags match `ctx`
-/// ([`event_generation_matches`]): effective note-ons (including
-/// re-triggers, which bump the count) minus note-offs. A controller
-/// event whose latest state sits *at* the span position is not chased —
-/// the normal event window already delivers it at offset 0.
-///
-/// Exact-position notes need ordering-aware treatment because note-ons
-/// are attacks, not idempotent controller state. The exact-position
-/// subsequence for an identity is evaluated as its own ledger in
-/// authored order:
-///
-/// - when that subsequence itself ends active (`On`, or `Off → On`),
-///   the ordinary event window already leaves one logical attack
-///   sounding, so chase emits no duplicate Note On;
-/// - when it does not (`On → Off` dead-note ordering, or Note Offs
-///   alone) but the whole-prefix state is still sounding, chase emits
-///   the latest Note On strictly before the position. The ordinary
-///   exact-position events then apply after that reconstruction in
-///   their authored same-source order, with the merge's cross-source
-///   Note-Off priority preserving the generated release/retrigger
-///   fail-safe.
-///
-/// Chased events are `Event::new(0, EventKind::Midi(..))` emitted in
-/// fixed-category order (controller state before notes) and in
-/// backward-scan discovery order inside each category, deterministic
-/// for a given plan and position.
-///
-/// ## Duplicate-pitch contract
-///
-/// MIDI 1.0 cannot identify which overlapping Note On a later Note Off
-/// retires. Ruviform therefore treats discontinuity reconstruction as
-/// **defined loss normalization**, not multiplicity re-fire and not a
-/// silent boolean collapse: reconstruction represents a still-sounding
-/// identity by at most one logical Note On after the discontinuity.
-/// [`ChaseStats::duplicate_pitch_collapsed`] counts only the active
-/// overlapping Note Ons strictly before the position that this
-/// reconstruction suppresses — the excess when one generated chase is
-/// emitted, or every surviving pre-position attack when an active-ending
-/// exact-position subsequence owns the ordinary wire re-fire. Note
-/// attacks exactly at the position are ordinary authored plan events:
-/// they are delivered unchanged by the plan window, never rewritten by
-/// chase, and never counted as reconstruction collapse. The bridge's
-/// generated `release_all` teardown is likewise one synthetic Note Off
-/// per identity, and merge ordering keeps that release before the
-/// re-fired attack. This is the only contract that matches the bounded
-/// wire representation without inventing voice identity the protocol
-/// does not carry.
-///
-/// Channel Pressure, Program Change and Poly Pressure are not
-/// reconstructed by this slice; MIDI 2.0 per-note controllers,
-/// registered controllers and banked program changes are outside the
-/// contract. An empty list is returned when `ctx.status` is not
-/// `Playing`.
-///
-/// When the bounded [`NOTE_LEDGER_CAPACITY`] note table fills, further
-/// note events for unseen keys are skipped and counted in
-/// [`ChaseStats::untracked`]. When the bounded
-/// [`CHASE_CONTROL_CAPACITY`] controller table fills, further control
-/// events for unseen state keys are counted in
-/// [`ChaseStats::controller_untracked`]. When the prefix exceeds
-/// [`CHASE_SCAN_BUDGET`], the walk stops and sets
-/// [`ChaseStats::incomplete`] — all are defined loss, surfaced through
-/// the stats for the caller to report.
-///
-/// **RT contract:** RT-suitable — bounded `O(min(prefix,
-/// CHASE_SCAN_BUDGET) · (NOTE_LEDGER_CAPACITY + CHASE_CONTROL_CAPACITY))`
-/// scan, writes only into `scratch`, no allocation.
 type ChaseNoteTable = [Option<(NoteIdentity, ChaseEntry)>; NOTE_LEDGER_CAPACITY];
 type ChaseControlTable = [Option<(ChaseControlKey, MidiEvent, i64)>; CHASE_CONTROL_CAPACITY];
 
@@ -499,6 +426,78 @@ fn emit_chase_events(
     n
 }
 
+/// Reconstructs MIDI channel state at `ctx.position_ticks` from the
+/// plan prefix and writes the chase set into `scratch`: first the
+/// latest MIDI 1.0 channel Control Change / Pitch Bend state, then at
+/// most one `NoteOn` for every key still sounding, all at offset 0.
+///
+/// "Still sounding" follows `NoteLedger` semantics over plan events at
+/// `position <= ctx.position_ticks` whose generation tags match `ctx`
+/// ([`event_generation_matches`]): effective note-ons (including
+/// re-triggers, which bump the count) minus note-offs. A controller
+/// event whose latest state sits *at* the span position is not chased —
+/// the normal event window already delivers it at offset 0.
+///
+/// Exact-position notes need ordering-aware treatment because note-ons
+/// are attacks, not idempotent controller state. The exact-position
+/// subsequence for an identity is evaluated as its own ledger in
+/// authored order:
+///
+/// - when that subsequence itself ends active (`On`, or `Off → On`),
+///   the ordinary event window already leaves one logical attack
+///   sounding, so chase emits no duplicate Note On;
+/// - when it does not (`On → Off` dead-note ordering, or Note Offs
+///   alone) but the whole-prefix state is still sounding, chase emits
+///   the latest Note On strictly before the position. The ordinary
+///   exact-position events retain authored order; the cross-source
+///   Note-Off constraint moves the generated re-fire after those
+///   note-offs so a dead pair cannot silence the survivor.
+///
+/// Chased events are `Event::new(0, EventKind::Midi(..))` emitted in
+/// fixed-category order (controller state before notes) and in
+/// backward-scan discovery order inside each category, deterministic
+/// for a given plan and position.
+///
+/// ## Duplicate-pitch contract
+///
+/// MIDI 1.0 cannot identify which overlapping Note On a later Note Off
+/// retires. Ruviform therefore treats discontinuity reconstruction as
+/// **defined loss normalization**, not multiplicity re-fire and not a
+/// silent boolean collapse: reconstruction represents a still-sounding
+/// identity by at most one logical Note On after the discontinuity.
+/// [`ChaseStats::duplicate_pitch_collapsed`] counts only the active
+/// overlapping Note Ons strictly before the position that this
+/// reconstruction suppresses — the excess when one generated chase is
+/// emitted, or every surviving pre-position attack when an active-ending
+/// exact-position subsequence owns the ordinary wire re-fire. Note
+/// attacks exactly at the position are ordinary authored plan events:
+/// they are delivered unchanged by the plan window, never rewritten by
+/// chase, and never counted as reconstruction collapse. The bridge's
+/// generated `release_all` teardown is likewise one synthetic Note Off
+/// per identity, and merge ordering keeps that release before the
+/// re-fired attack. This is the only contract that matches the bounded
+/// wire representation without inventing voice identity the protocol
+/// does not carry.
+///
+/// Channel Pressure, Program Change and Poly Pressure are not
+/// reconstructed by this slice; MIDI 2.0 per-note controllers,
+/// registered controllers and banked program changes are outside the
+/// contract. An empty list is returned when `ctx.status` is not
+/// `Playing`.
+///
+/// When the bounded [`NOTE_LEDGER_CAPACITY`] note table fills, further
+/// note events for unseen keys are skipped and counted in
+/// [`ChaseStats::untracked`]. When the bounded
+/// [`CHASE_CONTROL_CAPACITY`] controller table fills, further control
+/// events for unseen state keys are counted in
+/// [`ChaseStats::controller_untracked`]. When the prefix exceeds
+/// [`CHASE_SCAN_BUDGET`], the walk stops and sets
+/// [`ChaseStats::incomplete`] — all are defined loss, surfaced through
+/// the stats for the caller to report.
+///
+/// **RT contract:** RT-suitable — bounded `O(min(prefix,
+/// CHASE_SCAN_BUDGET) · (NOTE_LEDGER_CAPACITY + CHASE_CONTROL_CAPACITY))`
+/// scan, writes only into `scratch`, no allocation.
 pub fn chase_span_events<'a>(
     plan: &TransportPlan<EventKind>,
     ctx: &SpanContext,
@@ -812,6 +811,109 @@ mod tests {
         assert_eq!(observed(chased), vec![Observed::On(60, 90)]);
         assert_eq!(stats.chased, 1);
         assert_eq!(stats.duplicate_pitch_collapsed, 0);
+    }
+
+    #[test]
+    fn chase_matches_forward_ledger_for_all_short_note_sequences() {
+        // A leading sentinel bit encodes length; 1 is the empty sequence.
+        // Walk forwards without sharing the production reverse scan.
+        let mut totals = (0, 0, 0);
+        let mut scratch = scratch();
+        for before in 1_u32..128 {
+            for exact in 1_u32..128 {
+                let mut entries = Vec::new();
+                let mut pre = 0_usize;
+                let mut at = 0_usize;
+                let mut latest = None;
+                for (word, is_exact) in [(before, false), (exact, true)] {
+                    for bit in 0..word.ilog2() {
+                        let seq = u8::try_from(entries.len()).unwrap();
+                        let event = if word & (1 << bit) != 0 {
+                            let attack = on_velocity(60, 32 + seq);
+                            if is_exact {
+                                at += 1;
+                            } else {
+                                pre += 1;
+                                latest = Some(attack);
+                            }
+                            attack
+                        } else {
+                            if is_exact && at > 0 {
+                                at -= 1;
+                            } else {
+                                pre = pre.saturating_sub(1);
+                            }
+                            off(60)
+                        };
+                        let pos = if is_exact { 8 } else { i64::from(bit) };
+                        entries.push((pos, u64::from(seq), event));
+                    }
+                }
+                let plan = midi_plan_of(&entries);
+                let (chased, stats) = chase_span_events(&plan, &ctx(8), &mut scratch);
+                let expected = usize::from(pre > 0 && at == 0);
+                assert_eq!(chased.len(), expected, "before={before:b}, exact={exact:b}");
+                if expected != 0 {
+                    assert_eq!(chased[0], Event::new(0, latest.unwrap()));
+                }
+                assert_eq!(
+                    stats,
+                    ChaseStats {
+                        scanned: entries.len(),
+                        chased: expected,
+                        duplicate_pitch_collapsed: pre - expected,
+                        ..ChaseStats::default()
+                    }
+                );
+                totals.0 += 1;
+                totals.1 += stats.chased;
+                totals.2 += stats.duplicate_pitch_collapsed;
+            }
+        }
+        assert_eq!(totals, (16_129, 1_542, 10_166));
+    }
+
+    #[test]
+    fn chase_exact_controller_suppression_is_group_and_generation_local() {
+        let other_group = cc_at(1, 0, 7, 30);
+        let sustained = on_velocity(60, 48);
+        let plan = midi_plan_of(&[
+            (0, 0, cc(7, 70)),
+            (1, 1, other_group),
+            (2, 2, bend(3)),
+            (3, 3, sustained),
+            (8, 4, cc(7, 84)),
+            (8, 5, bend(-4)),
+            (9, 6, off(60)),
+        ]);
+        let mut scratch = scratch();
+        let (events, stats) = chase_span_events(&plan, &ctx(8), &mut scratch);
+        assert_eq!(
+            events,
+            [Event::new(0, other_group), Event::new(0, sustained)]
+        );
+        assert_eq!(
+            stats,
+            ChaseStats {
+                scanned: 6,
+                chased: 1,
+                controller_chased: 1,
+                ..ChaseStats::default()
+            }
+        );
+        let stale = SpanContext {
+            plan_generation: PlanGeneration::new(2),
+            ..ctx(8)
+        };
+        let (events, stats) = chase_span_events(&plan, &stale, &mut scratch);
+        assert_eq!(events, []);
+        assert_eq!(
+            stats,
+            ChaseStats {
+                scanned: 6,
+                ..ChaseStats::default()
+            }
+        );
     }
 
     #[test]

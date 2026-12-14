@@ -1,2 +1,0 @@
-[check] $ cargo check --locked --all-targets -p ruviform-plugin-core
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.47s

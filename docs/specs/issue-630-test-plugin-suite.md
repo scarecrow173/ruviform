@@ -25,8 +25,6 @@ relations:
       - type: "doc"
         path: "docs/designs/issue-630-test-plugin-suite.md"
       - type: "doc"
-        path: "docs/test-specs/issue-630-test-plugin-suite.md"
-      - type: "doc"
         path: "docs/plans/issue-630-test-plugin-suite.md"
       - type: "doc"
         path: "docs/tasks/issue-630-test-plugin-suite.md"
@@ -63,7 +61,6 @@ relations:
   superseded-by: []
   related:
     - "docs/designs/issue-630-test-plugin-suite.md"
-    - "docs/test-specs/issue-630-test-plugin-suite.md"
     - "POLICIES.md"
     - "crates/ruviform-plugin-vst3/README.md"
   refines: []
@@ -72,8 +69,7 @@ relations:
     - "https://github.com/scarecrow173/ruviform/issues/630"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-630-test-plugin-suite.md"
+  verified-by: []
   references:
     - "evidence/rf630/verification.md"
     - "https://github.com/scarecrow173/ruviform/blob/main/POLICIES.md"

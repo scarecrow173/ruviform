@@ -217,7 +217,7 @@ pub fn buses_from_specs(spec: &NodeSpec) -> Vec<BusDescriptor> {
 type SpanCtxKey = (
     ClockEpochId,
     TransportGeneration,
-    PlanGeneration,
+    Option<PlanGeneration>,
     LoopOccurrence,
 );
 
@@ -271,12 +271,6 @@ struct CallSink<'a, 'io> {
     /// Delivered-note tracker — fed from the merged list each call,
     /// released on transport discontinuity.
     ledger: &'a mut NoteLedger,
-    /// Bridge-side keep-alive for every accepted transport-plan install.
-    /// Span chase resolves the span context's generation here rather
-    /// than using a callback-head active-plan snapshot, so a valid plan
-    /// installed at a boundary inside this same callback is reconstructed
-    /// by its own generation.
-    plans: &'a PlanVault,
     /// Last *deliverable* span's context identity plus the position
     /// its successor was expected to start at — the discontinuity
     /// detector's memory, persisted across callbacks. Identity alone
@@ -486,6 +480,16 @@ impl SpanSink<EventKind> for CallSink<'_, '_> {
         events: &[ScheduledEvent<EventKind>],
         musical: MusicalTimeSource<'_>,
     ) {
+        self.span_with_plan(span, events, musical, None);
+    }
+
+    fn span_with_plan(
+        &mut self,
+        span: &TransportSpan,
+        events: &[ScheduledEvent<EventKind>],
+        musical: MusicalTimeSource<'_>,
+        active_plan: Option<&TransportPlan<EventKind>>,
+    ) {
         let span_start = match span.start.checked_offset(self.callback_start) {
             Some(off) => usize::try_from(off).unwrap_or(usize::MAX),
             // A span outside the callback window is a scheduler bug —
@@ -519,7 +523,8 @@ impl SpanSink<EventKind> for CallSink<'_, '_> {
         // position — release every tracked note at the span's first
         // call, then chase the plan prefix for notes spanning the new
         // position so a seek/loop entry mid-note re-fires it.
-        let (release_n, chase_n) = self.prepare_discontinuity(&span.ctx, span.frames());
+        let (release_n, chase_n) =
+            self.prepare_discontinuity(&span.ctx, span.frames(), active_plan);
         for chunk in 0..partition.chunks() {
             let (rel, len_u32) = partition.chunk(chunk);
             let buf_off = span_start + usize::try_from(rel).unwrap_or(usize::MAX);
@@ -585,11 +590,15 @@ impl CallSink<'_, '_> {
         &mut self,
         ctx: &ruviform_media_core::SpanContext,
         span_frames: u32,
+        active_plan: Option<&TransportPlan<EventKind>>,
     ) -> (usize, usize) {
+        // None -> Some(0) is a real install even though the numeric
+        // context generation stays zero on both sides of the boundary.
+        let active_plan = active_plan.filter(|plan| plan.generation == ctx.plan_generation);
         let ctx_key: SpanCtxKey = (
             ctx.clock_epoch,
             ctx.transport_generation,
-            ctx.plan_generation,
+            active_plan.map(|plan| plan.generation),
             ctx.occurrence,
         );
         // The next continuous span must start where this span's
@@ -620,14 +629,9 @@ impl CallSink<'_, '_> {
         // phantom notes); count with chase loss.
         let mut overflow = emitted - release_n;
         let mut chase_n = 0usize;
-        // Resolve the generation carried by this span, not the plan that
-        // happened to be active at the callback head. A due install is
-        // applied inside `run_callback`; the vault is the bridge-side
-        // authoritative keep-alive for accepted installs, so the newly
-        // installed generation is available to its first span. Because
-        // the lookup key is the span's own generation, events from the
-        // retired generation remain fail-closed inside the chase scan.
-        if let Some(plan) = self.plans.for_generation(ctx.plan_generation) {
+        // A vault entry is only a keep-alive, not proof of activation:
+        // it may be queued for a future span or rejected by staging.
+        if let Some(plan) = active_plan {
             let (chased, stats) = chase_span_events(plan, ctx, &mut *self.chase_scratch);
             chase_n = chased.len();
             overflow += stats.truncated
@@ -1036,6 +1040,16 @@ fn chunk_call_sources<'s>(
         return ([&[], &[]], true);
     };
     let resolve = delivery.resolve;
+    // Core exposes partial resolution for diagnostic callers. This bridge
+    // promises all-or-nothing chunk delivery, including the held values.
+    if resolve.capacity_dropped != 0 {
+        status.bump_by(
+            Counter::ChunkCapacityDroppedSegments,
+            resolve.capacity_dropped as u64,
+        );
+        status.bump(Counter::ChunkCallRejected);
+        return ([&[], &[]], true);
+    }
     status.bump(Counter::ChunkCalls);
     status.bump_by(Counter::ChunkStaleSegments, resolve.stale_segments as u64);
     status.bump_by(
@@ -1057,10 +1071,6 @@ fn chunk_call_sources<'s>(
     status.bump_by(
         Counter::ChunkUnmaterializableSegments,
         resolve.unmaterializable_segments as u64,
-    );
-    status.bump_by(
-        Counter::ChunkCapacityDroppedSegments,
-        resolve.capacity_dropped as u64,
     );
     status.bump_by(
         Counter::ChunkValuesSkipped,
@@ -1401,7 +1411,9 @@ impl PluginNode {
                                 .is_some_and(|prior_plan| Arc::ptr_eq(prior_plan, plan))
                         })
                     });
-                if !already_counted {
+                // A conflicting generation cannot occupy another slot.
+                // Preserve its specific rejection even in a full vault.
+                if !already_counted && !generation_conflict {
                     install_count += 1;
                     if self.vault.len() + install_count > PLAN_VAULT_CAPACITY {
                         return Err((item_index, ScheduledControlRejectionKind::VaultExceeded));
@@ -1788,9 +1800,8 @@ impl GraphProcessor for PluginNode {
         // Snapshot the active chunk plan — an `Arc` refcount bump only.
         // The vault already holds a reference, so this clone's drop at
         // callback end can never run the plan destructor on the RT path.
-        // Transport chase resolves plans by span generation through the
-        // vault inside `CallSink` instead, because a transport install
-        // can become active inside `run_callback` itself.
+        // The scheduler instead lends the actual transport plan per
+        // span because an install can apply within this callback.
         let chunk_plan = self.chunk_plan.clone();
         {
             let mut sink = CallSink {
@@ -1816,7 +1827,6 @@ impl GraphProcessor for PluginNode {
                 chase_scratch: &mut self.chase_scratch,
                 input: self.input_stage.as_mut(),
                 ledger: &mut self.ledger,
-                plans: &self.vault,
                 last_ctx: &mut self.last_ctx,
                 in_views: &mut in_views,
                 out_views: &mut out_views,
@@ -1999,6 +2009,95 @@ mod tests {
         assert!(!batch.had_loss());
         for (drained, want) in batch.as_slice().iter().zip(expected.iter()) {
             assert_eq!(drained.observation, *want);
+        }
+    }
+}
+
+#[cfg(test)]
+mod chunk_scratch_test {
+    use super::*;
+    use ruviform_media_core::{MediaTime, SpanContext, TempoMapRevision, TimeBase};
+    use ruviform_plugin_core::{ControlChunkGrid, ControlRateDomain, ControlStreamSegment};
+
+    #[test]
+    fn no_partial_pair_when_any_scratch_runs_out() {
+        let base = TimeBase::sample_rate(48000).unwrap();
+        let epoch = ClockEpochId::new(1);
+        let generation = PlanGeneration::new(7);
+        let span = TransportSpan {
+            start: EngineFrame::new(epoch, 0),
+            end: EngineFrame::new(epoch, 12),
+            ctx: SpanContext {
+                status: TransportStatus::Playing,
+                position_ticks: 13,
+                position_base: base,
+                loop_ticks: None,
+                occurrence: LoopOccurrence::new(0),
+                clock_epoch: epoch,
+                transport_generation: TransportGeneration::new(3),
+                plan_generation: generation,
+                tempo_revision: TempoMapRevision::new(8),
+            },
+            deliverable: true,
+        };
+        let value = ParamValue::new(0.5).unwrap();
+        let shape = ControlShape {
+            start_value: value,
+            end_value: value,
+            interpolation: ControlInterpolation::Step,
+            quantization: None,
+        };
+        let segment = |target| ControlStreamSegment {
+            target: ParamId(target),
+            start: MediaTime::new(0, base),
+            end: MediaTime::new(64, base),
+            domain: ControlRateDomain::TransportFrame,
+            shape,
+            plan_generation: generation,
+        };
+        let plan = ControlChunkPlan::new(
+            base,
+            ControlChunkGrid::new(8).unwrap(),
+            vec![segment(1), segment(2)],
+        )
+        .unwrap();
+        let seed = Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value,
+            }),
+        );
+        for (r, p, c) in [(1, 2, 4), (2, 1, 4), (2, 2, 3)] {
+            let status = NodeStatus::default();
+            let mut resolved = [ResolvedControlSegment {
+                target: ParamId(0),
+                start_tick: 0,
+                end_tick: 0,
+                shape,
+            }; 2];
+            let mut priming = [seed; 2];
+            let mut chunks = [seed; 4];
+            let (pair, rejected) = chunk_call_sources(
+                Some(&plan),
+                &status,
+                &span,
+                0,
+                12,
+                ControlChunkCallScratch {
+                    resolved: &mut resolved[..r],
+                    priming: &mut priming[..p],
+                    chunks: &mut chunks[..c],
+                },
+            );
+            assert!(
+                rejected && pair.iter().all(|s| s.is_empty()),
+                "scratch lengths: {r}/{p}/{c}"
+            );
+            let counters = status.snapshot();
+            assert_eq!(counters.chunk_calls_rejected, 1);
+            assert_eq!(counters.chunk_calls, 0);
+            assert_eq!(counters.chunk_capacity_dropped_segments, u64::from(r == 1));
         }
     }
 }

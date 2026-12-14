@@ -64,6 +64,8 @@ pub enum OsKey {
     End,
     /// Enter — submit a focused Input.
     Enter,
+    /// Space — activate a focused command surface.
+    Space,
     /// Backspace — delete the last character of a focused Input.
     Backspace,
 }
@@ -83,6 +85,7 @@ impl OsKey {
             Self::Home => "home",
             Self::End => "end",
             Self::Enter => "enter",
+            Self::Space => "space",
             Self::Backspace => "backspace",
         }
     }
@@ -91,7 +94,7 @@ impl OsKey {
     fn vk(self) -> u16 {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
             VK_BACK, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
-            VK_TAB, VK_UP,
+            VK_SPACE, VK_TAB, VK_UP,
         };
         match self {
             Self::Tab => VK_TAB,
@@ -104,6 +107,7 @@ impl OsKey {
             Self::Home => VK_HOME,
             Self::End => VK_END,
             Self::Enter => VK_RETURN,
+            Self::Space => VK_SPACE,
             Self::Backspace => VK_BACK,
         }
     }
@@ -218,6 +222,21 @@ pub fn type_text(text: &str) -> Result<(), UiError> {
 /// the OS rejects any events.
 pub fn paste() -> Result<(), UiError> {
     imp::paste()
+}
+
+#[cfg(feature = "real-scenario")]
+pub(super) fn commit_text_area() -> Result<(), UiError> {
+    #[cfg(windows)]
+    {
+        imp::commit_text_area()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(UiError::unsupported(
+            "os_input",
+            "Ctrl+Enter is implemented for Windows only",
+        ))
+    }
 }
 
 /// Reports the cursor position in physical screen pixels
@@ -664,15 +683,28 @@ mod imp {
     }
 
     pub(super) fn paste() -> Result<(), UiError> {
+        control_chord(VK_V, "Ctrl+V")
+    }
+
+    #[cfg(feature = "real-scenario")]
+    pub(super) fn commit_text_area() -> Result<(), UiError> {
+        let vk = OsKey::Enter.vk();
+        if key_held(VK_CONTROL) || key_held(vk) {
+            return Err(UiError::host("Ctrl or Enter is already held"));
+        }
+        control_chord(vk, "Ctrl+Enter")
+    }
+
+    fn control_chord(vk: u16, label: &str) -> Result<(), UiError> {
         let inputs = [
             keyboard_input(VK_CONTROL, 0),
-            keyboard_input(VK_V, 0),
-            keyboard_input(VK_V, KEYEVENTF_KEYUP),
+            keyboard_input(vk, 0),
+            keyboard_input(vk, KEYEVENTF_KEYUP),
             keyboard_input(VK_CONTROL, KEYEVENTF_KEYUP),
         ];
-        let result = send(&inputs, 4, "Ctrl+V");
+        let result = send(&inputs, 4, label);
         if result.is_err() {
-            let _ = send(&inputs[2..], 2, "Ctrl+V release");
+            let _ = send(&inputs[2..], 2, &format!("{label} release"));
         }
         result
     }

@@ -17,13 +17,18 @@ use ruviform_graph::{
 
 use super::buffer::SlotSpec;
 use super::feedback::FeedbackPlan;
+use super::runtime::GraphRuntime;
+
+mod admission;
+pub use admission::{AudioFeedbackOptions, AudioLoopDeclaration};
+
 use super::geometry::ProcessorIoGeometry;
 use super::runtime::GraphProcessor;
 
 /// Compile-time bounds and buffer budget. The runtime arena is built
 /// from the same values, so a compiled plan can never exceed what the
 /// RT side can execute without allocation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompilerConfig {
     /// Maximum frames any callback may present (`frames > max` is a
     /// `ProcessError::FramesExceedMax` at runtime).
@@ -262,10 +267,7 @@ pub struct PreparedPlan {
     /// End-to-end accumulated latency in frames.
     pub total_latency: u32,
     /// Feedback-loop payload (Issue #316): per-SCC `LoopReport`s
-    /// plus closing-edge ring specs. Always empty while the
-    /// execution path is closed — the compiler still rejects every
-    /// non-zero-delay edge — the field fixes the storage shape the
-    /// execution-path slice populates.
+    /// plus closing-edge ring specs. Empty on the default DAG path.
     pub feedback: FeedbackPlan,
 }
 
@@ -528,18 +530,54 @@ impl Compiler {
         alloc: &SlotAllocator,
         generation: u64,
     ) -> Result<CompiledPlan, CompileError> {
+        self.compile_inner(graph, factory, registry, alloc, generation, None)
+    }
+
+    /// Compile a single-pass, explicitly delayed Audio feedback graph off RT.
+    /// The normal compile entry retains its rejection of nonzero delays.
+    /// Reused node contracts come from the successfully published runtime mirror.
+    pub fn compile_feedback(
+        &self,
+        graph: &ValidatedGraph,
+        factory: &mut dyn NodeFactory,
+        runtime: &GraphRuntime,
+        options: &AudioFeedbackOptions,
+    ) -> Result<CompiledPlan, CompileError> {
+        if self.config != runtime.config {
+            return Err(admission::invalid(
+                "feedback compiler/runtime capacity mismatch",
+            ));
+        }
+        let generation = runtime
+            .last_attempt
+            .checked_add(1)
+            .ok_or_else(|| admission::invalid("generation overflow"))?;
+        self.compile_inner(
+            graph,
+            factory,
+            runtime.registry(),
+            runtime.allocator(),
+            generation,
+            Some((runtime, options)),
+        )
+    }
+
+    fn compile_inner(
+        &self,
+        graph: &ValidatedGraph,
+        factory: &mut dyn NodeFactory,
+        registry: &BTreeMap<NodeId, InstalledInfo>,
+        alloc: &SlotAllocator,
+        generation: u64,
+        context: Option<(&GraphRuntime, &AudioFeedbackOptions)>,
+    ) -> Result<CompiledPlan, CompileError> {
         let spec = graph.spec();
         let order = graph.mapping().node_order();
         let mut scratch_alloc = alloc.clone();
 
-        // Non-zero edge delays (`Declared`/`Explicit`) have no
-        // execution semantics until bounded feedback scheduling
-        // lands (Issue #316) — reject up front so a
-        // FeedbackValidator-admitted cyclic spec fails with the
-        // defined delay error rather than an order-dependent
-        // scheduling inconsistency.
+        // Preserve the original entry point: validation alone is not opt-in.
         for conn in spec.connections() {
-            if conn.delay() != EdgeDelay::Zero {
+            if context.is_none() && conn.delay() != EdgeDelay::Zero {
                 return Err(CompileError::UnsupportedEdgeDelay {
                     connection: conn.id(),
                 });
@@ -556,6 +594,28 @@ impl Compiler {
             self.config.max_frames,
         )?;
 
+        let feedback = if let Some((runtime, options)) = context {
+            if graph
+                .feedback_sccs()
+                .iter()
+                .flat_map(|scc| &scc.members)
+                .any(|id| assigned.pslots[id].is_none())
+            {
+                return Err(admission::invalid(
+                    "feedback member is not an installed processor",
+                ));
+            }
+            admission::admit(
+                graph,
+                &self.config,
+                options,
+                &assigned.installs,
+                &runtime.contracts,
+            )?
+        } else {
+            FeedbackPlan::default()
+        };
+
         // Removes — installed nodes absent from (or boundary in) the
         // new spec.
         let removes: Vec<(NodeId, usize)> = registry
@@ -568,7 +628,7 @@ impl Compiler {
         }
 
         // Pass B — port → slot bindings + schedule shape.
-        let mut bound = Self::bind_ports(spec, order, &assigned.pslots)?;
+        let mut bound = Self::bind_ports(spec, order, &assigned.pslots, &feedback)?;
 
         // Pass C — accumulated latency + merge-point PDC.
         let (delay_specs, total_latency) = self.apply_pdc(
@@ -577,6 +637,7 @@ impl Compiler {
             &assigned.own_latency,
             &mut bound.slot_specs,
             &mut bound.schedule,
+            &feedback,
         )?;
 
         if bound.slot_specs.len() > self.config.max_slots {
@@ -594,7 +655,7 @@ impl Compiler {
 
         // Aliasing audit — every node's read set must be disjoint
         // from its write set (true by construction; verified anyway).
-        audit_aliasing(&bound.schedule)?;
+        audit_aliasing(&bound.schedule, feedback.rings.len())?;
 
         // Boundary ports — processor-less Source outputs are graph
         // inputs; processor-less Sink inputs are graph outputs.
@@ -610,7 +671,7 @@ impl Compiler {
                 inputs: boundary.inputs,
                 outputs: boundary.outputs,
                 total_latency,
-                feedback: FeedbackPlan::default(),
+                feedback,
             },
             installs: assigned.installs,
             removes,
@@ -810,6 +871,7 @@ impl Compiler {
         spec: &GraphSpec,
         order: &[NodeId],
         pslots: &BTreeMap<NodeId, Option<usize>>,
+        feedback: &FeedbackPlan,
     ) -> Result<PortBindings, CompileError> {
         let mut port_slot: BTreeMap<PortId, usize> = BTreeMap::new();
         let mut slot_specs: Vec<SlotSpec> = Vec::new();
@@ -818,6 +880,7 @@ impl Compiler {
         let position: BTreeMap<NodeId, usize> =
             order.iter().enumerate().map(|(i, n)| (*n, i)).collect();
 
+        Self::reserve_outputs(spec, order, &mut port_slot, &mut slot_specs)?;
         for node_id in order {
             let node = spec.node(*node_id).ok_or(CompileError::Inconsistent {
                 reason: "runtime order references a missing node",
@@ -825,28 +888,33 @@ impl Compiler {
             let mut outputs = Vec::new();
             let mut inputs = Vec::new();
             for port in node.ports() {
-                let PortFormat::Audio(format) = port.format() else {
-                    continue; // TimedEvent/Control carry no M2 buffer (M3).
-                };
+                if !matches!(port.format(), PortFormat::Audio(_)) {
+                    continue;
+                }
                 match port.direction() {
-                    Direction::Output => {
-                        let channels = u16_channels(format.layout.channels())?;
-                        let idx = slot_specs.len();
-                        slot_specs.push(SlotSpec { channels });
-                        port_slot.insert(port.id(), idx);
-                        outputs.push((port.id(), idx));
-                    }
+                    Direction::Output => outputs.push((port.id(), port_slot[&port.id()])),
                     Direction::Input => {
                         let edges: Vec<EdgeBinding> = spec
                             .connections()
                             .iter()
                             .filter(|c| c.to().port == port.id())
                             .map(|conn| {
-                                if conn.delay() != EdgeDelay::Zero {
-                                    return Err(CompileError::UnsupportedEdgeDelay {
-                                        connection: conn.id(),
-                                    });
-                                }
+                                let delay_frames = match conn.delay() {
+                                    EdgeDelay::Zero => 0,
+                                    EdgeDelay::Explicit(amount) => u32::try_from(amount.quanta())
+                                        .map_err(|_| {
+                                        admission::invalid("signal delay overflow")
+                                    })?,
+                                    _ => {
+                                        return Err(CompileError::UnsupportedEdgeDelay {
+                                            connection: conn.id(),
+                                        });
+                                    }
+                                };
+                                let closing = feedback
+                                    .rings
+                                    .iter()
+                                    .position(|r| r.connection == conn.id());
                                 let slot = *port_slot.get(&conn.from().port).ok_or(
                                     CompileError::Inconsistent {
                                         reason: "edge producer slot missing",
@@ -854,7 +922,9 @@ impl Compiler {
                                 )?;
                                 // Producer must precede the consumer in
                                 // schedule order (topo guarantee, audited).
-                                if position[&conn.from().node] >= position[node_id] {
+                                if (position[&conn.from().node] >= position[node_id])
+                                    != closing.is_some()
+                                {
                                     return Err(CompileError::Inconsistent {
                                         reason: "producer scheduled after consumer",
                                     });
@@ -862,8 +932,8 @@ impl Compiler {
                                 Ok(EdgeBinding {
                                     slot,
                                     map: conn.channel_map().map(|m| m.entries.clone()),
-                                    delay_line: None,
-                                    delay_frames: 0,
+                                    delay_line: closing,
+                                    delay_frames,
                                 })
                             })
                             .collect::<Result<_, _>>()?;
@@ -896,20 +966,40 @@ impl Compiler {
         })
     }
 
-    /// Pass C — accumulated per-node latency, per-edge compensation
-    /// delay (`D_i = max(L_j) - L_i` per merge point), delay-line
-    /// specs, and scratch-slot assignment for fan-in / channel-mapped
-    /// / delayed inputs.
-    fn apply_pdc(
-        &self,
+    fn reserve_outputs(
+        spec: &GraphSpec,
+        order: &[NodeId],
+        port_slot: &mut BTreeMap<PortId, usize>,
+        slot_specs: &mut Vec<SlotSpec>,
+    ) -> Result<(), CompileError> {
+        // Reserve all producer slots first. A closing edge cannot borrow
+        // the producer's current block while materializing its input.
+        for &id in order {
+            let node = spec
+                .node(id)
+                .ok_or_else(|| admission::invalid("missing producer node"))?;
+            for port in node.ports() {
+                if let PortFormat::Audio(format) = port.format()
+                    && port.direction() == Direction::Output
+                {
+                    port_slot.insert(port.id(), slot_specs.len());
+                    slot_specs.push(SlotSpec {
+                        channels: u16_channels(format.layout.channels())?,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn dag_latency(
         spec: &GraphSpec,
         port_slot: &BTreeMap<PortId, usize>,
         own_latency: &BTreeMap<NodeId, u32>,
-        slot_specs: &mut Vec<SlotSpec>,
-        schedule: &mut [ScheduledNode],
-    ) -> Result<(Vec<DelaySpec>, u32), CompileError> {
+        schedule: &[ScheduledNode],
+    ) -> BTreeMap<NodeId, u32> {
         let mut accum: BTreeMap<NodeId, u32> = BTreeMap::new();
-        for snode in schedule.iter() {
+        for snode in schedule {
             let mut parent_max = 0u32;
             for input in &snode.inputs {
                 for edge in &input.edges {
@@ -926,6 +1016,26 @@ impl Compiler {
                 own_latency[&snode.node].saturating_add(parent_max),
             );
         }
+        accum
+    }
+    /// Pass C — accumulated per-node latency, per-edge compensation
+    /// delay (`D_i = max(L_j) - L_i` per merge point), delay-line
+    /// specs, and scratch-slot assignment for fan-in / channel-mapped
+    /// / delayed inputs.
+    fn apply_pdc(
+        &self,
+        spec: &GraphSpec,
+        port_slot: &BTreeMap<PortId, usize>,
+        own_latency: &BTreeMap<NodeId, u32>,
+        slot_specs: &mut Vec<SlotSpec>,
+        schedule: &mut [ScheduledNode],
+        feedback: &FeedbackPlan,
+    ) -> Result<(Vec<DelaySpec>, u32), CompileError> {
+        let accum = if feedback.reports.is_empty() {
+            Self::dag_latency(spec, port_slot, own_latency, schedule)
+        } else {
+            admission::accumulate(spec, feedback, schedule, own_latency)?
+        };
         for snode in schedule.iter_mut() {
             snode.latency_accum = accum[&snode.node];
             snode.own_latency = own_latency[&snode.node];
@@ -939,8 +1049,31 @@ impl Compiler {
         }
 
         // Per-edge compensation delay + scratch assignment.
-        let mut delay_specs: Vec<DelaySpec> = Vec::new();
+        // Closing ring order must match the declaration-order prefix.
+        let mut delay_specs = feedback
+            .rings
+            .iter()
+            .map(|r| DelaySpec {
+                channels: r.channels,
+                delay: u32::try_from(r.delay_frames).expect("validated feedback delay"),
+            })
+            .collect::<Vec<_>>();
         for snode in schedule {
+            let group = feedback
+                .reports
+                .iter()
+                .find(|r| r.members.contains(&snode.node));
+            let external_latency = |slot| {
+                let prod = spec
+                    .port(slot_port(port_slot, slot))
+                    .expect("edge slot owned by a port")
+                    .owner();
+                if group.is_some_and(|g| g.members.contains(&prod)) {
+                    None
+                } else {
+                    Some(accum[&prod])
+                }
+            };
             for input in &mut snode.inputs {
                 if input.edges.is_empty() {
                     continue;
@@ -948,27 +1081,17 @@ impl Compiler {
                 let target = input
                     .edges
                     .iter()
-                    .map(|e| {
-                        *accum
-                            .get(
-                                &spec
-                                    .port(slot_port(port_slot, e.slot))
-                                    .expect("edge slot owned by a port")
-                                    .owner(),
-                            )
-                            .unwrap_or(&0)
-                    })
+                    .filter_map(|edge| external_latency(edge.slot))
                     .max()
                     .unwrap_or(0);
                 let needs_scratch =
                     input.edges.len() > 1 || input.edges.iter().any(|e| e.map.is_some());
                 for edge in &mut input.edges {
-                    let prod = spec
-                        .port(slot_port(port_slot, edge.slot))
-                        .expect("edge slot owned by a port")
-                        .owner();
-                    edge.delay_frames = target.saturating_sub(accum[&prod]);
-                    if edge.delay_frames > 0 {
+                    // Internal audio delays carry signal, not PDC.
+                    if let Some(latency) = external_latency(edge.slot) {
+                        edge.delay_frames = target - latency;
+                    }
+                    if edge.delay_frames > 0 && edge.delay_line.is_none() {
                         edge.delay_line = Some(delay_specs.len());
                         delay_specs.push(DelaySpec {
                             channels: 0, // patched below with input layout
@@ -1043,7 +1166,7 @@ fn u16_channels(channels: u32) -> Result<u16, CompileError> {
 
 /// Aliasing audit — every node's read set must be disjoint from its
 /// write set (true by construction; verified anyway).
-fn audit_aliasing(schedule: &[ScheduledNode]) -> Result<(), CompileError> {
+fn audit_aliasing(schedule: &[ScheduledNode], closing_count: usize) -> Result<(), CompileError> {
     for snode in schedule {
         let mut read_slots = BTreeSet::new();
         for input in &snode.inputs {
@@ -1051,7 +1174,9 @@ fn audit_aliasing(schedule: &[ScheduledNode]) -> Result<(), CompileError> {
                 read_slots.insert(scratch);
             }
             for edge in &input.edges {
-                read_slots.insert(edge.slot);
+                if edge.delay_line.is_none_or(|i| i >= closing_count) {
+                    read_slots.insert(edge.slot);
+                }
             }
         }
         if snode.outputs.iter().any(|o| read_slots.contains(&o.1)) {

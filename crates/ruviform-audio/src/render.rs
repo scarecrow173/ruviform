@@ -1,7 +1,7 @@
 //! Stateful sequential offline render (Issue #198, milestone M6).
 //!
 //! A generic, non-RT render path that processes a
-//! [`PreparedPlan`](crate::typed::PreparedPlan) over a caller-described
+//! [`PreparedPlan`] over a caller-described
 //! transport program in **monotonically increasing engine frames** and
 //! lands the result in a staged media file — preserving Graph / Time /
 //! Event / stateful-processor semantics end to end.
@@ -68,6 +68,11 @@ use crate::typed::{
     Compiler, CompilerConfig, GraphRuntime, NodeEvent, NodeFactory, OfflineRenderSupport,
     PreparedPlan, RtRuntime, Slot,
 };
+
+mod taps;
+pub use taps::{TapRenderSpec, TapSink, TapSpec, TapView, render_taps};
+mod write_frames;
+pub use write_frames::{FrameWriteSpec, write_frames};
 
 /// Tail classification for a render range. The tail extends the emitted
 /// frame window past `range_end` so processor tails (reverb rings,
@@ -202,7 +207,7 @@ pub struct FeedContext {
     pub frames: usize,
 }
 
-/// Caller-owned boundary-input source. The driver calls [`feed`] once
+/// Caller-owned boundary-input source. The driver calls [`InputFeeder::feed`] once
 /// per boundary input port per physical call, *before* `process` —
 /// exactly like a device input tap.
 ///
@@ -565,9 +570,48 @@ pub struct PreparedRender {
     rt: RtRuntime,
     plan: Arc<PreparedPlan>,
     capabilities: BTreeMap<NodeId, OfflineRenderSupport>,
+    formats: BTreeMap<PortId, ruviform_audio_core::AudioFormat>,
+    feedback_epoch: Option<ruviform_media_core::ClockEpochId>,
 }
 
 impl PreparedRender {
+    /// Drain retired snapshot guards after each individual access, including on errors.
+    fn feed_process(
+        &mut self,
+        feeder: &mut dyn InputFeeder,
+        ctx: &FeedContext,
+    ) -> Result<(), RenderError> {
+        for &(port, _) in &self.plan.inputs {
+            let fed = self
+                .rt
+                .input_writer(port, ctx.frames)
+                .map(|mut slot| feeder.feed(port, ctx, &mut slot));
+            self.graph.collect();
+            if fed.is_none() {
+                return Err(RenderError::Process {
+                    detail: format!("boundary input port {port:?} unbound"),
+                });
+            }
+        }
+        let processed = if let Some(epoch) = self.feedback_epoch {
+            let frame =
+                u64::try_from(ctx.position_ticks).map_err(|_| RenderError::Unsupported {
+                    what: "negative feedback timeline",
+                })?;
+            self.rt.process_at(
+                EngineFrame::new(epoch, frame),
+                ctx.frames,
+                &RtContext::mint(),
+            )
+        } else {
+            self.rt.process(ctx.frames, &RtContext::mint())
+        };
+        self.graph.collect();
+        processed.map_err(|e| RenderError::Process {
+            detail: format!("{e:?}"),
+        })
+    }
+
     /// Compiles `graph` into a fresh isolated runtime pair and
     /// publishes it as generation `1`.
     ///
@@ -585,18 +629,62 @@ impl PreparedRender {
         command_capacity: usize,
         event_capacity: usize,
     ) -> Result<Self, RenderError> {
+        Self::compile_job(
+            graph,
+            factory,
+            config,
+            command_capacity,
+            event_capacity,
+            None,
+        )
+    }
+
+    /// Prepare a private offline audio feedback graph. Unlike a generic
+    /// real-time plan it must also pass the verified offline support gate.
+    pub fn compile_feedback(
+        graph: &ValidatedGraph,
+        factory: &mut dyn NodeFactory,
+        config: CompilerConfig,
+        command_capacity: usize,
+        event_capacity: usize,
+        options: &crate::typed::AudioFeedbackOptions,
+    ) -> Result<Self, RenderError> {
+        let prepared = Self::compile_job(
+            graph,
+            factory,
+            config,
+            command_capacity,
+            event_capacity,
+            Some(options),
+        )?;
+        prepared.validate_offline_capabilities()?;
+        Ok(prepared)
+    }
+
+    fn compile_job(
+        graph: &ValidatedGraph,
+        factory: &mut dyn NodeFactory,
+        config: CompilerConfig,
+        command_capacity: usize,
+        event_capacity: usize,
+        feedback: Option<&crate::typed::AudioFeedbackOptions>,
+    ) -> Result<Self, RenderError> {
         let (mut graph_rt, rt) = GraphRuntime::new(&config, command_capacity, event_capacity);
-        let compiled = Compiler::new(config)
-            .compile(
+        let builder = Compiler::new(config);
+        let compiled = if let Some(options) = feedback {
+            builder.compile_feedback(graph, factory, &graph_rt, options)
+        } else {
+            builder.compile(
                 graph,
                 factory,
                 graph_rt.registry(),
                 graph_rt.allocator(),
                 graph_rt.generation() + 1,
             )
-            .map_err(|e| RenderError::Process {
-                detail: format!("compile failed: {e:?}"),
-            })?;
+        }
+        .map_err(|e| RenderError::Process {
+            detail: format!("compile failed: {e:?}"),
+        })?;
         let capabilities = compiled
             .installs
             .iter()
@@ -608,11 +696,26 @@ impl PreparedRender {
                 detail: format!("publish failed: {e:?}"),
             })?;
         let plan = Arc::clone(graph_rt.published_plan());
+        let formats = graph
+            .spec()
+            .nodes()
+            .iter()
+            .flat_map(ruviform_graph::NodeSpec::ports)
+            .filter_map(|p| {
+                if let ruviform_graph::PortFormat::Audio(format) = p.format() {
+                    Some((p.id(), format))
+                } else {
+                    None
+                }
+            })
+            .collect();
         Ok(Self {
             graph: graph_rt,
             rt,
             plan,
             capabilities,
+            formats,
+            feedback_epoch: feedback.map(|options| options.epoch),
         })
     }
 
@@ -722,28 +825,8 @@ impl<P, F: InputFeeder> RenderSink<'_, P, F> {
             position_ticks: position.value(),
             frames: frames as usize,
         };
-        {
-            // Borrow scope: immutable on `prepared` while `feeder` is
-            // touched mutably — disjoint fields.
-            let inputs = &self.prepared.plan.inputs;
-            for &(port, _) in inputs {
-                let Some(mut slot) = self.prepared.rt.input_writer(port, frames as usize) else {
-                    self.error = Some(RenderError::Process {
-                        detail: format!("boundary input port {port:?} unbound"),
-                    });
-                    return;
-                };
-                self.feeder.feed(port, &feed_ctx, &mut slot);
-            }
-        }
-        if let Err(e) = self
-            .prepared
-            .rt
-            .process(frames as usize, &RtContext::mint())
-        {
-            self.error = Some(RenderError::Process {
-                detail: format!("{e:?}"),
-            });
+        if let Err(e) = self.prepared.feed_process(self.feeder, &feed_ctx) {
+            self.error = Some(e);
             return;
         }
         self.blocks_processed += 1;
@@ -797,9 +880,8 @@ impl<P, F: InputFeeder> RenderSink<'_, P, F> {
             frames: run,
             sample_rate: self.spec.sample_rate,
         });
-        {
-            // Scoped so the slot `Ref` drops before the encoder/muxer
-            // mutable borrows below.
+        let copied = (|| -> Result<(), RenderError> {
+            // End the output borrow before collection on every exit.
             let Some(view) = self.prepared.rt.output_reader(self.spec.output_port) else {
                 return Err(RenderError::Process {
                     detail: "boundary output port unbound".into(),
@@ -816,7 +898,10 @@ impl<P, F: InputFeeder> RenderSink<'_, P, F> {
                 };
                 dst.copy_from_slice(&src[j0..j0 + run]);
             }
-        }
+            Ok(())
+        })();
+        self.prepared.graph.collect();
+        copied?;
         let mut frame = AudioFrame::new(
             buffer,
             MediaTimestamp::derived(MediaTime::new(
@@ -1015,10 +1100,6 @@ where
     clippy::too_many_arguments,
     reason = "pipeline stages share one context"
 )]
-#[expect(
-    clippy::too_many_lines,
-    reason = "single borrow scope for staged/muxer"
-)]
 fn run_pipeline<P, F, Mk, V, Pb>(
     prepared: &mut PreparedRender,
     transport: &mut RenderTransport<P>,
@@ -1104,13 +1185,7 @@ where
             .map_err(|e| RenderError::Output { source: e })?;
     }
 
-    if cancel.is_cancelled() {
-        return Err(RenderError::Cancelled { phase: "finalize" });
-    }
-    muxer
-        .finish()
-        .map_err(|e| RenderError::Finalize { source: e })?;
-    drop(muxer);
+    finish_muxer(muxer, cancel)?;
 
     let facts = OutputFacts {
         sample_rate: spec.sample_rate,
@@ -1120,6 +1195,54 @@ where
         range_end_with_tail: spec.range_end.saturating_add(spec.tail.frames()),
     };
 
+    let publish_receipt =
+        seal_and_publish(staged, &facts, cancel, publish_options, verify, publish)?;
+
+    Ok(RenderReceipt {
+        path: dest_path,
+        publish: publish_receipt,
+        frames_emitted,
+        blocks_processed,
+        plan_generation: prepared.plan.generation,
+        range_start: spec.range_start,
+        range_end_with_tail: spec.range_end.saturating_add(spec.tail.frames()),
+        tail_evidence: match spec.tail {
+            TailSpec::None => TailEvidence::None,
+            TailSpec::Known(_) => TailEvidence::Known,
+            TailSpec::Estimated(_) => TailEvidence::Estimated,
+        },
+        stale_events_skipped,
+    })
+}
+
+fn finish_muxer(
+    mut muxer: Box<dyn Muxer + '_>,
+    cancel: &CancellationToken,
+) -> Result<(), RenderError> {
+    if cancel.is_cancelled() {
+        return Err(RenderError::Cancelled { phase: "finalize" });
+    }
+    muxer
+        .finish()
+        .map_err(|e| RenderError::Finalize { source: e })?;
+    drop(muxer);
+
+    Ok(())
+}
+
+fn seal_and_publish<V, Pb>(
+    staged: StagedFile,
+    facts: &OutputFacts,
+    cancel: &CancellationToken,
+    publish_options: PublishOptions,
+    verify: Option<V>,
+    publish: Pb,
+) -> Result<PublishReceipt, RenderError>
+where
+    V: FnOnce(&mut SealedFile, &OutputFacts) -> Result<(), MediaError>,
+    Pb: FnOnce(SealedFile, PublishOptions) -> Result<PublishReceipt, PublishFailure>,
+{
+    let dest_path = staged.destination().to_path_buf();
     // ---- seal / verify / publish -------------------------------------
     // The muxer's `&mut StagedFile` borrow ended at `drop(muxer)`;
     // `seal` is the type-level end of the write phase.
@@ -1134,7 +1257,7 @@ where
         // file would publish to *its* destination while the receipt
         // reports this one. `OperationId` is unique per staged file.
         let sealed_id = sealed.operation_id();
-        verify(&mut sealed, &facts).map_err(|e| RenderError::Verify { source: e })?;
+        verify(&mut sealed, facts).map_err(|e| RenderError::Verify { source: e })?;
         if sealed.operation_id() != sealed_id {
             return Err(RenderError::Verify {
                 source: MediaError::from_kind(ErrorKind::InvalidData),
@@ -1159,9 +1282,7 @@ where
             cleanup = Some(failed);
         }
         if failure.kind() == PublishFailureKind::DestinationExists && cleanup.is_none() {
-            return RenderError::DestinationExists {
-                path: dest_path.clone(),
-            };
+            return RenderError::DestinationExists { path: dest_path };
         }
         RenderError::Publish {
             source: Box::new(failure),
@@ -1169,21 +1290,7 @@ where
         }
     })?;
 
-    Ok(RenderReceipt {
-        path: dest_path,
-        publish: publish_receipt,
-        frames_emitted,
-        blocks_processed,
-        plan_generation: prepared.plan.generation,
-        range_start: spec.range_start,
-        range_end_with_tail: spec.range_end.saturating_add(spec.tail.frames()),
-        tail_evidence: match spec.tail {
-            TailSpec::None => TailEvidence::None,
-            TailSpec::Known(_) => TailEvidence::Known,
-            TailSpec::Estimated(_) => TailEvidence::Estimated,
-        },
-        stale_events_skipped,
-    })
+    Ok(publish_receipt)
 }
 
 /// Stages the transport program: plan installs then commands, in

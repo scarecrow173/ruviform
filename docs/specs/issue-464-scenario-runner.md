@@ -20,8 +20,6 @@ relations:
       - type: "file"
         path: "docs/tasks/issue-464-scenario-runner.md"
       - type: "file"
-        path: "docs/test-specs/issue-464-scenario-runner.md"
-      - type: "file"
         path: "crates/ruviform-ui-test/src/scenario/runner.rs"
     modified:
       - type: "file"
@@ -48,8 +46,7 @@ relations:
     - "docs/specs/issue-464-consumer-neutral-gui-scenario-contract.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-464-scenario-runner.md"
+  verified-by: []
   references: []
   defers: []
   deferred-by: []
@@ -187,3 +184,5 @@ PR #477 で main 入りした Scenario Contract（`SemanticGuiTest`/
   Scenario Contract 全体の正本 spec。
 - `docs/specs/issue-314-golden-scenario.md`: slice 分割と
   capability 契約接続の先例。
+
+観測可能なら `try_settle_until(gui, |g| g.window_os_foreground(window), 120)?` は未成立を `Ok(false)`、観測不能を `Err` として返す。timeout_ms は事後測定であり呼出しを中断しない。

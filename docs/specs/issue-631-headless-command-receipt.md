@@ -24,8 +24,7 @@ relations:
   related: []
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/discovery/issue-631-headless-command-receipt.md"
+  derives-from: []
   derived-by: []
   verifies: []
   verified-by: []

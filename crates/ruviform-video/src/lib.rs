@@ -9,12 +9,14 @@
 //! the only RT-adjacent surface, per the baseline's engine contract.
 
 mod pipeline;
+mod routed;
 mod session;
 mod sync;
 
 pub use pipeline::{FramePipeline, VideoStage};
+pub use routed::{RoutedVideoSession, VideoStep};
 pub use session::VideoSession;
-pub use sync::{FrameScheduler, SyncDecision, SyncThresholds};
+pub use sync::{ExactSyncThresholds, FrameScheduler, SyncDecision, SyncThresholds};
 
 #[cfg(test)]
 mod tests {

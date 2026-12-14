@@ -33,7 +33,7 @@
 
 use std::sync::Arc;
 
-use ruviform_media_core::{PlanGeneration, TransportPlan};
+use ruviform_media_core::TransportPlan;
 use ruviform_plugin_core::{ControlChunkPlan, EventKind};
 use ruviform_rt::{Producer, TryPushError};
 
@@ -79,8 +79,8 @@ impl core::error::Error for PlanVaultInstallRejection {}
 /// and reports capacity exhaustion separately from a generation-identity
 /// conflict. Re-installing the identical `Arc` is idempotent and does
 /// not consume another slot. A different `Arc` reusing an already
-/// retained generation is always rejected: [`Self::for_generation`]
-/// would otherwise become ambiguous for chase. The checked input is
+/// retained generation is always rejected: it would alias the span
+/// identity and parameter validation stamp. The checked input is
 /// borrowed, so rejection cannot drop the caller's last reference inside
 /// this RT path; the caller retires a rejected `Arc` through
 /// [`Self::retire`] or otherwise keeps destruction off the RT side.
@@ -150,30 +150,11 @@ impl PlanVault {
 
     /// Whether a different retained `Arc` already uses `plan`'s
     /// generation. Generation reuse is valid only for the identical
-    /// `Arc`; accepting a different plan would make [`Self::for_generation`]
-    /// ambiguous because the vault is hold-forever.
+    /// `Arc`; a different plan must use a fresh generation.
     pub(crate) fn generation_conflict(&self, plan: &Arc<TransportPlan<EventKind>>) -> bool {
         self.plans
             .iter()
             .any(|held| held.generation == plan.generation && !Arc::ptr_eq(held, plan))
-    }
-
-    /// Finds a vaulted plan by generation. The transport vault is the
-    /// bridge-side authoritative keep-alive for every install accepted
-    /// into the scheduler, so this lookup lets span chase resolve the
-    /// plan that became active inside the current callback without
-    /// relying on a callback-head snapshot.
-    ///
-    /// **RT contract:** RT-suitable — bounded linear scan of at most
-    /// the fixed vault capacity, no allocation.
-    pub(crate) fn for_generation(
-        &self,
-        generation: PlanGeneration,
-    ) -> Option<&TransportPlan<EventKind>> {
-        self.plans
-            .iter()
-            .find(|plan| plan.generation == generation)
-            .map(Arc::as_ref)
     }
 
     /// Hands a rejected install's `Arc` to the non-RT side so its
@@ -211,7 +192,7 @@ impl PlanVault {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ruviform_media_core::{TimeBase, TransportPlanBuilder};
+    use ruviform_media_core::{PlanGeneration, TimeBase, TransportPlanBuilder};
     use ruviform_rt::channel;
 
     fn transport_plan(generation: u64) -> Arc<TransportPlan<EventKind>> {

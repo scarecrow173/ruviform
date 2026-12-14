@@ -33,7 +33,6 @@ relations:
   superseded-by: []
   related:
     - "docs/plans/issue-629-midi-loopback.md"
-    - "docs/test-specs/issue-629-midi-loopback.md"
     - "docs/discovery/issue-629-virtual-endpoint-survey.md"
     - "POLICIES.md"
   refines: []
@@ -44,7 +43,6 @@ relations:
     - "docs/discovery/issue-629-virtual-endpoint-survey.md"
   derived-by:
     - "docs/plans/issue-629-midi-loopback.md"
-    - "docs/test-specs/issue-629-midi-loopback.md"
   verifies: []
   verified-by: []
   references:

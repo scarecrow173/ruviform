@@ -26,8 +26,7 @@ relations:
     generated: []
   implements: []
   implemented-by: []
-  depends-on:
-    - "docs/specs/issue-451-focus-next-wiring.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
@@ -36,8 +35,7 @@ relations:
   refines:
     - "docs/designs/issue-451-keyboard-tab-nav.md"
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-451-focus-next-wiring.md"
+  derives-from: []
   derived-by: []
   verifies: []
   verified-by: []

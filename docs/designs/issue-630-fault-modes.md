@@ -8,22 +8,17 @@ updated: "2026-11-21"
 owners: ["scarecrow173"]
 relations:
   source:
-    - "docs/specs/issue-630-fault-modes.md"
     - "docs/designs/issue-630-test-fault.md"
   changes:
     added:
       - type: "file"
         path: "docs/designs/issue-630-fault-modes.md"
-  implements:
-    - "docs/specs/issue-630-fault-modes.md"
-  implemented-by:
-    - "docs/test-specs/issue-630-fault-modes.md"
+  implements: []
+  implemented-by: []
   depends-on:
-    - "docs/specs/issue-630-fault-modes.md"
     - "docs/designs/issue-630-test-fault.md"
   related:
     - "docs/designs/issue-630-test-fault.md"
-    - "docs/test-specs/issue-630-fault-modes.md"
     - "evidence/rf630/fault-modes-verification.md"
 ---
 

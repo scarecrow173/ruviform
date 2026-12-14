@@ -12,10 +12,8 @@ relations:
     - "https://github.com/scarecrow173/ruviform/issues/1118"
   implements:
     - "https://github.com/scarecrow173/ruviform/issues/1118"
-  verified-by:
-    - "docs/test-specs/rf1118-cpal-raw-probe.md"
+  verified-by: []
   references:
-    - "docs/specs/rf1118-native-scheduling-probe.md"
     - "docs/specs/issue-1034-render-timestamp-contract.md"
 metadata:
   issue: 1118

@@ -12,13 +12,11 @@ relations:
     - "https://github.com/scarecrow173/ruviform/issues/1118"
   implements:
     - "https://github.com/scarecrow173/ruviform/issues/1118"
-  verified-by:
-    - "docs/test-specs/rf1118-output-callback-timestamp-fix.md"
+  verified-by: []
   references:
     - "docs/specs/rf1118-adapter-chunk-attribution.md"
     - "docs/specs/chunk-timestamp-synthesis.md"
     - "docs/specs/issue-1034-render-timestamp-contract.md"
-    - "docs/designs/rf1118-output-callback-timestamp-fix.md"
 metadata:
   issue: 1118
 ---

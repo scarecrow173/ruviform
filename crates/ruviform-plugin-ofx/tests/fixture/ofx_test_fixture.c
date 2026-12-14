@@ -14,6 +14,7 @@ static FixtureObserver g_observer = NULL;
 static FixtureInstance *g_instances = NULL;
 static double g_created_gain = 0.0;
 static double g_render_time = 0.0;
+static double g_sequence[6];
 static int g_src_rowbytes = 0, g_dst_rowbytes = 0;
 static unsigned char g_src_corners[16];
 
@@ -28,7 +29,8 @@ void ofx_fixture_configure(int mode, FixtureObserver observer) {
     if (fx_live_count() != 0) return;
     g_mode = mode;
     g_observer = observer;
-    g_created_gain = 0.0;
+    g_created_gain = g_render_time = 0.0;
+    memset(g_sequence, 0, sizeof(g_sequence));
     g_host = NULL;
 }
 
@@ -240,6 +242,7 @@ static OfxStatus render_inst(OfxImageEffectHandle effect,
     OfxStatus st = kOfxStatFailed, r1, r2;
 
     emit(FX_RENDER, idx);
+    if (g_mode & FX_DEFAULT_RENDER) return kOfxStatReplyDefault;
     if (g_mode & FX_FAIL_RENDER) return kOfxStatFailed;
     inst = fx_find_instance(effect);
     p = fx_props(); pp = fx_params(); fx = fx_effects();
@@ -339,6 +342,19 @@ static void unload_free_instances(void) {
     g_instances = NULL;
 }
 
+int ofx_fixture_sequence(double values[6]) {
+    if (!values) return -1;
+    memcpy(values, g_sequence, sizeof(g_sequence));
+    return 0;
+}
+
+static int record_sequence(OfxPropertySetHandle args, double *dst) {
+    const OfxPropertySuiteV1 *p = fx_props();
+    return p && args &&
+        p->propGetDoubleN(args, kOfxImageEffectPropFrameRange, 2, dst) == kOfxStatOK &&
+        p->propGetDouble(args, kOfxImageEffectPropFrameStep, 0, dst + 2) == kOfxStatOK;
+}
+
 static OfxStatus main_entry(int idx, const char *action, const void *handle,
                             OfxPropertySetHandle in_args,
                             OfxPropertySetHandle out_args) {
@@ -363,17 +379,19 @@ static OfxStatus main_entry(int idx, const char *action, const void *handle,
         return clip_prefs((OfxImageEffectHandle)handle, out_args, idx);
     if (!strcmp(action, kOfxImageEffectActionBeginSequenceRender)) {
         emit(FX_BEGIN_RENDER, idx);
+        if (!record_sequence(in_args, g_sequence)) return kOfxStatErrValue;
         if (g_mode & FX_FAIL_BEGIN_RENDER) return kOfxStatFailed;
         /* legal non-answer: "not trapped, but all is well anyway" */
-        return (g_mode & FX_REPLY_DEFAULT_BRACKET) ? kOfxStatReplyDefault
+        return (g_mode & (FX_REPLY_DEFAULT_BRACKET | FX_DEFAULT_BEGIN)) ? kOfxStatReplyDefault
                                                  : kOfxStatOK;
     }
     if (!strcmp(action, kOfxImageEffectActionRender))
         return render_inst((OfxImageEffectHandle)handle, in_args, idx);
     if (!strcmp(action, kOfxImageEffectActionEndSequenceRender)) {
         emit(FX_END_RENDER, idx);
-        if (g_mode & FX_FAIL_END_RENDER) return kOfxStatFailed;
-        return (g_mode & FX_REPLY_DEFAULT_BRACKET) ? kOfxStatReplyDefault
+        if (!record_sequence(in_args, g_sequence + 3)) return kOfxStatErrValue;
+        if (g_mode & FX_FAIL_END_RENDER) return kOfxStatErrValue;
+        return (g_mode & (FX_REPLY_DEFAULT_BRACKET | FX_DEFAULT_END)) ? kOfxStatReplyDefault
                                                  : kOfxStatOK;
     }
     return kOfxStatReplyDefault;

@@ -1,0 +1,26 @@
+{
+  "schema": "rvf.dsp-frozen-baseline/v1",
+  "issue": "https://github.com/scarecrow173/ruviform/issues/807",
+  "metric": "in_process_ab_ratio",
+  "a": "SimdToken::force_fallback()",
+  "b": "SimdToken::detect()",
+  "threshold_rule": "min_ratio = floor(1 + (measured_ratio - 1) * 0.5, 0.1) — fails when the SIMD advantage halves vs the pin (dispatch degraded to scalar -> ratio ~1.0), with enough slack for machine noise",
+  "measured_env": {"os": "linux", "arch": "x86_64", "cpu": "AMD EPYC 9V74 80-Core Processor", "cores": 9, "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)", "repo_sha": "335ab5e67c5441d2931cc7347c34830dad33c231", "detected_level": "avx2"},
+  "cells": {
+    "dot/256": {"min_ratio": 1.3, "measured_ratio": 1.639, "measured_a_median_ns": 37.5, "measured_b_median_ns": 22.9, "errors": 0, "work_count": 146800640},
+    "dot/1024": {"min_ratio": 1.5, "measured_ratio": 2.125, "measured_a_median_ns": 205.8, "measured_b_median_ns": 96.8, "errors": 0, "work_count": 58720256},
+    "dot/4096": {"min_ratio": 1.2, "measured_ratio": 1.585, "measured_a_median_ns": 869.5, "measured_b_median_ns": 548.5, "errors": 0, "work_count": 58720256},
+    "fir/256": {"min_ratio": 1.3, "measured_ratio": 1.653, "measured_a_median_ns": 4456.7, "measured_b_median_ns": 2695.9, "errors": 0, "work_count": 917504},
+    "fir/1024": {"min_ratio": 1.5, "measured_ratio": 2.083, "measured_a_median_ns": 15765.7, "measured_b_median_ns": 7569.0, "errors": 0, "work_count": 917504},
+    "fir/4096": {"min_ratio": 1.5, "measured_ratio": 2.167, "measured_a_median_ns": 64230.9, "measured_b_median_ns": 29642.1, "errors": 0, "work_count": 917504}
+  },
+  "limiter": {
+    "dot/256": "compute-bound: fp mul+add throughput on ~1 KiB resident streams; dispatch cost amortized (no scalar-routing floor on this kernel)",
+    "dot/1024": "compute-bound: fp mul+add throughput on ~4 KiB resident streams; dispatch cost amortized (no scalar-routing floor on this kernel)",
+    "dot/4096": "compute-bound: fp mul+add throughput on ~16 KiB resident streams; dispatch cost amortized (no scalar-routing floor on this kernel)",
+    "fir/256": "compute-bound: len*64-tap MAC loop on ~1 KiB src (taps L1-resident); zero-history head is a fixed cost",
+    "fir/1024": "compute-bound: len*64-tap MAC loop on ~4 KiB src (taps L1-resident); zero-history head is a fixed cost",
+    "fir/4096": "compute-bound: len*64-tap MAC loop on ~16 KiB src (taps L1-resident); zero-history head is a fixed cost"
+  },
+  "approval": null
+}

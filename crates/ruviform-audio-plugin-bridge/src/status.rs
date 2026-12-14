@@ -133,7 +133,7 @@ pub struct NodeStatusSnapshot {
     /// Plan installs rejected by a full [`crate::PlanVault`].
     pub vault_overflows: u64,
     /// Plan installs rejected because generation reuse by a different
-    /// retained plan `Arc` would make vault lookup ambiguous.
+    /// retained plan `Arc` would alias the plan identity.
     pub plan_generation_conflicts: u64,
     /// Transport-plan `Arc`s leaked because the retirement channel was
     /// saturated — nonzero means `drain_reports` cadence is undersized

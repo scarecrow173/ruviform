@@ -19,8 +19,6 @@ relations:
       - type: "doc"
         path: "docs/designs/issue-631-plugin-dock-scenario.md"
       - type: "doc"
-        path: "docs/test-specs/issue-631-plugin-dock-scenario.md"
-      - type: "doc"
         path: "docs/plans/issue-631-plugin-dock-scenario.md"
       - type: "doc"
         path: "docs/tasks/issue-631-plugin-dock-scenario.md"
@@ -43,7 +41,6 @@ relations:
   superseded-by: []
   related:
     - "docs/designs/issue-630-test-plugin-suite.md"
-    - "docs/test-specs/issue-630-test-plugin-suite.md"
     - "crates/ruviform-plugin-test-vst3/README.md"
     - "POLICIES.md"
   refines: []

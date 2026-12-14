@@ -10,7 +10,6 @@ relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/281"
     - "POLICIES.md"
-    - "docs/specs/issue-281-obs-feature-matrix.md"
   related:
     - "../specs/issue-281-obs-consumer-oracle-lanes.md"
 ---

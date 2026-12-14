@@ -16,13 +16,11 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-278-observability-tracing-export-records.md"
+  implements: []
   implemented-by: []
   depends-on:
     - "docs/specs/issue-277-observability-core-source-contract.md"
     - "docs/specs/issue-280-rt-record-bridge-clock-correlation.md"
-    - "docs/specs/issue-278-observability-tracing-export.md"
   blocks:
     - "docs/plans/implement-issue-278-observability-tracing-export-records.md"
   supersedes: []
@@ -33,13 +31,10 @@ relations:
     - "docs/designs/foundation-observability-minimal-api.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-278-observability-tracing-export-records.md"
-  derived-by:
-    - "docs/test-specs/issue-278-observability-tracing-export-records-tests.md"
+  derives-from: []
+  derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-278-observability-tracing-export-records-tests.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/275"
     - "https://github.com/scarecrow173/ruviform/issues/281"

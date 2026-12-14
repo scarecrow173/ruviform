@@ -14,7 +14,6 @@ relations:
   implements: []
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-744-job-executor.md"
     - "docs/designs/issue-744-job-executor.md"
   blocks: []
   supersedes: []
@@ -26,11 +25,9 @@ relations:
   refined-by: []
   derives-from: []
   derived-by: []
-  verifies:
-    - "docs/specs/issue-744-job-executor.md"
+  verifies: []
   verified-by: []
   references:
-    - "docs/specs/issue-744-job-executor.md"
     - "docs/designs/issue-744-job-executor.md"
   defers: []
   deferred-by: []

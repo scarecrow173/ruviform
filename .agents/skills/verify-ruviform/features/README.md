@@ -9,18 +9,6 @@ the surfaces a developer, agent, or consumer repo drives to verify
 behavior: the `rvf.uitest.v1` control surface and its AUTs, the
 plugin-dock scenario lanes, and the driver-lab semantic journeys.
 
-Status: seeded in `scarecrow173/ruviform#805` slice 2 with five
-features covering the headless control surface, the headless
-plugin-dock console, the windowed uitest lane, the real plugin-dock
-scenario, and the driver-lab journeys. Deferred to a later slice or
-the maintenance loop: the interactive `plugin-dock-lab` console, the
-webview showcase surface (deliberately left unmapped — it is slated
-for removal under `scarecrow173/ruviform#465`, so a map entry would
-drift on arrival), and surfaces whose acceptance is still open
-(`#629` virtual audio endpoint, `#388`/`#389` NativeSurfaceSlot
-L2/L3, `#630` remaining test_editor cases — the files that touch
-them record the honest `unsupported`/`not_run` state).
-
 ## Baseline preconditions
 
 - `mise install` and `mise run setup` have run (toolchain, hooks,
@@ -30,10 +18,8 @@ them record the honest `unsupported`/`not_run` state).
   `cargo build -p ruviform-ui-test --bin dummy_app --bin rvf-ctl`.
 - Run `rvf-ctl doctor` and require `verdict: "pass"` before driving
   the `rvf.uitest.v1` surface.
-- Real-window features require an interactive desktop session. On a
-  headless host every real-window lane records `not_run` +
-  `environment_blocked` and still exits 0 — that fail-closed honesty
-  is the designed outcome, never a green run.
+- Real windows need an interactive desktop. Distinguish ignored tests
+  from attempted but blocked sessions; neither is an execution pass.
 - Record results under `evidence/<issue-or-rf>/` with the verdict
   vocabulary of `POLICIES.md` §3.
 
@@ -70,22 +56,6 @@ them record the honest `unsupported`/`not_run` state).
 - `unsupported` is an honest capability answer (the backend does
   not declare the capability), not a failure and not a skip.
 
-## Feature entry contract
-
-Each feature file starts with an H1 title and one paragraph
-describing the user-visible behavior, then exactly four H2 sections
-in this order:
-
-1. `Sub-features` lists short IDs with one line for each behavior.
-2. `How to get to it (user POV)` lists every user entry point.
-3. `Driving it with <harness>` starts with `Preconditions:` and
-   uses labeled bullets pairing each user action with an exact
-   command and an observable result.
-4. `Gotchas` lists traps that can waste or invalidate a run.
-
-Keep implementation details out of the map: name only user paths,
-stable handles, required state, commands, and observable proof.
-
 ## Features
 
 - [Drive the headless app-under-test](./headless-aut-drive.md) —
@@ -97,7 +67,7 @@ stable handles, required state, commands, and observable proof.
 - [Drive a real OS window under test](./windowed-uitest.md) — the
   windowed `rvf.uitest.v1` path: real GPUI windows, real capture,
   close-policy drives (interactive desktop required).
-- [Run the real plugin-dock scenario](./plugin-dock-real.md) — 22
+- [Run the real plugin-dock scenario](./plugin-dock-real.md) —
   real-window dock cases incl. the `test_editor` child HWND and the
   honest `real-dcomp-pixel` verdict (interactive desktop required).
 - [Exercise driver-lab semantic journeys](./driver-lab.md) — the

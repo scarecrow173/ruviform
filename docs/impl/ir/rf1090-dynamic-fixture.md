@@ -13,8 +13,7 @@ relations:
     - "docs/designs/rf1090-postattach-param-contract.md"
   verified-by:
     - "docs/test-specs/rf1090-postattach-param-contract.md"
-  depends-on:
-    - "docs/impl/ir/rf1090-adapter-scan.md"
+  depends-on: []
 metadata:
   experiments:
     adopted: []

@@ -2322,6 +2322,103 @@ mod tests {
     }
 
     #[test]
+    fn every_partition_holds_the_same_transport_grid_value() {
+        // All eleven possible cuts inside a twelve-frame window. Neither
+        // the interpolation nor the signed floor oracle calls production code.
+        let mut compared = 0;
+        let mut order = vec![0; crate::MERGE_ORDER_SCRATCH_U16_LEN];
+        for (start, t) in [(0_i64, 13_i64), (-32, -3)] {
+            for stride in [1_u32, 8] {
+                for law in [ControlInterpolation::Linear, ControlInterpolation::Step] {
+                    let curve = ControlShape {
+                        start_value: ParamValue::new(0.0).unwrap(),
+                        end_value: ParamValue::new(1.0).unwrap(),
+                        interpolation: law,
+                        quantization: None,
+                    };
+                    let mut stale = segment(10, start, start + 64, curve);
+                    stale.plan_generation = PlanGeneration::new(2);
+                    stale.domain = ControlRateDomain::AudioSample;
+                    let plan = ControlChunkPlan::new(
+                        base(),
+                        ControlChunkGrid::new(stride).unwrap(),
+                        vec![
+                            segment(9, start, start + 64, curve),
+                            stale,
+                            ControlStreamSegment {
+                                plan_generation: PlanGeneration::new(1),
+                                ..stale
+                            },
+                        ],
+                    )
+                    .unwrap();
+                    for mask in 0..2048 {
+                        let mut begin = 0_u32;
+                        for end in 1..=12_u32 {
+                            if end < 12 && mask & (1 << (end - 1)) == 0 {
+                                continue;
+                            }
+                            let mut resolved_out = [resolved(0, 0, 0, shape()); 3];
+                            let mut priming = priming_scratch::<3>();
+                            let mut chunks = priming_scratch::<36>();
+                            let d = materialize_control_chunk_call(
+                                &plan,
+                                t + i64::from(begin),
+                                end - begin,
+                                PlanGeneration::new(1),
+                                ControlChunkCallScratch {
+                                    resolved: &mut resolved_out,
+                                    priming: &mut priming,
+                                    chunks: &mut chunks,
+                                },
+                            )
+                            .unwrap();
+                            assert_eq!(
+                                (
+                                    d.resolve.resolved,
+                                    d.resolve.stale_segments,
+                                    d.resolve.unsupported_domain_segments
+                                ),
+                                (1, 1, 1)
+                            );
+                            let mut out = priming_scratch::<16>();
+                            let mut src = [0_u8; 16];
+                            let merged = crate::merge_call_events(
+                                &d.merge_sources(),
+                                &mut out,
+                                &mut src,
+                                &mut order,
+                            )
+                            .unwrap();
+                            assert_eq!(merged.truncated, 0);
+                            let mut iter = merged.events.iter().peekable();
+                            let mut held = None;
+                            for j in begin..end {
+                                while let Some(ev) = iter.next_if(|e| e.frame_offset() <= j - begin)
+                                {
+                                    held = Some(param_value_of(*ev).get());
+                                }
+                                let step = i64::from(stride);
+                                let grid = (t + i64::from(j)).div_euclid(step) * step;
+                                let expected = if law == ControlInterpolation::Step {
+                                    0.0
+                                } else {
+                                    f64::from(i32::try_from(grid - start).unwrap()) / 64.0
+                                };
+                                assert_eq!(held, Some(expected));
+                                compared += 1;
+                            }
+                            assert!(iter.next().is_none());
+                            begin = end;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 196_608);
+    }
+
+    #[test]
     fn chunk_call_composes_resolve_priming_and_chunks_in_merge_order() {
         let plan = chunk_plan(vec![segment(9, 0, 512, shape())]);
         let mut resolved_out = [resolved(0, 0, 0, shape()); 2];

@@ -39,7 +39,6 @@ relations:
   refined-by: []
   derives-from:
     - "docs/specs/issue-330-ui-npm-ci-dedup.md"
-    - "docs/discovery/issue-330-ui-npm-ci-inventory.md"
   derived-by:
     - "docs/plans/issue-330-ui-npm-ci-dedup.md"
     - "docs/test-specs/issue-330-ui-npm-ci-dedup.md"

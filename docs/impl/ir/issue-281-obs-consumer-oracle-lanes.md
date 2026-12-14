@@ -12,7 +12,7 @@ relations:
     - "docs/designs/issue-281-obs-consumer-oracle-lanes.md"
     - "docs/test-specs/issue-281-obs-consumer-oracle-lanes.md"
   implements:
-    - "docs/tasks/issue-281-obs-consumer-oracle-lanes.md"
+    - "docs/specs/issue-281-obs-consumer-oracle-lanes.md"
 ---
 
 # Issue #281 OBS consumer oracle lanes — implementation record

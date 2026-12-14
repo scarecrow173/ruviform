@@ -13,6 +13,9 @@
 //!
 //! **RT contract:** non-RT only.
 
+mod actions;
+mod appearance;
+mod text_area;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -37,7 +40,9 @@ use ruviform_ui::view::{
 use ruviform_ui::{
     Event, Intent, LogicalRect, SlotError, SlotGeometry, SlotVisibility, SurfaceSlotId,
 };
-use ruviform_ui_theme::ResolvedTheme;
+use ruviform_ui_theme::{
+    LengthUnit, ResolvedLength, ResolvedTheme, Rounding, view_roles::ViewRole,
+};
 
 use crate::IntentSink;
 use crate::gpui_driver::surface::SharedSurface;
@@ -92,53 +97,99 @@ pub struct ViewPalette {
 /// Token components and alpha are normalized `[0, 1]` — f64→f32
 /// truncation is intentional for GPU colors.
 #[allow(clippy::cast_possible_truncation)]
-fn color_or(theme: &ResolvedTheme, key: &str, fallback: u32) -> Hsla {
-    theme.color(key).map_or_else(
-        || rgb(fallback).into(),
-        |c| {
-            let [r, g, b] = c.components;
-            Rgba {
-                r: r as f32,
-                g: g as f32,
-                b: b as f32,
-                a: c.alpha as f32,
-            }
-            .into()
-        },
-    )
+fn color_or(theme: &ResolvedTheme, role: ViewRole, fallback: Hsla) -> Hsla {
+    theme.color(role.key()).map_or(fallback, |c| {
+        let [r, g, b] = c.components;
+        Rgba {
+            r: r as f32,
+            g: g as f32,
+            b: b as f32,
+            a: c.alpha as f32,
+        }
+        .into()
+    })
 }
 
-/// Theme lengths are pixel-scale values — f64→f32 truncation is
-/// intentional.
+/// Convert to logical pixels, snapping at most once in physical pixels.
+/// The snapshot scale is a hint for callers without a window, never a multiplier.
 #[allow(clippy::cast_possible_truncation)]
-fn length_or(theme: &ResolvedTheme, key: &str, fallback: f32) -> f32 {
-    theme.length(key).map_or(fallback, |l| l.value as f32)
+fn project_spacing(length: ResolvedLength, rem_base_px: f64, device_scale: f64) -> Option<f32> {
+    if !length.value.is_finite()
+        || length.value < 0.0
+        || !device_scale.is_finite()
+        || device_scale <= 0.0
+    {
+        return None;
+    }
+    let logical = match length.unit {
+        LengthUnit::Px => length.value,
+        LengthUnit::Rem if rem_base_px.is_finite() && rem_base_px > 0.0 => {
+            length.value * rem_base_px
+        }
+        _ => return None,
+    };
+    let physical = logical * device_scale;
+    if !physical.is_finite() {
+        return None;
+    }
+    let mapped = match length.rounding {
+        Rounding::None => logical,
+        Rounding::Floor => physical.floor() / device_scale,
+        Rounding::Ceil => physical.ceil() / device_scale,
+        Rounding::Nearest => physical.round() / device_scale,
+        _ => return None,
+    };
+    if mapped > f64::from(f32::MAX) || !mapped.is_finite() {
+        return None;
+    }
+    Some(mapped as f32)
+}
+
+#[derive(Clone, Copy)]
+struct ViewSpacing {
+    sm: Option<ResolvedLength>,
+    md: Option<ResolvedLength>,
+    base: f64,
+}
+impl ViewSpacing {
+    fn from_theme(theme: &ResolvedTheme) -> Self {
+        Self {
+            sm: theme.length(ViewRole::SpaceSm.key()),
+            md: theme.length(ViewRole::SpaceMd.key()),
+            base: theme.scale().rem_base_px,
+        }
+    }
+    fn apply(self, palette: &mut ViewPalette, scale: f64) {
+        let project = |len| project_spacing(len, self.base, scale);
+        palette.space_sm = self.sm.and_then(project).unwrap_or(ViewPalette::DEFAULT_SM);
+        palette.space_md = self.md.and_then(project).unwrap_or(ViewPalette::DEFAULT_MD);
+    }
 }
 
 impl ViewPalette {
-    /// Resolves the canonical semantic token vocabulary into GPUI
-    /// colors/lengths.
+    const DEFAULT_SM: f32 = 4.0;
+    const DEFAULT_MD: f32 = 8.0;
+    /// Resolve typed roles. Without a window the theme supplies the scale.
     #[must_use]
     pub fn from_theme(theme: &ResolvedTheme) -> Self {
-        Self {
-            surface_bg: color_or(theme, "surface.bg", 0x14_181d),
-            surface_raised: color_or(theme, "surface.raised", 0x1d_232a),
-            border: color_or(theme, "surface.border", 0x2e_3640),
-            text_primary: color_or(theme, "text.primary", 0xd7_dde4),
-            text_dim: color_or(theme, "text.dim", 0x8a_949f),
-            accent: color_or(theme, "accent.primary", 0x3d_7be0),
-            error: color_or(theme, "state.error", 0xe0_5555),
-            disabled: color_or(theme, "state.disabled", 0x5a_636d),
-            control_track: color_or(theme, "control.track", 0x26_2d36),
-            control_fill: color_or(theme, "control.fill", 0x3d_7be0),
-            control_thumb: color_or(theme, "control.thumb", 0xe8_edf2),
-            viz_waveform: color_or(theme, "viz.waveform", 0x4a_90d9),
-            viz_waveform_rms: color_or(theme, "viz.waveform_rms", 0x2b_5f9e),
-            viz_baseline: color_or(theme, "viz.baseline", 0x39_424d),
-            viz_cursor: color_or(theme, "viz.cursor", 0xe8_edf2),
-            space_sm: length_or(theme, "space.sm", 4.0),
-            space_md: length_or(theme, "space.md", 8.0),
-        }
+        let mut p = Self::fallback();
+        p.surface_bg = color_or(theme, ViewRole::SurfaceBg, p.surface_bg);
+        p.surface_raised = color_or(theme, ViewRole::SurfaceRaised, p.surface_raised);
+        p.border = color_or(theme, ViewRole::SurfaceBorder, p.border);
+        p.text_primary = color_or(theme, ViewRole::TextPrimary, p.text_primary);
+        p.text_dim = color_or(theme, ViewRole::TextDim, p.text_dim);
+        p.accent = color_or(theme, ViewRole::AccentPrimary, p.accent);
+        p.error = color_or(theme, ViewRole::StateError, p.error);
+        p.disabled = color_or(theme, ViewRole::StateDisabled, p.disabled);
+        p.control_track = color_or(theme, ViewRole::ControlTrack, p.control_track);
+        p.control_fill = color_or(theme, ViewRole::ControlFill, p.control_fill);
+        p.control_thumb = color_or(theme, ViewRole::ControlThumb, p.control_thumb);
+        p.viz_waveform = color_or(theme, ViewRole::VizWaveform, p.viz_waveform);
+        p.viz_waveform_rms = color_or(theme, ViewRole::VizWaveformRms, p.viz_waveform_rms);
+        p.viz_baseline = color_or(theme, ViewRole::VizBaseline, p.viz_baseline);
+        p.viz_cursor = color_or(theme, ViewRole::VizCursor, p.viz_cursor);
+        ViewSpacing::from_theme(theme).apply(&mut p, theme.scale().scale_factor);
+        p
     }
 
     /// Literal default palette (no theme resolved yet).
@@ -160,8 +211,8 @@ impl ViewPalette {
             viz_waveform_rms: rgb(0x2b_5f9e).into(),
             viz_baseline: rgb(0x39_424d).into(),
             viz_cursor: rgb(0xe8_edf2).into(),
-            space_sm: 4.0,
-            space_md: 8.0,
+            space_sm: Self::DEFAULT_SM,
+            space_md: Self::DEFAULT_MD,
         }
     }
 }
@@ -518,6 +569,7 @@ fn painted_bounds_targetable(spec: &ComponentSpec) -> bool {
             | ComponentSpec::Table(_)
             | ComponentSpec::Button(_)
             | ComponentSpec::Input(_)
+            | ComponentSpec::TextArea(_)
             | ComponentSpec::Spectrogram(_)
             | ComponentSpec::NativeSlot(_)
     )
@@ -576,6 +628,9 @@ fn painted_bounds_registry(
 pub struct RvfView {
     host: ViewHost,
     palette: ViewPalette,
+    spacing: Option<ViewSpacing>,
+    body: Option<appearance::Body>,
+    follow: Option<Box<appearance::Follow>>,
     /// Intent egress — `IntentSink` or an arbitrary consumer callback.
     intent_handler: Box<dyn FnMut(Intent)>,
     /// Component bounds recorded during the last paint — maps pointer
@@ -599,7 +654,9 @@ pub struct RvfView {
     /// (Issue #479).
     control_focus: BTreeMap<ComponentKey, FocusHandle>,
     inputs: BTreeMap<ComponentKey, InputEditor>,
-    _subscriptions: Vec<Subscription>,
+    areas: BTreeMap<ComponentKey, text_area::Area>,
+    actions: BTreeMap<ComponentKey, actions::ActionFocus>,
+    subscriptions: Vec<Subscription>,
 }
 
 impl RvfView {
@@ -621,12 +678,17 @@ impl RvfView {
         cx: &mut Context<Self>,
     ) -> Result<(), ViewError> {
         let generation = self.host.generation();
-        let result = self.host.update(spec, generation).map(|_| ());
-        if result.is_ok() {
+        let result = self.host.update(spec, generation);
+        if let Ok(ops) = &result {
+            // Host events are bounded; a large replacement can evict the
+            // earliest removals. Only the returned delta is authoritative.
+            for op in ops {
+                self.reconcile_owned_state(op);
+            }
             self.prime_bounds_registry();
         }
         self.flush_events(cx);
-        result
+        result.map(|_| ())
     }
 
     /// Creates a view projecting `host` with a callback receiving
@@ -641,6 +703,9 @@ impl RvfView {
         let view = Self {
             host,
             palette,
+            spacing: None,
+            body: None,
+            follow: None,
             intent_handler: Box::new(intent_handler),
             bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
             drags: BTreeMap::new(),
@@ -650,7 +715,9 @@ impl RvfView {
             tab_focus: BTreeMap::new(),
             control_focus: BTreeMap::new(),
             inputs: BTreeMap::new(),
-            _subscriptions: Vec::new(),
+            areas: BTreeMap::new(),
+            actions: BTreeMap::new(),
+            subscriptions: Vec::new(),
         };
         view.prime_bounds_registry();
         view
@@ -678,6 +745,9 @@ impl RvfView {
         let view = Self {
             host,
             palette,
+            spacing: theme.map(ViewSpacing::from_theme),
+            body: theme.and_then(appearance::Body::from_theme),
+            follow: None,
             intent_handler: Box::new(move |intent| sink.send(intent)),
             bounds: channels.bounds,
             drags: BTreeMap::new(),
@@ -692,9 +762,16 @@ impl RvfView {
             tab_focus: BTreeMap::new(),
             control_focus: BTreeMap::new(),
             inputs: BTreeMap::new(),
-            _subscriptions: vec![cx.observe_window_activation(window, |this, window, cx| {
+            areas: BTreeMap::new(),
+            actions: BTreeMap::new(),
+            subscriptions: vec![cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.cancel_active_drags(cx);
+                    for area in this.areas.values_mut() {
+                        if area.cancel() {
+                            cx.notify();
+                        }
+                    }
                     for editor in this.inputs.values_mut() {
                         if editor.cancel_composition() {
                             cx.notify();
@@ -747,6 +824,19 @@ impl RvfView {
         let result = self.host.dispatch_input(generation, key, input);
         self.flush_events(cx);
         result.map(|_| ())
+    }
+
+    /// Semantic submission uses the host parser, not a synthetic key.
+    #[cfg(feature = "gpui-test")]
+    pub(crate) fn try_submit_text(
+        &mut self,
+        key: &ComponentKey,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ViewError> {
+        self.host.submit_input(self.host.generation(), key, text)?;
+        self.flush_events(cx);
+        Ok(())
     }
 
     /// Selects `row` of the table `key` (a row press) and flushes its intent.
@@ -886,10 +976,46 @@ impl RvfView {
         }
     }
 
-    /// Drain host events: intents → sink, `Removed`/`Unmounted` ops
-    /// release the component's tab-strip focus handle (Issue #480),
-    /// the rest are dropped. Repaint after semantic changes.
+    fn forget_key(&mut self, key: &ComponentKey) {
+        self.tab_focus.remove(key);
+        self.control_focus.remove(key);
+        self.drags.remove(key);
+        self.inputs.remove(key);
+        self.areas.remove(key);
+        self.actions.remove(key);
+    }
+
+    // Idempotent even when both the complete update result and the
+    // bounded notification stream contain this op. Never redispatch.
+    fn reconcile_owned_state(&mut self, op: &ProjectionOp) {
+        match op {
+            ProjectionOp::Removed { key } | ProjectionOp::Unmounted { key } => self.forget_key(key),
+            ProjectionOp::Updated { key } => {
+                if let Some(state) = self.actions.get_mut(key) {
+                    state.cursor = None;
+                }
+
+                if self.host.input_enabled(key) != Some(true) {
+                    self.tab_focus.remove(key);
+                }
+                if self
+                    .drags
+                    .get(key)
+                    .is_some_and(|d| self.host.active_gesture_id(key) != Some(&d.gesture_id))
+                {
+                    self.drags.remove(key);
+                }
+                if let Some(editor) = self.inputs.get_mut(key) {
+                    editor.validation_error = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Deliver intent notifications once, then repaint.
     pub(crate) fn flush_events(&mut self, cx: &mut Context<Self>) {
+        self.reconcile_areas();
         for event in self.host.drain_events() {
             match event {
                 ViewEvent::Intent {
@@ -904,22 +1030,17 @@ impl RvfView {
                     });
                     (self.intent_handler)(Intent::new(command_id, COMMAND_INTENT_OP, params));
                 }
-                // The key can never render a strip again under this
-                // identity — drop the handle so `tab_focus` stays
-                // bounded by the mounted tree. gpui releases the last
-                // clone through `release_dropped_focus_handles`, which
-                // blurs a focused handle on the next effect flush.
-                ViewEvent::Op(ProjectionOp::Removed { key } | ProjectionOp::Unmounted { key }) => {
-                    self.tab_focus.remove(&key);
-                    self.inputs.remove(&key);
-                }
-                ViewEvent::Op(ProjectionOp::Updated { key }) => {
-                    if let Some(editor) = self.inputs.get_mut(&key) {
-                        editor.validation_error = None;
-                    }
-                }
+                ViewEvent::Op(op) => self.reconcile_owned_state(&op),
                 _ => {}
             }
+        }
+        if self.host.spec().is_none() {
+            self.tab_focus.clear();
+            self.control_focus.clear();
+            self.drags.clear();
+            self.inputs.clear();
+            self.areas.clear();
+            self.actions.clear();
         }
         cx.notify();
     }
@@ -1410,84 +1531,23 @@ impl RvfView {
     fn measured_table_element(
         &mut self,
         spec: &TableSpec,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let key = spec.key.clone();
-        let element = self.table_element(spec, cx).into_any_element();
+        let element = self.table_element(spec, window, cx).into_any_element();
         self.measured_element(key, element)
     }
 
     fn measured_button_element(
         &mut self,
         spec: &ButtonSpec,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let key = spec.key.clone();
-        let element = self.button_element(spec, cx).into_any_element();
+        let element = self.button_element(spec, window, cx).into_any_element();
         self.measured_element(key, element)
-    }
-
-    /// Header row in the dim text color, then data rows. A missing cell
-    /// draws empty in its column so the grid stays aligned. A selectable
-    /// table selects a row on press and marks the displayed selection.
-    fn table_element(&mut self, spec: &TableSpec, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette.clone();
-        let plan = table_plan(spec);
-        let selected = self.host.observe(&spec.key).and_then(|s| s.selected);
-        let row = move |cells: Vec<Option<String>>, color: Hsla| {
-            div()
-                .flex()
-                .flex_row()
-                .border_b_1()
-                .border_color(palette.border)
-                .children(cells.into_iter().map(|cell| {
-                    div()
-                        .flex_grow()
-                        .px(px(palette.space_sm))
-                        .text_color(color)
-                        .child(cell.unwrap_or_default())
-                }))
-        };
-        let mut body = div().flex().flex_col().child(row(
-            plan.header.iter().cloned().map(Some).collect(),
-            self.palette.text_dim,
-        ));
-        for (index, cells) in plan.rows.into_iter().enumerate() {
-            let mut line = row(cells, self.palette.text_primary);
-            if spec.selection.is_some() {
-                let key = spec.key.clone();
-                line = line.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _ev: &MouseDownEvent, _w, cx| {
-                        this.select_row(&key, index, cx);
-                    }),
-                );
-                if selected == Some(index) {
-                    line = line.bg(self.palette.surface_raised);
-                }
-            }
-            body = body.child(line);
-        }
-        body
-    }
-
-    /// Discrete command trigger: a press invokes the button.
-    fn button_element(&mut self, spec: &ButtonSpec, cx: &mut Context<Self>) -> impl IntoElement {
-        let key = spec.key.clone();
-        div()
-            .px(px(self.palette.space_md))
-            .py(px(self.palette.space_sm))
-            .bg(self.palette.surface_raised)
-            .border_1()
-            .border_color(self.palette.border)
-            .text_color(self.palette.text_primary)
-            .child(spec.label.clone())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _ev: &MouseDownEvent, _w, cx| {
-                    this.invoke(&key, cx);
-                }),
-            )
     }
 
     fn input_editor_mut(&mut self, window: &Window) -> Option<&mut InputEditor> {
@@ -1780,9 +1840,10 @@ impl RvfView {
             ComponentSpec::Meter(m) => self.meter_element(m).into_any_element(),
             ComponentSpec::TimeAxis(t) => self.time_axis_element(t).into_any_element(),
             ComponentSpec::Label(l) => self.label_element(l).into_any_element(),
-            ComponentSpec::Table(t) => self.measured_table_element(t, cx),
-            ComponentSpec::Button(b) => self.measured_button_element(b, cx),
+            ComponentSpec::Table(t) => self.measured_table_element(t, window, cx),
+            ComponentSpec::Button(b) => self.measured_button_element(b, window, cx),
             ComponentSpec::Input(i) => self.input_element(i, window, cx).into_any_element(),
+            ComponentSpec::TextArea(i) => self.area_element(i, window, cx).into_any_element(),
             ComponentSpec::Spectrogram(s) => self.spectrogram_element(s).into_any_element(),
             ComponentSpec::NativeSlot(n) => self.native_slot_element(n),
             other => div()
@@ -1901,10 +1962,14 @@ impl RvfView {
 
 impl Render for RvfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(spacing) = self.spacing {
+            spacing.apply(&mut self.palette, f64::from(window.scale_factor()));
+        }
         // Explicit consumption point: `post_event` payloads posted
         // since the last paint project into the host before the
         // element tree is built from it.
         self.drain_inbox();
+        self.reconcile_areas();
         // Painted-bounds frame boundary: entries for components absent
         // from this active render tree become Hidden rather than serving
         // stale geometry. The registry still covers inactive tab children
@@ -1933,10 +1998,24 @@ impl Render for RvfView {
                 }
             }),
         );
+        let root = match &self.body {
+            Some(body) => body.apply(root, f64::from(window.scale_factor())),
+            None => root,
+        };
+        // Hidden tabs and tables that lost selection or their last row
+        // must not retain a focus handle or a stale cursor.
+        for area in self.areas.values_mut() {
+            area.visible = false;
+        }
+        for state in self.actions.values_mut() {
+            state.visible = false;
+        }
         let tree = match self.host.spec().map(|s| s.root.clone()) {
             Some(spec) => root.child(self.element_for(&spec, window, cx)),
             None => root,
         };
+        self.areas.retain(|_, area| area.visible);
+        self.actions.retain(|_, state| state.visible);
         self.suppress_unpainted_slots();
         tree
     }
@@ -1949,6 +2028,9 @@ impl EntityInputHandler for RvfView {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        if self.focused_area(window).is_some() {
+            return self.area_selection(window);
+        }
         let end = self.input_editor_mut(window)?.text.encode_utf16().count();
         Some(UTF16Selection {
             range: end..end,
@@ -1961,6 +2043,9 @@ impl EntityInputHandler for RvfView {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
+        if self.focused_area(window).is_some() {
+            return self.area_mark(window);
+        }
         self.inputs
             .values()
             .find(|editor| editor.focus.is_focused(window))?
@@ -1974,6 +2059,11 @@ impl EntityInputHandler for RvfView {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
+        if self.focused_area(window).is_some() {
+            let value = self.area_text(window, range.clone())?;
+            *adjusted_range = Some(range);
+            return Some(value);
+        }
         let text: Vec<u16> = self.input_editor_mut(window)?.text.encode_utf16().collect();
         let result = String::from_utf16(text.get(range.clone())?).ok()?;
         *adjusted_range = Some(range);
@@ -1987,6 +2077,10 @@ impl EntityInputHandler for RvfView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.focused_area(window).is_some() {
+            self.area_replace(window, range, text, false, None, cx);
+            return;
+        }
         if self
             .input_editor_mut(window)
             .is_some_and(|editor| editor.replace_suffix(range, text, false))
@@ -1999,10 +2093,14 @@ impl EntityInputHandler for RvfView {
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
-        _new_selected_range: Option<Range<usize>>,
+        new_selected_range: Option<Range<usize>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.focused_area(window).is_some() {
+            self.area_replace(window, range, text, true, new_selected_range, cx);
+            return;
+        }
         if self
             .input_editor_mut(window)
             .is_some_and(|editor| editor.replace_suffix(range, text, true))
@@ -2011,7 +2109,11 @@ impl EntityInputHandler for RvfView {
         }
     }
 
-    fn unmark_text(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused_area(window).is_some() {
+            self.area_unmark(window, cx);
+            return;
+        }
         if let Some(editor) = self.input_editor_mut(window) {
             editor.marked_start = None;
         }
@@ -2019,21 +2121,24 @@ impl EntityInputHandler for RvfView {
 
     fn bounds_for_range(
         &mut self,
-        _range_utf16: Range<usize>,
+        range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if self.focused_area(window).is_some() {
+            return self.area_bounds(window, range_utf16);
+        }
         self.input_editor_mut(window).map(|_| element_bounds)
     }
 
     fn character_index_for_point(
         &mut self,
-        _point: Point<Pixels>,
-        _window: &mut Window,
+        point: Point<Pixels>,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        None
+        self.area_index(window, point)
     }
 }
 
@@ -2525,6 +2630,10 @@ fn collect_drawn(
 
 #[cfg(all(test, feature = "gpui-test"))]
 mod tests {
+    mod appearance_test;
+    mod reconcile;
+    mod theme;
+    mod transport;
     use super::*;
     use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
     use ruviform_ui::behavior::{DetachPolicy, ValueDescriptor};
@@ -3073,8 +3182,7 @@ mod tests {
             assert_eq!(v.host.observe(&strip_b).and_then(|s| s.selected), Some(1));
         });
 
-        // `selection: Some → None` is an `Updated` op — the key stays
-        // mounted, so the handle stays (it may regain selection).
+        // A mounted but spec-driven strip is not a keyboard target.
         view.update(cx, |v, cx| {
             let mut spec = v.host.spec().expect("spec").clone();
             if let ComponentSpec::Panel(p) = &mut spec.root {
@@ -3090,10 +3198,18 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |v, _cx| {
-            assert!(
-                v.tab_focus.contains_key(&strip_b),
-                "Updated op keeps the mounted strip's handle"
+            assert!(!v.tab_focus.contains_key(&strip_b));
+        });
+        cx.update(|window, app| {
+            assert_ne!(
+                view.read(app).focused_tab_key(window),
+                Some(strip_b.clone())
             );
+        });
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert_eq!(v.host.observe(&strip_b).unwrap().selected, Some(0));
         });
     }
 
@@ -3524,11 +3640,11 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |v, _cx| {
-            assert_canvas_bounds_nonzero(v, &["fader", "seek", "wave"])
+            assert_canvas_bounds_nonzero(v, &["fader", "seek", "wave"]);
         });
     }
 
-    /// Issue #453 audit: Knob, Meter, TimeAxis and Spectrogram canvases in
+    /// Issue #453 audit: Knob, Meter, `TimeAxis` and Spectrogram canvases in
     /// the shared parity fixture's Panel.
     #[gpui::test]
     fn rvf_view_canvas_bounds_nonzero_for_parity_kinds(cx: &mut TestAppContext) {
@@ -3781,7 +3897,7 @@ mod tests {
         assert!((f64::from(actual) - e).abs() < 1e-3, "{actual} != {e}");
     }
 
-    /// Drawn Meter bars and TimeAxis marks equal the shared fixture's
+    /// Drawn Meter bars and `TimeAxis` marks equal the shared fixture's
     /// `expect` plan — the GPUI half of the Fake/GPUI parity contract.
     #[test]
     fn parity_new_kinds_plans_match_shared_fixture() {
@@ -5373,9 +5489,8 @@ mod tests {
         let cells = spectrogram_cell_plan(&spec);
         assert_eq!(cells.len(), 4, "2 columns x 2 rows");
         assert!(
-            cells
-                .iter()
-                .all(|c| c.x0 == cells[0].x0 && c.x1 == cells[0].x1),
+            cells.iter().all(|c| c.x0.to_bits() == cells[0].x0.to_bits()
+                && c.x1.to_bits() == cells[0].x1.to_bits()),
             "both columns must share the same x range"
         );
         for cell in &cells {
@@ -5388,6 +5503,42 @@ mod tests {
         let first = spectrogram_cell_color(viz, surface, cells[0].intensity);
         let third = spectrogram_cell_color(viz, surface, cells[2].intensity);
         assert_ne!(first, third, "overlapping cells must differ by intensity");
+    }
+
+    fn panel_with(child: ComponentSpec) -> ViewHost {
+        let mut host = ViewHost::new(
+            ViewInstanceId::new(1).expect("nonzero"),
+            AttachEpoch::new(1),
+        );
+        host.mount(ViewSpec {
+            root: ComponentSpec::Panel(PanelSpec {
+                key: ComponentKey("panel".to_string()),
+                title: None,
+                children: vec![child],
+                visual: ComponentVisualState::default(),
+                a11y: A11ySpec::default(),
+            }),
+        })
+        .expect("mount");
+        host.drain_events();
+        host
+    }
+
+    /// One warmup repaint (untimed), then a timed repaint.
+    /// `notify` marks the window dirty and `flush_effects` draws
+    /// it synchronously inside `update`, so the repaint cost lands
+    /// inside the timed region.
+    fn timed_repaint(cx: &mut TestAppContext, host: ViewHost) -> std::time::Duration {
+        let (view, cx) = cx.add_window_view(|_window, _cx| {
+            RvfView::new(host, ViewPalette::fallback(), |_intent| {})
+        });
+        cx.run_until_parked();
+        view.update(cx, |_v, cx| cx.notify());
+        cx.run_until_parked();
+        let start = std::time::Instant::now();
+        view.update(cx, |_v, cx| cx.notify());
+        cx.run_until_parked();
+        start.elapsed()
     }
 
     /// Issue #461 regression gate: spec-proportional canvas painters
@@ -5407,42 +5558,6 @@ mod tests {
     #[gpui::test]
     fn rvf_view_max_payload_canvas_repaint_budget(cx: &mut TestAppContext) {
         const REPAINT_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
-
-        fn panel_with(child: ComponentSpec) -> ViewHost {
-            let mut host = ViewHost::new(
-                ViewInstanceId::new(1).expect("nonzero"),
-                AttachEpoch::new(1),
-            );
-            host.mount(ViewSpec {
-                root: ComponentSpec::Panel(PanelSpec {
-                    key: ComponentKey("panel".to_string()),
-                    title: None,
-                    children: vec![child],
-                    visual: ComponentVisualState::default(),
-                    a11y: A11ySpec::default(),
-                }),
-            })
-            .expect("mount");
-            host.drain_events();
-            host
-        }
-
-        /// One warmup repaint (untimed), then a timed repaint.
-        /// `notify` marks the window dirty and `flush_effects` draws
-        /// it synchronously inside `update`, so the repaint cost lands
-        /// inside the timed region.
-        fn timed_repaint(cx: &mut TestAppContext, host: ViewHost) -> std::time::Duration {
-            let (view, cx) = cx.add_window_view(|_window, _cx| {
-                RvfView::new(host, ViewPalette::fallback(), |_intent| {})
-            });
-            cx.run_until_parked();
-            view.update(cx, |_v, cx| cx.notify());
-            cx.run_until_parked();
-            let start = std::time::Instant::now();
-            view.update(cx, |_v, cx| cx.notify());
-            cx.run_until_parked();
-            start.elapsed()
-        }
 
         fn assert_budget(label: &str, elapsed: std::time::Duration) {
             eprintln!("{label}: {elapsed:?} per repaint");
@@ -5539,7 +5654,7 @@ mod tests {
             viewport: 0..MAX_TIME_AXIS_TICKS as u64,
             ticks: (0..MAX_TIME_AXIS_TICKS)
                 .map(|i| AxisTick {
-                    at: i as f64,
+                    at: f64::from(u32::try_from(i).expect("tick cap")),
                     label: format!("0:{:02}.{:03}", i / 60, i % 60),
                     major: i % 16 == 0,
                 })

@@ -32,7 +32,6 @@ relations:
     - "docs/test-specs/issue-262-gpui-verdict.md"
     - "docs/designs/issue-388-native-surface-slot.md"
     - "docs/designs/issue-465-legacy-webview-p0p1.md"
-    - "docs/designs/ci-os-l1-gpui-macos.md"
   refines: []
   refined-by: []
   derives-from:

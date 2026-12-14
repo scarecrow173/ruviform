@@ -69,7 +69,9 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ruviform_media_core::Fact;
+use crate::{SourceMetadata, stream_metadata};
+use ruviform_media_core::{Fact, StreamId};
+use ruviform_media_io::DecodeMode;
 use ruviform_media_io::{Demuxer, Error, ErrorKind, MediaSource, Result};
 use ruviform_rt::RtContext;
 use ruviform_rt::{Consumer, Producer, channel};
@@ -609,31 +611,7 @@ impl PrefetchProducer {
                     // the ring behind the new boundary.
                     self.pending.clear();
                 }
-                match self.reader.seek_source_frame(SourceFrame(first)) {
-                    Ok(_) => {
-                        self.pending.push_back(PrefetchItem::Boundary {
-                            generation,
-                            first_frame: self.reader.position().0,
-                        });
-                    }
-                    Err(_error) => {
-                        // A rejected seek keeps the old position; the
-                        // boundary still lands first so the consumer
-                        // adopts the generation, then reports the
-                        // fault — never a stale drop ahead of the
-                        // boundary.
-                        self.pending.push_back(PrefetchItem::Boundary {
-                            generation,
-                            first_frame: self.reader.position().0,
-                        });
-                        self.pending.push_back(PrefetchItem::Fault {
-                            generation,
-                            kind: SourceFault::Unseekable,
-                            first_frame: first,
-                            frames: 0,
-                        });
-                    }
-                }
+                self.seek_generation(generation, first);
             }
             PrefetchCmd::Reopen {
                 generation,
@@ -653,28 +631,7 @@ impl PrefetchProducer {
                                     first_frame: 0,
                                 });
                             }
-                            Some(target) => {
-                                match self.reader.seek_source_frame(SourceFrame(target)) {
-                                    Ok(_) => {
-                                        self.pending.push_back(PrefetchItem::Boundary {
-                                            generation,
-                                            first_frame: self.reader.position().0,
-                                        });
-                                    }
-                                    Err(_error) => {
-                                        self.pending.push_back(PrefetchItem::Boundary {
-                                            generation,
-                                            first_frame: self.reader.position().0,
-                                        });
-                                        self.pending.push_back(PrefetchItem::Fault {
-                                            generation,
-                                            kind: SourceFault::Unseekable,
-                                            first_frame: target,
-                                            frames: 0,
-                                        });
-                                    }
-                                }
-                            }
+                            Some(target) => self.seek_generation(generation, target),
                         }
                     }
                     Err(error) => {
@@ -697,6 +654,38 @@ impl PrefetchProducer {
                     }
                 }
             }
+        }
+    }
+
+    // Rejecting seek does not move the stream. After acceptance, a
+    // failing flush/decode cannot resume from an old position.
+    fn seek_generation(&mut self, generation: u64, first: u64) {
+        let target = SourceFrame(first);
+        let failure = match self.reader.begin_seek(target) {
+            Err(_) => Some(SourceFault::Unseekable),
+            Ok(()) => match self.reader.finish_seek(target) {
+                Ok(_) => None,
+                Err(error) => {
+                    self.stream_ended = true;
+                    Some(SourceFault::of_kind(error.kind()))
+                }
+            },
+        };
+        self.pending.push_back(PrefetchItem::Boundary {
+            generation,
+            first_frame: if self.stream_ended {
+                first
+            } else {
+                self.reader.position().0
+            },
+        });
+        if let Some(kind) = failure {
+            self.pending.push_back(PrefetchItem::Fault {
+                generation,
+                kind,
+                first_frame: first,
+                frames: 0,
+            });
         }
     }
 
@@ -1343,6 +1332,42 @@ pub struct PrefetchConfig {
     pub sample_rate: u32,
 }
 
+impl PrefetchConfig {
+    /// Check a canonical source and return the total PCM slab bytes.
+    /// Rings, decoder storage, and worker overhead are *not* in this budget.
+    ///
+    /// **RT contract:** non-RT — call before preparing the pipeline.
+    ///
+    /// # Errors
+    /// Reports `Unsupported` for Native, or `InvalidValue` for invalid
+    /// dimensions, unrepresentable array layouts, or an insufficient limit.
+    pub fn validate_for(&self, meta: &SourceMetadata, max_pcm_bytes: usize) -> Result<usize> {
+        use std::alloc::Layout;
+        if meta.mode != DecodeMode::Canonical {
+            return Err(Error::from_kind(ErrorKind::Unsupported));
+        }
+        validate_dimensions(meta, *self)?;
+        let invalid = || Error::from_kind(ErrorKind::InvalidValue);
+        u32::try_from(self.block_frames).map_err(|_| invalid())?;
+        let samples = self
+            .channels
+            .checked_mul(self.block_frames)
+            .ok_or_else(invalid)?;
+        let slab = Layout::array::<f32>(samples).map_err(|_| invalid())?;
+        Layout::array::<PcmBlock>(self.block_count).map_err(|_| invalid())?;
+        Layout::array::<PrefetchItem>(
+            self.block_count
+                .checked_add(MARKER_SLACK)
+                .ok_or_else(invalid)?,
+        )
+        .map_err(|_| invalid())?;
+        slab.size()
+            .checked_mul(self.block_count)
+            .filter(|&n| n <= max_pcm_bytes)
+            .ok_or_else(invalid)
+    }
+}
+
 /// The pipeline owner pair: the non-RT control [`PrefetchHandle`]
 /// plus the RT [`PrefetchConsumer`].
 ///
@@ -1356,6 +1381,30 @@ pub struct Prefetch {
 }
 
 impl Prefetch {
+    /// Validate the declared canonical PCM slab budget before constructing
+    /// the decoder. Recheck after opening, then allocate the pool and spawn.
+    /// Manual drivers can use [`PrefetchConfig::validate_for`] before and
+    /// after [`SourceReader::open`], followed by [`Self::manual`].
+    ///
+    /// **RT contract:** non-RT — probes, allocates, and spawns a worker.
+    ///
+    /// # Errors
+    /// Preserves metadata, decoder, admission and worker startup errors.
+    pub fn open_bounded(
+        demuxer: Box<dyn Demuxer>,
+        stream: StreamId,
+        config: PrefetchConfig,
+        max_pcm_bytes: usize,
+    ) -> Result<Self> {
+        let meta = stream_metadata(demuxer.as_ref(), stream, DecodeMode::Canonical)?;
+        if !matches!(meta.stream.facts.decodable, Fact::Known(())) {
+            return Err(Error::from_kind(ErrorKind::InvalidValue));
+        }
+        config.validate_for(&meta, max_pcm_bytes)?;
+        let reader = SourceReader::open(demuxer, stream, DecodeMode::Canonical)?;
+        config.validate_for(reader.metadata(), max_pcm_bytes)?;
+        Self::spawn(reader, config)
+    }
     /// Builds the pipeline without a worker — the manual-drive
     /// constructor: the returned `PrefetchProducer` is pumped by the
     /// caller (deterministic tests, or an external scheduler).
@@ -1377,7 +1426,7 @@ impl Prefetch {
         reader: SourceReader<'static>,
         config: PrefetchConfig,
     ) -> Result<(PrefetchHandle, PrefetchProducer, PrefetchConsumer)> {
-        validate_config(&reader, config)?;
+        validate_dimensions(reader.metadata(), config)?;
         let (data_tx, data_rx) = channel(config.block_count + MARKER_SLACK);
         let (free_tx, free_rx) = channel(config.block_count);
         let mut free_tx = free_tx;
@@ -1454,8 +1503,7 @@ impl Prefetch {
     }
 }
 
-fn validate_config(reader: &SourceReader<'_>, config: PrefetchConfig) -> Result<()> {
-    let meta = reader.metadata();
+fn validate_dimensions(meta: &SourceMetadata, config: PrefetchConfig) -> Result<()> {
     let channels = usize::try_from(meta.canonical.layout.channels())
         .map_err(|_| Error::from_kind(ErrorKind::InvalidValue))?;
     if config.block_frames == 0
@@ -1603,13 +1651,14 @@ impl PrefetchHandle {
     /// `Boundary` at the actual landed position — the fused form of
     /// `reopen` + `seek` for mid-stream source replacement.
     ///
-    /// If the post-reopen seek fails, the `Boundary` at the reopened
+    /// If the post-reopen seek is rejected, the `Boundary` at the reopened
     /// position lands first, then the [`SourceFault::Unseekable`]
     /// fault — the consumer adopts the generation, counts the fault,
     /// and re-anchors at the reopened position; the same observable
     /// shape as `seek` on a rejected seek. Whether the replacement
     /// source is seekable is not pre-checked.
     ///
+    /// A later flush/decode error ends the generation with its actual fault.
     /// If `open`/`reopen` itself fails, the `reopen` failure path
     /// applies: `Boundary{gen, 0}` → `Fault{gen, of_kind}` →
     /// `End{gen}` — the dead generation terminates observably.

@@ -58,8 +58,6 @@ relations:
     - "docs/specs/issue-304-io-archive-extract.md"
     - "docs/specs/issue-302-io-archive-zip.md"
     - "docs/specs/issue-303-io-archive-tar.md"
-    - "docs/designs/issue-302-io-archive-zip.md"
-    - "docs/designs/issue-303-io-archive-tar.md"
     - "docs/designs/ruviform-architecture-design-baseline.md"
     - "docs/adr/public-enum-non-exhaustive-policy.md"
   blocks: []
@@ -74,8 +72,7 @@ relations:
     - "docs/specs/issue-304-io-archive-extract.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-304-io-archive-extract.md"
+  verified-by: []
   references: []
   defers: []
   deferred-by: []

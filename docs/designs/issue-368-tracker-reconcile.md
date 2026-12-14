@@ -50,10 +50,8 @@ relations:
     - "docs/adr/issue-368-tracker-reconcile-schedule-entry.md"
   derived-by:
     - "docs/plans/issue-368-tracker-reconcile.md"
-    - "docs/test-specs/issue-368-tracker-reconcile.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-368-tracker-reconcile.md"
+  verified-by: []
   references:
     - "https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows"
   defers: []

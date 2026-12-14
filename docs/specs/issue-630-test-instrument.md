@@ -12,9 +12,7 @@ relations:
     - "https://github.com/scarecrow173/ruviform/issues/628"
     - "docs/designs/issue-630-test-plugin-suite.md"
     - "docs/specs/issue-630-test-plugin-suite.md"
-    - "docs/specs/issue-630-l1-runner.md"
     - "docs/specs/issue-630-adapter-state-bridge.md"
-    - "docs/specs/issue-630-test-stateful.md"
   changes:
     added:
       - type: "file"
@@ -28,13 +26,9 @@ relations:
       - type: "file"
         path: "docs/specs/issue-630-test-instrument.md"
       - type: "file"
-        path: "docs/designs/issue-630-test-instrument.md"
-      - type: "file"
         path: "docs/plans/issue-630-test-instrument.md"
       - type: "file"
         path: "docs/tasks/issue-630-test-instrument.md"
-      - type: "file"
-        path: "docs/test-specs/issue-630-test-instrument.md"
       - type: "file"
         path: "docs/impl/ir/issue-630-test-instrument.md"
       - type: "file"
@@ -101,22 +95,17 @@ relations:
   depends-on:
     - "docs/specs/issue-630-test-plugin-suite.md"
     - "docs/designs/issue-630-test-plugin-suite.md"
-    - "docs/specs/issue-630-l1-runner.md"
-    - "docs/specs/issue-630-test-stateful.md"
   blocks: []
   supersedes: []
   superseded-by: []
   related:
     - "docs/specs/issue-630-test-plugin-suite.md"
     - "docs/designs/issue-630-test-plugin-suite.md"
-    - "docs/specs/issue-630-l1-runner.md"
-    - "docs/test-specs/issue-630-test-plugin-suite.md"
     - "POLICIES.md"
   refines: []
   refined-by: []
   derives-from:
     - "docs/specs/issue-630-test-plugin-suite.md"
-    - "docs/specs/issue-630-l1-runner.md"
   derived-by: []
   verifies: []
   verified-by: []

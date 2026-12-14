@@ -10,10 +10,8 @@ owners:
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/1200"
-  implements:
-    - "docs/specs/rf1200-scheduled-control-contract.md"
-  verified-by:
-    - "docs/test-specs/rf1200-scheduled-control-contract.md"
+  implements: []
+  verified-by: []
 metadata:
   issue: 1200
 ---

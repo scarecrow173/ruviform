@@ -302,6 +302,20 @@ impl GpuiObserver {
         })
     }
 
+    /// Send one completed string to a mounted input. The driver lookup
+    /// and typed validation failures remain distinct.
+    pub(super) fn try_submit_text(
+        &self,
+        window: WindowId,
+        key: &ComponentKey,
+        text: &str,
+    ) -> Result<(), ruviform_ui_test::ScenarioError> {
+        let view = self.view(window)?;
+        self.cx
+            .update(|app| view.update(app, |v, cx| v.try_submit_text(key, text, cx)))?;
+        Ok(())
+    }
+
     /// Selects `row` of the table `key` in `window`, as a row press does.
     /// Like [`dispatch_input`](Self::dispatch_input), the emitted intent
     /// shows in [`intents`](Self::intents) after [`settle`](Self::settle).

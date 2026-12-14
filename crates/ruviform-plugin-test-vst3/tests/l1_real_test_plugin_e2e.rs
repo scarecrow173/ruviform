@@ -1603,9 +1603,21 @@ mod attach_integration {
     /// `attach`es it with the MIDI input leg, and compiles the graph.
     fn build_rig() -> AttachRig {
         assert_fixture_present();
-        let (mut host, handle): (PluginHost, PluginHandle) = instrument_host();
-        let cfg = attach_config();
-        let attached = attach(&mut host, handle, &cfg).expect("attach");
+        let (host, handle) = instrument_host();
+        build_attached_rig(host, handle, &attach_config())
+    }
+
+    fn build_attached_rig(
+        mut host: PluginHost,
+        handle: PluginHandle,
+        cfg: &AttachConfig,
+    ) -> AttachRig {
+        let attached = attach(&mut host, handle, cfg).expect("attach");
+        // Real-time PCM is not an offline-render attestation.
+        assert_eq!(
+            attached.node.offline_support(),
+            ruviform_audio::typed::OfflineRenderSupport::Unknown
+        );
         let input_tx = attached.input_tx.expect("input leg enabled");
 
         let mut b = GraphBuilder::new();
@@ -1640,7 +1652,7 @@ mod attach_integration {
         let g = Validator::validate(&b.build()).expect("graph validates");
 
         let compiler_config = CompilerConfig {
-            max_frames: BLOCK,
+            max_frames: usize::try_from(cfg.bounds.max_frames).unwrap(),
             alignment: DEFAULT_ALIGNMENT,
             max_slots: 64,
             max_channels: 8,
@@ -2441,6 +2453,38 @@ mod attach_integration {
 
     fn frame_indexed_host(window: u32) -> (PluginHost, PluginHandle) {
         let expected = super::instrument_descriptor();
+        fixture_host(window, 1, expected)
+    }
+
+    fn gain_backend() -> ruviform_audio_plugin_bridge::Backend {
+        ruviform_audio_plugin_bridge::Backend::Vst3
+    }
+
+    fn gain_descriptor() -> ruviform_plugin_core::PluginDescriptor {
+        super::expected_descriptor()
+    }
+
+    fn dynamic_descriptor() -> ruviform_plugin_core::PluginDescriptor {
+        let mut id = String::with_capacity(32);
+        for byte in vst3::uid(0x3270_B3E5, 0x9580_4814, 0xAB39_4234, 0xCF07_8D0C) {
+            write!(id, "{:02x}", byte.cast_unsigned()).unwrap();
+        }
+        ruviform_plugin_core::PluginDescriptor {
+            id: id.leak(),
+            name: "test_dynamic_params",
+            vendor: "Ruviform Test",
+            version: "0.0.0",
+            features: &["Fx"],
+        }
+    }
+
+    include!("../../ruviform-audio-plugin-bridge/tests/support/real_chunk_pcm.rs");
+
+    fn fixture_host(
+        window: u32,
+        min: u32,
+        expected: ruviform_plugin_core::PluginDescriptor,
+    ) -> (PluginHost, PluginHandle) {
         let mut host = PluginHost::new();
         host.register_out_of_process(ruviform_plugin_host::OutOfProcessSpec::new(
             expected,
@@ -2454,7 +2498,7 @@ mod attach_integration {
             handle,
             config: ruviform_plugin_core::ProcessConfig::new(
                 SampleRate::new(48_000).unwrap(),
-                1,
+                min,
                 window,
             )
             .unwrap(),
@@ -4595,6 +4639,65 @@ fn real_test_plugin_l1_readonly_typed_reject_and_positive_control() {
         assert_eq!(before.name, after.name);
     }
 
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
+#[test]
+#[ignore = "requires the test_instrument cdylib and l1-runner"]
+fn real_vst3_raw_duplicate_pitch_refuses_unbound_expression() {
+    use ruviform_media_core::{NoteExpressionKind, NoteExpressionValue};
+    const FLAG: &str = "RUVIFORM_RF1332_PROBE";
+    if std::env::var_os(FLAG).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "real_vst3_raw_duplicate_pitch_refuses_unbound_expression",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(FLAG, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let expr = MidiKind::NoteExpression {
+        key: NoteKey::new(60).unwrap(),
+        note_id: None,
+        kind: NoteExpressionKind::Vibrato,
+        value: NoteExpressionValue::new(0.25).unwrap(),
+    };
+    let events = [
+        note_on(4, 60, u32::MAX),
+        note_on(4, 60, u32::MAX),
+        midi_event(4, expr),
+        midi_event(5, expr),
+        note_off(6, 60),
+        note_off(6, 60),
+        midi_event(8, expr),
+    ];
+    assert_fixture_present();
+    let (mut host, handle) = instrument_host();
+    let (result, deltas) = host_block_transport(
+        &mut host,
+        handle,
+        &mut [0.0; FRAMES],
+        &mut [0.0; FRAMES],
+        EventList::new(&events, FRAMES_U32).unwrap(),
+        None,
+    );
+    result.unwrap();
+    assert_eq!(deltas.dropped, 0);
+    let mut reports = Vec::new();
+    let until = Instant::now() + Duration::from_secs(2);
+    while reports.is_empty() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(10));
+        host.drain_output_reports(handle, &mut reports).unwrap();
+    }
+    assert_eq!(reports, [note_on(19, 62, u32::MAX)]);
     host.execute(HostCommand::StopProcessing { handle })
         .unwrap();
     host.execute(HostCommand::Deactivate { handle }).unwrap();

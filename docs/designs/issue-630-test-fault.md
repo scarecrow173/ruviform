@@ -8,18 +8,15 @@ updated: "2026-11-15"
 owners: ["scarecrow173"]
 relations:
   source:
-    - "docs/specs/issue-630-test-fault.md"
     - "docs/designs/issue-630-test-plugin-suite.md"
     - "docs/designs/issue-630-l1-runner.md"
   changes:
     added:
       - type: "file"
         path: "docs/designs/issue-630-test-fault.md"
-  implements:
-    - "docs/specs/issue-630-test-fault.md"
+  implements: []
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-630-test-fault.md"
     - "docs/designs/issue-630-test-plugin-suite.md"
     - "docs/designs/issue-630-l1-runner.md"
   blocks:
@@ -27,12 +24,10 @@ relations:
   supersedes: []
   superseded-by: []
   related:
-    - "docs/specs/issue-630-test-fault.md"
     - "docs/plans/issue-630-test-fault.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-630-test-fault.md"
+  derives-from: []
   derived-by: []
   verifies: []
   verified-by: []

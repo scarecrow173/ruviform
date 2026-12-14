@@ -59,6 +59,8 @@ pub struct SymphoniaDemuxer {
     seekable: bool,
     /// Next packet index per stream (decode order) — `Packet::index`.
     indices: HashMap<u32, u64>,
+    /// A proved Matroska snapshot can restart from fresh EBML iterator state.
+    pub(crate) restart: Option<crate::matroska::Snapshot>,
 }
 
 impl SymphoniaDemuxer {
@@ -85,6 +87,7 @@ impl SymphoniaDemuxer {
             container_observation,
             seekable,
             indices: HashMap::new(),
+            restart: None,
         }
     }
 
@@ -107,7 +110,7 @@ impl SymphoniaDemuxer {
     ///   error half of capability negotiation, alongside
     ///   [`crate::capabilities`]' `decode_codecs` query.
     pub fn make_decoder(&self, id: StreamId) -> Result<SymphoniaDecoder> {
-        self.make_decoder_in(id, Mode::Canonical)
+        self.make_decoder_in(id, Mode::Canonical, false)
     }
 
     /// Builds a *native-mode* decoder for the stream `id`: same pump
@@ -127,11 +130,16 @@ impl SymphoniaDemuxer {
     ///
     /// Same as [`make_decoder`](Self::make_decoder).
     pub fn make_native_decoder(&self, id: StreamId) -> Result<SymphoniaDecoder> {
-        self.make_decoder_in(id, Mode::Native)
+        self.make_decoder_in(id, Mode::Native, false)
     }
 
     /// Shared decoder construction for both output modes.
-    fn make_decoder_in(&self, id: StreamId, mode: Mode) -> Result<SymphoniaDecoder> {
+    pub(crate) fn make_decoder_in(
+        &self,
+        id: StreamId,
+        mode: Mode,
+        verify: bool,
+    ) -> Result<SymphoniaDecoder> {
         let track = self
             .reader
             .tracks()
@@ -143,7 +151,7 @@ impl SymphoniaDemuxer {
             .as_ref()
             .and_then(CodecParameters::audio)
             .ok_or_else(|| Error::from_kind(ErrorKind::Unsupported))?;
-        SymphoniaDecoder::new(id, self.time_base_for(id), params, mode)
+        SymphoniaDecoder::new(id, self.time_base_for(id), params, mode, verify)
     }
 
     /// The stream's time base as recorded at probe time — `None` when
@@ -231,15 +239,27 @@ impl Demuxer for SymphoniaDemuxer {
     /// scan the source.
     fn seek(&mut self, position: MediaTime) -> Result<()> {
         let time = media_time_to_time(position)?;
-        self.reader
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time,
-                    track_id: None,
-                },
-            )
-            .map_err(map_error)?;
+        let request = SeekTo::Time {
+            time,
+            track_id: None,
+        };
+        if let Some(snapshot) = &self.restart {
+            // The MKV iterator may already have popped Segment on EOF.
+            // Re-probe only the same proven bytes, retaining the old reader
+            // until any nonzero backend seek succeeds.
+            let mut fresh = crate::open_view((snapshot.stream(), None), Fact::NotDeclared)?;
+            if position.value() != 0 {
+                fresh
+                    .reader
+                    .seek(SeekMode::Accurate, request)
+                    .map_err(map_error)?;
+            }
+            self.reader = fresh.reader;
+        } else {
+            self.reader
+                .seek(SeekMode::Accurate, request)
+                .map_err(map_error)?;
+        }
         Ok(())
     }
 

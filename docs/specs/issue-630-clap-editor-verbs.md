@@ -10,7 +10,6 @@ relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/630"
     - "docs/discovery/issue-630-clap-editor-verbs.md"
-    - "docs/specs/issue-630-abi-validator-rerun.md"
   changes:
     added:
       - type: "file"
@@ -19,8 +18,7 @@ relations:
     - "docs/discovery/issue-630-clap-editor-verbs.md"
   implemented-by:
     - "docs/designs/issue-630-clap-editor-verbs.md"
-  depends-on:
-    - "docs/specs/issue-630-abi-validator-rerun.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []

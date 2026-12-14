@@ -394,6 +394,106 @@ fn terminate_during_inflight_recover_fires_once_and_rejects_late_completion() {
 }
 
 #[test]
+fn reattach_refusal_does_not_commit_detach_or_duplicate_a_live_editor() {
+    for started in [false, true] {
+        let mut sessions = PluginEditorSessions::new();
+        let id = sessions.begin_session(instance()).unwrap();
+        let session = sessions.session_mut(id).unwrap();
+        let mut ops = FakeOps {
+            reattach_result: Err(EditorOpError::LeaseRejected),
+            close_result: Err(EditorOpError::Timeout),
+            ..FakeOps::ok()
+        };
+        session
+            .open(&mut ops, &lease(), SIZE, AttachMode::Floating)
+            .unwrap();
+        session.drain_events();
+        let request = started.then(|| session.begin_detach().unwrap());
+        assert_eq!(
+            session.reattach(&mut ops, &lease()),
+            Err(EditorSessionError::Ops(EditorOpError::LeaseRejected))
+        );
+        assert!(
+            matches!(
+                session.drain_events().as_slice(),
+                [EditorSessionEvent::Failed { .. }]
+            ),
+            "detach never committed"
+        );
+        if let Some(request) = request {
+            assert_eq!(
+                session.complete_detach(request, Ok(())),
+                Err(EditorSessionError::StaleRequest)
+            );
+        }
+        // An ambiguous old attachment bars a second open even on recovery.
+        assert_eq!(
+            session.recover(&mut ops, &lease(), SIZE, AttachMode::Floating),
+            Err(EditorSessionError::Ops(EditorOpError::Timeout))
+        );
+        assert_eq!(ops.open_calls, 1);
+        assert_eq!(
+            session.drain_events(),
+            [EditorSessionEvent::Failed {
+                cause: SessionFailCause::Timeout
+            }]
+        );
+        ops.close_result = Ok(());
+        ops.open_result = Err(EditorOpError::Unsupported);
+        assert!(
+            session
+                .recover(&mut ops, &lease(), SIZE, AttachMode::Floating)
+                .is_err()
+        );
+        assert_eq!(ops.open_calls, 2);
+        // Cleanup already committed. A failed new open left no live editor.
+        ops.close_result = Err(EditorOpError::Plugin);
+        ops.open_result = Ok(());
+        session.drain_events();
+        session
+            .recover(&mut ops, &lease(), SIZE, AttachMode::Floating)
+            .unwrap();
+        assert_eq!(ops.open_calls, 3);
+        assert_eq!(
+            session.drain_events(),
+            [EditorSessionEvent::Recovered {
+                mode: AttachMode::Floating
+            }]
+        );
+        ops.close_result = Ok(());
+        session.close(&mut ops).unwrap();
+        sessions.end_session(id).unwrap();
+    }
+}
+
+#[test]
+fn externally_started_reattach_commits_once_and_retires_the_old_request() {
+    let mut sessions = PluginEditorSessions::new();
+    let id = sessions.begin_session(instance()).unwrap();
+    let session = sessions.session_mut(id).unwrap();
+    let mut ops = FakeOps::ok();
+    session
+        .open(&mut ops, &lease(), SIZE, AttachMode::Floating)
+        .unwrap();
+    session.drain_events();
+    let request = session.begin_detach().unwrap();
+    session.reattach(&mut ops, &lease()).unwrap();
+    assert_eq!(
+        session.complete_detach(request, Ok(())),
+        Err(EditorSessionError::StaleRequest)
+    );
+    assert_eq!(
+        session.drain_events(),
+        [
+            EditorSessionEvent::Detached,
+            EditorSessionEvent::Reattached {
+                mode: AttachMode::Floating
+            },
+        ]
+    );
+}
+
+#[test]
 fn failed_reattach_keeps_live_editor_and_closes_through_adapter() {
     // A refused re-attach may leave the editor alive, so the close must
     // still reach the adapter (and its refusal surfaces, not a silent

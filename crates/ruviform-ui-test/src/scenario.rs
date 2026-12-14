@@ -37,10 +37,13 @@ use ruviform_ui::view::{AttachEpoch, ComponentKey, ComponentSnapshot, ViewError}
 use ruviform_ui::{UiError, WindowId};
 use serde::{Deserialize, Serialize};
 
+pub mod button;
 pub mod catalog;
 pub mod fake;
+pub mod job;
 pub mod plugin_dock;
 pub mod runner;
+pub mod snapshot;
 pub mod visual;
 
 // ---------------------------------------------------------------------
@@ -205,6 +208,8 @@ pub enum ScenarioCapability {
     /// Semantic `ControlInput` dispatch, select/invoke, observe,
     /// settle, and intent/receipt flow — every adapter provides this.
     SemanticAction,
+    /// Submit a completed string. Never keyboard, clipboard, or IME evidence.
+    SemanticTextEntry,
     /// Simulated pointer/keyboard injection at the toolkit level.
     /// `GpuiObserver::dispatch_input` is *not* this: it bypasses
     /// hit-testing, so it is semantic dispatch, not pointer proof.
@@ -405,6 +410,13 @@ impl From<UiError> for ScenarioError {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum GuiAction {
+    /// Submit a completed string without simulating keys or IME.
+    SubmitText {
+        /// Input field identifier.
+        key: ComponentKey,
+        /// Entered text, parsed once by the mounted input.
+        text: String,
+    },
     /// Dispatch a [`ControlInput`] to `key`.
     Input {
         /// Component key the input targets.
@@ -625,6 +637,21 @@ pub trait SemanticGuiTest {
         input: ControlInput,
     ) -> Result<(), ScenarioError>;
 
+    /// Submit text through the view host. Opt in separately from semantic actions.
+    ///
+    /// # Errors
+    /// Unsupported by default; adapters return the original parse or pin error.
+    fn submit_text(
+        &mut self,
+        _target: &ScenarioTarget,
+        _key: &ComponentKey,
+        _text: &str,
+    ) -> Result<(), ScenarioError> {
+        Err(ScenarioError::Unsupported {
+            capability: ScenarioCapability::SemanticTextEntry,
+        })
+    }
+
     /// Selects `row` of the table `key` on `target`.
     fn select_row(
         &mut self,
@@ -687,6 +714,7 @@ pub trait SemanticGuiTest {
     /// Propagates the underlying operation's [`ScenarioError`].
     fn perform(&mut self, target: &ScenarioTarget, action: GuiAction) -> Result<(), ScenarioError> {
         match action {
+            GuiAction::SubmitText { key, text } => self.submit_text(target, &key, &text),
             GuiAction::Input { key, input } => self.dispatch_input(target, &key, input),
             GuiAction::SelectRow { key, row } => self.select_row(target, &key, row),
             GuiAction::SelectTab { key, index } => self.select_tab(target, &key, index),

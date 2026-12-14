@@ -12,13 +12,7 @@ relations:
   changes:
     added:
       - type: "file"
-        path: "docs/discovery/issue-873-plugin-gui-request.md"
-      - type: "file"
-        path: "docs/specs/issue-873-plugin-gui-request.md"
-      - type: "file"
         path: "docs/designs/issue-873-plugin-gui-request.md"
-      - type: "file"
-        path: "docs/test-specs/issue-873-plugin-gui-request.md"
       - type: "file"
         path: "crates/ruviform-plugin-host/tests/gui_request.rs"
     modified:
@@ -42,8 +36,7 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-873-plugin-gui-request.md"
+  implements: []
   implemented-by: []
   depends-on:
     - "docs/designs/issue-389-plugin-editor-session.md"
@@ -52,17 +45,13 @@ relations:
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/discovery/issue-873-plugin-gui-request.md"
-    - "docs/test-specs/issue-873-plugin-gui-request.md"
+  related: []
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/discovery/issue-873-plugin-gui-request.md"
+  derives-from: []
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-873-plugin-gui-request.md"
+  verified-by: []
   references: []
 ---
 

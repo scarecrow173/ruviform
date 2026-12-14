@@ -87,6 +87,8 @@
 mod boundary;
 mod bus;
 mod control_delivery;
+mod control_service;
+mod declarations;
 mod descriptor;
 mod event;
 mod frame_ring_diagnostics;
@@ -133,6 +135,8 @@ pub use control_delivery::{
     ResolvedControlSegment, materialize_control_chunk_call, materialize_control_chunk_priming,
     materialize_control_chunks, resolve_control_segments,
 };
+pub use control_service::{ControlService, ServiceToken};
+pub use declarations::{ActivationFacts, DeclaredTail, ProcessorLatency, TailFact, TailSnapshot};
 pub use descriptor::{
     AdapterLoadProvenance, OwnedPluginDescriptor, PluginArtifactIdentity, PluginDescriptor,
     PluginDescriptorView, PluginHostMode, PluginInstanceIdentity, PluginProvenance,
@@ -171,8 +175,9 @@ pub use param_write::{
 };
 pub use plain_param::{PlainParamInfo, PlainParamInfoOwned, PlainParamValue};
 pub use plugin::{
-    ErasedPlugin, GuiRequestSink, HostInput, HostOutput, Plugin, PluginFactory, erase,
-    erase_sendable,
+    AudioFaceFromErased, ControlFaceFromSendErased, ErasedAudioPlugin, ErasedControlPlugin,
+    ErasedPlugin, GuiRequestSink, HostInput, HostOutput, Plugin, PluginFactory,
+    PluginInstanceFaces, erase, erase_faces, erase_sendable,
 };
 pub use processor::{
     BufferView, BufferViewMut, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,

@@ -35,8 +35,7 @@ relations:
   derived-by:
     - "docs/plans/implement-issue-253-os-midi-backend.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-253-os-midi-backend.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/253"
     - "https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/"
@@ -75,7 +74,7 @@ metadata:
 
 - **Windows: raw WinMM（`windows-sys` 0.61 の `Win32_Media`/
   `Win32_Devices_Properties` feature）を採用。**
-- `midir` は不採用: `MIM_MOREDATA`/`MIM_LONGERROR` の喪失 signal・
+- `midir` は不採用: `MIM_MOREDATA`/`MIM_LONGERROR` の混雑・異常通知と
   callback 生 timestamp の観測を wrapper が握りつぶし、
   defined-drop 計数の要件（R5）を満たせない。依存追加の正当性も
   薄い（subset しか使わない）。
@@ -94,8 +93,7 @@ metadata:
   （「the time stamps ... specified in milliseconds ... reset ... to
   zero」）。したがって stamp は「当該 subscription の stream 開始
   からの経過 ms」であり、絶対時計ではない。
-- `MIM_MOREDATA`: `MIDI_IO_STATUS` open flag 使用時、driver 側 queue
-  が溢れた message を通知（同じ packed 形式）。= 喪失 signal。
+- `MIM_MOREDATA`: `MIDI_IO_STATUS` open flag 使用時、混雑を示す受信済み短文（同じ packed 形式）。
 - `MIM_LONGDATA`/`MIM_LONGERROR`: SysEx（MIDIHDR buffer 経由）。
   canonical 語彙外のため計数のみ。
 - `MIM_CLOSE`（`MM_MIM_CLOSE`）: stream close 通知。
@@ -188,7 +186,7 @@ port 単位で一意）。
   （満杯なら dropped++）。非 channel-voice（0xF0+ system、
   0xF1–0xF7 common/realtime、status<0x80 の異常値）は
   `unsupported++`。
-- `MM_MIM_MOREDATA`(972 / 0x3CC): `dropped++`（driver queue 溢れ通知）。
+- `MM_MIM_MOREDATA`(972 / 0x3CC): DATA と同じ配送と `pressure_notifications++`。
 - `MM_MIM_LONGDATA`(964 / 0x3C4): `unsupported++`（SysEx=語彙外。
   buffer requeue は read 側）。
 - `MM_MIM_ERROR`(965 / 0x3C5): `unsupported++`（malformed short message
@@ -250,8 +248,7 @@ header `midiInUnprepareHeader` + buffer free。idempotent
 - WinMM に mid-stream device-loss 通知がない → `read` 中の
   hot-unplug は検出不能。open 解決失敗・列挙脱落・`MIM_CLOSE`
   のみ。実機 slice で要再検証。
-- `MIM_MOREDATA` の正確な意味（message 喪失 vs 通知のみ）は
-  MSDN 記述から「喪失 signal」と解釈。実機で挙動確認が必要。
+- `MIM_MOREDATA` の実機での発生頻度は未測定。
 - timestamp は per-stream ms（絶対時計でない）→ domain 採番で
   対処するが、engine 側 anchor 校正の実挙動は consumer slice で検証。
 - macOS/Linux は Unsupported 境界のみ。CoreMIDI/ALSA 実装は別 slice。

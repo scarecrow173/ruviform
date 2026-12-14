@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use ruviform_exec::CancellationToken;
 
-use crate::source::{WaveformInfo, WaveformSource};
+use crate::source::{PcmBlock, WaveformInfo, WaveformSource};
 use crate::{Result, VizError};
 
 /// One LOD bucket: statistics over a covered sample range.
@@ -175,12 +175,56 @@ impl Default for LodConfig {
     }
 }
 
+fn level_width(base: u64, index: usize) -> Result<u64> {
+    let scale = 1_u64
+        .checked_shl(u32::try_from(index).map_err(|_| VizError::Invalid("levels"))?)
+        .ok_or(VizError::Invalid("levels"))?;
+    base.checked_mul(scale).ok_or(VizError::Invalid("levels"))
+}
+
+// Called only for checked [start, start + span], i <= bins, bins > 0.
+// Products of u64 and 32/64-bit usize fit u128, and the quotient <= span.
+#[expect(clippy::cast_possible_truncation)]
+fn edge(start: u64, span: u64, i: usize, bins: usize) -> u64 {
+    start + ((u128::from(span) * i as u128).div_ceil(bins as u128) as u64)
+}
+
+fn bin_index(offset: u64, span: u64, bins: usize) -> usize {
+    // offset < span, so even at u64::MAX the result is strictly below bins.
+    (u128::from(offset) * bins as u128 / u128::from(span)) as usize
+}
+
+fn capacity<T>(n: usize) -> Result<Vec<T>> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(n)
+        .map_err(|_| VizError::Invalid("capacity"))?;
+    Ok(values)
+}
+
+fn read_block(
+    source: &dyn WaveformSource,
+    at: u64,
+    len: usize,
+    channels: usize,
+) -> Result<PcmBlock> {
+    let total = len
+        .checked_mul(channels)
+        .ok_or(VizError::Invalid("samples"))?;
+    std::alloc::Layout::array::<f64>(total).map_err(|_| VizError::Invalid("samples"))?;
+    let block = source.read(at, len)?;
+    if block.start != at || block.frames != len || block.samples.len() != total {
+        return Err(VizError::Source("inconsistent PCM block".into()));
+    }
+    Ok(block)
+}
+
 impl LodConfig {
     /// Validates the parameters.
     ///
     /// # Errors
     /// [`VizError::Invalid`] on `base_bucket == 0`, `levels == 0` or
-    /// `read_chunk == 0`.
+    /// `read_chunk == 0`, or a non-representable level width.
     pub fn validate(&self) -> Result<()> {
         if self.base_bucket == 0 {
             return Err(VizError::Invalid("base_bucket"));
@@ -191,17 +235,21 @@ impl LodConfig {
         if self.read_chunk == 0 {
             return Err(VizError::Invalid("read_chunk"));
         }
+        level_width(self.base_bucket, self.levels - 1)?;
         Ok(())
     }
 
     /// A config whose coarsest level keeps at most `top_target` buckets
     /// for `frames` — level count grows with input length instead of
-    /// being fixed.
+    /// being fixed. Best effort: stop at the largest representable width.
     #[must_use]
     pub fn fit(frames: u64, top_target: u64) -> Self {
         let mut cfg = Self::default();
         let target = top_target.max(1);
-        while cfg.levels < 62 && frames.div_ceil(cfg.base_bucket << (cfg.levels - 1)) > target {
+        while let Ok(width) = level_width(cfg.base_bucket, cfg.levels - 1) {
+            if frames.div_ceil(width) <= target || width.checked_mul(2).is_none() {
+                break;
+            }
             cfg.levels += 1;
         }
         cfg
@@ -220,9 +268,26 @@ impl LodConfig {
 pub struct WaveformLod {
     info: WaveformInfo,
     levels: Vec<LodLevel>,
+    origin: Option<std::sync::Weak<dyn WaveformSource>>,
+    read_chunk: u64,
 }
 
 impl WaveformLod {
+    /// As [`Self::build`], retaining a weak source identity for
+    /// [`WaveformSeries::view_exact`]. Rebuild when the source content
+    /// changes; a shared allocation identifies an immutable generation.
+    /// **RT contract:** non-RT only.
+    pub fn build_shared(
+        src: &Arc<dyn WaveformSource>,
+        cfg: &LodConfig,
+        cancel: Option<&CancellationToken>,
+        progress: Option<&dyn Fn(u64, u64)>,
+    ) -> Result<Self> {
+        let mut lod = Self::build(src.as_ref(), cfg, cancel, progress)?;
+        lod.origin = Some(Arc::downgrade(src));
+        Ok(lod)
+    }
+
     /// Streams `src` into the pyramid. `cancel` is observed at every
     /// read boundary (`Err(Cancelled)` aborts); `progress(done, total)`
     /// reports completed reads when given.
@@ -246,7 +311,16 @@ impl WaveformLod {
         let base = cfg.base_bucket;
         let n_base =
             usize::try_from(info.frames.div_ceil(base)).map_err(|_| VizError::Invalid("frames"))?;
-        let mut accs: Vec<Vec<Acc>> = vec![vec![Acc::default(); n_base]; info.channels];
+        let elements = n_base
+            .checked_mul(info.channels)
+            .ok_or(VizError::Invalid("frames"))?;
+        std::alloc::Layout::array::<Acc>(elements).map_err(|_| VizError::Invalid("frames"))?;
+        let mut accs = capacity(info.channels)?;
+        for _ in 0..info.channels {
+            let mut channel = capacity(n_base)?;
+            channel.resize(n_base, Acc::default());
+            accs.push(channel);
+        }
 
         let mut start = 0u64;
         let total_reads = info.frames.div_ceil(cfg.read_chunk).max(1);
@@ -257,15 +331,8 @@ impl WaveformLod {
             }
             let want =
                 usize::try_from((info.frames - start).min(cfg.read_chunk)).unwrap_or(usize::MAX);
-            let block = src.read(start, want)?;
             let ch = info.channels;
-            if block.samples.len() < block.frames * ch {
-                return Err(VizError::Source(format!(
-                    "short block: {} samples for {} frames x {ch} ch",
-                    block.samples.len(),
-                    block.frames
-                )));
-            }
+            let block = read_block(src, start, want, ch)?;
             for (i, &v) in block.samples.iter().enumerate() {
                 let frame = block.start + (i / ch) as u64;
                 accs[i % ch][(frame / base) as usize].push(v);
@@ -280,14 +347,17 @@ impl WaveformLod {
         // Coarser levels merge adjacent bucket pairs.
         let mut levels = Vec::with_capacity(cfg.levels);
         let mut current = accs;
-        for _ in 0..cfg.levels {
+        for index in 0..cfg.levels {
             levels.push(LodLevel {
-                samples_per_bucket: base << (levels.len() as u64),
+                samples_per_bucket: level_width(base, index)?,
                 channels: current
                     .iter()
                     .map(|c| c.iter().map(Acc::bucket).collect())
                     .collect(),
             });
+            if index + 1 == cfg.levels {
+                break;
+            }
             current = current
                 .iter()
                 .map(|c| {
@@ -303,7 +373,12 @@ impl WaveformLod {
                 })
                 .collect();
         }
-        Ok(Self { info, levels })
+        Ok(Self {
+            info,
+            levels,
+            origin: None,
+            read_chunk: cfg.read_chunk,
+        })
     }
 
     /// Source layout the pyramid was built from.
@@ -432,6 +507,7 @@ impl WaveformSeries {
         if bins == 0 {
             return Err(VizError::Invalid("bins"));
         }
+        std::alloc::Layout::array::<ViewBin>(bins).map_err(|_| VizError::Invalid("bins"))?;
         let frames = info.frames;
         let end = end.min(frames);
         let start = start.min(end);
@@ -447,6 +523,7 @@ impl WaveformSeries {
         }
         let spp = span as f64 / bins as f64;
         if let Some(lod) = &self.lod
+            && lod.info() == &info
             && let Some(i) = lod.best_level(spp)
         {
             return Ok(Self::view_lod(channel, start, span, bins, &lod.levels()[i]));
@@ -471,8 +548,8 @@ impl WaveformSeries {
             .map(|i| {
                 // Ceil edges match the direct path's sample→bin rule
                 // `floor((f-start)*bins/span)` even when span < bins.
-                let s = start + (span * i as u64).div_ceil(bins as u64);
-                let e = start + (span * (i as u64 + 1)).div_ceil(bins as u64);
+                let s = edge(start, span, i, bins);
+                let e = edge(start, span, i + 1, bins);
                 let mut acc = Acc::default();
                 if s < e {
                     let first = (s / spb) as usize;
@@ -496,7 +573,6 @@ impl WaveformSeries {
 
     /// Direct path: stream the range in `read_chunk` blocks and fold
     /// every sample into its output bin.
-    #[expect(clippy::cast_possible_truncation)]
     fn view_direct(
         &self,
         channel: usize,
@@ -505,29 +581,189 @@ impl WaveformSeries {
         bins: usize,
     ) -> Result<Vec<ViewBin>> {
         let channels = self.source.info().channels;
-        let mut accs = vec![Acc::default(); bins];
+        let mut accs = capacity(bins)?;
+        accs.resize(bins, Acc::default());
         let end = start + span;
         let mut at = start;
         while at < end {
             let want = usize::try_from((end - at).min(self.read_chunk)).unwrap_or(usize::MAX);
-            let block = self.source.read(at, want)?;
-            if block.frames == 0 {
-                break;
-            }
+            let block = read_block(self.source.as_ref(), at, want, channels)?;
             for i in 0..block.frames {
                 let frame = block.start + i as u64;
-                let b = (((frame - start) * bins as u64) / span) as usize;
-                accs[b.min(bins - 1)].push(block.samples[i * channels + channel]);
+                let b = bin_index(frame - start, span, bins);
+                accs[b].push(block.samples[i * channels + channel]);
             }
             at = block.start + block.frames as u64;
         }
         Ok((0..bins)
             .map(|i| ViewBin {
-                start: start + (span * i as u64).div_ceil(bins as u64),
-                end: start + (span * (i as u64 + 1)).div_ceil(bins as u64),
+                start: edge(start, span, i, bins),
+                end: edge(start, span, i + 1, bins),
                 bucket: accs[i].bucket(),
             })
             .collect())
+    }
+}
+
+/// Non-RT exact view limits. PCM frames are totaled across the request;
+/// bytes cover the result and the largest live interleaved PCM block,
+/// excluding the source backend and an already resident pyramid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExactViewBudget {
+    pub max_bins: usize,
+    pub max_pcm_frames: u64,
+    pub max_bytes: usize,
+}
+
+// Emit a nonoverlapping partition in time order. None requests direct PCM;
+// a missing base bucket falls back to a single direct interval at that level.
+fn pieces(
+    mut at: u64,
+    end: u64,
+    channel: usize,
+    lod: Option<&WaveformLod>,
+    mut visit: impl FnMut(u64, u64, Option<&LodBucket>) -> Result<()>,
+) -> Result<()> {
+    let Some(levels) = lod.map(WaveformLod::levels).filter(|ls| !ls.is_empty()) else {
+        return if at == end {
+            Ok(())
+        } else {
+            visit(at, end - at, None)
+        };
+    };
+    let base = levels[0].samples_per_bucket;
+    while at < end {
+        let remaining = end - at;
+        let mut len = (base - at % base).min(remaining);
+        let mut found = None;
+        for level in levels.iter().rev() {
+            let width = level.samples_per_bucket;
+            if width <= remaining
+                && at.is_multiple_of(width)
+                && let Ok(index) = usize::try_from(at / width)
+                && let Some(bucket) = level.channels.get(channel).and_then(|c| c.get(index))
+            {
+                found = Some(bucket);
+                len = width;
+                break;
+            }
+        }
+        visit(at, len, found)?;
+        at += len;
+    }
+    Ok(())
+}
+
+impl WaveformSeries {
+    /// Exact half-open bins. Only whole buckets from [`WaveformLod::build_shared`]
+    /// on the same immutable source are used; borrowed or mismatched pyramids
+    /// take the budgeted direct path. Counts and extrema do not include any
+    /// outside samples. RMS reconstructs bucket sums as `rms² × count`, so
+    /// rounding can differ from direct sample order.
+    /// **RT contract:** non-RT only.
+    pub fn view_exact(
+        &self,
+        channel: usize,
+        start: u64,
+        end: u64,
+        bins: usize,
+        budget: ExactViewBudget,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Vec<ViewBin>> {
+        let check = || {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                Err(VizError::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
+        let info = self.info();
+        if channel >= info.channels {
+            return Err(VizError::Invalid("channel"));
+        }
+        if bins == 0 || bins > budget.max_bins {
+            return Err(VizError::Invalid("bins"));
+        }
+        let bytes = std::alloc::Layout::array::<ViewBin>(bins)
+            .map_err(|_| VizError::Invalid("max_bytes"))?
+            .size();
+        if bytes > budget.max_bytes {
+            return Err(VizError::Invalid("max_bytes"));
+        }
+        check()?;
+        let chunk = self
+            .lod
+            .as_ref()
+            .map_or(self.read_chunk, |lod| lod.read_chunk.min(self.read_chunk));
+        let lod = self.lod.as_ref().filter(|lod| {
+            lod.info == info
+                && lod
+                    .origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.ptr_eq(&Arc::downgrade(&self.source)))
+        });
+        let end = end.min(info.frames);
+        let start = start.min(end);
+        let span = end - start;
+        let bounds = |i: usize| (edge(start, span, i, bins), edge(start, span, i + 1, bins));
+
+        // Preflight without a read, a per-sample reverse map or a plan allocation.
+        let mut frames = 0_u64;
+        let mut peak = 0_u64;
+        for i in 0..bins {
+            let (lo, hi) = bounds(i);
+            pieces(lo, hi, channel, lod, |_, len, bucket| {
+                check()?;
+                if bucket.is_none() {
+                    frames = frames
+                        .checked_add(len)
+                        .filter(|&n| n <= budget.max_pcm_frames)
+                        .ok_or(VizError::Invalid("max_pcm_frames"))?;
+                    peak = peak.max(len.min(chunk));
+                }
+                Ok(())
+            })?;
+        }
+        let block = usize::try_from(peak)
+            .ok()
+            .and_then(|n| n.checked_mul(info.channels))
+            .and_then(|n| std::alloc::Layout::array::<f64>(n).ok())
+            .ok_or(VizError::Invalid("max_bytes"))?;
+        if block.size() > budget.max_bytes - bytes {
+            return Err(VizError::Invalid("max_bytes"));
+        }
+        let mut output = capacity(bins)?;
+        for i in 0..bins {
+            let (lo, hi) = bounds(i);
+            let mut acc = Acc::default();
+            pieces(lo, hi, channel, lod, |mut at, len, bucket| {
+                check()?;
+                if let Some(b) = bucket {
+                    acc.merge(&Acc::from_bucket(b));
+                } else {
+                    let until = at + len;
+                    while at < until {
+                        check()?;
+                        let n = usize::try_from((until - at).min(chunk))
+                            .map_err(|_| VizError::Invalid("read_chunk"))?;
+                        let read = read_block(self.source.as_ref(), at, n, info.channels)?;
+                        check()?;
+                        for frame in read.samples.chunks_exact(info.channels) {
+                            acc.push(frame[channel]);
+                        }
+                        at += n as u64;
+                    }
+                }
+                Ok(())
+            })?;
+            output.push(ViewBin {
+                start: lo,
+                end: hi,
+                bucket: acc.bucket(),
+            });
+        }
+        check()?;
+        Ok(output)
     }
 }
 
@@ -657,5 +893,141 @@ mod tests {
             WaveformLod::build(src.as_ref(), &cfg, Some(&token), None),
             Err(VizError::Cancelled)
         ));
+    }
+}
+
+#[cfg(test)]
+mod limits {
+    use super::*;
+
+    #[test]
+    fn fit_reaches_only_representable_widths() {
+        for target in 0..=2 {
+            let cfg = LodConfig::fit(u64::MAX, target);
+            assert_eq!(cfg.levels, 56);
+            assert_eq!(cfg.base_bucket << (cfg.levels - 1), 1 << 63);
+            cfg.validate().unwrap();
+        }
+        assert_eq!(LodConfig::fit(0, 0), LodConfig::default());
+        for (base_bucket, levels) in [(256, 57), (1 << 63, 2), (3, 64), (1, usize::MAX)] {
+            assert!(matches!(
+                LodConfig {
+                    base_bucket,
+                    levels,
+                    read_chunk: 1
+                }
+                .validate(),
+                Err(VizError::Invalid("levels"))
+            ));
+        }
+        let src = crate::SliceWaveform::new(48_000, 1, vec![1.0; 9]).unwrap();
+        let levels = WaveformLod::build(
+            &src,
+            &LodConfig {
+                base_bucket: 3,
+                levels: 4,
+                read_chunk: 2,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(
+            levels
+                .levels()
+                .iter()
+                .map(|l| l.samples_per_bucket)
+                .eq([3, 6, 12, 24])
+        );
+    }
+
+    #[test]
+    fn wide_edges_agree_with_assignment() {
+        let e = [
+            0,
+            6_148_914_691_236_517_205,
+            12_297_829_382_473_034_410,
+            u64::MAX,
+        ];
+        for i in 0..3 {
+            assert_eq!(edge(0, u64::MAX, i, 3), e[i]);
+            assert_eq!(edge(0, u64::MAX, i + 1, 3), e[i + 1]);
+            assert_eq!(bin_index(e[i], u64::MAX, 3), i);
+            assert_eq!(bin_index(e[i + 1] - 1, u64::MAX, 3), i);
+        }
+        let src = Arc::new(crate::SliceWaveform::new(1, 1, vec![0.0]).unwrap());
+        assert!(
+            WaveformSeries::on_demand(src)
+                .view(0, 0, 1, usize::MAX)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn missing_bucket_falls_back_inside_budget_and_malformed_pcm_never_succeeds() {
+        struct Bad(PcmBlock);
+        impl WaveformSource for Bad {
+            fn info(&self) -> WaveformInfo {
+                WaveformInfo {
+                    frames: 2,
+                    channels: 1,
+                    sample_rate: 1,
+                }
+            }
+            fn read(&self, _: u64, _: usize) -> Result<PcmBlock> {
+                Ok(self.0.clone())
+            }
+        }
+        let src: Arc<dyn WaveformSource> =
+            Arc::new(crate::SliceWaveform::new(48000, 1, vec![2.; 8]).unwrap());
+        let mut lod = WaveformLod::build_shared(
+            &src,
+            &LodConfig {
+                base_bucket: 4,
+                levels: 1,
+                read_chunk: 2,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        lod.levels[0].channels[0].pop();
+        let series = WaveformSeries::with_lod(src, lod);
+        let budget = ExactViewBudget {
+            max_bins: 1,
+            max_bytes: 1024,
+            max_pcm_frames: 4,
+        };
+        assert_eq!(
+            series.view_exact(0, 0, 8, 1, budget, None).unwrap()[0]
+                .bucket
+                .count,
+            8
+        );
+        assert!(matches!(
+            series.view_exact(
+                0,
+                0,
+                8,
+                1,
+                ExactViewBudget {
+                    max_pcm_frames: 3,
+                    ..budget
+                },
+                None
+            ),
+            Err(VizError::Invalid("max_pcm_frames"))
+        ));
+        for (start, frames, n) in [(1, 2, 2), (0, 0, 0), (0, 3, 3), (0, 2, 1)] {
+            let bad = WaveformSeries::on_demand(Arc::new(Bad(PcmBlock {
+                start,
+                frames,
+                samples: vec![1.; n],
+            })));
+            assert!(matches!(
+                bad.view_exact(0, 0, 2, 1, budget, None),
+                Err(VizError::Source(_))
+            ));
+        }
     }
 }

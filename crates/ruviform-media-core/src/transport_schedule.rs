@@ -1077,6 +1077,24 @@ pub trait SpanSink<P> {
         events: &[ScheduledEvent<P>],
         musical: MusicalTimeSource<'_>,
     );
+
+    /// Delivers the same window together with the actual active plan.
+    /// A sink reconstructing prefix state needs this distinction:
+    /// generation zero can mean no plan yet *or* a valid installed plan.
+    /// Queued and rejected installs are never exposed here. Existing
+    /// sinks receive exactly one ordinary [`Self::span`] call by default.
+    ///
+    /// **RT contract:** borrowed only for this call; no allocation,
+    /// blocking, or I/O.
+    fn span_with_plan(
+        &mut self,
+        span: &TransportSpan,
+        events: &[ScheduledEvent<P>],
+        musical: MusicalTimeSource<'_>,
+        _active_plan: Option<&TransportPlan<P>>,
+    ) {
+        self.span(span, events, musical);
+    }
 }
 
 /// Command payload after validation, with positions converted to
@@ -2384,7 +2402,7 @@ impl<P> TransportScheduler<P> {
                 }
             }
         }
-        sink.span(&span, events, musical);
+        sink.span_with_plan(&span, events, musical, plan.as_deref());
     }
 }
 

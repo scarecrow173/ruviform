@@ -1268,6 +1268,87 @@ impl PluginHost {
             Slot::OutOfProcessVideo(_) => Ok(ReportDrain::Unavailable),
         }
     }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn service_token(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<Option<ruviform_plugin_core::ServiceToken>, HostError> {
+        match self.slot_mut(handle)? {
+            Slot::InProcess(inner) => {
+                let inner = *inner;
+                self.l0.service_token(inner)
+            }
+            Slot::OutOfProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
+        }
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn service_control(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<Option<ruviform_plugin_core::ControlService>, HostError> {
+        match self.slot_mut(handle)? {
+            Slot::InProcess(inner) => {
+                let inner = *inner;
+                self.l0.service_control(inner)
+            }
+            Slot::OutOfProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
+        }
+    }
+
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn processor_latency(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<ruviform_plugin_core::ProcessorLatency, HostError> {
+        match self.slot_mut(handle)? {
+            Slot::InProcess(inner) => {
+                let inner = *inner;
+                self.l0.processor_latency(inner)
+            }
+            Slot::OutOfProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
+        }
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn declared_tail(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<ruviform_plugin_core::DeclaredTail, HostError> {
+        match self.slot_mut(handle)? {
+            Slot::InProcess(inner) => {
+                let inner = *inner;
+                self.l0.declared_tail(inner)
+            }
+            Slot::OutOfProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
+        }
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn invalidate_tail(&mut self, handle: PluginHandle) -> Result<(), HostError> {
+        match self.slot_mut(handle)? {
+            Slot::InProcess(inner) => {
+                let inner = *inner;
+                self.l0.invalidate_tail(inner)
+            }
+            Slot::OutOfProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
+        }
+    }
 
     /// The RT processing path: L0 slots take [`InProcessHost`]'s
     /// direct call; L1 slots take the `try`-leg data plane — stage
@@ -2002,6 +2083,11 @@ impl PluginHost {
     /// `destroy`, while a pooled child whose registry just emptied
     /// is evicted and torn down by the composite — a sibling still
     /// registered on it keeps the child alive.
+    ///
+    /// Success acknowledges local slot reclamation, not a child's
+    /// teardown. A wire Ipc error leaves remote retirement unconfirmed;
+    /// neither rolling back nor repeating the public Destroy is valid.
+    /// The reclaimed generation is rejected as `InvalidHandle`.
     fn destroy(&mut self, handle: PluginHandle) -> Result<HostReply, HostError> {
         let index = handle.slot() as usize;
         let mut emptied = None;
@@ -2762,6 +2848,11 @@ mod tests {
     }
 
     impl Plugin for SendGain {
+        fn processor_latency(
+            &mut self,
+        ) -> Result<ruviform_plugin_core::ProcessorLatency, HostError> {
+            Ok(ruviform_plugin_core::ProcessorLatency::Reported(512))
+        }
         fn descriptor(&self) -> PluginDescriptor {
             DESCRIPTOR
         }
@@ -3973,12 +4064,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(host.latency_frames(handle), Some(0));
+        assert_eq!(
+            host.processor_latency(handle),
+            Ok(ruviform_plugin_core::ProcessorLatency::Reported(512))
+        );
         host.execute(HostCommand::StartProcessing { handle })
             .unwrap();
         assert_eq!(host.latency_frames(handle), Some(0));
 
         // L1 — `Some(lookahead × armed capacity)`, `None` unarmed.
-        let (host, handle) = l1_instance(LifecycleState::Activated, Some(512));
+        let (mut host, handle) = l1_instance(LifecycleState::Activated, Some(512));
+        assert_eq!(host.processor_latency(handle), Err(HostError::Unsupported));
+        assert_eq!(
+            host.processor_latency(PluginHandle::new(77, 0)),
+            Err(HostError::InvalidHandle)
+        );
         assert_eq!(host.latency_frames(handle), Some(1024));
         let (host, handle) = l1_instance(LifecycleState::Processing, Some(256));
         assert_eq!(host.latency_frames(handle), Some(512));

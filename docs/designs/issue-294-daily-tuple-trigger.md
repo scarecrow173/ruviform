@@ -9,13 +9,10 @@ owners: []
 relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/294"
-    - "docs/specs/issue-294-daily-tuple-trigger.md"
   changes:
     added:
       - type: "directory"
         path: "ci/daily"
-      - type: "file"
-        path: "docs/specs/issue-294-daily-tuple-trigger.md"
     modified:
       - type: "file"
         path: ".github/workflows/daily-ci.yml"
@@ -33,12 +30,10 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/issue-294-daily-tuple-trigger.md"
+  implements: []
   implemented-by:
     - "docs/plans/issue-294-daily-tuple-trigger.md"
   depends-on:
-    - "docs/specs/issue-294-daily-tuple-trigger.md"
     - "docs/specs/issue-294-cross-consumer-candidate-gate.md"
     - "docs/specs/issue-367-daily-scheduler.md"
   blocks: []
@@ -50,14 +45,11 @@ relations:
     - "docs/designs/issue-294-gui-contract-lane-wiring.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-294-daily-tuple-trigger.md"
+  derives-from: []
   derived-by:
     - "docs/plans/issue-294-daily-tuple-trigger.md"
-    - "docs/test-specs/issue-294-daily-tuple-trigger.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-294-daily-tuple-trigger.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/365"
     - "https://github.com/scarecrow173/ruviform/issues/367"

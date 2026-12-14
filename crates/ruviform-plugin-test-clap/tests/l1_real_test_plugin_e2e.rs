@@ -1587,9 +1587,21 @@ mod attach_integration {
     /// `attach`es it with the MIDI input leg, and compiles the graph.
     fn build_rig() -> AttachRig {
         assert_fixture_present();
-        let (mut host, handle): (PluginHost, PluginHandle) = instrument_host();
-        let cfg = attach_config();
-        let attached = attach(&mut host, handle, &cfg).expect("attach");
+        let (host, handle) = instrument_host();
+        build_attached_rig(host, handle, &attach_config())
+    }
+
+    fn build_attached_rig(
+        mut host: PluginHost,
+        handle: PluginHandle,
+        cfg: &AttachConfig,
+    ) -> AttachRig {
+        let attached = attach(&mut host, handle, cfg).expect("attach");
+        // Real-time PCM is not an offline-render attestation.
+        assert_eq!(
+            attached.node.offline_support(),
+            ruviform_audio::typed::OfflineRenderSupport::Unknown
+        );
         let input_tx = attached.input_tx.expect("input leg enabled");
 
         let mut b = GraphBuilder::new();
@@ -1624,7 +1636,7 @@ mod attach_integration {
         let g = Validator::validate(&b.build()).expect("graph validates");
 
         let compiler_config = CompilerConfig {
-            max_frames: BLOCK,
+            max_frames: usize::try_from(cfg.bounds.max_frames).unwrap(),
             alignment: DEFAULT_ALIGNMENT,
             max_slots: 64,
             max_channels: 8,
@@ -2425,6 +2437,34 @@ mod attach_integration {
 
     fn frame_indexed_host(window: u32) -> (PluginHost, PluginHandle) {
         let expected = super::INSTRUMENT_EXPECTED;
+        fixture_host(window, 1, expected)
+    }
+
+    fn gain_backend() -> ruviform_audio_plugin_bridge::Backend {
+        ruviform_audio_plugin_bridge::Backend::Clap
+    }
+
+    fn gain_descriptor() -> ruviform_plugin_core::PluginDescriptor {
+        super::EXPECTED
+    }
+
+    fn dynamic_descriptor() -> ruviform_plugin_core::PluginDescriptor {
+        ruviform_plugin_core::PluginDescriptor {
+            id: "org.ruviform-test.clap-test-dynamic-params",
+            name: "test_dynamic_params",
+            vendor: "Ruviform Test",
+            version: "0.0.0",
+            features: &["audio-effect", "stereo"],
+        }
+    }
+
+    include!("../../ruviform-audio-plugin-bridge/tests/support/real_chunk_pcm.rs");
+
+    fn fixture_host(
+        window: u32,
+        min: u32,
+        expected: ruviform_plugin_core::PluginDescriptor,
+    ) -> (PluginHost, PluginHandle) {
         let mut host = PluginHost::new();
         host.register_out_of_process(ruviform_plugin_host::OutOfProcessSpec::new(
             expected,
@@ -2438,7 +2478,7 @@ mod attach_integration {
             handle,
             config: ruviform_plugin_core::ProcessConfig::new(
                 SampleRate::new(48_000).unwrap(),
-                1,
+                min,
                 window,
             )
             .unwrap(),
@@ -4578,6 +4618,206 @@ fn real_test_plugin_l1_readonly_typed_reject_and_positive_control() {
         assert_eq!(before.name, after.name);
     }
 
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
+#[test]
+#[ignore = "requires the workspace-built test_stateful cdylib and l1-runner"]
+fn owner_callback_runs_while_idle_processing_and_stopped() {
+    use ruviform_plugin_core::DirtyNotice;
+    // Isolate the opt-in fixture probe from concurrent tests. The runner
+    // inherits this flag only from the dedicated test process, not its parent.
+    const FLAG: &str = "RUVIFORM_RF1379_PROBE";
+    if std::env::var_os(FLAG).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "owner_callback_runs_while_idle_processing_and_stopped",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(FLAG, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    assert_fixture_present();
+    let descriptor = PluginDescriptor {
+        id: "org.ruviform-test.clap-test-stateful",
+        name: "test_stateful",
+        ..EXPECTED
+    };
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(descriptor, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, descriptor.id);
+    let receipt = |host: &mut PluginHost| {
+        let mut notices = Vec::new();
+        host.drain_dirty_notices(handle, &mut notices).unwrap();
+        assert_eq!(notices, [DirtyNotice::StateDirty]);
+    };
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    assert_eq!(host.service_control(handle), Err(HostError::Unsupported));
+    // The first callback queues a second one. Only the second emits a
+    // receipt and only if it is running on the plugin's init thread.
+    thread::sleep(Duration::from_millis(200));
+    receipt(&mut host);
+    host.execute(HostCommand::Activate {
+        handle,
+        config: config(),
+    })
+    .unwrap();
+    host.execute(HostCommand::StartProcessing { handle })
+        .unwrap();
+    for _ in 0..32 {
+        host_block_transport(
+            &mut host,
+            handle,
+            &mut [0.0; FRAMES],
+            &mut [0.0; FRAMES],
+            EventList::empty(FRAMES_U32),
+            None,
+        )
+        .0
+        .unwrap();
+        thread::sleep(Duration::from_millis(4));
+    }
+    thread::sleep(Duration::from_millis(100));
+    receipt(&mut host);
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    thread::sleep(Duration::from_millis(150));
+    receipt(&mut host);
+    assert_eq!(
+        host.lifecycle_state(handle),
+        Some(LifecycleState::Activated)
+    );
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+    assert_eq!(host.service_control(handle), Err(HostError::InvalidHandle));
+}
+
+fn in_midi2_probe_process() -> bool {
+    const FLAG: &str = "RUVIFORM_RF1332_PROBE";
+    if std::env::var_os(FLAG).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "real_midi2_raw_delivery_and_reverse_note_attribute",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(FLAG, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return false;
+    }
+    true
+}
+
+#[test]
+#[ignore = "requires the test_instrument cdylib and l1-runner"]
+fn real_midi2_raw_delivery_and_reverse_note_attribute() {
+    use ruviform_media_core::{MidiValue, NoteExpressionKind, NoteExpressionValue};
+    if !in_midi2_probe_process() {
+        return;
+    }
+    let make = |time, group, kind| {
+        Event::new(
+            time,
+            EventKind::Midi(MidiEvent {
+                group: MidiGroup::new(group).unwrap(),
+                channel: MidiChannel::new(2).unwrap(),
+                kind,
+            }),
+        )
+    };
+    let key = NoteKey::new(60).unwrap();
+    let attribute = |t| {
+        make(
+            t,
+            3,
+            MidiKind::NoteAttribute {
+                key,
+                attribute_type: 3,
+                data: 0x1234,
+            },
+        )
+    };
+    let events = [
+        cc(2, 7, MidiValue::from_u7(63)),
+        attribute(7),
+        make(
+            7,
+            3,
+            MidiKind::NoteOn {
+                key,
+                velocity: MidiValue::from_u16(0x8000),
+            },
+        ),
+        make(8, 3, MidiKind::PerNotePitchBend { key, value: 1 }),
+        cc(9, 7, 0x1234_5678),
+        attribute(10), // must not bind to the release two frames later
+        make(
+            11,
+            3,
+            MidiKind::NoteExpression {
+                key,
+                note_id: None,
+                kind: NoteExpressionKind::Vibrato,
+                value: NoteExpressionValue::new(0.5).unwrap(),
+            },
+        ),
+        make(12, 3, MidiKind::NoteOff { key, velocity: 0 }),
+        attribute(16), // orphan must not leave this block
+    ];
+    assert_fixture_present();
+    let (mut host, handle) = instrument_host();
+    let mut reports = Vec::new();
+    for _ in 0..2 {
+        let (result, deltas) = host_block_transport(
+            &mut host,
+            handle,
+            &mut [0.0; FRAMES],
+            &mut [0.0; FRAMES],
+            EventList::new(&events, FRAMES_U32).unwrap(),
+            None,
+        );
+        result.unwrap();
+        assert_eq!(deltas.dropped, 0);
+        thread::sleep(Duration::from_millis(40));
+    }
+    let until = Instant::now() + Duration::from_secs(2);
+    while reports.len() < 4 && Instant::now() < until {
+        host.drain_output_reports(handle, &mut reports).unwrap();
+        thread::sleep(Duration::from_millis(5));
+    }
+    let received_key = NoteKey::new(62).unwrap();
+    let pair = [
+        make(
+            19,
+            5,
+            MidiKind::NoteAttribute {
+                key: received_key,
+                attribute_type: 3,
+                data: 0x5678,
+            },
+        ),
+        make(
+            19,
+            5,
+            MidiKind::NoteOn {
+                key: received_key,
+                velocity: MidiValue::from_u16(0x4000),
+            },
+        ),
+    ];
+    assert_eq!(reports, [pair[0], pair[1], pair[0], pair[1]]);
     host.execute(HostCommand::StopProcessing { handle })
         .unwrap();
     host.execute(HostCommand::Deactivate { handle }).unwrap();

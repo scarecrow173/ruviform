@@ -35,8 +35,7 @@ relations:
   derived-by:
     - "docs/designs/issue-253-os-midi-backend.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-253-os-midi-backend.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/188"
     - "https://github.com/scarecrow173/ruviform/issues/253"
@@ -107,7 +106,7 @@ Issue #188 で確定した `ruviform-audio-core::midi_input` の 3 trait port
   （2 回目は `DeviceBusy`）。
 - callback（WinMM driver thread）: `MIM_DATA` を channel-voice
   `MidiEvent` に decode し adapter 内部 bounded queue へ
-  timestamp 付きで push。`MIM_MOREDATA` は `dropped` 計数、
+  timestamp 付きで push。`MIM_MOREDATA` も同様に配送し混雑のみ別計数、
   `MIM_ERROR`/`MIM_LONGERROR`（driver 報告の malformed message）
   と `MIM_LONGDATA`・非 channel-voice `MIM_DATA`
   （system common/realtime 等）は `unsupported` 計数 — いずれも

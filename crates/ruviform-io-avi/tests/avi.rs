@@ -515,3 +515,141 @@ fn boundary_make_decoder_dispatches_both_modes() {
     let _canonical = Demuxer::make_decoder(&demuxer, audio, DecodeMode::Canonical).unwrap();
     let _native = Demuxer::make_decoder(&demuxer, audio, DecodeMode::Native).unwrap();
 }
+
+fn observed(b: Vec<u8>) -> AviDemuxerAlias {
+    ruviform_io_avi::open_demuxer_with_avi_observation(std::io::Cursor::new(b)).unwrap()
+}
+fn report(d: &AviDemuxerAlias) -> &ruviform_media_io::AviObservation {
+    let Fact::Known(ruviform_media_io::ContainerObservation::Avi(a)) = d.container_observation()
+    else {
+        panic!()
+    };
+    a
+}
+#[test]
+fn observation_keeps_nonemitting_chunks_and_byte_remainders() {
+    let audio = strl(
+        &strh(b"auds", 3, 48000, 2, 5, 4),
+        &waveformatex(1, 2, 48000, 16),
+    );
+    let video = strl(
+        &strh(b"vids", 1001, 30000, 0, 3, 0),
+        &bitmapinfo(2, -2, 24, 0),
+    );
+    let b = write_avi(
+        &[audio, video],
+        &[
+            (*b"00wb", vec![1; 2]),
+            (*b"01db", dib_2x2()),
+            (*b"00xx", vec![0]),
+            (*b"JUNK", vec![3]),
+            (*b"01pc", vec![0]),
+            (*b"99wb", vec![0]),
+            (*b"00wb", vec![2; 5]),
+            (*b"01dc", vec![]),
+        ],
+    );
+    let mut plain = open_demuxer(std::io::Cursor::new(b.clone())).unwrap();
+    let mut d = observed(b.clone());
+    let a = report(&d);
+    assert_eq!(a.streams.len(), 2);
+    assert_eq!(a.chunks.len(), 8);
+    assert!(matches!(
+        a.streams[1].format,
+        Fact::Known(ruviform_media_io::AviStreamFormat::Video { height: -2, .. })
+    ));
+    for (i, start, advance, ordinal) in [
+        (0, 6, 1, Some(0)),
+        (2, 7, 1, None),
+        (6, 8, 4, Some(1)),
+        (1, 0, 1001, Some(0)),
+        (4, 1001, 1001, None),
+        (7, 2002, 1001, Some(1)),
+    ] {
+        let row = &a.chunks[i];
+        assert_eq!(
+            (row.start_tick, row.advance, row.emitted, row.ordinal),
+            (
+                Fact::Known(start),
+                Fact::Known(advance),
+                ordinal.is_some(),
+                ordinal
+            )
+        );
+        assert_eq!(row.payload.end - row.payload.start, row.size);
+        assert_eq!(
+            &b[row.header_offset as usize..row.header_offset as usize + 4],
+            &row.id
+        );
+    }
+    for i in [3, 5] {
+        assert_eq!(a.chunks[i].start_tick, Fact::NotDeclared);
+    }
+    assert_eq!(d.seekable(), Fact::Unsupported);
+    assert_eq!(packets(&mut plain), packets(&mut d));
+}
+#[test]
+fn duplicate_header_and_invalid_clock_are_local() {
+    let good = strl(&strh(b"vids", 1, 25, 0, 3, 0), &bitmapinfo(2, 2, 24, 0));
+    let mut bad = strl(
+        &strh(b"auds", 1, 8000, 0, 3, 2),
+        &waveformatex(1, 1, 8000, 16),
+    );
+    chunk(&mut bad, b"strh", &[1; 12]);
+    chunk(&mut bad, b"strf", &[0; 4]);
+    let zero = strl(&strh(b"vids", 0, 25, 0, 3, 0), &bitmapinfo(2, 2, 24, 0));
+    let d = observed(write_avi(
+        &[bad, good, zero],
+        &[(*b"01db", dib_2x2()), (*b"02dc", vec![])],
+    ));
+    let a = report(&d);
+    assert_eq!(a.streams[0].header, Fact::Malformed);
+    assert_eq!(a.streams[0].format, Fact::Malformed);
+    assert_eq!(a.chunks[0].start_tick, Fact::Known(0));
+    assert_eq!(a.chunks[1].start_tick, Fact::Malformed);
+}
+#[test]
+fn one_bad_boundary_returns_no_partial_observation() {
+    let mut b = av_audio_video();
+    let start = b.windows(4).position(|w| w == b"movi").unwrap() + 4;
+    b[start + 4..start + 8].fill(0xff);
+    let mut d = observed(b);
+    assert_eq!(d.container_observation(), Fact::Malformed);
+    assert_eq!(d.read_packet().unwrap_err().kind(), ErrorKind::InvalidData);
+}
+#[test]
+fn stream_limit_is_inclusive() {
+    for n in [1024, 1025] {
+        let d = observed(write_avi(&vec![vec![]; n], &[]));
+        if n == 1024 {
+            assert_eq!(report(&d).streams.len(), n);
+        } else {
+            assert_eq!(d.container_observation(), Fact::Unsupported);
+        }
+    }
+}
+#[test]
+fn nonseek_falls_back_without_consuming_packets() {
+    struct Live(std::io::Cursor<Vec<u8>>);
+    impl std::io::Read for Live {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            std::io::Read::read(&mut self.0, b)
+        }
+    }
+    impl std::io::Seek for Live {
+        fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+            Err(std::io::Error::other("stream"))
+        }
+    }
+    let mut live = ruviform_io_avi::open_demuxer_with_avi_observation(Live(std::io::Cursor::new(
+        av_audio_video(),
+    )))
+    .unwrap();
+    assert_eq!(live.container_observation(), Fact::Unsupported);
+    let mut d = observed(av_audio_video());
+    let mut decoder = d.make_decoder(ruviform_media_core::StreamId(0)).unwrap();
+    let decoded = packets(&mut d);
+    assert_eq!(packets(&mut live), decoded);
+    decoder.send_packet(decoded[0].clone()).unwrap();
+    assert!(matches!(decoder.receive_frame(), Ok(Some(Frame::Video(_)))));
+}

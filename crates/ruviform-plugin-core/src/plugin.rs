@@ -508,6 +508,30 @@ pub trait Plugin: PluginProcessor {
     ///
     /// **RT contract:** non-RT only — the `out` append may allocate.
     fn drain_param_notices(&mut self, _out: &mut Vec<ParamNotice>) {}
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    fn service_token(&mut self) -> Result<Option<crate::ServiceToken>, HostError> {
+        Ok(None)
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    fn service_control(&mut self) -> Result<Option<crate::ControlService>, HostError> {
+        Ok(None)
+    }
+
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
+        Ok(crate::ProcessorLatency::Unsupported)
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    fn declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        Ok(crate::DeclaredTail::Unavailable)
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
 }
 
 /// One registered plugin type: descriptor plus instance construction.
@@ -557,6 +581,30 @@ pub trait PluginFactory {
     ///
     /// **RT contract:** non-RT only — may allocate and block.
     fn create_sendable(&self) -> Option<Box<dyn ErasedPlugin + Send>> {
+        None
+    }
+
+    /// Opt-in two-domain split (rf#1316): creates one fresh instance
+    /// as a [`PluginInstanceFaces`] pair — a [`ErasedControlPlugin`]
+    /// face for the runner's UI/control thread and an
+    /// [`ErasedAudioPlugin`] face for its command/audio thread — so a
+    /// wedged editor hook can never starve `process_host`.
+    ///
+    /// The default returns `None`: factories that do not implement it
+    /// keep serving only the single-threaded
+    /// [`ErasedPlugin`]/[`PluginFactory::create`] surface. The
+    /// out-of-process runner requires this capability; the in-process
+    /// host keeps using [`PluginFactory::create`], which adapters
+    /// implement over the same split internals.
+    ///
+    /// A factory returning `Some` MUST construct an instance of the
+    /// same plugin [`PluginFactory::create`] would — descriptor- and
+    /// behavior-equivalent; the two faces share the plugin's real
+    /// state through genuinely thread-safe cells, never a `&mut` to
+    /// the same object.
+    ///
+    /// **RT contract:** non-RT only — may allocate and block.
+    fn create_faces(&self) -> Option<PluginInstanceFaces> {
         None
     }
 }
@@ -673,12 +721,448 @@ pub trait ErasedPlugin {
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         let _ = out;
     }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    fn service_token(&mut self) -> Result<Option<crate::ServiceToken>, HostError> {
+        Ok(None)
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    fn service_control(&mut self) -> Result<Option<crate::ControlService>, HostError> {
+        Ok(None)
+    }
+
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
+        Ok(crate::ProcessorLatency::Unsupported)
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    fn declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        Ok(crate::DeclaredTail::Unavailable)
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
+
     /// [`PluginProcessor::drain_output_reports`].
     ///
     /// **RT contract:** non-RT only.
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         let _ = out;
     }
+}
+
+/// The control/editor face of a split plugin instance — every
+/// instance verb *except* the audio `process_host`/`prepare`
+/// processor surface, the processor-side lifecycle transitions and
+/// the audio report drain. This is the face the out-of-process
+/// runner's UI/control thread owns (rf#1316): plugin code reachable
+/// from it may block on editor hooks without ever touching the audio
+/// plane.
+///
+/// `Send` is part of the contract, not an accident: the runner hands
+/// the boxed face to its UI thread, so the concrete type must be
+/// movable. The face is only ever dereferenced on that one thread —
+/// adapters satisfy `Send` with an internal newtype whose SAFETY note
+/// pins "UI-thread-only" access, which is what makes the cross-thread
+/// move sound even though the wrapped plugin objects are thread-affine.
+///
+/// **RT contract:** every method is non-RT only.
+pub trait ErasedControlPlugin: Send {
+    /// [`Plugin::descriptor`].
+    fn descriptor(&self) -> PluginDescriptor;
+    /// [`Plugin::params`].
+    fn params(&self) -> &[ParamInfo];
+    /// [`Plugin::buses`].
+    fn buses(&self) -> Option<&[BusDescriptor]>;
+    /// [`Plugin::enumerate_parameters`].
+    ///
+    /// **RT contract:** non-RT only.
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        Err(HostError::Unsupported)
+    }
+    /// [`Plugin::init`].
+    fn init(&mut self) -> Result<(), HostError>;
+    /// The control half of [`PluginProcessor::prepare`] — runs the
+    /// plugin-entry activation the audio face cannot reach (e.g. the
+    /// VST3 `IComponent::setActive`, the CLAP `plugin.activate` that
+    /// produces the audio processor). The runner calls this first;
+    /// [`ErasedAudioPlugin::prepare_audio`] runs only after it
+    /// succeeds.
+    ///
+    /// **RT contract:** non-RT only.
+    fn prepare_control(&mut self, _config: &ProcessConfig) -> Result<(), PrepareError> {
+        Ok(())
+    }
+    /// The control half of [`Plugin::deactivate`] — releases the
+    /// plugin-entry activation after the audio face's
+    /// [`ErasedAudioPlugin::deactivate_audio`] has run. Adapters whose
+    /// entry point needs the audio processor handed back (CLAP
+    /// `instance.deactivate(stopped)`) take it from the shared cell
+    /// the audio face released.
+    ///
+    /// **RT contract:** non-RT only.
+    fn deactivate_control(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
+    /// [`Plugin::save_state`].
+    fn save_state(&mut self) -> Result<Vec<u8>, HostError>;
+    /// [`Plugin::restore_state`].
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), HostError>;
+    /// [`Plugin::state_capture_capability`].
+    fn state_capture_capability(&self) -> StateCaptureCapability;
+    /// [`Plugin::begin_state_capture`].
+    fn begin_state_capture(&mut self, context: StateCaptureContext) -> Result<(), HostError>;
+    /// [`Plugin::capture_state_with_agreement`].
+    fn capture_state_with_agreement(
+        &mut self,
+        context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError>;
+    /// [`Plugin::open_gui`].
+    fn open_gui(&mut self, parent: ParentLease) -> Result<GuiHandle, HostError>;
+    /// [`Plugin::close_gui`].
+    fn close_gui(&mut self) -> Result<(), HostError>;
+    /// [`Plugin::set_gui_size`].
+    fn set_gui_size(&mut self, size: GuiSize) -> Result<(), HostError>;
+    /// [`Plugin::set_gui_visibility`].
+    fn set_gui_visibility(&mut self, visible: bool) -> Result<(), HostError>;
+    /// [`Plugin::set_gui_parent`].
+    fn set_gui_parent(&mut self, parent: ParentLease) -> Result<(), HostError>;
+    /// [`Plugin::set_gui_focus`].
+    fn set_gui_focus(&mut self, focused: bool) -> Result<(), HostError>;
+    /// [`Plugin::send_gui_key`].
+    fn send_gui_key(&mut self, event: GuiKeyEvent) -> Result<(), HostError>;
+    /// [`Plugin::set_gui_focus_target`].
+    fn set_gui_focus_target(&mut self, target: GuiFocusTarget) -> Result<(), HostError> {
+        let _ = target;
+        Err(HostError::Unsupported)
+    }
+    /// [`Plugin::set_gui_popup`].
+    fn set_gui_popup(&mut self, kind: GuiPopupKind, open: bool) -> Result<(), HostError> {
+        let _ = (kind, open);
+        Err(HostError::Unsupported)
+    }
+    /// [`Plugin::set_gui_request_sink`].
+    fn set_gui_request_sink(&mut self, sink: Option<Box<GuiRequestSink>>) {
+        let _ = sink;
+    }
+    /// [`Plugin::drain_gui_requests`].
+    fn drain_gui_requests(&mut self, out: &mut Vec<GuiRequest>) {
+        let _ = out;
+    }
+    /// [`Plugin::drain_dirty_notices`].
+    fn drain_dirty_notices(&mut self, out: &mut Vec<DirtyNotice>) {
+        let _ = out;
+    }
+    /// [`Plugin::drain_param_notices`].
+    fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
+        let _ = out;
+    }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    fn service_token(&mut self) -> Result<Option<crate::ServiceToken>, HostError> {
+        Ok(None)
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    fn service_control(&mut self) -> Result<Option<crate::ControlService>, HostError> {
+        Ok(None)
+    }
+
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
+        Ok(crate::ProcessorLatency::Unsupported)
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    fn declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        Ok(crate::DeclaredTail::Unavailable)
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
+}
+
+/// The audio face of a split plugin instance — the `process_host` RT
+/// entry plus the processor-side lifecycle and the audio report
+/// drain. This is the face the out-of-process runner's command/audio
+/// thread owns: it is the only object that ever runs `process`, so a
+/// wedged control/editor hook on the UI thread can never starve it
+/// (rf#1316).
+///
+/// Unlike [`ErasedControlPlugin`] this face is **not** `Send` — it
+/// never leaves the command thread it was created on, so no
+/// cross-thread move is required and the wrapped audio objects keep
+/// their native thread affinity.
+///
+/// **RT contract:** [`ErasedAudioPlugin::process_host`] is the RT
+/// entry point; every other method is **non-RT only**.
+pub trait ErasedAudioPlugin {
+    /// The processor half of [`PluginProcessor::prepare`] — arms the
+    /// audio processor and sizes the RT scratch under `config`. Runs
+    /// on the command thread after the control face's
+    /// [`ErasedControlPlugin::prepare_control`] has succeeded, so the
+    /// plugin entry point is already activated.
+    ///
+    /// **RT contract:** non-RT only — may allocate.
+    fn prepare_audio(
+        &mut self,
+        config: &ProcessConfig,
+        context: &mut ProcessContext,
+    ) -> Result<(), PrepareError>;
+    /// [`Plugin::process_host`].
+    ///
+    /// **RT contract:** RT-suitable — the default performs a direct
+    /// call with borrowed views, no allocation, no blocking.
+    fn process_host(
+        &mut self,
+        inputs: &[HostInput<'_>],
+        outputs: &mut [HostOutput<'_>],
+        events: EventList<'_>,
+        transport: Option<TransportInfo>,
+        context: &mut ProcessContext,
+    ) -> ProcessResult;
+    /// Processor-side `StartProcessing` — transitions the audio
+    /// processor into the processing state `process_host` requires.
+    ///
+    /// **RT contract:** non-RT only.
+    fn start_processing(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
+    /// Processor-side `StopProcessing`.
+    ///
+    /// **RT contract:** non-RT only.
+    fn stop_processing(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
+    /// The audio half of [`Plugin::deactivate`] — releases the
+    /// processor and RT scratch after the control face's
+    /// [`ErasedControlPlugin::deactivate_control`] has run. Any
+    /// processor object the plugin entry point must take back is
+    /// released into the adapter's shared cell for the control face
+    /// to collect.
+    ///
+    /// **RT contract:** non-RT only.
+    fn deactivate_audio(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
+    /// [`PluginProcessor::drain_output_reports`] — drains the
+    /// plugin→host reports `process_host` queued since the last
+    /// drain. Lives on the audio face so the drain never depends on
+    /// the UI thread's health.
+    ///
+    /// **RT contract:** non-RT only — the `out` append may allocate.
+    fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
+        let _ = out;
+    }
+}
+
+/// One split plugin instance as the out-of-process runner holds it:
+/// the [`ErasedControlPlugin`] face the UI thread owns and the
+/// [`ErasedAudioPlugin`] face the command thread owns. The two faces
+/// share only genuinely cross-domain cells (notice queues, the
+/// processor hand-off, negotiated parameter tables) — never a `&mut`
+/// to the same object — so a wedged editor hook cannot alias the
+/// audio plane.
+pub struct PluginInstanceFaces {
+    /// The control/editor face — moved to the runner's UI thread.
+    pub control: Box<dyn ErasedControlPlugin>,
+    /// The audio face — stays on the runner's command thread.
+    pub audio: Box<dyn ErasedAudioPlugin>,
+}
+
+/// Single-threaded [`Plugin`] view over a [`PluginInstanceFaces`] pair
+/// — the in-process (`create()`) companion of the out-of-process
+/// runner's two-thread split. Because the in-process host drives the
+/// instance from one thread, the faces may be called sequentially
+/// here with no concurrency; `prepare`/`deactivate` run the control
+/// half then the audio half in the same order the runner's two-phase
+/// commands do.
+struct FacesPlugin {
+    control: Box<dyn ErasedControlPlugin>,
+    audio: Box<dyn ErasedAudioPlugin>,
+}
+
+impl PluginProcessor for FacesPlugin {
+    fn prepare(
+        &mut self,
+        config: &ProcessConfig,
+        context: &mut ProcessContext,
+    ) -> Result<(), PrepareError> {
+        self.control.prepare_control(config)?;
+        self.audio.prepare_audio(config, context)
+    }
+
+    fn process<I, O>(
+        &mut self,
+        inputs: &[I],
+        outputs: &mut [O],
+        events: EventList<'_>,
+        transport: Option<TransportInfo>,
+        context: &mut ProcessContext,
+    ) -> ProcessResult
+    where
+        I: BufferView,
+        O: BufferViewMut,
+    {
+        // Generic `process` is not the RT entry the host uses — it
+        // calls `process_host` — so the erased-view bridging allocation
+        // here is acceptable. Correctness is preserved either way.
+        let ins: Vec<HostInput<'_>> = inputs
+            .iter()
+            .map(|view| HostInput(view as &dyn BufferView))
+            .collect();
+        let mut outs: Vec<HostOutput<'_>> = outputs
+            .iter_mut()
+            .map(|view| HostOutput(view as &mut dyn BufferViewMut))
+            .collect();
+        self.audio
+            .process_host(&ins, &mut outs, events, transport, context)
+    }
+
+    fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
+        self.audio.drain_output_reports(out);
+    }
+}
+
+impl Plugin for FacesPlugin {
+    fn descriptor(&self) -> PluginDescriptor {
+        self.control.descriptor()
+    }
+    fn params(&self) -> &[ParamInfo] {
+        self.control.params()
+    }
+    fn buses(&self) -> Option<&[BusDescriptor]> {
+        self.control.buses()
+    }
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        self.control.enumerate_parameters()
+    }
+    fn process_host(
+        &mut self,
+        inputs: &[HostInput<'_>],
+        outputs: &mut [HostOutput<'_>],
+        events: EventList<'_>,
+        transport: Option<TransportInfo>,
+        context: &mut ProcessContext,
+    ) -> ProcessResult {
+        // The RT entry point — forwards straight to the audio face,
+        // no erased-view bridging allocation.
+        self.audio
+            .process_host(inputs, outputs, events, transport, context)
+    }
+    fn init(&mut self) -> Result<(), HostError> {
+        self.control.init()
+    }
+    fn start_processing(&mut self) -> Result<(), HostError> {
+        self.audio.start_processing()
+    }
+    fn stop_processing(&mut self) -> Result<(), HostError> {
+        self.audio.stop_processing()
+    }
+    fn deactivate(&mut self) -> Result<(), HostError> {
+        self.audio.deactivate_audio()?;
+        self.control.deactivate_control()
+    }
+    fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
+        self.control.save_state()
+    }
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), HostError> {
+        self.control.restore_state(state)
+    }
+    fn state_capture_capability(&self) -> StateCaptureCapability {
+        self.control.state_capture_capability()
+    }
+    fn begin_state_capture(&mut self, context: StateCaptureContext) -> Result<(), HostError> {
+        self.control.begin_state_capture(context)
+    }
+    fn capture_state_with_agreement(
+        &mut self,
+        context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError> {
+        self.control.capture_state_with_agreement(context)
+    }
+    fn open_gui(&mut self, parent: ParentLease) -> Result<GuiHandle, HostError> {
+        self.control.open_gui(parent)
+    }
+    fn close_gui(&mut self) -> Result<(), HostError> {
+        self.control.close_gui()
+    }
+    fn set_gui_size(&mut self, size: GuiSize) -> Result<(), HostError> {
+        self.control.set_gui_size(size)
+    }
+    fn set_gui_visibility(&mut self, visible: bool) -> Result<(), HostError> {
+        self.control.set_gui_visibility(visible)
+    }
+    fn set_gui_parent(&mut self, parent: ParentLease) -> Result<(), HostError> {
+        self.control.set_gui_parent(parent)
+    }
+    fn set_gui_focus(&mut self, focused: bool) -> Result<(), HostError> {
+        self.control.set_gui_focus(focused)
+    }
+    fn send_gui_key(&mut self, event: GuiKeyEvent) -> Result<(), HostError> {
+        self.control.send_gui_key(event)
+    }
+    fn set_gui_focus_target(&mut self, target: GuiFocusTarget) -> Result<(), HostError> {
+        self.control.set_gui_focus_target(target)
+    }
+    fn set_gui_popup(&mut self, kind: GuiPopupKind, open: bool) -> Result<(), HostError> {
+        self.control.set_gui_popup(kind, open)
+    }
+    fn set_gui_request_sink(&mut self, sink: Option<Box<GuiRequestSink>>) {
+        self.control.set_gui_request_sink(sink);
+    }
+    fn drain_gui_requests(&mut self, out: &mut Vec<GuiRequest>) {
+        self.control.drain_gui_requests(out);
+    }
+    fn drain_dirty_notices(&mut self, out: &mut Vec<DirtyNotice>) {
+        self.control.drain_dirty_notices(out);
+    }
+    fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
+        self.control.drain_param_notices(out);
+    }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    fn service_token(&mut self) -> Result<Option<crate::ServiceToken>, HostError> {
+        self.control.service_token()
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    fn service_control(&mut self) -> Result<Option<crate::ControlService>, HostError> {
+        self.control.service_control()
+    }
+
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
+        self.control.processor_latency()
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    fn declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        self.control.declared_tail()
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        self.control.invalidate_tail()
+    }
+}
+
+/// Erases a [`PluginInstanceFaces`] pair into the single-threaded
+/// [`ErasedPlugin`] an in-process host stores — the [`erase()`]
+/// companion of [`PluginFactory::create_faces`]. The two faces keep
+/// their own thread affinity internally; on the single in-process
+/// thread they are simply called in sequence.
+///
+/// **RT contract:** non-RT only — allocates the box.
+#[must_use]
+pub fn erase_faces(faces: PluginInstanceFaces) -> Box<dyn ErasedPlugin> {
+    erase(FacesPlugin {
+        control: faces.control,
+        audio: faces.audio,
+    })
 }
 
 /// Type-erasing wrapper produced by [`erase()`].
@@ -784,6 +1268,31 @@ impl<P: Plugin> ErasedPlugin for Erased<P> {
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         self.0.drain_param_notices(out);
     }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    fn service_token(&mut self) -> Result<Option<crate::ServiceToken>, HostError> {
+        self.0.service_token()
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    fn service_control(&mut self) -> Result<Option<crate::ControlService>, HostError> {
+        self.0.service_control()
+    }
+
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
+        self.0.processor_latency()
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    fn declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        self.0.declared_tail()
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        self.0.invalidate_tail()
+    }
+
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         self.0.drain_output_reports(out);
     }
@@ -809,6 +1318,167 @@ pub fn erase<P: Plugin + 'static>(plugin: P) -> Box<dyn ErasedPlugin> {
 /// **RT contract:** non-RT only — allocates the box.
 pub fn erase_sendable<P: Plugin + Send + 'static>(plugin: P) -> Box<dyn ErasedPlugin + Send> {
     Box::new(Erased(plugin))
+}
+
+/// Adapts a `Send` [`ErasedPlugin`] into the [`ErasedControlPlugin`]
+/// face — the [`PluginFactory::create_faces`] building block for
+/// factories whose plugin object is `Send` and whose cross-domain
+/// state already lives in shared cells. Every control/editor method
+/// delegates to the wrapped plugin; the audio `process_host`/`prepare`
+/// processor surface is *not* reachable through this face, which is
+/// exactly the boundary the runner's UI thread needs.
+///
+/// `prepare_control`/`deactivate_control` keep their trait defaults
+/// (`Ok`): [`ErasedPlugin::prepare`]/[`ErasedPlugin::deactivate`] are
+/// combined hooks with no control-only half to forward, so the paired
+/// [`AudioFaceFromErased`] face runs them whole on the command
+/// thread. Factories that need a real control-side activation split
+/// implement [`ErasedControlPlugin`] directly instead of using this
+/// adapter.
+///
+/// The face is `Send` because the wrapped `ErasedPlugin + Send` is —
+/// the runner may move the box to its UI thread.
+pub struct ControlFaceFromSendErased(pub Box<dyn ErasedPlugin + Send>);
+
+impl ErasedControlPlugin for ControlFaceFromSendErased {
+    fn descriptor(&self) -> PluginDescriptor {
+        self.0.descriptor()
+    }
+    fn params(&self) -> &[ParamInfo] {
+        self.0.params()
+    }
+    fn buses(&self) -> Option<&[BusDescriptor]> {
+        self.0.buses()
+    }
+    fn enumerate_parameters(&mut self) -> Result<Vec<ParamInfoOwned>, HostError> {
+        self.0.enumerate_parameters()
+    }
+    fn init(&mut self) -> Result<(), HostError> {
+        self.0.init()
+    }
+    fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
+        self.0.save_state()
+    }
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), HostError> {
+        self.0.restore_state(state)
+    }
+    fn state_capture_capability(&self) -> StateCaptureCapability {
+        self.0.state_capture_capability()
+    }
+    fn begin_state_capture(&mut self, context: StateCaptureContext) -> Result<(), HostError> {
+        self.0.begin_state_capture(context)
+    }
+    fn capture_state_with_agreement(
+        &mut self,
+        context: StateCaptureContext,
+    ) -> Result<StateCaptureResponse, HostError> {
+        self.0.capture_state_with_agreement(context)
+    }
+    fn open_gui(&mut self, parent: ParentLease) -> Result<GuiHandle, HostError> {
+        self.0.open_gui(parent)
+    }
+    fn close_gui(&mut self) -> Result<(), HostError> {
+        self.0.close_gui()
+    }
+    fn set_gui_size(&mut self, size: GuiSize) -> Result<(), HostError> {
+        self.0.set_gui_size(size)
+    }
+    fn set_gui_visibility(&mut self, visible: bool) -> Result<(), HostError> {
+        self.0.set_gui_visibility(visible)
+    }
+    fn set_gui_parent(&mut self, parent: ParentLease) -> Result<(), HostError> {
+        self.0.set_gui_parent(parent)
+    }
+    fn set_gui_focus(&mut self, focused: bool) -> Result<(), HostError> {
+        self.0.set_gui_focus(focused)
+    }
+    fn send_gui_key(&mut self, event: GuiKeyEvent) -> Result<(), HostError> {
+        self.0.send_gui_key(event)
+    }
+    fn set_gui_focus_target(&mut self, target: GuiFocusTarget) -> Result<(), HostError> {
+        self.0.set_gui_focus_target(target)
+    }
+    fn set_gui_popup(&mut self, kind: GuiPopupKind, open: bool) -> Result<(), HostError> {
+        self.0.set_gui_popup(kind, open)
+    }
+    fn set_gui_request_sink(&mut self, sink: Option<Box<GuiRequestSink>>) {
+        self.0.set_gui_request_sink(sink);
+    }
+    fn drain_gui_requests(&mut self, out: &mut Vec<GuiRequest>) {
+        self.0.drain_gui_requests(out);
+    }
+    fn drain_dirty_notices(&mut self, out: &mut Vec<DirtyNotice>) {
+        self.0.drain_dirty_notices(out);
+    }
+    fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
+        self.0.drain_param_notices(out);
+    }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    fn service_token(&mut self) -> Result<Option<crate::ServiceToken>, HostError> {
+        self.0.service_token()
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    fn service_control(&mut self) -> Result<Option<crate::ControlService>, HostError> {
+        self.0.service_control()
+    }
+
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
+        self.0.processor_latency()
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    fn declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        self.0.declared_tail()
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        self.0.invalidate_tail()
+    }
+}
+
+/// Adapts an [`ErasedPlugin`] into the [`ErasedAudioPlugin`] face —
+/// the [`PluginFactory::create_faces`] building block for the
+/// command/audio side. Every audio method delegates to the wrapped
+/// plugin: `prepare`→`prepare_audio`, `process_host` direct,
+/// `start`/`stop`/`deactivate`→the processor lifecycle,
+/// `drain_output_reports` direct. The face is *not* `Send` — it stays
+/// on the runner's command thread like the wrapped plugin.
+pub struct AudioFaceFromErased(pub Box<dyn ErasedPlugin>);
+
+impl ErasedAudioPlugin for AudioFaceFromErased {
+    fn prepare_audio(
+        &mut self,
+        config: &ProcessConfig,
+        context: &mut ProcessContext,
+    ) -> Result<(), PrepareError> {
+        self.0.prepare(config, context)
+    }
+    fn process_host(
+        &mut self,
+        inputs: &[HostInput<'_>],
+        outputs: &mut [HostOutput<'_>],
+        events: EventList<'_>,
+        transport: Option<TransportInfo>,
+        context: &mut ProcessContext,
+    ) -> ProcessResult {
+        self.0
+            .process_host(inputs, outputs, events, transport, context)
+    }
+    fn start_processing(&mut self) -> Result<(), HostError> {
+        self.0.start_processing()
+    }
+    fn stop_processing(&mut self) -> Result<(), HostError> {
+        self.0.stop_processing()
+    }
+    fn deactivate_audio(&mut self) -> Result<(), HostError> {
+        self.0.deactivate()
+    }
+    fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
+        self.0.drain_output_reports(out);
+    }
 }
 
 #[cfg(test)]

@@ -539,6 +539,77 @@ impl MediaTime {
     }
 }
 
+/// Reduced signed rational seconds, including differences wider than a signed tick count.
+/// The sign is the ordering of the minuend relative to the origin. Zero is 0/1.
+/// Allocation-free; callers establish a common clock epoch before subtracting.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+pub struct ExactTimeDelta {
+    sign: Ordering,
+    numerator: u128,
+    denominator: u64,
+}
+
+impl MediaTime {
+    /// Computes self minus origin, without rounding or converting either to a common tick.
+    /// Both times must belong to the same epoch. Pure integer math, no allocation.
+    #[must_use]
+    pub fn delta_since(self, origin: Self) -> ExactTimeDelta {
+        let scale = |x: Self, d: u32| {
+            u128::from(x.value.unsigned_abs()) * u128::from(x.base.numerator) * u128::from(d)
+        };
+        let p = scale(self, origin.base.denominator);
+        let q = scale(origin, self.base.denominator);
+        // Opposite signs: the sum is bounded by 2^64 * (2^32-1)^2 < 2^128.
+        let n = if self.value.is_negative() == origin.value.is_negative() {
+            p.abs_diff(q)
+        } else {
+            p + q
+        };
+        let d = u64::from(self.base.denominator) * u64::from(origin.base.denominator);
+        let (mut gcd, mut rem) = (n, u128::from(d));
+        while rem != 0 {
+            (gcd, rem) = (rem, gcd % rem);
+        }
+        // gcd divides d, so its nonzero value fits u64.
+        #[expect(clippy::cast_possible_truncation)]
+        let denominator = d / (gcd as u64);
+        ExactTimeDelta {
+            sign: self.cmp(&origin),
+            numerator: n / gcd,
+            denominator,
+        }
+    }
+}
+
+impl ExactTimeDelta {
+    /// Negative, zero or positive as Less, Equal or Greater.
+    #[must_use]
+    pub const fn sign(self) -> Ordering {
+        self.sign
+    }
+    /// Reduced nonnegative numerator of the magnitude in seconds.
+    #[must_use]
+    pub const fn numerator(self) -> u128 {
+        self.numerator
+    }
+    /// Reduced positive denominator of the magnitude in seconds.
+    #[must_use]
+    pub const fn denominator(self) -> u64 {
+        self.denominator
+    }
+    /// Compare the magnitude to a nonnegative duration. Negative limits are invalid.
+    pub fn cmp_abs_duration(self, limit: MediaDuration) -> Result<Ordering> {
+        let ticks = u128::try_from(limit.value).map_err(|_| Error::InvalidValue("limit"))?;
+        let (n, d) = (self.numerator, u128::from(self.denominator));
+        let (a, b) = (
+            ticks * u128::from(limit.base.numerator),
+            u128::from(limit.base.denominator),
+        );
+        // The full cross-products can overflow; residual products fit in 96 bits.
+        Ok((n / d, (n % d) * b).cmp(&(a / b, (a % b) * d)))
+    }
+}
+
 impl PartialEq for MediaTime {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other) == Ordering::Equal

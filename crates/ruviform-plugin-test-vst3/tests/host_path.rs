@@ -664,7 +664,12 @@ fn fault_rt_alloc_mode_marks_armed_block() {
 /// zero-tail truth.
 #[test]
 fn fault_bad_time_mode_claims_infinite_tail() {
+    use ruviform_plugin_core::{DeclaredTail, TailFact};
     let mut plugin = prepared_fault_plugin();
+    let DeclaredTail::Snapshot(initial) = plugin.declared_tail().unwrap() else {
+        panic!("expected an activation-bound snapshot")
+    };
+    assert_eq!(initial.fact, TailFact::Zero);
 
     let (result, _out) = drive_block(&mut *plugin, &[fault_arm(0.75)]);
     assert!(matches!(
@@ -677,8 +682,23 @@ fn fault_bad_time_mode_claims_infinite_tail() {
         "bad_time must claim TAIL_INFINITE on getTailSamples"
     );
 
+    assert_eq!(plugin.declared_tail(), Ok(DeclaredTail::Stale));
     let (result, _out) = drive_block(&mut *plugin, &[fault_arm(0.0)]);
     assert_eq!(result.tail_frames, 0, "disarm restores a zero tail");
+
+    assert_eq!(plugin.declared_tail(), Ok(DeclaredTail::Stale));
+    plugin.stop_processing().unwrap();
+    plugin.deactivate().unwrap();
+    assert_eq!(plugin.declared_tail(), Ok(DeclaredTail::Unavailable));
+    let config = ProcessConfig::new(SampleRate::new(44_100).unwrap(), 1, FRAMES_U32).unwrap();
+    plugin.prepare(&config, &mut ProcessContext::new()).unwrap();
+    let DeclaredTail::Snapshot(next) = plugin.declared_tail().unwrap() else {
+        panic!("re-preparation must establish a new activation")
+    };
+    assert_eq!(next.fact, initial.fact);
+    assert_ne!(next.generation, initial.generation);
+    assert_eq!(next.rate_hz.get(), 44_100);
+    plugin.deactivate().unwrap();
 }
 
 /// `test_fault` `invalid` mode through the real ABI: normalized
@@ -1131,6 +1151,7 @@ fn stateful_processes_audio_with_sample_accurate_gain_events() {
 /// the determinism the L1 e2e asserts out-of-process.
 #[test]
 fn stateful_save_mutate_restore_save_round_trips() {
+    use ruviform_plugin_core::DeclaredTail;
     let mut plugin = prepared_stateful_plugin();
 
     // Initial save — default plain gain 1.0 / normalized 0.5.
@@ -1183,7 +1204,12 @@ fn stateful_save_mutate_restore_save_round_trips() {
 
     // Restore the initial blob — the documented verb sequence runs
     // and the re-saved blob is byte-identical to the initial save.
+    assert!(matches!(
+        plugin.declared_tail(),
+        Ok(DeclaredTail::Snapshot(_))
+    ));
     plugin.restore_state(&initial).expect("restore_state");
+    assert_eq!(plugin.declared_tail(), Ok(DeclaredTail::Stale));
     let restored = plugin.save_state().expect("save_state");
     assert_eq!(restored, initial, "save → restore → save is exact");
 

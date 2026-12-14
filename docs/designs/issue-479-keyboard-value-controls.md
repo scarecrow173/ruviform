@@ -31,8 +31,7 @@ relations:
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/designs/issue-448-table-selection-command.md"
+  related: []
 ---
 
 # Issue #479 — 値制御コンポーネントのキーボード操作の設計

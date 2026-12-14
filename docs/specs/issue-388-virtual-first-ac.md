@@ -28,7 +28,6 @@ relations:
   implemented-by: []
   depends-on:
     - "docs/specs/issue-532-dcomp-residual.md"
-    - "docs/specs/issue-857-pixel-occlusion.md"
     - "docs/specs/issue-388-native-surface-slot.md"
   blocks: []
   supersedes: []
@@ -38,7 +37,6 @@ relations:
     - "docs/test-specs/issue-388-virtual-first-ac.md"
     - "docs/discovery/issue-532-dcomp-residual.md"
     - "docs/specs/issue-532-dcomp-residual.md"
-    - "docs/specs/issue-857-pixel-occlusion.md"
     - "docs/specs/issue-389-ime-verbs.md"
     - "docs/specs/issue-389-real-session-lifecycle.md"
     - "evidence/rf631/plugin-dock-real-scenario.jsonl"

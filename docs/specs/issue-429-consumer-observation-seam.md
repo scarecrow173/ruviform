@@ -39,8 +39,6 @@ relations:
   implements: []
   implemented-by: []
   depends-on:
-    - "docs/specs/issue-421-meter-timeaxis-gpui-parity.md"
-    - "docs/designs/issue-421-meter-timeaxis-gpui-parity.md"
     - "docs/specs/issue-390-driver-contract-lab.md"
   blocks: []
   supersedes: []

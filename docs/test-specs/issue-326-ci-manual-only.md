@@ -10,7 +10,6 @@ relations:
   source:
     - "https://github.com/scarecrow173/ruviform/issues/326"
     - "docs/specs/issue-326-ci-manual-only.md"
-    - "docs/test-specs/issue-367-daily-scheduler.md"
   changes:
     added:
       - type: "file"
@@ -27,8 +26,7 @@ relations:
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/test-specs/issue-368-tracker-reconcile.md"
+  related: []
   refines: []
   refined-by: []
   derives-from:

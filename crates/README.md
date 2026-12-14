@@ -1,11 +1,18 @@
 # crates/
 
-Ruviform ワークスペースのメンバークレート索引（計 41 クレート）。
+Ruviform ワークスペースのクレート別資料。メンバーは [workspace.members](../Cargo.toml) を参照。
 各クレートの責務・許可依存層・RT 制約・実装 Issue の詳細は各クレートの
 `README.md` と crate-level doc（`src/lib.rs`）を参照。
-層構造と `path` 依存方向・クレート DAG の正本は
+[実装の索引と宣言依存](../docs/knowledge/architecture-overview.md#ワークスペース索引) を参照。初期の層設計は
 [docs/designs/ruviform-architecture-design-baseline.md](../docs/designs/ruviform-architecture-design-baseline.md)
 （Issue #1 由来・approved）。
+
+## SDK
+
+| クレート | 責務 |
+| --- | --- |
+| [`ruviform`](ruviform/README.md) | 本番用の選択的な再公開 |
+| [`ruviform-test`](ruviform-test/README.md) | dev-dependencies 専用のテスト入口 |
 
 ## Primitives（最下位・相互依存なし）
 
@@ -54,6 +61,7 @@ Ruviform ワークスペースのメンバークレート索引（計 41 クレ�
 | [`ruviform-media-io`](ruviform-media-io/README.md) | メディア I/O 抽象境界（demux/mux・decode/encode の4系統 trait） |
 | [`ruviform-io-symphonia`](ruviform-io-symphonia/README.md) | symphonia バックエンド（demux + decode。feature `mp4`/`aac` で ISOBMFF/AAC を opt-in） |
 | [`ruviform-io-avi`](ruviform-io-avi/README.md) | pure-Rust AVI バックエンド（RIFF/AVI demux + PCM audio + DIB video decode） |
+| [`ruviform-io-smf`](ruviform-io-smf/README.md) | SMF の制限付き読取・原本保持・編集書出し |
 | [`ruviform-io-wav`](ruviform-io-wav/README.md) | pure-Rust PCM WAV バックエンド（RIFF/WAVE encode + mux。Issue #191） |
 
 ## メディア Reader / Prefetch（mixed-RT）

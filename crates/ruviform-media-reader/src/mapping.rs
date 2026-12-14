@@ -30,6 +30,29 @@ pub struct SourceFrame(pub u64);
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EngineFrame(pub u64);
 
+impl EngineFrame {
+    /// Map an epoch-stamped transport position to this reader's clock.
+    /// `self` corresponds to `origin`: both clocks must refer to the same
+    /// scheduler, rate and continuous interval. Renew the correspondence
+    /// after seek/loop. An epoch mismatch or out-of-range result is `None`.
+    /// Neither [musical offsets](ruviform_media_core::TempoMap::beat_to_media)
+    /// nor [mapped stamps](ruviform_media_core::map_stamp_to_frame) alone
+    /// establish a reader origin; use [`FrameMap`] for source coordinates.
+    ///
+    /// **RT contract:** RT-suitable — checked integer arithmetic only.
+    #[must_use]
+    pub fn checked_at_transport(
+        self,
+        origin: ruviform_media_core::EngineFrame,
+        point: ruviform_media_core::EngineFrame,
+    ) -> Option<Self> {
+        if let Some(delta) = point.checked_offset(origin) {
+            self.0.checked_add(delta).map(Self)
+        } else {
+            self.0.checked_sub(origin.checked_offset(point)?).map(Self)
+        }
+    }
+}
 /// A half-open span of source frames — `[start, start + frames)`.
 ///
 /// **RT contract:** RT-suitable — `Copy` value type.
@@ -66,7 +89,7 @@ pub struct FrameMap {
     pub placement: i64,
     /// Rate-ratio numerator.
     pub num: u32,
-    /// Rate-ratio denominator (non-zero).
+    /// Rate-ratio denominator. A zero denominator invalidates the map.
     pub den: u32,
 }
 
@@ -85,33 +108,34 @@ impl FrameMap {
         }
     }
 
-    /// Maps one engine frame to its source frame, or `None` when the
-    /// result lies outside the representable source range (below zero
-    /// or arithmetic overflow) — out-of-range is reported, never
-    /// clamped.
+    /// Maps one engine frame without clamping. A zero denominator or
+    /// an out-of-bounds source position returns `None`. Signed division
+    /// rounds toward zero before the clip offset is applied.
     ///
     /// **RT contract:** RT-suitable — allocation-free.
     #[must_use]
     pub fn engine_to_source(&self, engine: EngineFrame) -> Option<SourceFrame> {
         let rel = i128::from(engine.0) - i128::from(self.placement);
-        let mapped =
-            i128::from(self.clip_offset) + rel * i128::from(self.num) / i128::from(self.den);
+        // |rel| < 2^65 and num < 2^32: the product and the offset
+        // addition fit in i128. A caller can still supply a zero divisor.
+        let numerator = rel * i128::from(self.num);
+        let mapped = numerator.checked_div(i128::from(self.den))? + i128::from(self.clip_offset);
         u64::try_from(mapped).ok().map(SourceFrame)
     }
 
-    /// The half-open source range covering `frames` engine frames
-    /// starting at `engine`. `None` when the range start is not
-    /// representable (same rule as [`engine_to_source`](Self::engine_to_source)).
+    /// Maps both boundaries of `[engine, engine + frames)`. The returned
+    /// length is the source advance, not a read-ahead window: it may be
+    /// zero even for nonempty input. Returns `None` if the engine end
+    /// overflows or either boundary fails [`Self::engine_to_source`].
     ///
     /// **RT contract:** RT-suitable — allocation-free.
     #[must_use]
     pub fn source_range(&self, engine: EngineFrame, frames: u64) -> Option<RequestedRange> {
+        let stop = engine.0.checked_add(frames)?;
         let start = self.engine_to_source(engine)?;
-        let end = self.engine_to_source(EngineFrame(engine.0 + frames))?;
-        Some(RequestedRange {
-            start,
-            frames: end.0 - start.0,
-        })
+        let end = self.engine_to_source(EngineFrame(stop))?;
+        let frames = end.0.checked_sub(start.0)?;
+        Some(RequestedRange { start, frames })
     }
 }
 

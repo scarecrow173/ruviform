@@ -30,7 +30,6 @@ relations:
     - "docs/specs/issue-388-virtual-first-ac.md"
     - "docs/discovery/issue-388-virtual-first-ac.md"
     - "docs/test-specs/issue-532-dcomp-residual.md"
-    - "docs/test-specs/issue-857-pixel-occlusion.md"
     - "docs/test-specs/issue-388-389-native-dock-contract.md"
     - "evidence/rf631/plugin-dock-real-scenario.jsonl"
     - "evidence/rf388-virtual-first-ac/ac-reconciliation.md"

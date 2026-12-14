@@ -23,8 +23,6 @@ relations:
       - type: "file"
         path: "docs/designs/issue-306-io-lane-completion.md"
       - type: "file"
-        path: "docs/test-specs/issue-306-io-lane-completion.md"
-      - type: "file"
         path: "docs/plans/issue-306-io-lane-completion.md"
       - type: "file"
         path: "docs/tasks/issue-306-io-lane-completion.md"
@@ -50,7 +48,6 @@ relations:
   implemented-by: []
   depends-on:
     - "docs/specs/issue-306-io-e2e-cases.md"
-    - "docs/specs/issue-306-fault-seam-fuzz.md"
     - "docs/specs/issue-306-io-composition-e2e.md"
   blocks: []
   supersedes: []

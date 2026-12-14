@@ -47,8 +47,7 @@ relations:
     - "docs/designs/issue-464-consumer-neutral-gui-scenario-contract.md"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-314-golden-scenario.md"
+  verified-by: []
   references: []
   defers: []
   deferred-by: []

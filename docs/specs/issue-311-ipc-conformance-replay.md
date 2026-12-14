@@ -13,7 +13,6 @@ relations:
     - "https://github.com/scarecrow173/ruviform/issues/261"
     - "https://github.com/scarecrow173/ruviform/issues/156"
     - "https://github.com/scarecrow173/ruviform/issues/294"
-    - "docs/discovery/issue-311-ipc-conformance-inventory.md"
   changes:
     added:
       - type: "dir"
@@ -49,8 +48,7 @@ relations:
     - "docs/adr/ui-architecture-webview-hybrid.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/discovery/issue-311-ipc-conformance-inventory.md"
+  derives-from: []
   derived-by:
     - "docs/designs/issue-311-ipc-conformance-replay.md"
   verifies: []

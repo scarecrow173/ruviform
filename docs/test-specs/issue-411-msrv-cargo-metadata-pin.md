@@ -22,8 +22,7 @@ relations:
     generated: []
   implements: []
   implemented-by: []
-  depends-on:
-    - "docs/specs/issue-411-msrv-cargo-metadata-pin.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []
@@ -31,12 +30,9 @@ relations:
     - "docs/test-specs/issue-390-driver-boundary-lab.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/issue-411-msrv-cargo-metadata-pin.md"
+  derives-from: []
   derived-by: []
-  verifies:
-    - "docs/specs/issue-411-msrv-cargo-metadata-pin.md"
-    - "docs/designs/issue-411-msrv-cargo-metadata-pin.md"
+  verifies: []
   verified-by: []
   references:
     - "docs/test-specs/issue-390-driver-boundary-lab.md"

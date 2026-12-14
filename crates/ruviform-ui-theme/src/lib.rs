@@ -38,11 +38,14 @@
 //! # Ok::<(), ruviform_ui_theme::error::ResolveError>(())
 //! ```
 
+pub mod body_style;
 mod doc;
 mod errors;
+pub mod preflight;
 mod registry;
 mod resolve;
 mod snapshot;
+pub mod view_roles;
 
 // Generated static theme types (Issue #418). Do not edit by hand —
 // regenerate with `mise run codegen-theme`. (`//` not `///`: the file has

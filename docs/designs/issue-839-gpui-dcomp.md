@@ -22,8 +22,7 @@ relations:
   implements:
     - "docs/specs/issue-839-gpui-dcomp.md"
   implemented-by: []
-  depends-on:
-    - "docs/designs/issue-532-rasterfix.md"
+  depends-on: []
   blocks: []
   supersedes: []
   superseded-by: []

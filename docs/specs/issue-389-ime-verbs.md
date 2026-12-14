@@ -15,10 +15,6 @@ relations:
       - type: "doc"
         path: "docs/specs/issue-389-ime-verbs.md"
       - type: "doc"
-        path: "docs/designs/issue-389-ime-verbs.md"
-      - type: "doc"
-        path: "docs/test-specs/issue-389-ime-verbs.md"
-      - type: "doc"
         path: "docs/plans/issue-389-ime-verbs.md"
       - type: "doc"
         path: "docs/tasks/issue-389-ime-verbs.md"
@@ -28,8 +24,6 @@ relations:
         path: "docs/impl/exp/issue-389-ime-verbs.md"
       - type: "doc"
         path: "docs/impl/exp/issue-389-ime-verbs-exp.jsonl"
-      - type: "doc"
-        path: "docs/discovery/issue-389-ime-verbs.md"
       - type: "doc"
         path: "evidence/rf389/"
     modified:
@@ -69,7 +63,6 @@ relations:
     generated: []
   implements: []
   implemented-by:
-    - "docs/designs/issue-389-ime-verbs.md"
     - "docs/plans/issue-389-ime-verbs.md"
   depends-on:
     - "docs/specs/issue-389-plugin-editor-session.md"
@@ -78,19 +71,15 @@ relations:
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/test-specs/issue-389-ime-verbs.md"
+  related: []
   refines: []
   refined-by: []
   derives-from:
     - "docs/specs/issue-389-plugin-editor-session.md"
   derived-by:
-    - "docs/designs/issue-389-ime-verbs.md"
-    - "docs/test-specs/issue-389-ime-verbs.md"
     - "docs/plans/issue-389-ime-verbs.md"
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-389-ime-verbs.md"
+  verified-by: []
   references:
     - "evidence/rf389/"
   defers: []

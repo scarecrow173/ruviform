@@ -218,6 +218,7 @@ enum Ev {
     OnAt(u8, u8, u8),
     OffAt(u8, u8, u8),
     Cc(u8, u8),
+    CcAt(u8, u8, u8, u8),
     Bend(i32),
     Param(u32),
     Other,
@@ -245,7 +246,16 @@ fn classify(e: &ruviform_plugin_core::Event) -> Ev {
                     }
                 }
                 MidiKind::ControlChange { controller, value } => {
-                    Ev::Cc(controller.get(), MidiValue::as_u7(value))
+                    if plain {
+                        Ev::Cc(controller.get(), MidiValue::as_u7(value))
+                    } else {
+                        Ev::CcAt(
+                            m.group.get(),
+                            m.channel.get(),
+                            controller.get(),
+                            MidiValue::as_u7(value),
+                        )
+                    }
                 }
                 MidiKind::PitchBend { value } => Ev::Bend(value),
                 _ => Ev::Other,
@@ -949,6 +959,45 @@ fn seek_exact_position_controller_events_are_not_duplicated() {
     );
 }
 
+#[test]
+fn seek_mixed_groups_preserves_exact_controls_and_next_frame_release() {
+    let mut rig = build_rig(128, false);
+    let other = MidiEvent {
+        group: MidiGroup::new(1).unwrap(),
+        ..cc(7, 30)
+    };
+    rig.control
+        .install_plan(
+            plan_with(&[
+                (0, 0, me(cc(7, 70))),
+                (1, 1, me(other)),
+                (2, 2, me(bend(3))),
+                (3, 3, me(note_on_velocity(60, 48))),
+                (8, 4, me(cc(7, 84))),
+                (8, 5, me(bend(-4))),
+                (9, 6, me(note_off(60))),
+            ]),
+            0,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(8, base())), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+    assert_eq!(
+        events_of(&rig.rec),
+        [vec![
+            (0, Ev::CcAt(1, 0, 7, 30)),
+            (0, Ev::On(60)),
+            (0, Ev::Cc(7, 84)),
+            (0, Ev::Bend(-4)),
+            (1, Ev::Off(60)),
+        ]]
+    );
+}
+
 /// A loop wrap reconstructs the controller state current at the loop
 /// start, not the later in-loop value left over from the previous lap.
 #[test]
@@ -1024,6 +1073,30 @@ fn mid_callback_generation_change_does_not_chase_retired_plan() {
         calls[2],
         vec![(0, Ev::Off(60))],
         "release without re-firing retired generation-1 state"
+    );
+}
+
+/// Generation zero is legal for a plan but it also denotes the initial
+/// empty scheduler. A queued install must not leak state into that span.
+#[test]
+fn future_generation_zero_chases_only_when_applied() {
+    let mut rig = build_rig(128, false);
+    rig.control
+        .install_plan(
+            plan_with_generation(&[(0, 0, me(cc(7, 90))), (1, 1, me(note_on(62)))], 0),
+            64,
+        )
+        .unwrap();
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    rig.control
+        .request(TransportCommand::Seek(MediaTime::new(8, base())), 0)
+        .unwrap();
+    feed(&mut rig.rt, rig.src_out, 128);
+    rig.rt.process(128, &RtContext::mint()).expect("process");
+    assert_eq!(
+        events_of(&rig.rec),
+        [vec![], vec![(0, Ev::Cc(7, 90)), (0, Ev::On(62))]],
+        "no plan before offset 64; exactly one reconstruction at install"
     );
 }
 

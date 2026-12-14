@@ -13,7 +13,6 @@ relations:
     - "crates/ruviform-plugin-test-vst3/tests/l1_real_test_plugin_e2e.rs"
     - "crates/ruviform-plugin-host/src/l1/data.rs"
     - "crates/ruviform-plugin-host/src/composite.rs"
-    - "docs/test-specs/issue-630-test-instrument.md"
     - "evidence/rf630/abi-validator-rerun-verification.md"
   changes:
     added: []
@@ -29,8 +28,7 @@ relations:
   blocks: []
   supersedes: []
   superseded-by: []
-  related:
-    - "docs/test-specs/issue-630-test-instrument.md"
+  related: []
   refines: []
   refined-by: []
   derives-from: []

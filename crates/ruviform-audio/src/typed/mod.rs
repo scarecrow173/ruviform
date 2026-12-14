@@ -15,19 +15,23 @@
 
 mod buffer;
 mod compile;
+pub mod control;
 mod feedback;
 #[doc(hidden)]
 pub mod feedback_cost_poc;
 mod geometry;
 mod io;
+pub mod matrix;
+pub mod mixed;
+pub use matrix::{ChannelMatrixProcessor, MatrixBudget, MatrixError, MatrixRow, Tap};
 pub mod probe;
 mod runtime;
 
 pub use buffer::{AlignedSamples, DEFAULT_ALIGNMENT, DelayLine, Slot, SlotSpec};
 pub use compile::{
-    CompileError, CompiledPlan, Compiler, CompilerConfig, DelaySpec, EdgeBinding, FactoryError,
-    InputBinding, Install, InstalledInfo, NodeFactory, PrepareOutcome, PreparedPlan, ScheduledNode,
-    SlotAllocator,
+    AudioFeedbackOptions, AudioLoopDeclaration, CompileError, CompiledPlan, Compiler,
+    CompilerConfig, DelaySpec, EdgeBinding, FactoryError, InputBinding, Install, InstalledInfo,
+    NodeFactory, PrepareOutcome, PreparedPlan, ScheduledNode, SlotAllocator,
 };
 pub use feedback::{
     ClipKind, ClippingPolicy, FeedbackContract, FeedbackPlan, FeedbackResourceBudget,

@@ -200,6 +200,11 @@ grid（stride 1）の chunk 配送は `AudioRateStream` を名乗れ、粗い gr
   `AudioSample` / `DeclaredControlTick` domain の segment は
   materialize せず defined skip + counter とし、capability
   `supported_domains` が対応を名乗れるまで request しない。
+  stride=1 でも物理サンプル位置への変換根拠にはならない。callback 内の
+  物理 index は span 開始 + call 相対開始 + event offset、配送 tick は
+  `position_at_offset(rel)` + event offset。停止は位置を凍結し、Seek /
+  Loop は位置を飛ばすか繰り返す。異なる clock epoch 間を差し引かない。
+  V1 はこれらの軸を暗黙変換せず、世代違いを domain 判定より先に除外する。
 * 則評価の `progress`（segment 内位置比）は `f64` — 値域であり時刻
   権威ではない。位置は全て整数 tick のまま。
 

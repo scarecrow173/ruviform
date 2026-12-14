@@ -1,3 +1,0 @@
-[lint] $ if [ "$#" -lt 1 ]; then
-    Checking ruviform-plugin-core v0.1.0 (G:\orca\workspaces\ruviform\rf1319-midi-chase\crates\ruviform-plugin-core)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.60s

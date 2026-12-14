@@ -11,19 +11,13 @@
 //! Issue #316 `FeedbackResourceBudget` CPU model
 //! (`max_loop_passes × |SCC member| × per-node process cost`,
 //! design doc Slice-1 予算枠組み) and the bounded-scheduling ADR
-//! need. They measure *existing* primitives — `RtRuntime::process`
-//! schedule work on compiled DAG plans, the `DelayLine::process_add`
-//! ring the PDC merge path calls, and the `FeedbackValidator` /
-//! `LoopAssessor` compile-side analysis — not a feedback execution
-//! implementation. Bounded scheduling and feedback delay lines
-//! remain unimplemented; nothing here opens an execution path.
-//!
-//! ## Honesty rules
+//! need. `process_feedback` additionally measures the bounded
+//! opt-in audio feedback path.
 //!
 //! - Every timed path is a production path: the chain / fan-in /
 //!   PDC fixtures compile through [`Compiler`] and run on
 //!   [`RtRuntime::process`]; the ring benches call the same
-//!   [`DelayLine::process_add`] the merge path calls. No surrogate
+//!   [`crate::typed::DelayLine::process_add`] the merge path calls. No surrogate
 //!   or re-implementation is timed.
 //! - [`crate::typed::DelayLine::process_add`] measures the PDC ring's
 //!   read+add+write traffic. A future feedback ring shares the same
@@ -291,6 +285,19 @@ impl GainProcessor {
 }
 
 impl GraphProcessor for GainProcessor {
+    fn feedback_contract(&self) -> FeedbackContract {
+        let Some(gain) = GainBound::bounded(self.gain.abs()) else {
+            return FeedbackContract::UNSPECIFIED;
+        };
+        FeedbackContract::Declared {
+            class: FeedbackClass::DspFeedback,
+            gain,
+            clipping: ClippingPolicy::None,
+            stability: StabilityClaim::Verified {
+                scope: StabilityScope { id: 1 },
+            },
+        }
+    }
     fn latency(&self) -> u32 {
         self.latency
     }

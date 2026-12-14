@@ -14,13 +14,9 @@ relations:
       - type: "file"
         path: "docs/designs/gt-05-ci-offscreen-lanes-design.md"
       - type: "file"
-        path: "docs/specs/gt-05-ci-offscreen-lanes.md"
-      - type: "file"
         path: "docs/plans/gt-05-ci-offscreen-lanes-plan.md"
       - type: "file"
         path: "docs/tasks/add-gt-05-ci-offscreen-lanes.md"
-      - type: "file"
-        path: "docs/test-specs/gt-05-ci-offscreen-lanes.md"
       - type: "file"
         path: "docs/impl/ir/gt-05-ci-offscreen-lanes-slice.md"
       - type: "file"
@@ -48,8 +44,7 @@ relations:
     renamed: []
     moved: []
     generated: []
-  implements:
-    - "docs/specs/gt-05-ci-offscreen-lanes.md"
+  implements: []
   implemented-by: []
   depends-on: []
   blocks: []
@@ -60,8 +55,7 @@ relations:
     - "docs/designs/issue-314-real-scenario-lane.md"
   refines: []
   refined-by: []
-  derives-from:
-    - "docs/specs/gt-05-ci-offscreen-lanes.md"
+  derives-from: []
   derived-by: []
   verifies: []
   verified-by: []

@@ -39,8 +39,7 @@ relations:
   derives-from: []
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-895-dropped-submits.md"
+  verified-by: []
 ---
 
 # Issue #895 — dropped_submits の条件別分離(原因別 counter の永続的帰属)

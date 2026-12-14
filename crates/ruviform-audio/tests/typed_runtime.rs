@@ -243,3 +243,145 @@ fn rt_typed_process_no_alloc() {
     let out = common::drain(&mut rt, c.sink_in);
     assert!(out[0][0] > 0.0);
 }
+
+#[derive(Default)]
+struct Events([std::sync::atomic::AtomicUsize; 4]);
+impl Events {
+    fn record(&self, event: usize) {
+        self.0[event].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn snapshot(&self) -> [usize; 4] {
+        self.0
+            .each_ref()
+            .map(|v| v.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+struct Tracked(Arc<Events>);
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        self.0.record(3);
+    }
+}
+impl ruviform_audio::typed::GraphProcessor for Tracked {
+    fn activate(&mut self, _: &RtContext) {
+        self.0.record(0);
+    }
+    fn process(&mut self, io: &mut ruviform_audio::typed::NodeIo<'_>, _: &RtContext) {
+        self.0.record(1);
+        let input = io.input(0).unwrap();
+        let mut output = io.output(0).unwrap();
+        for ch in 0..2 {
+            output
+                .channel_mut(ch)
+                .unwrap()
+                .copy_from_slice(input.channel(ch).unwrap());
+        }
+    }
+    fn deactivate(&mut self, _: &RtContext) {
+        self.0.record(2);
+    }
+}
+
+#[test]
+fn rt_stale_install_defers_drop() {
+    let c = chain();
+    let g = validate(&c.spec);
+    let compiler = Compiler::new(config(256));
+    let (mut graph, mut rt) = GraphRuntime::new(&config(256), 2, 8);
+    let mut factory = MockFactory::default();
+    factory
+        .pending
+        .insert(c.proc, Box::new(Tracked(Arc::default())));
+    let input = [&[0.25; 64][..], &[-0.25; 64][..]];
+    let ctx = RtContext::mint();
+    let one = compiler
+        .compile(&g, &mut factory, graph.registry(), graph.allocator(), 1)
+        .unwrap();
+    graph.publish(one).unwrap();
+    common::feed(&mut rt, c.src_out, &input);
+    rt.process(64, &ctx).unwrap();
+    graph.collect();
+    let m = merge();
+    let probes = [Arc::<Events>::default(), Arc::default()];
+    for (node, probe) in [m.a, m.b].into_iter().zip(&probes) {
+        factory
+            .pending
+            .insert(node, Box::new(Tracked(Arc::clone(probe))));
+    }
+    let two = compiler
+        .compile(
+            &validate(&m.spec),
+            &mut factory,
+            graph.registry(),
+            graph.allocator(),
+            2,
+        )
+        .unwrap();
+    assert_eq!(two.installs.len(), 2);
+    assert_eq!(two.removes.len(), 1);
+    assert!(matches!(
+        graph.publish(two),
+        Err(ruviform_audio::typed::ActivationError::CommandChannelFull)
+    ));
+    assert_eq!(graph.generation(), 1);
+    factory.reuse = true;
+    let three = compiler
+        .compile(&g, &mut factory, graph.registry(), graph.allocator(), 3)
+        .unwrap();
+    assert!(three.installs.is_empty() && three.removes.is_empty());
+    graph.publish(three).unwrap();
+    common::feed(&mut rt, c.src_out, &input);
+    assert_no_alloc::assert_no_alloc(|| rt.process(64, &ctx)).unwrap();
+    let snap = graph.status().snapshot();
+    assert_eq!(
+        (
+            snap.active_generation,
+            snap.stale_commands,
+            snap.retire_overflows
+        ),
+        (3, 2, 0)
+    );
+    assert_ne!(snap.fault_flags & RuntimeFault::StaleDiscarded as u64, 0);
+    for (plane, expected) in common::drain(&mut rt, c.sink_in).iter().zip(input) {
+        assert_eq!(&plane[..64], expected);
+    }
+    for probe in &probes {
+        assert_eq!(probe.snapshot(), [0; 4]);
+    }
+    for _ in 0..2 {
+        graph.collect();
+        for probe in &probes {
+            assert_eq!(probe.snapshot(), [0, 0, 0, 1]);
+        }
+    }
+}
+
+#[test]
+fn invalid_install_defers_drop() {
+    let c = chain();
+    let (mut graph, mut rt) = GraphRuntime::new(&config(256), 2, 8);
+    let probe = Arc::<Events>::default();
+    let mut factory = MockFactory::default();
+    factory
+        .pending
+        .insert(c.proc, Box::new(Tracked(Arc::clone(&probe))));
+    let mut compiled = Compiler::new(config(256))
+        .compile(
+            &validate(&c.spec),
+            &mut factory,
+            graph.registry(),
+            graph.allocator(),
+            1,
+        )
+        .unwrap();
+    compiled.installs[0].pslot = config(256).max_processors;
+    graph.publish(compiled).unwrap();
+    common::feed(&mut rt, c.src_out, &[&[1.; 64], &[1.; 64]]);
+    rt.process(64, &RtContext::mint()).unwrap();
+    let snap = graph.status().snapshot();
+    assert_eq!(snap.stale_commands, 0);
+    assert_ne!(snap.fault_flags & RuntimeFault::MissingProcessor as u64, 0);
+    assert_eq!(probe.snapshot(), [0; 4]);
+    graph.collect();
+    assert_eq!(probe.snapshot(), [0, 0, 0, 1]);
+}

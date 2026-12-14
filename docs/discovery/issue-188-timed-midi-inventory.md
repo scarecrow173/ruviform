@@ -23,7 +23,6 @@ relations:
     - "docs/designs/ruviform-architecture-design-baseline.md"
     - "docs/designs/synvelis-driven-target-architecture-and-migration.md"
     - "docs/designs/issue-190-transport-span-scheduler.md"
-    - "docs/designs/issue-196-typed-graph-plugin-adapter-multi-bus-lifecycle-process-offset.md"
     - "docs/designs/issue-186-param-control-events-detailed.md"
   blocks: []
   supersedes: []

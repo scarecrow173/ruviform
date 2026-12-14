@@ -15,9 +15,10 @@
 //! - **Windows**: `WinMM` (`winmm.dll`) via `windows-sys`. Input
 //!   enumerates `midiIn*` devices, opens a `CALLBACK_FUNCTION |
 //!   MIDI_IO_STATUS` subscription, decodes channel-voice messages,
+//!   optionally includes clock, transport and song position in that same queue,
 //!   preserves the driver timestamp as an
 //!   [`InputStamp`](ruviform_media_core::InputStamp) with `Carried`
-//!   provenance, and reports queue overflow (`dropped`) and
+//!   provenance, and reports pressure independently of queue overflow (`dropped`) and
 //!   untranslatable traffic (`unsupported`) through
 //!   [`MidiReadStats`](ruviform_audio_core::midi_input::MidiReadStats).
 //!   Output enumerates `midiOut*` devices, opens a
@@ -97,11 +98,12 @@
 // The decoder/encoder and bounded queue exist only to serve the WinMM
 // backend in this slice; they are ungated when the macOS/Linux
 // backends land.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod midi;
 mod os;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod queue;
 mod system;
+pub mod ump;
 
 pub use system::{SystemBackend, backend};

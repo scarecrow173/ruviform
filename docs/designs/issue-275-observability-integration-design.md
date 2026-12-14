@@ -22,8 +22,6 @@ relations:
         path: "docs/plans/issue-275-observability-integration-design.md"
       - type: "doc"
         path: "docs/tasks/issue-275-observability-integration-design.md"
-      - type: "doc"
-        path: "docs/test-specs/issue-275-observability-integration-design.md"
     modified:
       - type: "doc"
         path: "docs/designs/README.md"
@@ -76,8 +74,7 @@ relations:
     - "https://github.com/scarecrow173/ruviform/issues/275"
   derived-by: []
   verifies: []
-  verified-by:
-    - "docs/test-specs/issue-275-observability-integration-design.md"
+  verified-by: []
   references:
     - "https://github.com/scarecrow173/ruviform/issues/101"
     - "https://github.com/scarecrow173/ruviform/issues/103"

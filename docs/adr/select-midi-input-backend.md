@@ -4,7 +4,7 @@ type: "adr"
 status: "accepted"
 title: "Select MIDI input backend（Windows = raw WinMM / 他 OS = Unsupported 境界）"
 created: "2026-11-11"
-updated: "2026-11-11"
+updated: "2026-12-14"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -71,7 +71,7 @@ backend library を選定しなければならない。macOS/Linux は本 slice
 - **喪失 signal の観測可能性**: `MidiReadStats`（`dropped`/本 slice
   追加の `unsupported`）で backend 側喪失を defined に報告する
   必要がある（spec R2/R5）。`MIM_MOREDATA`/`MIM_LONGERROR` は
-  WinMM 固有の喪失通知であり、wrapper が握りつぶすと契約を満たせない。
+  各々混雑と異常の通知。前者は[受信済み短文](https://learn.microsoft.com/en-us/windows/win32/multimedia/mim-moredata)で、旧設計の喪失扱いを撤回。
 - **callback 生 timestamp**: `dwParam2` の生値を `InputStamp` に
   そのまま載せる必要がある。wrapper が timestamp を捨てる/変換
   する場合は provenance が崩れる。
@@ -141,12 +141,37 @@ backend library を選定しなければならない。macOS/Linux は本 slice
 port 型への additive 変更）は
 `docs/designs/issue-253-os-midi-backend.md` を正本とする。
 
+### UMP の独立した判定境界 (#1331)
+
+既定の WinMM は MIDI 1 のままで UMP は Unsupported。Windows MIDI Services
+のクライアント API とサービスを利用できる実 Windows と UMP 対応仮想 endpoint
+でのみ別途評価する。Linux の合成データ検証では **NotRun**、製品 port は未選択。
+
+- [Microsoft の endpoint selector](https://microsoft.github.io/MIDI/sdk-reference/MidiEndpointConnection/)
+  で列挙し、選択した device ID で [session](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/src/in-box/Client/WinRT/core/MidiSession.idl)
+  の接続を作成。受信 handler 登録後に Open、切断時は ConnectionId で解除し
+  decoder を reset。ID が違う端点へ自動で振り替えない。
+- [受信 FillWords](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/src/in-box/Client/WinRT/core/MidiMessageReceivedEventArgs.idl)
+  の返却語数のみ読み、[送信 SendSingleMessageWords](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/src/in-box/Client/WinRT/core/MidiEndpointConnection.idl)
+  の 2 語を別々に記録。両方向で非ゼロ group の MT 4、16 bit velocity、
+  32 bit bend の完全一致と、欠落・非対応の区別が実測されるまで能力を申告しない。
+  MT 2 の受信や WinMM 疎通を代用しない。
+- 受信 Timestamp は [MidiClock](https://microsoft.github.io/MIDI/sdk-reference/MidiClock/)
+  の domain を明示し、分解能を実行時の 1 / TimestampFrequency 秒とする。
+  JR は別の sender clock。実測時は送受の時刻、queue 深さ、drop、unsupported
+  を各方向別に保持し、混雑通知は欠落数に加算しない。
+- 手動診断のみ：他の送受信を止めた実 Windows で `RVF_WMS_DIAGNOSTICS=1` を設定し、
+  `cargo test -p ruviform-midi-device --test loopback diagnostic_ump_round_trip -- --ignored --nocapture`。
+  [Microsoft の組込み診断 A/B](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/samples/csharp-net/basics/Program.cs)
+  に限り `SendSingleMessageWordArray` → `FillWords` を双方向で再接続前後に照合する。
+  送信からコールバックまでの経過時間とプローブ内キューは OS の片道遅延・内部キューではない。
+  `NotRun`、対象テスト 0 件、クロスビルドだけでは採用不可。
+
 ## Consequences
 
 ### Positive
 
-- `MIM_MOREDATA`/`MIM_LONGERROR`/`MIM_LONGDATA` を defined-drop/
-  unsupported として観測可能にできる。
+- `MIM_MOREDATA`/`MIM_LONGERROR`/`MIM_LONGDATA` を混雑と非対応に区別できる。
 - timestamp を `InputStamp` に `Carried` provenance で保持できる。
 - `windows-sys` feature 追加のみで依存木の増分を最小化できる。
 - open 失敗パスを deterministic に unit test できる。

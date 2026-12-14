@@ -23,7 +23,7 @@
 
 - PR #1179 merged evidence: [evidence/rf1118/removal-wait-strong-validation/README.md](../removal-wait-strong-validation/README.md)
 - PR #1179 ETW correlation summary: [evidence/rf1118/removal-wait-strong-validation/etw-correlation-47282705800.json](../removal-wait-strong-validation/etw-correlation-47282705800.json)
-- PR #1179 removal-wait artifact: [evidence/rf1118/removal-wait-strong-validation/fault-device-loss-removal-wait-windows-2025.json](../removal-wait-strong-validation/fault-device-loss-removal-wait-windows-2025.json)
+- PR #1179 removal-wait artifact: [evidence/rf1118/removal-wait-strong-validation/run-47282705800/fault-device-loss-removal-wait-windows-2025.json](../removal-wait-strong-validation/run-47282705800/fault-device-loss-removal-wait-windows-2025.json)
 
 ## 抽出方法
 

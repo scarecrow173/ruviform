@@ -8,12 +8,13 @@
 //! receipt this backend issues. `Drop` retries a best-effort finalize
 //! but its result is unobservable and never claimed as completion.
 //!
-//! Classic RIFF only: a `data` chunk crossing `u32::MAX` is
-//! [`ErrorKind::InvalidData`] — RF64 is outside the advertised
-//! capability set, so there is no silent larger-format fallback.
+//! Classic by default. RF64 requires explicit options. A failed write
+//! or finalize permanently rules out completion on this sink.
 
 use crate::encoder::validate_stream;
+use crate::position::{check_end, jump};
 use crate::wav::{self, Wire};
+use crate::{WavContainer, WavWriteOptions};
 use ruviform_media_core::{Fact, MediaDuration};
 use ruviform_media_io::{Error, ErrorKind, MediaSink, Muxer, Packet, Result, StreamInfo};
 use std::io::SeekFrom;
@@ -60,6 +61,8 @@ pub struct WavMuxer<S: MediaSink> {
     first_pts_ticks: Option<i64>,
     /// Completion receipt once finalized.
     receipt: Option<WavReceipt>,
+    options: WavWriteOptions,
+    poisoned: bool,
 }
 
 impl<S: MediaSink> WavMuxer<S> {
@@ -80,7 +83,22 @@ impl<S: MediaSink> WavMuxer<S> {
     /// more than one stream).
     /// [`ErrorKind::InvalidValue`] — malformed stream declaration.
     /// [`ErrorKind::Io`] — header write failed.
-    pub fn new(mut sink: S, streams: &[StreamInfo]) -> Result<Self> {
+    pub fn new(sink: S, streams: &[StreamInfo]) -> Result<Self> {
+        Self::start(sink, streams, WavWriteOptions::classic(), false)
+    }
+    /// Non-RT. Open an empty seekable sink with an explicit container and metadata.
+    ///
+    /// # Errors
+    /// Invalid stream or metadata, nonempty sink, or header I/O failure.
+    pub fn with_options(sink: S, streams: &[StreamInfo], options: WavWriteOptions) -> Result<Self> {
+        Self::start(sink, streams, options, true)
+    }
+    fn start(
+        mut sink: S,
+        streams: &[StreamInfo],
+        options: WavWriteOptions,
+        require_empty: bool,
+    ) -> Result<Self> {
         if streams.len() != 1 {
             return Err(Error::with_source(
                 ErrorKind::Unsupported,
@@ -99,7 +117,17 @@ impl<S: MediaSink> WavMuxer<S> {
         // fabricated guess: PCM WAV units are interleaved frames.
         declared.stream.time_base = Fact::known(native.sample_rate.time_base());
         declared.facts.decodable = Fact::NotDeclared;
-        let (header, data_size_offset) = wav::header(&wire);
+        let plan = options.plan(&wire, 0)?;
+        if require_empty
+            && sink
+                .seek(SeekFrom::End(0))
+                .map_err(|e| Error::with_source(ErrorKind::Io, e))?
+                != 0
+        {
+            return Err(Error::from_kind(ErrorKind::InvalidValue));
+        }
+        let (header, data_size_offset) = options.header(&wire);
+        debug_assert_eq!(header.len() as u64, plan.header_bytes);
         sink.write_all(&header)
             .map_err(|error| Error::with_source(ErrorKind::Io, error))?;
         Ok(Self {
@@ -110,6 +138,8 @@ impl<S: MediaSink> WavMuxer<S> {
             data_bytes: 0,
             first_pts_ticks: None,
             receipt: None,
+            options,
+            poisoned: false,
         })
     }
 
@@ -126,19 +156,21 @@ impl<S: MediaSink> WavMuxer<S> {
     ///
     /// # Errors
     ///
-    /// [`ErrorKind::InvalidData`] — `finalize` was already called.
+    /// [`ErrorKind::InvalidData`] — already finalized, write failed or file length changed.
     /// [`ErrorKind::Io`] — seek/write/flush failed.
     pub fn finalize(&mut self) -> Result<WavReceipt> {
-        if self.receipt.is_some() {
+        if self.poisoned || self.receipt.is_some() {
             return Err(Error::with_source(
                 ErrorKind::InvalidData,
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
-                    "finalize already completed",
+                    "finalize already attempted or sink failed",
                 ),
             ));
         }
+        self.poisoned = true;
         let receipt = self.finalize_inner()?;
+        self.poisoned = false;
         self.receipt = Some(receipt);
         Ok(receipt)
     }
@@ -147,31 +179,39 @@ impl<S: MediaSink> WavMuxer<S> {
         let Some(sink) = self.sink.as_mut() else {
             return Err(Error::from_kind(ErrorKind::InvalidData));
         };
-        if self.data_bytes % 2 == 1 {
+        let frames = self.data_bytes / u64::from(self.wire.block_align);
+        let plan = self.options.plan(&self.wire, frames)?;
+        if plan.pad_bytes == 1 {
             // RIFF chunks are even-aligned; pad with a zero byte.
             sink.write_all(&[0])
                 .map_err(|error| Error::with_source(ErrorKind::Io, error))?;
         }
-        let file_len = sink
-            .seek(SeekFrom::End(0))
-            .map_err(|error| Error::with_source(ErrorKind::Io, error))?;
-        let riff_size =
-            u32::try_from(file_len - 8).map_err(|_| Error::from_kind(ErrorKind::InvalidData))?;
-        let data_size =
-            u32::try_from(self.data_bytes).map_err(|_| Error::from_kind(ErrorKind::InvalidData))?;
-        sink.seek(SeekFrom::Start(wav::RIFF_SIZE_OFFSET))
-            .and_then(|_| sink.write_all(&riff_size.to_le_bytes()))
-            .and_then(|()| sink.seek(SeekFrom::Start(self.data_size_offset)))
-            .and_then(|_| sink.write_all(&data_size.to_le_bytes()))
-            .and_then(|()| sink.seek(SeekFrom::End(0)))
-            .and_then(|_| sink.flush())
-            .map_err(|error| Error::with_source(ErrorKind::Io, error))?;
-        let frames = self.data_bytes / u64::from(self.wire.block_align);
+        check_end(sink, plan.file_len)?;
+        let invalid = || Error::from_kind(ErrorKind::InvalidData);
+        let io = |e| Error::with_source(ErrorKind::Io, e);
+        match self.options.container {
+            WavContainer::Classic => {
+                let riff = u32::try_from(plan.riff_size).map_err(|_| invalid())?;
+                let data = u32::try_from(plan.data_bytes).map_err(|_| invalid())?;
+                jump(sink, wav::RIFF_SIZE_OFFSET)?;
+                sink.write_all(&riff.to_le_bytes()).map_err(io)?;
+                jump(sink, self.data_size_offset)?;
+                sink.write_all(&data.to_le_bytes()).map_err(io)?;
+            }
+            WavContainer::Rf64 => {
+                jump(sink, 20)?;
+                for size in [plan.riff_size, plan.data_bytes, frames] {
+                    sink.write_all(&size.to_le_bytes()).map_err(io)?;
+                }
+            }
+        }
+        check_end(sink, plan.file_len)?;
+        sink.flush().map_err(io)?;
         Ok(WavReceipt {
             total_frames: frames,
             total_bytes: self.data_bytes,
             duration: MediaDuration::new(
-                i64::try_from(frames).unwrap_or(i64::MAX),
+                i64::try_from(frames).map_err(|_| invalid())?,
                 self.streams[0]
                     .stream
                     .time_base
@@ -216,12 +256,12 @@ impl<S: MediaSink> Muxer for WavMuxer<S> {
     }
 
     fn write_packet(&mut self, packet: Packet) -> Result<()> {
-        if self.receipt.is_some() {
+        if self.poisoned || self.receipt.is_some() {
             return Err(Error::with_source(
                 ErrorKind::InvalidData,
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
-                    "write_packet after finalize",
+                    "write_packet after finalize or sink failure",
                 ),
             ));
         }
@@ -248,27 +288,23 @@ impl<S: MediaSink> Muxer for WavMuxer<S> {
                 ),
             ));
         }
-        if self.data_bytes + length > u64::from(u32::MAX) {
-            // RF64 is outside the advertised capability set — the
-            // honest answer at the 4 GiB boundary is an error, not a
-            // silent larger container.
-            return Err(Error::with_source(
-                ErrorKind::InvalidData,
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "data chunk exceeds classic RIFF 4 GiB limit (RF64 unsupported)",
-                ),
-            ));
-        }
-        if self.first_pts_ticks.is_none() {
-            self.first_pts_ticks = packet.pts.map(|pts| pts.ticks);
-        }
+        let next = self
+            .data_bytes
+            .checked_add(length)
+            .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?;
+        self.options
+            .plan(&self.wire, next / u64::from(self.wire.block_align))?;
         let Some(sink) = self.sink.as_mut() else {
             return Err(Error::from_kind(ErrorKind::InvalidData));
         };
+        self.poisoned = true;
         sink.write_all(&packet.data)
             .map_err(|error| Error::with_source(ErrorKind::Io, error))?;
-        self.data_bytes += length;
+        self.poisoned = false;
+        if self.first_pts_ticks.is_none() {
+            self.first_pts_ticks = packet.pts.map(|pts| pts.ticks);
+        }
+        self.data_bytes = next;
         Ok(())
     }
 
@@ -281,7 +317,7 @@ impl<S: MediaSink> Drop for WavMuxer<S> {
     /// Best-effort finalize — never a completion guarantee. The
     /// checked path is [`WavMuxer::finalize`]/[`Muxer::finish`].
     fn drop(&mut self) {
-        if self.receipt.is_none() {
+        if !self.poisoned && self.receipt.is_none() {
             let _ = self.finalize_inner();
         }
     }
@@ -342,5 +378,88 @@ mod tests {
         let mut muxer = WavMuxer::new(cursor, &[info]).unwrap();
         muxer.finalize().unwrap();
         assert_eq!(muxer.finalize().unwrap_err().kind(), ErrorKind::InvalidData);
+    }
+}
+
+#[cfg(test)]
+mod sparse_boundary {
+    use super::*;
+    use crate::WavOutputSpec;
+    use ruviform_audio_core::{ChannelLayout, SampleFormat, SampleRate};
+    use ruviform_media_io::PacketFlags;
+    use std::io::{Cursor, Read, Seek, Write};
+    #[derive(Default)]
+    struct Counter {
+        prefix: Cursor<Vec<u8>>,
+        end: u64,
+    }
+    impl Seek for Counter {
+        fn seek(&mut self, at: SeekFrom) -> std::io::Result<u64> {
+            match at {
+                SeekFrom::End(0) => self.prefix.seek(SeekFrom::Start(self.end)),
+                _ => self.prefix.seek(at),
+            }
+        }
+    }
+    impl Write for Counter {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            let end = self.prefix.position() + b.len() as u64;
+            if self.prefix.position() < 80 {
+                self.prefix.write_all(b)?;
+            } else {
+                self.prefix.set_position(end);
+            }
+            self.end = self.end.max(end);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn append_crosses_four_gib_only_when_explicit() {
+        for opts in [WavWriteOptions::classic(), WavWriteOptions::rf64()] {
+            let info = WavOutputSpec {
+                sample_rate: SampleRate::new(96_000).unwrap(),
+                layout: ChannelLayout::Stereo,
+                sample_format: SampleFormat::F32,
+            }
+            .stream_info();
+            let id = info.stream.id;
+            let mut m = WavMuxer::with_options(Counter::default(), &[info], opts).unwrap();
+            // Model a completed prefix; no multi-gigabyte allocation or file creation.
+            let init = 4_294_967_256;
+            m.data_bytes = init;
+            let sink = m.sink.as_mut().unwrap();
+            sink.end += init;
+            sink.prefix.set_position(sink.end);
+            let next = m.write_packet(Packet {
+                stream: id,
+                index: 0,
+                pts: None,
+                dts: None,
+                duration: None,
+                trim_start: 0,
+                trim_end: 0,
+                flags: PacketFlags::KEYFRAME,
+                data: vec![0; 40],
+            });
+            let rf = opts.container == WavContainer::Rf64;
+            assert_eq!(next.is_ok(), rf);
+            let receipt = m.finalize().unwrap();
+            let mut sink = m.into_sink();
+            if rf {
+                assert_eq!(receipt.total_bytes, 1 << 32);
+                sink.prefix.set_position(20);
+                for expected in [4_294_967_368_u64, 1 << 32, 536_870_912] {
+                    let mut raw = [0; 8];
+                    sink.prefix.read_exact(&mut raw).unwrap();
+                    assert_eq!(u64::from_le_bytes(raw), expected);
+                }
+            } else {
+                assert_eq!(receipt.total_bytes, init);
+                assert_eq!(sink.end, init + 44);
+            }
+        }
     }
 }

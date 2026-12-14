@@ -820,6 +820,8 @@ pub(crate) fn fill_event_list(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "host")]
+    mod identified;
     use super::*;
     use vst3::Steinberg::Vst::{
         Event_::EventTypes_::*, Event__type0, NoteOffEvent, NoteOnEvent, PolyPressureEvent,
@@ -1060,6 +1062,75 @@ mod tests {
         assert_eq!(note.velocity, u32_to_norm_f32(MidiValue::from_u7(100)));
         assert_eq!(note.noteId, -1);
         assert_eq!(note.tuning, 0.0);
+    }
+
+    // v18 cannot bind an identity to NoteOn; guessing an expression's
+    // destination by pitch would select the wrong voice on retriggers.
+    #[cfg(feature = "host")]
+    #[test]
+    #[expect(unsafe_code)]
+    fn duplicate_pitch_never_dispatches_unbound_expression_or_legacy_cc() {
+        use ruviform_media_core::{NoteExpressionKind, NoteExpressionValue, NoteId};
+        let expression = |id| {
+            midi_event(MidiKind::NoteExpression {
+                key: NoteKey::new(60).unwrap(),
+                note_id: id,
+                kind: NoteExpressionKind::Vibrato,
+                value: NoteExpressionValue::new(0.25).unwrap(),
+            })
+        };
+        let off = midi_event(MidiKind::NoteOff {
+            key: NoteKey::new(60).unwrap(),
+            velocity: 0,
+        });
+        let events = [
+            (4, note_on()),
+            (4, note_on()),
+            (4, expression(None)),
+            (5, expression(Some(NoteId(8)))),
+            (6, off),
+            (6, off),
+            (8, expression(Some(NoteId(8)))),
+        ]
+        .map(|(offset, midi)| Event::new(offset, EventKind::Midi(midi)));
+        let list = ComWrapper::new(BridgeEventList::with_capacity());
+        let stats = fill_event_list(
+            &list,
+            EventList::new(&events, 64).unwrap(),
+            None,
+            48000,
+            None,
+        );
+        assert_eq!(
+            (stats.translated, stats.skipped, stats.param_routed),
+            (4, 3, 0)
+        );
+        let com = list.to_com_ptr::<IEventList>().unwrap();
+        // SAFETY: the list and all out-params live through each call.
+        assert_eq!(unsafe { com.getEventCount() }, 4);
+        for i in 0..4 {
+            let mut raw = core::mem::MaybeUninit::<VstEvent>::uninit();
+            // SAFETY: index is in range and getEvent initializes the out-param on success.
+            let raw = unsafe {
+                assert_eq!(com.getEvent(i, raw.as_mut_ptr()), kResultOk);
+                raw.assume_init()
+            };
+            if i < 2 {
+                assert_eq!(
+                    (raw.sampleOffset, raw.r#type),
+                    (4, enum_to_u16(kNoteOnEvent))
+                );
+                // SAFETY: discriminant checked above.
+                assert_eq!(unsafe { raw.__field0.noteOn.noteId }, -1);
+            } else {
+                assert_eq!(
+                    (raw.sampleOffset, raw.r#type),
+                    (6, enum_to_u16(kNoteOffEvent))
+                );
+                // SAFETY: discriminant checked above.
+                assert_eq!(unsafe { raw.__field0.noteOff.noteId }, -1);
+            }
+        }
     }
 
     #[cfg(feature = "host")]

@@ -88,10 +88,12 @@ mod container_observation;
 mod decode;
 mod demux;
 mod derived;
+mod edit_projection;
 mod encode;
 mod error;
 mod frame;
 mod mux;
+pub mod opus_timeline;
 mod packet;
 mod sink;
 mod source;
@@ -99,13 +101,15 @@ mod source;
 pub use capability::{Capabilities, Features};
 pub use codec::{CodecDescriptor, CodecFormat, CodecId};
 pub use container_observation::{
+    AviMoviChunk, AviObservation, AviStreamFormat, AviStreamHeader, AviStreamObservation,
     CONTAINER_OBSERVATION_SEMANTICS_VERSION, ContainerFactProvenance, ContainerObservation,
-    IsobmffBrands, IsobmffChunkFact, IsobmffChunkMap, IsobmffChunkOffsets,
+    ExtensibleFacts, IsobmffBrands, IsobmffChunkFact, IsobmffChunkMap, IsobmffChunkOffsets,
     IsobmffCompositionOffsetEntry, IsobmffCompositionOffsets, IsobmffEditList,
     IsobmffEditListEntry, IsobmffMediaHeaderFacts, IsobmffMovieFacts, IsobmffObservation,
     IsobmffSampleEntry, IsobmffSampleSizes, IsobmffSampleTable, IsobmffSampleToChunkEntry,
     IsobmffSkippedBox, IsobmffSoundSampleEntry, IsobmffSyncSamples, IsobmffTimeToSampleEntry,
-    IsobmffTrackFacts, IsobmffVideoSampleEntry,
+    IsobmffTrackFacts, IsobmffVideoSampleEntry, OrderStatus, Subformat, WavChunk, WavFormat,
+    WavObservation,
 };
 pub use decode::{DecodeMode, Decoder};
 pub use demux::{
@@ -113,6 +117,10 @@ pub use demux::{
     StreamInfo, VideoStreamFacts,
 };
 pub use derived::{DerivedStreamProvenance, DerivedTransform, StreamDirection, StreamRef};
+pub use edit_projection::{
+    AppliedEdges, AudioEdit, AudioEditProjection, DecodedExtent, EditDisposition,
+    project_audio_edits,
+};
 pub use encode::Encoder;
 pub use error::{Error, ErrorKind, Result};
 pub use frame::{AudioFrame, Frame, NativeAudioFrame, PcmTransform};

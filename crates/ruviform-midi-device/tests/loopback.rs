@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use ruviform_audio_core::device::DeviceError;
 use ruviform_audio_core::midi_input::{
-    MidiInput, MidiInputEnumerator, MidiInputPort, TimedMidiInput,
+    MidiInput, MidiInputEnumerator, MidiInputPort, MidiReadStats, TimedMidiInput,
 };
 use ruviform_audio_core::midi_output::{MidiOutput, MidiOutputEnumerator, MidiOutputPort};
 use ruviform_media_core::{
@@ -106,24 +106,52 @@ fn is_ordered_subsequence(observed: &[TimedMidiInput], expected: &[MidiEvent]) -
         .all(|want| cursor.any(|got| &got.event == want))
 }
 
+// A read can acknowledge notifications even when it returns no events.
+// Pressure describes messages, not additional events or losses.
+fn accumulate(total: &mut MidiReadStats, delta: MidiReadStats) {
+    total.dropped = total.dropped.saturating_add(delta.dropped);
+    total.unsupported = total.unsupported.saturating_add(delta.unsupported);
+    total.pressure_notifications = total
+        .pressure_notifications
+        .saturating_add(delta.pressure_notifications);
+}
+
+fn pressure_observation(total: MidiReadStats) -> &'static str {
+    if total.pressure_notifications == 0 {
+        "NotRun"
+    } else {
+        "Observed"
+    }
+}
+
+fn report_pressure(lane: &str, total: MidiReadStats) {
+    // Independent of both the round-trip verdict and the RF762 receipt grammar.
+    eprintln!(
+        "{lane} MOREDATA: {} pressure_notifications={} dropped={} unsupported={}",
+        pressure_observation(total),
+        total.pressure_notifications,
+        total.dropped,
+        total.unsupported
+    );
+}
+
 /// Drains the open input until the expected sequence is observed as
 /// an ordered subsequence or the deadline expires. Returns the
-/// accumulated events plus the observable loss counters.
+/// accumulated events plus independent pressure and loss counters.
 fn drain_until_match(
     input: &mut dyn MidiInput,
     expected: &[MidiEvent],
     deadline: Duration,
-) -> (Vec<TimedMidiInput>, u64, u64) {
+) -> (Vec<TimedMidiInput>, MidiReadStats) {
     let started = Instant::now();
     let mut observed = Vec::new();
     let mut buf = Vec::new();
-    let (mut dropped, mut unsupported) = (0u64, 0u64);
+    let mut total = MidiReadStats::default();
     while started.elapsed() < deadline {
         buf.clear();
         match input.read(&mut buf, 64) {
             Ok(stats) => {
-                dropped += stats.dropped;
-                unsupported += stats.unsupported;
+                accumulate(&mut total, stats);
                 observed.append(&mut buf);
             }
             Err(error) => panic!("verdict: Fail — read on open input failed: {error:?}"),
@@ -133,7 +161,54 @@ fn drain_until_match(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    (observed, dropped, unsupported)
+    (observed, total)
+}
+
+#[test]
+fn pressure_receipt_counts_empty_reads_without_inventing_events_or_losses() {
+    use ruviform_media_core::{InputStamp, TimeBase};
+
+    struct Script(u8);
+    impl MidiInput for Script {
+        fn read(
+            &mut self,
+            out: &mut Vec<TimedMidiInput>,
+            max_events: usize,
+        ) -> Result<MidiReadStats, DeviceError> {
+            self.0 += 1;
+            if self.0 == 1 {
+                return Ok(MidiReadStats::with_pressure(0, 1, 1));
+            }
+            assert_eq!(self.0, 2);
+            assert!(max_events > 0);
+            out.push(TimedMidiInput {
+                stamp: InputStamp {
+                    ticks: 19,
+                    base: TimeBase::new(1, 1000).unwrap(),
+                    domain: ClockDomainId::new(42),
+                    provenance: TimestampProvenance::Carried,
+                },
+                event: expected_channel_voice_sequence()[3],
+            });
+            Ok(MidiReadStats::with_pressure(0, 0, 1))
+        }
+    }
+    assert_eq!(
+        pressure_observation(MidiReadStats::with_unsupported(4, 2)),
+        "NotRun"
+    );
+    let expected = [expected_channel_voice_sequence()[3]];
+    let (observed, total) = drain_until_match(&mut Script(0), &expected, Duration::from_secs(3));
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].event, expected[0]);
+    assert_eq!(total, MidiReadStats::with_pressure(0, 1, 2));
+    assert_eq!(pressure_observation(total), "Observed");
+    let mut full = MidiReadStats::with_pressure(u64::MAX, u64::MAX, u64::MAX);
+    accumulate(&mut full, MidiReadStats::with_pressure(1, 2, 3));
+    assert_eq!(
+        full,
+        MidiReadStats::with_pressure(u64::MAX, u64::MAX, u64::MAX)
+    );
 }
 
 /// Enumerates both directions through the production enumerators and
@@ -278,8 +353,9 @@ fn loopback_round_trip() {
         std::thread::sleep(Duration::from_millis(30));
     }
 
-    let (observed, dropped, unsupported) =
-        drain_until_match(&mut *input, &expected, Duration::from_secs(3));
+    let (observed, total) = drain_until_match(&mut *input, &expected, Duration::from_secs(3));
+    report_pressure("channel voice", total);
+    let (dropped, unsupported) = (total.dropped, total.unsupported);
 
     if reference_name.is_some() {
         if let Some(domain) = in_info.capabilities.clock_domain {
@@ -431,3 +507,174 @@ fn real_device_silent_output_smoke() {
     ));
     eprintln!("verdict: Pass — silent messages accepted by real WinMM output port");
 }
+
+/// Only a deliberately designated loopback may receive transport commands.
+/// Do not select physical instruments merely because their names match.
+#[cfg(windows)]
+#[test]
+#[ignore = "set RVF_MIDI_SYNC_LOOPBACK to an isolated, uniquely named loopback pair"]
+fn mixed_sync_roundtrip() {
+    use ruviform_media_core::{
+        MidiLive1::{Sync, Voice},
+        MidiSync1, SongPosition14,
+    };
+    let Ok(name) = std::env::var("RVF_MIDI_SYNC_LOOPBACK") else {
+        eprintln!("verdict: NotRun (no isolated sync loopback)");
+        return;
+    };
+    let Some((port, _)) = select_loopback_pair(Some(&name), false) else {
+        eprintln!("verdict: NotRun (no unique sync pair)");
+        return;
+    };
+    let mut input = port.open_with_sync().expect("open mixed input");
+    assert!(matches!(port.open(), Err(DeviceError::DeviceBusy)));
+    send_sync_packets(&name);
+    let mut got = Vec::new();
+    let mut total = MidiReadStats::default();
+    let start = Instant::now();
+    while got.len() < 7 && start.elapsed() < Duration::from_secs(3) {
+        let stats = input.read(&mut got, 8).unwrap();
+        assert_eq!((stats.dropped, stats.unsupported), (0, 0));
+        accumulate(&mut total, stats);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let voice = |kind| {
+        Voice(MidiEvent {
+            group: MidiGroup::ZERO,
+            channel: MidiChannel::new(0).unwrap(),
+            kind,
+        })
+    };
+    let key = NoteKey::new(60).unwrap();
+    assert_eq!(
+        got.iter().map(|e| e.event).collect::<Vec<_>>(),
+        [
+            Sync(MidiSync1::Start),
+            voice(MidiKind::NoteOn {
+                key,
+                velocity: MidiValue::from_u7(64)
+            }),
+            Sync(MidiSync1::Clock),
+            Sync(MidiSync1::SongPosition(SongPosition14::new(257).unwrap())),
+            Sync(MidiSync1::Stop),
+            Sync(MidiSync1::Continue),
+            voice(MidiKind::NoteOff {
+                key,
+                velocity: MidiValue::from_u7(32)
+            })
+        ]
+    );
+    assert!(got.iter().all(
+        |e| Some(e.stamp.domain) == port.info().capabilities.clock_domain
+            && e.stamp.provenance == TimestampProvenance::Carried
+    ));
+    assert!(got.windows(2).all(|w| w[0].stamp.ticks <= w[1].stamp.ticks));
+    report_pressure("mixed sync", total);
+    input.close();
+    assert!(matches!(
+        input.read(&mut got, 1),
+        Err(DeviceError::StreamInvalidated)
+    ));
+    drop(input);
+    drop(port);
+    verify_legacy_sync_filter(&name);
+}
+
+// Re-enumerate the *same explicitly selected isolated pair*. Fresh input must
+// have no stale data, and the original API must still reject the five sync
+// packets rather than silently promoting them to voice events.
+#[cfg(windows)]
+fn verify_legacy_sync_filter(name: &str) {
+    let (port, _) = select_loopback_pair(Some(name), false).expect("lost selected pair on reopen");
+    let mut input = port.open().expect("reopen in voice-only mode");
+    assert!(matches!(
+        port.open_with_sync(),
+        Err(DeviceError::DeviceBusy)
+    ));
+    let mut events = Vec::new();
+    assert_eq!(
+        input.read(&mut events, 8).unwrap(),
+        MidiReadStats::default()
+    );
+    assert_eq!(events.len(), 0);
+    send_sync_packets(name);
+    let mut total = input.read(&mut events, 0).unwrap();
+    assert_eq!(events.len(), 0);
+    let start = Instant::now();
+    while (events.len() < 2 || total.unsupported < 5) && start.elapsed() < Duration::from_secs(3) {
+        accumulate(&mut total, input.read(&mut events, 2).unwrap());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    report_pressure("voice-only reopen", total);
+    assert_eq!((total.dropped, total.unsupported), (0, 5));
+    let key = NoteKey::new(60).unwrap();
+    let expected = [
+        MidiKind::NoteOn {
+            key,
+            velocity: MidiValue::from_u7(64),
+        },
+        MidiKind::NoteOff {
+            key,
+            velocity: MidiValue::from_u7(32),
+        },
+    ]
+    .map(|kind| MidiEvent {
+        group: MidiGroup::ZERO,
+        channel: MidiChannel::new(0).unwrap(),
+        kind,
+    });
+    assert_eq!(events.iter().map(|e| e.event).collect::<Vec<_>>(), expected);
+    assert_stamp_contract(&events, true, port.info().capabilities.clock_domain);
+    input.close();
+}
+
+#[cfg(windows)]
+#[expect(unsafe_code)]
+fn send_sync_packets(name: &str) {
+    use windows_sys::Win32::Media::Audio::{self, MIDIOUTCAPSW};
+    // SAFETY: WinMM device count has no preconditions.
+    let matches: Vec<_> = (0..unsafe { Audio::midiOutGetNumDevs() })
+        .filter(|&index| {
+            let mut caps = MIDIOUTCAPSW::default();
+            // SAFETY: the out-struct is writable and the supplied size is exact.
+            if unsafe {
+                Audio::midiOutGetDevCapsW(
+                    index as usize,
+                    &raw mut caps,
+                    u32::try_from(size_of::<MIDIOUTCAPSW>()).unwrap(),
+                )
+            } != 0
+            {
+                return false;
+            }
+            let label = caps.szPname;
+            let end = label.iter().position(|&x| x == 0).unwrap_or(label.len());
+            String::from_utf16_lossy(&label[..end]) == name
+        })
+        .collect();
+    assert_eq!(matches.len(), 1);
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: valid out handle, no callback, exactly one close below.
+    assert_eq!(
+        unsafe { Audio::midiOutOpen(&raw mut handle, matches[0], 0, 0, 0) },
+        0
+    );
+    let packets = [
+        0xfa,
+        0x0040_3c90,
+        0xf8,
+        0x0002_01f2,
+        0xfc,
+        0xfb,
+        0x0020_3c80,
+    ];
+    // SAFETY: packed short messages are passed by value while the handle is open.
+    let results = packets.map(|p| unsafe { Audio::midiOutShortMsg(handle, p) });
+    // SAFETY: no long messages, exactly one close for this open.
+    let closed = unsafe { Audio::midiOutClose(handle) };
+    assert_eq!(results, [0; 7]);
+    assert_eq!(closed, 0);
+}
+
+#[path = "loopback/ump.rs"]
+mod ump;

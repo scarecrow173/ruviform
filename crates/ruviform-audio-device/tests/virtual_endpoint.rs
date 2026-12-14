@@ -55,7 +55,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::Path;
 use std::process;
-use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -335,12 +335,147 @@ const VIRTUAL_NAME_HINTS: &[&str] = &[
 /// same product stem.
 const DIRECTION_TOKENS: &[&str] = &["input", "output", "render", "capture", "in", "out"];
 
+/// Per-stream callback deltas only. A callback interval is not device
+/// resolution and never establishes a shared frame origin.
+#[derive(Default)]
+struct CallbackCadence {
+    rate: u32,
+    previous_time: AtomicI64,
+    previous_frames: AtomicUsize,
+    smallest_delta: AtomicU64,
+    worst_jitter: AtomicU64,
+    first_ns: AtomicI64,
+    elapsed_frames: AtomicU64,
+    max_nanoframes: AtomicU64,
+    invalid: AtomicBool,
+    pairs: AtomicUsize,
+}
+impl CallbackCadence {
+    fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            smallest_delta: AtomicU64::new(u64::MAX),
+            ..Self::default()
+        }
+    }
+    fn observe(&self, ns: i64, frames: usize) {
+        let previous = self.previous_time.swap(ns, Ordering::Relaxed);
+        let n = self.previous_frames.swap(frames, Ordering::Relaxed);
+        if self.rate == 0 || frames == 0 || (n != 0 && ns <= previous) {
+            self.invalidate();
+            return;
+        }
+        if n == 0 {
+            self.first_ns.store(ns, Ordering::Relaxed);
+            return;
+        }
+        self.track_residual(ns, n);
+        let delta = ns.abs_diff(previous);
+        let expected = (n as u128 * 1_000_000_000).div_ceil(u128::from(self.rate));
+        let Ok(expected) = u64::try_from(expected) else {
+            return;
+        };
+        self.smallest_delta.fetch_min(delta, Ordering::Relaxed);
+        self.worst_jitter
+            .fetch_max(delta.abs_diff(expected), Ordering::Relaxed);
+        self.pairs.fetch_add(1, Ordering::Release);
+    }
+    // Withhold the entire anchored result on a gap. The original pairwise
+    // cadence counters are still useful as observations of callback delivery.
+    fn invalidate(&self) {
+        self.invalid.store(true, Ordering::Release);
+    }
+
+    fn track_residual(&self, ns: i64, previous_frames: usize) {
+        if self.invalid.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(total) = self
+            .elapsed_frames
+            .load(Ordering::Relaxed)
+            .checked_add(previous_frames as u64)
+        else {
+            return self.invalidate();
+        };
+        let anchor = self.first_ns.load(Ordering::Relaxed);
+        let elapsed = u128::from(ns.abs_diff(anchor)) * u128::from(self.rate);
+        let expected = u128::from(total) * 1_000_000_000;
+        let Ok(error) = u64::try_from(elapsed.abs_diff(expected)) else {
+            return self.invalidate();
+        };
+        self.elapsed_frames.store(total, Ordering::Relaxed);
+        self.max_nanoframes.fetch_max(error, Ordering::Relaxed);
+    }
+
+    // Callback time vs nominal frame count on *one* stream. Even matching
+    // values in both directions are not evidence of clock correspondence.
+    fn residual_nanoframes(&self) -> Option<u64> {
+        if self.pairs.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let peak = self.max_nanoframes.load(Ordering::Relaxed);
+        (!self.invalid.load(Ordering::Acquire)).then_some(peak)
+    }
+
+    fn summary(&self) -> Option<(usize, u64, u64)> {
+        let count = self.pairs.load(Ordering::Relaxed);
+        (count > 0).then(|| {
+            (
+                count,
+                self.smallest_delta.load(Ordering::Relaxed),
+                self.worst_jitter.load(Ordering::Relaxed),
+            )
+        })
+    }
+}
+
+#[test]
+fn cadence_reports_only_observed_within_stream_deltas() {
+    let probe = CallbackCadence::new(48000);
+    probe.observe(100, 480);
+    assert_eq!(probe.summary(), None);
+    probe.observe(10_000_200, 240);
+    probe.observe(15_000_000, 480);
+    assert_eq!(probe.summary(), Some((2, 4_999_800, 200)));
+}
+
+#[test]
+fn cadence_residual_accumulates_drift_but_never_crosses_invalidations() {
+    for sign in [-1, 1] {
+        let cadence = CallbackCadence::new(48_000);
+        let anchor = i64::MAX - 100_000_000;
+        cadence.observe(anchor, 480);
+        assert_eq!(cadence.residual_nanoframes(), None);
+        cadence.observe(anchor + 10_000_000 + sign * 125_000, 240);
+        assert_eq!(cadence.residual_nanoframes(), Some(6_000_000_000));
+        cadence.observe(anchor + 15_000_000 + sign * 250_000, 480);
+        assert_eq!(cadence.residual_nanoframes(), Some(12_000_000_000));
+        cadence.observe(anchor + 25_000_000, 480);
+        assert_eq!(cadence.residual_nanoframes(), Some(12_000_000_000));
+        cadence.observe(anchor, 480);
+        cadence.observe(anchor + 10_000_000, 480);
+        assert_eq!(cadence.residual_nanoframes(), None);
+    }
+    let cadence = CallbackCadence::new(44_100);
+    cadence.observe(0, 441);
+    cadence.observe(10_000_000, 441);
+    assert_eq!(cadence.residual_nanoframes(), Some(0));
+    cadence.invalidate();
+    assert_eq!(cadence.residual_nanoframes(), None);
+    let overflow = CallbackCadence::new(48_000);
+    overflow.observe(i64::MIN, 480);
+    overflow.observe(i64::MAX, 480);
+    assert_eq!(overflow.residual_nanoframes(), None);
+}
+
 /// Per-pair observation state shared with the RT callbacks through
 /// `Arc`. Callbacks touch relaxed atomics and one `Mutex` (capture
 /// handoff, `try_lock` only) — no allocation, no blocking, no
 /// panicking.
 #[derive(Default)]
 struct Probe {
+    capture_cadence: CallbackCadence,
+    render_cadence: CallbackCadence,
     // input direction
     in_callbacks: AtomicUsize,
     in_frames: AtomicU64,
@@ -446,6 +581,8 @@ impl Probe {
             usize::try_from(u64::from(input_format.sample_rate.get()) * (CAPTURE_SECONDS + 1))
                 .unwrap_or(usize::MAX);
         Self {
+            capture_cadence: CallbackCadence::new(input_format.sample_rate.get()),
+            render_cadence: CallbackCadence::new(output_format.sample_rate.get()),
             in_min_frames: AtomicUsize::new(usize::MAX),
             in_last_callback_ns: AtomicI64::new(i64::MIN),
             in_regression_first_cb: AtomicU64::new(u64::MAX),
@@ -4401,14 +4538,36 @@ fn run_round_trip(pair: Pair) -> Result<(), Vec<String>> {
         out_stream.output_latency(),
     );
 
+    eprintln!(
+        "clock_sync_capability input={:?} output={:?}",
+        in_stream.clock_sync_capability(),
+        out_stream.clock_sync_capability()
+    );
     if let Err(error) = in_stream.start().and_then(|()| out_stream.start()) {
         return Err(vec![format!("stream start failed: {error}")]);
     }
     thread::sleep(Duration::from_secs(CAPTURE_SECONDS));
+    // Record the first continuous run only, before the stop/restart.
+    // Buffer occupancy here is the handoff high-water mark, not backend
+    // queue depth; direction-specific timestamp latency is reported below.
+    eprintln!(
+        "clock observation tuples=(pairs,min_positive_delta_ns,max_abs_jitter_ns) input={:?} output={:?} independent_clock=unproven device_resolution=None cross_clock_residual=None",
+        probe.capture_cadence.summary(),
+        probe.render_cadence.summary()
+    );
+    eprintln!(
+        "clock max_abs_nominal_callback_residual_nanoframes input={:?} output={:?} shared_origin=unproven",
+        probe.capture_cadence.residual_nanoframes(),
+        probe.render_cadence.residual_nanoframes()
+    );
     let lifecycle = run_lifecycle(&probe, &*in_stream, &*out_stream);
     drop(in_stream);
     drop(out_stream);
 
+    eprintln!(
+        "clock handoff_peak_frames_including_restart={}",
+        capture_buffer(&probe).len
+    );
     let mut failures = analyze(&probe, &in_format, in_domain, out_domain);
     failures.extend(lifecycle);
     print_pair_evidence(&probe);
@@ -4803,6 +4962,12 @@ fn observe_input(probe: &Probe, input: AudioBufferView<'_, f32>, info: InputCall
     let position_delta_vs_expected = info
         .frame_position
         .and_then(|position| observe_input_frame_position(probe, position, frames, callback_index));
+    if position_delta_vs_expected.is_some_and(|delta| delta != 0)
+        || info.clock_domain.get() != probe.in_expected_domain.load(Ordering::Relaxed)
+    {
+        probe.capture_cadence.invalidate();
+    }
+    probe.capture_cadence.observe(callback_ns, frames);
     probe
         .in_event_trace
         .record_callback(InputCallbackTraceSample {
@@ -4870,6 +5035,7 @@ fn observe_output(
     }
 
     let callback_ns = info.timestamp.callback.value();
+    probe.render_cadence.observe(callback_ns, frames);
     let previous = probe
         .out_last_callback_ns
         .fetch_max(callback_ns, Ordering::Relaxed);
@@ -4956,6 +5122,7 @@ fn input_error_callback(probe: &Arc<Probe>) -> InputErrorCallback {
             ));
         }
         let event_sequence = probe.in_event_sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        probe.capture_cadence.invalidate();
         let error_index = probe.in_errors.fetch_add(1, Ordering::Relaxed);
         let kind = error_kind_code(error);
         probe.in_event_trace.record_error(
@@ -4997,6 +5164,7 @@ fn output_error_callback(probe: &Arc<Probe>) -> OutputErrorCallback {
                 "source=adapter_callback flow=render error={error:?}"
             ));
         }
+        probe.render_cadence.invalidate();
         probe.out_errors.fetch_add(1, Ordering::Relaxed);
         probe
             .out_last_error_kind

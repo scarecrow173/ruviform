@@ -30,6 +30,7 @@ use super::feedback::{FeedbackContract, FeedbackPlan};
 use super::geometry::ProcessorIoGeometry;
 use super::io::NodeIo;
 use super::probe::{ProbeDeck, TapKind};
+use ruviform_media_core::EngineFrame;
 
 /// RT-suitable per-node processor — the object-safe counterpart of
 /// `ruviform_rt::RtProcessor` for borrowed multi-port I/O (its `type
@@ -96,7 +97,7 @@ pub trait GraphProcessor: Send {
 
 /// Whether a processor instance can reproduce its real-time behavior
 /// under a sequential offline render. The tri-state mirrors
-/// [`ruviform_media_core::transport_schedule::InBlockTransportSupport`]:
+/// [`ruviform_media_core::InBlockTransportSupport`]:
 /// only end-to-end *verified* support authorizes an Exact Render —
 /// declared-but-unverified and unknown both reject at preflight.
 ///
@@ -347,7 +348,7 @@ struct RtState {
 }
 
 impl RtState {
-    /// Deactivates then retires a displaced processor — the `Box`
+    /// Retires an uninstalled or already deactivated processor — the `Box`
     /// destructor runs on the non-RT side via the retirer, never here.
     fn retire_processor(&mut self, status: &SharedStatus, processor: Box<dyn GraphProcessor>) {
         let before = self.procs_retirer.overflows();
@@ -375,6 +376,9 @@ impl RtState {
             };
             if !applies {
                 status.record_stale_commands();
+                if let RuntimeCommand::Install { processor, .. } = cmd {
+                    self.retire_processor(status, processor);
+                }
                 continue;
             }
             match cmd {
@@ -389,6 +393,9 @@ impl RtState {
                         if let Some(p) = self.processors[slot].as_mut() {
                             p.activate(ctx);
                         }
+                    } else {
+                        status.record_missing_processor();
+                        self.retire_processor(status, processor);
                     }
                 }
                 RuntimeCommand::Remove { slot, .. } => {
@@ -436,6 +443,10 @@ impl RtState {
 ///
 /// **RT contract:** every method is non-RT only.
 pub struct GraphRuntime {
+    pub(super) config: CompilerConfig,
+    // Failed publication can leave commands queued. Never reuse that tag.
+    pub(super) last_attempt: u64,
+    pub(super) contracts: BTreeMap<NodeId, FeedbackContract>,
     writer: SnapshotWriter<PreparedPlan>,
     commands: Producer<RuntimeCommand>,
     events: Producer<NodeEvent>,
@@ -450,6 +461,37 @@ pub struct GraphRuntime {
     last_plan: Arc<PreparedPlan>,
 }
 
+// A mixed bank is replaced wholesale. Retiring three snapshots per callback
+// for its immutable plan would eventually overflow the (now detached) writer.
+enum PlanSource {
+    Live(SnapshotReader<PreparedPlan>),
+    Fixed(Arc<PreparedPlan>),
+}
+
+enum PlanRead<'a> {
+    Live(ruviform_rt::SnapshotGuard<'a, PreparedPlan>),
+    Fixed(&'a PreparedPlan),
+}
+
+impl core::ops::Deref for PlanRead<'_> {
+    type Target = PreparedPlan;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Live(guard) => guard,
+            Self::Fixed(plan) => plan,
+        }
+    }
+}
+
+impl PlanSource {
+    fn read(&self) -> PlanRead<'_> {
+        match self {
+            Self::Live(snapshot) => PlanRead::Live(snapshot.read()),
+            Self::Fixed(plan) => PlanRead::Fixed(plan),
+        }
+    }
+}
+
 /// The single RT owner — moves to the callback thread once. `Send`
 /// (hand-off) and `!Sync` (interior `RefCell`), so exactly one
 /// thread can ever own or invoke a processor instance.
@@ -459,7 +501,8 @@ pub struct GraphRuntime {
 /// [`output_reader`](Self::output_reader) are RT-suitable; drop is
 /// bounded retire work — destructors still run off the RT side.
 pub struct RtRuntime {
-    reader: SnapshotReader<PreparedPlan>,
+    next_frame: Option<EngineFrame>,
+    reader: PlanSource,
     state: RefCell<RtState>,
     /// Buffer slot arena — direct field so `input_writer` can return
     /// a `RefMut` tied to `&self`, and so `process` can borrow it
@@ -507,6 +550,9 @@ impl GraphRuntime {
         let status = Arc::new(SharedStatus::default());
         (
             Self {
+                config: config.clone(),
+                last_attempt: 0,
+                contracts: BTreeMap::new(),
                 writer,
                 commands,
                 events,
@@ -522,7 +568,8 @@ impl GraphRuntime {
                 last_plan: empty,
             },
             RtRuntime {
-                reader,
+                next_frame: None,
+                reader: PlanSource::Live(reader),
                 state: RefCell::new(RtState {
                     commands: cmd_consumer,
                     events: ev_consumer,
@@ -598,8 +645,8 @@ impl GraphRuntime {
     /// channel cannot hold the whole delta.
     pub fn publish(&mut self, compiled: CompiledPlan) -> Result<(), ActivationError> {
         let generation = compiled.plan.generation;
-        let mut registry_new: Vec<(NodeId, usize, u32, ProcessorIoGeometry)> =
-            Vec::with_capacity(compiled.installs.len().min(1024));
+        self.last_attempt = self.last_attempt.max(generation);
+        let mut registry_new = Vec::with_capacity(compiled.installs.len().min(1024));
         for install in compiled.installs {
             let Install {
                 pslot,
@@ -608,7 +655,13 @@ impl GraphRuntime {
                 latency,
                 io_geometry,
             } = install;
-            registry_new.push((node, pslot, latency, io_geometry));
+            registry_new.push((
+                node,
+                pslot,
+                latency,
+                io_geometry,
+                processor.feedback_contract(),
+            ));
             self.commands
                 .try_push(RuntimeCommand::Install {
                     generation,
@@ -628,8 +681,10 @@ impl GraphRuntime {
         // All commands queued — commit bookkeeping, then publish.
         for (node, _) in &compiled.removes {
             self.registry.remove(node);
+            self.contracts.remove(node);
         }
-        for (node, pslot, latency, io_geometry) in registry_new {
+        for (node, pslot, latency, io_geometry, contract) in registry_new {
+            self.contracts.insert(node, contract);
             self.registry.insert(
                 node,
                 InstalledInfo {
@@ -692,6 +747,15 @@ impl GraphRuntime {
 }
 
 impl RtRuntime {
+    /// Non-RT: this dedicated instance cannot receive subsequent command deltas.
+    pub(super) fn freeze(&mut self, owner: GraphRuntime) {
+        self.reader = PlanSource::Fixed(owner.last_plan);
+    }
+
+    pub(super) fn invalidate_position(&mut self) {
+        self.next_frame = None;
+    }
+
     /// Installs the observation probe deck (Issue #185). Call before
     /// handing the runtime to the RT side — `&mut self`, non-RT only.
     /// Replaces any previously installed deck.
@@ -819,6 +883,7 @@ impl RtRuntime {
             Self::materialize(
                 &self.arena,
                 &self.delays,
+                plan.feedback.rings.len(),
                 st.seq,
                 &self.status,
                 node,
@@ -856,6 +921,9 @@ impl RtRuntime {
                 }
             }
         }
+        if !plan.feedback.rings.is_empty() {
+            self.feed_closing(&plan, frames, st.seq);
+        }
         // Graph-output taps observe boundary sink slots after the
         // whole schedule ran.
         if let Some(deck) = self.probes.as_mut() {
@@ -866,6 +934,55 @@ impl RtRuntime {
         // `plan` (SnapshotGuard) drops here → retires the `Arc`.
     }
 
+    /// Use this entry for clocked processing. A seek, loop wrap or
+    /// epoch change discards delay history; processor-local state is
+    /// separately owned by the processor. Do not interleave unclocked calls.
+    pub fn process_at(
+        &mut self,
+        start: EngineFrame,
+        frames: usize,
+        ctx: &RtContext,
+    ) -> Result<(), ProcessError> {
+        if frames == 0 || frames > self.max_frames {
+            return self.process(frames, ctx);
+        }
+        if self.next_frame != Some(start) {
+            for line in &self.delays {
+                line.borrow_mut().clear_history();
+            }
+        }
+        self.process(frames, ctx)?;
+        self.next_frame = start
+            .frame()
+            .checked_add(frames as u64)
+            .map(|frame| EngineFrame::new(start.epoch(), frame));
+        Ok(())
+    }
+
+    /// Only after every producer has run and been marked written may a
+    /// closing edge consume its current block. There is no second DSP pass.
+    fn feed_closing(&self, plan: &PreparedPlan, frames: usize, seq: u64) {
+        for node in &plan.schedule {
+            for binding in &node.inputs {
+                for edge in &binding.edges {
+                    if let Some(index) = edge.delay_line.filter(|&i| i < plan.feedback.rings.len())
+                    {
+                        let source = self.arena[edge.slot].borrow();
+                        if source.stamp() == seq {
+                            self.delays[index].borrow_mut().feed_block(
+                                &source,
+                                edge.map.as_deref(),
+                                frames,
+                            );
+                        } else {
+                            self.status.record_uninit_read();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Materializes every input binding of `node`: channel map and/or
     /// PDC delay per edge, sample-sum fan-in into the scratch slot.
     /// Unconnected or direct inputs are left alone (the processor
@@ -874,6 +991,7 @@ impl RtRuntime {
     fn materialize(
         arena: &[RefCell<Slot>],
         delays: &[RefCell<DelayLine>],
+        closing_count: usize,
         seq: u64,
         status: &SharedStatus,
         node: &ScheduledNode,
@@ -889,6 +1007,10 @@ impl RtRuntime {
             let mut scratch = scratch_cell.borrow_mut();
             scratch.fill_zero(seq, frames);
             for edge in &binding.edges {
+                if let Some(index) = edge.delay_line.filter(|&i| i < closing_count) {
+                    delays[index].borrow().read_block(&mut scratch, frames);
+                    continue;
+                }
                 let Some(src_cell) = arena.get(edge.slot) else {
                     continue;
                 };
@@ -972,4 +1094,61 @@ impl Drop for RtRuntime {
         // `arena`/`delays` are plain memory — bounded dealloc is a
         // teardown concern, not a callback destructor.
     }
+}
+
+#[test]
+fn stale_install_saturation_never_destroys_on_rt() {
+    struct Probe(Arc<AtomicU64>);
+    impl GraphProcessor for Probe {
+        fn activate(&mut self, _: &RtContext) {
+            panic!("not installed")
+        }
+        fn process(&mut self, _: &mut NodeIo<'_>, _: &RtContext) {
+            panic!("not installed")
+        }
+        fn deactivate(&mut self, _: &RtContext) {
+            panic!("not installed")
+        }
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let (mut graph, rt) = GraphRuntime::new(&CompilerConfig::default(), 2, 8);
+    let counters: [Arc<AtomicU64>; 6] = std::array::from_fn(|_| Arc::default());
+    for pair in counters.as_chunks::<2>().0 {
+        for counter in pair {
+            assert!(
+                graph
+                    .commands
+                    .try_push(RuntimeCommand::Install {
+                        generation: 1,
+                        slot: 0,
+                        processor: Box::new(Probe(Arc::clone(counter)))
+                    })
+                    .is_ok()
+            );
+        }
+        rt.state.borrow_mut().activate_generation(
+            graph.published_plan(),
+            &rt.arena,
+            &rt.delays,
+            &rt.status,
+            &RtContext::mint(),
+        );
+    }
+    let snap = graph.status().snapshot();
+    assert_eq!((snap.stale_commands, snap.retire_overflows), (6, 2));
+    assert_ne!(snap.fault_flags & RuntimeFault::RetireOverflow as u64, 0);
+    assert_eq!(
+        counters.each_ref().map(|n| n.load(Ordering::Relaxed)),
+        [0; 6]
+    );
+    graph.collect();
+    // The last two are deliberately forgotten by the existing saturation policy.
+    assert_eq!(
+        counters.each_ref().map(|n| n.load(Ordering::Relaxed)),
+        [1, 1, 1, 1, 0, 0]
+    );
 }

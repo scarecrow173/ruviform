@@ -62,6 +62,16 @@ const GPUI_TEST_SCALE_FACTOR: f64 = 2.0;
 /// Loads a theme fixture from the shared `ruviform-ui-test` theme
 /// JSON — the same documents the Fake-layer matrix resolves.
 fn resolve_theme(name: &str) -> ResolvedTheme {
+    if name == "synthetic" {
+        let doc=TokenDocument::from_json(&serde_json::json!({
+            "$extensions":{"dev.ruviform.dtcg-profile":{
+                "profile":"rvf-dtcg-profile.v1","layer":"product","id":"synthetic","modes":["dark"]
+            }},
+            "accent":{"primary":{"$type":"color","$value":"#d31c7280"}},
+            "space":{"sm":{"$type":"dimension","$value":{"unit":"rem","value":0.625}}}
+        }).to_string()).unwrap();
+        return ThemeResolver::resolve(&[doc], "dark").unwrap();
+    }
     let path = format!(
         "{}/../ruviform-ui-test/fixtures/themes/{name}.dtcg.json",
         env!("CARGO_MANIFEST_DIR")
@@ -127,7 +137,7 @@ fn mount_matrix_cell(
 /// implied.
 fn run_story_matrix(fixture: &StoryFixture) -> Vec<ruviform_ui_gpui::ComponentDrawn> {
     let mut reference_drawn: Option<Vec<ruviform_ui_gpui::ComponentDrawn>> = None;
-    for theme_name in THEMES {
+    for theme_name in THEMES.into_iter().chain(["synthetic"]) {
         for scale_factor in SCALES {
             let (mut gui, window, target) = mount_matrix_cell(fixture, theme_name, scale_factor);
 

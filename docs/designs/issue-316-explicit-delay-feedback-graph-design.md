@@ -5,7 +5,7 @@ status: "draft"
 lifecycle: "draft"
 title: "Issue #316 Explicit Delay Feedback Graph / Bounded Scheduling — product-neutral contract design"
 created: "2026-12-11"
-updated: "2026-12-12"
+updated: "2026-12-14"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -24,6 +24,13 @@ relations:
 ---
 
 # Issue #316 Explicit Delay Feedback Graph / Bounded Scheduling — product-neutral 契約設計
+
+## 現行の実行範囲（#1329 / #1330、2026-12-14）
+
+以下の初期 Slice の未決記述に対し、既定の DAG は維持。Audio は `Compiler::compile_feedback`、固定格子 Control は `ControlSchedule`、同一 spec 中の独立な両 SCC は `typed::mixed::MixedOwner` でのみ明示許可する。混在 node、domain 間配線、TimedEvent、片側の許可欠落は両側とも不採用。公開単位は 1 bank（新規 processor・履歴・固定 plan）。非 RT が準備し、入力前の `activate` で一括交換、`collect` で旧 bank を非 RT 解放。現用・受渡・返却・返却保留各 1 bank まで。未回収時は追加交換を遅延し、待機も破棄もしない。停止後に両端を非 RT で解放する。
+
+- Control: Q=4、d=16、M=64 なら毎 tick の read→evaluate→commit が完結するため block 分の追加退避なし。遅延 1 本の履歴は d 個の f32（64 B、保持値・構造体は別）、最大 16 ticks/呼出。原点を維持する `restart_at` と tick 0 を再定義する `reset` は区別する。Linux x86_64 / EPYC 9V74 / rustc 1.99.0、`control_work_is_per_tick` release 1 回で 48,000 frames / 12,000 ticks / 経過 137.384 µs。単独の 2 node 制御系であり、複合系の所要時間ではない。
+- Audio: 同環境の `feedback_cost_poc` 内 `process_feedback`（Criterion 30 標本、collect 込み）。48 kHz stereo / M=D=512、単一環・gain のみ、1/2/4/8 node の点推定 5.5641 / 5.6164 / 5.7764 / 6.2719 µs。10.667 ms 予算の約 0.052–0.059%。推奨初期上限はこの構成の計測内（1環・8 node・1 pass・1 segment、closing 信号 payload 8,192 B）。arena と多重 bank の実確保量は別。実 Plugin、最悪時間、OS スケジューリングの保証ではない。
 
 ## Context
 

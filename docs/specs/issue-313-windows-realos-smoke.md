@@ -14,8 +14,6 @@ relations:
       - type: "file"
         path: "docs/designs/issue-313-windows-realos-smoke.md"
       - type: "file"
-        path: "docs/test-specs/issue-313-windows-realos-smoke.md"
-      - type: "file"
         path: "docs/plans/issue-313-windows-realos-smoke.md"
       - type: "file"
         path: "docs/tasks/issue-313-windows-realos-smoke.md"

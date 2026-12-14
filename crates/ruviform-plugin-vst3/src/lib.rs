@@ -60,6 +60,8 @@ mod gain;
 #[cfg(feature = "host")]
 pub mod host;
 mod midi;
+#[cfg(feature = "host")]
+pub mod preset;
 mod strings;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
