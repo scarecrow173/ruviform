@@ -431,3 +431,123 @@ fn real_device_silent_output_smoke() {
     ));
     eprintln!("verdict: Pass — silent messages accepted by real WinMM output port");
 }
+
+/// Only a deliberately designated loopback may receive transport commands.
+/// Do not select physical instruments merely because their names match.
+#[cfg(windows)]
+#[test]
+#[ignore = "set RVF_MIDI_SYNC_LOOPBACK to an isolated, uniquely named loopback pair"]
+fn mixed_sync_roundtrip() {
+    use ruviform_media_core::{
+        MidiLive1::{Sync, Voice},
+        MidiSync1, SongPosition14,
+    };
+    let Ok(name) = std::env::var("RVF_MIDI_SYNC_LOOPBACK") else {
+        eprintln!("verdict: NotRun (no isolated sync loopback)");
+        return;
+    };
+    let Some((port, _)) = select_loopback_pair(Some(&name), false) else {
+        eprintln!("verdict: NotRun (no unique sync pair)");
+        return;
+    };
+    let mut input = port.open_with_sync().expect("open mixed input");
+    assert!(matches!(port.open(), Err(DeviceError::DeviceBusy)));
+    send_sync_packets(&name);
+    let mut got = Vec::new();
+    let mut pressure = 0;
+    let start = Instant::now();
+    while got.len() < 7 && start.elapsed() < Duration::from_secs(3) {
+        let stats = input.read(&mut got, 8).unwrap();
+        assert_eq!((stats.dropped, stats.unsupported), (0, 0));
+        pressure += stats.pressure_notifications;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let voice = |kind| {
+        Voice(MidiEvent {
+            group: MidiGroup::ZERO,
+            channel: MidiChannel::new(0).unwrap(),
+            kind,
+        })
+    };
+    let key = NoteKey::new(60).unwrap();
+    assert_eq!(
+        got.iter().map(|e| e.event).collect::<Vec<_>>(),
+        [
+            Sync(MidiSync1::Start),
+            voice(MidiKind::NoteOn {
+                key,
+                velocity: MidiValue::from_u7(64)
+            }),
+            Sync(MidiSync1::Clock),
+            Sync(MidiSync1::SongPosition(SongPosition14::new(257).unwrap())),
+            Sync(MidiSync1::Stop),
+            Sync(MidiSync1::Continue),
+            voice(MidiKind::NoteOff {
+                key,
+                velocity: MidiValue::from_u7(32)
+            })
+        ]
+    );
+    assert!(got.iter().all(
+        |e| Some(e.stamp.domain) == port.info().capabilities.clock_domain
+            && e.stamp.provenance == TimestampProvenance::Carried
+    ));
+    assert!(got.windows(2).all(|w| w[0].stamp.ticks <= w[1].stamp.ticks));
+    eprintln!(
+        "mixed sync: 7; pressure={pressure}; dropped=0; actual MOREDATA observed={}",
+        pressure > 0
+    );
+    input.close();
+    assert!(matches!(
+        input.read(&mut got, 1),
+        Err(DeviceError::StreamInvalidated)
+    ));
+}
+
+#[cfg(windows)]
+#[expect(unsafe_code)]
+fn send_sync_packets(name: &str) {
+    use windows_sys::Win32::Media::Audio::{self, MIDIOUTCAPSW};
+    // SAFETY: WinMM device count has no preconditions.
+    let matches: Vec<_> = (0..unsafe { Audio::midiOutGetNumDevs() })
+        .filter(|&index| {
+            let mut caps = MIDIOUTCAPSW::default();
+            // SAFETY: the out-struct is writable and the supplied size is exact.
+            if unsafe {
+                Audio::midiOutGetDevCapsW(
+                    index as usize,
+                    &raw mut caps,
+                    u32::try_from(size_of::<MIDIOUTCAPSW>()).unwrap(),
+                )
+            } != 0
+            {
+                return false;
+            }
+            let label = caps.szPname;
+            let end = label.iter().position(|&x| x == 0).unwrap_or(label.len());
+            String::from_utf16_lossy(&label[..end]) == name
+        })
+        .collect();
+    assert_eq!(matches.len(), 1);
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: valid out handle, no callback, exactly one close below.
+    assert_eq!(
+        unsafe { Audio::midiOutOpen(&raw mut handle, matches[0], 0, 0, 0) },
+        0
+    );
+    let packets = [
+        0xfa,
+        0x0040_3c90,
+        0xf8,
+        0x0002_01f2,
+        0xfc,
+        0xfb,
+        0x0020_3c80,
+    ];
+    // SAFETY: packed short messages are passed by value while the handle is open.
+    let results = packets.map(|p| unsafe { Audio::midiOutShortMsg(handle, p) });
+    // SAFETY: no long messages, exactly one close for this open.
+    let closed = unsafe { Audio::midiOutClose(handle) };
+    assert_eq!(results, [0; 7]);
+    assert_eq!(closed, 0);
+}
