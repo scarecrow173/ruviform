@@ -13,6 +13,7 @@
 //!
 //! **RT contract:** non-RT only.
 
+mod actions;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -648,6 +649,7 @@ pub struct RvfView {
     /// (Issue #479).
     control_focus: BTreeMap<ComponentKey, FocusHandle>,
     inputs: BTreeMap<ComponentKey, InputEditor>,
+    actions: BTreeMap<ComponentKey, actions::ActionFocus>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -705,6 +707,7 @@ impl RvfView {
             tab_focus: BTreeMap::new(),
             control_focus: BTreeMap::new(),
             inputs: BTreeMap::new(),
+            actions: BTreeMap::new(),
             _subscriptions: Vec::new(),
         };
         view.prime_bounds_registry();
@@ -748,6 +751,7 @@ impl RvfView {
             tab_focus: BTreeMap::new(),
             control_focus: BTreeMap::new(),
             inputs: BTreeMap::new(),
+            actions: BTreeMap::new(),
             _subscriptions: vec![cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.cancel_active_drags(cx);
@@ -960,6 +964,7 @@ impl RvfView {
         self.control_focus.remove(key);
         self.drags.remove(key);
         self.inputs.remove(key);
+        self.actions.remove(key);
     }
 
     // Idempotent even when both the complete update result and the
@@ -968,6 +973,10 @@ impl RvfView {
         match op {
             ProjectionOp::Removed { key } | ProjectionOp::Unmounted { key } => self.forget_key(key),
             ProjectionOp::Updated { key } => {
+                if let Some(state) = self.actions.get_mut(key) {
+                    state.cursor = None;
+                }
+
                 if self.host.input_enabled(key) != Some(true) {
                     self.tab_focus.remove(key);
                 }
@@ -1011,6 +1020,7 @@ impl RvfView {
             self.control_focus.clear();
             self.drags.clear();
             self.inputs.clear();
+            self.actions.clear();
         }
         cx.notify();
     }
@@ -1501,84 +1511,23 @@ impl RvfView {
     fn measured_table_element(
         &mut self,
         spec: &TableSpec,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let key = spec.key.clone();
-        let element = self.table_element(spec, cx).into_any_element();
+        let element = self.table_element(spec, window, cx).into_any_element();
         self.measured_element(key, element)
     }
 
     fn measured_button_element(
         &mut self,
         spec: &ButtonSpec,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let key = spec.key.clone();
-        let element = self.button_element(spec, cx).into_any_element();
+        let element = self.button_element(spec, window, cx).into_any_element();
         self.measured_element(key, element)
-    }
-
-    /// Header row in the dim text color, then data rows. A missing cell
-    /// draws empty in its column so the grid stays aligned. A selectable
-    /// table selects a row on press and marks the displayed selection.
-    fn table_element(&mut self, spec: &TableSpec, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette.clone();
-        let plan = table_plan(spec);
-        let selected = self.host.observe(&spec.key).and_then(|s| s.selected);
-        let row = move |cells: Vec<Option<String>>, color: Hsla| {
-            div()
-                .flex()
-                .flex_row()
-                .border_b_1()
-                .border_color(palette.border)
-                .children(cells.into_iter().map(|cell| {
-                    div()
-                        .flex_grow()
-                        .px(px(palette.space_sm))
-                        .text_color(color)
-                        .child(cell.unwrap_or_default())
-                }))
-        };
-        let mut body = div().flex().flex_col().child(row(
-            plan.header.iter().cloned().map(Some).collect(),
-            self.palette.text_dim,
-        ));
-        for (index, cells) in plan.rows.into_iter().enumerate() {
-            let mut line = row(cells, self.palette.text_primary);
-            if spec.selection.is_some() {
-                let key = spec.key.clone();
-                line = line.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _ev: &MouseDownEvent, _w, cx| {
-                        this.select_row(&key, index, cx);
-                    }),
-                );
-                if selected == Some(index) {
-                    line = line.bg(self.palette.surface_raised);
-                }
-            }
-            body = body.child(line);
-        }
-        body
-    }
-
-    /// Discrete command trigger: a press invokes the button.
-    fn button_element(&mut self, spec: &ButtonSpec, cx: &mut Context<Self>) -> impl IntoElement {
-        let key = spec.key.clone();
-        div()
-            .px(px(self.palette.space_md))
-            .py(px(self.palette.space_sm))
-            .bg(self.palette.surface_raised)
-            .border_1()
-            .border_color(self.palette.border)
-            .text_color(self.palette.text_primary)
-            .child(spec.label.clone())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _ev: &MouseDownEvent, _w, cx| {
-                    this.invoke(&key, cx);
-                }),
-            )
     }
 
     fn input_editor_mut(&mut self, window: &Window) -> Option<&mut InputEditor> {
@@ -1871,8 +1820,8 @@ impl RvfView {
             ComponentSpec::Meter(m) => self.meter_element(m).into_any_element(),
             ComponentSpec::TimeAxis(t) => self.time_axis_element(t).into_any_element(),
             ComponentSpec::Label(l) => self.label_element(l).into_any_element(),
-            ComponentSpec::Table(t) => self.measured_table_element(t, cx),
-            ComponentSpec::Button(b) => self.measured_button_element(b, cx),
+            ComponentSpec::Table(t) => self.measured_table_element(t, window, cx),
+            ComponentSpec::Button(b) => self.measured_button_element(b, window, cx),
             ComponentSpec::Input(i) => self.input_element(i, window, cx).into_any_element(),
             ComponentSpec::Spectrogram(s) => self.spectrogram_element(s).into_any_element(),
             ComponentSpec::NativeSlot(n) => self.native_slot_element(n),
@@ -2027,10 +1976,16 @@ impl Render for RvfView {
                 }
             }),
         );
+        // Hidden tabs and tables that lost selection or their last row
+        // must not retain a focus handle or a stale cursor.
+        for state in self.actions.values_mut() {
+            state.visible = false;
+        }
         let tree = match self.host.spec().map(|s| s.root.clone()) {
             Some(spec) => root.child(self.element_for(&spec, window, cx)),
             None => root,
         };
+        self.actions.retain(|_, state| state.visible);
         self.suppress_unpainted_slots();
         tree
     }
