@@ -32,7 +32,8 @@ use ruviform_ui_theme::{
     StrokeStyle, ThemeResolver, TokenDocument,
 };
 
-const USAGE: &str = "usage: theme-codegen --manifest <path> --out <path> [--check]";
+const USAGE: &str =
+    "usage: theme-codegen --manifest <path> --out <path> [--check] [--strict-input]";
 
 /// codegen が生成する `Theme` の private field・inherent method と衝突しない
 /// ための予約識別子。token path がこれらへ sanitize された場合はエラー。
@@ -57,6 +58,7 @@ struct Args {
     manifest: PathBuf,
     out: PathBuf,
     check: bool,
+    strict_input: bool,
 }
 
 struct ThemeSpec {
@@ -103,12 +105,14 @@ fn parse_args() -> Result<Args, String> {
     let mut manifest = None;
     let mut out = None;
     let mut check = false;
+    let mut strict_input = false;
     let mut iter = env::args().skip(1);
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--manifest" => manifest = Some(PathBuf::from(next_value(&mut iter, "--manifest")?)),
             "--out" => out = Some(PathBuf::from(next_value(&mut iter, "--out")?)),
             "--check" => check = true,
+            "--strict-input" => strict_input = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -123,6 +127,7 @@ fn parse_args() -> Result<Args, String> {
         manifest,
         out,
         check,
+        strict_input,
     })
 }
 
@@ -137,11 +142,18 @@ fn run(args: &Args) -> Result<(), String> {
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let specs = parse_manifest(&args.manifest)?;
+    // Resolve the very same bytes that were inspected, even for documents
+    // shared between several modes. The default path stays fail-fast.
+    let audited = if args.strict_input {
+        inspect_sources(&specs, &manifest_dir)?
+    } else {
+        BTreeMap::new()
+    };
 
     // module 名で sort・衝突検査を兼ねて収集する（emit 順は module 名昇順）。
     let mut modules: BTreeMap<String, ResolvedModule> = BTreeMap::new();
     for spec in &specs {
-        let module = resolve_theme(spec, &manifest_dir)?;
+        let module = resolve_theme(spec, &manifest_dir, &audited)?;
         if modules.contains_key(&module.module) {
             return Err(format!(
                 "theme `{}`: module name `{}` collides with another theme",
@@ -276,19 +288,60 @@ fn required_string(
     Ok(text.to_owned())
 }
 
-fn resolve_theme(spec: &ThemeSpec, manifest_dir: &Path) -> Result<ResolvedModule, String> {
+fn inspect_sources(specs: &[ThemeSpec], dir: &Path) -> Result<BTreeMap<PathBuf, String>, String> {
+    let paths: BTreeSet<_> = specs
+        .iter()
+        .flat_map(|s| s.documents.iter().map(|p| dir.join(p)))
+        .collect();
+    let mut sources = BTreeMap::new();
+    let mut failures = Vec::new();
+    for path in paths {
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        match ruviform_ui_theme::preflight::inspect_document_json(&text) {
+            Ok(findings) => {
+                for finding in findings {
+                    failures.push(format!(
+                        "{}:{}:{:?}",
+                        path.display(),
+                        finding.pointer.escape_debug(),
+                        finding.kind
+                    ));
+                }
+            }
+            Err(e) => failures.push(format!("{}: {e}", path.display())),
+        }
+        sources.insert(path, text);
+    }
+    if !failures.is_empty() {
+        return Err(failures.join("\n"));
+    }
+    Ok(sources)
+}
+
+fn resolve_theme(
+    spec: &ThemeSpec,
+    manifest_dir: &Path,
+    audited: &BTreeMap<PathBuf, String>,
+) -> Result<ResolvedModule, String> {
     let module = module_ident(&spec.name);
     let mut documents = Vec::with_capacity(spec.documents.len());
     for relative in &spec.documents {
         let path = manifest_dir.join(relative);
-        let text = fs::read_to_string(&path).map_err(|e| {
-            format!(
-                "theme `{}`: cannot read document {}: {e}",
-                spec.name,
-                path.display()
-            )
-        })?;
-        let document = TokenDocument::from_json(&text).map_err(|e| {
+        let raw;
+        let text = if let Some(text) = audited.get(&path) {
+            text
+        } else {
+            raw = fs::read_to_string(&path).map_err(|e| {
+                format!(
+                    "theme `{}`: cannot read document {}: {e}",
+                    spec.name,
+                    path.display()
+                )
+            })?;
+            &raw
+        };
+        let document = TokenDocument::from_json(text).map_err(|e| {
             format!(
                 "theme `{}`: invalid document {}: {e}",
                 spec.name,

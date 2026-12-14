@@ -40,6 +40,7 @@
 
 mod doc;
 mod errors;
+pub mod preflight;
 mod registry;
 mod resolve;
 mod snapshot;
