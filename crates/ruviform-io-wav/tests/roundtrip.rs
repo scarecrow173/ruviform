@@ -1070,3 +1070,40 @@ fn rf1171_integer_wire_payloads_match_float_to_integer_oracle() {
         }
     }
 }
+
+#[test]
+fn extensible_writer_preserves_file_roles_and_independent_impulses() {
+    use ruviform_media_core::Fact;
+    use ruviform_media_io::{ContainerObservation, Subformat};
+    let layout = ChannelLayout::FivePointOne;
+    let info = spec(48_000, layout, SampleFormat::S24).stream_info();
+    let mut signals = vec![vec![0.; 6]; 6];
+    for (c, line) in signals.iter_mut().enumerate() {
+        line[c] = 0.5;
+    }
+    let frame = Frame::Audio(AudioFrame::new(
+        buffer_of(48_000, layout, &signals),
+        MediaTimestamp::carried(MediaTime::new(
+            0,
+            SampleRate::new(48_000).unwrap().time_base(),
+        )),
+    ));
+    let (bytes, _) = write_wav(&info, vec![frame]);
+    let observed =
+        ruviform_io_symphonia::open_demuxer_with_wav_observation(Cursor::new(bytes.clone()))
+            .unwrap();
+    let Fact::Known(ContainerObservation::Wav(w)) = observed.container_observation() else {
+        panic!("missing RIFF facts")
+    };
+    let e = w.extensible.get().unwrap();
+    assert_eq!(
+        (e.kind, e.channel_mask, e.valid_bits, e.container_bits),
+        (Subformat::Pcm, 63, 24, 24)
+    );
+    let (_, _, frames, planes) = decode_wav(&bytes);
+    assert_eq!(frames, 6);
+    assert_eq!(planes, signals);
+    for i in 0..6 {
+        assert_eq!(e.checked_role(i, layout).unwrap().bits(), 1 << i);
+    }
+}

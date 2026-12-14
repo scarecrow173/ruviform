@@ -192,3 +192,143 @@ fn sparse_four_gib_seek_and_retry_after_failed_read() {
     assert!(r.read_packet().unwrap().is_none());
     assert_eq!(bytes.load(Relaxed), 176);
 }
+
+fn extended(mask: u32) -> Vec<u8> {
+    let mut b = header(true, 1, false);
+    b.truncate(52);
+    b[20..28].copy_from_slice(&120u64.to_le_bytes());
+    b[28..36].copy_from_slice(&24u64.to_le_bytes());
+    b.extend_from_slice(
+        b"\x28\0\0\0\xfe\xff\x06\0\x80\xbb\0\0\0\x94\x11\0\x18\0\x20\0\x16\0\x18\0",
+    );
+    b.extend_from_slice(&mask.to_le_bytes());
+    b.extend_from_slice(b"\x01\0\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71data\xff\xff\xff\xff");
+    for sample in [-8_388_608i32, -1, 0, 1, 257, 8_388_607] {
+        b.extend_from_slice(&(sample << 8).to_le_bytes());
+    }
+    assert_eq!(b.len(), 128);
+    b
+}
+
+#[test]
+fn extended_rf64_preserves_interleaved_storage() {
+    for (mask, mapped) in [(0x3f, 0x3f), (0x60f, 207)] {
+        let b = extended(mask);
+        let mut r = Reader::open(Cursor::new(b.clone()), 24).unwrap();
+        assert_eq!(r.facts().format.layout.speaker_mask().bits(), mapped);
+        assert_eq!(r.facts().frames, 1);
+        assert_eq!(r.read_packet().unwrap().unwrap().data, &b[104..]);
+        assert!(r.read_packet().unwrap().is_none());
+    }
+}
+
+#[test]
+fn ambiguous_roles_and_nonpcm_preserve_evidence_only() {
+    use ruviform_io_wav::observe_rf64_format;
+    use ruviform_media_io::{OrderStatus, Subformat};
+    for (mask, order) in [
+        (0, OrderStatus::Unspecified),
+        (3, OrderStatus::Conflict),
+        (0x8000_001f, OrderStatus::UnsupportedBits),
+    ] {
+        let mut c = Cursor::new(extended(mask));
+        let (_, ext) = observe_rf64_format(&mut c).unwrap();
+        assert_eq!(c.position(), 0);
+        let e = ext.get().unwrap();
+        assert_eq!(
+            (e.order, e.channel_mask, e.container_bits, e.valid_bits),
+            (order, mask, 32, 24)
+        );
+        assert_eq!(
+            e.declared_layout().unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
+        assert_eq!(
+            Reader::open(c, 24).unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
+    }
+    let mut b = extended(63);
+    b[95] ^= 1;
+    let mut c = Cursor::new(b);
+    let (_, ext) = observe_rf64_format(&mut c).unwrap();
+    let e = ext.get().unwrap();
+    assert_eq!(e.kind, Subformat::Other);
+    assert_eq!(e.raw_guid_le[15], 0x70);
+    assert_eq!(
+        Reader::open(c, 24).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+}
+
+#[test]
+fn extensible_profile_checks_before_any_audio_read() {
+    use ruviform_audio_core::SampleFormat;
+    use ruviform_io_wav::observe_rf64_format;
+    for (at, value) in [
+        (52, 39),
+        (72, 21),
+        (72, 65535),
+        (74, 0),
+        (74, 33),
+        (68, 8),
+        (64, 1),
+    ] {
+        let mut b = extended(63);
+        b[at..at + 2].copy_from_slice(&u16::to_le_bytes(value));
+        let mut c = Cursor::new(b);
+        assert_eq!(
+            observe_rf64_format(&mut c).unwrap().1,
+            Fact::Malformed,
+            "offset {at}"
+        );
+        assert_eq!(
+            Reader::open(c, 24).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+    let mut b = extended(63);
+    b[80] = 3;
+    assert_eq!(
+        Reader::open(Cursor::new(b.clone()), 24).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+    b[74] = 32;
+    let r = Reader::open(Cursor::new(b.clone()), 24).unwrap();
+    assert_eq!(r.facts().format.sample_format, SampleFormat::F32);
+    b[58] = 3;
+    b[70] = 64;
+    b[74] = 64;
+    b[76] = 7;
+    let r = Reader::open(Cursor::new(b.clone()), 24).unwrap();
+    assert_eq!(r.facts().format.sample_format, SampleFormat::F64);
+    b.truncate(95);
+    assert_eq!(
+        Reader::open(Cursor::new(b), 24).unwrap_err().kind(),
+        ErrorKind::UnexpectedEos
+    );
+}
+
+#[test]
+fn fmt_skips_large_odd_extensions_instead_of_reading_them() {
+    use ruviform_media_io::WavFormat;
+    let mut b = extended(63);
+    b[72..74].copy_from_slice(&u16::MAX.to_le_bytes());
+    let f = WavFormat::from_fmt16(b[56..72].try_into().unwrap());
+    let mut extra = Cursor::new(&b[72..96]);
+    assert!(
+        f.read_extensible_fmt(&mut extra, u64::MAX)
+            .unwrap()
+            .get()
+            .is_some()
+    );
+    assert_eq!(extra.position(), 24);
+    // 18 + 65535 bytes of fmt and one pad byte. The pad is not part of cbSize.
+    b[52..56].copy_from_slice(&65553u32.to_le_bytes());
+    b.splice(96..96, std::iter::repeat_n(0x7f, 65514));
+    let size = u64::try_from(b.len() - 8).unwrap();
+    b[20..28].copy_from_slice(&size.to_le_bytes());
+    let mut r = Reader::open(Cursor::new(b.clone()), 24).unwrap();
+    assert_eq!(r.facts().data_start, 65_618);
+    assert_eq!(r.read_packet().unwrap().unwrap().data, &b[65_618..]);
+}

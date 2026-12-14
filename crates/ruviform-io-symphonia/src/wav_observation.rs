@@ -4,8 +4,7 @@
 use ruviform_media_core::Fact;
 use ruviform_media_io::{
     CONTAINER_OBSERVATION_SEMANTICS_VERSION, ContainerObservation, Error, ErrorKind,
-    ExtensibleFacts, MediaSource, OrderStatus, Result, Subformat, WavChunk, WavFormat,
-    WavObservation,
+    ExtensibleFacts, MediaSource, Result, Subformat, WavChunk, WavFormat, WavObservation,
 };
 use std::io::SeekFrom;
 
@@ -44,74 +43,8 @@ pub(super) fn observe(source: &mut dyn MediaSource) -> Result<Fact<ContainerObse
         Err(_) => Fact::Unsupported,
     })
 }
-fn word(b: &[u8], pos: usize) -> u16 {
-    u16::from_le_bytes([b[pos], b[pos + 1]])
-}
 fn dword(b: &[u8], pos: usize) -> u32 {
     u32::from_le_bytes([b[pos], b[pos + 1], b[pos + 2], b[pos + 3]])
-}
-fn read_extensible_fmt(
-    s: &mut dyn MediaSource,
-    f: WavFormat,
-    size: u32,
-) -> Result<Fact<ExtensibleFacts>> {
-    if f.tag != 0xfffe {
-        return Ok(Fact::NotDeclared);
-    }
-    if size < 40 {
-        return Ok(Fact::Malformed);
-    }
-    let mut extra = [0; 24];
-    s.read_exact(&mut extra).map_err(io)?;
-    let cb = word(&extra, 0);
-    if cb < 22 || 18 + u32::from(cb) > size {
-        return Ok(Fact::Malformed);
-    }
-    let valid_bits = word(&extra, 2);
-    let channel_mask = dword(&extra, 4);
-    let mut raw_guid_le = [0; 16];
-    raw_guid_le.copy_from_slice(&extra[8..]);
-    let kind = match &raw_guid_le {
-        b"\x01\0\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71" => Subformat::Pcm,
-        b"\x03\0\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71" => Subformat::IeeeFloat,
-        _ => Subformat::Other,
-    };
-    let container_bits = f.bits_per_sample;
-    if kind != Subformat::Other
-        && (!geometry(f)
-            || valid_bits == 0
-            || valid_bits > container_bits
-            || (kind == Subformat::IeeeFloat
-                && (!matches!(container_bits, 32 | 64) || valid_bits != container_bits)))
-    {
-        return Ok(Fact::Malformed);
-    }
-    let order = if channel_mask == 0 {
-        OrderStatus::Unspecified
-    } else if channel_mask.count_ones() != u32::from(f.channels) {
-        OrderStatus::Conflict
-    } else if channel_mask & !0x63f != 0 {
-        OrderStatus::UnsupportedBits
-    } else {
-        OrderStatus::Declared
-    };
-    Ok(Fact::Known(ExtensibleFacts {
-        raw_guid_le,
-        container_bits,
-        valid_bits,
-        channel_mask,
-        channels: f.channels,
-        kind,
-        order,
-    }))
-}
-fn geometry(f: WavFormat) -> bool {
-    f.channels != 0
-        && f.sample_rate != 0
-        && f.bits_per_sample != 0
-        && f.bits_per_sample.is_multiple_of(8)
-        && u32::from(f.channels) * u32::from(f.bits_per_sample / 8) == u32::from(f.block_align)
-        && f.sample_rate.checked_mul(u32::from(f.block_align)) == Some(f.byte_rate)
 }
 fn frames(f: WavFormat, ext: &Fact<ExtensibleFacts>, size: u32) -> Fact<u64> {
     match f.tag {
@@ -125,7 +58,7 @@ fn frames(f: WavFormat, ext: &Fact<ExtensibleFacts>, size: u32) -> Fact<u64> {
         _ => return Fact::Unsupported,
     }
     let align = u32::from(f.block_align);
-    if !geometry(f) || !size.is_multiple_of(align) {
+    if !f.pcm_geometry_valid() || !size.is_multiple_of(align) {
         return Fact::Malformed;
     }
     Fact::Known(u64::from(size / align))
@@ -183,15 +116,8 @@ fn scan(s: &mut dyn MediaSource, start: u64, end: u64) -> Result<Option<WavObser
             }
             let mut b = [0; 16];
             s.read_exact(&mut b).map_err(io)?;
-            let f = WavFormat {
-                tag: word(&b, 0),
-                channels: word(&b, 2),
-                sample_rate: dword(&b, 4),
-                byte_rate: dword(&b, 8),
-                block_align: word(&b, 12),
-                bits_per_sample: word(&b, 14),
-            };
-            fmt = Some((f, read_extensible_fmt(s, f, size)?));
+            let f = WavFormat::from_fmt16(b);
+            fmt = Some((f, f.read_extensible_fmt(s, u64::from(size)).map_err(io)?));
         } else if &id == b"data" && data.replace(chunks.len()).is_some() {
             return Err(invalid());
         }
@@ -222,6 +148,7 @@ fn scan(s: &mut dyn MediaSource, start: u64, end: u64) -> Result<Option<WavObser
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruviform_media_io::OrderStatus;
     use std::io::{Cursor, Error as IoError, Read, Result as IoResult, Seek};
     fn wav() -> Vec<u8> {
         let mut b=b"RIFF\x38\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x10\0JUNK\x03\0\0\0abc\0data\x08\0\0\0".to_vec();
@@ -409,6 +336,17 @@ mod tests {
                         2_147_483_392.0
                     ]
                 );
+                for (stored, x) in
+                    audio
+                        .samples()
+                        .iter()
+                        .zip([-8_388_608i32, -1, 0, 1, 257, 8_388_607])
+                {
+                    assert_eq!(
+                        (*stored / 2_147_483_648.).to_bits(),
+                        (f64::from(x) / 8_388_608.).to_bits()
+                    );
+                }
                 if raw == 0 {
                     assert_eq!(e.order, OrderStatus::Unspecified);
                     assert!(e.checked_role(0, audio.format().layout).is_err());

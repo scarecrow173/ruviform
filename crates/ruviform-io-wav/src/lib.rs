@@ -73,7 +73,7 @@ pub use encoder::WavEncoder;
 pub use muxer::{BoxedWavMuxer, WavMuxer, WavReceipt, open_boxed_muxer};
 pub use native_f64::NativeF64WavWriter;
 #[cfg(feature = "rf64-read")]
-pub use rf64_reader::{Rf64Facts, Rf64PcmReader};
+pub use rf64_reader::{Rf64Facts, Rf64PcmReader, observe_rf64_format};
 pub use size::{WavContainer, WavSizePlan, WavWriteOptions, plan_wav};
 
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};

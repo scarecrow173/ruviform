@@ -494,6 +494,108 @@ pub struct WavFormat {
     /// Container bits per sample.
     pub bits_per_sample: u16,
 }
+fn word(b: &[u8], pos: usize) -> u16 {
+    u16::from_le_bytes([b[pos], b[pos + 1]])
+}
+fn dword(b: &[u8], pos: usize) -> u32 {
+    u32::from_le_bytes([b[pos], b[pos + 1], b[pos + 2], b[pos + 3]])
+}
+
+impl WavFormat {
+    /// Parse only the fixed sixteen-byte prefix in wire order. No validity
+    /// or decoding capability is implied by these declarations.
+    #[must_use]
+    pub fn from_fmt16(b: [u8; 16]) -> Self {
+        Self {
+            tag: word(&b, 0),
+            channels: word(&b, 2),
+            sample_rate: dword(&b, 4),
+            byte_rate: dword(&b, 8),
+            block_align: word(&b, 12),
+            bits_per_sample: word(&b, 14),
+        }
+    }
+
+    /// Whether non-zero PCM dimensions, alignment and byte rate agree.
+    /// Does not classify the subformat or assign speakers.
+    #[must_use]
+    pub fn pcm_geometry_valid(self) -> bool {
+        self.channels != 0
+            && self.sample_rate != 0
+            && self.bits_per_sample != 0
+            && self.bits_per_sample.is_multiple_of(8)
+            && u32::from(self.channels) * u32::from(self.bits_per_sample / 8)
+                == u32::from(self.block_align)
+            && self.sample_rate.checked_mul(u32::from(self.block_align)) == Some(self.byte_rate)
+    }
+
+    /// Non-RT: inspect an already bounded fmt body, starting immediately
+    /// after its 16-byte prefix. `size` is the whole body excluding padding.
+    /// Reads at most 24 bytes. The scanner must skip the remaining bytes
+    /// and padding itself. Unknown GUIDs retain only raw evidence.
+    ///
+    /// # Errors
+    /// A source read failed. Invalid declarations are `Fact::Malformed`.
+    pub fn read_extensible_fmt(
+        self,
+        s: &mut (impl std::io::Read + ?Sized),
+        size: u64,
+    ) -> std::io::Result<Fact<ExtensibleFacts>> {
+        if size < 16 {
+            return Ok(Fact::Malformed);
+        }
+        if self.tag != 0xfffe {
+            return Ok(Fact::NotDeclared);
+        }
+        if size < 40 {
+            return Ok(Fact::Malformed);
+        }
+        let mut extra = [0; 24];
+        s.read_exact(&mut extra)?;
+        let cb = word(&extra, 0);
+        if cb < 22 || 18 + u64::from(cb) > size {
+            return Ok(Fact::Malformed);
+        }
+        let valid_bits = word(&extra, 2);
+        let channel_mask = dword(&extra, 4);
+        let mut raw_guid_le = [0; 16];
+        raw_guid_le.copy_from_slice(&extra[8..]);
+        let kind = match &raw_guid_le {
+            b"\x01\0\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71" => Subformat::Pcm,
+            b"\x03\0\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71" => Subformat::IeeeFloat,
+            _ => Subformat::Other,
+        };
+        let container_bits = self.bits_per_sample;
+        if kind != Subformat::Other
+            && (!self.pcm_geometry_valid()
+                || valid_bits == 0
+                || valid_bits > container_bits
+                || (kind == Subformat::IeeeFloat
+                    && (!matches!(container_bits, 32 | 64) || valid_bits != container_bits)))
+        {
+            return Ok(Fact::Malformed);
+        }
+        let order = if channel_mask == 0 {
+            OrderStatus::Unspecified
+        } else if channel_mask.count_ones() != u32::from(self.channels) {
+            OrderStatus::Conflict
+        } else if channel_mask & !0x63f != 0 {
+            OrderStatus::UnsupportedBits
+        } else {
+            OrderStatus::Declared
+        };
+        Ok(Fact::Known(ExtensibleFacts {
+            raw_guid_le,
+            container_bits,
+            valid_bits,
+            channel_mask,
+            channels: self.channels,
+            kind,
+            order,
+        }))
+    }
+}
+
 /// Full 16-byte GUID classification, not only its first word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -537,6 +639,35 @@ pub struct ExtensibleFacts {
     pub order: OrderStatus,
 }
 impl ExtensibleFacts {
+    /// File layout for a supported declaration; not proof of decoder or
+    /// hardware routing. A zero or conflicting mask never implies a layout.
+    ///
+    /// # Errors
+    /// Unknown subformat, missing or inconsistent declarations, unsupported roles.
+    pub fn declared_layout(self) -> crate::Result<ruviform_audio_core::ChannelLayout> {
+        use crate::{Error, ErrorKind};
+        use ruviform_audio_core::{ChannelLayout, SpeakerMask};
+        let raw = self.channel_mask;
+        let unsupported = || Error::from_kind(ErrorKind::Unsupported);
+        if self.kind == Subformat::Other
+            || self.order != OrderStatus::Declared
+            || raw & !0x63f != 0
+            || raw.count_ones() != u32::from(self.channels)
+        {
+            return Err(unsupported());
+        }
+        let mapped = (raw & 0x3f) | ((raw & 0x600) >> 3);
+        Ok(match mapped {
+            4 => ChannelLayout::Mono,
+            3 => ChannelLayout::Stereo,
+            0x33 => ChannelLayout::Quad,
+            0x3f => ChannelLayout::FivePointOne,
+            0xff => ChannelLayout::SevenPointOne,
+            bits => {
+                ChannelLayout::custom(SpeakerMask::from_bits(bits)).map_err(|_| unsupported())?
+            }
+        })
+    }
     /// Strict mapping of one file channel to a decoded speaker role. File and
     /// RF channel indices follow their respective ascending mask bit orders.
     /// No remapping is applied to sample buffers.
@@ -554,14 +685,8 @@ impl ExtensibleFacts {
             return Err(Error::from_kind(ErrorKind::InvalidValue));
         }
         let unsupported = || Error::from_kind(ErrorKind::Unsupported);
-        let raw = self.channel_mask;
-        let mapped = (raw & 0x3f) | ((raw & 0x600) >> 3);
-        if self.kind == Subformat::Other
-            || self.order != OrderStatus::Declared
-            || raw & !0x63f != 0
-            || raw.count_ones() != u32::from(self.channels)
-            || mapped != decoded.speaker_mask().bits()
-        {
+        let mapped = self.declared_layout()?.speaker_mask().bits();
+        if mapped != decoded.speaker_mask().bits() {
             return Err(unsupported());
         }
         let bit = (0..8)
