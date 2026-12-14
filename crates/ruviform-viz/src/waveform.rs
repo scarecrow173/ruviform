@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use ruviform_exec::CancellationToken;
 
-use crate::source::{WaveformInfo, WaveformSource};
+use crate::source::{PcmBlock, WaveformInfo, WaveformSource};
 use crate::{Result, VizError};
 
 /// One LOD bucket: statistics over a covered sample range.
@@ -175,12 +175,56 @@ impl Default for LodConfig {
     }
 }
 
+fn level_width(base: u64, index: usize) -> Result<u64> {
+    let scale = 1_u64
+        .checked_shl(u32::try_from(index).map_err(|_| VizError::Invalid("levels"))?)
+        .ok_or(VizError::Invalid("levels"))?;
+    base.checked_mul(scale).ok_or(VizError::Invalid("levels"))
+}
+
+// Called only for checked [start, start + span], i <= bins, bins > 0.
+// Products of u64 and 32/64-bit usize fit u128, and the quotient <= span.
+#[expect(clippy::cast_possible_truncation)]
+fn edge(start: u64, span: u64, i: usize, bins: usize) -> u64 {
+    start + ((u128::from(span) * i as u128).div_ceil(bins as u128) as u64)
+}
+
+fn bin_index(offset: u64, span: u64, bins: usize) -> usize {
+    // offset < span, so even at u64::MAX the result is strictly below bins.
+    (u128::from(offset) * bins as u128 / u128::from(span)) as usize
+}
+
+fn capacity<T>(n: usize) -> Result<Vec<T>> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(n)
+        .map_err(|_| VizError::Invalid("capacity"))?;
+    Ok(values)
+}
+
+fn read_block(
+    source: &dyn WaveformSource,
+    at: u64,
+    len: usize,
+    channels: usize,
+) -> Result<PcmBlock> {
+    let total = len
+        .checked_mul(channels)
+        .ok_or(VizError::Invalid("samples"))?;
+    std::alloc::Layout::array::<f64>(total).map_err(|_| VizError::Invalid("samples"))?;
+    let block = source.read(at, len)?;
+    if block.start != at || block.frames != len || block.samples.len() != total {
+        return Err(VizError::Source("inconsistent PCM block".into()));
+    }
+    Ok(block)
+}
+
 impl LodConfig {
     /// Validates the parameters.
     ///
     /// # Errors
     /// [`VizError::Invalid`] on `base_bucket == 0`, `levels == 0` or
-    /// `read_chunk == 0`.
+    /// `read_chunk == 0`, or a non-representable level width.
     pub fn validate(&self) -> Result<()> {
         if self.base_bucket == 0 {
             return Err(VizError::Invalid("base_bucket"));
@@ -191,17 +235,21 @@ impl LodConfig {
         if self.read_chunk == 0 {
             return Err(VizError::Invalid("read_chunk"));
         }
+        level_width(self.base_bucket, self.levels - 1)?;
         Ok(())
     }
 
     /// A config whose coarsest level keeps at most `top_target` buckets
     /// for `frames` — level count grows with input length instead of
-    /// being fixed.
+    /// being fixed. Best effort: stop at the largest representable width.
     #[must_use]
     pub fn fit(frames: u64, top_target: u64) -> Self {
         let mut cfg = Self::default();
         let target = top_target.max(1);
-        while cfg.levels < 62 && frames.div_ceil(cfg.base_bucket << (cfg.levels - 1)) > target {
+        while let Ok(width) = level_width(cfg.base_bucket, cfg.levels - 1) {
+            if frames.div_ceil(width) <= target || width.checked_mul(2).is_none() {
+                break;
+            }
             cfg.levels += 1;
         }
         cfg
@@ -246,7 +294,16 @@ impl WaveformLod {
         let base = cfg.base_bucket;
         let n_base =
             usize::try_from(info.frames.div_ceil(base)).map_err(|_| VizError::Invalid("frames"))?;
-        let mut accs: Vec<Vec<Acc>> = vec![vec![Acc::default(); n_base]; info.channels];
+        let elements = n_base
+            .checked_mul(info.channels)
+            .ok_or(VizError::Invalid("frames"))?;
+        std::alloc::Layout::array::<Acc>(elements).map_err(|_| VizError::Invalid("frames"))?;
+        let mut accs = capacity(info.channels)?;
+        for _ in 0..info.channels {
+            let mut channel = capacity(n_base)?;
+            channel.resize(n_base, Acc::default());
+            accs.push(channel);
+        }
 
         let mut start = 0u64;
         let total_reads = info.frames.div_ceil(cfg.read_chunk).max(1);
@@ -257,15 +314,8 @@ impl WaveformLod {
             }
             let want =
                 usize::try_from((info.frames - start).min(cfg.read_chunk)).unwrap_or(usize::MAX);
-            let block = src.read(start, want)?;
             let ch = info.channels;
-            if block.samples.len() < block.frames * ch {
-                return Err(VizError::Source(format!(
-                    "short block: {} samples for {} frames x {ch} ch",
-                    block.samples.len(),
-                    block.frames
-                )));
-            }
+            let block = read_block(src, start, want, ch)?;
             for (i, &v) in block.samples.iter().enumerate() {
                 let frame = block.start + (i / ch) as u64;
                 accs[i % ch][(frame / base) as usize].push(v);
@@ -280,14 +330,17 @@ impl WaveformLod {
         // Coarser levels merge adjacent bucket pairs.
         let mut levels = Vec::with_capacity(cfg.levels);
         let mut current = accs;
-        for _ in 0..cfg.levels {
+        for index in 0..cfg.levels {
             levels.push(LodLevel {
-                samples_per_bucket: base << (levels.len() as u64),
+                samples_per_bucket: level_width(base, index)?,
                 channels: current
                     .iter()
                     .map(|c| c.iter().map(Acc::bucket).collect())
                     .collect(),
             });
+            if index + 1 == cfg.levels {
+                break;
+            }
             current = current
                 .iter()
                 .map(|c| {
@@ -432,6 +485,7 @@ impl WaveformSeries {
         if bins == 0 {
             return Err(VizError::Invalid("bins"));
         }
+        std::alloc::Layout::array::<ViewBin>(bins).map_err(|_| VizError::Invalid("bins"))?;
         let frames = info.frames;
         let end = end.min(frames);
         let start = start.min(end);
@@ -447,6 +501,7 @@ impl WaveformSeries {
         }
         let spp = span as f64 / bins as f64;
         if let Some(lod) = &self.lod
+            && lod.info() == &info
             && let Some(i) = lod.best_level(spp)
         {
             return Ok(Self::view_lod(channel, start, span, bins, &lod.levels()[i]));
@@ -471,8 +526,8 @@ impl WaveformSeries {
             .map(|i| {
                 // Ceil edges match the direct path's sample→bin rule
                 // `floor((f-start)*bins/span)` even when span < bins.
-                let s = start + (span * i as u64).div_ceil(bins as u64);
-                let e = start + (span * (i as u64 + 1)).div_ceil(bins as u64);
+                let s = edge(start, span, i, bins);
+                let e = edge(start, span, i + 1, bins);
                 let mut acc = Acc::default();
                 if s < e {
                     let first = (s / spb) as usize;
@@ -496,7 +551,6 @@ impl WaveformSeries {
 
     /// Direct path: stream the range in `read_chunk` blocks and fold
     /// every sample into its output bin.
-    #[expect(clippy::cast_possible_truncation)]
     fn view_direct(
         &self,
         channel: usize,
@@ -505,26 +559,24 @@ impl WaveformSeries {
         bins: usize,
     ) -> Result<Vec<ViewBin>> {
         let channels = self.source.info().channels;
-        let mut accs = vec![Acc::default(); bins];
+        let mut accs = capacity(bins)?;
+        accs.resize(bins, Acc::default());
         let end = start + span;
         let mut at = start;
         while at < end {
             let want = usize::try_from((end - at).min(self.read_chunk)).unwrap_or(usize::MAX);
-            let block = self.source.read(at, want)?;
-            if block.frames == 0 {
-                break;
-            }
+            let block = read_block(self.source.as_ref(), at, want, channels)?;
             for i in 0..block.frames {
                 let frame = block.start + i as u64;
-                let b = (((frame - start) * bins as u64) / span) as usize;
-                accs[b.min(bins - 1)].push(block.samples[i * channels + channel]);
+                let b = bin_index(frame - start, span, bins);
+                accs[b].push(block.samples[i * channels + channel]);
             }
             at = block.start + block.frames as u64;
         }
         Ok((0..bins)
             .map(|i| ViewBin {
-                start: start + (span * i as u64).div_ceil(bins as u64),
-                end: start + (span * (i as u64 + 1)).div_ceil(bins as u64),
+                start: edge(start, span, i, bins),
+                end: edge(start, span, i + 1, bins),
                 bucket: accs[i].bucket(),
             })
             .collect())
@@ -657,5 +709,73 @@ mod tests {
             WaveformLod::build(src.as_ref(), &cfg, Some(&token), None),
             Err(VizError::Cancelled)
         ));
+    }
+}
+
+#[cfg(test)]
+mod limits {
+    use super::*;
+
+    #[test]
+    fn fit_reaches_only_representable_widths() {
+        for target in 0..=2 {
+            let cfg = LodConfig::fit(u64::MAX, target);
+            assert_eq!(cfg.levels, 56);
+            assert_eq!(cfg.base_bucket << (cfg.levels - 1), 1 << 63);
+            cfg.validate().unwrap();
+        }
+        assert_eq!(LodConfig::fit(0, 0), LodConfig::default());
+        for (base_bucket, levels) in [(256, 57), (1 << 63, 2), (3, 64), (1, usize::MAX)] {
+            assert!(matches!(
+                LodConfig {
+                    base_bucket,
+                    levels,
+                    read_chunk: 1
+                }
+                .validate(),
+                Err(VizError::Invalid("levels"))
+            ));
+        }
+        let src = crate::SliceWaveform::new(48_000, 1, vec![1.0; 9]).unwrap();
+        let levels = WaveformLod::build(
+            &src,
+            &LodConfig {
+                base_bucket: 3,
+                levels: 4,
+                read_chunk: 2,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(
+            levels
+                .levels()
+                .iter()
+                .map(|l| l.samples_per_bucket)
+                .eq([3, 6, 12, 24])
+        );
+    }
+
+    #[test]
+    fn wide_edges_agree_with_assignment() {
+        let e = [
+            0,
+            6_148_914_691_236_517_205,
+            12_297_829_382_473_034_410,
+            u64::MAX,
+        ];
+        for i in 0..3 {
+            assert_eq!(edge(0, u64::MAX, i, 3), e[i]);
+            assert_eq!(edge(0, u64::MAX, i + 1, 3), e[i + 1]);
+            assert_eq!(bin_index(e[i], u64::MAX, 3), i);
+            assert_eq!(bin_index(e[i + 1] - 1, u64::MAX, 3), i);
+        }
+        let src = Arc::new(crate::SliceWaveform::new(1, 1, vec![0.0]).unwrap());
+        assert!(
+            WaveformSeries::on_demand(src)
+                .view(0, 0, 1, usize::MAX)
+                .is_err()
+        );
     }
 }
