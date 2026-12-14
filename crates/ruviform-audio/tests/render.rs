@@ -1361,3 +1361,61 @@ fn collect_plan_on_abort() {
         assert!(weak.upgrade().is_none());
     }
 }
+
+#[test]
+fn offline_matrix_matches_realtime_oracle() {
+    use ruviform_audio::typed::{ChannelMatrixProcessor, MatrixBudget, MatrixRow, Tap};
+    // Scope the offline attestation to this fixture, not all caller matrices.
+    struct Tested(ChannelMatrixProcessor);
+    impl GraphProcessor for Tested {
+        fn io_geometry(&self) -> ruviform_audio::typed::ProcessorIoGeometry {
+            self.0.io_geometry()
+        }
+        fn offline_support(&self) -> OfflineRenderSupport {
+            OfflineRenderSupport::Verified
+        }
+        fn process(&mut self, io: &mut NodeIo<'_>, ctx: &RtContext) {
+            self.0.process(io, ctx);
+        }
+    }
+    let format = common::fmt(48_000, ChannelLayout::Stereo);
+    let rows = [0.5, -0.5]
+        .map(|gain| MatrixRow::Sum(vec![Tap { src: 0, gain: 0.5 }, Tap { src: 1, gain }]));
+    let matrix = ChannelMatrixProcessor::prepare(
+        format,
+        format,
+        &rows,
+        MatrixBudget {
+            max_frames: 768,
+            max_inputs: 2,
+            max_outputs: 2,
+            max_taps: 4,
+            max_macs_per_block: 3072,
+        },
+    )
+    .unwrap();
+    assert_eq!(matrix.offline_support(), OfflineRenderSupport::Unknown);
+    let c = chain();
+    let mut p = prepared(&c, Tested(matrix));
+    let mut t = transport::<u32>(2);
+    play_at(&mut t, 0);
+    let (_scratch, dest) = Scratch::new("matrix");
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    render(
+        &mut p,
+        &mut t,
+        &spec(&c, (0, 3), TailSpec::None, (0, 3), 3),
+        &mut SignalFeeder {
+            data: vec![vec![1., 0., 1.], vec![0., 1., -1.]],
+        },
+        capture_output(&dest, Arc::clone(&captured), NO_OVERWRITE),
+        &Progress::new(),
+        &CancellationToken::new(),
+        &mut no_events,
+    )
+    .unwrap();
+    assert_eq!(
+        captured.lock().unwrap().planes,
+        vec![vec![0.5, 0.5, 0.], vec![0.5, -0.5, 1.]]
+    );
+}
