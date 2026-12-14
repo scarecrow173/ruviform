@@ -1631,7 +1631,7 @@ mod attach_integration {
         let g = Validator::validate(&b.build()).expect("graph validates");
 
         let compiler_config = CompilerConfig {
-            max_frames: BLOCK,
+            max_frames: usize::try_from(cfg.bounds.max_frames).unwrap(),
             alignment: DEFAULT_ALIGNMENT,
             max_slots: 64,
             max_channels: 8,
