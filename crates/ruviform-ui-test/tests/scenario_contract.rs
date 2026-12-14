@@ -820,3 +820,37 @@ fn submit_text_reject_does_not_replace_pending() {
     let target = gui.resolve_target(&TargetQuery::new(window, view)).unwrap();
     text_fixture::exercise(&mut gui, &target);
 }
+
+#[path = "support/transport.rs"]
+mod transport;
+
+#[test]
+fn transport_structure_and_semantic_command_are_reproducible() {
+    let run = |reject| {
+        let view = ViewInstanceId::new(7).unwrap();
+        let mut gui = FakeGuiTest::new();
+        let w = gui.open_window();
+        gui.mount_view(w, view, transport::spec()).unwrap();
+        gui.settle().unwrap();
+        let q = TargetQuery::new(w, view);
+        let old = gui.resolve_target(&q).unwrap();
+        let trace = transport::exercise(&mut gui, &q, reject);
+        let key = key("transport_play");
+        gui.detach_view(w, view, "transfer").unwrap();
+        assert!(matches!(
+            gui.invoke(&old, &key),
+            Err(ScenarioError::StaleGeneration { .. })
+        ));
+        gui.mount_view(w, view, transport::spec()).unwrap();
+        assert!(matches!(
+            gui.invoke(&old, &key),
+            Err(ScenarioError::StaleEpoch { .. })
+        ));
+        gui.settle().unwrap();
+        assert_eq!(gui.drain_intents().len(), 0);
+        trace
+    };
+    for reject in [false, true] {
+        assert_eq!(run(reject), run(reject));
+    }
+}

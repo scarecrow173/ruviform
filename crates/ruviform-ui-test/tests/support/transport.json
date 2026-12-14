@@ -1,0 +1,12 @@
+{
+  "root": {
+    "type": "button",
+    "key": "transport_play",
+    "label": "Play",
+    "target": "transport",
+    "action": "play",
+    "params": {"from":480},
+    "visual": {"error":null},
+    "a11y": {}
+  }
+}
