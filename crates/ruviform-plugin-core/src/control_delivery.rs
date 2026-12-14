@@ -2326,6 +2326,7 @@ mod tests {
         // All eleven possible cuts inside a twelve-frame window. Neither
         // the interpolation nor the signed floor oracle calls production code.
         let mut compared = 0;
+        let mut order = vec![0; crate::MERGE_ORDER_SCRATCH_U16_LEN];
         for (start, t) in [(0_i64, 13_i64), (-32, -3)] {
             for stride in [1_u32, 8] {
                 for law in [ControlInterpolation::Linear, ControlInterpolation::Step] {
@@ -2382,9 +2383,13 @@ mod tests {
                             );
                             let mut out = priming_scratch::<16>();
                             let mut src = [0_u8; 16];
-                            let merged =
-                                crate::merge_call_events(&d.merge_sources(), &mut out, &mut src)
-                                    .unwrap();
+                            let merged = crate::merge_call_events(
+                                &d.merge_sources(),
+                                &mut out,
+                                &mut src,
+                                &mut order,
+                            )
+                            .unwrap();
                             assert_eq!(merged.truncated, 0);
                             let mut iter = merged.events.iter().peekable();
                             let mut held = None;
@@ -2446,8 +2451,14 @@ mod tests {
         let sources = delivery.merge_sources();
         let mut merge_out = priming_scratch::<16>();
         let mut src_scratch = [0_u8; 16];
-        let outcome = crate::merge_call_events(&sources, &mut merge_out, &mut src_scratch)
-            .expect("two bounded sources");
+        let mut order_scratch = vec![0u16; crate::MERGE_ORDER_SCRATCH_U16_LEN];
+        let outcome = crate::merge_call_events(
+            &sources,
+            &mut merge_out,
+            &mut src_scratch,
+            &mut order_scratch,
+        )
+        .expect("two bounded sources");
         assert_eq!(outcome.truncated, 0);
         let offset_zero: Vec<Event> = outcome
             .events

@@ -44,15 +44,15 @@ use ruviform_media_core::{
     TransportStatus,
 };
 use ruviform_plugin_core::{
-    BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, ControlChunkCallScratch,
-    ControlChunkPlan, ControlInterpolation, ControlShape, Event, EventKind, EventList,
-    FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1, FrameRingDiagnosticsRecord,
-    FrameRingEndpointIdentity, HostInput, HostOutput, ParamEvent, ParamId, ParamValue,
-    ResolvedControlSegment, TransportInfo, materialize_control_chunk_call,
+    BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, CapabilityGeneration,
+    ControlChunkCallScratch, ControlChunkPlan, ControlInterpolation, ControlShape, Event,
+    EventKind, EventList, FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1, FrameRingDiagnosticsRecord,
+    FrameRingEndpointIdentity, HostInput, HostOutput, MERGE_ORDER_SCRATCH_U16_LEN, ParamEvent,
+    ParamId, ParamValue, ResolvedControlSegment, TransportInfo, materialize_control_chunk_call,
 };
 use ruviform_plugin_core::{
-    build_call_event_list, call_transport_info, calls_for_span, chase_span_events,
-    merge_call_events, sort_events_by_frame_offset,
+    ChaseStats, build_call_event_list, call_transport_info, calls_for_span, chase_span_events,
+    merge_call_events_with_generated_sources, sort_events_by_frame_offset,
 };
 use ruviform_plugin_host::{HostError, PluginEndpoint};
 use ruviform_rt::RtContext;
@@ -66,7 +66,7 @@ use crate::control::{
 };
 use crate::input::InputStage;
 use crate::status::{Counter, NodeStatus};
-use crate::vault::{ChunkPlanVault, PlanVault};
+use crate::vault::{ChunkPlanVault, PlanVault, PlanVaultInstallRejection};
 
 /// Maximum buses of one direction the node can present — matches the
 /// wire bound (`WIRE_MAX_CHANNELS`/`WIRE_MAX_FRAMES` family).
@@ -217,7 +217,7 @@ pub fn buses_from_specs(spec: &NodeSpec) -> Vec<BusDescriptor> {
 type SpanCtxKey = (
     ClockEpochId,
     TransportGeneration,
-    PlanGeneration,
+    Option<PlanGeneration>,
     LoopOccurrence,
 );
 
@@ -259,6 +259,8 @@ struct CallSink<'a, 'io> {
     /// Merge-output provenance scratch — each emitted event's source
     /// index (the note-off-priority collision pass's input).
     src_scratch: &'a mut [u8],
+    /// Explicit fixed-size ordering solver scratch for the merge.
+    order_scratch: &'a mut [u16],
     /// `NoteLedger::drain_evicted` emission scratch (`MidiEvent`s) —
     /// synthetic offs owed by capacity-evicted keys.
     evict_midi: &'a mut [MidiEvent],
@@ -269,10 +271,6 @@ struct CallSink<'a, 'io> {
     /// Delivered-note tracker — fed from the merged list each call,
     /// released on transport discontinuity.
     ledger: &'a mut NoteLedger,
-    /// The active plan for span chase — snapshotted before
-    /// `run_callback`; a mid-callback install leaves it conservatively
-    /// stale (generation gating then yields an empty chase set).
-    plan: Option<&'a TransportPlan<EventKind>>,
     /// Last *deliverable* span's context identity plus the position
     /// its successor was expected to start at — the discontinuity
     /// detector's memory, persisted across callbacks. Identity alone
@@ -296,9 +294,9 @@ struct CallSink<'a, 'io> {
     /// stale param eventを落とした後の plan source用 scratch。
     gate_scratch: &'a mut [Event],
     /// The active [`ControlChunkPlan`], when one is installed —
-    /// snapshot-cloned at callback head like `plan` (the vault holds
-    /// a reference, so this clone's drop never runs the plan
-    /// destructor on the RT path).
+    /// snapshot-cloned at callback head (the chunk vault holds a
+    /// reference, so this clone's drop never runs the plan destructor
+    /// on the RT path).
     chunk_plan: Option<&'a ControlChunkPlan>,
     /// `materialize_control_chunk_call` resolved-segment scratch —
     /// [`CHUNK_PLAN_MAX_SEGMENTS`] slots, sized at attach.
@@ -482,6 +480,16 @@ impl SpanSink<EventKind> for CallSink<'_, '_> {
         events: &[ScheduledEvent<EventKind>],
         musical: MusicalTimeSource<'_>,
     ) {
+        self.span_with_plan(span, events, musical, None);
+    }
+
+    fn span_with_plan(
+        &mut self,
+        span: &TransportSpan,
+        events: &[ScheduledEvent<EventKind>],
+        musical: MusicalTimeSource<'_>,
+        active_plan: Option<&TransportPlan<EventKind>>,
+    ) {
         let span_start = match span.start.checked_offset(self.callback_start) {
             Some(off) => usize::try_from(off).unwrap_or(usize::MAX),
             // A span outside the callback window is a scheduler bug —
@@ -515,7 +523,8 @@ impl SpanSink<EventKind> for CallSink<'_, '_> {
         // position — release every tracked note at the span's first
         // call, then chase the plan prefix for notes spanning the new
         // position so a seek/loop entry mid-note re-fires it.
-        let (release_n, chase_n) = self.prepare_discontinuity(&span.ctx, span.frames());
+        let (release_n, chase_n) =
+            self.prepare_discontinuity(&span.ctx, span.frames(), active_plan);
         for chunk in 0..partition.chunks() {
             let (rel, len_u32) = partition.chunk(chunk);
             let buf_off = span_start + usize::try_from(rel).unwrap_or(usize::MAX);
@@ -581,11 +590,15 @@ impl CallSink<'_, '_> {
         &mut self,
         ctx: &ruviform_media_core::SpanContext,
         span_frames: u32,
+        active_plan: Option<&TransportPlan<EventKind>>,
     ) -> (usize, usize) {
+        // None -> Some(0) is a real install even though the numeric
+        // context generation stays zero on both sides of the boundary.
+        let active_plan = active_plan.filter(|plan| plan.generation == ctx.plan_generation);
         let ctx_key: SpanCtxKey = (
             ctx.clock_epoch,
             ctx.transport_generation,
-            ctx.plan_generation,
+            active_plan.map(|plan| plan.generation),
             ctx.occurrence,
         );
         // The next continuous span must start where this span's
@@ -616,15 +629,20 @@ impl CallSink<'_, '_> {
         // phantom notes); count with chase loss.
         let mut overflow = emitted - release_n;
         let mut chase_n = 0usize;
-        // Chase only when the snapshot IS the live plan — a
-        // mid-callback install leaves the snapshot stale, and chasing
-        // it would re-fire a retired plan's notes.
-        if let Some(plan) = self.plan
-            && plan.generation == ctx.plan_generation
-        {
+        // A vault entry is only a keep-alive, not proof of activation:
+        // it may be queued for a future span or rejected by staging.
+        if let Some(plan) = active_plan {
             let (chased, stats) = chase_span_events(plan, ctx, &mut *self.chase_scratch);
             chase_n = chased.len();
-            overflow += stats.truncated + stats.untracked + usize::from(stats.incomplete);
+            overflow += stats.truncated
+                + stats.untracked
+                + stats.controller_untracked
+                + usize::from(stats.incomplete);
+            if stats.duplicate_pitch_collapsed > 0 {
+                self.emit(NodeReport::ChaseDuplicatePitchCollapsed {
+                    collapsed: u64::try_from(stats.duplicate_pitch_collapsed).unwrap_or(u64::MAX),
+                });
+            }
             self.status
                 .bump_by(Counter::NotesChased, stats.chased as u64);
         }
@@ -692,18 +710,33 @@ impl CallSink<'_, '_> {
     /// Merges the ordered call sources into the call scratch.
     /// Over-budget scratch is defined truncation inside the merge —
     /// the retained prefix is delivered and the shortfall is counted
-    /// on [`Counter::EventMergeTruncated`]; `TooManySources` is the
-    /// only rejection and yields an empty delivery plus `overflow`.
+    /// on [`Counter::EventMergeTruncated`]. Solver overflow is not
+    /// event loss: oversized constrained same-offset runs remain in
+    /// stable order and are counted on
+    /// [`Counter::EventMergeOrderingOverflow`]. Merge API rejections
+    /// are unreachable with the node's fixed source count/scratch but
+    /// still fail closed to empty delivery plus `overflow`.
     ///
     /// **RT contract:** RT-suitable — bounded, no allocation.
     fn merge_window<'a>(
         sources: &[&[Event]],
         scratch: &'a mut [Event],
         src_scratch: &mut [u8],
+        order_scratch: &mut [u16],
         status: &NodeStatus,
         overflow: &mut bool,
     ) -> &'a mut [Event] {
-        if let Ok(outcome) = merge_call_events(sources, scratch, src_scratch) {
+        // Source bits 0..=2 are bridge-synthesized eviction, release, and
+        // chase streams. Plan/chunk/live sources are authored input whose
+        // same-source causal order the merge must not cross.
+        const GENERATED_SOURCES: u32 = (1 << 0) | (1 << 1) | (1 << 2);
+        if let Ok(outcome) = merge_call_events_with_generated_sources(
+            sources,
+            GENERATED_SOURCES,
+            scratch,
+            src_scratch,
+            order_scratch,
+        ) {
             if outcome.truncated > 0 {
                 // Partial delivery still ran — the incident is
                 // reported like any event-window loss; the amount
@@ -711,6 +744,16 @@ impl CallSink<'_, '_> {
                 *overflow = true;
                 status.bump_by(Counter::EventMergeTruncated, outcome.truncated as u64);
             }
+            if outcome.ordering_overflow > 0 {
+                status.bump_by(
+                    Counter::EventMergeOrderingOverflow,
+                    outcome.ordering_overflow as u64,
+                );
+            }
+            status.bump_by(
+                Counter::EventMergeFailSafeSacrificed,
+                outcome.fail_safe_sacrificed as u64,
+            );
             outcome.events
         } else {
             *overflow = true;
@@ -862,7 +905,8 @@ impl CallSink<'_, '_> {
         // Merge sources, each already sorted by `frame_offset`:
         // `[evict, release, chase, plan, priming, chunks, live]` —
         // owed teardown first (ledger evictions, then the old
-        // context's release), then the chase re-fires, the scheduled
+        // context's release), then the chase re-fires controller state
+        // before note state inside its single source, the scheduled
         // window, the chunk stream's held-value priming and chunks
         // (priming before chunks per the wire contract), and live
         // input last. The defined choice vs unrelated sources: the
@@ -883,6 +927,7 @@ impl CallSink<'_, '_> {
             &sources,
             &mut *self.scratch,
             &mut *self.src_scratch,
+            &mut *self.order_scratch,
             self.status,
             &mut overflow,
         );
@@ -1055,6 +1100,7 @@ pub struct PluginNode {
     bus_out: Vec<BusMeta>,
     event_scratch: Vec<Event>,
     event_src_scratch: Vec<u8>,
+    event_order_scratch: Vec<u16>,
     plan_scratch: Vec<Event>,
     live_scratch: Vec<Event>,
     sort_scratch: Vec<Event>,
@@ -1180,16 +1226,17 @@ impl PluginNode {
         let per_span = budget.max_events_per_span as usize;
         // The merge output holds the worst-case union of every
         // bounded source: plan window + live input (each
-        // `max_events_per_span`) plus evict + release + chase (each
-        // `NOTE_LEDGER_CAPACITY`) plus the chunk wire's priming
-        // (≤ `CHUNK_PLAN_MAX_SEGMENTS`) and chunk events (≤
-        // `CHUNK_MAX_EVENTS_PER_CALL`). Sizing to the exact union
-        // keeps the never-truncate-by-construction invariant: a
-        // source can only exceed its bound through a contract bug,
-        // which `merge_call_events` still reports as defined
-        // truncation.
+        // `max_events_per_span`) plus evict + release (each
+        // `NOTE_LEDGER_CAPACITY`) plus chase (`ChaseStats::EVENT_CAPACITY`)
+        // plus the chunk wire's priming (≤ `CHUNK_PLAN_MAX_SEGMENTS`)
+        // and chunk events (≤ `CHUNK_MAX_EVENTS_PER_CALL`). Sizing to
+        // the exact union keeps the never-truncate-by-construction
+        // invariant: a source can only exceed its bound through a
+        // contract bug, which `merge_call_events` still reports as
+        // defined truncation.
         let merge_capacity = 2 * per_span
-            + 3 * NOTE_LEDGER_CAPACITY
+            + 2 * NOTE_LEDGER_CAPACITY
+            + ChaseStats::EVENT_CAPACITY
             + CHUNK_PLAN_MAX_SEGMENTS
             + CHUNK_MAX_EVENTS_PER_CALL;
         let vault_status = Arc::clone(&status);
@@ -1209,6 +1256,7 @@ impl PluginNode {
             bus_out,
             event_scratch: vec![event_seed; merge_capacity],
             event_src_scratch: vec![0; merge_capacity],
+            event_order_scratch: vec![0; MERGE_ORDER_SCRATCH_U16_LEN],
             plan_scratch: vec![event_seed; per_span],
             live_scratch: vec![event_seed; per_span],
             sort_scratch: vec![event_seed; per_span],
@@ -1216,7 +1264,7 @@ impl PluginNode {
             release_events: vec![event_seed; NOTE_LEDGER_CAPACITY],
             evict_midi: vec![midi_seed; NOTE_LEDGER_CAPACITY],
             evict_events: vec![event_seed; NOTE_LEDGER_CAPACITY],
-            chase_scratch: vec![event_seed; NOTE_LEDGER_CAPACITY],
+            chase_scratch: vec![event_seed; ChaseStats::EVENT_CAPACITY],
             input_stage,
             input_rx,
             ledger: NoteLedger::new(),
@@ -1292,6 +1340,22 @@ impl PluginNode {
         }
     }
 
+    /// Rejects a plan whose generation is already retained for a
+    /// different `Arc`. The conflicting install never reaches the
+    /// scheduler; the rejected reference retires on the non-RT side.
+    fn reject_plan_generation_conflict(&mut self, plan: Arc<TransportPlan<EventKind>>) {
+        let generation = plan.generation;
+        self.status.bump(Counter::PlanGenerationConflict);
+        if self
+            .report_tx
+            .try_push(NodeReport::PlanGenerationConflict { generation })
+            .is_err()
+        {
+            self.status.bump(Counter::ReportOverflow);
+        }
+        self.vault.retire(plan);
+    }
+
     /// Validates every item in a scheduled group before any vault, stamp,
     /// or scheduler mutation. The scan is bounded by the fixed group
     /// capacity; capability invalidation is sampled once as the
@@ -1330,11 +1394,31 @@ impl PluginNode {
                 if plan.frame_base != self.scheduler.frame_base() {
                     return Err((item_index, ScheduledControlRejectionKind::FrameBaseMismatch));
                 }
-                install_count += 1;
-                if self.vault.len() + install_count > PLAN_VAULT_CAPACITY {
-                    return Err((item_index, ScheduledControlRejectionKind::VaultExceeded));
+                let generation_conflict = self.vault.generation_conflict(plan)
+                    || (0..item_index).any(|prior_index| {
+                        group.get(prior_index).is_some_and(|prior| {
+                            prior.plan().is_some_and(|prior_plan| {
+                                prior_plan.generation == plan.generation
+                                    && !Arc::ptr_eq(prior_plan, plan)
+                            })
+                        })
+                    });
+                let already_counted = self.vault.contains_arc(plan)
+                    || (0..item_index).any(|prior_index| {
+                        group.get(prior_index).is_some_and(|prior| {
+                            prior
+                                .plan()
+                                .is_some_and(|prior_plan| Arc::ptr_eq(prior_plan, plan))
+                        })
+                    });
+                // A conflicting generation cannot occupy another slot.
+                // Preserve its specific rejection even in a full vault.
+                if !already_counted && !generation_conflict {
+                    install_count += 1;
+                    if self.vault.len() + install_count > PLAN_VAULT_CAPACITY {
+                        return Err((item_index, ScheduledControlRejectionKind::VaultExceeded));
+                    }
                 }
-
                 if let Some(capability_generation) = item.capability_generation() {
                     if invalidated_through != 0
                         && capability_generation.get() <= invalidated_through
@@ -1365,6 +1449,12 @@ impl PluginNode {
                             ScheduledControlRejectionKind::ParamStampOverflow,
                         ));
                     }
+                }
+                if generation_conflict {
+                    return Err((
+                        item_index,
+                        ScheduledControlRejectionKind::PlanGenerationConflict,
+                    ));
                 }
             }
         }
@@ -1473,7 +1563,7 @@ impl PluginNode {
 
         for item in group.iter() {
             if let Some(plan) = item.plan() {
-                let installed = self.vault.install(Arc::clone(plan));
+                let installed = self.vault.install_checked(plan).is_ok();
                 debug_assert!(installed, "validated vault capacity must not regress");
                 if let Some(capability_generation) = item.capability_generation() {
                     self.param_stamps.push(PlanParamStamp {
@@ -1485,6 +1575,90 @@ impl PluginNode {
         }
         drop(group);
         self.push_control_report(NodeReport::ScheduledControlAccepted { group: sequence });
+    }
+
+    /// Applies one unstamped plan install after the vault-global
+    /// generation identity check.
+    fn apply_install_plan(&mut self, plan: Arc<TransportPlan<EventKind>>, due_frames: u64) {
+        match self.vault.install_checked(&plan) {
+            Ok(()) => {
+                let due = self.cursor.advance(due_frames);
+                let _ = self.scheduler.install_plan(plan, due);
+            }
+            Err(PlanVaultInstallRejection::GenerationConflict) => {
+                self.reject_plan_generation_conflict(plan);
+            }
+            Err(PlanVaultInstallRejection::Full) => {
+                self.status.bump(Counter::VaultOverflow);
+                if self.report_tx.try_push(NodeReport::VaultExceeded).is_err() {
+                    self.status.bump(Counter::ReportOverflow);
+                }
+                self.vault.retire(plan);
+            }
+        }
+    }
+
+    /// Applies one stamped plan install. The stamped-generation contract
+    /// keeps its existing typed precedence; vault-global generation identity
+    /// is then validated before either bounded store is occupied.
+    fn apply_install_plan_stamped(
+        &mut self,
+        plan: Arc<TransportPlan<EventKind>>,
+        due_frames: u64,
+        capability_generation: CapabilityGeneration,
+    ) {
+        let generation = plan.generation;
+        let conflict = self
+            .param_stamps
+            .iter()
+            .any(|stamp| stamp.plan_generation == generation);
+        let full = self.param_stamps.len() >= self.param_stamps.capacity();
+        if conflict || full {
+            if conflict {
+                self.status.bump(Counter::ParamStampConflict);
+                if self
+                    .report_tx
+                    .try_push(NodeReport::ParamStampConflict)
+                    .is_err()
+                {
+                    self.status.bump(Counter::ReportOverflow);
+                }
+            } else {
+                self.status.bump(Counter::ParamStampOverflow);
+                if self
+                    .report_tx
+                    .try_push(NodeReport::ParamStampOverflow)
+                    .is_err()
+                {
+                    self.status.bump(Counter::ReportOverflow);
+                }
+            }
+            self.vault.retire(plan);
+            return;
+        }
+        match self.vault.install_checked(&plan) {
+            Ok(()) => {
+                self.param_stamps.push(PlanParamStamp {
+                    plan_generation: generation,
+                    capability_generation: capability_generation.get(),
+                });
+                let due = self.cursor.advance(due_frames);
+                if self.scheduler.install_plan(plan, due).is_err() {
+                    self.param_stamps
+                        .retain(|stamp| stamp.plan_generation != generation);
+                }
+            }
+            Err(PlanVaultInstallRejection::GenerationConflict) => {
+                self.reject_plan_generation_conflict(plan);
+            }
+            Err(PlanVaultInstallRejection::Full) => {
+                self.status.bump(Counter::VaultOverflow);
+                if self.report_tx.try_push(NodeReport::VaultExceeded).is_err() {
+                    self.status.bump(Counter::ReportOverflow);
+                }
+                self.vault.retire(plan);
+            }
+        }
     }
 
     /// Bounded control drain at callback head — `due_frames` are
@@ -1501,69 +1675,14 @@ impl PluginNode {
                     let _ = self.scheduler.request(cmd, due);
                 }
                 NodeControl::InstallPlan { plan, due_frames } => {
-                    if self.vault.install(plan.clone()) {
-                        let due = self.cursor.advance(due_frames);
-                        let _ = self.scheduler.install_plan(plan, due);
-                    } else {
-                        self.status.bump(Counter::VaultOverflow);
-                        if self.report_tx.try_push(NodeReport::VaultExceeded).is_err() {
-                            self.status.bump(Counter::ReportOverflow);
-                        }
-                        self.vault.retire(plan);
-                    }
+                    self.apply_install_plan(plan, due_frames);
                 }
                 NodeControl::InstallPlanStamped {
                     plan,
                     due_frames,
                     capability_generation,
                 } => {
-                    let generation = plan.generation;
-                    let conflict = self
-                        .param_stamps
-                        .iter()
-                        .any(|stamp| stamp.plan_generation == generation);
-                    let full = self.param_stamps.len() >= self.param_stamps.capacity();
-                    if conflict || full {
-                        if conflict {
-                            self.status.bump(Counter::ParamStampConflict);
-                            if self
-                                .report_tx
-                                .try_push(NodeReport::ParamStampConflict)
-                                .is_err()
-                            {
-                                self.status.bump(Counter::ReportOverflow);
-                            }
-                        } else {
-                            self.status.bump(Counter::ParamStampOverflow);
-                            if self
-                                .report_tx
-                                .try_push(NodeReport::ParamStampOverflow)
-                                .is_err()
-                            {
-                                self.status.bump(Counter::ReportOverflow);
-                            }
-                        }
-                    } else {
-                        self.param_stamps.push(PlanParamStamp {
-                            plan_generation: generation,
-                            capability_generation: capability_generation.get(),
-                        });
-                        if self.vault.install(plan.clone()) {
-                            let due = self.cursor.advance(due_frames);
-                            if self.scheduler.install_plan(plan, due).is_err() {
-                                self.param_stamps
-                                    .retain(|stamp| stamp.plan_generation != generation);
-                            }
-                        } else {
-                            self.param_stamps
-                                .retain(|stamp| stamp.plan_generation != generation);
-                            self.status.bump(Counter::VaultOverflow);
-                            if self.report_tx.try_push(NodeReport::VaultExceeded).is_err() {
-                                self.status.bump(Counter::ReportOverflow);
-                            }
-                            self.vault.retire(plan);
-                        }
-                    }
+                    self.apply_install_plan_stamped(plan, due_frames, capability_generation);
                 }
                 NodeControl::InstallChunkPlan { plan } => {
                     self.apply_install_chunk_plan(plan);
@@ -1678,12 +1797,11 @@ impl GraphProcessor for PluginNode {
         let mut in_views: [Option<InputView<'_>>; MAX_BUSES] = array::from_fn(|i| io.input(i));
         let mut out_views: [Option<OutputView<'_>>; MAX_BUSES] = array::from_fn(|i| io.output(i));
         let start = self.cursor;
-        // Snapshot the active plan for span chase — an `Arc` refcount
-        // bump only. The vault already holds a reference, so this
-        // clone's drop at callback end can never run the plan
-        // destructor on the RT path. Same discipline for the active
-        // chunk plan.
-        let plan = self.scheduler.plan().cloned();
+        // Snapshot the active chunk plan — an `Arc` refcount bump only.
+        // The vault already holds a reference, so this clone's drop at
+        // callback end can never run the plan destructor on the RT path.
+        // The scheduler instead lends the actual transport plan per
+        // span because an install can apply within this callback.
         let chunk_plan = self.chunk_plan.clone();
         {
             let mut sink = CallSink {
@@ -1703,12 +1821,12 @@ impl GraphProcessor for PluginNode {
                 release_midi: &mut self.release_midi,
                 release_events: &mut self.release_events,
                 src_scratch: &mut self.event_src_scratch,
+                order_scratch: &mut self.event_order_scratch,
                 evict_midi: &mut self.evict_midi,
                 evict_events: &mut self.evict_events,
                 chase_scratch: &mut self.chase_scratch,
                 input: self.input_stage.as_mut(),
                 ledger: &mut self.ledger,
-                plan: plan.as_deref(),
                 last_ctx: &mut self.last_ctx,
                 in_views: &mut in_views,
                 out_views: &mut out_views,

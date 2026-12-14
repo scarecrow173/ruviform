@@ -106,6 +106,8 @@ RT nodeは group を1 messageとして popし、commit前に全 item を enqueue
 
 capability invalidationは atomic counterの1回の snapshotを validation linearization pointとする。snapshot後の invalidationは enqueue順序上この group の後に来たものとして扱う。既存 semanticを弱めず、stale event filterの意味とは区別する。
 
+加えて install item は vault-global な plan generation identity を満たす必要がある。hold-forever vault に残る generation、または group 内先行 install の generationを異なる `Arc` が再利用した場合は `PlanGenerationConflict` とし、scheduler/vault/stamp へ partial effect を残さない。同一 `Arc` の再利用だけを許可する。stamped item が同じ generationで stamp namespace にも衝突するときは、従来のより具体的な `ParamStampConflict` を優先する。
+
 ### commit
 
 bridge validationを通過した group は、まず core `stage_scheduled_group` を呼ぶ。core は全 item を再検証し、全て通る場合だけ pendingへ挿入する。coreが失敗を返した場合、bridgeは vault/stamp を一切 commitせず group全体を拒否する。

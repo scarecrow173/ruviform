@@ -197,10 +197,12 @@ fn midi_delivery_note_cc_bend_with_frame_offsets() {
     let plan = [param(96, 0.5)];
     let mut merge_scratch = [param(0, 0.0); 16];
     let mut src_scratch = [0u8; 16];
+    let mut order_scratch = vec![0u16; ruviform_plugin_core::MERGE_ORDER_SCRATCH_U16_LEN];
     let merged = ruviform_plugin_core::merge_call_events(
         &[&plan[..], &live[..]],
         &mut merge_scratch,
         &mut src_scratch,
+        &mut order_scratch,
     )
     .unwrap()
     .events;
@@ -570,6 +572,7 @@ fn rt_midi_delivery_collect_and_merge_no_alloc() {
     let mut scratch = [param(0, 0.0); 8];
     let mut merge_scratch = [param(0, 0.0); 16];
     let mut src_scratch = [0u8; 16];
+    let mut order_scratch = vec![0u16; ruviform_plugin_core::MERGE_ORDER_SCRATCH_U16_LEN];
     let plan = [param(96, 0.5)];
     assert_no_alloc::assert_no_alloc(|| {
         let (live, stats) = stage.collect_block(
@@ -583,6 +586,7 @@ fn rt_midi_delivery_collect_and_merge_no_alloc() {
             &[&plan[..], &live[..]],
             &mut merge_scratch,
             &mut src_scratch,
+            &mut order_scratch,
         )
         .unwrap()
         .events;

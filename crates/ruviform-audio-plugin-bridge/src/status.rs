@@ -21,6 +21,9 @@ pub struct NodeStatus {
     frame_ring_diagnostics_overflows: AtomicU64,
     transport_diagnostics_enabled: AtomicU64,
     vault_overflows: AtomicU64,
+    /// Plan installs rejected because a different retained plan `Arc`
+    /// already used their generation.
+    plan_generation_conflicts: AtomicU64,
     /// Plan `Arc`s forgotten because a plan-retirement channel was
     /// saturated — the counted leak-on-full signal of
     /// [`crate::PlanVault::retire`].
@@ -41,6 +44,12 @@ pub struct NodeStatus {
     /// truncation — the amount, not just the incident (which
     /// `event_scratch_overflows` still counts once per call).
     event_merge_truncated: AtomicU64,
+    /// Merged events delivered in stable order because their same-offset
+    /// run exceeded the ordering solver's documented hard bound.
+    event_merge_ordering_overflow: AtomicU64,
+    /// Cross-source note fail-safe ordering edges sacrificed by the
+    /// solver's defined cycle fallback.
+    event_merge_fail_safe_sacrificed: AtomicU64,
     /// Mirrored [`InputStage`] counters — stored whole, never
     /// incremented (the stage is the authority).
     input_mapped: AtomicU64,
@@ -123,6 +132,9 @@ pub struct NodeStatusSnapshot {
     pub frame_ring_diagnostics_overflows: u64,
     /// Plan installs rejected by a full [`crate::PlanVault`].
     pub vault_overflows: u64,
+    /// Plan installs rejected because generation reuse by a different
+    /// retained plan `Arc` would alias the plan identity.
+    pub plan_generation_conflicts: u64,
     /// Transport-plan `Arc`s leaked because the retirement channel was
     /// saturated — nonzero means `drain_reports` cadence is undersized
     /// for the reject rate.
@@ -147,6 +159,12 @@ pub struct NodeStatusSnapshot {
     /// Events `merge_call_events` truncated to fit the per-call
     /// scratch — cumulative, observable loss.
     pub event_merge_truncated: u64,
+    /// Merged events delivered in stable order because their same-offset
+    /// run exceeded the ordering solver's documented hard bound.
+    pub event_merge_ordering_overflow: u64,
+    /// Cross-source note fail-safe ordering edges sacrificed by the
+    /// solver's defined cycle fallback.
+    pub event_merge_fail_safe_sacrificed: u64,
     /// structural invalidationが及ぶ最大 capability generation（0 = なし）。
     pub param_capability_invalidated_through: u64,
     /// invalidation済み stampのためRT適用を抑止した parameter event数。
@@ -268,6 +286,7 @@ impl NodeStatus {
             Counter::TransportDiagnosticsOverflow => &self.transport_diagnostics_overflows,
             Counter::FrameRingDiagnosticsOverflow => &self.frame_ring_diagnostics_overflows,
             Counter::VaultOverflow => &self.vault_overflows,
+            Counter::PlanGenerationConflict => &self.plan_generation_conflicts,
             Counter::PlanRetireOverflow => &self.plan_retire_overflows,
             Counter::ChunkPlanRetireOverflow => &self.chunk_plan_retire_overflows,
             Counter::PhysicalCall => &self.physical_calls,
@@ -276,6 +295,8 @@ impl NodeStatus {
             Counter::ChaseOverflow => &self.chase_overflows,
             Counter::LedgerOverflow => &self.ledger_overflows,
             Counter::EventMergeTruncated => &self.event_merge_truncated,
+            Counter::EventMergeOrderingOverflow => &self.event_merge_ordering_overflow,
+            Counter::EventMergeFailSafeSacrificed => &self.event_merge_fail_safe_sacrificed,
             Counter::StaleEpochControl => &self.stale_epoch_controls,
             Counter::StaleParamEvent => &self.stale_param_events,
             Counter::ParamStampConflict => &self.param_stamp_conflicts,
@@ -309,6 +330,7 @@ impl NodeStatus {
             transport_diagnostics_enabled: load(&self.transport_diagnostics_enabled) != 0,
             frame_ring_diagnostics_overflows: load(&self.frame_ring_diagnostics_overflows),
             vault_overflows: load(&self.vault_overflows),
+            plan_generation_conflicts: load(&self.plan_generation_conflicts),
             plan_retire_overflows: load(&self.plan_retire_overflows),
             chunk_plan_retire_overflows: load(&self.chunk_plan_retire_overflows),
             physical_calls: load(&self.physical_calls),
@@ -318,6 +340,8 @@ impl NodeStatus {
             ledger_overflows: load(&self.ledger_overflows),
             stale_epoch_controls: load(&self.stale_epoch_controls),
             event_merge_truncated: load(&self.event_merge_truncated),
+            event_merge_ordering_overflow: load(&self.event_merge_ordering_overflow),
+            event_merge_fail_safe_sacrificed: load(&self.event_merge_fail_safe_sacrificed),
             param_capability_invalidated_through: load(&self.param_capability_invalidated_through),
             stale_param_events: load(&self.stale_param_events),
             param_stamp_conflicts: load(&self.param_stamp_conflicts),
@@ -358,6 +382,8 @@ pub(crate) enum Counter {
     TransportDiagnosticsOverflow,
     FrameRingDiagnosticsOverflow,
     VaultOverflow,
+    /// A plan install reused a retained generation with a different `Arc`.
+    PlanGenerationConflict,
     /// A rejected plan `Arc` could not be handed to the retirement
     /// channel and was leaked — counted saturation, never an RT drop.
     PlanRetireOverflow,
@@ -369,6 +395,8 @@ pub(crate) enum Counter {
     ChaseOverflow,
     LedgerOverflow,
     EventMergeTruncated,
+    EventMergeOrderingOverflow,
+    EventMergeFailSafeSacrificed,
     StaleEpochControl,
     StaleParamEvent,
     ParamStampConflict,

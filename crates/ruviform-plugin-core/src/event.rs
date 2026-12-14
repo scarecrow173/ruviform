@@ -35,7 +35,7 @@
 //!
 //! [`MediaTime`]: ruviform_media_core::MediaTime
 
-use ruviform_media_core::{Error, MidiEvent, NoteIdentity, Result};
+use ruviform_media_core::{Error, MidiEvent, Result};
 
 use crate::param::{ParamId, ParamValue};
 
@@ -436,6 +436,29 @@ fn merge_runs(left: &[Event], right: &[Event], dst: &mut [Event]) {
 /// in one call (release + plan + live uses three).
 pub const MAX_MERGE_SOURCES: usize = 8;
 
+/// Maximum same-offset run the ordering solver will reorder. Longer
+/// runs remain in stable input order without constraint solving and are
+/// reported as [`MergeOutcome::ordering_overflow`]. The bound is
+/// `4 × NOTE_LEDGER_CAPACITY`, enough for four full 128-key note
+/// cohorts at one frame while keeping the nonlinear part of ordering
+/// small and fixed in the audio callback. This is a deadline budget,
+/// not a semantic assumption that authored input cannot exceed it:
+/// longer runs use the typed stable-order overflow described below.
+/// Linear merge work is still bounded by the caller's event scratch.
+pub const MAX_SOLVED_SAME_OFFSET_RUN: usize = 512;
+
+/// Required `u16` words in the explicit ordering scratch passed to
+/// [`merge_call_events`]. The scratch is fixed-size because the solver
+/// itself is capped by [`MAX_SOLVED_SAME_OFFSET_RUN`]; allocate it once
+/// outside the RT callback and reuse it. At the current bound this is
+/// 49,664 `u16` words (99,328 bytes), dominated by the direct MIDI
+/// group/channel/key collision table. The merge initializes every word
+/// it uses and never stores solver metadata in [`Event::reserved`].
+pub const MERGE_ORDER_SCRATCH_U16_LEN: usize = crate::merge_order::NOTE_KEY_DOMAIN_LEN
+    + crate::merge_order::ORDER_SINGLE_ARRAY_WORDS
+    + crate::merge_order::ORDER_GROUP_ARRAY_WORDS
+    + crate::merge_order::ORDER_EDGE_ARRAY_WORDS;
+
 /// The reason [`merge_call_events`] rejected its input — a defined
 /// rejection. Scratch capacity overflow is *not* an error: it is
 /// reported as [`MergeOutcome::truncated`] on an otherwise successful
@@ -450,6 +473,14 @@ pub enum MergeError {
         /// The supplied source count.
         count: usize,
     },
+    /// The explicit ordering scratch is smaller than
+    /// [`MERGE_ORDER_SCRATCH_U16_LEN`].
+    OrderScratchTooSmall {
+        /// Required `u16` words.
+        required: usize,
+        /// Supplied `u16` words.
+        supplied: usize,
+    },
 }
 
 impl core::fmt::Display for MergeError {
@@ -461,6 +492,12 @@ impl core::fmt::Display for MergeError {
                     "event merge source count {count} exceeds {MAX_MERGE_SOURCES}"
                 )
             }
+            Self::OrderScratchTooSmall { required, supplied } => {
+                write!(
+                    f,
+                    "event merge ordering scratch has {supplied} u16 words, needs {required}"
+                )
+            }
         }
     }
 }
@@ -468,48 +505,30 @@ impl core::fmt::Display for MergeError {
 impl core::error::Error for MergeError {}
 
 /// The defined result of [`merge_call_events`]: the retained merged
-/// events plus the count that did not fit the caller's scratch.
+/// events plus typed truncation/ordering-degradation counts.
 ///
 /// **RT contract:** RT-suitable — borrows caller scratch, `Copy`
 /// fields only.
 #[derive(Debug)]
 pub struct MergeOutcome<'a> {
-    /// The retained merged events — stable merge order, at most
-    /// `min(scratch.len(), src_scratch.len())` elements. When the
+    /// The retained merged events — constraint-resolved merge order, at
+    /// most `min(scratch.len(), src_scratch.len())` elements. When the
     /// merge fit entirely this is the whole merged list.
     pub events: &'a mut [Event],
     /// How many merged events exceeded the scratch capacity and were
-    /// truncated — always `0` when the merge fit. Truncation drops
-    /// the *tail* of the merge order: the retained prefix is exactly
-    /// what an unbounded merge would have emitted first.
+    /// truncated — always `0` when the merge fit. Truncation drops the
+    /// tail of the stable pre-constraint merge order before same-offset
+    /// ordering is solved; it never pulls a truncated event back in.
     pub truncated: usize,
-}
-
-/// The [`NoteIdentity`] a [`EventKind::Midi`] event tracks, or `None`
-/// for non-note events.
-fn event_ledger_key(event: Event) -> Option<NoteIdentity> {
-    match event.kind() {
-        EventKind::Midi(midi) => midi.ledger_key(),
-        _ => None,
-    }
-}
-
-/// Whether `event` is a MIDI note-off for ordering purposes
-/// (including the velocity-zero Note-On convention).
-fn event_is_note_off(event: Event) -> bool {
-    match event.kind() {
-        EventKind::Midi(midi) => midi.is_note_off(),
-        _ => false,
-    }
-}
-
-/// Whether `event` is a MIDI note-on for ordering purposes
-/// (a velocity-zero Note-On resolves to note-off).
-fn event_is_note_on(event: Event) -> bool {
-    match event.kind() {
-        EventKind::Midi(midi) => matches!(midi.effective_note_state(), Some(true)),
-        _ => false,
-    }
+    /// How many events belong to same-offset runs that exceeded
+    /// [`MAX_SOLVED_SAME_OFFSET_RUN`] and therefore remained in stable
+    /// input order without constraint solving. Overflow is degraded
+    /// ordering, never event loss.
+    pub ordering_overflow: usize,
+    /// How many cross-source note-off-before-note-on fail-safe edges
+    /// were sacrificed by the documented cycle fallback. Hard causal
+    /// edges are never sacrificed.
+    pub fail_safe_sacrificed: usize,
 }
 
 /// Merges ordered event sources into one [`EventList`]-legal run —
@@ -521,44 +540,89 @@ fn event_is_note_on(event: Event) -> bool {
 /// preserves. Sources are merged by a stable `k`-way selection; on
 /// equal offsets the **earlier source index wins**, so callers
 /// ordering their sources `[release, plan, live]` get a deterministic
-/// plan-before-live tie-break while each source's own causal order is
-/// always preserved.
+/// plan-before-live tie-break. That stable order is the input to the
+/// same-offset ordering solver.
 ///
-/// ## Note-Off priority
+/// ## Same-offset ordering constraints
 ///
-/// Within a same-offset run, a MIDI note-off that shares its
-/// [`NoteIdentity`] with a note-on from a **different** source
-/// is emitted **before** that note-on — the stuck-note fail-safe and
-/// retrigger convention: a generated release must land before a new
-/// attack on the same key. The convention applies only across sources;
-/// authored order *within* one source is always preserved, so an
-/// explicit same-frame play-then-release pair keeps its dead-note
-/// semantics. Velocity-zero Note-Ons count as note-offs per the
-/// MIDI 1.0 running-status convention.
+/// Within a same-offset run, ordering is decided by a deterministic
+/// topological solver over these explicit constraint classes:
+///
+/// 1. same-source authored order, a hard causal constraint for every
+///    event including unrelated keys;
+/// 2. same-identity note-state order inside a generated source, also
+///    hard so a synthesized attack/release pair cannot invert;
+/// 3. cross-source same-identity note-off-before-note-on fail-safe
+///    edges; and
+/// 4. same-target parameter/control precedence edges. An earlier
+///    source's value is ordered before the later source's value, so
+///    the wire's last-wins semantics preserve the caller's source
+///    precedence even when note constraints reorder the run.
+///
+/// The tie-break among unconstrained ready events is the stable merge
+/// input order — fixed source order, then each source's sequence order.
+/// Runs with no generated events and no cross-source same-identity
+/// off/on candidate already satisfy every constraint in stable input
+/// order and bypass the solver in linear time; ordinary plan/live
+/// playback therefore stays linear. Velocity-zero Note-Ons count as
+/// note-offs per the MIDI 1.0 running-status convention.
+///
+/// Hard edges always point forward in input order, but fail-safe edges
+/// can close a cycle with them (notably degenerate generated/authored
+/// same-identity retrigger pairs). The defined cycle resolution emits
+/// the earliest hard-ready unresolved event in stable input order and
+/// resumes topological solving: only the fail-safe edges still blocking
+/// that event are sacrificed, never hard authored, generated
+/// same-identity, or parameter/control precedence causality. The number
+/// of sacrificed fail-safe edges is reported as
+/// [`MergeOutcome::fail_safe_sacrificed`]. Independent keys are
+/// independent edges in the solver; there is no key-insensitive move
+/// frontier.
 ///
 /// `scratch` and `src_scratch` bound the merge output: at most
-/// `min(scratch.len(), src_scratch.len())` events are emitted, in
-/// stable merge order — the retained prefix. When the merged count
-/// exceeds that capacity the merge **truncates** instead of failing:
+/// `min(scratch.len(), src_scratch.len())` events are retained before
+/// the same-offset solver bound. The retained set is the stable
+/// pre-constraint merge prefix; same-offset constraint solving then
+/// reorders that retained window in place. When the merged count
+/// exceeds capacity the merge **truncates** instead of failing:
 /// [`MergeOutcome::truncated`] reports the shortfall so the loss is
 /// observable, never silent. `src_scratch` receives each emitted
 /// event's source index (transient provenance used by the collision
 /// pass) for the retained window only.
 ///
-/// Note-off priority is applied to the retained window *after*
-/// truncation — it can reorder events inside the window but never
-/// pulls a truncated event back in.
+/// A same-offset retained run longer than
+/// [`MAX_SOLVED_SAME_OFFSET_RUN`] does not enter the nonlinear solver.
+/// It is delivered in stable input order instead — degraded ordering,
+/// never event loss — and every event in such a run is counted in
+/// [`MergeOutcome::ordering_overflow`]. Runs with no generated events
+/// and no cross-source note collision remain untouched regardless of
+/// length because stable input order already satisfies their constraints.
+/// Fast-path detection is linear in the run. Constrained runs build
+/// hard authored/generated/precedence chains plus only the actual
+/// cross-source same-identity fail-safe edges; grouping/sorting and
+/// heap traversal are bounded by the fixed run cap and scale with
+/// participants plus actual edges, never with dense all-pairs scans of
+/// unrelated events.
 ///
-/// **RT contract:** RT-suitable — `O(total · k + run²)` bounded work
-/// on `Copy` elements (`k = sources.len()`, run = same-offset group);
-/// no allocation.
+/// `order_scratch` is explicit solver workspace indexed by output
+/// position plus fixed note-key lookup tables. It must contain at least
+/// [`MERGE_ORDER_SCRATCH_U16_LEN`] `u16` words and is normally allocated
+/// once beside the event scratch. Solver metadata never uses
+/// [`Event::reserved`].
+///
+/// **RT contract:** RT-suitable — `O(total · k)` stable-merge work
+/// plus sparse keyed constraint solving only for constrained same-offset
+/// runs, capped by [`MAX_SOLVED_SAME_OFFSET_RUN`]; no allocation. The
+/// solver uses sorted key/target groups and linked successor chains
+/// rather than dense all-pairs scans.
 ///
 /// # Examples
 ///
 /// ```
 /// use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey};
 /// use ruviform_plugin_core::{
-///     merge_call_events, Event, EventKind, ParamEvent, ParamId, ParamValue,
+///     MERGE_ORDER_SCRATCH_U16_LEN, merge_call_events, Event, EventKind, ParamEvent,
+///     ParamId, ParamValue,
 /// };
 ///
 /// let plan = [Event::new(64, EventKind::ParamValue(ParamEvent {
@@ -571,8 +635,14 @@ fn event_is_note_on(event: Event) -> bool {
 /// ];
 /// let mut scratch = [plan[0]; 8];
 /// let mut src_scratch = [0u8; 8];
-/// let outcome =
-///     merge_call_events(&[&plan, &live], &mut scratch, &mut src_scratch).unwrap();
+/// let mut order_scratch = [0u16; MERGE_ORDER_SCRATCH_U16_LEN];
+/// let outcome = merge_call_events(
+///     &[&plan, &live],
+///     &mut scratch,
+///     &mut src_scratch,
+///     &mut order_scratch,
+/// )
+/// .unwrap();
 /// let merged = outcome.events;
 /// // plan wins the offset tie; the authored live order is preserved.
 /// let offs: Vec<u32> = merged.iter().map(|e| e.frame_offset()).collect();
@@ -583,10 +653,42 @@ pub fn merge_call_events<'a>(
     sources: &[&[Event]],
     scratch: &'a mut [Event],
     src_scratch: &mut [u8],
+    order_scratch: &mut [u16],
+) -> core::result::Result<MergeOutcome<'a>, MergeError> {
+    merge_call_events_with_generated_sources(sources, 0, scratch, src_scratch, order_scratch)
+}
+
+/// Variant of [`merge_call_events`] for callers that can distinguish
+/// synthesized sources from authored plan/live sources. Bit `i` of
+/// `generated_sources` marks `sources[i]` as generated; generated note
+/// events may move relative to unrelated events to satisfy the
+/// release/retrigger constraint, while authored same-source order is
+/// never crossed. This provenance bit is the caller's correctness
+/// contract: mark only streams synthesized inside the adapter (for
+/// example release/eviction/chase reconstruction), never user-authored
+/// plan or live input. Generated streams still keep same-identity note
+/// causality internally; movement across their unrelated events is only
+/// deterministic merge output ordering, not authored causality.
+///
+/// Bits outside the supplied source range are ignored. Scratch,
+/// truncation, complexity, and error semantics are exactly those of
+/// [`merge_call_events`].
+pub fn merge_call_events_with_generated_sources<'a>(
+    sources: &[&[Event]],
+    generated_sources: u32,
+    scratch: &'a mut [Event],
+    src_scratch: &mut [u8],
+    order_scratch: &mut [u16],
 ) -> core::result::Result<MergeOutcome<'a>, MergeError> {
     if sources.len() > MAX_MERGE_SOURCES {
         return Err(MergeError::TooManySources {
             count: sources.len(),
+        });
+    }
+    if order_scratch.len() < MERGE_ORDER_SCRATCH_U16_LEN {
+        return Err(MergeError::OrderScratchTooSmall {
+            required: MERGE_ORDER_SCRATCH_U16_LEN,
+            supplied: order_scratch.len(),
         });
     }
     let needed: usize = sources.iter().map(|s| s.len()).sum();
@@ -594,8 +696,6 @@ pub fn merge_call_events<'a>(
     // smaller scratch; the shortfall is reported on the outcome.
     let capacity = scratch.len().min(src_scratch.len());
     let emitted = needed.min(capacity);
-    let out = &mut scratch[..emitted];
-    let out_src = &mut src_scratch[..emitted];
     // Stable k-way merge: pick the smallest offset; on ties prefer the
     // earlier source, preserving that source's own arrival order.
     let mut heads = [0usize; MAX_MERGE_SOURCES];
@@ -612,91 +712,71 @@ pub fn merge_call_events<'a>(
             }
         }
         let Some(s) = best else { break };
-        out[w] = sources[s][heads[s]];
-        out_src[w] = u8::try_from(s).unwrap_or_default();
+        scratch[w] = sources[s][heads[s]];
+        src_scratch[w] = u8::try_from(s).unwrap_or_default();
         heads[s] += 1;
         w += 1;
     }
     debug_assert_eq!(w, emitted);
-    apply_note_off_priority(out, out_src);
+    let out = &mut scratch[..emitted];
+    let out_src = &mut src_scratch[..emitted];
+    let (fail_safe_sacrificed, ordering_overflow) = crate::merge_order::apply_note_off_priority(
+        out,
+        out_src,
+        generated_sources,
+        sources.len(),
+        order_scratch,
+    );
     Ok(MergeOutcome {
         events: out,
         truncated: needed - emitted,
+        ordering_overflow,
+        fail_safe_sacrificed,
     })
-}
-
-/// Applies the same-offset Note-Off-priority convention in place:
-/// inside each maximal same-offset run, every note-off that collides
-/// with a same-key note-on from a different source is moved before
-/// that note-on. Other events keep their relative order; authored
-/// order within a single source is never disturbed.
-fn apply_note_off_priority(events: &mut [Event], event_src: &mut [u8]) {
-    let mut start = 0usize;
-    while start < events.len() {
-        let offset = events[start].frame_offset();
-        let mut end = start + 1;
-        while end < events.len() && events[end].frame_offset() == offset {
-            end += 1;
-        }
-        note_off_priority_run(&mut events[start..end], &mut event_src[start..end]);
-        start = end;
-    }
-}
-
-/// Within one same-offset run, move a colliding note-off left past
-/// cross-source events until it precedes the first colliding note-on.
-/// A note-off "collides" when a note-on with the same [`NoteIdentity`]
-/// from a **different** source precedes it in the run. The off never
-/// crosses an event from its own source: same-source authored order
-/// encodes intent (a same-frame `[on, off]` pair is a legitimate
-/// dead note, not a collision to normalize).
-///
-/// `run` and `run_src` are parallel views (event plus its source
-/// index); both are rotated together so provenance stays aligned.
-fn note_off_priority_run(run: &mut [Event], run_src: &mut [u8]) {
-    // Position after the last off moved by this pass — later moved
-    // offs land after it so moved offs keep their relative order.
-    let mut frontier = 0usize;
-    for i in 0..run.len() {
-        if !event_is_note_off(run[i]) {
-            continue;
-        }
-        let Some(off_key) = event_ledger_key(run[i]) else {
-            continue;
-        };
-        // Earliest colliding on: different source, same key, before
-        // the off. Same-source events before the off bound how far
-        // left it may travel.
-        let mut target = 0usize;
-        let mut collides = false;
-        for (j, event) in run.iter().enumerate().take(i) {
-            if run_src[j] == run_src[i] {
-                target = j + 1;
-            } else if !collides
-                && event_is_note_on(*event)
-                && event_ledger_key(*event) == Some(off_key)
-            {
-                collides = true;
-            }
-        }
-        if collides {
-            target = target.max(frontier);
-            if target < i {
-                let off = run[i];
-                let src = run_src[i];
-                run.copy_within(target..i, target + 1);
-                run_src.copy_within(target..i, target + 1);
-                run[target] = off;
-                run_src[target] = src;
-                frontier = target + 1;
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn event_is_note_off(event: Event) -> bool {
+        match event.kind() {
+            EventKind::Midi(midi) => midi.is_note_off(),
+            _ => false,
+        }
+    }
+
+    fn event_is_note_on(event: Event) -> bool {
+        match event.kind() {
+            EventKind::Midi(midi) => matches!(midi.effective_note_state(), Some(true)),
+            _ => false,
+        }
+    }
+
+    fn merge_call_events_for_test<'a>(
+        sources: &[&[Event]],
+        scratch: &'a mut [Event],
+        src_scratch: &mut [u8],
+    ) -> core::result::Result<MergeOutcome<'a>, MergeError> {
+        let mut order_scratch = vec![0u16; MERGE_ORDER_SCRATCH_U16_LEN];
+        merge_call_events(sources, scratch, src_scratch, &mut order_scratch)
+    }
+
+    fn merge_call_events_with_generated_sources_for_test<'a>(
+        sources: &[&[Event]],
+        generated_sources: u32,
+        scratch: &'a mut [Event],
+        src_scratch: &mut [u8],
+    ) -> core::result::Result<MergeOutcome<'a>, MergeError> {
+        let mut order_scratch = vec![0u16; MERGE_ORDER_SCRATCH_U16_LEN];
+        merge_call_events_with_generated_sources(
+            sources,
+            generated_sources,
+            scratch,
+            src_scratch,
+            &mut order_scratch,
+        )
+    }
     use ruviform_media_core::{MidiChannel, MidiGroup, MidiKind, MidiProgram, MidiValue, NoteKey};
 
     fn param_event(offset: u32, value: f64) -> Event {
@@ -726,6 +806,52 @@ mod tests {
 
     fn key(v: u8) -> NoteKey {
         NoteKey::new(v).unwrap()
+    }
+
+    fn note_on(offset: u32, key_byte: u8) -> Event {
+        midi_event(
+            offset,
+            MidiKind::NoteOn {
+                key: key(key_byte),
+                velocity: MidiValue::from_u7(100),
+            },
+        )
+    }
+
+    fn note_off(offset: u32, key_byte: u8) -> Event {
+        midi_event(
+            offset,
+            MidiKind::NoteOff {
+                key: key(key_byte),
+                velocity: 0,
+            },
+        )
+    }
+
+    fn event_key_and_state(event: Event) -> Option<(u8, bool)> {
+        match event.kind() {
+            EventKind::Midi(midi) => midi
+                .ledger_key()
+                .zip(midi.effective_note_state())
+                .map(|(id, on)| (id.key.get(), on)),
+            _ => None,
+        }
+    }
+
+    fn position_of(
+        events: &[Event],
+        sources: &[u8],
+        source: u8,
+        key_byte: u8,
+        want_on: bool,
+    ) -> usize {
+        events
+            .iter()
+            .zip(sources.iter())
+            .position(|(event, src)| {
+                *src == source && event_key_and_state(*event) == Some((key_byte, want_on))
+            })
+            .unwrap()
     }
 
     #[test]
@@ -885,7 +1011,7 @@ mod tests {
         ];
         let mut scratch = [param_event(0, 0.0); 8];
         let mut src_scratch = [0u8; 8];
-        let merged = merge_call_events(&[&plan, &live], &mut scratch, &mut src_scratch)
+        let merged = merge_call_events_for_test(&[&plan, &live], &mut scratch, &mut src_scratch)
             .unwrap()
             .events;
         // plan wins the offset-64 tie.
@@ -896,8 +1022,8 @@ mod tests {
 
     #[test]
     fn merge_call_events_note_off_priority_same_key() {
-        // Live NoteOn then generated release NoteOff at the same offset
-        // and key: the off must be emitted first.
+        // Live NoteOn then a cross-source release NoteOff at the same
+        // offset and key: the off must be emitted first.
         let on = midi_event(
             0,
             MidiKind::NoteOn {
@@ -916,7 +1042,7 @@ mod tests {
         let release = [off];
         let mut scratch = [param_event(0, 0.0); 8];
         let mut src_scratch = [0u8; 8];
-        let merged = merge_call_events(&[&release, &live], &mut scratch, &mut src_scratch)
+        let merged = merge_call_events_for_test(&[&release, &live], &mut scratch, &mut src_scratch)
             .unwrap()
             .events;
         assert!(matches!(
@@ -938,7 +1064,7 @@ mod tests {
         let live2 = [on_other, on];
         let mut scratch2 = [param_event(0, 0.0); 8];
         let mut src_scratch2 = [0u8; 8];
-        let merged2 = merge_call_events(&[&live2], &mut scratch2, &mut src_scratch2)
+        let merged2 = merge_call_events_for_test(&[&live2], &mut scratch2, &mut src_scratch2)
             .unwrap()
             .events;
         assert_eq!(merged2.len(), 2);
@@ -970,7 +1096,7 @@ mod tests {
         let live = [on, off];
         let mut scratch = [param_event(0, 0.0); 8];
         let mut src_scratch = [0u8; 8];
-        let merged = merge_call_events(&[&live], &mut scratch, &mut src_scratch)
+        let merged = merge_call_events_for_test(&[&live], &mut scratch, &mut src_scratch)
             .unwrap()
             .events;
         assert!(matches!(
@@ -981,6 +1107,436 @@ mod tests {
             merged[1].kind(),
             EventKind::Midi(m) if m.is_note_off()
         ));
+    }
+
+    /// Independent keys are independent constraints even in the legacy
+    /// all-authored merge. Moving the first live off must leave enough
+    /// ordering freedom for the second live off while both source-local
+    /// authored orders remain intact.
+    #[test]
+    fn merge_authored_two_key_offs_reach_their_cross_source_ons() {
+        let off60 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(60),
+                velocity: 0,
+            },
+        );
+        let off64 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(64),
+                velocity: 0,
+            },
+        );
+        let on60 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(60),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let on64 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(64),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let plan = [on60, on64];
+        let live = [off64, off60];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome =
+            merge_call_events_for_test(&[&plan, &live], &mut scratch, &mut src_scratch).unwrap();
+        assert_eq!(src_scratch[..4], [1, 1, 0, 0]);
+        assert!(matches!(
+            outcome.events[0].kind(),
+            EventKind::Midi(m) if m.ledger_key().is_some_and(|id| id.key == key(64))
+        ));
+        assert!(matches!(
+            outcome.events[1].kind(),
+            EventKind::Midi(m) if m.ledger_key().is_some_and(|id| id.key == key(60))
+        ));
+    }
+
+    /// Legacy all-authored merging never crosses an unrelated event in
+    /// the off's own source. Source order is causal for authored input;
+    /// the solver therefore moves the cross-source attack behind the
+    /// authored `On64 → Off60` chain rather than crossing that chain.
+    #[test]
+    fn merge_off_priority_does_not_cross_unrelated_authored_same_source_key() {
+        let off60 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(60),
+                velocity: 0,
+            },
+        );
+        let on60 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(60),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let on64 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(64),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let release = [off60];
+        let chase = [on60];
+        let plan = [on64, off60];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome =
+            merge_call_events_for_test(&[&release, &chase, &plan], &mut scratch, &mut src_scratch)
+                .unwrap();
+        assert_eq!(outcome.events.len(), 4);
+        assert_eq!(src_scratch[..4], [0, 2, 2, 1]);
+    }
+
+    /// Normal playback has no generated discontinuity source at all, but
+    /// the constraint set is still satisfiable here: authored live order
+    /// `On64 → Off60` is preserved, the off reaches the wire before the
+    /// cross-source plan attack, and the plan attack therefore moves after
+    /// both authored live events. This deliberate ordering is the
+    /// round-4 partial-order contract, not a best-effort stable fallback.
+    #[test]
+    fn merge_normal_playback_satisfies_fail_safe_without_crossing_live_order() {
+        let on60 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(60),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let on64 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(64),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let off60 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(60),
+                velocity: 0,
+            },
+        );
+        let plan = [on60];
+        let live = [on64, off60];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome =
+            merge_call_events_for_test(&[&plan, &live], &mut scratch, &mut src_scratch).unwrap();
+        assert_eq!(src_scratch[..3], [1, 1, 0]);
+        assert!(matches!(
+            outcome.events[0].kind(),
+            EventKind::Midi(m) if matches!(m.kind, MidiKind::NoteOn { key: k, .. } if k == key(64))
+        ));
+        assert!(matches!(
+            outcome.events[1].kind(),
+            EventKind::Midi(m) if m.is_note_off()
+        ));
+        assert!(matches!(
+            outcome.events[2].kind(),
+            EventKind::Midi(m) if matches!(m.kind, MidiKind::NoteOn { key: k, .. } if k == key(60))
+        ));
+    }
+
+    /// Round-4 satisfiable generated/authored counterexample: the
+    /// generated key-60 dead pair must not block the unrelated authored
+    /// key-64 attack from releasing key 60 first. The unique topological
+    /// chain is `On64(A) → Off60(A) → On60(G) → Off60(G)`.
+    #[test]
+    fn merge_generated_authored_interleave_satisfies_fail_safe_chain() {
+        let generated = [note_on(0, 60), note_off(0, 60)];
+        let authored = [note_on(0, 64), note_off(0, 60)];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome = merge_call_events_with_generated_sources_for_test(
+            &[&generated, &authored],
+            0b01,
+            &mut scratch,
+            &mut src_scratch,
+        )
+        .unwrap();
+        assert_eq!(src_scratch[..4], [1, 1, 0, 0]);
+        let states: Vec<(u8, bool)> = outcome
+            .events
+            .iter()
+            .filter_map(|event| event_key_and_state(*event))
+            .collect();
+        assert_eq!(states, [(64, true), (60, false), (60, true), (60, false)]);
+    }
+
+    /// The genuinely cyclic generated/authored case cannot satisfy both
+    /// fail-safe directions without inverting hard same-identity order.
+    /// The documented fallback emits the earliest hard-ready unresolved
+    /// event in stable input order; hard `On → Off` causality in both
+    /// sources survives and only the backward fail-safe edge is sacrificed.
+    #[test]
+    fn merge_unsatisfiable_generated_authored_cycle_uses_hard_causal_stable_fallback() {
+        let generated = [note_on(0, 60), note_off(0, 60)];
+        let authored = [note_on(0, 60), note_off(0, 60)];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome = merge_call_events_with_generated_sources_for_test(
+            &[&generated, &authored],
+            0b01,
+            &mut scratch,
+            &mut src_scratch,
+        )
+        .unwrap();
+        assert_eq!(src_scratch[..4], [0, 0, 1, 1]);
+        let states: Vec<(u8, bool)> = outcome
+            .events
+            .iter()
+            .filter_map(|event| event_key_and_state(*event))
+            .collect();
+        assert_eq!(states, [(60, true), (60, false), (60, true), (60, false)]);
+        assert_eq!(outcome.fail_safe_sacrificed, 1);
+        assert!(
+            outcome
+                .events
+                .iter()
+                .all(|event| event.reserved() == [0, 0]),
+            "solver metadata must never leak into the wire events"
+        );
+    }
+
+    /// Three independent exact-off/chase-on keys remain independent even
+    /// when unrelated authored attacks interleave the exact-off chain.
+    /// Every cross-source off reaches the wire before its chase re-fire,
+    /// while the authored plan source keeps its full causal sequence.
+    #[test]
+    fn merge_three_interleaved_key_exact_offs_all_reach_their_chase_ons() {
+        let release = [note_off(0, 60), note_off(0, 64), note_off(0, 67)];
+        let chase = [note_on(0, 60), note_on(0, 64), note_on(0, 67)];
+        let plan = [
+            note_off(0, 67),
+            note_on(0, 70),
+            note_off(0, 60),
+            note_on(0, 71),
+            note_off(0, 64),
+        ];
+        let mut scratch = [param_event(0, 0.0); 16];
+        let mut src_scratch = [0u8; 16];
+        let outcome = merge_call_events_with_generated_sources_for_test(
+            &[&release, &chase, &plan],
+            0b011,
+            &mut scratch,
+            &mut src_scratch,
+        )
+        .unwrap();
+        assert_eq!(outcome.events.len(), 11);
+        for key_byte in [60, 64, 67] {
+            let release_off = position_of(outcome.events, &src_scratch, 0, key_byte, false);
+            let plan_off = position_of(outcome.events, &src_scratch, 2, key_byte, false);
+            let chase_on = position_of(outcome.events, &src_scratch, 1, key_byte, true);
+            assert!(release_off < chase_on, "key {key_byte} release ordering");
+            assert!(plan_off < chase_on, "key {key_byte} exact-off ordering");
+        }
+        let plan_order = [
+            position_of(outcome.events, &src_scratch, 2, 67, false),
+            position_of(outcome.events, &src_scratch, 2, 70, true),
+            position_of(outcome.events, &src_scratch, 2, 60, false),
+            position_of(outcome.events, &src_scratch, 2, 71, true),
+            position_of(outcome.events, &src_scratch, 2, 64, false),
+        ];
+        assert!(
+            plan_order.windows(2).all(|pair| pair[0] < pair[1]),
+            "authored plan order must remain causal: {plan_order:?}"
+        );
+    }
+
+    /// A cross-key dependency chain is satisfiable when only one side is
+    /// authored: moving the unrelated generated events produces the
+    /// `Off64 → On64 → Off60 → On60` chain without crossing the authored
+    /// `On64 → Off60` order.
+    #[test]
+    fn merge_off_on_off_chain_across_keys_is_topologically_ordered() {
+        let generated = [note_on(0, 60), note_off(0, 64)];
+        let authored = [note_on(0, 64), note_off(0, 60)];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome = merge_call_events_with_generated_sources_for_test(
+            &[&generated, &authored],
+            0b01,
+            &mut scratch,
+            &mut src_scratch,
+        )
+        .unwrap();
+        assert_eq!(src_scratch[..4], [0, 1, 1, 0]);
+        let states: Vec<(u8, bool)> = outcome
+            .events
+            .iter()
+            .filter_map(|event| event_key_and_state(*event))
+            .collect();
+        assert_eq!(states, [(64, false), (64, true), (60, false), (60, true)]);
+    }
+
+    /// When the re-fired attack is generated, the ordering degree of
+    /// freedom moves that generated event instead of crossing authored
+    /// plan order. The unrelated authored `On64` stays before the
+    /// authored exact `Off60`, and that off still lands before the
+    /// chased survivor.
+    #[test]
+    fn merge_generated_chase_moves_after_exact_off_without_crossing_plan_order() {
+        let off60 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(60),
+                velocity: 0,
+            },
+        );
+        let on60 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(60),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let on64 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(64),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let release = [off60];
+        let chase = [on60];
+        let plan = [on64, off60];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome = merge_call_events_with_generated_sources_for_test(
+            &[&release, &chase, &plan],
+            0b011,
+            &mut scratch,
+            &mut src_scratch,
+        )
+        .unwrap();
+        assert_eq!(src_scratch[..4], [0, 2, 2, 1]);
+        assert!(matches!(
+            outcome.events[3].kind(),
+            EventKind::Midi(m) if matches!(m.kind, MidiKind::NoteOn { key: k, .. } if k == key(60))
+        ));
+    }
+
+    /// A generated dead-pair retrigger is jointly satisfiable: the
+    /// authored exact `On → Off` pair keeps its causal order and the
+    /// chased survivor moves after that pair instead of forcing the
+    /// authored off across it.
+    #[test]
+    fn merge_generated_chase_after_authored_dead_pair_is_satisfiable() {
+        let off60 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(60),
+                velocity: 0,
+            },
+        );
+        let on60 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(60),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let release = [off60];
+        let chase = [on60];
+        let plan = [on60, off60];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome = merge_call_events_with_generated_sources_for_test(
+            &[&release, &chase, &plan],
+            0b011,
+            &mut scratch,
+            &mut src_scratch,
+        )
+        .unwrap();
+        assert_eq!(outcome.events.len(), 4);
+        assert_eq!(src_scratch[..4], [0, 2, 2, 1]);
+    }
+
+    /// Two colliding keys are independent constraints: moving the
+    /// generated `On64` for the exact `Off64` must not block the
+    /// generated `On60` from moving after the exact `Off60`.
+    #[test]
+    fn merge_generated_two_key_exact_offs_reach_their_chase_ons() {
+        let off60 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(60),
+                velocity: 0,
+            },
+        );
+        let off64 = midi_event(
+            0,
+            MidiKind::NoteOff {
+                key: key(64),
+                velocity: 0,
+            },
+        );
+        let on60 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(60),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let on64 = midi_event(
+            0,
+            MidiKind::NoteOn {
+                key: key(64),
+                velocity: MidiValue::from_u7(100),
+            },
+        );
+        let release = [off60, off64];
+        let chase = [on60, on64];
+        let plan = [off64, off60];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome = merge_call_events_with_generated_sources_for_test(
+            &[&release, &chase, &plan],
+            0b011,
+            &mut scratch,
+            &mut src_scratch,
+        )
+        .unwrap();
+        assert_eq!(outcome.events.len(), 6);
+        let position = |source: u8, key_byte: u8, want_on: bool| {
+            outcome
+                .events
+                .iter()
+                .zip(src_scratch.iter())
+                .position(|(event, src)| {
+                    *src == source
+                        && matches!(
+                            event.kind(),
+                            EventKind::Midi(m)
+                                if m.ledger_key().is_some_and(|id| id.key.get() == key_byte)
+                                    && (want_on && event_is_note_on(*event)
+                                        || !want_on && event_is_note_off(*event))
+                        )
+                })
+                .unwrap()
+        };
+        let plan_off64 = position(2, 64, false);
+        let plan_off60 = position(2, 60, false);
+        let chase_on64 = position(1, 64, true);
+        let chase_on60 = position(1, 60, true);
+        assert!(plan_off64 < chase_on64);
+        assert!(plan_off60 < chase_on60);
+        assert!(
+            plan_off64 < plan_off60,
+            "exact-plan authored order is preserved"
+        );
     }
 
     #[test]
@@ -1006,7 +1562,7 @@ mod tests {
         let live = [off];
         let mut scratch = [param_event(0, 0.0); 8];
         let mut src_scratch = [0u8; 8];
-        let merged = merge_call_events(&[&plan, &live], &mut scratch, &mut src_scratch)
+        let merged = merge_call_events_for_test(&[&plan, &live], &mut scratch, &mut src_scratch)
             .unwrap()
             .events;
         assert!(matches!(
@@ -1043,7 +1599,7 @@ mod tests {
         let off_g0 = [midi_event_id(MidiGroup::ZERO, 0, 0, off_kind())];
         let mut scratch = [param_event(0, 0.0); 8];
         let mut src_scratch = [0u8; 8];
-        let merged = merge_call_events(&[&on_g1, &off_g0], &mut scratch, &mut src_scratch)
+        let merged = merge_call_events_for_test(&[&on_g1, &off_g0], &mut scratch, &mut src_scratch)
             .unwrap()
             .events;
         assert!(matches!(
@@ -1058,9 +1614,10 @@ mod tests {
         // Same group+key, different channel: same result.
         let on_ch1 = [midi_event_id(MidiGroup::ZERO, 1, 0, on_kind())];
         let off_ch0 = [midi_event_id(MidiGroup::ZERO, 0, 0, off_kind())];
-        let merged = merge_call_events(&[&on_ch1, &off_ch0], &mut scratch, &mut src_scratch)
-            .unwrap()
-            .events;
+        let merged =
+            merge_call_events_for_test(&[&on_ch1, &off_ch0], &mut scratch, &mut src_scratch)
+                .unwrap()
+                .events;
         assert!(matches!(
             merged[0].kind(),
             EventKind::Midi(m) if m.channel.get() == 1
@@ -1074,9 +1631,10 @@ mod tests {
         // before the on — the D9-generalized key did not regress.
         let on_g1_ch1 = [midi_event_id(g1, 1, 0, on_kind())];
         let off_g1_ch1 = [midi_event_id(g1, 1, 0, off_kind())];
-        let merged = merge_call_events(&[&on_g1_ch1, &off_g1_ch1], &mut scratch, &mut src_scratch)
-            .unwrap()
-            .events;
+        let merged =
+            merge_call_events_for_test(&[&on_g1_ch1, &off_g1_ch1], &mut scratch, &mut src_scratch)
+                .unwrap()
+                .events;
         assert!(matches!(
             merged[0].kind(),
             EventKind::Midi(m) if m.is_note_off()
@@ -1084,6 +1642,162 @@ mod tests {
         assert!(matches!(
             merged[1].kind(),
             EventKind::Midi(m) if matches!(m.effective_note_state(), Some(true))
+        ));
+    }
+
+    /// Exact round-5 precedence counterexample: a same-target chunk
+    /// parameter must remain after the plan parameter even though the
+    /// plan parameter is hard-blocked behind its same-source note-on.
+    /// Source order is plan, chunk, live; last-wins therefore resolves
+    /// to the chunk value without reversing note fail-safe ordering.
+    #[test]
+    fn merge_same_target_parameter_precedence_survives_note_constraints() {
+        let plan = [note_on(0, 60), param_event(0, 0.0)];
+        let chunk = [param_event(0, 1.0)];
+        let live = [note_off(0, 60)];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome =
+            merge_call_events_for_test(&[&plan, &chunk, &live], &mut scratch, &mut src_scratch)
+                .unwrap();
+        assert_eq!(outcome.events.len(), 4);
+        assert_eq!(src_scratch[..4], [2, 0, 0, 1]);
+        let param_sources: Vec<u8> = outcome
+            .events
+            .iter()
+            .zip(src_scratch.iter())
+            .filter_map(|(event, source)| {
+                matches!(event.kind(), EventKind::ParamValue(_)).then_some(*source)
+            })
+            .collect();
+        assert_eq!(
+            param_sources,
+            [0, 1],
+            "plan value must reach the wire before the chunk value"
+        );
+        assert_eq!(outcome.fail_safe_sacrificed, 0);
+    }
+
+    /// The all-authored dead-pair cycle has both fail-safe directions
+    /// across plan/live. It is genuinely unsatisfiable even with no
+    /// generated source; the documented fallback keeps hard authored
+    /// causality and reports the sacrificed fail-safe edge.
+    #[test]
+    fn merge_unsatisfiable_all_authored_cycle_uses_stable_fallback_and_reports() {
+        let plan = [note_on(0, 60), note_off(0, 60)];
+        let live = [note_on(0, 60), note_off(0, 60)];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let outcome =
+            merge_call_events_for_test(&[&plan, &live], &mut scratch, &mut src_scratch).unwrap();
+        assert_eq!(src_scratch[..4], [0, 0, 1, 1]);
+        let states: Vec<(u8, bool)> = outcome
+            .events
+            .iter()
+            .filter_map(|event| event_key_and_state(*event))
+            .collect();
+        assert_eq!(states, [(60, true), (60, false), (60, true), (60, false)]);
+        assert_eq!(outcome.fail_safe_sacrificed, 1);
+    }
+
+    /// Oversized normal-playback runs still pass through untouched:
+    /// with no generated events and no note collision candidates the
+    /// fast path is linear and the solver bound does not drop events.
+    #[test]
+    fn merge_same_offset_fast_path_is_untouched_beyond_solver_bound() {
+        let source: Vec<Event> = (0..MAX_SOLVED_SAME_OFFSET_RUN + 2)
+            .map(|_| param_event(0, 0.1))
+            .chain(core::iter::once(param_event(9, 0.2)))
+            .collect();
+        let mut scratch = vec![param_event(0, 0.0); source.len()];
+        let mut src = vec![0u8; source.len()];
+        let outcome = merge_call_events_for_test(&[&source], &mut scratch, &mut src).unwrap();
+        assert_eq!(outcome.events.len(), source.len());
+        assert_eq!(outcome.truncated, 0);
+        assert_eq!(outcome.ordering_overflow, 0);
+        assert_eq!(outcome.events.last().unwrap().frame_offset(), 9);
+    }
+
+    /// Collision detection itself remains linear beyond the solver
+    /// bound even when an oversized fast-path run contains more distinct
+    /// note identities than the solver cap. All events here are Note
+    /// Ons, so there is no off/on collision and no solver overflow.
+    #[test]
+    fn merge_oversized_fast_path_scans_distinct_note_identities() {
+        let total = MAX_SOLVED_SAME_OFFSET_RUN + 2;
+        let distinct_note_on = |index: usize| {
+            midi_event_id(
+                MidiGroup::ZERO,
+                u8::try_from(index % 16).unwrap(),
+                0,
+                MidiKind::NoteOn {
+                    key: key(u8::try_from((index / 16) % 128).unwrap()),
+                    velocity: MidiValue::from_u7(100),
+                },
+            )
+        };
+        let split = total / 2;
+        let plan: Vec<Event> = (0..split).map(distinct_note_on).collect();
+        let live: Vec<Event> = (split..total).map(distinct_note_on).collect();
+        let mut scratch = vec![param_event(0, 0.0); total];
+        let mut src = vec![0u8; total];
+        let outcome = merge_call_events_for_test(&[&plan, &live], &mut scratch, &mut src).unwrap();
+        assert_eq!(outcome.events.len(), total);
+        assert_eq!(outcome.ordering_overflow, 0);
+        assert!(outcome.events.iter().all(|event| {
+            matches!(
+                event.kind(),
+                EventKind::Midi(m) if matches!(m.effective_note_state(), Some(true))
+            )
+        }));
+    }
+
+    /// An oversized constrained run uses the documented stable-order
+    /// overflow fallback. No event is dropped; the count exposes that
+    /// note fail-safe and parameter-precedence solving did not run.
+    #[test]
+    fn merge_oversized_constrained_run_overflows_to_stable_order() {
+        let mut plan = vec![note_on(0, 60)];
+        plan.extend((0..MAX_SOLVED_SAME_OFFSET_RUN).map(|_| param_event(0, 0.1)));
+        let live = [note_off(0, 60)];
+        let total = plan.len() + live.len();
+        let mut scratch = vec![param_event(0, 0.0); total];
+        let mut src = vec![0u8; total];
+        let outcome = merge_call_events_for_test(&[&plan, &live], &mut scratch, &mut src).unwrap();
+        assert_eq!(outcome.events.len(), total);
+        assert_eq!(outcome.ordering_overflow, total);
+        assert_eq!(outcome.truncated, 0);
+        assert_eq!(
+            src[..total],
+            vec![0u8; plan.len()]
+                .into_iter()
+                .chain([1u8])
+                .collect::<Vec<_>>()[..]
+        );
+        assert!(matches!(
+            outcome.events[0].kind(),
+            EventKind::Midi(m) if matches!(m.effective_note_state(), Some(true))
+        ));
+        assert!(matches!(
+            outcome.events[total - 1].kind(),
+            EventKind::Midi(m) if m.is_note_off()
+        ));
+    }
+
+    /// An undersized explicit solver scratch is a typed API rejection,
+    /// never a partial or silently unordered merge.
+    #[test]
+    fn merge_call_events_rejects_undersized_order_scratch() {
+        let one = [param_event(0, 0.1)];
+        let mut out = [param_event(0, 0.0); 1];
+        let mut src = [0u8; 1];
+        let mut order = [0u16; 1];
+        assert!(matches!(
+            merge_call_events(&[&one], &mut out, &mut src, &mut order),
+            Err(MergeError::OrderScratchTooSmall {
+                required: MERGE_ORDER_SCRATCH_U16_LEN,
+                supplied: 1,
+            })
         ));
     }
 
@@ -1097,7 +1811,7 @@ mod tests {
         let b = [param_event(4, 0.3), param_event(12, 0.4)];
         let mut scratch = [param_event(0, 0.0); 2];
         let mut src = [0u8; 2];
-        let outcome = merge_call_events(&[&a, &b], &mut scratch, &mut src).unwrap();
+        let outcome = merge_call_events_for_test(&[&a, &b], &mut scratch, &mut src).unwrap();
         assert_eq!(outcome.truncated, 2);
         let offs: Vec<u32> = outcome.events.iter().map(|e| e.frame_offset()).collect();
         // Stable merge order: 0 (src 0), 4 (src 1), 8, 12 — first two kept.
@@ -1106,7 +1820,7 @@ mod tests {
         // A fitting merge reports zero truncation.
         let mut big = [param_event(0, 0.0); 8];
         let mut big_src = [0u8; 8];
-        let outcome = merge_call_events(&[&a, &b], &mut big, &mut big_src).unwrap();
+        let outcome = merge_call_events_for_test(&[&a, &b], &mut big, &mut big_src).unwrap();
         assert_eq!(outcome.events.len(), 4);
         assert_eq!(outcome.truncated, 0);
     }
@@ -1128,7 +1842,7 @@ mod tests {
         ];
         let mut scratch = [param_event(0, 0.0); 8];
         let mut src = [0u8; 3];
-        let outcome = merge_call_events(&[&a, &b], &mut scratch, &mut src).unwrap();
+        let outcome = merge_call_events_for_test(&[&a, &b], &mut scratch, &mut src).unwrap();
         assert_eq!(outcome.events.len(), 3);
         assert_eq!(outcome.truncated, 3);
         let offs: Vec<u32> = outcome.events.iter().map(|e| e.frame_offset()).collect();
@@ -1142,7 +1856,7 @@ mod tests {
         let a = [param_event(0, 0.1)];
         let mut scratch: [Event; 0] = [];
         let mut src: [u8; 0] = [];
-        let outcome = merge_call_events(&[&a], &mut scratch, &mut src).unwrap();
+        let outcome = merge_call_events_for_test(&[&a], &mut scratch, &mut src).unwrap();
         assert_eq!(outcome.events.len(), 0);
         assert_eq!(outcome.truncated, 1);
     }
@@ -1170,7 +1884,7 @@ mod tests {
         let live = [off];
         let mut scratch = [param_event(0, 0.0); 1];
         let mut src = [0u8; 1];
-        let outcome = merge_call_events(&[&plan, &live], &mut scratch, &mut src).unwrap();
+        let outcome = merge_call_events_for_test(&[&plan, &live], &mut scratch, &mut src).unwrap();
         assert_eq!(outcome.truncated, 1);
         // The earlier source wins the offset tie, so the note-on is
         // the retained prefix — the off is truncated, not reordered in.
@@ -1187,9 +1901,146 @@ mod tests {
         let mut big = [param_event(0, 0.0); 16];
         let mut big_src = [0u8; 16];
         assert!(matches!(
-            merge_call_events(&sources, &mut big, &mut big_src),
+            merge_call_events_for_test(&sources, &mut big, &mut big_src),
             Err(MergeError::TooManySources { count: 9 })
         ));
+    }
+
+    /// Manual timing probe for the bridge's bounded merge shapes. It
+    /// measures (1) the densest solver run admitted by the hard
+    /// same-offset bound, (2) the largest same-offset fast-path run, and
+    /// (3) the node's full default union capacity when offsets are
+    /// distributed. The printed microseconds are evidence, not a
+    /// portable pass/fail oracle, so this remains ignored in normal lanes.
+    #[test]
+    #[ignore = "manual worst-case timing evidence probe"]
+    fn merge_solver_deadline_timing_probe() {
+        const SOURCE_COUNT: usize = 7;
+        const NODE_UNION_EVENTS: usize = 6_688;
+        const ITERATIONS: u32 = 200;
+
+        fn interleaved_sources(total: usize, event_at: impl Fn(usize) -> Event) -> Vec<Vec<Event>> {
+            let mut owned = vec![Vec::new(); SOURCE_COUNT];
+            for index in 0..total {
+                owned[index % SOURCE_COUNT].push(event_at(index));
+            }
+            owned
+        }
+
+        fn measure(name: &str, owned: &[Vec<Event>], generated_sources: u32, expected_len: usize) {
+            let sources: Vec<&[Event]> = owned.iter().map(Vec::as_slice).collect();
+            let total: usize = owned.iter().map(Vec::len).sum();
+            let mut scratch = vec![param_event(0, 0.0); total];
+            let mut src_scratch = vec![0u8; total];
+            let mut order_scratch = vec![0u16; MERGE_ORDER_SCRATCH_U16_LEN];
+            for _ in 0..8 {
+                let outcome = merge_call_events_with_generated_sources(
+                    &sources,
+                    generated_sources,
+                    &mut scratch,
+                    &mut src_scratch,
+                    &mut order_scratch,
+                )
+                .unwrap();
+                core::hint::black_box(outcome.events.len());
+            }
+            let started = std::time::Instant::now();
+            for _ in 0..ITERATIONS {
+                let outcome = merge_call_events_with_generated_sources(
+                    &sources,
+                    generated_sources,
+                    &mut scratch,
+                    &mut src_scratch,
+                    &mut order_scratch,
+                )
+                .unwrap();
+                core::hint::black_box(outcome.events.len());
+            }
+            let elapsed = started.elapsed();
+            let average_micros = elapsed.as_secs_f64() * 1_000_000.0 / f64::from(ITERATIONS);
+            let outcome = merge_call_events_with_generated_sources(
+                &sources,
+                generated_sources,
+                &mut scratch,
+                &mut src_scratch,
+                &mut order_scratch,
+            )
+            .unwrap();
+            assert_eq!(outcome.events.len(), expected_len);
+            assert!(
+                outcome
+                    .events
+                    .iter()
+                    .all(|event| event.reserved() == [0, 0])
+            );
+            let budget_128 = 128.0 * 1_000_000.0 / 48_000.0;
+            let budget_512 = 512.0 * 1_000_000.0 / 48_000.0;
+            println!(
+                "{name} events={total} output={expected_len} avg_micros={average_micros:.1}                  pct_128frame_48k={:.1} pct_512frame_48k={:.1}",
+                100.0 * average_micros / budget_128,
+                100.0 * average_micros / budget_512,
+            );
+        }
+
+        // Worst admitted solver shape: every generated/authored source
+        // alternates note-ons and note-offs for one identity at one
+        // offset, maximizing same-identity fail-safe fan-out at the cap.
+        let dense = interleaved_sources(MAX_SOLVED_SAME_OFFSET_RUN, |index| {
+            if index % 2 == 0 {
+                note_on(0, 60)
+            } else {
+                note_off(0, 60)
+            }
+        });
+        measure(
+            "merge_solver_dense_same_offset_bound",
+            &dense,
+            0b111,
+            MAX_SOLVED_SAME_OFFSET_RUN,
+        );
+
+        // Large same-offset normal-playback fast path beyond the solver
+        // bound: no generated events and no note collision candidates,
+        // so stable order passes through untouched after the linear scan.
+        let fast_path = interleaved_sources(4_096, |_| param_event(0, 0.5));
+        measure("merge_fast_path_large_same_offset", &fast_path, 0, 4_096);
+
+        // Maximum accepted node union capacity with distributed offsets
+        // (`max_events_per_span = 1024` plus the fixed ledger/chase/chunk
+        // bounds) — the linear `O(total · k)` merge shape ordinary
+        // playback scales with when no large constrained run exists.
+        let distributed = interleaved_sources(NODE_UNION_EVENTS, |index| {
+            param_event(u32::try_from(index).unwrap(), 0.5)
+        });
+        measure(
+            "merge_node_max_union_distributed_offsets",
+            &distributed,
+            0,
+            NODE_UNION_EVENTS,
+        );
+    }
+
+    /// RT contract: the sparse constraint solver itself is allocation-free,
+    /// including generated-source note collisions and cycle-capable input.
+    #[test]
+    fn rt_merge_constraint_solver_no_alloc() {
+        let generated = [note_on(0, 60), note_off(0, 60)];
+        let authored = [note_on(0, 64), note_off(0, 60)];
+        let mut scratch = [param_event(0, 0.0); 8];
+        let mut src_scratch = [0u8; 8];
+        let mut order_scratch = vec![0u16; MERGE_ORDER_SCRATCH_U16_LEN];
+        let _ = assert_no_alloc::assert_no_alloc(|| {
+            let outcome = merge_call_events_with_generated_sources(
+                &[&generated, &authored],
+                0b01,
+                &mut scratch,
+                &mut src_scratch,
+                &mut order_scratch,
+            )
+            .unwrap();
+            assert_eq!(outcome.events.len(), 4);
+            core::hint::black_box(outcome.events)
+        });
     }
 
     /// RT contract: merge is bounded copy/compare work — no allocation,
@@ -1206,16 +2057,29 @@ mod tests {
         )];
         let mut scratch = [param_event(0, 0.0); 8];
         let mut src_scratch = [0u8; 8];
+        let mut order_scratch = vec![0u16; MERGE_ORDER_SCRATCH_U16_LEN];
         let _ = assert_no_alloc::assert_no_alloc(|| {
             core::hint::black_box(
-                merge_call_events(&[&plan, &live], &mut scratch, &mut src_scratch).unwrap(),
+                merge_call_events(
+                    &[&plan, &live],
+                    &mut scratch,
+                    &mut src_scratch,
+                    &mut order_scratch,
+                )
+                .unwrap(),
             )
         });
         // Over-budget scratch truncates inside the same bounded loop.
         let mut small = [param_event(0, 0.0); 2];
         let mut small_src = [0u8; 2];
         let _ = assert_no_alloc::assert_no_alloc(|| {
-            let outcome = merge_call_events(&[&plan, &live], &mut small, &mut small_src).unwrap();
+            let outcome = merge_call_events(
+                &[&plan, &live],
+                &mut small,
+                &mut small_src,
+                &mut order_scratch,
+            )
+            .unwrap();
             assert_eq!(outcome.truncated, 1);
             core::hint::black_box(outcome.events)
         });

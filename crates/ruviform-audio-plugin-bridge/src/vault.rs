@@ -11,8 +11,9 @@
 //! closed instead of leaking silently.
 //!
 //! Transport plans are graph-swap-rate installs: [`PlanVault`] is a
-//! hold-forever bounded store — overflow rejects with `false` and the
-//! caller retires the rejected `Arc` through [`PlanVault::retire`].
+//! hold-forever bounded store — overflow or generation-identity reuse
+//! rejects through the checked install API and the caller retires the
+//! rejected `Arc` through [`PlanVault::retire`].
 //!
 //! Chunk plans install at section rate: [`ChunkPlanVault`] keeps the
 //! same bound but evicts the oldest entry when full, so per-section
@@ -48,11 +49,41 @@ pub const PLAN_RETIRE_CAPACITY: usize = 64;
 /// pending evictions between drains.
 pub const CHUNK_PLAN_RETIRE_CAPACITY: usize = crate::control::CHUNK_PLAN_VAULT_CAPACITY;
 
-/// Bounded keep-alive for installed plans. `install` clones before the
-/// scheduler sees the plan; overflow rejects with `false` (the caller
-/// reports `VaultExceeded` and retires the rejected `Arc` through
-/// [`Self::retire`] — a defined rejection, not a silent leak or an
-/// RT-side drop).
+/// Why [`PlanVault::install_checked`] rejected an install.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PlanVaultInstallRejection {
+    /// The bounded vault has no free slot.
+    Full,
+    /// A different retained plan `Arc` already uses this generation.
+    GenerationConflict,
+}
+
+impl core::fmt::Display for PlanVaultInstallRejection {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::Full => f.write_str("plan vault is full"),
+            Self::GenerationConflict => {
+                f.write_str("plan generation is already retained by a different Arc")
+            }
+        }
+    }
+}
+
+impl core::error::Error for PlanVaultInstallRejection {}
+
+/// Bounded keep-alive for installed plans. [`Self::install_checked`] is
+/// the only install API: it clones before the scheduler sees the plan
+/// and reports capacity exhaustion separately from a generation-identity
+/// conflict. Re-installing the identical `Arc` is idempotent and does
+/// not consume another slot. A different `Arc` reusing an already
+/// retained generation is always rejected: it would alias the span
+/// identity and parameter validation stamp. The checked input is
+/// borrowed, so rejection cannot drop the caller's last reference inside
+/// this RT path; the caller retires a rejected `Arc` through
+/// [`Self::retire`] or otherwise keeps destruction off the RT side.
 #[derive(Debug)]
 pub struct PlanVault {
     plans: Vec<Arc<TransportPlan<EventKind>>>,
@@ -81,19 +112,49 @@ impl PlanVault {
         }
     }
 
-    /// Keeps `plan` alive for the node's lifetime — `false` when full.
+    /// Checked install enforcing the vault-global generation identity
+    /// contract. This is the correct external entry point when a caller
+    /// uses the vault directly: generation reuse is accepted only for
+    /// the identical retained `Arc`, while a different `Arc` reusing
+    /// the generation is rejected before occupancy.
     ///
-    /// **RT contract:** RT-suitable — `push` within `capacity` never
-    /// re-allocates; the reject path drops only the *fresh clone*
-    /// (refcount decrement, never a destructor — some other ref always
-    /// exists because the caller just cloned).
-    pub fn install(&mut self, plan: Arc<TransportPlan<EventKind>>) -> bool {
-        if self.plans.len() < self.plans.capacity() {
-            self.plans.push(plan);
-            true
-        } else {
-            false
+    /// The input is borrowed so rejection never drops the caller's last
+    /// reference inside this RT-suitable path. A caller rejecting the
+    /// install still owns the `Arc` and must hand a clone to
+    /// [`Self::retire`] or otherwise keep destruction off the RT side.
+    ///
+    /// **RT contract:** RT-suitable — bounded `ptr_eq`/generation scan
+    /// and at most one clone/push within reserved capacity; no
+    /// allocation.
+    pub fn install_checked(
+        &mut self,
+        plan: &Arc<TransportPlan<EventKind>>,
+    ) -> Result<(), PlanVaultInstallRejection> {
+        if self.generation_conflict(plan) {
+            return Err(PlanVaultInstallRejection::GenerationConflict);
         }
+        if self.contains_arc(plan) {
+            return Ok(());
+        }
+        if self.plans.len() >= self.plans.capacity() {
+            return Err(PlanVaultInstallRejection::Full);
+        }
+        self.plans.push(Arc::clone(plan));
+        Ok(())
+    }
+
+    /// Whether `plan` is already retained as the identical `Arc`.
+    pub(crate) fn contains_arc(&self, plan: &Arc<TransportPlan<EventKind>>) -> bool {
+        self.plans.iter().any(|held| Arc::ptr_eq(held, plan))
+    }
+
+    /// Whether a different retained `Arc` already uses `plan`'s
+    /// generation. Generation reuse is valid only for the identical
+    /// `Arc`; a different plan must use a fresh generation.
+    pub(crate) fn generation_conflict(&self, plan: &Arc<TransportPlan<EventKind>>) -> bool {
+        self.plans
+            .iter()
+            .any(|held| held.generation == plan.generation && !Arc::ptr_eq(held, plan))
     }
 
     /// Hands a rejected install's `Arc` to the non-RT side so its
@@ -125,6 +186,53 @@ impl PlanVault {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.plans.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ruviform_media_core::{PlanGeneration, TimeBase, TransportPlanBuilder};
+    use ruviform_rt::channel;
+
+    fn transport_plan(generation: u64) -> Arc<TransportPlan<EventKind>> {
+        Arc::new(
+            TransportPlanBuilder::<EventKind>::new(
+                TimeBase::new(1, 48_000).unwrap(),
+                PlanGeneration::new(generation),
+            )
+            .build(),
+        )
+    }
+
+    /// The checked public vault API makes the generation-identity
+    /// contract externally enforceable: same-`Arc` reuse is idempotent,
+    /// a different `Arc` for the retained generation is a typed conflict,
+    /// and capacity remains a distinct typed rejection.
+    #[test]
+    fn plan_vault_install_checked_distinguishes_generation_conflict_from_full() {
+        let (retire_tx, _retire_rx) = channel::<Arc<TransportPlan<EventKind>>>(1);
+        let status = Arc::new(NodeStatus::default());
+        let mut vault = PlanVault::new(1, retire_tx, status);
+        let plan_a = transport_plan(1);
+
+        assert_eq!(vault.install_checked(&plan_a), Ok(()));
+        assert_eq!(vault.len(), 1);
+        assert_eq!(vault.install_checked(&plan_a), Ok(()));
+        assert_eq!(vault.len(), 1, "identical-Arc reuse consumes no slot");
+
+        let conflicting = transport_plan(1);
+        assert_eq!(
+            vault.install_checked(&conflicting),
+            Err(PlanVaultInstallRejection::GenerationConflict)
+        );
+        assert_eq!(vault.len(), 1);
+
+        let full = transport_plan(2);
+        assert_eq!(
+            vault.install_checked(&full),
+            Err(PlanVaultInstallRejection::Full)
+        );
     }
 }
 

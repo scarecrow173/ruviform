@@ -9,9 +9,9 @@ use ruviform_media_core::{MediaTime, PlanGeneration, TimeBase};
 use ruviform_plugin_core::{
     ControlChunkCallScratch, ControlChunkGrid, ControlChunkPlan, ControlDeliveryClass,
     ControlInterpolation, ControlRateDomain, ControlShape, ControlStreamSegment, Event, EventKind,
-    ParamEvent, ParamId, ParamQuantization, ParamValue, ResolvedControlSegment,
-    materialize_control_chunk_call, materialize_control_chunk_priming, materialize_control_chunks,
-    merge_call_events, resolve_control_segments,
+    MERGE_ORDER_SCRATCH_U16_LEN, ParamEvent, ParamId, ParamQuantization, ParamValue,
+    ResolvedControlSegment, materialize_control_chunk_call, materialize_control_chunk_priming,
+    materialize_control_chunks, merge_call_events, resolve_control_segments,
 };
 
 /// `assert_no_alloc` measurement window — same allocator-disable
@@ -449,6 +449,7 @@ struct CallScratches {
     chunks: Vec<Event>,
     merge: Vec<Event>,
     src: Vec<u8>,
+    order: Vec<u16>,
 }
 
 impl CallScratches {
@@ -460,6 +461,7 @@ impl CallScratches {
             chunks: vec![event_seed(); bounds.chunks],
             merge: vec![event_seed(); bounds.priming + bounds.chunks],
             src: vec![0_u8; bounds.priming + bounds.chunks],
+            order: vec![0_u16; MERGE_ORDER_SCRATCH_U16_LEN],
         }
     }
 }
@@ -481,6 +483,7 @@ fn deliver_composed_call(
         chunks,
         merge,
         src,
+        order,
     } = scratches;
     let delivery = materialize_control_chunk_call(
         plan,
@@ -496,8 +499,13 @@ fn deliver_composed_call(
     .expect("activation-sized scratch covers the grid bound");
     assert_eq!(delivery.resolve.resolved, plan.segments().len());
     let sources = delivery.merge_sources();
-    let outcome = merge_call_events(&sources, merge.as_mut_slice(), src.as_mut_slice())
-        .expect("bounded merge sources");
+    let outcome = merge_call_events(
+        &sources,
+        merge.as_mut_slice(),
+        src.as_mut_slice(),
+        order.as_mut_slice(),
+    )
+    .expect("bounded merge sources");
     assert_eq!(outcome.truncated, 0);
     deliver_call(&[], outcome.events, call_frames, held)
 }

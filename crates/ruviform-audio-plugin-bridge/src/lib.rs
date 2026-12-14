@@ -45,13 +45,13 @@ pub use attach::{
     FrameIndexedPcmAttestationError, FrameIndexedPcmAttestationStatus, FrameIndexedPcmEvidenceLane,
     FrameIndexedPcmEvidenceRef, FrameIndexedPcmFallbackZero, FrameIndexedPcmOfflineRenderGeometry,
     FrameIndexedPcmScope, FrameIndexedPcmSurface, L1_FRAME_INDEXED_PCM_V1_ATTESTATION_SCOPE,
-    OfflineAttestationStatus, OfflineCaptureMode, OfflineCaptureProvenance,
-    OfflineCaptureTokenOutcome, OfflineHostMode, OfflineInitialStateSource, OfflinePluginAbi,
-    OfflinePluginArtifact, OfflineRenderAttestation, OfflineRenderAttestationError,
-    OfflineRenderCaptureEvidence, OfflineRenderCaptureScope, OfflineRenderEvidenceRef,
-    OfflineRenderScope, attach, attach_with_frame_indexed_attestation_and_options,
-    attach_with_offline_attestation, attach_with_offline_attestation_and_options,
-    attach_with_options,
+    MAX_NODE_EVENTS_PER_SPAN, OfflineAttestationStatus, OfflineCaptureMode,
+    OfflineCaptureProvenance, OfflineCaptureTokenOutcome, OfflineHostMode,
+    OfflineInitialStateSource, OfflinePluginAbi, OfflinePluginArtifact, OfflineRenderAttestation,
+    OfflineRenderAttestationError, OfflineRenderCaptureEvidence, OfflineRenderCaptureScope,
+    OfflineRenderEvidenceRef, OfflineRenderScope, attach,
+    attach_with_frame_indexed_attestation_and_options, attach_with_offline_attestation,
+    attach_with_offline_attestation_and_options, attach_with_options,
 };
 pub use bus::{BusError, bus_to_port_def, role_to_port_role, validate_buses};
 pub use cap::{
@@ -89,7 +89,10 @@ pub use target::{
     ParamRouteRejection, ParamTargetTable, ParamWriteToken, ParamWriteValidationError,
     ParameterObservationError, TargetId, TargetResolution,
 };
-pub use vault::{CHUNK_PLAN_RETIRE_CAPACITY, ChunkPlanVault, PLAN_RETIRE_CAPACITY, PlanVault};
+pub use vault::{
+    CHUNK_PLAN_RETIRE_CAPACITY, ChunkPlanVault, PLAN_RETIRE_CAPACITY, PlanVault,
+    PlanVaultInstallRejection,
+};
 
 // The host-owned receipt token type is re-exported so control consumers do
 // not need a direct dependency edge merely to name the returned value.

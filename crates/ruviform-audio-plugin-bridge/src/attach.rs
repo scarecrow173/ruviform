@@ -1346,6 +1346,14 @@ impl AttachOptions {
     }
 }
 
+/// Maximum per-span scheduled/live event budget the RT node accepts.
+/// Larger values are rejected at attach rather than consumed as an
+/// arbitrary unbounded linear cost in the audio callback. With the
+/// fixed ledger/chase/chunk bounds this caps the node's default merge
+/// union at 6,688 events; measured linear merge cost remains a small
+/// fraction of a 128-frame 48 kHz callback budget.
+pub const MAX_NODE_EVENTS_PER_SPAN: u32 = 1024;
+
 /// Everything `attach` needs to mint a [`PluginNode`].
 #[derive(Clone, Debug)]
 pub struct AttachConfig {
@@ -1409,6 +1417,9 @@ pub enum AttachError {
     /// `AttachConfig::input.channel_capacity` is `0` or exceeds
     /// [`INPUT_STAGE_CAPACITY`].
     InputConfig,
+    /// `AttachConfig::budget.max_events_per_span` exceeds
+    /// [`MAX_NODE_EVENTS_PER_SPAN`].
+    BudgetConfig,
     /// The host rejected (`prepare_endpoint` / `buses`).
     Host(HostError),
 }
@@ -1419,6 +1430,7 @@ impl core::fmt::Display for AttachError {
             Self::Bus(e) => write!(f, "bus table invalid: {e}"),
             Self::BoundsMismatch => f.write_str("endpoint bounds incompatible with config/buses"),
             Self::InputConfig => f.write_str("input channel capacity out of range"),
+            Self::BudgetConfig => f.write_str("transport event budget exceeds the RT node bound"),
             Self::Host(e) => write!(f, "host error: {e}"),
         }
     }
@@ -1435,7 +1447,8 @@ impl core::error::Error for AttachError {}
 ///
 /// # Errors
 ///
-/// [`AttachError::Bus`], [`AttachError::BoundsMismatch`] or
+/// [`AttachError::Bus`], [`AttachError::BoundsMismatch`],
+/// [`AttachError::InputConfig`], [`AttachError::BudgetConfig`] or
 /// [`AttachError::Host`].
 pub fn attach(
     host: &mut PluginHost,
@@ -1706,6 +1719,9 @@ fn attach_inner(
     frame_indexed_attestation: Option<FrameIndexedPcmAttestation>,
     options: AttachOptions,
 ) -> Result<Attached, AttachError> {
+    if cfg.budget.max_events_per_span > MAX_NODE_EVENTS_PER_SPAN {
+        return Err(AttachError::BudgetConfig);
+    }
     validate_attach_buses(host, handle, cfg)?;
     let ports: Vec<PortDef> = cfg
         .buses

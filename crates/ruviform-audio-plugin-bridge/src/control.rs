@@ -456,6 +456,9 @@ pub enum ScheduledControlRejectionKind {
     },
     /// The bounded plan vault could not hold every install in the group.
     VaultExceeded,
+    /// An install reused a retained plan generation with a different
+    /// plan `Arc`; only identical-`Arc` re-install is valid.
+    PlanGenerationConflict,
     /// A plan frame base did not match the node frame base.
     FrameBaseMismatch,
     /// A stamped install named an invalidated capability generation.
@@ -508,6 +511,14 @@ pub enum NodeReport {
     /// A plan install was rejected because the [`crate::PlanVault`]
     /// is full — the scheduler never saw it.
     VaultExceeded,
+    /// A plan install was rejected because a different retained plan
+    /// `Arc` already used the same generation. Generation reuse is valid
+    /// only for the identical `Arc`; the scheduler never saw the
+    /// conflicting install, so no Applied receipt can exist for it.
+    PlanGenerationConflict {
+        /// Generation whose reuse was rejected.
+        generation: PlanGeneration,
+    },
     /// A scheduled control group was validated, committed, and its inline
     /// envelope retired on the RT side. This is resolution evidence for
     /// non-RT plan retention, not a per-item apply receipt.
@@ -534,11 +545,22 @@ pub enum NodeReport {
     /// The delivered-note ledger force-released an entry on overflow —
     /// an active note was cut early (bounded-table defined loss).
     LedgerOverflow,
-    /// Chase could not re-fire every key sounding at a span's start —
-    /// `dropped` keys stayed silent (scratch or tracker-table bound).
+    /// Chase could not reconstruct every note/controller state at a
+    /// span's start — `dropped` counts capacity/budget loss (scratch or
+    /// tracker-table truncation, plus one incident for an incomplete
+    /// bounded scan). Duplicate-pitch normalization is reported
+    /// separately so capacity loss remains distinguishable.
     ChaseOverflow {
-        /// Sounding-or-unknown keys not re-fired.
+        /// State events or reconstruction incidents not delivered.
         dropped: u64,
+    },
+    /// Duplicate-pitch discontinuity reconstruction normalized active
+    /// overlapping Note Ons down to the one logical Note On the MIDI
+    /// wire can represent. This is intentional defined loss, not a
+    /// capacity/budget overflow.
+    ChaseDuplicatePitchCollapsed {
+        /// Excess active overlapping Note Ons not re-fired.
+        collapsed: u64,
     },
     /// invalidation済み capability generationに stampされた parameter eventを
     /// RT pathで適用せず落とした。`start`/`end`は発生した span、`dropped`は
@@ -1000,6 +1022,26 @@ impl PluginNodeControl {
     /// staged, queued, or counted; the installed plan and node state
     /// are untouched.
     ///
+    /// Plan generation is plan identity for the node's lifetime. Because
+    /// the RT plan vault is hold-forever, a generation already retained
+    /// for one plan `Arc` may later be reused only by the identical
+    /// `Arc`. A different `Arc` reusing it is rejected when the install
+    /// control drains with [`NodeReport::PlanGenerationConflict`] and
+    /// never reaches the scheduler; this asynchronous rejection is the
+    /// defined contract even when the original generation has retired.
+    ///
+    /// Retry semantics are intentionally generation-strict once the RT
+    /// control has drained: a direct install vaults the accepted `Arc`
+    /// before scheduler staging, and that vault entry is not rolled back
+    /// if the scheduler later rejects the due install. Such a retry must
+    /// either reuse the identical `Arc` or mint a fresh plan generation;
+    /// rebuilding a different `Arc` with the same generation remains a
+    /// permanent [`NodeReport::PlanGenerationConflict`] for this node.
+    /// Scheduled groups are different: core staging is validated before
+    /// vault commit, so a group rejected before
+    /// [`NodeReport::ScheduledControlAccepted`] has no vault/stamp effect
+    /// and may be corrected and retried as a new group.
+    ///
     /// # Errors
     ///
     /// [`InstallPlanError::FrameBaseMismatch`] when `plan.frame_base`
@@ -1030,9 +1072,20 @@ impl PluginNodeControl {
 
     /// validation済み capability generationに紐付けて plan installをstageする。
     ///
-    /// `plan.frame_base`検査と queue overflow semanticsは [`Self::install_plan`] と同じ。
+    /// `plan.frame_base`検査、queue overflow semantics、vault-global plan
+    /// generation identity、retry semanticsは [`Self::install_plan`] と同じ。
     /// production parameter write pathではこの stamped APIを使い、無印 installは
     /// legacy/unstampedとして扱う。
+    ///
+    /// The stamp namespace is intentionally stricter than the vault
+    /// identity rule: a plan generation may be stamped at most once for
+    /// a node. Re-stamping even the identical `Arc` is rejected with
+    /// [`NodeReport::ParamStampConflict`] because the stamp records the
+    /// capability-validation provenance consumed by RT gating; replacing
+    /// it could silently reinterpret already validated parameter writes.
+    /// A revised dynamic-parameter plan must use a fresh plan generation
+    /// (and current capability generation). When both namespaces would
+    /// conflict, the more specific stamp conflict keeps precedence.
     ///
     /// # Errors
     ///
@@ -1065,6 +1118,16 @@ impl PluginNodeControl {
     /// frame plus epoch before enqueueing. Typed late rejection is Exact
     /// evidence that an item did not apply and must not be treated as an
     /// approximate application.
+    ///
+    /// Plan installs in the group follow the same lifetime generation
+    /// identity contract as [`Self::install_plan`]: reuse is valid only
+    /// for the identical `Arc`. A different-`Arc` collision, whether
+    /// against the retained vault or an earlier install in the same
+    /// group, rejects atomically. When the item is stamped and the
+    /// generation also conflicts in the stamp namespace, the existing
+    /// [`ScheduledControlRejectionKind::ParamStampConflict`] keeps its
+    /// more specific precedence; otherwise the rejection is
+    /// [`ScheduledControlRejectionKind::PlanGenerationConflict`].
     ///
     /// **RT contract:** non-RT control-surface operation. The group
     /// payload is fixed inline storage; plan references are cloned into a

@@ -1178,6 +1178,74 @@ fn scheduled_mixed_sequence_correlates_by_caller_token() {
 }
 
 #[test]
+fn full_vault_preserves_identity_rejection_priority() {
+    let mut rig = build_rig(64, 128);
+    let stamp = capability_token(&rig).capability_generation();
+    rig.control
+        .install_plan_stamped(empty_plan(750), 0, stamp)
+        .unwrap();
+    process(&mut rig, 128);
+    let _ = rig.control.drain_reports();
+    fill_vault_with_applied_plans(&mut rig, 63, 800);
+    for (stamped, expected) in [
+        (false, ScheduledControlRejectionKind::PlanGenerationConflict),
+        (true, ScheduledControlRejectionKind::ParamStampConflict),
+    ] {
+        let mut group = ScheduledControlGroup::new();
+        let token = if stamped { 751 } else { 750 };
+        if stamped {
+            group
+                .push_install_plan_stamped(empty_plan(750), at(20_000), stamp, tok(token))
+                .unwrap();
+        } else {
+            group
+                .push_install_plan(empty_plan(750), at(20_000), tok(token))
+                .unwrap();
+        }
+        rig.control.schedule_control_group(group).unwrap();
+        process(&mut rig, 128);
+        assert_terminal_group_rejections(
+            &rig.control.drain_reports(),
+            1,
+            0,
+            expected,
+            token,
+            "full vault",
+        );
+    }
+}
+
+/// Scheduled groups use the same global generation-identity contract as
+/// legacy installs: a different `Arc` may not reuse a generation retained
+/// in the hold-forever vault, even after that generation retired.
+#[test]
+fn scheduled_group_rejects_retained_generation_reuse() {
+    let mut rig = build_rig(64, 128);
+    rig.control.install_plan(empty_plan(710), 0).unwrap();
+    process(&mut rig, 128);
+    rig.control.install_plan(empty_plan(711), 0).unwrap();
+    process(&mut rig, 128);
+    let _ = rig.control.drain_reports();
+
+    let mut group = ScheduledControlGroup::new();
+    group
+        .push_install_plan(empty_plan(710), at(384), tok(710))
+        .unwrap();
+    rig.control.schedule_control_group(group).unwrap();
+    process(&mut rig, 128);
+
+    let reports = rig.control.drain_reports();
+    assert_terminal_group_rejections(
+        &reports,
+        1,
+        0,
+        ScheduledControlRejectionKind::PlanGenerationConflict,
+        710,
+        "retained generation reuse",
+    );
+}
+
+#[test]
 #[cfg(debug_assertions)]
 fn rt_scheduled_group_drain_stage_apply_report_no_alloc() {
     let mut rig = build_rig(64, 128);
