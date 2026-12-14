@@ -70,10 +70,12 @@ mod clock_sync;
 mod error;
 mod fact;
 mod midi;
+pub mod midi1_controller;
 mod midi2;
 mod midi_live;
 mod music;
 mod observe;
+mod smf_time;
 mod stream;
 mod time;
 mod timecode;
@@ -96,6 +98,10 @@ pub use midi::{
     PerNoteController,
 };
 pub use midi_live::{MidiLive1, MidiSync1, SongPosition14, TimedMidiLive1};
+pub use midi1_controller::{
+    ControllerAddress, ControllerError, ControllerObservation, ControllerObservationValue,
+    Midi1ControllerObserver,
+};
 pub use midi2::{
     ChannelSet, ChannelSetIter, GroupDialectKind, MIDI_CONVERSION_LOSS_CAPACITY,
     MidiConversionLoss, MidiConversionReport, MidiFeature, MidiFeatureSet, MidiFidelity, MidiField,
@@ -111,6 +117,7 @@ pub use observe::{
     Discontinuity, IntervalStats, MediaTimestamp, TickTimestamp, TimestampProvenance,
     TimingObservation, observe_timing,
 };
+pub use smf_time::{SmfDivision, SmfTicks, SmfTimeError, SmpteDivision};
 pub use stream::{StreamDescriptor, StreamId, StreamKind};
 pub use time::{
     ExactTimeDelta, FrameRate, MediaDuration, MediaRange, MediaTime, Rounding, TimeBase,
