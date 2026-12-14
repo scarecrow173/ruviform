@@ -346,26 +346,20 @@ fn wait_failed_and_notification(
     (failed, notification, other_notifications)
 }
 
-/// Foreign-pid top-level windows of `class` — the orphan scan:
-/// every `RuviformL1GuiContainer`/`RuviformTestEditor` (popup)
-/// toplevel must belong to a child process; after teardown the
-/// count must be zero.
-fn foreign_windows_of_class(class: &str) -> Vec<u64> {
-    let own = std::process::id();
+/// Count orphans only for this instance, never another active fixture.
+fn fixture_windows(class: &str, pid: u32) -> Vec<u64> {
     win32::find_all_by_class(class)
         .into_iter()
-        .filter(|&hwnd| win32::window_pid(hwnd) != own)
+        .filter(|&h| win32::window_pid(h) == pid)
         .collect()
 }
 
-/// The child-owned floating container + its editor child HWND,
-/// attributed by class + foreign pid (the `oos_observe_floating_window`
-/// oracle). `None` when either never appeared inside the bound.
-fn observe_editor_windows() -> Option<(u64, u64)> {
+/// Bind to the runner created by this Instantiate, never a sibling.
+fn observe_editor_windows(pid: u32) -> Option<(u64, u64)> {
     let deadline = Instant::now() + NOTIFY_TIMEOUT;
     loop {
-        if let Some(container) = foreign_windows_of_class(CONTAINER_CLASS).into_iter().next()
-            && let Some(editor) = win32::find_child_by_class(container, EDITOR_CLASS)
+        if let Some(container) = win32::container(pid)
+            && let Some(editor) = win32::editor(container, pid)
         {
             return Some((container, editor));
         }
@@ -518,8 +512,8 @@ fn prepare_instance(
     host: &mut PluginHost,
     plugin_id: &str,
     spawn_env: &[(&'static str, &'static str)],
-) -> Result<(PluginHandle, u32), String> {
-    let handle = with_spawn_env(spawn_env, || instantiate(host, plugin_id))?;
+) -> Result<(PluginHandle, u32, u32), String> {
+    let (handle, runner_pid) = with_spawn_env(spawn_env, || instantiate(host, plugin_id))?;
     drive_to_processing(host, handle)?;
     // Warmup — drain lookahead substitution before the baseline.
     let _ = clean_matched(host, handle, 4);
@@ -530,7 +524,7 @@ fn prepare_instance(
             "baseline audio oracle: only {baseline}/8 matched blocks"
         ));
     }
-    Ok((handle, baseline))
+    Ok((handle, baseline, runner_pid))
 }
 
 /// Opens a floating editor session on `handle` and returns
@@ -540,6 +534,7 @@ fn open_floating_session(
     host: &mut PluginHost,
     sessions: &mut PluginEditorSessions,
     handle: PluginHandle,
+    runner_pid: u32,
 ) -> Result<(PluginEditorSessionId, u64, u64), String> {
     let id = sessions
         .begin_session(handle)
@@ -557,8 +552,8 @@ fn open_floating_session(
         Some(Err(e)) => return Err(format!("session.open: {e}")),
         None => return Err("session vanished before open".to_string()),
     }
-    let (container, editor) =
-        observe_editor_windows().ok_or_else(|| "editor HWNDs never appeared".to_string())?;
+    let (container, editor) = observe_editor_windows(runner_pid)
+        .ok_or_else(|| format!("editor HWNDs absent or ambiguous for runner {runner_pid}"))?;
     Ok((id, container, editor))
 }
 
@@ -867,7 +862,7 @@ fn case_c3_1(
     let case = "C3.1";
 
     // --- prelude: instance + Processing + floating session ----------
-    let (handle, baseline) = match prepare_instance(host, plugin_id, &[]) {
+    let (handle, baseline, runner_pid) = match prepare_instance(host, plugin_id, &[]) {
         Ok(prepared) => prepared,
         Err(detail) => {
             row(
@@ -883,10 +878,11 @@ fn case_c3_1(
         }
     };
     metrics.insert("baseline_matched".into(), json!(baseline));
+    metrics.insert("runner_pid".into(), json!(runner_pid));
     steps.push(json!({"step": "baseline", "matched": baseline}));
 
     let mut sessions = PluginEditorSessions::new();
-    let session = open_floating_session(host, &mut sessions, handle);
+    let session = open_floating_session(host, &mut sessions, handle, runner_pid);
     let (session_id, container, editor) = match session {
         Ok(parts) => {
             steps.push(json!({"step": "session_open", "verdict": "pass"}));
@@ -985,8 +981,8 @@ fn case_c3_1(
     // foreign windows of either class.
     let container_gone = wait_window_gone(container, Duration::from_secs(5));
     settle(200);
-    let orphan_containers = foreign_windows_of_class(CONTAINER_CLASS).len();
-    let orphan_editors = foreign_windows_of_class(EDITOR_CLASS).len();
+    let orphan_containers = fixture_windows(CONTAINER_CLASS, runner_pid).len();
+    let orphan_editors = fixture_windows(EDITOR_CLASS, runner_pid).len();
     metrics.insert("container_gone".into(), json!(container_gone));
     metrics.insert("orphan_containers".into(), json!(orphan_containers));
     metrics.insert("orphan_editors".into(), json!(orphan_editors));
@@ -1007,7 +1003,7 @@ fn case_c3_1(
     // must instantiate, process, and destroy cleanly.
     let sibling = prepare_instance(host, plugin_id, &[]);
     let sibling_ok = match sibling {
-        Ok((sibling_handle, _)) => destroy_instance(host, sibling_handle),
+        Ok((sibling_handle, _, _)) => destroy_instance(host, sibling_handle),
         Err(_) => false,
     };
     metrics.insert("sibling_instance_ok".into(), json!(sibling_ok));
@@ -1075,7 +1071,7 @@ fn case_c3_2(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
     let mut metrics = serde_json::Map::new();
 
     // --- prelude ---------------------------------------------------------
-    let (handle, baseline) = match prepare_instance(host, plugin_id, &[]) {
+    let (handle, baseline, runner_pid) = match prepare_instance(host, plugin_id, &[]) {
         Ok(prepared) => prepared,
         Err(detail) => {
             row(
@@ -1091,9 +1087,10 @@ fn case_c3_2(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
         }
     };
     metrics.insert("baseline_matched".into(), json!(baseline));
+    metrics.insert("runner_pid".into(), json!(runner_pid));
 
     let mut sessions = PluginEditorSessions::new();
-    let session = open_floating_session(host, &mut sessions, handle);
+    let session = open_floating_session(host, &mut sessions, handle, runner_pid);
     let (session_id, container, _editor) = match session {
         Ok(parts) => parts,
         Err(detail) => {
@@ -1284,8 +1281,8 @@ fn case_c3_2(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
     // Post-kill surface + host survival.
     settle(300);
     let container_gone = wait_window_gone(container, Duration::from_secs(3));
-    let orphan_containers = foreign_windows_of_class(CONTAINER_CLASS).len();
-    let orphan_editors = foreign_windows_of_class(EDITOR_CLASS).len();
+    let orphan_containers = fixture_windows(CONTAINER_CLASS, runner_pid).len();
+    let orphan_editors = fixture_windows(EDITOR_CLASS, runner_pid).len();
     metrics.insert("container_gone_after_kill".into(), json!(container_gone));
     metrics.insert("orphans".into(), json!(orphan_containers + orphan_editors));
     let (ui_max_after, ui_failures_after) = ui_probe_series(dock_hwnd);
@@ -1293,7 +1290,7 @@ fn case_c3_2(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
     metrics.insert("ui_probe_failures_after".into(), json!(ui_failures_after));
     let scan_ok = matches!(host.execute(HostCommand::Scan), Ok(HostReply::Scanned(_)));
     let sibling = prepare_instance(host, plugin_id, &[]);
-    let sibling_ok = sibling.is_ok_and(|(h, _)| destroy_instance(host, h));
+    let sibling_ok = sibling.is_ok_and(|(h, _, _)| destroy_instance(host, h));
     metrics.insert("sibling_instance_ok".into(), json!(sibling_ok));
 
     // Session verdict.
@@ -1730,7 +1727,7 @@ fn case_c3_3(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
     let prepared = with_spawn_env(&[("RVF_TEST_EDITOR_HANG_ON_KEYDOWN", "0x58")], || {
         prepare_instance(host, plugin_id, &[])
     });
-    let (handle, baseline) = match prepared {
+    let (handle, baseline, runner_pid) = match prepared {
         Ok(prepared) => prepared,
         Err(detail) => {
             row(
@@ -1746,13 +1743,14 @@ fn case_c3_3(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
         }
     };
     metrics.insert("baseline_matched".into(), json!(baseline));
+    metrics.insert("runner_pid".into(), json!(runner_pid));
     metrics.insert(
         "hang_injection".into(),
         json!("RVF_TEST_EDITOR_HANG_ON_KEYDOWN=0x58"),
     );
 
     let mut sessions = PluginEditorSessions::new();
-    let session = open_floating_session(host, &mut sessions, handle);
+    let session = open_floating_session(host, &mut sessions, handle, runner_pid);
     let (session_id, container, editor) = match session {
         Ok(parts) => parts,
         Err(detail) => {
@@ -2083,15 +2081,15 @@ fn case_c3_3(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
 
     settle(300);
     let container_gone = wait_window_gone(container, Duration::from_secs(3));
-    let orphan_containers = foreign_windows_of_class(CONTAINER_CLASS).len();
-    let orphan_editors = foreign_windows_of_class(EDITOR_CLASS).len();
+    let orphan_containers = fixture_windows(CONTAINER_CLASS, runner_pid).len();
+    let orphan_editors = fixture_windows(EDITOR_CLASS, runner_pid).len();
     metrics.insert("container_gone_after_kill".into(), json!(container_gone));
     metrics.insert("orphans".into(), json!(orphan_containers + orphan_editors));
     let (ui_max_after, ui_failures_after) = ui_probe_series(dock_hwnd);
     metrics.insert("ui_probe_max_ms_after".into(), json!(ui_max_after));
     let scan_ok = matches!(host.execute(HostCommand::Scan), Ok(HostReply::Scanned(_)));
     let sibling = prepare_instance(host, plugin_id, &[]);
-    let sibling_ok = sibling.is_ok_and(|(h, _)| destroy_instance(host, h));
+    let sibling_ok = sibling.is_ok_and(|(h, _, _)| destroy_instance(host, h));
     metrics.insert("sibling_instance_ok".into(), json!(sibling_ok));
 
     // Session verdict + instance teardown — the convergence oracles
@@ -2174,7 +2172,7 @@ fn case_c3_4(host: &mut PluginHost, rec: &mut Recorder, _dock_hwnd: u64, plugin_
     let prepared = with_spawn_env(&[("RVF_TEST_EDITOR_ATTACH_FAIL", "1")], || {
         prepare_instance(host, plugin_id, &[])
     });
-    let (handle, baseline) = match prepared {
+    let (handle, baseline, runner_pid) = match prepared {
         Ok(prepared) => prepared,
         Err(detail) => {
             row(
@@ -2190,6 +2188,7 @@ fn case_c3_4(host: &mut PluginHost, rec: &mut Recorder, _dock_hwnd: u64, plugin_
         }
     };
     metrics.insert("baseline_matched".into(), json!(baseline));
+    metrics.insert("runner_pid".into(), json!(runner_pid));
     metrics.insert(
         "open_failure_injection".into(),
         json!("RVF_TEST_EDITOR_ATTACH_FAIL=1"),
@@ -2344,8 +2343,8 @@ fn case_c3_4(host: &mut PluginHost, rec: &mut Recorder, _dock_hwnd: u64, plugin_
 
     // --- orphan scan: failed open must leave no container ---------------
     settle(200);
-    let orphan_containers = foreign_windows_of_class(CONTAINER_CLASS).len();
-    let orphan_editors = foreign_windows_of_class(EDITOR_CLASS).len();
+    let orphan_containers = fixture_windows(CONTAINER_CLASS, runner_pid).len();
+    let orphan_editors = fixture_windows(EDITOR_CLASS, runner_pid).len();
     metrics.insert("orphans".into(), json!(orphan_containers + orphan_editors));
     steps.push(json!({
         "step": "surface_cleanup",
@@ -2357,9 +2356,10 @@ fn case_c3_4(host: &mut PluginHost, rec: &mut Recorder, _dock_hwnd: u64, plugin_
     // its editor normally — the failure was instance-scoped.
     let sibling = prepare_instance(host, plugin_id, &[]);
     let (sibling_ok, sibling_open_ok) = match sibling {
-        Ok((sibling_handle, _)) => {
+        Ok((sibling_handle, _, sibling_pid)) => {
             let mut sibling_sessions = PluginEditorSessions::new();
-            let open = open_floating_session(host, &mut sibling_sessions, sibling_handle);
+            let open =
+                open_floating_session(host, &mut sibling_sessions, sibling_handle, sibling_pid);
             let open_ok = open.is_ok();
             if let Ok((sid, _c, _e)) = open {
                 let _ = sibling_sessions.end_session(sid);
