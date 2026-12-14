@@ -975,6 +975,10 @@ impl PluginEditorSession {
 
     /// `Failed → Recovering{request}`; returns the request id.
     ///
+    /// This low-level request does not invoke adapter verbs. An asynchronous
+    /// driver must resolve any previous live editor before dispatching open.
+    /// For synchronous drivers use [`Self::recover`].
+    ///
     /// # Errors
     /// [`EditorSessionError::InvalidState`] unless `Failed`.
     ///
@@ -1483,44 +1487,24 @@ impl PluginEditorSession {
         ops: &mut O,
         lease: &ParentSlotLease,
     ) -> Result<(), EditorSessionError> {
-        // Sync and async paths emit the same `[Detached, Reattached]`
-        // vocabulary — `complete_detach` marks the re-attach so the
-        // landing `complete_attach` reports `Reattached`.
-        let (mode, completing) = match self.state {
-            EditorSessionState::Attached { mode } | EditorSessionState::Hidden { mode } => {
-                let request = self.begin_detach()?;
-                let completing = self.complete_detach(request, Ok(()))?;
-                (mode, Some(completing))
+        // The adapter performs one atomic reparent. A rejected lease can
+        // leave the old editor live: never publish Detached before commit.
+        let request = match self.state {
+            EditorSessionState::Attached { .. } | EditorSessionState::Hidden { .. } => {
+                self.begin_detach()?
             }
-            EditorSessionState::Detaching { .. } => {
-                // The caller's in-flight detach completes inside the
-                // atomic `ops.reattach` — mirror its events.
-                self.push(EditorSessionEvent::Detached);
-                self.pending_attach = PendingAttach::Reattach;
-                (self.pending_mode, None)
-            }
+            EditorSessionState::Detaching { request } => request,
             _ => return Err(EditorSessionError::InvalidState),
         };
-        match ops.reattach(self.id, lease) {
-            Ok(()) => {
-                if let Some(request) = completing {
-                    self.complete_attach(request, Ok(()))?;
-                } else {
-                    self.pending_attach = PendingAttach::None;
-                    self.state = EditorSessionState::Attached { mode };
-                    self.push(EditorSessionEvent::Reattached { mode });
-                }
-                Ok(())
-            }
-            Err(error) => {
-                self.mark_failed(fail_cause(error));
-                Err(EditorSessionError::Ops(error))
-            }
-        }
+        let result = ops.reattach(self.id, lease);
+        let completing = self.complete_detach(request, result)?;
+        self.complete_attach(completing, Ok(()))
     }
 
     /// Recovers a `Failed` session: `begin_recover` + `ops.open` +
-    /// `complete_attach`.
+    /// `complete_attach`. If reparent or close failed while the previous
+    /// adapter editor may still be live, close it first. A failed cleanup
+    /// keeps the editor tracked and refuses the new open.
     ///
     /// # Errors
     /// [`EditorSessionError::InvalidState`] unless `Failed`;
@@ -1542,6 +1526,13 @@ impl PluginEditorSession {
             return Err(EditorSessionError::InvalidValue);
         }
         let request = self.begin_recover(mode)?;
+        if self.editor_live {
+            if let Err(error) = ops.close(self.id) {
+                self.mark_failed(fail_cause(error));
+                return Err(EditorSessionError::Ops(error));
+            }
+            self.editor_live = false;
+        }
         match ops.open(self.id, lease, size, mode) {
             Ok(capabilities) => {
                 self.complete_attach(request, Ok(()))?;
