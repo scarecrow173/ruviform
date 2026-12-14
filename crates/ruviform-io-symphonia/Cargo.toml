@@ -35,7 +35,15 @@ ruviform-audio-core = { path = "../ruviform-audio-core" }
 #     enabled (licensing ADR feature restriction).
 symphonia = { version = "0.6", default-features = true }
 
+# #1443: only the explicit canonical Opus factory needs a native decoder.
+# opus 0.4.0 (MIT OR Apache-2.0) is the safe interface; Cargo.lock pins
+# opusic-sys 0.7.9 (BSD-3-Clause) with bundled Xiph libopus 1.6.1.
+# Static builds require CMake and a C toolchain (Linux, Windows/MSVC).
+# Preserve libopus COPYING and third-party notices on redistribution.
+opus-codec = { package = "opus", version = "=0.4.0", optional = true }
+
 [features]
+opus-decode = ["dep:opus-codec"]
 # Issue #154 feature split — codec vs container stays separable per the
 # licensing ADR: `mp4` adds the ISOBMFF demuxer (container; needed for
 # both PCM-in-MP4 audio and AAC). `aac` adds the AAC decoder — a

@@ -82,6 +82,8 @@ mod matroska;
 pub mod matroska_opus;
 pub mod ogg_opus;
 mod opus;
+#[cfg(feature = "opus-decode")]
+mod opus_decoder;
 mod source;
 mod wav_observation;
 
@@ -90,6 +92,8 @@ pub use decoder::SymphoniaDecoder;
 pub use demuxer::SymphoniaDemuxer;
 pub use flac::{FlacBlock, FlacCheckedReader, FlacFacts, FlacIntegrity, FlacLength, FlacReceipt};
 pub use opus::{OpusHead, packet_frames_48k, parse_opus_head};
+#[cfg(feature = "opus-decode")]
+pub use opus_decoder::{OpusCanonicalDecoder, UntrimmedOpusDemuxer};
 
 use ruviform_media_io::{
     Capabilities, CodecId, Encoder, Error, ErrorKind, Features, MediaSource, Muxer, Result,
