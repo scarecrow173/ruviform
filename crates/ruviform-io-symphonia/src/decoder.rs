@@ -71,7 +71,9 @@ pub struct SymphoniaDecoder {
     pending: VecDeque<Frame>,
     /// Extrapolated timestamp of the next emitted frame in stream time
     /// base units — the fallback for packets arriving without a PTS.
-    next_ts: i64,
+    anchor: Anchor,
+    // Any failure after consuming a packet requires an explicit reset.
+    faulted: bool,
 }
 
 impl SymphoniaDecoder {
@@ -98,34 +100,9 @@ impl SymphoniaDecoder {
             stream,
             mode,
             pending: VecDeque::new(),
-            next_ts: 0,
+            anchor: Anchor::default(),
+            faulted: false,
         })
-    }
-
-    /// Resolves the packet's presentation timestamp in raw stream ticks:
-    /// the carried tick value when present, else the extrapolated
-    /// `next_ts` anchor marked `Estimated`.
-    fn packet_pts(&self, packet: &Packet) -> TickTimestamp {
-        packet
-            .pts
-            .unwrap_or_else(|| TickTimestamp::estimated(self.next_ts))
-    }
-
-    /// Resolves the frame timestamp for canonical output: the raw ticks
-    /// resolved against the stream time base. When the container
-    /// declared no base, or the packet carried no PTS, the timestamp is
-    /// `Estimated` — never a fabricated base.
-    fn frame_pts(&self, ticks: TickTimestamp) -> MediaTimestamp {
-        match self.time_base {
-            Some(base) => MediaTimestamp {
-                time: ticks.at(base),
-                provenance: ticks.provenance,
-            },
-            // No declared base: the carried ticks cannot be resolved
-            // into a `MediaTime`, so anchor on the extrapolation and
-            // mark it estimated.
-            None => MediaTimestamp::estimated(MediaTime::new(self.next_ts, TimeBase::COMMON_90K)),
-        }
     }
 
     /// Converts the boundary packet into an owned backend packet for
@@ -146,27 +123,84 @@ impl SymphoniaDecoder {
         backend.trim_end = BackendDuration::new(packet.trim_end);
         backend
     }
+}
 
-    /// The duration of `frames` decoded samples in stream-base ticks —
-    /// `None` when the stream base or rate cannot express it.
-    fn frame_ticks(&self, frames: usize, rate: u32) -> Option<i64> {
-        let base = self.time_base?;
-        let value = i64::try_from(frames).ok()?;
-        let sample_base = TimeBase::sample_rate(rate).ok()?;
-        MediaDuration::new(value, sample_base)
-            .convert(base, ruviform_media_core::Rounding::NearestEven)
-            .ok()
-            .map(MediaDuration::value)
+/// An exact frame count relative to the last explicit PTS or sample-rate
+/// boundary. Never accumulate separately rounded packet durations.
+#[derive(Default, Clone, Copy, Debug)]
+struct Anchor {
+    origin: i64,
+    rate: u32,
+    frames: u64,
+    next: i64,
+}
+
+impl Anchor {
+    fn advance(
+        self,
+        stamp: Option<TickTimestamp>,
+        base: TimeBase,
+        rate: u32,
+        n: usize,
+    ) -> Result<(Self, TickTimestamp, MediaDuration)> {
+        let overflow = || Error::from_kind(ErrorKind::TimeOverflow);
+        let start = stamp.unwrap_or_else(|| TickTimestamp::estimated(self.next));
+        if n == 0 {
+            return Ok((self, start, MediaDuration::new(0, base)));
+        }
+        let (origin, prior) = if stamp.is_some() || rate != self.rate {
+            (start.ticks, 0)
+        } else {
+            (self.origin, self.frames)
+        };
+        let frames = prior
+            .checked_add(u64::try_from(n).map_err(|_| overflow())?)
+            .ok_or_else(overflow)?;
+        let delta = MediaDuration::new(
+            i64::try_from(frames).map_err(|_| overflow())?,
+            TimeBase::sample_rate(rate).map_err(|_| overflow())?,
+        )
+        .convert(base, ruviform_media_core::Rounding::NearestEven)
+        .map_err(|_| overflow())?
+        .value();
+        let next = origin.checked_add(delta).ok_or_else(overflow)?;
+        let duration = next.checked_sub(start.ticks).ok_or_else(overflow)?;
+        Ok((
+            Self {
+                origin,
+                rate,
+                frames,
+                next,
+            },
+            start,
+            MediaDuration::new(duration, base),
+        ))
     }
 
-    /// Advances the extrapolation anchor by `duration_ticks`; an
-    /// overflowing add surfaces as `TimeOverflow`, never saturates.
-    fn advance_anchor(&mut self, duration_ticks: Option<i64>) -> Result<()> {
-        self.next_ts = self
-            .next_ts
-            .checked_add(duration_ticks.unwrap_or(0))
-            .ok_or_else(|| Error::from_kind(ErrorKind::TimeOverflow))?;
-        Ok(())
+    fn resolve(
+        self,
+        stamp: Option<TickTimestamp>,
+        base: Option<TimeBase>,
+        mode: Mode,
+        rate: u32,
+        n: usize,
+    ) -> Result<(Self, TickTimestamp, Option<MediaDuration>)> {
+        if base.is_none() && mode == Mode::Native {
+            return Ok((
+                self,
+                stamp.unwrap_or_else(|| TickTimestamp::estimated(0)),
+                None,
+            ));
+        }
+        // Without units, raw ticks cannot participate in a canonical
+        // clock. Only the cumulative PCM position is meaningful.
+        let (after, pts, duration) = self.advance(
+            stamp.filter(|_| base.is_some()),
+            base.unwrap_or(TimeBase::COMMON_90K),
+            rate,
+            n,
+        )?;
+        Ok((after, pts, base.map(|_| duration)))
     }
 }
 
@@ -188,8 +222,13 @@ impl Decoder for SymphoniaDecoder {
         if packet.stream != self.stream {
             return Err(Error::from_kind(ErrorKind::InvalidData));
         }
-        let pts = self.packet_pts(&packet);
-        let backend_packet = Self::to_backend_packet(packet, pts.ticks);
+        if self.faulted {
+            return Err(Error::from_kind(ErrorKind::InvalidData));
+        }
+        let stamp = packet.pts;
+        let ticks = stamp.map_or(self.anchor.next, |p| p.ticks);
+        let backend_packet = Self::to_backend_packet(packet, ticks);
+        self.faulted = true;
 
         // `decoded` borrows `self.decoder` for its lifetime — every
         // value frame construction needs is produced inside this scope,
@@ -203,6 +242,7 @@ impl Decoder for SymphoniaDecoder {
         // The backend decoded nothing presentable for this packet
         // (e.g. pre-skip priming) — input consumed, no output.
         if frames == 0 {
+            self.faulted = false;
             return Ok(());
         }
 
@@ -212,17 +252,23 @@ impl Decoder for SymphoniaDecoder {
             }
             Mode::Native => native_output(&decoded, layout, &order, frames, rate)?,
         };
-        let duration_ticks = self.frame_ticks(frames, rate);
-        self.advance_anchor(duration_ticks)?;
+        let (after, pts, duration) =
+            self.anchor
+                .resolve(stamp, self.time_base, self.mode, rate, frames)?;
 
         match output {
             Output::Canonical(buffer) => {
-                let mut frame = AudioFrame::new(buffer, self.frame_pts(pts));
-                frame.set_duration(
-                    duration_ticks
-                        .zip(self.time_base)
-                        .map(|(ticks, base)| MediaDuration::new(ticks, base)),
+                let mut frame = AudioFrame::new(
+                    buffer,
+                    MediaTimestamp {
+                        time: MediaTime::new(
+                            pts.ticks,
+                            self.time_base.unwrap_or(TimeBase::COMMON_90K),
+                        ),
+                        provenance: pts.provenance,
+                    },
                 );
+                frame.set_duration(duration);
                 self.pending.push_back(Frame::Audio(frame));
             }
             Output::Native {
@@ -236,6 +282,8 @@ impl Decoder for SymphoniaDecoder {
                     )));
             }
         }
+        self.anchor = after;
+        self.faulted = false;
         Ok(())
     }
 
@@ -254,7 +302,8 @@ impl Decoder for SymphoniaDecoder {
     fn flush(&mut self) -> Result<()> {
         self.decoder.reset();
         self.pending.clear();
-        self.next_ts = 0;
+        self.anchor = Anchor::default();
+        self.faulted = false;
         Ok(())
     }
 }
@@ -446,4 +495,61 @@ fn native_samples(
         }
     };
     (sample_format, samples, transform)
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::*;
+    #[test]
+    fn cumulative_conversion_is_partition_invariant() {
+        for step in [1, 257, 1024, 1_024_000] {
+            let mut a = Anchor::default();
+            let mut rest = 1_024_000;
+            while rest > 0 {
+                let n = step.min(rest);
+                let (next, start, duration) =
+                    a.advance(None, TimeBase::COMMON_90K, 44100, n).unwrap();
+                assert_eq!(a.next, start.ticks);
+                assert_eq!(start.ticks + duration.value(), next.next);
+                a = next;
+                rest -= n;
+            }
+            assert_eq!(a.next, 2_089_796);
+        }
+    }
+    #[test]
+    fn half_even_reanchoring_and_raw_tick_boundary() {
+        let anchor = Anchor::default();
+        let base = TimeBase::sample_rate(1).unwrap();
+        let (anchor, _, _) = anchor.advance(None, base, 2, 1).unwrap();
+        assert_eq!(anchor.next, 0);
+        let (anchor, _, _) = anchor.advance(None, base, 2, 2).unwrap();
+        assert_eq!(anchor.next, 2);
+        let (anchor, stamp_out, _) = anchor.advance(None, base, 4, 4).unwrap();
+        assert_eq!((stamp_out.ticks, anchor.next), (2, 3));
+        let stamp = Some(TickTimestamp::derived(1234));
+        assert_eq!(anchor.advance(stamp, base, 2, 0).unwrap().0.next, 3);
+        let (next, stamp_out, _) = Anchor::default()
+            .resolve(stamp, None, Mode::Native, 48000, 480)
+            .unwrap();
+        assert_eq!(Some(stamp_out), stamp);
+        assert_eq!(
+            next.resolve(None, None, Mode::Native, 48000, 480)
+                .unwrap()
+                .1
+                .ticks,
+            0
+        );
+        let (next, stamp_out, duration) = Anchor::default()
+            .resolve(stamp, None, Mode::Canonical, 48000, 480)
+            .unwrap();
+        assert_eq!(stamp_out, TickTimestamp::estimated(0));
+        assert!(duration.is_none());
+        assert_eq!(
+            next.resolve(stamp, None, Mode::Canonical, 48000, 480)
+                .unwrap()
+                .1,
+            TickTimestamp::estimated(900)
+        );
+    }
 }
