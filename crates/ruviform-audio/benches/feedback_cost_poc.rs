@@ -5,9 +5,9 @@
 //! `FeedbackResourceBudget` CPU model
 //! (`max_loop_passes × |SCC member| × per-node process cost`,
 //! design doc Slice-1 予算枠組み) and the bounded-scheduling ADR
-//! need — all on **existing** primitives, never a feedback
-//! execution path (the compiler still rejects every non-zero-delay
-//! edge with `UnsupportedEdgeDelay`):
+//! need. The default compiler continues to reject delayed edges.
+//! `process_feedback` measures one opt-in 512-frame stereo callback
+//! and immediate non-RT collection, without external inputs.
 //!
 //! - **`process_chain`** — `chain/n{nodes}_f{frames}`: N series gain
 //!   processors between one boundary input and one boundary output.
@@ -47,7 +47,7 @@
 //!
 //! ## Timed unit and throughput
 //!
-//! Every `process_*` bench times **one full callback** — the
+//! Each DAG `process_*` bench times **one full callback** — the
 //! `drive_callback` helper's pattern refill + boundary feed +
 //! `RtRuntime::process` — batched `K` callbacks per iteration so
 //! each iteration moves ~`SAMPLES_PER_ITER` f32 samples. Criterion
@@ -473,8 +473,56 @@ fn bench_assess(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_live_feedback(c: &mut Criterion) {
+    use ruviform_audio::typed::{
+        AudioFeedbackOptions, AudioLoopDeclaration, Compiler, GraphRuntime, LoopLatency,
+    };
+    use ruviform_media_core::{ClockDomainId, ClockEpochId};
+    let mut group = c.benchmark_group("process_feedback");
+    group.sample_size(30);
+    group.warm_up_time(Duration::from_millis(500));
+    group.measurement_time(Duration::from_secs(2));
+    for members in [1, 2, 4, 8] {
+        let config = poc_config();
+        let (mut runtime, mut rt) = GraphRuntime::new(&config, 32, 8);
+        let caps = dsp_feedback_capabilities();
+        let spec = feedback_cycle_spec(members, MAX_FRAMES as u64);
+        let graph = FeedbackValidator::new(caps.clone())
+            .validate(&spec)
+            .unwrap();
+        let epoch = ClockEpochId::new(1);
+        let options = AudioFeedbackOptions {
+            capabilities: caps,
+            budget: generous_budget(),
+            max_payload_bytes: 8192,
+            clock: ClockDomainId::SAMPLE_CLOCK,
+            epoch,
+            groups: vec![AudioLoopDeclaration {
+                members: graph.feedback_sccs()[0].members.clone(),
+                epoch,
+                latency: LoopLatency::Declared { frames: 0 },
+            }],
+        };
+        let compiled = Compiler::new(config)
+            .compile_feedback(&graph, &mut GainFactory::new(0.5), &runtime, &options)
+            .unwrap();
+        runtime.publish(compiled).unwrap();
+        let ctx = RtContext::mint();
+        rt.process(MAX_FRAMES, &ctx).unwrap();
+        runtime.collect();
+        group.bench_function(format!("stereo512_k{members}"), |b| {
+            b.iter(|| {
+                rt.process(black_box(MAX_FRAMES), &ctx).unwrap();
+                runtime.collect();
+            });
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
+    bench_live_feedback,
     bench_process_chain,
     bench_process_fanin,
     bench_process_pdc_edge,

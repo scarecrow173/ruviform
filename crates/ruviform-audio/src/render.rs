@@ -571,6 +571,7 @@ pub struct PreparedRender {
     plan: Arc<PreparedPlan>,
     capabilities: BTreeMap<NodeId, OfflineRenderSupport>,
     formats: BTreeMap<PortId, ruviform_audio_core::AudioFormat>,
+    feedback_epoch: Option<ruviform_media_core::ClockEpochId>,
 }
 
 impl PreparedRender {
@@ -592,7 +593,19 @@ impl PreparedRender {
                 });
             }
         }
-        let processed = self.rt.process(ctx.frames, &RtContext::mint());
+        let processed = if let Some(epoch) = self.feedback_epoch {
+            let frame =
+                u64::try_from(ctx.position_ticks).map_err(|_| RenderError::Unsupported {
+                    what: "negative feedback timeline",
+                })?;
+            self.rt.process_at(
+                EngineFrame::new(epoch, frame),
+                ctx.frames,
+                &RtContext::mint(),
+            )
+        } else {
+            self.rt.process(ctx.frames, &RtContext::mint())
+        };
         self.graph.collect();
         processed.map_err(|e| RenderError::Process {
             detail: format!("{e:?}"),
@@ -616,18 +629,62 @@ impl PreparedRender {
         command_capacity: usize,
         event_capacity: usize,
     ) -> Result<Self, RenderError> {
+        Self::compile_job(
+            graph,
+            factory,
+            config,
+            command_capacity,
+            event_capacity,
+            None,
+        )
+    }
+
+    /// Prepare a private offline audio feedback graph. Unlike a generic
+    /// real-time plan it must also pass the verified offline support gate.
+    pub fn compile_feedback(
+        graph: &ValidatedGraph,
+        factory: &mut dyn NodeFactory,
+        config: CompilerConfig,
+        command_capacity: usize,
+        event_capacity: usize,
+        options: &crate::typed::AudioFeedbackOptions,
+    ) -> Result<Self, RenderError> {
+        let prepared = Self::compile_job(
+            graph,
+            factory,
+            config,
+            command_capacity,
+            event_capacity,
+            Some(options),
+        )?;
+        prepared.validate_offline_capabilities()?;
+        Ok(prepared)
+    }
+
+    fn compile_job(
+        graph: &ValidatedGraph,
+        factory: &mut dyn NodeFactory,
+        config: CompilerConfig,
+        command_capacity: usize,
+        event_capacity: usize,
+        feedback: Option<&crate::typed::AudioFeedbackOptions>,
+    ) -> Result<Self, RenderError> {
         let (mut graph_rt, rt) = GraphRuntime::new(&config, command_capacity, event_capacity);
-        let compiled = Compiler::new(config)
-            .compile(
+        let builder = Compiler::new(config);
+        let compiled = if let Some(options) = feedback {
+            builder.compile_feedback(graph, factory, &graph_rt, options)
+        } else {
+            builder.compile(
                 graph,
                 factory,
                 graph_rt.registry(),
                 graph_rt.allocator(),
                 graph_rt.generation() + 1,
             )
-            .map_err(|e| RenderError::Process {
-                detail: format!("compile failed: {e:?}"),
-            })?;
+        }
+        .map_err(|e| RenderError::Process {
+            detail: format!("compile failed: {e:?}"),
+        })?;
         let capabilities = compiled
             .installs
             .iter()
@@ -658,6 +715,7 @@ impl PreparedRender {
             plan,
             capabilities,
             formats,
+            feedback_epoch: feedback.map(|options| options.epoch),
         })
     }
 

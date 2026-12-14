@@ -267,4 +267,42 @@ impl DelayLine {
         }
         self.writes[ch] = write;
     }
+
+    /// Read the entire closing window before its current producer output exists.
+    pub(super) fn read_block(&self, slot: &mut Slot, frames: usize) {
+        debug_assert!(self.delay >= frames);
+        for ch in 0..usize::from(self.channels) {
+            let ring = self.ring.channel(ch).expect("configured channel");
+            let dst = slot.data.channel_mut(ch).expect("bound input plane");
+            let first = (self.writes[ch] + self.capacity - self.delay) % self.capacity;
+            for (i, y) in dst[..frames].iter_mut().enumerate() {
+                *y += ring[(first + i) % self.capacity];
+            }
+        }
+    }
+
+    /// Commit one producer block in input layout, including zeroes for unmapped channels.
+    pub(super) fn feed_block(&mut self, source: &Slot, map: Option<&[(u16, u16)]>, frames: usize) {
+        for ch in 0..usize::from(self.channels) {
+            let plane = map.map_or(Some(ch), |entries| {
+                entries
+                    .iter()
+                    .find(|entry| usize::from(entry.1) == ch)
+                    .map(|entry| usize::from(entry.0))
+            });
+            let input = plane.and_then(|index| source.data.channel(index));
+            let ring = self.ring.channel_mut(ch).expect("configured channel");
+            let mut write = self.writes[ch];
+            for i in 0..frames {
+                ring[write] = input.map_or(0., |samples| samples[i]);
+                write = (write + 1) % self.capacity;
+            }
+            self.writes[ch] = write;
+        }
+    }
+
+    pub(super) fn clear_history(&mut self) {
+        self.writes.fill(0);
+        self.ring.as_mut_slice().fill(0.);
+    }
 }
