@@ -37,7 +37,9 @@ use ruviform_ui::view::{
 use ruviform_ui::{
     Event, Intent, LogicalRect, SlotError, SlotGeometry, SlotVisibility, SurfaceSlotId,
 };
-use ruviform_ui_theme::ResolvedTheme;
+use ruviform_ui_theme::{
+    LengthUnit, ResolvedLength, ResolvedTheme, Rounding, view_roles::ViewRole,
+};
 
 use crate::IntentSink;
 use crate::gpui_driver::surface::SharedSurface;
@@ -92,53 +94,99 @@ pub struct ViewPalette {
 /// Token components and alpha are normalized `[0, 1]` — f64→f32
 /// truncation is intentional for GPU colors.
 #[allow(clippy::cast_possible_truncation)]
-fn color_or(theme: &ResolvedTheme, key: &str, fallback: u32) -> Hsla {
-    theme.color(key).map_or_else(
-        || rgb(fallback).into(),
-        |c| {
-            let [r, g, b] = c.components;
-            Rgba {
-                r: r as f32,
-                g: g as f32,
-                b: b as f32,
-                a: c.alpha as f32,
-            }
-            .into()
-        },
-    )
+fn color_or(theme: &ResolvedTheme, role: ViewRole, fallback: Hsla) -> Hsla {
+    theme.color(role.key()).map_or(fallback, |c| {
+        let [r, g, b] = c.components;
+        Rgba {
+            r: r as f32,
+            g: g as f32,
+            b: b as f32,
+            a: c.alpha as f32,
+        }
+        .into()
+    })
 }
 
-/// Theme lengths are pixel-scale values — f64→f32 truncation is
-/// intentional.
+/// Convert to logical pixels, snapping at most once in physical pixels.
+/// The snapshot scale is a hint for callers without a window, never a multiplier.
 #[allow(clippy::cast_possible_truncation)]
-fn length_or(theme: &ResolvedTheme, key: &str, fallback: f32) -> f32 {
-    theme.length(key).map_or(fallback, |l| l.value as f32)
+fn project_spacing(length: ResolvedLength, rem_base_px: f64, device_scale: f64) -> Option<f32> {
+    if !length.value.is_finite()
+        || length.value < 0.0
+        || !device_scale.is_finite()
+        || device_scale <= 0.0
+    {
+        return None;
+    }
+    let logical = match length.unit {
+        LengthUnit::Px => length.value,
+        LengthUnit::Rem if rem_base_px.is_finite() && rem_base_px > 0.0 => {
+            length.value * rem_base_px
+        }
+        _ => return None,
+    };
+    let physical = logical * device_scale;
+    if !physical.is_finite() {
+        return None;
+    }
+    let mapped = match length.rounding {
+        Rounding::None => logical,
+        Rounding::Floor => physical.floor() / device_scale,
+        Rounding::Ceil => physical.ceil() / device_scale,
+        Rounding::Nearest => physical.round() / device_scale,
+        _ => return None,
+    };
+    if mapped > f64::from(f32::MAX) || !mapped.is_finite() {
+        return None;
+    }
+    Some(mapped as f32)
+}
+
+#[derive(Clone, Copy)]
+struct ViewSpacing {
+    sm: Option<ResolvedLength>,
+    md: Option<ResolvedLength>,
+    base: f64,
+}
+impl ViewSpacing {
+    fn from_theme(theme: &ResolvedTheme) -> Self {
+        Self {
+            sm: theme.length(ViewRole::SpaceSm.key()),
+            md: theme.length(ViewRole::SpaceMd.key()),
+            base: theme.scale().rem_base_px,
+        }
+    }
+    fn apply(self, palette: &mut ViewPalette, scale: f64) {
+        let project = |len| project_spacing(len, self.base, scale);
+        palette.space_sm = self.sm.and_then(project).unwrap_or(ViewPalette::DEFAULT_SM);
+        palette.space_md = self.md.and_then(project).unwrap_or(ViewPalette::DEFAULT_MD);
+    }
 }
 
 impl ViewPalette {
-    /// Resolves the canonical semantic token vocabulary into GPUI
-    /// colors/lengths.
+    const DEFAULT_SM: f32 = 4.0;
+    const DEFAULT_MD: f32 = 8.0;
+    /// Resolve typed roles. Without a window the theme supplies the scale.
     #[must_use]
     pub fn from_theme(theme: &ResolvedTheme) -> Self {
-        Self {
-            surface_bg: color_or(theme, "surface.bg", 0x14_181d),
-            surface_raised: color_or(theme, "surface.raised", 0x1d_232a),
-            border: color_or(theme, "surface.border", 0x2e_3640),
-            text_primary: color_or(theme, "text.primary", 0xd7_dde4),
-            text_dim: color_or(theme, "text.dim", 0x8a_949f),
-            accent: color_or(theme, "accent.primary", 0x3d_7be0),
-            error: color_or(theme, "state.error", 0xe0_5555),
-            disabled: color_or(theme, "state.disabled", 0x5a_636d),
-            control_track: color_or(theme, "control.track", 0x26_2d36),
-            control_fill: color_or(theme, "control.fill", 0x3d_7be0),
-            control_thumb: color_or(theme, "control.thumb", 0xe8_edf2),
-            viz_waveform: color_or(theme, "viz.waveform", 0x4a_90d9),
-            viz_waveform_rms: color_or(theme, "viz.waveform_rms", 0x2b_5f9e),
-            viz_baseline: color_or(theme, "viz.baseline", 0x39_424d),
-            viz_cursor: color_or(theme, "viz.cursor", 0xe8_edf2),
-            space_sm: length_or(theme, "space.sm", 4.0),
-            space_md: length_or(theme, "space.md", 8.0),
-        }
+        let mut p = Self::fallback();
+        p.surface_bg = color_or(theme, ViewRole::SurfaceBg, p.surface_bg);
+        p.surface_raised = color_or(theme, ViewRole::SurfaceRaised, p.surface_raised);
+        p.border = color_or(theme, ViewRole::SurfaceBorder, p.border);
+        p.text_primary = color_or(theme, ViewRole::TextPrimary, p.text_primary);
+        p.text_dim = color_or(theme, ViewRole::TextDim, p.text_dim);
+        p.accent = color_or(theme, ViewRole::AccentPrimary, p.accent);
+        p.error = color_or(theme, ViewRole::StateError, p.error);
+        p.disabled = color_or(theme, ViewRole::StateDisabled, p.disabled);
+        p.control_track = color_or(theme, ViewRole::ControlTrack, p.control_track);
+        p.control_fill = color_or(theme, ViewRole::ControlFill, p.control_fill);
+        p.control_thumb = color_or(theme, ViewRole::ControlThumb, p.control_thumb);
+        p.viz_waveform = color_or(theme, ViewRole::VizWaveform, p.viz_waveform);
+        p.viz_waveform_rms = color_or(theme, ViewRole::VizWaveformRms, p.viz_waveform_rms);
+        p.viz_baseline = color_or(theme, ViewRole::VizBaseline, p.viz_baseline);
+        p.viz_cursor = color_or(theme, ViewRole::VizCursor, p.viz_cursor);
+        ViewSpacing::from_theme(theme).apply(&mut p, theme.scale().scale_factor);
+        p
     }
 
     /// Literal default palette (no theme resolved yet).
@@ -160,8 +208,8 @@ impl ViewPalette {
             viz_waveform_rms: rgb(0x2b_5f9e).into(),
             viz_baseline: rgb(0x39_424d).into(),
             viz_cursor: rgb(0xe8_edf2).into(),
-            space_sm: 4.0,
-            space_md: 8.0,
+            space_sm: Self::DEFAULT_SM,
+            space_md: Self::DEFAULT_MD,
         }
     }
 }
@@ -576,6 +624,7 @@ fn painted_bounds_registry(
 pub struct RvfView {
     host: ViewHost,
     palette: ViewPalette,
+    spacing: Option<ViewSpacing>,
     /// Intent egress — `IntentSink` or an arbitrary consumer callback.
     intent_handler: Box<dyn FnMut(Intent)>,
     /// Component bounds recorded during the last paint — maps pointer
@@ -641,6 +690,7 @@ impl RvfView {
         let view = Self {
             host,
             palette,
+            spacing: None,
             intent_handler: Box::new(intent_handler),
             bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
             drags: BTreeMap::new(),
@@ -678,6 +728,7 @@ impl RvfView {
         let view = Self {
             host,
             palette,
+            spacing: theme.map(ViewSpacing::from_theme),
             intent_handler: Box::new(move |intent| sink.send(intent)),
             bounds: channels.bounds,
             drags: BTreeMap::new(),
@@ -1914,6 +1965,9 @@ impl RvfView {
 
 impl Render for RvfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(spacing) = self.spacing {
+            spacing.apply(&mut self.palette, f64::from(window.scale_factor()));
+        }
         // Explicit consumption point: `post_event` payloads posted
         // since the last paint project into the host before the
         // element tree is built from it.
@@ -2538,6 +2592,7 @@ fn collect_drawn(
 
 #[cfg(all(test, feature = "gpui-test"))]
 mod tests {
+    mod theme;
     use super::*;
     use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
     use ruviform_ui::behavior::{DetachPolicy, ValueDescriptor};
