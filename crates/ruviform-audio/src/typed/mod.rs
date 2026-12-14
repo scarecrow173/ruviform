@@ -20,6 +20,8 @@ mod feedback;
 pub mod feedback_cost_poc;
 mod geometry;
 mod io;
+pub mod matrix;
+pub use matrix::{ChannelMatrixProcessor, MatrixBudget, MatrixError, MatrixRow, Tap};
 pub mod probe;
 mod runtime;
 

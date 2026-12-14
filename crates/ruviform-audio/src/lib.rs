@@ -39,6 +39,7 @@ mod plan;
 pub mod render;
 mod session;
 pub mod typed;
+pub mod voice;
 
 pub use denormal::DenormalFlush;
 pub use graph::{AudioNode, Graph};
