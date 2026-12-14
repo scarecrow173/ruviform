@@ -1,5 +1,6 @@
 // Included by both test_gain runner integration suites. Exercise the actual
 // source → PluginNode → IPC → fixture ABI → PCM path, never an event echo.
+#[cfg(debug_assertions)]
 #[global_allocator]
 static COUNTER_ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
@@ -160,17 +161,16 @@ fn attach_real_gain_chunk_pcm_matches_absolute_grid() {
 
 // Test-local projection only: never publish these numbers on the general
 // backend. Only these targets, rate/block geometry and exact fixture.
-fn check_measured_scope(stride: u32, frames: u32, linear: bool, streams: u32) {
+fn fixture_capability(
+    stride: u32,
+    frames: u32,
+    streams: u32,
+) -> ruviform_audio_plugin_bridge::ControlDeliveryCapability {
     use ruviform_audio_plugin_bridge::{
-        CapabilityLevel, ControlDegradationPolicy, ControlDeliveryCapability,
-        ControlDeliveryRejection, ControlDeliveryRequest, ControlDeliveryVerdict,
-        ControlResourceBudget, DomainSupport, RateBudget, certify_chunk_delivery,
-        evaluate_control_delivery,
+        CapabilityLevel, ControlDeliveryCapability, ControlResourceBudget, DomainSupport,
+        RateBudget,
     };
-    use ruviform_plugin_core::{
-        ControlChunkGrid, ControlDeliveryClass, ControlInterpolation, ControlRateDomain,
-    };
-    let grid = ControlChunkGrid::new(stride).unwrap();
+    use ruviform_plugin_core::{ControlDeliveryClass, ControlRateDomain};
     let domain = ControlRateDomain::TransportFrame;
     let rate = RateBudget {
         domain,
@@ -187,7 +187,7 @@ fn check_measured_scope(stride: u32, frames: u32, linear: bool, streams: u32) {
         // two priming values and no authored write for layout A.
         max_values_per_block: streams * (frames / stride) + 2,
     };
-    let cap = ControlDeliveryCapability {
+    ControlDeliveryCapability {
         precision: class,
         supported_domains: DomainSupport::single(domain),
         max_rate: Some(rate),
@@ -200,7 +200,23 @@ fn check_measured_scope(stride: u32, frames: u32, linear: bool, streams: u32) {
         } else {
             CapabilityLevel::Unknown
         },
+    }
+}
+
+fn check_measured_scope(stride: u32, frames: u32, linear: bool, streams: u32) {
+    use ruviform_audio_plugin_bridge::{
+        ControlDegradationPolicy, ControlDeliveryRejection, ControlDeliveryRequest,
+        ControlDeliveryVerdict, certify_chunk_delivery, evaluate_control_delivery,
     };
+    use ruviform_plugin_core::{
+        ControlChunkGrid, ControlDeliveryClass, ControlInterpolation, ControlRateDomain,
+    };
+    let grid = ControlChunkGrid::new(stride).unwrap();
+    let cap = fixture_capability(stride, frames, streams);
+    let budget = cap.resource_budget;
+    let rate = cap.max_rate.unwrap();
+    let class = cap.precision;
+    let domain = rate.domain;
     let mut request = ControlDeliveryRequest {
         required_class: class,
         required_domain: domain,
@@ -348,9 +364,39 @@ fn gain_density(merged: u32, with_midi: bool) {
     }
 }
 
+fn dual_stream_host(frames: u32, lookahead: u64, cfg: &AttachConfig) -> (PluginHost, PluginHandle) {
+    let (host, handle) = if lookahead == L1_LOOKAHEAD {
+        fixture_host(frames, 1, dynamic_descriptor())
+    } else {
+        // A different, explicitly budgeted profile, not a change to the
+        // default host policy. Keep the same runner, ABI and processing law.
+        use ruviform_plugin_host::{HostCommand, OutOfProcessSpec};
+        let descriptor = dynamic_descriptor();
+        let mut spec = OutOfProcessSpec::new(descriptor, super::runner_program());
+        spec.lookahead_blocks = u32::try_from(lookahead).unwrap();
+        let mut host = PluginHost::new();
+        host.register_out_of_process(spec).unwrap();
+        let handle = super::instantiate(&mut host, descriptor.id);
+        host.execute(HostCommand::Initialize { handle }).unwrap();
+        host.execute(HostCommand::Activate {
+            handle,
+            config: cfg.process_config,
+        })
+        .unwrap();
+        host.execute(HostCommand::StartProcessing { handle })
+            .unwrap();
+        (host, handle)
+    };
+    assert_eq!(
+        host.latency_frames(handle),
+        Some(frames * u32::try_from(lookahead).unwrap())
+    );
+    (host, handle)
+}
+
 // RF#1334: test_gain deliberately has only one writable ID. Use layout A of
 // test_dynamic_params for two independent targets in ONE process call.
-fn dual_stream_rig(frames: u32, extra: bool) -> (AttachRig, usize, usize) {
+fn dual_stream_rig(frames: u32, extra: bool, lookahead: u64) -> (AttachRig, usize, usize) {
     use ruviform_audio_plugin_bridge::{CHUNK_MAX_EVENTS_PER_CALL, CHUNK_PLAN_MAX_SEGMENTS};
     use ruviform_plugin_core::{
         ControlChunkGrid, ControlChunkPlan, ControlInterpolation, ControlRateDomain, ControlShape,
@@ -358,8 +404,9 @@ fn dual_stream_rig(frames: u32, extra: bool) -> (AttachRig, usize, usize) {
     };
 
     assert_fixture_present();
-    let (host, handle) = fixture_host(frames, 1, dynamic_descriptor());
-    let mut rig = build_attached_rig(host, handle, &frame_indexed_attach_config(frames));
+    let cfg = frame_indexed_attach_config(frames);
+    let (host, handle) = dual_stream_host(frames, lookahead, &cfg);
+    let mut rig = build_attached_rig(host, handle, &cfg);
     let base = frame_base();
     let generation = PlanGeneration::new(1);
     let mut plan = TransportPlanBuilder::<EventKind>::new(base, generation);
@@ -409,13 +456,40 @@ fn dual_stream_rig(frames: u32, extra: bool) -> (AttachRig, usize, usize) {
     let reserved = payload(CHUNK_PLAN_MAX_SEGMENTS, CHUNK_MAX_EVENTS_PER_CALL);
     assert_eq!(scratch.resolved, scratch.priming);
     assert!(required <= reserved);
-    rig.control.install_chunk_plan(Arc::new(chunks)).unwrap();
+    if extra {
+        // Keep the direct/legacy negative path: the endpoint itself must
+        // still reject an oversized list even if preflight is not used.
+        rig.control.install_chunk_plan(Arc::new(chunks)).unwrap();
+    } else {
+        let mut cap = fixture_capability(1, frames, 2);
+        cap.latency_frames = Some(u64::from(frames) * lookahead);
+        let budget = rig
+            .control
+            .install_audio_rate_plan(
+                Arc::new(chunks),
+                ruviform_audio_plugin_bridge::AudioRateAdmission {
+                    mode: ruviform_audio_plugin_bridge::AudioRateMode::WireOnly,
+                    capability: &cap,
+                    params: &fixture_params(2),
+                    generation,
+                    max_latency_frames: u64::from(frames) * lookahead,
+                    other_events: 0,
+                    correlation: ScheduleCorrelationToken::new(318),
+                },
+            )
+            .unwrap();
+        assert_eq!(budget, cap.resource_budget);
+    }
 
     (rig, required, reserved)
 }
 
 fn dual_stream_case(frames: u32, extra: bool) {
-    let (mut rig, required, reserved) = dual_stream_rig(frames, extra);
+    if !extra && let Ok(mode) = std::env::var("RUVIFORM_RF318_PROBE") {
+        assert!(matches!(mode.as_str(), "paced" | "burst" | "buffered"));
+        probe_callback_budget(frames, &mode);
+    }
+    let (mut rig, required, reserved) = dual_stream_rig(frames, extra, L1_LOOKAHEAD);
     let handle = rig.handle;
     let n = usize::try_from(frames).unwrap();
     let merged = 2 * (frames + 1) + u32::from(extra); // two held values after seek
@@ -437,6 +511,18 @@ fn dual_stream_case(frames: u32, extra: bool) {
         assert_liveness(&rig);
         let snapshot = rig.control.snapshot();
         let counters = rig.host.audio_counters(handle).unwrap();
+        if call == 0 && !extra {
+            let batch = rig.control.drain_reports_with_loss();
+            assert_eq!(batch.report_overflows_after, 0);
+            assert!(
+                batch
+                    .reports
+                    .iter()
+                    .any(|r| matches!(r, NodeReport::AudioRateActivation {
+                installed: true, generation, correlation, at,
+            } if correlation.get()==318 && *generation == PlanGeneration::new(1) && at.frame()==0))
+            );
+        }
         assert_eq!(snapshot.chunk_calls, u64::try_from(call + 1).unwrap());
         assert_eq!(snapshot.chunk_calls_rejected, 0);
         assert_eq!(snapshot.chunk_capacity_dropped_segments, 0);
@@ -513,9 +599,25 @@ fn check_fixture_params(
     use ruviform_audio_plugin_bridge::{
         certify_chunk_delivery, check_param_write_delivery, control_delivery_capability_for,
     };
-    use ruviform_plugin_core::{
-        ControlDeliveryClass, ParamFlags, ParamId, ParamInfo, ParamWriteMeans,
-    };
+    use ruviform_plugin_core::{ControlDeliveryClass, ParamWriteMeans};
+    let [gain, second] = fixture_params(streams);
+    assert_eq!(
+        check_param_write_delivery(cap, &gain, ParamWriteMeans::AudioRateStream).is_ok(),
+        stride == 1
+    );
+    if streams == 2 {
+        assert!(check_param_write_delivery(cap, &second, ParamWriteMeans::AudioRateStream).is_ok());
+    }
+    let general = control_delivery_capability_for(gain_backend());
+    assert!(check_param_write_delivery(&general, &gain, ParamWriteMeans::AudioRateStream).is_err());
+    assert_ne!(
+        certify_chunk_delivery(&general, grid).claimable_class,
+        ControlDeliveryClass::AudioRateStream
+    );
+}
+
+fn fixture_params(streams: u32) -> [ruviform_plugin_core::ParamInfo; 2] {
+    use ruviform_plugin_core::{ParamFlags, ParamId, ParamInfo};
     let gain = ParamInfo {
         id: ParamId(0),
         name: "Gain",
@@ -525,23 +627,204 @@ fn check_fixture_params(
         default_value: 1.0,
         flags: ParamFlags::AUTOMATABLE,
     };
+    let second = ParamInfo {
+        id: ParamId(1),
+        name: "Removable",
+        default_value: 0.0,
+        ..gain
+    };
+    [gain, second]
+}
+
+// Optional Linux measurement in a dedicated test process. HWM counts the
+// whole process, including unrelated warmup; summing can double-count
+// shared mappings. Not a per-plugin reservation or a hard OS limit.
+#[cfg(target_os = "linux")]
+fn check_peak_residency() -> u64 {
+    let peak_kib = |pid: &str| {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    // /proc/thread-self/children requires CONFIG_CHECKPOINT_RESTORE.
+    // Scope ps to our direct descendants, then require the runner executable.
+    let ids = std::process::Command::new("ps")
+        .args(["-o", "pid=", "--ppid", &std::process::id().to_string()])
+        .output()
+        .unwrap();
+    assert!(ids.status.success());
+    let runner_exe = std::fs::canonicalize(super::runner_program()).unwrap();
+    let ids = String::from_utf8(ids.stdout).unwrap();
+    let children: Vec<_> = ids
+        .split_whitespace()
+        .filter(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| p == runner_exe))
+        .collect();
     assert_eq!(
-        check_param_write_delivery(cap, &gain, ParamWriteMeans::AudioRateStream).is_ok(),
-        stride == 1
+        children.len(),
+        1,
+        "run this probe with --exact in isolation"
     );
-    if streams == 2 {
-        let second = ParamInfo {
-            id: ParamId(1),
-            name: "Removable",
-            default_value: 0.0,
-            ..gain
-        };
-        assert!(check_param_write_delivery(cap, &second, ParamWriteMeans::AudioRateStream).is_ok());
+    let host = peak_kib("self");
+    let runner = peak_kib(children[0]);
+    eprintln!(
+        "rf318 peak_kib host={host} runner={runner} combined={}",
+        host + runner
+    );
+    assert!(
+        host + runner <= 128 * 1024,
+        "fixture residency exceeded 128 MiB"
+    );
+    (host + runner) * 1024
+}
+
+#[cfg(target_os = "linux")]
+fn thread_sample() -> (u64, u64) {
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+    let switches = status
+        .lines()
+        .find_map(|s| s.strip_prefix("voluntary_ctxt_switches:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let cpu = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+    (
+        switches,
+        cpu.split_whitespace().next().unwrap().parse().unwrap(),
+    )
+}
+
+// No time threshold in the regular lane. Select explicitly in isolation,
+// RUVIFORM_RF318_PROBE=paced|buffered|burst. "buffered" changes only
+// the declared latency to 8 calls. The Linux burst counter brackets
+// the entire callback loop (including input staging), not the child.
+// Bursts stress backpressure; dropped submits are NOT delivery evidence.
+fn probe_callback_budget(frames: u32, mode: &str) {
+    use std::time::{Duration, Instant};
+    const CALLS: usize = 128;
+    let lookahead = if mode == "buffered" { 8 } else { L1_LOOKAHEAD };
+    let (mut rig, _, _) = dual_stream_rig(frames, false, lookahead);
+    let n = usize::try_from(frames).unwrap();
+    let period = Duration::from_nanos(u64::from(frames) * 1_000_000_000 / 48_000);
+    let mut peak = Duration::ZERO;
+    let mut late = 0;
+    let mut total = Duration::ZERO;
+    let mut checked = 0;
+    let lag = usize::try_from(lookahead).unwrap();
+    let mut mismatches = 0_usize;
+    #[cfg(target_os = "linux")]
+    let before = thread_sample();
+    let tags = [0.5, 0.25, 0.125, 0.0625];
+    for call in 0..CALLS {
+        if call > 0 {
+            rig.control
+                .request(TransportCommand::Seek(MediaTime::new(3, frame_base())), 0)
+                .unwrap();
+        }
+        {
+            let mut input = rig.rt.input_writer(rig.src_out, n).unwrap();
+            let tag = tags[call % tags.len()];
+            input.data.channel_mut(0).unwrap()[..n].fill(tag);
+            input.data.channel_mut(1).unwrap()[..n].fill(-tag);
+        }
+        let start = Instant::now();
+        assert_no_alloc::assert_no_alloc(|| rig.rt.process(n, &RtContext::mint())).unwrap();
+        let elapsed = start.elapsed();
+        total += elapsed;
+        peak = peak.max(elapsed);
+        if elapsed > period {
+            late += 1;
+        }
+        if mode != "burst" {
+            if let Some(source) = call.checked_sub(lag) {
+                let pcm = drain_sink(&mut rig.rt, rig.sink_in);
+                let amplitude = tags[source % tags.len()];
+                for (i, (left, right)) in pcm[0].iter().zip(&pcm[1]).take(n).enumerate() {
+                    let t = f32::from(u16::try_from(3 + i).unwrap());
+                    let expected = amplitude * (0.625 + t / 8_388_608.0 - t / 4096.0);
+                    if left.to_bits() != expected.to_bits()
+                        || right.to_bits() != (-expected).to_bits()
+                    {
+                        mismatches += 1;
+                    }
+                    checked += 2;
+                }
+            }
+            std::thread::sleep(period.saturating_sub(start.elapsed()));
+        }
     }
-    let general = control_delivery_capability_for(gain_backend());
-    assert!(check_param_write_delivery(&general, &gain, ParamWriteMeans::AudioRateStream).is_err());
-    assert_ne!(
-        certify_chunk_delivery(&general, grid).claimable_class,
-        ControlDeliveryClass::AudioRateStream
+    #[cfg(target_os = "linux")]
+    let after = thread_sample();
+    let counters = rig.host.audio_counters(rig.handle).unwrap();
+    let snapshot = rig.control.snapshot();
+    eprintln!(
+        "rf318 {mode} bad_frames={mismatches} frames={frames} calls={CALLS} period={period:?} peak={peak:?} total={total:?} late={late} pcm={checked} counters={counters:?}"
     );
+    assert_liveness(&rig);
+    assert_eq!(snapshot.chunk_calls, u64::try_from(CALLS).unwrap());
+    assert_eq!(snapshot.endpoint_errors, 0);
+    assert_eq!(snapshot.chunk_calls_rejected, 0);
+    assert_eq!(snapshot.chunk_values_skipped, 0);
+    assert_eq!(snapshot.event_merge_truncated, 0);
+    #[cfg(target_os = "linux")]
+    {
+        let switches = after.0 - before.0;
+        let cpu_ns = after.1 - before.1;
+        // schedstat can have coarse accounting; a zero delta is not proof of zero cost.
+        eprintln!("rf318 {mode} thread_cpu_ns={cpu_ns} voluntary_switches={switches}");
+        let resident = check_peak_residency();
+        if mode == "burst" {
+            assert_eq!(switches, 0, "voluntary scheduler switch in unpaced burst");
+        } else {
+            check_observed_profile(frames, lookahead, peak, resident, mismatches, counters);
+        }
+    }
+    if mode != "burst" {
+        assert_eq!(checked, (CALLS - lag) * 2 * n);
+        assert_eq!(mismatches, 0, "missing, repeated or inexact PCM");
+        assert_eq!(counters.dropped_submits, 0);
+        assert_eq!(counters.passthrough_submits, lookahead);
+        assert_eq!(counters.results_failed_observed, 0);
+        assert_eq!(counters.results_dropped, 0);
+        assert_eq!(late, 0, "measured callback exceeded block period");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_observed_profile(
+    frames: u32,
+    lookahead: u64,
+    peak: std::time::Duration,
+    resident: u64,
+    mismatches: usize,
+    counters: ruviform_plugin_host::AudioCounterSnapshot,
+) {
+    let mut cap = fixture_capability(1, frames, 2);
+    let latency_frames = u64::from(frames) * lookahead;
+    cap.latency_frames = Some(latency_frames);
+    let failed = counters.dropped_submits != 0
+        || counters.passthrough_submits != lookahead
+        || counters.results_failed_observed != 0
+        || counters.results_dropped != 0
+        || mismatches != 0;
+    let observed = ruviform_audio_plugin_bridge::AudioRateObservation {
+        sample_rate: 48_000,
+        frames,
+        latency_frames,
+        verified_calls: if failed { 0 } else { 128 - lookahead },
+        workload: cap.resource_budget,
+        had_failures: failed,
+        peak_callback_ns: u64::try_from(peak.as_nanos()).unwrap(),
+        peak_resident_bytes: resident,
+    };
+    observed
+        .check(&cap, frames, 128 * 1024 * 1024)
+        .expect("unqualified real-time profile");
 }
