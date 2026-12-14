@@ -727,20 +727,28 @@ impl<P, F: InputFeeder> RenderSink<'_, P, F> {
             // touched mutably — disjoint fields.
             let inputs = &self.prepared.plan.inputs;
             for &(port, _) in inputs {
-                let Some(mut slot) = self.prepared.rt.input_writer(port, frames as usize) else {
+                // Drain after each snapshot access, not just once per
+                // callback: even one block can have many input ports.
+                let fed = self
+                    .prepared
+                    .rt
+                    .input_writer(port, frames as usize)
+                    .map(|mut slot| self.feeder.feed(port, &feed_ctx, &mut slot));
+                self.prepared.graph.collect();
+                if fed.is_none() {
                     self.error = Some(RenderError::Process {
                         detail: format!("boundary input port {port:?} unbound"),
                     });
                     return;
-                };
-                self.feeder.feed(port, &feed_ctx, &mut slot);
+                }
             }
         }
-        if let Err(e) = self
+        let processed = self
             .prepared
             .rt
-            .process(frames as usize, &RtContext::mint())
-        {
+            .process(frames as usize, &RtContext::mint());
+        self.prepared.graph.collect();
+        if let Err(e) = processed {
             self.error = Some(RenderError::Process {
                 detail: format!("{e:?}"),
             });
@@ -797,9 +805,8 @@ impl<P, F: InputFeeder> RenderSink<'_, P, F> {
             frames: run,
             sample_rate: self.spec.sample_rate,
         });
-        {
-            // Scoped so the slot `Ref` drops before the encoder/muxer
-            // mutable borrows below.
+        let copied = (|| -> Result<(), RenderError> {
+            // End the output borrow before collection on every exit.
             let Some(view) = self.prepared.rt.output_reader(self.spec.output_port) else {
                 return Err(RenderError::Process {
                     detail: "boundary output port unbound".into(),
@@ -816,7 +823,10 @@ impl<P, F: InputFeeder> RenderSink<'_, P, F> {
                 };
                 dst.copy_from_slice(&src[j0..j0 + run]);
             }
-        }
+            Ok(())
+        })();
+        self.prepared.graph.collect();
+        copied?;
         let mut frame = AudioFrame::new(
             buffer,
             MediaTimestamp::derived(MediaTime::new(
