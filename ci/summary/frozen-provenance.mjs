@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
@@ -8,7 +9,10 @@ export const baselines = [
     keys: ["dot/1024", "dot/256", "dot/4096", "fir/1024", "fir/256", "fir/4096"],
     measurements: ["min_ratio", "measured_ratio", "measured_a_median_ns", "measured_b_median_ns"],
     path: "crates/ruviform-math/benches/frozen/dsp_baseline.json",
-    source: "evidence/rf807/dsp_baseline.candidate.json",
+    source: "evidence/rf1425/dsp-linux-c4965b6fc9b4-20261214T044048Z.candidate.json",
+    previous: "evidence/rf1425/dsp-windows-462539e2.prior-pin.json",
+    receipt: "evidence/rf1425/dsp-linux-c4965b6fc9b4-20261214T044048Z.jsonl",
+    revision: "c4965b6fc9b409951117d495783d173be5d4c17f",
     schema: "rvf.dsp-frozen-baseline/v1",
   },
   {
@@ -20,6 +24,13 @@ export const baselines = [
     schema: "rvf.e2e-frozen-baseline/v1",
   },
 ];
+
+// Check immutable reviewed bytes, not a digest supplied by the candidate.
+function checkedText(path, digest) {
+  const bytes = readFileSync(new URL("../../" + path, import.meta.url));
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), digest, "evidence drift: " + path);
+  return bytes.toString("utf8");
+}
 
 export function read(path) {
   return JSON.parse(readFileSync(new URL("../../" + path, import.meta.url), "utf8"));
@@ -69,6 +80,71 @@ export function verifyPromotion(spec, pin, candidate) {
     .filter(key => !isDeepStrictEqual(actual.cells[key], original.cells[key])).sort();
   assert.deepEqual(actual, original,
     "promotion mismatch: " + fields.join(", ") + (cells.length ? " / " + cells.join(", ") : ""));
+  if (spec.name === "dsp") {
+    const previous = checkedText(spec.previous, "5c58d7450fb72222de4d85f385d1154b1f968e47829d32437076aba42ee3a7d7");
+    const receipt = checkedText(spec.receipt, "d184e969d77a7c7104d79acad4135f8724c25485cb759c738c15e04063f96b6b");
+    verifyDspReceipts(spec, candidate, JSON.parse(previous),
+      receipt.trim().split(/\r?\n/).map(line => JSON.parse(line)));
+  }
+}
+
+// #1425: these values were re-certified, not tuned to the new host. The
+// predecessor is escrow for the six minima ONLY, not a valid #811 candidate.
+export function verifyDspReceipts(spec, candidate, previous, records) {
+  assert.equal(candidate.threshold_rule, "Retain the six #811 Windows minima unchanged; #1425 uses the first of three consecutive passing Linux runs, not a new half-advantage fit.");
+  assert.equal(candidate.issue, previous.issue);
+  assert.equal(candidate.metric, previous.metric);
+  assert.equal(candidate.a, previous.a);
+  assert.equal(candidate.b, previous.b);
+  assert.equal(candidate.measured_env.repo_sha, spec.revision);
+  const { detected_level, ...env } = candidate.measured_env;
+  const size = spec.keys.length + 2;
+  assert.equal(records.length, 4 * size, "expected three normal runs and one selftest");
+  for (let i = 0; i < 4; i++) {
+    const [head, ...cells] = records.slice(i * size, (i + 1) * size);
+    const gate = cells.pop();
+    const injected = i === 3;
+    const verdict = injected ? "fail" : "pass";
+    const level = injected ? "fallback" : detected_level;
+    assert.deepEqual(head, { type: "run", schema: "rvf.dsp-frozen.run/v1", lane: "bench-frozen",
+      tool: "dsp_frozen", mode: injected ? "selftest" : "run", ...env, a: candidate.a,
+      b: injected ? candidate.a : candidate.b, b_level: level, reps: 7, baseline: spec.path,
+      injected: injected ? { kind: "b_forced_fallback",
+        detail: "B side timed with SimdToken::force_fallback() — simulates dispatch degraded to scalar" } : null });
+    assert.deepEqual(gate, { type: "gate", gate_mode: "fail_closed", baseline: spec.path,
+      baseline_status: "ok", cells: 6, pass: injected ? 0 : 6, fail: injected ? 6 : 0,
+      unsupported: 0, not_run: 0, errors: 0, verdict });
+    assert.deepEqual(cells.map(c => c.key).sort(), spec.keys);
+    for (const c of cells) {
+      assert.equal(c.type, "cell");
+      assert.ok(Number.isSafeInteger(c.work_count) && c.work_count > 0);
+      assert.equal(c.key, c.kernel + "/" + c.len);
+      assert.equal(c.a.level, "fallback");
+      assert.equal(c.b.level, level);
+      assert.equal(c.a.reps, head.reps);
+      assert.equal(c.b.reps, head.reps);
+      assert.equal(c.errors_a, 0);
+      assert.equal(c.errors_b, 0);
+      assert.equal(c.min_ratio, previous.cells[c.key].min_ratio, "changed #811 minimum " + c.key);
+      assert.equal(c.verdict, verdict);
+      assert.ok(Number.isFinite(c.ratio) && c.ratio > 0);
+      // This recorded control series is unambiguous even after rounding.
+      if (injected) {
+        assert.match(c.reason, /^ratio_below_threshold /);
+        assert.ok(c.ratio < c.min_ratio);
+      } else {
+        assert.equal(c.reason, null);
+        assert.ok(c.ratio >= c.min_ratio);
+      }
+      if (i === 0) {
+        assert.deepEqual(candidate.cells[c.key], {
+          min_ratio: c.min_ratio, measured_ratio: c.ratio, measured_a_median_ns: c.a.median_ns,
+          measured_b_median_ns: c.b.median_ns, errors: 0, work_count: c.work_count,
+        }, "first run mismatch " + c.key);
+        assert.equal(candidate.limiter[c.key], c.limiter);
+      }
+    }
+  }
 }
 
 if (import.meta.main) {
