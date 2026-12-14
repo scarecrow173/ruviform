@@ -995,6 +995,16 @@ fn chunk_call_sources<'s>(
         return ([&[], &[]], true);
     };
     let resolve = delivery.resolve;
+    // Core exposes partial resolution for diagnostic callers. This bridge
+    // promises all-or-nothing chunk delivery, including the held values.
+    if resolve.capacity_dropped != 0 {
+        status.bump_by(
+            Counter::ChunkCapacityDroppedSegments,
+            resolve.capacity_dropped as u64,
+        );
+        status.bump(Counter::ChunkCallRejected);
+        return ([&[], &[]], true);
+    }
     status.bump(Counter::ChunkCalls);
     status.bump_by(Counter::ChunkStaleSegments, resolve.stale_segments as u64);
     status.bump_by(
@@ -1016,10 +1026,6 @@ fn chunk_call_sources<'s>(
     status.bump_by(
         Counter::ChunkUnmaterializableSegments,
         resolve.unmaterializable_segments as u64,
-    );
-    status.bump_by(
-        Counter::ChunkCapacityDroppedSegments,
-        resolve.capacity_dropped as u64,
     );
     status.bump_by(
         Counter::ChunkValuesSkipped,
@@ -1885,6 +1891,95 @@ mod tests {
         assert!(!batch.had_loss());
         for (drained, want) in batch.as_slice().iter().zip(expected.iter()) {
             assert_eq!(drained.observation, *want);
+        }
+    }
+}
+
+#[cfg(test)]
+mod chunk_scratch_test {
+    use super::*;
+    use ruviform_media_core::{MediaTime, SpanContext, TempoMapRevision, TimeBase};
+    use ruviform_plugin_core::{ControlChunkGrid, ControlRateDomain, ControlStreamSegment};
+
+    #[test]
+    fn no_partial_pair_when_any_scratch_runs_out() {
+        let base = TimeBase::sample_rate(48000).unwrap();
+        let epoch = ClockEpochId::new(1);
+        let generation = PlanGeneration::new(7);
+        let span = TransportSpan {
+            start: EngineFrame::new(epoch, 0),
+            end: EngineFrame::new(epoch, 12),
+            ctx: SpanContext {
+                status: TransportStatus::Playing,
+                position_ticks: 13,
+                position_base: base,
+                loop_ticks: None,
+                occurrence: LoopOccurrence::new(0),
+                clock_epoch: epoch,
+                transport_generation: TransportGeneration::new(3),
+                plan_generation: generation,
+                tempo_revision: TempoMapRevision::new(8),
+            },
+            deliverable: true,
+        };
+        let value = ParamValue::new(0.5).unwrap();
+        let shape = ControlShape {
+            start_value: value,
+            end_value: value,
+            interpolation: ControlInterpolation::Step,
+            quantization: None,
+        };
+        let segment = |target| ControlStreamSegment {
+            target: ParamId(target),
+            start: MediaTime::new(0, base),
+            end: MediaTime::new(64, base),
+            domain: ControlRateDomain::TransportFrame,
+            shape,
+            plan_generation: generation,
+        };
+        let plan = ControlChunkPlan::new(
+            base,
+            ControlChunkGrid::new(8).unwrap(),
+            vec![segment(1), segment(2)],
+        )
+        .unwrap();
+        let seed = Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value,
+            }),
+        );
+        for (r, p, c) in [(1, 2, 4), (2, 1, 4), (2, 2, 3)] {
+            let status = NodeStatus::default();
+            let mut resolved = [ResolvedControlSegment {
+                target: ParamId(0),
+                start_tick: 0,
+                end_tick: 0,
+                shape,
+            }; 2];
+            let mut priming = [seed; 2];
+            let mut chunks = [seed; 4];
+            let (pair, rejected) = chunk_call_sources(
+                Some(&plan),
+                &status,
+                &span,
+                0,
+                12,
+                ControlChunkCallScratch {
+                    resolved: &mut resolved[..r],
+                    priming: &mut priming[..p],
+                    chunks: &mut chunks[..c],
+                },
+            );
+            assert!(
+                rejected && pair.iter().all(|s| s.is_empty()),
+                "scratch lengths: {r}/{p}/{c}"
+            );
+            let counters = status.snapshot();
+            assert_eq!(counters.chunk_calls_rejected, 1);
+            assert_eq!(counters.chunk_calls, 0);
+            assert_eq!(counters.chunk_capacity_dropped_segments, u64::from(r == 1));
         }
     }
 }
