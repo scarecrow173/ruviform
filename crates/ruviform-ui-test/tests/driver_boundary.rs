@@ -330,3 +330,46 @@ fn live_workspace_passes_boundary() {
         report.checks
     );
 }
+
+/// The optional wry backend is still a required workspace member. Model
+/// removal without editing the live manifest, lockfile or ruleset (#465).
+#[test]
+fn legacy_removal_must_retire_its_exact_grant_atomically() {
+    const LEGACY: &str = "ruviform-ui-webview";
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rules =
+        driver_boundary::load_ruleset(&root.join("fixtures/driver-lab/boundary.json")).unwrap();
+    let mut meta = MetadataCommand::new()
+        .manifest_path(root.join("../../Cargo.toml"))
+        .no_deps()
+        .other_options(vec!["--locked".into()])
+        .exec()
+        .expect("workspace metadata");
+    let ids: Vec<_> = meta
+        .packages
+        .iter()
+        .filter(|p| p.name.as_str() == LEGACY && meta.workspace_members.contains(&p.id))
+        .map(|p| p.id.clone())
+        .collect();
+    let [legacy] = ids.as_slice() else {
+        panic!("expected one live legacy member")
+    };
+    let grants = rules
+        .allowlist
+        .iter()
+        .filter(|entry| entry.package == LEGACY)
+        .collect::<Vec<_>>();
+    assert_eq!(grants.len(), 1);
+    assert!(grants[0].required);
+    assert!(rules.forbidden_dep_roots.iter().any(|root| root == "wry"));
+    assert_eq!(driver_boundary::run(&rules, &meta).verdict, "pass");
+    meta.workspace_members.retain(|id| id != legacy);
+    meta.packages.retain(|p| &p.id != legacy);
+    let orphan = driver_boundary::run(&rules, &meta);
+    assert_eq!(orphan.verdict, "fail");
+    assert_eq!(codes(&orphan), ["allowlist-missing"]);
+    let mut retired = rules;
+    retired.allowlist.retain(|entry| entry.package != LEGACY);
+    let consistent = driver_boundary::run(&retired, &meta);
+    assert_eq!(consistent.verdict, "pass", "{:?}", consistent.checks);
+}
