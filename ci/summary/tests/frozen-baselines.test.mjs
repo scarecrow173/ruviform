@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { baselines, read, verifyPromotion } from "../frozen-provenance.mjs";
+import { baselines, read, verifyMeasurements, verifyPromotion } from "../frozen-provenance.mjs";
 
 for (const spec of baselines) {
   const pin = read(spec.path);
@@ -54,3 +55,97 @@ for (const spec of baselines) {
       { ...candidate, measured_env: { ...candidate.measured_env, os: "other" } }), /promotion mismatch: measured_env/);
   });
 }
+
+for (const spec of baselines) {
+  test(spec.name + ": equality cannot promote two equally incomplete files", () => {
+    const source = read(spec.source);
+    const approve = (candidate) => verifyPromotion(spec,
+      { ...candidate, approval: { promoted_from: spec.source, promoted_on: "2000-01-01" } }, candidate);
+    const [key] = Object.keys(source.cells);
+    const malformed = (mutate) => {
+      const candidate = structuredClone(source);
+      mutate(candidate, candidate.cells[key]);
+      assert.throws(() => approve(candidate));
+    };
+    approve(source);
+    malformed(x => delete x.cells[key]);
+    malformed(x => { x.cells.extra = x.cells[key]; });
+    malformed(x => delete x.limiter[key]);
+    malformed(x => { x.measured_env = { os: "windows" }; });
+    malformed(x => { x.measured_env.repo_sha = "unknown"; });
+    malformed(x => { x.measured_env.cores = 0; });
+    malformed(x => { x.threshold_rule = " "; });
+    for (const field of Object.keys(source.cells[key])) {
+      malformed((_, cell) => delete cell[field]);
+    }
+    if (spec.name === "dsp") {
+      malformed((_, cell) => { cell.min_ratio = Infinity; });
+      malformed((_, cell) => { cell.measured_ratio = 0; });
+      malformed(x => delete x.measured_env.detected_level);
+    } else {
+      malformed((_, cell) => { cell.expected_digest = "0xDEAD"; });
+      malformed((_, cell) => { cell.measured_ref_median_ns = -1; });
+      malformed((_, cell) => { cell.max_norm_ratio = "3.97"; });
+    }
+  });
+}
+
+// The first JSONL run wrote this separate, still-unapproved candidate.
+// Never pool the later normal/selftest runs or count a write as a gate pass.
+test("#1425: Linux DSP candidate is traceable to its own write receipt, not the #811 pin", () => {
+  const base = "evidence/rf1425/dsp-linux-cloud-335ab5e67c54-20261214T014934Z";
+  const path = base + ".candidate.json";
+  const spec = baselines.find(item => item.name === "dsp");
+  const raw = file => readFileSync(new URL("../../../" + file, import.meta.url), "utf8");
+  const candidate = read(path);
+  const records = raw(base + ".jsonl").trim().split(/\r?\n/).map(line => JSON.parse(line));
+  // In particular protect the threshold, which Rust computed before rounding
+  // for the log. A checksum is a drift guard, not a signature or an approval.
+  assert.equal(createHash("sha256").update(raw(path)).digest("hex"),
+    "bfc77ab8f0cd876a34224413505a76d1327e12b0976cfa5886d37a30508fb2ae");
+  assert.equal(candidate.approval, null);
+  verifyMeasurements(spec, candidate);
+
+  const checkReceipt = ([run, ...rows]) => {
+    const receipt = rows.pop();
+    const { detected_level, ...env } = candidate.measured_env;
+    assert.deepEqual(run, { type: "run", schema: "rvf.dsp-frozen.run/v1", lane: "bench-frozen",
+      tool: "dsp_frozen", mode: "write-baseline", ...env, a: candidate.a, b: candidate.b,
+      b_level: detected_level, reps: 7, baseline: null, injected: null });
+    assert.deepEqual(receipt, { type: "baseline_candidate", path, cells: spec.keys.length, verdict: "written", approval: null });
+    assert.deepEqual(rows.map(row => row.key).sort(), spec.keys);
+    for (const row of rows) {
+      const cell = candidate.cells[row.key];
+      assert.equal(row.type, "cell");
+      assert.equal(row.key, row.kernel + "/" + row.len);
+      assert.equal(row.verdict, "not_run");
+      assert.equal(row.reason, "write_baseline_mode");
+      assert.equal(row.min_ratio, null);
+      assert.equal(row.ratio, cell.measured_ratio);
+      assert.equal(row.work_count, cell.work_count);
+      assert.equal(row.limiter, candidate.limiter[row.key]);
+      assert.equal(row.errors_a, 0);
+      assert.equal(row.errors_b, 0);
+      assert.equal(row.a.median_ns, cell.measured_a_median_ns);
+      assert.equal(row.b.median_ns, cell.measured_b_median_ns);
+      assert.equal(row.a.reps, run.reps);
+      assert.equal(row.b.reps, run.reps);
+      assert.equal(row.a.level, "fallback");
+      assert.equal(row.b.level, run.b_level);
+    }
+  };
+  const first = records.slice(0, spec.keys.length + 2);
+  checkReceipt(first);
+  for (const mutate of [
+    r => { r[0].repo_sha = "other"; },
+    r => { r[1] = r[2]; },
+    r => { r[1].verdict = "pass"; },
+    r => { r[2].a.median_ns++; },
+    r => { r.at(-1).path = spec.source; },
+    r => { r.pop(); },
+  ]) {
+    const invalid = structuredClone(first);
+    mutate(invalid);
+    assert.throws(() => checkReceipt(invalid));
+  }
+});
