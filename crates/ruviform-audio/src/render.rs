@@ -69,6 +69,9 @@ use crate::typed::{
     PreparedPlan, RtRuntime, Slot,
 };
 
+mod write_frames;
+pub use write_frames::{FrameWriteSpec, write_frames};
+
 /// Tail classification for a render range. The tail extends the emitted
 /// frame window past `range_end` so processor tails (reverb rings,
 /// delay-line flush, filter decay) are captured rather than cut.
@@ -1025,10 +1028,6 @@ where
     clippy::too_many_arguments,
     reason = "pipeline stages share one context"
 )]
-#[expect(
-    clippy::too_many_lines,
-    reason = "single borrow scope for staged/muxer"
-)]
 fn run_pipeline<P, F, Mk, V, Pb>(
     prepared: &mut PreparedRender,
     transport: &mut RenderTransport<P>,
@@ -1114,13 +1113,7 @@ where
             .map_err(|e| RenderError::Output { source: e })?;
     }
 
-    if cancel.is_cancelled() {
-        return Err(RenderError::Cancelled { phase: "finalize" });
-    }
-    muxer
-        .finish()
-        .map_err(|e| RenderError::Finalize { source: e })?;
-    drop(muxer);
+    finish_muxer(muxer, cancel)?;
 
     let facts = OutputFacts {
         sample_rate: spec.sample_rate,
@@ -1130,6 +1123,54 @@ where
         range_end_with_tail: spec.range_end.saturating_add(spec.tail.frames()),
     };
 
+    let publish_receipt =
+        seal_and_publish(staged, &facts, cancel, publish_options, verify, publish)?;
+
+    Ok(RenderReceipt {
+        path: dest_path,
+        publish: publish_receipt,
+        frames_emitted,
+        blocks_processed,
+        plan_generation: prepared.plan.generation,
+        range_start: spec.range_start,
+        range_end_with_tail: spec.range_end.saturating_add(spec.tail.frames()),
+        tail_evidence: match spec.tail {
+            TailSpec::None => TailEvidence::None,
+            TailSpec::Known(_) => TailEvidence::Known,
+            TailSpec::Estimated(_) => TailEvidence::Estimated,
+        },
+        stale_events_skipped,
+    })
+}
+
+fn finish_muxer(
+    mut muxer: Box<dyn Muxer + '_>,
+    cancel: &CancellationToken,
+) -> Result<(), RenderError> {
+    if cancel.is_cancelled() {
+        return Err(RenderError::Cancelled { phase: "finalize" });
+    }
+    muxer
+        .finish()
+        .map_err(|e| RenderError::Finalize { source: e })?;
+    drop(muxer);
+
+    Ok(())
+}
+
+fn seal_and_publish<V, Pb>(
+    staged: StagedFile,
+    facts: &OutputFacts,
+    cancel: &CancellationToken,
+    publish_options: PublishOptions,
+    verify: Option<V>,
+    publish: Pb,
+) -> Result<PublishReceipt, RenderError>
+where
+    V: FnOnce(&mut SealedFile, &OutputFacts) -> Result<(), MediaError>,
+    Pb: FnOnce(SealedFile, PublishOptions) -> Result<PublishReceipt, PublishFailure>,
+{
+    let dest_path = staged.destination().to_path_buf();
     // ---- seal / verify / publish -------------------------------------
     // The muxer's `&mut StagedFile` borrow ended at `drop(muxer)`;
     // `seal` is the type-level end of the write phase.
@@ -1144,7 +1185,7 @@ where
         // file would publish to *its* destination while the receipt
         // reports this one. `OperationId` is unique per staged file.
         let sealed_id = sealed.operation_id();
-        verify(&mut sealed, &facts).map_err(|e| RenderError::Verify { source: e })?;
+        verify(&mut sealed, facts).map_err(|e| RenderError::Verify { source: e })?;
         if sealed.operation_id() != sealed_id {
             return Err(RenderError::Verify {
                 source: MediaError::from_kind(ErrorKind::InvalidData),
@@ -1169,9 +1210,7 @@ where
             cleanup = Some(failed);
         }
         if failure.kind() == PublishFailureKind::DestinationExists && cleanup.is_none() {
-            return RenderError::DestinationExists {
-                path: dest_path.clone(),
-            };
+            return RenderError::DestinationExists { path: dest_path };
         }
         RenderError::Publish {
             source: Box::new(failure),
@@ -1179,21 +1218,7 @@ where
         }
     })?;
 
-    Ok(RenderReceipt {
-        path: dest_path,
-        publish: publish_receipt,
-        frames_emitted,
-        blocks_processed,
-        plan_generation: prepared.plan.generation,
-        range_start: spec.range_start,
-        range_end_with_tail: spec.range_end.saturating_add(spec.tail.frames()),
-        tail_evidence: match spec.tail {
-            TailSpec::None => TailEvidence::None,
-            TailSpec::Known(_) => TailEvidence::Known,
-            TailSpec::Estimated(_) => TailEvidence::Estimated,
-        },
-        stale_events_skipped,
-    })
+    Ok(publish_receipt)
 }
 
 /// Stages the transport program: plan installs then commands, in
