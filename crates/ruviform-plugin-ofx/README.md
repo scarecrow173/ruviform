@@ -21,8 +21,10 @@ audio `process` 系の RT 保証とは別経路。
 
 `OfxHost::load_library` が実 OFX DLL を admission（`Load`/`Describe`/
 `DescribeInContext`）し、C bridge 経由で `CreateInstance`〜`Destroy`・
-パラメータ・clip preferences まで到達する。`render` は映像 task まで
-`OfxError::Unsupported`。
+パラメータ・clip preferences・Rgba8 の単一フレーム同期描画を行う。
+描画時刻はエフェクト開始を 0 とする `MediaTime`。出力 fps で端数を保持して
+フレーム時刻に変換し、Begin/End の範囲を同じ時刻、step を 1 とする。
+全 action 成功後のみ画素・出力 PTS（指定時刻）・入力の duration と色を反映する。
 
 ## L1（out-of-process）境界 — Issue #114 AC5
 
