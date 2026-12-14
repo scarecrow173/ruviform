@@ -534,6 +534,17 @@ fn prepare_instance(
     Ok((handle, baseline, runner_pid))
 }
 
+fn ensure_container_visible(container: u64) -> Result<(), String> {
+    if win32::is_visible(container) {
+        return Ok(());
+    }
+    win32::show_window(container, win32::SHOW_SHOW);
+    settle(200);
+    win32::is_visible(container)
+        .then_some(())
+        .ok_or_else(|| format!("container {container} stayed hidden"))
+}
+
 /// Opens a floating editor session on `handle` and returns
 /// `(session_id, container_hwnd, editor_hwnd)` — the
 /// `oos_session_body` attach sequence.
@@ -561,6 +572,7 @@ fn open_floating_session(
     }
     let (container, editor) = observe_editor_windows(runner_pid)
         .ok_or_else(|| format!("editor HWNDs absent or ambiguous for runner {runner_pid}"))?;
+    ensure_container_visible(container)?;
     Ok((id, container, editor))
 }
 
