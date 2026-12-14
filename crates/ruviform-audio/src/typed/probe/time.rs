@@ -10,9 +10,9 @@
 //!   unknown domains never align.
 //! - [`ProbeTimeContext`] is the per-series non-RT registry entry
 //!   (domain/epoch/runtime-instance/generation window/anchors) owned
-//!   by the [`ProbeBroker`](super::ProbeBroker). The RT side only ever
+//!   by the [`crate::typed::probe::ProbeBroker`]. The RT side only ever
 //!   sees a copyable [`ProbeClockMark`] delivered through the lifetime
-//!   [`ProbeCommand::SetClockMark`](super::ProbeCommand::SetClockMark)
+//!   [`crate::typed::probe::ProbeCommand::SetClockMark`]
 //!   command — minting and epoch bumps stay off the RT path.
 //! - [`align_observation_points`] is the explicit three-valued
 //!   contract (`Aligned` / `Conditional` / `Incomparable`) comparing
@@ -25,9 +25,9 @@
 //!   it is never collapsed into "missing".
 //!
 //! Clock vocabulary reuses `ruviform-media-core`
-//! ([`ClockDomainId`], [`ClockEpochId`], [`ClockAnchor`],
-//! [`EngineFrame`], [`InputStamp`], [`TimestampProvenance`],
-//! [`map_stamp_to_frame`]) — this module adds no second clock
+//! ([`ClockDomainId`], [`ClockEpochId`], [`ruviform_media_core::ClockAnchor`],
+//! [`ruviform_media_core::EngineFrame`], [`ruviform_media_core::InputStamp`], [`TimestampProvenance`],
+//! [`ruviform_media_core::map_stamp_to_frame`]) — this module adds no second clock
 //! authority.
 
 use ruviform_audio_core::ChannelLayout;

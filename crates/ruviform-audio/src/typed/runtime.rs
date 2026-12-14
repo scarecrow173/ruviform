@@ -96,7 +96,7 @@ pub trait GraphProcessor: Send {
 
 /// Whether a processor instance can reproduce its real-time behavior
 /// under a sequential offline render. The tri-state mirrors
-/// [`ruviform_media_core::transport_schedule::InBlockTransportSupport`]:
+/// [`ruviform_media_core::InBlockTransportSupport`]:
 /// only end-to-end *verified* support authorizes an Exact Render —
 /// declared-but-unverified and unknown both reject at preflight.
 ///

@@ -167,7 +167,7 @@ pub enum StabilityClaim {
 /// specific conditions it was verified under (gain range, sample
 /// rate, block geometry, ... — chosen by the attesting party).
 ///
-/// Like [`OfflineRenderSupport::Verified`]'s scoped attestation, the
+/// Like [`crate::typed::OfflineRenderSupport::Verified`]'s scoped attestation, the
 /// compiler records and compares scope identity but never
 /// interprets its contents; scope semantics belong to the
 /// attestation evidence, not this crate.
