@@ -41,6 +41,7 @@
 //! designers are non-RT only.
 
 pub mod biquad;
+pub mod dynamics;
 pub mod fft;
 pub mod fir;
 pub mod gain;
