@@ -7,8 +7,8 @@
 //! Each directory contains vst3.jsonl + clap.jsonl in that order. Run both
 //! native lanes with `RUVIFORM_DOCK_COMPARE_UNASSISTED=1` for comparison.
 //! A matching result only covers these catalog rows. It never proves
-//! equal GPU/display sessions, pristine source, fresh builds, the idle
-//! visibility challenge, adapter/link readiness or approval to migrate.
+//! equal GPU/display sessions, pristine source, fresh builds, the origin of
+//! each measurement, adapter/link readiness or approval to migrate.
 use ruviform_plugin_dock_test::real_catalog::{
     CLAP_RUN_ID, REAL_CATALOG, REAL_CLAP_CATALOG, RUN_ID, RealCatalogRow,
 };
@@ -44,6 +44,7 @@ struct Lane {
     evidence: [u8; 32],
     geometry: Value,
     assisted: bool,
+    idle: bool,
 }
 
 fn step<'a>(observed: &'a Value, name: &str) -> Result<&'a Value> {
@@ -98,6 +99,60 @@ fn redock(observed: &Value, clap: bool) -> Result<()> {
             }),
         "child still attached",
     )
+}
+
+fn idle_measured(observed: &Value, color: &str) -> Result<bool> {
+    let records = observed["steps"]
+        .as_array()
+        .ok_or("missing visibility steps")?
+        .iter()
+        .filter(|s| s["step"] == "idle_screen")
+        .collect::<Vec<_>>();
+    if records.is_empty() {
+        return Ok(false);
+    }
+    require(
+        records.len() == 3,
+        "expected exactly three idle measurements",
+    )?;
+    let original = records[0]["area"].as_u64();
+    for (row, phase) in records.into_iter().zip(["before", "hidden", "shown"]) {
+        require(
+            row["phase"] == phase
+                && row["color"] == color
+                && row["backend"] == "win32-bitblt-screen"
+                && row["verdict"] == "pass",
+            "wrong, failed or blocked idle phase",
+        )?;
+        let area = row["area"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or("empty idle rectangle")?;
+        let count = row["inside"]
+            .as_u64()
+            .filter(|n| *n <= area)
+            .ok_or("invalid idle screen count")?;
+        let attempts = row["attempts"]
+            .as_u64()
+            .filter(|n| (2..=16).contains(n))
+            .ok_or("idle attempt count outside bound")?;
+        require(
+            row["consecutive"]
+                .as_u64()
+                .is_some_and(|n| (2..=attempts).contains(&n))
+                && row["outside"] == 0,
+            "unstable or spilled screen pixels",
+        )?;
+        if phase == "hidden" {
+            require(
+                Some(area) == original && count == 0,
+                "stale pixels in the old editor rectangle",
+            )?;
+        } else {
+            require(count >= area.div_ceil(2), "insufficient visible pixels")?;
+        }
+    }
+    Ok(true)
 }
 
 fn unassisted(observed: &Value, steps: &[Value]) -> bool {
@@ -254,6 +309,7 @@ fn lane(data: &str, run: &str, catalog: &[RealCatalogRow]) -> Result<Lane> {
     let mut artifact = None;
     let mut geometry = Value::Null;
     let mut assisted = false;
+    let mut idle = false;
     for item in lines {
         let row = item?;
         let case = row["case"].as_str().ok_or("missing case")?;
@@ -274,6 +330,16 @@ fn lane(data: &str, run: &str, catalog: &[RealCatalogRow]) -> Result<Lane> {
             adapters: env["display_adapters"].clone(),
         });
         validate_case(&row, decl, run, ctx).map_err(|err| format!("{case}: {err}"))?;
+        if matches!(
+            case,
+            "real-editor-visibility" | "real-clap-editor-visibility"
+        ) {
+            idle = idle_measured(
+                &row["observed"],
+                if run == RUN_ID { "green" } else { "blue" },
+            )
+            .map_err(|e| format!("{case}: {e}"))?;
+        }
         if case == "real-dcomp-pixel"
             || case == "real-clap-dcomp-pixel"
             || case == "real-dcomp-rasterfix"
@@ -305,6 +371,7 @@ fn lane(data: &str, run: &str, catalog: &[RealCatalogRow]) -> Result<Lane> {
         evidence: Sha256::digest(data.as_bytes()).into(),
         geometry,
         assisted,
+        idle,
     })
 }
 
@@ -348,6 +415,10 @@ fn compare(a1: Result<Pair>, b: Result<Pair>, a2: Result<Pair>) -> Result<&'stat
             .iter()
             .all(|p| !p.vst.assisted && !p.clap.assisted),
         "topmost or layered intervention; not an unassisted comparison",
+    )?;
+    require(
+        [&a1, &b, &a2].iter().all(|p| p.vst.idle && p.clap.idle),
+        "idle hide/show measurements missing",
     )?;
     let distinct = [&a1, &b, &a2]
         .into_iter()
@@ -400,7 +471,7 @@ mod tests {
             } else {
                 "green"
             };
-            let observed = json!({
+            let mut observed = json!({
                 "screen_pixels":{(format!("{color}_observed")):true},
                 "steps":[
                     {"step":"occlusion_hit_test","hwnd":9,"points":[{"hwnd":9}]},
@@ -412,6 +483,9 @@ mod tests {
                     {"step":"occlusion_exstyle","root":11,"exstyle":{"topmost":false,"layered":false}}],
                 "rasterfix_oracle":{"fix_arm":"baseline","screen_green_threshold":0.5,"screen_green":{"baseline":0.75}}
             });
+            if d.case.ends_with("editor-visibility") {
+                observed["steps"]=json!(["before","hidden","shown"].map(|phase|json!({"step":"idle_screen","phase":phase,"color":color,"backend":"win32-bitblt-screen","verdict":"pass","attempts":2,"consecutive":2,"area":4,"inside":if phase=="hidden"{0}else{3},"outside":0})));
+            }
             out.push(json!({"type":"case","case":d.case,"run_id":run,"scenario":d.scenario,"driver":"real-os","verdict":"pass","observed":observed,"required":d.required,"capabilities":d.required,
             "environment":{"display_adapters":{"supported":true,"truncated":false,"adapters":["fixture"]},"window_identities":[{"geometry":{"width":2,"height":2,"scale_factor":1.0}}],"os":"windows","arch":"x86_64","repo_sha":sha,"scale_factor":1.0,"environment_kind":"real-window","plugin_artifact":{"sha256":"c".repeat(64),"name":"test_editor"}}}));
         }
@@ -514,6 +588,29 @@ mod tests {
             .find(|r| r["case"] == "real-clap-dcomp-pixel")
             .unwrap()["observed"]["screen_pixels"]["blue_observed"] = json!(false);
         assert!(lane(&encode(&clap), CLAP_RUN_ID, REAL_CLAP_CATALOG).is_err());
+    }
+    #[test]
+    fn changed_or_incomplete_idle_observations_fail_closed() {
+        for (index, field, bad) in [
+            (0, "inside", json!(0)),
+            (1, "inside", json!(1)),
+            (1, "area", json!(1)),
+            (2, "outside", json!(1)),
+            (2, "verdict", json!("not_run")),
+            (1, "phase", json!("shown")),
+            (2, "attempts", json!(17)),
+        ] {
+            let mut ledger = rows(RUN_ID, REAL_CATALOG, "b");
+            let visibility = ledger
+                .iter_mut()
+                .find(|r| r["case"] == "real-editor-visibility")
+                .unwrap();
+            visibility["observed"]["steps"][index][field] = bad;
+            assert!(vst(&ledger).is_err());
+        }
+        let mut legacy = pair("a2").unwrap();
+        legacy.vst.idle = false;
+        assert!(compare(pair("a1"), pair("b"), Ok(legacy)).is_err());
     }
     #[test]
     fn candidate_alone_cannot_recommend_a_pin_change() {

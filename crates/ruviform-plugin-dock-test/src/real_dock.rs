@@ -229,6 +229,7 @@ use sha2::{Digest, Sha256};
 
 use crate::LaneEnvironment;
 use crate::artifact;
+mod idle;
 use crate::osgpu;
 use crate::osmut;
 use crate::osoccl;
@@ -3881,9 +3882,7 @@ fn deocclusion_promote(
     // A migration measurement must not repair a hidden editor by
     // changing the root's z order. Leave the existing screen capture
     // and occlusion checks intact: an obstructed sample remains NotRun.
-    if std::env::var_os("RUVIFORM_DOCK_COMPARE_UNASSISTED").as_deref()
-        == Some(std::ffi::OsStr::new("1"))
-    {
+    if idle::enabled() {
         steps.push(json!({
             "step": "deocclusion_unassisted",
             "verdict": "note",
@@ -14118,6 +14117,8 @@ fn observe_editor_visibility_lifecycle(
         .map(|child| child.title.clone())
         .collect();
 
+    let idle_probe =
+        idle::Probe::start(PluginFormat::Vst3, container, &observation.children, steps);
     let mut landing = OpLanding::Other;
     let mut effect_confirmed = false;
     // An accepted cycle whose hide/show oracle observed a mismatch
@@ -14238,6 +14239,9 @@ fn observe_editor_visibility_lifecycle(
                     effect_ok = false;
                 }
             }
+            if let Some(probe) = &idle_probe {
+                probe.hidden(steps);
+            }
             // Show half — the same verb surface in reverse. A show
             // refusal after an accepted hide is a contract break.
             match sessions.session_mut(session_id).map(|session| {
@@ -14309,6 +14313,9 @@ fn observe_editor_visibility_lifecycle(
                             } else {
                                 effect_ok = false;
                             }
+                        }
+                        if let Some(probe) = &idle_probe {
+                            probe.shown(&reshown.children, steps);
                         }
                         observation = reshown;
                     }
@@ -17720,6 +17727,8 @@ fn observe_clap_visibility_lifecycle(
         .map(|child| child.hwnd)
         .collect();
 
+    let idle_probe =
+        idle::Probe::start(PluginFormat::Clap, container, &observation.children, steps);
     let mut landing = OpLanding::Other;
     let mut effect_confirmed = false;
     let mut effect_ok = true;
@@ -17856,6 +17865,9 @@ fn observe_clap_visibility_lifecycle(
                     effect_ok = false;
                 }
             }
+            if let Some(probe) = &idle_probe {
+                probe.hidden(steps);
+            }
             // Show half — the same verb surface in reverse.
             match sessions.session_mut(session_id).map(|session| {
                 let mut ops = real_editor_ops(gui, host, handle);
@@ -17926,6 +17938,9 @@ fn observe_clap_visibility_lifecycle(
                                  or contract failed)",
                             );
                             effect_ok = false;
+                        }
+                        if let Some(probe) = &idle_probe {
+                            probe.shown(&reshown.children, steps);
                         }
                         observation = reshown;
                     }
