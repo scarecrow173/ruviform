@@ -11,7 +11,7 @@ ruviform = { path = "../ruviform", default-features = false, features = ["audio-
 - [編集例](tests/daw_headless.rs): `music` の transport と `media-reader` の座標は異なる。`audio-engine` は typed graph。`plugin-host` は未登録から始まり、ABI やデバイスを起動しない。
 - `media-time`、`audio-core`、`media-io` は基本型・抽象。Reader と `media-writer` は codec 非選択。`codec-avi`、`codec-symphonia`、`codec-wav` を明示選択する。
 - `ui` と `visualization` は独立。GPUI が必要ならアプリだけで `ruviform-ui-gpui = { path = "../ruviform-ui-gpui", features = ["gpui"] }` を選択。`script` は中立契約で、Luau は `script-luau`。
-- [Adapter の選択例](tests/feature_ports.rs): `audio-device`、`midi-device`、`plugin-clap`、`plugin-vst3` は個別選択。利用可能性は機器の動作証明ではない。Library の明示ロードは同一プロセス内であり隔離実行を意味しない。
+- [Adapter の選択例](tests/feature_ports.rs): `audio-device`、`midi-device`、`plugin-clap`、`plugin-vst3` は個別選択。`mise run test-sdk-ports` で11構成の実行数を確認（Windows の記録には `--windows` 必須）。利用可能性は機器の動作証明ではない。Library の明示ロードは同一プロセス内であり隔離実行を意味しない。
 
 ## 入口と所有元
 

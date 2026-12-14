@@ -88,6 +88,11 @@ run = "node tools/architecture/layers.mjs"
 description = "Resolve independent SDK normal/build dependency profiles (#1350)"
 run = "node tools/architecture/check-sdk-features.mjs"
 
+[tasks.test-sdk-ports]
+description = "Check, lint and count the actual named SDK port tests in 11 isolated host profiles; --windows requires a Windows host"
+raw_args = true
+run = "node tools/architecture/sdk-ports.mjs"
+
 [tasks.check-ui-driver-boundary]
 description = "Issue #390 driver boundary guard: `cargo metadata` dependency-graph + syn public-signature leak inspection against fixtures/driver-lab/boundary.json (exit 0 pass / 1 violation / 2 tool error; writes only target/)"
 run = "cargo run -p ruviform-ui-test --bin gui-boundary-guard -- --offline"
