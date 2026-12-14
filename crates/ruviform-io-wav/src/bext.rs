@@ -1,8 +1,9 @@
 //! Bounded time-only broadcast extension. Do not expose identifiers or free text.
+use crate::position::jump;
 use ruviform_audio_core::SampleRate;
 use ruviform_media_core::{Fact, MediaTime};
 use ruviform_media_io::{Error, ErrorKind, Result};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek};
 
 /// Declared sample frames since midnight. Never automatically wraps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,10 +80,12 @@ pub fn observe_bext_timing<S: Read + Seek>(
     let io = |e| Error::with_source(ErrorKind::Io, e);
     let saved = source.stream_position().map_err(io)?;
     let mut prefix = [0u8; 602];
-    let read = source
-        .seek(SeekFrom::Start(offset))
-        .and_then(|_| source.read_exact(&mut prefix));
-    source.seek(SeekFrom::Start(saved)).map_err(io)?;
+    if let Err(e) = jump(source, offset) {
+        jump(source, saved)?;
+        return Err(e);
+    }
+    let read = source.read_exact(&mut prefix);
+    jump(source, saved)?;
     if let Err(e) = read {
         return if e.kind() == std::io::ErrorKind::UnexpectedEof {
             Ok(Fact::Malformed)

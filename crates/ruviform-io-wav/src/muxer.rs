@@ -12,6 +12,7 @@
 //! or finalize permanently rules out completion on this sink.
 
 use crate::encoder::validate_stream;
+use crate::position::{check_end, jump};
 use crate::wav::{self, Wire};
 use crate::{WavContainer, WavWriteOptions};
 use ruviform_media_core::{Fact, MediaDuration};
@@ -155,7 +156,7 @@ impl<S: MediaSink> WavMuxer<S> {
     ///
     /// # Errors
     ///
-    /// [`ErrorKind::InvalidData`] — `finalize` was already called.
+    /// [`ErrorKind::InvalidData`] — already finalized, write failed or file length changed.
     /// [`ErrorKind::Io`] — seek/write/flush failed.
     pub fn finalize(&mut self) -> Result<WavReceipt> {
         if self.poisoned || self.receipt.is_some() {
@@ -185,33 +186,26 @@ impl<S: MediaSink> WavMuxer<S> {
             sink.write_all(&[0])
                 .map_err(|error| Error::with_source(ErrorKind::Io, error))?;
         }
-        let file_len = sink
-            .seek(SeekFrom::End(0))
-            .map_err(|error| Error::with_source(ErrorKind::Io, error))?;
+        check_end(sink, plan.file_len)?;
         let invalid = || Error::from_kind(ErrorKind::InvalidData);
-        if file_len != plan.file_len {
-            return Err(invalid());
-        }
         let io = |e| Error::with_source(ErrorKind::Io, e);
         match self.options.container {
             WavContainer::Classic => {
                 let riff = u32::try_from(plan.riff_size).map_err(|_| invalid())?;
                 let data = u32::try_from(plan.data_bytes).map_err(|_| invalid())?;
-                sink.seek(SeekFrom::Start(wav::RIFF_SIZE_OFFSET))
-                    .map_err(io)?;
+                jump(sink, wav::RIFF_SIZE_OFFSET)?;
                 sink.write_all(&riff.to_le_bytes()).map_err(io)?;
-                sink.seek(SeekFrom::Start(self.data_size_offset))
-                    .map_err(io)?;
+                jump(sink, self.data_size_offset)?;
                 sink.write_all(&data.to_le_bytes()).map_err(io)?;
             }
             WavContainer::Rf64 => {
-                sink.seek(SeekFrom::Start(20)).map_err(io)?;
+                jump(sink, 20)?;
                 for size in [plan.riff_size, plan.data_bytes, frames] {
                     sink.write_all(&size.to_le_bytes()).map_err(io)?;
                 }
             }
         }
-        sink.seek(SeekFrom::End(0)).map_err(io)?;
+        check_end(sink, plan.file_len)?;
         sink.flush().map_err(io)?;
         Ok(WavReceipt {
             total_frames: frames,
