@@ -1,0 +1,20 @@
+[package]
+name = "ruviform-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+audio = ["dep:ruviform-audio-test", "dep:ruviform-audio-core"]
+ui = ["dep:ruviform-ui-test"]
+
+[dependencies]
+ruviform-audio-core = { path = "../ruviform-audio-core", optional = true, default-features = false }
+ruviform-audio-test = { path = "../ruviform-audio-test", optional = true, default-features = false }
+ruviform-ui-test = { path = "../ruviform-ui-test", optional = true, default-features = false }

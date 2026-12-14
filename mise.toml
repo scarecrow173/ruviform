@@ -72,6 +72,10 @@ description = "Verify one Cargo package: mise run test <package> [cargo flags] (
 raw_args = true
 run = "cargo test --locked -p"
 
+[tasks.check-sdk-features]
+description = "Resolve independent SDK normal/build dependency profiles (#1350)"
+run = "node tools/architecture/check-sdk-features.mjs"
+
 [tasks.check-ui-driver-boundary]
 description = "Issue #390 driver boundary guard: `cargo metadata` dependency-graph + syn public-signature leak inspection against fixtures/driver-lab/boundary.json (exit 0 pass / 1 violation / 2 tool error; writes only target/)"
 run = "cargo run -p ruviform-ui-test --bin gui-boundary-guard -- --offline"

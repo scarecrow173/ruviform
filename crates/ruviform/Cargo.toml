@@ -1,0 +1,65 @@
+[package]
+name = "ruviform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+media-time = ["dep:ruviform-media-core"]
+audio-core = ["media-time", "dep:ruviform-audio-core"]
+audio-analysis = ["audio-core", "dep:ruviform-audio-analysis", "dep:ruviform-dsp"]
+numeric = ["dep:ruviform-numeric"]
+media-io = ["audio-core", "dep:ruviform-media-io"]
+media-reader = ["media-io", "dep:ruviform-media-reader"]
+media-writer = ["media-io"]
+codec-avi = ["media-io", "dep:ruviform-io-avi"]
+codec-symphonia = ["media-io", "dep:ruviform-io-symphonia"]
+music = ["media-time"]
+audio-engine = ["audio-core", "dep:ruviform-graph", "dep:ruviform-audio"]
+plugin-host = ["dep:ruviform-plugin-host"]
+ui = ["dep:ruviform-ui"]
+visualization = ["dep:ruviform-viz"]
+script = ["dep:ruviform-script"]
+script-luau = ["script", "dep:ruviform-script-luau"]
+codec-wav = ["media-writer", "dep:ruviform-io-wav"]
+audio-device = ["audio-core", "dep:ruviform-audio-device"]
+midi-device = ["audio-core", "dep:ruviform-midi-device"]
+plugin-clap = ["plugin-host", "dep:ruviform-plugin-clap", "ruviform-plugin-clap/host"]
+plugin-vst3 = ["plugin-host", "dep:ruviform-plugin-vst3", "ruviform-plugin-vst3/host"]
+
+[dependencies]
+ruviform-audio = { path = "../ruviform-audio", optional = true, default-features = false }
+ruviform-audio-analysis = { path = "../ruviform-audio-analysis", optional = true, default-features = false }
+ruviform-audio-core = { path = "../ruviform-audio-core", optional = true, default-features = false }
+ruviform-audio-device = { path = "../ruviform-audio-device", optional = true, default-features = false }
+ruviform-dsp = { path = "../ruviform-dsp", optional = true, default-features = false }
+ruviform-graph = { path = "../ruviform-graph", optional = true, default-features = false }
+ruviform-io-avi = { path = "../ruviform-io-avi", optional = true, default-features = false }
+ruviform-io-symphonia = { path = "../ruviform-io-symphonia", optional = true, default-features = false }
+ruviform-io-wav = { path = "../ruviform-io-wav", optional = true, default-features = false }
+ruviform-media-core = { path = "../ruviform-media-core", optional = true, default-features = false }
+ruviform-media-io = { path = "../ruviform-media-io", optional = true, default-features = false }
+ruviform-media-reader = { path = "../ruviform-media-reader", optional = true, default-features = false }
+ruviform-midi-device = { path = "../ruviform-midi-device", optional = true, default-features = false }
+ruviform-numeric = { path = "../ruviform-numeric", optional = true, default-features = false }
+ruviform-plugin-clap = { path = "../ruviform-plugin-clap", optional = true, default-features = false }
+ruviform-plugin-host = { path = "../ruviform-plugin-host", optional = true, default-features = false }
+ruviform-plugin-vst3 = { path = "../ruviform-plugin-vst3", optional = true, default-features = false }
+ruviform-script = { path = "../ruviform-script", optional = true, default-features = false }
+ruviform-script-luau = { path = "../ruviform-script-luau", optional = true, default-features = false }
+ruviform-ui = { path = "../ruviform-ui", optional = true, default-features = false }
+ruviform-viz = { path = "../ruviform-viz", optional = true, default-features = false }
+
+[[test]]
+name = "analysis_headless"
+required-features = ["audio-analysis", "numeric", "media-reader", "codec-symphonia", "codec-avi"]
+
+[[test]]
+name = "daw_headless"
+required-features = ["audio-engine", "music", "plugin-host", "media-reader", "media-writer"]

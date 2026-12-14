@@ -7,6 +7,13 @@ Ruviform ワークスペースのクレート別資料。メンバーは [worksp
 [docs/designs/ruviform-architecture-design-baseline.md](../docs/designs/ruviform-architecture-design-baseline.md)
 （Issue #1 由来・approved）。
 
+## SDK
+
+| クレート | 責務 |
+| --- | --- |
+| [`ruviform`](ruviform/README.md) | 本番用の選択的な再公開 |
+| [`ruviform-test`](ruviform-test/README.md) | dev-dependencies 専用のテスト入口 |
+
 ## Primitives（最下位・相互依存なし）
 
 | クレート | 責務 |
