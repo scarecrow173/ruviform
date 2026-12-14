@@ -749,6 +749,19 @@ impl RvfView {
         result.map(|_| ())
     }
 
+    /// Semantic submission uses the host parser, not a synthetic key.
+    #[cfg(feature = "gpui-test")]
+    pub(crate) fn try_submit_text(
+        &mut self,
+        key: &ComponentKey,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ViewError> {
+        self.host.submit_input(self.host.generation(), key, text)?;
+        self.flush_events(cx);
+        Ok(())
+    }
+
     /// Selects `row` of the table `key` (a row press) and flushes its intent.
     pub(crate) fn select_row(&mut self, key: &ComponentKey, row: usize, cx: &mut Context<Self>) {
         let _ = self.try_select_row(key, row, cx);

@@ -157,6 +157,7 @@ fn gpui_capability_preflight_matches_fake() {
         gui.capabilities(),
         BTreeSet::from([
             ScenarioCapability::SemanticAction,
+            ScenarioCapability::SemanticTextEntry,
             ScenarioCapability::MultiWindow,
         ])
     );
@@ -315,4 +316,24 @@ fn gpui_post_event_routes_receipt_and_projection() {
     let snapshot = gui.observe(&target, &k).expect("observe");
     assert!(snapshot.observed.is_some(), "projection observed");
     assert_eq!(snapshot.phase, CommandPhase::Observed);
+}
+
+#[path = "../../ruviform-ui-test/tests/support/submit_text.rs"]
+mod text_fixture;
+
+#[test]
+fn submit_text_reject_does_not_replace_pending() {
+    let view = ViewInstanceId::new(1324).unwrap();
+    let mut gui = GpuiGuiTest::new();
+    let mut host = ViewHost::new(view, AttachEpoch::new(1));
+    host.mount(text_fixture::spec()).unwrap();
+    host.drain_events();
+    let window = gui
+        .observer_mut()
+        .driver_mut()
+        .create_view_window(&WindowSpec::default(), ViewMount { host, theme: None })
+        .unwrap();
+    gui.settle().unwrap();
+    let target = gui.resolve_target(&TargetQuery::new(window, view)).unwrap();
+    text_fixture::exercise(&mut gui, &target);
 }

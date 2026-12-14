@@ -231,6 +231,7 @@ fn capability_preflight_rejects_unsupported_levels() {
         gui.capabilities(),
         BTreeSet::from([
             ScenarioCapability::SemanticAction,
+            ScenarioCapability::SemanticTextEntry,
             ScenarioCapability::MultiWindow,
         ])
     );
@@ -804,4 +805,18 @@ fn sample(
         report,
         diff_image: None,
     }
+}
+
+#[path = "support/submit_text.rs"]
+mod text_fixture;
+
+#[test]
+fn submit_text_reject_does_not_replace_pending() {
+    let view = ViewInstanceId::new(1324).unwrap();
+    let mut gui = FakeGuiTest::new();
+    let window = gui.open_window();
+    gui.mount_view(window, view, text_fixture::spec()).unwrap();
+    gui.settle().unwrap();
+    let target = gui.resolve_target(&TargetQuery::new(window, view)).unwrap();
+    text_fixture::exercise(&mut gui, &target);
 }

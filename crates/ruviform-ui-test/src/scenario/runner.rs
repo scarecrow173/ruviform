@@ -510,6 +510,17 @@ mod tests {
     }
 
     #[test]
+    fn adapter_without_semantic_entry_rejects_before_body() {
+        let mut gui = MockGui::new(&[ScenarioCapability::SemanticAction]);
+        let report = run_scenario(
+            &mut gui,
+            &spec().require(ScenarioCapability::SemanticTextEntry),
+            |_| panic!("missing capability"),
+        );
+        assert_eq!(report.verdict, ScenarioVerdict::Unsupported);
+    }
+
+    #[test]
     fn preflight_met_runs_body() {
         let mut gui = MockGui::new(&[ScenarioCapability::SemanticAction]);
         let report = run_scenario(
