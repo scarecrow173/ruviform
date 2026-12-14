@@ -16,7 +16,7 @@ build = "build.rs"
 # 依存は PoC ワークスペース内に限定（design「非機能・規約上の制約」）。
 # - wry/tao: WebView ホスト（AC1）。Apache-2.0 OR MIT / Apache-2.0。
 # - wgpu: `--check` の GPU adapter 検出と T4 のネイティブサーフェス実験（AC3）。
-#   MSRV 1.87（mise pin 1.99.0 で充足）。MIT OR Apache-2.0。
+#   MSRV 1.87。MIT OR Apache-2.0。
 # - rust-embed: 埋め込みアセット配信（debug=FS 読み / release=埋め込み）。MIT。
 # - serde_json: poc-metric.v1 / IPC JSON。MIT OR Apache-2.0。
 # - http: wry の with_custom_protocol が使う Request/Response 型。MIT OR Apache-2.0。

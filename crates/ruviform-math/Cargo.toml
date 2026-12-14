@@ -11,8 +11,8 @@ publish.workspace = true
 workspace = true
 
 # Issue #53: fearless_simd は採否 ADR 決定 2 のとおり本番 dispatch 層
-# (src/dsp.rs) のバックエンドとして [dependencies] に昇格。MSRV 1.89 前提
-# (Issue #52)。force_support_fallback 必須: src/dsp.rs の Sel::Fallback が
+# (src/dsp.rs) のバックエンドとして [dependencies] に昇格。
+# force_support_fallback 必須: src/dsp.rs の Sel::Fallback が
 # `fearless_simd::Fallback` 型を参照するため、feature なしでは本クレートは
 # 依存クレート側でコンパイルできない（#75 で顕在化）。
 [dependencies]

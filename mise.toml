@@ -13,7 +13,7 @@ UV_EXCLUDE_NEWER = "1 week"
 # Issue #85: GHSA-hq85-5cpj-mr62（eMudhra/emSign 中間 CA 侵害）の
 # 修正版 0.13.4 以上を明示固定（0.12.x は同梱 CA バンドルに影響 CA が残る）。
 uv = "0.13.5"
-rust = { version = "1.99.0", components = ["rustfmt", "clippy"] }
+rust = { version = "1.100.0", components = ["rustfmt", "clippy"] }
 # eMudhra CA 修正版 0.5.7(GHSA-hq85-5cpj-mr62 対応)。
 prek = "0.5.7"
 git-lfs = "3.8.0"
@@ -876,7 +876,7 @@ run = "cargo test -p ruviform-io-e2e --test corpus_replay -- --ignored --nocaptu
 # combination. The matrix pins default (= --no-default-features, since
 # `default = []`), each feature alone, and --all-features (full
 # unify). Stable toolchain — `test-observability-msrv` is the
-# separate MSRV 1.89 lane.
+# separate MSRV lane.
 [tasks.check-observability]
 description = "Type-check ruviform-observability across its feature matrix (default plus each optional feature and all features; Issue #281 G0)"
 run = "cargo check -p ruviform-observability --all-targets && cargo check -p ruviform-observability --all-targets --features logging && cargo check -p ruviform-observability --all-targets --features tracing-export && cargo check -p ruviform-observability --all-targets --features allocation-probe && cargo check -p ruviform-observability --all-targets --features integration && cargo check -p ruviform-observability --all-targets --all-features"
@@ -1273,30 +1273,30 @@ run = "cargo test -p ruviform-plugin-ofx --test bridge_native"
 description = "Lint OFX host and its test targets"
 run = "cargo clippy -p ruviform-plugin-ofx --all-targets -- -D warnings"
 [tasks.test-ofx-msrv]
-description = "Test plugin-core and OFX library, tests and C bridge on MSRV 1.89"
-run = "mise exec rust@1.89.0 -- cargo test -p ruviform-plugin-core -p ruviform-plugin-ofx"
+description = "Test plugin-core and OFX library, tests and C bridge on MSRV"
+run = "mise exec rust@1.100.0 -- cargo test -p ruviform-plugin-core -p ruviform-plugin-ofx"
 env = { CARGO_TARGET_DIR = "target/msrv-ofx" }
 
-# Issue #411: ruviform-ui-test の MSRV 1.89 検証。gui boundary guard が
+# Issue #411: ruviform-ui-test の MSRV 検証。gui boundary guard が
 # 通常 dep として使う cargo_metadata の推移依存（cargo-platform 等）を
 # 含め、MSRV toolchain で crate + 全 test/bin target をビルド・実行する。
 [tasks.test-ui-test-msrv]
-description = "Test ruviform-ui-test on MSRV 1.89 (GUI boundary guard + cargo_metadata transitive deps; Issue #411)"
-run = "mise exec rust@1.89.0 -- cargo test -p ruviform-ui-test"
+description = "Test ruviform-ui-test on MSRV (GUI boundary guard + cargo_metadata transitive deps; Issue #411)"
+run = "mise exec rust@1.100.0 -- cargo test -p ruviform-ui-test"
 env = { CARGO_TARGET_DIR = "target/msrv-ui-test" }
 
-# Issue #293 (OBS-11): ruviform-observability の MSRV 1.89 検証。
+# Issue #293 (OBS-11): ruviform-observability の MSRV 検証。
 # `--all-features` で feature-gated test target（integration /
 # logging / tracing-export / allocation-probe）も MSRV toolchain で
 # ビルド・実行する。
 [tasks.test-observability-msrv]
-description = "Test ruviform-observability on MSRV 1.89 with all features (integration/logging/tracing-export/allocation-probe test targets included; Issue #293)"
-run = "mise exec rust@1.89.0 -- cargo test -p ruviform-observability --all-features"
+description = "Test ruviform-observability on MSRV with all features (integration/logging/tracing-export/allocation-probe test targets included; Issue #293)"
+run = "mise exec rust@1.100.0 -- cargo test -p ruviform-observability --all-features"
 env = { CARGO_TARGET_DIR = "target/msrv-observability" }
 
-# Issue #306 受入行「MSRV1.89 … 監査を統合」に対応する IO 系 crate の
+# Issue #306 受入行「MSRV … 監査を統合」に対応する IO 系 crate の
 # MSRV lane。`test-ofx-msrv`/`test-ui-test-msrv` と同じく
-# `mise exec rust@1.89.0` で toolchain を固定して実走する。
+# `mise exec rust@1.100.0` で toolchain を固定して実走する。
 # io-e2e を同時 -p に含めると、その dev-dependencies 経由で
 # io-structured（json,yaml,toml,csv,xml,file）と io-compression
 # （gzip,zstd）の feature が unify され、合成 E2E が実際に使う
@@ -1304,10 +1304,10 @@ env = { CARGO_TARGET_DIR = "target/msrv-observability" }
 # io-compression の `deflate` は io-e2e が消費しないため、第 2
 # コマンドで単独 feature として別途実行する。
 [tasks.test-io-msrv]
-description = "Test the six generic IO crates (io-file/io-archive/io-structured/io-compression/io-wav/io-e2e) on MSRV 1.89, including io-e2e-unified feature sets plus io-compression deflate (Issue #306)"
+description = "Test the six generic IO crates (io-file/io-archive/io-structured/io-compression/io-wav/io-e2e) on MSRV, including io-e2e-unified feature sets plus io-compression deflate (Issue #306)"
 run = [
-  "mise exec rust@1.89.0 -- cargo test -p ruviform-io-file -p ruviform-io-archive -p ruviform-io-structured -p ruviform-io-compression -p ruviform-io-wav -p ruviform-io-e2e",
-  "mise exec rust@1.89.0 -- cargo test -p ruviform-io-compression --features deflate",
+  "mise exec rust@1.100.0 -- cargo test -p ruviform-io-file -p ruviform-io-archive -p ruviform-io-structured -p ruviform-io-compression -p ruviform-io-wav -p ruviform-io-e2e",
+  "mise exec rust@1.100.0 -- cargo test -p ruviform-io-compression --features deflate",
 ]
 env = { CARGO_TARGET_DIR = "target/msrv-io" }
 

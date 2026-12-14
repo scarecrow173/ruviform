@@ -22,13 +22,7 @@ serde_json = "1"
 # - cargo_metadata: Issue #390 driver boundary guard の
 #   `cargo metadata` 依存グラフ検査の型付き parse/実行に使用
 #   （test-support crate のみの通常 dep で本番 graph に波及しない）。
-#   Issue #411: 0.19 系に固定。0.22+ は cargo-platform ^0.3.0 を引き、
-#   通常解決で platform 0.3.3（rustc 1.91 必須）へ再発収束するため MSRV
-#   1.89 と不整合。0.19.2 は cargo-platform ^0.1.2（platform 0.1.x は
-#   rust-version <=1.78）のみを引き、追加の推移依存を増やさず通常解決で
-#   MSRV 範囲に収束する（0.20/0.21 は platform 0.2 系で MSRV 上は可能だが
-#   cargo-util-schemas 系の追加 transitive tree を伴う）。guard が使う
-#   型付き parse API は 0.19.2 にも存在し、検査の意味は保持。
+#   0.19 は guard の型付き parse に十分で、追加の推移依存を避ける。
 cargo_metadata = "0.19"
 # - syn + proc-macro2(span-locations): Issue #390 driver boundary
 #   guard の public signature 漏出検査（`pub` item signature の
@@ -38,7 +32,7 @@ syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 # - png: Issue #314 Pixel Golden の baseline/diff/証拠 artifact の
 #   PNG codec。MIT OR Apache-2.0・pure Rust・no unsafe・rust-version
-#   1.73（MSRV 1.89 適合）。lock tree 内に既存（image→gpui 経由で
+#   1.73。lock tree 内に既存（image→gpui 経由で
 #   0.18.1 解決済み）のため推移依存の増加なし。`image` crate 全体
 #   （exr/gif/tiff/ravif 等）は PNG のみ必要な本用途に過剰。
 png = "0.18"
@@ -57,7 +51,7 @@ ruviform-ui-theme = { path = "../ruviform-ui-theme" }
 #   framing（rvf.uitest.v1 `read_frame`/`write_frame`）の property
 #   suite（tests/formal_transport.rs）に使用する生成入力検査器。
 #   dev-dep のみで本番依存グラフへ波及しない。MIT OR Apache-2.0・
-#   pure Rust。MSRV 1.89 適合。
+#   pure Rust。
 proptest = "1"
 
 # Issue #390 driver boundary guard CLI（自動検出名

@@ -126,7 +126,7 @@ IO-IMP-10（Issue #304）の secure `extract` モジュールを提供する。
 `crc32fast`（CRC32）と `flate2`（`rust_backend` = pure-Rust
 miniz_oxide の DEFLATE）は内部実装であり、型・エラー・feature 名を
 公開 API に一切露出しない。`default = []`・feature なし・
-`publish = false` 継承・MSRV 1.89。
+`publish = false` 継承。
 
 ## 層・許可依存
 

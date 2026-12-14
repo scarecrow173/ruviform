@@ -15,7 +15,7 @@
 ## 前提（prerequisites）
 
 - Windows 11 x64 対話デスクトップ（T1 の実機検証環境。他 OS は文書評価のみ）
-- Rust toolchain: リポジトリ pin（mise `rust = "1.99.0"`）。cargo コマンドは
+- Rust toolchain: リポジトリ pin（mise.toml の rust）。cargo コマンドは
   **`mise exec --` 経由**で呼ぶこと
 - WebView2 Runtime（Windows 11 では標準同梱。`--check` で `webview2_version` を検出）
 - Node.js + npm（`frontend/` のビルドに使用。リポジトリ pin（mise

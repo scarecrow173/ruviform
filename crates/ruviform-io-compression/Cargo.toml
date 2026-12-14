@@ -29,7 +29,7 @@ zstd = ["dep:zstd-safe"]
 #   - License: MIT OR Apache-2.0 — compatible with the workspace
 #     licensing policy. Pre-publish license review remains a follow-up.
 #   - Version: 1.1.10 (published 2026-08-28 — satisfies the
-#     minimum-release-age convention). rust-version 1.67 <= MSRV 1.89.
+#     minimum-release-age convention). rust-version 1.67.
 #   - Features: `rust_backend` only (miniz_oxide + crc32fast, both pure
 #     Rust). `default-features = false` keeps `runtime_detection` /
 #     `zlib-rs` / C backends out of the dependency tree.
@@ -48,7 +48,7 @@ flate2 = { version = "1.1.10", default-features = false, features = ["rust_backe
 #   - License: BSD-3-Clause — compatible with the workspace licensing
 #     policy. Pre-publish license review remains a follow-up.
 #   - Version: 8.2.0 (published 2026-10-16 — satisfies the
-#     minimum-release-age convention). rust-version 1.64 <= MSRV 1.89.
+#     minimum-release-age convention). rust-version 1.64.
 #   - Features: `default-features = false`; no `std`/`experimental`
 #     feature is required — the used API is stable surface.
 #   - Native build: `zstd-sys` compiles the vendored zstd C sources via

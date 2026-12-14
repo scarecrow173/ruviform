@@ -180,7 +180,7 @@ JSON/YAML/TOML と異なり CSV は有限文書ではなく record 列である�
   `serde_json` / `serde-saphyr` / `toml` / `csv` / `quick-xml`
   （backend・private）、optional な `ruviform-io-file`（path）。
   GUI・audio・GPU への強制依存なし。
-- `default = []`・MSRV 1.89・`publish = false` 継承。
+- `default = []`・`publish = false` 継承。
 
 ## RT 契約
 
