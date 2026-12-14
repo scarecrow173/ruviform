@@ -38,8 +38,9 @@ pub mod evidence {
 pub mod ui {
     pub mod scenario {
         pub use ruviform_ui_test::{
-            GuiAction, ScenarioCapability, ScenarioDriver, ScenarioError, ScenarioReport,
-            ScenarioSpec, ScenarioVerdict, SemanticGuiTest, run_scenario,
+            CaseId, GuiAction, RunId, ScenarioCapability, ScenarioDriver, ScenarioError,
+            ScenarioId, ScenarioOutcome, ScenarioReport, ScenarioSpec, ScenarioVerdict,
+            SemanticGuiTest, run_scenario,
         };
     }
     pub mod driver {
