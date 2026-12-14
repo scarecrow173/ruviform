@@ -27,16 +27,8 @@ any OS window or toolkit.
 
 ## How to get to it (user POV)
 
-- `mise run test-ui-driver-contract` — `cargo test -p
-  ruviform-ui-test --test driver_contract`.
-- `mise run test-ui-component-view` — `cargo test -p
-  ruviform-ui-test --test component_view`.
-- `mise run test-ui-parity` — `cargo test -p ruviform-ui-test
-  --test driver_parity` (GPUI side: `mise run test-ui-gpui`).
-- `mise run test-ui-native-slot` — `cargo test -p
-  ruviform-ui-test --test native_slot_contract`.
-- The boundary guard `mise run check-ui-driver-boundary` proves no
-  GPUI/Win32 type leaks into the driver-neutral surface.
+Use the [mise tasks](../../../../mise.toml) above. Run
+`mise run check-ui-driver-boundary` after changing public driver APIs.
 
 ## Driving it with the mise lanes
 
@@ -79,6 +71,3 @@ Preconditions:
   L2/L3 acceptance (`scarecrow173/ruviform#388`/`#389`) is a
   separate, still-open surface; fake-layer `pass` must not be
   reported as dock acceptance.
-- `check-ui-driver-boundary` is part of the same surface's honesty:
-  a leaked GPUI/Win32 type into the driver-neutral API fails it —
-  run it after touching `ruviform-ui-test` public items.

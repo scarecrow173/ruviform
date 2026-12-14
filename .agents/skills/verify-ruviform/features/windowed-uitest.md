@@ -23,10 +23,8 @@ interactive desktop session; everywhere else it fails closed.
 
 ## How to get to it (user POV)
 
-- Canonical lane (interactive desktop required):
-  `mise run test-ui-windowed-uitest` — sets `RVF_WINDOWED_UITEST=1`,
-  runs `cargo test -p ruviform-ui-gpui --features uitest --test
-  windowed_uitest -- --test-threads=1`, writes the verdict JSON.
+- Interactive desktop: `mise run test-ui-windowed-uitest` selects
+  the ignored tests serially and opts in. An ignored test is not a run.
 - Direct build:
   `cargo build -p ruviform-ui-gpui --features uitest --bin
   windowed_test_app`, then `target/debug/rvf-ctl drive --app
@@ -71,10 +69,8 @@ Preconditions:
 - A full-size window's RGBA reply can exceed the 1 MiB frame cap —
   create a small capture window
   (`{"count":1,"width":320,"height":240}`) before screenshotting.
-- `RVF_WINDOWED_UITEST=1` is the lane's opt-in gate; without it the
-  test body is a no-op and writes nothing.
-- Always `--test-threads=1` — parallel windowed drives race on the
-  same desktop.
+- Bypassing the task and selecting ignored tests without explicit
+  opt-in fails before launch. Parallel drives race on desktop focus.
 - `screenshot` is `unsupported` on a platform without a capture
   backend — an honest verdict, not a failure.
 - `--fail-init` (via `--app-args`) exercises the refused handshake;

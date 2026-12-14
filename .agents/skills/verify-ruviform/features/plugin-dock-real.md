@@ -1,15 +1,8 @@
 # Run the real plugin-dock scenario
 
-The real-window half of the plugin-dock surface: 22 catalog cases
-driven through `RealOsGuiTest` — real OS windows, a NativeSlot →
-container-HWND lease → `ParentSlotLease` → `InProcessEditorOps`
-redeem → `session.open(Docked)` path, a real `test_editor` child
-HWND, multi-window focus, real OS input, live-geometry DPI, armed
-close, honest `unsupported` for IME, session teardown/crash rows,
-and the `real-dcomp-*` occlusion-bisect evidence. It requires an
-interactive desktop session; `real-dcomp-pixel` currently reports a
-honest `fail` (regression signal `scarecrow173/ruviform#532`), so
-lane exit `1` is the designed signal, not a bug in the lane.
+Use the VST3 [`REAL_CATALOG`](../../../../crates/ruviform-plugin-dock-test/src/real_catalog.rs)
+on an interactive desktop. Listing cases is not evidence of execution.
+Keep the CLAP catalog and results separate.
 
 ## Sub-features
 
@@ -31,15 +24,9 @@ lane exit `1` is the designed signal, not a bug in the lane.
 
 ## How to get to it (user POV)
 
-- Canonical lane (interactive desktop required):
-  `mise run test-ui-plugin-dock-real` — builds
-  `ruviform-plugin-test-vst3`, runs `plugin-dock-real-scenario
-  --out evidence/rf631/plugin-dock-real-scenario.jsonl`.
-- Fail-closed proof on any host:
-  `mise run test-ui-plugin-dock-real-headless` — runs
-  `--blocked-probe`, asserts all rows are `not_run` +
-  `environment_blocked`, exit `1` on violation; output
-  `evidence/rf631/plugin-dock-real-headless.jsonl`.
+- Interactive desktop: `mise run test-ui-plugin-dock-real`.
+- Session-start failure mapping only: `mise run test-ui-plugin-dock-real-headless`
+  (`--blocked-probe`, no real session attempted).
 - Direct:
   `cargo run -p ruviform-plugin-dock-test --features real-dock --bin
   plugin-dock-real-scenario -- [--blocked-probe] --out <path>`.
@@ -57,16 +44,9 @@ Preconditions:
 - Run unattended: the lane owns real OS windows and real input for
   its duration.
 
-- **Run the catalog.** `mise run test-ui-plugin-dock-real`. Expect
-  exit `1` while `real-dcomp-pixel` reports its honest `fail` —
-  check `evidence/rf631/plugin-dock-real-scenario.jsonl`: one `run`
-  header plus 22 `case` rows, `environment_kind` claimed only by
-  cases that really ran in a real window.
-- **Read the verdicts.** `real-window-mount`, `real-native-slot`,
-  `real-editor-attach`, focus/input/close/resize/re-dock/session
-  rows carry their observed verdicts; `real-window-ime` and any
-  missing-adapter rows stay `unsupported`; `real-dcomp-pixel` is the
-  known `fail` (#532) — record it verbatim, never reword.
+- **Check the JSONL.** Match the `case` identities against the selected
+  catalog, not a fixed count. Inspect each observed verdict. In particular
+  record `real-dcomp-pixel` as measured, never as a predetermined outcome.
 - **Confirm fail-closed.** `mise run
   test-ui-plugin-dock-real-headless` on the same host — exit `0`;
   the probe JSONL shows the exact `not_run` +
@@ -78,18 +58,12 @@ Preconditions:
 
 ## Gotchas
 
-- Exit `1` is the designed honest signal while `real-dcomp-pixel`
-  fails — never weaken it to `not_run`, never gate it out, and
-  never report the lane green; `#532`'s compositor/presentation
-  work owns that verdict.
+- A pixel failure is a failure (#532), not `not_run`. Do not gate it out.
 - Headless hosts produce all `not_run` + `environment_blocked`,
   exit `0` — an environment verdict, never execution evidence.
 - `environment_kind:"real-window"` may be claimed only by rows that
   actually ran — projection or skipped rows must not claim it.
 - Editor-pixel dock acceptance stays deferred: `real-dcomp-*` rows
   are occlusion-bisect evidence, not a dock PASS.
-- `#630` remainder (test_editor surface beyond `real-editor-attach`)
-  and `#388`/`#389` L2/L3 native-dock acceptance are open — rows
-  touching them keep `unsupported`/`not_run`; do not promote.
 - `test-ui-real-os-scenario` is a different lane (real cursor/
   keyboard occupation) and is not part of this feature's drive.
