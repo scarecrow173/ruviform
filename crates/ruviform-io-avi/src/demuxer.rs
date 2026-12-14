@@ -62,11 +62,12 @@ struct StreamState {
 }
 
 /// Per-stream derived-clock state for `movi` playback.
-struct Clock {
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Clock {
     /// Next packet's start tick (`dwStart * dwScale` initially).
-    next: u64,
+    pub(crate) next: u64,
     /// Fractional `(bytes * scale) % sample_size` carry between chunks.
-    rem: u128,
+    pub(crate) rem: u128,
 }
 
 /// AVI demuxer — streams packets in `LIST movi` order.
@@ -83,6 +84,7 @@ pub struct AviDemuxer {
     /// Per-stream derived clocks and emitted-packet ordinals.
     clocks: Vec<Clock>,
     ordinals: Vec<u64>,
+    observation: Fact<ruviform_media_io::ContainerObservation>,
 }
 
 impl AviDemuxer {
@@ -192,6 +194,7 @@ impl AviDemuxer {
             pos: movi_begin,
             clocks,
             ordinals,
+            observation: Fact::Unsupported,
         })
     }
 
@@ -262,7 +265,21 @@ impl AviDemuxer {
     }
 }
 
+impl AviDemuxer {
+    pub(crate) fn with_observation(mut self) -> Result<Self, Error> {
+        self.observation = crate::observation::observe(self.source.as_mut(), self.pos)?;
+        Ok(self)
+    }
+}
 impl Demuxer for AviDemuxer {
+    fn container_observation(&self) -> Fact<&ruviform_media_io::ContainerObservation> {
+        match &self.observation {
+            Fact::Known(o) => Fact::Known(o),
+            Fact::Malformed => Fact::Malformed,
+            Fact::NotDeclared => Fact::NotDeclared,
+            _ => Fact::Unsupported,
+        }
+    }
     fn container(&self) -> &ContainerInfo {
         &self.container
     }
@@ -418,7 +435,7 @@ fn advance_clock(clock: &mut Clock, advance: u64) -> Result<u64, Error> {
 /// al-media derivation: `body_bytes * dwScale / dwSampleSize` on
 /// `dwSampleSize` streams (fractional remainder persisted), `dwScale`
 /// ticks otherwise.
-fn tick_advance(head: ChunkHead, stream: Option<StreamHead>, clock: &mut Clock) -> u64 {
+pub(crate) fn tick_advance(head: ChunkHead, stream: Option<StreamHead>, clock: &mut Clock) -> u64 {
     let Some(stream) = stream else { return 0 };
     if stream.sample_size != 0 {
         let numerator = u128::from(head.size) * u128::from(stream.scale) + clock.rem;
@@ -431,7 +448,7 @@ fn tick_advance(head: ChunkHead, stream: Option<StreamHead>, clock: &mut Clock) 
 
 /// `true` when a `movi` chunk is a media packet the boundary emits:
 /// `wb` on `auds`, `db`/`dc` on `vids`.
-fn emits(head: ChunkHead, stream: Option<StreamHead>) -> bool {
+pub(crate) fn emits(head: ChunkHead, stream: Option<StreamHead>) -> bool {
     let kind = &head.id[2..];
     match stream.map(|stream| stream.fcc_type) {
         Some(AUDS) => kind == b"wb",

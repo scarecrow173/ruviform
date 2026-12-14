@@ -35,6 +35,7 @@
 mod decoder;
 mod demuxer;
 mod format;
+mod observation;
 mod riff;
 
 pub use decoder::AviDecoder;
@@ -128,4 +129,15 @@ pub fn make_muxer() -> Result<Box<dyn Muxer>, Error> {
 /// Always [`ErrorKind::Unsupported`].
 pub fn make_encoder() -> Result<Box<dyn Encoder>, Error> {
     Err(Error::from_kind(ErrorKind::Unsupported))
+}
+
+/// Open with a bounded, independent AVI declaration and mux-order pass.
+/// Ordinary open stays lazy. Non-RT: may seek and allocate metadata.
+///
+/// # Errors
+/// Ordinary AVI open failure or failure to restore the playback cursor.
+pub fn open_demuxer_with_avi_observation(
+    source: impl MediaSource + 'static,
+) -> Result<AviDemuxer, Error> {
+    AviDemuxer::open(Box::new(source))?.with_observation()
 }

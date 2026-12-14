@@ -48,6 +48,8 @@ pub enum ContainerObservation {
     Isobmff(IsobmffObservation),
     /// Opt-in classic RIFF WAVE observations, including unknown chunk positions.
     Wav(WavObservation),
+    /// Opt-in AVI declarations and derived multiplex order.
+    Avi(AviObservation),
 }
 
 /// ISOBMFF `ftyp` brand declaration.
@@ -568,4 +570,85 @@ impl ExtensibleFacts {
             .ok_or_else(unsupported)?;
         Ok(SpeakerMask::from_bits(1 << bit))
     }
+}
+
+/// AVI declarations and derived mux order, not reconstructed presentation time.
+/// The non-RT observation is complete or absent; packet ordinals are per stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AviObservation {
+    /// Same version as all container facts.
+    pub semantics_version: u32,
+    /// Declared stream list in hdrl order.
+    pub streams: Vec<AviStreamObservation>,
+    /// Every directly contained movi chunk in file order.
+    pub chunks: Vec<AviMoviChunk>,
+}
+/// One strl. Structural conflicts are local to the affected declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AviStreamObservation {
+    /// Derived zero-based index in hdrl order.
+    pub index: u32,
+    /// Declared stream header.
+    pub header: Fact<AviStreamHeader>,
+    /// Declared format. Recognition does not imply decode support.
+    pub format: Fact<AviStreamFormat>,
+}
+/// Declared strh values. Time base is 1/rate when scale and rate are valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AviStreamHeader {
+    /// Raw stream type.
+    pub fcc_type: [u8; 4],
+    /// Raw codec handler.
+    pub fcc_handler: [u8; 4],
+    /// Stream ticks per source unit.
+    pub scale: u32,
+    /// Ticks per second.
+    pub rate: u32,
+    /// First source unit, before scaling.
+    pub start: u32,
+    /// Declared source units.
+    pub length: u32,
+    /// Bytes per fixed-size unit; zero denotes variable size.
+    pub sample_size: u32,
+}
+/// Raw strf declarations, without inferring codec capability.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AviStreamFormat {
+    /// Audio format fields shared with the classic WAV fmt structure.
+    Audio(WavFormat),
+    /// DIB declaration including the signed orientation.
+    Video {
+        /// Raw wire compression code.
+        compression: u32,
+        /// Declared bitmap width.
+        width: i32,
+        /// Negative means top-down storage.
+        height: i32,
+        /// Bits per pixel.
+        bits_per_pixel: u16,
+    },
+}
+/// Physical movi entry; positions and timing are derived. Unknown stream
+/// numbers remain visible but cannot advance any clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AviMoviChunk {
+    /// Raw identifier (not necessarily text).
+    pub id: [u8; 4],
+    /// Absolute chunk header position.
+    pub header_offset: u64,
+    /// Declared payload size, excluding pad.
+    pub size: u64,
+    /// Absolute payload byte range excluding pad.
+    pub payload: std::ops::Range<u64>,
+    /// Decimal stream number if present.
+    pub stream_index: Option<u32>,
+    /// Whether ordinary demux emits a packet.
+    pub emitted: bool,
+    /// Per-stream packet index, only for emitted packets.
+    pub ordinal: Option<u64>,
+    /// Derived start in 1/rate ticks, including non-emitting timed chunks.
+    pub start_tick: Fact<i64>,
+    /// Derived tick count, carrying fractional byte remainders across chunks.
+    pub advance: Fact<u64>,
 }
