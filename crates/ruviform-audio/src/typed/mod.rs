@@ -15,6 +15,7 @@
 
 mod buffer;
 mod compile;
+pub mod control;
 mod feedback;
 #[doc(hidden)]
 pub mod feedback_cost_poc;

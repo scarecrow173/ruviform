@@ -321,6 +321,21 @@ fn fb_007_domain_isolation_dsp_feedback_does_not_enable_control() {
         }
     )));
 
+    // Control-only is not authorization to activate the Audio half either.
+    let controls =
+        FeedbackCapabilities::new().permit(SignalDomain::Control, FeedbackClass::ControlModulation);
+    let denied = FeedbackValidator::new(controls)
+        .validate(&spec)
+        .unwrap_err();
+    assert!(has_error(&denied, |e| matches!(
+        e,
+        ValidationError::FeedbackNotPermitted {
+            domain: SignalDomain::Audio,
+            class: FeedbackClass::DspFeedback,
+            ..
+        }
+    )));
+
     // Permitting the Control pair too admits the whole spec.
     let both =
         permitted_audio_dsp().permit(SignalDomain::Control, FeedbackClass::ControlModulation);
