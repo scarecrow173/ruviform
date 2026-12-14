@@ -188,7 +188,6 @@ struct DibState {
     bits: *mut u8,
     width: u32,
     height: u32,
-    stride: usize,
 }
 
 impl Drop for DibState {
@@ -416,7 +415,6 @@ fn paint_frame(shared: &DockShared, hdc: usize) {
             bits: bits.cast::<u8>(),
             width: w,
             height: h,
-            stride: w as usize * 4,
         });
         if !shared.accepts_frame(&frame) {
             return;
@@ -437,14 +435,10 @@ fn paint_frame(shared: &DockShared, hdc: usize) {
             return;
         }
         let d = &dib;
-        let row_bytes = w as usize * 4;
-        for y in 0..h as usize {
-            let src = &frame.bgra[y * row_bytes..(y + 1) * row_bytes];
-            // SAFETY: `src` and the DIB row are both `row_bytes`
-            // long and non-overlapping.
-            unsafe {
-                std::ptr::copy_nonoverlapping(src.as_ptr(), d.bits.add(y * d.stride), row_bytes);
-            }
+        // SAFETY: `frame.bgra` and the top-down DIB are both
+        // `width * height * 4` contiguous bytes and non-overlapping.
+        unsafe {
+            std::ptr::copy_nonoverlapping(frame.bgra.as_ptr(), d.bits, frame.bgra.len());
         }
     }
     // Resolve the owning window for the client rect.
@@ -564,13 +558,21 @@ impl Dock {
         if !self.shared.accepts_frame(&frame) {
             return;
         }
+        let seq = frame.seq;
         if let Ok(mut slot) = self.shared.latest.lock() {
             *slot = Some(frame);
         }
         // InvalidateRect(NULL, ..) would invalidate the entire desktop.
         let hwnd = self.hwnd();
         if hwnd != 0 {
-            win32::invalidate_now(hwnd);
+            let hdc = win32::get_dc(hwnd);
+            if hdc != 0 {
+                paint_frame(&self.shared, hdc);
+                win32::release_dc(hwnd, hdc);
+            }
+            if self.shared.presented_seq.load(Ordering::Relaxed) != seq {
+                win32::invalidate_now(hwnd);
+            }
         }
     }
 
@@ -694,7 +696,7 @@ fn color_fraction(capture: &PixelCapture, pred: impl Fn(i32, i32, i32) -> bool) 
 
 /// BGRA `CapturedFrame` → RGBA `PixelCapture` for the shared oracles.
 fn captured_to_pixel(frame: &CapturedFrame) -> PixelCapture {
-    let mut rgba = frame.bgra.clone();
+    let mut rgba = frame.bgra.as_ref().clone();
     for px in rgba.as_chunks_mut::<4>().0.iter_mut() {
         px.swap(0, 2);
     }
@@ -3531,7 +3533,7 @@ mod native_routes {
             copied: Instant::now(),
             width: side,
             height: side,
-            bgra: pixel.repeat((side * side) as usize),
+            bgra: Arc::new(pixel.repeat((side * side) as usize)),
             seq: 1,
         }
     }

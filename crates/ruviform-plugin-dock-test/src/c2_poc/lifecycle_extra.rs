@@ -201,9 +201,11 @@ impl Surface {
         let before = self.dock.shared.stale_frames.get();
         let rejected = self.dock.shared.stale_inputs.get();
         let mut marked = frame.clone();
-        for pixel in marked.bgra.as_chunks_mut::<4>().0 {
+        let mut pixels = marked.bgra.as_ref().clone();
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&[0, 0, 255, 255]);
         }
+        marked.bgra = Arc::new(pixels);
         self.dock.present(marked);
         input::dispatch_batch(host, target, &self.dock, keys);
         settle(50);

@@ -352,6 +352,7 @@ fn series(
     }
     .record(host, &mut out["floating"])?;
     let limit = Some(baseline.budget.stricter(floating.budget));
+    let mut comparison_error = None;
     for load in [Load::Composed, Load::Resize, Load::Keys, Load::Pair] {
         let mut sibling = if load == Load::Pair {
             Some(Live::begin(host, plugin_id, &[])?)
@@ -370,14 +371,17 @@ fn series(
             b.cleanup(host, &mut out[load.name()])?;
         }
         let report = result?;
-        require(
-            u128::from(report.p99) * 10 <= u128::from(baseline.p99) * 11,
-            "endpoint p99 exceeded baseline +10%",
-        )?;
+        if u128::from(report.p99) * 10 > u128::from(baseline.p99) * 11 && comparison_error.is_none()
+        {
+            comparison_error = Some("endpoint p99 exceeded baseline +10%".to_owned());
+        }
     }
     a.close(host)?;
     settle(400);
     out["after_close"] = sample(win32::usage(&[a.pid])?);
+    if let Some(error) = comparison_error {
+        return Err(error);
+    }
     Ok(())
 }
 

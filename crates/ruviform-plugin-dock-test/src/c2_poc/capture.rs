@@ -57,7 +57,7 @@ pub(crate) struct CapturedFrame {
     /// Frame height in pixels.
     pub height: u32,
     /// Row-major BGRA8 pixels (`len == width * height * 4`).
-    pub bgra: Vec<u8>,
+    pub bgra: Arc<Vec<u8>>,
     /// Arrival sequence number (monotonic per sink).
     pub seq: u64,
 }
@@ -181,7 +181,7 @@ impl GraphicsCaptureApiHandler for WgcHandler {
             copied: Instant::now(),
             width,
             height,
-            bgra: pixels.to_vec(),
+            bgra: Arc::new(pixels.to_vec()),
             seq,
         };
         if let Ok(mut latest) = self.sink.latest.lock() {

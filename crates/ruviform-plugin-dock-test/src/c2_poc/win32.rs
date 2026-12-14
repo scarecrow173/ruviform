@@ -213,6 +213,21 @@ pub(crate) fn client_screen_rect(hwnd: u64) -> Result<WinRect, String> {
     })
 }
 
+/// `GetDC`/`ReleaseDC` pair as opaque integers — immediate painting
+/// outside `WM_PAINT` for callers whose contract is synchronous.
+pub(crate) fn get_dc(hwnd: u64) -> usize {
+    // SAFETY: `hwnd` is an opaque live-or-null window handle; the
+    // caller pairs the returned DC with `release_dc`.
+    unsafe { windows_sys::Win32::Graphics::Gdi::GetDC(hwnd as HWND) as usize }
+}
+
+pub(crate) fn release_dc(hwnd: u64, hdc: usize) {
+    // SAFETY: `hdc` came from `get_dc(hwnd)` and is released once.
+    unsafe {
+        windows_sys::Win32::Graphics::Gdi::ReleaseDC(hwnd as HWND, hdc as _);
+    }
+}
+
 /// `InvalidateRect` + `UpdateWindow` — schedules and immediately
 /// dispatches a `WM_PAINT` on the calling thread's windows.
 pub(crate) fn invalidate_now(hwnd: u64) {
