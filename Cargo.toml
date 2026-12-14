@@ -138,7 +138,7 @@ members = [
 [workspace.package]
 version = "0.1.0"         # 仮置き。公開方針確定前の暫定値
 edition = "2024"          # Issue #34 で確定（2021→2024）。rust-version >= 1.85 を要求する
-rust-version = "1.89"     # MSRV。Issue #34 で 1.85 確定 → Issue #52 / ADR-034JNYt58J8NlUkn6RfJMs で 1.89 に引上げ（fearless_simd 1.1.0 の MSRV 要求に合わせ本番昇格前提を解禁。mise pin (1.99.0) を超えない）
+rust-version = "1.100"
 license = "MIT"           # 仮置き。配布方針確定前の暫定値
 publish = false           # 未決定クレートは公開しない（licensing ADR 原則）。メンバーは publish.workspace = true で継承する
 
@@ -157,11 +157,6 @@ missing_errors_doc = "allow"  # pedantic の過剰適用を初期段階で緩和
 # 強制する（f0fccbd03243:docs/adr/public-enum-non-exhaustive-policy.md）。`lint`/`lint-ci` の
 # `-D warnings` ゲートで実質 deny として機能する。
 exhaustive_enums = "warn"
-# MSRV 1.89 の clippy 検査では、1.89 検出器のみが発火する `float_cmp` /
-# `similar_names` を `-A` フラグで除外して実施する（Issue #223・AGENTS.md
-# 「MSRV clippy 検証」参照）。両 lint は pin toolchain でも pedantic に含ま
-# れるため、ここで `allow` すると lint gate が弱まる — 除外は MSRV 側
-# コマンドラインの責務とする。
 
 # rf#1118 diagnostic slice: vendored CPAL 0.18.2. The diagnostic
 # additions are compiled only by the test-only `rf1118-diagnostics`

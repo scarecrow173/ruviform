@@ -45,7 +45,7 @@ RUN curl -fsSL "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/m
 COPY entrypoint.sh /usr/local/bin/linux-verify
 RUN chmod +x /usr/local/bin/linux-verify
 
-# CI と同一モード: mise.ci.toml の rust pin（rust 1.99.0 + rustfmt/clippy）
+# CI と同一モード: mise.toml の rust pin（rustfmt/clippy を含む）
 # と Cargo.toml [profile.ci] が *-full タスクで有効化される。
 ENV MISE_ENV=ci
 

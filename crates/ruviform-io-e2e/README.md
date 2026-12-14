@@ -105,7 +105,7 @@ mise run test ruviform-io-e2e --test large_staged -- --ignored --nocapture
                            # opt-in: 実 4 GiB 境界 lane（G01、#[ignore] 試験。
                            #  temp drive に ~4.3 GiB の空きが必要）
 mise run bench               # workspace 全 bench（G05 io_composition を含む）
-mise run test-io-msrv  # MSRV 1.89 toolchain で IO 系 6 crate を test
+mise run test-io-msrv  # MSRV toolchain で IO 系 6 crate を test
                        # （io-file/io-archive/io-structured/io-compression/
                        #  io-wav/io-e2e。Issue #306。io-e2e の dev-deps 経由で
                        #  structured 全 format・compression gzip,zstd が

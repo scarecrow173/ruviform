@@ -331,3 +331,20 @@ test("CI: ui-verify lanes keep shared checks without retired browser/showcase or
     assert.ok(!ci.includes(retired), retired + " returned to ci.yml");
   }
 });
+
+test("CI: MSRV install and all four task sets use the workspace minimum", () => {
+  const read = (name) => readFileSync(new URL("../../../" + name, import.meta.url), "utf8");
+  const minimum = read("Cargo.toml").match(/^rust-version\s*=\s*"(\d+\.\d+(?:\.\d+)?)"/m)?.[1];
+  assert.ok(minimum, "missing workspace rust-version");
+  const version = minimum.split(".").length === 2 ? minimum + ".0" : minimum;
+  const job = ciJob(readWorkflow("ci.yml"), "msrv-verify");
+  assert.ok(job.includes("run: mise install rust@" + version + "\n"));
+  const mise = read("mise.toml").replaceAll("\r\n", "\n");
+  for (const [name, count] of [["ofx", 1], ["ui-test", 1], ["observability", 1], ["io", 2]]) {
+    const task = "test-" + name + "-msrv";
+    assert.ok(job.includes("run: mise run " + task + "\n"), task);
+    const section = mise.split("[tasks." + task + "]\n")[1]?.split("\n[")[0] ?? "";
+    const pins = [...section.matchAll(/"mise exec rust@([^ ]+) -- cargo test /g)];
+    assert.deepEqual(pins.map(match => match[1]), Array(count).fill(version), task);
+  }
+});

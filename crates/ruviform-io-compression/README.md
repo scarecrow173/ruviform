@@ -70,7 +70,7 @@ limit は宣言しない（呼び出し側/プラットフォームの責務）�
   （backend-hiding 契約）。`zstd-safe` は vendored C source を `cc` で
   ビルドする（cmake 不要・`zstd` feature 有効時のみ）。
 - `default = []`・feature `gzip`/`deflate`/`zstd` で format 選択・
-  `publish = false` 継承・MSRV 1.89。
+  `publish = false` 継承。
 - AudioLens Job/Dataset・Synvelis Project/Revision の意味論は持ち込まない
   — 消費者固有の契約は消費者側の責務。
 

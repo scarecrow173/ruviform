@@ -30,7 +30,7 @@ ruviform-rt = { path = "../ruviform-rt" }
 #   （rvf.ipc.v1 `parse_intent`/`valid_op`/`Event::to_json`）の
 #   property suite（tests/formal_ipc.rs）に使用する生成入力検査器。
 #   dev-dep のみで本番依存グラフへ波及しない。MIT OR Apache-2.0・
-#   pure Rust。MSRV 1.89 適合。
+#   pure Rust。
 proptest = "1"
 
 [lints]

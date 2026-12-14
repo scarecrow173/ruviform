@@ -13,7 +13,7 @@ name = "script-coexist-poc"
 version = "0.1.0"
 edition = "2024"
 publish = false
-rust-version = "1.89"
+rust-version = "1.100"
 
 # 依存は PoC ワークスペース内に限定。
 # - mlua (luau): Luau VM。`luau` feature が vendored `luau0-src` を引き、

@@ -29,7 +29,7 @@ ruviform-audio-core = { path = "../ruviform-audio-core" }
 #     the Issue #20 PR. Pre-publish license review remains a follow-up
 #     per the licensing ADR.
 #   - Version: 0.6 line (current 0.6.1). The 0.5 → 0.6 rework changed
-#     the public API; MSRV 1.85 is satisfied by the workspace `rust-version` = 1.89.
+#     the public API; MSRV 1.85 is satisfied by the workspace `rust-version`.
 #   - The base build uses Symphonia defaults. Explicit `mp4` adds only
 #     the container; `aac` also opts into AAC decoding. Never enable `all`.
 symphonia = { version = "0.6", default-features = true }

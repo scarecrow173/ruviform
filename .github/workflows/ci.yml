@@ -1661,12 +1661,8 @@ jobs:
         shell: bash
         run: sccache --show-stats || true
 
-  # Issue #594: MSRV lane — the four `*-msrv` mise tasks pin rust@1.89.0 via
-  # `mise exec` and re-run their crate sets under the declared
-  # `rust-version`. Excluded from routine local verification (a second-
-  # toolchain recompile of the covered crates is the largest single local
-  # cost — user direction 2026-11-13); daily-ci's ci.yml dispatch provides
-  # daily coverage. Same shape as synvelis's `msrv-verify` job.
+  # Keep the four independent MSRV test sets and their own summaries
+  # even when the development pin happens to equal the minimum.
   msrv-verify:
     name: msrv-verify
     runs-on: ubuntu-latest
@@ -1727,10 +1723,8 @@ jobs:
           key: ${{ runner.os }}-cargo-msrv-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-msrv-
 
-      # rust-version = "1.89" 宣言に一致する toolchain を明示 install
-      # してから各 *-msrv タスク(mise exec rust@1.89.0)を実行する。
-      - name: Install MSRV toolchain (rust@1.89.0)
-        run: mise install rust@1.89.0
+      - name: Install declared MSRV for the four test tasks
+        run: mise install rust@1.100.0
 
       # `!cancelled()` keeps every task running after a sibling failure so
       # one MSRV breakage cannot hide independent breakage in the other
@@ -1771,10 +1765,10 @@ jobs:
             echo ""
             echo "| step | result |"
             echo "|---|---|"
-            echo "| test-ofx-msrv (rust@1.89.0) | ${{ steps.msrv-ofx.outcome || 'not run' }} |"
-            echo "| test-ui-test-msrv (rust@1.89.0) | ${{ steps.msrv-ui-test.outcome || 'not run' }} |"
-            echo "| test-observability-msrv (rust@1.89.0) | ${{ steps.msrv-observability.outcome || 'not run' }} |"
-            echo "| test-io-msrv (rust@1.89.0) | ${{ steps.msrv-io.outcome || 'not run' }} |"
+            echo "| test-ofx-msrv | ${{ steps.msrv-ofx.outcome || 'not run' }} |"
+            echo "| test-ui-test-msrv | ${{ steps.msrv-ui-test.outcome || 'not run' }} |"
+            echo "| test-observability-msrv | ${{ steps.msrv-observability.outcome || 'not run' }} |"
+            echo "| test-io-msrv | ${{ steps.msrv-io.outcome || 'not run' }} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # Issue #366 (Full CI Stage 1): aggregated fail-closed summary — the

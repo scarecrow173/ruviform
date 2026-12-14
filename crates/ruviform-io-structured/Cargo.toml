@@ -45,7 +45,7 @@ csv = { version = "=1.4.0", default-features = false, optional = true }
 csv-core = { version = "=0.1.13", default-features = false, optional = true }
 # XML: `quick-xml` supplies borrowed events over caller-owned buffers
 # plus the NsReader namespace resolver; both stay private. MIT, MSRV
-# 1.86 (< 1.89), pinned with `=` per policy.
+# 1.86, pinned with `=` per policy.
 quick-xml = { version = "=0.42.0", default-features = false, optional = true }
 ruviform-io-file = { path = "../ruviform-io-file", optional = true }
 
@@ -57,7 +57,7 @@ serde = { version = "1", features = ["derive"] }
 #   limits/streaming gate・YAML depth/alias gate）の property suite
 #   （tests/formal_structured.rs）に使用する生成入力検査器。
 #   dev-dep のみで本番依存グラフへ波及しない。MIT OR Apache-2.0・
-#   pure Rust。MSRV 1.89 適合。
+#   pure Rust。
 proptest = "1"
 
 [lints]

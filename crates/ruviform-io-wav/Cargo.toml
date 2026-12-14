@@ -36,7 +36,6 @@ ruviform-audio-test = { path = "../ruviform-audio-test" }
 #   finalize/WavReceipt 契約の property suite
 #   （tests/formal_wav.rs）に使用する生成入力検査器。dev-dep のみで
 #   本番依存グラフへ波及しない。MIT OR Apache-2.0・pure Rust。
-#   MSRV 1.89 適合。
 proptest = "1"
 
 [lints]

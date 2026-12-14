@@ -190,7 +190,7 @@ TOCTOU（検査時点と open 時点で名前が指す物が変わる問題）�
   `openat`/`statx`/`name_to_handle_at` FFI）・`windows-sys`
   （`cfg(windows)` のみ、`MoveFileExW`・NT syscall FFI）。それ以外は
   std のみ。Media/Codec/Serde 非依存。
-- `default = []`・feature なし・`publish = false` 継承・MSRV 1.89。
+- `default = []`・feature なし・`publish = false` 継承。
 
 ## RT 契約
 
