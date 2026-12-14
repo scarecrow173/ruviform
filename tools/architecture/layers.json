@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "allow": {
+    "foundation": [
+      "foundation"
+    ],
+    "domain": [
+      "foundation",
+      "domain"
+    ],
+    "io": [
+      "foundation",
+      "domain",
+      "io"
+    ],
+    "observability": [
+      "foundation",
+      "domain",
+      "observability"
+    ],
+    "processing": [
+      "foundation",
+      "domain",
+      "io",
+      "observability",
+      "processing"
+    ],
+    "services": [
+      "foundation",
+      "domain",
+      "io",
+      "observability",
+      "processing",
+      "services"
+    ],
+    "adapters": [
+      "foundation",
+      "domain",
+      "io",
+      "observability",
+      "processing",
+      "services",
+      "adapters"
+    ],
+    "testing": [
+      "foundation",
+      "domain",
+      "io",
+      "observability",
+      "processing",
+      "services",
+      "adapters",
+      "testing"
+    ],
+    "examples": [
+      "foundation",
+      "domain",
+      "io",
+      "observability",
+      "processing",
+      "services",
+      "adapters",
+      "testing",
+      "examples"
+    ]
+  },
+  "facades": {
+    "ruviform": [
+      "ruviform-audio",
+      "ruviform-audio-analysis",
+      "ruviform-audio-core",
+      "ruviform-audio-device",
+      "ruviform-dsp",
+      "ruviform-graph",
+      "ruviform-io-avi",
+      "ruviform-io-symphonia",
+      "ruviform-io-wav",
+      "ruviform-media-core",
+      "ruviform-media-io",
+      "ruviform-media-reader",
+      "ruviform-midi-device",
+      "ruviform-numeric",
+      "ruviform-plugin-clap",
+      "ruviform-plugin-host",
+      "ruviform-plugin-vst3",
+      "ruviform-script",
+      "ruviform-script-luau",
+      "ruviform-ui",
+      "ruviform-viz"
+    ],
+    "ruviform-test": [
+      "ruviform-audio-core",
+      "ruviform-audio-test",
+      "ruviform-ui-test"
+    ]
+  },
+  "exceptions": [
+    {
+      "from": "ruviform-ui-gpui",
+      "to": "ruviform-ui-test",
+      "kind": "normal",
+      "optional": true,
+      "target": null,
+      "rename": null,
+      "reason": "gpui-test / real-scenario / uitest の明示選択でのみ GUI 検証ポートに接続する。",
+      "evidence": "crates/ruviform-ui-gpui/Cargo.toml"
+    }
+  ]
+}

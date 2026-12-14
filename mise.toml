@@ -72,6 +72,18 @@ description = "Verify one Cargo package: mise run test <package> [cargo flags] (
 raw_args = true
 run = "cargo test --locked -p"
 
+[tasks.check-workspace-index]
+description = "Check the workspace catalog and generated architecture index"
+run = "node tools/architecture/workspace.mjs"
+
+[tasks.update-workspace-index]
+description = "Refresh only the generated section of the architecture overview"
+run = "node tools/architecture/workspace.mjs --update"
+
+[tasks.check-architecture-layers]
+description = "Check internal package boundaries and cycles in the declaration graph"
+run = "node tools/architecture/layers.mjs"
+
 [tasks.check-sdk-features]
 description = "Resolve independent SDK normal/build dependency profiles (#1350)"
 run = "node tools/architecture/check-sdk-features.mjs"

@@ -4,7 +4,7 @@ Ruviform は Rust を中心とした、音声・動画・プラグイン・UI �
 
 ## Status
 
-実装済みのクレートと有効な依存は [Cargo.toml](Cargo.toml) と [クレート別資料](crates/README.md) を参照してください。[移行設計](docs/designs/synvelis-driven-target-architecture-and-migration.md) は目標であり、実装完了・実機動作・Consumer 採用の証拠ではありません。
+[機能・入口・宣言依存の索引](docs/knowledge/architecture-overview.md#ワークスペース索引) から [Cargo.toml](Cargo.toml) と [クレート別資料](crates/README.md) を辿れます。[移行設計](docs/designs/synvelis-driven-target-architecture-and-migration.md) は目標であり、実装完了・実機動作・Consumer 採用の証拠ではありません。
 
 [リアルタイム契約](docs/adr/realtime-contract-and-verification-policy.md) は API ごとに異なります。`test-rt` の割付検出だけでは、待ち時間の上限、呼出側の処理、OS のハードリアルタイム性は保証できません。
 

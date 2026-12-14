@@ -1,0 +1,473 @@
+{
+  "version": 1,
+  "packages": [
+    {
+      "name": "ruviform",
+      "layer": "services",
+      "role": "production-facade",
+      "summary": "本番用の選択的SDK入口",
+      "entry": "ruviform::numeric::fft::Fft",
+      "source": "crates/ruviform/src/lib.rs",
+      "feature": "numeric"
+    },
+    {
+      "name": "ruviform-audio",
+      "layer": "processing",
+      "role": "library",
+      "summary": "コンパイル済み音声グラフの実行",
+      "entry": "ruviform_audio::typed::GraphRuntime",
+      "source": "crates/ruviform-audio/src/typed/mod.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-audio-analysis",
+      "layer": "processing",
+      "role": "library",
+      "summary": "f32のレベル・スペクトル解析",
+      "entry": "ruviform_audio_analysis::SpectrumAnalyzer",
+      "source": "crates/ruviform-audio-analysis/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-audio-core",
+      "layer": "domain",
+      "role": "library",
+      "summary": "サンプル形式と音声バッファ",
+      "entry": "ruviform_audio_core::AudioBuffer",
+      "source": "crates/ruviform-audio-core/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-audio-device",
+      "layer": "adapters",
+      "role": "library",
+      "summary": "音声デバイス列挙とストリーム",
+      "entry": "ruviform_audio_device::Host",
+      "source": "crates/ruviform-audio-device/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-audio-plugin-bridge",
+      "layer": "services",
+      "role": "library",
+      "summary": "音声ノードとプラグインの接続",
+      "entry": "ruviform_audio_plugin_bridge::PluginNodeFactory",
+      "source": "crates/ruviform-audio-plugin-bridge/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-audio-test",
+      "layer": "testing",
+      "role": "test",
+      "summary": "再現可能な音声・MIDIテスト信号",
+      "entry": "ruviform_audio_test::pcm::PcmFixture",
+      "source": "crates/ruviform-audio-test/src/pcm.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-cli-sample",
+      "layer": "examples",
+      "role": "example",
+      "summary": "コマンドライン入出力例",
+      "entry": "ruviform_cli_sample::probe",
+      "source": "crates/ruviform-cli-sample/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-dsp",
+      "layer": "processing",
+      "role": "library",
+      "summary": "信号処理と窓関数",
+      "entry": "ruviform_dsp::Window",
+      "source": "crates/ruviform-dsp/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-edit",
+      "layer": "processing",
+      "role": "library",
+      "summary": "非破壊編集タイムライン",
+      "entry": "ruviform_edit::Timeline",
+      "source": "crates/ruviform-edit/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-exec",
+      "layer": "foundation",
+      "role": "library",
+      "summary": "非RTジョブの実行・取消",
+      "entry": "ruviform_exec::JobExecutor",
+      "source": "crates/ruviform-exec/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-ffi-poc",
+      "layer": "examples",
+      "role": "experiment",
+      "summary": "Luau境界の分離実験ライブラリ",
+      "entry": null,
+      "source": "ffi-poc/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-graph",
+      "layer": "domain",
+      "role": "library",
+      "summary": "型付きポート接続の検証",
+      "entry": "ruviform_graph::Validator",
+      "source": "crates/ruviform-graph/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-io-archive",
+      "layer": "io",
+      "role": "library",
+      "summary": "アーカイブのエントリと展開",
+      "entry": "ruviform_io_archive::ArchiveEntryInfo",
+      "source": "crates/ruviform-io-archive/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-io-avi",
+      "layer": "adapters",
+      "role": "library",
+      "summary": "AVIコンテナ入出力",
+      "entry": "ruviform_io_avi::open_demuxer",
+      "source": "crates/ruviform-io-avi/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-io-compression",
+      "layer": "io",
+      "role": "library",
+      "summary": "圧縮データの制限付き復号",
+      "entry": "ruviform_io_compression::gzip::Decoder",
+      "source": "crates/ruviform-io-compression/src/gzip.rs",
+      "feature": "gzip"
+    },
+    {
+      "name": "ruviform-io-e2e",
+      "layer": "testing",
+      "role": "test",
+      "summary": "入出力の統合検証スイート",
+      "entry": null,
+      "source": "crates/ruviform-io-e2e/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-io-file",
+      "layer": "io",
+      "role": "library",
+      "summary": "出力の一時保存と確定",
+      "entry": "ruviform_io_file::StagedFile",
+      "source": "crates/ruviform-io-file/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-io-smf",
+      "layer": "adapters",
+      "role": "library",
+      "summary": "Standard MIDI Fileの読取・原本保持・正規化",
+      "entry": "ruviform_io_smf::parse_smf",
+      "source": "crates/ruviform-io-smf/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-io-structured",
+      "layer": "io",
+      "role": "library",
+      "summary": "構造化文書の読取と書出し",
+      "entry": "ruviform_io_structured::json::from_reader",
+      "source": "crates/ruviform-io-structured/src/json.rs",
+      "feature": "json"
+    },
+    {
+      "name": "ruviform-io-symphonia",
+      "layer": "adapters",
+      "role": "library",
+      "summary": "Symphoniaによる対応メディア読取",
+      "entry": "ruviform_io_symphonia::open_demuxer",
+      "source": "crates/ruviform-io-symphonia/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-io-wav",
+      "layer": "adapters",
+      "role": "library",
+      "summary": "WAV音声の符号化と書出し",
+      "entry": "ruviform_io_wav::WavEncoder",
+      "source": "crates/ruviform-io-wav/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-math",
+      "layer": "foundation",
+      "role": "library",
+      "summary": "SIMD演算の実行方式を選択",
+      "entry": "ruviform_math::dsp::SimdToken",
+      "source": "crates/ruviform-math/src/dsp.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-media-core",
+      "layer": "domain",
+      "role": "library",
+      "summary": "時刻・音楽時間・イベント識別子",
+      "entry": "ruviform_media_core::MediaTime",
+      "source": "crates/ruviform-media-core/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-media-io",
+      "layer": "io",
+      "role": "library",
+      "summary": "メディア入出力の抽象境界",
+      "entry": "ruviform_media_io::Demuxer",
+      "source": "crates/ruviform-media-io/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-media-reader",
+      "layer": "processing",
+      "role": "library",
+      "summary": "デコード済みフレームの逐次読取",
+      "entry": "ruviform_media_reader::SourceReader",
+      "source": "crates/ruviform-media-reader/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-midi-device",
+      "layer": "adapters",
+      "role": "library",
+      "summary": "MIDIデバイス入出力",
+      "entry": "ruviform_midi_device::SystemBackend",
+      "source": "crates/ruviform-midi-device/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-numeric",
+      "layer": "foundation",
+      "role": "library",
+      "summary": "高精度f64の数値変換",
+      "entry": "ruviform_numeric::fft::Fft",
+      "source": "crates/ruviform-numeric/src/fft.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-observability",
+      "layer": "observability",
+      "role": "library",
+      "summary": "共有カウンタとイベント観測",
+      "entry": "ruviform_observability::Counter",
+      "source": "crates/ruviform-observability/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-plugin-clap",
+      "layer": "adapters",
+      "role": "library",
+      "summary": "CLAPホストのライブラリ読込",
+      "entry": "ruviform_plugin_clap::host::ClapLibrary",
+      "source": "crates/ruviform-plugin-clap/src/host.rs",
+      "feature": "host"
+    },
+    {
+      "name": "ruviform-plugin-core",
+      "layer": "domain",
+      "role": "library",
+      "summary": "プラグイン属性とプロトコル",
+      "entry": "ruviform_plugin_core::PluginDescriptor",
+      "source": "crates/ruviform-plugin-core/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-plugin-dock-test",
+      "layer": "testing",
+      "role": "test",
+      "summary": "ドック操作の計測フィクスチャ",
+      "entry": null,
+      "source": "crates/ruviform-plugin-dock-test/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-plugin-export",
+      "layer": "services",
+      "role": "library",
+      "summary": "独立プロセスのホスト側通信ランナー",
+      "entry": "ruviform_plugin_export::run",
+      "source": "crates/ruviform-plugin-export/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-plugin-host",
+      "layer": "services",
+      "role": "library",
+      "summary": "プラグイン探索とインスタンス管理",
+      "entry": "ruviform_plugin_host::PluginHost",
+      "source": "crates/ruviform-plugin-host/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-plugin-ofx",
+      "layer": "adapters",
+      "role": "library",
+      "summary": "OpenFXプラグインの探索と実行",
+      "entry": "ruviform_plugin_ofx::OfxHost",
+      "source": "crates/ruviform-plugin-ofx/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-plugin-test-clap",
+      "layer": "testing",
+      "role": "test",
+      "summary": "CLAP試験用ライブラリ",
+      "entry": null,
+      "source": "crates/ruviform-plugin-test-clap/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-plugin-test-vst3",
+      "layer": "testing",
+      "role": "test",
+      "summary": "VST3試験用ライブラリ",
+      "entry": null,
+      "source": "crates/ruviform-plugin-test-vst3/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-plugin-vst3",
+      "layer": "adapters",
+      "role": "library",
+      "summary": "VST3ホストのライブラリ読込",
+      "entry": "ruviform_plugin_vst3::host::Vst3Library",
+      "source": "crates/ruviform-plugin-vst3/src/host.rs",
+      "feature": "host"
+    },
+    {
+      "name": "ruviform-poc-native-dock",
+      "layer": "examples",
+      "role": "experiment",
+      "summary": "ネイティブドック実験バイナリ",
+      "entry": null,
+      "source": "crates/ruviform-poc-native-dock/src/main.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-rt",
+      "layer": "foundation",
+      "role": "library",
+      "summary": "RT境界の固定容量SPSC",
+      "entry": "ruviform_rt::channel",
+      "source": "crates/ruviform-rt/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-script",
+      "layer": "services",
+      "role": "library",
+      "summary": "スクリプト実行の中立契約",
+      "entry": "ruviform_script::ScriptBackend",
+      "source": "crates/ruviform-script/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-script-luau",
+      "layer": "adapters",
+      "role": "library",
+      "summary": "Luauによる実行・分析",
+      "entry": "ruviform_script_luau::LuauBackend",
+      "source": "crates/ruviform-script-luau/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-test",
+      "layer": "testing",
+      "role": "test-facade",
+      "summary": "検証専用SDK入口",
+      "entry": "ruviform_test::audio::fixture::PcmFixture",
+      "source": "crates/ruviform-test/src/lib.rs",
+      "feature": "audio"
+    },
+    {
+      "name": "ruviform-ui",
+      "layer": "services",
+      "role": "library",
+      "summary": "UI記述のライフサイクル",
+      "entry": "ruviform_ui::view::ViewHost",
+      "source": "crates/ruviform-ui/src/view.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-ui-gpui",
+      "layer": "adapters",
+      "role": "library",
+      "summary": "GPUIウィンドウへの接続",
+      "entry": "ruviform_ui_gpui::GpuiDriver",
+      "source": "crates/ruviform-ui-gpui/src/lib.rs",
+      "feature": "gpui"
+    },
+    {
+      "name": "ruviform-ui-test",
+      "layer": "testing",
+      "role": "test",
+      "summary": "ネイティブ入力を伴わないGUI試験",
+      "entry": "ruviform_ui_test::FakeGuiTest",
+      "source": "crates/ruviform-ui-test/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-ui-theme",
+      "layer": "services",
+      "role": "library",
+      "summary": "デザイントークンの参照解決",
+      "entry": "ruviform_ui_theme::ThemeResolver",
+      "source": "crates/ruviform-ui-theme/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-ui-webview",
+      "layer": "adapters",
+      "role": "legacy",
+      "summary": "互換WebViewのセッション実行",
+      "entry": "ruviform_ui_webview::run_multi",
+      "source": "crates/ruviform-ui-webview/src/lib.rs",
+      "feature": "webview"
+    },
+    {
+      "name": "ruviform-video",
+      "layer": "processing",
+      "role": "library",
+      "summary": "動画処理セッション",
+      "entry": "ruviform_video::VideoSession",
+      "source": "crates/ruviform-video/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-video-core",
+      "layer": "domain",
+      "role": "library",
+      "summary": "画素形式と動画フレーム",
+      "entry": "ruviform_video_core::VideoFrame",
+      "source": "crates/ruviform-video-core/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-video-proc",
+      "layer": "processing",
+      "role": "library",
+      "summary": "画素変換・合成カーネル",
+      "entry": "ruviform_video_proc::AffineTransform",
+      "source": "crates/ruviform-video-proc/src/lib.rs",
+      "feature": null
+    },
+    {
+      "name": "ruviform-viz",
+      "layer": "services",
+      "role": "library",
+      "summary": "波形・スペクトル表示用データ",
+      "entry": "ruviform_viz::WaveformLod",
+      "source": "crates/ruviform-viz/src/lib.rs",
+      "feature": null
+    }
+  ]
+}
