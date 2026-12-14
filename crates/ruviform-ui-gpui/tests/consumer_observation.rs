@@ -1221,12 +1221,7 @@ fn observes_updated_spec_reprojection_through_seam() {
     assert_eq!(bins_of(&observer, window), vec![0..200]);
 }
 
-/// Issue #451 FU-1b: Tab / Shift-Tab traverse the window's tab stops
-/// through the driver's app-level keystroke observer — forward,
-/// backward with wrap-around, no movement from other modifiers, and
-/// reaching the first stop from no focus at all.
-#[test]
-fn tab_and_shift_tab_traverse_window_tab_stops() {
+fn traversal_spec() -> ViewSpec {
     let tabs = |key: &str, target: &str| {
         json!({
             "type": "tabs", "key": key, "active": 0,
@@ -1250,6 +1245,16 @@ fn tab_and_shift_tab_traverse_window_tab_stops() {
         }
     }))
     .expect("ViewSpec");
+    spec
+}
+
+/// Issue #451 FU-1b: Tab / Shift-Tab traverse the window's tab stops
+/// through the driver's app-level keystroke observer — forward,
+/// backward with wrap-around, no movement from other modifiers, and
+/// reaching the first stop from no focus at all.
+#[test]
+fn tab_and_shift_tab_traverse_window_tab_stops() {
+    let spec = traversal_spec();
     let mut observer = GpuiObserver::new();
     let window = mount_view(&mut observer, spec);
 
@@ -1604,4 +1609,55 @@ fn empty_and_display_only_tables_are_not_tab_stops() {
         }
         assert_eq!(action_summaries(&o), fx["expect"]["button"]["intents"]);
     }
+}
+
+/// A migration can change parsing and async window creation without
+/// breaking a static-literal, single-window happy path (#1414).
+#[test]
+fn owned_keystrokes_are_scoped_to_the_open_window_and_context() {
+    let mut first = GpuiObserver::new();
+    let mut host = ViewHost::new(ViewInstanceId::new(1414).unwrap(), AttachEpoch::new(1));
+    host.mount(traversal_spec()).unwrap();
+    host.drain_events();
+    let first_window = first
+        .driver_mut()
+        .create_view_window(&WindowSpec::default(), ViewMount { host, theme: None })
+        .unwrap();
+
+    let owned_tab = String::from_utf8(vec![116, 97, 98]).unwrap();
+    assert!(
+        first.press_key(first_window, &owned_tab).is_err(),
+        "reserved HWND is not open yet"
+    );
+    first.settle(|_, _| {});
+    let sibling = mount_view(&mut first, traversal_spec());
+    let mut second = GpuiObserver::new();
+    let unrelated = mount_view(&mut second, traversal_spec());
+    assert_eq!(first.focused_tab(first_window), None);
+    first.press_key(first_window, &owned_tab).unwrap();
+    drop(owned_tab);
+    assert_eq!(first.focused_tab(first_window), Some(key("tabs_a")));
+    assert!(
+        first
+            .press_key(first_window, &["not", "a", "stroke"].join("-"))
+            .is_err()
+    );
+    first
+        .press_key(first_window, &["secondary", "tab"].join("-"))
+        .unwrap();
+    assert_eq!(first.focused_tab(first_window), Some(key("tabs_a")));
+    first
+        .press_key(first_window, &["shift", "tab"].join("-"))
+        .unwrap();
+    assert_eq!(first.focused_tab(first_window), Some(key("tabs_b")));
+    assert_eq!(first.focused_tab(sibling), None);
+    assert_eq!(second.focused_tab(unrelated), None);
+
+    second.press_key(unrelated, "tab").unwrap();
+    assert_eq!(second.focused_tab(unrelated), Some(key("tabs_a")));
+    assert_eq!(first.focused_tab(first_window), Some(key("tabs_b")));
+    assert_eq!(first.focused_tab(sibling), None);
+    first.settle(|_, _| {});
+    second.settle(|_, _| {});
+    assert!(first.intents().is_empty() && second.intents().is_empty());
 }
