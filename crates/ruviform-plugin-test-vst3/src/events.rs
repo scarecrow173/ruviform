@@ -278,6 +278,85 @@ pub(crate) unsafe fn collect_midi_events(
     }
 }
 
+/// Test-only raw ABI acknowledgement, independent of note rendering.
+/// The existing runner supplies both event lists; this does not announce a new bus.
+///
+/// # Safety
+/// Both pointers, if non-null, are the live lists of this process call.
+#[expect(unsafe_code)]
+pub(crate) unsafe fn probe_identity(enabled: bool, data: &vst3::Steinberg::Vst::ProcessData) {
+    use vst3::Steinberg::Vst::{Event__type0, NoteOnEvent};
+    if !enabled || data.numSamples <= 19 {
+        return;
+    }
+    let input = data.inputEvents;
+    let output = data.outputEvents;
+    // SAFETY: the process-call contract supplies live lists for this scope.
+    let (Some(input), Some(output)) = (unsafe { ComRef::from_raw(input) }, unsafe {
+        ComRef::from_raw(output)
+    }) else {
+        return;
+    };
+    // SAFETY: the input is a live IEventList.
+    if unsafe { input.getEventCount() } != 4 {
+        return;
+    }
+    for index in 0..4 {
+        let mut slot = core::mem::MaybeUninit::<VstEvent>::uninit();
+        // SAFETY: the index is in range and the out-param is writable.
+        if unsafe { input.getEvent(index, slot.as_mut_ptr()) } != kResultTrue {
+            return;
+        }
+        // SAFETY: a successful getEvent initialized the out-param.
+        let raw = unsafe { slot.assume_init() };
+        if raw.busIndex != 0 {
+            return;
+        }
+        if index < 2 {
+            if raw.r#type != enum_to_u16(EventTypes_::kNoteOnEvent) || raw.sampleOffset != 4 {
+                return;
+            }
+            // SAFETY: checked the event discriminator.
+            let note = unsafe { raw.__field0.noteOn };
+            if (note.pitch, note.channel, note.noteId) != (60, 0, -1)
+                || note.velocity.to_bits() != 1.0_f32.to_bits()
+            {
+                return;
+            }
+        } else {
+            if raw.r#type != enum_to_u16(EventTypes_::kNoteOffEvent) || raw.sampleOffset != 6 {
+                return;
+            }
+            // SAFETY: checked the event discriminator.
+            let note = unsafe { raw.__field0.noteOff };
+            if (note.pitch, note.channel, note.noteId) != (60, 0, -1)
+                || note.velocity.to_bits() != 0
+            {
+                return;
+            }
+        }
+    }
+    let mut ack = VstEvent {
+        busIndex: 0,
+        sampleOffset: 19,
+        ppqPosition: 0.0,
+        flags: 0,
+        r#type: enum_to_u16(EventTypes_::kNoteOnEvent),
+        __field0: Event__type0 {
+            noteOn: NoteOnEvent {
+                channel: 0,
+                pitch: 62,
+                tuning: 0.0,
+                velocity: 1.0,
+                length: 0,
+                noteId: -1,
+            },
+        },
+    };
+    // SAFETY: output borrows the initialized, correctly tagged event only during addEvent.
+    let _ = unsafe { output.addEvent(&raw mut ack) };
+}
+
 /// Denominator of the exact beat position this fixture carries —
 /// 2³¹ per beat, the CLAP `BeatTime` wire resolution, so both
 /// fixtures schedule clicks at the same sub-tick precision.

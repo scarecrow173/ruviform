@@ -4685,3 +4685,126 @@ fn owner_callback_runs_while_idle_processing_and_stopped() {
     host.execute(HostCommand::Destroy { handle }).unwrap();
     assert_eq!(host.service_control(handle), Err(HostError::InvalidHandle));
 }
+
+fn in_midi2_probe_process() -> bool {
+    const FLAG: &str = "RUVIFORM_RF1332_PROBE";
+    if std::env::var_os(FLAG).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "real_midi2_raw_delivery_and_reverse_note_attribute",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(FLAG, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return false;
+    }
+    true
+}
+
+#[test]
+#[ignore = "requires the test_instrument cdylib and l1-runner"]
+fn real_midi2_raw_delivery_and_reverse_note_attribute() {
+    use ruviform_media_core::{MidiValue, NoteExpressionKind, NoteExpressionValue};
+    if !in_midi2_probe_process() {
+        return;
+    }
+    let make = |time, group, kind| {
+        Event::new(
+            time,
+            EventKind::Midi(MidiEvent {
+                group: MidiGroup::new(group).unwrap(),
+                channel: MidiChannel::new(2).unwrap(),
+                kind,
+            }),
+        )
+    };
+    let key = NoteKey::new(60).unwrap();
+    let attribute = |t| {
+        make(
+            t,
+            3,
+            MidiKind::NoteAttribute {
+                key,
+                attribute_type: 3,
+                data: 0x1234,
+            },
+        )
+    };
+    let events = [
+        cc(2, 7, MidiValue::from_u7(63)),
+        attribute(7),
+        make(
+            7,
+            3,
+            MidiKind::NoteOn {
+                key,
+                velocity: MidiValue::from_u16(0x8000),
+            },
+        ),
+        make(8, 3, MidiKind::PerNotePitchBend { key, value: 1 }),
+        cc(9, 7, 0x1234_5678),
+        attribute(10), // must not bind to the release two frames later
+        make(
+            11,
+            3,
+            MidiKind::NoteExpression {
+                key,
+                note_id: None,
+                kind: NoteExpressionKind::Vibrato,
+                value: NoteExpressionValue::new(0.5).unwrap(),
+            },
+        ),
+        make(12, 3, MidiKind::NoteOff { key, velocity: 0 }),
+        attribute(16), // orphan must not leave this block
+    ];
+    assert_fixture_present();
+    let (mut host, handle) = instrument_host();
+    let mut reports = Vec::new();
+    for _ in 0..2 {
+        let (result, deltas) = host_block_transport(
+            &mut host,
+            handle,
+            &mut [0.0; FRAMES],
+            &mut [0.0; FRAMES],
+            EventList::new(&events, FRAMES_U32).unwrap(),
+            None,
+        );
+        result.unwrap();
+        assert_eq!(deltas.dropped, 0);
+        thread::sleep(Duration::from_millis(40));
+    }
+    let until = Instant::now() + Duration::from_secs(2);
+    while reports.len() < 4 && Instant::now() < until {
+        host.drain_output_reports(handle, &mut reports).unwrap();
+        thread::sleep(Duration::from_millis(5));
+    }
+    let received_key = NoteKey::new(62).unwrap();
+    let pair = [
+        make(
+            19,
+            5,
+            MidiKind::NoteAttribute {
+                key: received_key,
+                attribute_type: 3,
+                data: 0x5678,
+            },
+        ),
+        make(
+            19,
+            5,
+            MidiKind::NoteOn {
+                key: received_key,
+                velocity: MidiValue::from_u16(0x4000),
+            },
+        ),
+    ];
+    assert_eq!(reports, [pair[0], pair[1], pair[0], pair[1]]);
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}

@@ -86,6 +86,7 @@ use crate::instrument_core::TestInstrumentCore;
 /// the shared lifecycle machine and the gain parameter mirror —
 /// the same shape `test_gain` uses.
 pub(crate) struct TestInstrumentShared {
+    probe_midi2: bool,
     /// The neutral lifecycle state machine, shared across threads.
     lifecycle: AtomicLifecycle,
     /// The gain parameter's current plain value, mirrored for the
@@ -106,6 +107,7 @@ impl TestInstrumentShared {
     /// `Initialize` (a re-init host protocol violation).
     fn initialize() -> Result<Self, PluginError> {
         let shared = Self {
+            probe_midi2: false,
             lifecycle: AtomicLifecycle::new(),
             gain_mirror: ParamMirror::new(GAIN_PARAM.default_value),
         };
@@ -189,7 +191,9 @@ impl clack_plugin::entry::DefaultPluginFactory for TestInstrumentClapPlugin {
     }
 
     fn new_shared(_host: HostSharedHandle<'_>) -> Result<TestInstrumentShared, PluginError> {
-        TestInstrumentShared::initialize()
+        let mut shared = TestInstrumentShared::initialize()?;
+        shared.probe_midi2 = std::env::var_os("RUVIFORM_RF1332_PROBE").is_some();
+        Ok(shared)
     }
 
     fn new_main_thread<'a>(
@@ -235,21 +239,57 @@ impl PluginAudioPortsImpl for TestInstrumentMainThread<'_> {
 // Note ports extension (main thread)
 // ---------------------------------------------------------------------------
 
+// The L1 probe accepts exactly the raw ABI trace. No production codec is
+// consulted here: a misplaced attribute, truncated value or wrong port
+// yields no receipt. The return packet is not an echo.
+fn probe_midi2(events: &mut Events<'_>) {
+    use clack_common::events::{event_types::Midi2Event, spaces::CoreEventSpace};
+    let mut input = events.input.iter();
+    let Some(first) = input.next() else { return };
+    let Some(CoreEventSpace::Midi(cc)) = first.as_core_event() else {
+        return;
+    };
+    if first.header().time() != 2 || cc.port_index() != 0 || cc.data() != [0xB0, 7, 63] {
+        return;
+    }
+    for (offset, words) in [
+        (7, [0x4392_3C03, 0x8000_1234, 0, 0]),
+        (8, [0x4362_3C00, 0x8000_0001, 0, 0]),
+        (9, [0x40B0_0700, 0x1234_5678, 0, 0]),
+        (12, [0x4382_3C00, 0, 0, 0]),
+    ] {
+        let Some(event) = input.next() else { return };
+        let Some(CoreEventSpace::Midi2(packet)) = event.as_core_event() else {
+            return;
+        };
+        if event.header().time() != offset || packet.port_index() != 0 || packet.data() != words {
+            return;
+        }
+    }
+    if input.next().is_some() {
+        return;
+    }
+    let _ = events
+        .output
+        .try_push(Midi2Event::new(19, 0, [0x4592_3E03, 0x4000_5678, 0, 0]));
+}
+
 impl PluginNotePortsImpl for TestInstrumentMainThread<'_> {
     fn count(&self, is_input: bool) -> u32 {
-        // One MIDI note input, no note output — the instrument is
-        // generative and emits no note data.
-        u32::from(is_input)
+        u32::from(is_input || self.shared.probe_midi2)
     }
-
     fn get(&self, index: u32, is_input: bool, writer: &mut NotePortInfoWriter) {
-        if index != 0 || !is_input {
+        if index != 0 || (!is_input && !self.shared.probe_midi2) {
             return;
         }
         writer.set(&NotePortInfo {
             id: ClapId::new(0),
             name: b"Notes",
-            supported_dialects: NoteDialects::CLAP | NoteDialects::MIDI,
+            supported_dialects: if self.shared.probe_midi2 {
+                NoteDialects::CLAP | NoteDialects::MIDI | NoteDialects::MIDI2
+            } else {
+                NoteDialects::CLAP | NoteDialects::MIDI
+            },
             preferred_dialect: Some(NoteDialect::Midi),
         });
     }
@@ -403,7 +443,7 @@ impl<'a> PluginAudioProcessor<'a, TestInstrumentShared, TestInstrumentMainThread
         &mut self,
         process: Process,
         mut audio: Audio,
-        events: Events,
+        mut events: Events,
     ) -> Result<ClapProcessStatus, PluginError> {
         // Lifecycle gate — the per-block self-loop; `Process` is
         // illegal outside `Processing`.
@@ -419,6 +459,9 @@ impl<'a> PluginAudioProcessor<'a, TestInstrumentShared, TestInstrumentMainThread
             ));
         }
 
+        if self.shared.probe_midi2 {
+            probe_midi2(&mut events);
+        }
         let mut views = match audio.port_pair(0) {
             Some(mut pair) => {
                 block::build_block_views(&mut pair, &mut self.scratch, self.config.max_frames())?
