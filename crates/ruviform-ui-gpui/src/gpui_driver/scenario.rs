@@ -8,7 +8,7 @@
 //! `post_event`/`inbox`/`deliver_event` path — the same decode the
 //! fake adapter uses.
 //!
-//! The adapter claims `SemanticAction` + `MultiWindow` only. GPUI
+//! The adapter claims `SemanticAction`, `SemanticTextEntry` and `MultiWindow`. GPUI
 //! `dispatch_input` bypasses hit-testing: it is semantic dispatch,
 //! never simulated-pointer, real-OS, draw-plan, or pixel evidence.
 //!
@@ -162,6 +162,7 @@ impl SemanticGuiTest for GpuiGuiTest {
     fn capabilities(&self) -> BTreeSet<ScenarioCapability> {
         BTreeSet::from([
             ScenarioCapability::SemanticAction,
+            ScenarioCapability::SemanticTextEntry,
             ScenarioCapability::MultiWindow,
         ])
     }
@@ -211,6 +212,17 @@ impl SemanticGuiTest for GpuiGuiTest {
         self.observer
             .try_dispatch_input(target.window, key, input)?;
         Ok(())
+    }
+
+    fn submit_text(
+        &mut self,
+        target: &ScenarioTarget,
+        key: &ComponentKey,
+        text: &str,
+    ) -> Result<(), ScenarioError> {
+        let obs = self.check_target(target)?;
+        Self::mounted(&obs, key)?;
+        self.observer.try_submit_text(target.window, key, text)
     }
 
     fn select_row(

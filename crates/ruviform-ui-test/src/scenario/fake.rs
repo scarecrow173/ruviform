@@ -30,7 +30,7 @@ use super::{
 /// Windows are opened with [`open_window`](Self::open_window) and
 /// views mounted with [`mount_view`](Self::mount_view); both mint
 /// stable ids the consumer then addresses through [`TargetQuery`].
-/// The adapter claims `SemanticAction` + `MultiWindow` only — it is
+/// The adapter claims `SemanticAction`, `SemanticTextEntry` and `MultiWindow` — it is
 /// semantic evidence, never pointer/OS/pixel proof.
 pub struct FakeGuiTest {
     /// `WindowId → ViewInstanceId → ViewHost`.
@@ -225,6 +225,7 @@ impl SemanticGuiTest for FakeGuiTest {
     fn capabilities(&self) -> BTreeSet<ScenarioCapability> {
         BTreeSet::from([
             ScenarioCapability::SemanticAction,
+            ScenarioCapability::SemanticTextEntry,
             ScenarioCapability::MultiWindow,
         ])
     }
@@ -275,6 +276,26 @@ impl SemanticGuiTest for FakeGuiTest {
         let generation = self.host(target.window, target.view)?.generation();
         self.host_mut(target.window, target.view)?
             .dispatch_input(generation, key, input)?;
+        self.absorb(target.window, target.view);
+        Ok(())
+    }
+
+    fn submit_text(
+        &mut self,
+        target: &ScenarioTarget,
+        key: &ComponentKey,
+        text: &str,
+    ) -> Result<(), ScenarioError> {
+        self.check_target(target)?;
+        if self
+            .host(target.window, target.view)?
+            .observe(key)
+            .is_none()
+        {
+            return Err(ScenarioError::UnknownComponent { key: key.clone() });
+        }
+        self.host_mut(target.window, target.view)?
+            .submit_input(target.generation, key, text)?;
         self.absorb(target.window, target.view);
         Ok(())
     }
