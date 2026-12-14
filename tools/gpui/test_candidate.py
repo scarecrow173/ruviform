@@ -12,6 +12,9 @@ class CandidateTests(unittest.TestCase):
         win, linux, mac = candidate.TARGETS
         tree = "gpui v0.3.0|windows-manifest\ngpui_platform v0.3.0|x11,wayland,font-kit\n"
         d3d = "gpui_renderer_d3d11 v0.3.0|\n"
+        with self.assertRaisesRegex(ValueError, "Win32_System_Threading"):
+            candidate.feature_guard(tree + d3d, win, "real-scenario")
+        d3d += "windows-sys v0.61.2|Win32_System_Threading\n"
         candidate.feature_guard("", linux, "")
         candidate.feature_guard(tree + d3d, win, "real-scenario")
         candidate.feature_guard(tree + "gpui_platform_linux v0.3.0|x11,wayland", linux, "uitest")
