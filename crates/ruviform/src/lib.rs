@@ -25,7 +25,8 @@ pub mod media {
     #[cfg(any(
         feature = "codec-avi",
         feature = "codec-symphonia",
-        feature = "codec-wav"
+        feature = "codec-wav",
+        feature = "codec-rf64-read"
     ))]
     pub mod codec {
         #[cfg(feature = "codec-avi")]
@@ -38,12 +39,16 @@ pub mod media {
             pub use ruviform_io_symphonia::{OpusCanonicalDecoder, UntrimmedOpusDemuxer};
             pub use ruviform_io_symphonia::{SymphoniaDemuxer, capabilities, open_demuxer};
         }
-        #[cfg(feature = "codec-wav")]
+        /// Non-RT. RF64 input and WAV output are independently selectable.
+        #[cfg(any(feature = "codec-wav", feature = "codec-rf64-read"))]
         pub mod wav {
+            #[cfg(feature = "codec-wav")]
             pub use ruviform_io_wav::{
-                WavEncoder, WavMuxer, WavOutputSpec, WavReceipt, capabilities, make_encoder,
-                open_muxer,
+                NativeF64WavWriter, WavContainer, WavEncoder, WavMuxer, WavOutputSpec, WavReceipt,
+                WavSizePlan, WavWriteOptions, capabilities, make_encoder, open_muxer, plan_wav,
             };
+            #[cfg(feature = "codec-rf64-read")]
+            pub use ruviform_io_wav::{Rf64Facts, Rf64PcmReader};
         }
     }
 }
@@ -85,6 +90,18 @@ pub mod numeric {
     pub use ruviform_numeric::Error;
     pub mod fft {
         pub use ruviform_numeric::fft::{Fft, FftPlan, FftWorkspace};
+    }
+    /// Periodic f64 windows, distinct from symmetric f32 audio windows.
+    pub mod window {
+        pub use ruviform_numeric::window::Window;
+    }
+    /// Allocate a complete transform or prepare one workspace per worker.
+    pub mod stft {
+        pub use ruviform_numeric::stft::{StftMatrix, StftPlan, StftWorkspace, stft};
+    }
+    /// Signed template correlation; the plan also exposes window energy.
+    pub mod correlation {
+        pub use ruviform_numeric::corr::{CorrelationPlan, CorrelationWorkspace, NccCurve, ncc};
     }
 }
 #[cfg(any(feature = "music", feature = "midi-device-port"))]
