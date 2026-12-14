@@ -1315,7 +1315,7 @@ mod platform {
 mod platform {
     use super::{
         ContainerMutationOutcome, ContainerRestoreOutcome, ContainerSnapshot, MutationOutcome,
-        RestoreOutcome, RootSnapshot, ScreenRect,
+        PaintDrainOutcome, RestoreOutcome, RootSnapshot, ScreenRect,
     };
 
     fn unsupported_snapshot() -> RootSnapshot {

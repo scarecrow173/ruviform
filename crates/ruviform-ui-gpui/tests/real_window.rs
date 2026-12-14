@@ -61,9 +61,10 @@ use ruviform_ui::view::{
 use ruviform_ui::{Event, UiError, WindowId, WindowSpec};
 use ruviform_ui_gpui::os_input::{self, OsInputOutcome, OsKey, PreflightReport, PreflightScope};
 use ruviform_ui_gpui::{
-    CaptureMeta, OsForegroundState, OsWindowGeometry, PaintedComponent, RealOsGuiTest,
-    RealWindowMount, RealWindowOptions, ViewMount,
+    CaptureMeta, OsForegroundState, RealOsGuiTest, RealWindowMount, RealWindowOptions, ViewMount,
 };
+#[cfg(windows)]
+use ruviform_ui_gpui::{OsWindowGeometry, PaintedComponent};
 use ruviform_ui_test::driver_lab;
 use ruviform_ui_test::golden::{
     BaselineApproval, BaselineStore, CapturePath, ChannelTolerance, DiffPolicy, EnvironmentMeta,
