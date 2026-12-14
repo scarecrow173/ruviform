@@ -12,8 +12,8 @@
 //! `ruviform-plugin-host::editor_session`, which consumes an opaque
 //! [`SlotLease`] (encoded into a `ParentSlotLease`) rather than a raw
 //! [`crate::render::SurfaceId`]. The older [`crate::render::NativeSurfaceHost`]
-//! port predates this contract and targets adjacent `WebView` surfaces; it
-//! is kept for that path and is not the native-dock embedding vocabulary.
+//! port predates this contract and targets adjacent surfaces;
+//! it is not the native-dock embedding vocabulary.
 //!
 //! **RT contract:** non-RT only — everything here is UI-thread only.
 

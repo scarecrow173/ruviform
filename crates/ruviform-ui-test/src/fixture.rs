@@ -25,7 +25,7 @@ use crate::proto::{FixtureReceipt, FixtureSpec, ShutdownMode};
 /// the test host (fake or real) drives identical semantics.
 pub trait TestApp {
     /// Handles one [`DriverEvent`] with the driver — the same call a
-    /// real `run`/`run_multi` handler receives.
+    /// real driver handler receives.
     fn on_event(&mut self, dev: DriverEvent, drv: &mut dyn WindowDriver);
 
     /// App-side cleanup on `test.shutdown`; the returned payload is

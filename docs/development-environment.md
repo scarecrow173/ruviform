@@ -8,7 +8,7 @@
 
 - `test-rt` は測定窓外の処理やブロッキングを証明しません。ベンチの smoke は性能の合格判定ではありません。
 - `test-audio-real-input` には入力機器と OS の録音権限、`test-midi-real-device` には実デバイスが必要です。仮想エンドポイントでの成功を実機の証拠にしません。実プラグインの検証には規格別の fixture とホストが必要です。
-- GUI は `test-ui-driver-contract` と `test-ui-gpui` を区別します。Fake、Xvfb、実デスクトップは相互の証明になりません。実画面では [操作と観測](../.agents/skills/verify-ruviform/SKILL.md) を分けます。WebView/DOM の [旧経路](discovery/issue-465-legacy-webview-inventory.md) は新規実装の標準ではありません。
+- GUI は `test-ui-driver-contract` と `test-ui-gpui` を区別します。Fake、Xvfb、実デスクトップは相互の証明になりません。実画面では [操作と観測](../.agents/skills/verify-ruviform/SKILL.md) を分けます。WebView/DOM の [旧経路](discovery/issue-465-legacy-webview-inventory.md) は RF 本体から撤去済みです。
 - Playwright のブラウザ実体は `PLAYWRIGHT_BROWSERS_PATH` に依存します。ライブラリがインストール済みでも同じ場所に存在するとは限りません。大容量 I/O 境界試験を明示的に実行する場合は 4 GiB 超のファイルを扱える領域が必要です。
 
 ## CI ワークフロー構成（`.github/workflows/ci.yml`）

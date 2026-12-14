@@ -5,7 +5,7 @@
 //! ([`CallOutcome::Result`]) or by spawning a cancellable job
 //! ([`CallOutcome::Job`]). Job workers run on their own threads and
 //! report through [`JobContext`] — they never touch the UI thread or
-//! the webview directly, which is what keeps the GUI ↔ non-UI
+//! the driver directly, which is what keeps the GUI ↔ non-UI
 //! processing boundary identical to the CLI path (Issue #156 contract).
 
 use serde_json::Value;
@@ -88,8 +88,7 @@ impl JobSpec {
 /// reporting and the shared data registry.
 ///
 /// Progress is latest-wins: reports travel a bounded mailbox and may
-/// be dropped/coalesced under backpressure (mirroring the eval-push
-/// coalescing measured in `poc/ui`). Terminal outcomes are never
+/// be dropped/coalesced under backpressure. Terminal outcomes are never
 /// dropped — return them from the job body. Each report may carry an
 /// optional `detail` label (a stage name or the item being
 /// processed) via [`progress_detail`](Self::progress_detail), which
@@ -182,7 +181,7 @@ impl JobContext {
     }
 
     /// Shared data registry — jobs publish display payloads here for
-    /// the `rvf://data` pull path.
+    /// bounded data reads.
     #[must_use]
     pub fn data(&self) -> &DataRegistry {
         &self.data

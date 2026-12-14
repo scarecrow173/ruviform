@@ -1,7 +1,7 @@
 //! Host-level error type for the UI foundation.
 //!
 //! `UiError` covers adapter/host operations (window creation, resize,
-//! focus, eval). IPC-level failures — malformed intents, unknown ops,
+//! focus). IPC-level failures — malformed intents, unknown ops,
 //! job failures — are reported in-band as [`crate::ipc::ErrorBody`]
 //! events, not through `UiError`.
 
@@ -14,13 +14,12 @@ use std::fmt::{Display, Formatter};
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum UiError {
-    /// The `WebView` backend is missing or failed to initialize (for
-    /// example `WebView2` Evergreen not installed on Windows).
+    /// The requested GUI backend is missing or failed to initialize.
     BackendUnavailable {
         /// Human-readable reason.
         message: String,
     },
-    /// A host operation (eval, resize, focus, close request) failed.
+    /// A host operation (resize, focus, close request) failed.
     Host {
         /// Human-readable reason.
         message: String,
@@ -82,7 +81,7 @@ impl Display for UiError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::BackendUnavailable { message } => {
-                write!(f, "webview backend unavailable: {message}")
+                write!(f, "GUI backend unavailable: {message}")
             }
             Self::Host { message } => write!(f, "host operation failed: {message}"),
             Self::Internal { message } => write!(f, "internal ui error: {message}"),

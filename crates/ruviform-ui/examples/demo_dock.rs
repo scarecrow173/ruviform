@@ -6,7 +6,7 @@
 //! save/restore round-trip with monitor correction.
 //!
 //! Everything runs against [`DockWorkspace`] — pure model, no GUI —
-//! so the same flow a webview front-end would drive is exercised
+//! so the same flow a native front-end would drive is exercised
 //! entirely headless.
 //!
 //! Usage: `demo_dock` (no arguments; exit 0 on success).
@@ -109,7 +109,7 @@ fn move_and_rollback(ws: &mut DockWorkspace, w1: WindowId, w2: WindowId) {
         "  activate while locked → {:?}",
         ws.activate_view(vid(1)).unwrap_err()
     );
-    println!("  ...destination webview ready → commit");
+    println!("  ...destination view ready → commit");
     let report = ws.commit_move(token).unwrap();
     println!(
         "  committed: v{} from {:?} to {}",

@@ -2,7 +2,7 @@
 //!
 //! Proves the Issue #156 contract that the *same* non-UI computation
 //! runs from a GUI and a CLI: it dispatches intents through
-//! [`UiRuntime::dispatch_op`] — the identical routing a webview
+//! [`UiRuntime::dispatch_op`] — the identical routing an inbound
 //! `HostEvent::Message` takes — then polls job events on
 //! [`UiRuntime::poll`], reads the published peaks through the
 //! `DataRegistry` pull path and prints a compact report.

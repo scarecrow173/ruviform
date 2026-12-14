@@ -31,7 +31,7 @@ opt-in 専用**であり、本番クレートは本クレートに依存しな�
   `HeadlessIo`(`headless` モジュール)は `FakeHost` 上の実装で、
   実 window なしで契約全体を CI 検証できる。
 - `FakeHost`(`fake` モジュール): `WindowHandle` の headless 実装。
-  `ruviform-ui-webview::session` と同じ意味論 — 未 Ready eval の
+  未 Ready の型付き `post_event` の
   有界 backlog・破棄済み宛て drop・veto 可能な `CloseRequested`
   (既定は対象 window のみ approve)・終端 `Destroyed`・app 所有の
   `exit`。
@@ -59,7 +59,7 @@ feature なし。依存は `ruviform-ui`(公開 API のみ)と serde/serde_json�
 Issue #390 boundary guard 用の cargo_metadata/syn/
 proc-macro2、Issue #314 golden 用の png/base64。`wry`/`tao`/GUI/RT
 依存は持ち込まない。
-`ruviform-ui-webview`・RT クレート・他 consumer は本クレートに
+RT クレートは本クレートに
 依存しない — production release で制御ポートは到達不能。
 
 ## セキュリティ / fail-closed
@@ -76,7 +76,7 @@ proc-macro2、Issue #314 golden 用の png/base64。`wry`/`tao`/GUI/RT
 ## 正直な能力宣言
 
 - `clock_domains` は `host_tick`(`WindowEvent::Tick` 促進)のみ。
-  OS タイマー・壁時計・GPU/vsync・webview 内部時計は制御しない。
+  OS タイマー・壁時計・GPU/vsync・driver 内部時計は制御しない。
 - `faults` は `window_crash`・`ipc_disconnect` のみの allowlist。
 - `input_injection`/`dom_access` は常に `false` — 実操作注入と
   DOM 操作は RF-GT-04(OS/Browser driver、Issue #313)の port。
@@ -98,9 +98,8 @@ fixture を提供する。
   0=pass/1=violation/2=tool error）、
   `mise run test-ui-driver-contract`（manifest 整合 + 実行 fixture）。
 - ruleset: `fixtures/driver-lab/boundary.json` — forbidden dep/path
-  root・allowlist grant（`ruviform-ui-webview` =
-  `wry`/`tao`/`dpi` optional+`webview` feature、`ruviform-ui-gpui` grant
-  は `gpui`/`gpui-test` feature 経由の optional のみ・`required:true`）。
+  root・allowlist grant。標準 adapter は `ruviform-ui-gpui`。
+  旧 WebView の grant は撤去済み。`wry` / `tao` は optional 宣言も禁止。
 - 検査: dep-graph（direct/feature/dep.features/transitive/
   conditional/allowlist 整合/adapter-consumer）+ 公開 signature
   漏出（syn、exposure-aware 2-pass・alias・impl header）。

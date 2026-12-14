@@ -416,7 +416,7 @@ fn check_features(
     }
 }
 
-/// dep 宣言側の feature 有効化検査。`{ features = ["webview"] }`
+/// dep 宣言側の feature 有効化検査。`{ features = ["gpui"] }`
 /// 形式は features 表を経由せず adapter の toolkit feature を直接
 /// 有効化するため、個別検査が必要（RB-01）。
 ///

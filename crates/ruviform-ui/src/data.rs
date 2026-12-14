@@ -1,26 +1,10 @@
-//! Bounded binary data transfer — the `rvf://data` pull side of the
-//! 3-path message boundary.
+//! Bounded binary data transfer.
 //!
-//! **Shared semantics, WebView-bound wire (Issue #465):** the
-//! registry/range-pull contract is driver-neutral, but the `rvf://data`
-//! URL scheme and paging headers are served by the `ruviform-ui-webview`
-//! adapter only; a driver-neutral delivery contract is a P2 follow-up.
-//!
-//! Large payloads (waveform peaks, spectrograms, previews) are never
-//! inlined into JSON events. A service registers a named [`DataSource`]
-//! in the shared [`DataRegistry`]; the frontend then pulls bounded
-//! ranges via `rvf://data/<name>?offset=N&len=M`, served by the
-//! adapter's scheme handler (single implementation of range checks,
-//! caps and CORS — see `ruviform-ui-webview`).
-//!
-//! Names are URI-safe slugs chosen by Rust; the frontend cannot mint
-//! new sources — it can only read registered ones, within
-//! [`DataRegistry::max_chunk`].
-//!
-//! The wire-level paging contract (`offset`/`len` semantics, the
-//! `X-Rvf-Total` header, status mapping, and the frontend paging
-//! loop) lives in the serving adapter — see the `rvf://data` paging
-//! 契約 section of the `ruviform-ui-webview` README.
+//! Services register named [`DataSource`]s in a shared [`DataRegistry`].
+//! Clients use [`DataRequest`] to read ranges up to
+//! [`DataRegistry::max_chunk`] instead of inlining large data in JSON.
+//! Names are URI-safe slugs chosen by the service. Transports are not
+//! part of the registry contract.
 //!
 //! ## Release contract
 //!
@@ -32,9 +16,8 @@
 //!   live names; `register` calls past the cap evict the least
 //!   recently used name first (register/read both count as uses).
 //!
-//! Release removes the name from the registry — further pulls and
-//! `rvf://data` requests for it fail with [`DataError::NotFound`]
-//! (404 on the wire). The payload's memory is freed once the last
+//! Release removes the name from the registry — further pulls fail with
+//! [`DataError::NotFound`]. The payload's memory is freed once the last
 //! `Arc` clone drops: reads already holding the source finish
 //! normally, so unregister never corrupts an in-flight pull.
 
@@ -136,7 +119,7 @@ impl Error for DataError {}
 /// A named, randomly readable binary source.
 ///
 /// Implementations must be cheap to read bounded windows from — the
-/// scheme handler calls [`DataSource::read`] on its own thread.
+/// reader calls [`DataSource::read`] on its own thread.
 /// Sources are immutable once registered; publish updated data by
 /// registering a new name.
 ///
@@ -241,7 +224,7 @@ impl Inner {
 }
 
 /// Shared registry of named data sources. Cheaply cloneable (`Arc`
-/// inside): the runtime, job workers and the scheme handler all hold
+/// inside): the runtime, job workers and readers all hold
 /// clones of one registry.
 ///
 /// Registrations live until [`DataRegistry::unregister`],

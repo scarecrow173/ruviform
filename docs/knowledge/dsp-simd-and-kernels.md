@@ -173,7 +173,7 @@ bench profile で assert_no_alloc が no-op となるのは crate の設計ど�
 
 ## 計測に基づく描画・データ転送設計
 
-GUI は WebView 非依存コア（ruviform-ui、DemoService + headless demo_cli）と wry+tao adapter（ruviform-ui-webview、webview feature は非 default）の 2 クレートに分離し、workspace 既定経路は headless のまま維持した（check で wry/tao 非含有を実証）。rvf://app→http://rvf.app の scheme 書き換えと bridge JS 注入で adapter を配線し、コアは exec/rt 系のみに依存する（Issue #156）。
+旧構成（#465 で adapter 撤去前）では、GUI は WebView 非依存コア（ruviform-ui、DemoService + headless demo_cli）と wry+tao adapter（ruviform-ui-webview、webview feature は非 default）の 2 クレートに分離し、workspace 既定経路は headless のまま維持した（check で wry/tao 非含有を実証）。rvf://app→http://rvf.app の scheme 書き換えと bridge JS 注入で adapter を配線し、コアは exec/rt 系のみに依存する（Issue #156）。
 
 データ転送と描画 tier の分離は計測に基づく。binary pull は 1 MiB で約 94〜115 MB/s・16 MiB で約 88〜146 MB/s だったが、64 KiB の小 pull は約 2.9 MB/s で JSON RTT より遅かったため、小値は JSON・バルクのみデータ pull（1 読出上限 16 MiB）の閾値分離を採用した。Canvas2D が約 32k 列で約 8.75 fps まで低下するのに対し WebGL2 は 57.9〜60 fps を維持した計測を受け、DOM/Canvas2D/WebGL2/NativeSurface を描画 tier として分離した（Issue #156）。
 

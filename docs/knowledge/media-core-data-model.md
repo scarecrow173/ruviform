@@ -155,7 +155,7 @@ DataRegistry の内部表現は BTreeMap<String, Arc<dyn DataSource>> から Inn
 
 ## rvf://data の wire 契約の所有層
 
-rvf://data の paging 契約（リクエスト slug/query 規則、X-Rvf-Total 等のレスポンス header、status 対応表、per-request cap、sys.capabilities による実行時 discovery、paging loop 例コード）の canonical 文書は adapter 層（ruviform-ui-webview README）に置いた。ruviform-ui の data モジュールは registry 側の意味論のみ保持し module doc にポインタを置く。wire 契約は adapter が所有する層に置く設計である（Issue #173）。
+旧 rvf://data の paging 契約は過去の WebView adapter の記録である。#465 後は `ruviform-ui::DataRegistry` が範囲・上限・解放の正本であり、HTTP 層を提供しない（Issue #173）。
 
 DataError→status 対応は design 準拠へ修正した。approved design は offset/len 範囲外を 400 と定めるが、実装は全 DataError を 404 に潰していた。「未登録名」と「範囲外 offset」を frontend が判別できないため、NotFound→404・OutOfRange→400・Read 系その他→500 に修正した。#[non_exhaustive] のため wildcard arm 必須で将来 variant も 500 系になる。offset == total は avail=0/want=0 の正常経路として 200 空 body を維持し、paging loop の終端到達点として明文化した（Issue #173）。
 

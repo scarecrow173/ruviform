@@ -908,31 +908,44 @@ fn serve_oversized_frame_errors_but_session_survives() {
 // ---------- fake host semantics ----------
 
 #[test]
-fn fake_host_eval_backlog_and_dead_drops() {
+fn fake_host_event_backlog_and_dead_drops() {
+    use ruviform_ui::Event;
     use ruviform_ui_test::FakeHost;
+
     let mut h = FakeHost::new();
     let w = h.create_window(&WindowConfig::default()).unwrap();
-    // Dead window eval — silent drop.
-    h.eval(WindowId::new(99).unwrap(), "dead()");
-    // Not-ready backlog holds 16, drop-oldest.
+    let event = |id| Event::result_ok(format!("r{id}"), json!({"n":id}));
+    h.post_event(WindowId::new(99).unwrap(), &event(99));
     for i in 0..20 {
-        h.eval(w, &format!("s{i}()"));
+        h.post_event(w, &event(i));
     }
+    assert!(h.delivered().is_empty());
     h.inject(WindowEvent::Windowed {
         window: w,
-        event: HostEvent::Ready {
-            url: "u".to_string(),
-        },
+        event: HostEvent::Ready,
     });
     let mut seen = Vec::new();
-    let _ = h.pump(&mut |wev, _| seen.push(format!("{wev:?}")));
-    assert_eq!(seen.len(), 1);
+    let _ = h.pump(&mut |wev, _| seen.push(wev));
+    assert!(
+        matches!(seen.as_slice(), [WindowEvent::Windowed { window, event: HostEvent::Ready }] if *window == w)
+    );
     // Backlog flushed on Ready — the 4 oldest of 20 were dropped.
-    assert_eq!(h.scripts_for(w).len(), 16);
-    assert_eq!(h.scripts_for(w)[0], "s4()");
-    // Ready now delivers directly.
-    h.eval(w, "live()");
-    assert_eq!(h.scripts_for(w).last().copied(), Some("live()"));
+    assert_eq!(h.delivered().len(), 16);
+    assert_eq!(
+        h.events_for(w)
+            .into_iter()
+            .map(Event::to_json)
+            .collect::<Vec<_>>(),
+        (4..20).map(|n| event(n).to_json()).collect::<Vec<_>>()
+    );
+    h.post_event(w, &event(20));
+    assert_eq!(
+        h.events_for(w).last().unwrap().to_json(),
+        event(20).to_json()
+    );
+    h.destroy_window(w).unwrap();
+    h.post_event(w, &event(21));
+    assert_eq!(h.delivered().len(), 17);
 }
 
 #[test]

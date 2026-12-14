@@ -238,6 +238,12 @@ impl FakeDriver {
                             .extend(flush.into_iter().map(|e| (window, e)));
                     }
                 }
+                WindowLifecycle::Destroyed => {
+                    // Backend loss can arrive without destroy_window.
+                    self.windows.remove(&window);
+                    self.destroyed.insert(window);
+                    self.ipc_down.remove(&window);
+                }
                 WindowLifecycle::Focused(focused) => {
                     if let Some(entry) = self.windows.get_mut(&window) {
                         entry.focused = *focused;

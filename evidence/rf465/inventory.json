@@ -1,5 +1,63 @@
 {
   "schema": "rf465-wv-inventory/1",
+  "cutover": {
+    "date": "2026-12-14",
+    "scope": "RF P2. Overrides all pre-cutover states in the historical inventory below; product acceptance is independent.",
+    "base": "a57e675abeb339c3999e75c153db497f5057c4c0",
+    "removed": [
+      "RV-001",
+      "RV-002",
+      "RV-003",
+      "RV-004",
+      "RV-005",
+      "RV-009",
+      "RV-010"
+    ],
+    "split": {
+      "RV-006": "Remove WebView build steps; keep shared UI npm checks and OS summary",
+      "RV-017": "Remove bridge, DOM tiers, url/devtools, JS eval; typed post_event, Ready, wire IPC, BackendReport and adjacent native surfaces remain",
+      "RV-018": "Keep AssetSource and DataRegistry; remove WebView protocol server",
+      "RV-019": "Rust IPC/registry conformance plus TS wire fixtures; no live protocol server",
+      "RV-020": "FakeHost buffers typed Event values",
+      "RV-022": "CI guard enforces adapter retirement and per-OS shared checks"
+    },
+    "retain": [
+      "RV-007",
+      "RV-008",
+      "RV-011",
+      "RV-012",
+      "RV-013",
+      "RV-014",
+      "RV-015",
+      "RV-016",
+      "RV-021"
+    ],
+    "preserve_classifications": [
+      "reuse",
+      "exception"
+    ],
+    "read_only_consumers": {
+      "synvelis": {
+        "sha": "c28972844ce0d722b09c7cfa094a4dc3b01b0b64",
+        "follow_up": "scarecrow173/synvelis#232",
+        "webview_dependency_present": true,
+        "requires_migration_before_pin_update": true,
+        "native_entry": "synvelis-native",
+        "typed_port_migration": [
+          "synvelis-app/src/host.rs",
+          "synvelis-workspace/src/host.rs",
+          "synvelis-app/tests/sv113_dock.rs"
+        ]
+      },
+      "audio-lens": {
+        "sha": "113354b5d4b9b0357f08fcf9808d49f410dda028",
+        "prior_removal": "scarecrow173/audio-lens#189",
+        "webview_dependency_present": false
+      },
+      "unchanged_rf_pin": "60519d022002566c737d53eb7994baef61b3cd4f",
+      "product_tests": "NotRun"
+    }
+  },
   "generated": "2026-12-12",
   "issue": "https://github.com/scarecrow173/ruviform/issues/465",
   "slice": "P2-prep ledger refresh — 2026-12-12 非破壊 read-only 再監査 + P2 slice consumer 依存マトリクス。D1 ui/browser-test / D2 ui/showcase は撤去済み、それ以外の物理撤去は実施しない現行台帳",

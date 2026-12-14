@@ -14,14 +14,14 @@
 //! **Move contract:** moving a view between trees is a two-phase
 //! handoff — [`DockWorkspace::begin_move`] marks the view in-transfer
 //! (all further edits rejected as [`DockError::ViewBusy`]) while the
-//! destination window/webview is prepared, then
+//! destination window is prepared, then
 //! [`DockWorkspace::commit_move`] switches ownership atomically.
 //! Failure rolls back to the source dock — the view never left it.
 //! [`DockWorkspace::move_view`] is the one-shot form used by
 //! menu-driven moves and in-window drops (no drag machinery needed —
 //! the explicit menu-move fallback path). View *state* save/restore
 //! is the consumer's job at the `MoveCommitted` event; DOM transfer
-//! across webviews is never guaranteed.
+//! across views is never guaranteed.
 //!
 //! **Persistence:** [`LayoutSnapshot`] is a versioned save schema for
 //! window geometry (physical pixels, virtual-desktop coordinates),
@@ -765,7 +765,7 @@ struct PendingMove {
 ///
 /// Pure model — it never calls the host; consumers inject window
 /// lifecycle (`register_window`/`remove_window`) and drive moves
-/// around their own webview preparation. Invariants: ≤ 1 tree per
+/// around their own view preparation. Invariants: ≤ 1 tree per
 /// window, ≤ 1 owner per view across all trees plus the detached
 /// pool, no edits on an in-transfer view.
 ///
@@ -1131,7 +1131,7 @@ impl DockWorkspace {
     /// Callers prepare the destination between begin and commit: for
     /// a new window, `WindowHandle::create_window` +
     /// [`register_window`](Self::register_window) must already have
-    /// happened so `target` resolves, while the webview's `Ready`
+    /// happened so `target` resolves, while the view's `Ready`
     /// gates [`commit_move`](Self::commit_move).
     ///
     /// # Errors

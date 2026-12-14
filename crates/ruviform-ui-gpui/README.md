@@ -17,7 +17,7 @@ Rust action ingress)。
   `sweep_destroyed` で全経路到達。`Resized`/`Moved`/
   `ScaleFactorChanged`/`Focused` は差分観測で合成。
 - `IntentSink`: GPUI view が Rust から `Intent` を emit する
-  `Action` ingress(`WebView` adapter の `postMessage` decode に相当)。
+  `Action` ingress。
 - 最小 root view `RvfRoot`: fixture 表示面(RF388/RF389 が差替する
   拡張 seam)。
 
@@ -25,8 +25,7 @@ Rust action ingress)。
 
 - `gpui`(非 default): `gpui` 依存と Driver 実装を有効化。
   feature なしでは `version()` のみコンパイルされ、
-  `cargo check --workspace` は headless のまま維持される
-  (`ruviform-ui-webview` の `webview` feature と同じ前例)。
+  `cargo check --workspace` は headless のまま維持される。
 
 ## capability 宣言
 
@@ -88,4 +87,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File evidence/issue-431-real-veri
 - 共通契約: [`ruviform-ui`](../ruviform-ui/README.md) `driver` module
 - test fake: [`ruviform-ui-test`](../ruviform-ui-test/README.md) `FakeDriver`
 - 設計: docs/designs/issue-386-driver-neutral-gui-host.md
-- 既存 adapter: [`ruviform-ui-webview`](../ruviform-ui-webview/README.md)
+- [#465 移行先](../ruviform-ui/README.md)

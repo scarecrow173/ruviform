@@ -1,39 +1,23 @@
 //! Driver-neutral window/host contract (Issue #386).
 //!
 //! This module is the backend-neutral semantic contract every GUI
-//! driver implements — GPUI (the standard driver), the legacy
-//! `wry`/`tao` `WebView` adapter, and test fakes alike. It deliberately
-//! carries **no** backend types: no `gpui::Window`/`Entity`, no DOM or
-//! JS handles, no `wry`/`tao` types, and no `HWND`/`NSView`/X11
-//! handles. Those live inside the driver adapter (for example
-//! `ruviform-ui-gpui`) or the driver-specific extension that opts in.
-//!
-//! Relationship to the legacy contract ([`crate::event`],
-//! [`crate::window`]): this module is the migration target, added
-//! alongside the existing types without breaking them. The old
-//! `WindowConfig`/`WindowHandle`/`HostEvent` surface stays available
-//! for the `WebView` adapter until the migration table in
-//! `docs/designs/issue-386-driver-neutral-gui-host.md` retires it.
+//! driver implements. Backend types stay inside the adapter, for
+//! example `ruviform-ui-gpui`.
 //!
 //! - [`WindowSpec`]: neutral per-window creation parameters — title,
-//!   logical size, position, resizability. Unlike the legacy
-//!   [`crate::window::WindowConfig`] it carries no JS `url` or
-//!   `devtools` flag (those belong to the `WebView` adapter's own
-//!   config).
+//!   logical size, position, resizability.
 //! - [`WindowLifecycle`]: what a driver emits for one window —
 //!   `Created`, `Ready`, geometry/focus/scale changes,
 //!   `CloseRequested`, `Destroyed`, and the typed action channel
 //!   `Action(Intent)`. `Action` replaces the raw-string
 //!   `HostEvent::Message`: drivers produce typed
-//!   [`crate::ipc::Intent`]s directly (the `WebView` adapter decodes
-//!   `postMessage` bodies into them) instead of pushing JS.
+//!   [`crate::ipc::Intent`]s directly.
 //! - [`DriverEvent`]: the multi-window envelope — `Windowed`
 //!   carries the origin window plus a [`WindowLifecycle`] payload;
 //!   `Tick` is the loop-global job-drain wakeup.
 //! - [`WindowDriver`]: the port driving the host back — create,
 //!   resize, focus, close flow, monitor info, typed event push, loop
-//!   exit, capability snapshot. It is [`crate::window::WindowHandle`]
-//!   minus `eval`, plus `post_event` and `capabilities`.
+//!   exit, capability snapshot.
 //!
 //! Consumer routing of [`DriverEvent`] into [`crate::UiRuntime`]:
 //! `Windowed { event: Action(intent) }` goes to
@@ -94,8 +78,6 @@ impl LogicalPosition {
 
 /// Per-window creation parameters for [`WindowDriver::create_window`].
 ///
-/// Unlike the legacy [`crate::window::WindowConfig`], this is
-/// driver-neutral: it carries no JS `url` and no `devtools` flag.
 /// Session-level settings (tick cadence, shared driver state) live on
 /// the driver's session config, not here.
 ///
@@ -133,7 +115,7 @@ impl Default for WindowSpec {
 ///
 /// The `Ready`/`Resized`/`Moved`/`Focused`/`ScaleFactorChanged`/
 /// `CloseRequested`/`Destroyed` variants map one-to-one onto the
-/// legacy payload (minus `Ready`'s `WebView` `url`), and `Action`
+/// host payload, and `Action`
 /// replaces the raw `Message(String)` channel with the typed
 /// `rvf.ipc.v1` [`Intent`].
 ///
@@ -146,10 +128,7 @@ pub enum WindowLifecycle {
     /// follows once it is.
     Created,
     /// The window became visible and interactive — its first frame
-    /// was presented and it can take input. This is the
-    /// driver-neutral meaning of the legacy
-    /// `HostEvent::Ready { url }`; the navigation URL is a
-    /// `WebView`-adapter concern and stays inside that adapter.
+    /// was presented and it can take input.
     Ready,
     /// The window was resized; physical pixels.
     Resized {
@@ -187,9 +166,7 @@ pub enum WindowLifecycle {
     Destroyed,
     /// A typed `rvf.ipc.v1` action destined for
     /// [`crate::UiRuntime`]. Drivers produce [`Intent`]s directly
-    /// (GPUI views construct them in Rust; the `WebView` adapter
-    /// decodes `postMessage` bodies via
-    /// [`crate::ipc::parse_intent`]). The runtime dispatches them
+    /// in Rust. The runtime dispatches them
     /// through [`crate::UiRuntime::dispatch_window_intent`], which
     /// takes the same routing the legacy `Message` branch takes.
     Action(Intent),
@@ -347,13 +324,12 @@ pub trait WindowDriver {
     /// [`UiError::Host`] when `window` is unknown/destroyed.
     fn destroy_window(&mut self, window: WindowId) -> Result<(), UiError>;
 
-    /// Delivers a typed `rvf.ipc.v1` [`Event`] to `window`'s view —
-    /// the driver-neutral successor of script `eval`. Fire-and-forget:
+    /// Delivers a typed `rvf.ipc.v1` [`Event`] to the view. Fire-and-forget:
     /// unknown or destroyed windows are silently dropped, and
     /// not-yet-ready windows hold a bounded backlog flushed on
     /// `Ready`. A dead destination must never wedge or crash the
     /// host. How the event reaches the view is the driver's business
-    /// (eval script, entity update, IPC post) — never the caller's.
+    /// (entity update, IPC post) — never the caller's.
     ///
     /// Never fails on delivery grounds — implementations report
     /// delivery failures through logging or their own diagnostics

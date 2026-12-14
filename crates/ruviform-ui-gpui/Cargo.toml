@@ -10,8 +10,7 @@ publish.workspace = true
 [features]
 # `gpui` is off by default: enabling it pulls the GPUI backend (GPU,
 # font, and OS window stacks) into the build. Keeping it non-default
-# preserves `cargo check --workspace` as a headless verification path,
-# matching the `ruviform-ui-webview` adapter precedent.
+# preserves `cargo check --workspace` as a headless verification path.
 default = []
 gpui = [
     "dep:gpui",

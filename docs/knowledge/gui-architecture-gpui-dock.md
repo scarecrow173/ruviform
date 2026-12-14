@@ -233,17 +233,11 @@ clippy 運用として、`run_editor_attach` の `too_many_lines`（148/100）�
 
 lease/PR 運用として、docs index は Worker が編集せず Coordinator が統合時に doc-maintenance で再生成する。派生 index を直接直すのではなく front matter の status を修正して `doc_maintenance apply` で再生成するのが正しい境界。PR 本文は `Refs #631` のみで auto-close 禁止。検証コマンドが lease 外ファイルを再生成した場合は差分が `repo.sha` のみなら `git checkout` で復元し、検証自体は実走済みとして記録する。catalog↔entry の協調変更は catalog 整合 test が両者を検査するため分割すると中間状態で test が落ち、1 commit 単位が自然である（Issue #631, Issue #243）。
 
-## WebView legacy 資産の扱い
+## WebView の撤去（#465）
 
-legacy WebView-first 前提の文書・API 記述は legacy/preview に分類し、棚卸し（discovery）を正本として spec/design/ADR/plan/task の doc chain を作成した。関連 spec/design/test-spec に legacy banner を挿入（本文は改訂しない）、開発環境文書の lane 注記、`crates/ruviform-ui` の README+module doc コメントに legacy 分類と移行先を明記した。挙動変更なしのため新規 test-spec は作らず、既存 driver 境界 lane（`check-ui-driver-boundary`/`test-ui-driver-contract`）と cargo test が回帰を担保する（Issue #310, Issue #465）。
-
-撤去台帳の分類単位は「削除で壊れる契約」である。`ui/guitest` や `poc/` のように共有部分と legacy 部分が同居する対象を package 単位で分類すると `ui/guitest/fixtures` を読む Rust conformance test が壊れるため、`ui/guitest/fixtures`=reuse、`ui/guitest/src`=provisional、`poc/*` コード=remove_candidate、RESULTS/ADR=exception に分割した。`ipc_conformance.rs` は schema 部と `rvf://data` 部が同居し、撤去時に検証対象単位での再分割が必要である（Issue #465）。
-
-`crates/ruviform-ui-webview` には `#[deprecated]` を付与せず doc コメント/README の legacy/preview 注記のみに留めた。crate は現行 consumer が使用中で API 属性の変更は「挙動変更」に近くスコープ外のため。P2 物理撤去は GPUI adoption 決定と consumer 退役 owner の受入待ちで、`remove_candidate` entries はその入力となる（Issue #465）。
-
-consumer 参照列挙の手法として、`gh api search/code` は全 query で `total_count: 0`・`incomplete_results: true` を返し信頼できなかったため、origin/main HEAD の clean checkout（read-only）を正本とする手法に切替え、pin SHA・feature/bin/lane/asset/vendor 構造・Issue 状態を file-level で列挙した。手法と制約を台帳に明記し、consumer repo への変更はない（Issue #465）。
-
-legacy `HostHandle`/`WindowHandle` trait の Phase 2 削除は ADR（status: proposed）で保留とした。Phase 2 gate（consumer の native 最小 slice・`WindowLifecycle` 直接消費・両 consumer の実 OS 合格）が未達であり、`HostEvent`・`WindowHandle` は runtime・テスト・consumer の経路上にあり、`HostHandle` は実装者 0 件だが公開 API の再 export で残る。コード変更なしの文書判断のみの slice である（Issue #431）。
+GPUI が標準 Driver。公開 host port は `&Event` を扱い、スクリプト実行やページ遷移を扱わない。
+上記の旧 adapter・PoC 記録は過去の実測であり、現行 API ではない。
+[撤去と共有資産の境界](../discovery/issue-465-legacy-webview-inventory.md) を参照。
 
 ## 未確定・保留事項
 
@@ -281,7 +275,6 @@ macOS/Linux backend 未実装→Unsupported/NotRun、cross-repo consumer（audio
 
 `DEFAULT_REQUEST_TIMEOUT`=10s は暫定値（Issue #389）。
 
-`ruviform-ui-webview` の P2 物理撤去は GPUI adoption 決定と consumer 退役 owner の受入待ち（Issue #465）。
 
 `has_test_fn` の mechanism 実在検査は属性文字列ヒューリスティックで誤検出の限界があり、story matrix の theme 軸は構造上自明で pixel 層の scale 1.0 再現は real-os/Visual lane の残件である（Issue #426）。
 
