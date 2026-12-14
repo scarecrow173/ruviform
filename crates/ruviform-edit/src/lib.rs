@@ -50,6 +50,8 @@
 mod error;
 mod eval;
 mod model;
+mod transition;
+pub use transition::VideoDissolve;
 
 pub use error::{Error, Result};
 pub use eval::{ActiveClip, Evaluation};

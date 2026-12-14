@@ -7215,6 +7215,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "moxcms 0.9.2",
+ "ruviform-edit",
  "ruviform-media-core",
  "ruviform-video-core",
 ]
