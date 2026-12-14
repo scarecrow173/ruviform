@@ -1175,6 +1175,82 @@ mod control_clock {
     }
 
     #[test]
+    fn rt_control_restart_retains_grid_and_drops_history() {
+        let (spec, first, _) = control_pair_delay(explicit(16));
+        let mut ports = declarations(&spec);
+        for p in &mut ports {
+            p.origin = at(8);
+            p.initial = 0.25;
+        }
+        let mut schedule = ControlSchedule::prepare(&spec, &caps(), &ports, GEN, LIMITS).unwrap();
+        for start in [0, 4, 5, 6, 7, 8] {
+            for width in 1u32..=64 {
+                assert_no_alloc(|| {
+                    schedule.restart_at(at(start));
+                    let mut position = start;
+                    while position < 148 {
+                        let n = width.min(u32::try_from(148 - position).unwrap());
+                        schedule
+                            .process(
+                                at(position),
+                                GEN,
+                                n,
+                                |id, k, x| {
+                                    if id != first {
+                                        x
+                                    } else if k == 0 {
+                                        1.
+                                    } else if k < 16 {
+                                        0.
+                                    } else {
+                                        0.5 * x
+                                    }
+                                },
+                                |frame, y| {
+                                    let expected = match frame.frame() {
+                                        0..=7 | 136..=139 => 0.25f32,
+                                        8..=11 => 1.,
+                                        72..=75 => 0.5,
+                                        _ => 0.,
+                                    };
+                                    assert_eq!(y, &[expected, expected]);
+                                },
+                            )
+                            .unwrap();
+                        position += u64::from(n);
+                    }
+                });
+            }
+        }
+        let later = EngineFrame::new(ClockEpochId::new(7), 74);
+        assert_no_alloc(|| {
+            schedule.restart_at(later);
+            let count = schedule
+                .process(
+                    later,
+                    GEN,
+                    4,
+                    |_, tick, _| {
+                        assert_eq!(tick, 17);
+                        0.
+                    },
+                    |frame, values| {
+                        assert_eq!(
+                            values,
+                            if frame.frame() < 76 {
+                                &[0.25; 2]
+                            } else {
+                                &[0.; 2]
+                            }
+                        );
+                    },
+                )
+                .unwrap();
+            assert_eq!(count, 1);
+        });
+    }
+
+    #[test]
     fn control_work_is_per_tick() {
         let (spec, first, _) = control_pair_delay(explicit(16));
         let mut schedule = prepare(&spec);

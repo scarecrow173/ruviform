@@ -289,6 +289,8 @@ fn rings_derive_for_a_stable_assessed_graph() {
 mod execution {
     use super::*;
     use assert_no_alloc::assert_no_alloc;
+    use ruviform_audio::typed::control::{ControlError, ControlLimits, ControlPort};
+    use ruviform_audio::typed::mixed::{MixedError, MixedOwner};
     use ruviform_audio::typed::{
         ActivationError, AudioFeedbackOptions, AudioLoopDeclaration, CompileError, GraphRuntime,
         LoopLatency, OfflineRenderSupport, RtRuntime,
@@ -304,6 +306,7 @@ mod execution {
     struct AddEcho {
         contract: FeedbackContract,
         latency: u32,
+        offline: OfflineRenderSupport,
     }
     impl GraphProcessor for AddEcho {
         fn feedback_contract(&self) -> FeedbackContract {
@@ -313,7 +316,7 @@ mod execution {
             self.latency
         }
         fn offline_support(&self) -> OfflineRenderSupport {
-            OfflineRenderSupport::Verified
+            self.offline
         }
         fn process(&mut self, io: &mut NodeIo<'_>, _: &RtContext) {
             let main = io.input(0).unwrap();
@@ -345,7 +348,12 @@ mod execution {
         build_loop(delay, forward, swap, false)
     }
 
-    fn build_loop(delay: u64, forward: Option<EdgeDelay>, swap: bool, branched: bool) -> Fixture {
+    fn audio_builder(
+        delay: u64,
+        forward: Option<EdgeDelay>,
+        swap: bool,
+        branched: bool,
+    ) -> (GraphBuilder, NodeId, PortId, PortId) {
         let mut b = GraphBuilder::new();
         let main = || port(Direction::Input, PortRole::Main, stereo());
         let output = || port(Direction::Output, PortRole::Main, stereo());
@@ -389,6 +397,11 @@ mod execution {
             other.delay = explicit(delay);
             b.connect(&other);
         }
+        (b, first, sp[0], dst[0])
+    }
+
+    fn build_loop(delay: u64, forward: Option<EdgeDelay>, swap: bool, branched: bool) -> Fixture {
+        let (b, first, src, sink) = audio_builder(delay, forward, swap, branched);
         let graph = validate_feedback(&b.build());
         let epoch = ClockEpochId::new(2);
         let options = AudioFeedbackOptions {
@@ -406,8 +419,8 @@ mod execution {
         Fixture {
             graph,
             first,
-            src: sp[0],
-            sink: dst[0],
+            src,
+            sink,
             options,
         }
     }
@@ -427,6 +440,7 @@ mod execution {
                     Box::new(AddEcho {
                         contract,
                         latency: if id == self.first { 3 } else { 4 },
+                        offline: OfflineRenderSupport::Verified,
                     }),
                 );
             }
@@ -628,6 +642,39 @@ mod execution {
     }
 
     #[test]
+    fn offline_rejects_each_unverified_feedback_member_even_if_stable() {
+        use ruviform_audio::render::{PreflightError, PreparedRender, RenderError};
+        let f = fixture(64, Some(EdgeDelay::Zero), false);
+        for &member in &f.options.groups[0].members {
+            for claim in [
+                OfflineRenderSupport::Unknown,
+                OfflineRenderSupport::Declared,
+            ] {
+                let mut factory = f.factory();
+                factory.pending.insert(
+                    member,
+                    Box::new(AddEcho {
+                        latency: if member == f.first { 3 } else { 4 },
+                        contract: verified_contract(),
+                        offline: claim,
+                    }),
+                );
+                let result = PreparedRender::compile_feedback(
+                    &f.graph,
+                    &mut factory,
+                    config(BLOCK),
+                    8,
+                    8,
+                    &f.options,
+                );
+                assert!(matches!(result, Err(RenderError::Preflight(
+                    PreflightError::OfflineUnsupported{node,support}
+                )) if node == member && support == claim));
+            }
+        }
+    }
+
+    #[test]
     fn isolated_offline_job_checks_actual_recurrence() {
         use ruviform_audio::render::{
             FeedContext, InputFeeder, PreparedRender, RenderError, TailSpec, TapRenderSpec,
@@ -720,5 +767,344 @@ mod execution {
                 reason: "branched feedback SCC requires a stronger stability proof"
             })
         ));
+    }
+    fn mixed_fixture() -> (Fixture, GraphSpec, [ControlPort; 2], [NodeId; 2]) {
+        let mut base = fixture(64, Some(EdgeDelay::Zero), false);
+        let (mut builder, _, _, _) = audio_builder(64, Some(EdgeDelay::Zero), false, false);
+        let control = || {
+            node(
+                NodeKind::Processor,
+                vec![
+                    port(Direction::Input, PortRole::Main, PortFormat::Control),
+                    port(Direction::Output, PortRole::Main, PortFormat::Control),
+                ],
+            )
+        };
+        let (a, p) = builder.add_node(&control());
+        let (c, q) = builder.add_node(&control());
+        builder.connect(&conn(pref(a, p[1]), pref(c, q[0])));
+        let mut back = conn(pref(c, q[1]), pref(a, p[0]));
+        back.delay = explicit(16);
+        builder.connect(&back);
+        base.options.capabilities =
+            audio_caps().permit(SignalDomain::Control, FeedbackClass::ControlModulation);
+        let ports = [p[0], q[0]].map(|input| ControlPort {
+            input,
+            clock: ClockDomainId::SAMPLE_CLOCK,
+            origin: EngineFrame::new(base.options.epoch, 0),
+            frames_per_tick: 4,
+            initial: 0.,
+        });
+        (base, builder.build(), ports, [a, c])
+    }
+
+    const LIMITS: ControlLimits = ControlLimits {
+        max_frames: 64,
+        max_nodes: 2,
+        max_connections: 2,
+        max_history_bytes: 64,
+    };
+
+    #[test]
+    fn rt_fb_d_one_handoff_and_independent_echoes() {
+        let (f, spec, ports, ids) = mixed_fixture();
+        let (mut owner, mut rt) = MixedOwner::new(config(BLOCK));
+        let at = |n| EngineFrame::new(f.options.epoch, n);
+        let first = owner
+            .publish(&spec, &mut f.factory(), &f.options, &ports, LIMITS)
+            .unwrap();
+        assert_eq!(first.get(), 1);
+        assert_eq!(rt.generation(), None);
+        assert!(matches!(
+            owner.publish(&spec, &mut f.factory(), &f.options, &ports, LIMITS),
+            Err(MixedError::Busy)
+        ));
+        assert_eq!(assert_no_alloc(|| rt.activate()), Some(first));
+        assert_eq!(rt.control_nodes(), Some(ids.as_slice()));
+        let ctx = RtContext::mint();
+        let mut cursor = 0;
+        let mut ticks = 0;
+        let mut audio = [0f32; 136];
+        let mut held = [0f32; 136];
+        for n in [3usize, 14, 2, 35, 17, 51, 14] {
+            // Reject each invalid edit without splitting publication or resetting
+            // the already sounding independent loops.
+            if cursor == 17 {
+                for caps in [
+                    FeedbackCapabilities::new(),
+                    audio_caps(),
+                    FeedbackCapabilities::new()
+                        .permit(SignalDomain::Control, FeedbackClass::ControlModulation),
+                ] {
+                    let mut opts = f.options.clone();
+                    opts.capabilities = caps;
+                    assert!(matches!(
+                        owner.publish(&spec, &mut f.factory(), &opts, &ports, LIMITS),
+                        Err(MixedError::Capability)
+                    ));
+                }
+                let small = ControlLimits {
+                    max_history_bytes: 63,
+                    ..LIMITS
+                };
+                assert!(matches!(
+                    owner.publish(&spec, &mut f.factory(), &f.options, &ports, small),
+                    Err(MixedError::Control(ControlError::Budget))
+                ));
+                let mut opts = f.options.clone();
+                opts.max_payload_bytes = 0;
+                assert!(matches!(
+                    owner.publish(&spec, &mut f.factory(), &opts, &ports, LIMITS),
+                    Err(MixedError::Audio(_))
+                ));
+                let mut wrong = ports;
+                wrong[0].origin = EngineFrame::new(ClockEpochId::new(9), 0);
+                assert!(matches!(
+                    owner.publish(&spec, &mut f.factory(), &f.options, &wrong, LIMITS),
+                    Err(MixedError::Control(ControlError::Clock))
+                ));
+            }
+            assert_no_alloc(|| {
+                assert_eq!(rt.activate(), Some(first));
+                {
+                    let mut slot = rt.input_writer(f.src, n).unwrap();
+                    for ch in 0..2 {
+                        let x = &mut slot.data.channel_mut(ch).unwrap()[..n];
+                        x.fill(0.);
+                        if cursor == 0 && ch == 0 {
+                            x[0] = 1.;
+                        }
+                    }
+                }
+                ticks += rt
+                    .process_at(
+                        at(cursor as u64),
+                        u32::try_from(n).unwrap(),
+                        &ctx,
+                        |id, tick, input| {
+                            if id == ids[0] {
+                                if tick == 0 { 1. } else { input * 0.5 }
+                            } else {
+                                input
+                            }
+                        },
+                        |pos, values| {
+                            assert_eq!(values[0].to_bits(), values[1].to_bits());
+                            held[usize::try_from(pos.frame()).unwrap()] = values[0];
+                        },
+                    )
+                    .unwrap();
+                let out = rt.output_reader(f.sink).unwrap();
+                audio[cursor..cursor + n].copy_from_slice(&out.data.channel(0).unwrap()[..n]);
+                assert_eq!(&out.data.channel(1).unwrap()[..n], &[0.; 64][..n]);
+            });
+            cursor += n;
+        }
+        assert_eq!(ticks, 34);
+        for i in 0..136 {
+            let amplitude = [1f32, 0.5, 0.25][i / 64];
+            let echo = if i % 64 == 0 { amplitude } else { 0. };
+            let expected_control = if i % 64 < 4 { amplitude } else { 0. };
+            assert_eq!(audio[i].to_bits(), echo.to_bits());
+            assert_eq!(held[i].to_bits(), expected_control.to_bits());
+        }
+    }
+
+    #[test]
+    fn rt_fb_d_reset_fault_and_bounded_retirement() {
+        let (f, spec, ports, _) = mixed_fixture();
+        let (mut owner, mut rt) = MixedOwner::new(config(BLOCK));
+        let limits = ControlLimits {
+            max_history_bytes: 65,
+            ..LIMITS
+        };
+        let publish = |owner: &mut MixedOwner| {
+            owner
+                .publish(&spec, &mut f.factory(), &f.options, &ports, limits)
+                .unwrap()
+        };
+        let first = publish(&mut owner);
+        let origin = ports[0].origin;
+        let changed = EngineFrame::new(ClockEpochId::new(9), 64);
+        let ctx = RtContext::mint();
+        assert_no_alloc(|| {
+            assert_eq!(rt.activate(), Some(first));
+            let mut slot = rt.input_writer(f.src, BLOCK).unwrap();
+            slot.data.channel_mut(0).unwrap().fill(1.);
+            slot.data.channel_mut(1).unwrap().fill(1.);
+            drop(slot);
+            assert_eq!(
+                rt.process_at(origin, 64, &ctx, |_, _, _| 1., |_, _| {})
+                    .unwrap(),
+                16
+            );
+            assert!(matches!(
+                rt.process_at(changed, 64, &ctx, |_, _, _| 0., |_, _| {}),
+                Err(MixedError::Control(ControlError::Discontinuity))
+            ));
+            rt.reset(changed).unwrap();
+            assert!(matches!(
+                rt.process_at(changed, 64, &ctx, |_, _, _| f32::NAN, |_, _| {}),
+                Err(MixedError::Control(ControlError::Nonfinite))
+            ));
+            assert!(matches!(
+                rt.process_at(changed, 64, &ctx, |_, _, _| 0., |_, _| {}),
+                Err(MixedError::Control(ControlError::Discontinuity))
+            ));
+            rt.reset(changed).unwrap();
+            let mut slot = rt.input_writer(f.src, BLOCK).unwrap();
+            slot.data.channel_mut(0).unwrap().fill(0.);
+            slot.data.channel_mut(1).unwrap().fill(0.);
+            drop(slot);
+            assert_eq!(
+                rt.process_at(
+                    changed,
+                    64,
+                    &ctx,
+                    |_, _, x| x,
+                    |_, y| assert_eq!(y, &[0., 0.])
+                )
+                .unwrap(),
+                16
+            );
+            assert_eq!(
+                &rt.output_reader(f.sink).unwrap().data.channel(0).unwrap()[..BLOCK],
+                &[0.; BLOCK]
+            );
+        });
+        let second = publish(&mut owner);
+        assert_eq!(assert_no_alloc(|| rt.activate()), Some(second));
+        let third = publish(&mut owner);
+        assert_eq!(assert_no_alloc(|| rt.activate()), Some(third));
+        let fourth = publish(&mut owner);
+        assert_eq!(assert_no_alloc(|| rt.activate()), Some(third));
+        assert!(owner.collect());
+        assert_eq!(assert_no_alloc(|| rt.activate()), Some(fourth));
+        assert!(owner.collect());
+        assert_eq!(assert_no_alloc(|| rt.activate()), Some(fourth));
+        assert!(owner.collect());
+        assert!(!owner.collect());
+    }
+    // Synthetic plugin: the declared seven frames are real DSP latency,
+    // not a second contribution of the 64-frame closing signal delay.
+    struct LatentEcho {
+        history: [[f32; 7]; 2],
+        cursor: usize,
+    }
+    impl GraphProcessor for LatentEcho {
+        fn latency(&self) -> u32 {
+            7
+        }
+        fn feedback_contract(&self) -> FeedbackContract {
+            verified_contract()
+        }
+        fn process(&mut self, io: &mut NodeIo<'_>, _: &RtContext) {
+            let dry = io.input(0).unwrap();
+            let wet = io.input(1).unwrap();
+            let frames = io.frames();
+            let mut out = io.output(0).unwrap();
+            for ch in 0..2 {
+                let input = dry.channel(ch).unwrap();
+                let feedback = wet.channel(ch).unwrap();
+                for (i, y) in out.channel_mut(ch).unwrap().iter_mut().enumerate() {
+                    let slot = &mut self.history[ch][(self.cursor + i) % 7];
+                    *y = *slot;
+                    *slot = input[i] + 0.5 * feedback[i];
+                }
+            }
+            self.cursor = (self.cursor + frames) % 7;
+        }
+    }
+
+    #[test]
+    fn rt_feedback_plugin_latency_and_dry_fan_in_are_independent_of_signal_delay() {
+        let mut f = fixture(64, None, false);
+        let (mut b, first, src, sink) = audio_builder(64, None, false, false);
+        let source_id = f.graph.spec().port(src).unwrap().owner();
+        let sink_id = f.graph.spec().port(sink).unwrap().owner();
+        b.connect(&conn(pref(source_id, src), pref(sink_id, sink)));
+        f.graph = validate_feedback(&b.build());
+        let (mut owner, mut rt) = GraphRuntime::new(&config(BLOCK), 2, 2);
+        let mut factory = MockFactory::default();
+        factory.pending.insert(
+            first,
+            Box::new(LatentEcho {
+                history: [[0.; 7]; 2],
+                cursor: 0,
+            }),
+        );
+        let compiled = Compiler::new(config(BLOCK))
+            .compile_feedback(&f.graph, &mut factory, &owner, &f.options)
+            .unwrap();
+        assert_eq!(compiled.plan.total_latency, 7);
+        assert_eq!(
+            compiled
+                .plan
+                .delays
+                .iter()
+                .map(|d| d.delay)
+                .collect::<Vec<_>>(),
+            [64, 7]
+        );
+        owner.publish(compiled).unwrap();
+        let mut offset = 0;
+        let mut reference = [0f32; 256];
+        for i in 7..reference.len() {
+            reference[i] = if i == 7 {
+                1.
+            } else if i >= 71 {
+                0.5 * reference[i - 71]
+            } else {
+                0.
+            };
+        }
+        for n in [3, 57, 17, 1, 63, 64, 51] {
+            let mut dry = [0.; BLOCK];
+            if offset == 0 {
+                dry[0] = 1.;
+            }
+            let got = f.drive(
+                &mut owner,
+                &mut rt,
+                EngineFrame::new(f.options.epoch, offset as u64),
+                &dry[..n],
+            );
+            for i in 0..n {
+                let expected = reference[offset + i] + if offset + i == 7 { 1. } else { 0. };
+                assert_eq!(got[0][i].to_bits(), expected.to_bits());
+                assert_eq!(got[1][i].to_bits(), 0);
+            }
+            offset += n;
+        }
+        assert_eq!(offset, reference.len());
+        assert_eq!(owner.status().snapshot().fault_flags, 0);
+    }
+
+    #[test]
+    fn rt_feedback_retire_pressure_counts_without_crossing_generations() {
+        use ruviform_audio::typed::RuntimeFault;
+        let f = fixture(64, None, false);
+        let (mut owner, mut rt) = GraphRuntime::new(&config(BLOCK), 1, 1);
+        for generation in 1..=6 {
+            f.publish(&mut owner);
+            assert_no_alloc(|| {
+                let input = if generation == 1 { 1. } else { 0. };
+                common::feed(&mut rt, f.src, &[&[input; BLOCK], &[0.; BLOCK]]);
+                rt.process(BLOCK, &RtContext::mint()).unwrap();
+                let out = rt.output_reader(f.sink).unwrap();
+                assert_eq!(&out.data.channel(0).unwrap()[..BLOCK], &[input; BLOCK]);
+            });
+            assert_eq!(owner.generation(), generation);
+            assert_eq!(owner.status().snapshot().active_generation, generation);
+        }
+        owner.collect();
+        let s = owner.status().snapshot();
+        assert_eq!(s.retire_overflows, 1); // five replacements, four retire slots
+        assert_eq!(s.plan_retire_overflows, 14); // 6 × 3 guards, four retire slots
+        assert_eq!(s.stale_commands, 0);
+        assert_eq!(
+            s.fault_flags,
+            RuntimeFault::RetireOverflow as u64 | RuntimeFault::PlanRetireOverflow as u64
+        );
     }
 }
