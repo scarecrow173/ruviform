@@ -4,7 +4,7 @@
 //! This crate is the reference implementation proving the backend
 //! abstraction (Issue #20, ADR `f0fccbd03243:docs/adr/media-io-backend-abstraction.md`):
 //! it implements the boundary's [`Demuxer`] and [`Decoder`] traits on top
-//! of a pure-Rust media backend, while `Muxer`/`Encoder` are exercised
+//! of Symphonia by default, while `Muxer`/`Encoder` are exercised
 //! through capability negotiation — the query half
 //! ([`capabilities`]) reports demux/decode only, and the request half
 //! ([`make_muxer`]/[`make_encoder`]) returns a normalized
@@ -30,16 +30,14 @@
 //!
 //! ## Backend feature scope
 //!
-//! Default backend features only — the royalty-free codec/format set
-//! (WAV/PCM, FLAC, Vorbis/Ogg, Matroska, ADPCM). Container probing is
-//! format-agnostic: whatever the default probe detects gets demuxed and
-//! stream-enumerated; decode succeeds when the registry holds an audio
-//! decoder for the stream's codec. Capability advertisement
-//! ([`capabilities`]) intentionally under-claims: it lists only codecs
-//! the boundary [`CodecId`] registry names *and* the default build
-//! actually registers — ADPCM decodes but is not advertised since the
-//! Ruviform registry has no `Adpcm` variant and claiming `Other` would
-//! over-claim.
+//! The base build uses Symphonia defaults. `mp4` adds container support;
+//! `aac` also enables AAC decoding. Detecting a stream does not imply
+//! that its codec is supported. [`capabilities`] advertises a conservative
+//! subset of the registered codecs.
+//!
+//! `opus-decode` opts into a separate native libopus decoder. It does
+//! not add Opus to [`capabilities`]. Use `UntrimmedOpusDemuxer` for a
+//! selected track; output is untrimmed, canonical 48 kHz PCM only.
 //!
 //! ## Known limitations
 //!

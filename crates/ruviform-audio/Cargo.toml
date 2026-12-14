@@ -1,6 +1,6 @@
 [package]
 name = "ruviform-audio"
-description = "Audio engine: pull-based processing graph, mixer, device-session mediation (Issue #25)"
+description = "Typed audio graph engine, sequential offline rendering and pull-based session compatibility"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

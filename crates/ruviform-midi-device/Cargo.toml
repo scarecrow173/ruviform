@@ -1,6 +1,6 @@
 [package]
 name = "ruviform-midi-device"
-description = "OS MIDI input device adapter for Ruviform (midi_input port implementation; WinMM backend on Windows)"
+description = "MIDI input and output ports with WinMM and opt-in Windows MIDI Services for isolated virtual pairs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
