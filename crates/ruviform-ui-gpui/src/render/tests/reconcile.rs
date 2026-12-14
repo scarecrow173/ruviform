@@ -136,3 +136,95 @@ fn only_the_live_gesture_survives_spec_updates(cx: &mut TestAppContext) {
         );
     }
 }
+
+/// A selectable tab becoming spec-driven must not keep its old focus
+/// handle, even though the key and component type are unchanged.
+#[gpui::test]
+fn revoking_tab_selection_drops_focus_without_emitting(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| {
+        RvfView::new(host_with_selectable_tabs(), ViewPalette::fallback(), |_| {
+            panic!("unexpected selection")
+        })
+    });
+    cx.run_until_parked();
+    let key = ComponentKey::from("mixer_tabs");
+    cx.update(|window, app| {
+        window.focus(&view.read(app).tab_focus[&key]);
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        assert_eq!(view.read(app).focused_tab_key(window), Some(key.clone()));
+        view.update(app, |v, cx| {
+            let mut spec = v.host.spec().unwrap().clone();
+            let ComponentSpec::Tabs(tabs) = &mut spec.root else {
+                panic!()
+            };
+            tabs.selection = None;
+            v.update_spec(spec, cx).unwrap();
+            assert!(!v.tab_focus.contains_key(&key));
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        let v = view.read(app);
+        assert_eq!(v.focused_tab_key(window), None);
+        let ComponentSpec::Tabs(tabs) = &v.host.spec().unwrap().root else {
+            panic!()
+        };
+        assert_eq!(tabs.active, 0);
+    });
+}
+
+#[gpui::test]
+fn input_survives_label_changes_but_not_a_kind_swap(cx: &mut TestAppContext) {
+    let name = ComponentKey::from("draft");
+    let input = |label: &str| {
+        tree(vec![ComponentSpec::Input(InputSpec {
+            key: name.clone(),
+            label: label.to_owned(),
+            target: "doc".into(),
+            action: "save".into(),
+            param: "title".into(),
+            value: ruviform_ui::view::InputValueSpec::Text,
+            visual: ComponentVisualState::default(),
+            a11y: A11ySpec::default(),
+        })])
+    };
+    let mut host = host_with_fader();
+    host.update(input("Title"), host.generation()).unwrap();
+    host.drain_events();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        RvfView::new(host, ViewPalette::fallback(), |_| {
+            panic!("unexpected submit")
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        view.update(app, |v, cx| {
+            window.focus(&v.inputs[&name].focus);
+            v.replace_text_in_range(None, "漢", window, cx);
+            v.replace_and_mark_text_in_range(None, "字", None, window, cx);
+            v.update_spec(input("Renamed"), cx).unwrap();
+            assert_eq!(v.inputs[&name].text, "漢字");
+            assert!(v.inputs[&name].marked_start.is_some());
+        });
+    });
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        v.update_spec(tree(vec![label("draft")]), cx).unwrap();
+        assert!(!v.inputs.contains_key(&name));
+    });
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        v.update_spec(input("New"), cx).unwrap();
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        let v = view.read(app);
+        assert_eq!(v.focused_input_key(window), None);
+        assert_eq!(v.inputs[&name].text, "");
+        assert_eq!(v.inputs[&name].marked_start, None);
+    });
+}
