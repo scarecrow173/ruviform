@@ -78,6 +78,7 @@ mod error;
 mod isobmff;
 mod map;
 mod source;
+mod wav_observation;
 
 pub use borrowed::with_borrowed_demuxer;
 pub use decoder::SymphoniaDecoder;
@@ -188,6 +189,25 @@ pub fn capabilities() -> Capabilities {
 pub fn open_demuxer(source: impl MediaSource + 'static) -> Result<SymphoniaDemuxer> {
     let mut source = source;
     let container_observation = isobmff::observe_source(&mut source);
+    open_probed(source, container_observation)
+}
+
+/// Observe classic RIFF declaration facts without reading PCM payloads in
+/// the structural pass. Non-WAVE input retains the usual MP4 observation.
+/// Non-RT: seeks and allocates bounded chunk metadata before ordinary probing.
+///
+/// # Errors
+/// Failure to restore the source position or an ordinary demux probe failure.
+pub fn open_demuxer_with_wav_observation(
+    mut source: impl MediaSource + 'static,
+) -> Result<SymphoniaDemuxer> {
+    let obs = wav_observation::observe(&mut source)?;
+    open_probed(source, obs)
+}
+fn open_probed(
+    source: impl MediaSource + 'static,
+    container_observation: ruviform_media_core::Fact<ruviform_media_io::ContainerObservation>,
+) -> Result<SymphoniaDemuxer> {
     let sniffed = std::sync::Arc::new(std::sync::Mutex::new(Sniffed::new()));
     let adapter = SourceAdapter::new(Box::new(source));
     // Capture the construction-time seekability probe before the

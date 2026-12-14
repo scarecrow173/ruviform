@@ -46,6 +46,8 @@ pub enum ContainerFactProvenance {
 pub enum ContainerObservation {
     /// ISO Base Media File Format observation (`.mp4`/`.mov`/`.m4a`).
     Isobmff(IsobmffObservation),
+    /// Opt-in classic RIFF WAVE observations, including unknown chunk positions.
+    Wav(WavObservation),
 }
 
 /// ISOBMFF `ftyp` brand declaration.
@@ -438,4 +440,132 @@ pub struct IsobmffTrackFacts {
     /// tables are `Malformed`; tables over the observation budget are
     /// `Unsupported`.
     pub sample_table: Fact<IsobmffSampleTable>,
+}
+
+/// Classic RIFF WAVE structural facts. Non-RT; no sample values retained.
+/// Declared: RIFF/chunk sizes, IDs, format and extension fields.
+/// Derived: absolute byte positions, data index and frame count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WavObservation {
+    /// Existing observation contract version.
+    pub semantics_version: u32,
+    /// Declared 32-bit RIFF size, excluding signature and size.
+    pub riff_size: u32,
+    /// Every chunk in file order, including unknown raw IDs.
+    pub chunks: Vec<WavChunk>,
+    /// Raw common fields (not inferred from a decoder).
+    pub format: WavFormat,
+    /// Declared WAVEFORMATEXTENSIBLE fields and inferred role status.
+    pub extensible: Fact<ExtensibleFacts>,
+    /// Derived zero-based index into the ordered chunk list.
+    pub data_index: usize,
+    /// Derived per-channel frame count, never a replacement for a declaration.
+    pub frame_count: Fact<u64>,
+}
+/// A declared RIFF chunk and its derived absolute range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WavChunk {
+    /// Raw four-byte identifier, not necessarily UTF-8.
+    pub id: [u8; 4],
+    /// Offset of the ID.
+    pub header_offset: u64,
+    /// Offset of the payload.
+    pub body_offset: u64,
+    /// Exclusive end including the optional alignment byte.
+    pub padded_end: u64,
+    /// Declared body size, excluding pad.
+    pub size: u32,
+}
+/// Common first sixteen bytes of a WAV fmt body, unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WavFormat {
+    /// Original numeric format tag.
+    pub tag: u16,
+    /// Declared channel count.
+    pub channels: u16,
+    /// Sample frames per second.
+    pub sample_rate: u32,
+    /// Bytes per second.
+    pub byte_rate: u32,
+    /// Bytes per interleaved frame for PCM.
+    pub block_align: u16,
+    /// Container bits per sample.
+    pub bits_per_sample: u16,
+}
+/// Full 16-byte GUID classification, not only its first word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Subformat {
+    /// Integer PCM.
+    Pcm,
+    /// IEEE floating point.
+    IeeeFloat,
+    /// Only raw facts are available.
+    Other,
+}
+/// Evidence for file speaker order, not a decoder or device report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OrderStatus {
+    /// All declared roles have a supported, unique file index.
+    Declared,
+    /// Mask was zero.
+    Unspecified,
+    /// Set-bit count disagrees with the declared channel count.
+    Conflict,
+    /// At least one role has no supported RF counterpart.
+    UnsupportedBits,
+}
+/// Unmodified declarations from a WAVEFORMATEXTENSIBLE header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtensibleFacts {
+    /// Full wire GUID in little-endian file order.
+    pub raw_guid_le: [u8; 16],
+    /// Storage width, independent of precision.
+    pub container_bits: u16,
+    /// Declared precision; do not shift samples a second time.
+    pub valid_bits: u16,
+    /// Raw WAVE speaker mask, distinct from an RF layout.
+    pub channel_mask: u32,
+    /// Declared channel count.
+    pub channels: u16,
+    /// Subformat inferred only from an exact GUID match.
+    pub kind: Subformat,
+    /// Role evidence from the original mask, not the decoded layout.
+    pub order: OrderStatus,
+}
+impl ExtensibleFacts {
+    /// Strict mapping of one file channel to a decoded speaker role. File and
+    /// RF channel indices follow their respective ascending mask bit orders.
+    /// No remapping is applied to sample buffers.
+    ///
+    /// # Errors
+    /// Out-of-range index, unknown subformat, ambiguous declaration or layout mismatch.
+    pub fn checked_role(
+        self,
+        file_index: u16,
+        decoded: ruviform_audio_core::ChannelLayout,
+    ) -> crate::Result<ruviform_audio_core::SpeakerMask> {
+        use crate::{Error, ErrorKind};
+        use ruviform_audio_core::SpeakerMask;
+        if file_index >= self.channels {
+            return Err(Error::from_kind(ErrorKind::InvalidValue));
+        }
+        let unsupported = || Error::from_kind(ErrorKind::Unsupported);
+        let raw = self.channel_mask;
+        let mapped = (raw & 0x3f) | ((raw & 0x600) >> 3);
+        if self.kind == Subformat::Other
+            || self.order != OrderStatus::Declared
+            || raw & !0x63f != 0
+            || raw.count_ones() != u32::from(self.channels)
+            || mapped != decoded.speaker_mask().bits()
+        {
+            return Err(unsupported());
+        }
+        let bit = (0..8)
+            .filter(|i| mapped & (1 << i) != 0)
+            .nth(usize::from(file_index))
+            .ok_or_else(unsupported)?;
+        Ok(SpeakerMask::from_bits(1 << bit))
+    }
 }
