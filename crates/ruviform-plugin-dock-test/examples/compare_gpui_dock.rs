@@ -14,7 +14,12 @@ use ruviform_plugin_dock_test::real_catalog::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fs, path::Path, process::ExitCode};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::ExitCode,
+};
 
 type Result<T> = std::result::Result<T, String>;
 fn require(ok: bool, what: &str) -> Result<()> {
@@ -44,7 +49,7 @@ struct Lane {
     evidence: [u8; 32],
     geometry: Value,
     assisted: bool,
-    idle: bool,
+    idle: Option<[u64; 3]>,
 }
 
 fn step<'a>(observed: &'a Value, name: &str) -> Result<&'a Value> {
@@ -101,7 +106,7 @@ fn redock(observed: &Value, clap: bool) -> Result<()> {
     )
 }
 
-fn idle_measured(observed: &Value, color: &str) -> Result<bool> {
+fn idle_measured(observed: &Value, color: &str) -> Result<Option<[u64; 3]>> {
     let records = observed["steps"]
         .as_array()
         .ok_or("missing visibility steps")?
@@ -109,14 +114,18 @@ fn idle_measured(observed: &Value, color: &str) -> Result<bool> {
         .filter(|s| s["step"] == "idle_screen")
         .collect::<Vec<_>>();
     if records.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     require(
         records.len() == 3,
         "expected exactly three idle measurements",
     )?;
-    let original = records[0]["area"].as_u64();
-    for (row, phase) in records.into_iter().zip(["before", "hidden", "shown"]) {
+    let mut areas = [0; 3];
+    for (i, (row, phase)) in records
+        .into_iter()
+        .zip(["before", "hidden", "shown"])
+        .enumerate()
+    {
         require(
             row["phase"] == phase
                 && row["color"] == color
@@ -128,6 +137,7 @@ fn idle_measured(observed: &Value, color: &str) -> Result<bool> {
             .as_u64()
             .filter(|n| *n > 0)
             .ok_or("empty idle rectangle")?;
+        areas[i] = area;
         let count = row["inside"]
             .as_u64()
             .filter(|n| *n <= area)
@@ -145,14 +155,14 @@ fn idle_measured(observed: &Value, color: &str) -> Result<bool> {
         )?;
         if phase == "hidden" {
             require(
-                Some(area) == original && count == 0,
+                area == areas[0] && count == 0,
                 "stale pixels in the old editor rectangle",
             )?;
         } else {
             require(count >= area.div_ceil(2), "insufficient visible pixels")?;
         }
     }
-    Ok(true)
+    Ok(Some(areas))
 }
 
 fn unassisted(observed: &Value, steps: &[Value]) -> bool {
@@ -255,8 +265,10 @@ fn validate_case(row: &Value, decl: &RealCatalogRow, run: &str, context: &Contex
     )?;
     require(
         env["scale_factor"].as_f64().map(f64::to_bits) == Some(context.scale)
-            && env["gpui_disable_direct_composition"].is_null(),
-        "mixed scale or DComp override",
+            && env
+                .get("gpui_disable_direct_composition")
+                .is_some_and(Value::is_null),
+        "mixed scale or missing/overridden DComp state",
     )?;
     require(
         row["verdict"] == "pass",
@@ -309,7 +321,10 @@ fn lane(data: &str, run: &str, catalog: &[RealCatalogRow]) -> Result<Lane> {
     let mut artifact = None;
     let mut geometry = Value::Null;
     let mut assisted = false;
-    let mut idle = false;
+    let mut idle = None;
+    // Re-exporting a ledger with CRLF, shuffled rows or a fresh run note
+    // cannot turn the same observations into an independent capture.
+    let mut observations = BTreeMap::new();
     for item in lines {
         let row = item?;
         let case = row["case"].as_str().ok_or("missing case")?;
@@ -340,21 +355,23 @@ fn lane(data: &str, run: &str, catalog: &[RealCatalogRow]) -> Result<Lane> {
             )
             .map_err(|e| format!("{case}: {e}"))?;
         }
-        if case == "real-dcomp-pixel"
-            || case == "real-clap-dcomp-pixel"
-            || case == "real-dcomp-rasterfix"
+        if case.ends_with("dcomp-pixel") {
+            geometry = env["window_identities"][0]["geometry"].clone();
+            require(
+                geometry["width"].as_f64().is_some_and(|w| w > 0.)
+                    && geometry["height"].as_f64().is_some_and(|h| h > 0.)
+                    && geometry["scale_factor"].as_f64() == Some(scale),
+                "missing pixel window placement",
+            )?;
+            let steps = row["observed"]["steps"].as_array().ok_or("missing steps")?;
+            assisted = !unassisted(&row["observed"], steps);
+        }
+        // Non-editor probes may omit the fixture. Never silently mix
+        // another binary into resize, redock, input or visibility rows.
+        if case.contains("-editor-")
+            || case.contains("-dcomp-")
+            || env.get("plugin_artifact").is_some()
         {
-            if case.ends_with("dcomp-pixel") {
-                geometry = env["window_identities"][0]["geometry"].clone();
-                require(
-                    geometry["width"].as_f64().is_some_and(|w| w > 0.)
-                        && geometry["height"].as_f64().is_some_and(|h| h > 0.)
-                        && geometry["scale_factor"].as_f64() == Some(scale),
-                    "missing pixel window placement",
-                )?;
-                let steps = row["observed"]["steps"].as_array().ok_or("missing steps")?;
-                assisted = !unassisted(&row["observed"], steps);
-            }
             let fixture = &env["plugin_artifact"];
             let id = digest(&fixture["sha256"], 64)?;
             require(
@@ -363,12 +380,21 @@ fn lane(data: &str, run: &str, catalog: &[RealCatalogRow]) -> Result<Lane> {
                 "wrong/mixed editor binary",
             )?;
         }
+        let mut observation = row["observed"].clone();
+        observation.sort_all_objects();
+        let bytes = serde_json::to_vec(&observation).map_err(|err| err.to_string())?;
+        observations.insert(decl.case, Sha256::digest(bytes));
+    }
+    let mut evidence = Sha256::new();
+    evidence.update(run.as_bytes());
+    for hash in observations.values() {
+        evidence.update(hash);
     }
     require(pending.is_empty(), &format!("missing cases: {pending:?}"))?;
     Ok(Lane {
         context: context.ok_or("empty lane")?,
         artifact: artifact.ok_or("missing editor")?,
-        evidence: Sha256::digest(data.as_bytes()).into(),
+        evidence: evidence.finalize().into(),
         geometry,
         assisted,
         idle,
@@ -400,6 +426,8 @@ impl Pair {
         self.vst.context == other.vst.context
             && self.vst.geometry == other.vst.geometry
             && self.clap.geometry == other.clap.geometry
+            && self.vst.idle == other.vst.idle
+            && self.clap.idle == other.clap.idle
             && self.vst.artifact == other.vst.artifact
             && self.clap.artifact == other.clap.artifact
     }
@@ -417,7 +445,9 @@ fn compare(a1: Result<Pair>, b: Result<Pair>, a2: Result<Pair>) -> Result<&'stat
         "topmost or layered intervention; not an unassisted comparison",
     )?;
     require(
-        [&a1, &b, &a2].iter().all(|p| p.vst.idle && p.clap.idle),
+        [&a1, &b, &a2]
+            .iter()
+            .all(|p| p.vst.idle.is_some() && p.clap.idle.is_some()),
         "idle hide/show measurements missing",
     )?;
     let distinct = [&a1, &b, &a2]
@@ -463,7 +493,7 @@ mod tests {
     fn rows(run: &str, catalog: &[RealCatalogRow], nonce: &str) -> Vec<Value> {
         let sha = "a".repeat(40);
         let mut out = vec![
-            json!({"type":"run","run_id":run,"os":"windows","lane":"test-ui-plugin-dock-real","repo":{"sha":sha},"arch":"x86_64","nonce":nonce}),
+            json!({"type":"run","run_id":run,"os":"windows","lane":"test-ui-plugin-dock-real","repo":{"sha":sha},"arch":"x86_64"}),
         ];
         for d in catalog {
             let color = if d.case.starts_with("real-clap-") {
@@ -472,6 +502,7 @@ mod tests {
                 "green"
             };
             let mut observed = json!({
+                "measurement_nonce":nonce,
                 "screen_pixels":{(format!("{color}_observed")):true},
                 "steps":[
                     {"step":"occlusion_hit_test","hwnd":9,"points":[{"hwnd":9}]},
@@ -487,7 +518,7 @@ mod tests {
                 observed["steps"]=json!(["before","hidden","shown"].map(|phase|json!({"step":"idle_screen","phase":phase,"color":color,"backend":"win32-bitblt-screen","verdict":"pass","attempts":2,"consecutive":2,"area":4,"inside":if phase=="hidden"{0}else{3},"outside":0})));
             }
             out.push(json!({"type":"case","case":d.case,"run_id":run,"scenario":d.scenario,"driver":"real-os","verdict":"pass","observed":observed,"required":d.required,"capabilities":d.required,
-            "environment":{"display_adapters":{"supported":true,"truncated":false,"adapters":["fixture"]},"window_identities":[{"geometry":{"width":2,"height":2,"scale_factor":1.0}}],"os":"windows","arch":"x86_64","repo_sha":sha,"scale_factor":1.0,"environment_kind":"real-window","plugin_artifact":{"sha256":"c".repeat(64),"name":"test_editor"}}}));
+            "environment":{"gpui_disable_direct_composition":null,"display_adapters":{"supported":true,"truncated":false,"adapters":["fixture"]},"window_identities":[{"geometry":{"width":2,"height":2,"scale_factor":1.0}}],"os":"windows","arch":"x86_64","repo_sha":sha,"scale_factor":1.0,"environment_kind":"real-window","plugin_artifact":{"sha256":"c".repeat(64),"name":"test_editor"}}}));
         }
         out
     }
@@ -609,8 +640,61 @@ mod tests {
             assert!(vst(&ledger).is_err());
         }
         let mut legacy = pair("a2").unwrap();
-        legacy.vst.idle = false;
+        legacy.vst.idle = None;
         assert!(compare(pair("a1"), pair("b"), Ok(legacy)).is_err());
+    }
+    #[test]
+    fn missing_dcomp_receipt_or_mixed_visibility_fixture_is_not_a_valid_control() {
+        let base = rows(RUN_ID, REAL_CATALOG, "a");
+        let mut missing = base.clone();
+        missing[1]["environment"]
+            .as_object_mut()
+            .unwrap()
+            .remove("gpui_disable_direct_composition");
+        assert!(vst(&missing).is_err());
+        for fixture in [
+            Value::Null,
+            json!({"name":"test_editor","sha256":"e".repeat(64)}),
+        ] {
+            let mut altered = base.clone();
+            let visibility = altered
+                .iter_mut()
+                .find(|r| r["case"] == "real-editor-visibility")
+                .unwrap();
+            visibility["environment"]["plugin_artifact"] = fixture;
+            assert!(vst(&altered).is_err());
+        }
+    }
+    #[test]
+    fn changing_metadata_row_order_and_line_endings_does_not_make_a_fresh_capture() {
+        let mut ledger = rows(CLAP_RUN_ID, REAL_CLAP_CATALOG, "a1");
+        ledger[0]["note"] = json!("B");
+        ledger[1..].reverse();
+        let encoded = encode(&ledger).replace('\n', "  \r\n");
+        let mut b = pair("b").unwrap();
+        b.clap = lane(&encoded, CLAP_RUN_ID, REAL_CLAP_CATALOG).unwrap();
+        assert!(
+            compare(pair("a1"), Ok(b), pair("a2"))
+                .unwrap_err()
+                .contains("reused ledger")
+        );
+    }
+    #[test]
+    fn equal_pixel_window_does_not_prove_equal_idle_editor_size() {
+        let mut ledger = rows(RUN_ID, REAL_CATALOG, "b");
+        let visibility = ledger
+            .iter_mut()
+            .find(|r| r["case"] == "real-editor-visibility")
+            .unwrap();
+        visibility["observed"]["steps"][2]["area"] = json!(1);
+        visibility["observed"]["steps"][2]["inside"] = json!(1);
+        let mut b = pair("b").unwrap();
+        b.vst = vst(&ledger).unwrap();
+        assert!(
+            compare(pair("a1"), Ok(b), pair("a2"))
+                .unwrap_err()
+                .contains("inputs differ")
+        );
     }
     #[test]
     fn candidate_alone_cannot_recommend_a_pin_change() {
