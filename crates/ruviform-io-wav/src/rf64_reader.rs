@@ -1,9 +1,12 @@
-//! Bounded non-RT RF64 input. One ds64, one PCM or float fmt16, one data.
+//! Bounded non-RT RF64 input. One ds64, one fmt16 or extensible fmt, one data.
 //! No format probing fallback, PCM conversion or inferred duration.
 use crate::{BextTiming, observe_bext_timing};
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_media_core::{Fact, StreamId, TickTimestamp};
-use ruviform_media_io::{Error, ErrorKind, MediaSource, Packet, PacketFlags, Result};
+use ruviform_media_io::{
+    Error, ErrorKind, ExtensibleFacts, MediaSource, Packet, PacketFlags, Result, Subformat,
+    WavFormat,
+};
 use std::io::{Read, Seek, SeekFrom};
 
 /// Source declarations and derived geometry. Absolute positions refer to
@@ -19,6 +22,9 @@ pub struct Rf64Facts {
     pub data_size: u64,
     /// Raw ds64 count. Zero means unspecified.
     pub sample_count: u64,
+    /// Extensible file declarations. The container width, not valid bits,
+    /// determines packet storage. No decoder or device mapping is implied.
+    pub extensible: Fact<ExtensibleFacts>,
     /// Validated file rate, layout and sample encoding.
     pub format: AudioFormat,
     /// Interleaved bytes per sample frame.
@@ -67,47 +73,57 @@ fn jump(s: &mut impl Seek, pos: u64) -> Result<()> {
     }
     Ok(())
 }
-fn read_format(s: &mut impl Read, size: u64) -> Result<(AudioFormat, u16)> {
-    if size < 16 {
-        return Err(invalid());
-    }
-    if size != 16 {
-        return Err(unsupported());
-    }
-    let tag = u16::from_le_bytes(read(s)?);
-    let channels = u16::from_le_bytes(read(s)?);
-    let rate = u32::from_le_bytes(read(s)?);
-    let bytes = u32::from_le_bytes(read(s)?);
-    let align = u16::from_le_bytes(read(s)?);
-    let bits = u16::from_le_bytes(read(s)?);
-    let layout = match channels {
-        0 => return Err(invalid()),
-        1 => ChannelLayout::Mono,
-        2 => ChannelLayout::Stereo,
+struct Directory {
+    start: u64,
+    riff_size: u64,
+    data_size: u64,
+    sample_count: u64,
+    data_start: u64,
+    format: WavFormat,
+    extensible: Fact<ExtensibleFacts>,
+    timing: Vec<(u64, u64)>,
+}
+fn pcm_format(f: WavFormat, ext: Fact<ExtensibleFacts>) -> Result<AudioFormat> {
+    let (tag, layout) = match ext {
+        Fact::NotDeclared => (
+            f.tag,
+            match f.channels {
+                0 => return Err(invalid()),
+                1 => ChannelLayout::Mono,
+                2 => ChannelLayout::Stereo,
+                _ => return Err(unsupported()),
+            },
+        ),
+        Fact::Known(e) => (
+            match e.kind {
+                Subformat::Pcm => 1,
+                Subformat::IeeeFloat => 3,
+                _ => return Err(unsupported()),
+            },
+            e.declared_layout()?,
+        ),
+        Fact::Malformed => return Err(invalid()),
         _ => return Err(unsupported()),
     };
-    let sample_format = match (tag, bits) {
+    let sample_format = match (tag, f.bits_per_sample) {
         (1, 8) => SampleFormat::U8,
         (1, 16) => SampleFormat::S16,
         (1, 24) => SampleFormat::S24,
         (1, 32) => SampleFormat::S32,
         (3, 32) => SampleFormat::F32,
+        (3, 64) if f.tag == 0xfffe => SampleFormat::F64,
         _ => return Err(unsupported()),
     };
-    if align != channels * (bits / 8) || rate.checked_mul(u32::from(align)) != Some(bytes) {
+    if !f.pcm_geometry_valid() {
         return Err(invalid());
     }
-    let sample_rate = SampleRate::new(rate).map_err(|_| invalid())?;
-    Ok((
-        AudioFormat {
-            sample_rate,
-            layout,
-            sample_format,
-        },
-        align,
-    ))
+    Ok(AudioFormat {
+        sample_rate: SampleRate::new(f.sample_rate).map_err(|_| invalid())?,
+        layout,
+        sample_format,
+    })
 }
-fn scan(s: &mut impl MediaSource) -> Result<Rf64Facts> {
+fn directory(s: &mut impl MediaSource) -> Result<Directory> {
     let start = s.stream_position().map_err(io)?;
     let end = s.seek(SeekFrom::End(0)).map_err(io)?;
     jump(s, start)?;
@@ -176,13 +192,59 @@ fn scan(s: &mut impl MediaSource) -> Result<Rf64Facts> {
         match &id {
             b"ds64" => return Err(invalid()),
             b"fmt " if fmt.is_some() => return Err(invalid()),
-            b"fmt " => fmt = Some(read_format(s, len)?),
+            b"fmt " => {
+                if len < 16 {
+                    return Err(invalid());
+                }
+                let f = WavFormat::from_fmt16(read(s)?);
+                if f.tag != 0xfffe && len != 16 {
+                    return Err(unsupported());
+                }
+                fmt = Some((f, f.read_extensible_fmt(s, len).map_err(read_error)?));
+            }
             b"bext" if timing.len() < 2 => timing.push((body, len)),
             _ => (),
         }
     }
-    let (format, block_align) = fmt.ok_or_else(invalid)?;
-    let data_start = data.ok_or_else(invalid)?;
+    let (format, extensible) = fmt.ok_or_else(invalid)?;
+    Ok(Directory {
+        start,
+        riff_size,
+        data_size,
+        sample_count,
+        data_start: data.ok_or_else(invalid)?,
+        format,
+        extensible,
+        timing,
+    })
+}
+
+/// Inspect file declarations without requiring a supported PCM format or
+/// inferring speaker roles. Non-RT. Validates RF64 chunk bounds, not decoded
+/// geometry, sample count or playable layout. Restores the original position.
+///
+/// # Errors
+/// Unsupported directory profile, malformed structure, bounds or I/O failure.
+pub fn observe_rf64_format(s: &mut impl MediaSource) -> Result<(WavFormat, Fact<ExtensibleFacts>)> {
+    let start = s.stream_position().map_err(io)?;
+    let result = directory(s);
+    jump(s, start)?;
+    result.map(|d| (d.format, d.extensible))
+}
+
+fn scan(s: &mut impl MediaSource) -> Result<Rf64Facts> {
+    let Directory {
+        start,
+        riff_size,
+        data_size,
+        sample_count,
+        data_start,
+        format: f,
+        extensible,
+        timing,
+    } = directory(s)?;
+    let format = pcm_format(f, extensible)?;
+    let block_align = f.block_align;
     if !data_size.is_multiple_of(u64::from(block_align)) {
         return Err(invalid());
     }
@@ -197,6 +259,7 @@ fn scan(s: &mut impl MediaSource) -> Result<Rf64Facts> {
         riff_size,
         data_size,
         sample_count,
+        extensible,
         format,
         block_align,
         data_start,
