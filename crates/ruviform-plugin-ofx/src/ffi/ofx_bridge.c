@@ -915,6 +915,36 @@ static void stage_free(void *p) {
 #endif
 }
 
+/* Validate every required argument before crossing into the plug-in.
+ * Caller retains both property sets on all paths. */
+static OfxStatus render_args(RvEffect *i, RvPropsObj *inb, RvPropsObj *inr,
+                             double time) {
+    const double fr[2] = {time, time}, rs[2] = {1.0, 1.0};
+    const int rw[4] = {0, 0, (int)i->w, (int)i->h};
+    OfxStatus st;
+
+    st = rv_po_setn(inb, kOfxImageEffectPropFrameRange, RV_PT_DOUBLE, 2,
+                    NULL, fr, NULL, NULL);
+    if (st != kOfxStatOK) return st;
+    st = rv_po_set(inb, kOfxImageEffectPropFrameStep, RV_PT_DOUBLE, 0, 0, 1.0, NULL, NULL);
+    if (st != kOfxStatOK) return st;
+    st = rv_po_setn(inb, kOfxImageEffectPropRenderScale, RV_PT_DOUBLE, 2,
+                    NULL, rs, NULL, NULL);
+    if (st != kOfxStatOK) return st;
+    st = rv_po_set(inb, kOfxPropIsInteractive, RV_PT_INT, 0, 0, 0, NULL, NULL);
+    if (st != kOfxStatOK) return st;
+    st = rv_po_set(inr, kOfxPropTime, RV_PT_DOUBLE, 0, 0, time, NULL, NULL);
+    if (st != kOfxStatOK) return st;
+    st = rv_po_setn(inr, kOfxImageEffectPropRenderWindow, RV_PT_INT, 4,
+                    rw, NULL, NULL, NULL);
+    if (st != kOfxStatOK) return st;
+    st = rv_po_setn(inr, kOfxImageEffectPropRenderScale, RV_PT_DOUBLE, 2,
+                    NULL, rs, NULL, NULL);
+    if (st != kOfxStatOK) return st;
+    return rv_po_set(inr, kOfxImageEffectPropFieldToRender, RV_PT_STRING, 0,
+                     0, 0, kOfxImageFieldNone, NULL);
+}
+
 int rv_ofx_instance_render(void *eff, const unsigned char *src,
                            size_t src_stride, unsigned char *dst,
                            size_t dst_stride, double time) {
@@ -925,8 +955,6 @@ int rv_ofx_instance_render(void *eff, const unsigned char *src,
     OfxStatus st;
     RvPropsObj *inb = NULL, *inr = NULL;
     size_t stride, row_bytes, bytes, y;
-    double fr[2], rs[2];
-    int rw[4];
     if (rv_lock()) return (int)kOfxStatFailed;
     i = eff_of(eff);
     if (!i || !i->is_instance || !i->created || i->destroyed || i->quarantined ||
@@ -973,20 +1001,9 @@ int rv_ofx_instance_render(void *eff, const unsigned char *src,
         if (!inb || !inr) st = kOfxStatErrMemory;
     }
     if (st == kOfxStatOK) {
-        fr[0] = time; fr[1] = time; rs[0] = 1.0; rs[1] = 1.0;
-        rw[0] = 0; rw[1] = 0; rw[2] = (int)i->w; rw[3] = (int)i->h;
-        rv_po_setn(inb, kOfxImageEffectPropFrameRange, RV_PT_DOUBLE, 2,
-                   NULL, fr, NULL, NULL);
-        rv_po_setn(inb, kOfxImageEffectPropRenderScale, RV_PT_DOUBLE, 2,
-                   NULL, rs, NULL, NULL);
-        rv_po_set(inb, kOfxPropIsInteractive, RV_PT_INT, 0, 0, 0, NULL, NULL);
-        rv_po_set(inr, kOfxPropTime, RV_PT_DOUBLE, 0, 0, time, NULL, NULL);
-        rv_po_setn(inr, kOfxImageEffectPropRenderWindow, RV_PT_INT, 4,
-                   rw, NULL, NULL, NULL);
-        rv_po_setn(inr, kOfxImageEffectPropRenderScale, RV_PT_DOUBLE, 2,
-                   NULL, rs, NULL, NULL);
-        rv_po_set(inr, kOfxImageEffectPropFieldToRender, RV_PT_STRING, 0,
-                  0, 0, kOfxImageFieldNone, NULL);
+        st = render_args(i, inb, inr, time);
+    }
+    if (st == kOfxStatOK) {
         rv_unlock();
         st = call_action(raw, kOfxImageEffectActionBeginSequenceRender,
                          (void *)itok, (void *)(uintptr_t)inb->tok, NULL);

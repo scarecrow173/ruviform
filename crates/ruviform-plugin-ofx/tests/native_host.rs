@@ -138,6 +138,7 @@ mod fixture_ffi {
         read_gain: ReadGain,
         created_gain: CreatedGain,
         last_render_time: LastRenderTime,
+        sequence: LastRenderTime,
         last_rowbytes: LastRowBytes,
         src_corners: SrcCorners,
     }
@@ -162,6 +163,9 @@ mod fixture_ffi {
                 let last_render_time = *library
                     .get(b"ofx_fixture_last_render_time\0")
                     .expect("render time export");
+                let sequence = *library
+                    .get(b"ofx_fixture_sequence\0")
+                    .expect("sequence export");
                 let last_rowbytes = *library
                     .get(b"ofx_fixture_last_rowbytes\0")
                     .expect("rowbytes export");
@@ -176,6 +180,7 @@ mod fixture_ffi {
                     read_gain,
                     created_gain,
                     last_render_time,
+                    sequence,
                     last_rowbytes,
                     src_corners,
                 }
@@ -219,6 +224,13 @@ mod fixture_ffi {
             // SAFETY: output is a live double and the host DLL is live.
             assert_eq!(unsafe { (self.last_render_time)(&raw mut value) }, 0);
             value
+        }
+
+        pub fn sequence(&self) -> [f64; 6] {
+            let mut values = [f64::NAN; 6];
+            // SAFETY: six writable doubles as required by the loaded fixture.
+            assert_eq!(unsafe { (self.sequence)(values.as_mut_ptr()) }, 0);
+            values
         }
 
         pub fn last_rowbytes(&self) -> (i32, i32) {
@@ -854,7 +866,7 @@ fn render_bracket_maps_frames_and_time_bottom_left() {
         ]
     );
     assert_eq!(fixture.last_rowbytes(), (-16, -16));
-    assert_eq!(fixture.last_render_time(), 0.5);
+    assert!((fixture.last_render_time() - 15_000.0 / 1001.0).abs() < 1e-12);
 
     // Transactional ordering: clip-pref revalidation precedes one
     // Begin -> Render -> End bracket per call.
@@ -1099,3 +1111,6 @@ fn render_rejects_float_depth_offer_and_recovers() {
     drop(library);
     drop(host);
 }
+
+#[path = "native_host/effect_time.rs"]
+mod effect_time;

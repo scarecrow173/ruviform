@@ -48,7 +48,10 @@ enum FixtureMode {
     FX_FAIL_BEGIN_RENDER = 1 << 15,
     FX_FAIL_RENDER = 1 << 16,
     FX_FAIL_END_RENDER = 1 << 17,
-    FX_REPLY_DEFAULT_BRACKET = 1 << 18
+    FX_REPLY_DEFAULT_BRACKET = 1 << 18,
+    FX_DEFAULT_BEGIN = 1 << 19,
+    FX_DEFAULT_END = 1 << 20,
+    FX_DEFAULT_RENDER = 1 << 21
 };
 
 enum FixtureProbe {
@@ -71,6 +74,8 @@ FIXTURE_EXPORT int ofx_fixture_created_gain(double *value);
  * rowBytes the host exposed on Source/Output images, and the Source
  * pixels at image coords (0,0) (1,0) (0,1) (1,1)   16 bytes. */
 FIXTURE_EXPORT int ofx_fixture_last_render_time(double *time);
+/* Begin [min, max, step] followed by End [min, max, step]. */
+FIXTURE_EXPORT int ofx_fixture_sequence(double values[6]);
 FIXTURE_EXPORT int ofx_fixture_last_rowbytes(int *src, int *dst);
 FIXTURE_EXPORT int ofx_fixture_src_corners(unsigned char rgba16[16]);
 
