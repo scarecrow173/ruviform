@@ -11,6 +11,8 @@
 //! Fixed literal vectors live in `tests/` — they pin both the
 //! generators and these oracle implementations against known values.
 
+pub mod loopback;
+
 use ruviform_audio_core::{NonFinitePolicy, NonFiniteSampleKind, NonFiniteSampleLocation};
 use ruviform_media_core::{
     ClockEpochId, EngineFrame, LoopOccurrence, MediaTime, MidiEvent, TimeBase,
