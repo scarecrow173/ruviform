@@ -60,7 +60,7 @@ index eb10f3f..0a75ad3 100644
                  win.dispatch_keystroke(keystroke, app);
                  Ok(())
 diff --git a/crates/ruviform-ui-gpui/src/lib.rs b/crates/ruviform-ui-gpui/src/lib.rs
-index 3fc77d7..02553ec 100644
+index 3fc77d7..a73e514 100644
 --- a/crates/ruviform-ui-gpui/src/lib.rs
 +++ b/crates/ruviform-ui-gpui/src/lib.rs
 @@ -82,7 +82,7 @@ mod gpui_driver {
@@ -141,15 +141,12 @@ index 3fc77d7..02553ec 100644
 +                window.focus_prev(cx);
              }
          });
-@@ -1118,7 +1126,20 @@ mod gpui_driver {
-         refresh_monitors(inner, cx);
-         sweep_destroyed(inner, cx);
-+        // Do not lose pre-Ready updates on an asynchronous open, and do
-+        // not spin: a later tick resumes them. Destroy may overtake them.
-+        let mut pending = VecDeque::new();
-         loop {
-             let op = inner.borrow_mut().ops.pop_front();
-             let Some(op) = op else { break };
+@@ -1108,4 +1116,21 @@ mod gpui_driver {
+     }
+
++    fn next_applicable_op(inner: &RefCell<Inner>, pending: &mut VecDeque<Op>) -> Option<Op> {
++        loop {
++            let op = inner.borrow_mut().ops.pop_front()?;
 +            if let Op::Resize { id, .. } | Op::UpdateView { id, .. } = &op
 +                && inner
 +                    .borrow()
@@ -160,9 +157,25 @@ index 3fc77d7..02553ec 100644
 +                pending.push_back(op);
 +                continue;
 +            }
++            return Some(op);
++        }
++    }
++
+     /// Applies queued [`Op`]s inside `App` context — window ops
+     /// cannot run without `cx`, so `WindowDriver` calls defer here.
+@@ -1118,7 +1143,8 @@ mod gpui_driver {
+         refresh_monitors(inner, cx);
+         sweep_destroyed(inner, cx);
+-        loop {
+-            let op = inner.borrow_mut().ops.pop_front();
+-            let Some(op) = op else { break };
++        // Do not lose pre-Ready updates on an asynchronous open, and do
++        // not spin: a later tick resumes them. Destroy may overtake them.
++        let mut pending = VecDeque::new();
++        while let Some(op) = next_applicable_op(inner, &mut pending) {
              match op {
                  Op::Create { id, spec, mount } => {
-@@ -1220,9 +1241,10 @@ mod gpui_driver {
+@@ -1220,9 +1246,10 @@ mod gpui_driver {
              }
          }
 -        // Cross-thread scenario jobs run after the queued window ops
@@ -177,19 +190,19 @@ index 3fc77d7..02553ec 100644
 +        }
      }
 
-@@ -1388,4 +1410,5 @@ mod gpui_driver {
+@@ -1388,4 +1415,5 @@ mod gpui_driver {
              window_decorations: None,
              tabbing_identifier: None,
 +            ..WindowOptions::default()
          }
      }
-@@ -1461,4 +1484,5 @@ mod gpui_driver {
+@@ -1461,4 +1489,5 @@ mod gpui_driver {
              .map(|s| s.inbox.clone())
              .unwrap_or_default();
 +        let title = spec.title.clone();
          let created = cx.open_window(options, move |window, cx| {
              let scale = window.scale_factor();
-@@ -1488,8 +1512,5 @@ mod gpui_driver {
+@@ -1488,8 +1517,5 @@ mod gpui_driver {
                          (view.clone().into(), Some(view))
                      }
 -                    None => (
@@ -199,7 +212,7 @@ index 3fc77d7..02553ec 100644
 +                    None => (cx.new(|_| RvfRoot::new(title, inbox)).into(), None),
                  };
              let entity =
-@@ -1505,41 +1526,142 @@ mod gpui_driver {
+@@ -1505,41 +1531,142 @@ mod gpui_driver {
              entity
          });
 -        match created {
@@ -373,7 +386,7 @@ index 3fc77d7..02553ec 100644
          }
      }
 diff --git a/crates/ruviform-ui-gpui/src/render.rs b/crates/ruviform-ui-gpui/src/render.rs
-index 0ee2ab2..635863a 100644
+index 0ee2ab2..709d86c 100644
 --- a/crates/ruviform-ui-gpui/src/render.rs
 +++ b/crates/ruviform-ui-gpui/src/render.rs
 @@ -27,5 +27,5 @@ use gpui::{
@@ -453,7 +466,7 @@ index 0ee2ab2..635863a 100644
              .focus(move |style| style.border_color(if error { error_color } else { accent }))
 -            .on_mouse_down(MouseButton::Left, move |_, window, _| window.focus(&focus))
 +            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-+                window.focus(&focus, cx)
++                window.focus(&focus, cx);
 +            })
              .on_key_down(cx.listener(move |this, event, _, cx| {
                  this.input_key_down(&key, event, cx);
