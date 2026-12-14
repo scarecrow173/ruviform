@@ -100,6 +100,7 @@ mod source;
 pub use capability::{Capabilities, Features};
 pub use codec::{CodecDescriptor, CodecFormat, CodecId};
 pub use container_observation::{
+    AviMoviChunk, AviObservation, AviStreamFormat, AviStreamHeader, AviStreamObservation,
     CONTAINER_OBSERVATION_SEMANTICS_VERSION, ContainerFactProvenance, ContainerObservation,
     ExtensibleFacts, IsobmffBrands, IsobmffChunkFact, IsobmffChunkMap, IsobmffChunkOffsets,
     IsobmffCompositionOffsetEntry, IsobmffCompositionOffsets, IsobmffEditList,
