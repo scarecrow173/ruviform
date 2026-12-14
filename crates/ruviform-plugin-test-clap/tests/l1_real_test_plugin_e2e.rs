@@ -1597,6 +1597,11 @@ mod attach_integration {
         cfg: &AttachConfig,
     ) -> AttachRig {
         let attached = attach(&mut host, handle, cfg).expect("attach");
+        // Real-time PCM is not an offline-render attestation.
+        assert_eq!(
+            attached.node.offline_support(),
+            ruviform_audio::typed::OfflineRenderSupport::Unknown
+        );
         let input_tx = attached.input_tx.expect("input leg enabled");
 
         let mut b = GraphBuilder::new();
@@ -2441,6 +2446,16 @@ mod attach_integration {
 
     fn gain_descriptor() -> ruviform_plugin_core::PluginDescriptor {
         super::EXPECTED
+    }
+
+    fn dynamic_descriptor() -> ruviform_plugin_core::PluginDescriptor {
+        ruviform_plugin_core::PluginDescriptor {
+            id: "org.ruviform-test.clap-test-dynamic-params",
+            name: "test_dynamic_params",
+            vendor: "Ruviform Test",
+            version: "0.0.0",
+            features: &["audio-effect", "stereo"],
+        }
     }
 
     include!("../../ruviform-audio-plugin-bridge/tests/support/real_chunk_pcm.rs");
