@@ -1,5 +1,5 @@
-// #1353: these are executable port contracts. Do not add them to the ten
-// production/test dependency profiles, or take their union before running.
+// #1353: these executable port contracts complement the dependency profiles.
+// Never take their feature union before running.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
