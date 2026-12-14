@@ -14,6 +14,7 @@
 //! **RT contract:** non-RT only.
 
 mod actions;
+mod appearance;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -626,6 +627,8 @@ pub struct RvfView {
     host: ViewHost,
     palette: ViewPalette,
     spacing: Option<ViewSpacing>,
+    body: Option<appearance::Body>,
+    follow: Option<Box<appearance::Follow>>,
     /// Intent egress — `IntentSink` or an arbitrary consumer callback.
     intent_handler: Box<dyn FnMut(Intent)>,
     /// Component bounds recorded during the last paint — maps pointer
@@ -650,7 +653,7 @@ pub struct RvfView {
     control_focus: BTreeMap<ComponentKey, FocusHandle>,
     inputs: BTreeMap<ComponentKey, InputEditor>,
     actions: BTreeMap<ComponentKey, actions::ActionFocus>,
-    _subscriptions: Vec<Subscription>,
+    subscriptions: Vec<Subscription>,
 }
 
 impl RvfView {
@@ -698,6 +701,8 @@ impl RvfView {
             host,
             palette,
             spacing: None,
+            body: None,
+            follow: None,
             intent_handler: Box::new(intent_handler),
             bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
             drags: BTreeMap::new(),
@@ -708,7 +713,7 @@ impl RvfView {
             control_focus: BTreeMap::new(),
             inputs: BTreeMap::new(),
             actions: BTreeMap::new(),
-            _subscriptions: Vec::new(),
+            subscriptions: Vec::new(),
         };
         view.prime_bounds_registry();
         view
@@ -737,6 +742,8 @@ impl RvfView {
             host,
             palette,
             spacing: theme.map(ViewSpacing::from_theme),
+            body: theme.and_then(appearance::Body::from_theme),
+            follow: None,
             intent_handler: Box::new(move |intent| sink.send(intent)),
             bounds: channels.bounds,
             drags: BTreeMap::new(),
@@ -752,7 +759,7 @@ impl RvfView {
             control_focus: BTreeMap::new(),
             inputs: BTreeMap::new(),
             actions: BTreeMap::new(),
-            _subscriptions: vec![cx.observe_window_activation(window, |this, window, cx| {
+            subscriptions: vec![cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.cancel_active_drags(cx);
                     for editor in this.inputs.values_mut() {
@@ -1976,6 +1983,10 @@ impl Render for RvfView {
                 }
             }),
         );
+        let root = match &self.body {
+            Some(body) => body.apply(root, f64::from(window.scale_factor())),
+            None => root,
+        };
         // Hidden tabs and tables that lost selection or their last row
         // must not retain a focus handle or a stale cursor.
         for state in self.actions.values_mut() {
@@ -2574,6 +2585,7 @@ fn collect_drawn(
 
 #[cfg(all(test, feature = "gpui-test"))]
 mod tests {
+    mod appearance_test;
     mod reconcile;
     mod theme;
     mod transport;
@@ -3147,12 +3159,12 @@ mod tests {
             assert_ne!(
                 view.read(app).focused_tab_key(window),
                 Some(strip_b.clone())
-            )
+            );
         });
         cx.simulate_keystrokes("right");
         cx.run_until_parked();
         view.update(cx, |v, _| {
-            assert_eq!(v.host.observe(&strip_b).unwrap().selected, Some(0))
+            assert_eq!(v.host.observe(&strip_b).unwrap().selected, Some(0));
         });
     }
 
@@ -3583,11 +3595,11 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |v, _cx| {
-            assert_canvas_bounds_nonzero(v, &["fader", "seek", "wave"])
+            assert_canvas_bounds_nonzero(v, &["fader", "seek", "wave"]);
         });
     }
 
-    /// Issue #453 audit: Knob, Meter, TimeAxis and Spectrogram canvases in
+    /// Issue #453 audit: Knob, Meter, `TimeAxis` and Spectrogram canvases in
     /// the shared parity fixture's Panel.
     #[gpui::test]
     fn rvf_view_canvas_bounds_nonzero_for_parity_kinds(cx: &mut TestAppContext) {
@@ -3840,7 +3852,7 @@ mod tests {
         assert!((f64::from(actual) - e).abs() < 1e-3, "{actual} != {e}");
     }
 
-    /// Drawn Meter bars and TimeAxis marks equal the shared fixture's
+    /// Drawn Meter bars and `TimeAxis` marks equal the shared fixture's
     /// `expect` plan — the GPUI half of the Fake/GPUI parity contract.
     #[test]
     fn parity_new_kinds_plans_match_shared_fixture() {
@@ -5432,9 +5444,8 @@ mod tests {
         let cells = spectrogram_cell_plan(&spec);
         assert_eq!(cells.len(), 4, "2 columns x 2 rows");
         assert!(
-            cells
-                .iter()
-                .all(|c| c.x0 == cells[0].x0 && c.x1 == cells[0].x1),
+            cells.iter().all(|c| c.x0.to_bits() == cells[0].x0.to_bits()
+                && c.x1.to_bits() == cells[0].x1.to_bits()),
             "both columns must share the same x range"
         );
         for cell in &cells {
@@ -5447,6 +5458,42 @@ mod tests {
         let first = spectrogram_cell_color(viz, surface, cells[0].intensity);
         let third = spectrogram_cell_color(viz, surface, cells[2].intensity);
         assert_ne!(first, third, "overlapping cells must differ by intensity");
+    }
+
+    fn panel_with(child: ComponentSpec) -> ViewHost {
+        let mut host = ViewHost::new(
+            ViewInstanceId::new(1).expect("nonzero"),
+            AttachEpoch::new(1),
+        );
+        host.mount(ViewSpec {
+            root: ComponentSpec::Panel(PanelSpec {
+                key: ComponentKey("panel".to_string()),
+                title: None,
+                children: vec![child],
+                visual: ComponentVisualState::default(),
+                a11y: A11ySpec::default(),
+            }),
+        })
+        .expect("mount");
+        host.drain_events();
+        host
+    }
+
+    /// One warmup repaint (untimed), then a timed repaint.
+    /// `notify` marks the window dirty and `flush_effects` draws
+    /// it synchronously inside `update`, so the repaint cost lands
+    /// inside the timed region.
+    fn timed_repaint(cx: &mut TestAppContext, host: ViewHost) -> std::time::Duration {
+        let (view, cx) = cx.add_window_view(|_window, _cx| {
+            RvfView::new(host, ViewPalette::fallback(), |_intent| {})
+        });
+        cx.run_until_parked();
+        view.update(cx, |_v, cx| cx.notify());
+        cx.run_until_parked();
+        let start = std::time::Instant::now();
+        view.update(cx, |_v, cx| cx.notify());
+        cx.run_until_parked();
+        start.elapsed()
     }
 
     /// Issue #461 regression gate: spec-proportional canvas painters
@@ -5466,42 +5513,6 @@ mod tests {
     #[gpui::test]
     fn rvf_view_max_payload_canvas_repaint_budget(cx: &mut TestAppContext) {
         const REPAINT_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
-
-        fn panel_with(child: ComponentSpec) -> ViewHost {
-            let mut host = ViewHost::new(
-                ViewInstanceId::new(1).expect("nonzero"),
-                AttachEpoch::new(1),
-            );
-            host.mount(ViewSpec {
-                root: ComponentSpec::Panel(PanelSpec {
-                    key: ComponentKey("panel".to_string()),
-                    title: None,
-                    children: vec![child],
-                    visual: ComponentVisualState::default(),
-                    a11y: A11ySpec::default(),
-                }),
-            })
-            .expect("mount");
-            host.drain_events();
-            host
-        }
-
-        /// One warmup repaint (untimed), then a timed repaint.
-        /// `notify` marks the window dirty and `flush_effects` draws
-        /// it synchronously inside `update`, so the repaint cost lands
-        /// inside the timed region.
-        fn timed_repaint(cx: &mut TestAppContext, host: ViewHost) -> std::time::Duration {
-            let (view, cx) = cx.add_window_view(|_window, _cx| {
-                RvfView::new(host, ViewPalette::fallback(), |_intent| {})
-            });
-            cx.run_until_parked();
-            view.update(cx, |_v, cx| cx.notify());
-            cx.run_until_parked();
-            let start = std::time::Instant::now();
-            view.update(cx, |_v, cx| cx.notify());
-            cx.run_until_parked();
-            start.elapsed()
-        }
 
         fn assert_budget(label: &str, elapsed: std::time::Duration) {
             eprintln!("{label}: {elapsed:?} per repaint");
@@ -5598,7 +5609,7 @@ mod tests {
             viewport: 0..MAX_TIME_AXIS_TICKS as u64,
             ticks: (0..MAX_TIME_AXIS_TICKS)
                 .map(|i| AxisTick {
-                    at: i as f64,
+                    at: f64::from(u32::try_from(i).expect("tick cap")),
                     label: format!("0:{:02}.{:03}", i / 60, i % 60),
                     major: i % 16 == 0,
                 })
