@@ -508,6 +508,16 @@ pub trait Plugin: PluginProcessor {
     ///
     /// **RT contract:** non-RT only — the `out` append may allocate.
     fn drain_param_notices(&mut self, _out: &mut Vec<ParamNotice>) {}
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    fn service_token(&mut self) -> Result<Option<crate::ServiceToken>, HostError> {
+        Ok(None)
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    fn service_control(&mut self) -> Result<Option<crate::ControlService>, HostError> {
+        Ok(None)
+    }
+
     /// Read the activation latency without pipeline buffering. Control thread only.
     fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
         Ok(crate::ProcessorLatency::Unsupported)
@@ -711,6 +721,16 @@ pub trait ErasedPlugin {
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         let _ = out;
     }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    fn service_token(&mut self) -> Result<Option<crate::ServiceToken>, HostError> {
+        Ok(None)
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    fn service_control(&mut self) -> Result<Option<crate::ControlService>, HostError> {
+        Ok(None)
+    }
+
     /// Read the activation latency without pipeline buffering. Control thread only.
     fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
         Ok(crate::ProcessorLatency::Unsupported)
@@ -840,6 +860,16 @@ pub trait ErasedControlPlugin: Send {
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         let _ = out;
     }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    fn service_token(&mut self) -> Result<Option<crate::ServiceToken>, HostError> {
+        Ok(None)
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    fn service_control(&mut self) -> Result<Option<crate::ControlService>, HostError> {
+        Ok(None)
+    }
+
     /// Read the activation latency without pipeline buffering. Control thread only.
     fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
         Ok(crate::ProcessorLatency::Unsupported)
@@ -1094,6 +1124,16 @@ impl Plugin for FacesPlugin {
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         self.control.drain_param_notices(out);
     }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    fn service_token(&mut self) -> Result<Option<crate::ServiceToken>, HostError> {
+        self.control.service_token()
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    fn service_control(&mut self) -> Result<Option<crate::ControlService>, HostError> {
+        self.control.service_control()
+    }
+
     /// Read the activation latency without pipeline buffering. Control thread only.
     fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
         self.control.processor_latency()
@@ -1228,6 +1268,16 @@ impl<P: Plugin> ErasedPlugin for Erased<P> {
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         self.0.drain_param_notices(out);
     }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    fn service_token(&mut self) -> Result<Option<crate::ServiceToken>, HostError> {
+        self.0.service_token()
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    fn service_control(&mut self) -> Result<Option<crate::ControlService>, HostError> {
+        self.0.service_control()
+    }
+
     /// Read the activation latency without pipeline buffering. Control thread only.
     fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
         self.0.processor_latency()
@@ -1363,6 +1413,16 @@ impl ErasedControlPlugin for ControlFaceFromSendErased {
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         self.0.drain_param_notices(out);
     }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    fn service_token(&mut self) -> Result<Option<crate::ServiceToken>, HostError> {
+        self.0.service_token()
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    fn service_control(&mut self) -> Result<Option<crate::ControlService>, HostError> {
+        self.0.service_control()
+    }
+
     /// Read the activation latency without pipeline buffering. Control thread only.
     fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
         self.0.processor_latency()

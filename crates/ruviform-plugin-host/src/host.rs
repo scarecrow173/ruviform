@@ -1578,6 +1578,44 @@ impl InProcessHost {
         }
         result
     }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn service_token(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<Option<ruviform_plugin_core::ServiceToken>, HostError> {
+        let instance = self.instance_mut(handle)?;
+        match &mut instance.slot {
+            InstanceSlot::Plain { plugin, .. } => plugin.service_token(),
+            InstanceSlot::Shared(slot) => {
+                Self::shared_verb(slot, &mut instance.lifecycle, |_, _, core| {
+                    core.plugin.service_token()
+                })
+            }
+        }
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn service_control(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<Option<ruviform_plugin_core::ControlService>, HostError> {
+        let instance = self.instance_mut(handle)?;
+        match &mut instance.slot {
+            InstanceSlot::Plain { plugin, .. } => plugin.service_control(),
+            InstanceSlot::Shared(slot) => {
+                Self::shared_verb(slot, &mut instance.lifecycle, |_, _, core| {
+                    core.plugin.service_control()
+                })
+            }
+        }
+    }
+
     /// Read the activation latency without pipeline buffering. Control thread only.
     ///
     /// # Errors

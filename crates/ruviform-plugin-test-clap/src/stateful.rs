@@ -281,6 +281,10 @@ fn decode_state_blob(blob: &[u8]) -> Option<f64> {
 /// the shared lifecycle machine and the gain parameter mirror — the
 /// mirror doubles as the persisted state cell.
 pub(crate) struct TestStatefulShared {
+    // Only the isolated #1379 integration child opts in. The observation is
+    // a regular dirty notice; no private wire opcode or audio-side logging.
+    probe_owner: Option<std::thread::ThreadId>,
+    queued_again: AtomicBool,
     /// The neutral lifecycle state machine, shared across threads.
     lifecycle: AtomicLifecycle,
     /// The gain parameter's current plain value, mirrored for the
@@ -311,6 +315,8 @@ impl TestStatefulShared {
     /// `Initialize` (a re-init host protocol violation).
     fn initialize() -> Result<Self, PluginError> {
         let shared = Self {
+            probe_owner: None,
+            queued_again: AtomicBool::new(false),
             lifecycle: AtomicLifecycle::new(),
             gain_mirror: ParamMirror::new(GAIN_PARAM.default_value),
             capture_ack: Mutex::new(None),
@@ -346,12 +352,27 @@ pub(crate) struct TestStatefulMainThread<'a> {
     host: Option<HostMainThreadHandle<'a>>,
 }
 
-impl<'a> PluginMainThread<'a, TestStatefulShared> for TestStatefulMainThread<'a> {}
+impl<'a> PluginMainThread<'a, TestStatefulShared> for TestStatefulMainThread<'a> {
+    fn on_main_thread(&self) {
+        if self.shared.probe_owner != Some(std::thread::current().id()) {
+            return;
+        }
+        let Some(host) = self.host else {
+            return;
+        };
+        if !self.shared.queued_again.swap(true, Ordering::Relaxed) {
+            host.shared().request_callback();
+        } else if let Some(extension) = host.get_extension::<HostState>() {
+            extension.mark_dirty(&host);
+        }
+    }
+}
 
 /// The audio-thread object (`[audio-thread]`): owns the neutral
 /// [`TestGainProcessor`] (the shared gain DSP law), its context and
 /// all per-block scratch.
 pub(crate) struct TestStatefulAudioProcessor<'a> {
+    probe: Option<HostSharedHandle<'a>>,
     shared: &'a TestStatefulShared,
     processor: TestGainProcessor,
     context: ProcessContext,
@@ -401,16 +422,21 @@ impl clack_plugin::entry::DefaultPluginFactory for TestStatefulClapPlugin {
     }
 
     fn new_shared(_host: HostSharedHandle<'_>) -> Result<TestStatefulShared, PluginError> {
-        // `plugin.init` — the host handle is intentionally not stored:
-        // this fixture declares no host-facing extensions that need
-        // it after construction.
-        TestStatefulShared::initialize()
+        // The optional owner probe records the init thread, never a host pointer.
+        let mut shared = TestStatefulShared::initialize()?;
+        if std::env::var_os("RUVIFORM_RF1379_PROBE").is_some() {
+            shared.probe_owner = Some(std::thread::current().id());
+        }
+        Ok(shared)
     }
 
     fn new_main_thread<'a>(
         host: HostMainThreadHandle<'a>,
         shared: &'a TestStatefulShared,
     ) -> Result<TestStatefulMainThread<'a>, PluginError> {
+        if shared.probe_owner.is_some() {
+            host.shared().request_callback();
+        }
         Ok(TestStatefulMainThread {
             shared,
             host: Some(host),
@@ -1064,6 +1090,7 @@ impl<'a> TestStatefulAudioProcessor<'a> {
         // the persisted (possibly `load`-restored) gain is the state
         // under test and must survive re-activation.
         Ok(Self {
+            probe: None,
             shared,
             processor,
             context,
@@ -1077,12 +1104,16 @@ impl<'a> PluginAudioProcessor<'a, TestStatefulShared, TestStatefulMainThread<'a>
     for TestStatefulAudioProcessor<'a>
 {
     fn activate(
-        _host: HostAudioProcessorHandle<'a>,
+        host: HostAudioProcessorHandle<'a>,
         _main_thread: &TestStatefulMainThread<'a>,
         shared: &'a TestStatefulShared,
         audio_config: PluginAudioConfiguration,
     ) -> Result<Self, PluginError> {
-        Self::activate_inner(shared, &audio_config)
+        let mut processor = Self::activate_inner(shared, &audio_config)?;
+        if shared.probe_owner.is_some() {
+            processor.probe = Some(host.shared());
+        }
+        Ok(processor)
     }
 
     fn process(
@@ -1099,6 +1130,9 @@ impl<'a> PluginAudioProcessor<'a, TestStatefulShared, TestStatefulMainThread<'a>
             .transition(LifecycleEvent::Process)
             .map_err(|_| PluginError::Message("process outside processing state"))?;
 
+        if let Some(host) = self.probe {
+            host.request_callback();
+        }
         // Frame-count bound vs the activation-negotiated maximum.
         let frames_count = audio.frames_count();
         if frames_count > self.config.max_frames() {
@@ -1161,6 +1195,11 @@ impl<'a> PluginAudioProcessor<'a, TestStatefulShared, TestStatefulMainThread<'a>
     }
 
     fn stop_processing(&mut self) {
+        if let Some(host) = self.probe {
+            host.request_restart();
+            host.request_process();
+            host.request_callback();
+        }
         // No error channel — an illegal stop (e.g. never started) is a
         // recorded rejection; the machine stays honest.
         let _ = self
