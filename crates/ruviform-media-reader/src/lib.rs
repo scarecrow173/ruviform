@@ -72,3 +72,6 @@ pub use prefetch::{
     PumpOutcome, SourceFault,
 };
 pub use reader::{ReadOutcome, SeekReceipt, SourceReader};
+
+mod observe;
+pub use observe::{AudioPump, AudioStep, PumpBudget, PumpError, PumpLimits, PumpPhase, PumpTotals};
