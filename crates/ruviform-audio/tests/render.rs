@@ -1419,3 +1419,131 @@ fn offline_matrix_matches_realtime_oracle() {
         vec![vec![0.5, 0.5, 0.], vec![0.5, -0.5, 1.]]
     );
 }
+
+fn check_one_pole_oracle(planes: &[Vec<f32>]) {
+    let expected = [
+        1f32,
+        0.5,
+        0.25,
+        0.125,
+        0.0625,
+        0.03125,
+        0.015_625,
+        0.007_812_5,
+    ];
+    assert_eq!(planes.len(), 2);
+    for (plane, scale) in planes.iter().zip([1., -0.5]) {
+        assert_eq!(plane.len(), 8);
+        for (&v, want) in plane.iter().zip(expected) {
+            assert_eq!(v.to_bits(), (scale * want).to_bits());
+        }
+    }
+}
+
+#[test]
+fn sdk_stateful_lifecycle_parity() {
+    use ruviform_audio::{AudioNode, Graph, GraphPlan};
+    use ruviform_audio_core::AudioBufferViewMut;
+
+    struct LegacyPole([f32; 2]);
+    impl AudioNode for LegacyPole {
+        fn pull(&mut self, out: &mut AudioBufferViewMut<'_, f32>, _: &RtContext) {
+            for (ch, state) in self.0.iter_mut().enumerate() {
+                for sample in out.channel_mut(ch).unwrap() {
+                    *state = *sample + 0.5 * *state;
+                    *sample = *state;
+                }
+            }
+        }
+    }
+
+    let c = chain();
+    let input = [
+        [1., 0., 0., 0., 0., 0., 0., 0.],
+        [-0.5, 0., 0., 0., 0., 0., 0., 0.],
+    ];
+    let (mut runtime, mut rt) = GraphRuntime::new(&config(4), 8, 8);
+    let mut factory = MockFactory::default();
+    factory.pending.insert(c.proc, Box::new(OnePole::new(0)));
+    let plan = Compiler::new(config(4))
+        .compile(
+            &validate(&c.spec),
+            &mut factory,
+            runtime.registry(),
+            runtime.allocator(),
+            1,
+        )
+        .unwrap();
+    runtime.publish(plan).unwrap();
+    assert_eq!(runtime.generation(), 1);
+    assert_eq!(runtime.status().snapshot().active_generation, 0);
+    let mut typed = [vec![], vec![]];
+    let mut start = 0;
+    for frames in [3, 1, 4] {
+        let end = start + frames;
+        common::feed(
+            &mut rt,
+            c.src_out,
+            &[&input[0][start..end], &input[1][start..end]],
+        );
+        rt.process(frames, &RtContext::mint()).unwrap();
+        assert_eq!(runtime.status().snapshot().active_generation, 1);
+        for (dst, src) in typed.iter_mut().zip(common::drain(&mut rt, c.sink_in)) {
+            dst.extend_from_slice(&src[..frames]);
+        }
+        runtime.collect();
+        start = end;
+    }
+    drop(rt);
+    runtime.collect();
+    let stats = runtime.status().snapshot();
+    assert_eq!(stats.retire_overflows, 0);
+    assert_eq!(stats.plan_retire_overflows, 0);
+    assert_eq!(stats.fault_flags, 0);
+    check_one_pole_oracle(&typed);
+
+    let (_scratch, dest) = Scratch::new("lifecycle");
+    let mut offline = prepared(&c, OnePole::new(0));
+    let mut timeline = transport::<u32>(5);
+    play_at(&mut timeline, 0);
+    let progress = Progress::new();
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    let receipt = render(
+        &mut offline,
+        &mut timeline,
+        &spec(&c, (0, 8), TailSpec::None, (0, 8), 5),
+        &mut SignalFeeder {
+            data: input.iter().map(|p| p.to_vec()).collect(),
+        },
+        capture_output(&dest, Arc::clone(&captured), NO_OVERWRITE),
+        &progress,
+        &CancellationToken::new(),
+        &mut no_events,
+    )
+    .unwrap();
+    assert_eq!(receipt.frames_emitted, 8);
+    assert_eq!(progress.completed(), 8);
+    let saved = captured.lock().unwrap();
+    assert_eq!(saved.runs, [(0, 5), (5, 3)]);
+    check_one_pole_oracle(&saved.planes);
+    drop(saved);
+
+    let mut graph = Graph::new();
+    graph.push(Box::new(LegacyPole([0.; 2])));
+    let plan = GraphPlan::new(graph);
+    let mut legacy = [vec![], vec![]];
+    for offset in [0, 4] {
+        let mut buf = [0.; 8];
+        for ch in 0..2 {
+            buf[ch * 4..(ch + 1) * 4].copy_from_slice(&input[ch][offset..offset + 4]);
+        }
+        plan.drive(
+            &mut AudioBufferViewMut::try_new(&mut buf, 2, 4).unwrap(),
+            &RtContext::mint(),
+        );
+        for ch in 0..2 {
+            legacy[ch].extend_from_slice(&buf[ch * 4..(ch + 1) * 4]);
+        }
+    }
+    check_one_pole_oracle(&legacy);
+}

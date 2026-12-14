@@ -1,7 +1,7 @@
 //! Stateful sequential offline render (Issue #198, milestone M6).
 //!
 //! A generic, non-RT render path that processes a
-//! [`PreparedPlan`](crate::typed::PreparedPlan) over a caller-described
+//! [`PreparedPlan`] over a caller-described
 //! transport program in **monotonically increasing engine frames** and
 //! lands the result in a staged media file — preserving Graph / Time /
 //! Event / stateful-processor semantics end to end.
@@ -205,7 +205,7 @@ pub struct FeedContext {
     pub frames: usize,
 }
 
-/// Caller-owned boundary-input source. The driver calls [`feed`] once
+/// Caller-owned boundary-input source. The driver calls [`InputFeeder::feed`] once
 /// per boundary input port per physical call, *before* `process` —
 /// exactly like a device input tap.
 ///

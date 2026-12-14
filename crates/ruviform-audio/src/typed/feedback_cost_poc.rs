@@ -23,7 +23,7 @@
 //! - Every timed path is a production path: the chain / fan-in /
 //!   PDC fixtures compile through [`Compiler`] and run on
 //!   [`RtRuntime::process`]; the ring benches call the same
-//!   [`DelayLine::process_add`] the merge path calls. No surrogate
+//!   [`crate::typed::DelayLine::process_add`] the merge path calls. No surrogate
 //!   or re-implementation is timed.
 //! - [`crate::typed::DelayLine::process_add`] measures the PDC ring's
 //!   read+add+write traffic. A future feedback ring shares the same

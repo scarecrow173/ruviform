@@ -1,35 +1,18 @@
-//! `ruviform-audio` — the audio engine: pull-based processing graph,
-//! planar-f32 mixer, and device-session mediation (Issue #25).
+//! Audio engine: typed graphs, offline render, and pull compatibility.
 //!
-//! Layers the RT output path over the `ruviform-audio-core` device port
-//! traits ([`ruviform_audio_core::device`]) and the `ruviform-rt`
-//! `Processor`/`RtContext` contract:
+//! | Path | Entry points and ownership |
+//! | --- | --- |
+//! | Describe / Validate / Prepare (non-RT) | For new routing use [`ruviform_graph::GraphBuilder`] → [`ruviform_graph::GraphSpec`] → [`ruviform_graph::Validator::validate`] → [`ruviform_graph::ValidatedGraph`]. Set bounds in [`typed::CompilerConfig`]. [`typed::NodeFactory`] prepares state separately from the immutable [`typed::PreparedPlan`]. [`typed::GraphRuntime::new`], [`typed::Compiler::compile`] and [`typed::GraphRuntime::publish`] run off the audio thread. Failure never falls back to pull. Publication is not callback activation. |
+//! | Realtime / Retire | One owner of [`typed::RtRuntime`]: feed → process a positive, bounded block → drain. No allocation, destruction, waiting, OS I/O or shared locks. Preserve state via stable slots and explicit reuse. Run [`typed::GraphRuntime::collect`] on the control thread while running, monitor saturation, then drop the RT owner before final collection. Overflow can prevent reclamation. |
+//! | Sequential / Finalize | [`render::PreparedRender`] uses fresh processors, separate from live state. Only verified support is accepted; unknown or declared alone is refused before processing. Keep preroll, delay compensation, tail and event order sequential. Drain → finish → seal → optional verify → publish. Progress completion does not prove publication. |
+//! | Parallel | [`ruviform_exec::OfflineDriver::run_parallel`] is for independent analysis units only: prepare per worker, collect in input order, never carry mutable DSP state across workers. |
+//! | Pull compatibility | [`Session`] still uses [`Graph`], [`AudioNode`], [`GraphPlan`], [`PlanSwap`] and [`RtPlan`], not typed routing. [`GraphPlan::drive`] leaves output untouched on failed `Mutex` `try_lock`; swaps use `RwLock` `try_read`. This is not lock-free. No automatic migration. |
 //!
-//! - [`Graph`] — ordered `AudioNode` list, pull-driven per block
-//! - [`Mixer`] — planar f32 summing node
-//! - [`GraphPlan`] / [`PlanSwap`] — immutable snapshot + `RwLock`/`try_read`
-//!   swap (see `docs/adr/audio-engine-snapshot-swap.md`), with retired
-//!   plans deferred to the non-RT side via the `ruviform-rt` retire
-//!   channel ([`PlanSwap::drain_retired`]/[`PlanSwap::retired_overflows`])
-//! - [`Session`] — owns the `OutputStream`; the device callback mints
-//!   [`RtContext`](ruviform_rt::RtContext) per block and drives the
-//!   active plan
-//! - [`TerminalNonFiniteBoundary`] — reusable terminal output policy,
-//!   accounting, and bounded event handoff composed by `Session` or embedded
-//!   in a typed consumer graph through [`TerminalNonFiniteProcessor`]
-//!
-//! ## Allowed dependency layers
-//!
-//! Domain foundations (`ruviform-audio-core`, `ruviform-dsp`) + Primitives
-//! (`ruviform-rt`). `ruviform-audio-device` is an adapter — the engine
-//! never names its types; the session speaks only the port traits.
-//!
-//! ## RT constraints
-//!
-//! The device callback path ([`Session`]'s internal callback and every
-//! `AudioNode::pull` it drives) runs on the backend RT thread:
-//! allocation, blocking and OS calls are contract violations. All
-//! construction/mutation APIs are `non-RT only`.
+//! [`Mixer`] sums planar f32. [`TerminalNonFiniteBoundary`] provides the
+//! session's terminal policy or can be embedded via [`TerminalNonFiniteProcessor`].
+//! Device access is through [`ruviform_audio_core::device`], not an adapter.
+//! The engine uses the RT, graph, DSP, audio-analysis, observability and
+//! audio/media-core layers. Non-RT rendering also uses media-io, io-file and exec.
 
 mod denormal;
 mod graph;
