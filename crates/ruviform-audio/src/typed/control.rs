@@ -206,6 +206,15 @@ impl ControlSchedule {
         }
     }
 
+    /// Clear history without moving the grid. When transport starts before
+    /// tick zero or between ticks, hold the declared initial values until
+    /// the first valid tick. Tick numbers stay relative to the original grid.
+    pub fn restart_at(&mut self, start: EngineFrame) {
+        let grid = EngineFrame::new(start.epoch(), self.origin.frame());
+        self.reset(grid, self.generation);
+        self.next = start.frame();
+    }
+
     fn evaluate(
         &mut self,
         tick: u64,
@@ -265,8 +274,9 @@ impl ControlSchedule {
             .ok_or(ControlError::Clock)?;
         let mut ticks = 0;
         while self.next < end {
-            let elapsed = self.next - self.origin.frame();
-            if elapsed.is_multiple_of(self.quantum) {
+            if let Some(elapsed) = self.next.checked_sub(self.origin.frame())
+                && elapsed.is_multiple_of(self.quantum)
+            {
                 self.evaluate(elapsed / self.quantum, &mut processor)?;
                 ticks += 1;
             }

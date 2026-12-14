@@ -4,7 +4,7 @@
 use crate::ids::{ConnectionId, NodeId, PortId};
 use crate::port::{
     Activation, Availability, ChannelMap, Direction, Multiplicity, PortCapability, PortDef,
-    PortFormat, PortRole,
+    PortFormat, PortRole, SignalDomain,
 };
 
 /// Structural classification of a node.
@@ -276,6 +276,43 @@ pub struct GraphSpec {
 }
 
 impl GraphSpec {
+    /// Partition two independent domains without renumbering node, port or
+    /// connection handles. Returns None rather than silently omitting unknown,
+    /// portless, cross-domain or mixed nodes/edges. This is a projection, not
+    /// validation: validate the whole spec and each result before scheduling.
+    #[must_use]
+    pub fn split_disjoint(&self, left: SignalDomain, right: SignalDomain) -> Option<(Self, Self)> {
+        if left == right {
+            return None;
+        }
+        let mut sides = std::collections::BTreeMap::new();
+        let empty = || Self {
+            nodes: vec![],
+            connections: vec![],
+        };
+        let mut halves = [empty(), empty()];
+        for node in &self.nodes {
+            let domain = node.ports.first()?.format.domain();
+            if (domain != left && domain != right)
+                || node.ports.iter().any(|p| p.format.domain() != domain)
+            {
+                return None;
+            }
+            let side = usize::from(domain == right);
+            sides.insert(node.id, side);
+            halves[side].nodes.push(node.clone());
+        }
+        for connection in &self.connections {
+            let side = *sides.get(&connection.from.node)?;
+            if side != *sides.get(&connection.to.node)? {
+                return None;
+            }
+            halves[side].connections.push(connection.clone());
+        }
+        let [a, b] = halves;
+        Some((a, b))
+    }
+
     /// Nodes in issue order.
     #[must_use]
     pub fn nodes(&self) -> &[NodeSpec] {

@@ -461,6 +461,37 @@ pub struct GraphRuntime {
     last_plan: Arc<PreparedPlan>,
 }
 
+// A mixed bank is replaced wholesale. Retiring three snapshots per callback
+// for its immutable plan would eventually overflow the (now detached) writer.
+enum PlanSource {
+    Live(SnapshotReader<PreparedPlan>),
+    Fixed(Arc<PreparedPlan>),
+}
+
+enum PlanRead<'a> {
+    Live(ruviform_rt::SnapshotGuard<'a, PreparedPlan>),
+    Fixed(&'a PreparedPlan),
+}
+
+impl core::ops::Deref for PlanRead<'_> {
+    type Target = PreparedPlan;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Live(guard) => guard,
+            Self::Fixed(plan) => plan,
+        }
+    }
+}
+
+impl PlanSource {
+    fn read(&self) -> PlanRead<'_> {
+        match self {
+            Self::Live(snapshot) => PlanRead::Live(snapshot.read()),
+            Self::Fixed(plan) => PlanRead::Fixed(plan),
+        }
+    }
+}
+
 /// The single RT owner — moves to the callback thread once. `Send`
 /// (hand-off) and `!Sync` (interior `RefCell`), so exactly one
 /// thread can ever own or invoke a processor instance.
@@ -471,7 +502,7 @@ pub struct GraphRuntime {
 /// bounded retire work — destructors still run off the RT side.
 pub struct RtRuntime {
     next_frame: Option<EngineFrame>,
-    reader: SnapshotReader<PreparedPlan>,
+    reader: PlanSource,
     state: RefCell<RtState>,
     /// Buffer slot arena — direct field so `input_writer` can return
     /// a `RefMut` tied to `&self`, and so `process` can borrow it
@@ -538,7 +569,7 @@ impl GraphRuntime {
             },
             RtRuntime {
                 next_frame: None,
-                reader,
+                reader: PlanSource::Live(reader),
                 state: RefCell::new(RtState {
                     commands: cmd_consumer,
                     events: ev_consumer,
@@ -716,6 +747,15 @@ impl GraphRuntime {
 }
 
 impl RtRuntime {
+    /// Non-RT: this dedicated instance cannot receive subsequent command deltas.
+    pub(super) fn freeze(&mut self, owner: GraphRuntime) {
+        self.reader = PlanSource::Fixed(owner.last_plan);
+    }
+
+    pub(super) fn invalidate_position(&mut self) {
+        self.next_frame = None;
+    }
+
     /// Installs the observation probe deck (Issue #185). Call before
     /// handing the runtime to the RT side — `&mut self`, non-RT only.
     /// Replaces any previously installed deck.
