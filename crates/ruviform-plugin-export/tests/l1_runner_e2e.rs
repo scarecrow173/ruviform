@@ -30,11 +30,13 @@ use ruviform_media_core::{
 use ruviform_plugin_core::wire::{self, Command as WireCommand, Message, Reply as WireReply, shm};
 use ruviform_plugin_core::{
     Event, EventKind, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind,
-    GuiSize, HostError, LifecycleError, LifecycleEvent, LifecycleState, ParamEvent, ParamId,
-    ParamValue, ParameterEnumerationStatus, ParentLease, PluginDescriptor, ProcessConfig,
-    ProcessStatus, StateCaptureContext, StateCaptureMode, StateCaptureOutcome,
-    StateCaptureProvenance, StateCaptureScope, StateCaptureToken, TransportInfo,
+    GuiSize, HostError, LifecycleState, ParamEvent, ParamId, ParamValue,
+    ParameterEnumerationStatus, ParentLease, PluginDescriptor, ProcessConfig, ProcessStatus,
+    StateCaptureContext, StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance,
+    StateCaptureScope, StateCaptureToken, TransportInfo,
 };
+#[cfg(windows)]
+use ruviform_plugin_core::{LifecycleError, LifecycleEvent};
 use shared_memory::{Shmem, ShmemConf};
 
 const RUNNER: &str = env!("CARGO_BIN_EXE_ruviform-plugin-l1-runner");

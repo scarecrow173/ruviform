@@ -368,6 +368,7 @@ fn run_audio(
         next_gui_reply_id: 0,
         pending_control: HashMap::new(),
         pending_retires: HashMap::new(),
+        #[cfg(windows)]
         next_retire_id: 0,
         ready_replies: VecDeque::new(),
         events_scratch: Vec::new(),
@@ -470,6 +471,13 @@ pub(crate) enum LoopMsg {
     /// (lifecycle mirror, parameter tracker, capture issuer, notice
     /// backlogs, the audio half of `Activate`/`Deactivate`), then
     /// writes the matching `Reply`.
+    #[cfg_attr(
+        not(windows),
+        expect(
+            dead_code,
+            reason = "Only Windows posts deferred replies; the command loop is shared."
+        )
+    )]
     ControlReply {
         /// The id the marshal minted for this op.
         reply_id: u64,
@@ -545,6 +553,13 @@ struct HeldCommand {
     /// The command envelope `seq` the eventual `Reply` echoes.
     seq: u64,
     /// The wire command, re-dispatched verbatim on release.
+    #[cfg_attr(
+        not(windows),
+        expect(
+            dead_code,
+            reason = "Only the Windows UI thread releases queued commands."
+        )
+    )]
     command: WireCommand,
 }
 
@@ -616,6 +631,7 @@ enum RetireOutcome {
 /// the command side never re-derives success from a bare payload.
 pub(crate) enum ControlResult {
     /// A GUI verb, or an op whose wire reply is already final.
+    #[cfg(windows)]
     Reply(Result<WireReply, HostError>),
     /// `Initialize` finished: the `init` verdict plus — only when it
     /// succeeded — the complete parameter scan (`Ok(rows)` is the
@@ -657,6 +673,13 @@ struct PendingControl {
     /// The command envelope `instance` the `Reply` echoes.
     instance: u32,
     /// Which op ran — selects the completion bookkeeping.
+    #[cfg_attr(
+        not(windows),
+        expect(
+            dead_code,
+            reason = "The synchronous path consumes the op before it can be queued."
+        )
+    )]
     op: PendingOp,
 }
 
@@ -669,6 +692,7 @@ struct PendingControl {
 enum PendingOp {
     /// A GUI verb — `closing` records `CloseGui` so the surface folds
     /// exactly as the synchronous path did.
+    #[cfg(windows)]
     Gui {
         /// `true` when the marshaled verb was `CloseGui`.
         closing: bool,
@@ -1090,6 +1114,7 @@ struct Runner {
     /// `retire_id` — unique for the process lifetime, so a
     /// `RetireDone` ack can only ever match the one retire it
     /// belongs to (rf#1316 round 7).
+    #[cfg(windows)]
     next_retire_id: u64,
     /// `Reply` messages the runner produced as bookkeeping side
     /// effects rather than a single `dispatch`/`control_reply` return —
@@ -1139,6 +1164,7 @@ struct InstanceEntry {
     /// while this is non-zero — the UI thread may still hold its raw
     /// pointer. Tracked independently of `gui_handle`, which only
     /// records an *opened* surface.
+    #[cfg(windows)]
     inflight_control: u32,
     /// A `DestroyInstance` arrived while a control op was still
     /// marshaled: teardown is deferred until the instance's ops have
@@ -1367,6 +1393,10 @@ impl Runner {
     /// control face runs inline on the command thread and finishes
     /// immediately — there is no concurrency to marshal around.
     #[cfg(not(windows))]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Keep the owning dispatch signature of the Windows marshal."
+    )]
     fn dispatch_control(
         &mut self,
         _seq: u64,
@@ -1695,6 +1725,7 @@ impl Runner {
                 #[cfg(windows)]
                 control_ptr,
                 audio: faces.audio,
+                #[cfg(windows)]
                 inflight_control: 0,
                 destroy_pending: false,
                 pending_destroy_seqs: Vec::new(),
@@ -2076,8 +2107,22 @@ impl Runner {
     /// is inbound), the opposite of "already finished", so destroy
     /// replies take the same defined-error path as an unacked retire
     /// on an exit path (rf#1316 round 8).
+    #[cfg_attr(
+        not(windows),
+        expect(
+            clippy::unused_self,
+            reason = "Windows retire IDs are allocated by this runner."
+        )
+    )]
     fn retire_control_face(
         &mut self,
+        #[cfg_attr(
+            not(windows),
+            expect(
+                unused_variables,
+                reason = "Only Windows schedules per-instance UI retirement."
+            )
+        )]
         instance: u32,
         control: Option<Box<dyn ErasedControlPlugin>>,
         needs_deactivate_control: bool,
@@ -2633,16 +2678,13 @@ impl InstanceEntry {
             Err(error) => return self.finish_control_error(op, error),
         };
         match (op, result) {
+            #[cfg(windows)]
             (PendingOp::Gui { closing }, ControlResult::Reply(result)) => {
-                #[cfg(windows)]
-                {
-                    match result.as_ref().ok() {
-                        Some(WireReply::Opened { gui, .. }) => self.gui_handle = Some(*gui),
-                        Some(WireReply::Ok) if closing => self.gui_handle = None,
-                        _ => {}
-                    }
+                match result.as_ref().ok() {
+                    Some(WireReply::Opened { gui, .. }) => self.gui_handle = Some(*gui),
+                    Some(WireReply::Ok) if closing => self.gui_handle = None,
+                    _ => {}
                 }
-                let _ = closing;
                 result
             }
             (PendingOp::Initialize, ControlResult::Initialized { init, scan }) => match init {
