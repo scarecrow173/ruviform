@@ -1,0 +1,206 @@
+// WASAPI audio is NOT the paced C4.1 control. Deadline and the independent
+// ETW stream are separate measurements. No inferred device zeros.
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { actual, arms, check, digest, natural, positive, quantiles, records, two } from './native-common.mjs';
+
+const guid = id => typeof id === 'string' &&
+  /^[A-F0-9]{8}-(?:[A-F0-9]{4}-){3}[A-F0-9]{12}$/.test(id) && /[1-9A-F]/.test(id);
+const route = ['primary', 'sibling'];
+const count = () => ({Observed: 0, Missing: 0, SubmitDropped: 0});
+const frameTicks = (frames, hz) => Number((BigInt(frames) * BigInt(hz) + 47999n) / 48000n);
+
+// Signed ceil. A fixed-rate wall-clock projection drifts over the soak.
+// Use the latest hardware-correlated (device position, QPC) observation.
+export function playbackDeadline(a, s, frames) {
+  const hz = BigInt(a.clock_hz);
+  const delta = BigInt(frames) * hz - (BigInt(s.position) - BigInt(a.epoch_frame)) * 48000n;
+  const d = 48000n * hz;
+  const n = delta * BigInt(a.qpc_hz);
+  return s.position_qpc + Number(n > 0n ? (n + d - 1n) / d : n / d);
+}
+
+export async function measureAudio(dir, header, row) {
+  const {arm, audio: a} = row;
+  actual(a);
+  const invalid = reason => arm + ': ' + reason;
+  const n = two(arm) ? 2 : 1;
+  check(a.backend === 'wasapi-shared' && a.channels === 2 && a.rate === 48000 &&
+    positive(a.qpc_hz) && a.qpc_hz === row.qpc_hz && positive(a.clock_hz) &&
+    positive(a.epoch_qpc) && natural(a.epoch_frame) && positive(a.sample_count) &&
+    a.warmup === 8 && a.complete === true && a.reason === null &&
+    a.requested_frames === a.period_frames && positive(a.period_frames) && positive(a.buffer_frames) &&
+    a.buffer_frames >= a.period_frames && digest(a.endpoint_hash) && guid(a.session_guid) &&
+    a.host_pid === header.host_pid && a.device_xruns === null && a.underruns === null,
+    invalid('WASAPI provenance, clock or device counter'));
+  check(Array.isArray(a.streams) && a.streams.length === n &&
+    a.streams.every((s,i) => s.pid === (i ? row.sibling_pid : row.pid) &&
+      natural(s.generation) && s.handle === (i ? row.sibling_handle : row.handle)), invalid('endpoint identity'));
+  const samplesFile = arm + '.audio.jsonl';
+  check(a.samples_file === samplesFile && digest(a.samples_sha256), invalid('samples file binding'));
+  const hash = createHash('sha256');
+  const ticks = [], legs = a.streams.map(count);
+  let frames = 0, previous, late = 0, first, minFrames = Infinity, maxFrames = 0;
+  const target = header.seconds * a.rate;
+  for await (const s of records(join(dir, samplesFile), false, hash)) {
+    actual(s);
+    const require = (ok, problem) => check(ok, arm + ' sample ' + ticks.length + ': ' + problem);
+    require(s.seq === ticks.length && s.submitted === frames && frames < target &&
+      s.frames === a.period_frames && s.frames <= a.buffer_frames && natural(s.padding) &&
+      s.frames + s.padding <= a.buffer_frames, 'sequence, submitted frames or padding');
+    require(positive(s.start_qpc) && positive(s.end_qpc) && s.end_qpc > s.start_qpc &&
+      positive(s.position_qpc) && natural(s.position) &&
+      s.start_qpc >= row.start_qpc && s.end_qpc <= row.end_qpc && s.position_qpc <= s.end_qpc,
+      'unattributed callback clock');
+    if (!previous) {
+      first = s.start_qpc;
+      require(s.position_qpc === a.epoch_qpc && s.position === a.epoch_frame, 'wrong playback epoch');
+    } else {
+      require(s.start_qpc >= previous.end_qpc && s.position_qpc >= previous.position_qpc &&
+        s.position >= previous.position, 'clock reversal');
+    }
+    frames += s.frames;
+    minFrames = Math.min(minFrames, s.frames);
+    maxFrames = Math.max(maxFrames, s.frames);
+    const deadline = playbackDeadline(a, s, frames);
+    require(positive(deadline) && s.deadline_qpc === deadline, 'miscomputed callback deadline');
+    if (s.end_qpc > deadline) ++late;
+    ticks.push(s.end_qpc - s.start_qpc);
+    require(Array.isArray(s.legs) && s.legs.length === n, 'missing or extra audio route');
+    s.legs.forEach((leg,i) => {
+      actual(leg);
+      require(leg.stimulus === route[i] && Object.hasOwn(legs[i], leg.status) &&
+        typeof leg.status === 'string', 'route identity or status');
+      require(leg.stimulus_block === s.seq + 8 &&
+        leg.output_block === (leg.status === 'Observed' ? s.seq + 6 : null), 'stale block');
+      require(leg.output === (leg.status === 'Observed' ? route[i] : null),
+        'silent, misrouted or spurious receipt');
+      ++legs[i][leg.status];
+    });
+    previous = s;
+  }
+  check(hash.digest('hex') === a.samples_sha256, invalid('audio digest mismatch'));
+  check(a.sample_count === ticks.length && frames >= target && previous.position > a.epoch_frame &&
+    previous.position_qpc > a.epoch_qpc && legs.every(l => l.Observed > 0),
+    invalid('incomplete audio window or silent path'));
+  // A sample count alone does not establish real duration. Allow edge periods,
+  // and retain the full time delta for comparison with an independent capture.
+  const span = previous.end_qpc - first;
+  check(span > header.seconds * a.qpc_hz / 2, invalid('shortened real-time observation'));
+  const targetTicks = header.seconds * a.qpc_hz;
+  const short = span + frameTicks(maxFrames, a.qpc_hz) < targetTicks ||
+    row.end_qpc - row.start_qpc < targetTicks;
+  const callbackTicks = quantiles(ticks);
+  const claimed = a.acquisition;
+  const agrees = (observed, summary) => Object.keys(observed).every(k => observed[k] === summary?.[k]);
+  check(claimed?.late === late && agrees(callbackTicks, claimed.callback_ticks) &&
+    Array.isArray(claimed.legs) && claimed.legs.length === legs.length &&
+    legs.every((leg,i) => agrees(leg, claimed.legs[i])), invalid('runner budget does not match samples'));
+  return {callback_ticks: callbackTicks, qpc_hz: a.qpc_hz, frames, min_frames: minFrames,
+    max_frames: maxFrames, late, legs, first_qpc: first, last_qpc: previous.end_qpc,
+    short, device: null};
+}
+
+// Normalized per-session WPR/ETW evidence, exported independently of the runner.
+// Each window has attributed raw events, not just device-counter summaries.
+// A deliberately loaded control must exhibit a real glitch on the same endpoint.
+export async function attachEtw(dir, header, runs, findings, detector) {
+  // A normalized table alone cannot prove the driver exposed every event.
+  // inspect-native-etw.py inventories provider/version and candidate fields;
+  // until the event and loss mappings are verified, this is diagnostic only.
+  findings.gap('ETW provider/session/clock and loss schema not independently verified');
+  if (detector == null) {
+    findings.gap('no opt-in private WASAPI starvation control');
+  } else {
+    actual(detector);
+    const a = runs.closed.audio;
+    check(detector.kind === 'wasapi-private-cpu' && guid(detector.session_guid) &&
+      detector.endpoint_hash === a.endpoint_hash && detector.qpc_hz === a.qpc_hz &&
+      detector.host_pid === header.host_pid &&
+      ['backend','rate','channels','period_frames','clock_hz'].every(k => detector[k] === a[k]) &&
+      [detector.start_qpc, detector.load_start_qpc, detector.load_end_qpc, detector.end_qpc]
+        .every(positive) && detector.start_qpc < detector.load_start_qpc &&
+      detector.load_start_qpc < detector.load_end_qpc && detector.load_end_qpc < detector.end_qpc &&
+      Object.values(runs).every(r => detector.session_guid !== r.audio.session_guid &&
+        (detector.end_qpc < r.start_qpc || detector.start_qpc > r.end_qpc)),
+    'invalid or overlapping private control');
+  }
+  const seen = new Set();
+  let etl;
+  for await (const e of records(join(dir, 'etw.jsonl'), true)) {
+    actual(e);
+    const control = e.arm === 'cpu-load-control';
+    check(e.schema === 'rf1242-etw-v1' && e.run_id === header.run_id && e.abi === header.abi &&
+      e.source === 'WPR/ETW' && digest(e.etl_sha256) && !seen.has(e.arm) &&
+      (control || arms.includes(e.arm)) && natural(e.lost_events) && positive(e.start_qpc) &&
+      positive(e.end_qpc) && e.end_qpc > e.start_qpc && Array.isArray(e.events),
+      'foreign, duplicate or malformed ETW window');
+    check(!etl || etl === e.etl_sha256, 'inconsistent ETL source across windows');
+    etl = e.etl_sha256;
+    seen.add(e.arm);
+    const {audio: a, measured: m} = runs[control ? 'closed' : e.arm];
+    check(e.endpoint_hash === a.endpoint_hash && e.host_pid === header.host_pid &&
+      e.qpc_hz === a.qpc_hz && guid(e.session_guid), e.arm + ': ETW endpoint/clock');
+    if (control) {
+      check(detector && detector.session_guid === e.session_guid &&
+        e.start_qpc <= detector.start_qpc && e.end_qpc >= detector.end_qpc,
+      'unbound ETW control');
+    } else {
+      check(e.session_guid === a.session_guid && e.start_qpc <= m.first_qpc &&
+        e.end_qpc >= m.last_qpc, e.arm + ': ETW session or coverage');
+    }
+    const byType = {xrun: 0, underrun: 0};
+    let last = 0;
+    const ids = new Set();
+    for (const event of e.events) {
+      actual(event);
+      check(positive(event.qpc) && event.qpc >= last && event.qpc >= e.start_qpc &&
+        event.qpc <= e.end_qpc && event.session_guid === e.session_guid &&
+        event.host_pid === e.host_pid && positive(event.record_id) && !ids.has(event.record_id) &&
+        typeof event.type === 'string' && Object.hasOwn(byType, event.type),
+        e.arm + ': invalid, duplicate or unattributed ETW event');
+      last = event.qpc;
+      ids.add(event.record_id);
+      const inside = control ? event.qpc >= detector.load_start_qpc && event.qpc <= detector.end_qpc :
+        event.qpc >= m.first_qpc && event.qpc <= m.last_qpc;
+      if (inside) ++byType[event.type];
+    }
+    if (e.lost_events || e.attributed !== true) {
+      findings.gap(e.arm + ': incomplete ETW attribution');
+    } else if (control) {
+      if (!byType.xrun && !byType.underrun) findings.gap('no glitch observed in detection control');
+    } else {
+      m.unverified_etw = byType;
+    }
+  }
+  if (seen.size !== arms.length + 1) findings.gap('missing ETW windows or CPU load detection control');
+}
+
+export function compareAudio(runs, findings) {
+  for (const name of arms) {
+    if (!runs[name]) continue;
+    const pair = two(name);
+    const s = runs[name], a = s.audio, m = s.measured;
+    if (m.short) findings.gap(name + ': QPC coverage shorter than requested duration');
+    if (a.period_frames < 256 || a.period_frames > 512 ||
+        m.min_frames < 256 || m.max_frames > 512) findings.gap(name + ': outside trial buffer profile');
+    if (['closed','floating','closed2','floating2'].includes(name)) continue;
+    const base = runs[pair ? 'closed2' : 'closed'].measured;
+    const floating = runs[pair ? 'floating2' : 'floating'].measured;
+    if (m.callback_ticks.p99 * 10 > base.callback_ticks.p99 * 11)
+      findings.fail(name + ': callback p99 > closed + 10%');
+    if (m.late > Math.min(base.late, floating.late)) findings.fail(name + ': added deadline misses');
+    m.legs.forEach((leg,i) => {
+      for (const field of ['Missing', 'SubmitDropped']) {
+        if (leg[field] > Math.min(base.legs[i][field], floating.legs[i][field]))
+          findings.fail(name + ': route ' + i + ' added ' + field);
+      }
+    });
+    if (m.unverified_etw && base.unverified_etw && floating.unverified_etw) {
+      for (const key of ['xrun', 'underrun']) {
+        if (m.unverified_etw[key] > Math.min(base.unverified_etw[key], floating.unverified_etw[key]))
+          findings.fail(name + ': reported extra ETW ' + key);
+      }
+    }
+  }
+}
