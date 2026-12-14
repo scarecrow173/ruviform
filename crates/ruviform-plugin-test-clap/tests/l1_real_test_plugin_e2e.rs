@@ -4823,3 +4823,89 @@ fn real_midi2_raw_delivery_and_reverse_note_attribute() {
     host.execute(HostCommand::Deactivate { handle }).unwrap();
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }
+
+/// Bind state to the actual editor, not `test_stateful` or a loopback codec.
+#[cfg(feature = "c5-fixture")]
+#[test]
+#[ignore = "requires the c5-fixture cdylib and its dedicated L1 runner"]
+fn c5_editor_state_live_l1() {
+    const DEFAULT: &[u8] = b"RCE1\x00\x00\x00\x00\xff\xff\xff\xff";
+    const DISTINCT: &[u8] = b"RCE1\x10\x32\x54\x76\xef\xcd\xab\x89";
+    const EDITOR: PluginDescriptor = PluginDescriptor {
+        id: "org.ruviform-test.clap-test-editor",
+        name: "test_editor",
+        ..EXPECTED
+    };
+    assert_fixture_present();
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(EDITOR, runner_program()))
+        .unwrap();
+    let first = instantiate(&mut host, EDITOR.id);
+    let second = instantiate(&mut host, EDITOR.id);
+    for handle in [first, second] {
+        drive_to_processing(&mut host, handle);
+    }
+    let snapshot =
+        |host: &mut PluginHost, handle| match host.execute(HostCommand::SaveState { handle }) {
+            Ok(HostReply::State { bytes }) => bytes,
+            other => panic!("missing CLAP editor state: {other:?}"),
+        };
+    let initial = snapshot(&mut host, first);
+    assert_eq!(initial, DEFAULT);
+    let restore = |bytes| HostCommand::RestoreState {
+        handle: first,
+        bytes,
+    };
+    assert_eq!(host.execute(restore(DISTINCT.to_vec())), Ok(HostReply::Ok));
+    assert_eq!(snapshot(&mut host, first), DISTINCT);
+    assert_eq!(snapshot(&mut host, second), DEFAULT);
+    // The same GUI-capable instance now holds the nonzero bookmark. Count
+    // only real child results, not warmup or stale passthrough blocks.
+    let left = [0.125_f32; FRAMES];
+    let right = [-0.25_f32; FRAMES];
+    let mut matched = 0;
+    for _ in 0..16 {
+        thread::sleep(Duration::from_millis(10));
+        let mut l = [0.0; FRAMES];
+        let mut r = [0.0; FRAMES];
+        let (result, deltas) = host_block(
+            &mut host,
+            first,
+            &[&left, &right],
+            &mut l,
+            &mut r,
+            EventList::empty(FRAMES_U32),
+        );
+        assert_eq!(result, Ok(ProcessResult::CONTINUE));
+        if deltas.passthrough == 0 && deltas.dropped == 0 {
+            assert!(l.iter().all(|&s| sample_eq(s, left[0])));
+            assert!(r.iter().all(|&s| sample_eq(s, right[0])));
+            matched += 1;
+        }
+    }
+    assert!(host.audio_counters(first).is_some());
+    assert!(matched >= 8, "only {matched} genuine CLAP editor blocks");
+    assert_eq!(snapshot(&mut host, first), DISTINCT);
+    let mut bad_version = initial.clone();
+    bad_version[3] = b'2';
+    let mut bad_complement = initial.clone();
+    bad_complement[11] ^= 1;
+    for bad in [
+        Vec::new(),
+        initial[..11].to_vec(),
+        [DEFAULT, &[0]].concat(),
+        bad_version,
+        bad_complement,
+    ] {
+        assert_eq!(host.execute(restore(bad)), Err(HostError::PluginFailed));
+        assert_eq!(snapshot(&mut host, first), DISTINCT);
+    }
+    assert_eq!(host.execute(restore(initial)), Ok(HostReply::Ok));
+    assert_eq!(snapshot(&mut host, first), DEFAULT);
+    for handle in [first, second] {
+        host.execute(HostCommand::StopProcessing { handle })
+            .unwrap();
+        host.execute(HostCommand::Deactivate { handle }).unwrap();
+        host.execute(HostCommand::Destroy { handle }).unwrap();
+    }
+}

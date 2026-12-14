@@ -373,6 +373,10 @@ pub(crate) fn find_all_by_class(class: &str) -> Vec<u64> {
 /// The caller brackets one synchronous dedicated Instantiate; a changed set
 /// with zero or multiple new runners is not an identity.
 pub(super) fn fixture_runners() -> Result<Vec<u32>, String> {
+    fixture_runners_named(&super::runner_file_name())
+}
+
+pub(super) fn fixture_runners_named(filename: &str) -> Result<Vec<u32>, String> {
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE,
     };
@@ -380,7 +384,7 @@ pub(super) fn fixture_runners() -> Result<Vec<u32>, String> {
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
-    let name = super::runner_file_name().encode_utf16().collect::<Vec<_>>();
+    let name = filename.encode_utf16().collect::<Vec<_>>();
     let mut result = Vec::new();
     let mut entry = PROCESSENTRY32W {
         dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap(),
@@ -423,11 +427,15 @@ pub(super) fn container(pid: u32) -> Option<u64> {
 /// Only a direct editor child, not a top-level owned window or descendant
 /// from a nested fixture. HWND and both process observations must agree.
 pub(super) fn editor(parent: u64, pid: u32) -> Option<u64> {
+    editor_named(parent, pid, super::EDITOR_CLASS)
+}
+
+pub(super) fn editor_named(parent: u64, pid: u32, class: &str) -> Option<u64> {
     use windows_sys::Win32::UI::WindowsAndMessaging::GA_PARENT;
     if pid == 0 || parent == 0 || window_pid(parent) != pid {
         return None;
     }
-    let needle = super::EDITOR_CLASS.encode_utf16().collect::<Vec<u16>>();
+    let needle = class.encode_utf16().collect::<Vec<u16>>();
     let child = crate::dock_routing::matching_window(
         pid,
         enum_children(parent)

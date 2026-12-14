@@ -194,6 +194,10 @@ struct GuiState {
     /// The current editor size — `get_size` reports it, `set_size`
     /// replaces it (and resizes the child HWND when attached).
     size: GuiSize,
+    // An inert, instance-local UI bookmark. Never map state to the Fault
+    // parameter, a native handle, attachment identity or runtime resources.
+    #[cfg(feature = "c5-fixture")]
+    bookmark: u32,
     /// Attach generation — stamped into the child HWND's window text
     /// (`rvf-test-editor-attach-{n}`) so an observer can prove a
     /// `destroy` + `create`/`set_parent` cycle really recreated the
@@ -237,6 +241,8 @@ impl Default for GuiState {
             transient: None,
             title: None,
             size: DEFAULT_GUI_SIZE,
+            #[cfg(feature = "c5-fixture")]
+            bookmark: 0,
             attach_seq: 0,
             events: Vec::new(),
             verb_popup: None,
@@ -254,6 +260,10 @@ impl GuiState {
     /// ABIs).
     fn window_title(&self) -> String {
         let mut title = format!("rvf-test-editor-attach-{}", self.attach_seq);
+        #[cfg(feature = "c5-fixture")]
+        if self.bookmark != 0 {
+            let _ = write!(&mut title, "|s:{:08x}", self.bookmark);
+        }
         if !self.events.is_empty() {
             title.push('|');
             title.push_str(&self.events.join(","));
@@ -433,6 +443,47 @@ pub(crate) struct TestEditorAudioProcessor<'a> {
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct TestEditorClapPlugin;
 
+#[cfg(feature = "c5-fixture")]
+mod c5_state {
+    use super::{PluginError, TestEditorMainThread, win32};
+    use clack_common::stream::{InputStream, OutputStream};
+    use clack_extensions::state::PluginStateImpl;
+    use std::io::{Read, Write};
+
+    const INVALID: PluginError = PluginError::Message("invalid C5 editor state");
+
+    impl PluginStateImpl for TestEditorMainThread<'_> {
+        fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
+            let value = self.gui.try_borrow().map_err(|_| INVALID)?.bookmark;
+            let mut bytes = *b"RCE1........";
+            bytes[4..8].copy_from_slice(&value.to_le_bytes());
+            bytes[8..].copy_from_slice(&(!value).to_le_bytes());
+            output.write_all(&bytes).map_err(|_| INVALID)
+        }
+
+        fn load(&self, input: &mut InputStream) -> Result<(), PluginError> {
+            // A truncated, extended or corrupt frame cannot change the GUI.
+            let mut bytes = [0; 12];
+            input.read_exact(&mut bytes).map_err(|_| INVALID)?;
+            if &bytes[..4] != b"RCE1" || input.read(&mut [0]).map_err(|_| INVALID)? != 0 {
+                return Err(INVALID);
+            }
+            let value = u32::from_le_bytes(bytes[4..8].try_into().map_err(|_| INVALID)?);
+            if (!value).to_le_bytes() != bytes[8..] {
+                return Err(INVALID);
+            }
+            let mut gui = self.gui.try_borrow_mut().map_err(|_| INVALID)?;
+            gui.bookmark = value;
+            if !gui.floating
+                && let Some(hwnd) = gui.hwnd
+            {
+                win32::set_title(hwnd, &gui.window_title());
+            }
+            Ok(())
+        }
+    }
+}
+
 impl Plugin for TestEditorClapPlugin {
     type AudioProcessor<'a> = TestEditorAudioProcessor<'a>;
     type Shared<'a> = TestEditorShared;
@@ -447,6 +498,8 @@ impl Plugin for TestEditorClapPlugin {
             .register::<PluginParams>()
             .register::<PluginGui>()
             .register::<RuviformEditorOps>();
+        #[cfg(feature = "c5-fixture")]
+        builder.register::<clack_extensions::state::PluginState>();
     }
 }
 
