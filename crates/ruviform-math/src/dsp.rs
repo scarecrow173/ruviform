@@ -1,6 +1,6 @@
 //! `ruviform_math::dsp` — SIMD-dispatched DSP kernels (Issue #53).
 //!
-//! The production dispatch layer: callers build a [`SimdToken`] once at the
+//! The production dispatch layer: callers build a [`crate::dsp::SimdToken`] once at the
 //! prepare/block boundary and pass it to every kernel call. Per-call cost is
 //! one predictable tag match plus the selected kernel — no `dispatch!`,
 //! `Level::new()`, or feature detection runs on the RT path (measured
@@ -17,8 +17,8 @@
 //!
 //! Small buffers route to the scalar reference when the fixed SIMD call
 //! overhead is not amortized (measured thresholds — see each `*_SCALAR_BELOW`
-//! const). Routing affects performance only, never results: all paths honor
-//! the same precision contract.
+//! const). All paths honor the same precision contract; this does not
+//! require bitwise equality across implementations.
 //!
 //! ## Precision contract
 //!
@@ -65,8 +65,7 @@ enum Sel {
 /// Runtime-detected SIMD capability token. Build once at prepare/block
 /// boundary via [`SimdToken::detect`]; pass to every `dsp` kernel call.
 ///
-/// `Copy + Send + Sync` — a ZST wrapper, free to store in processor structs
-/// and share across threads.
+/// `Copy + Send + Sync` — stores the selected level for reuse across calls.
 #[derive(Clone, Copy, Debug)]
 pub struct SimdToken {
     sel: Sel,
