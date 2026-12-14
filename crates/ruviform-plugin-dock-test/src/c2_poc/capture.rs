@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::dock_routing::Route;
 use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
 use windows_capture::frame::Frame;
 use windows_capture::graphics_capture_api::InternalCaptureControl;
@@ -49,6 +50,7 @@ use crate::c2_poc::win32;
 /// without swizzling).
 #[derive(Debug, Clone)]
 pub(crate) struct CapturedFrame {
+    pub(crate) route: Option<Route>,
     /// Frame width in pixels.
     pub width: u32,
     /// Frame height in pixels.
@@ -62,6 +64,7 @@ pub(crate) struct CapturedFrame {
 /// Shared latest-frame slot + counters the capture thread writes and
 /// the orchestrator reads.
 pub(crate) struct FrameSink {
+    route: Option<Route>,
     latest: Mutex<Option<CapturedFrame>>,
     /// Total frames delivered since start.
     pub frames: AtomicU64,
@@ -88,8 +91,9 @@ pub(crate) struct FrameSink {
 const ARRIVALS_CAP: usize = 16_384;
 
 impl FrameSink {
-    fn new() -> Self {
+    fn new(route: Option<Route>) -> Self {
         Self {
+            route,
             latest: Mutex::new(None),
             frames: AtomicU64::new(0),
             first_frame_at: Mutex::new(None),
@@ -168,6 +172,7 @@ impl GraphicsCaptureApiHandler for WgcHandler {
         let mut buffer = frame.buffer()?;
         let pixels = buffer.as_nopadding_buffer()?;
         let frame_out = CapturedFrame {
+            route: self.sink.route.clone(),
             width,
             height,
             bgra: pixels.to_vec(),
@@ -202,7 +207,10 @@ impl WgcCapture {
     /// [`FrameSink::error`] after a short grace — `start` errors are
     /// asynchronous to this call).
     pub(crate) fn start(target: u64) -> Result<Self, String> {
-        let sink = Arc::new(FrameSink::new());
+        Self::start_routed(target, None)
+    }
+    pub(crate) fn start_routed(target: u64, route: Option<Route>) -> Result<Self, String> {
+        let sink = Arc::new(FrameSink::new(route));
         let sink_for_thread = Arc::clone(&sink);
         let sink_for_error = Arc::clone(&sink);
         let window = Window::from_raw_hwnd(target as *mut std::ffi::c_void);
@@ -265,6 +273,9 @@ impl WgcCapture {
         let Some(thread) = self.thread.take() else {
             return Ok(());
         };
+        if let Some(route) = &self.sink.route {
+            route.retire();
+        }
         self.sink.request_stop();
         let mut worker = Shutdown {
             started,

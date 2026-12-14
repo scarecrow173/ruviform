@@ -45,7 +45,7 @@ os-probe = ["os-pix"]
 # exists, and `windows-capture` is the smallest already-locked
 # surface that wraps `Windows.Graphics.Capture` — raw WinRT would
 # duplicate its plumbing for a test-only lane.
-c2-poc = ["os-pix", "dep:windows-capture"]
+c2-poc = ["os-pix", "dep:windows-capture", "windows-sys/Win32_System_Diagnostics_ToolHelp"]
 real-dock = [
     "os-probe",
     "dep:ruviform-ui-gpui",

@@ -44,7 +44,7 @@
 #![expect(clippy::cast_sign_loss)]
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ruviform_audio_core::SampleRate;
 use ruviform_plugin_core::{
@@ -57,9 +57,9 @@ use serde_json::json;
 
 use super::win32::{self, MouseButton};
 use super::{
-    BLOCK_FRAMES_U32, CONTAINER_CLASS, Dock, EDITOR_CLASS, GWL_EXSTYLE_IDX, GWLP_HWNDPARENT_IDX,
-    Recorder, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, coverage_facts, exposure_facts, fixture_lib_name,
-    instantiate, park_behind_dock, poll_until, runner_file_name, settle, teardown,
+    BLOCK_FRAMES_U32, Dock, EDITOR_CLASS, GWL_EXSTYLE_IDX, GWLP_HWNDPARENT_IDX, Recorder,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, coverage_facts, exposure_facts, fixture_lib_name, instantiate,
+    park_behind_dock, poll_until, runner_file_name, settle, teardown,
 };
 
 /// Fixture env var naming the child-side raw message log — must be
@@ -361,13 +361,61 @@ fn dock_message_name(msg: u32) -> Option<&'static str> {
     })
 }
 
-/// `dock_wndproc` hook — records input-relevant messages into the
-/// dock journal and forwards `WM_KEYDOWN`/`WM_KEYUP` through the
-/// installed wire relay. Called on the orchestrator thread inside
-/// `DispatchMessage`; the relay's `&mut PluginHost` is only created
-/// here, where no other host borrow is live.
+pub(super) struct PendingKey {
+    route: crate::dock_routing::Route,
+    event: GuiKeyEvent,
+    msg: u32,
+    vk: u16,
+}
+
+// Drain on the orchestrator after dispatch returns. Re-entry may retire the
+// session or enqueue more messages; never hold a queue borrow across execute.
+fn pump_relay(ctx: &mut Ctx, ms: u64) {
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < deadline {
+        if !win32::pump_messages() {
+            return;
+        }
+        let shared = &ctx.dock.shared;
+        let batch = shared.queue.take();
+        for PendingKey {
+            route,
+            event,
+            msg,
+            vk,
+        } in batch
+        {
+            if route.instance != ctx.handle || !shared.relay.get() || !shared.accepts(Some(&route))
+            {
+                shared.stale_inputs.set(shared.stale_inputs.get() + 1);
+                continue;
+            }
+            let result = ctx.host.execute(HostCommand::SendGuiKey {
+                handle: route.instance,
+                event,
+            });
+            let outcome = match result {
+                Ok(_) => "Ok".to_owned(),
+                Err(e) => format!("Err({e:?})"),
+            };
+            if let Ok(mut inputs) = shared.inputs.lock()
+                && inputs.len() < 8192
+            {
+                inputs.push(format!(
+                    "relay {} vk=0x{vk:02x} key={:?} mods=0x{:04x} -> {outcome}",
+                    dock_message_name(msg).unwrap_or("?"),
+                    event.key,
+                    event.modifiers.bits,
+                ));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+/// Record input and enqueue wire events, never borrow the host in a window proc.
 pub(super) fn observe_dock_input(hwnd: u64, msg: u32, wparam: usize, lparam: isize) {
-    let Some(shared) = super::dock_shared() else {
+    let Some(shared) = super::dock_shared(hwnd) else {
         return;
     };
     let Some(name) = dock_message_name(msg) else {
@@ -386,14 +434,11 @@ pub(super) fn observe_dock_input(hwnd: u64, msg: u32, wparam: usize, lparam: isi
         return;
     }
     // Relay leg — only when the Phase 2 lane installed it.
-    let (host_ptr, handle) = {
-        let Ok(guard) = shared.relay.lock() else {
-            return;
-        };
-        let Some(relay) = guard.as_ref() else {
-            return;
-        };
-        (relay.host, relay.handle)
+    if !shared.relay.get() {
+        return;
+    }
+    let Some(route) = shared.route.borrow().clone() else {
+        return;
     };
     let vk = u16::try_from(wparam).unwrap_or(0);
     let direction = if msg == win32::WM_KEYDOWN_MSG {
@@ -417,28 +462,16 @@ pub(super) fn observe_dock_input(hwnd: u64, msg: u32, wparam: usize, lparam: isi
         i16::try_from(vk).unwrap_or(-1),
         modifiers,
     );
-    // SAFETY: `host_ptr` points at the orchestrator thread's
-    // `PluginHost`; this runs inside `dock_wndproc` during
-    // `pump_messages` on that same thread, a point where host
-    // commands are never concurrently borrowed (execute is
-    // synchronous and the lane never nests message dispatch inside a
-    // command). The pointer stays valid for the lane's duration —
-    // the host outlives every pump and `clear_relay` runs before
-    // teardown.
-    let result = unsafe { &mut *host_ptr }.execute(HostCommand::SendGuiKey { handle, event });
-    let outcome = match result {
-        Ok(_) => "Ok".to_owned(),
-        Err(e) => format!("Err({e:?})"),
-    };
-    if let Ok(mut inputs) = shared.inputs.lock()
-        && inputs.len() < 8192
-    {
-        inputs.push(format!(
-            "relay {} vk=0x{vk:02x} key={:?} mods=0x{:04x} -> {outcome}",
-            dock_message_name(msg).unwrap_or("?"),
-            event.key,
-            modifiers.bits,
-        ));
+    let mut queue = shared.queue.borrow_mut();
+    if queue.len() < 8192 {
+        queue.push(PendingKey {
+            route,
+            event,
+            msg,
+            vk,
+        });
+    } else {
+        shared.stale_inputs.set(shared.stale_inputs.get() + 1);
     }
 }
 
@@ -686,10 +719,14 @@ fn case_c2_1_wire(ctx: &mut Ctx) {
 
 /// Finds a top-level `RuviformTestEditor` window whose title starts
 /// with `prefix` — the fixture's popup naming.
-fn find_popup(prefix: &str) -> Option<u64> {
-    win32::find_all_by_class(EDITOR_CLASS)
-        .into_iter()
-        .find(|hwnd| win32::window_text(*hwnd).starts_with(prefix))
+fn find_popup(prefix: &str, pid: u32) -> Option<u64> {
+    crate::dock_routing::matching_window(
+        pid,
+        win32::find_all_by_class(EDITOR_CLASS)
+            .into_iter()
+            .filter(|hwnd| win32::window_text(*hwnd).starts_with(prefix))
+            .map(|hwnd| (hwnd, win32::window_pid(hwnd))),
+    )
 }
 
 /// Finds a `WS_CHILD` descendant of `parent` titled `prefix…`.
@@ -725,7 +762,7 @@ fn case_c2_4_popup(ctx: &mut Ctx) {
     });
     settle(250);
     let events = ctx.events_since(mark);
-    let popup = find_popup("rvf-test-editor-popup-");
+    let popup = find_popup("rvf-test-editor-popup-", win32::window_pid(ctx.editor));
     let facts = popup.map_or(serde_json::Value::Null, popup_facts);
     let po = events.iter().any(|e| e.starts_with("po:"));
     let child_diag = ctx.child_diag_json();
@@ -866,7 +903,7 @@ fn case_c2_3_keyboard(ctx: &mut Ctx) {
     // A real click first gives the dock foreground+focus through the
     // OS's own activation path (no SetForegroundWindow privilege
     // needed), then SendInput keys exercise the physical-input queue.
-    ctx.dock.set_relay(&mut ctx.host, ctx.handle);
+    ctx.dock.set_relay(ctx.handle);
     ctx.dock.take_inputs();
     let dock_center = win32::client_screen_rect(ctx.dock.hwnd())
         .ok()
@@ -874,10 +911,10 @@ fn case_c2_3_keyboard(ctx: &mut Ctx) {
     let mut arm_a = json!({});
     if let Some((cx, cy)) = dock_center {
         let _ = win32::inject_mouse_move(cx, cy);
-        settle(120);
+        pump_relay(ctx, 120);
         let _ = win32::inject_mouse_button(MouseButton::Left, true);
         let _ = win32::inject_mouse_button(MouseButton::Left, false);
-        settle(250);
+        pump_relay(ctx, 250);
         arm_a["click_to_activate"] = json!({
             "foreground_after_click": win32::foreground_window(),
             "dock_hwnd": ctx.dock.hwnd(),
@@ -888,9 +925,9 @@ fn case_c2_3_keyboard(ctx: &mut Ctx) {
         // case used the same key) would false-positive the check.
         let mark = ctx.event_mark();
         let _ = win32::inject_key(0x44, true);
-        settle(80);
+        pump_relay(ctx, 80);
         let _ = win32::inject_key(0x44, false);
-        settle(300);
+        pump_relay(ctx, 300);
         let dock_inputs = ctx.dock.take_inputs();
         let new = ctx.events_since(mark);
         let kd = new.iter().find(|e| e.starts_with("kd:0064:0044:"));
@@ -933,7 +970,7 @@ fn case_c2_3_keyboard(ctx: &mut Ctx) {
     ctx.dock.take_inputs();
     let mark = ctx.event_mark();
     let _ = win32::inject_chord(0x45, &[win32::VK_CONTROL]); // Ctrl+'e'
-    settle(300);
+    pump_relay(ctx, 300);
     let dock_inputs = ctx.dock.take_inputs();
     let new = ctx.events_since(mark);
     // Ctrl held → `vk_to_unicode_char` yields the control char
@@ -1077,12 +1114,12 @@ fn case_c2_3_keyboard(ctx: &mut Ctx) {
     );
 
     // -- arm F: OS auto-repeat — SendInput held key does not repeat --
-    ctx.dock.set_relay(&mut ctx.host, ctx.handle);
+    ctx.dock.set_relay(ctx.handle);
     ctx.dock.take_inputs();
     let _ = win32::inject_key(0x4A, true); // 'j' down, held
     std::thread::sleep(Duration::from_millis(750));
     let _ = win32::inject_key(0x4A, false);
-    settle(250);
+    pump_relay(ctx, 250);
     let dock_inputs = ctx.dock.take_inputs();
     let downs = dock_inputs
         .iter()
@@ -2444,7 +2481,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         fail_rows(&mut rec, "Fail", &format!("register_out_of_process: {e}"));
         return Ok(0);
     }
-    let handle = match instantiate(&mut host, descriptor.id) {
+    let (handle, runner_pid) = match instantiate(&mut host, descriptor.id) {
         Ok(h) => h,
         Err(e) => {
             fail_rows(&mut rec, "Fail", &format!("Instantiate: {e}"));
@@ -2496,8 +2533,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
 
     // -- locate container + editor child HWNDs -------------------------
     let container = poll_until(Duration::from_secs(10), Duration::from_millis(50), || {
-        let found = win32::find_all_by_class(CONTAINER_CLASS);
-        (found.len() == 1).then_some(found[0])
+        win32::container(runner_pid)
     });
     let Some((container, _)) = container else {
         fail_rows(
@@ -2509,7 +2545,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         return Ok(0);
     };
     let editor = poll_until(Duration::from_secs(10), Duration::from_millis(50), || {
-        win32::find_child_by_class(container, EDITOR_CLASS)
+        win32::editor(container, runner_pid)
     });
     let Some((editor, _)) = editor else {
         fail_rows(
@@ -2748,6 +2784,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         "Pass",
         None,
         json!({
+            "routing": ctx.dock.finish()?,
             "cases": ["C2.0", "C2.1", "C2.2", "C2.3", "C2.4", "C2.5", "C2.6", "C2.7"],
             "child_input_log": ctx.child_log.display().to_string(),
         }),

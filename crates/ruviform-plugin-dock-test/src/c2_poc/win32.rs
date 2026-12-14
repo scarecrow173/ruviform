@@ -354,17 +354,77 @@ pub(crate) fn find_all_by_class(class: &str) -> Vec<u64> {
         .collect()
 }
 
-/// First top-level window whose class name equals `class`.
-pub(crate) fn find_window_by_class(class: &str) -> Option<u64> {
-    find_all_by_class(class).into_iter().next()
+/// Only direct children bearing the exact test runner's file name.
+/// The caller brackets one synchronous dedicated Instantiate; a changed set
+/// with zero or multiple new runners is not an identity.
+pub(super) fn fixture_runners() -> Result<Vec<u32>, String> {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    let name = super::runner_file_name().encode_utf16().collect::<Vec<_>>();
+    let mut result = Vec::new();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap(),
+        ..Default::default()
+    };
+    // SAFETY: read-only snapshot; the initialized out-buffer is live for
+    // each call. No process is opened. Always close the snapshot.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return Err(last_error("fixture snapshot"));
+        }
+        let mut valid = Process32FirstW(snap, &raw mut entry);
+        while valid != 0 {
+            if entry.th32ParentProcessID == std::process::id()
+                && entry.szExeFile.split(|ch| *ch == 0).next() == Some(name.as_slice())
+            {
+                result.push(entry.th32ProcessID);
+            }
+            valid = Process32NextW(snap, &raw mut entry);
+        }
+        let status = GetLastError();
+        CloseHandle(snap);
+        if status != ERROR_NO_MORE_FILES {
+            return Err(format!("fixture snapshot incomplete: {status}"));
+        }
+    }
+    Ok(result)
 }
 
-/// First descendant of `parent` whose class name equals `class`.
-pub(crate) fn find_child_by_class(parent: u64, class: &str) -> Option<u64> {
-    let needle = class.encode_utf16().collect::<Vec<u16>>();
-    enum_children(parent)
-        .into_iter()
-        .find(|&hwnd| class_name_eq(hwnd, &needle))
+pub(super) fn container(pid: u32) -> Option<u64> {
+    crate::dock_routing::matching_window(
+        pid,
+        find_all_by_class(super::CONTAINER_CLASS)
+            .into_iter()
+            .map(|hwnd| (hwnd, window_pid(hwnd))),
+    )
+}
+
+/// Only a direct editor child, not a top-level owned window or descendant
+/// from a nested fixture. HWND and both process observations must agree.
+pub(super) fn editor(parent: u64, pid: u32) -> Option<u64> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GA_PARENT;
+    if pid == 0 || parent == 0 || window_pid(parent) != pid {
+        return None;
+    }
+    let needle = super::EDITOR_CLASS.encode_utf16().collect::<Vec<u16>>();
+    let child = crate::dock_routing::matching_window(
+        pid,
+        enum_children(parent)
+            .into_iter()
+            .filter(|&hwnd| {
+                class_name_eq(hwnd, &needle)
+            // SAFETY: read-only OS query. GA_PARENT excludes an owner.
+            && unsafe {GetAncestor(hwnd as HWND, GA_PARENT)} as u64 == parent
+            })
+            .map(|hwnd| (hwnd, window_pid(hwnd))),
+    )?;
+    (window_pid(parent) == pid && window_pid(child) == pid).then_some(child)
 }
 
 /// `GetAncestor(hwnd, GA_ROOT)` — the top-level ancestor of any
@@ -386,7 +446,9 @@ pub(crate) fn window_pid(hwnd: u64) -> u32 {
     let mut pid = 0u32;
     // SAFETY: `pid` is a valid out-param.
     unsafe {
-        GetWindowThreadProcessId(hwnd as HWND, &raw mut pid);
+        if GetWindowThreadProcessId(hwnd as HWND, &raw mut pid) == 0 {
+            return 0;
+        }
     }
     pid
 }
@@ -566,6 +628,9 @@ impl DockWindow {
 
 impl Drop for DockWindow {
     fn drop(&mut self) {
+        if self.hwnd == 0 {
+            return;
+        }
         // SAFETY: `hwnd` is our created window; `DestroyWindow` is
         // the paired teardown.
         unsafe {
