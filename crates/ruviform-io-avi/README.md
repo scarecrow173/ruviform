@@ -53,10 +53,3 @@ WAVEFORMATEX PCM audio・非圧縮 DIB video の decoder。
 
 **非 RT 専用。** プローブ・読み出し・デコードは I/O でブロックし得、
 確保し得る。境界を越える型は `Send`。
-
-## 関連
-
-- 選択根拠: `docs/adr/select-media-backends-avi-and-mp4.md`
-- サポートマトリクス正本: `docs/discovery/al-media-support-matrix.md`
-- 抽象境界 ADR: `docs/adr/media-io-backend-abstraction.md`
-- Issue #151（観測・非破壊 PCM 契約）: `docs/adr/media-observation-non-destructive-pcm.md`

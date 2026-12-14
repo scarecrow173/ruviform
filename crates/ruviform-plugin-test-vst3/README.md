@@ -238,7 +238,7 @@ distinct from the `ruviform-plugin-vst3` adapter fixture's `"Gain"` /
 `Initialized` で RFDP v1 の状態を復元し、初期化後のパラメータ削除を発生させる。
 `restartComponent(kParamTitlesChanged)` は再走査の契機であり、削除が VST3 準拠であることを示さない。
 この fixture を `dynamic_parameter_reenumeration` の対応証拠には使わない。
-バイト形式とレイアウトは [RFDP fixture の実装記録](../../docs/impl/ir/rf1090-dynamic-fixture.md) を参照。
+バイト形式とレイアウトは [RFDP fixture](src/dynamic.rs) を参照。
 
 ## Independence boundary
 
@@ -248,8 +248,7 @@ plus the neutral `ruviform-plugin-core` / `ruviform-audio-core`
 contracts. It deliberately does not reuse `ruviform-plugin-vst3`
 internals, so host↔plugin round trips are not a self-verification loop
 of a single adapter implementation. The only shared layer is the
-`vst3` crate itself — the SDK-equivalent binding layer recorded in
-`docs/designs/issue-630-test-plugin-suite.md`.
+`vst3` crate itself — the SDK-equivalent binding layer.
 
 `ruviform-plugin-vst3` appears only as a **dev-dependency**
 (`features = ["host"]`) so `tests/host_path.rs` can drive the real

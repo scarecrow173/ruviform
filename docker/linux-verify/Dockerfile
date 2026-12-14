@@ -8,7 +8,6 @@
 #   docker build -f docker/linux-verify/Dockerfile -t ruviform-linux-verify docker/linux-verify
 #   （または `mise run verify-docker-build`）
 #
-# 実行手順と既存 CI との役割分担は evidence/rf953/ を参照。
 
 FROM ubuntu:24.04
 

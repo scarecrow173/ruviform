@@ -71,6 +71,9 @@ apm_modules/
 .serena/
 .sdp/
 
+# Native/manual run outputs are local; checked-in test inputs belong with their readers.
+/evidence/
+
 # Rust build artifacts
 target/
 

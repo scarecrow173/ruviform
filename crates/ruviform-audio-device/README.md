@@ -17,9 +17,7 @@
   される）ため、Windows かつ host = WASAPI の入力ストリームのみ
   `src/wasapi_input.rs` が cpal をバイパスしてネイティブに駆動し、
   `InputCallbackInfo::frame_position` に backend 報告値を供給する。
-  別クレートにできない理由（adapter→adapter 依存禁止・cpal internals
-  到達不能）と設計判断は
-  docs/designs/issue-565-wasapi-input-frame-position-design.md を参照。
+  adapter 間の依存を避け、cpal 内部の非公開機能に依存しない。
   非 Windows・WASAPI 以外の host・出力方向は従来どおり cpal 経路で不変。
 - Host 列挙・選択: `default_host`, `available_host_ids`, `host`。
 - フォーマット交渉（第一責務）: 開ける `F32` `AudioFormat` を優先 —
@@ -49,10 +47,3 @@
 （open 時スクラッチ + コールバックごとの借用、データ/エラークロージャ間に
 `Arc`/`Mutex` なし）。API ごとの保証は `**RT contract:**` 行に記載。
 CI 成功は RT 安全性の完全な証明ではない（realtime ADR）。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 `ruviform-audio-device` 行）
-- デバイス境界・PoC 設計（Issue #23）: docs/designs/audio-device-boundary-and-poc.md
-- バックエンド選定 ADR: docs/adr/select-audio-device-backend.md
-- チャンク分割タイムスタンプ ADR（Issue #59）: docs/adr/chunk-outputcallbackinfo-timestamp.md

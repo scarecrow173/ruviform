@@ -3,13 +3,15 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { auditRun, classify, extendedEvidence } from './audit-c3.mjs';
 
-const load = name => readFileSync(new URL('../../evidence/rf1242/' + name, import.meta.url), 'utf8');
+const load = name => readFileSync(new URL('./fixtures/' + name, import.meta.url), 'utf8');
 const historical = n => load('phase3-lifecycle-fix-run' + n + '.jsonl');
 const fixture = () => historical(1).trim().split(/\r?\n/).map(line => JSON.parse(line));
 const audit = rows => auditRun(rows.map(r => JSON.stringify(r)).join('\n'), 'fixture');
 
 test('independent historical runs cover four of 34 case IDs, never 60 cases', () => {
-  const plan = [...load('poc-phase0-plan.md').matchAll(/^### (C[1-5]\.\d+)\s/gm)].map(m => m[1]);
+  // #1242 Phase 0 counts per phase, not the number of JSONL rows collected.
+  const plan = [7, 7, 13, 5, 2].flatMap((count, phase) =>
+    Array.from({ length: count }, (_, i) => 'C' + (phase + 1) + '.' + (i + 1)));
   assert.equal(new Set(plan).size, 34);
   const expected = [[57,89], [59,87], [37,37], [41,60], [48,75], [44,61]];
   for (const [i, [observed, calls]] of expected.entries()) {

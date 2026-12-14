@@ -434,7 +434,7 @@ wry は Linux で WebKitGTK を使い、API バージョンでリンクする li
 ## AC7 — 採否 ADR 確定
 
 T6（`docs/tasks/poc-adr-finalize.md`）のドキュメント工程。
-[採否 ADR `ADR-034Jc9Cguud7nZ2Tt88Ptu`](../../docs/adr/ui-tech-selection-poc.md) の
+[採否 ADR `ADR-034Jc9Cguud7nZ2Tt88Ptu`](https://github.com/scarecrow173/ruviform/blob/f0fccbd0324372bfe84c023781497d24074bb0a4/docs/adr/ui-tech-selection-poc.md) の
 全 7 採否条項を、本書の AC1–AC6・AC8 エビデンス行と `docs/impl/exp/*.jsonl`
 へのリンク付きで confirm / revise し、status を `proposed` → `accepted` へ
 遷移させた。実機未検証項目（macOS / Linux 実挙動・wry PR #1762 依存の

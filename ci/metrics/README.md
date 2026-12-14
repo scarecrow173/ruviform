@@ -2,10 +2,6 @@
 
 Issue #327（CI-OPT-00）の計測ツール。後続 CI 最適化 Issue（#328〜#333・AudioLens #148/#149・Synvelis #147/#148）の Before/After 測定を同一手順で再現するための収集スクリプト。
 
-計測契約（指標定義・lane 分類・比較条件・Fail-Open 規約）の正本は
-`docs/designs/issue-327-cross-repo-ci-baseline.md`。Baseline 実測値は
-`docs/impl/exp/issue-327-ci-baseline.md` と `docs/impl/exp/data/issue-327-ci-baseline-runs.jsonl`。
-
 ## 前提
 
 - `gh` CLI（GitHub token 付き）が PATH 上にあること。対象 repo は public・read のみ。

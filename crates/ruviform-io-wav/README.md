@@ -53,11 +53,3 @@ trait に対する初の実装済みバックエンド。
 
 **非 RT 専用。** encode/mux/file/FS は I/O でブロックし得、確保し得る。
 RT audio callback から呼ばせない。境界を越える型は `Send`。
-
-## 関連
-
-- 要件正本: GitHub Issue #191
-- spec/adr/design: `docs/specs/issue-191-pcm-wav-output-backend.md`、
-  `docs/adr/issue-191-pcm-wav-output-backend-*.md`、
-  `docs/designs/issue-191-pcm-wav-output-backend.md`
-- 抽象境界 ADR: `docs/adr/media-io-backend-abstraction.md`

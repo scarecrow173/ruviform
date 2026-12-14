@@ -16,10 +16,11 @@ for (const spec of baselines) {
     assert.throws(() => verifyPromotion(spec, candidate, pin), /no approval/);
     assert.throws(() => verifyPromotion(spec, pin, pin), /candidate must be unapproved/);
     for (const approval of [{}, { ...pin.approval, promoted_from: "other.json" },
-      { promoted_from: spec.source }, { ...pin.approval, promoted_on: "2026-02-30" }]) {
+      { ...pin.approval, promoted_from: spec.source },
+      { promoted_from: spec.origin }, { ...pin.approval, promoted_on: "2026-02-30" }]) {
       assert.throws(() => verifyPromotion(spec, { ...pin, approval }, candidate));
     }
-    assert.throws(() => read("evidence/rf807/nonexistent.candidate.json"), { code: "ENOENT" });
+    assert.throws(() => read("ci/summary/fixtures/frozen/nonexistent.candidate.json"), { code: "ENOENT" });
     assert.throws(() => verifyPromotion(spec, { ...pin, cells: {} }, candidate), /empty measurement/);
     assert.throws(() => verifyPromotion(spec, pin, { ...candidate, cells: {} }), /promotion mismatch/);
     const invalid = structuredClone(pin);
@@ -29,7 +30,7 @@ for (const spec of baselines) {
 
   test(spec.name + ": reject one-cell threshold, timing and non-cell mutations", () => {
     // In-memory positive control starts with measured candidate data, never the pin.
-    const control = { ...candidate, approval: { promoted_from: spec.source, promoted_on: "2000-01-01" } };
+    const control = { ...candidate, approval: { promoted_from: spec.origin, promoted_on: "2000-01-01" } };
     verifyPromotion(spec, control, candidate);
     const fields = spec.name === "dsp"
       ? ["min_ratio", "measured_ratio", "measured_a_median_ns", "measured_b_median_ns"]
@@ -52,7 +53,7 @@ for (const spec of baselines) {
   test(spec.name + ": equality cannot promote two equally incomplete files", () => {
     const source = read(spec.source);
     const approve = (candidate) => verifyPromotion(spec,
-      { ...candidate, approval: { promoted_from: spec.source, promoted_on: "2000-01-01" } }, candidate);
+      { ...candidate, approval: { promoted_from: spec.origin, promoted_on: "2000-01-01" } }, candidate);
     const [key] = Object.keys(source.cells);
     const malformed = (mutate) => {
       const candidate = structuredClone(source);
@@ -85,7 +86,8 @@ for (const spec of baselines) {
 // The first JSONL run wrote this separate, still-unapproved candidate.
 // Never pool the later normal/selftest runs or count a write as a gate pass.
 test("#1425: Linux DSP candidate is traceable to its own write receipt, not the #811 pin", () => {
-  const base = "evidence/rf1425/dsp-linux-cloud-335ab5e67c54-20261214T014934Z";
+  const stem = "dsp-linux-cloud-335ab5e67c54-20261214T014934Z";
+  const base = "ci/summary/fixtures/frozen/" + stem;
   const path = base + ".candidate.json";
   const spec = baselines.find(item => item.name === "dsp");
   const raw = file => readFileSync(new URL("../../../" + file, import.meta.url), "utf8");
@@ -104,7 +106,8 @@ test("#1425: Linux DSP candidate is traceable to its own write receipt, not the 
     assert.deepEqual(run, { type: "run", schema: "rvf.dsp-frozen.run/v1", lane: "bench-frozen",
       tool: "dsp_frozen", mode: "write-baseline", ...env, a: candidate.a, b: candidate.b,
       b_level: detected_level, reps: 7, baseline: null, injected: null });
-    assert.deepEqual(receipt, { type: "baseline_candidate", path, cells: spec.keys.length, verdict: "written", approval: null });
+    assert.deepEqual(receipt, { type: "baseline_candidate",
+      path: "evidence/rf1425/" + stem + ".candidate.json", cells: spec.keys.length, verdict: "written", approval: null });
     assert.deepEqual(rows.map(row => row.key).sort(), spec.keys);
     for (const row of rows) {
       const cell = candidate.cells[row.key];
@@ -189,7 +192,8 @@ test("#1425: reject a stale, incomplete, relabelled or contradictory receipt", (
 
 test("#1425: the old Windows pair is still a negative control, not a restored source", () => {
   const dsp = baselines.find(item => item.name === "dsp");
-  const old = { ...dsp, source: "evidence/rf807/dsp_baseline.candidate.json" };
+  const old = { ...dsp, origin: "evidence/rf807/dsp_baseline.candidate.json",
+    source: "ci/summary/fixtures/frozen/dsp_baseline.candidate.json" };
   const previous = read(dsp.previous);
   const recorded = read(old.source);
   assert.throws(() => verifyPromotion(old, previous, recorded), /promotion mismatch: cells/);

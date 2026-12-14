@@ -59,11 +59,3 @@ feature 名はこの公開 API に一切現れない — 表面は Ruviform 値�
 契約違反。データ型は `Send` — パケット・フレーム・記述子は有界キュー経由で
 I/O/デコード側から処理側へ移送される。API ごとのラベルは
 `**RT contract:** non-RT only`。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表、「メディア I/O 抽象」、スレッドモデル）
-- 抽象境界 ADR: docs/adr/media-io-backend-abstraction.md
-- RT 契約 ADR: docs/adr/realtime-contract-and-verification-policy.md
-- Issue #20（抽象境界確定・実装）
-- Issue #151（観測・非破壊 PCM 契約）: docs/adr/media-observation-non-destructive-pcm.md, docs/specs/issue-151-media-observation-contract.md

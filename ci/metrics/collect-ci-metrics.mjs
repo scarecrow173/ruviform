@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // collect-ci-metrics.mjs — Issue #327 (CI-OPT-00) cross-repo CI baseline collector.
 //
-// Canonical measurement contract: docs/designs/issue-327-cross-repo-ci-baseline.md
+// Canonical measurement contract: ci/metrics/README.md
 // Data source: GitHub Actions REST API via ambient `gh` CLI (read-only).
 // Stdlib-only. No npm dependencies.
 //
@@ -437,7 +437,7 @@ L.push(`generated: ${report.generated_at}`);
 L.push(`repos: ${REPOS.join(", ")}`);
 L.push(`runs per workflow: up to ${RUNS_PER_WORKFLOW}`);
 L.push(`cache log analysis: ${LOG_RUNS.size ? `run ids ${[...LOG_RUNS].join(", ")}` : "disabled (cache = unknown)"}`);
-L.push(`contract: docs/designs/issue-327-cross-repo-ci-baseline.md`);
+L.push(`contract: ci/metrics/README.md`);
 L.push("");
 for (const repo of REPOS) {
   const r = report.repos[repo];
@@ -519,7 +519,7 @@ if (otherNames.size) {
 }
 L.push("## Metric definitions");
 L.push("");
-L.push("See docs/designs/issue-327-cross-repo-ci-baseline.md (normative). Raw rows in runs.jsonl.");
+L.push("See ci/metrics/README.md (normative). Raw rows in runs.jsonl.");
 writeFileSync(join(OUT_DIR, "report.md"), L.join("\n") + "\n");
 
 console.log(`wrote ${join(OUT_DIR, "runs.jsonl")} (${jsonl.length} rows)`);

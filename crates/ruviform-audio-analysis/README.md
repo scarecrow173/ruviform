@@ -27,9 +27,3 @@ PCM ブロックを計測値へ変える解析器を、各々 `prepare`（確保
 `process` 系メソッドは RT-suitable: `prepare` 時に確保したバッファへのみ書き込み、
 確保・ブロック・I/O を行わない。コンストラクタ/`prepare` と
 `WaveformPeaks::peaks` は非 RT 専用（アロケーションあり）。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 A.2 `ruviform-audio-analysis` 行）
-- 設計: docs/designs/audio-analysis.md
-- Issue #92（クレート新設）

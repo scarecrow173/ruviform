@@ -71,7 +71,7 @@ IO-01〜05 の公開 API を層横断で合成する E2E 試験専用クレー�
   照合し、temp drive の preflight probe（`set_len`+tail write+
   `sync_data`）で容量を実測する。容量不足は `StorageFull` 相当の
   観測として残り case を `NotRun` で停止し、Pass/Fail に偽装
-  しない — skip 理由は stdout と `evidence/rf306/` に記録する。
+  しない。skip 理由は stdout に記録する。
   通常 `test-io-e2e` lane には載らない。
 - 性能 baseline lane（Issue #306 G05）: criterion bench
   `benches/io_composition.rs` が staged write/seal/publish/
@@ -79,8 +79,7 @@ IO-01〜05 の公開 API を層横断で合成する E2E 試験専用クレー�
   8 MiB 入力で計測する。Format/入力サイズ/Profile/閾値
   （同一環境 ±25% 目安・`peak_alloc` 1 GiB 上限）は bench 冒頭に
   事前定義し、`mise run bench`（`cargo bench --workspace`）で
-  実走する。baseline 実測値と環境 metadata は
-  `evidence/rf306/large-bench-report.md` に記録する。
+  実走する。実測値と環境条件は Issue または PR に記録する。
 
 ## 依存方向
 
@@ -114,16 +113,11 @@ mise run test-io-msrv  # MSRV 1.89 toolchain で IO 系 6 crate を test
 ```
 
 主張境界: 実施した OS/FS・toolchain のみを実測として記録する。
-実測範囲と NotRun/Unsupported の一覧・#219/#294 への引き渡し
-条件は `evidence/rf306/fault-fuzz-report.md`（合成試験）と
-`evidence/rf306/fault-seam-fuzz-report.md`（G07 seam 判定・
-G08 corpus replay）および `evidence/rf305/wav-golden-fault-report.md`
-（WAV golden/fault fixture）を正本とする。adapter 系 fault matrix
+adapter 系 fault matrix
 （Applied/NotApplied/Unknown・DirSync 後失敗・Indeterminate・Temp
 残留）は `ruviform-io-file` の `#[cfg(test)]` MockFileOps
 ユニット試験と `fault_seam.rs` の opt-in 契約試験が正本。
-実 4 GiB 境界（G01）と性能 baseline（G05）の実測値は
-`evidence/rf306/large-bench-report.md` を正本とする。実ファイル
+実ファイル
 WAV 4 GiB variant・macOS/Linux 実 OS・Network/Cloud FS・
 consumer 固有の性能閾値は未実測のまま（NotRun/Unsupported —
 WAV RIFF 4 GiB 境界自体は `wav_golden.rs` の discard sink 検証が

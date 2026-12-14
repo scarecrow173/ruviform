@@ -225,7 +225,7 @@ descriptor, so both modules coexist in one host scan.
 fixture は削除・再利用した ID の参照を `clear` で破棄するよう要求し、続いて `CLAP_PARAM_RESCAN_ALL` を通知する。
 active 中の変更要求は状態を変えずに拒否し、`request_restart` を呼ぶ。
 正規 L1 テストは一度も activate せず、`Initialized` で復元と再列挙を行う。
-バイト形式とレイアウトは [RFDP fixture の実装記録](../../docs/impl/ir/rf1090-dynamic-fixture.md) を参照。
+バイト形式とレイアウトは [RFDP fixture](src/dynamic.rs) を参照。
 
 ## Independence boundary
 
@@ -236,8 +236,7 @@ binding crates plus the neutral `ruviform-plugin-core` /
 `ruviform-plugin-clap` internals, so host↔plugin round trips are not
 a self-verification loop of a single adapter implementation. The only
 shared layer is the `clack` binding crates themselves — the
-SDK-equivalent binding layer recorded in
-`docs/designs/issue-630-test-plugin-suite.md`.
+SDK-equivalent binding layer.
 
 `ruviform-plugin-clap` appears only as a **dev-dependency**
 (`features = ["host"]`) so `tests/host_path.rs` can drive the real

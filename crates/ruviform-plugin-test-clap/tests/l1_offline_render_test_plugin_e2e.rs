@@ -1307,9 +1307,7 @@ fn absent_artifact(detail: &str) -> ArtifactOutcome {
 fn evidence_artifact() -> ArtifactOutcome {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
-        .join("evidence")
-        .join("rf1071")
-        .join("offline-outcome.json");
+        .join("ci/fixtures/offline/offline-outcome.json");
     let present = path.is_file();
     let sha256 = if present {
         std::fs::read(&path).ok().map(|bytes| sha256_hex(&bytes))
@@ -1320,8 +1318,7 @@ fn evidence_artifact() -> ArtifactOutcome {
         present,
         sha256,
         path: path.display().to_string(),
-        detail: "aggregate machine-readable evidence artifact maintained outside the test process"
-            .to_owned(),
+        detail: "reference aggregate fixture, not a verdict for this invocation".to_owned(),
     }
 }
 
@@ -1941,7 +1938,7 @@ fn run_scope_mismatch_case() -> PhaseOutcome {
     let attestation = OfflineRenderAttestation::verified(
         scope,
         evidence_ref(
-            "evidence/rf1071/offline-outcome.json#clap-scope-mismatch",
+            "ci/fixtures/offline/offline-outcome.json#clap-scope-mismatch",
             initial.capture_evidence.clone(),
         ),
     )
@@ -2061,7 +2058,7 @@ fn run_capture_provenance_negative_case() -> PhaseOutcome {
     );
     let observed_capture_scope = unsupported_scope.capture.clone();
     let unsupported_evidence = evidence_ref(
-        "evidence/rf1071/offline-outcome.json#capture-provenance-negative",
+        "ci/fixtures/offline/offline-outcome.json#capture-provenance-negative",
         unsupported_capture_evidence(),
     );
     let constructor_rejects_unsupported = matches!(
@@ -2107,7 +2104,7 @@ fn run_capture_provenance_negative_case() -> PhaseOutcome {
         OfflineRenderAttestation::verified(
             positive_scope,
             evidence_ref(
-                "evidence/rf1071/offline-outcome.json#capture-token-negative",
+                "ci/fixtures/offline/offline-outcome.json#capture-token-negative",
                 token_bad,
             ),
         ),
@@ -2253,7 +2250,7 @@ fn run_provenance_mismatch_case(instance_mismatch: bool) -> PhaseOutcome {
         Some(&measurement_token),
         &target_provenance,
     ));
-    let evidence_path = format!("evidence/rf1071/offline-outcome.json#{evidence_tag}");
+    let evidence_path = format!("ci/fixtures/offline/offline-outcome.json#{evidence_tag}");
     let attestation = OfflineRenderAttestation::verified(
         scope,
         evidence_ref(&evidence_path, initial.capture_evidence.clone()),
@@ -2538,6 +2535,12 @@ fn outcome_vocabulary_negative_controls() {
     assert!(json.contains("\"failure_kind\":\"technical_unsupported\""));
     assert!(json.contains("\"detail\":\"synthetic classifier control"));
     assert!(json.contains("\"schema\":\"rf1071-offline-outcome/5\""));
+    let reference = evidence_artifact();
+    assert!(reference.present);
+    assert_eq!(
+        reference.sha256.as_deref(),
+        Some("abc167da2fa6415bbd8ed9ac79f35b7acc10cdff266b231a94dde437e1ca0c73")
+    );
     assert!(json.contains("\"capture\":{"));
     assert!(json.contains("\"provenance\":null"));
     assert!(json.contains("\"agreement_token\":{"));
@@ -2597,7 +2600,7 @@ fn real_stateful_offline_render_verification_harness() {
         case: "baseline_max_frames_measurement",
         phase: "provisional_measurement",
         chunk: FRAMES_U32,
-        attestation_evidence: "evidence/rf1071/offline-outcome.json#provisional-measurement-clap",
+        attestation_evidence: "ci/fixtures/offline/offline-outcome.json#provisional-measurement-clap",
         final_verified_input: false,
         judgment: "positive",
         descriptor: expected_descriptor(),
@@ -2612,7 +2615,7 @@ fn real_stateful_offline_render_verification_harness() {
             case: "baseline_max_frames_confirmation",
             phase: "final_confirmation",
             chunk: FRAMES_U32,
-            attestation_evidence: "evidence/rf1071/offline-outcome.json#clap-baseline",
+            attestation_evidence: "ci/fixtures/offline/offline-outcome.json#clap-baseline",
             final_verified_input: true,
             judgment: "positive",
             descriptor: expected_descriptor(),
@@ -2646,7 +2649,7 @@ fn real_stateful_offline_render_verification_harness() {
         case: "callback_chunk_128_probe",
         phase: "split_probe",
         chunk: 128,
-        attestation_evidence: "evidence/rf1071/offline-outcome.json#clap-split-probe",
+        attestation_evidence: "ci/fixtures/offline/offline-outcome.json#clap-split-probe",
         final_verified_input: false,
         judgment: "negative",
         descriptor: expected_descriptor(),
@@ -2705,7 +2708,7 @@ fn real_stateful_offline_render_verification_harness() {
         case: "render_program_digest_mismatch",
         phase: "negative_runtime_digest",
         chunk: FRAMES_U32,
-        attestation_evidence: "evidence/rf1071/offline-outcome.json#clap-digest-mismatch",
+        attestation_evidence: "ci/fixtures/offline/offline-outcome.json#clap-digest-mismatch",
         final_verified_input: false,
         judgment: "negative",
         descriptor: expected_descriptor(),
@@ -2723,7 +2726,7 @@ fn real_stateful_offline_render_verification_harness() {
         case: "plugin_crash_abort_in_render",
         phase: "fault_injection",
         chunk: FRAMES_U32,
-        attestation_evidence: "evidence/rf1071/offline-outcome.json#clap-crash-abort",
+        attestation_evidence: "ci/fixtures/offline/offline-outcome.json#clap-crash-abort",
         final_verified_input: false,
         judgment: "negative",
         descriptor: expected_fault_descriptor(),
@@ -2735,7 +2738,7 @@ fn real_stateful_offline_render_verification_harness() {
         case: "plugin_crash_exit42_in_render",
         phase: "fault_injection",
         chunk: FRAMES_U32,
-        attestation_evidence: "evidence/rf1071/offline-outcome.json#clap-crash-exit42",
+        attestation_evidence: "ci/fixtures/offline/offline-outcome.json#clap-crash-exit42",
         final_verified_input: false,
         judgment: "negative",
         descriptor: expected_fault_descriptor(),
@@ -2747,7 +2750,7 @@ fn real_stateful_offline_render_verification_harness() {
         case: "plugin_timeout_hang_in_render",
         phase: "fault_injection",
         chunk: FRAMES_U32,
-        attestation_evidence: "evidence/rf1071/offline-outcome.json#clap-timeout-hang",
+        attestation_evidence: "ci/fixtures/offline/offline-outcome.json#clap-timeout-hang",
         final_verified_input: false,
         judgment: "negative",
         descriptor: expected_fault_descriptor(),

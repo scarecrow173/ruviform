@@ -3,15 +3,17 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
+// origin is part of the signed-off approval record. Only source is read from disk.
 export const baselines = [
   {
     name: "dsp",
     keys: ["dot/1024", "dot/256", "dot/4096", "fir/1024", "fir/256", "fir/4096"],
     measurements: ["min_ratio", "measured_ratio", "measured_a_median_ns", "measured_b_median_ns"],
     path: "crates/ruviform-math/benches/frozen/dsp_baseline.json",
-    source: "evidence/rf1425/dsp-linux-c4965b6fc9b4-20261214T044048Z.candidate.json",
-    previous: "evidence/rf1425/dsp-windows-462539e2.prior-pin.json",
-    receipt: "evidence/rf1425/dsp-linux-c4965b6fc9b4-20261214T044048Z.jsonl",
+    origin: "evidence/rf1425/dsp-linux-c4965b6fc9b4-20261214T044048Z.candidate.json",
+    source: "ci/summary/fixtures/frozen/dsp-linux-c4965b6fc9b4-20261214T044048Z.candidate.json",
+    previous: "ci/summary/fixtures/frozen/dsp-windows-462539e2.prior-pin.json",
+    receipt: "ci/summary/fixtures/frozen/dsp-linux-c4965b6fc9b4-20261214T044048Z.jsonl",
     revision: "c4965b6fc9b409951117d495783d173be5d4c17f",
     schema: "rvf.dsp-frozen-baseline/v1",
   },
@@ -20,7 +22,8 @@ export const baselines = [
     keys: ["input/typed-rt", "output/session"],
     measurements: ["max_norm_ratio", "measured_norm", "measured_median_ns", "measured_ref_median_ns"],
     path: "crates/ruviform-audio-test/benches/frozen/pipeline_baseline.json",
-    source: "evidence/rf807/e2e_baseline.candidate.json",
+    origin: "evidence/rf807/e2e_baseline.candidate.json",
+    source: "ci/summary/fixtures/frozen/e2e_baseline.candidate.json",
     schema: "rvf.e2e-frozen-baseline/v1",
   },
 ];
@@ -66,7 +69,7 @@ export function verifyPromotion(spec, pin, candidate) {
   assert.equal(pin.schema, spec.schema, "wrong schema");
   assert.ok(pin.approval && typeof pin.approval === "object" && !Array.isArray(pin.approval),
     "pin has no approval");
-  assert.equal(pin.approval.promoted_from, spec.source, "wrong promotion source");
+  assert.equal(pin.approval.promoted_from, spec.origin, "wrong promotion source");
   const date = pin.approval.promoted_on;
   assert.match(date, /^\d{4}-\d\d-\d\d$/, "missing or malformed promotion date");
   assert.equal(new Date(date).toISOString().slice(0, 10), date, "invalid promotion date");

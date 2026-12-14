@@ -49,9 +49,6 @@ RVF_POC_VST3_PATH='C:/Program Files/Common Files/VST3/iZotope/Vinyl.vst3' \
   error=Ops(Unsupported)` として正直に分類し、attach 成功とは
   記録しない。
 
-証拠: `evidence/rf388-389-native-dock/`（probe）、
-`evidence/rf389-vst3-editor/`（実外部 VST3）（実 run log + report）。
-
 ## 責務境界
 
 - plugin 系 ↔ ui 系の直接依存は持たない。session↔surface の redeem
@@ -63,4 +60,3 @@ RVF_POC_VST3_PATH='C:/Program Files/Common Files/VST3/iZotope/Vinyl.vst3' \
   証拠化する。`RVF_POC_SCENARIO=dock`（mise: `mise run poc-native-dock-layout`）は
   GPUI Panel/Tab レイアウト内の `NativeSlot` へ editor を埋め込み、tab 切替・resize・
   focus・close を検証する。clip・入力・re-dock・plugin 側 resize は未検証（NotRun/Unsupported）。
-  判定は `evidence/rf388-native-dock-layout/report.md` を参照。

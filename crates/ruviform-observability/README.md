@@ -11,7 +11,7 @@ Ruviform の共有観測基盤 — Issue #101 `foundation-observability-minimal-
 責務であり、本クレートはその実装可能な**コンパイル済み契約**のみを提供する。
 `tracing`/`tracing-subscriber`/外部 IO/GUI への依存は持たない（default build は
 外部依存ゼロ — `ruviform-rt`・`ruviform-media-core` の葉 primitive への
-一方向依存のみ、ADR `docs/adr/obs-05-observability-leaf-primitive-deps.md`）。
+一方向依存のみ）。
 
 ## 責務
 
@@ -258,8 +258,7 @@ writer（`std::sync::mpsc::sync_channel` + `queue_capacity`）。発行側は
 `try_send` のみで決してブロックせず、満杯時は drop を計数する。
 `tracing_appender::non_blocking` ではなく自前実装なのは、queue-full /
 partial write / flush 失敗 / disconnect を区別する観測性が
-`non_blocking` に存在しないため（ADR
-`docs/adr/issue-276-logging-adapter-bounded-writer-ownership-and-build-time-sink-resilienc.md`）。
+`non_blocking` に存在しないため。
 
 `WriterGuard` の drop が shutdown を開始する: worker は shutdown marker
 以前に queue された event を全て drain・flush してから終了し、guard は

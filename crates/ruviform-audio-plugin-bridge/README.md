@@ -32,7 +32,7 @@ attach 時の `ScheduleBudget`/`EndpointBounds` で事前確保。
 
 ## Frame ring diagnostics（rf#1226）
 
-frame-indexed PCM v1 の host-owned ring に対する opt-in observer は、rf#1220 の musical transport diagnostics とは別 surface である。canonical spec は `docs/specs/rf1226-frame-ring-diagnostics.md`。consumer の最小手順:
+frame-indexed PCM v1 の host-owned ring に対する opt-in observer は、musical transport diagnostics とは別の [公開契約](../ruviform-plugin-core/src/frame_ring_diagnostics.rs)。consumer の最小手順:
 
 1. attach 後の非 RT control plane で `PluginNodeControl::set_frame_ring_diagnostics_enabled(true)` を呼ぶ。通常運用では default disabled のままにする。
 2. 非 RT diagnostics pump から `drain_frame_ring_diagnostics_with_loss()` を定期実行し、`len`、`dropped_before`、`dropped_after`、`had_loss()` を記録する。loss counter が進んだ区間は欠損 evidence であり、record 列の連続性だけで complete とみなさない。

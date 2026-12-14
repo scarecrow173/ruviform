@@ -10,10 +10,7 @@
 - AC3 `--experiment surface` … wgpu + WebView 隣接同居検査（T4。adjacent-parent/adjacent-child）
 - AC5 `--experiment frontend --variant vanilla|solid` … フロントエンド FW 比較（T5）
 - AC6 `--experiment dist` … headless 配布検証（T5。WebView2 検出・バイナリサイズ・埋め込み状態）
-- AC7（採否 ADR 確定）は後続タスクの範囲
-- 計測契約は `poc-metric.v1`（`status`/`reason`/exit code 規約）。集約結果は
-  [`RESULTS.md`](./RESULTS.md)（コミット対象）へ、生サンプルは `out/*.jsonl`（gitignore）へ、
-  過程の観察は `docs/impl/exp/*.jsonl` へ記録する（3 層の証跡）
+- 計測契約は `poc-metric.v1`。生サンプルはローカルの `out/*.jsonl` に出力する。
 
 ## 前提（prerequisites）
 

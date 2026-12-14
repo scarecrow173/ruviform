@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # `mise run verify-docker` の実体（Issue #953）。worktree を read-only
 # mount し、named volume 上の /work でコンテナ内 lane を実行する。
-# 使い方・役割分担は evidence/rf953/ を参照。
 set -euo pipefail
 
 if [ "$#" -lt 1 ]; then

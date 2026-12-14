@@ -1,7 +1,6 @@
 # tools/testsigned-driver/TestDevice.ps1
 # Issue #961 — devcon 非依存の root-enumerated devnode 作成・driver 結合・
-# 削除ラッパ。GitHub-hosted runner に devcon が absent（evidence/rf952/
-# probe-env-*.txt 実測）のため、`devcon install <inf> ROOT\<HwId>` 相当を
+# 削除ラッパ。GitHub-hosted runner に devcon が absentのため、`devcon install <inf> ROOT\<HwId>` 相当を
 # setupapi/newdev の P/Invoke で実装する。
 #
 #   -Action create:

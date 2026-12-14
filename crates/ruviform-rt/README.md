@@ -27,10 +27,3 @@ Issue #21 で確定・実装済みの RT 基盤 API 一式:
 本クレートは契約定義サイト。全公開 API は RT-suitable（no-alloc・非ブロッキング・有界）
 であるか、`**RT contract:**` 項目ラベルで明示的に non-RT only と標識されるかの
 どちらか — RT ADR の「保証範囲は API ごとに定義する」規則に従う。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 A.2、「RT／非 RT の分離方式」「RT 契約」）
-- RT 契約 ADR: docs/adr/realtime-contract-and-verification-policy.md
-- RT 基盤実装 ADR: docs/adr/rt-foundation-primitives-implementation.md
-- Issue #21 RT 基盤 API 設計: docs/designs/rt-foundation-api-design.md

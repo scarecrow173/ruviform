@@ -20,6 +20,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { attachObsCaseResults, deriveStatus } from "../evidence.mjs";
 
 const YML = fileURLToPath(
   new URL("../../../.github/workflows/consumer-verify.yml", import.meta.url),
@@ -27,9 +28,6 @@ const YML = fileURLToPath(
 const src = readFileSync(YML, "utf8");
 const MISE_TOML = fileURLToPath(new URL("../../../mise.toml", import.meta.url));
 const miseSrc = readFileSync(MISE_TOML, "utf8");
-const OBS_SPEC_MD = fileURLToPath(
-  new URL("../../../docs/specs/issue-281-obs-consumer-oracle-lanes.md", import.meta.url),
-);
 
 // Slice the text of one job block (from `  <name>:` at jobs-level indent to
 // the next same-indent key or EOF) so per-job assertions can't drift.
@@ -494,32 +492,21 @@ for (const [name, job] of [
   });
 }
 
-test("contract: OBS canonical map matches doc chain and honest evidence boundary", () => {
-  const spec = readFileSync(OBS_SPEC_MD, "utf8");
-  for (const text of [
-    "crates/al-cli/tests/observability.rs",
-    "mise run test al-cli --test observability",
-    "crates/al-cli/tests/obs_noninterference.rs",
-    "mise run test al-cli --test obs_noninterference",
-    "crates/synvelis-app/tests/logging.rs",
-    "mise run test synvelis-app --test logging",
-    "crates/synvelis-app/tests/obs_noninterference.rs",
-    "mise run test synvelis-app --test obs_noninterference",
-    "obs-logging-oracle",
-    "obs-noninterference-oracle",
-    "scarecrow173/audio-lens#127",
-    "scarecrow173/synvelis#28",
-  ]) {
-    assert.ok(spec.includes(text), `OBS spec canonical map missing: ${text}`);
-  }
-  for (const text of [
-    "lane outcome や通常 stdout から推測して埋めない",
-    "consumer Cargo.lock の rf628 版情報から転用しない",
-    "`obsCases` は `cases` / `caseVerdicts` / workflow status / overall acceptance に昇格しない",
-    "local contract test green は実 lane Pass ではない",
-  ]) {
-    assert.ok(spec.includes(text), `OBS spec honest-evidence boundary missing: ${text}`);
-  }
+test("OBS success cannot promote a missing lane or inherit its fixture version", () => {
+  const row = JSON.parse(readFileSync(new URL("./fixtures/obs-case-results-positive.jsonl", import.meta.url),
+    "utf8").trim().split("\n")[0]);
+  const lane = { case_id: row.lane_case_id, oracle: row.oracle, outcome: "not_run",
+    requirement: "Required", expected: null, observed: null, fixture_version: null };
+  const identity = { ...row.run, ...row.tuple, consumer: row.consumer };
+  const attach = artifacts => attachObsCaseResults({ lanes: [lane], artifacts, identity });
+  assert.deepEqual(attach(new Map()), [lane]);
+  assert.throws(() => attach(new Map([[row.lane_case_id, "test result: ok"]])), /not valid JSON/);
+  const lanes = attach(new Map([[row.lane_case_id, JSON.stringify(row)]]));
+  const [{ case_results, ...rest }] = lanes;
+  assert.equal(case_results[0].emitter_result, "pass");
+  assert.equal(case_results[0].fixture_version, row.fixture_version);
+  assert.deepEqual(rest, lane);
+  assert.equal(deriveStatus({ gate: "run", lanes, shaMatch: true }).status, "not_run");
 });
 
 test("contract: boundary guard task stays --offline (fetch, not online relaxation)", () => {

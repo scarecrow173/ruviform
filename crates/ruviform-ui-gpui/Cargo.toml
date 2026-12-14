@@ -54,7 +54,7 @@ ruviform-ui = { path = "../ruviform-ui" }
 #   DirectComposition. A non-topmost target (#532) alone was not
 #   sufficient: #839 also restores child rasterization and clips the
 #   swapchain around visible descendants on present and while idle.
-#   See the fork's PATCHES.md and evidence/rf532/pinned-dep-results.md.
+#   See the fork's PATCHES.md and #1406 for the comparison criteria.
 #   Recheck the real VST3 and CLAP dock lanes before replacing this pin;
 #   version checks the base package, the tag and Cargo.lock pin the source.
 gpui = { git = "https://github.com/scarecrow173/gpui", tag = "v0.2.2-rf2", version = "=0.2.2", optional = true }

@@ -24,9 +24,3 @@ codec 実装・UI は持たず、エンジンは `ruviform-media-io` の境界 t
 
 全公開 API は非 RT。A/V 同期面は `ruviform_rt::MasterClock` を非ブロッキングの
 値ロードとして読むのみ — ベースラインのエンジン契約上、唯一の RT 隣接面。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 `ruviform-video` 行）
-- エンジン設計（Issue #27）: docs/designs/video-engine.md
-- A/V 同期判定ポリシー ADR: docs/adr/video-av-sync-policy.md

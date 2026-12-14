@@ -36,10 +36,3 @@ planar-f32 ミキサー、デバイスセッション調停。
 デバイスコールバックパス（`Session` の内部コールバックとそれが駆動する全
 `AudioNode::pull`）はバックエンド RT スレッド上で動く: アロケーション・
 ブロッキング・OS 呼び出しは契約違反。全ての構築/変更 API は `non-RT only`。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 `ruviform-audio` 行）
-- エンジン設計（Issue #25）: docs/designs/audio-engine.md
-- スナップショットスワップ ADR: docs/adr/audio-engine-snapshot-swap.md
-- denormal 対策（Issue #54）: docs/designs/denormal-flush-node.md, docs/adr/denormal-mitigation-policy.md

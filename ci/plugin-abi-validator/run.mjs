@@ -823,7 +823,7 @@ export function run(opts) {
         vst3Label,
         null,
         "VST3 SDK validator binary not found — build `validator` from the " +
-          "pinned SDK source revision (see docs/specs/issue-630-abi-validator.md) " +
+          "pinned SDK source revision " +
           "or pass --vst3-validator / VST3_VALIDATOR",
       ),
     );

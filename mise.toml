@@ -73,12 +73,16 @@ raw_args = true
 run = "cargo test --locked -p"
 
 [tasks.check-workspace-index]
-description = "Check the workspace catalog and generated architecture index"
+description = "Check the workspace catalog, README links and generated index digest"
 run = "node tools/architecture/workspace.mjs"
 
 [tasks.update-workspace-index]
-description = "Refresh only the generated section of the architecture overview"
+description = "Refresh the reviewed digest of the generated workspace index"
 run = "node tools/architecture/workspace.mjs --update"
+
+[tasks.render-workspace-index]
+description = "Render Cargo members and declared edges to target/architecture/workspace.md"
+run = "mkdir -p target/architecture && node tools/architecture/workspace.mjs --render > target/architecture/workspace.md"
 
 [tasks.check-architecture-layers]
 description = "Check internal package boundaries and cycles in the declaration graph"
@@ -616,11 +620,11 @@ if command -v wsl.exe >/dev/null 2>&1; then
       exit 1
     fi
   fi
-  verdict not_run "environment_blocked: wsl.exe present but no WSL2 distro has cargo kani — provision per docs/specs/formal-verification.md (rustup + cargo install --locked kani-verifier + cargo kani setup)"
+  verdict not_run "environment_blocked: wsl.exe present but no WSL2 distro has cargo kani — provision Kani (rustup + cargo install --locked kani-verifier + cargo kani setup)"
   exit 0
 fi
 
-verdict not_run "environment_blocked: no native cargo kani and no wsl.exe — provision Kani per docs/specs/formal-verification.md"
+verdict not_run "environment_blocked: no native cargo kani and no wsl.exe — provision Kani with cargo kani setup"
 exit 0
 '''
 
@@ -742,13 +746,13 @@ description = "Run ci/consumer-verify contract tests via `node --test ci/consume
 run = "node --test ci/consumer-verify/"
 
 # Issue #281 provenance verifier hardening: contract tests for
-# evidence/rf281/verify-provenance.mjs. Each test builds a temporary git
+# ci/provenance/verify-provenance.mjs. Each test builds a temporary git
 # fixture repository (subject / evidence / descendant / squash-replay /
 # unrelated heads) and exercises the fail-closed checks plus the required
 # negative controls.
 [tasks.test-rf281-provenance]
-description = "Run evidence/rf281 provenance verifier contract tests via `node --test evidence/rf281/tests/` (positive + negative controls over fixture git repos; repository-bound and --external modes; requires node + git from the pinned toolchain)"
-run = "node --test evidence/rf281/tests/"
+description = "Run OBS-06 provenance verifier contract tests via `node --test ci/provenance/tests/` (positive + negative controls over fixture git repos; repository-bound and --external modes; requires node + git from the pinned toolchain)"
+run = "node --test ci/provenance/tests/"
 
 [tasks.test-plugin-core]
 description = "Run plugin-core contract tests"
@@ -829,7 +833,7 @@ run = "cargo test -p ruviform-io-e2e"
 # Fixed seed/case/byte/time budgets live in
 # crates/ruviform-io-e2e/tests/corpus_replay.rs; format exclusions
 # (deflate, WAV, secure extraction, publish FS path, sustained fuzz)
-# are documented there and in evidence/rf306/.
+# are documented there.
 [tasks.test-io-e2e-corpus]
 description = "Run the opt-in bounded corpus replay for io-e2e readers (fixed seed, 48 cases/format, byte+time budgets; Issue #306 G08)"
 run = "cargo test -p ruviform-io-e2e --test corpus_replay -- --ignored --nocapture"
@@ -898,7 +902,7 @@ run = "cargo test -p ruviform-ui-gpui --features gpui-test --test consumer_obser
 description = "Run the minimal GPUI Window fixture on the real OS session (manual verification entry — not a headless/CI lane)"
 run = "cargo run -p ruviform-ui-gpui --features gpui --example minimal_window"
 # Issue #431 manual lanes (real OS session only, never CI). The
-# close steps are driven by evidence/issue-431-real-verify/wm-close.ps1.
+# close steps are driven by tools/gpui/wm-close.ps1.
 [tasks.example-ui-gpui-lifecycle]
 description = "Run the real-OS-window lifecycle check (two windows, Dock 2-phase move, defer/approve closes; manual verification — drive closes with wm-close.ps1 -Steps \"inspector,inspector,main\")"
 run = "cargo run -p ruviform-ui-gpui --features gpui --example real_window_lifecycle"
@@ -963,7 +967,7 @@ run = "cargo test -p ruviform-ui-gpui --features real-scenario --test real_windo
 # gpui_driver::capture — real OS-window pixels, honestly recorded
 # as CapturePath::RealWindow with os_class=linux (true
 # render-target offscreen readback is not exposed by gpui 0.2.2 —
-# see docs/designs/gt-05-ci-offscreen-lanes-design.md). Requires
+# see the ui-gpui-offscreen-verify job). Requires
 # xvfb, openbox, mesa vulkan drivers (lavapipe ≥ 24.2 — older mesa
 # hardcodes depth-24 PutImage against gpui's depth-32 ARGB windows
 # and every present fails BadMatch), fonts, x11-utils (the xprop
@@ -1524,8 +1528,8 @@ run = "cd poc/script-coexist && cargo run --locked --bin script-coexist-poc"
 # Issue #953: Linux 検証 docker イメージ経由の lane 実行。
 # manual/opt-in lane であり CI required gate ではない。ローカル開発環境が
 # Windows/macOS でも Linux ネイティブの toolchain・build/link/test を
-# push 前に実走確認できる。使い方と既存 CI との役割分担は
-# evidence/rf953/ を参照。イメージ定義: docker/linux-verify/。
+# push 前に実走確認できる。
+# イメージ定義: docker/linux-verify/。
 [tasks.verify-docker-build]
 description = "Build the ruviform Linux verification docker image (Issue #953; manual/opt-in — not a CI-required gate; tag: ruviform-linux-verify, context: docker/linux-verify)"
 run = "docker build -f docker/linux-verify/Dockerfile -t ruviform-linux-verify docker/linux-verify"
