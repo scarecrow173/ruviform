@@ -1,19 +1,7 @@
 //! Frontend asset delivery port.
 //!
-//! **Shared semantics, WebView-bound wire (Issue #465):** [`AssetSource`]
-//! is backend-agnostic, but the `rvf://app` scheme serving lives in the
-//! `ruviform-ui-webview` adapter; a driver-neutral asset delivery
-//! contract is a P2 follow-up.
-//!
-//! `rvf://app/<path>` resolves through an [`AssetSource`]. The
-//! foundation ships [`MapAssetSource`] for embedded/static assets and
-//! `ruviform-ui-webview` provides a `rust-embed` adapter for the
-//! production single-binary layout (debug: filesystem passthrough,
-//! release: embedded — the `poc/ui` model).
-//!
-//! Path handling is a security boundary: [`resolve_path`] is the single
-//! implementation of the traversal/absolute-path policy used by the
-//! scheme handler.
+//! Normalize paths through [`resolve_path`] before querying an
+//! [`AssetSource`]. [`MapAssetSource`] works with static or embedded data.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -27,9 +15,9 @@ pub struct Asset {
     pub mime: &'static str,
 }
 
-/// Port for resolving `rvf://app` paths to assets.
+/// Port for resolving normalized paths to assets.
 ///
-/// **RT contract:** non-RT only — served on the scheme handler thread.
+/// **RT contract:** non-RT only — access outside the audio thread.
 pub trait AssetSource: Send + Sync {
     /// Looks up `path` (already normalized by [`resolve_path`]).
     fn get(&self, path: &str) -> Option<Asset>;
@@ -94,7 +82,7 @@ impl AssetSource for MapAssetSource {
     }
 }
 
-/// Normalizes a request path from `rvf://app/<path>` into a lookup key.
+/// Normalizes a request path into a lookup key.
 ///
 /// Rules (the traversal policy, single implementation):
 /// - empty path, `/` or `index` variants resolve to `index.html`;
@@ -103,7 +91,7 @@ impl AssetSource for MapAssetSource {
 ///   characters, and consecutive `//` are rejected (`None`).
 ///
 /// Percent-decoding is **not** performed — asset names must be URI
-/// paths already; the scheme handler serves raw UTF-8 paths.
+/// paths already; callers provide raw UTF-8 paths.
 #[must_use]
 pub fn resolve_path(raw: &str) -> Option<String> {
     let path = raw.strip_prefix('/').unwrap_or(raw);

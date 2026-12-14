@@ -41,6 +41,9 @@ relations:
 
 # legacy host trait の Phase 2 削除は保留する
 
+> 履歴。2026-12-14 の [#465](issue-465-legacy-webview-retirement-status.md) で
+> 共通ポートを維持し、WebView 固有の操作と型だけを撤去した。
+
 ## Context and Problem Statement
 
 Issue #386 で共通契約 `WindowDriver`/`DriverEvent`/`WindowLifecycle`（`ruviform-ui::driver`）が導入され、

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use ruviform_ui::{
     AssetSource, CallOutcome, DataRegistry, DataRequest, DemoService, ErrorBody, Event, HostEvent,
     JobSpec, JobState, MapAssetSource, OpInfo, Service, ServiceContext, UiRuntime, VecDataSource,
-    codes, dispatch_script, parse_intent, resolve_path,
+    codes, parse_intent, resolve_path,
 };
 use serde_json::{Value, json};
 
@@ -476,7 +476,7 @@ fn asset_paths_are_sanitized() {
 }
 
 #[test]
-fn event_serialization_and_push_script() {
+fn event_serialization_preserves_untrusted_text() {
     let ev = Event::result_ok("i-1", json!({"x": "a\"b</script>"}));
     let json = ev.to_json();
     let v: Value = serde_json::from_str(&json).unwrap();
@@ -484,16 +484,7 @@ fn event_serialization_and_push_script() {
     assert_eq!(v["kind"], "result");
     assert_eq!(v["id"], "i-1");
     assert_eq!(v["data"]["x"], "a\"b</script>");
-    let script = dispatch_script(&ev);
-    assert!(script.contains("__rvf.dispatch(JSON.parse("));
-    // The embedded literal must decode back to the same JSON text.
-    let lit = script
-        .strip_prefix("window.__rvf && window.__rvf.dispatch(JSON.parse(")
-        .unwrap()
-        .strip_suffix("))")
-        .unwrap();
-    let inner: String = serde_json::from_str(lit).unwrap();
-    assert_eq!(inner, json);
+    assert_eq!(v, serde_json::to_value(ev.envelope()).unwrap());
 }
 
 #[test]

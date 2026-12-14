@@ -1,14 +1,8 @@
 //! Backend detection report types.
 //!
-//! **Legacy (Issue #465):** WebView-engine detection for the legacy
-//! adapter. Driver-neutral capability reporting lives in
+//! Applications can report adapter availability before opening any
+//! windows. Per-operation capability checks use
 //! [`crate::driver::WindowCapabilities`].
-//!
-//! Detection itself lives in the adapter (`ruviform-ui-webview` calls
-//! `wry::webview_version()` without creating a window — the `poc/ui`
-//! `check` pattern). These types carry the result so applications can
-//! gate their GUI path and surface a useful error instead of a late
-//! crash (for example `WebView2` Evergreen missing).
 
 /// Whether a backend is usable.
 ///
@@ -28,8 +22,7 @@ pub enum BackendState {
 /// Detection result for one UI backend.
 #[derive(Debug, Clone)]
 pub struct BackendReport {
-    /// Stable backend name (`"webview2"`, `"wkwebview"`,
-    /// `"webkit2gtk"`).
+    /// Stable adapter name, for example `"gpui"`.
     pub name: &'static str,
     /// Runtime version string when detected.
     pub version: Option<String>,

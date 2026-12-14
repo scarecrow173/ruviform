@@ -5,7 +5,7 @@
 //! `demo.synthesize` generates a deterministic tone, computes min/max
 //! peak pairs per window through `ruviform_exec::OfflineDriver`
 //! (real chunk-boundary cancellation + progress), and publishes the
-//! result as a `rvf://data`-pullable [`VecDataSource`]. The remaining
+//! result as a registry-backed [`VecDataSource`]. The remaining
 //! ops exist to exercise the protocol's error/cancel paths.
 
 use std::sync::Arc;
@@ -27,7 +27,7 @@ const OPS: &[OpInfo] = &[
     },
     OpInfo {
         name: "demo.synthesize",
-        summary: "Synthesize a tone and publish min/max peaks via rvf://data",
+        summary: "Synthesize a tone and publish min/max peaks via the data registry",
     },
     OpInfo {
         name: "demo.sleep",

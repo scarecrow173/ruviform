@@ -4,7 +4,7 @@
 //! table (built-in `sys.*` ops + `job.cancel`), the job registry and
 //! the worker mailbox. It consumes normalized [`HostEvent`]s from an
 //! adapter and produces [`Event`]s to push — identical semantics
-//! whether the events arrive from a real webview (`HostEvent::Message`)
+//! whether the events arrive from a wire client (`HostEvent::Message`)
 //! or a headless CLI calling [`UiRuntime::dispatch_op`] directly.
 //!
 //! Threading: the runtime itself is single-threaded UI-side. Job
@@ -81,7 +81,7 @@ pub struct UiRuntime {
 }
 
 impl UiRuntime {
-    /// Empty runtime sharing `data` with the scheme handler and job
+    /// Empty runtime sharing `data` with clients and job
     /// workers.
     #[must_use]
     pub fn new(data: DataRegistry) -> Self {
@@ -129,7 +129,7 @@ impl UiRuntime {
         Ok(())
     }
 
-    /// Shared data registry (`rvf://data` sources).
+    /// Shared data registry.
     #[must_use]
     pub fn data(&self) -> &DataRegistry {
         &self.data
@@ -219,8 +219,7 @@ impl UiRuntime {
     /// job owner for event routing.
     ///
     /// GPUI views construct `Intent`s in Rust and deliver them via
-    /// this path; the `WebView` adapter reaches the same dispatch by
-    /// decoding `postMessage` bodies through
+    /// this path; wire clients use
     /// [`crate::ipc::parse_intent`].
     ///
     /// A malformed `op` is rejected with `malformed_message` — the

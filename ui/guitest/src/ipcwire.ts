@@ -10,7 +10,7 @@
  * - {@link decodeEvent} mirrors the Rust→frontend `Event` envelope:
  *   `{"v":1,"kind":...}` with the per-kind required fields; unknown
  *   fields tolerated (additive-extension rule, Issue #172).
- * - {@link dataUrl} mirrors the `BRIDGE_JS` `dataUrl` builder
+ * - {@link dataUrl} checks legacy fixture URL construction
  *   (per-segment `encodeURIComponent`, `offset` default 0, `len` only
  *   when given).
  * - {@link serveData} models the `rvf://data` scheme handler's wire
@@ -18,8 +18,8 @@
  *   mapping, headers) so fixture expectations can be checked without a
  *   live WebView.
  *
- * No new protocol is defined here — every rule names its Rust
- * implementation in `crates/ruviform-ui` / `ruviform-ui-webview`.
+ * IPC and registry semantics are shared with `ruviform-ui`. URL and
+ * HTTP examples are historical fixtures, not an active Rust server.
  */
 
 export const RVF_IPC_VERSION = 1;
@@ -242,7 +242,7 @@ export function decodeEvent(wire: unknown): EventDecodeResult {
 
 // ── rvf://data ──────────────────────────────────────────────────────
 
-/** Mirror of `BRIDGE_JS` `dataUrl`: each `/`-separated name segment is
+/** Legacy fixture URL: each `/`-separated name segment is
  *  `encodeURIComponent`'d; `offset` defaults to 0; `len` only when
  *  given. */
 export function dataUrl(name: string, offset?: number, len?: number): string {
@@ -322,11 +322,10 @@ export interface DataSourceSpec {
 }
 
 /**
- * Model of `serve_data` in `ruviform-ui-webview/src/scheme.rs` against a
+ * Model of the historical `serve_data` handler against a
  * byte-source map. Returns the wire response contract: status, body
  * length (`min(len, total-offset, maxChunk)`), `X-Rvf-Total`, and the
- * fixed headers. Read-failure injection is out of scope here (the Rust
- * lane covers `500`).
+ * fixed headers. Read-failure injection is out of scope here.
  */
 export function serveData(
   sources: ReadonlyMap<string, number>,

@@ -1,49 +1,19 @@
 //! Normalized host events and the host-control port.
 //!
-//! **Legacy (Issue #465):** this module is the WebView-adapter
-//! compatibility surface. Adapters (for example
-//! `ruviform-ui-webview`) translate their
-//! backend's native window/webview events into [`HostEvent`]. The
-//! variants deliberately mirror the event surface the `poc/ui` harness
-//! proved sufficient: page-load readiness, raw IPC payloads, resize,
-//! focus, scale-factor changes, close requests and periodic ticks.
-//!
-//! The driver-neutral migration target is [`crate::driver`]:
-//! `WindowLifecycle` carries the same lifecycle semantics without the
-//! WebView-specific `Ready { url }` and `Message(String)` payloads
-//! (`Action(Intent)` replaces the raw message string). This module
-//! stays available for the `WebView` adapter and existing consumers
-//! until Issue #465 P2 decides physical removal.
-//!
-//! [`HostHandle`] is the port through which application code drives the
-//! host back (script eval, resize, focus, close). It contains no
-//! backend types, so headless tests can substitute fakes. `eval` is
-//! JS-execution specific to the `WebView` adapter; the driver-neutral
-//! counterpart is [`crate::driver::WindowDriver`].
+//! Wire inputs can enter [`crate::UiRuntime`] as serialized intents;
+//! native drivers use [`crate::WindowLifecycle::Action`] directly.
 
 use crate::error::UiError;
+use crate::ipc::Event;
 
-/// Backend-normalized host event delivered to the UI runtime.
-///
-/// **Legacy (Issue #465):** WebView-adapter compatibility surface —
-/// migration target is [`crate::driver::WindowLifecycle`]. Kept for
-/// the `WebView` adapter and current consumers; not a parity target
-/// for new drivers.
-///
-/// **RT contract:** non-RT only — produced and consumed on the UI
-/// thread.
+/// Normalized UI-thread event delivered to the runtime (non-RT).
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum HostEvent {
-    /// The frontend page finished loading and the bridge is live.
-    Ready {
-        /// URL the webview navigated to (the `rvf://app` origin).
-        url: String,
-    },
-    /// Raw IPC message body sent by the frontend
-    /// (`window.ipc.postMessage`). Expected to hold an `rvf.ipc.v1`
-    /// intent JSON document; parsing happens in the runtime so the
-    /// same contract is exercised headless.
+    /// The host is ready for typed event delivery.
+    Ready,
+    /// A serialized `rvf.ipc.v1` intent; parse in the runtime so
+    /// the same error and size checks apply to headless callers.
     Message(String),
     /// The window was resized; physical pixels.
     Resized {
@@ -69,20 +39,20 @@ pub enum HostEvent {
     },
     /// The user or OS requested the window to close.
     ///
-    /// Single-window path (`host::run` + `UiRuntime::handle`): the
+    /// Single-window path (`UiRuntime::handle`): the
     /// host exits its run loop after delivering this event (v1: no
     /// veto). Multi-window path
     /// ([`crate::window`]): this is a veto-able request answered via
     /// `WindowHandle::respond_close` — it neither destroys the window
     /// by itself nor cancels jobs nor exits the loop.
     CloseRequested,
-    /// The window/webview was destroyed (Issue #181) — after an
+    /// The window was destroyed (Issue #181) — after an
     /// approved close, a programmatic `destroy_window`, or abnormal
     /// backend teardown. This is the terminal event for a
     /// [`crate::window::WindowId`]; the id is retired and never
     /// reused, and further deliveries to it are dropped.
     Destroyed,
-    /// Periodic wakeup requested via `HostConfig::tick` — the drain
+    /// Periodic wakeup — the drain
     /// point for job progress mailboxes.
     Tick,
 }
@@ -90,16 +60,10 @@ pub enum HostEvent {
 /// Port for driving the host back. Implemented by adapters; the UI
 /// runtime and services interact only with this trait.
 ///
-/// **Legacy (Issue #465):** WebView-adapter compatibility surface —
-/// migration target is [`crate::driver::WindowDriver`]. `eval` is
-/// JS-execution specific and has no driver-neutral counterpart.
-///
 /// **RT contract:** non-RT only — called on the UI thread.
 pub trait HostHandle {
-    /// Evaluates `script` in the webview's JS context. Delivery
-    /// failures are logged by the adapter; eval is fire-and-forget
-    /// because a dead page must not wedge the host loop.
-    fn eval(&mut self, script: &str);
+    /// Delivers a typed event without blocking the host loop.
+    fn post_event(&mut self, event: &Event);
 
     /// Requests a new logical size for the window.
     ///

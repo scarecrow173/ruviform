@@ -268,7 +268,6 @@ test("CI: Linux owns shared lint; Windows/macOS retain OS-L1 checks", () => {
     assert.ok(mac.includes("run: " + command), command + " missing on macOS");
   }
   for (const [matrixJob, macJob, lintTask] of [
-    ["ui-verify", "ui-verify-macos", "lint-ui-webview"],
     ["ui-gpui-verify", "ui-gpui-verify-macos", "lint-ui-gpui"],
     ["l1-real-verify", "l1-real-verify-macos", "lint-l1-real-plugin"],
   ]) {
@@ -280,13 +279,13 @@ test("CI: Linux owns shared lint; Windows/macOS retain OS-L1 checks", () => {
   }
   assert.ok(job("l1-real-verify").includes("run: mise run check-l1-real-plugin"));
   assert.ok(job("l1-real-verify-macos").includes("run: mise run check-l1-real-plugin"));
-  for (const j of ["verify", "verify-macos", "ui-verify", "ui-verify-macos",
+  for (const j of ["verify", "verify-macos",
     "ui-gpui-verify", "ui-gpui-verify-macos", "l1-real-verify", "l1-real-verify-macos"]) {
     assert.ok(/\brun: mise run test-/.test(job(j)), j + ": no native test");
   }
 });
 
-test("CI: ui-verify lanes keep IDs without retired browser/showcase surface", () => {
+test("CI: ui-verify lanes keep shared checks without retired browser/showcase or WebView steps", () => {
   const ci = readWorkflow("ci.yml");
   for (const id of ["ui-verify", "ui-verify-macos"]) {
     const body = ciJob(ci, id);
@@ -294,6 +293,19 @@ test("CI: ui-verify lanes keep IDs without retired browser/showcase surface", ()
       body.includes("- name: Install UI npm dependencies (mise run setup-ui)"),
       id + ": setup-ui step missing",
     );
+    for (const pkg of ["headless", "components", "viz", "binding", "guitest"]) {
+      for (const verb of ["check", "test"]) {
+        assert.ok(body.includes("run: mise run " + verb + "-ui-" + pkg + "\n"),
+          id + ": missing " + verb + " for " + pkg);
+      }
+    }
+    for (const pkg of ["components", "viz", "binding"]) {
+      assert.ok(body.includes("run: mise run build-ui-" + pkg + "\n"), id + ": missing build for " + pkg);
+    }
+  }
+  const mise = readFileSync(new URL("../../../mise.toml", import.meta.url), "utf8");
+  for (const text of [ci, mise]) {
+    assert.doesNotMatch(text, /(?:-ui-webview|ruviform-ui-webview|libwebkit2gtk|libjavascriptcoregtk)/i);
   }
   const retiredNeedles = [
     ["install-ui-", "showcase"],

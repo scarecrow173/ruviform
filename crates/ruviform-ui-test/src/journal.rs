@@ -230,7 +230,7 @@ impl WindowDriver for JournalHandle<'_> {
 
 /// Convenience: deliver one [`RoutedEvent`] the way neutral apps do —
 /// `post_event` the typed payload to its destination window (unrouted
-/// events are dropped, matching the legacy `eval` path).
+/// events are dropped).
 pub fn deliver_routed(drv: &mut dyn WindowDriver, re: &RoutedEvent) {
     if let Some(window) = re.window {
         drv.post_event(window, &re.event);

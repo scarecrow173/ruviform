@@ -1,5 +1,11 @@
 # evidence/rf465 — Issue #465 WebView 移行台帳（現行 main 基準）
 
+**2026-12-14 P2:** [台帳](inventory.json) の `cutover` と
+[移行先](../../docs/discovery/issue-465-legacy-webview-inventory.md) が優先。
+RF の専用 adapter と旧 JS API は撤去済み。両製品は読み取りのみ。
+
+## 過去の監査（2026-12-12 まで）
+
 Issue #465 の WebView 台帳化・分類検証の証拠成果物。P0/P1（PR #475）
 と 2026-12-03/2026-12-05/2026-12-09/2026-12-11 現行化を、2026-12-12
 時点の ruviform main と両 consumer origin/main（git object

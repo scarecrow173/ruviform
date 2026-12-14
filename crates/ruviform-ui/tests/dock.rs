@@ -4,8 +4,8 @@
 //!
 //! - a view moves across windows in two phases — destination prepared
 //!   first, then ownership switches atomically (`begin_move` →
-//!   webview-ready → `commit_move`);
-//! - window-creation/webview failure rolls back to the source dock —
+//!   view-ready → `commit_move`);
+//! - window-creation/view failure rolls back to the source dock —
 //!   the view never left it;
 //! - detach → reattach preserves the logical `ViewInstanceId` (view
 //!   state rides along, keyed by id on the consumer side — DOM
@@ -31,7 +31,7 @@ use ruviform_ui::{
 
 /// Minimal host implementing [`WindowHandle`]; `fail_creates` makes
 /// the next `create_window` calls fail, modeling native-window or
-/// webview creation errors (IPC init failure, OOM, display gone).
+/// view creation errors (IPC init failure, OOM, display gone).
 struct FakeHost {
     next: u64,
     ready: HashMap<WindowId, bool>,
@@ -49,14 +49,14 @@ impl FakeHost {
         }
     }
 
-    /// The webview finished loading → the destination is prepared.
+    /// The view finished loading → the destination is prepared.
     fn mark_ready(&mut self, w: WindowId) {
         *self.ready.get_mut(&w).expect("window exists") = true;
     }
 }
 
 impl WindowHandle for FakeHost {
-    fn eval(&mut self, _window: WindowId, _script: &str) {}
+    fn post_event(&mut self, _window: WindowId, _event: &ruviform_ui::Event) {}
 
     fn resize(&mut self, window: WindowId, _w: u32, _h: u32) -> Result<(), UiError> {
         if self.ready.contains_key(&window) {
@@ -145,7 +145,7 @@ fn view_ids(ws: &DockWorkspace, w: WindowId) -> Vec<ViewInstanceId> {
 // ---------- tests ----------
 
 /// Two-phase move: `begin_move` locks the view while the destination
-/// window + webview is being prepared; `commit_move` performs the
+/// window + view is being prepared; `commit_move` performs the
 /// atomic ownership switch. State save/restore keyed by the stable
 /// `ViewInstanceId` rides across — the *same logical view* arrives.
 #[test]
@@ -177,7 +177,7 @@ fn two_phase_move_prepares_destination_then_switches_ownership() {
     // Nothing moved yet — the view still belongs to w1.
     assert_eq!(ws.owner_of(vid(1)), Some(w1));
 
-    // Phase 2: destination prepared (webview loaded) → commit.
+    // Phase 2: destination prepared (view loaded) → commit.
     host.mark_ready(w2);
     let report = ws.commit_move(token).expect("commit");
     assert_eq!(report.from, Some(w1));
@@ -204,7 +204,7 @@ fn two_phase_move_prepares_destination_then_switches_ownership() {
 }
 
 /// Destination preparation fails (native window creation error /
-/// webview init failure / IPC timeout): `abort_move` rolls back —
+/// view init failure / IPC timeout): `abort_move` rolls back —
 /// the view never left its source dock.
 #[test]
 fn window_creation_failure_rolls_back_to_source_dock() {

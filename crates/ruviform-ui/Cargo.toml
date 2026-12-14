@@ -1,6 +1,6 @@
 [package]
 name = "ruviform-ui"
-description = "WebView-independent GUI host foundation for Ruviform (host port, IPC schema, service/job model, bounded data transfer)"
+description = "Driver-neutral GUI host foundation for Ruviform (host port, IPC schema, service/job model, bounded data transfer)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

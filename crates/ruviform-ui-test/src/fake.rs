@@ -1,9 +1,8 @@
-//! `FakeHost` — a headless [`WindowHandle`] mirroring the
-//! `run_multi` delivery contract (Issue #312).
+//! `FakeHost` — a headless [`WindowHandle`] (Issue #312).
 //!
-//! The fake keeps every semantic the real session documents:
+//! Delivery contract:
 //!
-//! - eval to an unknown or destroyed window is a **silent drop**;
+//! - posting events to an unknown or destroyed window is a **silent drop**;
 //!   not-yet-ready windows buffer a bounded backlog (drop-oldest)
 //!   flushed when their `Ready` event is emitted;
 //! - `CloseRequested` is veto-able: it marks the window
@@ -26,13 +25,12 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use ruviform_ui::{
-    CloseDecision, HostEvent, MonitorInfo, UiError, WindowConfig, WindowEvent, WindowHandle,
+    CloseDecision, Event, HostEvent, MonitorInfo, UiError, WindowConfig, WindowEvent, WindowHandle,
     WindowId,
 };
 
-/// Bounded eval backlog per not-yet-ready window (drop-oldest) —
-/// same bound as `run_multi`.
-const MAX_EVAL_BACKLOG: usize = 16;
+/// Bounded event backlog per not-yet-ready window (drop-oldest).
+const MAX_EVENT_BACKLOG: usize = 16;
 
 /// One managed fake window.
 pub struct FakeWindow {
@@ -45,8 +43,8 @@ pub struct FakeWindow {
     /// Whether the latest `CloseRequested` is still unanswered —
     /// controls the post-emit default `Approve`.
     awaiting_response: bool,
-    /// Buffered evals while not ready.
-    backlog: VecDeque<String>,
+    /// Buffered events while not ready.
+    backlog: VecDeque<Event>,
 }
 
 /// Headless multi-window host implementing [`WindowHandle`].
@@ -58,8 +56,8 @@ pub struct FakeHost {
     next: u64,
     /// Living windows.
     pub windows: HashMap<WindowId, FakeWindow>,
-    /// Eval scripts delivered to ready windows, in order.
-    delivered: Vec<(WindowId, String)>,
+    /// Events delivered to ready windows, in order.
+    delivered: Vec<(WindowId, Event)>,
     /// Queued host-side events (mirrors the adapter's shared queue).
     queue: VecDeque<WindowEvent>,
     /// Windows whose inbound `Message` events are suppressed by the
@@ -118,19 +116,19 @@ impl FakeHost {
         self.exited
     }
 
-    /// Eval scripts delivered to ready windows, oldest first.
+    /// Events delivered to ready windows, oldest first.
     #[must_use]
-    pub fn delivered(&self) -> &[(WindowId, String)] {
+    pub fn delivered(&self) -> &[(WindowId, Event)] {
         &self.delivered
     }
 
-    /// Scripts delivered to one window.
+    /// Events delivered to one window.
     #[must_use]
-    pub fn scripts_for(&self, window: WindowId) -> Vec<&str> {
+    pub fn events_for(&self, window: WindowId) -> Vec<&Event> {
         self.delivered
             .iter()
             .filter(|(w, _)| *w == window)
-            .map(|(_, s)| s.as_str())
+            .map(|(_, event)| event)
             .collect()
     }
 
@@ -153,8 +151,8 @@ impl FakeHost {
     /// Drains the injected queue: emits each event to `on_event` —
     /// the deterministic equivalent of the adapter's event loop.
     ///
-    /// Pre/post bookkeeping mirrors `run_multi`: `Ready` flushes the
-    /// eval backlog, `CloseRequested` marks the window and defaults
+    /// `Ready` flushes the
+    /// event backlog, `CloseRequested` marks the window and defaults
     /// to `Approve` when unanswered, `Destroyed` is always delivered
     /// even for retired ids.
     ///
@@ -172,7 +170,7 @@ impl FakeHost {
                 continue;
             };
             // Dead-window drop — except `Destroyed`, which must always
-            // reach the consumer (mirrors run_multi's queue drain).
+            // reach the consumer.
             if !matches!(event, HostEvent::Destroyed) && !self.windows.contains_key(&window) {
                 continue;
             }
@@ -182,13 +180,19 @@ impl FakeHost {
             }
             // Pre-emit bookkeeping.
             match &event {
-                HostEvent::Ready { .. } => {
+                HostEvent::Ready => {
                     if let Some(entry) = self.windows.get_mut(&window) {
                         entry.ready = true;
                         let flush = std::mem::take(&mut entry.backlog);
                         self.delivered
                             .extend(flush.into_iter().map(|s| (window, s)));
                     }
+                }
+                HostEvent::Destroyed => {
+                    // An injected backend loss must also retire a live
+                    // window, including its undelivered event backlog.
+                    self.windows.remove(&window);
+                    self.ipc_down.remove(&window);
                 }
                 HostEvent::CloseRequested => {
                     if let Some(entry) = self.windows.get_mut(&window) {
@@ -232,17 +236,17 @@ impl FakeHost {
 }
 
 impl WindowHandle for FakeHost {
-    fn eval(&mut self, window: WindowId, script: &str) {
+    fn post_event(&mut self, window: WindowId, event: &Event) {
         let Some(entry) = self.windows.get_mut(&window) else {
             return; // unknown/destroyed — silent drop per contract
         };
         if entry.ready {
-            self.delivered.push((window, script.to_string()));
+            self.delivered.push((window, event.clone()));
         } else {
-            if entry.backlog.len() >= MAX_EVAL_BACKLOG {
+            if entry.backlog.len() >= MAX_EVENT_BACKLOG {
                 entry.backlog.pop_front();
             }
-            entry.backlog.push_back(script.to_string());
+            entry.backlog.push_back(event.clone());
         }
     }
 

@@ -331,45 +331,69 @@ fn live_workspace_passes_boundary() {
     );
 }
 
-/// The optional wry backend is still a required workspace member. Model
-/// removal without editing the live manifest, lockfile or ruleset (#465).
+/// The live workspace and grants have both retired the legacy adapter.
+/// Check declarations too: optional dependencies (including aliases)
+/// can disappear from the default resolved graph while still being usable.
 #[test]
-fn legacy_removal_must_retire_its_exact_grant_atomically() {
+fn webview_is_retired_even_when_optional() {
     const LEGACY: &str = "ruviform-ui-webview";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let rules =
         driver_boundary::load_ruleset(&root.join("fixtures/driver-lab/boundary.json")).unwrap();
-    let mut meta = MetadataCommand::new()
+    let meta = MetadataCommand::new()
         .manifest_path(root.join("../../Cargo.toml"))
         .no_deps()
         .other_options(vec!["--locked".into()])
         .exec()
         .expect("workspace metadata");
-    let ids: Vec<_> = meta
-        .packages
-        .iter()
-        .filter(|p| p.name.as_str() == LEGACY && meta.workspace_members.contains(&p.id))
-        .map(|p| p.id.clone())
-        .collect();
-    let [legacy] = ids.as_slice() else {
-        panic!("expected one live legacy member")
-    };
-    let grants = rules
-        .allowlist
-        .iter()
-        .filter(|entry| entry.package == LEGACY)
-        .collect::<Vec<_>>();
-    assert_eq!(grants.len(), 1);
-    assert!(grants[0].required);
-    assert!(rules.forbidden_dep_roots.iter().any(|root| root == "wry"));
+    assert!(!rules.allowlist.iter().any(|entry| entry.package == LEGACY));
+    for dep in ["wry", "tao"] {
+        assert!(rules.forbidden_dep_roots.iter().any(|root| root == dep));
+        assert!(rules.forbidden_path_roots.iter().any(|root| root == dep));
+    }
+    for package in meta.workspace_packages() {
+        assert_ne!(package.name, LEGACY);
+        assert!(
+            !package.features.contains_key("webview"),
+            "{}",
+            package.name
+        );
+        for dep in &package.dependencies {
+            assert!(
+                !matches!(dep.name.as_str(), LEGACY | "wry" | "tao"),
+                "{} still declares {}",
+                package.name,
+                dep.name
+            );
+        }
+    }
     assert_eq!(driver_boundary::run(&rules, &meta).verdict, "pass");
-    meta.workspace_members.retain(|id| id != legacy);
-    meta.packages.retain(|p| &p.id != legacy);
+}
+
+/// Keep testing removal ordering on the positive fixture (#465).
+#[test]
+fn adapter_removal_must_retire_its_exact_grant_atomically() {
+    let root = fixture_dir("positive");
+    let mut rules = driver_boundary::load_ruleset(&root.join("boundary.json")).unwrap();
+    let mut meta = MetadataCommand::new()
+        .manifest_path(root.join("Cargo.toml"))
+        .no_deps()
+        .other_options(vec!["--offline".into()])
+        .exec()
+        .expect("fixture metadata");
+    assert_eq!(driver_boundary::run(&rules, &meta).verdict, "pass");
+    let id = meta
+        .workspace_packages()
+        .into_iter()
+        .find(|pkg| pkg.name == "adapter")
+        .unwrap()
+        .id
+        .clone();
+    meta.workspace_members.retain(|member| member != &id);
+    meta.packages.retain(|pkg| pkg.id != id);
     let orphan = driver_boundary::run(&rules, &meta);
     assert_eq!(orphan.verdict, "fail");
     assert_eq!(codes(&orphan), ["allowlist-missing"]);
-    let mut retired = rules;
-    retired.allowlist.retain(|entry| entry.package != LEGACY);
-    let consistent = driver_boundary::run(&retired, &meta);
-    assert_eq!(consistent.verdict, "pass", "{:?}", consistent.checks);
+    rules.allowlist.retain(|entry| entry.package != "adapter");
+    assert_eq!(driver_boundary::run(&rules, &meta).verdict, "pass");
 }

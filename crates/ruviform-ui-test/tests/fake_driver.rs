@@ -409,12 +409,7 @@ fn parity_with_fake_host_close_semantics() {
     use ruviform_ui_test::FakeHost;
 
     let mut host = FakeHost::new();
-    let hw = host
-        .create_window(&WindowConfig {
-            url: "rvf://app".to_string(),
-            ..WindowConfig::default()
-        })
-        .unwrap();
+    let hw = host.create_window(&WindowConfig::default()).unwrap();
     host.request_close(hw);
     let mut host_destroyed = false;
     host.pump(&mut |ev, _h| {
@@ -446,4 +441,38 @@ fn parity_with_fake_host_close_semantics() {
         }
     });
     assert!(drv_destroyed);
+}
+
+/// A backend can close a window without an explicit destroy request.
+/// Neither host may flush pending events if Ready races after teardown.
+#[test]
+fn backend_loss_retires_typed_delivery_before_ready() {
+    use ruviform_ui::{Event, HostEvent, WindowConfig, WindowEvent, WindowHandle};
+    use ruviform_ui_test::FakeHost;
+    let message = Event::result_ok("late", serde_json::json!({"number": 7}));
+
+    let mut host = FakeHost::new();
+    let hw = host.create_window(&WindowConfig::default()).unwrap();
+    host.post_event(hw, &message);
+    host.ipc_disconnect(hw);
+    for event in [HostEvent::Destroyed, HostEvent::Ready] {
+        host.inject(WindowEvent::Windowed { window: hw, event });
+    }
+    host.pump(&mut |_, port| port.post_event(hw, &message));
+    assert!(host.delivered().is_empty());
+    assert!(!host.is_ipc_down(hw));
+    assert!(host.destroy_window(hw).is_err());
+
+    let mut driver = FakeDriver::new();
+    let dw = driver.create_window(&spec("main")).unwrap();
+    driver.post_event(dw, &message);
+    driver.ipc_disconnect(dw);
+    for event in [WindowLifecycle::Destroyed, WindowLifecycle::Ready] {
+        driver.inject(DriverEvent::Windowed { window: dw, event });
+    }
+    driver.pump(&mut |_, port| port.post_event(dw, &message));
+    assert!(driver.delivered().is_empty());
+    assert!(!driver.is_ipc_down(dw));
+    assert!(driver.destroyed().contains(&dw));
+    assert!(driver.destroy_window(dw).is_err());
 }

@@ -4,8 +4,8 @@
 //! The versioned corpus under `ui/guitest/fixtures` is the single
 //! source of truth shared with the TypeScript lane (`ui/guitest`):
 //! identical accept/reject shapes, identical stable error codes,
-//! identical scenario semantics. The `rvf://data` URL/param surface
-//! additionally runs in `ruviform-ui-webview::scheme`'s fixture lane.
+//! identical scenario semantics. URL and header compatibility is
+//! tested only by the TypeScript wire oracle; Rust checks the registry.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -229,16 +229,13 @@ fn ipc_data_registry_cases() {
     let doc = fixture("ipc/data.v1.json");
     for case in doc["cases"].as_array().expect("cases") {
         let id = case["id"].as_str().unwrap();
-        // `call`/`url` cases exercise the JS bridge's URL builder —
-        // not a Rust surface. Scheme-level name/param validation runs
-        // in the webview crate's fixture lane.
+        // URL construction is tested by the TypeScript oracle only.
         if case.get("registry").is_none() {
             continue;
         }
         let expect = &case["expect"];
-        // `bad_name`/`bad_params` are scheme-layer checks in
-        // `serve_data` — covered by the webview lane; the registry
-        // itself only answers range errors.
+        // Query and name parsing belong to the transport, not to
+        // this typed range-read contract.
         if expect["class"].as_str() == Some("bad_name")
             || expect["class"].as_str() == Some("bad_params")
         {
@@ -382,18 +379,13 @@ impl HostState {
         let w = op["window"].as_str().map(|s| self.ids[s]);
         match name {
             "ready" => {
-                let evs = rt.handle_window(
-                    w.unwrap(),
-                    HostEvent::Ready {
-                        url: "rvf://app".to_string(),
-                    },
-                );
+                let evs = rt.handle_window(w.unwrap(), HostEvent::Ready);
                 self.collect(evs);
             }
             "message" => {
                 let w = w.unwrap();
                 // A destroyed window can't emit messages — the input
-                // itself doesn't exist (no WebView to postMessage).
+                // itself doesn't exist.
                 if self.alive.contains(&w) {
                     let evs = rt.handle_window(
                         w,

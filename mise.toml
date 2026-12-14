@@ -870,21 +870,6 @@ run = "cargo clippy -p ruviform-io-file -p ruviform-io-archive --all-targets -- 
 description = "Run io-file and io-archive tests (rooted capability, vfs, secure extraction)"
 run = "cargo test -p ruviform-io-file -p ruviform-io-archive"
 
-# UI webview lane (Issue #156): the adapter's implementation lives behind
-# the non-default `webview` feature so `cargo check --workspace` stays
-# headless; these tasks are the feature-enabled verification entry points.
-# On Linux they require `libwebkit2gtk-4.1-dev` + `libgtk-3-dev` system
-# packages (the `ui-verify` CI job installs them).
-[tasks.check-ui-webview]
-description = "Type-check the UI webview adapter and its examples with the webview feature enabled"
-run = "cargo check -p ruviform-ui-webview --features webview --all-targets"
-[tasks.lint-ui-webview]
-description = "Lint the UI webview adapter and its test/example targets with the webview feature enabled"
-run = "cargo clippy -p ruviform-ui-webview --all-targets --features webview -- -D warnings"
-[tasks.test-ui-webview]
-description = "Run webview-feature tests for the UI adapter (rvf:// scheme/data surface; windowed paths are manual verification)"
-run = "cargo test -p ruviform-ui-webview --features webview"
-
 # UI GPUI lane (Issue #386): the standard Driver adapter's
 # implementation lives behind the non-default `gpui` feature so
 # `cargo check --workspace` stays headless; these tasks are the
@@ -1027,10 +1012,6 @@ run = "cargo test -p ruviform-ui-gpui --features real-scenario --test real_windo
 description = "Run the Issue #313 slice S2 windowed rvf.uitest.v1 lane with --ignored and exactly RVF_WINDOWED_UITEST=1 on an interactive desktop (manual verification — writes evidence/issue-313-windowed-uitest/verdict-windowed-uitest.json; environment_blocked when no desktop session)"
 env = { RVF_WINDOWED_UITEST = "1" }
 run = "cargo test -p ruviform-ui-gpui --features uitest --test windowed_uitest -- --ignored --test-threads=1"
-
-[tasks.example-ui-webview-e2e]
-description = "Run the real WebView round-trip check (page load → IPC → event delivery; WebView2 on Windows, manual verification — not a CI lane)"
-run = "cargo run -p ruviform-ui-webview --features webview --example e2e_smoke"
 
 # Canonical manual-verification entry for the RF388/389 native-dock
 # PoC: attaches a real native editor (probe plugin open_gui → Win32

@@ -9,8 +9,7 @@
 //! [`ruviform_ui::WindowDriver`]/[`ruviform_ui::DriverEvent`].
 //!
 //! The `gpui` dependency is behind the non-default `gpui` feature so
-//! `cargo check --workspace` stays a headless verification path
-//! (same precedent as `ruviform-ui-webview`'s `webview` feature).
+//! `cargo check --workspace` stays a headless verification path.
 //! With the feature off, this crate compiles to nothing but
 //! [`version`].
 //!
@@ -328,8 +327,7 @@ mod gpui_driver {
 
     /// Typed-intent ingress for views inside a GPUI window (Issue
     /// #386 `Action` channel): pushes [`WindowLifecycle::Action`]
-    /// driver events from Rust-side view code — the GPUI-side
-    /// counterpart of the `WebView` adapter's `postMessage` decode.
+    /// driver events from Rust-side view code.
     #[derive(Clone)]
     pub struct IntentSink {
         inner: Rc<RefCell<Inner>>,
@@ -791,8 +789,7 @@ mod gpui_driver {
         }
 
         /// Runs the GPUI application event loop, delivering
-        /// [`DriverEvent`]s to `on_event` — the driver-neutral
-        /// counterpart of `ruviform-ui-webview`'s `run_multi`.
+        /// [`DriverEvent`]s to `on_event`.
         ///
         /// `tick` sets the `Tick` cadence and the maximum latency
         /// before queued operations are applied. `None` uses

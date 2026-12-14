@@ -425,15 +425,6 @@
       "feature": null
     },
     {
-      "name": "ruviform-ui-webview",
-      "layer": "adapters",
-      "role": "legacy",
-      "summary": "互換WebViewのセッション実行",
-      "entry": "ruviform_ui_webview::run_multi",
-      "source": "crates/ruviform-ui-webview/src/lib.rs",
-      "feature": "webview"
-    },
-    {
       "name": "ruviform-video",
       "layer": "processing",
       "role": "library",

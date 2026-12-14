@@ -56,6 +56,11 @@ relations:
 
 # Issue #465 旧 WebView 実装群を legacy/preview に分類し物理撤去を別 gate に委ねる
 
+> **2026-12-14 の決定:** RF の移行を製品の pin 更新から分離した。
+> 共通 WebView adapter を撤去し、GPUI と headless の契約を維持する。
+> [移行先と Consumer への影響](../discovery/issue-465-legacy-webview-inventory.md) を参照。
+> 以下は旧判断の履歴であり、現行の保留条件ではない。
+
 ## Context
 
 Issue #384 の確定仕様 v2 で GUI 方針は Driver-neutral 契約 + GPUI

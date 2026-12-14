@@ -68,7 +68,7 @@ pub struct AppMeta {
 /// Backend identity reported in [`Welcome::backend`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackendMeta {
-    /// Backend name (`headless-fake`, `wry+tao/webview2`, …).
+    /// Backend name (`headless-fake`, `gpui`, …).
     pub name: String,
     /// Backend version/detail when the adapter reports one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,7 +107,7 @@ pub struct Capabilities {
 pub struct DeniedCapabilities {
     /// Always `false` — input injection is RF-GT-04's port, not this one.
     pub input_injection: bool,
-    /// Always `false` — DOM access is the browser driver's port.
+    /// Always `false` — there is no browser driver in this protocol.
     pub dom_access: bool,
 }
 
@@ -119,7 +119,8 @@ pub struct WindowMeta {
     /// Window title at creation, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// Initial URL, when known.
+    /// Optional legacy wire field for old recordings. Native and headless
+    /// drivers omit this; window creation never depends on navigation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// Logical width at creation.
@@ -231,7 +232,7 @@ pub enum ServeOutcome {
 ///
 /// Only `HostTick` exists: it advances the host's periodic job-drain
 /// wakeup by emitting `WindowEvent::Tick`. It never accelerates OS
-/// timers, the wall clock, GPU/vsync, or webview-internal timers —
+/// timers, the wall clock, GPU/vsync, or driver-internal timers —
 /// and `capabilities.clock_domains` must never claim otherwise.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,7 +338,7 @@ pub enum Direction {
 /// One journal entry — a receipt for host-boundary traffic.
 ///
 /// Receipts carry kind/window/direction/byte-size only: bulk payloads
-/// (message bodies, eval scripts) are never copied into the journal.
+/// (message bodies, event data) are never copied into the journal.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Receipt {
     /// Monotonic journal sequence.
@@ -349,7 +350,7 @@ pub struct Receipt {
     pub window: Option<u64>,
     /// Entry kind: a `HostEvent`/`WindowEvent` variant name for `in`
     /// receipts (`ready`, `message`, `tick`, `destroyed`, …), a
-    /// `WindowHandle` op for `out` (`eval`, `respond_close`, …), or
+    /// `WindowHandle` op for `out` (`post_event`, `respond_close`, …), or
     /// `suppressed` for fault-dropped inbound messages.
     pub kind: String,
     /// Payload byte size (0 when the traffic carries no body).

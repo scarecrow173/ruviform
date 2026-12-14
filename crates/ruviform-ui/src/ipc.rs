@@ -5,22 +5,8 @@
 //! are driver-neutral — the driver contract's
 //! [`crate::driver::WindowLifecycle::Action`] carries
 //! [`Intent`]s directly and [`crate::UiRuntime`] dispatches them
-//! without any `WebView` involvement. Only the *transport bindings*
-//! below are WebView-specific:
-//!
-//! - Frontend → Rust: [`Intent`] JSON over `window.ipc.postMessage`
-//!   (string payloads only — the wry `with_ipc_handler` contract).
-//! - Rust → frontend: [`Event`] JSON injected via `evaluate_script`
-//!   (see [`crate::bridge::dispatch_script`]).
-//!
-//! Bulk/binary payloads do **not** travel these channels — they are
-//! pulled through `rvf://data` ([`crate::data`]). This is the 3-path
-//! boundary measured in `poc/ui` (RESULTS.md): intents/results as
-//! JSON, state pushes as eval scripts, large data as binary fetches.
-//!
-//! The schema itself is retained after the `WebView` adapter is retired
-//! (Issue #465 P2); only the JS transport and `rvf://*` serving are
-//! removal candidates.
+//! independently of transport. For serialized inputs use [`parse_intent`];
+//! bulk payloads are bounded range reads through [`crate::data`].
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,7 +16,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// Maximum accepted byte length of an intent body. Oversized payloads
 /// are rejected with [`codes::MESSAGE_TOO_LARGE`] — bulk data belongs
-/// to the `rvf://data` pull path.
+/// to bounded data reads.
 pub const MAX_INTENT_BYTES: usize = 1024 * 1024;
 
 /// Maximum byte length of a single op name (`ns.name`).
@@ -179,7 +165,7 @@ pub enum LifecycleState {
 ///   only and does not stand in for the spawning command's receipt.
 /// - `job`: asynchronous job lifecycle under a job id.
 /// - `notify`: latest-wins state push (`seq` is monotonic — receivers
-///   must keep only the newest; eval pushes may coalesce, see the
+///   must keep only the newest; progress updates may coalesce, see the
 ///   module docs and `poc/ui` RESULTS).
 /// - `lifecycle`: host lifecycle notifications.
 /// - `error`: message-level failure with no intent id to correlate
@@ -373,7 +359,7 @@ impl Event {
     /// Serializes the versioned envelope to a JSON string.
     ///
     /// Serializing this closed set of types cannot fail; a defensive
-    /// fallback keeps `evaluate_script` payloads well-formed regardless.
+    /// fallback keeps serialized payloads well-formed regardless.
     #[must_use]
     pub fn to_json(&self) -> String {
         serde_json::to_string(&self.envelope()).unwrap_or_else(|_| {

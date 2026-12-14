@@ -64,7 +64,7 @@ Domain foundations:  ruviform-dsp / ruviform-audio-analysis / ruviform-video-pro
 Primitives:  ruviform-media-core / ruviform-rt / ruviform-exec / ruviform-math
         ▲
 Optional platform adapters（opt-in・基礎層への依存は下向きのみ）:
-  ruviform-audio-device / ruviform-gpu / ruviform-io-* / ruviform-ui-webview
+  ruviform-audio-device / ruviform-gpu / ruviform-io-* / ruviform-ui-gpui
 
 拡張層:  ruviform-plugin-core / -host / -export / -clap / -vst3、ruviform-ui
 ```
@@ -104,7 +104,7 @@ feature は特記しなければ `ruviform` のもの。既定は空。状態は
 | 時刻変換 | [MediaTime::convert_exact / convert](../../crates/ruviform-media-core/src/time.rs) | media-time、音楽時間は music | 呼出側が基準と丸めを選ぶ。表現不能・オーバーフローを処理 | 有理時間。epoch・座標原点を揃え、秒の浮動小数点で同一性を判定しない | [厳密変換](../../crates/ruviform-media-core/tests/exact_time.rs) | 明示選択 |
 | Job | [JobExecutor / QueuedJob](../../crates/ruviform-exec/src/executor.rs) または [OfflineJob](../../crates/ruviform-exec/src/job.rs) | exec を直接利用 | 非RT所有者が生成・投入。満杯や終了を処理し、取消後も終端を確認して回収 | 状態は観測時点。取消要求と完了結果は別 | [状態遷移](../../crates/ruviform-exec/tests/job_state.rs) | 明示選択 |
 | Plugin | [PluginHost](../../crates/ruviform-plugin-host/src/composite.rs) に同一プロセスの factory か分離用 OutOfProcessSpec を登録 | plugin-host。plugin-clap / plugin-vst3 や子ランナーと実ABIは別に選択 | 非RTで登録・初期化。非対応時は隔離を弱めず拒否。ホストが停止・破棄を管理 | サンプル時間と配送遅延を区別 | [L1経路](../../crates/ruviform-plugin-host/tests/l1_proxy_e2e.rs)、空Scanでは実ABI未証明 | 明示選択 |
-| UI | [ViewHost](../../crates/ruviform-ui/src/view.rs) と [GPUI driver](../../crates/ruviform-ui-gpui/src/lib.rs) を分ける | ui。アプリから ui-gpui の gpui を直接選択。WebView は [互換経路](../../crates/ruviform-ui-webview/src/lib.rs) | UI所有者が生成・取付・detach。能力不足はUnsupported、音声RTから駆動しない | AttachEpoch と generation。実時間と画面更新を分離 | [部品](../../crates/ruviform-ui-test/tests/component_view.rs)、Fakeで実入力・画素判定不可 | 明示選択・互換 |
+| UI | [ViewHost](../../crates/ruviform-ui/src/view.rs) と [GPUI driver](../../crates/ruviform-ui-gpui/src/lib.rs) を分ける | ui。アプリから ui-gpui の gpui を直接選択 | UI所有者が生成・取付・detach。能力不足はUnsupported、音声RTから駆動しない | AttachEpoch と generation。実時間と画面更新を分離 | [部品](../../crates/ruviform-ui-test/tests/component_view.rs)、Fakeで実入力・画素判定不可 | 明示選択 |
 | 検証 | [ruviform-test](../../crates/ruviform-test/README.md) のPCM・仮想時計・FakeGuiTest | dev-dependencies で audio / ui を明示 | テスト側が生成し終了ごとに破棄。未対応能力を成功にしない | tick と ns、環境と判定を別記 | [fixture・Fake](../../crates/ruviform-test/tests/facade.rs) | 既定は空・明示選択 |
 
 ### 3段階の図

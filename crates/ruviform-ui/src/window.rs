@@ -2,21 +2,9 @@
 //! routed IPC events, close decisions, and the host-driving port
 //! (Issue #181).
 //!
-//! **Legacy (Issue #465):** this module is the WebView-adapter
-//! compatibility surface for multi-window hosts. The driver-neutral
-//! migration target is [`crate::driver`] (`WindowSpec`/`WindowDriver`/
-//! `WindowLifecycle`/`DriverEvent`), which carries no JS `url`/
-//! `devtools`/`eval` assumptions. `WindowConfig::{url,devtools}` and
-//! `WindowHandle::eval` are WebView-specific; the lifecycle, close-
-//! decision, monitor and routing semantics are ported to the driver
-//! contract. This module stays available for the `WebView` adapter
-//! and current consumers until Issue #465 P2 decides physical
-//! removal.
-//!
-//! The single-window path ([`crate::event::HostEvent`] +
-//! [`crate::event::HostHandle`]) stays untouched; this module adds the
-//! multi-window counterpart so one native event loop can manage many
-//! windows/webviews behind the same backend-free boundary:
+//! Use [`crate::driver`] for a full driver with typed action ingress
+//! and capability discovery. These host ports share typed delivery,
+//! geometry, routing and close semantics with that contract.
 //!
 //! - [`WindowId`]: stable per-session window identity issued by the
 //!   host — nonzero, monotonically issued, never reused after destroy.
@@ -29,7 +17,7 @@
 //!   multi-window mode — an [`Event`] plus its destination window.
 //! - [`CloseDecision`]: the answer to a `CloseRequested` — approve
 //!   (destroy now), veto (cancel), or defer (keep pending).
-//! - [`WindowHandle`]: the port driving the host back (create, eval,
+//! - [`WindowHandle`]: the port driving the host back (create, post events,
 //!   resize, focus, close flow, monitor info, loop exit). Adapters and
 //!   fake hosts implement it; no backend types appear here.
 //!
@@ -50,9 +38,9 @@ use crate::ipc::Event;
 /// session's lifetime, and never reused after the window is
 /// destroyed — a stale id can therefore never deliver to an unrelated
 /// window. This is a host-side routing token: it is never serialized
-/// into `rvf.ipc.v1` wire payloads (per-webview correlation `id`s
-/// remain local to their webview, which is sufficient because
-/// responses always return to the issuing webview).
+/// into `rvf.ipc.v1` wire payloads (per-window correlation `id`s
+/// remain local to their window, which is sufficient because
+/// responses always return to the issuing window).
 ///
 /// **RT contract:** non-RT only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -146,13 +134,6 @@ pub enum CloseDecision {
 
 /// Per-window creation parameters for [`WindowHandle::create_window`].
 ///
-/// Session-level settings (the shared `WebContext` user-data dir, the
-/// tick cadence) live on the host's session config, not here.
-///
-/// **Legacy (Issue #465):** `url`/`devtools` are WebView-specific;
-/// the driver-neutral counterpart [`crate::driver::WindowSpec`] carries
-/// only title/size/position/resizability.
-///
 /// Consumers construct this — it is deliberately not
 /// `#[non_exhaustive]`.
 ///
@@ -169,10 +150,6 @@ pub struct WindowConfig {
     /// `None` for the platform default placement — used by layout
     /// restore (Issue #182).
     pub position: Option<(i32, i32)>,
-    /// Initial URL — normally inside the `rvf://app` namespace.
-    pub url: String,
-    /// Enable backend devtools for this window's webview.
-    pub devtools: bool,
 }
 
 impl Default for WindowConfig {
@@ -182,8 +159,6 @@ impl Default for WindowConfig {
             width: 1280,
             height: 800,
             position: None,
-            url: "rvf://app/index.html".to_string(),
-            devtools: cfg!(debug_assertions),
         }
     }
 }
@@ -214,15 +189,10 @@ pub struct MonitorInfo {
     pub scale_factor: f64,
 }
 
-/// Port for driving a multi-window host. Implemented by adapters
-/// (for example `ruviform-ui-webview`) and by fake hosts in tests;
-/// consumer code interacts only with this trait — no backend types.
+/// Port for driving a multi-window host. Adapters and headless hosts
+/// share the same typed delivery contract as [`crate::WindowDriver`].
 ///
-/// **Legacy (Issue #465):** WebView-adapter compatibility surface —
-/// migration target is [`crate::driver::WindowDriver`] (same lifecycle
-/// operations minus `eval`, plus `post_event`/`capabilities`).
-///
-/// Delivery safety contract: [`eval`](Self::eval) is fire-and-forget —
+/// [`post_event`](Self::post_event) is fire-and-forget:
 /// messages to unknown, destroyed, or not-yet-ready destinations are
 /// never errors and never panic (not-yet-ready windows buffer a
 /// bounded backlog, drop-oldest). The fallible operations report
@@ -231,12 +201,9 @@ pub struct MonitorInfo {
 ///
 /// **RT contract:** non-RT only — called on the UI thread.
 pub trait WindowHandle {
-    /// Evaluates `script` in `window`'s webview. Fire-and-forget:
-    /// unknown or destroyed windows are silently dropped, and
-    /// not-yet-ready windows hold a bounded backlog flushed on
-    /// `Ready`. A dead destination must never wedge or crash the
-    /// host.
-    fn eval(&mut self, window: WindowId, script: &str);
+    /// Delivers an event to a ready window or buffers it until
+    /// `Ready`. Unknown or destroyed destinations are silent drops.
+    fn post_event(&mut self, window: WindowId, event: &Event);
 
     /// Requests a new logical size for `window`.
     ///
@@ -252,12 +219,12 @@ pub trait WindowHandle {
     /// backend rejects the request.
     fn focus(&mut self, window: WindowId, focused: bool) -> Result<(), UiError>;
 
-    /// Creates a new window + webview with `config` and returns its
+    /// Creates a new window with `config` and returns its
     /// freshly issued [`WindowId`].
     ///
     /// # Errors
     /// [`UiError::Host`]/[`UiError::BackendUnavailable`] when window
-    /// or webview creation fails; a failed create leaves no
+    /// creation fails; a failed create leaves no
     /// observable window behind.
     fn create_window(&mut self, config: &WindowConfig) -> Result<WindowId, UiError>;
 

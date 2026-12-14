@@ -34,7 +34,7 @@ Ruviform は Rust 製の再利用可能なマルチメディア共通基盤で�
 
 ## ワークスペース索引
 
-52 members（crates/ 配下 51、その他 1）。
+51 members（crates/ 配下 50、その他 1）。
 以下は内部 path 依存の宣言。? は optional、@ は target、as は別名。feature の実解決や実行順ではない。
 
 ### foundation (4)
@@ -91,7 +91,7 @@ Ruviform は Rust 製の再利用可能なマルチメディア共通基盤で�
 | [`ruviform-ui-theme`](../../crates/ruviform-ui-theme/Cargo.toml) | library | デザイントークンの参照解決 | [`ruviform_ui_theme::ThemeResolver`](../../crates/ruviform-ui-theme/src/lib.rs) | — |
 | [`ruviform-viz`](../../crates/ruviform-viz/Cargo.toml) | library | 波形・スペクトル表示用データ | [`ruviform_viz::WaveformLod`](../../crates/ruviform-viz/src/lib.rs) | — |
 
-### adapters (12)
+### adapters (11)
 
 | package | role | 責務 | 入口 / 成果物 | feature |
 | --- | --- | --- | --- | --- |
@@ -106,7 +106,6 @@ Ruviform は Rust 製の再利用可能なマルチメディア共通基盤で�
 | [`ruviform-plugin-vst3`](../../crates/ruviform-plugin-vst3/Cargo.toml) | library | VST3ホストのライブラリ読込 | [`ruviform_plugin_vst3::host::Vst3Library`](../../crates/ruviform-plugin-vst3/src/host.rs) | `host` |
 | [`ruviform-script-luau`](../../crates/ruviform-script-luau/Cargo.toml) | library | Luauによる実行・分析 | [`ruviform_script_luau::LuauBackend`](../../crates/ruviform-script-luau/src/lib.rs) | — |
 | [`ruviform-ui-gpui`](../../crates/ruviform-ui-gpui/Cargo.toml) | library | GPUIウィンドウへの接続 | [`ruviform_ui_gpui::GpuiDriver`](../../crates/ruviform-ui-gpui/src/lib.rs) | `gpui` |
-| [`ruviform-ui-webview`](../../crates/ruviform-ui-webview/Cargo.toml) | legacy | 互換WebViewのセッション実行 | [`ruviform_ui_webview::run_multi`](../../crates/ruviform-ui-webview/src/lib.rs) | `webview` |
 
 ### observability (1)
 
@@ -134,7 +133,7 @@ Ruviform は Rust 製の再利用可能なマルチメディア共通基盤で�
 | [`ruviform-ffi-poc`](../../ffi-poc/Cargo.toml) | experiment | Luau境界の分離実験ライブラリ | [source](../../ffi-poc/src/lib.rs) | — |
 | [`ruviform-poc-native-dock`](../../crates/ruviform-poc-native-dock/Cargo.toml) | experiment | ネイティブドック実験バイナリ | [source](../../crates/ruviform-poc-native-dock/src/main.rs) | — |
 
-### 内部宣言辺（normal: 157 / build: 0 / dev: 59）
+### 内部宣言辺（normal: 156 / build: 0 / dev: 59）
 
 | from | normal | build | dev |
 | --- | --- | --- | --- |
@@ -185,7 +184,6 @@ Ruviform は Rust 製の再利用可能なマルチメディア共通基盤で�
 | `ruviform-ui-gpui` | `ruviform-ui`, `ruviform-ui-test?`, `ruviform-ui-theme?` | — | `ruviform-ui-test` |
 | `ruviform-ui-test` | `ruviform-ui` | — | `ruviform-ui-theme` |
 | `ruviform-ui-theme` | — | — | — |
-| `ruviform-ui-webview` | `ruviform-ui` | — | — |
 | `ruviform-video` | `ruviform-media-core`, `ruviform-media-io`, `ruviform-rt`, `ruviform-video-core` | — | `ruviform-audio-core`, `ruviform-io-avi` |
 | `ruviform-video-core` | `ruviform-media-core` | — | — |
 | `ruviform-video-proc` | `ruviform-media-core`, `ruviform-video-core` | — | `ruviform-edit` |
@@ -230,7 +228,7 @@ Primitives       ruviform-math / ruviform-numeric / ruviform-rt
 - エンジンから拡張層（plugin・UI）への直接依存は禁止。実際、`ruviform-plugin-host` が `ruviform-audio` へ持つのは dev-dependency（graph E2E 試験用）だけであり、エンジンとプラグインホストを本番コードで結ぶのは利用側層の `ruviform-audio-plugin-bridge` だけである。
 - plugin 系と ui 系の相互依存は禁止。両側を結線する composition root（`ruviform-poc-native-dock`、`ruviform-plugin-dock-test`）は利用側層に置かれる。
 - テスト専用クレート（`ruviform-audio-test`、`ruviform-ui-test`、`ruviform-plugin-test-*`、`ruviform-plugin-dock-test`、`ruviform-io-e2e`）は本番 API を消費する側であり、本番クレートからこれらへの依存は存在しない。
-- 外部ライブラリの型・feature 名をポート境界の公開 API に露出しない。`symphonia`、`cpal`、`clack`、`vst3`、`wry`/`tao`、`gpui`、`mlua` 等はすべて対応アダプタクレートの内部実装に閉じる。GUI・外部バックエンド依存は非既定 feature でゲートし、`cargo check --workspace` が headless 環境で通る構成を維持する。
+- 外部ライブラリの型・feature 名をポート境界の公開 API に露出しない。`symphonia`、`cpal`、`clack`、`vst3`、`gpui`、`mlua` 等はすべて対応アダプタクレートの内部実装に閉じる。GUI・外部バックエンド依存は非既定 feature でゲートし、`cargo check --workspace` が headless 環境で通る構成を維持する。
 
 ### 層ごとの責務
 
@@ -265,7 +263,7 @@ Primitives       ruviform-math / ruviform-numeric / ruviform-rt
 | Engines | `ruviform-video` | ビデオエンジン（`FramePipeline`・A/V sync・seek 仲介）。`ruviform-graph` には依存しない。 |
 | 利用側層 | `ruviform-audio-plugin-bridge` | ホストプラグインを typed グラフの `GraphProcessor` ノードへ写像するアダプタ（bus→port 射影・`PluginNode`/`PluginNodeControl`・MIDI input stage）。 |
 | 利用側層 | `ruviform-edit` | NLE 非破壊編集データモデル + `Timeline::evaluate` 評価射影。`ruviform-media-core` のみに依存し engine 中立。現状ワークスペース内の消費者はいない。 |
-| 利用側層 | `ruviform-ui` 系 | driver 中立 GUI 基盤（`WindowDriver` ポート・`ViewHost` 射影・dock・`native_slot`・`UiRuntime`・`rvf.ipc.v1`）+ adapter（`ui-webview`/`ui-gpui`）+ `ui-theme` + `ui-test`。 |
+| 利用側層 | `ruviform-ui` 系 | driver 中立 GUI 基盤（`WindowDriver` ポート・`ViewHost` 射影・dock・`native_slot`・`UiRuntime`・`rvf.ipc.v1`）+ adapter（`ui-gpui`）+ `ui-theme` + `ui-test`。 |
 | 利用側層 | `ruviform-viz` | 可視化プリミティブ（波形 LOD・STFT spectrogram・timeline 座標・RVBW/RVST 転送形式）。GUI 非依存。 |
 | 利用側層 | `ruviform-script` / `ruviform-script-luau` | 言語中立 script/analyzer 契約ポート + vendored Luau 実 backend/analyzer。 |
 | 利用側層 | `ruviform-cli-sample` | headless CLI 利用例（`probe`/`run` の JSON 契約・`OfflineJob` 駆動の解析）。 |
@@ -335,7 +333,7 @@ RT 上で参照が切り替わる構造は、退役オブジェクトの破棄�
 
 ### GUI と Native Dock
 
-GUI 層は driver 中立の `ruviform-ui` が語彙（`WindowDriver` ポート・`ViewSpec`/`ViewHost` 射影・`DockWorkspace`・`NativeSurfaceSlot` 契約・`rvf.ipc.v1` IPC schema・`UiRuntime` の service/job dispatch）を持ち、OS 依存は `ruviform-ui-webview`（wry/tao・feature `webview`）と `ruviform-ui-gpui`（GPUI 0.2.2・feature `gpui`）の adapter に閉じる。`UiRuntime` は `Service` に登録した op を dispatch し、job ワーカーの進捗は bounded mailbox（256）で latest-wins に合体して UI スレッドへ届く。
+GUI 層は driver 中立の `ruviform-ui` が語彙（`WindowDriver` ポート・`ViewSpec`/`ViewHost` 射影・`DockWorkspace`・`NativeSurfaceSlot` 契約・`rvf.ipc.v1` IPC schema・`UiRuntime` の service/job dispatch）を持ち、OS 依存は `ruviform-ui-gpui`（GPUI 0.2.2・feature `gpui`）の adapter に閉じる。`UiRuntime` は `Service` に登録した op を dispatch し、job ワーカーの進捗は bounded mailbox（256）で latest-wins に合体して UI スレッドへ届く。
 
 Native Dock（プラグインの実 native editor を host ウィンドウに埋め込む）は、plugin 系と ui 系が相互依存できないため composition root（`ruviform-poc-native-dock`/`ruviform-plugin-dock-test`）が結線する。`NativeSurfaceSlot` で slot を宣言 → `lease_parent` が `SlotLease`（generation 付き opaque token）を mint → `ParentSlotLease` に包んで plugin 側へ渡し → `PluginEditorSession` が `EditorSessionOps` ポート経由で open → `LeaseRedeemer` が ledger 照合して実コンテナの token に換え → plugin が子ウィンドウを作る、という順になる。lease payload を生ハンドルとして再解釈する経路は存在しない。
 
@@ -355,7 +353,7 @@ Native Dock（プラグインの実 native editor を host ウィンドウに埋
 - **世代・ID の意図的な stale 検出**: `PluginHandle`/`SurfaceSlotId`/`PluginEditorSessionId`/`SourceId`/`BindingGeneration` など generation 付き handle が多用され、古い参照は構造的に拒否される。
 - **公開 enum は `#[non_exhaustive]`**: `workspace.lints.clippy.exhaustive_enums` で強制される。
 - **`unsafe` は原則禁止**: `unsafe_code` が lint ゲートで実質 deny になり、必要箇所は SAFETY コメント付きの局所許可だけが残る。FFI/vendor 型・unsafe は adapter クレート内部に閉じる。
-- **headless を保つ feature ゲーティング**: GUI・外部 backend 依存は非既定 feature で、`webview`/`gpui`/`host`/`l1-runner`/`icc`/`file` 等が opt-in。
+- **headless を保つ feature ゲーティング**: GUI・外部 backend 依存は非既定 feature で、`gpui`/`host`/`l1-runner`/`icc`/`file` 等が opt-in。
 
 ## テスト・検証基盤の構成
 

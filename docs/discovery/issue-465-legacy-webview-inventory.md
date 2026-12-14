@@ -4,7 +4,7 @@ type: "discovery"
 status: "resolved"
 title: "Issue #465 Legacy WebView 基盤の棚卸し — 撤去対象・移行先・consumer 影響"
 created: "2026-11-10"
-updated: "2026-12-12"
+updated: "2026-12-14"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -47,9 +47,7 @@ relations:
     - "crates/ruviform-ui/src/window.rs"
     - "crates/ruviform-ui/src/ipc.rs"
     - "crates/ruviform-ui/src/render.rs"
-    - "crates/ruviform-ui/src/bridge.rs"
     - "crates/ruviform-ui/src/detect.rs"
-    - "crates/ruviform-ui-webview/src/lib.rs"
     - "crates/ruviform-ui-gpui/src/lib.rs"
     - "mise.toml"
     - ".github/workflows/ci.yml"
@@ -67,23 +65,27 @@ relations:
 
 # Issue #465 Legacy WebView 基盤の棚卸し
 
-Issue #465 P0/P1 の調査成果物。旧 WebView-first GUI 基盤の全構成要素を
-「現行使用 / legacy 保持 / 撤去候補」に分類し、driver-neutral 側の
-移行先と consumer 影響を記録する。**本書は棚卸しの記録であり、共通 WebView adapter や consumer 依存資産の
-物理撤去（P2）は両 consumer の legacy 参照・配布・CI 撤去（AL #189 /
-SV #232）と Native 受入を gate とする別 PR の判断事項である**。#419 GPUI 採用
-判定は 2026-11-16 に CONDITIONAL 採用（#384 ADR status=accepted、
-PR #718）として決裁済み、#532 DComp 制約も 2026-11-21 に close 済み
-（§4 参照）のため、採用判定 gate 自体は解消している。#532 の
-class C residual も #917 で確定機序の期待拒否診断へ再定義済みであり、
-残る gate は製品側撤去と consumer 側の Native/Plugin Dock 受入である。
-D1 `ui/browser-test` と D2 `ui/showcase` の撤去は実施済みだが、P2 全体は引き続き NotRun。
+## 2026-12-14 現行の移行境界
 
-**現行正本は §8（2026-12-12 非破壊再監査 + P2 slice consumer 依存
-マトリクス）と `evidence/rf465/inventory.json` /
-`evidence/rf465/audit-2026-12-12.json`。§1〜§7 は P0/P1 と
-2026-12-05/2026-12-09/2026-12-11 時点の監査・撤去履歴として保持し、
-SHA/pin/consumer 状態が競合する場合は §8 を優先する。**
+- D3/D7: RF の `ruviform-ui-webview` と examples / feature / 依存 / grant /
+  専用 mise タスク・CI step を撤去。標準経路は [GPUI](../../crates/ruviform-ui-gpui/README.md)。
+- D6: [移行 API](../../crates/ruviform-ui/README.md)。`post_event(&Event)` は
+  スクリプトの代わりに typed event を配信する。旧 URL / devtools / DOM tier は提供しない。
+  `BackendReport` は native でも利用する。IPC・Job・Close・有界 range read・Dock・CLI は維持。
+- D4/D5: 両製品の `tools/sync-ruviform-ui.mjs` に合わせて core / components /
+  binding / viz、Synvelis が使う guitest と Rust 共用 fixtures を維持。
+  独立 PoC、履歴、`ruviform-viz` は削除対象外。
+- [Synvelis #232](https://github.com/scarecrow173/synvelis/issues/232) は製品側で後続対応。
+  `c2897284` は optional 依存の解決時点で新 RF と非互換。現行 pin `60519d02` を保ち、
+  更新と同時に旧 bin / feature / 依存 / assets・配布を外す。
+  `synvelis-app` と `synvelis-workspace` の `src/host.rs` 計 3 実装と
+  `tests/sv113_dock.rs` は `eval` から `post_event` へ切替える。
+  `WindowConfig` の 4 項目を指定する箇所では不要な struct update を削る。
+- [AudioLens #189](https://github.com/scarecrow173/audio-lens/issues/189) は撤去済み。
+  `113354b5` の Cargo 宣言に旧 adapter はなく、pin は同じ `60519d02`。
+  両製品とも変更・受入試験なし。移行前は lock を保持し、巻き戻す際は製品と RF の pin を一緒に戻す。
+
+[台帳](../../evidence/rf465/inventory.json) の `cutover` が現行判断。以下の §1〜8 は当時の監査・判断履歴。
 
 分類凡例:
 

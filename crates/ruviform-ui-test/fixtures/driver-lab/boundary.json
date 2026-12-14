@@ -78,14 +78,6 @@
   ],
   "allowlist": [
     {
-      "package": "ruviform-ui-webview",
-      "role": "driver-adapter",
-      "allowedDeps": ["wry", "tao", "dpi"],
-      "viaFeatures": ["webview"],
-      "required": true,
-      "reason": "Issue #156 で採用済みの WebView driver adapter。wry/tao 系 backend 依存は webview feature 経由の optional のみ許可"
-    },
-    {
       "package": "ruviform-ui-gpui",
       "role": "driver-adapter",
       "allowedDeps": ["gpui", "raw-window-handle"],

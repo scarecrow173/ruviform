@@ -5,7 +5,7 @@
 //! - events from two windows stay separated by [`WindowId`];
 //! - `CloseRequested` is veto-able and distinct from `Destroyed`;
 //! - delivery to an already-destroyed window drops safely;
-//! - colliding per-webview correlation ids route independently;
+//! - colliding per-window correlation ids route independently;
 //! - a sub-window close never cancels jobs or exits the loop.
 //!
 //! **RT contract:** non-RT only.
@@ -16,7 +16,7 @@ use std::time::Duration;
 use ruviform_ui::{
     CallOutcome, CloseDecision, DataRegistry, DemoService, ErrorBody, Event, HostEvent,
     LifecycleState, MonitorInfo, OpInfo, RoutedEvent, Service, ServiceContext, UiError, UiRuntime,
-    WindowConfig, WindowHandle, WindowId, codes, dispatch_script,
+    WindowConfig, WindowHandle, WindowId, codes,
 };
 use serde_json::{Value, json};
 
@@ -25,19 +25,19 @@ use serde_json::{Value, json};
 struct FakeWindow {
     ready: bool,
     close_pending: bool,
-    backlog: Vec<String>,
+    backlog: Vec<Event>,
 }
 
 /// Minimal multi-window host implementing [`WindowHandle`]: windows
-/// are records in a map, `eval` deliveries are captured per window so
+/// are records in a map, event deliveries are captured per window so
 /// tests can inspect routing. Models the adapter delivery contract —
 /// unknown/destroyed destinations drop silently, not-ready windows
 /// buffer a bounded backlog.
 struct FakeHost {
     next: u64,
     windows: HashMap<WindowId, FakeWindow>,
-    /// `eval` scripts delivered to a ready window: `(window, script)`.
-    delivered: Vec<(WindowId, String)>,
+    /// Events delivered to a ready window: `(window, event)`.
+    delivered: Vec<(WindowId, Event)>,
     exited: bool,
 }
 
@@ -61,7 +61,7 @@ impl FakeHost {
         self.create_window(&cfg).expect("fake create")
     }
 
-    /// Marks the window's webview as loaded → `Ready` flow: the
+    /// Marks the window as ready → `Ready` flow: the
     /// buffered backlog flushes.
     fn mark_ready(&mut self, w: WindowId) {
         let fw = self.windows.get_mut(&w).expect("window exists");
@@ -79,37 +79,37 @@ impl FakeHost {
             .close_pending = true;
     }
 
-    /// Delivered scripts at a window.
-    fn scripts(&self, w: WindowId) -> Vec<&str> {
+    /// Delivered events at a window.
+    fn events(&self, w: WindowId) -> Vec<&Event> {
         self.delivered
             .iter()
             .filter(|(dw, _)| *dw == w)
-            .map(|(_, s)| s.as_str())
+            .map(|(_, event)| event)
             .collect()
     }
 
     /// Delivers a routed event the way an adapter would.
     fn deliver(&mut self, re: &RoutedEvent) {
         if let Some(w) = re.window {
-            self.eval(w, &dispatch_script(&re.event));
+            self.post_event(w, &re.event);
         }
     }
 }
 
 impl WindowHandle for FakeHost {
-    fn eval(&mut self, window: WindowId, script: &str) {
+    fn post_event(&mut self, window: WindowId, event: &Event) {
         // Delivery contract: unknown/destroyed → silent drop, never an
         // error or panic; not-ready → bounded backlog (drop-oldest).
         let Some(fw) = self.windows.get_mut(&window) else {
             return;
         };
         if fw.ready {
-            self.delivered.push((window, script.to_string()));
+            self.delivered.push((window, event.clone()));
         } else {
             if fw.backlog.len() >= MAX_BACKLOG {
                 fw.backlog.remove(0);
             }
-            fw.backlog.push(script.to_string());
+            fw.backlog.push(event.clone());
         }
     }
 
@@ -258,7 +258,7 @@ fn multi_window_events_stay_separated() {
     assert_eq!(id_of(&r2[0].event), "i-9");
 }
 
-/// Duplicate per-webview correlation ids (`i-1` from both `WebViews`)
+/// Duplicate per-window correlation ids (`i-1` from both clients)
 /// route independently — routing is by window, not by id.
 #[test]
 fn colliding_correlation_ids_route_by_window() {
@@ -269,8 +269,8 @@ fn colliding_correlation_ids_route_by_window() {
     host.mark_ready(w1);
     host.mark_ready(w2);
 
-    // Both webviews use the same local correlation id — the
-    // WebView-local counter restarts per page.
+    // Both windows use the same local correlation id — the
+    // window-local counter restarts per view.
     let r1 = rt.handle_window(
         w1,
         HostEvent::Message(intent_body("i-1", "sys.ping", &json!({}))),
@@ -284,11 +284,11 @@ fn colliding_correlation_ids_route_by_window() {
         host.deliver(re);
     }
 
-    assert_eq!(host.scripts(w1).len(), 1);
-    assert_eq!(host.scripts(w2).len(), 1);
-    // Both scripts carry "i-1" but were delivered to distinct windows.
-    assert!(host.scripts(w1)[0].contains("i-1"));
-    assert!(host.scripts(w2)[0].contains("i-1"));
+    assert_eq!(host.events(w1).len(), 1);
+    assert_eq!(host.events(w2).len(), 1);
+    for w in [w1, w2] {
+        assert!(matches!(host.events(w)[0], Event::Result { id, ok:true, .. } if id == "i-1"));
+    }
 }
 
 /// `CloseRequested` is veto-able: veto keeps the window open and
@@ -324,7 +324,7 @@ fn close_request_can_be_vetoed() {
         HostEvent::Message(intent_body("i-2", "sys.ping", &json!({}))),
     );
     host.deliver(&r[0]);
-    assert_eq!(host.scripts(w1).len(), 1);
+    assert_eq!(host.events(w1).len(), 1);
 }
 
 /// `Destroyed` is distinct from `CloseRequested`: the request alone
@@ -375,8 +375,8 @@ fn delivery_to_dead_window_is_safe() {
     let w = host.spawn("gone");
     host.destroy_window(w).expect("destroy");
 
-    // eval to a dead window: silent drop.
-    host.eval(w, "window.__rvf({});");
+    host.post_event(w, &Event::result_ok("late", json!({})));
+    assert!(host.events(w).is_empty());
     // Fallible ops on dead windows report errors.
     assert!(host.resize(w, 100, 100).is_err());
     assert!(host.focus(w, true).is_err());
@@ -385,17 +385,18 @@ fn delivery_to_dead_window_is_safe() {
     assert!(!host.exited);
 }
 
-/// A not-yet-ready window buffers evals and flushes them on `Ready`.
+/// A not-yet-ready window buffers events and flushes them on `Ready`.
 #[test]
-fn eval_before_ready_is_buffered_then_flushed() {
+fn event_before_ready_is_buffered_then_flushed() {
     let mut host = FakeHost::new();
     let w = host.spawn("booting");
 
-    host.eval(w, "early();"); // buffered — no Ready yet
-    assert_eq!(host.scripts(w), [] as [&str; 0]);
-
-    host.mark_ready(w); // → Ready
-    assert_eq!(host.scripts(w), vec!["early();"]);
+    let early = Event::result_ok("early", json!({"key":"first"}));
+    host.post_event(w, &early);
+    assert!(host.events(w).is_empty());
+    host.mark_ready(w);
+    assert_eq!(host.events(w).len(), 1);
+    assert_eq!(host.events(w)[0].to_json(), early.to_json());
 }
 
 /// A sub-window `CloseRequested` + `Destroyed` never cancels jobs
