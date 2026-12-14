@@ -32,4 +32,4 @@ msbuild RvfVirtualAudio.vcxproj /p:Configuration=Release /p:Platform=x64
 7. `mise run test-audio-virtual-endpoint`（`cargo test -p ruviform-audio-device --features real-device --test virtual_endpoint -- --ignored`）で render→capture の audio round-trip を確認
 8. `mise run test-midi-virtual-endpoint`（`cargo test -p ruviform-midi-device --test loopback -- --ignored`）で `Ruviform MIDI Loopback` の in/out pair 検出と round-trip を確認
 
-手動ワークフロー `virtual-audio-driver-probe.yml` が上記を stage 化して実施する（`workflow_dispatch` のみ、windows-2025/x64）。手順詳細は `docs/specs/issue-629-provisioning-runbook.md` 追記節を参照。
+手動ワークフロー `virtual-audio-driver-probe.yml` が上記を stage 化して実施する（`workflow_dispatch` のみ、windows-2025/x64）。

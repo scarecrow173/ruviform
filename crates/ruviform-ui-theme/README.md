@@ -3,9 +3,6 @@
 Driver 非依存の DTCG（Design Tokens Community Group 形式）design-token インタプリタ。
 Git 管理の token JSON を **deterministic パイプライン**（`parse → schema/type validation → alias 解決 → theme/mode/consumer override merge → normalized typed ResolvedTheme`）で処理し、型付き不変の `ResolvedTheme` を生成する。
 
-- 正本: `docs/specs/issue-385-dtcg-resolved-theme.md` / `docs/designs/issue-385-dtcg-resolved-theme.md`（Issue #385）
-- 構造: `docs/adr/driver-neutral-gui-gpui-driver-webview-first-issue-384.md`（Issue #384 — Driver-neutral 契約層 + GPUI 標準 Driver 仮決定）
-
 ## 層・依存境界
 
 - 依存は `serde` + `serde_json` のみ。`ruviform-ui`（host 契約）・GPUI・Toolkit・DOM/wry 型への依存を持たない。GPUI 固有の Style への変換は Driver 側 mapper（#386 の成果物）が `ResolvedTheme` を一方向消費して行う。

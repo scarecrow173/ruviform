@@ -15,7 +15,6 @@ Ruviform の再利用可能なデスクトップ GUI 基盤の WebView 非依存
   `HostHandle` / `WindowHandle` の `eval` を `post_event` に置換し、
   スクリプトではなく `&Event` を渡す。ウィンドウ毎の宛先・有界保留・破棄後の drop を保つ。
 - 旧 WebView 専用 crate・JS bridge・`RenderTier` は撤去。
-  [影響範囲と移行順序](../../docs/discovery/issue-465-legacy-webview-inventory.md)。
 
 ## 責務
 
@@ -100,14 +99,3 @@ cargo run -p ruviform-ui --example demo_cli
 # headless Dock デモ(dock/move/rollback/detach/restore のナレーション)
 cargo run -p ruviform-ui --example demo_dock
 ```
-
-## 関連
-
-- 設計: docs/designs/issue-156-gui-host-foundation.md
-- 棚卸し: docs/discovery/issue-156-gui-host-foundation-inventory.md
-- UI ADR: [#465](../../docs/adr/issue-465-legacy-webview-retirement-status.md)
-- Dock 基盤(Issue #182): docs/specs/issue-182-dock-tree.md,
-  docs/designs/issue-182-dock-tree.md,
-  docs/adr/issue-182-dock-tree-placement-move-contract-and-persistence.md
-- Native Surface Slot(Issue #388): docs/specs/issue-388-native-surface-slot.md,
-  docs/designs/issue-388-native-surface-slot.md

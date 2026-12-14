@@ -60,10 +60,3 @@ mixed-RT クレート — API ごとの `**RT contract:**` ラベルが正本。
   `Prefetch::manual`/`spawn`、`PrefetchConsumer::close`、metadata — alloc・I/O・unbounded codec work を行い得る。
 - **RT-suitable**: `PrefetchConsumer::fill`/`discard_pending`/`position`/`generation` — 事前確保された
   pool と bounded ring の上で no-alloc・no-lock・no-blocking・no-OS-I/O。
-
-## 関連
-
-- Issue: https://github.com/scarecrow173/ruviform/issues/197
-- 設計: docs/designs/issue-197-media-reader-prefetch-rt-consumer.md
-- ADR: docs/adr/issue-197-media-reader-boundary-additions.md
-- spec: docs/specs/issue-197-media-reader-prefetch-rt-consumer.md

@@ -1,12 +1,11 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const root = fileURLToPath(new URL('../../', import.meta.url));
-const overview = 'docs/knowledge/architecture-overview.md';
-const start = '<!-- rvf:workspace:start -->';
-const end = '<!-- rvf:workspace:end -->';
+const guard = 'tools/architecture/workspace.sha256';
 const layers = ['foundation', 'domain', 'processing', 'io', 'services',
   'adapters', 'observability', 'testing', 'examples'];
 const roles = ['library', 'production-facade', 'test-facade', 'test', 'example', 'experiment', 'legacy'];
@@ -156,16 +155,11 @@ export function checkIndex(rootDir, workspace, update = false) {
   oneToOne(links, workspace.rows.filter(p => p.manifest.startsWith('crates/'))
     .map(p => p.name + ':' + p.manifest.slice('crates/'.length, -'Cargo.toml'.length) + 'README.md'), 'README link');
 
-  const path = file(rootDir, overview);
+  // Pin the generated index, not a second copy of Cargo's entire dependency graph.
+  const path = file(rootDir, guard);
   const original = readFileSync(path, 'utf8');
-  const a = original.indexOf(start);
-  const b = original.indexOf(end);
-  assert(a >= 0 && b > a && a === original.lastIndexOf(start) && b === original.lastIndexOf(end)
-    && (a === 0 || original[a - 1] === '\n') && original[a + start.length] === '\n'
-    && original[b - 1] === '\n' && (!original[b + end.length] || original[b + end.length] === '\n'),
-  'invalid workspace markers');
-  const expected = original.slice(0, a + start.length) + '\n\n' + render(workspace)
-    + '\n\n' + original.slice(b);
+  assert(/^[0-9a-f]{64}\n$/.test(original), 'invalid index digest');
+  const expected = createHash('sha256').update(render(workspace) + '\n').digest('hex') + '\n';
   if (expected === original) return false;
   requireContent(update, 'workspace index is stale: mise run update-workspace-index');
   writeFileSync(path, expected);
@@ -181,8 +175,10 @@ export function cli(run) {
 
 if (import.meta.main) cli(() => {
   const args = process.argv.slice(2);
-  assert(!args.length || (args.length === 1 && args[0] === '--update'), 'usage: workspace.mjs [--update]');
+  assert(!args.length || (args.length === 1 && ['--update', '--render'].includes(args[0])),
+    'usage: workspace.mjs [--update|--render]');
   const workspace = loadWorkspace();
+  if (args[0] === '--render') return console.log(render(workspace));
   const changed = checkIndex(root, workspace, args[0] === '--update');
   console.log(changed ? 'updated:' : 'verified:', workspace.rows.length, 'members,', workspace.edges.length, 'declared edges');
 });

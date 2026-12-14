@@ -78,7 +78,7 @@ main の approve を実行し、trace 照合で exit 0 を返す。OS close の�
 mise run example-ui-gpui-lifecycle
 
 # (b) 自動: exe を起動して WM_CLOSE（close ボタンと同じメッセージ）を順に送る
-powershell -NoProfile -ExecutionPolicy Bypass -File evidence/issue-431-real-verify/wm-close.ps1 \
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/gpui/wm-close.ps1 \
   -Exe target/debug/examples/real_window_lifecycle.exe -Steps "inspector,inspector,main"
 ```
 
@@ -86,5 +86,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File evidence/issue-431-real-veri
 
 - 共通契約: [`ruviform-ui`](../ruviform-ui/README.md) `driver` module
 - test fake: [`ruviform-ui-test`](../ruviform-ui-test/README.md) `FakeDriver`
-- 設計: docs/designs/issue-386-driver-neutral-gui-host.md
 - [#465 移行先](../ruviform-ui/README.md)

@@ -49,11 +49,3 @@ RT プリミティブは持たない。
 全公開 API は `RT-suitable`（純粋値型）または `non-RT only`（昇格機構・
 オフライン駆動）の `**RT contract:**` ラベルを持つ
 （RT ADR の API ごと保証規則）。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 A.2、「RT／非 RT の分離方式」）
-- RT 基盤実装 ADR: docs/adr/rt-foundation-primitives-implementation.md
-- Issue #24 オフライン実行ドライバ: docs/designs/offline-execution-driver.md, docs/adr/offline-determinism-scope.md
-- Issue #155 非同期ジョブ面・headless 利用境界: docs/designs/issue-155-headless-cli-foundation.md
-- Issue #744 bounded 非 RT JobExecutor（API 契約: Issue #727 design）: docs/designs/issue-744-job-executor.md

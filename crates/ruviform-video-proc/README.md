@@ -86,11 +86,3 @@ GPU コンピュートカーネル境界ポート（ベースライン「契約�
 `process` API は設計上 RT-suitable（アロケーションなし・非ブロッキング・有界）
 だが、保証は API ごとの `**RT contract:**` ラベルでのみ宣言される —
 ラベルなき API は RT 保証されない。初期化/`prepare` API は非 RT。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 A.2、`ruviform-video-proc` 行、「契約型・境界ポートの所有」GPU 境界行、Domain foundations 層順）
-- カーネル API・色/HDR スコープ ADR（D1/D4/D6/D7）: docs/adr/video-proc-kernel-api-and-color-hdr-scope.md
-- コンポジット/遷移カーネル設計: docs/designs/composite-transition-kernels.md
-- 色管理/working space カーネル設計: docs/designs/color-conversion-kernels.md
-- Issue #26（クレート新設・色変換カーネル実装）・Issue #97（コンポジット/遷移カーネル実装）・Issue #99（色管理カーネル + `RgbaF32` composite/affine arm）

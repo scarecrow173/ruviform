@@ -69,11 +69,3 @@ peak/RMS メータ解析）を持ち、GUI アダプタが同じ `probe` /
 - 中断時 cleanup: 本体所有リソースはワーカー終了時に全解放
   （`Finished`＝スレッド終了が合図）。`OfflineJob::Drop` は cancel を
   要求するが join しない — ブロッキング中の本体を捨てる側を止めない。
-
-## 関連
-
-- 設計: docs/designs/issue-155-headless-cli-foundation.md
-- オフライン駆動設計: docs/designs/offline-execution-driver.md /
-  docs/adr/offline-determinism-scope.md（決定論保証範囲の継承元）
-- 観測契約（`Fact<T>`・native scale）: Issue #151、バックエンド: Issue #154
-- Issue #155（本クレート新設）・AudioLens 移行 audio-lens#95

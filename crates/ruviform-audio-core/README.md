@@ -46,10 +46,3 @@ RT-suitable。アロケートするコンストラクタ（`AudioBuffer::new`,
 `**RT contract:** non-RT only` ラベル付き。バッファは構築後に成長しない
 （`push`/`reserve` 系 API は存在しない）。API ごとの保証は各項目の
 `**RT contract:**` 行に記載される（RT ADR の API ごと保証規則）。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 A.2、「音声データモデル」）
-- RT 契約 ADR: docs/adr/realtime-contract-and-verification-policy.md
-- デバイス境界ポート設計（Issue #23 PoC）: docs/designs/audio-device-boundary-and-poc.md
-- 観測事実・非破壊 PCM 契約（Issue #151）: docs/adr/media-observation-non-destructive-pcm.md

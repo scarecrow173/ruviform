@@ -57,8 +57,7 @@ no-op stub・偽の round-trip を観測しない）。`open_gui`/`close_gui` �
 Windows `kPlatformTypeHWND` に対して実装済み —
 `createView("editor")` → `isPlatformTypeSupported` →
 `setFrame(BridgePlugFrame)` → `attached(parent HWND)`、close は
-`removed()` → release（Issue #389 ・設計
-`docs/designs/issue-389-vst3-l0-editor-attach.md`）。distributed plugin
+`removed()` → release。distributed plugin
 向けに component↔controller の `IConnectionPoint` 双方向接続と host
 `createInstance` の `IMessage`/`IAttributeList` 提供を行う。他 platform・
 `resizeView` 受理は honest `Unsupported`/defined refusal のまま。
@@ -93,7 +92,7 @@ digest/adapter mismatch、empty scan、load 失敗は `Hello` 送出前に失敗
 同居 path・env override・別 artifact への fallback はない。typed host 側 binding は
 `ruviform_plugin_host::L1ArtifactLauncher` で、`OutOfProcessSpec::args` へ exact argv を
 lowering する。wire/protocol/PCM/GUI capability の versioned contract は
-`docs/designs/rf1242-generic-l1-artifact-runner.md` を正本とする。
+[wire 定義](../ruviform-plugin-core/src/wire.rs) を参照。
 
 検証入口は opt-in lane のみ: `mise run test-l1-real-plugin` が
 `cargo build --features host`（fixture + runner 生成）→ `cargo test --lib
@@ -102,11 +101,3 @@ lowering する。wire/protocol/PCM/GUI capability の versioned contract は
 （`PluginHost`/`OutOfProcessSpec` 経由の実バイナリ L1 E2E — `#[ignore]`
 ゲートで既定 `cargo test` 経路から分離）の 3 段を実行する。
 lint は `mise run lint-l1-real-plugin`（`--features host`・`-D warnings`）。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md
-- 実装 spec/plan（task T4）: docs/specs/implement-plugin-foundation.md, docs/knowledge/plugin-format-adapters.md
-- binding 方式 ADR: docs/adr/plugin-binding-method-clack-for-clap-coupler-rs-vst3-for-vst3.md
-- PoC 所見: docs/evidence/plugin-format-evidence.md
-- Issue #29

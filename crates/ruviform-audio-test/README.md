@@ -114,9 +114,7 @@ lane is required: the crate's tests are collected by the existing
   (`errors_fired`, `invalidated`) survive. Recorded as a finding;
   production code is unchanged.
 - **`InputPump` mirrors production `InputTx::pump`** — the algorithm
-  is duplicated because the production type is `pub(crate)`. Drift
-  risk is accepted for this slice and noted in
-  `docs/evidence/docs-operations-evidence.md`.
+  is duplicated because the production type is `pub(crate)`. Check both implementations for drift.
 - **Deterministic-backend evidence is OS-L1 only** — scripted callback
   firing is manual (`pump_*_next` on the test driver thread); real
   RT-thread scheduling, real xruns, duplex, and latency are out of
@@ -151,10 +149,3 @@ RT contract: clock reads, PCM `fill`, the `TraceSink` path, and the
 three `pipeline` callback/processing legs are allocation-free/
 non-blocking/I/O-free — proven by `rt_`-prefixed `assert_no_alloc`
 tests collected by `mise run test-rt`.
-
-See `docs/{specs,designs,plans,tasks,test-specs}/issue-628-close-out.md`
-(close-out slice); `docs/{specs,designs,plans,test-specs}/issue-628-pipeline-wiring.md`
-(third slice); `docs/{specs,designs,plans,test-specs}/issue-628-scripted-backend.md`
-(second slice);
-`docs/{specs,designs,plans,test-specs}/issue-628-deterministic-test-runtime.md`
-(first slice).

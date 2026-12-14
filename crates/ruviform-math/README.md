@@ -29,11 +29,3 @@ Ruviform メディア基盤の数値演算・ベクトル・SIMD カーネル・
 - スカラー参照実装は必須。SIMD パスはカーネルごとに参照実装との等価性を検証する。
 - `simd_poc` は実験モジュールであり、本番 RT 契約の適用外（入力生成ヘルパーは
   `Vec` を確保し、テスト／ベンチ専用）。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 A.2、「DSP／SIMD 設計」）
-- Issue #19 DSP/SIMD PoC: docs/designs/dsp-simd-poc.md, docs/adr/dsp-simd-poc.md
-- 採否 ADR・精度契約: docs/adr/dsp-simd-backend-adoption.md, docs/adr/simd-ulp.md
-- Issue #53 本番ディスパッチ層: docs/designs/simd-dispatch-layer.md
-- MSRV 引上げ（fearless_simd 本番昇格前提）: docs/adr/workspace-msrv-1-85-1-89-fearless-simd.md

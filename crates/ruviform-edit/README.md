@@ -36,12 +36,3 @@ engine 構造体（`Graph`/`FramePipeline` 等）の生成は consumer 責務 �
 全 API 非 RT — `evaluate` を含めアロケーションを行うため、RT パスからの
 呼び出しは契約違反（`rt_` テスト対象外）。`Timeline` は `Send` 不要求 —
 並行アクセスは呼出し側責務（`InProcessHost` と同規約）。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（層構造）
-- spec: docs/specs/edit-data-model.md
-- 設計: docs/designs/edit-data-model.md
-- ADR: docs/adr/second-target-editing-model.md（D1-a / D3-a）
-- テスト仕様: docs/test-specs/edit-data-model-tests.md
-- Issue #96（クレート新設）

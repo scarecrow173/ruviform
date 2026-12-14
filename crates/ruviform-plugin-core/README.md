@@ -68,11 +68,4 @@ CLAP・VST3・binding クレート（`clack`, `vst3`, `clap-sys` 等）由来の
 
 ## Frame ring diagnostics contract
 
-frame-indexed PCM ring observer v1 の public record contract は `frame_ring_diagnostics` モジュールにあり、canonical spec は `docs/specs/rf1226-frame-ring-diagnostics.md` である。version/additive policy、field 意味、coverage precedence、RT/loss/non-promotion 規則は spec を正本とする。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 A.2、「プラグインアーキテクチャ」）
-- プラグインアーキテクチャ ADR: docs/adr/plugin-architecture-clap-vst3.md
-- RT 契約 ADR: docs/adr/realtime-contract-and-verification-policy.md
-- 実装 spec/plan: docs/specs/implement-plugin-foundation.md, docs/knowledge/plugin-format-adapters.md
+frame-indexed PCM ring observer v1 の public record contract は [frame_ring_diagnostics](src/frame_ring_diagnostics.rs) を参照。

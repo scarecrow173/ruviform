@@ -37,11 +37,3 @@ Issue #18 で確定・実装済みのデータモデル API:
 `observe_timing` は allocate するため `**RT contract:** non-RT only`。
 API ごとの保証は各項目の `**RT contract:**` 行で文書化される
 （RT ADR の API ごと保証規則）。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 A.2、「時間モデル」）
-- RT 契約 ADR: docs/adr/realtime-contract-and-verification-policy.md
-- 音楽時間モデル（Issue #90）: docs/designs/music-time-model.md, docs/adr/musical-time-model.md
-- FrameRate・タイムコード拡張: docs/designs/time-model-extension.md, docs/adr/framerate-timebase-separation-and-timecode-extension.md
-- 観測事実・非破壊 PCM 契約（Issue #151）: docs/adr/media-observation-non-destructive-pcm.md, docs/specs/issue-151-media-observation-contract.md

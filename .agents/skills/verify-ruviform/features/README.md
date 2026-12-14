@@ -20,7 +20,7 @@ plugin-dock scenario lanes, and the driver-lab semantic journeys.
   the `rvf.uitest.v1` surface.
 - Real windows need an interactive desktop. Distinguish ignored tests
   from attempted but blocked sessions; neither is an execution pass.
-- Record results under `evidence/<issue-or-rf>/` with the verdict
+- Report the result in the Issue or PR with the verdict
   vocabulary of `POLICIES.md` §3.
 
 ## Driving conventions

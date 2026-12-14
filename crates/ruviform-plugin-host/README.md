@@ -1,11 +1,7 @@
 # ruviform-plugin-host
 
 Ruviform メディア基盤のプラグインホスト層: ホストアプリケーションと
-プラグインインスタンスの間の規格中立境界。プラグイン分離設計
-（Issue #31 → `docs/designs/plugin-isolation.md`,
-`docs/adr/plugin-isolation-strategy.md`）に基づき、L0（インプロセス、
-デフォルト — Issue #74）と L1（opt-in アウトプロセス — Issue #76 →
-`docs/designs/plugin-l1-out-of-process.md`）の 2 バックエンドを実装する。
+プラグインインスタンスの間の規格中立境界。L0（インプロセス、既定）と L1（アウトプロセス、任意）を実装する。
 
 ## 責務
 
@@ -27,8 +23,7 @@ Ruviform メディア基盤のプラグインホスト層: ホストアプリケ
   各 live インスタンスを `Failed` へ収束させ、
   `PluginHost::try_recv_notification` が影響を受けたインスタンス毎に
   `HostNotification::InstanceFailed` を 1 つずつ報告する（bundled route の
-  子 kill = N 通知列 — 粒度正本は
-  `docs/adr/issue-117-bundle-child-failed-granularity.md`）。`Failed`
+  子 kill = N 通知列）。`Failed`
   インスタンスは `Destroy` 以外の全コマンドを `Err(HostError::Failed)` で
   拒否し、`process` は `Ok(CONTINUE)` + 無音を返す。
 - L1 video 経路（Issue #118 — wire v3 の `Command` tag 12-22・`Reply`
@@ -102,7 +97,7 @@ Ruviform メディア基盤のプラグインホスト層: ホストアプリケ
 
 ## Frame ring diagnostics producer
 
-frame-indexed PCM v1 の L1 RT leg は host-owned ring observation の producer で、record contract の canonical spec は `docs/specs/rf1226-frame-ring-diagnostics.md` である。owner/lifecycle、coverage precedence、RT 制約、loss/non-promotion 規則は spec を正本とし、consumer-facing enable/drain 手順は `ruviform-audio-plugin-bridge` README に従う。
+frame-indexed PCM v1 の L1 RT leg は host-owned ring observation の producer。[公開契約](../ruviform-plugin-core/src/frame_ring_diagnostics.rs)と [利用手順](../ruviform-audio-plugin-bridge/README.md)を参照。
 
 ## 層・許可依存
 
@@ -144,11 +139,3 @@ frame-indexed PCM v1 の L1 RT leg は host-owned ring observation の producer 
 video instance は RT leg・endpoint 経路を持たず、`prepare_endpoint`/
 `process`/`plugin_mut` への video handle は `Err(EndpointUnavailable)`/
 `Err(Unsupported)`/`None` の定義済みの答え。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 `ruviform-plugin-host` 行）
-- 分離設計（Issue #31）: docs/designs/plugin-isolation.md, docs/adr/plugin-isolation-strategy.md
-- L0 ホスト設計（Issue #74）: docs/designs/plugin-host-l0.md
-- L1 アウトプロセス設計（Issue #76）: docs/designs/plugin-l1-out-of-process.md, docs/specs/plugin-l1-out-of-process.md
-- L1 video 設計（Issue #118 — wire v3）: docs/designs/issue-118-video-l1.md, docs/specs/issue-118-video-l1.md, docs/adr/issue-118-video-l1-host-surface.md

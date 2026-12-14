@@ -1,6 +1,6 @@
 ---
 name: verify-ruviform
-description: Verify ruviform UI surfaces (headless `dummy_app` AUT over `rvf.uitest.v1`, `plugin-dock-console` lanes, real-window GPUI/VST3 lanes) with the `rvf-ctl` control CLI and lane evidence. Use when asked to launch the app-under-test, run a health doctor, drive UI test cases, or record `evidence/<issue>/` verification for ruviform.
+description: Verify ruviform UI surfaces (headless `dummy_app` AUT over `rvf.uitest.v1`, `plugin-dock-console` lanes, real-window GPUI/VST3 lanes) with the `rvf-ctl` control CLI and lane evidence. Use when asked to launch the app-under-test, run a health doctor, drive UI test cases, or report verification for ruviform.
 ---
 
 # verify-ruviform
@@ -11,7 +11,7 @@ Use [mise tasks](../../../mise.toml) `test-ui-rvf-ctl` then `test-ui-rvf-ctl-dri
 
 ## Evidence
 
-Apply [POLICIES §3](../../../POLICIES.md). A dry run or a zero exit with `environment_blocked` is not execution. Check both the action and a second observation of the resulting state. Only terminate children you launched; retain test artifacts.
+Apply [POLICIES §3](../../../POLICIES.md). A dry run or a zero exit with `environment_blocked` is not execution. Check both the action and a second observation of the resulting state. Only terminate children you launched. Keep raw output local; report results in the Issue or PR.
 
 ## Bench
 
@@ -19,6 +19,6 @@ Apply [POLICIES §3](../../../POLICIES.md). A dry run or a zero exit with `envir
 
 ## Formal
 
-Use the [property ledger](../../../evidence/rf1015/property-ledger.md) and [spec](../../../docs/specs/formal-verification.md) to select `test-formal` or the affected `test-formal-kani` selector. A missing solver, timeout or bounded proof does not establish an unbounded result. Kani needs native Rust or WSL2 with `cargo kani setup` complete. Keep previously failing `*.proptest-regressions` seeds.
+Use the [scope criteria](../../../docs/specs/formal-verification.md) to select `test-formal` or the affected `test-formal-kani` selector. A missing solver, timeout or bounded proof does not establish an unbounded result. Kani needs native Rust or WSL2 with `cargo kani setup` complete. Keep previously failing `*.proptest-regressions` seeds.
 
 Recheck affected properties before changing their verified revision. For mutation evidence, capture a passing original, a failing mutation and a passing restoration under the same selector. Do not weaken an oracle or disable unwinding checks to silence a counterexample.

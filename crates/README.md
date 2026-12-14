@@ -3,9 +3,7 @@
 Ruviform ワークスペースのクレート別資料。メンバーは [workspace.members](../Cargo.toml) を参照。
 各クレートの責務・許可依存層・RT 制約・実装 Issue の詳細は各クレートの
 `README.md` と crate-level doc（`src/lib.rs`）を参照。
-[実装の索引と宣言依存](../docs/knowledge/architecture-overview.md#ワークスペース索引) を参照。初期の層設計は
-[docs/designs/ruviform-architecture-design-baseline.md](../docs/designs/ruviform-architecture-design-baseline.md)
-（Issue #1 由来・approved）。
+宣言依存の一覧は `mise run render-workspace-index` で生成できます。
 
 ## SDK
 
@@ -125,4 +123,4 @@ Ruviform ワークスペースのクレート別資料。メンバーは [worksp
 | [`ruviform-plugin-test-clap`](ruviform-plugin-test-clap/README.md) | テスト専用 CLAP test_gain プラグイン（実 `.clap` cdylib を生成し本番 host path `ClapLibrary::load` で検証 — Issue #630 CLAP slice。本番クレートは本クレートに依存しない） |
 | [`ruviform-plugin-dock-test`](ruviform-plugin-dock-test/README.md) | テスト専用 Plugin Native Dock scenario harness（実 plugin artifact の digest 証拠と正直な verdict 記録 — Issue #631 skeleton。本番クレートは本クレートに依存しない） |
 | [`ruviform-script`](ruviform-script/README.md) | 言語非依存 Script/Analyzer 中立契約 port（RF-SCRIPT-00 — backend/analyzer registry fail-closed resolve・`ScriptValue` 値モデル・canonical digest・`$rv` codec・host surface 記述子。headless・vendor 型/unsafe/実 VM/FFI 非含有 — Issue #692 first slice） |
-| [`ruviform-script-luau`](ruviform-script-luau/README.md) | 実 Luau backend（RF-SCRIPT-03 — `ruviform-script` C5 `ScriptAnalyzer` を vendored Luau.Analysis 0.740 + 狭小 C ABI shim で、C2 `ScriptBackend`/`ScriptSession`（eval/budget/artifact）を mlua 0.12.2 Rust API で実装。unsafe/vendor 型は crate 内部に閉じ、公開 API は中立契約型のみ — Issue #692 s2 + #716。依存選定: analyzer=native bridge / runtime=mlua — `docs/adr/issue-716-runtime-backend.md`） |
+| [`ruviform-script-luau`](ruviform-script-luau/README.md) | 実 Luau backend（RF-SCRIPT-03 — `ruviform-script` C5 `ScriptAnalyzer` を vendored Luau.Analysis 0.740 + 狭小 C ABI shim で、C2 `ScriptBackend`/`ScriptSession`（eval/budget/artifact）を mlua 0.12.2 Rust API で実装。unsafe/vendor 型は crate 内部に閉じ、公開 API は中立契約型のみ — Issue #692 s2 + #716。依存選定: analyzer=native bridge / runtime=mlua） |

@@ -40,8 +40,7 @@ binding クレート型は実装詳細 — `clack`/`clap-sys` の型はこのク
 `rt_` プレフィックスのテストが RT 契約レーン（`mise run test-rt`）を構成する。
 Issue #22 RT 検証レーンはブロックごとパスを `assert_no_alloc` で囲み、
 確保/解放を機械検出する。CI 通過は RT 安全性の*証明*ではない — 静的制約
-（ロック時間・優先度・実行時間上界）は `docs/adr/realtime-contract-and-verification-policy.md`
-に従い文書化 + レビューの責務として残る。
+（ロック時間・優先度・実行時間上界）はレビューで確認する。
 
 ## feature `host` — 規格 host-side bridge + L1 runner（Issue #114）
 
@@ -103,7 +102,7 @@ digest/adapter mismatch、empty scan、load 失敗は `Hello` 送出前に失敗
 同居 path・env override・別 artifact への fallback はない。typed host 側 binding は
 `ruviform_plugin_host::L1ArtifactLauncher` で、`OutOfProcessSpec::args` へ exact argv を
 lowering する。wire/protocol/PCM/GUI capability の versioned contract は
-`docs/designs/rf1242-generic-l1-artifact-runner.md` を正本とする。
+[wire 定義](../ruviform-plugin-core/src/wire.rs) を参照。
 
 検証入口は opt-in lane のみ: `mise run test-l1-real-plugin` が
 `cargo build --features host`（fixture + runner 生成）→ `cargo test --lib
@@ -112,11 +111,3 @@ lowering する。wire/protocol/PCM/GUI capability の versioned contract は
 （`PluginHost`/`OutOfProcessSpec` 経由の実バイナリ L1 E2E — `#[ignore]`
 ゲートで既定 `cargo test` 経路から分離）の 3 段を実行する。
 lint は `mise run lint-l1-real-plugin`（`--features host`・`-D warnings`）。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md
-- 実装 spec/plan（task T3）: docs/specs/implement-plugin-foundation.md, docs/knowledge/plugin-format-adapters.md
-- binding 方式 ADR: docs/adr/plugin-binding-method-clack-for-clap-coupler-rs-vst3-for-vst3.md
-- PoC 所見: docs/evidence/plugin-format-evidence.md
-- Issue #29

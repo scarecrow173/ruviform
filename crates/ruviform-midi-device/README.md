@@ -16,8 +16,7 @@ native MIDI API.
 The crate is the only place OS MIDI APIs are linked; WinMM types and
 errors never appear on the public surface. Adapter layer: depends only
 on `ruviform-audio-core` + `ruviform-media-core` (+ `windows-sys` on
-Windows). Design/ADR: `docs/designs/issue-253-os-midi-backend.md`,
-`docs/adr/select-midi-input-backend.md`.
+Windows).
 
 ```rust,no_run
 use ruviform_audio_core::midi_input::MidiInputEnumerator;
@@ -42,8 +41,7 @@ recorded, never asserted.
 Canonical lane — `mise run test-midi-real-device` drives both
 `#[ignore]` real-device E2Es (this crate's port path and the
 bridge-level path below) in a single manual lane (never CI; exits
-honestly when no MIDI input port exists — see
-`evidence/issue-253-real-midi-lane/`). The lane was registered by the
+honestly when no MIDI input port exists). The lane was registered by the
 follow-up slice `chore/253-midi-real-device-lane`; the raw cargo
 invocation remains available for single-crate runs:
 

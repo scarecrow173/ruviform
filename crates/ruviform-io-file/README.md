@@ -87,8 +87,7 @@ AudioLens（#143）・Synvelis（#84）・Ruviform 本体（#305/#306）が共�
   seal〜publish 間の temp 外部改竄は publish される bytes を
   変え、外部削除は `NotPublished` になる — いずれも呼び出し側
   信頼境界内の事象として契約化されている（実 FS pin:
-  `ruviform-io-e2e` `post_seal_temp_*` 試験、設計判断の正本:
-  `docs/designs/issue-721-post-seal-temp.md`）。
+  `ruviform-io-e2e` `post_seal_temp_*` 試験）。
 - **Close 段階**: Rust `File` の drop では `close(2)` エラーを取得
   できないため、`prepare_for_publish` はハンドル解放のみを行い、
   durability エラーの観測点は `sync_file`（`fsync`）に置く。
@@ -153,8 +152,7 @@ TOCTOU（検査時点と open 時点で名前が指す物が変わる問題）�
   保守的に `EscapesRoot`（wrong-reject は fail-closed であり、
   root 外の byte/fact は一切返さない）。consumer が root 内に
   絶対 symlink を作る場合は、当該 capability の `canonical_root()`
-  を基底に target を組み立てるか、相対 target を使う。判断の
-  正本は `docs/adr/issue-468-rooteddir-canonical-premise.md`。
+  を基底に target を組み立てるか、相対 target を使う。
 - `open_regular` — Linux は `O_PATH|O_NOFOLLOW` pin→`fstat`→
   `/proc/self/fd` reopen + identity 検証。他 unix は `O_NONBLOCK`
   open+`fstat`。Windows は `FILE_NON_DIRECTORY_FILE|
@@ -208,5 +206,4 @@ TOCTOU（検査時点と open 時点で名前が指す物が変わる問題）�
 - Issue #305/#306: 旧 Media File API 撤去・消費者移行・構成/OS/障害/消費者
   受入ゲート
 - Issue #304 関連: rooted read capability — handle 相対の no-follow
-  traversal + 共有 vfs（`rooted` module・`docs/designs/
-  rooted-read-capability.md`）
+  traversal + 共有 vfs（`rooted` module）

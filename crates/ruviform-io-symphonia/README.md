@@ -80,10 +80,3 @@ demux + decode のみの実装。
 無界のコーデック処理を行い得る。API ごとのラベルは
 `**RT contract:** non-RT only`。境界を越えるデータ型（`Packet`, `Frame`,
 `StreamInfo`, `Error`）は `Send` であり、有界キュー経由で処理側へ移送できる。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（メディア I/O バックエンド行）
-- 抽象境界 ADR: docs/adr/media-io-backend-abstraction.md
-- Issue #20（第一バックエンド PoC）: docs/evidence/media-io-evidence.md
-- Issue #151（観測・非破壊 PCM 契約）: docs/adr/media-observation-non-destructive-pcm.md, docs/specs/issue-151-media-observation-contract.md

@@ -38,10 +38,3 @@ I/O・デバイスアクセス・グラフ実行はここに置かない。
 非 RT 専用。`scan_planar_f32_detailed` / `scan_planar_f64_detailed` は詳細位置を
 保持する `Vec` を確保するため offline 専用であり、既存の allocation-free な
 `scan_planar_f32` / `scan_planar_f64` の RT 契約とは分離する。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 A.2 `ruviform-dsp` 行）
-- 設計（層分担規則 — dsp→math 一方向・再 dispatch なし）: docs/designs/ruviform-dsp.md
-- 下位カーネル層: docs/designs/simd-dispatch-layer.md（`ruviform-math::dsp`）
-- Issue #75（クレート新設）

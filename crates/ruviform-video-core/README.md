@@ -43,9 +43,3 @@ Issue #18 で確定・実装済みのデータモデル API:
 `Clone` と `Drop`（参照カウントのライフタイム管理 — 最後の `Arc` の解放で
 backing を deallocate）は非 RT 操作: 所有フレームは最終 clone の drop 前に
 RT パスから離脱させる。API ごとの保証は各項目の `**RT contract:**` 行に記載される。
-
-## 関連
-
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 A.2、「動画データモデル」）
-- RT 契約 ADR: docs/adr/realtime-contract-and-verification-policy.md
-- video-proc カーネル API・色/HDR スコープ ADR（D5-i — 所有権契約）: docs/adr/video-proc-kernel-api-and-color-hdr-scope.md

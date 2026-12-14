@@ -3,8 +3,7 @@
 言語非依存の Script/Analyzer 中立契約 port クレート（Issue #692 /
 RF-SCRIPT-00 first slice）。
 
-`docs/designs/issue-558-script-contract-design.md`（approved）の
-design 完全形を headless に実装する。script backend / analyzer の
+Script backend / analyzer の
 実装者と consumer（Synvelis `synvelis-script` 等）が共有する型・
 Fail-Closed 語彙・canonical digest・codec の authoritative な置き場。
 
@@ -52,8 +51,7 @@ Cargo.lock 既在。公開 API に serde 型・vendor 型を露出しない。
   bridge 等の外部依存 — s2 以降の slice。
 - synvelis thin adapter 接続 — synvelis#271/#272/#273/#274 consumer gate。
 - 依存選定（mlua vendored vs native bridge）— s2 slice で
-  RF-SCRIPT-02（ffi-poc）の版整合・3OS 配布結果を参照して決定
-  （AC4 記録。`docs/designs/issue-692-script-port.md` 参照）。
+  RF-SCRIPT-02（ffi-poc）の版整合・3OS 配布結果を参照して決定。
 
 ## 検証
 

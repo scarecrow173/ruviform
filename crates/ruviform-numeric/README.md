@@ -60,16 +60,8 @@ overlap-save 畳込み / 最小二乗 / 相関カーネル / 複素 STFT / 帯�
 - 公開 API は panic-free。検証失敗は `Result`（`Error::InvalidValue`）、
   「妥当な入力だが解が存在しない」は `Option`（`linalg` のみ）で返す。
 - RT-suitable（alloc なし・有界・事前確保済み状態でのみ動作）な API と
-  non-RT（確保を伴う）API は関数単位で rustdoc に明記する。詳細は設計書
-  docs/designs/issue-150-f64-offline-numeric.md の API Surface 表を参照。
+  non-RT（確保を伴う）API は関数単位で rustdoc に明記する。
 
 ## 関連
 
-- 設計ベースライン: docs/designs/ruviform-architecture-design-baseline.md（クレート表 A.2）
-- 設計書: docs/designs/issue-150-f64-offline-numeric.md、
-  docs/designs/issue-152-f64-correlation.md（相関カーネルの lag 域・
-  正規化・証拠返却・direct/FFT ルーティング契約）
-- RT 契約・検証ポリシー: docs/adr/realtime-contract-and-verification-policy.md
-- Issue #150 設計: docs/designs/issue-150-f64-offline-numeric.md
-- Issue #153 設計: docs/designs/issue-153-f64-stft-bands-spectral.md
 - 参照実装（移植元）: AudioLens `crates/al-math`・`crates/al-analysis`（別リポジトリ・読み取り専用）

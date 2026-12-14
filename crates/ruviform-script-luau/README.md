@@ -44,9 +44,7 @@ Rust API（vendored Luau 0.740 — 同一 revision）で実装する。
 
 利用側層。`ruviform-script` への path 依存 + `serde_json`（shim JSON
 パース）+ `mlua`（vendored Luau VM — shim がリンクする Luau 静的
-lib の供給元であり、runtime backend がその Rust API を使用する。
-依存選定: `docs/adr/issue-692-luau-dependency-selection.md` +
-`docs/adr/issue-716-runtime-backend.md`）。
+lib の供給元であり、runtime backend がその Rust API を使用する）。
 build 依存は `cc` + `find-msvc-tools`。
 
 公開 API は `LuauAnalyzer`/`LuauAnalyzerOptions`/`luau_language`/
@@ -74,9 +72,6 @@ link lib 名再照合が必須。`Cargo.lock` 既在依存のみで構成。
   fail-closed（`Unsupported`/`Internal`）。
 - `max_instructions` budget — mlua に命令数 budget API がなく
   `UnsupportedBudget` で拒否。
-- 3-OS（macOS/Linux）実機検証・release-size/performance — Windows
-  x86_64 のみ実測（`evidence/rf560/platform-matrix.md` の NotRun
-  分類を継承）。
 
 ## test-only seam
 

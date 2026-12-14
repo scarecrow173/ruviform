@@ -103,8 +103,7 @@ fixture を提供する。
 - 検査: dep-graph（direct/feature/dep.features/transitive/
   conditional/allowlist 整合/adapter-consumer）+ 公開 signature
   漏出（syn、exposure-aware 2-pass・alias・impl header）。
-  検査限界（glob/macro/cfg/registry optional target 等）は
-  `docs/designs/issue-390-driver-contract-lab.md` §限界参照。
+  glob、macro、cfg、registry の optional target は個別に確認する。
 - registry: `fixtures/driver-lab/cases.json`（requiredCases で
   UI-DVR-01〜09 を pin）と `stories.json`。判定語彙
   `pass/fail/not_run/unsupported/blocked` — Fake semantic pass を
