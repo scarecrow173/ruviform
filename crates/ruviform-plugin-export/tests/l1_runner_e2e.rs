@@ -3381,13 +3381,44 @@ fn e2e_gui_surface_folds_on_eof() {
 #[test]
 #[cfg(windows)]
 fn e2e_wedged_retire_shutdown_never_answers_ok() {
+    wedged_retire("wedged", false);
+}
+
+#[test]
+#[cfg(windows)]
+fn e2e_wedged_retire_eof_never_answers_ok() {
+    wedged_retire("wedged-eof", true);
+}
+
+#[cfg(windows)]
+fn wedged_retire(tag: &str, eof: bool) {
     const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
-    let key = unique_key("lc-wedged");
+    // Always release the gate and reap our child, even after a failed
+    // assertion or timeout, without sharing a directory across cases.
+    struct Cleanup<'a> {
+        gate: &'a std::path::Path,
+        host: MiniHost,
+    }
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::write(self.gate.join("go"), b"");
+            drop(self.host.stdin.take());
+            if !matches!(self.host.child.try_wait(), Ok(Some(_))) {
+                let _ = self.host.child.kill();
+                let _ = self.host.child.wait();
+            }
+            let _ = std::fs::remove_dir_all(self.gate);
+        }
+    }
+    let key = unique_key(tag);
     let _segment = create_segment(&key);
-    let gate = gate_dir("wedged");
+    let gate = gate_dir(tag);
     let gate_env = gate.to_str().expect("gate path is UTF-8").to_owned();
-    let mut host =
-        MiniHost::spawn_with_env(&[], &[("RUVIFORM_LIFECYCLE_GATE_DIR", gate_env.as_str())]);
+    let mut cleanup = Cleanup {
+        gate: &gate,
+        host: MiniHost::spawn_with_env(&[], &[("RUVIFORM_LIFECYCLE_GATE_DIR", gate_env.as_str())]),
+    };
+    let host = &mut cleanup.host;
     host.expect_hello();
 
     let instance = 0;
@@ -3415,33 +3446,20 @@ fn e2e_wedged_retire_shutdown_never_answers_ok() {
     let destroy_seq = host.send_command(instance, WireCommand::DestroyInstance);
     wait_armed(&gate, "c.deactivate_control");
 
-    // `Shutdown` exits through `normalize_all`: the parked destroy
-    // seqs drain to `Err(Ipc)` — UI-side teardown unconfirmed at exit
-    // is the defined error, never `Ok` — and the flush writes it
-    // before the join the wedged pump can never satisfy.
-    host.send(&Message::Shutdown);
-    assert_eq!(
-        host.recv_reply(destroy_seq, instance),
-        Err(HostError::Ipc),
-        "a wedged retire must never produce destroy Ok on the shutdown path"
-    );
-    // The reply landed while teardown is still wedged — the join
-    // behind it cannot have returned, so the child is provably alive.
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(
-        host.child.try_wait().expect("try_wait").is_none(),
-        "child must still be alive — wedged behind the UI join"
-    );
-
-    // Release the retire: the pump finishes `deactivate_control`/
-    // `close_gui`/`Drop`, drains the queued `Shutdown` request, and
-    // the join returns — clean exit 0.
+    // Both exits must flush the terminal reply before joining the
+    // blocked UI thread. The gate, not an elapsed sleep, proves the order.
+    if eof {
+        drop(host.stdin.take());
+    } else {
+        host.send(&Message::Shutdown);
+    }
+    assert_eq!(host.recv_reply(destroy_seq, instance), Err(HostError::Ipc));
+    assert!(host.child.try_wait().expect("try_wait").is_none());
     gate_open(&gate);
-    assert_eq!(
-        host.wait_exit().code(),
-        Some(0),
-        "Shutdown must exit(0) once the UI thread drains"
-    );
+    assert_eq!(host.wait_exit().code(), Some(0));
+    // The reader sends its single terminal error after every stdout
+    // frame. A duplicate destroy reply would precede it.
+    assert!(matches!(host.inbound.recv_timeout(TIMEOUT), Ok(Err(_))));
 }
 
 /// rf#1316 round 8: `GetParameterSnapshot` pipelined behind

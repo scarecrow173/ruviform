@@ -357,23 +357,7 @@ fn run_audio(
     output: &mut impl Write,
     encode_buf: &mut Vec<u8>,
 ) -> ExitCode {
-    let mut runner = Runner {
-        factories,
-        instances: HashMap::new(),
-        #[cfg(windows)]
-        gui: None,
-        #[cfg(windows)]
-        gui_reply_tx: None,
-        #[cfg(windows)]
-        next_gui_reply_id: 0,
-        pending_control: HashMap::new(),
-        pending_retires: HashMap::new(),
-        #[cfg(windows)]
-        next_retire_id: 0,
-        ready_replies: VecDeque::new(),
-        events_scratch: Vec::new(),
-    };
-
+    let mut runner = Runner::new(factories);
     serve(&mut runner, io::stdin(), output, encode_buf)
 }
 
@@ -607,6 +591,7 @@ fn is_instance_entry_command(command: &WireCommand) -> bool {
 // inline and completes, so the enum stays whole for the shared
 // teardown paths without dead-variant warnings.
 #[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy)]
 enum RetireOutcome {
     /// UI-side teardown observably finished — no control face
     /// existed, or the retire ran inline on the command thread
@@ -1178,13 +1163,9 @@ struct InstanceEntry {
     /// dead handle. Only ever set on Windows — off Windows the control
     /// op finishes inline and no transaction window exists.
     destroy_pending: bool,
-    /// `seq`s of `DestroyInstance` commands accepted while
-    /// `destroy_pending` was already set (or set by them) whose `Reply`
-    /// is deferred until [`Runner::teardown_instance`] completes — the
-    /// wire contract replies `Ok` only after normalize/detach/remove,
-    /// never early (rf#1316 round 6). `teardown_instance` emits one
-    /// `Reply::Ok` per stored seq once teardown finishes; empty for an
-    /// immediate (uncontended) destroy, which answers inline instead.
+    /// Accepted destroy sequences, including uncontended destroys.
+    /// The handle refuses new work immediately, but the reply waits
+    /// for teardown and, if queued, the matching UI acknowledgement.
     pending_destroy_seqs: Vec<u64>,
     /// Instance-scoped commands accepted while this instance already
     /// had a marshal in flight — held verbatim (unvalidated,
@@ -1241,7 +1222,51 @@ struct InstanceEntry {
     gui_handle: Option<GuiHandle>,
 }
 
+#[cfg(test)]
+mod retire_tests;
+
 impl Runner {
+    fn new(factories: Vec<Box<dyn PluginFactory>>) -> Self {
+        Self {
+            factories,
+            instances: HashMap::new(),
+            #[cfg(windows)]
+            gui: None,
+            #[cfg(windows)]
+            gui_reply_tx: None,
+            #[cfg(windows)]
+            next_gui_reply_id: 0,
+            pending_control: HashMap::new(),
+            pending_retires: HashMap::new(),
+            #[cfg(windows)]
+            next_retire_id: 0,
+            ready_replies: VecDeque::new(),
+            events_scratch: Vec::new(),
+        }
+    }
+
+    // Admission closes when destroy starts; success requires both halves
+    // of teardown. Queuing a retire is not the same as observing its ack.
+    fn finish_destroy(&mut self, instance: u32, outcome: RetireOutcome, seqs: Vec<u64>) {
+        let result = match outcome {
+            RetireOutcome::Complete => Ok(()),
+            RetireOutcome::Queued(id) => {
+                if !seqs.is_empty() {
+                    self.pending_retires.insert(id, (instance, seqs));
+                }
+                return;
+            }
+            RetireOutcome::Undeliverable => Err(HostError::Ipc),
+        };
+        for seq in seqs {
+            self.ready_replies.push_back(Message::Reply {
+                seq,
+                instance,
+                result: result.map(|()| WireReply::Ok),
+            });
+        }
+    }
+
     /// Resolves the envelope `instance` and dispatches `command`:
     /// `Scan`/registry verbs are runner-level, everything else goes to
     /// the entry the handle names — an unregistered handle is
@@ -1306,11 +1331,7 @@ impl Runner {
                 let Some(entry) = self.instances.get_mut(&instance) else {
                     return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
                 };
-                // rf#1316 round 2: a deferred destroy already answered
-                // `Ok` — the handle is dead to the host, so no new
-                // command (a second lifecycle op above all) may start
-                // another transaction the teardown would have to
-                // chase. `InvalidHandle` is the defined vocabulary.
+                // A pending destroy closes admission before it answers.
                 if entry.destroy_pending {
                     return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
                 }
@@ -1451,9 +1472,7 @@ impl Runner {
         let Some(entry) = instances.get_mut(&instance) else {
             return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
         };
-        // rf#1316 round 2: a deferred destroy already answered `Ok` —
-        // the handle is dead to the host, so no new GUI verb may
-        // marshal against the face the pending teardown will retire.
+        // The retiring face accepts no new GUI work, even before ack.
         if entry.destroy_pending {
             return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
         }
@@ -1884,32 +1903,7 @@ impl Runner {
                 result: Err(HostError::InvalidHandle),
             });
         }
-        match retire {
-            RetireOutcome::Queued(retire_id) if !entry.pending_destroy_seqs.is_empty() => {
-                self.pending_retires.insert(
-                    retire_id,
-                    (instance, std::mem::take(&mut entry.pending_destroy_seqs)),
-                );
-            }
-            RetireOutcome::Undeliverable => {
-                for seq in entry.pending_destroy_seqs.drain(..) {
-                    self.ready_replies.push_back(Message::Reply {
-                        seq,
-                        instance,
-                        result: Err(HostError::Ipc),
-                    });
-                }
-            }
-            _ => {
-                for seq in entry.pending_destroy_seqs.drain(..) {
-                    self.ready_replies.push_back(Message::Reply {
-                        seq,
-                        instance,
-                        result: Ok(WireReply::Ok),
-                    });
-                }
-            }
-        }
+        self.finish_destroy(instance, retire, entry.pending_destroy_seqs);
         // rf#1316 round 4: `pending_control` is deliberately NOT purged.
         // An op still marshaled for this instance keeps its
         // `PendingControl` so its `ControlReply` can still answer the
@@ -1926,9 +1920,7 @@ impl Runner {
     fn process_block(&mut self, instance: u32, seq: u64) -> Result<ProcessResult, HostError> {
         let events_scratch = &mut self.events_scratch;
         match self.instances.get_mut(&instance) {
-            // rf#1316 round 2: a deferred destroy already answered
-            // `Ok` — the handle is dead, so no block runs against the
-            // audio face the pending teardown is about to release.
+            // Do not run blocks against a face awaiting teardown.
             Some(entry) if entry.destroy_pending => Err(HostError::InvalidHandle),
             Some(entry) => entry.process_block(seq, events_scratch),
             None => Err(HostError::InvalidHandle),
@@ -1996,32 +1988,7 @@ impl Runner {
                     result: Err(HostError::InvalidHandle),
                 });
             }
-            match retire {
-                RetireOutcome::Queued(retire_id) if !entry.pending_destroy_seqs.is_empty() => {
-                    self.pending_retires.insert(
-                        retire_id,
-                        (instance, std::mem::take(&mut entry.pending_destroy_seqs)),
-                    );
-                }
-                RetireOutcome::Undeliverable => {
-                    for seq in entry.pending_destroy_seqs.drain(..) {
-                        self.ready_replies.push_back(Message::Reply {
-                            seq,
-                            instance,
-                            result: Err(HostError::Ipc),
-                        });
-                    }
-                }
-                _ => {
-                    for seq in entry.pending_destroy_seqs.drain(..) {
-                        self.ready_replies.push_back(Message::Reply {
-                            seq,
-                            instance,
-                            result: Ok(WireReply::Ok),
-                        });
-                    }
-                }
-            }
+            self.finish_destroy(instance, retire, entry.pending_destroy_seqs);
             // `entry`'s remaining fields drop here: the segment and
             // descriptor release on the command thread.
         }
@@ -2050,19 +2017,8 @@ impl Runner {
         // finished (rf#1316 round 8). This covers seqs parked by live
         // teardowns *and* the `Queued` retires `normalize_all` just
         // dispatched above.
-        let orphaned_retires: Vec<(u32, Vec<u64>)> = self
-            .pending_retires
-            .drain()
-            .map(|(_, (instance, seqs))| (instance, seqs))
-            .collect();
-        for (instance, seqs) in orphaned_retires {
-            for seq in seqs {
-                self.ready_replies.push_back(Message::Reply {
-                    seq,
-                    instance,
-                    result: Err(HostError::Ipc),
-                });
-            }
+        for (instance, seqs) in std::mem::take(&mut self.pending_retires).into_values() {
+            self.finish_destroy(instance, RetireOutcome::Undeliverable, seqs);
         }
         // rf#1316 round 7: the UI thread's drain+join deliberately does
         // NOT happen here — `normalize_all` only *generates* replies.
@@ -2160,18 +2116,12 @@ impl Runner {
     /// Replies ride `ready_replies` — one ack can release several
     /// deferred destroy seqs. An ack matching nothing parked is stale
     /// (a duplicate or post-`normalize_all` straggler) and is ignored.
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     fn retire_done(&mut self, retire_id: u64) {
         let Some((instance, seqs)) = self.pending_retires.remove(&retire_id) else {
             return;
         };
-        for seq in seqs {
-            self.ready_replies.push_back(Message::Reply {
-                seq,
-                instance,
-                result: Ok(WireReply::Ok),
-            });
-        }
+        self.finish_destroy(instance, RetireOutcome::Complete, seqs);
     }
 
     /// Drains the UI thread — every remaining container is destroyed —
