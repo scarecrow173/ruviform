@@ -61,9 +61,10 @@ use ruviform_ui::view::{
 use ruviform_ui::{Event, UiError, WindowId, WindowSpec};
 use ruviform_ui_gpui::os_input::{self, OsInputOutcome, OsKey, PreflightReport, PreflightScope};
 use ruviform_ui_gpui::{
-    CaptureMeta, OsForegroundState, OsWindowGeometry, PaintedComponent, RealOsGuiTest,
-    RealWindowMount, RealWindowOptions, ViewMount,
+    CaptureMeta, OsForegroundState, RealOsGuiTest, RealWindowMount, RealWindowOptions, ViewMount,
 };
+#[cfg(windows)]
+use ruviform_ui_gpui::{OsWindowGeometry, PaintedComponent};
 use ruviform_ui_test::driver_lab;
 use ruviform_ui_test::golden::{
     BaselineApproval, BaselineStore, CapturePath, ChannelTolerance, DiffPolicy, EnvironmentMeta,
@@ -74,7 +75,7 @@ use ruviform_ui_test::scenario::visual::{CaptureOutcome, VisualGuiTest};
 use ruviform_ui_test::{
     RunId, ScenarioCapability, ScenarioError, ScenarioId, ScenarioOutcome, ScenarioReport,
     ScenarioSpec, ScenarioTarget, ScenarioVerdict, SemanticGuiTest, TargetQuery,
-    record_golden_step, run_scenario, settle_until,
+    record_golden_step, run_scenario, try_settle_until,
 };
 use ruviform_ui_theme::{ResolvedTheme, ScaleContext, ThemeResolver, TokenDocument};
 use serde_json::{Value, json};
@@ -1040,12 +1041,12 @@ fn real_os_input_widget() {
                 inject_probe!(gui.os_type_text(&target, draft));
                 let expected = Some((draft.to_string(), None));
                 assert!(
-                    settle_until(
+                    try_settle_until(
                         gui,
-                        |g| g.input_state(&target, &key).expect("input state") == expected,
+                        |g| g.input_state(&target, &key).map(|value| value == expected),
                         40
                     )
-                    .expect("settle until draft"),
+                    .expect("observe or settle until draft"),
                     "OS text did not reach the focused field: {draft}",
                 );
                 assert!(gui.drain_intents().is_empty(), "editing must not submit");
@@ -1848,12 +1849,12 @@ fn assert_os_clipboard_paste(gui: &mut RealOsGuiTest, target: &ScenarioTarget) {
     assert_injected(gui.os_paste(target));
     let expected = Some((format!("{draft}{TEXT}"), None));
     assert!(
-        settle_until(
+        try_settle_until(
             gui,
-            |g| g.input_state(target, &key).expect("paste draft") == expected,
+            |g| g.input_state(target, &key).map(|value| value == expected),
             40
         )
-        .expect("settle until paste"),
+        .expect("observe or settle until paste"),
         "expected the prepared clipboard text {TEXT:?} in {key}",
     );
     assert!(gui.drain_intents().is_empty(), "paste must not submit");
@@ -1975,11 +1976,7 @@ fn acquire_os_foreground(
         return gui.os_foreground_state(window);
     }
     gui.request_focus(window, true)?;
-    settle_until(
-        gui,
-        |g| g.window_os_foreground(window).unwrap_or(false),
-        120,
-    )?;
+    try_settle_until(gui, |g| g.window_os_foreground(window), 120)?;
     gui.os_foreground_state(window)
 }
 

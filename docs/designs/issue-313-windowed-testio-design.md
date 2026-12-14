@@ -361,8 +361,9 @@ real-scenario のみで build）。`gpui`-only 本番 build には
   `tests/windowed_uitest.rs` が `CARGO_BIN_EXE_windowed_test_app`
   を `TestDriver::spawn_stdio` で spawn し、hello → windows →
   fixture → close → screenshot → shutdown を実 window で実走。
-  `RVF_WINDOWED_UITEST=1` opt-in gate（desktop session 必須のため
-  CI/headless では skip）。verdict を
+  `mise run test-ui-windowed-uitest` で明示選択する（`--ignored` と
+  `RVF_WINDOWED_UITEST=1` の両方が必須。環境変数だけでは実行されず、
+  CI/headless の通常実行では ignored）。verdict を
   `evidence/issue-313-windowed-uitest/` に記録。
 
 ## 既存 S1 境界との非干渉

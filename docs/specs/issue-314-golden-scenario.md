@@ -221,3 +221,5 @@ Golden Utility（`golden` モジュール: `GoldenKey`/`EnvironmentMeta`/
 - `docs/specs/issue-464-consumer-neutral-gui-scenario-contract.md`・
   `docs/designs/issue-464-consumer-neutral-gui-scenario-contract.md`
   （Scenario Contract の正本）。
+
+同一キーを再試行するときは単発の記録に代え、`GoldenStepLog` に比較ごとに `push` し、`attach_outcome` する。Fail → Pass の両方を残す。失敗を採用する場合は呼び出し側が明示的に Fail を指定する。
