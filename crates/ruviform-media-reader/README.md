@@ -11,7 +11,9 @@ Ruviform メディア基盤の汎用 Reader・Decoder/Prefetch・RT 消費境界
   `seekable` の capability 投影（classified `Fact`、捏造しない）。
 - `FrameMap` / `SourceFrame` / `EngineFrame` / `RequestedRange` — caller が渡す
   EngineFrame→SourceFrame 写像の入力契約（clip offset・placement・rate ratio。
-  loop/stretch 意味論は caller 側）。
+  loop/stretch 意味論は caller 側）。`TempoMap::beat_to_media` は相対時刻、
+  `map_stamp_to_frame` は epoch 付き。連続区間ごとの明示的な原点を
+  `EngineFrame::checked_at_transport` に渡してから `FrameMap` を使う。
 - `Prefetch` — 非 RT producer（`PrefetchProducer` pump / spawn thread）→ 固定 `PcmBlock`
   pool → 2 本の bounded SPSC ring（data / free-return）→ generation 付き `PrefetchItem`
   列（`Block`/`Boundary`/`Fault`/`End`）→ RT `PrefetchConsumer::fill`。

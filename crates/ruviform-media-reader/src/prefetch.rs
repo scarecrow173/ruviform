@@ -69,7 +69,9 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ruviform_media_core::Fact;
+use crate::{SourceMetadata, stream_metadata};
+use ruviform_media_core::{Fact, StreamId};
+use ruviform_media_io::DecodeMode;
 use ruviform_media_io::{Demuxer, Error, ErrorKind, MediaSource, Result};
 use ruviform_rt::RtContext;
 use ruviform_rt::{Consumer, Producer, channel};
@@ -1343,6 +1345,42 @@ pub struct PrefetchConfig {
     pub sample_rate: u32,
 }
 
+impl PrefetchConfig {
+    /// Check a canonical source and return the total PCM slab bytes.
+    /// Rings, decoder storage, and worker overhead are *not* in this budget.
+    ///
+    /// **RT contract:** non-RT — call before preparing the pipeline.
+    ///
+    /// # Errors
+    /// Reports `Unsupported` for Native, or `InvalidValue` for invalid
+    /// dimensions, unrepresentable array layouts, or an insufficient limit.
+    pub fn validate_for(&self, meta: &SourceMetadata, max_pcm_bytes: usize) -> Result<usize> {
+        use std::alloc::Layout;
+        if meta.mode != DecodeMode::Canonical {
+            return Err(Error::from_kind(ErrorKind::Unsupported));
+        }
+        validate_dimensions(meta, *self)?;
+        let invalid = || Error::from_kind(ErrorKind::InvalidValue);
+        u32::try_from(self.block_frames).map_err(|_| invalid())?;
+        let samples = self
+            .channels
+            .checked_mul(self.block_frames)
+            .ok_or_else(invalid)?;
+        let slab = Layout::array::<f32>(samples).map_err(|_| invalid())?;
+        Layout::array::<PcmBlock>(self.block_count).map_err(|_| invalid())?;
+        Layout::array::<PrefetchItem>(
+            self.block_count
+                .checked_add(MARKER_SLACK)
+                .ok_or_else(invalid)?,
+        )
+        .map_err(|_| invalid())?;
+        slab.size()
+            .checked_mul(self.block_count)
+            .filter(|&n| n <= max_pcm_bytes)
+            .ok_or_else(invalid)
+    }
+}
+
 /// The pipeline owner pair: the non-RT control [`PrefetchHandle`]
 /// plus the RT [`PrefetchConsumer`].
 ///
@@ -1356,6 +1394,30 @@ pub struct Prefetch {
 }
 
 impl Prefetch {
+    /// Validate the declared canonical PCM slab budget before constructing
+    /// the decoder. Recheck after opening, then allocate the pool and spawn.
+    /// Manual drivers can use [`PrefetchConfig::validate_for`] before and
+    /// after [`SourceReader::open`], followed by [`Self::manual`].
+    ///
+    /// **RT contract:** non-RT — probes, allocates, and spawns a worker.
+    ///
+    /// # Errors
+    /// Preserves metadata, decoder, admission and worker startup errors.
+    pub fn open_bounded(
+        demuxer: Box<dyn Demuxer>,
+        stream: StreamId,
+        config: PrefetchConfig,
+        max_pcm_bytes: usize,
+    ) -> Result<Self> {
+        let meta = stream_metadata(demuxer.as_ref(), stream, DecodeMode::Canonical)?;
+        if !matches!(meta.stream.facts.decodable, Fact::Known(())) {
+            return Err(Error::from_kind(ErrorKind::InvalidValue));
+        }
+        config.validate_for(&meta, max_pcm_bytes)?;
+        let reader = SourceReader::open(demuxer, stream, DecodeMode::Canonical)?;
+        config.validate_for(reader.metadata(), max_pcm_bytes)?;
+        Self::spawn(reader, config)
+    }
     /// Builds the pipeline without a worker — the manual-drive
     /// constructor: the returned `PrefetchProducer` is pumped by the
     /// caller (deterministic tests, or an external scheduler).
@@ -1377,7 +1439,7 @@ impl Prefetch {
         reader: SourceReader<'static>,
         config: PrefetchConfig,
     ) -> Result<(PrefetchHandle, PrefetchProducer, PrefetchConsumer)> {
-        validate_config(&reader, config)?;
+        validate_dimensions(reader.metadata(), config)?;
         let (data_tx, data_rx) = channel(config.block_count + MARKER_SLACK);
         let (free_tx, free_rx) = channel(config.block_count);
         let mut free_tx = free_tx;
@@ -1454,8 +1516,7 @@ impl Prefetch {
     }
 }
 
-fn validate_config(reader: &SourceReader<'_>, config: PrefetchConfig) -> Result<()> {
-    let meta = reader.metadata();
+fn validate_dimensions(meta: &SourceMetadata, config: PrefetchConfig) -> Result<()> {
     let channels = usize::try_from(meta.canonical.layout.channels())
         .map_err(|_| Error::from_kind(ErrorKind::InvalidValue))?;
     if config.block_frames == 0
